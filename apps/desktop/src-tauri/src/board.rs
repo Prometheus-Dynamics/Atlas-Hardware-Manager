@@ -327,6 +327,26 @@ fn hardware_json(snapshot: &Snapshot, history: &mut History, live: bool) -> Valu
     Value::Array(devices)
 }
 
+/// The board's boot history for the page, oldest first, each entry's fields as the board wrote them
+/// (`utc` is `YYYY-MM-DDTHH:MM:SSZ`, or the epoch when the board's clock was not set).
+fn boots_json(boots: &[atlas_board_slots::BootEntry]) -> Value {
+    Value::Array(
+        boots
+            .iter()
+            .map(|entry| {
+                json!({
+                    "n": entry.n,
+                    "utc": entry.utc,
+                    "slot": entry.slot,
+                    "outcome": entry.outcome,
+                    "reset": entry.reset,
+                    "requested": entry.requested,
+                })
+            })
+            .collect(),
+    )
+}
+
 fn slots_json(list: &SlotList) -> Value {
     let slots: Vec<Value> = list
         .slots
@@ -553,7 +573,12 @@ async fn read(core: Core, first: Target) {
                     .iter()
                     .rev()
                     .take(LOG_LINES)
-                    .map(|line| json!({ "time_ms": line.time / 1_000_000, "text": line.text }))
+                    .map(|line| {
+                        // The line's time is the board's monotonic clock: with the board's clock
+                        // synced it is a wall time, else only the time since the board started.
+                        let wall_ms = snapshot.clock.wall_ns(line.time).map(|ns| ns / 1_000_000);
+                        json!({ "wall_ms": wall_ms, "boot_ms": line.time / 1_000_000, "text": line.text })
+                    })
                     .collect(),
             );
             view["logs_missed"] = json!(snapshot.logs_missed);
@@ -589,7 +614,13 @@ async fn read(core: Core, first: Target) {
                                     core.republish_inventory();
                                 }
                             }
-                            json!({ "state": "ok", "list": slots_json(&list) })
+                            let mut read = json!({ "state": "ok", "list": slots_json(&list) });
+                            // The boot history, read with the list: Last boots on the page.
+                            match board_slots.boots().await {
+                                Ok(boots) => read["boots"] = boots_json(&boots),
+                                Err(error) => read["boots_error"] = json!(slot_words(&error)),
+                            }
+                            read
                         }
                         Err(error) => json!({ "state": "error", "error": slot_words(&error) }),
                     },
@@ -799,7 +830,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         | "board.slots.remove"
         | "board.slots.pin"
         | "board.slots.unpin"
-        | "board.slots.trial" => {
+        | "board.slots.trial"
+        | "board.slots.confirm"
+        | "board.slots.rollback" => {
             let OnSlot { id, slot } = args(name, arguments)?;
             let target = target(core, &id)?;
             let handle = connected(core, &target)?;
@@ -810,6 +843,10 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 "board.slots.remove" => slots.remove(&slot, false).await,
                 "board.slots.pin" => slots.set_starred(&slot, true).await,
                 "board.slots.unpin" => slots.set_starred(&slot, false).await,
+                // `slot` is the trial the page shows, for the words; the board confirms or rolls back
+                // what it runs.
+                "board.slots.confirm" => slots.confirm().await,
+                "board.slots.rollback" => slots.roll_back().await,
                 _ => match core.boards().follower.clone() {
                     Some(follower) => {
                         let started = follower
@@ -832,7 +869,10 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                     None => slots.start_trial(&slot, false, false, false).await,
                 },
             };
-            let what = name.trim_start_matches("board.slots.");
+            let what = match name.trim_start_matches("board.slots.") {
+                "rollback" => "roll back",
+                other => other,
+            };
             finish(
                 core,
                 &id,

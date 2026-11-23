@@ -12,6 +12,8 @@ fn the_sim_names_each_method_as_the_session_does() {
         (names::SLOTS_INSTALL_FILE, actions::SLOTS_INSTALL_FILE),
         (names::SLOTS_SET_DEFAULT, actions::SLOTS_SET_DEFAULT),
         (names::SLOTS_TRIAL, actions::SLOTS_TRIAL),
+        (names::SLOTS_CONFIRM, actions::SLOTS_CONFIRM),
+        (names::SLOTS_BOOTS, actions::SLOTS_BOOTS),
         (names::SLOTS_REMOVE, actions::SLOTS_REMOVE),
         (names::SLOTS_PIN, actions::SLOTS_PIN),
         (names::SLOTS_SET_KEEP, actions::SLOTS_SET_KEEP),

@@ -614,6 +614,14 @@ const SLOTS_METHODS: &[MethodSpec] = &[
         out_buffer: false,
     },
     MethodSpec {
+        id: 12,
+        name: "boots",
+        params: &[],
+        returns: "text",
+        job: false,
+        out_buffer: true,
+    },
+    MethodSpec {
         id: 14,
         name: "info",
         params: &[],

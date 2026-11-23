@@ -1030,6 +1030,8 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 clock: Option<u64>,
                 healthy: Option<bool>,
                 hold_installs: Option<bool>,
+                /// Whether the board's clock is synced (its `orion.time`); off shows a board with no clock set.
+                clock_set: Option<bool>,
                 log: Option<String>,
                 /// Answers how many runs of this action the node took.
                 runs: Option<String>,
@@ -1051,6 +1053,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                     }
                     if let Some(hold) = hook.hold_installs {
                         node.hold_installs(hold);
+                    }
+                    if let Some(set) = hook.clock_set {
+                        node.set_clock_synced(set);
                     }
                     if let Some(secs) = hook.clock {
                         node.slot_clock_advance(secs);

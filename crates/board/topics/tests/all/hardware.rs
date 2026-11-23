@@ -832,3 +832,52 @@ async fn a_lemnos_state_that_is_not_answering_yet_is_asked_again_on_a_later_read
     })
     .await;
 }
+
+/// A log line's time is the board's monotonic clock: the board's `orion.time` turns it into a wall
+/// time while its clock is synced, and gives none once the board says it is not.
+#[tokio::test]
+async fn a_log_line_has_a_wall_time_only_while_the_board_says_its_clock_is_synced() {
+    let dir = scratch("clock");
+    let _ = std::fs::remove_dir_all(&dir);
+    let node = SimNode::start_with(&dir, &Kind::Plain, None).expect("a plain node starts");
+    let sessions = Sessions::with_call_wait(Arc::new(NoPause), Duration::from_secs(5));
+    let handle = sessions
+        .handle(&address(node.network().port()))
+        .expect("the node is on");
+    connected(&handle).await;
+    let hardware = Hardware::new(handle, link());
+    // A log is sent from the moment it is subscribed: the line is written after the first read.
+    read_until(&hardware, "a synced clock", |snapshot| {
+        snapshot.clock.synced == Some(true)
+    })
+    .await;
+    node.model().log("synced line");
+    let snapshot = read_until(&hardware, "the line", |snapshot| {
+        snapshot.logs.iter().any(|line| line.text == "synced line")
+    })
+    .await;
+    let line = snapshot
+        .logs
+        .iter()
+        .find(|line| line.text == "synced line")
+        .expect("the line");
+    let wall_ms = snapshot.clock.wall_ns(line.time).expect("a wall time") / 1_000_000;
+    let now_ms = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("after 1970")
+            .as_millis(),
+    )
+    .expect("fits");
+    assert!(
+        (now_ms - DEADLINE.as_millis() as i64..=now_ms).contains(&wall_ms),
+        "the line's wall time {wall_ms} is not just before now {now_ms}"
+    );
+
+    node.set_clock_synced(false);
+    let snapshot = read_until(&hardware, "a clock that is not synced", |snapshot| {
+        snapshot.clock.synced == Some(false)
+    })
+    .await;
+    assert_eq!(snapshot.clock.wall_ns(line.time), None);
+}

@@ -55,6 +55,22 @@ test("log lines the board writes arrive, newest first", async ({ app, bridge }) 
   await expect(lines.nth(1)).toContainText("frame loop started");
 });
 
+test("log lines carry the board's wall time, and count from its start while its clock is not set", async ({ app, bridge }) => {
+  await openBoard(app);
+  await expect(app.locator('[data-panel="readings"] .tile[data-reading]')).toHaveCount(5);
+  await bridge.call("sim.node", { log: "camera: frame loop started" });
+  const line = app.locator('[data-panel="dock"] .lines .ln').first();
+  await expect(line).toContainText("frame loop started");
+  // The board's clock is synced: the time is the time of day, as the app's own clock reads it.
+  await expect(line.locator(".t")).toHaveText(/^\d\d:\d\d:\d\d$/);
+  await expect(app.locator("[data-clock-unset]")).toHaveCount(0);
+  await bridge.call("sim.node", { clock_set: false });
+  await bridge.call("sim.node", { log: "camera: exposure changed" });
+  await expect(line).toContainText("exposure changed");
+  await expect(line.locator(".t")).toHaveText(/^\+\d+:\d\d:\d\d$/);
+  await expect(app.locator("[data-clock-unset]")).toHaveText("Board clock not set: times count from the board's start.");
+});
+
 test("Locate is off with its reason on the page, and Reboot runs at once and keeps what the board said", async ({ app, bridge }) => {
   await openBoard(app);
   const top = app.locator("header.top");
@@ -288,19 +304,44 @@ test("choosing no file starts nothing", async ({ app }) => {
   await expect(app.locator("[data-install]")).toHaveCount(0);
 });
 
-test("a trial boot is confirmed by the board, not by Atlas", async ({ app, bridge }) => {
+test("a trial boot the person does not confirm is confirmed by the board itself", async ({ app, bridge }) => {
   await openBoard(app);
   await slot(app, "slot-3").getByRole("button", { name: "Trial" }).click();
   await expect(slot(app, "slot-3").locator(".chip.warn")).toHaveText("Trial, running");
   await expect(app.locator("header.top .chip.warn")).toHaveText("Slot 3 · trial");
-  // Nothing on the row confirms it, and no other trial is offered meanwhile.
-  await expect(app.getByRole("button", { name: "Confirm" })).toHaveCount(0);
+  await expect(slot(app, "slot-3").locator(".l2")).toHaveText("Not confirmed. Falls back to slot 4.");
+  // The running trial offers Confirm and Roll back, and no other trial is offered meanwhile.
+  await expect(slot(app, "slot-3").getByRole("button", { name: "Confirm" })).toBeVisible();
+  await expect(slot(app, "slot-3").getByRole("button", { name: "Roll back" })).toBeVisible();
   await expect(app.getByRole("button", { name: "Trial" })).toHaveCount(0);
   await expect(app.locator("[data-boots] .tr").first()).toContainText("slot 3");
+  await expect(app.locator("[data-boots] .tr").first()).toContainText("trial started, waiting for confirm");
   // The board's own clock passes its confirm time: it confirms itself.
   await bridge.call("sim.node", { clock: 60 });
   await expect(slot(app, "slot-3").locator(".chip")).toHaveText(["Running", "Default"]);
-  await expect(app.locator("[data-boots]")).toContainText("trial held, confirmed by the board");
+  await expect(app.locator("[data-boots] .tr").first()).toContainText("trial confirmed as default");
+  await expect(app.getByRole("button", { name: "Confirm" })).toHaveCount(0);
+});
+
+test("Confirm keeps the running trial as the default", async ({ app }) => {
+  await openBoard(app);
+  await slot(app, "slot-3").getByRole("button", { name: "Trial" }).click();
+  await expect(slot(app, "slot-3").locator(".chip.warn")).toHaveText("Trial, running");
+  await slot(app, "slot-3").getByRole("button", { name: "Confirm" }).click();
+  await expect(slot(app, "slot-3").locator(".chip")).toHaveText(["Running", "Default"]);
+  await expect(app.locator("[data-boots] .tr").first()).toContainText("trial confirmed as default");
+  await expect(app.getByRole("button", { name: "Roll back" })).toHaveCount(0);
+});
+
+test("Roll back restarts into the default, and the history says who asked", async ({ app }) => {
+  await openBoard(app);
+  await slot(app, "slot-3").getByRole("button", { name: "Trial" }).click();
+  await expect(slot(app, "slot-3").locator(".chip.warn")).toHaveText("Trial, running");
+  await slot(app, "slot-3").getByRole("button", { name: "Roll back" }).click();
+  await expect(slot(app, "slot-4").locator(".chip")).toHaveText(["Running", "Default"]);
+  await expect(app.locator("[data-boots] .tr").first()).toContainText("slot 4");
+  await expect(app.locator("[data-boots] .tr").first()).toContainText("restart asked by");
+  await expect(app.locator("[data-boots]")).toContainText("trial not confirmed, rolled back");
 });
 
 test("a trial on an unhealthy board falls back, and the page says why", async ({ app, bridge }) => {
@@ -310,7 +351,7 @@ test("a trial on an unhealthy board falls back, and the page says why", async ({
   await expect(slot(app, "slot-3").locator(".chip.warn")).toHaveText("Trial, running");
   await bridge.call("sim.node", { clock: 700 });
   await expect(slot(app, "slot-4").locator(".chip")).toHaveText(["Running", "Default"]);
-  await expect(app.locator("[data-boots]")).toContainText("trial did not hold, fell back");
+  await expect(app.locator("[data-boots]")).toContainText("trial not confirmed, rolled back");
 });
 
 test("the dock's tabs: hardware as the board describes it, and what is not offered or not in this build", async ({ app }) => {

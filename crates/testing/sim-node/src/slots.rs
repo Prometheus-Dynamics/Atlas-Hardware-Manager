@@ -213,6 +213,15 @@ pub struct Slots {
     pub last_attempt: Option<LastAttempt>,
     /// A test's script: this slot is left out of `list`, as a board that lost it would show.
     pub hide_from_list: Option<String>,
+    /// The boot history `boots` answers, oldest first, kept as Lemnos keeps it (`lemnos-slot-store`'s
+    /// `boots`, at most `DEFAULT_KEEP` entries): one entry per boot, and a trial's entry rewritten once
+    /// when the trial resolves.
+    pub boots: Vec<lemnos_slot_store::boots::Entry>,
+    /// Who asked for the next restart through `system.reboot`, for that boot's `requested` field.
+    pub requested_by: Option<String>,
+    /// The wall time (Unix seconds) the simulated clock starts at, so a boot's `utc` reads as a board's
+    /// does. The rules never read it.
+    pub start_utc_s: u64,
     seq: u64,
 }
 
@@ -226,6 +235,9 @@ pub struct LastAttempt {
 }
 
 const RESERVE_BYTES: u64 = 2048 * 1024 * 1024;
+/// Where the simulated clock starts, as a wall time: 2026-11-23 08:00:00 UTC. Fixed, so a test reads
+/// the same history on every run.
+const START_UTC_S: u64 = 1_795_420_800;
 
 impl Default for Slots {
     fn default() -> Self {
@@ -279,7 +291,68 @@ impl Slots {
             boot: 0,
             last_attempt: None,
             hide_from_list: None,
+            boots: vec![lemnos_slot_store::boots::Entry {
+                n: 1,
+                utc: lemnos_slot_store::store::utc(START_UTC_S),
+                slot: "slot-1".into(),
+                outcome: "unknown".into(),
+                reset: "none".into(),
+                requested: "-".into(),
+                boot: "sim-boot-0".into(),
+                reason: "-".into(),
+                utc_unknown: Some(false),
+            }],
+            requested_by: None,
+            start_utc_s: START_UTC_S,
             seq: 1,
+        }
+    }
+
+    /// `boots`, as the board's file holds it (Lemnos's own `render`).
+    #[must_use]
+    pub fn boots_text(&self) -> String {
+        lemnos_slot_store::boots::render(&self.boots)
+    }
+
+    /// Records the boot that just happened: its running slot, `on-trial` when that is the trial,
+    /// else `unknown` (Lemnos `boots::append`'s rule), the reset reason (the sim reads none), and who
+    /// asked for the restart.
+    fn record_boot(&mut self) {
+        use lemnos_slot_store::boots::{DEFAULT_KEEP, Entry, ON_TRIAL};
+        let slot = self.active.clone().unwrap_or_default();
+        let on_trial = self.trial.as_ref().is_some_and(|trial| {
+            trial.record.reached && self.active.as_deref() == Some(trial.id.as_str())
+        });
+        let requested = self
+            .requested_by
+            .take()
+            .map_or_else(|| "-".to_string(), |caller| format!("by:{caller}"));
+        let n = self.boots.last().map_or(0, |entry| entry.n) + 1;
+        self.boots.push(Entry {
+            n,
+            utc: lemnos_slot_store::store::utc(self.start_utc_s + self.now_s),
+            slot,
+            outcome: if on_trial { ON_TRIAL } else { "unknown" }.to_string(),
+            reset: "none".into(),
+            requested,
+            boot: format!("sim-boot-{}", self.boot),
+            // As Lemnos `boots::append` records a boot: no fall-back reason yet; the sim's clock is
+            // always known.
+            reason: "-".into(),
+            utc_unknown: Some(false),
+        });
+        let over = self.boots.len().saturating_sub(DEFAULT_KEEP);
+        self.boots.drain(..over);
+    }
+
+    /// A trial's entry, rewritten once when the trial resolves (`confirmed` or `fell-back`).
+    fn resolve_boot(&mut self, slot: &str, outcome: &str) {
+        if let Some(entry) =
+            self.boots.iter_mut().rev().find(|entry| {
+                entry.slot == slot && entry.outcome == lemnos_slot_store::boots::ON_TRIAL
+            })
+        {
+            entry.outcome = outcome.to_string();
         }
     }
 

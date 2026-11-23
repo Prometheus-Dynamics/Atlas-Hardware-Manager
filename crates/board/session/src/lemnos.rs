@@ -88,6 +88,10 @@ pub mod actions {
     pub const SLOTS_SET_DEFAULT: &str = "system.slots.set_default";
     // board: Lemnos b5201d60 contracts/system-slots/src/lib.rs:111 (trial)
     pub const SLOTS_TRIAL: &str = "system.slots.trial";
+    // board: Lemnos b5201d60 contracts/system-slots/src/lib.rs:116 (confirm)
+    pub const SLOTS_CONFIRM: &str = "system.slots.confirm";
+    // board: Lemnos b5201d60 contracts/system-slots/src/lib.rs:143 (boots)
+    pub const SLOTS_BOOTS: &str = "system.slots.boots";
     // board: Lemnos b5201d60 contracts/system-slots/src/lib.rs:119 (remove)
     pub const SLOTS_REMOVE: &str = "system.slots.remove";
     // board: Lemnos b5201d60 contracts/system-slots/src/lib.rs:122 (pin)
@@ -112,6 +116,8 @@ pub mod methods {
     pub const SLOTS_INSTALL_FILE: &str = "install_file";
     pub const SLOTS_SET_DEFAULT: &str = "set_default";
     pub const SLOTS_TRIAL: &str = "trial";
+    pub const SLOTS_CONFIRM: &str = "confirm";
+    pub const SLOTS_BOOTS: &str = "boots";
     pub const SLOTS_REMOVE: &str = "remove";
     pub const SLOTS_PIN: &str = "pin";
     pub const SLOTS_SET_KEEP: &str = "set_keep";
@@ -762,6 +768,13 @@ mod tests {
                 &slots,
             ),
             (actions::SLOTS_TRIAL, SLOTS, methods::SLOTS_TRIAL, &slots),
+            (
+                actions::SLOTS_CONFIRM,
+                SLOTS,
+                methods::SLOTS_CONFIRM,
+                &slots,
+            ),
+            (actions::SLOTS_BOOTS, SLOTS, methods::SLOTS_BOOTS, &slots),
             (actions::SLOTS_REMOVE, SLOTS, methods::SLOTS_REMOVE, &slots),
             (actions::SLOTS_PIN, SLOTS, methods::SLOTS_PIN, &slots),
             (

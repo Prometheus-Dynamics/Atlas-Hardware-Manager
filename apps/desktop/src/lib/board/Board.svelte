@@ -8,7 +8,7 @@
   import Skel from "../ui/Skel.svelte";
   import { call } from "../api/client";
   import { app, breadcrumb, inventory, scan, topic } from "../stores/app.svelte";
-  import { clock, size } from "../ui/format";
+  import { clock, dayTime, size } from "../ui/format";
   import { kindOf, nameOf, reachedBy, stateOf } from "../devices/state";
   import type { BoardDevice, BoardReading, BoardView, Slot } from "./types";
 
@@ -172,7 +172,7 @@
     return install.detail;
   }
   function slotDetail(slot: Slot): string {
-    if (slot.trial && slot.running) return `Not confirmed. The board confirms it, or falls back to ${list?.default ? slotName(list.default) : "the default"}.`;
+    if (slot.trial && slot.running) return `Not confirmed. Falls back to ${list?.default ? slotName(list.default) : "the default"}.`;
     if (slot.trial) return "Trial boot asked for. The board restarts into it.";
     if (slot.failed) return `Did not boot (${slot.failures} ${slot.failures === 1 ? "failure" : "failures"}).`;
     if (slot.running && slot.default) return `Running now. ${size(slot.size)} · ${slot.signed}.`;
@@ -187,21 +187,24 @@
   const fallback = (slot: Slot) => slot.default && !slot.running && !slot.trial && Boolean(list?.trial_slot);
   const removable = (slot: Slot) => !slot.running && !slot.default && !slot.trial && !slot.pinned && (list?.slots.length ?? 0) > 1;
   const keeps = $derived([...new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, list?.keep ?? 3])].filter((n) => n > 0).sort((a, b) => a - b));
+  /** Last boots is the board's own boot history (Lemnos keeps the last 16), newest first. */
   type Boot = { time: string; slot: string; words: string };
-  const boots = $derived.by((): Boot[] => {
-    const out: Boot[] = [];
-    if (list?.trial) {
-      const t = list.trial;
-      if (t.last) out.push({ time: t.last_time, slot: slotName(t.slot), words: `trial: ${t.last}${t.reason ? ` (${t.reason})` : ""}` });
-      for (const attempt of [...t.attempts].reverse()) out.push({ time: attempt.time, slot: slotName(t.slot), words: `trial boot, attempt ${attempt.n}` });
-    }
-    if (list?.resolved) {
-      const r = list.resolved;
-      const how = r.outcome === "confirmed" ? "trial held, confirmed" : r.outcome === "fell-back" ? "trial did not hold, fell back" : r.outcome;
-      out.push({ time: r.time, slot: slotName(r.slot), words: `${how}${r.by ? ` by ${r.by === "auto" ? "the board" : r.by}` : ""}${r.reason ? `: ${r.reason}` : ""}` });
-    }
-    return out;
-  });
+  const OUTCOME: Record<string, string> = {
+    "on-trial": "trial started, waiting for confirm",
+    confirmed: "trial confirmed as default",
+    "fell-back": "trial not confirmed, rolled back",
+    unknown: "booted",
+  };
+  const bootsRead = $derived(board?.slots?.state === "ok" ? board.slots : undefined);
+  const boots = $derived(
+    [...(bootsRead?.boots ?? [])].reverse().map((entry): Boot => {
+      const ms = Date.parse(entry.utc);
+      const time = Number.isNaN(ms) || ms < 946_684_800_000 ? "clock not set" : dayTime(ms, app.now);
+      const asked = entry.requested.startsWith("by:") ? `, restart asked by ${entry.requested.slice(3)}` : "";
+      const reset = entry.reset && entry.reset !== "none" && entry.reset !== "-" ? ` (reset: ${entry.reset})` : "";
+      return { time, slot: slotName(entry.slot), words: `${OUTCOME[entry.outcome] ?? entry.outcome}${asked}${reset}` };
+    }),
+  );
 
   // ----- dock ------------------------------------------------------------------------------
   type Tab = "logs" | "hardware" | "files" | "term";
@@ -212,11 +215,17 @@
     ["files", "Files"],
     ["term", "Terminal"],
   ];
+  /** `+0:04:12`: hours, minutes and seconds since the board started. */
+  const sinceBoot = (ms: number) => {
+    const s = Math.floor(ms / 1000);
+    return `+${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+  };
   const logs = $derived(
     (board?.logs ?? []).map((line) => {
       const level = /^\s*(warn|warning)\b/i.test(line.text) ? "warn" : /^\s*(err|error|fail)/i.test(line.text) ? "err" : "info";
-      // The board stamps a line with its own clock; a board whose clock is not set counts from its start.
-      const time = line.time_ms > 946_684_800_000 ? clock(line.time_ms) : `+${Math.round(line.time_ms / 1000)} s`;
+      // A line has a wall time once the board's clock is set; until then it counts from the board's start,
+      // and the pane says so once above the lines (never a 1970 or 2000 date).
+      const time = line.wall_ms !== null ? clock(line.wall_ms) : sinceBoot(line.boot_ms);
       // A line that starts with its level has it in the level column, once.
       return { time, level, text: line.text.replace(/^\s*(info|warn|warning|err|error)\s*:\s*/i, "") };
     }),
@@ -424,6 +433,11 @@
                     {/if}
                   </div>
                   <div class="acts">
+                    {#if slot.trial && slot.running}
+                      <!-- The person decides: keep this trial as the default, or restart into the fallback. -->
+                      <button class="btn sm pri" onclick={() => run("confirm", "board.slots.confirm", { slot: slot.id })}>Confirm</button>
+                      <button class="btn sm" onclick={() => run("rollback", "board.slots.rollback", { slot: slot.id })}>Roll back</button>
+                    {/if}
                     {#if slot.pinned}
                       <button disabled={!!busy} class="btn sm" onclick={() => run("unpin", "board.slots.unpin", { slot: slot.id })}>Unpin</button>
                     {:else}
@@ -460,7 +474,7 @@
               </div>
             {:else}
               <div class="tr dim" style="grid-template-columns:minmax(0,1fr);min-height:22px;font-size:11px">
-                <div class="faint">The board reports no trial boot yet.</div>
+                <div class="faint">{bootsRead?.boots_error ? `The boot history could not be read: ${bootsRead.boots_error}` : "The board reports no boots yet."}</div>
               </div>
             {/each}
           </div>
@@ -518,6 +532,9 @@
                 {#if online && (board?.logs_missed ?? 0) > 0}
                   <!-- Lines the board logged that never reached Atlas are said, not silently skipped. -->
                   <div class="ln" style="white-space:normal" data-logs-missed><span class="t">·</span><span class="lv-warn">warn</span><span>{board?.logs_missed} {board?.logs_missed === 1 ? "line was" : "lines were"} lost before Atlas read them.</span></div>
+                {/if}
+                {#if online && (board?.logs ?? []).some((line) => line.wall_ms === null)}
+                  <div class="faint" style="padding:2px 0 3px;font-size:11px" data-clock-unset>Board clock not set: times count from the board's start.</div>
                 {/if}
                 {#each online ? logs : [] as line, i (i)}
                   <div class="ln {i >= 10 ? 'more-s' : ''}"><span class="t">{line.time}</span><span class="lv-{line.level}">{line.level}</span><span>{line.text}</span></div>

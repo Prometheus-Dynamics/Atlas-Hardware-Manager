@@ -239,6 +239,9 @@ struct Shared {
     /// test lets it go. Holding is how a test makes "the install is still running" true for as
     /// long as it needs, whatever the machine's load.
     hold_installs: Arc<AtomicBool>,
+    /// Whether the board's clock is synced, as its `orion.time` says. On by default: a board on a
+    /// network takes its time. A test turns it off to show a board whose clock is not set.
+    clock_synced: Arc<AtomicBool>,
     /// How many runs have been stalled by the script (see [`Behaviour::Stall`]).
     stalled: Arc<AtomicUsize>,
     /// How many calls the node logic has been asked to start (every run request it received).
@@ -399,6 +402,7 @@ impl SimNode {
             restart: Arc::new(AtomicBool::new(false)),
             lemnos_down: Arc::new(AtomicBool::new(false)),
             hold_installs: Arc::new(AtomicBool::new(false)),
+            clock_synced: Arc::new(AtomicBool::new(true)),
             stalled: Arc::new(AtomicUsize::new(0)),
             calls: Arc::new(AtomicUsize::new(0)),
             ended: Arc::new(AtomicUsize::new(0)),
@@ -476,6 +480,11 @@ impl SimNode {
     /// is let go.
     pub fn hold_installs(&self, hold: bool) {
         self.shared.hold_installs.store(hold, Ordering::SeqCst);
+    }
+
+    /// Sets whether the board's clock is synced, as its `orion.time` says.
+    pub fn set_clock_synced(&self, synced: bool) {
+        self.shared.clock_synced.store(synced, Ordering::SeqCst);
     }
 
     /// How many calls this node has been asked to start, since it started. A test that must show
@@ -759,6 +768,9 @@ struct Node {
     // Kept alive for the session: dropping it closes the connection.
     _orion: Orion,
     logs: Publisher,
+    /// The board's `orion.time`, and what it last said (synced, and the wall-less-monotonic offset).
+    clock: Publisher,
+    clock_said: Option<(bool, i64)>,
     shared: Shared,
     board: Arc<Board>,
     /// Readings, on a node with Lemnos only.
@@ -809,6 +821,19 @@ impl Node {
                 max_payload: 256,
                 // A log is a stream of events, not a state: a late subscriber is not sent the last line.
                 on_subscribe: OnSubscribe::FromNow,
+            })
+            .map_err(|e| e.to_string())?;
+        // Orion's time sync publishes this on every board. The sim publishes the two fields that
+        // turn a sample time into a wall time, under Orion's names; a reader finds them by name.
+        // board: Orion 8d8c0a80 crates/comm/time/src/lib.rs:71-83 (`synced`, `monotonic_to_wall_ns`)
+        let clock = orion
+            .declare(&TopicDecl {
+                name: names::CLOCK,
+                fields: &fields![synced: Bool, monotonic_to_wall_ns: Int "ns"],
+                history: 4,
+                expiry_ms: 0,
+                max_payload: 8,
+                on_subscribe: OnSubscribe::Latest,
             })
             .map_err(|e| e.to_string())?;
 
@@ -888,6 +913,8 @@ impl Node {
             _orion: orion,
             readings,
             logs,
+            clock,
+            clock_said: None,
             shared,
             board,
             hello: hello_topics,
@@ -950,6 +977,27 @@ impl Node {
                 self.tick();
             }
         }
+    }
+
+    /// Publishes the board's clock state when it changed: its synced flag, and its wall clock less
+    /// the sample clock (`now`), moved by more than a millisecond, as Orion publishes it.
+    fn publish_clock(&mut self, now: SampleTime) {
+        let synced = self.shared.clock_synced.load(Ordering::SeqCst);
+        let wall = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| {
+                i64::try_from(since.as_nanos()).unwrap_or(i64::MAX)
+            });
+        let offset = wall.saturating_sub(i64::try_from(now.as_nanos()).unwrap_or(i64::MAX));
+        let unchanged = self
+            .clock_said
+            .is_some_and(|(was, at)| was == synced && (at - offset).abs() <= 1_000_000);
+        if unchanged {
+            return;
+        }
+        let _ = self.clock.publish(FieldId(0), now, &[u8::from(synced)]);
+        let _ = self.clock.publish(FieldId(1), now, &offset.to_le_bytes());
+        self.clock_said = Some((synced, offset));
     }
 
     fn now(&self) -> SampleTime {
@@ -1419,6 +1467,7 @@ impl Node {
             let _ = readings_topic.publish(FieldId(1), now, &readings.input_v.to_le_bytes());
             let _ = readings_topic.publish(FieldId(2), now, &readings.fan_rpm.to_le_bytes());
         }
+        self.publish_clock(now);
         for line in lines {
             let mut text = line;
             text.truncate(256);
@@ -1632,6 +1681,7 @@ fn apply(model: &mut Model, name: &str, args: &[u8], caller: &str) -> Result<Vec
             .map(|()| nothing),
         names::SLOTS_CONFIRM => model.slots.confirm(caller).map(|()| nothing),
         names::SLOTS_INFO => Ok(model.slots.info_json().into_bytes()),
+        names::SLOTS_BOOTS => Ok(model.slots.boots_text().into_bytes()),
         names::SLOTS_REMOVE => model.slots.remove(&slot_id(&found)?).map(|()| nothing),
         names::SLOTS_PIN => model
             .slots
@@ -1645,6 +1695,8 @@ fn apply(model: &mut Model, name: &str, args: &[u8], caller: &str) -> Result<Vec
             Ok(nothing)
         }
         names::REBOOT => {
+            // The next boot's entry says who asked (Lemnos: `requested` is `by:<caller>`).
+            model.slots.requested_by = Some(caller.to_string());
             model.slots.reboot();
             Ok(model.status_text().into_bytes())
         }

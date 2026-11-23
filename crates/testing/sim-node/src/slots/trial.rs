@@ -182,6 +182,7 @@ impl Slots {
         let reason = unmet.unwrap_or_else(|| "the trial was not confirmed by its deadline".into());
         if config.reboot_at_deadline {
             self.fall_back(&id, &reason, By::Auto);
+            self.record_boot();
         } else if let Some(trial) = self.trial.as_mut() {
             trial.record.reason = Some(reason);
         }
@@ -208,6 +209,7 @@ impl Slots {
             Some(_) => self.boot_trial(),
             None => self.active = self.default.clone(),
         }
+        self.record_boot();
     }
 
     /// Confirms the running slot, as the `confirm` action does. A trial the board is running is
@@ -380,6 +382,7 @@ impl Slots {
         }
         self.mark_good(&active);
         self.state = State::Confirmed;
+        self.resolve_boot(&active, "confirmed");
         self.event(format!("{active} confirmed"));
         if !trial.keep_old {
             self.housekeeping();
@@ -402,6 +405,7 @@ impl Slots {
         // A fall back is a restart into the default: the boot id changes.
         self.restarted();
         self.fail(id, reason);
+        self.resolve_boot(id, "fell-back");
         self.trial = None;
         self.active = self.default.clone();
         self.state = State::RolledBack;

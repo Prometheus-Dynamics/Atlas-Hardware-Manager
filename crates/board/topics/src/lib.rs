@@ -41,5 +41,5 @@ pub use device::{
     Availability, Contract, Control, Device, DeviceState, Freshness, Range, Reading, Vector,
 };
 pub use hardware::{Connection, DEVICE_GRACE, Hardware, Snapshot};
-pub use logs::{LOG_CAPACITY, LOG_TOPIC, LogLine};
+pub use logs::{BoardClock, CLOCK_TOPIC, LOG_CAPACITY, LOG_TOPIC, LogLine};
 pub use value::{ItemKind, ReadingKind, Reported, Scalar, UnitState};

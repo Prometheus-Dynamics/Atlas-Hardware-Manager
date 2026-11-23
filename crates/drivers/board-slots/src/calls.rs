@@ -7,6 +7,9 @@
 //!   the same value again: a repeat changes nothing, so they may be made again.
 //! - [`BoardSlots::start_trial`] restarts the board: it is NEVER retried here. A call that did not
 //!   come back is `Board(Unknown)`, and the caller checks the list before asking again.
+//! - [`BoardSlots::confirm`] confirms what runs: a repeat finds nothing more to confirm, so it may be
+//!   made again. [`BoardSlots::boots`] changes nothing.
+//! - [`BoardSlots::roll_back`] restarts the board: NEVER retried here, as a trial is not.
 //! - [`BoardSlots::remove`] is never retried here either: a removal that was sent and not
 //!   answered may have happened. The caller checks the list.
 
@@ -32,6 +35,10 @@ pub const TRIAL: &str = actions::SLOTS_TRIAL;
 pub const REMOVE: &str = actions::SLOTS_REMOVE;
 pub const PIN: &str = actions::SLOTS_PIN;
 pub const SET_KEEP: &str = actions::SLOTS_SET_KEEP;
+pub const CONFIRM: &str = actions::SLOTS_CONFIRM;
+pub const BOOTS: &str = actions::SLOTS_BOOTS;
+/// The board's restart (Lemnos `system.reboot/1`), which a roll back is.
+pub const REBOOT: &str = actions::REBOOT_REBOOT;
 
 /// One short action the board names, with its argument kinds. Not reported as long, so it runs
 /// as a call, not a job.
@@ -205,6 +212,55 @@ impl BoardSlots {
             )
             .await?;
         Ok(())
+    }
+
+    /// Confirms the trial the board runs, as the board's own health check would: it becomes the
+    /// default (Lemnos `system.slots/1` `confirm`). With no trial running, the board records what it
+    /// runs as good, or a trial it is not running as failed; its words come back on a refusal.
+    ///
+    /// # Errors
+    ///
+    /// [`SlotError::NoSlots`] or [`SlotError::Board`].
+    pub async fn confirm(&self) -> Result<(), SlotError> {
+        self.require_offered()?;
+        self.actions.run(&short(CONFIRM, &[]), &[]).await?;
+        Ok(())
+    }
+
+    /// Rolls back the trial the board runs: the board is restarted, and a trial that was not
+    /// confirmed boots the default again (Lemnos `trial`: "Not confirmed, the next restart boots the
+    /// default again"). The default is not changed: while a trial runs it is still the slot before.
+    /// Refused here when no trial is running. NOT retried (see the module docs).
+    ///
+    /// # Errors
+    ///
+    /// [`SlotError::NoTrial`] (nothing sent), [`SlotError::NoSlots`], [`SlotError::Board`].
+    pub async fn roll_back(&self) -> Result<(), SlotError> {
+        self.require_offered()?;
+        let list = self.list().await?;
+        if list.trial_slot.is_empty() || list.trial_slot != list.running {
+            return Err(SlotError::NoTrial);
+        }
+        self.actions.run(&short(REBOOT, &[]), &[]).await?;
+        Ok(())
+    }
+
+    /// The board's boot history, oldest first, read with Lemnos's own reader
+    /// (`lemnos_slot_store::boots::parse`): one entry per boot, `n utc slot outcome reset requested
+    /// boot`. A line that is not an entry is skipped, as Lemnos skips it.
+    ///
+    /// # Errors
+    ///
+    /// [`SlotError::NoSlots`] or [`SlotError::Board`].
+    pub async fn boots(&self) -> Result<Vec<lemnos_slot_store::boots::Entry>, SlotError> {
+        self.require_offered()?;
+        let done = self.actions.run(&short(BOOTS, &[]), &[]).await?;
+        let text = String::from_utf8(done.output).map_err(|_| {
+            SlotError::Board(ActionError::Failed(
+                "the board's boot history is not text".into(),
+            ))
+        })?;
+        Ok(lemnos_slot_store::boots::parse(&text))
     }
 
     /// Removes `id`. Refused here, before the board is asked, when it is running, default, on

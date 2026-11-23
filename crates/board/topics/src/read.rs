@@ -36,7 +36,7 @@ use crate::device::{
     LIVE_FIELD, RESOURCE_KIND, RESOURCE_PREFIX, RawDevice, RawField, RawTopic, TopicLive,
     generation_of,
 };
-use crate::logs::{LOG_CAPACITY, LOG_TOPIC};
+use crate::logs::{BoardClock, CLOCK_TOPIC, LOG_CAPACITY, LOG_TOPIC};
 use crate::value::{Scalar, decode};
 
 /// The refresh in progress for a hardware reader: its answers are kept here, not on the
@@ -68,6 +68,8 @@ pub(crate) struct Read {
     /// Whether a topic subscribed less than [`FIRST_SAMPLE_WAIT`] ago has no sample yet: its first
     /// one is on its way, and the caller reads again soon instead of a whole read interval later.
     pub first_samples_due: bool,
+    /// How the board's clock stands, for the lines' wall times.
+    pub clock: BoardClock,
 }
 
 /// The subscriptions, identity and descriptions one session holds.
@@ -82,6 +84,9 @@ struct Live {
     /// Each topic's subscriber, with when it was subscribed.
     topics: BTreeMap<String, (Subscriber, Instant)>,
     logs: Option<Subscriber>,
+    /// The board's `orion.time`, for its clock (see [`BoardClock`]). A board that does not
+    /// publish it is waited for, as Orion's subscribe does.
+    clock: Option<Subscriber>,
     /// The descriptions asked for on this connection, by device resource name. Only a complete description
     /// or a device that is off is kept here; a refusal of a device that is on is in `retry`.
     asked: BTreeMap<String, Asked>,
@@ -245,12 +250,20 @@ impl Live {
             Some(subscriber) => read_logs(subscriber),
             None => (Vec::new(), 0),
         };
+        if self.clock.is_none() {
+            self.clock = Some(orion.subscribe(CLOCK_TOPIC)?);
+        }
+        let clock = self
+            .clock
+            .as_mut()
+            .map_or_else(BoardClock::default, read_clock);
         Ok(Ok(Read {
             identity,
             devices,
             logs,
             logs_missed,
             first_samples_due,
+            clock,
         }))
     }
 
@@ -453,6 +466,41 @@ fn has_sample(topic: &RawTopic) -> bool {
     topic.live != TopicLive::Waiting
         && !not_live
         && topic.fields.iter().any(|field| field.value.is_some())
+}
+
+/// The board's clock as its `orion.time` last said: the newest `synced` and
+/// `monotonic_to_wall_ns`, found by their declared names. The offset is read as the integer it
+/// is, not through a float, so it keeps its nanoseconds.
+fn read_clock(subscriber: &mut Subscriber) -> BoardClock {
+    let declared: Vec<(String, FieldType)> = subscriber.with_declaration(|declaration| {
+        declaration
+            .and_then(|bytes| Declare::decode(bytes).ok())
+            .map(|declare| {
+                declare
+                    .fields
+                    .iter()
+                    .flatten()
+                    .map(|field| (field.name.to_owned(), field.ty))
+                    .collect()
+            })
+            .unwrap_or_default()
+    });
+    let mut clock = BoardClock::default();
+    for (index, (name, ty)) in declared.into_iter().enumerate() {
+        let Some(sample) = subscriber.latest(FieldId(index as u16)) else {
+            continue;
+        };
+        match (name.as_str(), ty) {
+            ("synced", FieldType::Bool) => {
+                clock.synced = sample.payload.first().map(|byte| *byte != 0)
+            }
+            ("monotonic_to_wall_ns", FieldType::Int) => {
+                clock.monotonic_to_wall_ns = sample.payload.try_into().ok().map(i64::from_le_bytes);
+            }
+            _ => {}
+        }
+    }
+    clock
 }
 
 /// The log lines the subscriber has not returned yet, at most one ring's worth per read.

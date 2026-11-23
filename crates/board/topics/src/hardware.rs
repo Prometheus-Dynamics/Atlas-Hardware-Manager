@@ -20,7 +20,7 @@ use atlas_types::{Identity, LinkId};
 
 use crate::describe::Refresh;
 use crate::device::{Availability, Device, Freshness, RawDevice, describe};
-use crate::logs::{LogLine, LogRing};
+use crate::logs::{BoardClock, LogLine, LogRing};
 use crate::read::{self, Read, RefreshCell};
 use crate::value::Reported;
 
@@ -63,6 +63,9 @@ pub struct Snapshot {
     /// first one is on its way, so the caller reads again soon rather than a whole interval later
     /// (the "no readings" of a board just opened). False when the read was not made.
     pub first_samples_due: bool,
+    /// How the board's clock stands, as its last read said: what turns a line's time into a
+    /// wall time ([`BoardClock::wall_ns`]).
+    pub clock: BoardClock,
 }
 
 /// The node's hardware, read over its session. One per node: the session keeps the node's
@@ -106,6 +109,7 @@ struct State {
     logs: LogRing,
     logs_missed: u64,
     first_samples_due: bool,
+    clock: BoardClock,
 }
 
 impl Hardware {
@@ -146,6 +150,7 @@ impl Hardware {
                 logs: LogRing::default(),
                 logs_missed: 0,
                 first_samples_due: false,
+                clock: BoardClock::default(),
             }),
         }
     }
@@ -264,6 +269,7 @@ impl State {
         self.identity = Some(read.identity);
         self.logs_missed = self.logs_missed.saturating_add(read.logs_missed);
         self.first_samples_due = read.first_samples_due;
+        self.clock = read.clock;
         self.absorb_logs(read.logs);
         self.observe_devices(read.devices, now, grace);
     }
@@ -335,6 +341,7 @@ impl State {
             logs: self.logs.iter().cloned().collect(),
             logs_missed: self.logs_missed,
             first_samples_due: self.first_samples_due,
+            clock: self.clock,
         }
     }
 }
@@ -372,6 +379,7 @@ mod tests {
             logs: LogRing::default(),
             logs_missed: 0,
             first_samples_due: false,
+            clock: BoardClock::default(),
         }
     }
 

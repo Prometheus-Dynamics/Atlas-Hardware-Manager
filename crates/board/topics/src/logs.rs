@@ -19,6 +19,38 @@ pub struct LogLine {
     pub text: String,
 }
 
+/// The topic Orion's time sync publishes a board's clock state on.
+// LOCK: Orion 8d8c0a80 crates/comm/time/src/lib.rs:55 (`TIME_TOPIC`) and :71-83 (its fields).
+pub const CLOCK_TOPIC: &str = "orion.time";
+
+/// How a board's clock stands, as its `orion.time` last said. A line's time is the board's
+/// monotonic clock (Orion's `SampleTime`): it counts from the board's start and is never stepped.
+/// `orion.time` gives what turns it into a wall time.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BoardClock {
+    /// Whether the board's time sync holds its wall clock synchronized. `None` until the board
+    /// says (a board that publishes no `orion.time`, or none yet).
+    pub synced: Option<bool>,
+    /// The board's wall clock less its monotonic one, in nanoseconds: added to a line's time, it
+    /// gives the line's wall time.
+    pub monotonic_to_wall_ns: Option<i64>,
+}
+
+impl BoardClock {
+    /// The wall time of a line's `time`, in nanoseconds since 1970: `None` while the board's clock
+    /// is not known to be set. A board with no clock battery starts at a guess (1970, or the date
+    /// its image was built), and a time on that guess is not shown as a date.
+    #[must_use]
+    pub fn wall_ns(&self, time: u64) -> Option<i64> {
+        if self.synced != Some(true) {
+            return None;
+        }
+        i64::try_from(time)
+            .ok()?
+            .checked_add(self.monotonic_to_wall_ns?)
+    }
+}
+
 /// The newest [`LOG_CAPACITY`] lines. Pushing past the capacity drops the oldest line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LogRing {
@@ -62,6 +94,22 @@ impl LogRing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_has_a_wall_time_only_once_the_board_says_its_clock_is_synced() {
+        let offset = 1_795_420_800_000_000_000_i64;
+        let mut clock = BoardClock {
+            synced: None,
+            monotonic_to_wall_ns: Some(offset),
+        };
+        assert_eq!(clock.wall_ns(5_000_000_000), None);
+        clock.synced = Some(false);
+        assert_eq!(clock.wall_ns(5_000_000_000), None);
+        clock.synced = Some(true);
+        assert_eq!(clock.wall_ns(5_000_000_000), Some(offset + 5_000_000_000));
+        clock.monotonic_to_wall_ns = None;
+        assert_eq!(clock.wall_ns(5_000_000_000), None);
+    }
 
     fn line(time: u64) -> LogLine {
         LogLine {

@@ -238,6 +238,7 @@ async fn the_catalog_is_what_the_devices_describe_and_marks_the_rest_not_reporte
             "system.slots.set_keep",
             "system.slots.accept",
             "system.slots.install_file",
+            "system.slots.boots",
             "system.slots.info",
         ],
         "every method of the restart and slot devices, in the resource list's order, and nothing a board does not publish"

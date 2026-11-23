@@ -72,8 +72,20 @@ export type SlotList = {
   resolved: { slot: string; outcome: string; by: string; caller: string; reason: string; time: string } | null;
 };
 
+/** One line of the board's boot history (Lemnos `system.slots.boots`), oldest first as the board keeps it. */
+export type BootEntry = {
+  n: number;
+  /** `YYYY-MM-DDTHH:MM:SSZ` by the board's clock; a year before 2000 means its clock was not set. */
+  utc: string;
+  slot: string;
+  outcome: "on-trial" | "confirmed" | "fell-back" | "unknown" | string;
+  reset: string;
+  /** `by:<caller>` when someone asked for the restart, `-` otherwise. */
+  requested: string;
+};
+
 export type Slots =
-  | { state: "ok"; list: SlotList }
+  | { state: "ok"; list: SlotList; boots?: BootEntry[]; boots_error?: string }
   | { state: "none" }
   | { state: "not-reported" }
   | { state: "error"; error: string };
@@ -99,7 +111,8 @@ export type BoardView = {
   busy?: { for_s: number; bound_s: number };
   connection?: { live: true } | { live: false; reason: string; stale_ms: number };
   hardware?: BoardDevice[];
-  logs?: { time_ms: number; text: string }[];
+  /** A line's wall time when the board's clock is set (`wall_ms`), and always its time since the board started. */
+  logs?: { wall_ms: number | null; boot_ms: number; text: string }[];
   logs_missed?: number;
   actions?: BoardAction[] | null;
   actions_error?: string;

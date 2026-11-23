@@ -79,6 +79,12 @@ pub const SURFACE: &[Method] = &[
     },
     Method {
         contract: "system.slots/1",
+        lemnos: "boots",
+        action: SLOTS_BOOTS,
+        long_job: false,
+    },
+    Method {
+        contract: "system.slots/1",
         lemnos: "info",
         action: SLOTS_INFO,
         long_job: false,
@@ -92,7 +98,7 @@ pub const SURFACE: &[Method] = &[
 ];
 
 /// Topics the simulated node publishes.
-pub const TOPICS: &[&str] = &[READINGS, HARDWARE, LOGS];
+pub const TOPICS: &[&str] = &[READINGS, HARDWARE, LOGS, CLOCK];
 
 // The hello facts, as Lemnos P1c defines them (Lemnos docs/identity.md, the bridge's `hello.*`
 // topics). One text field named `value`, history 2, at most 256 bytes, UTF-8, no trailing newline.
@@ -154,6 +160,9 @@ pub const SLOTS_REMOVE: &str = "system.slots.remove";
 pub const SLOTS_PIN: &str = "system.slots.pin";
 // board: Lemnos b5201d60 contracts/system-slots/src/lib.rs:125 (set_keep)
 pub const SLOTS_SET_KEEP: &str = "system.slots.set_keep";
+/// `boots`: the boot history, one line per boot (`n utc slot outcome reset requested boot`), oldest first.
+// board: Lemnos b5201d60 contracts/system-slots/src/lib.rs:143 (boots)
+pub const SLOTS_BOOTS: &str = "system.slots.boots";
 /// `info` (Lemnos I5k): a JSON text reply with `last_attempt`, whose `boot` is the board's boot id.
 // board: Lemnos b5201d60 contracts/system-slots/src/lib.rs:155 (info)
 pub const SLOTS_INFO: &str = "system.slots.info";
@@ -199,6 +208,9 @@ pub const READINGS: &str = "readings";
 pub const HARDWARE: &str = "hardware";
 /// Log lines as they are written.
 pub const LOGS: &str = "logs";
+/// The board's clock state, as Orion's time sync publishes it.
+// board: Orion 8d8c0a80 crates/comm/time/src/lib.rs:55 (`TIME_TOPIC`)
+pub const CLOCK: &str = "orion.time";
 
 #[cfg(test)]
 mod tests {
