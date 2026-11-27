@@ -37,6 +37,11 @@
   let requireSha256Sums = $state(true);
   let fleetVerify = $state<EspFleetVerifyResult | null>(null);
 
+  let captureDir = $state("");
+  let captureSecs = $state("10");
+  let minDurationSecs = $state("5");
+  let maxGapMs = $state("6000");
+
   const espState = $derived(topic<EspTopic>("esp"));
   const invUsbSerial = $derived(inventory().devices.filter(isUsbSerialMcu));
 
@@ -82,6 +87,10 @@
   const telemetry = $derived(selectedWatch?.telemetry ?? null);
   const watchLines = $derived(selectedWatch ? [...selectedWatch.lines].reverse() : []);
   const fleetStatus = $derived(espState?.fleet ?? null);
+  const captureStatus = $derived(espState?.capture ?? null);
+  const soakGate = $derived(espState?.soak_gate ?? null);
+  const soakPassedBoards = $derived(soakGate ? soakGate.boards.filter((b) => b.pass).length : 0);
+  const effectiveCaptureDir = $derived(captureDir.trim() || captureStatus?.out_dir || "");
 
   async function refresh() {
     if (loading) return;
@@ -180,6 +189,45 @@
     await runCall("esp.fleet_flash", args, "Fleet flash queued under DeviceClaim");
   }
 
+  async function runFleetCapture() {
+    const secs = Number.parseInt(captureSecs.trim(), 10);
+    const args: Record<string, unknown> = {
+      timeout_secs: Number.isFinite(secs) && secs > 0 ? secs : 10,
+      reattach: true,
+    };
+    if (captureDir.trim()) args.out_dir = captureDir.trim();
+    if (bindingsPath.trim()) args.bindings_file = bindingsPath.trim();
+    const res = (await runCall(
+      "esp.fleet_capture",
+      args,
+      "Fleet capture queued under DeviceClaim",
+    )) as { out_dir?: string } | undefined;
+    if (res?.out_dir && !captureDir.trim()) {
+      captureDir = res.out_dir;
+    }
+  }
+
+  async function runSoakGate() {
+    const dir = effectiveCaptureDir;
+    if (!dir) return;
+    const args: Record<string, unknown> = { capture_dir: dir };
+    const minS = Number.parseInt(minDurationSecs.trim(), 10);
+    if (Number.isFinite(minS) && minS >= 0) args.min_duration_secs = minS;
+    const gap = Number.parseInt(maxGapMs.trim(), 10);
+    if (Number.isFinite(gap) && gap > 0) args.max_gap_ms = gap;
+    const res = (await runCall("esp.soak_gate", args, "Soak gate evaluated")) as
+      | { ok?: boolean; report?: { board_count: number; pass: boolean } }
+      | undefined;
+    if (res?.report) {
+      feedback = {
+        tone: res.report.pass ? "ok" : "err",
+        text: res.report.pass
+          ? `Soak gate PASS (${res.report.board_count} board(s))`
+          : `Soak gate FAIL (${res.report.board_count} board(s))`,
+      };
+    }
+  }
+
   const fmtNum = (value: number | undefined, unit = "") =>
     value === undefined ? "·" : `${value.toFixed(2)}${unit}`;
 </script>
@@ -195,6 +243,12 @@
       <span class="chip {health.espflash_ok ? 'ok' : 'warn'}" data-esp-health>
         <span class="dot {health.espflash_ok ? 'ok' : 'warn'}"></span>
         {health.espflash_ok ? (health.espflash_version ?? "espflash ok") : "espflash missing"}
+      </span>
+    {/if}
+    {#if soakGate}
+      <span class="chip {soakGate.pass ? 'ok' : 'err'}" data-esp-soak-pill={soakGate.pass ? "pass" : "fail"}>
+        <span class="dot {soakGate.pass ? 'ok' : 'err'}"></span>
+        Soak {soakGate.pass ? "PASS" : "FAIL"} · {soakPassedBoards}/{soakGate.board_count}
       </span>
     {/if}
   {/snippet}
@@ -391,20 +445,73 @@
 
     <section class="panel" data-panel="esp-telemetry">
       <div class="ph">
-        <h2>Live performance scorecard</h2>
+        <h2>Live performance scorecard &amp; soak gate</h2>
         <span class="grow"></span>
+        {#if soakGate}
+          <span class="chip {soakGate.pass ? 'ok' : 'err'}">
+            {soakGate.pass ? "PASS" : "FAIL"} · {count(soakGate.total_lines, "line")}
+          </span>
+        {/if}
         <span class="kicker">FPS · AVG / P50 / P90 / P99 / MAX (ms)</span>
       </div>
-      <div class="pb" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center" data-esp-scorecard>
-        <span class="chip {telemetry ? 'ok' : 'neu'}">FPS {fmtNum(telemetry?.fps_avg)}</span>
-        <span class="chip neu">Latest {fmtNum(telemetry?.fps_latest)}</span>
-        <span class="chip neu">AVG {fmtNum(telemetry?.avg_ms, "ms")}</span>
-        <span class="chip neu">P50 {fmtNum(telemetry?.p50_ms, "ms")}</span>
-        <span class="chip neu">P90 {fmtNum(telemetry?.p90_ms, "ms")}</span>
-        <span class="chip neu">P99 {fmtNum(telemetry?.p99_ms, "ms")}</span>
-        <span class="chip neu">MAX {fmtNum(telemetry?.max_ms, "ms")}</span>
-        {#if telemetry}
-          <span class="faint" style="font-size:11px">{count(telemetry.samples, "sample")}</span>
+      <div class="pb" style="display:flex;flex-direction:column;gap:8px">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center" data-esp-scorecard>
+          <span class="chip {telemetry ? 'ok' : 'neu'}">FPS {fmtNum(telemetry?.fps_avg)}</span>
+          <span class="chip neu">Latest {fmtNum(telemetry?.fps_latest)}</span>
+          <span class="chip neu">AVG {fmtNum(telemetry?.avg_ms, "ms")}</span>
+          <span class="chip neu">P50 {fmtNum(telemetry?.p50_ms, "ms")}</span>
+          <span class="chip neu">P90 {fmtNum(telemetry?.p90_ms, "ms")}</span>
+          <span class="chip neu">P99 {fmtNum(telemetry?.p99_ms, "ms")}</span>
+          <span class="chip neu">MAX {fmtNum(telemetry?.max_ms, "ms")}</span>
+          {#if telemetry}
+            <span class="faint" style="font-size:11px">{count(telemetry.samples, "sample")}</span>
+          {/if}
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center" data-esp-soak-controls>
+          <input
+            class="inp"
+            style="flex:1;min-width:160px"
+            type="text"
+            bind:value={captureDir}
+            placeholder="Capture dir (optional for fleet capture)"
+            data-esp-capture-dir
+          />
+          <input class="inp" style="width:68px" type="text" bind:value={captureSecs} placeholder="secs" title="Capture timeout (s)" />
+          <input class="inp" style="width:68px" type="text" bind:value={minDurationSecs} placeholder="min s" title="Soak min duration (s)" />
+          <input class="inp" style="width:82px" type="text" bind:value={maxGapMs} placeholder="gap ms" title="Soak max gap (ms)" />
+          <button class="btn sm" disabled={busy || deviceEntries.length === 0} onclick={runFleetCapture}>Capture fleet</button>
+          <button class="btn sm pri" disabled={busy || !effectiveCaptureDir} onclick={runSoakGate}>Soak gate</button>
+        </div>
+        {#if captureStatus}
+          <div class="note {captureStatus.status === 'failed' ? 'err' : ''}" data-esp-capture-status={captureStatus.status}>
+            Capture job #{captureStatus.job}: <b>{captureStatus.status}</b>
+            {#if captureStatus.summary}
+              · {captureStatus.summary.boards.length} board(s), {captureStatus.summary.total_lines} lines → <span class="mono">{captureStatus.out_dir}</span>
+            {:else if captureStatus.error}
+              · {captureStatus.error}
+            {:else}
+              · <span class="mono">{captureStatus.out_dir}</span>
+            {/if}
+          </div>
+        {/if}
+        {#if soakGate}
+          <div style="display:flex;flex-direction:column;gap:4px;font-size:11px" data-esp-soak-boards>
+            {#each soakGate.boards as board (board.serial + board.port)}
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                <span class="chip {board.pass ? 'ok' : 'err'}">{board.pass ? "PASS" : "FAIL"}</span>
+                <b class="mono">{board.serial}</b>
+                <span class="faint">{board.duration_ms}ms · gap {board.max_gap_ms}ms</span>
+                {#if board.telemetry}
+                  <span class="mono">
+                    FPS {fmtNum(board.telemetry.fps_avg)} · AVG {fmtNum(board.telemetry.avg_ms, "ms")} · P50 {fmtNum(board.telemetry.p50_ms, "ms")} · P90 {fmtNum(board.telemetry.p90_ms, "ms")} · P99 {fmtNum(board.telemetry.p99_ms, "ms")} · MAX {fmtNum(board.telemetry.max_ms, "ms")}
+                  </span>
+                {/if}
+                {#if board.failures && board.failures.length > 0}
+                  <span class="chip err">{board.failures[0]}</span>
+                {/if}
+              </div>
+            {/each}
+          </div>
         {/if}
       </div>
     </section>

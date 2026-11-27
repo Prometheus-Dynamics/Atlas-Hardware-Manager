@@ -152,9 +152,65 @@ export type EspFleetStatus = {
   updated_ms: number;
 };
 
+export type EspFleetCaptureBoardSummary = {
+  serial: string;
+  bound_image: string | null;
+  port: string;
+  path: string;
+  lines: number;
+  reconnects: number;
+  duration_ms: number;
+  ok: boolean;
+  error: string | null;
+};
+
+export type EspFleetCaptureSummary = {
+  out_dir: string;
+  boards: EspFleetCaptureBoardSummary[];
+  total_lines: number;
+  total_reconnects: number;
+  ok: boolean;
+};
+
+export type EspCaptureStatus = {
+  op: string;
+  job: number;
+  status: string;
+  devices: string[];
+  out_dir: string;
+  summary?: EspFleetCaptureSummary;
+  error?: string;
+  updated_ms: number;
+};
+
+export type EspSoakBoardVerdict = {
+  serial: string;
+  port: string;
+  path: string;
+  lines: number;
+  reconnects: number;
+  duration_ms: number;
+  observed_span_ms: number;
+  max_gap_ms: number;
+  pass: boolean;
+  telemetry?: EspTelemetrySummary | null;
+  failures?: string[];
+};
+
+export type EspSoakGateReport = {
+  capture_dir: string;
+  board_count: number;
+  total_lines: number;
+  pass: boolean;
+  summary_failures?: string[];
+  boards: EspSoakBoardVerdict[];
+};
+
 export type EspTopic = {
   devices: Record<string, EspDeviceView>;
   fleet: EspFleetStatus | null;
+  capture: EspCaptureStatus | null;
+  soak_gate: EspSoakGateReport | null;
 };
 
 export type EspFleetPlanEntry = {
