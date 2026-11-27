@@ -271,6 +271,104 @@ export type EspProofBundleStatus = {
   updated_ms: number;
 };
 
+export type EspProofBundleListEntry = {
+  name: string;
+  path: string;
+  modified_ms: number;
+  verified: boolean;
+  pass: boolean;
+  device_count: number;
+  total_lines: number;
+  total_resets: number;
+  file_count: number;
+  aggregate_fps?: number;
+  manifest_sha256?: string;
+  error?: string;
+};
+
+export type EspProofBundleListReport = {
+  format: string;
+  version: number;
+  dir: string;
+  count: number;
+  verified_pass_count: number;
+  bundles: EspProofBundleListEntry[];
+};
+
+export type EspProofListResult = {
+  ok: boolean;
+  dir: string;
+  list: EspProofBundleListReport;
+};
+
+export type EspProofVerifyResult = {
+  ok: boolean;
+  bundle_dir: string;
+  verified: boolean;
+  summary: EspProofBundleSummary;
+};
+
+export type EspFloatDelta = {
+  baseline?: number;
+  candidate?: number;
+  delta?: number;
+  delta_pct?: number;
+};
+
+export type EspIntDelta = {
+  baseline?: number;
+  candidate?: number;
+  delta?: number;
+};
+
+export type EspProofDiffRow = {
+  serial: string;
+  bound_image?: string | null;
+  baseline_port?: string | null;
+  candidate_port?: string | null;
+  status: string;
+  pass: boolean;
+  fps: EspFloatDelta;
+  avg_ms: EspFloatDelta;
+  p50_ms: EspFloatDelta;
+  p90_ms: EspFloatDelta;
+  p99_ms: EspFloatDelta;
+  max_ms: EspFloatDelta;
+  tags: EspIntDelta;
+  heap_bytes: EspIntDelta;
+  regressions?: string[];
+};
+
+export type EspProofDiffReport = {
+  format: string;
+  version: number;
+  pass: boolean;
+  baseline_dir: string;
+  candidate_dir: string;
+  baseline_verified: boolean;
+  candidate_verified: boolean;
+  baseline_pass: boolean;
+  candidate_pass: boolean;
+  baseline_resets: number;
+  candidate_resets: number;
+  baseline_manifest_sha256?: string;
+  candidate_manifest_sha256?: string;
+  max_fps_drop_pct?: number;
+  max_p99_growth_pct?: number;
+  matched_count: number;
+  baseline_only_count: number;
+  candidate_only_count: number;
+  regressions?: string[];
+  rows: EspProofDiffRow[];
+};
+
+export type EspProofDiffResult = {
+  ok: boolean;
+  format: string;
+  diff: EspProofDiffReport;
+  rendered: string;
+};
+
 export type EspTopic = {
   devices: Record<string, EspDeviceView>;
   fleet: EspFleetStatus | null;

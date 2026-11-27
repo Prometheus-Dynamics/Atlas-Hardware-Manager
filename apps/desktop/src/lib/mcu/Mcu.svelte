@@ -19,9 +19,16 @@
     type EspBenchTableReport,
     type EspBenchTableResult,
     type EspFleetVerifyResult,
+    type EspFloatDelta,
     type EspHealthReport,
+    type EspIntDelta,
     type EspPort,
+    type EspProofBundleListEntry,
     type EspProofBundleSummary,
+    type EspProofDiffReport,
+    type EspProofDiffResult,
+    type EspProofListResult,
+    type EspProofVerifyResult,
     type EspTopic,
     type EspWatchSnapshot,
   } from "./types";
@@ -48,6 +55,14 @@
   let minFps = $state("");
   let proofOutDir = $state("");
   let benchTable = $state<EspBenchTableReport | null>(null);
+
+  let proofBundles = $state<EspProofBundleListEntry[]>([]);
+  let baselineBundle = $state("");
+  let candidateBundle = $state("");
+  let maxFpsDropPct = $state("5");
+  let maxP99GrowthPct = $state("10");
+  let proofVerifyResult = $state<EspProofVerifyResult | null>(null);
+  let proofDiffResult = $state<EspProofDiffReport | null>(null);
 
   const espState = $derived(topic<EspTopic>("esp"));
   const invUsbSerial = $derived(inventory().devices.filter(isUsbSerialMcu));
@@ -100,6 +115,31 @@
   const soakPassedBoards = $derived(soakGate ? soakGate.boards.filter((b) => b.pass).length : 0);
   const effectiveCaptureDir = $derived(captureDir.trim() || captureStatus?.out_dir || "");
 
+  const allDiffRegressions = $derived.by(() => {
+    if (!proofDiffResult) return [];
+    const list: string[] = [...(proofDiffResult.regressions ?? [])];
+    for (const row of proofDiffResult.rows) {
+      if (row.regressions) list.push(...row.regressions);
+    }
+    return list;
+  });
+
+  async function loadProofHistory() {
+    try {
+      const res = await call<EspProofListResult>("esp.proof_list", {});
+      proofBundles = res.list.bundles;
+      const paths = new Set(proofBundles.map((b) => b.path));
+      if (!candidateBundle || !paths.has(candidateBundle)) {
+        candidateBundle = proofBundles[0]?.path ?? "";
+      }
+      if (!baselineBundle || !paths.has(baselineBundle)) {
+        baselineBundle = proofBundles[1]?.path ?? proofBundles[0]?.path ?? "";
+      }
+    } catch {
+      // Proof history directory is optional until the first bundle is exported.
+    }
+  }
+
   async function refresh() {
     if (loading) return;
     loading = true;
@@ -110,6 +150,7 @@
       ]);
       ports = pRes.ports;
       health = hRes;
+      await loadProofHistory();
     } catch (error) {
       feedback = { tone: "err", text: error instanceof Error ? error.message : String(error) };
     } finally {
@@ -275,6 +316,52 @@
           ? `Proof bundle PASS (${res.summary.files.length} files verified)`
           : `Proof bundle FAIL (${res.summary.failures?.[0] ?? "gate failed"})`,
       };
+      await loadProofHistory();
+    }
+  }
+
+  async function runProofVerify() {
+    if (!candidateBundle) return;
+    proofVerifyResult = null;
+    const res = (await runCall(
+      "esp.proof_verify",
+      { bundle_dir: candidateBundle },
+      "Proof bundle SHA-256 verified",
+    )) as EspProofVerifyResult | undefined;
+    if (res?.summary) {
+      proofVerifyResult = res;
+      feedback = {
+        tone: res.summary.pass ? "ok" : "err",
+        text: res.summary.pass
+          ? `Verified PASS (${res.summary.files.length} files SHA-256 ok)`
+          : `Verified FAIL (${res.summary.failures?.[0] ?? "soak/gate failed"})`,
+      };
+    }
+  }
+
+  async function runProofDiff() {
+    if (!baselineBundle || !candidateBundle) return;
+    const args: Record<string, unknown> = {
+      baseline: baselineBundle,
+      candidate: candidateBundle,
+      format: "md",
+    };
+    const fpsDrop = Number.parseFloat(maxFpsDropPct.trim());
+    if (Number.isFinite(fpsDrop) && fpsDrop >= 0) args.max_fps_drop_pct = fpsDrop;
+    const p99Growth = Number.parseFloat(maxP99GrowthPct.trim());
+    if (Number.isFinite(p99Growth) && p99Growth >= 0) args.max_p99_growth_pct = p99Growth;
+
+    const res = (await runCall("esp.proof_diff", args, "Proof diff computed")) as
+      | EspProofDiffResult
+      | undefined;
+    if (res?.diff) {
+      proofDiffResult = res.diff;
+      feedback = {
+        tone: res.diff.pass ? "ok" : "err",
+        text: res.diff.pass
+          ? `Proof diff PASS (${res.diff.matched_count} matched)`
+          : `Proof diff REGRESSION (${res.diff.matched_count} matched)`,
+      };
     }
   }
 
@@ -286,6 +373,55 @@
     if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
     if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)}KB`;
     return `${bytes}B`;
+  };
+
+  const fmtFloatDelta = (d: EspFloatDelta) => {
+    if (d.baseline !== undefined && d.candidate !== undefined) {
+      if (d.delta_pct !== undefined) {
+        const sign = d.delta_pct >= 0 ? "+" : "";
+        return `${d.candidate.toFixed(1)} (${sign}${d.delta_pct.toFixed(1)}%)`;
+      }
+      const delta = d.delta ?? d.candidate - d.baseline;
+      const sign = delta >= 0 ? "+" : "";
+      return `${d.candidate.toFixed(1)} (${sign}${delta.toFixed(1)})`;
+    }
+    if (d.candidate !== undefined) return `${d.candidate.toFixed(1)}`;
+    if (d.baseline !== undefined) return `${d.baseline.toFixed(1)}→·`;
+    return "·";
+  };
+
+  const fmtFloatDeltaTitle = (d: EspFloatDelta, unit = "") => {
+    const b = d.baseline !== undefined ? `${d.baseline.toFixed(2)}${unit}` : "·";
+    const c = d.candidate !== undefined ? `${d.candidate.toFixed(2)}${unit}` : "·";
+    return `Baseline ${b} → Candidate ${c}`;
+  };
+
+  const fmtIntDelta = (d: EspIntDelta) => {
+    if (d.baseline !== undefined && d.candidate !== undefined) {
+      const delta = d.delta ?? d.candidate - d.baseline;
+      const sign = delta >= 0 ? "+" : "";
+      return `${d.candidate} (${sign}${delta})`;
+    }
+    if (d.candidate !== undefined) return `${d.candidate}`;
+    if (d.baseline !== undefined) return `${d.baseline}→·`;
+    return "·";
+  };
+
+  const fmtHeapDelta = (d: EspIntDelta) => {
+    if (d.baseline !== undefined && d.candidate !== undefined) {
+      const delta = d.delta ?? d.candidate - d.baseline;
+      const sign = delta >= 0 ? "+" : "-";
+      return `${fmtHeap(d.candidate)} (${sign}${fmtHeap(Math.abs(delta))})`;
+    }
+    if (d.candidate !== undefined) return fmtHeap(d.candidate);
+    if (d.baseline !== undefined) return `${fmtHeap(d.baseline)}→·`;
+    return "·";
+  };
+
+  const bundleOptionLabel = (b: EspProofBundleListEntry) => {
+    const state = !b.verified ? "UNVERIFIED" : b.pass ? "PASS" : "FAIL";
+    const fps = b.aggregate_fps !== undefined ? ` · ${b.aggregate_fps.toFixed(1)}fps` : "";
+    return `${b.name} (${state} · ${b.device_count}d${fps})`;
   };
 </script>
 
@@ -437,7 +573,7 @@
     </section>
   </div>
 
-  <div style="display:grid;grid-template-rows:auto auto minmax(0,1fr);gap:8px;min-height:0;min-width:0">
+  <div style="display:grid;grid-template-rows:auto auto auto minmax(0,1fr);gap:8px;min-height:0;min-width:0">
     <section class="panel" data-panel="esp-device">
       <div class="ph">
         <h2>{selectedEntry ? selectedEntry.serial : "No MCU selected"}</h2>
@@ -625,6 +761,137 @@
               </div>
             {/each}
           </div>
+        {/if}
+      </div>
+    </section>
+
+    <section class="panel" data-panel="esp-proof-history">
+      <div class="ph">
+        <h2>Proof history &amp; compare</h2>
+        <span class="grow"></span>
+        <span class="chip neu" data-esp-proof-history-count>{count(proofBundles.length, "bundle")}</span>
+        {#if proofDiffResult}
+          <span class="chip {proofDiffResult.pass ? 'ok' : 'err'}" data-esp-proof-diff-pill={proofDiffResult.pass ? "pass" : "regression"}>
+            <span class="dot {proofDiffResult.pass ? 'ok' : 'err'}"></span>
+            Diff {proofDiffResult.pass ? "PASS" : "REGRESSION"}
+          </span>
+        {/if}
+        <button class="btn sm quiet" disabled={busy} onclick={loadProofHistory} data-esp-proof-reload>
+          <Icon name="retry" />List
+        </button>
+      </div>
+      <div class="pb" style="display:flex;flex-direction:column;gap:6px">
+        {#if proofBundles.length === 0}
+          <div class="faint" style="font-size:11px">
+            No saved proof bundles yet. Click Export proof above to create and verify one.
+          </div>
+        {:else}
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center" data-esp-proof-compare-controls>
+            <select
+              class="sel"
+              style="flex:1;min-width:160px"
+              bind:value={baselineBundle}
+              title="Baseline proof bundle"
+              data-esp-proof-baseline
+            >
+              {#each proofBundles as b (b.path)}
+                <option value={b.path}>{bundleOptionLabel(b)}</option>
+              {/each}
+            </select>
+            <span class="faint" style="font-size:11px">vs</span>
+            <select
+              class="sel"
+              style="flex:1;min-width:160px"
+              bind:value={candidateBundle}
+              title="Candidate proof bundle"
+              data-esp-proof-candidate
+            >
+              {#each proofBundles as b (b.path)}
+                <option value={b.path}>{bundleOptionLabel(b)}</option>
+              {/each}
+            </select>
+            <input
+              class="inp"
+              style="width:66px"
+              type="text"
+              bind:value={maxFpsDropPct}
+              placeholder="fps% ↓"
+              title="Max FPS drop % cap"
+              data-esp-diff-fps-cap
+            />
+            <input
+              class="inp"
+              style="width:66px"
+              type="text"
+              bind:value={maxP99GrowthPct}
+              placeholder="p99% ↑"
+              title="Max P99 growth % cap"
+              data-esp-diff-p99-cap
+            />
+            <button
+              class="btn sm"
+              disabled={busy || !candidateBundle}
+              onclick={runProofVerify}
+              data-esp-proof-verify-btn
+            >
+              Verify
+            </button>
+            <button
+              class="btn sm pri"
+              disabled={busy || !baselineBundle || !candidateBundle}
+              onclick={runProofDiff}
+              data-esp-proof-diff-btn
+            >
+              Diff
+            </button>
+          </div>
+        {/if}
+        {#if proofVerifyResult}
+          <div class="note {proofVerifyResult.summary.pass ? '' : 'err'}" data-esp-proof-verify-status>
+            Verify: <b>{proofVerifyResult.summary.pass ? "PASS" : "FAIL"}</b>
+            · {count(proofVerifyResult.summary.files.length, "file")} SHA-256 verified
+            · {count(proofVerifyResult.summary.total_resets, "reset")}
+            · <span class="mono">{proofVerifyResult.bundle_dir}</span>
+          </div>
+        {/if}
+        {#if proofDiffResult}
+          <div class="tbl" style="font-size:11px" data-esp-proof-diff-table>
+            <div class="tr h" style="grid-template-columns:minmax(0,1.2fr) 68px 86px 86px 82px 82px 86px 82px 58px 82px 74px">
+              <div>Board / Serial</div>
+              <div>Status</div>
+              <div>FPS</div>
+              <div>AVG</div>
+              <div>P50</div>
+              <div>P90</div>
+              <div>P99</div>
+              <div>MAX</div>
+              <div>Tags</div>
+              <div>Heap</div>
+              <div>Verdict</div>
+            </div>
+            {#each proofDiffResult.rows as row (row.serial + (row.candidate_port ?? row.baseline_port ?? ""))}
+              <div class="tr" style="grid-template-columns:minmax(0,1.2fr) 68px 86px 86px 82px 82px 86px 82px 58px 82px 74px;min-height:24px">
+                <div class="ell mono">{row.bound_image ? `${row.bound_image} (${row.serial})` : row.serial}</div>
+                <div class="ell">{row.status}</div>
+                <div class="mono" title={fmtFloatDeltaTitle(row.fps)}>{fmtFloatDelta(row.fps)}</div>
+                <div class="mono" title={fmtFloatDeltaTitle(row.avg_ms, "ms")}>{fmtFloatDelta(row.avg_ms)}</div>
+                <div class="mono" title={fmtFloatDeltaTitle(row.p50_ms, "ms")}>{fmtFloatDelta(row.p50_ms)}</div>
+                <div class="mono" title={fmtFloatDeltaTitle(row.p90_ms, "ms")}>{fmtFloatDelta(row.p90_ms)}</div>
+                <div class="mono" title={fmtFloatDeltaTitle(row.p99_ms, "ms")}>{fmtFloatDelta(row.p99_ms)}</div>
+                <div class="mono" title={fmtFloatDeltaTitle(row.max_ms, "ms")}>{fmtFloatDelta(row.max_ms)}</div>
+                <div class="mono">{fmtIntDelta(row.tags)}</div>
+                <div class="mono">{fmtHeapDelta(row.heap_bytes)}</div>
+                <div>
+                  <span class="chip {row.pass ? 'ok' : 'err'}">{row.pass ? "PASS" : "REGR"}</span>
+                </div>
+              </div>
+            {/each}
+          </div>
+          {#if allDiffRegressions.length > 0}
+            <div class="note err" data-esp-proof-diff-regressions>
+              {allDiffRegressions.join(" · ")}
+            </div>
+          {/if}
         {/if}
       </div>
     </section>
