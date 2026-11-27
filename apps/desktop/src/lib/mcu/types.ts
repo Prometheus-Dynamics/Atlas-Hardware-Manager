@@ -429,6 +429,40 @@ export type EspProofArchiveResult = {
   archive: EspProofArchiveReport;
 };
 
+export type EspProofArchiveVerification = {
+  archive_path: string;
+  verified: boolean;
+  pass: boolean;
+  entry_count: number;
+  size_bytes: number;
+  sha256: string;
+  has_report: boolean;
+  has_gaia: boolean;
+  summary: EspProofBundleSummary;
+};
+
+export type EspProofArchiveVerifyResult = {
+  ok: boolean;
+  archive: EspProofArchiveVerification;
+};
+
+export type EspProofArchiveExtraction = {
+  archive_path: string;
+  out_dir: string;
+  verified: boolean;
+  pass: boolean;
+  extracted_count: number;
+  archive_sha256: string;
+  has_report: boolean;
+  has_gaia: boolean;
+  summary: EspProofBundleSummary;
+};
+
+export type EspProofArchiveExtractResult = {
+  ok: boolean;
+  extraction: EspProofArchiveExtraction;
+};
+
 export type EspDiagnosticsSeverity = "ok" | "warn" | "fail";
 
 export type EspDiagnosticsFinding = {

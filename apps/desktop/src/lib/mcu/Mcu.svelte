@@ -25,7 +25,9 @@
     type EspHealthReport,
     type EspIntDelta,
     type EspPort,
+    type EspProofArchiveExtractResult,
     type EspProofArchiveResult,
+    type EspProofArchiveVerifyResult,
     type EspProofBundleListEntry,
     type EspProofBundleSummary,
     type EspProofDiffReport,
@@ -70,6 +72,10 @@
   let gaiaExportResult = $state<EspGaiaExportResult | null>(null);
   let htmlReportResult = $state<EspProofHtmlReportResult | null>(null);
   let archiveResult = $state<EspProofArchiveResult | null>(null);
+  let archivePath = $state("");
+  let extractOutDir = $state("");
+  let archiveVerifyResult = $state<EspProofArchiveVerifyResult | null>(null);
+  let archiveExtractResult = $state<EspProofArchiveExtractResult | null>(null);
 
   const espState = $derived(topic<EspTopic>("esp"));
   const invUsbSerial = $derived(inventory().devices.filter(isUsbSerialMcu));
@@ -418,10 +424,52 @@
     )) as EspProofArchiveResult | undefined;
     if (res?.archive) {
       archiveResult = res;
+      archivePath = res.out_file;
+      if (!extractOutDir.trim()) {
+        extractOutDir = `${res.out_file.replace(/\.tar$/, "")}-extracted`;
+      }
       feedback = {
         tone: res.archive.pass ? "ok" : "warn",
         text: `Archive sha256:${res.archive.sha256.slice(0, 16)} (${fmtHeap(res.archive.size_bytes)}) → ${res.out_file}`,
       };
+    }
+  }
+
+  async function runArchiveVerify() {
+    const path = archivePath.trim();
+    if (!path) return;
+    archiveVerifyResult = null;
+    const res = (await runCall(
+      "esp.proof_archive_verify",
+      { archive: path },
+      "Archive ustar checksums & SHA-256s verified",
+    )) as EspProofArchiveVerifyResult | undefined;
+    if (res?.archive) {
+      archiveVerifyResult = res;
+      feedback = {
+        tone: res.archive.pass ? "ok" : "err",
+        text: `Archive verify ${res.archive.pass ? "PASS" : "FAIL"} (${count(res.archive.entry_count, "entry")}, sha256:${res.archive.sha256.slice(0, 16)})`,
+      };
+    }
+  }
+
+  async function runArchiveExtract() {
+    const path = archivePath.trim();
+    const outDir = extractOutDir.trim();
+    if (!path || !outDir) return;
+    archiveExtractResult = null;
+    const res = (await runCall(
+      "esp.proof_extract",
+      { archive: path, out_dir: outDir },
+      "Archive extracted and SHA-256 verified",
+    )) as EspProofArchiveExtractResult | undefined;
+    if (res?.extraction) {
+      archiveExtractResult = res;
+      feedback = {
+        tone: res.extraction.pass ? "ok" : "err",
+        text: `Extracted ${count(res.extraction.extracted_count, "file")} (${res.extraction.pass ? "PASS" : "FAIL"}) → ${res.extraction.out_dir}`,
+      };
+      await loadProofHistory();
     }
   }
 
@@ -979,6 +1027,57 @@
             >
               Archive (.tar)
             </button>
+          </div>
+        {/if}
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center" data-esp-proof-archive-tools>
+          <input
+            class="inp"
+            style="flex:1;min-width:160px"
+            type="text"
+            bind:value={archivePath}
+            placeholder="Archive .tar path"
+            title="POSIX ustar proof archive path"
+            data-esp-proof-archive-path
+          />
+          <input
+            class="inp"
+            style="flex:1;min-width:140px"
+            type="text"
+            bind:value={extractOutDir}
+            placeholder="Extract target dir"
+            title="Empty directory for verified extraction"
+            data-esp-proof-extract-dir
+          />
+          <button
+            class="btn sm"
+            disabled={busy || !archivePath.trim()}
+            onclick={runArchiveVerify}
+            data-esp-proof-archive-verify-btn
+          >
+            Verify Archive
+          </button>
+          <button
+            class="btn sm"
+            disabled={busy || !archivePath.trim() || !extractOutDir.trim()}
+            onclick={runArchiveExtract}
+            data-esp-proof-archive-extract-btn
+          >
+            Extract Archive
+          </button>
+        </div>
+        {#if archiveVerifyResult}
+          <div class="note {archiveVerifyResult.archive.pass ? '' : 'err'}" data-esp-proof-archive-verify-status>
+            Verify Archive: <b>{archiveVerifyResult.archive.pass ? "PASS" : "FAIL"}</b>
+            · {count(archiveVerifyResult.archive.entry_count, "entry")}
+            · <span class="mono">sha256:{archiveVerifyResult.archive.sha256.slice(0, 16)}</span>
+            · <span class="mono">{archiveVerifyResult.archive.archive_path}</span>
+          </div>
+        {/if}
+        {#if archiveExtractResult}
+          <div class="note {archiveExtractResult.extraction.pass ? '' : 'err'}" data-esp-proof-archive-extract-status>
+            Extract Archive: <b>{archiveExtractResult.extraction.pass ? "PASS" : "FAIL"}</b>
+            · {count(archiveExtractResult.extraction.extracted_count, "file")} verified
+            → <span class="mono">{archiveExtractResult.extraction.out_dir}</span>
           </div>
         {/if}
         {#if gaiaExportResult}
