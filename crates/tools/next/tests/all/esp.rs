@@ -769,8 +769,16 @@ async fn esp_fleet_health_and_fleet_capture_work_concurrently_without_touching_u
         stderr: String::new(),
     })]));
     let opener = Arc::new(MapOpener(BTreeMap::from([
-        (tty_a, b"line a1\nline a2\n".to_vec()),
-        (tty_b, b"line b1\n".to_vec()),
+        (
+            tty_a,
+            b"dash: f=60 fps=50.0 min=3.0ms avg=20000us p50=15000us p90=30000us p99=32000us max=35000us\n\
+              dash: f=120 fps=52.0 avg=19000us p50=14000us p90=29000us p99=33000us max=34000us\n"
+                .to_vec(),
+        ),
+        (
+            tty_b,
+            b"LIVE f=60 44.5FPS AVG=22.4ms P50=17.4ms P90=34.8ms P99=41.5ms MAX=41.5ms\n".to_vec(),
+        ),
     ])));
 
     let mut env = Env::new(None);
@@ -842,6 +850,18 @@ async fn esp_fleet_health_and_fleet_capture_work_concurrently_without_touching_u
     assert_eq!(sg_doc["action"], "soak-gate");
     assert_eq!(sg_doc["report"]["pass"], true);
     assert_eq!(sg_doc["report"]["board_count"], 2);
+    // Verify per-board FPS & AVG/P50/P90/P99/MAX telemetry scorecard (strictly omitting min).
+    let b0 = &sg_doc["report"]["boards"][0]["telemetry"];
+    assert_eq!(b0["samples"], 2);
+    assert_eq!(b0["fps_avg"], 51.0);
+    assert_eq!(b0["avg_ms"], 19.5);
+    assert_eq!(b0["p99_ms"], 33.0);
+    assert_eq!(b0["max_ms"], 35.0);
+    assert!(b0.get("min_ms").is_none() && b0.get("min").is_none());
+    let b1 = &sg_doc["report"]["boards"][1]["telemetry"];
+    assert_eq!(b1["samples"], 1);
+    assert_eq!(b1["fps_avg"], 44.5);
+    assert_eq!(b1["max_ms"], 41.5);
 }
 
 #[tokio::test]

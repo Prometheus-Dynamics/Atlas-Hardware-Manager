@@ -991,6 +991,28 @@ fn run_soak_gate<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError>
             b.max_gap_ms,
             b.path
         );
+        if let Some(t) = &b.telemetry {
+            let mut parts = vec![format!("samples={}", t.samples)];
+            if let Some(v) = t.fps_avg {
+                parts.push(format!("fps={v:.2}"));
+            }
+            if let Some(v) = t.avg_ms {
+                parts.push(format!("avg={v:.2}ms"));
+            }
+            if let Some(v) = t.p50_ms {
+                parts.push(format!("p50={v:.2}ms"));
+            }
+            if let Some(v) = t.p90_ms {
+                parts.push(format!("p90={v:.2}ms"));
+            }
+            if let Some(v) = t.p99_ms {
+                parts.push(format!("p99={v:.2}ms"));
+            }
+            if let Some(v) = t.max_ms {
+                parts.push(format!("max={v:.2}ms"));
+            }
+            let _ = writeln!(out, "    perf: {}", parts.join(" "));
+        }
         for msg in &b.failures {
             let _ = writeln!(out, "    - {msg}");
         }

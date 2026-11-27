@@ -72,8 +72,31 @@ impl Default for SoakGateConfig {
     }
 }
 
+/// Aggregated performance telemetry parsed from captured serial log lines.
+///
+/// Strictly omits `min` latency: only FPS plus AVG/P50/P90/P99/MAX latency (normalized to ms)
+/// are reported.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SoakTelemetrySummary {
+    pub samples: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps_latest: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps_avg: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p50_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p90_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p99_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_ms: Option<f64>,
+}
+
 /// Per-board verdict inside [`SoakGateReport`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SoakBoardVerdict {
     pub serial: String,
     pub port: String,
@@ -84,12 +107,14 @@ pub struct SoakBoardVerdict {
     pub observed_span_ms: u64,
     pub max_gap_ms: u64,
     pub pass: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<SoakTelemetrySummary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failures: Vec<String>,
 }
 
 /// Overall fail-closed soak-gate report returned by [`evaluate_soak_gate`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SoakGateReport {
     pub capture_dir: PathBuf,
     pub board_count: usize,
@@ -98,6 +123,189 @@ pub struct SoakGateReport {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub summary_failures: Vec<String>,
     pub boards: Vec<SoakBoardVerdict>,
+}
+
+fn round2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+fn parse_duration_ms(raw: &str) -> Option<f64> {
+    let lower = raw.to_ascii_lowercase();
+    let (num, scale) = if let Some(s) = lower.strip_suffix("ns") {
+        (s, 1.0 / 1_000_000.0)
+    } else if let Some(s) = lower.strip_suffix("us") {
+        (s, 1.0 / 1_000.0)
+    } else if let Some(s) = lower.strip_suffix("ms") {
+        (s, 1.0)
+    } else {
+        let s = lower.strip_suffix('s')?;
+        (s, 1_000.0)
+    };
+    let val: f64 = num.parse().ok()?;
+    if !val.is_finite() || val < 0.0 {
+        return None;
+    }
+    Some(val * scale)
+}
+
+#[derive(Default)]
+struct LineMetrics {
+    fps: Option<f64>,
+    avg_ms: Option<f64>,
+    p50_ms: Option<f64>,
+    p90_ms: Option<f64>,
+    p99_ms: Option<f64>,
+    max_ms: Option<f64>,
+}
+
+impl LineMetrics {
+    fn any(&self) -> bool {
+        self.fps.is_some()
+            || self.avg_ms.is_some()
+            || self.p50_ms.is_some()
+            || self.p90_ms.is_some()
+            || self.p99_ms.is_some()
+            || self.max_ms.is_some()
+    }
+}
+
+fn parse_telemetry_line(line: &str) -> LineMetrics {
+    let mut m = LineMetrics::default();
+    for raw_tok in line.split_ascii_whitespace() {
+        let tok =
+            raw_tok.trim_matches(|c: char| matches!(c, ',' | ';' | '|' | '(' | ')' | '[' | ']'));
+        if tok.is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = tok.split_once('=') {
+            let key = k.to_ascii_lowercase();
+            match key.as_str() {
+                "fps" => {
+                    if let Ok(fps) = v.parse::<f64>()
+                        && fps.is_finite()
+                        && fps >= 0.0
+                    {
+                        m.fps = Some(fps);
+                    }
+                }
+                "avg" => {
+                    if let Some(ms) = parse_duration_ms(v) {
+                        m.avg_ms = Some(ms);
+                    }
+                }
+                "p50" => {
+                    if let Some(ms) = parse_duration_ms(v) {
+                        m.p50_ms = Some(ms);
+                    }
+                }
+                "p90" => {
+                    if let Some(ms) = parse_duration_ms(v) {
+                        m.p90_ms = Some(ms);
+                    }
+                }
+                "p99" => {
+                    if let Some(ms) = parse_duration_ms(v) {
+                        m.p99_ms = Some(ms);
+                    }
+                }
+                "max" => {
+                    if let Some(ms) = parse_duration_ms(v) {
+                        m.max_ms = Some(ms);
+                    }
+                }
+                // Strictly ignore `min` and unrelated key=value telemetry tokens.
+                _ => {}
+            }
+        } else {
+            let lower = tok.to_ascii_lowercase();
+            if let Some(num) = lower.strip_suffix("fps")
+                && let Ok(fps) = num.parse::<f64>()
+                && fps.is_finite()
+                && fps >= 0.0
+            {
+                m.fps = Some(fps);
+            }
+        }
+    }
+    m
+}
+
+fn mean(values: &[f64]) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    Some(round2(values.iter().sum::<f64>() / values.len() as f64))
+}
+
+fn percentile(values: &mut [f64], pct: f64) -> Option<f64> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_by(f64::total_cmp);
+    let idx = (((values.len() - 1) as f64) * pct).round() as usize;
+    Some(round2(values[idx.min(values.len() - 1)]))
+}
+
+fn max_val(values: &[f64]) -> Option<f64> {
+    values.iter().copied().reduce(f64::max).map(round2)
+}
+
+/// Summarizes FPS and AVG/P50/P90/P99/MAX latency across serial telemetry lines.
+///
+/// Supports both `fps=55.3 avg=19931us p50=...` / `avg=37.4ms` and `45.1FPS AVG=22.1ms P50=...`
+/// formats, normalizing all latencies to milliseconds and strictly omitting `min`.
+#[must_use]
+pub fn summarize_telemetry_lines<'a>(
+    lines: impl IntoIterator<Item = &'a str>,
+) -> Option<SoakTelemetrySummary> {
+    let mut samples = 0u64;
+    let mut fps = Vec::new();
+    let mut avg = Vec::new();
+    let mut p50 = Vec::new();
+    let mut p90 = Vec::new();
+    let mut p99 = Vec::new();
+    let mut max = Vec::new();
+
+    for line in lines {
+        let m = parse_telemetry_line(line);
+        if !m.any() {
+            continue;
+        }
+        samples += 1;
+        if let Some(v) = m.fps {
+            fps.push(v);
+        }
+        if let Some(v) = m.avg_ms {
+            avg.push(v);
+        }
+        if let Some(v) = m.p50_ms {
+            p50.push(v);
+        }
+        if let Some(v) = m.p90_ms {
+            p90.push(v);
+        }
+        if let Some(v) = m.p99_ms {
+            p99.push(v);
+        }
+        if let Some(v) = m.max_ms {
+            max.push(v);
+        }
+    }
+
+    if samples == 0 {
+        return None;
+    }
+
+    Some(SoakTelemetrySummary {
+        samples,
+        fps_latest: fps.last().copied().map(round2),
+        fps_avg: mean(&fps),
+        avg_ms: mean(&avg),
+        p50_ms: percentile(&mut p50, 0.50),
+        p90_ms: percentile(&mut p90, 0.90),
+        p99_ms: max_val(&p99),
+        max_ms: max_val(&max),
+    })
 }
 
 fn validate_single_jsonl_filename(name: &str) -> Result<PathBuf, EspError> {
@@ -305,6 +513,7 @@ pub fn evaluate_soak_gate(
             (Some(a), Some(b)) if b >= a => b - a,
             _ => 0,
         };
+        let telemetry = summarize_telemetry_lines(records.iter().map(|r| r.line.as_str()));
         let pass = failures.is_empty();
         verdicts.push(SoakBoardVerdict {
             serial: board.serial.clone(),
@@ -316,6 +525,7 @@ pub fn evaluate_soak_gate(
             observed_span_ms,
             max_gap_ms,
             pass,
+            telemetry,
             failures,
         });
     }
@@ -477,5 +687,45 @@ mod tests {
         let joined = report.boards[0].failures.join(" | ");
         assert!(joined.contains("line count mismatch"), "{joined}");
         assert!(joined.contains("custom_sensor_timeout"), "{joined}");
+    }
+
+    #[test]
+    fn parses_live_fps_and_avg_p50_p90_p99_max_omitting_min_across_formats() {
+        let dir = write_capture_fixture(
+            &[
+                (
+                    1_000,
+                    1,
+                    "dash: f=100 fps=50.0 min=4.2ms avg=20000us p50=15000us p90=33000us p99=34000us max=35000us",
+                ),
+                (
+                    2_000,
+                    2,
+                    "LIVE f=160 44.0FPS MIN=3.1ms AVG=22.0ms P50=17.0ms P90=35.0ms P99=41.5ms MAX=42.5ms",
+                ),
+            ],
+            5_000,
+        );
+        let report = evaluate_soak_gate(dir.path(), &SoakGateConfig::default()).unwrap();
+        assert!(report.pass, "{report:?}");
+        let t = report.boards[0]
+            .telemetry
+            .as_ref()
+            .expect("telemetry parsed");
+        assert_eq!(t.samples, 2);
+        assert_eq!(t.fps_latest, Some(44.0));
+        assert_eq!(t.fps_avg, Some(47.0));
+        assert_eq!(t.avg_ms, Some(21.0));
+        assert_eq!(t.p50_ms, Some(17.0));
+        assert_eq!(t.p90_ms, Some(35.0));
+        assert_eq!(t.p99_ms, Some(41.5));
+        assert_eq!(t.max_ms, Some(42.5));
+
+        // Strictly verify `min` never appears in serialized JSON.
+        let json_str = serde_json::to_string(&report).unwrap();
+        assert!(!json_str.contains("\"min"), "{json_str}");
+
+        // Plain non-telemetry lines omit `telemetry` entirely.
+        assert!(summarize_telemetry_lines(["boot complete", "ready"]).is_none());
     }
 }

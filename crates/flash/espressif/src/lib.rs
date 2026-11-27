@@ -58,7 +58,7 @@ pub use runner::{
     flash_bin, parse_board_info, probe_board, recover_board,
 };
 pub use soak::{
-    DEFAULT_FAIL_PATTERNS, SoakBoardVerdict, SoakGateConfig, SoakGateReport, default_fail_patterns,
-    evaluate_soak_gate,
+    DEFAULT_FAIL_PATTERNS, SoakBoardVerdict, SoakGateConfig, SoakGateReport, SoakTelemetrySummary,
+    default_fail_patterns, evaluate_soak_gate, summarize_telemetry_lines,
 };
 pub use watch::{DEFAULT_BAUD, WatchConfig, watch_port, watch_reader, watch_reader_with_timeout};
