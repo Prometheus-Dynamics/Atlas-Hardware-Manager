@@ -1781,6 +1781,52 @@ async fn sim_mcu_full_rpc_flow_ports_health_probe_watch_fleet_capture_and_soak_g
         .is_err()
     );
 
+    // 7m. esp.proof_extract extracts verified archive, confirms verify_proof_bundle PASS, and
+    //     refuses non-empty collision, traversal, and tampered archive fail-closed.
+    let ext_dir = dir.path().join("extracted-rpc");
+    let pe_ok = call(
+        &core,
+        "esp.proof_extract",
+        json!({ "archive": tar_a, "out_dir": ext_dir }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pe_ok["ok"], true);
+    assert_eq!(pe_ok["extraction"]["verified"], true);
+    assert_eq!(pe_ok["extraction"]["has_report"], true);
+    assert_eq!(pe_ok["extraction"]["has_gaia"], true);
+    assert!(atlas_espressif::verify_proof_bundle(&ext_dir).unwrap().pass);
+    // Re-extracting into non-empty dir refused!
+    assert!(
+        call(
+            &core,
+            "esp.proof_extract",
+            json!({ "archive": tar_a, "out_dir": ext_dir }),
+        )
+        .await
+        .is_err()
+    );
+    // Traversal out_dir refused!
+    assert!(
+        call(
+            &core,
+            "esp.proof_extract",
+            json!({ "archive": tar_a, "out_dir": "../escape-extract" }),
+        )
+        .await
+        .is_err()
+    );
+    // Tampered archive refused!
+    assert!(
+        call(
+            &core,
+            "esp.proof_extract",
+            json!({ "archive": tar_b, "out_dir": dir.path().join("never-rpc") }),
+        )
+        .await
+        .is_err()
+    );
+
     // Traversal out_file & tampered source bundle are refused fail-closed.
     assert!(
         call(

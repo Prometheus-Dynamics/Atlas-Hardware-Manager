@@ -33,10 +33,11 @@ use atlas_espressif::{
     SubprocessRunner, SysfsPortSource, UsbFilter, analyze_capture_diagnostics,
     archive_proof_bundle, build_bench_table, build_proof_bundle, capture_serial,
     check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
-    evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof, flash_bin, fleet_capture,
-    init_bindings_template, list_proof_bundles, load_bindings_file, plan_fleet_flash, probe_board,
-    recover_board, render_bench_table, render_proof_diff, select_port, summarize_telemetry_lines,
-    verify_manifest, verify_proof_archive, verify_proof_bundle, write_proof_bundle_report,
+    evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof, extract_proof_archive,
+    flash_bin, fleet_capture, init_bindings_template, list_proof_bundles, load_bindings_file,
+    plan_fleet_flash, probe_board, recover_board, render_bench_table, render_proof_diff,
+    select_port, summarize_telemetry_lines, verify_manifest, verify_proof_archive,
+    verify_proof_bundle, write_proof_bundle_report,
 };
 use atlas_jobs::{DeviceClaim, Event, JobKind, JobRecord, JobStatus};
 use atlas_types::DeviceKey;
@@ -1109,6 +1110,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "esp.proof_report" => run_proof_report(arguments).await,
         "esp.proof_archive" => run_proof_archive(core, arguments).await,
         "esp.proof_archive_verify" => run_proof_archive_verify(arguments).await,
+        "esp.proof_extract" => run_proof_extract(arguments).await,
         "esp.diagnostics" => run_diagnostics(core, arguments).await,
         "esp.watch.start" => watch_start(core, arguments).await,
         "esp.watch.stop" => watch_stop(core, arguments).await,
@@ -2517,5 +2519,25 @@ async fn run_proof_archive_verify(arguments: Value) -> CallResult {
     Ok(json!({
         "ok": verified.pass,
         "archive": verified,
+    }))
+}
+
+#[derive(Deserialize)]
+struct ProofExtractArgs {
+    archive: PathBuf,
+    out_dir: PathBuf,
+}
+
+async fn run_proof_extract(arguments: Value) -> CallResult {
+    let req: ProofExtractArgs = args("esp.proof_extract", arguments)?;
+    let extracted =
+        tokio::task::spawn_blocking(move || extract_proof_archive(&req.archive, &req.out_dir))
+            .await
+            .map_err(|err| CallError(err.to_string()))?
+            .map_err(|err| CallError(err.to_string()))?;
+
+    Ok(json!({
+        "ok": extracted.pass,
+        "extraction": extracted,
     }))
 }
