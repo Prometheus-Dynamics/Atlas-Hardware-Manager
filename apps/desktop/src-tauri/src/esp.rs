@@ -27,15 +27,16 @@ use atlas_espressif::{
     DefaultCaptureOpener, DiagnosticsConfig, DiagnosticsReport, DiagnosticsSeverity, EspError,
     EspflashRunner, FlashOptions, FlashOutcome, FleetCaptureSummary, FleetFlashReport,
     FleetMatchStatus, FleetPlan, PROOF_LIST_FORMAT, PROOF_LIST_VERSION, PROOF_REPORT_HTML_FILE,
-    PortSelector, PortSource, ProofBundleConfig, ProofBundleListReport, ProofBundleSummary,
-    ProofDiffConfig, ProofDiffFormat, RecoverOutcome, ResetAfter, ResetBefore, SerialImageBinding,
-    SerialPortInfo, SoakGateConfig, SoakGateReport, SoakTelemetrySummary, SubprocessRunner,
-    SysfsPortSource, UsbFilter, analyze_capture_diagnostics, build_bench_table, build_proof_bundle,
-    capture_serial, check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
+    PortSelector, PortSource, ProofArchiveConfig, ProofBundleConfig, ProofBundleListReport,
+    ProofBundleSummary, ProofDiffConfig, ProofDiffFormat, RecoverOutcome, ResetAfter, ResetBefore,
+    SerialImageBinding, SerialPortInfo, SoakGateConfig, SoakGateReport, SoakTelemetrySummary,
+    SubprocessRunner, SysfsPortSource, UsbFilter, analyze_capture_diagnostics,
+    archive_proof_bundle, build_bench_table, build_proof_bundle, capture_serial,
+    check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
     evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof, flash_bin, fleet_capture,
     init_bindings_template, list_proof_bundles, load_bindings_file, plan_fleet_flash, probe_board,
     recover_board, render_bench_table, render_proof_diff, select_port, summarize_telemetry_lines,
-    verify_manifest, verify_proof_bundle, write_proof_bundle_report,
+    verify_manifest, verify_proof_archive, verify_proof_bundle, write_proof_bundle_report,
 };
 use atlas_jobs::{DeviceClaim, Event, JobKind, JobRecord, JobStatus};
 use atlas_types::DeviceKey;
@@ -1106,6 +1107,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "esp.proof_list" => run_proof_list(core, arguments).await,
         "esp.proof_export_gaia" => run_proof_export_gaia(core, arguments).await,
         "esp.proof_report" => run_proof_report(arguments).await,
+        "esp.proof_archive" => run_proof_archive(core, arguments).await,
         "esp.diagnostics" => run_diagnostics(core, arguments).await,
         "esp.watch.start" => watch_start(core, arguments).await,
         "esp.watch.stop" => watch_stop(core, arguments).await,
@@ -2442,5 +2444,58 @@ async fn run_proof_report(arguments: Value) -> CallResult {
         "ok": meta.pass,
         "out_file": out_file,
         "report": meta,
+    }))
+}
+
+#[derive(Deserialize)]
+struct ProofArchiveArgs {
+    bundle_dir: PathBuf,
+    #[serde(default)]
+    out_file: Option<PathBuf>,
+    #[serde(default = "default_true")]
+    include_report: bool,
+    #[serde(default = "default_true")]
+    include_gaia: bool,
+}
+
+async fn run_proof_archive(core: &Core, arguments: Value) -> CallResult {
+    let req: ProofArchiveArgs = args("esp.proof_archive", arguments)?;
+    let out_file = match req.out_file {
+        Some(path) => path,
+        None => {
+            let stem = req
+                .bundle_dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(sanitize_filename_stem)
+                .unwrap_or_else(|| format!("proof-{}", now_ms()));
+            core.dirs()
+                .map(|d| {
+                    d.state
+                        .join("esp-proof-bundles")
+                        .join(format!("{stem}.tar"))
+                })
+                .ok_or_else(|| CallError("esp.proof_archive requires `out_file`".into()))?
+        }
+    };
+    let config = ProofArchiveConfig {
+        include_report: req.include_report,
+        include_gaia: req.include_gaia,
+    };
+    let bundle_dir = req.bundle_dir;
+    let out_bg = out_file.clone();
+    let archive = tokio::task::spawn_blocking(move || {
+        let report = archive_proof_bundle(&bundle_dir, &out_bg, &config)?;
+        let _ = verify_proof_archive(&out_bg)?;
+        Ok::<_, EspError>(report)
+    })
+    .await
+    .map_err(|err| CallError(err.to_string()))?
+    .map_err(|err| CallError(err.to_string()))?;
+
+    Ok(json!({
+        "ok": archive.pass,
+        "out_file": out_file,
+        "archive": archive,
     }))
 }

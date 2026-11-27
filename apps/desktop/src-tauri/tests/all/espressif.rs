@@ -1703,6 +1703,73 @@ async fn sim_mcu_full_rpc_flow_ports_health_probe_watch_fleet_capture_and_soak_g
         .is_err()
     );
 
+    // 7k. esp.proof_archive writes a 100% byte-reproducible POSIX ustar archive, self-verifies
+    //     ustar checksums + embedded SHA-256s, and refuses traversal & tamper fail-closed.
+    let tar_a = dir.path().join("repro-a.tar");
+    let tar_b = dir.path().join("repro-b.tar");
+    let ar_a = call(
+        &core,
+        "esp.proof_archive",
+        json!({ "bundle_dir": proof_dir, "out_file": tar_a }),
+    )
+    .await
+    .unwrap();
+    let ar_b = call(
+        &core,
+        "esp.proof_archive",
+        json!({ "bundle_dir": proof_dir, "out_file": tar_b }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ar_a["ok"], true);
+    assert_eq!(ar_a["archive"]["verified"], true);
+    assert_eq!(ar_a["archive"]["sha256"], ar_b["archive"]["sha256"]);
+    assert_eq!(ar_a["archive"]["size_bytes"], ar_b["archive"]["size_bytes"]);
+    assert_eq!(
+        std::fs::read(&tar_a).unwrap(),
+        std::fs::read(&tar_b).unwrap()
+    );
+    let ar_ver = atlas_espressif::verify_proof_archive(&tar_a).unwrap();
+    assert!(ar_ver.verified && ar_ver.pass && ar_ver.has_report && ar_ver.has_gaia);
+
+    // Default safe out_file lands under dirs.state/esp-proof-bundles/<stem>.tar.
+    let ar_def = call(
+        &core,
+        "esp.proof_archive",
+        json!({ "bundle_dir": proof_dir }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ar_def["ok"], true);
+    assert_eq!(ar_def["archive"]["sha256"], ar_a["archive"]["sha256"]);
+    assert!(PathBuf::from(ar_def["out_file"].as_str().unwrap()).is_file());
+
+    // Tampering one byte in the archive fails verify_proof_archive fail-closed.
+    let mut bad_tar = std::fs::read(&tar_b).unwrap();
+    bad_tar[512] ^= 0x01;
+    std::fs::write(&tar_b, bad_tar).unwrap();
+    assert!(atlas_espressif::verify_proof_archive(&tar_b).is_err());
+
+    // Traversal out_file & tampered source bundle are refused fail-closed.
+    assert!(
+        call(
+            &core,
+            "esp.proof_archive",
+            json!({ "bundle_dir": proof_dir, "out_file": "../escape.tar" }),
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        call(
+            &core,
+            "esp.proof_archive",
+            json!({ "bundle_dir": deg_proof_dir }),
+        )
+        .await
+        .is_err()
+    );
+
     // 8. Stop watch cleanly.
     call(&core, "esp.watch.stop", json!({ "device": dev_a }))
         .await
