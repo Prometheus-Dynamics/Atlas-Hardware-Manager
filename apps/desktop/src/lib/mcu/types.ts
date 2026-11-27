@@ -206,11 +206,77 @@ export type EspSoakGateReport = {
   boards: EspSoakBoardVerdict[];
 };
 
+export type EspBenchTableRow = {
+  serial: string;
+  bound_image?: string | null;
+  port: string;
+  source: string;
+  bench_samples: number;
+  heartbeat_samples: number;
+  lines: number;
+  duration_ms: number;
+  fps_avg?: number;
+  fps_latest?: number;
+  avg_ms?: number;
+  p50_ms?: number;
+  p90_ms?: number;
+  p99_ms?: number;
+  max_ms?: number;
+  tags_latest?: number;
+  tags_max?: number;
+  heap_bytes?: number;
+};
+
+export type EspBenchTableReport = {
+  format: string;
+  version: number;
+  capture_dir: string;
+  board_count: number;
+  total_lines: number;
+  rows: EspBenchTableRow[];
+};
+
+export type EspBenchTableResult = {
+  ok: boolean;
+  format: string;
+  table: EspBenchTableReport;
+  rendered: string;
+};
+
+export type EspProofBundleFileEntry = {
+  path: string;
+  role: string;
+  size_bytes: number;
+  sha256: string;
+};
+
+export type EspProofBundleSummary = {
+  format: string;
+  version: number;
+  pass: boolean;
+  board_count: number;
+  total_lines: number;
+  total_resets: number;
+  max_resets_limit?: number;
+  min_fps_limit?: number;
+  manifest_sha256?: string;
+  failures?: string[];
+  files: EspProofBundleFileEntry[];
+};
+
+export type EspProofBundleStatus = {
+  out_dir: string;
+  verified: boolean;
+  summary: EspProofBundleSummary;
+  updated_ms: number;
+};
+
 export type EspTopic = {
   devices: Record<string, EspDeviceView>;
   fleet: EspFleetStatus | null;
   capture: EspCaptureStatus | null;
   soak_gate: EspSoakGateReport | null;
+  proof_bundle: EspProofBundleStatus | null;
 };
 
 export type EspFleetPlanEntry = {

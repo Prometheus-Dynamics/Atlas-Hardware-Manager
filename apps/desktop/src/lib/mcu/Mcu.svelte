@@ -16,9 +16,12 @@
   import {
     espDeviceIdForPort,
     formatUsbId,
+    type EspBenchTableReport,
+    type EspBenchTableResult,
     type EspFleetVerifyResult,
     type EspHealthReport,
     type EspPort,
+    type EspProofBundleSummary,
     type EspTopic,
     type EspWatchSnapshot,
   } from "./types";
@@ -41,6 +44,10 @@
   let captureSecs = $state("10");
   let minDurationSecs = $state("5");
   let maxGapMs = $state("6000");
+  let maxResets = $state("0");
+  let minFps = $state("");
+  let proofOutDir = $state("");
+  let benchTable = $state<EspBenchTableReport | null>(null);
 
   const espState = $derived(topic<EspTopic>("esp"));
   const invUsbSerial = $derived(inventory().devices.filter(isUsbSerialMcu));
@@ -89,6 +96,7 @@
   const fleetStatus = $derived(espState?.fleet ?? null);
   const captureStatus = $derived(espState?.capture ?? null);
   const soakGate = $derived(espState?.soak_gate ?? null);
+  const proofBundle = $derived(espState?.proof_bundle ?? null);
   const soakPassedBoards = $derived(soakGate ? soakGate.boards.filter((b) => b.pass).length : 0);
   const effectiveCaptureDir = $derived(captureDir.trim() || captureStatus?.out_dir || "");
 
@@ -228,8 +236,57 @@
     }
   }
 
+  async function runBenchTable() {
+    const dir = effectiveCaptureDir;
+    if (!dir) return;
+    const res = (await runCall(
+      "esp.bench_table",
+      { capture_dir: dir, format: "md" },
+      "Bench table built",
+    )) as EspBenchTableResult | undefined;
+    if (res?.table) {
+      benchTable = res.table;
+    }
+  }
+
+  async function runProofBundle() {
+    const dir = effectiveCaptureDir;
+    if (!dir) return;
+    const args: Record<string, unknown> = { capture_dir: dir };
+    if (proofOutDir.trim()) args.out_dir = proofOutDir.trim();
+    if (manifestPath.trim()) args.manifest = manifestPath.trim();
+    const minS = Number.parseInt(minDurationSecs.trim(), 10);
+    if (Number.isFinite(minS) && minS >= 0) args.min_duration_secs = minS;
+    const gap = Number.parseInt(maxGapMs.trim(), 10);
+    if (Number.isFinite(gap) && gap > 0) args.max_gap_ms = gap;
+    const resets = Number.parseInt(maxResets.trim(), 10);
+    if (Number.isFinite(resets) && resets >= 0) args.max_resets = resets;
+    const fps = Number.parseFloat(minFps.trim());
+    if (Number.isFinite(fps) && fps >= 0) args.min_fps = fps;
+    const res = (await runCall(
+      "esp.proof_bundle",
+      args,
+      "Proof bundle exported and SHA-256 verified",
+    )) as { ok?: boolean; out_dir?: string; summary?: EspProofBundleSummary } | undefined;
+    if (res?.summary) {
+      feedback = {
+        tone: res.summary.pass ? "ok" : "err",
+        text: res.summary.pass
+          ? `Proof bundle PASS (${res.summary.files.length} files verified)`
+          : `Proof bundle FAIL (${res.summary.failures?.[0] ?? "gate failed"})`,
+      };
+    }
+  }
+
   const fmtNum = (value: number | undefined, unit = "") =>
     value === undefined ? "·" : `${value.toFixed(2)}${unit}`;
+
+  const fmtHeap = (bytes: number | undefined) => {
+    if (bytes === undefined) return "·";
+    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
+    if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)}KB`;
+    return `${bytes}B`;
+  };
 </script>
 
 <Page
@@ -249,6 +306,12 @@
       <span class="chip {soakGate.pass ? 'ok' : 'err'}" data-esp-soak-pill={soakGate.pass ? "pass" : "fail"}>
         <span class="dot {soakGate.pass ? 'ok' : 'err'}"></span>
         Soak {soakGate.pass ? "PASS" : "FAIL"} · {soakPassedBoards}/{soakGate.board_count}
+      </span>
+    {/if}
+    {#if proofBundle}
+      <span class="chip {proofBundle.summary.pass ? 'ok' : 'err'}" data-esp-proof-pill={proofBundle.summary.pass ? "pass" : "fail"}>
+        <span class="dot {proofBundle.summary.pass ? 'ok' : 'err'}"></span>
+        Proof {proofBundle.summary.pass ? "PASS" : "FAIL"} · {count(proofBundle.summary.files.length, "file")}
       </span>
     {/if}
   {/snippet}
@@ -470,17 +533,24 @@
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center" data-esp-soak-controls>
           <input
             class="inp"
-            style="flex:1;min-width:160px"
+            style="flex:1;min-width:150px"
             type="text"
             bind:value={captureDir}
             placeholder="Capture dir (optional for fleet capture)"
             data-esp-capture-dir
           />
-          <input class="inp" style="width:68px" type="text" bind:value={captureSecs} placeholder="secs" title="Capture timeout (s)" />
-          <input class="inp" style="width:68px" type="text" bind:value={minDurationSecs} placeholder="min s" title="Soak min duration (s)" />
-          <input class="inp" style="width:82px" type="text" bind:value={maxGapMs} placeholder="gap ms" title="Soak max gap (ms)" />
+          <input class="inp" style="width:58px" type="text" bind:value={captureSecs} placeholder="secs" title="Capture timeout (s)" />
+          <input class="inp" style="width:58px" type="text" bind:value={minDurationSecs} placeholder="min s" title="Soak min duration (s)" />
+          <input class="inp" style="width:72px" type="text" bind:value={maxGapMs} placeholder="gap ms" title="Soak max gap (ms)" />
+          <input class="inp" style="width:58px" type="text" bind:value={maxResets} placeholder="rst" title="Proof max resets" />
+          <input class="inp" style="width:62px" type="text" bind:value={minFps} placeholder="fps" title="Proof min FPS (optional)" />
+          <input class="inp" style="width:130px" type="text" bind:value={proofOutDir} placeholder="Proof out dir (opt)" title="Proof bundle output directory" data-esp-proof-out />
           <button class="btn sm" disabled={busy || deviceEntries.length === 0} onclick={runFleetCapture}>Capture fleet</button>
           <button class="btn sm pri" disabled={busy || !effectiveCaptureDir} onclick={runSoakGate}>Soak gate</button>
+          <button class="btn sm" disabled={busy || !effectiveCaptureDir} onclick={runBenchTable} data-esp-bench-btn>Bench table</button>
+          <button class="btn sm pri" disabled={busy || !effectiveCaptureDir} onclick={runProofBundle} data-esp-proof-btn>
+            <Icon name="bundle" />Export proof
+          </button>
         </div>
         {#if captureStatus}
           <div class="note {captureStatus.status === 'failed' ? 'err' : ''}" data-esp-capture-status={captureStatus.status}>
@@ -492,6 +562,49 @@
             {:else}
               · <span class="mono">{captureStatus.out_dir}</span>
             {/if}
+          </div>
+        {/if}
+        {#if proofBundle}
+          <div class="note {proofBundle.summary.pass ? '' : 'err'}" data-esp-proof-status={proofBundle.summary.pass ? "pass" : "fail"}>
+            Proof bundle: <b>{proofBundle.summary.pass ? "PASS" : "FAIL"}</b>
+            · {count(proofBundle.summary.files.length, "file")} SHA-256 verified
+            · {count(proofBundle.summary.total_resets, "reset")}
+            → <span class="mono">{proofBundle.out_dir}</span>
+            {#if proofBundle.summary.failures && proofBundle.summary.failures.length > 0}
+              · {proofBundle.summary.failures[0]}
+            {/if}
+          </div>
+        {/if}
+        {#if benchTable}
+          <div class="tbl" style="font-size:11px" data-esp-bench-table>
+            <div class="tr h" style="grid-template-columns:minmax(0,1.4fr) 74px 66px 52px 58px 58px 58px 58px 58px 42px 56px">
+              <div>Board / Serial</div>
+              <div>Port</div>
+              <div>Source</div>
+              <div>FPS</div>
+              <div>AVG</div>
+              <div>P50</div>
+              <div>P90</div>
+              <div>P99</div>
+              <div>MAX</div>
+              <div>Tags</div>
+              <div>Heap</div>
+            </div>
+            {#each benchTable.rows as row (row.serial + row.port)}
+              <div class="tr" style="grid-template-columns:minmax(0,1.4fr) 74px 66px 52px 58px 58px 58px 58px 58px 42px 56px;min-height:24px">
+                <div class="ell mono">{row.bound_image ? `${row.bound_image} (${row.serial})` : row.serial}</div>
+                <div class="ell mono">{row.port.replace(/^\/dev\//, "")}</div>
+                <div>{row.source}</div>
+                <div class="mono">{fmtNum(row.fps_avg)}</div>
+                <div class="mono">{fmtNum(row.avg_ms)}</div>
+                <div class="mono">{fmtNum(row.p50_ms)}</div>
+                <div class="mono">{fmtNum(row.p90_ms)}</div>
+                <div class="mono">{fmtNum(row.p99_ms)}</div>
+                <div class="mono">{fmtNum(row.max_ms)}</div>
+                <div class="mono">{row.tags_latest ?? "·"}</div>
+                <div class="mono">{fmtHeap(row.heap_bytes)}</div>
+              </div>
+            {/each}
           </div>
         {/if}
         {#if soakGate}
