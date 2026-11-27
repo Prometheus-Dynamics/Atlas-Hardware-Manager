@@ -10,10 +10,11 @@ use std::time::Duration;
 use atlas_espressif::{
     CaptureConfig, CaptureOpener, DEFAULT_BAUD, DefaultCaptureOpener, EspError, EspflashRunner,
     FlashOptions, FleetMatchStatus, PortSelector, PortSource, ResetAfter, ResetBefore,
-    SerialImageBinding, SerialPortInfo, SubprocessRunner, SysfsPortSource, UsbFilter, WatchConfig,
-    capture_serial, check_fleet_health, discover_ports, execute_fleet_flash, flash_bin,
-    fleet_capture, load_bindings_file, load_manifest, parse_flash_offset_hex, plan_fleet_flash,
-    probe_board, recover_board, select_port, verify_image_entry, verify_manifest, watch_port,
+    SerialImageBinding, SerialPortInfo, SoakGateConfig, SubprocessRunner, SysfsPortSource,
+    UsbFilter, WatchConfig, capture_serial, check_fleet_health, default_fail_patterns,
+    discover_ports, evaluate_soak_gate, execute_fleet_flash, flash_bin, fleet_capture,
+    load_bindings_file, load_manifest, parse_flash_offset_hex, plan_fleet_flash, probe_board,
+    recover_board, select_port, verify_image_entry, verify_manifest, watch_port,
 };
 use serde_json::json;
 
@@ -31,6 +32,7 @@ pub enum EspVerb {
     Capture,
     FleetCapture,
     FleetHealth,
+    SoakGate,
     Recover,
 }
 
@@ -57,6 +59,10 @@ pub struct EspArgs {
     pub watch_secs: Option<u64>,
     pub out_file: Option<PathBuf>,
     pub out_dir: Option<PathBuf>,
+    pub capture_dir: Option<PathBuf>,
+    pub min_duration_secs: Option<u64>,
+    pub max_gap_ms: Option<u64>,
+    pub fail_on_pattern: Vec<String>,
     pub reattach: bool,
     pub dry_run: bool,
     pub json: bool,
@@ -124,6 +130,7 @@ async fn run_inner<W: Write>(
         EspVerb::Capture => run_capture(args, ports, &filter, env, out).await,
         EspVerb::FleetCapture => run_fleet_capture(args, ports, &filter, &bindings, env, out).await,
         EspVerb::FleetHealth => run_fleet_health(args, ports, runner, &filter, &bindings, out),
+        EspVerb::SoakGate => run_soak_gate(args, out),
     }
 }
 
@@ -935,6 +942,60 @@ fn run_fleet_health<W: Write>(
         }
     }
     Ok(if healthy { 0 } else { 1 })
+}
+
+fn run_soak_gate<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
+    let capture_dir = args
+        .capture_dir
+        .as_deref()
+        .ok_or_else(|| EspError::InvalidArg("esp soak-gate requires --capture-dir <dir>".into()))?;
+    let mut fail_patterns = default_fail_patterns();
+    fail_patterns.extend(args.fail_on_pattern.iter().cloned());
+    let config = SoakGateConfig {
+        min_duration_secs: args.min_duration_secs,
+        max_gap_ms: args.max_gap_ms,
+        fail_patterns,
+        ..SoakGateConfig::default()
+    };
+    let report = evaluate_soak_gate(capture_dir, &config)?;
+    if args.json {
+        let doc = json!({
+            "ok": report.pass,
+            "action": "soak-gate",
+            "report": report,
+        });
+        let _ = writeln!(out, "{doc}");
+        return Ok(if report.pass { 0 } else { 1 });
+    }
+    let _ = writeln!(
+        out,
+        "soak-gate: {} ({} board(s), {} total line(s)) -- {}",
+        if report.pass { "PASS" } else { "FAIL" },
+        report.board_count,
+        report.total_lines,
+        report.capture_dir.display()
+    );
+    for msg in &report.summary_failures {
+        let _ = writeln!(out, "  summary failure: {msg}");
+    }
+    for b in &report.boards {
+        let _ = writeln!(
+            out,
+            "  {}\t{}\t{}\t{} lines\t{} reconnects\t{}ms\tmax_gap={}ms\t{}",
+            if b.pass { "PASS" } else { "FAIL" },
+            b.serial,
+            b.port,
+            b.lines,
+            b.reconnects,
+            b.duration_ms,
+            b.max_gap_ms,
+            b.path
+        );
+        for msg in &b.failures {
+            let _ = writeln!(out, "    - {msg}");
+        }
+    }
+    Ok(if report.pass { 0 } else { 1 })
 }
 
 fn write_error<W: Write>(err: &EspError, as_json: bool, out: &mut W) {

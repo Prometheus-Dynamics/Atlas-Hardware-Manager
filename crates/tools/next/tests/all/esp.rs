@@ -817,4 +817,114 @@ async fn esp_fleet_health_and_fleet_capture_work_concurrently_without_touching_u
     assert_eq!(summary.total_lines, 3);
     assert!(out_dir.join("aa-bb-cc-00-00-01.jsonl").is_file());
     assert!(out_dir.join("aa-bb-cc-00-00-02.jsonl").is_file());
+
+    // Passing soak-gate over the captured directory (0s min duration, generous gap).
+    let mut sg_ok = Vec::new();
+    let rc_sg = execute(
+        &[
+            "esp".into(),
+            "soak-gate".into(),
+            "--capture-dir".into(),
+            out_dir.display().to_string(),
+            "--min-duration-secs".into(),
+            "0".into(),
+            "--max-gap-ms".into(),
+            "5000".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut sg_ok,
+    )
+    .await;
+    assert_eq!(rc_sg, 0, "{}", String::from_utf8_lossy(&sg_ok));
+    let sg_doc: Value = serde_json::from_slice(&sg_ok).unwrap();
+    assert_eq!(sg_doc["ok"], true);
+    assert_eq!(sg_doc["action"], "soak-gate");
+    assert_eq!(sg_doc["report"]["pass"], true);
+    assert_eq!(sg_doc["report"]["board_count"], 2);
+}
+
+#[tokio::test]
+async fn esp_soak_gate_fails_closed_on_pattern_and_duration() {
+    let dir = tempfile::tempdir().unwrap();
+    let cap_dir = dir.path().join("soak");
+    std::fs::create_dir_all(&cap_dir).unwrap();
+
+    let lines = [
+        atlas_espressif::CaptureRecord {
+            ts_ms: 1_000,
+            seq: 1,
+            port: "/dev/ttyACM2".into(),
+            serial: Some("AA:BB:CC:00:00:01".into()),
+            line: "heartbeat: fps=24.6 underrun=false".into(),
+        },
+        atlas_espressif::CaptureRecord {
+            ts_ms: 2_000,
+            seq: 2,
+            port: "/dev/ttyACM2".into(),
+            serial: Some("AA:BB:CC:00:00:01".into()),
+            line: "sensor_watchdog_reset triggered".into(),
+        },
+    ];
+    let raw = lines
+        .iter()
+        .map(|r| serde_json::to_string(r).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    std::fs::write(cap_dir.join("aa-bb-cc-00-00-01.jsonl"), raw).unwrap();
+    let summary = atlas_espressif::FleetCaptureSummary {
+        out_dir: cap_dir.clone(),
+        boards: vec![atlas_espressif::FleetCaptureBoardSummary {
+            serial: "AA:BB:CC:00:00:01".into(),
+            bound_image: None,
+            port: "/dev/ttyACM2".into(),
+            path: "aa-bb-cc-00-00-01.jsonl".into(),
+            lines: 2,
+            reconnects: 0,
+            duration_ms: 3_000,
+            ok: true,
+            error: None,
+        }],
+        total_lines: 2,
+        total_reconnects: 0,
+        ok: true,
+    };
+    std::fs::write(
+        cap_dir.join(atlas_espressif::FLEET_CAPTURE_SUMMARY_FILE),
+        serde_json::to_string_pretty(&summary).unwrap(),
+    )
+    .unwrap();
+
+    let env = Env::new(None);
+    let mut out = Vec::new();
+    let rc = execute(
+        &[
+            "esp".into(),
+            "soak-gate".into(),
+            "--capture-dir".into(),
+            cap_dir.display().to_string(),
+            "--min-duration-secs".into(),
+            "10".into(),
+            "--fail-on-pattern".into(),
+            "sensor_watchdog_reset".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut out,
+    )
+    .await;
+    assert_eq!(rc, 1, "{}", String::from_utf8_lossy(&out));
+    let doc: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(doc["ok"], false);
+    assert_eq!(doc["report"]["pass"], false);
+    let failures = doc["report"]["boards"][0]["failures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    assert!(failures.contains("duration"), "{failures}");
+    assert!(failures.contains("sensor_watchdog_reset"), "{failures}");
 }

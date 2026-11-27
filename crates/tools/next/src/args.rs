@@ -500,10 +500,11 @@ fn parse_esp(args: &[String]) -> Parsed {
         Some("capture") => EspVerb::Capture,
         Some("fleet-capture") => EspVerb::FleetCapture,
         Some("fleet-health") => EspVerb::FleetHealth,
+        Some("soak-gate") => EspVerb::SoakGate,
         Some("recover") => EspVerb::Recover,
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health or recover"
+                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate or recover"
             ));
         }
     };
@@ -529,6 +530,10 @@ fn parse_esp(args: &[String]) -> Parsed {
         watch_secs: None,
         out_file: None,
         out_dir: None,
+        capture_dir: None,
+        min_duration_secs: None,
+        max_gap_ms: None,
+        fail_on_pattern: Vec::new(),
         reattach: false,
         dry_run: false,
         json: false,
@@ -550,10 +555,15 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
                 parsed.dry_run = true;
             }
-            "--allow-usb" => match rest.next() {
-                Some(spec) => parsed.allow_usb.push(spec.clone()),
-                None => return Parsed::Usage("--allow-usb needs <vid:pid:serial>".into()),
-            },
+            "--allow-usb" => {
+                if verb == EspVerb::SoakGate {
+                    return Parsed::Usage("--allow-usb is not used with esp soak-gate".into());
+                }
+                match rest.next() {
+                    Some(spec) => parsed.allow_usb.push(spec.clone()),
+                    None => return Parsed::Usage("--allow-usb needs <vid:pid:serial>".into()),
+                }
+            }
             "--bindings" => {
                 if !matches!(
                     verb,
@@ -606,9 +616,11 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::FleetFlash
                         | EspVerb::FleetCapture
                         | EspVerb::FleetHealth
+                        | EspVerb::SoakGate
                 ) {
                     return Parsed::Usage(
-                        "--port is not used with ls, verify, or fleet-* subcommands".into(),
+                        "--port is not used with ls, verify, soak-gate, or fleet-* subcommands"
+                            .into(),
                     );
                 }
                 match rest.next() {
@@ -619,10 +631,14 @@ fn parse_esp(args: &[String]) -> Parsed {
             "--serial" => {
                 if matches!(
                     verb,
-                    EspVerb::Ls | EspVerb::Verify | EspVerb::FleetFlash | EspVerb::FleetHealth
+                    EspVerb::Ls
+                        | EspVerb::Verify
+                        | EspVerb::FleetFlash
+                        | EspVerb::FleetHealth
+                        | EspVerb::SoakGate
                 ) {
                     return Parsed::Usage(
-                        "--serial is not used with esp ls, verify, fleet-flash or fleet-health"
+                        "--serial is not used with esp ls, verify, fleet-flash, fleet-health or soak-gate"
                             .into(),
                     );
                 }
@@ -684,8 +700,8 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--baud" => {
-                if verb == EspVerb::Ls {
-                    return Parsed::Usage("--baud is not used with esp ls".into());
+                if matches!(verb, EspVerb::Ls | EspVerb::SoakGate) {
+                    return Parsed::Usage("--baud is not used with esp ls or esp soak-gate".into());
                 }
                 match rest.next().and_then(|v| v.parse::<u32>().ok()) {
                     Some(b) if b > 0 => parsed.baud = Some(b),
@@ -797,6 +813,54 @@ fn parse_esp(args: &[String]) -> Parsed {
                     _ => {
                         return Parsed::Usage(
                             "--watch-secs needs a positive integer (seconds)".into(),
+                        );
+                    }
+                }
+            }
+            "--capture-dir" => {
+                if verb != EspVerb::SoakGate {
+                    return Parsed::Usage("--capture-dir is only for esp soak-gate".into());
+                }
+                match rest.next() {
+                    Some(p) => parsed.capture_dir = Some(PathBuf::from(p)),
+                    None => return Parsed::Usage("--capture-dir needs a directory path".into()),
+                }
+            }
+            "--min-duration-secs" => {
+                if verb != EspVerb::SoakGate {
+                    return Parsed::Usage("--min-duration-secs is only for esp soak-gate".into());
+                }
+                match rest.next().and_then(|v| v.parse::<u64>().ok()) {
+                    Some(n) => parsed.min_duration_secs = Some(n),
+                    None => {
+                        return Parsed::Usage(
+                            "--min-duration-secs needs a non-negative integer (seconds)".into(),
+                        );
+                    }
+                }
+            }
+            "--max-gap-ms" => {
+                if verb != EspVerb::SoakGate {
+                    return Parsed::Usage("--max-gap-ms is only for esp soak-gate".into());
+                }
+                match rest.next().and_then(|v| v.parse::<u64>().ok()) {
+                    Some(n) if n > 0 => parsed.max_gap_ms = Some(n),
+                    _ => {
+                        return Parsed::Usage(
+                            "--max-gap-ms needs a positive integer (milliseconds)".into(),
+                        );
+                    }
+                }
+            }
+            "--fail-on-pattern" => {
+                if verb != EspVerb::SoakGate {
+                    return Parsed::Usage("--fail-on-pattern is only for esp soak-gate".into());
+                }
+                match rest.next() {
+                    Some(pat) if !pat.trim().is_empty() => parsed.fail_on_pattern.push(pat.clone()),
+                    _ => {
+                        return Parsed::Usage(
+                            "--fail-on-pattern needs a non-empty substring".into(),
                         );
                     }
                 }
