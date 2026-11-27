@@ -23,6 +23,7 @@ pub mod port;
 pub mod proof;
 pub mod proof_diff;
 pub mod proof_ops;
+pub mod proof_report;
 pub mod runner;
 pub mod soak;
 pub mod watch;
@@ -80,6 +81,10 @@ pub use proof_ops::{
     GAIA_HARDWARE_PROOF_FORMAT, GAIA_HARDWARE_PROOF_VERSION, GaiaHardwareProof,
     GaiaHardwareProofDevice, PROOF_LIST_FORMAT, PROOF_LIST_VERSION, ProofBundleListEntry,
     ProofBundleListReport, export_gaia_hardware_proof, list_proof_bundles,
+};
+pub use proof_report::{
+    PROOF_REPORT_HTML_FILE, ProofHtmlReportMeta, RenderedProofHtml, render_proof_bundle_html,
+    write_proof_bundle_report,
 };
 pub use runner::{
     BoardInfo, CommandOutput, EspflashRunner, FlashOptions, FlashOutcome, RecoverOutcome,
