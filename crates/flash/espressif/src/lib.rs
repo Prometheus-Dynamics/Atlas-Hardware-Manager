@@ -21,6 +21,7 @@ pub mod image_check;
 pub mod manifest;
 pub mod port;
 pub mod proof;
+pub mod proof_archive;
 pub mod proof_diff;
 pub mod proof_ops;
 pub mod proof_report;
@@ -72,6 +73,10 @@ pub use proof::{
     BENCH_TABLE_JSON_FILE, BENCH_TABLE_MD_FILE, PROOF_BUNDLE_FORMAT, PROOF_BUNDLE_VERSION,
     PROOF_MANIFEST_FILE, PROOF_SUMMARY_FILE, ProofBundleConfig, ProofBundleFileEntry,
     ProofBundleSummary, SOAK_GATE_FILE, build_proof_bundle, verify_proof_bundle,
+};
+pub use proof_archive::{
+    ARCHIVE_GAIA_PROOF_FILE, ProofArchiveConfig, ProofArchiveReport, ProofArchiveVerification,
+    archive_proof_bundle, verify_proof_archive,
 };
 pub use proof_diff::{
     FloatDelta, IntDelta, PROOF_DIFF_FORMAT, PROOF_DIFF_VERSION, ProofDiffConfig, ProofDiffFormat,
