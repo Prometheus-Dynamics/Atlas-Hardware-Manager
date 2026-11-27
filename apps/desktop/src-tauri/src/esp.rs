@@ -1108,6 +1108,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "esp.proof_export_gaia" => run_proof_export_gaia(core, arguments).await,
         "esp.proof_report" => run_proof_report(arguments).await,
         "esp.proof_archive" => run_proof_archive(core, arguments).await,
+        "esp.proof_archive_verify" => run_proof_archive_verify(arguments).await,
         "esp.diagnostics" => run_diagnostics(core, arguments).await,
         "esp.watch.start" => watch_start(core, arguments).await,
         "esp.watch.stop" => watch_stop(core, arguments).await,
@@ -2497,5 +2498,24 @@ async fn run_proof_archive(core: &Core, arguments: Value) -> CallResult {
         "ok": archive.pass,
         "out_file": out_file,
         "archive": archive,
+    }))
+}
+
+#[derive(Deserialize)]
+struct ProofArchiveVerifyArgs {
+    archive: PathBuf,
+}
+
+async fn run_proof_archive_verify(arguments: Value) -> CallResult {
+    let req: ProofArchiveVerifyArgs = args("esp.proof_archive_verify", arguments)?;
+    let archive_path = req.archive;
+    let verified = tokio::task::spawn_blocking(move || verify_proof_archive(&archive_path))
+        .await
+        .map_err(|err| CallError(err.to_string()))?
+        .map_err(|err| CallError(err.to_string()))?;
+
+    Ok(json!({
+        "ok": verified.pass,
+        "archive": verified,
     }))
 }

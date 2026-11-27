@@ -1750,6 +1750,37 @@ async fn sim_mcu_full_rpc_flow_ports_health_probe_watch_fleet_capture_and_soak_g
     std::fs::write(&tar_b, bad_tar).unwrap();
     assert!(atlas_espressif::verify_proof_archive(&tar_b).is_err());
 
+    // 7l. esp.proof_archive_verify passes on valid tar_a and refuses tampered tar_b & traversal.
+    let pav_ok = call(
+        &core,
+        "esp.proof_archive_verify",
+        json!({ "archive": tar_a }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pav_ok["ok"], true);
+    assert_eq!(pav_ok["archive"]["verified"], true);
+    assert_eq!(pav_ok["archive"]["has_report"], true);
+    assert_eq!(pav_ok["archive"]["has_gaia"], true);
+    assert!(
+        call(
+            &core,
+            "esp.proof_archive_verify",
+            json!({ "archive": tar_b }),
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        call(
+            &core,
+            "esp.proof_archive_verify",
+            json!({ "archive": "../escape.tar" }),
+        )
+        .await
+        .is_err()
+    );
+
     // Traversal out_file & tampered source bundle are refused fail-closed.
     assert!(
         call(
