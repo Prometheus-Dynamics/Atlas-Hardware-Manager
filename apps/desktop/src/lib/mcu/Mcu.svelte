@@ -25,6 +25,7 @@
     type EspHealthReport,
     type EspIntDelta,
     type EspPort,
+    type EspProofArchiveResult,
     type EspProofBundleListEntry,
     type EspProofBundleSummary,
     type EspProofDiffReport,
@@ -68,6 +69,7 @@
   let proofDiffResult = $state<EspProofDiffReport | null>(null);
   let gaiaExportResult = $state<EspGaiaExportResult | null>(null);
   let htmlReportResult = $state<EspProofHtmlReportResult | null>(null);
+  let archiveResult = $state<EspProofArchiveResult | null>(null);
 
   const espState = $derived(topic<EspTopic>("esp"));
   const invUsbSerial = $derived(inventory().devices.filter(isUsbSerialMcu));
@@ -402,6 +404,23 @@
       feedback = {
         tone: res.report.pass ? "ok" : "warn",
         text: `HTML report ${res.report.pass ? "PASS" : "FAIL"} (${fmtHeap(res.report.size_bytes)}) → ${res.out_file}`,
+      };
+    }
+  }
+
+  async function runArchive() {
+    if (!candidateBundle) return;
+    archiveResult = null;
+    const res = (await runCall(
+      "esp.proof_archive",
+      { bundle_dir: candidateBundle, include_report: true, include_gaia: true },
+      "Deterministic POSIX ustar archive created",
+    )) as EspProofArchiveResult | undefined;
+    if (res?.archive) {
+      archiveResult = res;
+      feedback = {
+        tone: res.archive.pass ? "ok" : "warn",
+        text: `Archive sha256:${res.archive.sha256.slice(0, 16)} (${fmtHeap(res.archive.size_bytes)}) → ${res.out_file}`,
       };
     }
   }
@@ -952,6 +971,14 @@
             >
               HTML Report
             </button>
+            <button
+              class="btn sm"
+              disabled={busy || !candidateBundle}
+              onclick={runArchive}
+              data-esp-proof-archive-btn
+            >
+              Archive (.tar)
+            </button>
           </div>
         {/if}
         {#if gaiaExportResult}
@@ -968,6 +995,15 @@
             · {fmtHeap(htmlReportResult.report.size_bytes)}
             · {count(htmlReportResult.report.file_count, "file")} verified
             → <span class="mono">{htmlReportResult.out_file}</span>
+          </div>
+        {/if}
+        {#if archiveResult}
+          <div class="note {archiveResult.archive.pass ? '' : 'warn'}" data-esp-proof-archive-status>
+            Archive (.tar): <b>{archiveResult.archive.pass ? "PASS" : "FAIL"}</b>
+            · {count(archiveResult.archive.entry_count, "entry")}
+            · {fmtHeap(archiveResult.archive.size_bytes)}
+            · <span class="mono">sha256:{archiveResult.archive.sha256.slice(0, 16)}</span>
+            → <span class="mono">{archiveResult.out_file}</span>
           </div>
         {/if}
         {#if proofVerifyResult}

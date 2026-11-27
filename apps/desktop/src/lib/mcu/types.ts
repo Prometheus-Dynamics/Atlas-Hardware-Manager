@@ -410,6 +410,25 @@ export type EspProofHtmlReportResult = {
   report: EspProofHtmlReportMeta;
 };
 
+export type EspProofArchiveReport = {
+  bundle_dir: string;
+  out_file: string;
+  pass: boolean;
+  verified: boolean;
+  include_report: boolean;
+  include_gaia: boolean;
+  entry_count: number;
+  size_bytes: number;
+  sha256: string;
+  entries: string[];
+};
+
+export type EspProofArchiveResult = {
+  ok: boolean;
+  out_file: string;
+  archive: EspProofArchiveReport;
+};
+
 export type EspDiagnosticsSeverity = "ok" | "warn" | "fail";
 
 export type EspDiagnosticsFinding = {
