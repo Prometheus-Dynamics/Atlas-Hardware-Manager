@@ -504,10 +504,12 @@ fn parse_esp(args: &[String]) -> Parsed {
         Some("bench-table") => EspVerb::BenchTable,
         Some("bindings-init") => EspVerb::BindingsInit,
         Some("proof-bundle") => EspVerb::ProofBundle,
+        Some("proof-verify") => EspVerb::ProofVerify,
+        Some("proof-diff") => EspVerb::ProofDiff,
         Some("recover") => EspVerb::Recover,
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle or recover"
+                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff or recover"
             ));
         }
     };
@@ -534,11 +536,16 @@ fn parse_esp(args: &[String]) -> Parsed {
         out_file: None,
         out_dir: None,
         capture_dir: None,
+        bundle_dir: None,
+        baseline: None,
+        candidate: None,
         format: None,
         min_duration_secs: None,
         max_gap_ms: None,
         max_resets: None,
         min_fps: None,
+        max_fps_drop_pct: None,
+        max_p99_growth_pct: None,
         fail_on_pattern: Vec::new(),
         reattach: false,
         dry_run: false,
@@ -564,10 +571,14 @@ fn parse_esp(args: &[String]) -> Parsed {
             "--allow-usb" => {
                 if matches!(
                     verb,
-                    EspVerb::SoakGate | EspVerb::BenchTable | EspVerb::ProofBundle
+                    EspVerb::SoakGate
+                        | EspVerb::BenchTable
+                        | EspVerb::ProofBundle
+                        | EspVerb::ProofVerify
+                        | EspVerb::ProofDiff
                 ) {
                     return Parsed::Usage(
-                        "--allow-usb is not used with esp soak-gate, bench-table or proof-bundle"
+                        "--allow-usb is not used with esp soak-gate, bench-table, proof-bundle, proof-verify or proof-diff"
                             .into(),
                     );
                 }
@@ -632,9 +643,11 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::BenchTable
                         | EspVerb::BindingsInit
                         | EspVerb::ProofBundle
+                        | EspVerb::ProofVerify
+                        | EspVerb::ProofDiff
                 ) {
                     return Parsed::Usage(
-                        "--port is not used with ls, verify, soak-gate, bench-table, bindings-init, proof-bundle, or fleet-* subcommands"
+                        "--port is not used with ls, verify, soak-gate, bench-table, bindings-init, proof-*, or fleet-* subcommands"
                             .into(),
                     );
                 }
@@ -654,9 +667,11 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::BenchTable
                         | EspVerb::BindingsInit
                         | EspVerb::ProofBundle
+                        | EspVerb::ProofVerify
+                        | EspVerb::ProofDiff
                 ) {
                     return Parsed::Usage(
-                        "--serial is not used with esp ls, verify, fleet-flash, fleet-health, soak-gate, bench-table, bindings-init or proof-bundle"
+                        "--serial is not used with esp ls, verify, fleet-flash, fleet-health, soak-gate, bench-table, bindings-init or proof-*"
                             .into(),
                     );
                 }
@@ -731,9 +746,11 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::BenchTable
                         | EspVerb::BindingsInit
                         | EspVerb::ProofBundle
+                        | EspVerb::ProofVerify
+                        | EspVerb::ProofDiff
                 ) {
                     return Parsed::Usage(
-                        "--baud is not used with esp ls, soak-gate, bench-table, bindings-init or proof-bundle"
+                        "--baud is not used with esp ls, soak-gate, bench-table, bindings-init or proof-*"
                             .into(),
                     );
                 }
@@ -815,10 +832,14 @@ fn parse_esp(args: &[String]) -> Parsed {
             "--out" => {
                 if !matches!(
                     verb,
-                    EspVerb::Capture | EspVerb::BenchTable | EspVerb::BindingsInit
+                    EspVerb::Capture
+                        | EspVerb::BenchTable
+                        | EspVerb::BindingsInit
+                        | EspVerb::ProofDiff
                 ) {
                     return Parsed::Usage(
-                        "--out is only for esp capture, bench-table and bindings-init".into(),
+                        "--out is only for esp capture, bench-table, bindings-init and proof-diff"
+                            .into(),
                     );
                 }
                 match rest.next() {
@@ -874,12 +895,79 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--format" => {
-                if verb != EspVerb::BenchTable {
-                    return Parsed::Usage("--format is only for esp bench-table".into());
+                if !matches!(verb, EspVerb::BenchTable | EspVerb::ProofDiff) {
+                    return Parsed::Usage(
+                        "--format is only for esp bench-table and esp proof-diff".into(),
+                    );
                 }
                 match rest.next() {
                     Some(f) => parsed.format = Some(f.clone()),
-                    None => return Parsed::Usage("--format needs md, json or ascii".into()),
+                    None => return Parsed::Usage("--format needs a format name".into()),
+                }
+            }
+            "--bundle-dir" => {
+                if verb != EspVerb::ProofVerify {
+                    return Parsed::Usage("--bundle-dir is only for esp proof-verify".into());
+                }
+                match rest.next() {
+                    Some(p) => parsed.bundle_dir = Some(PathBuf::from(p)),
+                    None => return Parsed::Usage("--bundle-dir needs a directory path".into()),
+                }
+            }
+            "--baseline" => {
+                if verb != EspVerb::ProofDiff {
+                    return Parsed::Usage("--baseline is only for esp proof-diff".into());
+                }
+                match rest.next() {
+                    Some(p) => parsed.baseline = Some(PathBuf::from(p)),
+                    None => {
+                        return Parsed::Usage(
+                            "--baseline needs a proof bundle directory path".into(),
+                        );
+                    }
+                }
+            }
+            "--candidate" => {
+                if verb != EspVerb::ProofDiff {
+                    return Parsed::Usage("--candidate is only for esp proof-diff".into());
+                }
+                match rest.next() {
+                    Some(p) => parsed.candidate = Some(PathBuf::from(p)),
+                    None => {
+                        return Parsed::Usage(
+                            "--candidate needs a proof bundle directory path".into(),
+                        );
+                    }
+                }
+            }
+            "--max-fps-drop-pct" => {
+                if verb != EspVerb::ProofDiff {
+                    return Parsed::Usage("--max-fps-drop-pct is only for esp proof-diff".into());
+                }
+                match rest.next() {
+                    Some(v) if v.parse::<f64>().is_ok_and(|f| f.is_finite() && f >= 0.0) => {
+                        parsed.max_fps_drop_pct = Some(v.clone());
+                    }
+                    _ => {
+                        return Parsed::Usage(
+                            "--max-fps-drop-pct needs a non-negative number".into(),
+                        );
+                    }
+                }
+            }
+            "--max-p99-growth-pct" => {
+                if verb != EspVerb::ProofDiff {
+                    return Parsed::Usage("--max-p99-growth-pct is only for esp proof-diff".into());
+                }
+                match rest.next() {
+                    Some(v) if v.parse::<f64>().is_ok_and(|f| f.is_finite() && f >= 0.0) => {
+                        parsed.max_p99_growth_pct = Some(v.clone());
+                    }
+                    _ => {
+                        return Parsed::Usage(
+                            "--max-p99-growth-pct needs a non-negative number".into(),
+                        );
+                    }
                 }
             }
             "--min-duration-secs" => {

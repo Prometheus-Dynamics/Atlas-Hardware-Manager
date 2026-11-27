@@ -1334,3 +1334,255 @@ async fn esp_proof_bundle_exports_verifiable_bundle_and_enforces_min_fps_and_max
             .pass
     );
 }
+
+#[tokio::test]
+async fn esp_proof_verify_and_proof_diff_cli_enforce_sha256_and_regression_caps() {
+    let dir = tempfile::tempdir().unwrap();
+    let make_cap = |name: &str, port: &str, line: &str| {
+        let cap_dir = dir.path().join(name);
+        std::fs::create_dir_all(&cap_dir).unwrap();
+        let rec = atlas_espressif::CaptureRecord {
+            ts_ms: 1_000,
+            seq: 1,
+            port: port.into(),
+            serial: Some("AA:BB:CC:00:00:01".into()),
+            line: line.into(),
+        };
+        std::fs::write(
+            cap_dir.join("aa-bb-cc-00-00-01.jsonl"),
+            format!("{}\n", serde_json::to_string(&rec).unwrap()),
+        )
+        .unwrap();
+        let summary = atlas_espressif::FleetCaptureSummary {
+            out_dir: cap_dir.clone(),
+            boards: vec![atlas_espressif::FleetCaptureBoardSummary {
+                serial: "AA:BB:CC:00:00:01".into(),
+                bound_image: Some("mcu-fw".into()),
+                port: port.into(),
+                path: "aa-bb-cc-00-00-01.jsonl".into(),
+                lines: 1,
+                reconnects: 0,
+                duration_ms: 10_000,
+                ok: true,
+                error: None,
+            }],
+            total_lines: 1,
+            total_reconnects: 0,
+            ok: true,
+        };
+        std::fs::write(
+            cap_dir.join(atlas_espressif::FLEET_CAPTURE_SUMMARY_FILE),
+            serde_json::to_string_pretty(&summary).unwrap(),
+        )
+        .unwrap();
+        cap_dir
+    };
+
+    let cap_base = make_cap(
+        "cap-base",
+        "/dev/ttyACM2",
+        "dash: f=60 fps=50.0 min=3.0ms avg=20.0ms p50=15.0ms p90=28.0ms p99=30.0ms max=32.0ms tags=2 heap=32768B",
+    );
+    let cap_good = make_cap(
+        "cap-good",
+        "/dev/ttyACM4",
+        "dash: f=60 fps=51.0 min=2.5ms avg=19.5ms p50=14.5ms p90=27.5ms p99=30.5ms max=31.5ms tags=3 heap=34816B",
+    );
+    let cap_bad = make_cap(
+        "cap-bad",
+        "/dev/ttyACM2",
+        "dash: f=60 fps=35.0 avg=28.0ms p50=24.0ms p90=40.0ms p99=48.0ms max=50.0ms tags=2 heap=28672B",
+    );
+
+    let env = Env::new(None);
+    let b_base = dir.path().join("bundle-base");
+    let b_good = dir.path().join("bundle-good");
+    let b_bad = dir.path().join("bundle-bad");
+    let b_soak_fail = dir.path().join("bundle-soak-fail");
+
+    for (cap, out_dir, min_fps) in [
+        (&cap_base, &b_base, "40.0"),
+        (&cap_good, &b_good, "40.0"),
+        (&cap_bad, &b_bad, "30.0"),
+        (&cap_bad, &b_soak_fail, "60.0"),
+    ] {
+        let mut buf = Vec::new();
+        let rc = execute(
+            &[
+                "esp".into(),
+                "proof-bundle".into(),
+                "--capture-dir".into(),
+                cap.display().to_string(),
+                "--out-dir".into(),
+                out_dir.display().to_string(),
+                "--min-fps".into(),
+                min_fps.into(),
+                "--json".into(),
+            ],
+            &env,
+            &mut buf,
+        )
+        .await;
+        if out_dir == &b_soak_fail {
+            assert_eq!(rc, 1);
+        } else {
+            assert_eq!(rc, 0, "{}", String::from_utf8_lossy(&buf));
+        }
+    }
+
+    // 1. esp proof-verify on passing bundle -> exit 0, verified=true, ok=true.
+    let mut v_ok = Vec::new();
+    let rc_v_ok = execute(
+        &[
+            "esp".into(),
+            "proof-verify".into(),
+            "--bundle-dir".into(),
+            b_base.display().to_string(),
+            "--json".into(),
+        ],
+        &env,
+        &mut v_ok,
+    )
+    .await;
+    assert_eq!(rc_v_ok, 0, "{}", String::from_utf8_lossy(&v_ok));
+    let v_ok_doc: Value = serde_json::from_slice(&v_ok).unwrap();
+    assert_eq!(v_ok_doc["ok"], true);
+    assert_eq!(v_ok_doc["verified"], true);
+
+    // 2. esp proof-verify on failing-verdict bundle -> exit 1, verified=true, ok=false.
+    let mut v_fail = Vec::new();
+    let rc_v_fail = execute(
+        &[
+            "esp".into(),
+            "proof-verify".into(),
+            "--bundle-dir".into(),
+            b_soak_fail.display().to_string(),
+            "--json".into(),
+        ],
+        &env,
+        &mut v_fail,
+    )
+    .await;
+    assert_eq!(rc_v_fail, 1);
+    let v_fail_doc: Value = serde_json::from_slice(&v_fail).unwrap();
+    assert_eq!(v_fail_doc["ok"], false);
+    assert_eq!(v_fail_doc["verified"], true);
+
+    // 3. esp proof-diff (base vs good) -> exit 0, writes Markdown --out strictly omitting `min`.
+    let diff_md_path = dir.path().join("diff.md");
+    let mut d_ok = Vec::new();
+    let rc_d_ok = execute(
+        &[
+            "esp".into(),
+            "proof-diff".into(),
+            "--baseline".into(),
+            b_base.display().to_string(),
+            "--candidate".into(),
+            b_good.display().to_string(),
+            "--format".into(),
+            "md".into(),
+            "--max-fps-drop-pct".into(),
+            "5.0".into(),
+            "--max-p99-growth-pct".into(),
+            "5.0".into(),
+            "--out".into(),
+            diff_md_path.display().to_string(),
+            "--json".into(),
+        ],
+        &env,
+        &mut d_ok,
+    )
+    .await;
+    assert_eq!(rc_d_ok, 0, "{}", String::from_utf8_lossy(&d_ok));
+    let d_ok_doc: Value = serde_json::from_slice(&d_ok).unwrap();
+    assert_eq!(d_ok_doc["ok"], true);
+    assert_eq!(
+        d_ok_doc["diff"]["format"],
+        atlas_espressif::PROOF_DIFF_FORMAT
+    );
+    assert_eq!(d_ok_doc["diff"]["rows"][0]["fps"]["delta"], 1.0);
+    assert_eq!(d_ok_doc["diff"]["rows"][0]["tags"]["delta"], 1);
+    assert_eq!(d_ok_doc["diff"]["rows"][0]["heap_bytes"]["delta"], 2048);
+    assert!(
+        !serde_json::to_string(&d_ok_doc["diff"])
+            .unwrap()
+            .contains("\"min")
+    );
+    let md_text = std::fs::read_to_string(&diff_md_path).unwrap();
+    assert!(md_text.contains("| Board / Serial |"));
+    assert!(md_text.contains("/dev/ttyACM2 -> /dev/ttyACM4"));
+    assert!(!md_text.to_ascii_lowercase().contains("min"), "{md_text}");
+
+    // 4. esp proof-diff (base vs bad) -> exit 1 with FPS drop & P99 growth regressions.
+    let mut d_reg = Vec::new();
+    let rc_d_reg = execute(
+        &[
+            "esp".into(),
+            "proof-diff".into(),
+            "--baseline".into(),
+            b_base.display().to_string(),
+            "--candidate".into(),
+            b_bad.display().to_string(),
+            "--max-fps-drop-pct".into(),
+            "5.0".into(),
+            "--max-p99-growth-pct".into(),
+            "10.0".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut d_reg,
+    )
+    .await;
+    assert_eq!(rc_d_reg, 1, "{}", String::from_utf8_lossy(&d_reg));
+    let d_reg_doc: Value = serde_json::from_slice(&d_reg).unwrap();
+    assert_eq!(d_reg_doc["ok"], false);
+    assert_eq!(d_reg_doc["diff"]["pass"], false);
+    assert_eq!(
+        d_reg_doc["diff"]["rows"][0]["regressions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // 5. Tamper candidate bundle -> BOTH proof-verify and proof-diff fail closed (exit 1).
+    let tampered_md = b_good.join(atlas_espressif::BENCH_TABLE_MD_FILE);
+    let orig = std::fs::read_to_string(&tampered_md).unwrap();
+    std::fs::write(&tampered_md, format!("{orig}tampered")).unwrap();
+
+    let mut v_tamp = Vec::new();
+    let rc_v_tamp = execute(
+        &[
+            "esp".into(),
+            "proof-verify".into(),
+            "--bundle-dir".into(),
+            b_good.display().to_string(),
+            "--json".into(),
+        ],
+        &env,
+        &mut v_tamp,
+    )
+    .await;
+    assert_eq!(rc_v_tamp, 1);
+    let v_tamp_doc: Value = serde_json::from_slice(&v_tamp).unwrap();
+    assert_eq!(v_tamp_doc["ok"], false);
+
+    let mut d_tamp = Vec::new();
+    let rc_d_tamp = execute(
+        &[
+            "esp".into(),
+            "proof-diff".into(),
+            "--baseline".into(),
+            b_base.display().to_string(),
+            "--candidate".into(),
+            b_good.display().to_string(),
+            "--json".into(),
+        ],
+        &env,
+        &mut d_tamp,
+    )
+    .await;
+    assert_eq!(rc_d_tamp, 1);
+    let d_tamp_doc: Value = serde_json::from_slice(&d_tamp).unwrap();
+    assert_eq!(d_tamp_doc["ok"], false);
+}

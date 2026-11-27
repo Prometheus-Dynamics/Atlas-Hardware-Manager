@@ -2,7 +2,7 @@
 //! binary), watch serial logs, and recover Espressif USB-serial boards.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -10,12 +10,13 @@ use std::time::Duration;
 use atlas_espressif::{
     BenchTableFormat, CaptureConfig, CaptureOpener, DEFAULT_BAUD, DefaultCaptureOpener, EspError,
     EspflashRunner, FlashOptions, FleetMatchStatus, PortSelector, PortSource, ProofBundleConfig,
-    ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig, SubprocessRunner,
-    SysfsPortSource, UsbFilter, WatchConfig, build_bench_table, build_proof_bundle, capture_serial,
-    check_fleet_health, default_fail_patterns, discover_ports, evaluate_soak_gate,
-    execute_fleet_flash, flash_bin, fleet_capture, init_bindings_template, load_bindings_file,
-    load_manifest, parse_flash_offset_hex, plan_fleet_flash, probe_board, recover_board,
-    render_bench_table, select_port, verify_image_entry, verify_manifest, verify_proof_bundle,
+    ProofDiffConfig, ProofDiffFormat, ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo,
+    SoakGateConfig, SubprocessRunner, SysfsPortSource, UsbFilter, WatchConfig, build_bench_table,
+    build_proof_bundle, capture_serial, check_fleet_health, default_fail_patterns,
+    diff_proof_bundles, discover_ports, evaluate_soak_gate, execute_fleet_flash, flash_bin,
+    fleet_capture, init_bindings_template, load_bindings_file, load_manifest,
+    parse_flash_offset_hex, plan_fleet_flash, probe_board, recover_board, render_bench_table,
+    render_proof_diff, select_port, verify_image_entry, verify_manifest, verify_proof_bundle,
     watch_port,
 };
 use serde_json::json;
@@ -38,6 +39,8 @@ pub enum EspVerb {
     BenchTable,
     BindingsInit,
     ProofBundle,
+    ProofVerify,
+    ProofDiff,
     Recover,
 }
 
@@ -65,11 +68,16 @@ pub struct EspArgs {
     pub out_file: Option<PathBuf>,
     pub out_dir: Option<PathBuf>,
     pub capture_dir: Option<PathBuf>,
+    pub bundle_dir: Option<PathBuf>,
+    pub baseline: Option<PathBuf>,
+    pub candidate: Option<PathBuf>,
     pub format: Option<String>,
     pub min_duration_secs: Option<u64>,
     pub max_gap_ms: Option<u64>,
     pub max_resets: Option<u32>,
     pub min_fps: Option<String>,
+    pub max_fps_drop_pct: Option<String>,
+    pub max_p99_growth_pct: Option<String>,
     pub fail_on_pattern: Vec<String>,
     pub reattach: bool,
     pub dry_run: bool,
@@ -142,6 +150,8 @@ async fn run_inner<W: Write>(
         EspVerb::BenchTable => run_bench_table(args, out),
         EspVerb::BindingsInit => run_bindings_init(args, ports, &filter, out),
         EspVerb::ProofBundle => run_proof_bundle(args, out),
+        EspVerb::ProofVerify => run_proof_verify(args, out),
+        EspVerb::ProofDiff => run_proof_diff(args, out),
     }
 }
 
@@ -1032,6 +1042,12 @@ fn run_soak_gate<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError>
 }
 
 fn write_safe_output_file(path: &Path, content: &str) -> Result<(), EspError> {
+    if path.as_os_str().is_empty() || path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(EspError::InvalidArg(format!(
+            "refusing unsafe output path {}",
+            path.display()
+        )));
+    }
     if let Ok(meta) = std::fs::symlink_metadata(path)
         && meta.file_type().is_symlink()
     {
@@ -1043,6 +1059,14 @@ fn write_safe_output_file(path: &Path, content: &str) -> Result<(), EspError> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
+        if let Ok(meta) = std::fs::symlink_metadata(parent)
+            && meta.file_type().is_symlink()
+        {
+            return Err(EspError::InvalidArg(format!(
+                "refusing to write under symlink parent {}",
+                parent.display()
+            )));
+        }
         std::fs::create_dir_all(parent)
             .map_err(|err| EspError::Io(format!("creating {}: {err}", parent.display())))?;
     }
@@ -1211,6 +1235,119 @@ fn run_proof_bundle<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspErr
         let _ = writeln!(out, "  - {msg}");
     }
     Ok(if verified.pass { 0 } else { 1 })
+}
+
+fn run_proof_verify<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
+    let bundle_dir = args.bundle_dir.as_deref().ok_or_else(|| {
+        EspError::InvalidArg("esp proof-verify requires --bundle-dir <dir>".into())
+    })?;
+    let verified = verify_proof_bundle(bundle_dir)?;
+    if args.json {
+        let doc = json!({
+            "ok": verified.pass,
+            "action": "proof-verify",
+            "bundle_dir": bundle_dir,
+            "verified": true,
+            "summary": verified,
+        });
+        let _ = writeln!(out, "{doc}");
+        return Ok(if verified.pass { 0 } else { 1 });
+    }
+    let _ = writeln!(
+        out,
+        "proof-verify: {} ({} board(s), {} line(s), {} reset(s), {} file(s) SHA-256 verified) -- {}",
+        if verified.pass { "PASS" } else { "FAIL" },
+        verified.board_count,
+        verified.total_lines,
+        verified.total_resets,
+        verified.files.len(),
+        bundle_dir.display()
+    );
+    for msg in &verified.failures {
+        let _ = writeln!(out, "  - {msg}");
+    }
+    Ok(if verified.pass { 0 } else { 1 })
+}
+
+fn parse_opt_pct(raw: Option<&str>, flag: &str) -> Result<Option<f64>, EspError> {
+    match raw {
+        Some(text) => {
+            let v: f64 = text
+                .parse()
+                .map_err(|_| EspError::InvalidArg(format!("invalid {flag} value {text:?}")))?;
+            Ok(Some(v))
+        }
+        None => Ok(None),
+    }
+}
+
+fn run_proof_diff<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
+    let baseline = args
+        .baseline
+        .as_deref()
+        .ok_or_else(|| EspError::InvalidArg("esp proof-diff requires --baseline <dir>".into()))?;
+    let candidate = args
+        .candidate
+        .as_deref()
+        .ok_or_else(|| EspError::InvalidArg("esp proof-diff requires --candidate <dir>".into()))?;
+    let format = match args.format.as_deref() {
+        Some(raw) => ProofDiffFormat::parse(raw)?,
+        None if args.json => ProofDiffFormat::Json,
+        None => ProofDiffFormat::Markdown,
+    };
+    let config = ProofDiffConfig {
+        max_fps_drop_pct: parse_opt_pct(args.max_fps_drop_pct.as_deref(), "--max-fps-drop-pct")?,
+        max_p99_growth_pct: parse_opt_pct(
+            args.max_p99_growth_pct.as_deref(),
+            "--max-p99-growth-pct",
+        )?,
+    };
+    let report = diff_proof_bundles(baseline, candidate, &config)?;
+    let rendered = render_proof_diff(&report, format)?;
+
+    if let Some(out_path) = &args.out_file {
+        write_safe_output_file(out_path, &rendered)?;
+        if args.json {
+            let doc = json!({
+                "ok": report.pass,
+                "action": "proof-diff",
+                "out": out_path,
+                "diff": report,
+            });
+            let _ = writeln!(out, "{doc}");
+        } else {
+            let _ = writeln!(
+                out,
+                "proof-diff: {} (matched={}, baseline_only={}, candidate_only={}) -> {}",
+                if report.pass { "PASS" } else { "REGRESSION" },
+                report.matched_count,
+                report.baseline_only_count,
+                report.candidate_only_count,
+                out_path.display()
+            );
+            for msg in &report.regressions {
+                let _ = writeln!(out, "  - {msg}");
+            }
+            for row in &report.rows {
+                for msg in &row.regressions {
+                    let _ = writeln!(out, "  - {msg}");
+                }
+            }
+        }
+    } else if args.json && args.format.is_none() {
+        let doc = json!({
+            "ok": report.pass,
+            "action": "proof-diff",
+            "diff": report,
+        });
+        let _ = writeln!(out, "{doc}");
+    } else {
+        let _ = write!(out, "{rendered}");
+        if !rendered.ends_with('\n') {
+            let _ = writeln!(out);
+        }
+    }
+    Ok(if report.pass { 0 } else { 1 })
 }
 
 fn write_error<W: Write>(err: &EspError, as_json: bool, out: &mut W) {
