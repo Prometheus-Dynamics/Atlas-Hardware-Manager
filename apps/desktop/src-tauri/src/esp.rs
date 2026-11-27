@@ -23,13 +23,14 @@ use std::time::Duration;
 use async_trait::async_trait;
 use atlas_driver::DriverError;
 use atlas_espressif::{
-    BoardInfo, CaptureConfig, CaptureOpener, CaptureRecord, DEFAULT_BAUD, DefaultCaptureOpener,
-    EspError, EspflashRunner, FlashOptions, FlashOutcome, FleetCaptureSummary, FleetFlashReport,
-    FleetMatchStatus, FleetPlan, PortSelector, PortSource, RecoverOutcome, ResetAfter, ResetBefore,
-    SerialImageBinding, SerialPortInfo, SoakGateConfig, SoakGateReport, SoakTelemetrySummary,
-    SubprocessRunner, SysfsPortSource, UsbFilter, capture_serial, check_fleet_health,
-    default_fail_patterns, discover_ports, evaluate_soak_gate, execute_fleet_flash, flash_bin,
-    fleet_capture, load_bindings_file, plan_fleet_flash, probe_board, recover_board, select_port,
+    BenchTableFormat, BoardInfo, CaptureConfig, CaptureOpener, CaptureRecord, DEFAULT_BAUD,
+    DefaultCaptureOpener, EspError, EspflashRunner, FlashOptions, FlashOutcome,
+    FleetCaptureSummary, FleetFlashReport, FleetMatchStatus, FleetPlan, PortSelector, PortSource,
+    RecoverOutcome, ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig,
+    SoakGateReport, SoakTelemetrySummary, SubprocessRunner, SysfsPortSource, UsbFilter,
+    build_bench_table, capture_serial, check_fleet_health, default_fail_patterns, discover_ports,
+    evaluate_soak_gate, execute_fleet_flash, flash_bin, fleet_capture, load_bindings_file,
+    plan_fleet_flash, probe_board, recover_board, render_bench_table, select_port,
     summarize_telemetry_lines, verify_manifest,
 };
 use atlas_jobs::{DeviceClaim, Event, JobKind, JobRecord, JobStatus};
@@ -1080,6 +1081,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "esp.fleet_flash" => start_fleet_flash(core, arguments).await,
         "esp.fleet_capture" => start_fleet_capture(core, arguments).await,
         "esp.soak_gate" => run_soak_gate(core, arguments).await,
+        "esp.bench_table" => run_bench_table(arguments).await,
         "esp.watch.start" => watch_start(core, arguments).await,
         "esp.watch.stop" => watch_stop(core, arguments).await,
         "esp.watch.tail" => watch_tail(core, arguments),
@@ -1949,5 +1951,39 @@ async fn run_soak_gate(core: &Core, arguments: Value) -> CallResult {
     Ok(json!({
         "ok": report.pass,
         "report": report,
+    }))
+}
+
+#[derive(Deserialize)]
+struct BenchTableArgs {
+    capture_dir: PathBuf,
+    #[serde(default)]
+    format: Option<String>,
+}
+
+async fn run_bench_table(arguments: Value) -> CallResult {
+    let req: BenchTableArgs = args("esp.bench_table", arguments)?;
+    let fmt_str = req.format.as_deref().unwrap_or("md");
+    let fmt = BenchTableFormat::parse(fmt_str).map_err(|err| CallError(err.to_string()))?;
+    let format_label = match fmt {
+        BenchTableFormat::Markdown => "md",
+        BenchTableFormat::Json => "json",
+        BenchTableFormat::Ascii => "ascii",
+    };
+    let capture_dir = req.capture_dir;
+    let (table, rendered) = tokio::task::spawn_blocking(move || {
+        let table = build_bench_table(&capture_dir)?;
+        let rendered = render_bench_table(&table, fmt)?;
+        Ok::<_, EspError>((table, rendered))
+    })
+    .await
+    .map_err(|err| CallError(err.to_string()))?
+    .map_err(|err| CallError(err.to_string()))?;
+
+    Ok(json!({
+        "ok": true,
+        "format": format_label,
+        "table": table,
+        "rendered": rendered,
     }))
 }

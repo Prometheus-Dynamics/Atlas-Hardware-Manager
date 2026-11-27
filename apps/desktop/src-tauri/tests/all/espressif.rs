@@ -1209,6 +1209,32 @@ async fn sim_mcu_full_rpc_flow_ports_health_probe_watch_fleet_capture_and_soak_g
     assert_eq!(sg_fail["ok"], false);
     assert_eq!(sg_fail["report"]["pass"], false);
 
+    // 7b. esp.bench_table parses captured telemetry into Markdown & Gaia-compatible JSON (no min).
+    let bt_md = call(
+        &core,
+        "esp.bench_table",
+        json!({ "capture_dir": cap_dir, "format": "md" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(bt_md["ok"], true);
+    assert_eq!(
+        bt_md["table"]["format"],
+        atlas_espressif::BENCH_TABLE_FORMAT
+    );
+    assert_eq!(bt_md["table"]["board_count"], 2);
+    assert_eq!(bt_md["table"]["rows"][0]["fps_avg"], 51.0);
+    assert_eq!(bt_md["table"]["rows"][0]["avg_ms"], 19.5);
+    assert_eq!(bt_md["table"]["rows"][0]["max_ms"], 35.0);
+    let rendered_md = bt_md["rendered"].as_str().unwrap();
+    assert!(rendered_md.contains("| Board / Serial |"));
+    assert!(!rendered_md.to_ascii_lowercase().contains("min"));
+    assert!(
+        !serde_json::to_string(&bt_md["table"])
+            .unwrap()
+            .contains("\"min")
+    );
+
     // 8. Stop watch cleanly.
     call(&core, "esp.watch.stop", json!({ "device": dev_a }))
         .await
