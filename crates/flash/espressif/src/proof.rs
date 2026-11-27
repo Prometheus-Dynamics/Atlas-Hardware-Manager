@@ -14,11 +14,14 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::EspError;
-use crate::bench::{BenchTableFormat, build_bench_table, render_bench_table};
+use crate::bench::{
+    BENCH_TABLE_FORMAT, BENCH_TABLE_VERSION, BenchTableFormat, BenchTableReport, build_bench_table,
+    render_bench_table,
+};
 use crate::capture::CaptureRecord;
 use crate::fleet_ops::{FLEET_CAPTURE_SUMMARY_FILE, FleetCaptureSummary};
 use crate::manifest::{load_manifest, sha256_hex};
-use crate::soak::{SoakGateConfig, default_fail_patterns, evaluate_soak_gate};
+use crate::soak::{SoakGateConfig, SoakGateReport, default_fail_patterns, evaluate_soak_gate};
 
 /// Schema identifier for [`ProofBundleSummary`].
 pub const PROOF_BUNDLE_FORMAT: &str = "atlas.esp-proof-bundle";
@@ -425,8 +428,19 @@ pub fn build_proof_bundle(
 /// Fail-closed verification of a proof bundle directory created by [`build_proof_bundle`].
 ///
 /// Rejects symlinks, path traversal, schema/version mismatches, duplicate/missing required
-/// artifacts, and any size or SHA-256 mismatch on any file listed in `proof-summary.json`.
+/// artifacts, soak-verdict or manifest-hash inconsistencies, and any size or SHA-256 mismatch on
+/// any file listed in `proof-summary.json`.
 pub fn verify_proof_bundle(bundle_dir: &Path) -> Result<ProofBundleSummary, EspError> {
+    if bundle_dir.as_os_str().is_empty()
+        || bundle_dir
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(EspError::InvalidArg(format!(
+            "refusing unsafe proof bundle dir {}",
+            bundle_dir.display()
+        )));
+    }
     let dir_meta = std::fs::symlink_metadata(bundle_dir).map_err(|err| {
         EspError::Manifest(format!(
             "cannot stat proof bundle dir {}: {err}",
@@ -465,6 +479,10 @@ pub fn verify_proof_bundle(bundle_dir: &Path) -> Result<ProofBundleSummary, EspE
     }
 
     let mut seen_paths = BTreeSet::new();
+    let mut soak_bytes: Option<Vec<u8>> = None;
+    let mut bench_json_bytes: Option<Vec<u8>> = None;
+    let mut manifest_entry_sha: Option<String> = None;
+
     for entry in &summary.files {
         let rel = validate_clean_relative_path(&entry.path)?;
         if !seen_paths.insert(entry.path.clone()) {
@@ -491,6 +509,13 @@ pub fn verify_proof_bundle(bundle_dir: &Path) -> Result<ProofBundleSummary, EspE
                 entry.path, entry.sha256
             )));
         }
+        if entry.path == SOAK_GATE_FILE {
+            soak_bytes = Some(bytes);
+        } else if entry.path == BENCH_TABLE_JSON_FILE {
+            bench_json_bytes = Some(bytes);
+        } else if entry.path == PROOF_MANIFEST_FILE {
+            manifest_entry_sha = Some(actual_sha);
+        }
     }
 
     for required in [SOAK_GATE_FILE, BENCH_TABLE_MD_FILE, BENCH_TABLE_JSON_FILE] {
@@ -498,6 +523,44 @@ pub fn verify_proof_bundle(bundle_dir: &Path) -> Result<ProofBundleSummary, EspE
             return Err(EspError::Manifest(format!(
                 "{PROOF_SUMMARY_FILE} is missing required artifact {required:?}"
             )));
+        }
+    }
+
+    if let Some(raw_soak) = soak_bytes {
+        let soak: SoakGateReport = serde_json::from_slice(&raw_soak)
+            .map_err(|err| EspError::Manifest(format!("invalid {SOAK_GATE_FILE} JSON: {err}")))?;
+        if summary.pass && !soak.pass {
+            return Err(EspError::Manifest(format!(
+                "{PROOF_SUMMARY_FILE} claims pass=true while {SOAK_GATE_FILE} has pass=false"
+            )));
+        }
+    }
+
+    if let Some(raw_bench) = bench_json_bytes {
+        let bench: BenchTableReport = serde_json::from_slice(&raw_bench).map_err(|err| {
+            EspError::Manifest(format!("invalid {BENCH_TABLE_JSON_FILE} JSON: {err}"))
+        })?;
+        if bench.format != BENCH_TABLE_FORMAT || bench.version != BENCH_TABLE_VERSION {
+            return Err(EspError::Manifest(format!(
+                "{BENCH_TABLE_JSON_FILE} has unexpected schema {:?} v{}",
+                bench.format, bench.version
+            )));
+        }
+    }
+
+    if let Some(expected_manifest_sha) = &summary.manifest_sha256 {
+        match manifest_entry_sha.as_deref() {
+            Some(actual) if actual == expected_manifest_sha => {}
+            Some(actual) => {
+                return Err(EspError::Manifest(format!(
+                    "{PROOF_SUMMARY_FILE} manifest_sha256 ({expected_manifest_sha}) does not match {PROOF_MANIFEST_FILE} ({actual})"
+                )));
+            }
+            None => {
+                return Err(EspError::Manifest(format!(
+                    "{PROOF_SUMMARY_FILE} declares manifest_sha256 without {PROOF_MANIFEST_FILE} in files"
+                )));
+            }
         }
     }
 
@@ -645,6 +708,24 @@ mod tests {
         assert!(joined.contains("min_fps"), "{joined}");
         // Even a failing proof bundle is cryptographically verifiable!
         assert_eq!(verify_proof_bundle(&out_dir).unwrap(), built);
+
+        // Forging `pass: true` in proof-summary.json while soak-gate.json has `pass: false`
+        // must be rejected fail-closed.
+        let (dir2, cap_dir2, _) = make_capture_and_manifest(&["Guru Meditation Error: panic"], 0);
+        let soak_fail_dir = dir2.path().join("soak-fail");
+        let built_fail =
+            build_proof_bundle(&cap_dir2, &soak_fail_dir, &ProofBundleConfig::default()).unwrap();
+        assert!(!built_fail.pass);
+        let summary_path = soak_fail_dir.join(PROOF_SUMMARY_FILE);
+        let mut forged = built_fail;
+        forged.pass = true;
+        std::fs::write(
+            &summary_path,
+            serde_json::to_string_pretty(&forged).unwrap(),
+        )
+        .unwrap();
+        let err = verify_proof_bundle(&soak_fail_dir).unwrap_err();
+        assert!(err.to_string().contains("pass=true"), "{err}");
     }
 
     #[test]
