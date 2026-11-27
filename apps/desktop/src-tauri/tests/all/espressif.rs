@@ -1465,6 +1465,43 @@ async fn sim_mcu_full_rpc_flow_ports_health_probe_watch_fleet_capture_and_soak_g
         .is_err()
     );
 
+    // 7g. esp.proof_list safely scans dirs.state/esp-proof-bundles/ (empty before first default
+    //     export, populated newest-first after default esp.proof_bundle, refuses `..` traversal).
+    let pl_empty = call(&core, "esp.proof_list", json!({})).await.unwrap();
+    assert_eq!(pl_empty["ok"], true);
+    assert_eq!(pl_empty["list"]["count"], 0);
+    assert!(
+        call(&core, "esp.proof_list", json!({ "dir": "../escape" }))
+            .await
+            .is_err()
+    );
+
+    let pb_default = call(
+        &core,
+        "esp.proof_bundle",
+        json!({
+            "capture_dir": cap_dir,
+            "max_resets": 0,
+            "min_fps": 45.0,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pb_default["ok"], true);
+
+    let pl_after = call(&core, "esp.proof_list", json!({})).await.unwrap();
+    assert_eq!(pl_after["ok"], true);
+    assert_eq!(
+        pl_after["list"]["format"],
+        atlas_espressif::PROOF_LIST_FORMAT
+    );
+    assert_eq!(pl_after["list"]["count"], 1);
+    assert_eq!(pl_after["list"]["verified_pass_count"], 1);
+    assert_eq!(pl_after["list"]["bundles"][0]["verified"], true);
+    assert_eq!(pl_after["list"]["bundles"][0]["pass"], true);
+    assert_eq!(pl_after["list"]["bundles"][0]["device_count"], 2);
+    assert_eq!(pl_after["list"]["bundles"][0]["aggregate_fps"], 51.0);
+
     // 8. Stop watch cleanly.
     call(&core, "esp.watch.stop", json!({ "device": dev_a }))
         .await

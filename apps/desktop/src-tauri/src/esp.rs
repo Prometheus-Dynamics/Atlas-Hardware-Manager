@@ -25,15 +25,16 @@ use atlas_driver::DriverError;
 use atlas_espressif::{
     BenchTableFormat, BoardInfo, CaptureConfig, CaptureOpener, CaptureRecord, DEFAULT_BAUD,
     DefaultCaptureOpener, EspError, EspflashRunner, FlashOptions, FlashOutcome,
-    FleetCaptureSummary, FleetFlashReport, FleetMatchStatus, FleetPlan, PortSelector, PortSource,
-    ProofBundleConfig, ProofBundleSummary, ProofDiffConfig, ProofDiffFormat, RecoverOutcome,
-    ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig, SoakGateReport,
-    SoakTelemetrySummary, SubprocessRunner, SysfsPortSource, UsbFilter, build_bench_table,
-    build_proof_bundle, capture_serial, check_fleet_health, default_fail_patterns,
-    diff_proof_bundles, discover_ports, evaluate_soak_gate, execute_fleet_flash, flash_bin,
-    fleet_capture, init_bindings_template, load_bindings_file, plan_fleet_flash, probe_board,
-    recover_board, render_bench_table, render_proof_diff, select_port, summarize_telemetry_lines,
-    verify_manifest, verify_proof_bundle,
+    FleetCaptureSummary, FleetFlashReport, FleetMatchStatus, FleetPlan, PROOF_LIST_FORMAT,
+    PROOF_LIST_VERSION, PortSelector, PortSource, ProofBundleConfig, ProofBundleListReport,
+    ProofBundleSummary, ProofDiffConfig, ProofDiffFormat, RecoverOutcome, ResetAfter, ResetBefore,
+    SerialImageBinding, SerialPortInfo, SoakGateConfig, SoakGateReport, SoakTelemetrySummary,
+    SubprocessRunner, SysfsPortSource, UsbFilter, build_bench_table, build_proof_bundle,
+    capture_serial, check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
+    evaluate_soak_gate, execute_fleet_flash, flash_bin, fleet_capture, init_bindings_template,
+    list_proof_bundles, load_bindings_file, plan_fleet_flash, probe_board, recover_board,
+    render_bench_table, render_proof_diff, select_port, summarize_telemetry_lines, verify_manifest,
+    verify_proof_bundle,
 };
 use atlas_jobs::{DeviceClaim, Event, JobKind, JobRecord, JobStatus};
 use atlas_types::DeviceKey;
@@ -1099,6 +1100,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "esp.proof_bundle" => run_proof_bundle(core, arguments).await,
         "esp.proof_verify" => run_proof_verify(arguments).await,
         "esp.proof_diff" => run_proof_diff(arguments).await,
+        "esp.proof_list" => run_proof_list(core, arguments).await,
         "esp.watch.start" => watch_start(core, arguments).await,
         "esp.watch.stop" => watch_stop(core, arguments).await,
         "esp.watch.tail" => watch_tail(core, arguments),
@@ -2256,4 +2258,51 @@ async fn run_proof_diff(arguments: Value) -> CallResult {
         resp["out_file"] = json!(path);
     }
     Ok(resp)
+}
+
+#[derive(Deserialize)]
+struct ProofListArgs {
+    #[serde(default)]
+    dir: Option<PathBuf>,
+}
+
+async fn run_proof_list(core: &Core, arguments: Value) -> CallResult {
+    let req: ProofListArgs = args("esp.proof_list", arguments)?;
+    let (dir, is_default) = match req.dir {
+        Some(dir) => (dir, false),
+        None => {
+            let default_dir = core
+                .dirs()
+                .map(|d| d.state.join("esp-proof-bundles"))
+                .ok_or_else(|| CallError("esp.proof_list requires `dir`".into()))?;
+            (default_dir, true)
+        }
+    };
+
+    let report = tokio::task::spawn_blocking(move || {
+        if is_default
+            && std::fs::symlink_metadata(&dir)
+                .err()
+                .is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
+        {
+            return Ok(ProofBundleListReport {
+                format: PROOF_LIST_FORMAT.into(),
+                version: PROOF_LIST_VERSION,
+                dir,
+                count: 0,
+                verified_pass_count: 0,
+                bundles: Vec::new(),
+            });
+        }
+        list_proof_bundles(&dir)
+    })
+    .await
+    .map_err(|err| CallError(err.to_string()))?
+    .map_err(|err| CallError(err.to_string()))?;
+
+    Ok(json!({
+        "ok": true,
+        "dir": report.dir,
+        "list": report,
+    }))
 }
