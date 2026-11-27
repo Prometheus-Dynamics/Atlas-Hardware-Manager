@@ -54,6 +54,8 @@ atlas-types = { path = "../../../crates/core/types" }
 atlas-board = { path = "../../../crates/drivers/board" }
 atlas-catalog = { path = "../../../crates/core/catalog" }
 atlas-driver-disk = { path = "../../../crates/drivers/disk" }
+atlas-driver-espressif = { path = "../../../crates/drivers/espressif" }
+atlas-espressif = { path = "../../../crates/flash/espressif" }
 atlas-robot = { path = "../../../crates/drivers/robot" }
 atlas-session = { path = "../../../crates/board/session" }
 atlas-actions = { path = "../../../crates/board/actions" }
