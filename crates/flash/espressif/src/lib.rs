@@ -19,6 +19,7 @@ pub mod fleet_ops;
 pub mod image_check;
 pub mod manifest;
 pub mod port;
+pub mod proof;
 pub mod runner;
 pub mod soak;
 pub mod watch;
@@ -57,6 +58,11 @@ pub use manifest::{
 pub use port::{
     AllowUsbEntry, ESPRESSIF_VID, PortSelector, PortSource, SerialPortInfo, SysfsPortSource,
     UsbFilter, discover_ports, select_port,
+};
+pub use proof::{
+    BENCH_TABLE_JSON_FILE, BENCH_TABLE_MD_FILE, PROOF_BUNDLE_FORMAT, PROOF_BUNDLE_VERSION,
+    PROOF_MANIFEST_FILE, PROOF_SUMMARY_FILE, ProofBundleConfig, ProofBundleFileEntry,
+    ProofBundleSummary, SOAK_GATE_FILE, build_proof_bundle, verify_proof_bundle,
 };
 pub use runner::{
     BoardInfo, CommandOutput, EspflashRunner, FlashOptions, FlashOutcome, RecoverOutcome,
