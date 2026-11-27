@@ -7,6 +7,7 @@
 
 use std::io::{self, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::EspError;
 use crate::port::SerialPortInfo;
@@ -21,6 +22,8 @@ pub struct WatchConfig {
     pub baud: u32,
     /// Optional line limit before stopping automatically (`None` = run until `stop` or EOF).
     pub max_lines: Option<usize>,
+    /// Optional wall-clock timeout before stopping cleanly (`None` = no timeout).
+    pub timeout: Option<Duration>,
 }
 
 impl Default for WatchConfig {
@@ -28,6 +31,7 @@ impl Default for WatchConfig {
         Self {
             baud: DEFAULT_BAUD,
             max_lines: None,
+            timeout: None,
         }
     }
 }
@@ -40,6 +44,21 @@ pub fn watch_reader<R, F>(
     reader: &mut R,
     max_lines: Option<usize>,
     stop: &AtomicBool,
+    on_line: F,
+) -> Result<usize, EspError>
+where
+    R: Read,
+    F: FnMut(&str),
+{
+    watch_reader_with_timeout(reader, max_lines, None, stop, on_line)
+}
+
+/// Like [`watch_reader`], with an optional wall-clock timeout checked between reads.
+pub fn watch_reader_with_timeout<R, F>(
+    reader: &mut R,
+    max_lines: Option<usize>,
+    timeout: Option<Duration>,
+    stop: &AtomicBool,
     mut on_line: F,
 ) -> Result<usize, EspError>
 where
@@ -49,12 +68,16 @@ where
     let mut emitted = 0usize;
     let mut pending = Vec::<u8>::with_capacity(256);
     let mut buf = [0u8; 1024];
+    let deadline = timeout.map(|d| Instant::now() + d);
 
     if max_lines == Some(0) {
         return Ok(0);
     }
 
     while !stop.load(Ordering::Relaxed) {
+        if deadline.is_some_and(|end| Instant::now() >= end) {
+            break;
+        }
         match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
@@ -114,7 +137,7 @@ where
     #[cfg(target_os = "linux")]
     {
         let mut serial = linux::LinuxSerialPort::open(&port.path, config.baud)?;
-        watch_reader(&mut serial, config.max_lines, stop, on_line)
+        watch_reader_with_timeout(&mut serial, config.max_lines, config.timeout, stop, on_line)
     }
     #[cfg(not(target_os = "linux"))]
     {

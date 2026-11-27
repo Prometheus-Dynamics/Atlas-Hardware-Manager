@@ -10,7 +10,7 @@
 //! - regular file with exact `size_bytes`, exact `sha256`, and exact Castagnoli `crc32c`
 //! - optional target `chip` match when checked against a probed or requested chip
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -22,6 +22,8 @@ use crate::EspError;
 
 /// Standard filename inside a Gaia release tree.
 pub const FLASH_MANIFEST_FILE: &str = "flash-manifest.json";
+/// Standard checksum list filename inside a Gaia release tree.
+pub const SHA256SUMS_FILE: &str = "SHA256SUMS";
 /// Schema identifier of [`FlashManifest`].
 pub const FLASH_MANIFEST_FORMAT: &str = "gaia.flash-manifest";
 /// Schema version of [`FlashManifest`].
@@ -168,6 +170,7 @@ pub struct VerifiedImage {
     pub image_format: String,
     pub flash_offset: u32,
     pub flash_offset_hex: String,
+    pub image_path: String,
     pub path: PathBuf,
     pub size_bytes: u64,
     pub sha256: String,
@@ -176,6 +179,29 @@ pub struct VerifiedImage {
     pub flash_size: Option<String>,
     pub flash_mode: Option<String>,
     pub flash_freq: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub usb_match: Vec<UsbMatch>,
+}
+
+/// Summary of a fail-closed `SHA256SUMS` verification beside `flash-manifest.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sha256SumsReport {
+    pub path: PathBuf,
+    pub file_count: usize,
+    pub manifest_sha256: String,
+}
+
+/// A whole verified `gaia.flash-manifest` v1 release (all image entries + optional `SHA256SUMS`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifiedManifest {
+    pub product: String,
+    pub manifest_path: PathBuf,
+    pub manifest_sha256: String,
+    pub image_count: usize,
+    pub total_bytes: u64,
+    pub images: Vec<VerifiedImage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256sums: Option<Sha256SumsReport>,
 }
 
 /// Parses a canonical lowercase hex flash offset (`0x0`, `0x10000`, etc.) into a `u32`.
@@ -429,6 +455,7 @@ pub fn verify_image_entry(
         image_format: entry.image_format.clone(),
         flash_offset: offset,
         flash_offset_hex: entry.flash_offset_hex.clone(),
+        image_path: entry.image_path.clone(),
         path: cur,
         size_bytes: total,
         sha256: actual_sha,
@@ -437,6 +464,194 @@ pub fn verify_image_entry(
         flash_size: entry.flash_size.clone(),
         flash_mode: entry.flash_mode.clone(),
         flash_freq: entry.flash_freq.clone(),
+        usb_match: entry.usb_match.clone(),
+    })
+}
+
+fn check_no_symlinks_regular_file(
+    root: &Path,
+    rel: &Path,
+    label: &str,
+) -> Result<PathBuf, EspError> {
+    let mut cur = root.to_path_buf();
+    for comp in rel.components() {
+        cur.push(comp);
+        let meta = std::fs::symlink_metadata(&cur).map_err(|err| {
+            EspError::Manifest(format!("{label}: cannot stat {}: {err}", cur.display()))
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err(EspError::Manifest(format!(
+                "{label}: refusing symlink component {}",
+                cur.display()
+            )));
+        }
+    }
+    let meta = std::fs::symlink_metadata(&cur).map_err(|err| {
+        EspError::Manifest(format!("{label}: cannot stat {}: {err}", cur.display()))
+    })?;
+    if !meta.file_type().is_file() {
+        return Err(EspError::Manifest(format!(
+            "{label}: {} is not a regular file",
+            cur.display()
+        )));
+    }
+    Ok(cur)
+}
+
+fn sha256_file_hex(path: &Path) -> Result<String, EspError> {
+    let mut file = File::open(path)
+        .map_err(|err| EspError::Io(format!("opening {}: {err}", path.display())))?;
+    let mut sha = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|err| EspError::Io(format!("reading {}: {err}", path.display())))?;
+        if n == 0 {
+            break;
+        }
+        sha.update(&buf[..n]);
+    }
+    Ok(sha.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Fail-closed verification of a sibling `SHA256SUMS` file against every file it lists, the
+/// manifest file itself, and every verified image entry.
+pub fn verify_sha256sums(
+    root: &Path,
+    manifest_file: &str,
+    manifest_sha256: &str,
+    verified_images: &[VerifiedImage],
+) -> Result<Sha256SumsReport, EspError> {
+    let sums_path =
+        check_no_symlinks_regular_file(root, Path::new(SHA256SUMS_FILE), SHA256SUMS_FILE)?;
+    let raw = std::fs::read_to_string(&sums_path)
+        .map_err(|err| EspError::Io(format!("reading {}: {err}", sums_path.display())))?;
+
+    let mut entries = BTreeMap::<String, String>::new();
+    for (idx, line) in raw.lines().enumerate() {
+        let line = line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        let Some((digest, rel_str)) = line.split_once("  ") else {
+            return Err(EspError::Manifest(format!(
+                "{SHA256SUMS_FILE} line {}: expected `<sha256>  <path>`",
+                idx + 1
+            )));
+        };
+        validate_hex_digest(digest, 64, "SHA256SUMS digest")?;
+        let rel = validate_relative_path(rel_str)?;
+        if entries
+            .insert(rel_str.to_owned(), digest.to_owned())
+            .is_some()
+        {
+            return Err(EspError::Manifest(format!(
+                "{SHA256SUMS_FILE}: duplicate entry for {rel_str:?}"
+            )));
+        }
+        let target = check_no_symlinks_regular_file(root, &rel, SHA256SUMS_FILE)?;
+        let actual = sha256_file_hex(&target)?;
+        if actual != digest {
+            return Err(EspError::Manifest(format!(
+                "{SHA256SUMS_FILE}: sha256 mismatch for {rel_str:?} (disk {actual}, listed {digest})"
+            )));
+        }
+    }
+    if entries.is_empty() {
+        return Err(EspError::Manifest(format!("{SHA256SUMS_FILE} is empty")));
+    }
+
+    match entries.get(manifest_file) {
+        Some(listed) if listed == manifest_sha256 => {}
+        Some(listed) => {
+            return Err(EspError::Manifest(format!(
+                "{SHA256SUMS_FILE}: digest for {manifest_file:?} ({listed}) does not match manifest ({manifest_sha256})"
+            )));
+        }
+        None => {
+            return Err(EspError::Manifest(format!(
+                "{SHA256SUMS_FILE}: missing entry for {manifest_file:?}"
+            )));
+        }
+    }
+
+    for img in verified_images {
+        match entries.get(&img.image_path) {
+            Some(listed) if listed == &img.sha256 => {}
+            Some(listed) => {
+                return Err(EspError::Manifest(format!(
+                    "{SHA256SUMS_FILE}: digest for {:?} ({listed}) does not match manifest ({})",
+                    img.image_path, img.sha256
+                )));
+            }
+            None => {
+                return Err(EspError::Manifest(format!(
+                    "{SHA256SUMS_FILE}: missing entry for image {:?}",
+                    img.image_path
+                )));
+            }
+        }
+    }
+
+    Ok(Sha256SumsReport {
+        path: sums_path,
+        file_count: entries.len(),
+        manifest_sha256: manifest_sha256.to_owned(),
+    })
+}
+
+/// Verifies every image in `manifest_path` (`flash-manifest.json`), plus the sibling
+/// `SHA256SUMS` file if present (or always when `require_sha256sums` is `true`).
+pub fn verify_manifest(
+    manifest_path: &Path,
+    require_sha256sums: bool,
+) -> Result<VerifiedManifest, EspError> {
+    let manifest_meta = std::fs::symlink_metadata(manifest_path).map_err(|err| {
+        EspError::Manifest(format!("cannot stat {}: {err}", manifest_path.display()))
+    })?;
+    if manifest_meta.file_type().is_symlink() || !manifest_meta.file_type().is_file() {
+        return Err(EspError::Manifest(format!(
+            "manifest {} must be a regular non-symlink file",
+            manifest_path.display()
+        )));
+    }
+    let manifest_sha256 = sha256_file_hex(manifest_path)?;
+    let manifest = load_manifest(manifest_path)?;
+    let root = manifest_path.parent().unwrap_or_else(|| Path::new("."));
+
+    let mut verified_images = Vec::with_capacity(manifest.images.len());
+    let mut total_bytes = 0u64;
+    for entry in &manifest.images {
+        let verified = verify_image_entry(root, entry, None)?;
+        total_bytes = total_bytes.saturating_add(verified.size_bytes);
+        verified_images.push(verified);
+    }
+
+    let manifest_file_name = manifest_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(FLASH_MANIFEST_FILE);
+    let sums_candidate = root.join(SHA256SUMS_FILE);
+    let sha256sums = if require_sha256sums || sums_candidate.exists() {
+        Some(verify_sha256sums(
+            root,
+            manifest_file_name,
+            &manifest_sha256,
+            &verified_images,
+        )?)
+    } else {
+        None
+    };
+
+    Ok(VerifiedManifest {
+        product: manifest.product,
+        manifest_path: manifest_path.to_path_buf(),
+        manifest_sha256,
+        image_count: verified_images.len(),
+        total_bytes,
+        images: verified_images,
+        sha256sums,
     })
 }
 

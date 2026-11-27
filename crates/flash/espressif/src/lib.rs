@@ -12,16 +12,21 @@
 //! - [`watch`] reads plain UTF-8 serial log lines without toggling DTR/RTS reset lines.
 
 pub mod error;
+pub mod fleet;
 pub mod manifest;
 pub mod port;
 pub mod runner;
 pub mod watch;
 
 pub use error::EspError;
+pub use fleet::{
+    FleetMatchStatus, FleetPlan, FleetPlanEntry, SerialImageBinding, plan_fleet_flash,
+};
 pub use manifest::{
     ALLOWED_IMAGE_FORMATS, FLASH_MANIFEST_FILE, FLASH_MANIFEST_FORMAT, FLASH_MANIFEST_VERSION,
-    FlashImageEntry, FlashManifest, UsbMatch, VerifiedImage, crc32c, load_manifest,
-    parse_flash_offset_hex, verify_image_entry,
+    FlashImageEntry, FlashManifest, SHA256SUMS_FILE, Sha256SumsReport, UsbMatch, VerifiedImage,
+    VerifiedManifest, crc32c, load_manifest, parse_flash_offset_hex, verify_image_entry,
+    verify_manifest, verify_sha256sums,
 };
 pub use port::{
     AllowUsbEntry, ESPRESSIF_VID, PortSelector, PortSource, SerialPortInfo, SysfsPortSource,
@@ -32,4 +37,4 @@ pub use runner::{
     ResetAfter, ResetBefore, SubprocessRunner, check_espflash_version, detect_manual_boot_needed,
     flash_bin, parse_board_info, probe_board, recover_board,
 };
-pub use watch::{DEFAULT_BAUD, WatchConfig, watch_port, watch_reader};
+pub use watch::{DEFAULT_BAUD, WatchConfig, watch_port, watch_reader, watch_reader_with_timeout};
