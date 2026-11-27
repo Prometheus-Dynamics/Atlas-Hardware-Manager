@@ -1235,6 +1235,72 @@ async fn sim_mcu_full_rpc_flow_ports_health_probe_watch_fleet_capture_and_soak_g
             .contains("\"min")
     );
 
+    // 7c. esp.bindings_init generates a passive starter template without guessing shared VID:PID.
+    let gen_bindings = dir.path().join("generated-bindings.json");
+    let bi = call(
+        &core,
+        "esp.bindings_init",
+        json!({
+            "manifest": manifest_path,
+            "out_file": gen_bindings,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(bi["ok"], true);
+    assert_eq!(bi["report"]["complete"], false);
+    assert!(gen_bindings.is_file());
+    assert!(
+        call(
+            &core,
+            "esp.bindings_init",
+            json!({ "manifest": manifest_path, "out_file": "../escape.json" }),
+        )
+        .await
+        .is_err()
+    );
+
+    // 7d. esp.proof_bundle exports & SHA-256 verifies a self-contained bundle (and refuses `..`).
+    assert!(
+        call(
+            &core,
+            "esp.proof_bundle",
+            json!({ "capture_dir": cap_dir, "out_dir": "../escape-proof" }),
+        )
+        .await
+        .is_err()
+    );
+    let proof_dir = dir.path().join("proof-bundle");
+    let pb = call(
+        &core,
+        "esp.proof_bundle",
+        json!({
+            "capture_dir": cap_dir,
+            "out_dir": proof_dir,
+            "manifest": manifest_path,
+            "max_resets": 0,
+            "min_fps": 45.0,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pb["ok"], true);
+    assert_eq!(pb["verified"], true);
+    assert_eq!(
+        pb["summary"]["format"],
+        atlas_espressif::PROOF_BUNDLE_FORMAT
+    );
+    assert!(
+        atlas_espressif::verify_proof_bundle(&proof_dir)
+            .unwrap()
+            .pass
+    );
+    let esp_pb = wait_for_topic(&core, esp::TOPIC, |v| {
+        v["proof_bundle"]["verified"] == true && v["proof_bundle"]["summary"]["pass"] == true
+    })
+    .await;
+    assert!(esp_pb["proof_bundle"]["summary"]["manifest_sha256"].is_string());
+
     // 8. Stop watch cleanly.
     call(&core, "esp.watch.stop", json!({ "device": dev_a }))
         .await

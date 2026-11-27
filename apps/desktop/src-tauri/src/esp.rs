@@ -26,12 +26,13 @@ use atlas_espressif::{
     BenchTableFormat, BoardInfo, CaptureConfig, CaptureOpener, CaptureRecord, DEFAULT_BAUD,
     DefaultCaptureOpener, EspError, EspflashRunner, FlashOptions, FlashOutcome,
     FleetCaptureSummary, FleetFlashReport, FleetMatchStatus, FleetPlan, PortSelector, PortSource,
-    RecoverOutcome, ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig,
-    SoakGateReport, SoakTelemetrySummary, SubprocessRunner, SysfsPortSource, UsbFilter,
-    build_bench_table, capture_serial, check_fleet_health, default_fail_patterns, discover_ports,
-    evaluate_soak_gate, execute_fleet_flash, flash_bin, fleet_capture, load_bindings_file,
+    ProofBundleConfig, ProofBundleSummary, RecoverOutcome, ResetAfter, ResetBefore,
+    SerialImageBinding, SerialPortInfo, SoakGateConfig, SoakGateReport, SoakTelemetrySummary,
+    SubprocessRunner, SysfsPortSource, UsbFilter, build_bench_table, build_proof_bundle,
+    capture_serial, check_fleet_health, default_fail_patterns, discover_ports, evaluate_soak_gate,
+    execute_fleet_flash, flash_bin, fleet_capture, init_bindings_template, load_bindings_file,
     plan_fleet_flash, probe_board, recover_board, render_bench_table, select_port,
-    summarize_telemetry_lines, verify_manifest,
+    summarize_telemetry_lines, verify_manifest, verify_proof_bundle,
 };
 use atlas_jobs::{DeviceClaim, Event, JobKind, JobRecord, JobStatus};
 use atlas_types::DeviceKey;
@@ -304,6 +305,15 @@ impl WatchSlot {
     }
 }
 
+/// Last exported & verified proof bundle status, published inside topic [`TOPIC`].
+#[derive(Clone, Debug, Serialize)]
+pub struct EspProofBundleStatus {
+    pub out_dir: PathBuf,
+    pub verified: bool,
+    pub summary: ProofBundleSummary,
+    pub updated_ms: u64,
+}
+
 #[derive(Default)]
 struct State {
     next_op: u64,
@@ -312,6 +322,7 @@ struct State {
     last_fleet: Option<EspFleetStatus>,
     last_capture: Option<EspCaptureStatus>,
     last_soak_gate: Option<SoakGateReport>,
+    last_proof_bundle: Option<EspProofBundleStatus>,
     capture_stop: Option<Arc<AtomicBool>>,
     ports_by_device: BTreeMap<String, String>,
     watches: BTreeMap<String, WatchSlot>,
@@ -398,6 +409,7 @@ impl EspManager {
             "fleet": state.last_fleet,
             "capture": state.last_capture,
             "soak_gate": state.last_soak_gate,
+            "proof_bundle": state.last_proof_bundle,
         })
     }
 
@@ -1082,6 +1094,8 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "esp.fleet_capture" => start_fleet_capture(core, arguments).await,
         "esp.soak_gate" => run_soak_gate(core, arguments).await,
         "esp.bench_table" => run_bench_table(arguments).await,
+        "esp.bindings_init" => run_bindings_init(core, arguments).await,
+        "esp.proof_bundle" => run_proof_bundle(core, arguments).await,
         "esp.watch.start" => watch_start(core, arguments).await,
         "esp.watch.stop" => watch_stop(core, arguments).await,
         "esp.watch.tail" => watch_tail(core, arguments),
@@ -1985,5 +1999,145 @@ async fn run_bench_table(arguments: Value) -> CallResult {
         "format": format_label,
         "table": table,
         "rendered": rendered,
+    }))
+}
+
+#[derive(Deserialize)]
+struct BindingsInitArgs {
+    manifest: PathBuf,
+    #[serde(default)]
+    out_file: Option<PathBuf>,
+}
+
+async fn run_bindings_init(core: &Core, arguments: Value) -> CallResult {
+    let req: BindingsInitArgs = args("esp.bindings_init", arguments)?;
+    if let Some(out_path) = &req.out_file {
+        if out_path.as_os_str().is_empty()
+            || out_path
+                .components()
+                .any(|c| matches!(c, Component::ParentDir))
+        {
+            return Err(CallError(format!(
+                "refusing unsafe bindings out_file {}",
+                out_path.display()
+            )));
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(out_path)
+            && meta.file_type().is_symlink()
+        {
+            return Err(CallError(format!(
+                "refusing to overwrite symlink {}",
+                out_path.display()
+            )));
+        }
+    }
+    let shared = Arc::clone(&core.esp().shared);
+    let out_file = req.out_file.clone();
+    let report = tokio::task::spawn_blocking(move || {
+        let discovered = discover_ports(shared.backend.ports.as_ref(), &shared.backend.filter)?;
+        let report =
+            init_bindings_template(&req.manifest, &discovered, &shared.backend.filter.exact)?;
+        if let Some(path) = &req.out_file {
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)
+                    .map_err(|err| EspError::Io(format!("creating {}: {err}", parent.display())))?;
+            }
+            let rendered = serde_json::to_string_pretty(&report.template)
+                .map_err(|err| EspError::Io(format!("serializing bindings JSON: {err}")))?;
+            std::fs::write(path, format!("{rendered}\n"))
+                .map_err(|err| EspError::Io(format!("writing {}: {err}", path.display())))?;
+        }
+        Ok::<_, EspError>(report)
+    })
+    .await
+    .map_err(|err| CallError(err.to_string()))?
+    .map_err(|err| CallError(err.to_string()))?;
+
+    let mut resp = json!({
+        "ok": true,
+        "report": report,
+    });
+    if let Some(path) = out_file {
+        resp["out_file"] = json!(path);
+    }
+    Ok(resp)
+}
+
+#[derive(Deserialize)]
+struct ProofBundleArgs {
+    capture_dir: PathBuf,
+    #[serde(default)]
+    out_dir: Option<PathBuf>,
+    #[serde(default)]
+    manifest: Option<PathBuf>,
+    #[serde(default)]
+    min_duration_secs: Option<u64>,
+    #[serde(default)]
+    max_gap_ms: Option<u64>,
+    #[serde(default)]
+    max_resets: Option<u32>,
+    #[serde(default)]
+    min_fps: Option<f64>,
+    #[serde(default)]
+    fail_on_pattern: Vec<String>,
+}
+
+async fn run_proof_bundle(core: &Core, arguments: Value) -> CallResult {
+    let req: ProofBundleArgs = args("esp.proof_bundle", arguments)?;
+    let out_dir = match req.out_dir {
+        Some(dir) => dir,
+        None => core
+            .dirs()
+            .map(|d| {
+                d.state
+                    .join("esp-proof-bundles")
+                    .join(format!("proof-{}", now_ms()))
+            })
+            .ok_or_else(|| CallError("esp.proof_bundle requires `out_dir`".into()))?,
+    };
+    validate_safe_capture_out_dir(&out_dir)?;
+
+    let mut fail_patterns = default_fail_patterns();
+    fail_patterns.extend(
+        req.fail_on_pattern
+            .into_iter()
+            .filter(|p| !p.trim().is_empty()),
+    );
+    let config = ProofBundleConfig {
+        min_duration_secs: req.min_duration_secs,
+        max_gap_ms: req.max_gap_ms,
+        max_resets: req.max_resets,
+        min_fps: req.min_fps,
+        fail_patterns,
+        manifest_path: req.manifest,
+    };
+    let capture_dir = req.capture_dir;
+    let out_dir_bg = out_dir.clone();
+    let verified = tokio::task::spawn_blocking(move || {
+        let _ = build_proof_bundle(&capture_dir, &out_dir_bg, &config)?;
+        verify_proof_bundle(&out_dir_bg)
+    })
+    .await
+    .map_err(|err| CallError(err.to_string()))?
+    .map_err(|err| CallError(err.to_string()))?;
+
+    {
+        let mut state = lock(&core.esp().shared.state);
+        state.last_proof_bundle = Some(EspProofBundleStatus {
+            out_dir: out_dir.clone(),
+            verified: true,
+            summary: verified.clone(),
+            updated_ms: now_ms(),
+        });
+    }
+    core.esp().shared.mark_dirty(None);
+
+    Ok(json!({
+        "ok": verified.pass,
+        "out_dir": out_dir,
+        "verified": true,
+        "summary": verified,
     }))
 }
