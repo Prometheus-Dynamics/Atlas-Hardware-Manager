@@ -2089,6 +2089,111 @@ async fn esp_proof_archive_cli_is_byte_reproducible_verifies_ustar_and_refuses_t
     assert!(verified.verified && verified.pass);
     assert!(verified.has_report && verified.has_gaia);
 
+    // Standalone esp proof-archive-verify succeeds (exit 0) and fails closed on tampered tar.
+    let mut v_out = Vec::new();
+    let rc_v = execute(
+        &[
+            "esp".into(),
+            "proof-archive-verify".into(),
+            "--archive".into(),
+            tar_a.display().to_string(),
+            "--json".into(),
+        ],
+        &env,
+        &mut v_out,
+    )
+    .await;
+    assert_eq!(rc_v, 0, "{}", String::from_utf8_lossy(&v_out));
+    let v_doc: Value = serde_json::from_slice(&v_out).unwrap();
+    assert_eq!(v_doc["ok"], true);
+    assert_eq!(v_doc["archive"]["verified"], true);
+
+    // Standalone esp proof-extract extracts verified files, confirms verify_proof_bundle PASS,
+    // and refuses non-empty target collision on second attempt!
+    let extracted_dir = dir.path().join("extracted-cli");
+    let mut ext_out = Vec::new();
+    let rc_ext = execute(
+        &[
+            "esp".into(),
+            "proof-extract".into(),
+            "--archive".into(),
+            tar_a.display().to_string(),
+            "--out-dir".into(),
+            extracted_dir.display().to_string(),
+            "--json".into(),
+        ],
+        &env,
+        &mut ext_out,
+    )
+    .await;
+    assert_eq!(rc_ext, 0, "{}", String::from_utf8_lossy(&ext_out));
+    let ext_doc: Value = serde_json::from_slice(&ext_out).unwrap();
+    assert_eq!(ext_doc["ok"], true);
+    assert_eq!(ext_doc["extraction"]["verified"], true);
+    assert!(
+        atlas_espressif::verify_proof_bundle(&extracted_dir)
+            .unwrap()
+            .pass
+    );
+
+    let mut ext_collide = Vec::new();
+    assert_eq!(
+        execute(
+            &[
+                "esp".into(),
+                "proof-extract".into(),
+                "--archive".into(),
+                tar_a.display().to_string(),
+                "--out-dir".into(),
+                extracted_dir.display().to_string(),
+                "--json".into(),
+            ],
+            &env,
+            &mut ext_collide,
+        )
+        .await,
+        1
+    );
+
+    // Tamper tar_b -> BOTH proof-archive-verify and proof-extract exit 1 fail-closed!
+    let mut bad_tar = std::fs::read(&tar_b).unwrap();
+    bad_tar[512] ^= 0x01;
+    std::fs::write(&tar_b, bad_tar).unwrap();
+    let mut v_bad = Vec::new();
+    assert_eq!(
+        execute(
+            &[
+                "esp".into(),
+                "proof-archive-verify".into(),
+                "--archive".into(),
+                tar_b.display().to_string(),
+                "--json".into(),
+            ],
+            &env,
+            &mut v_bad,
+        )
+        .await,
+        1
+    );
+    let mut ext_bad = Vec::new();
+    assert_eq!(
+        execute(
+            &[
+                "esp".into(),
+                "proof-extract".into(),
+                "--archive".into(),
+                tar_b.display().to_string(),
+                "--out-dir".into(),
+                dir.path().join("never-extracted").display().to_string(),
+                "--json".into(),
+            ],
+            &env,
+            &mut ext_bad,
+        )
+        .await,
+        1
+    );
+
     // Tamper bundle -> proof-archive fails closed (exit 1)!
     let md_path = bundle_dir.join(atlas_espressif::BENCH_TABLE_MD_FILE);
     let orig = std::fs::read_to_string(&md_path).unwrap();

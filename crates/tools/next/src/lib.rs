@@ -117,6 +117,8 @@ pub const USAGE: &str = "usage: atlas-next slots <address> <command> [options]
   esp proof-export-gaia --bundle-dir <dir> [--out <file.json>] [--json]
   esp proof-report --bundle-dir <dir> [--out <report.html>] [--json]
   esp proof-archive --bundle-dir <dir> [--out <bundle.tar>] [--include-report] [--include-gaia] [--json]
+  esp proof-archive-verify --archive <bundle.tar> [--json]
+  esp proof-extract --archive <bundle.tar> --out-dir <dir> [--json]
   esp diagnostics --capture-dir <dir> [--max-die-c <f>] [--max-heap-drop-bytes <n>] [--max-p99-ms <f>] [--json]
   esp recover (--manifest <flash-manifest.json> [--image <name>] [--require-sha256sums] | --bin <file> --chip <chip> [--offset <hex>])
               [--port <tty> | --serial <mac>] [--baud <n>] [--before <mode>] [--after <mode>]

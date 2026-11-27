@@ -16,11 +16,11 @@ use atlas_espressif::{
     UsbFilter, WatchConfig, analyze_capture_diagnostics, archive_proof_bundle, build_bench_table,
     build_proof_bundle, capture_serial, check_fleet_health, default_fail_patterns,
     diff_proof_bundles, discover_ports, evaluate_soak_gate, execute_fleet_flash,
-    export_gaia_hardware_proof, flash_bin, fleet_capture, init_bindings_template,
-    list_proof_bundles, load_bindings_file, load_manifest, parse_flash_offset_hex,
-    plan_fleet_flash, probe_board, recover_board, render_bench_table, render_proof_diff,
-    select_port, verify_image_entry, verify_manifest, verify_proof_archive, verify_proof_bundle,
-    watch_port, write_proof_bundle_report,
+    export_gaia_hardware_proof, extract_proof_archive, flash_bin, fleet_capture,
+    init_bindings_template, list_proof_bundles, load_bindings_file, load_manifest,
+    parse_flash_offset_hex, plan_fleet_flash, probe_board, recover_board, render_bench_table,
+    render_proof_diff, select_port, verify_image_entry, verify_manifest, verify_proof_archive,
+    verify_proof_bundle, watch_port, write_proof_bundle_report,
 };
 use serde_json::json;
 
@@ -48,6 +48,8 @@ pub enum EspVerb {
     ProofExportGaia,
     ProofReport,
     ProofArchive,
+    ProofArchiveVerify,
+    ProofExtract,
     Diagnostics,
     Recover,
 }
@@ -79,6 +81,7 @@ pub struct EspArgs {
     pub capture_dir: Option<PathBuf>,
     pub bundle_dir: Option<PathBuf>,
     pub bundles_dir: Option<PathBuf>,
+    pub archive: Option<PathBuf>,
     pub baseline: Option<PathBuf>,
     pub candidate: Option<PathBuf>,
     pub format: Option<String>,
@@ -171,6 +174,8 @@ async fn run_inner<W: Write>(
         EspVerb::ProofExportGaia => run_proof_export_gaia(args, out),
         EspVerb::ProofReport => run_proof_report(args, out),
         EspVerb::ProofArchive => run_proof_archive(args, out),
+        EspVerb::ProofArchiveVerify => run_proof_archive_verify(args, out),
+        EspVerb::ProofExtract => run_proof_extract(args, out),
         EspVerb::Diagnostics => run_diagnostics(args, out),
     }
 }
@@ -1533,6 +1538,60 @@ fn run_proof_archive<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspEr
         archive.out_file.display()
     );
     Ok(if archive.pass { 0 } else { 1 })
+}
+
+fn run_proof_archive_verify<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
+    let archive_path = args.archive.as_deref().ok_or_else(|| {
+        EspError::InvalidArg("esp proof-archive-verify requires --archive <bundle.tar>".into())
+    })?;
+    let verified = verify_proof_archive(archive_path)?;
+    if args.json {
+        let doc = json!({
+            "ok": verified.pass,
+            "action": "proof-archive-verify",
+            "archive": verified,
+        });
+        let _ = writeln!(out, "{doc}");
+        return Ok(if verified.pass { 0 } else { 1 });
+    }
+    let _ = writeln!(
+        out,
+        "proof-archive-verify: {} ({} entries, {} bytes, sha256:{}) -- {}",
+        if verified.pass { "PASS" } else { "FAIL" },
+        verified.entry_count,
+        verified.size_bytes,
+        &verified.sha256[..16.min(verified.sha256.len())],
+        archive_path.display()
+    );
+    Ok(if verified.pass { 0 } else { 1 })
+}
+
+fn run_proof_extract<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
+    let archive_path = args.archive.as_deref().ok_or_else(|| {
+        EspError::InvalidArg("esp proof-extract requires --archive <bundle.tar>".into())
+    })?;
+    let out_dir = args
+        .out_dir
+        .as_deref()
+        .ok_or_else(|| EspError::InvalidArg("esp proof-extract requires --out-dir <dir>".into()))?;
+    let extracted = extract_proof_archive(archive_path, out_dir)?;
+    if args.json {
+        let doc = json!({
+            "ok": extracted.pass,
+            "action": "proof-extract",
+            "extraction": extracted,
+        });
+        let _ = writeln!(out, "{doc}");
+        return Ok(if extracted.pass { 0 } else { 1 });
+    }
+    let _ = writeln!(
+        out,
+        "proof-extract: {} ({} files extracted & SHA-256 verified) -> {}",
+        if extracted.pass { "PASS" } else { "FAIL" },
+        extracted.extracted_count,
+        out_dir.display()
+    );
+    Ok(if extracted.pass { 0 } else { 1 })
 }
 
 fn run_diagnostics<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {

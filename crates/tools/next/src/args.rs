@@ -510,11 +510,13 @@ fn parse_esp(args: &[String]) -> Parsed {
         Some("proof-export-gaia") => EspVerb::ProofExportGaia,
         Some("proof-report") => EspVerb::ProofReport,
         Some("proof-archive") => EspVerb::ProofArchive,
+        Some("proof-archive-verify") => EspVerb::ProofArchiveVerify,
+        Some("proof-extract") => EspVerb::ProofExtract,
         Some("diagnostics") => EspVerb::Diagnostics,
         Some("recover") => EspVerb::Recover,
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, diagnostics or recover"
+                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, diagnostics or recover"
             ));
         }
     };
@@ -544,6 +546,7 @@ fn parse_esp(args: &[String]) -> Parsed {
         capture_dir: None,
         bundle_dir: None,
         bundles_dir: None,
+        archive: None,
         baseline: None,
         candidate: None,
         format: None,
@@ -592,6 +595,8 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::ProofExportGaia
                         | EspVerb::ProofReport
                         | EspVerb::ProofArchive
+                        | EspVerb::ProofArchiveVerify
+                        | EspVerb::ProofExtract
                         | EspVerb::Diagnostics
                 ) {
                     return Parsed::Usage(
@@ -666,6 +671,8 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::ProofExportGaia
                         | EspVerb::ProofReport
                         | EspVerb::ProofArchive
+                        | EspVerb::ProofArchiveVerify
+                        | EspVerb::ProofExtract
                         | EspVerb::Diagnostics
                 ) {
                     return Parsed::Usage(
@@ -695,6 +702,8 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::ProofExportGaia
                         | EspVerb::ProofReport
                         | EspVerb::ProofArchive
+                        | EspVerb::ProofArchiveVerify
+                        | EspVerb::ProofExtract
                         | EspVerb::Diagnostics
                 ) {
                     return Parsed::Usage(
@@ -779,6 +788,8 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::ProofExportGaia
                         | EspVerb::ProofReport
                         | EspVerb::ProofArchive
+                        | EspVerb::ProofArchiveVerify
+                        | EspVerb::ProofExtract
                         | EspVerb::Diagnostics
                 ) {
                     return Parsed::Usage(
@@ -905,14 +916,32 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--out-dir" => {
-                if !matches!(verb, EspVerb::FleetCapture | EspVerb::ProofBundle) {
+                if !matches!(
+                    verb,
+                    EspVerb::FleetCapture | EspVerb::ProofBundle | EspVerb::ProofExtract
+                ) {
                     return Parsed::Usage(
-                        "--out-dir is only for esp fleet-capture and esp proof-bundle".into(),
+                        "--out-dir is only for esp fleet-capture, proof-bundle and proof-extract"
+                            .into(),
                     );
                 }
                 match rest.next() {
                     Some(p) => parsed.out_dir = Some(PathBuf::from(p)),
                     None => return Parsed::Usage("--out-dir needs a directory path".into()),
+                }
+            }
+            "--archive" => {
+                if !matches!(verb, EspVerb::ProofArchiveVerify | EspVerb::ProofExtract) {
+                    return Parsed::Usage(
+                        "--archive is only for esp proof-archive-verify and esp proof-extract"
+                            .into(),
+                    );
+                }
+                match rest.next() {
+                    Some(p) => parsed.archive = Some(PathBuf::from(p)),
+                    None => {
+                        return Parsed::Usage("--archive needs a .tar archive file path".into());
+                    }
                 }
             }
             "--reattach" => {
