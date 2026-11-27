@@ -506,10 +506,12 @@ fn parse_esp(args: &[String]) -> Parsed {
         Some("proof-bundle") => EspVerb::ProofBundle,
         Some("proof-verify") => EspVerb::ProofVerify,
         Some("proof-diff") => EspVerb::ProofDiff,
+        Some("proof-list") => EspVerb::ProofList,
+        Some("proof-export-gaia") => EspVerb::ProofExportGaia,
         Some("recover") => EspVerb::Recover,
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff or recover"
+                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia or recover"
             ));
         }
     };
@@ -535,8 +537,10 @@ fn parse_esp(args: &[String]) -> Parsed {
         watch_secs: None,
         out_file: None,
         out_dir: None,
+        gaia_out: None,
         capture_dir: None,
         bundle_dir: None,
+        bundles_dir: None,
         baseline: None,
         candidate: None,
         format: None,
@@ -576,10 +580,11 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::ProofBundle
                         | EspVerb::ProofVerify
                         | EspVerb::ProofDiff
+                        | EspVerb::ProofList
+                        | EspVerb::ProofExportGaia
                 ) {
                     return Parsed::Usage(
-                        "--allow-usb is not used with esp soak-gate, bench-table, proof-bundle, proof-verify or proof-diff"
-                            .into(),
+                        "--allow-usb is not used with esp soak-gate, bench-table or proof-*".into(),
                     );
                 }
                 match rest.next() {
@@ -645,6 +650,8 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::ProofBundle
                         | EspVerb::ProofVerify
                         | EspVerb::ProofDiff
+                        | EspVerb::ProofList
+                        | EspVerb::ProofExportGaia
                 ) {
                     return Parsed::Usage(
                         "--port is not used with ls, verify, soak-gate, bench-table, bindings-init, proof-*, or fleet-* subcommands"
@@ -669,6 +676,8 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::ProofBundle
                         | EspVerb::ProofVerify
                         | EspVerb::ProofDiff
+                        | EspVerb::ProofList
+                        | EspVerb::ProofExportGaia
                 ) {
                     return Parsed::Usage(
                         "--serial is not used with esp ls, verify, fleet-flash, fleet-health, soak-gate, bench-table, bindings-init or proof-*"
@@ -748,6 +757,8 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::ProofBundle
                         | EspVerb::ProofVerify
                         | EspVerb::ProofDiff
+                        | EspVerb::ProofList
+                        | EspVerb::ProofExportGaia
                 ) {
                     return Parsed::Usage(
                         "--baud is not used with esp ls, soak-gate, bench-table, bindings-init or proof-*"
@@ -836,15 +847,38 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::BenchTable
                         | EspVerb::BindingsInit
                         | EspVerb::ProofDiff
+                        | EspVerb::ProofExportGaia
                 ) {
                     return Parsed::Usage(
-                        "--out is only for esp capture, bench-table, bindings-init and proof-diff"
+                        "--out is only for esp capture, bench-table, bindings-init, proof-diff and proof-export-gaia"
                             .into(),
                     );
                 }
                 match rest.next() {
                     Some(p) => parsed.out_file = Some(PathBuf::from(p)),
                     None => return Parsed::Usage("--out needs an output file path".into()),
+                }
+            }
+            "--gaia-out" => {
+                if verb != EspVerb::ProofBundle {
+                    return Parsed::Usage("--gaia-out is only for esp proof-bundle".into());
+                }
+                match rest.next() {
+                    Some(p) => parsed.gaia_out = Some(PathBuf::from(p)),
+                    None => {
+                        return Parsed::Usage("--gaia-out needs an output JSON file path".into());
+                    }
+                }
+            }
+            "--dir" => {
+                if verb != EspVerb::ProofList {
+                    return Parsed::Usage("--dir is only for esp proof-list".into());
+                }
+                match rest.next() {
+                    Some(p) => parsed.bundles_dir = Some(PathBuf::from(p)),
+                    None => {
+                        return Parsed::Usage("--dir needs a proof-bundles directory path".into());
+                    }
                 }
             }
             "--out-dir" => {
@@ -906,8 +940,11 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--bundle-dir" => {
-                if verb != EspVerb::ProofVerify {
-                    return Parsed::Usage("--bundle-dir is only for esp proof-verify".into());
+                if !matches!(verb, EspVerb::ProofVerify | EspVerb::ProofExportGaia) {
+                    return Parsed::Usage(
+                        "--bundle-dir is only for esp proof-verify and esp proof-export-gaia"
+                            .into(),
+                    );
                 }
                 match rest.next() {
                     Some(p) => parsed.bundle_dir = Some(PathBuf::from(p)),

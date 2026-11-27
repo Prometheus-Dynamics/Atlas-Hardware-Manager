@@ -13,11 +13,11 @@ use atlas_espressif::{
     ProofDiffConfig, ProofDiffFormat, ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo,
     SoakGateConfig, SubprocessRunner, SysfsPortSource, UsbFilter, WatchConfig, build_bench_table,
     build_proof_bundle, capture_serial, check_fleet_health, default_fail_patterns,
-    diff_proof_bundles, discover_ports, evaluate_soak_gate, execute_fleet_flash, flash_bin,
-    fleet_capture, init_bindings_template, load_bindings_file, load_manifest,
-    parse_flash_offset_hex, plan_fleet_flash, probe_board, recover_board, render_bench_table,
-    render_proof_diff, select_port, verify_image_entry, verify_manifest, verify_proof_bundle,
-    watch_port,
+    diff_proof_bundles, discover_ports, evaluate_soak_gate, execute_fleet_flash,
+    export_gaia_hardware_proof, flash_bin, fleet_capture, init_bindings_template,
+    list_proof_bundles, load_bindings_file, load_manifest, parse_flash_offset_hex,
+    plan_fleet_flash, probe_board, recover_board, render_bench_table, render_proof_diff,
+    select_port, verify_image_entry, verify_manifest, verify_proof_bundle, watch_port,
 };
 use serde_json::json;
 
@@ -41,6 +41,8 @@ pub enum EspVerb {
     ProofBundle,
     ProofVerify,
     ProofDiff,
+    ProofList,
+    ProofExportGaia,
     Recover,
 }
 
@@ -67,8 +69,10 @@ pub struct EspArgs {
     pub watch_secs: Option<u64>,
     pub out_file: Option<PathBuf>,
     pub out_dir: Option<PathBuf>,
+    pub gaia_out: Option<PathBuf>,
     pub capture_dir: Option<PathBuf>,
     pub bundle_dir: Option<PathBuf>,
+    pub bundles_dir: Option<PathBuf>,
     pub baseline: Option<PathBuf>,
     pub candidate: Option<PathBuf>,
     pub format: Option<String>,
@@ -152,6 +156,8 @@ async fn run_inner<W: Write>(
         EspVerb::ProofBundle => run_proof_bundle(args, out),
         EspVerb::ProofVerify => run_proof_verify(args, out),
         EspVerb::ProofDiff => run_proof_diff(args, out),
+        EspVerb::ProofList => run_proof_list(args, out),
+        EspVerb::ProofExportGaia => run_proof_export_gaia(args, out),
     }
 }
 
@@ -1209,15 +1215,26 @@ fn run_proof_bundle<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspErr
     let _ = build_proof_bundle(capture_dir, out_dir, &config)?;
     // Immediately self-verify every SHA-256 in the newly written bundle fail-closed.
     let verified = verify_proof_bundle(out_dir)?;
+    let gaia_proof = if let Some(gaia_out) = args.gaia_out.as_deref() {
+        Some(export_gaia_hardware_proof(out_dir, Some(gaia_out))?)
+    } else {
+        None
+    };
 
     if args.json {
-        let doc = json!({
+        let mut doc = json!({
             "ok": verified.pass,
             "action": "proof-bundle",
             "out_dir": out_dir,
             "verified": true,
             "summary": verified,
         });
+        if let Some(gaia_out) = &args.gaia_out {
+            doc["gaia_out"] = json!(gaia_out);
+        }
+        if let Some(proof) = gaia_proof {
+            doc["gaia_proof"] = json!(proof);
+        }
         let _ = writeln!(out, "{doc}");
         return Ok(if verified.pass { 0 } else { 1 });
     }
@@ -1231,6 +1248,9 @@ fn run_proof_bundle<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspErr
         verified.files.len(),
         out_dir.display()
     );
+    if let Some(gaia_out) = &args.gaia_out {
+        let _ = writeln!(out, "  gaia-hardware-proof -> {}", gaia_out.display());
+    }
     for msg in &verified.failures {
         let _ = writeln!(out, "  - {msg}");
     }
@@ -1348,6 +1368,83 @@ fn run_proof_diff<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError
         }
     }
     Ok(if report.pass { 0 } else { 1 })
+}
+
+fn run_proof_list<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
+    let dir = args
+        .bundles_dir
+        .as_deref()
+        .ok_or_else(|| EspError::InvalidArg("esp proof-list requires --dir <dir>".into()))?;
+    let report = list_proof_bundles(dir)?;
+    if args.json {
+        let doc = json!({
+            "ok": true,
+            "action": "proof-list",
+            "list": report,
+        });
+        let _ = writeln!(out, "{doc}");
+        return Ok(0);
+    }
+    if report.bundles.is_empty() {
+        let _ = writeln!(out, "no proof bundles found in {}", dir.display());
+        return Ok(0);
+    }
+    for b in &report.bundles {
+        let verdict = if !b.verified {
+            "UNVERIFIED"
+        } else if b.pass {
+            "PASS"
+        } else {
+            "FAIL"
+        };
+        let fps = b
+            .aggregate_fps
+            .map_or_else(|| "-".into(), |v| format!("{v:.2}fps"));
+        let _ = writeln!(
+            out,
+            "{}\t{}\t{} device(s)\t{}\t{}",
+            b.name,
+            verdict,
+            b.device_count,
+            fps,
+            b.error.as_deref().unwrap_or("")
+        );
+    }
+    Ok(0)
+}
+
+fn run_proof_export_gaia<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
+    let bundle_dir = args.bundle_dir.as_deref().ok_or_else(|| {
+        EspError::InvalidArg("esp proof-export-gaia requires --bundle-dir <dir>".into())
+    })?;
+    let proof = export_gaia_hardware_proof(bundle_dir, args.out_file.as_deref())?;
+    if args.json {
+        let mut doc = json!({
+            "ok": proof.pass,
+            "action": "proof-export-gaia",
+            "gaia_proof": proof,
+        });
+        if let Some(out_path) = &args.out_file {
+            doc["out"] = json!(out_path);
+        }
+        let _ = writeln!(out, "{doc}");
+        return Ok(if proof.pass { 0 } else { 1 });
+    }
+    if let Some(out_path) = &args.out_file {
+        let _ = writeln!(
+            out,
+            "proof-export-gaia: {} ({} device(s), {} checksum(s)) -> {}",
+            if proof.pass { "PASS" } else { "FAIL" },
+            proof.device_count,
+            proof.sha256_checksums.len(),
+            out_path.display()
+        );
+    } else {
+        let pretty = serde_json::to_string_pretty(&proof)
+            .map_err(|err| EspError::Io(format!("serializing gaia hardware proof JSON: {err}")))?;
+        let _ = writeln!(out, "{pretty}");
+    }
+    Ok(if proof.pass { 0 } else { 1 })
 }
 
 fn write_error<W: Write>(err: &EspError, as_json: bool, out: &mut W) {

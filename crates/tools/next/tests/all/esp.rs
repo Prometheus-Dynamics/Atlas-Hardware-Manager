@@ -1586,3 +1586,166 @@ async fn esp_proof_verify_and_proof_diff_cli_enforce_sha256_and_regression_caps(
     let d_tamp_doc: Value = serde_json::from_slice(&d_tamp).unwrap();
     assert_eq!(d_tamp_doc["ok"], false);
 }
+
+#[tokio::test]
+async fn esp_proof_list_and_gaia_hardware_proof_export_verify_and_omit_min() {
+    let dir = tempfile::tempdir().unwrap();
+    let cap_dir = dir.path().join("cap");
+    std::fs::create_dir_all(&cap_dir).unwrap();
+    let rec = atlas_espressif::CaptureRecord {
+        ts_ms: 1_000,
+        seq: 1,
+        port: "/dev/ttyACM2".into(),
+        serial: Some("AA:BB:CC:00:00:01".into()),
+        line: "dash: f=60 fps=54.0 min=2.0ms avg=18.5ms p50=15.0ms p90=22.0ms p99=24.0ms max=26.0ms tags=2 heap=32768B".into(),
+    };
+    std::fs::write(
+        cap_dir.join("aa-bb-cc-00-00-01.jsonl"),
+        format!("{}\n", serde_json::to_string(&rec).unwrap()),
+    )
+    .unwrap();
+    let summary = atlas_espressif::FleetCaptureSummary {
+        out_dir: cap_dir.clone(),
+        boards: vec![atlas_espressif::FleetCaptureBoardSummary {
+            serial: "AA:BB:CC:00:00:01".into(),
+            bound_image: Some("mcu-fw".into()),
+            port: "/dev/ttyACM2".into(),
+            path: "aa-bb-cc-00-00-01.jsonl".into(),
+            lines: 1,
+            reconnects: 0,
+            duration_ms: 10_000,
+            ok: true,
+            error: None,
+        }],
+        total_lines: 1,
+        total_reconnects: 0,
+        ok: true,
+    };
+    std::fs::write(
+        cap_dir.join(atlas_espressif::FLEET_CAPTURE_SUMMARY_FILE),
+        serde_json::to_string_pretty(&summary).unwrap(),
+    )
+    .unwrap();
+
+    let env = Env::new(None);
+    let bundles_root = dir.path().join("proofs");
+    let b1 = bundles_root.join("proof-100");
+    let b2 = bundles_root.join("proof-200");
+    let gaia_inline = dir.path().join("gaia-inline.json");
+
+    // 1. esp proof-bundle with --gaia-out exports both the bundle and Gaia hardware-proof JSON.
+    let mut out1 = Vec::new();
+    let rc1 = execute(
+        &[
+            "esp".into(),
+            "proof-bundle".into(),
+            "--capture-dir".into(),
+            cap_dir.display().to_string(),
+            "--out-dir".into(),
+            b1.display().to_string(),
+            "--gaia-out".into(),
+            gaia_inline.display().to_string(),
+            "--json".into(),
+        ],
+        &env,
+        &mut out1,
+    )
+    .await;
+    assert_eq!(rc1, 0, "{}", String::from_utf8_lossy(&out1));
+    let doc1: Value = serde_json::from_slice(&out1).unwrap();
+    assert_eq!(doc1["ok"], true);
+    assert_eq!(
+        doc1["gaia_proof"]["format"],
+        atlas_espressif::GAIA_HARDWARE_PROOF_FORMAT
+    );
+    let raw_gaia = std::fs::read_to_string(&gaia_inline).unwrap();
+    assert!(!raw_gaia.contains("\"min"), "{raw_gaia}");
+
+    // Second bundle for newest-first listing + standalone proof-export-gaia.
+    let mut out2 = Vec::new();
+    let rc2 = execute(
+        &[
+            "esp".into(),
+            "proof-bundle".into(),
+            "--capture-dir".into(),
+            cap_dir.display().to_string(),
+            "--out-dir".into(),
+            b2.display().to_string(),
+            "--json".into(),
+        ],
+        &env,
+        &mut out2,
+    )
+    .await;
+    assert_eq!(rc2, 0);
+
+    // 2. esp proof-list lists both newest-first with aggregate FPS and verified pass status.
+    let mut list_out = Vec::new();
+    let rc_list = execute(
+        &[
+            "esp".into(),
+            "proof-list".into(),
+            "--dir".into(),
+            bundles_root.display().to_string(),
+            "--json".into(),
+        ],
+        &env,
+        &mut list_out,
+    )
+    .await;
+    assert_eq!(rc_list, 0, "{}", String::from_utf8_lossy(&list_out));
+    let list_doc: Value = serde_json::from_slice(&list_out).unwrap();
+    assert_eq!(list_doc["ok"], true);
+    assert_eq!(list_doc["list"]["count"], 2);
+    assert_eq!(list_doc["list"]["verified_pass_count"], 2);
+    assert_eq!(list_doc["list"]["bundles"][0]["name"], "proof-200");
+    assert_eq!(list_doc["list"]["bundles"][0]["aggregate_fps"], 54.0);
+    assert_eq!(list_doc["list"]["bundles"][1]["name"], "proof-100");
+
+    // 3. Standalone esp proof-export-gaia succeeds on verified bundle and refuses tampered bundle.
+    let gaia_standalone = dir.path().join("gaia-standalone.json");
+    let mut exp_ok = Vec::new();
+    let rc_exp_ok = execute(
+        &[
+            "esp".into(),
+            "proof-export-gaia".into(),
+            "--bundle-dir".into(),
+            b2.display().to_string(),
+            "--out".into(),
+            gaia_standalone.display().to_string(),
+            "--json".into(),
+        ],
+        &env,
+        &mut exp_ok,
+    )
+    .await;
+    assert_eq!(rc_exp_ok, 0, "{}", String::from_utf8_lossy(&exp_ok));
+    let exp_doc: Value = serde_json::from_slice(&exp_ok).unwrap();
+    assert_eq!(exp_doc["ok"], true);
+    assert_eq!(exp_doc["gaia_proof"]["device_count"], 1);
+    assert_eq!(exp_doc["gaia_proof"]["devices"][0]["p99_ms"], 24.0);
+    assert!(
+        !std::fs::read_to_string(&gaia_standalone)
+            .unwrap()
+            .contains("\"min")
+    );
+
+    // Tamper b2 -> proof-export-gaia fails closed (exit 1)!
+    let md_path = b2.join(atlas_espressif::BENCH_TABLE_MD_FILE);
+    let orig = std::fs::read_to_string(&md_path).unwrap();
+    std::fs::write(&md_path, format!("{orig}x")).unwrap();
+    let mut exp_bad = Vec::new();
+    let rc_exp_bad = execute(
+        &[
+            "esp".into(),
+            "proof-export-gaia".into(),
+            "--bundle-dir".into(),
+            b2.display().to_string(),
+            "--json".into(),
+        ],
+        &env,
+        &mut exp_bad,
+    )
+    .await;
+    assert_eq!(rc_exp_bad, 1);
+}
