@@ -738,3 +738,236 @@ async fn esp_rpc_manages_probe_manifest_flash_recover_and_watch_under_device_cla
     assert_eq!(stopped["stopped"], true);
     assert_eq!(active_watchers.load(Ordering::SeqCst), 0);
 }
+
+fn write_two_board_fleet_manifest(dir: &std::path::Path) -> (PathBuf, PathBuf) {
+    let images_dir = dir.join("images");
+    std::fs::create_dir_all(&images_dir).unwrap();
+    let bin_a = synthetic_esp_merged("esp32c3", b"fleet-a");
+    let bin_b = synthetic_esp_merged("esp32s3", b"fleet-b");
+    let rel_a = "images/fw-a.bin";
+    let rel_b = "images/fw-b.bin";
+    std::fs::write(dir.join(rel_a), &bin_a).unwrap();
+    std::fs::write(dir.join(rel_b), &bin_b).unwrap();
+    let sha_a = sha256_hex(&bin_a);
+    let sha_b = sha256_hex(&bin_b);
+    let crc_a = format!("{:08x}", crc32c(&bin_a));
+    let crc_b = format!("{:08x}", crc32c(&bin_b));
+
+    let manifest = json!({
+        "format": "gaia.flash-manifest",
+        "version": 1,
+        "product": "test-two-board-fleet",
+        "image_count": 2,
+        "images": [
+            {
+                "name": "fw-a",
+                "chip": "esp32c3",
+                "image_format": "esp-merged",
+                "image_path": rel_a,
+                "flash_offset_hex": "0x0",
+                "baud": 460_800,
+                "size_bytes": bin_a.len(),
+                "sha256": sha_a,
+                "crc32c": crc_a,
+            },
+            {
+                "name": "fw-b",
+                "chip": "esp32s3",
+                "image_format": "esp-merged",
+                "image_path": rel_b,
+                "flash_offset_hex": "0x0",
+                "baud": 460_800,
+                "size_bytes": bin_b.len(),
+                "sha256": sha_b,
+                "crc32c": crc_b,
+            }
+        ]
+    });
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+    let manifest_path = dir.join(FLASH_MANIFEST_FILE);
+    std::fs::write(&manifest_path, &manifest_bytes).unwrap();
+    let manifest_sha = sha256_hex(&manifest_bytes);
+    let sums =
+        format!("{manifest_sha}  {FLASH_MANIFEST_FILE}\n{sha_a}  {rel_a}\n{sha_b}  {rel_b}\n");
+    std::fs::write(dir.join(SHA256SUMS_FILE), sums).unwrap();
+
+    let bindings = json!({
+        "format": "atlas.esp-bindings",
+        "version": 1,
+        "allow_usb": [],
+        "bindings": {
+            "AA:BB:CC:00:00:01": "fw-a",
+            "AA:BB:CC:00:00:02": "fw-b"
+        }
+    });
+    let bindings_path = dir.join("bindings.json");
+    std::fs::write(
+        &bindings_path,
+        serde_json::to_vec_pretty(&bindings).unwrap(),
+    )
+    .unwrap();
+    (manifest_path, bindings_path)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn esp_fleet_verify_and_fleet_flash_enforce_readiness_and_device_claim() {
+    let dir = tempfile::tempdir().unwrap();
+    let tty_a = dir.path().join("ttyACM2");
+    let tty_b = dir.path().join("ttyACM3");
+    std::fs::write(&tty_a, b"").unwrap();
+    std::fs::write(&tty_b, b"").unwrap();
+
+    let ports_src = Arc::new(FakePorts(vec![
+        SerialPortInfo {
+            path: tty_a,
+            vid: ESPRESSIF_VID,
+            pid: 0x1001,
+            serial: Some("AA:BB:CC:00:00:01".into()),
+            product: Some("USB JTAG/serial debug unit".into()),
+            usb_port: Some("1-1".into()),
+        },
+        SerialPortInfo {
+            path: tty_b,
+            vid: ESPRESSIF_VID,
+            pid: 0x1001,
+            serial: Some("AA:BB:CC:00:00:02".into()),
+            product: Some("USB JTAG/serial debug unit".into()),
+            usb_port: Some("1-2".into()),
+        },
+        // Unapproved console must never be touched.
+        SerialPortInfo {
+            path: PathBuf::from("/dev/ttyACM9"),
+            vid: 0x1a86,
+            pid: 0x55d2,
+            serial: Some("CONSOLE01".into()),
+            product: Some("USB Dual_Serial".into()),
+            usb_port: Some("1-9".into()),
+        },
+    ]));
+
+    let active_watchers = Arc::new(AtomicUsize::new(0));
+    let watch_opens = Arc::new(AtomicUsize::new(0));
+    let runner_calls = Arc::new(Mutex::new(Vec::new()));
+    let runner = Arc::new(ClaimCheckingRunner {
+        active_watchers: Arc::clone(&active_watchers),
+        calls: Arc::clone(&runner_calls),
+    });
+    let opener = Arc::new(TrackedOpener {
+        active: Arc::clone(&active_watchers),
+        opens: Arc::clone(&watch_opens),
+        payload: b"dash: f=60 fps=48.0 avg=20.0ms p50=15.0ms p90=30.0ms p99=32.0ms max=34.0ms\n"
+            .to_vec(),
+    });
+    let (filter, _) = espressif_filter_from("");
+
+    let mut parts = Parts::default();
+    parts.registry.register(Arc::new(EspressifDriver::new(
+        ports_src.clone(),
+        runner.clone(),
+        filter.clone(),
+    )));
+    parts.links.push(Link {
+        id: LinkId::new(USB_SERIAL_LINK),
+        kind: LinkKind::UsbSerial,
+        label: "USB serial".into(),
+    });
+    parts.esp = Some(EspBackend {
+        ports: ports_src,
+        runner,
+        opener,
+        filter,
+    });
+
+    let core = Core::open_with_parts(
+        Options {
+            scan: ScanConfig {
+                tick: Duration::from_millis(10),
+                interval: Duration::from_millis(40),
+                ..ScanConfig::default()
+            },
+            ..Options::new(Some(Dirs::under(dir.path())), Mode::Sim)
+        },
+        parts,
+    )
+    .await;
+
+    let (manifest_path, bindings_path) = write_two_board_fleet_manifest(&dir.path().join("rel"));
+
+    // 1. Without bindings, 2 identical 303a:1001 boards vs 2 images is NOT ready; fleet_flash refuses!
+    let unready = call(
+        &core,
+        "esp.fleet_verify",
+        json!({ "manifest": manifest_path, "require_sha256sums": true }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(unready["ready"], false);
+    assert!(
+        call(
+            &core,
+            "esp.fleet_flash",
+            json!({ "manifest": manifest_path, "require_sha256sums": true }),
+        )
+        .await
+        .is_err()
+    );
+    assert!(runner_calls.lock().unwrap().is_empty());
+
+    // 2. With bindings file, fleet_verify is ready=true for both boards.
+    let ready = call(
+        &core,
+        "esp.fleet_verify",
+        json!({
+            "manifest": manifest_path,
+            "bindings_file": bindings_path,
+            "require_sha256sums": true,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ready["ready"], true);
+    assert_eq!(ready["plan"]["matched_count"], 2);
+
+    // 3. Start a live watch on board A, then run esp.fleet_flash under multi-device DeviceClaim:
+    //    must pause watch (asserted inside ClaimCheckingRunner), flash both boards, publish fleet
+    //    report, and resume watch cleanly afterward.
+    let dev_a = "espressif:aa:bb:cc:00:00:01";
+    call(&core, "esp.watch.start", json!({ "device": dev_a }))
+        .await
+        .unwrap();
+    wait_for_topic(&core, &esp::watch_topic(dev_a), |v| {
+        v["lines"].as_array().is_some_and(|a| !a.is_empty())
+    })
+    .await;
+    let opens_before = watch_opens.load(Ordering::SeqCst);
+
+    let ff = call(
+        &core,
+        "esp.fleet_flash",
+        json!({
+            "manifest": manifest_path,
+            "bindings_file": bindings_path,
+            "require_sha256sums": true,
+        }),
+    )
+    .await
+    .unwrap();
+    let ff_job = ff["job"].as_u64().unwrap();
+    let esp_after = wait_for_topic(&core, esp::TOPIC, |v| {
+        v["fleet"]["job"] == ff_job && v["fleet"]["status"] == "done"
+    })
+    .await;
+    assert_eq!(esp_after["fleet"]["report"]["succeeded"], 2);
+    assert_eq!(esp_after["fleet"]["report"]["failed"], 0);
+    assert_eq!(runner_calls.lock().unwrap().len(), 2);
+
+    // Watch automatically resumed on board A after fleet-flash completed.
+    wait_for_topic(&core, &esp::watch_topic(dev_a), |v| {
+        v["status"] == "watching" && watch_opens.load(Ordering::SeqCst) > opens_before
+    })
+    .await;
+    call(&core, "esp.watch.stop", json!({ "device": dev_a }))
+        .await
+        .unwrap();
+    assert_eq!(active_watchers.load(Ordering::SeqCst), 0);
+}

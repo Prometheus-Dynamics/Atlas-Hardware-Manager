@@ -24,10 +24,12 @@ use async_trait::async_trait;
 use atlas_driver::DriverError;
 use atlas_espressif::{
     BoardInfo, CaptureConfig, CaptureOpener, CaptureRecord, DEFAULT_BAUD, DefaultCaptureOpener,
-    EspError, EspflashRunner, FlashOptions, FlashOutcome, PortSelector, PortSource, RecoverOutcome,
-    ResetAfter, ResetBefore, SerialPortInfo, SoakTelemetrySummary, SubprocessRunner,
-    SysfsPortSource, UsbFilter, capture_serial, check_fleet_health, discover_ports, flash_bin,
-    probe_board, recover_board, select_port, summarize_telemetry_lines, verify_manifest,
+    EspError, EspflashRunner, FlashOptions, FlashOutcome, FleetFlashReport, FleetMatchStatus,
+    FleetPlan, PortSelector, PortSource, RecoverOutcome, ResetAfter, ResetBefore,
+    SerialImageBinding, SerialPortInfo, SoakTelemetrySummary, SubprocessRunner, SysfsPortSource,
+    UsbFilter, capture_serial, check_fleet_health, discover_ports, execute_fleet_flash, flash_bin,
+    load_bindings_file, plan_fleet_flash, probe_board, recover_board, select_port,
+    summarize_telemetry_lines, verify_manifest,
 };
 use atlas_jobs::{DeviceClaim, Event, JobKind, JobRecord, JobStatus};
 use atlas_types::DeviceKey;
@@ -148,14 +150,21 @@ enum OpSpec {
         offset: u32,
         opts: FlashOptions,
     },
+    FleetFlash {
+        devices: Vec<String>,
+        plan: FleetPlan,
+        filter: UsbFilter,
+        opts: FlashOptions,
+    },
 }
 
 impl OpSpec {
-    fn device(&self) -> &str {
+    fn devices(&self) -> Vec<String> {
         match self {
             Self::Probe { device, .. }
             | Self::Flash { device, .. }
-            | Self::Recover { device, .. } => device,
+            | Self::Recover { device, .. } => vec![device.clone()],
+            Self::FleetFlash { devices, .. } => devices.clone(),
         }
     }
 
@@ -164,8 +173,25 @@ impl OpSpec {
             Self::Probe { .. } => "probe",
             Self::Flash { .. } => "flash",
             Self::Recover { .. } => "recover",
+            Self::FleetFlash { .. } => "fleet-flash",
         }
     }
+}
+
+/// Last known fleet-flash status, published inside topic [`TOPIC`].
+#[derive(Clone, Debug, Serialize)]
+pub struct EspFleetStatus {
+    pub op: String,
+    pub job: u64,
+    pub status: &'static str,
+    pub devices: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report: Option<FleetFlashReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub needs_manual_boot: bool,
+    pub retryable: bool,
+    pub updated_ms: u64,
 }
 
 /// Last known operation status for one Espressif device, published inside topic [`TOPIC`].
@@ -255,6 +281,7 @@ struct State {
     next_op: u64,
     pending: BTreeMap<String, OpSpec>,
     ops_by_device: BTreeMap<String, EspOpStatus>,
+    last_fleet: Option<EspFleetStatus>,
     ports_by_device: BTreeMap<String, String>,
     watches: BTreeMap<String, WatchSlot>,
     dirty_watches: BTreeSet<String>,
@@ -335,7 +362,10 @@ impl EspManager {
                 (dev.clone(), view)
             })
             .collect();
-        json!({ "devices": devices })
+        json!({
+            "devices": devices,
+            "fleet": state.last_fleet,
+        })
     }
 
     fn job_changed(&self, job: &JobRecord) {
@@ -343,42 +373,33 @@ impl EspManager {
             return;
         }
         let mut state = lock(&self.shared.state);
-        let Some(status_entry) = state
+        let mut touched = false;
+        if let Some(status_entry) = state
             .ops_by_device
             .values_mut()
             .find(|op| op.job == job.id.0)
-        else {
-            return;
-        };
-        match &job.status {
-            JobStatus::Queued => status_entry.status = "queued",
-            JobStatus::Running => status_entry.status = "running",
-            JobStatus::Retrying { error, .. } => {
-                status_entry.status = "retrying";
-                if status_entry.error.is_none() {
-                    status_entry.error = Some(error.clone());
-                }
-            }
-            JobStatus::Paused => status_entry.status = "paused",
-            JobStatus::Done => status_entry.status = "done",
-            JobStatus::Failed { reason } => {
-                status_entry.status = "failed";
-                if status_entry.error.is_none() {
-                    status_entry.error = Some(reason.clone());
-                }
-            }
-            JobStatus::Unknown { reason, .. } => {
-                status_entry.status = "unknown";
-                if status_entry.error.is_none() {
-                    status_entry.error = Some(reason.clone());
-                }
-            }
-            JobStatus::Cancelled => status_entry.status = "cancelled",
-            JobStatus::Interrupted { .. } => status_entry.status = "interrupted",
+        {
+            apply_job_status(
+                &job.status,
+                &mut status_entry.status,
+                &mut status_entry.error,
+                &mut status_entry.updated_ms,
+            );
+            touched = true;
         }
-        status_entry.updated_ms = now_ms();
+        if let Some(fleet) = state.last_fleet.as_mut().filter(|f| f.job == job.id.0) {
+            apply_job_status(
+                &job.status,
+                &mut fleet.status,
+                &mut fleet.error,
+                &mut fleet.updated_ms,
+            );
+            touched = true;
+        }
         drop(state);
-        self.shared.dirty.notify_one();
+        if touched {
+            self.shared.dirty.notify_one();
+        }
     }
 
     /// Background publisher loop (spawned once by [`Core`]): keeps topic [`TOPIC`] and every
@@ -436,6 +457,41 @@ impl EspManager {
     }
 }
 
+fn apply_job_status(
+    job_status: &JobStatus,
+    status: &mut &'static str,
+    error: &mut Option<String>,
+    updated_ms: &mut u64,
+) {
+    match job_status {
+        JobStatus::Queued => *status = "queued",
+        JobStatus::Running => *status = "running",
+        JobStatus::Retrying { error: msg, .. } => {
+            *status = "retrying";
+            if error.is_none() {
+                *error = Some(msg.clone());
+            }
+        }
+        JobStatus::Paused => *status = "paused",
+        JobStatus::Done => *status = "done",
+        JobStatus::Failed { reason } => {
+            *status = "failed";
+            if error.is_none() {
+                *error = Some(reason.clone());
+            }
+        }
+        JobStatus::Unknown { reason, .. } => {
+            *status = "unknown";
+            if error.is_none() {
+                *error = Some(reason.clone());
+            }
+        }
+        JobStatus::Cancelled => *status = "cancelled",
+        JobStatus::Interrupted { .. } => *status = "interrupted",
+    }
+    *updated_ms = now_ms();
+}
+
 struct EspOpKind(Arc<Shared>);
 
 #[async_trait]
@@ -460,11 +516,17 @@ impl JobKind for EspOpKind {
             .ok_or_else(|| {
                 DriverError::Incompatible(format!("Espressif operation {step} is no longer queued"))
             })?;
-        let device_id = spec.device().to_owned();
+        let devices = spec.devices();
+        let is_fleet = matches!(spec, OpSpec::FleetFlash { .. });
 
-        // Pause any active serial watch on this device so the serial FD is completely closed
-        // before espflash opens the port under this DeviceClaim.
-        let paused_watch = pause_watch_for_claim(&self.0, &device_id).await;
+        // Pause every active serial watch across all claimed devices so serial FDs are completely
+        // closed before espflash opens any port under this DeviceClaim.
+        let mut paused_watches = Vec::new();
+        for dev in &devices {
+            if pause_watch_for_claim(&self.0, dev).await {
+                paused_watches.push(dev.clone());
+            }
+        }
 
         let shared = Arc::clone(&self.0);
         let run_spec = spec.clone();
@@ -472,17 +534,46 @@ impl JobKind for EspOpKind {
             .await
             .map_err(|err| DriverError::Other(format!("Espressif task panicked: {err}")));
 
-        // Resume any watch that was paused for this claim before publishing the final op status so
-        // callers observing `done` / `failed` never race a follow-up `esp.watch.stop`.
-        if paused_watch {
-            resume_watch_after_claim(&self.0, &device_id);
+        // Resume any watches that were paused for this claim before returning so callers
+        // observing `done` / `failed` never race a follow-up `esp.watch.stop`.
+        for dev in &paused_watches {
+            resume_watch_after_claim(&self.0, dev);
         }
 
         match outcome {
-            Ok(Ok(op_result)) => {
+            Ok(Ok(OpResult::FleetFlash(report))) => {
+                let any_failed = report.failed > 0;
+                let any_manual = report.results.iter().any(|r| r.needs_manual_boot);
+                let any_retryable = report.results.iter().any(|r| r.retryable);
+                let err_summary = if any_failed {
+                    Some(format!(
+                        "fleet-flash failed on {}/{} board(s)",
+                        report.failed, report.total
+                    ))
+                } else {
+                    None
+                };
                 let mut state = lock(&self.0.state);
                 state.pending.remove(step);
-                if let Some(entry) = state.ops_by_device.get_mut(&device_id) {
+                if let Some(fleet) = state.last_fleet.as_mut() {
+                    fleet.report = Some(report);
+                    fleet.error = err_summary.clone();
+                    fleet.needs_manual_boot = any_manual;
+                    fleet.retryable = any_retryable;
+                    fleet.updated_ms = now_ms();
+                }
+                drop(state);
+                if let Some(msg) = err_summary {
+                    Err(DriverError::Incompatible(msg))
+                } else {
+                    Ok(())
+                }
+            }
+            Ok(Ok(op_result)) => {
+                let device_id = &devices[0];
+                let mut state = lock(&self.0.state);
+                state.pending.remove(step);
+                if let Some(entry) = state.ops_by_device.get_mut(device_id) {
                     entry.error = None;
                     entry.needs_manual_boot = false;
                     entry.retryable = false;
@@ -491,6 +582,7 @@ impl JobKind for EspOpKind {
                         OpResult::Probe(info) => entry.board = Some(info),
                         OpResult::Flash(f) => entry.flash = Some(f),
                         OpResult::Recover(r) => entry.recover = Some(r),
+                        OpResult::FleetFlash(_) => {}
                     }
                 }
                 drop(state);
@@ -506,7 +598,14 @@ impl JobKind for EspOpKind {
                 if !retryable {
                     state.pending.remove(step);
                 }
-                if let Some(entry) = state.ops_by_device.get_mut(&device_id) {
+                if is_fleet {
+                    if let Some(fleet) = state.last_fleet.as_mut() {
+                        fleet.error = Some(msg);
+                        fleet.needs_manual_boot = needs_manual_boot;
+                        fleet.retryable = retryable;
+                        fleet.updated_ms = now_ms();
+                    }
+                } else if let Some(entry) = state.ops_by_device.get_mut(&devices[0]) {
                     entry.error = Some(msg);
                     entry.needs_manual_boot = needs_manual_boot;
                     entry.retryable = retryable;
@@ -518,7 +617,12 @@ impl JobKind for EspOpKind {
             Err(drv_err) => {
                 let mut state = lock(&self.0.state);
                 state.pending.remove(step);
-                if let Some(entry) = state.ops_by_device.get_mut(&device_id) {
+                if is_fleet {
+                    if let Some(fleet) = state.last_fleet.as_mut() {
+                        fleet.error = Some(drv_err.to_string());
+                        fleet.updated_ms = now_ms();
+                    }
+                } else if let Some(entry) = state.ops_by_device.get_mut(&devices[0]) {
                     entry.error = Some(drv_err.to_string());
                     entry.updated_ms = now_ms();
                 }
@@ -533,6 +637,7 @@ enum OpResult {
     Probe(BoardInfo),
     Flash(FlashOutcome),
     Recover(RecoverOutcome),
+    FleetFlash(FleetFlashReport),
 }
 
 fn execute_op(backend: &EspBackend, spec: &OpSpec) -> Result<OpResult, EspError> {
@@ -599,6 +704,22 @@ fn execute_op(backend: &EspBackend, spec: &OpSpec) -> Result<OpResult, EspError>
                 opts,
             )?;
             Ok(OpResult::Recover(outcome))
+        }
+        OpSpec::FleetFlash {
+            plan, filter, opts, ..
+        } => {
+            // Re-verify every planned port against the active UsbFilter before touching hardware.
+            for entry in &plan.entries {
+                if let Some(port) = &entry.port {
+                    select_port(
+                        backend.ports.as_ref(),
+                        filter,
+                        &PortSelector::Path(port.path.clone()),
+                    )?;
+                }
+            }
+            let report = execute_fleet_flash(backend.runner.as_ref(), plan, opts)?;
+            Ok(OpResult::FleetFlash(report))
         }
     }
 }
@@ -828,6 +949,8 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "esp.probe" => start_probe(core, arguments).await,
         "esp.flash" => start_flash_or_recover(core, arguments, false).await,
         "esp.recover" => start_flash_or_recover(core, arguments, true).await,
+        "esp.fleet_verify" => fleet_verify(core, arguments).await,
+        "esp.fleet_flash" => start_fleet_flash(core, arguments).await,
         "esp.watch.start" => watch_start(core, arguments).await,
         "esp.watch.stop" => watch_stop(core, arguments).await,
         "esp.watch.tail" => watch_tail(core, arguments),
@@ -1212,4 +1335,163 @@ fn watch_tail(core: &Core, arguments: Value) -> CallResult {
         ))
     })?;
     Ok(slot.snapshot(req.limit))
+}
+
+#[derive(Deserialize)]
+struct FleetArgs {
+    manifest: PathBuf,
+    #[serde(default)]
+    bindings_file: Option<PathBuf>,
+    #[serde(default)]
+    bindings: Vec<String>,
+    #[serde(default)]
+    require_sha256sums: bool,
+    #[serde(default)]
+    baud: Option<u32>,
+    #[serde(default)]
+    before: Option<String>,
+    #[serde(default)]
+    after: Option<String>,
+}
+
+fn build_fleet_plan(
+    backend: &EspBackend,
+    req: &FleetArgs,
+    opts: &FlashOptions,
+) -> Result<(atlas_espressif::VerifiedManifest, FleetPlan, UsbFilter), CallError> {
+    let mut filter = backend.filter.clone();
+    let mut bindings = Vec::new();
+    if let Some(path) = &req.bindings_file {
+        let loaded = load_bindings_file(path).map_err(|err| CallError(err.to_string()))?;
+        for entry in loaded.allow_usb {
+            filter.allow_exact(entry);
+        }
+        bindings.extend(loaded.bindings);
+    }
+    for spec in &req.bindings {
+        let parsed = SerialImageBinding::parse(spec).map_err(|err| CallError(err.to_string()))?;
+        bindings.push(parsed);
+    }
+    let verified = verify_manifest(&req.manifest, req.require_sha256sums)
+        .map_err(|err| CallError(err.to_string()))?;
+    let ports = discover_ports(backend.ports.as_ref(), &filter)
+        .map_err(|err| CallError(err.to_string()))?;
+    let plan = plan_fleet_flash(&verified, &ports, &bindings, opts)
+        .map_err(|err| CallError(err.to_string()))?;
+    Ok((verified, plan, filter))
+}
+
+async fn fleet_verify(core: &Core, arguments: Value) -> CallResult {
+    let req: FleetArgs = args("esp.fleet_verify", arguments)?;
+    let opts = FlashOptions {
+        baud: req.baud,
+        before: parse_reset_before(req.before.as_deref())?,
+        after: parse_reset_after(req.after.as_deref())?,
+    };
+    let shared = Arc::clone(&core.esp().shared);
+    let (verified, plan, _) =
+        tokio::task::spawn_blocking(move || build_fleet_plan(&shared.backend, &req, &opts))
+            .await
+            .map_err(|err| CallError(err.to_string()))??;
+    Ok(json!({
+        "ready": plan.ready,
+        "manifest": verified,
+        "plan": plan,
+    }))
+}
+
+async fn start_fleet_flash(core: &Core, arguments: Value) -> CallResult {
+    let req: FleetArgs = args("esp.fleet_flash", arguments)?;
+    let opts = FlashOptions {
+        baud: req.baud,
+        before: parse_reset_before(req.before.as_deref())?,
+        after: parse_reset_after(req.after.as_deref())?,
+    };
+    let shared = Arc::clone(&core.esp().shared);
+    let opts_bg = opts.clone();
+    let (_, plan, filter) =
+        tokio::task::spawn_blocking(move || build_fleet_plan(&shared.backend, &req, &opts_bg))
+            .await
+            .map_err(|err| CallError(err.to_string()))??;
+
+    // Fail closed before claiming or touching any board if the plan is not 100% ready.
+    if !plan.ready || plan.entries.is_empty() {
+        return Err(CallError(format!(
+            "refusing esp.fleet_flash: fleet plan is not ready (matched={}/{}, ambiguous={}, unmatched={})",
+            plan.matched_count, plan.image_count, plan.ambiguous_count, plan.unmatched_count
+        )));
+    }
+
+    let mut keys = Vec::with_capacity(plan.entries.len());
+    let mut device_ids = Vec::with_capacity(plan.entries.len());
+    for entry in &plan.entries {
+        if entry.status != FleetMatchStatus::Matched {
+            return Err(CallError(format!(
+                "refusing esp.fleet_flash: image {:?} is not matched ({})",
+                entry.image, entry.reason
+            )));
+        }
+        let port = entry.port.as_ref().ok_or_else(|| {
+            CallError(format!(
+                "refusing esp.fleet_flash: image {:?} has no resolved port",
+                entry.image
+            ))
+        })?;
+        let key = device_key_for_port(port)?;
+        device_ids.push(key.to_string());
+        keys.push(key);
+    }
+
+    let shared = &core.esp().shared;
+    let op_id = {
+        let mut state = lock(&shared.state);
+        state.next_op += 1;
+        let op_id = format!("op:{}", state.next_op);
+        state.pending.insert(
+            op_id.clone(),
+            OpSpec::FleetFlash {
+                devices: device_ids.clone(),
+                plan: plan.clone(),
+                filter,
+                opts,
+            },
+        );
+        op_id
+    };
+
+    let claim = DeviceClaim::writes(keys).quiet();
+    match core.jobs().submit(KIND, claim, vec![op_id.clone()]).await {
+        Ok(job_id) => {
+            {
+                let mut state = lock(&shared.state);
+                state.last_fleet = Some(EspFleetStatus {
+                    op: op_id.clone(),
+                    job: job_id.0,
+                    status: "queued",
+                    devices: device_ids.clone(),
+                    report: None,
+                    error: None,
+                    needs_manual_boot: false,
+                    retryable: false,
+                    updated_ms: now_ms(),
+                });
+            }
+            shared.mark_dirty(None);
+            core.log().breadcrumb(&format!(
+                "esp fleet-flash queued for {} board(s) (job {})",
+                device_ids.len(),
+                job_id.0
+            ));
+            Ok(json!({
+                "job": job_id.0,
+                "op": op_id,
+                "devices": device_ids,
+                "plan": plan,
+            }))
+        }
+        Err(err) => {
+            lock(&shared.state).pending.remove(&op_id);
+            Err(CallError(err.to_string()))
+        }
+    }
 }
