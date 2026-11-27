@@ -1877,3 +1877,112 @@ async fn esp_diagnostics_cli_reports_ok_and_detects_anomalies_omitting_min() {
             >= 6
     );
 }
+
+#[tokio::test]
+async fn esp_proof_report_cli_writes_verified_dark_html_svg_and_refuses_tamper() {
+    let dir = tempfile::tempdir().unwrap();
+    let cap_dir = dir.path().join("cap");
+    std::fs::create_dir_all(&cap_dir).unwrap();
+    let rec = atlas_espressif::CaptureRecord {
+        ts_ms: 1_000,
+        seq: 1,
+        port: "/dev/ttyACM2".into(),
+        serial: Some("AA:BB:CC:00:00:01".into()),
+        line: "dash: f=60 fps=53.5 min=2.5ms avg=18.7ms p50=15.0ms p90=24.0ms p99=26.0ms max=28.0ms die=47.0C tags=2 heap=32768B ur=0 drp=0".into(),
+    };
+    std::fs::write(
+        cap_dir.join("aa-bb-cc-00-00-01.jsonl"),
+        format!("{}\n", serde_json::to_string(&rec).unwrap()),
+    )
+    .unwrap();
+    let summary = atlas_espressif::FleetCaptureSummary {
+        out_dir: cap_dir.clone(),
+        boards: vec![atlas_espressif::FleetCaptureBoardSummary {
+            serial: "AA:BB:CC:00:00:01".into(),
+            bound_image: Some("mcu-fw".into()),
+            port: "/dev/ttyACM2".into(),
+            path: "aa-bb-cc-00-00-01.jsonl".into(),
+            lines: 1,
+            reconnects: 0,
+            duration_ms: 10_000,
+            ok: true,
+            error: None,
+        }],
+        total_lines: 1,
+        total_reconnects: 0,
+        ok: true,
+    };
+    std::fs::write(
+        cap_dir.join(atlas_espressif::FLEET_CAPTURE_SUMMARY_FILE),
+        serde_json::to_string_pretty(&summary).unwrap(),
+    )
+    .unwrap();
+
+    let env = Env::new(None);
+    let bundle_dir = dir.path().join("bundle");
+    let mut b_out = Vec::new();
+    let rc_b = execute(
+        &[
+            "esp".into(),
+            "proof-bundle".into(),
+            "--capture-dir".into(),
+            cap_dir.display().to_string(),
+            "--out-dir".into(),
+            bundle_dir.display().to_string(),
+            "--json".into(),
+        ],
+        &env,
+        &mut b_out,
+    )
+    .await;
+    assert_eq!(rc_b, 0);
+
+    let report_html = dir.path().join("custom-report.html");
+    let mut r_out = Vec::new();
+    let rc_r = execute(
+        &[
+            "esp".into(),
+            "proof-report".into(),
+            "--bundle-dir".into(),
+            bundle_dir.display().to_string(),
+            "--out".into(),
+            report_html.display().to_string(),
+            "--json".into(),
+        ],
+        &env,
+        &mut r_out,
+    )
+    .await;
+    assert_eq!(rc_r, 0, "{}", String::from_utf8_lossy(&r_out));
+    let doc: Value = serde_json::from_slice(&r_out).unwrap();
+    assert_eq!(doc["ok"], true);
+    assert_eq!(doc["report"]["verified"], true);
+    assert_eq!(doc["report"]["diagnostics_severity"], "ok");
+    let html = std::fs::read_to_string(&report_html).unwrap();
+    let lower = html.to_ascii_lowercase();
+    assert!(!lower.contains("<script"));
+    assert!(!lower.contains("http://") && !lower.contains("https://"));
+    assert!(html.contains("<svg "));
+    assert!(html.contains("53.50 fps"));
+    assert!(html.contains("P99 (ms)"));
+    assert!(!lower.contains("min (ms)"));
+
+    // Tamper bundle -> proof-report fails closed (exit 1)!
+    let md_path = bundle_dir.join(atlas_espressif::BENCH_TABLE_MD_FILE);
+    let orig = std::fs::read_to_string(&md_path).unwrap();
+    std::fs::write(&md_path, format!("{orig}x")).unwrap();
+    let mut r_bad = Vec::new();
+    let rc_bad = execute(
+        &[
+            "esp".into(),
+            "proof-report".into(),
+            "--bundle-dir".into(),
+            bundle_dir.display().to_string(),
+            "--json".into(),
+        ],
+        &env,
+        &mut r_bad,
+    )
+    .await;
+    assert_eq!(rc_bad, 1);
+}

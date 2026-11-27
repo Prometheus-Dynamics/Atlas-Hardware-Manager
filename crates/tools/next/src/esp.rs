@@ -10,16 +10,16 @@ use std::time::Duration;
 use atlas_espressif::{
     BenchTableFormat, CaptureConfig, CaptureOpener, DEFAULT_BAUD, DefaultCaptureOpener,
     DiagnosticsConfig, DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions,
-    FleetMatchStatus, PortSelector, PortSource, ProofBundleConfig, ProofDiffConfig,
-    ProofDiffFormat, ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig,
-    SubprocessRunner, SysfsPortSource, UsbFilter, WatchConfig, analyze_capture_diagnostics,
-    build_bench_table, build_proof_bundle, capture_serial, check_fleet_health,
-    default_fail_patterns, diff_proof_bundles, discover_ports, evaluate_soak_gate,
-    execute_fleet_flash, export_gaia_hardware_proof, flash_bin, fleet_capture,
+    FleetMatchStatus, PROOF_REPORT_HTML_FILE, PortSelector, PortSource, ProofBundleConfig,
+    ProofDiffConfig, ProofDiffFormat, ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo,
+    SoakGateConfig, SubprocessRunner, SysfsPortSource, UsbFilter, WatchConfig,
+    analyze_capture_diagnostics, build_bench_table, build_proof_bundle, capture_serial,
+    check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
+    evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof, flash_bin, fleet_capture,
     init_bindings_template, list_proof_bundles, load_bindings_file, load_manifest,
     parse_flash_offset_hex, plan_fleet_flash, probe_board, recover_board, render_bench_table,
     render_proof_diff, select_port, verify_image_entry, verify_manifest, verify_proof_bundle,
-    watch_port,
+    watch_port, write_proof_bundle_report,
 };
 use serde_json::json;
 
@@ -45,6 +45,7 @@ pub enum EspVerb {
     ProofDiff,
     ProofList,
     ProofExportGaia,
+    ProofReport,
     Diagnostics,
     Recover,
 }
@@ -164,6 +165,7 @@ async fn run_inner<W: Write>(
         EspVerb::ProofDiff => run_proof_diff(args, out),
         EspVerb::ProofList => run_proof_list(args, out),
         EspVerb::ProofExportGaia => run_proof_export_gaia(args, out),
+        EspVerb::ProofReport => run_proof_report(args, out),
         EspVerb::Diagnostics => run_diagnostics(args, out),
     }
 }
@@ -1452,6 +1454,37 @@ fn run_proof_export_gaia<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, E
         let _ = writeln!(out, "{pretty}");
     }
     Ok(if proof.pass { 0 } else { 1 })
+}
+
+fn run_proof_report<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
+    let bundle_dir = args.bundle_dir.as_deref().ok_or_else(|| {
+        EspError::InvalidArg("esp proof-report requires --bundle-dir <dir>".into())
+    })?;
+    let out_file = args
+        .out_file
+        .clone()
+        .unwrap_or_else(|| bundle_dir.join(PROOF_REPORT_HTML_FILE));
+    let meta = write_proof_bundle_report(bundle_dir, &out_file)?;
+    if args.json {
+        let doc = json!({
+            "ok": meta.pass,
+            "action": "proof-report",
+            "out": meta.out_file,
+            "report": meta,
+        });
+        let _ = writeln!(out, "{doc}");
+        return Ok(if meta.pass { 0 } else { 1 });
+    }
+    let _ = writeln!(
+        out,
+        "proof-report: {} ({} board(s), {} file(s) verified, {} bytes) -> {}",
+        if meta.pass { "PASS" } else { "FAIL" },
+        meta.board_count,
+        meta.file_count,
+        meta.size_bytes,
+        meta.out_file.display()
+    );
+    Ok(if meta.pass { 0 } else { 1 })
 }
 
 fn run_diagnostics<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
