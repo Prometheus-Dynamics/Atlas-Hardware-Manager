@@ -45,8 +45,8 @@ pub use image_check::{
 pub use manifest::{
     ALLOWED_IMAGE_FORMATS, FLASH_MANIFEST_FILE, FLASH_MANIFEST_FORMAT, FLASH_MANIFEST_VERSION,
     FlashImageEntry, FlashManifest, SHA256SUMS_FILE, Sha256SumsReport, UsbMatch, VerifiedImage,
-    VerifiedManifest, crc32c, load_manifest, parse_flash_offset_hex, verify_image_entry,
-    verify_manifest, verify_sha256sums,
+    VerifiedManifest, crc32c, load_manifest, parse_flash_offset_hex, sha256_hex,
+    verify_image_entry, verify_manifest, verify_sha256sums,
 };
 pub use port::{
     AllowUsbEntry, ESPRESSIF_VID, PortSelector, PortSource, SerialPortInfo, SysfsPortSource,

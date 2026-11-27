@@ -505,6 +505,13 @@ fn check_no_symlinks_regular_file(
     Ok(cur)
 }
 
+/// Lowercase hex SHA-256 digest of `data`.
+#[must_use]
+pub fn sha256_hex(data: &[u8]) -> String {
+    let digest = Sha256::digest(data);
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 fn sha256_file_hex(path: &Path) -> Result<String, EspError> {
     let mut file = File::open(path)
         .map_err(|err| EspError::Io(format!("opening {}: {err}", path.display())))?;
