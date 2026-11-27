@@ -26,13 +26,14 @@ use atlas_espressif::{
     BenchTableFormat, BoardInfo, CaptureConfig, CaptureOpener, CaptureRecord, DEFAULT_BAUD,
     DefaultCaptureOpener, EspError, EspflashRunner, FlashOptions, FlashOutcome,
     FleetCaptureSummary, FleetFlashReport, FleetMatchStatus, FleetPlan, PortSelector, PortSource,
-    ProofBundleConfig, ProofBundleSummary, RecoverOutcome, ResetAfter, ResetBefore,
-    SerialImageBinding, SerialPortInfo, SoakGateConfig, SoakGateReport, SoakTelemetrySummary,
-    SubprocessRunner, SysfsPortSource, UsbFilter, build_bench_table, build_proof_bundle,
-    capture_serial, check_fleet_health, default_fail_patterns, discover_ports, evaluate_soak_gate,
-    execute_fleet_flash, flash_bin, fleet_capture, init_bindings_template, load_bindings_file,
-    plan_fleet_flash, probe_board, recover_board, render_bench_table, select_port,
-    summarize_telemetry_lines, verify_manifest, verify_proof_bundle,
+    ProofBundleConfig, ProofBundleSummary, ProofDiffConfig, ProofDiffFormat, RecoverOutcome,
+    ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig, SoakGateReport,
+    SoakTelemetrySummary, SubprocessRunner, SysfsPortSource, UsbFilter, build_bench_table,
+    build_proof_bundle, capture_serial, check_fleet_health, default_fail_patterns,
+    diff_proof_bundles, discover_ports, evaluate_soak_gate, execute_fleet_flash, flash_bin,
+    fleet_capture, init_bindings_template, load_bindings_file, plan_fleet_flash, probe_board,
+    recover_board, render_bench_table, render_proof_diff, select_port, summarize_telemetry_lines,
+    verify_manifest, verify_proof_bundle,
 };
 use atlas_jobs::{DeviceClaim, Event, JobKind, JobRecord, JobStatus};
 use atlas_types::DeviceKey;
@@ -1096,6 +1097,8 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "esp.bench_table" => run_bench_table(arguments).await,
         "esp.bindings_init" => run_bindings_init(core, arguments).await,
         "esp.proof_bundle" => run_proof_bundle(core, arguments).await,
+        "esp.proof_verify" => run_proof_verify(arguments).await,
+        "esp.proof_diff" => run_proof_diff(arguments).await,
         "esp.watch.start" => watch_start(core, arguments).await,
         "esp.watch.stop" => watch_stop(core, arguments).await,
         "esp.watch.tail" => watch_tail(core, arguments),
@@ -2140,4 +2143,117 @@ async fn run_proof_bundle(core: &Core, arguments: Value) -> CallResult {
         "verified": true,
         "summary": verified,
     }))
+}
+
+#[derive(Deserialize)]
+struct ProofVerifyArgs {
+    bundle_dir: PathBuf,
+}
+
+async fn run_proof_verify(arguments: Value) -> CallResult {
+    let req: ProofVerifyArgs = args("esp.proof_verify", arguments)?;
+    let bundle_dir = req.bundle_dir;
+    let dir_bg = bundle_dir.clone();
+    let verified = tokio::task::spawn_blocking(move || verify_proof_bundle(&dir_bg))
+        .await
+        .map_err(|err| CallError(err.to_string()))?
+        .map_err(|err| CallError(err.to_string()))?;
+
+    Ok(json!({
+        "ok": verified.pass,
+        "bundle_dir": bundle_dir,
+        "verified": true,
+        "summary": verified,
+    }))
+}
+
+#[derive(Deserialize)]
+struct ProofDiffArgs {
+    baseline: PathBuf,
+    candidate: PathBuf,
+    #[serde(default)]
+    format: Option<String>,
+    #[serde(default)]
+    max_fps_drop_pct: Option<f64>,
+    #[serde(default)]
+    max_p99_growth_pct: Option<f64>,
+    #[serde(default)]
+    out_file: Option<PathBuf>,
+}
+
+async fn run_proof_diff(arguments: Value) -> CallResult {
+    let req: ProofDiffArgs = args("esp.proof_diff", arguments)?;
+    let fmt_str = req.format.as_deref().unwrap_or("md");
+    let fmt = ProofDiffFormat::parse(fmt_str).map_err(|err| CallError(err.to_string()))?;
+    let format_label = match fmt {
+        ProofDiffFormat::Markdown => "md",
+        ProofDiffFormat::Json => "json",
+    };
+
+    if let Some(out_path) = &req.out_file {
+        if out_path.as_os_str().is_empty()
+            || out_path
+                .components()
+                .any(|c| matches!(c, Component::ParentDir))
+        {
+            return Err(CallError(format!(
+                "refusing unsafe proof-diff out_file {}",
+                out_path.display()
+            )));
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(out_path)
+            && meta.file_type().is_symlink()
+        {
+            return Err(CallError(format!(
+                "refusing to overwrite symlink {}",
+                out_path.display()
+            )));
+        }
+        if let Some(parent) = out_path.parent()
+            && !parent.as_os_str().is_empty()
+            && let Ok(meta) = std::fs::symlink_metadata(parent)
+            && meta.file_type().is_symlink()
+        {
+            return Err(CallError(format!(
+                "refusing out_file {} under symlink parent {}",
+                out_path.display(),
+                parent.display()
+            )));
+        }
+    }
+
+    let config = ProofDiffConfig {
+        max_fps_drop_pct: req.max_fps_drop_pct,
+        max_p99_growth_pct: req.max_p99_growth_pct,
+    };
+    let out_file = req.out_file.clone();
+    let (diff, rendered) = tokio::task::spawn_blocking(move || {
+        let diff = diff_proof_bundles(&req.baseline, &req.candidate, &config)?;
+        let rendered = render_proof_diff(&diff, fmt)?;
+        if let Some(path) = &req.out_file {
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)
+                    .map_err(|err| EspError::Io(format!("creating {}: {err}", parent.display())))?;
+            }
+            std::fs::write(path, &rendered)
+                .map_err(|err| EspError::Io(format!("writing {}: {err}", path.display())))?;
+        }
+        Ok::<_, EspError>((diff, rendered))
+    })
+    .await
+    .map_err(|err| CallError(err.to_string()))?
+    .map_err(|err| CallError(err.to_string()))?;
+
+    let mut resp = json!({
+        "ok": diff.pass,
+        "format": format_label,
+        "diff": diff,
+        "rendered": rendered,
+    });
+    if let Some(path) = out_file {
+        resp["out_file"] = json!(path);
+    }
+    Ok(resp)
 }

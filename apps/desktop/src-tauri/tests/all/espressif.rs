@@ -1301,6 +1301,170 @@ async fn sim_mcu_full_rpc_flow_ports_health_probe_watch_fleet_capture_and_soak_g
     .await;
     assert!(esp_pb["proof_bundle"]["summary"]["manifest_sha256"].is_string());
 
+    // 7e. esp.proof_verify validates SHA-256s fail-closed and refuses traversal.
+    let pv_ok = call(
+        &core,
+        "esp.proof_verify",
+        json!({ "bundle_dir": proof_dir }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pv_ok["ok"], true);
+    assert_eq!(pv_ok["verified"], true);
+    assert_eq!(pv_ok["summary"]["pass"], true);
+    assert!(
+        call(
+            &core,
+            "esp.proof_verify",
+            json!({ "bundle_dir": "../escape" })
+        )
+        .await
+        .is_err()
+    );
+
+    // 7f. esp.proof_diff compares verified bundles, flags FPS/P99 regressions, and refuses tamper.
+    let diff_out = dir.path().join("proof-diff.md");
+    let pd_same = call(
+        &core,
+        "esp.proof_diff",
+        json!({
+            "baseline": proof_dir,
+            "candidate": proof_dir,
+            "format": "md",
+            "max_fps_drop_pct": 5.0,
+            "max_p99_growth_pct": 5.0,
+            "out_file": diff_out,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pd_same["ok"], true);
+    assert_eq!(
+        pd_same["diff"]["format"],
+        atlas_espressif::PROOF_DIFF_FORMAT
+    );
+    assert_eq!(pd_same["diff"]["pass"], true);
+    assert_eq!(pd_same["diff"]["matched_count"], 2);
+    assert_eq!(pd_same["diff"]["rows"][0]["fps"]["delta"], 0.0);
+    assert_eq!(pd_same["diff"]["rows"][0]["p99_ms"]["delta"], 0.0);
+    let diff_md = pd_same["rendered"].as_str().unwrap();
+    assert!(diff_md.contains("| Board / Serial |"));
+    assert!(!diff_md.to_ascii_lowercase().contains("min"), "{diff_md}");
+    assert!(
+        !serde_json::to_string(&pd_same["diff"])
+            .unwrap()
+            .contains("\"min")
+    );
+    assert!(diff_out.is_file());
+    assert!(
+        call(
+            &core,
+            "esp.proof_diff",
+            json!({
+                "baseline": proof_dir,
+                "candidate": proof_dir,
+                "out_file": "../escape-diff.md",
+            }),
+        )
+        .await
+        .is_err()
+    );
+
+    // Build a degraded candidate proof bundle (lower FPS + higher P99) to verify regression flagging.
+    let deg_cap_dir = dir.path().join("soak-degraded");
+    std::fs::create_dir_all(&deg_cap_dir).unwrap();
+    let deg_rec = atlas_espressif::CaptureRecord {
+        ts_ms: 1_000,
+        seq: 1,
+        port: "/dev/ttyACM2".into(),
+        serial: Some("AA:BB:CC:00:00:01".into()),
+        line: "dash: f=60 fps=32.0 min=4.0ms avg=31.0ms p50=28.0ms p90=50.0ms p99=58.0ms max=60.0ms tags=1 heap=24576B underrun=false".into(),
+    };
+    std::fs::write(
+        deg_cap_dir.join("aa-bb-cc-00-00-01.jsonl"),
+        format!("{}\n", serde_json::to_string(&deg_rec).unwrap()),
+    )
+    .unwrap();
+    let deg_summary = atlas_espressif::FleetCaptureSummary {
+        out_dir: deg_cap_dir.clone(),
+        boards: vec![atlas_espressif::FleetCaptureBoardSummary {
+            serial: "AA:BB:CC:00:00:01".into(),
+            bound_image: None,
+            port: "/dev/ttyACM2".into(),
+            path: "aa-bb-cc-00-00-01.jsonl".into(),
+            lines: 1,
+            reconnects: 0,
+            duration_ms: 10_000,
+            ok: true,
+            error: None,
+        }],
+        total_lines: 1,
+        total_reconnects: 0,
+        ok: true,
+    };
+    std::fs::write(
+        deg_cap_dir.join(atlas_espressif::FLEET_CAPTURE_SUMMARY_FILE),
+        serde_json::to_string_pretty(&deg_summary).unwrap(),
+    )
+    .unwrap();
+    let deg_proof_dir = dir.path().join("proof-degraded");
+    let pb_deg = call(
+        &core,
+        "esp.proof_bundle",
+        json!({
+            "capture_dir": deg_cap_dir,
+            "out_dir": deg_proof_dir,
+            "max_resets": 0,
+            "min_fps": 20.0,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pb_deg["ok"], true);
+
+    let pd_reg = call(
+        &core,
+        "esp.proof_diff",
+        json!({
+            "baseline": proof_dir,
+            "candidate": deg_proof_dir,
+            "max_fps_drop_pct": 10.0,
+            "max_p99_growth_pct": 15.0,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(pd_reg["ok"], false);
+    assert_eq!(pd_reg["diff"]["pass"], false);
+    let r0_regs = pd_reg["diff"]["rows"][0]["regressions"].as_array().unwrap();
+    assert_eq!(r0_regs.len(), 2);
+
+    // Tamper one byte in candidate bundle -> BOTH esp.proof_verify and esp.proof_diff reject fail-closed!
+    let tampered_md = deg_proof_dir.join(atlas_espressif::BENCH_TABLE_MD_FILE);
+    let orig_md = std::fs::read_to_string(&tampered_md).unwrap();
+    std::fs::write(&tampered_md, format!("{orig_md}x")).unwrap();
+    assert!(
+        call(
+            &core,
+            "esp.proof_verify",
+            json!({ "bundle_dir": deg_proof_dir }),
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        call(
+            &core,
+            "esp.proof_diff",
+            json!({
+                "baseline": proof_dir,
+                "candidate": deg_proof_dir,
+            }),
+        )
+        .await
+        .is_err()
+    );
+
     // 8. Stop watch cleanly.
     call(&core, "esp.watch.stop", json!({ "device": dev_a }))
         .await
