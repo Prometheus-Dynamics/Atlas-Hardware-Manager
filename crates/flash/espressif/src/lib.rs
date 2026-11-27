@@ -11,6 +11,7 @@
 //!   tests run deterministically with fakes while production runs use pinned `espflash`.
 //! - [`watch`] reads plain UTF-8 serial log lines without toggling DTR/RTS reset lines.
 
+pub mod bench;
 pub mod capture;
 pub mod error;
 pub mod fleet;
@@ -22,15 +23,20 @@ pub mod runner;
 pub mod soak;
 pub mod watch;
 
+pub use bench::{
+    BENCH_TABLE_FORMAT, BENCH_TABLE_VERSION, BenchTableFormat, BenchTableReport, BenchTableRow,
+    build_bench_table, render_bench_table,
+};
 pub use capture::{
     CaptureConfig, CaptureOpener, CaptureRecord, CaptureReport, DEFAULT_REATTACH_CAP,
     DEFAULT_REATTACH_POLL, DefaultCaptureOpener, capture_serial,
 };
 pub use error::EspError;
 pub use fleet::{
-    BINDINGS_FORMAT, BINDINGS_VERSION, BindingsFile, FleetFlashEntryResult, FleetFlashReport,
-    FleetMatchStatus, FleetPlan, FleetPlanEntry, LoadedBindings, SerialImageBinding,
-    execute_fleet_flash, load_bindings_file, plan_fleet_flash,
+    BINDINGS_FORMAT, BINDINGS_VERSION, BindingsFile, BindingsInitAmbiguous, BindingsInitReport,
+    FleetFlashEntryResult, FleetFlashReport, FleetMatchStatus, FleetPlan, FleetPlanEntry,
+    LoadedBindings, SerialImageBinding, UNRESOLVED_BINDING_PREFIX, execute_fleet_flash,
+    init_bindings_template, load_bindings_file, plan_fleet_flash,
 };
 pub use fleet_ops::{
     FLEET_CAPTURE_SUMMARY_FILE, FleetCaptureBoardSummary, FleetCaptureSummary, FleetHealthBoard,

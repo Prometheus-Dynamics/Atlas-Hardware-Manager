@@ -14,7 +14,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::EspError;
-use crate::manifest::{VerifiedImage, VerifiedManifest, parse_flash_offset_hex};
+use crate::manifest::{
+    FlashImageEntry, VerifiedImage, VerifiedManifest, load_manifest, parse_flash_offset_hex,
+};
 use crate::port::{AllowUsbEntry, SerialPortInfo};
 use crate::runner::{EspflashRunner, FlashOptions, build_write_bin_args, flash_bin};
 
@@ -575,6 +577,221 @@ pub fn plan_fleet_flash(
     })
 }
 
+/// Prefix used for unresolved ambiguous placeholder values in a generated [`BindingsFile`].
+///
+/// Because no real manifest image has this name, `plan_fleet_flash` refuses an unedited template
+/// fail-closed until the operator replaces each placeholder with an exact image name.
+pub const UNRESOLVED_BINDING_PREFIX: &str = "UNRESOLVED:";
+
+/// One discovered port whose manifest image match is ambiguous (never guessed).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BindingsInitAmbiguous {
+    pub serial: String,
+    pub port: PathBuf,
+    pub usb_id: String,
+    pub candidate_images: Vec<String>,
+    pub reason: String,
+}
+
+/// Passive starter template report returned by [`init_bindings_template`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BindingsInitReport {
+    pub product: String,
+    pub manifest_path: PathBuf,
+    pub complete: bool,
+    pub auto_bound_count: usize,
+    pub ambiguous_count: usize,
+    pub template: BindingsFile,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ambiguous: Vec<BindingsInitAmbiguous>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unmatched_images: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unmatched_ports: Vec<SerialPortInfo>,
+}
+
+fn entry_matches_port(entry: &FlashImageEntry, port: &SerialPortInfo) -> Result<bool, EspError> {
+    for m in &entry.usb_match {
+        let (vid, pid) = m.parsed()?;
+        if port.vid == vid && port.pid == pid {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn display_serial(port: &SerialPortInfo) -> Option<String> {
+    port.serial
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// Generates a starter `atlas.esp-bindings` v1 JSON template passively from a `gaia.flash-manifest`
+/// v1 and already-discovered allowed USB-serial ports (zero serial opens, zero resets).
+///
+/// Auto-binds strictly 1-to-1 unique `(port, image)` USB matches; marks shared-VID:PID or
+/// multi-candidate boards explicitly with [`UNRESOLVED_BINDING_PREFIX`] placeholders without ever
+/// guessing.
+pub fn init_bindings_template(
+    manifest_path: &Path,
+    ports: &[SerialPortInfo],
+    allow_usb: &[AllowUsbEntry],
+) -> Result<BindingsInitReport, EspError> {
+    let manifest = load_manifest(manifest_path)?;
+    let mut sorted_ports = ports.to_vec();
+    sorted_ports.sort_by(|a, b| a.path.cmp(&b.path));
+
+    // Build candidate lists in both directions (image -> matching ports, port -> matching images).
+    let mut image_to_ports: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut port_to_images: Vec<Vec<String>> = vec![Vec::new(); sorted_ports.len()];
+    for img in &manifest.images {
+        let mut matched_idx = Vec::new();
+        for (p_idx, port) in sorted_ports.iter().enumerate() {
+            if entry_matches_port(img, port)? {
+                matched_idx.push(p_idx);
+                port_to_images[p_idx].push(img.name.clone());
+            }
+        }
+        image_to_ports.insert(img.name.clone(), matched_idx);
+    }
+
+    let mut bindings = BTreeMap::new();
+    let mut auto_bound_images = BTreeSet::new();
+    let mut handled_ports = BTreeSet::new();
+    let mut ambiguous = Vec::new();
+
+    // Pass 1: strictly 1-to-1 unique auto-bindings (image matches 1 port AND port matches 1 image).
+    for img in &manifest.images {
+        let Some(matched_ports) = image_to_ports.get(&img.name) else {
+            continue;
+        };
+        if matched_ports.len() != 1 {
+            continue;
+        }
+        let p_idx = matched_ports[0];
+        if port_to_images[p_idx].len() != 1 {
+            continue;
+        }
+        let port = &sorted_ports[p_idx];
+        if let Some(serial) = display_serial(port) {
+            bindings.insert(serial, img.name.clone());
+            auto_bound_images.insert(img.name.clone());
+            handled_ports.insert(p_idx);
+        }
+    }
+
+    // Pass 2: every remaining port that matches >=1 remaining image (or shares a VID:PID with
+    // another port) gets an explicit UNRESOLVED placeholder without guessing.
+    let mut unmatched_ports = Vec::new();
+    for (p_idx, port) in sorted_ports.iter().enumerate() {
+        if handled_ports.contains(&p_idx) {
+            continue;
+        }
+        let remaining_candidates: Vec<String> = port_to_images[p_idx]
+            .iter()
+            .filter(|name| !auto_bound_images.contains(name.as_str()))
+            .cloned()
+            .collect();
+        if remaining_candidates.is_empty() {
+            // Also check if manifest has images with no usb_match at all: if so, surface them as
+            // candidates so the operator can still bind explicitly.
+            let no_usb_images: Vec<String> = manifest
+                .images
+                .iter()
+                .filter(|img| img.usb_match.is_empty() && !auto_bound_images.contains(&img.name))
+                .map(|img| img.name.clone())
+                .collect();
+            if no_usb_images.is_empty() {
+                unmatched_ports.push(port.clone());
+                continue;
+            }
+            if let Some(serial) = display_serial(port) {
+                let placeholder = format!(
+                    "{UNRESOLVED_BINDING_PREFIX} choose one of [{}]",
+                    no_usb_images.join(", ")
+                );
+                bindings.insert(serial.clone(), placeholder);
+                ambiguous.push(BindingsInitAmbiguous {
+                    serial,
+                    port: port.path.clone(),
+                    usb_id: port.usb_id(),
+                    candidate_images: no_usb_images,
+                    reason: "manifest images lack usb_match; bind serial explicitly".into(),
+                });
+            } else {
+                unmatched_ports.push(port.clone());
+            }
+            continue;
+        }
+
+        if let Some(serial) = display_serial(port) {
+            let placeholder = format!(
+                "{UNRESOLVED_BINDING_PREFIX} choose one of [{}]",
+                remaining_candidates.join(", ")
+            );
+            bindings.insert(serial.clone(), placeholder);
+            ambiguous.push(BindingsInitAmbiguous {
+                serial,
+                port: port.path.clone(),
+                usb_id: port.usb_id(),
+                candidate_images: remaining_candidates,
+                reason: format!(
+                    "shared USB VID:PID {}; bind this serial explicitly",
+                    port.usb_id()
+                ),
+            });
+        } else {
+            unmatched_ports.push(port.clone());
+        }
+    }
+
+    let ambiguous_candidate_images: BTreeSet<&str> = ambiguous
+        .iter()
+        .flat_map(|a| a.candidate_images.iter().map(String::as_str))
+        .collect();
+    let unmatched_images: Vec<String> = manifest
+        .images
+        .iter()
+        .filter(|img| {
+            !auto_bound_images.contains(&img.name)
+                && !ambiguous_candidate_images.contains(img.name.as_str())
+        })
+        .map(|img| img.name.clone())
+        .collect();
+
+    let mut allow_specs: Vec<String> = allow_usb
+        .iter()
+        .map(|e| format!("{:04x}:{:04x}:{}", e.vid, e.pid, e.serial))
+        .collect();
+    allow_specs.sort();
+    allow_specs.dedup();
+
+    let auto_bound_count = auto_bound_images.len();
+    let ambiguous_count = ambiguous.len();
+    let complete = ambiguous_count == 0
+        && unmatched_images.is_empty()
+        && auto_bound_count == manifest.images.len();
+
+    Ok(BindingsInitReport {
+        product: manifest.product,
+        manifest_path: manifest_path.to_path_buf(),
+        complete,
+        auto_bound_count,
+        ambiguous_count,
+        template: BindingsFile {
+            format: BINDINGS_FORMAT.into(),
+            version: BINDINGS_VERSION,
+            allow_usb: allow_specs,
+            bindings,
+        },
+        ambiguous,
+        unmatched_images,
+        unmatched_ports,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use sha2::{Digest, Sha256};
@@ -875,5 +1092,84 @@ mod tests {
         assert!(report.results[1].needs_manual_boot);
         assert!(report.results[2].ok);
         assert_eq!(runner2.calls.lock().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn bindings_init_auto_binds_unique_and_marks_shared_vid_pid_unresolved_without_guessing() {
+        let (_dir, manifest_path) = make_fleet_dir();
+        let ports = vec![
+            SerialPortInfo {
+                path: PathBuf::from("/dev/ttyACM2"),
+                vid: ESPRESSIF_VID,
+                pid: 0x1001,
+                serial: Some("AA:BB:CC:00:00:01".into()),
+                product: Some("USB JTAG/serial debug unit".into()),
+                usb_port: Some("1-1".into()),
+            },
+            SerialPortInfo {
+                path: PathBuf::from("/dev/ttyACM3"),
+                vid: ESPRESSIF_VID,
+                pid: 0x1001,
+                serial: Some("AA:BB:CC:00:00:02".into()),
+                product: Some("USB JTAG/serial debug unit".into()),
+                usb_port: Some("1-2".into()),
+            },
+            SerialPortInfo {
+                path: PathBuf::from("/dev/ttyACM6"),
+                vid: 0x1a86,
+                pid: 0x55d3,
+                serial: Some("BRIDGE99".into()),
+                product: Some("USB Single Serial".into()),
+                usb_port: Some("1-6".into()),
+            },
+        ];
+        let allow = vec![AllowUsbEntry::parse("1a86:55d3:BRIDGE99").unwrap()];
+        let report = init_bindings_template(&manifest_path, &ports, &allow).unwrap();
+        assert!(!report.complete);
+        assert_eq!(report.auto_bound_count, 1);
+        assert_eq!(report.ambiguous_count, 2);
+        assert_eq!(report.template.format, BINDINGS_FORMAT);
+        assert_eq!(report.template.version, BINDINGS_VERSION);
+        assert_eq!(report.template.allow_usb, vec!["1a86:55d3:BRIDGE99"]);
+        // Unique bridge auto-bound cleanly.
+        assert_eq!(
+            report.template.bindings.get("BRIDGE99").map(String::as_str),
+            Some("node-c")
+        );
+        // Shared 303a:1001 boards explicitly marked UNRESOLVED without guessing.
+        assert!(
+            report
+                .template
+                .bindings
+                .get("AA:BB:CC:00:00:01")
+                .is_some_and(|v| v.starts_with(UNRESOLVED_BINDING_PREFIX))
+        );
+        assert!(
+            report
+                .template
+                .bindings
+                .get("AA:BB:CC:00:00:02")
+                .is_some_and(|v| v.starts_with(UNRESOLVED_BINDING_PREFIX))
+        );
+
+        // Unedited template parses as valid schema JSON, AND plan_fleet_flash refuses it fail-closed!
+        let tmp = tempfile::tempdir().unwrap();
+        let out_file = tmp.path().join("bindings.json");
+        std::fs::write(
+            &out_file,
+            serde_json::to_string_pretty(&report.template).unwrap(),
+        )
+        .unwrap();
+        let loaded = load_bindings_file(&out_file).unwrap();
+        let verified = verify_manifest(&manifest_path, true).unwrap();
+        assert!(
+            plan_fleet_flash(
+                &verified,
+                &ports,
+                &loaded.bindings,
+                &FlashOptions::default()
+            )
+            .is_err()
+        );
     }
 }
