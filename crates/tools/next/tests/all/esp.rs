@@ -948,3 +948,276 @@ async fn esp_soak_gate_fails_closed_on_pattern_and_duration() {
     assert!(failures.contains("duration"), "{failures}");
     assert!(failures.contains("sensor_watchdog_reset"), "{failures}");
 }
+
+#[tokio::test]
+async fn esp_bench_table_renders_md_ascii_and_json_omitting_min() {
+    let dir = tempfile::tempdir().unwrap();
+    let cap_dir = dir.path().join("cap");
+    std::fs::create_dir_all(&cap_dir).unwrap();
+
+    let rec_a = atlas_espressif::CaptureRecord {
+        ts_ms: 1_000,
+        seq: 1,
+        port: "/dev/ttyACM2".into(),
+        serial: Some("AA:BB:CC:00:00:01".into()),
+        line: "BENCH: fps=60.0 min=3.0ms avg=16500us p50=16000us p90=17200us p99=18100us max=19000us tags=2 heap=32768B".into(),
+    };
+    let rec_b = atlas_espressif::CaptureRecord {
+        ts_ms: 1_500,
+        seq: 1,
+        port: "/dev/ttyACM5".into(),
+        serial: Some("AA:BB:CC:00:00:02".into()),
+        line: "LIVE f=120 45.0FPS MIN=4.0ms AVG=22.0ms P50=17.0ms P90=34.0ms P99=40.0ms MAX=41.5ms tags=3 heap=24188B".into(),
+    };
+    std::fs::write(
+        cap_dir.join("aa-bb-cc-00-00-01.jsonl"),
+        format!("{}\n", serde_json::to_string(&rec_a).unwrap()),
+    )
+    .unwrap();
+    std::fs::write(
+        cap_dir.join("aa-bb-cc-00-00-02.jsonl"),
+        format!("{}\n", serde_json::to_string(&rec_b).unwrap()),
+    )
+    .unwrap();
+    let summary = atlas_espressif::FleetCaptureSummary {
+        out_dir: cap_dir.clone(),
+        boards: vec![
+            atlas_espressif::FleetCaptureBoardSummary {
+                serial: "AA:BB:CC:00:00:01".into(),
+                bound_image: Some("img-a".into()),
+                port: "/dev/ttyACM2".into(),
+                path: "aa-bb-cc-00-00-01.jsonl".into(),
+                lines: 1,
+                reconnects: 0,
+                duration_ms: 5_000,
+                ok: true,
+                error: None,
+            },
+            atlas_espressif::FleetCaptureBoardSummary {
+                serial: "AA:BB:CC:00:00:02".into(),
+                bound_image: None,
+                port: "/dev/ttyACM5".into(),
+                path: "aa-bb-cc-00-00-02.jsonl".into(),
+                lines: 1,
+                reconnects: 0,
+                duration_ms: 5_000,
+                ok: true,
+                error: None,
+            },
+        ],
+        total_lines: 2,
+        total_reconnects: 0,
+        ok: true,
+    };
+    std::fs::write(
+        cap_dir.join(atlas_espressif::FLEET_CAPTURE_SUMMARY_FILE),
+        serde_json::to_string_pretty(&summary).unwrap(),
+    )
+    .unwrap();
+
+    let env = Env::new(None);
+    let md_file = dir.path().join("table.md");
+    let mut out_md = Vec::new();
+    let rc_md = execute(
+        &[
+            "esp".into(),
+            "bench-table".into(),
+            "--capture-dir".into(),
+            cap_dir.display().to_string(),
+            "--format".into(),
+            "md".into(),
+            "--out".into(),
+            md_file.display().to_string(),
+        ],
+        &env,
+        &mut out_md,
+    )
+    .await;
+    assert_eq!(rc_md, 0, "{}", String::from_utf8_lossy(&out_md));
+    let md = std::fs::read_to_string(&md_file).unwrap();
+    assert!(md.contains("| Board / Serial |"));
+    assert!(md.contains("img-a (AA:BB:CC:00:00:01)"));
+    assert!(!md.to_ascii_lowercase().contains("min"));
+
+    let mut out_ascii = Vec::new();
+    let rc_ascii = execute(
+        &[
+            "esp".into(),
+            "bench-table".into(),
+            "--capture-dir".into(),
+            cap_dir.display().to_string(),
+            "--format".into(),
+            "ascii".into(),
+        ],
+        &env,
+        &mut out_ascii,
+    )
+    .await;
+    assert_eq!(rc_ascii, 0);
+    let ascii = String::from_utf8(out_ascii).unwrap();
+    assert!(ascii.contains("+---"));
+    assert!(!ascii.to_ascii_lowercase().contains("min"));
+
+    let mut out_json = Vec::new();
+    let rc_json = execute(
+        &[
+            "esp".into(),
+            "bench-table".into(),
+            "--capture-dir".into(),
+            cap_dir.display().to_string(),
+            "--format".into(),
+            "json".into(),
+        ],
+        &env,
+        &mut out_json,
+    )
+    .await;
+    assert_eq!(rc_json, 0);
+    let json_text = String::from_utf8(out_json).unwrap();
+    assert!(!json_text.contains("\"min"));
+    let doc: Value = serde_json::from_str(&json_text).unwrap();
+    assert_eq!(doc["format"], atlas_espressif::BENCH_TABLE_FORMAT);
+    assert_eq!(doc["board_count"], 2);
+    assert_eq!(doc["rows"][0]["fps_avg"], 60.0);
+    assert_eq!(doc["rows"][0]["tags_latest"], 2);
+    assert_eq!(doc["rows"][0]["heap_bytes"], 32768);
+    assert_eq!(doc["rows"][1]["fps_avg"], 45.0);
+    assert_eq!(doc["rows"][1]["tags_latest"], 3);
+    assert_eq!(doc["rows"][1]["heap_bytes"], 24188);
+}
+
+#[tokio::test]
+async fn esp_bindings_init_generates_passive_template_without_guessing_shared_vid_pid() {
+    let dir = tempfile::tempdir().unwrap();
+    let rel_dir = dir.path().join("release");
+    std::fs::create_dir_all(rel_dir.join("images")).unwrap();
+
+    let bin_a = atlas_espressif::synthetic_esp_merged("esp32c3", b"a");
+    let bin_b = atlas_espressif::synthetic_esp_merged("esp32s3", b"b");
+    let bin_c = atlas_espressif::synthetic_esp_merged("esp32p4", b"c");
+    std::fs::write(rel_dir.join("images/a.bin"), &bin_a).unwrap();
+    std::fs::write(rel_dir.join("images/b.bin"), &bin_b).unwrap();
+    std::fs::write(rel_dir.join("images/c.bin"), &bin_c).unwrap();
+    let manifest = serde_json::json!({
+        "format": "gaia.flash-manifest",
+        "version": 1,
+        "product": "test-fleet",
+        "image_count": 3,
+        "images": [
+            {
+                "name": "img-a",
+                "chip": "esp32c3",
+                "image_format": "esp-merged",
+                "flash_offset_hex": "0x0",
+                "image_path": "images/a.bin",
+                "size_bytes": bin_a.len(),
+                "sha256": atlas_espressif::sha256_hex(&bin_a),
+                "crc32c": format!("{:08x}", atlas_espressif::crc32c(&bin_a)),
+                "usb_match": [{ "vid": "0x303a", "pid": "0x1001" }],
+            },
+            {
+                "name": "img-b",
+                "chip": "esp32s3",
+                "image_format": "esp-merged",
+                "flash_offset_hex": "0x0",
+                "image_path": "images/b.bin",
+                "size_bytes": bin_b.len(),
+                "sha256": atlas_espressif::sha256_hex(&bin_b),
+                "crc32c": format!("{:08x}", atlas_espressif::crc32c(&bin_b)),
+                "usb_match": [{ "vid": "0x303a", "pid": "0x1001" }],
+            },
+            {
+                "name": "img-c",
+                "chip": "esp32p4",
+                "image_format": "esp-merged",
+                "flash_offset_hex": "0x0",
+                "image_path": "images/c.bin",
+                "size_bytes": bin_c.len(),
+                "sha256": atlas_espressif::sha256_hex(&bin_c),
+                "crc32c": format!("{:08x}", atlas_espressif::crc32c(&bin_c)),
+                "usb_match": [{ "vid": "0x1a86", "pid": "0x55d3" }],
+            }
+        ]
+    });
+    let manifest_path = rel_dir.join("flash-manifest.json");
+    std::fs::write(
+        &manifest_path,
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    let ports = Arc::new(FakePorts(vec![
+        SerialPortInfo {
+            path: PathBuf::from("/dev/ttyACM2"),
+            vid: ESPRESSIF_VID,
+            pid: 0x1001,
+            serial: Some("AA:BB:CC:00:00:01".into()),
+            product: Some("USB JTAG/serial debug unit".into()),
+            usb_port: Some("1-1".into()),
+        },
+        SerialPortInfo {
+            path: PathBuf::from("/dev/ttyACM3"),
+            vid: ESPRESSIF_VID,
+            pid: 0x1001,
+            serial: Some("AA:BB:CC:00:00:02".into()),
+            product: Some("USB JTAG/serial debug unit".into()),
+            usb_port: Some("1-2".into()),
+        },
+        SerialPortInfo {
+            path: PathBuf::from("/dev/ttyACM6"),
+            vid: 0x1a86,
+            pid: 0x55d3,
+            serial: Some("BRIDGE77".into()),
+            product: Some("USB Single Serial".into()),
+            usb_port: Some("1-6".into()),
+        },
+        // Unapproved dual-serial console must never appear in the generated template.
+        SerialPortInfo {
+            path: PathBuf::from("/dev/ttyACM9"),
+            vid: 0x1a86,
+            pid: 0x55d2,
+            serial: Some("CONSOLE01".into()),
+            product: Some("USB Dual_Serial".into()),
+            usb_port: Some("1-9".into()),
+        },
+    ]));
+    let mut env = Env::new(None);
+    env.esp_ports = Some(ports);
+
+    let out_bindings = dir.path().join("bindings.json");
+    let mut out = Vec::new();
+    let rc = execute(
+        &[
+            "esp".into(),
+            "bindings-init".into(),
+            "--manifest".into(),
+            manifest_path.display().to_string(),
+            "--allow-usb".into(),
+            "1a86:55d3:BRIDGE77".into(),
+            "--out".into(),
+            out_bindings.display().to_string(),
+            "--json".into(),
+        ],
+        &env,
+        &mut out,
+    )
+    .await;
+    assert_eq!(rc, 0, "{}", String::from_utf8_lossy(&out));
+    let doc: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(doc["ok"], true);
+    assert_eq!(doc["report"]["auto_bound_count"], 1);
+    assert_eq!(doc["report"]["ambiguous_count"], 2);
+    assert_eq!(doc["report"]["complete"], false);
+
+    let written: Value =
+        serde_json::from_str(&std::fs::read_to_string(&out_bindings).unwrap()).unwrap();
+    assert_eq!(written["format"], atlas_espressif::BINDINGS_FORMAT);
+    assert_eq!(written["bindings"]["BRIDGE77"], "img-c");
+    assert!(
+        written["bindings"]["AA:BB:CC:00:00:01"]
+            .as_str()
+            .unwrap()
+            .starts_with(atlas_espressif::UNRESOLVED_BINDING_PREFIX)
+    );
+    assert!(written["bindings"].get("CONSOLE01").is_none());
+}

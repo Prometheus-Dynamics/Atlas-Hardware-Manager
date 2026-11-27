@@ -8,13 +8,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use atlas_espressif::{
-    CaptureConfig, CaptureOpener, DEFAULT_BAUD, DefaultCaptureOpener, EspError, EspflashRunner,
-    FlashOptions, FleetMatchStatus, PortSelector, PortSource, ResetAfter, ResetBefore,
-    SerialImageBinding, SerialPortInfo, SoakGateConfig, SubprocessRunner, SysfsPortSource,
-    UsbFilter, WatchConfig, capture_serial, check_fleet_health, default_fail_patterns,
-    discover_ports, evaluate_soak_gate, execute_fleet_flash, flash_bin, fleet_capture,
-    load_bindings_file, load_manifest, parse_flash_offset_hex, plan_fleet_flash, probe_board,
-    recover_board, select_port, verify_image_entry, verify_manifest, watch_port,
+    BenchTableFormat, CaptureConfig, CaptureOpener, DEFAULT_BAUD, DefaultCaptureOpener, EspError,
+    EspflashRunner, FlashOptions, FleetMatchStatus, PortSelector, PortSource, ResetAfter,
+    ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig, SubprocessRunner,
+    SysfsPortSource, UsbFilter, WatchConfig, build_bench_table, capture_serial, check_fleet_health,
+    default_fail_patterns, discover_ports, evaluate_soak_gate, execute_fleet_flash, flash_bin,
+    fleet_capture, init_bindings_template, load_bindings_file, load_manifest,
+    parse_flash_offset_hex, plan_fleet_flash, probe_board, recover_board, render_bench_table,
+    select_port, verify_image_entry, verify_manifest, watch_port,
 };
 use serde_json::json;
 
@@ -33,6 +34,8 @@ pub enum EspVerb {
     FleetCapture,
     FleetHealth,
     SoakGate,
+    BenchTable,
+    BindingsInit,
     Recover,
 }
 
@@ -60,6 +63,7 @@ pub struct EspArgs {
     pub out_file: Option<PathBuf>,
     pub out_dir: Option<PathBuf>,
     pub capture_dir: Option<PathBuf>,
+    pub format: Option<String>,
     pub min_duration_secs: Option<u64>,
     pub max_gap_ms: Option<u64>,
     pub fail_on_pattern: Vec<String>,
@@ -131,6 +135,8 @@ async fn run_inner<W: Write>(
         EspVerb::FleetCapture => run_fleet_capture(args, ports, &filter, &bindings, env, out).await,
         EspVerb::FleetHealth => run_fleet_health(args, ports, runner, &filter, &bindings, out),
         EspVerb::SoakGate => run_soak_gate(args, out),
+        EspVerb::BenchTable => run_bench_table(args, out),
+        EspVerb::BindingsInit => run_bindings_init(args, ports, &filter, out),
     }
 }
 
@@ -1018,6 +1024,130 @@ fn run_soak_gate<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError>
         }
     }
     Ok(if report.pass { 0 } else { 1 })
+}
+
+fn write_safe_output_file(path: &Path, content: &str) -> Result<(), EspError> {
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(EspError::InvalidArg(format!(
+            "refusing to write through symlink {}",
+            path.display()
+        )));
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| EspError::Io(format!("creating {}: {err}", parent.display())))?;
+    }
+    std::fs::write(path, content)
+        .map_err(|err| EspError::Io(format!("writing {}: {err}", path.display())))
+}
+
+fn run_bench_table<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
+    let capture_dir = args.capture_dir.as_deref().ok_or_else(|| {
+        EspError::InvalidArg("esp bench-table requires --capture-dir <dir>".into())
+    })?;
+    let format = match args.format.as_deref() {
+        Some(raw) => BenchTableFormat::parse(raw)?,
+        None if args.json => BenchTableFormat::Json,
+        None => BenchTableFormat::Markdown,
+    };
+    let report = build_bench_table(capture_dir)?;
+    let rendered = render_bench_table(&report, format)?;
+
+    if let Some(out_path) = &args.out_file {
+        write_safe_output_file(out_path, &rendered)?;
+        if args.json {
+            let doc = json!({
+                "ok": true,
+                "action": "bench-table",
+                "out": out_path,
+                "table": report,
+            });
+            let _ = writeln!(out, "{doc}");
+        } else {
+            let _ = writeln!(
+                out,
+                "bench-table: wrote {} board row(s) ({} total line(s)) to {}",
+                report.board_count,
+                report.total_lines,
+                out_path.display()
+            );
+        }
+    } else if args.json && args.format.is_none() {
+        let doc = json!({
+            "ok": true,
+            "action": "bench-table",
+            "table": report,
+        });
+        let _ = writeln!(out, "{doc}");
+    } else {
+        let _ = write!(out, "{rendered}");
+        if !rendered.ends_with('\n') {
+            let _ = writeln!(out);
+        }
+    }
+    Ok(0)
+}
+
+fn run_bindings_init<W: Write>(
+    args: &EspArgs,
+    ports: &dyn PortSource,
+    filter: &UsbFilter,
+    out: &mut W,
+) -> Result<i32, EspError> {
+    let manifest_path = args.manifest.as_deref().ok_or_else(|| {
+        EspError::InvalidArg("esp bindings-init requires --manifest <flash-manifest.json>".into())
+    })?;
+    // Strictly passive discovery (zero serial opens, zero resets).
+    let discovered = discover_ports(ports, filter)?;
+    let report = init_bindings_template(manifest_path, &discovered, &filter.exact)?;
+    let template_json = serde_json::to_string_pretty(&report.template)
+        .map_err(|err| EspError::Io(format!("serializing bindings JSON: {err}")))?;
+
+    if let Some(out_path) = &args.out_file {
+        write_safe_output_file(out_path, &format!("{template_json}\n"))?;
+        if args.json {
+            let doc = json!({
+                "ok": true,
+                "action": "bindings-init",
+                "out": out_path,
+                "report": report,
+            });
+            let _ = writeln!(out, "{doc}");
+        } else {
+            let _ = writeln!(
+                out,
+                "bindings-init: wrote {} (auto-bound={}, ambiguous={}, unmatched_images={})",
+                out_path.display(),
+                report.auto_bound_count,
+                report.ambiguous_count,
+                report.unmatched_images.len()
+            );
+            for amb in &report.ambiguous {
+                let _ = writeln!(
+                    out,
+                    "  AMBIGUOUS\t{}\t{}\t{}\tcandidates: [{}]",
+                    amb.serial,
+                    amb.port.display(),
+                    amb.usb_id,
+                    amb.candidate_images.join(", ")
+                );
+            }
+        }
+    } else if args.json {
+        let doc = json!({
+            "ok": true,
+            "action": "bindings-init",
+            "report": report,
+        });
+        let _ = writeln!(out, "{doc}");
+    } else {
+        let _ = writeln!(out, "{template_json}");
+    }
+    Ok(0)
 }
 
 fn write_error<W: Write>(err: &EspError, as_json: bool, out: &mut W) {

@@ -501,10 +501,12 @@ fn parse_esp(args: &[String]) -> Parsed {
         Some("fleet-capture") => EspVerb::FleetCapture,
         Some("fleet-health") => EspVerb::FleetHealth,
         Some("soak-gate") => EspVerb::SoakGate,
+        Some("bench-table") => EspVerb::BenchTable,
+        Some("bindings-init") => EspVerb::BindingsInit,
         Some("recover") => EspVerb::Recover,
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate or recover"
+                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init or recover"
             ));
         }
     };
@@ -531,6 +533,7 @@ fn parse_esp(args: &[String]) -> Parsed {
         out_file: None,
         out_dir: None,
         capture_dir: None,
+        format: None,
         min_duration_secs: None,
         max_gap_ms: None,
         fail_on_pattern: Vec::new(),
@@ -556,8 +559,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                 parsed.dry_run = true;
             }
             "--allow-usb" => {
-                if verb == EspVerb::SoakGate {
-                    return Parsed::Usage("--allow-usb is not used with esp soak-gate".into());
+                if matches!(verb, EspVerb::SoakGate | EspVerb::BenchTable) {
+                    return Parsed::Usage(
+                        "--allow-usb is not used with esp soak-gate or esp bench-table".into(),
+                    );
                 }
                 match rest.next() {
                     Some(spec) => parsed.allow_usb.push(spec.clone()),
@@ -617,9 +622,11 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::FleetCapture
                         | EspVerb::FleetHealth
                         | EspVerb::SoakGate
+                        | EspVerb::BenchTable
+                        | EspVerb::BindingsInit
                 ) {
                     return Parsed::Usage(
-                        "--port is not used with ls, verify, soak-gate, or fleet-* subcommands"
+                        "--port is not used with ls, verify, soak-gate, bench-table, bindings-init, or fleet-* subcommands"
                             .into(),
                     );
                 }
@@ -636,9 +643,11 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::FleetFlash
                         | EspVerb::FleetHealth
                         | EspVerb::SoakGate
+                        | EspVerb::BenchTable
+                        | EspVerb::BindingsInit
                 ) {
                     return Parsed::Usage(
-                        "--serial is not used with esp ls, verify, fleet-flash, fleet-health or soak-gate"
+                        "--serial is not used with esp ls, verify, fleet-flash, fleet-health, soak-gate, bench-table or bindings-init"
                             .into(),
                     );
                 }
@@ -650,10 +659,15 @@ fn parse_esp(args: &[String]) -> Parsed {
             "--manifest" => {
                 if !matches!(
                     verb,
-                    EspVerb::Verify | EspVerb::Flash | EspVerb::FleetFlash | EspVerb::Recover
+                    EspVerb::Verify
+                        | EspVerb::Flash
+                        | EspVerb::FleetFlash
+                        | EspVerb::BindingsInit
+                        | EspVerb::Recover
                 ) {
                     return Parsed::Usage(
-                        "--manifest is only for esp verify, flash, fleet-flash and recover".into(),
+                        "--manifest is only for esp verify, flash, fleet-flash, bindings-init and recover"
+                            .into(),
                     );
                 }
                 match rest.next() {
@@ -700,8 +714,14 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--baud" => {
-                if matches!(verb, EspVerb::Ls | EspVerb::SoakGate) {
-                    return Parsed::Usage("--baud is not used with esp ls or esp soak-gate".into());
+                if matches!(
+                    verb,
+                    EspVerb::Ls | EspVerb::SoakGate | EspVerb::BenchTable | EspVerb::BindingsInit
+                ) {
+                    return Parsed::Usage(
+                        "--baud is not used with esp ls, soak-gate, bench-table or bindings-init"
+                            .into(),
+                    );
                 }
                 match rest.next().and_then(|v| v.parse::<u32>().ok()) {
                     Some(b) if b > 0 => parsed.baud = Some(b),
@@ -779,12 +799,17 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--out" => {
-                if verb != EspVerb::Capture {
-                    return Parsed::Usage("--out is only for esp capture".into());
+                if !matches!(
+                    verb,
+                    EspVerb::Capture | EspVerb::BenchTable | EspVerb::BindingsInit
+                ) {
+                    return Parsed::Usage(
+                        "--out is only for esp capture, bench-table and bindings-init".into(),
+                    );
                 }
                 match rest.next() {
                     Some(p) => parsed.out_file = Some(PathBuf::from(p)),
-                    None => return Parsed::Usage("--out needs a JSONL output file path".into()),
+                    None => return Parsed::Usage("--out needs an output file path".into()),
                 }
             }
             "--out-dir" => {
@@ -818,12 +843,23 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--capture-dir" => {
-                if verb != EspVerb::SoakGate {
-                    return Parsed::Usage("--capture-dir is only for esp soak-gate".into());
+                if !matches!(verb, EspVerb::SoakGate | EspVerb::BenchTable) {
+                    return Parsed::Usage(
+                        "--capture-dir is only for esp soak-gate and esp bench-table".into(),
+                    );
                 }
                 match rest.next() {
                     Some(p) => parsed.capture_dir = Some(PathBuf::from(p)),
                     None => return Parsed::Usage("--capture-dir needs a directory path".into()),
+                }
+            }
+            "--format" => {
+                if verb != EspVerb::BenchTable {
+                    return Parsed::Usage("--format is only for esp bench-table".into());
+                }
+                match rest.next() {
+                    Some(f) => parsed.format = Some(f.clone()),
+                    None => return Parsed::Usage("--format needs md, json or ascii".into()),
                 }
             }
             "--min-duration-secs" => {
