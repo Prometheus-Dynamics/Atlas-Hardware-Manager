@@ -10,7 +10,7 @@
   import { app, breadcrumb, inventory, scan } from "../stores/app.svelte";
   import { go, href } from "../stores/route.svelte";
   import { count, eventTime, when } from "../ui/format";
-  import { argOf, canFlash, kindOf, nameOf, pageOf, reachedBy, stateOf } from "./state";
+  import { argOf, canFlash, isUsbSerialMcu, kindOf, nameOf, pageOf, reachedBy, stateOf } from "./state";
   import { tree } from "./tree";
 
   const COLUMNS = "grid-template-columns: minmax(0,1.5fr) 196px minmax(0,1.3fr) 84px 64px";
@@ -24,6 +24,7 @@
   type Group = { title: string; rows: Row[] };
 
   const all = $derived(inventory());
+  const usbSerialCount = $derived(all.devices.filter(isUsbSerialMcu).length);
   const groups = $derived.by((): Group[] => {
     const t = tree(all);
     const plain = (devices: Device[]): Row[] => devices.map((device) => ({ device, child: false }));
@@ -110,6 +111,11 @@
     <h2>Boards and devices</h2>
     {#if app.ready}
       <span class="chip neu">{count(all.devices.length, "record")}</span>
+      {#if usbSerialCount > 0}
+        <a class="btn sm quiet" href={href("mcu")} data-usb-serial-link>
+          <Icon name="chip" />USB-Serial MCUs ({usbSerialCount})
+        </a>
+      {/if}
       <span class="grow"></span>
       {#if failing.length > 0}
         <span class="chip warn" data-failing><span class="dot warn"></span>{count(failing.length, "link")} not answering</span>

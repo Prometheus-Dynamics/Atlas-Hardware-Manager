@@ -11,7 +11,7 @@
   import { app, breadcrumb, inventory, settings, topic } from "../stores/app.svelte";
   import { go } from "../stores/route.svelte";
   import { clock, dayTime, size } from "../ui/format";
-  import { nameOf } from "../devices/state";
+  import { isUsbSerialMcu, nameOf } from "../devices/state";
   import { recentWord, signatureWords, type FlashView } from "./types";
 
   let { id }: { id: string } = $props();
@@ -20,6 +20,7 @@
   const image = $derived(flash?.image ?? null);
   const run = $derived(flash?.run ?? null);
   const roms = $derived(inventory().devices.filter((d) => d.presence === "online" && d.identity.state === "boot-rom"));
+  const usbSerialMcus = $derived(inventory().devices.filter((d) => d.presence === "online" && isUsbSerialMcu(d)));
   /** The board this page is about: the one it was opened for, the one being flashed, or the only
    *  one there is. With several and none named, the person chooses. */
   const board = $derived(roms.find((d) => d.id === id) ?? roms.find((d) => d.id === run?.device) ?? (id === "" && roms.length === 1 ? roms[0] : undefined));
@@ -129,6 +130,11 @@
     {/if}
   {/snippet}
   {#snippet actions()}
+    {#if usbSerialMcus.length > 0}
+      <button class="btn quiet" onclick={() => go("mcu", usbSerialMcus[0]?.id ?? "")}>
+        <Icon name="chip" />USB-Serial MCUs ({usbSerialMcus.length})
+      </button>
+    {/if}
     {#if active}
       <button disabled={!!busy} class="btn quiet" onclick={() => ask("flash.cancel")}>Cancel</button>
     {:else if ready}

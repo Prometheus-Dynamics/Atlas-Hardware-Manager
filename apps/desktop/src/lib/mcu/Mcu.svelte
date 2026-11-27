@@ -1,0 +1,442 @@
+<script lang="ts">
+  // Board-agnostic USB-serial MCU management screen: passive port list & host health (`esp.ports`,
+  // `esp.health`), ROM probe (`esp.probe`), DTR/RTS-safe live serial watch & FPS / AVG-P50-P90-P99-MAX
+  // telemetry scorecard (`esp.watch.*` + `esp-watch:<device>` topic, strictly omitting min), and
+  // fail-closed Gaia manifest single/fleet flashing (`esp.flash`, `esp.recover`, `esp.fleet_verify`,
+  // `esp.fleet_flash`) coordinated under atlas-jobs DeviceClaim.
+  import { onMount } from "svelte";
+  import Page from "../ui/Page.svelte";
+  import Icon from "../ui/Icon.svelte";
+  import Skel from "../ui/Skel.svelte";
+  import { call } from "../api/client";
+  import { app, breadcrumb, inventory, topic } from "../stores/app.svelte";
+  import { go } from "../stores/route.svelte";
+  import { clock, count } from "../ui/format";
+  import { isUsbSerialMcu } from "../devices/state";
+  import {
+    espDeviceIdForPort,
+    formatUsbId,
+    type EspFleetVerifyResult,
+    type EspHealthReport,
+    type EspPort,
+    type EspTopic,
+    type EspWatchSnapshot,
+  } from "./types";
+
+  let { id = "" }: { id?: string } = $props();
+
+  let ports = $state<EspPort[]>([]);
+  let health = $state<EspHealthReport | null>(null);
+  let loading = $state(false);
+  let busy = $state(false);
+  let feedback = $state<{ tone: "ok" | "warn" | "err"; text: string } | null>(null);
+
+  let manifestPath = $state("");
+  let imageName = $state("");
+  let bindingsPath = $state("");
+  let requireSha256Sums = $state(true);
+  let fleetVerify = $state<EspFleetVerifyResult | null>(null);
+
+  const espState = $derived(topic<EspTopic>("esp"));
+  const invUsbSerial = $derived(inventory().devices.filter(isUsbSerialMcu));
+
+  const deviceEntries = $derived.by(() => {
+    const byId = new Map<string, { id: string; port: string; usbId: string; serial: string; product: string }>();
+    for (const p of ports) {
+      const devId = espDeviceIdForPort(p);
+      byId.set(devId, {
+        id: devId,
+        port: p.path,
+        usbId: formatUsbId(p.vid, p.pid),
+        serial: p.serial ?? p.path,
+        product: p.product ?? "USB-serial MCU",
+      });
+    }
+    for (const d of invUsbSerial) {
+      if (!byId.has(d.id)) {
+        byId.set(d.id, {
+          id: d.id,
+          port: d.identity.address,
+          usbId: d.identity.attributes["usb-id"] ?? "303a",
+          serial: d.identity.attributes["usb-serial"] ?? d.id,
+          product: d.identity.attributes["product"] ?? "USB-serial MCU",
+        });
+      }
+    }
+    return [...byId.values()];
+  });
+
+  const selectedId = $derived(
+    id && deviceEntries.some((d) => d.id === id)
+      ? id
+      : (id || deviceEntries[0]?.id || ""),
+  );
+  const selectedEntry = $derived(deviceEntries.find((d) => d.id === selectedId) ?? null);
+  const selectedOp = $derived(selectedId ? espState?.devices[selectedId]?.last_op ?? null : null);
+  const selectedWatch = $derived(
+    selectedId ? topic<EspWatchSnapshot>(`esp-watch:${selectedId}`) ?? null : null,
+  );
+  const isWatching = $derived(
+    selectedWatch?.status === "watching" || selectedWatch?.status === "paused",
+  );
+  const telemetry = $derived(selectedWatch?.telemetry ?? null);
+  const watchLines = $derived(selectedWatch ? [...selectedWatch.lines].reverse() : []);
+  const fleetStatus = $derived(espState?.fleet ?? null);
+
+  async function refresh() {
+    if (loading) return;
+    loading = true;
+    try {
+      const [pRes, hRes] = await Promise.all([
+        call<{ ports: EspPort[] }>("esp.ports", {}),
+        call<EspHealthReport>("esp.health", {}),
+      ]);
+      ports = pRes.ports;
+      health = hRes;
+    } catch (error) {
+      feedback = { tone: "err", text: error instanceof Error ? error.message : String(error) };
+    } finally {
+      loading = false;
+    }
+  }
+
+  onMount(() => {
+    void refresh();
+  });
+
+  async function runCall(name: string, args: Record<string, unknown>, okText: string) {
+    if (busy) return;
+    busy = true;
+    feedback = null;
+    breadcrumb(name);
+    try {
+      const res = await call(name, args);
+      feedback = { tone: "ok", text: okText };
+      return res;
+    } catch (error) {
+      feedback = { tone: "err", text: error instanceof Error ? error.message : String(error) };
+      return undefined;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function probeSelected() {
+    if (!selectedId) return;
+    await runCall("esp.probe", { device: selectedId }, `Probe queued for ${selectedId}`);
+  }
+
+  async function toggleWatch() {
+    if (!selectedId) return;
+    if (isWatching) {
+      await runCall("esp.watch.stop", { device: selectedId }, `Watch stopped for ${selectedId}`);
+    } else {
+      await runCall("esp.watch.start", { device: selectedId, reattach: true }, `Watch started for ${selectedId}`);
+    }
+  }
+
+  async function flashOrRecover(recover: boolean) {
+    if (!selectedId || !manifestPath.trim()) return;
+    const args: Record<string, unknown> = {
+      device: selectedId,
+      manifest: manifestPath.trim(),
+      require_sha256sums: requireSha256Sums,
+    };
+    if (imageName.trim()) args.image = imageName.trim();
+    const verb = recover ? "esp.recover" : "esp.flash";
+    await runCall(verb, args, `${recover ? "Recovery" : "Flash"} queued for ${selectedId}`);
+  }
+
+  async function verifyFleet() {
+    if (!manifestPath.trim()) return;
+    const args: Record<string, unknown> = {
+      manifest: manifestPath.trim(),
+      require_sha256sums: requireSha256Sums,
+    };
+    if (bindingsPath.trim()) args.bindings_file = bindingsPath.trim();
+    const res = (await runCall(
+      "esp.fleet_verify",
+      args,
+      "Fleet manifest verified",
+    )) as EspFleetVerifyResult | undefined;
+    if (res) {
+      fleetVerify = res;
+      if (!res.ready) {
+        feedback = {
+          tone: "warn",
+          text: `Fleet plan not ready: ${res.plan.matched_count}/${res.plan.image_count} matched (${res.plan.ambiguous_count} ambiguous, ${res.plan.unmatched_count} unmatched)`,
+        };
+      }
+    }
+  }
+
+  async function runFleetFlash() {
+    if (!manifestPath.trim() || !fleetVerify?.ready) return;
+    const args: Record<string, unknown> = {
+      manifest: manifestPath.trim(),
+      require_sha256sums: requireSha256Sums,
+    };
+    if (bindingsPath.trim()) args.bindings_file = bindingsPath.trim();
+    await runCall("esp.fleet_flash", args, "Fleet flash queued under DeviceClaim");
+  }
+
+  const fmtNum = (value: number | undefined, unit = "") =>
+    value === undefined ? "·" : `${value.toFixed(2)}${unit}`;
+</script>
+
+<Page
+  title="USB-Serial MCUs"
+  crumb="Atlas /"
+  grid="grid-template-columns:340px minmax(0,1fr); grid-template-rows:minmax(0,1fr);"
+>
+  {#snippet chips()}
+    <span class="chip neu" data-esp-ports-count>{count(deviceEntries.length, "port")}</span>
+    {#if health}
+      <span class="chip {health.espflash_ok ? 'ok' : 'warn'}" data-esp-health>
+        <span class="dot {health.espflash_ok ? 'ok' : 'warn'}"></span>
+        {health.espflash_ok ? (health.espflash_version ?? "espflash ok") : "espflash missing"}
+      </span>
+    {/if}
+  {/snippet}
+  {#snippet actions()}
+    <button class="btn sm quiet" disabled={loading} onclick={refresh}>
+      <Icon name="retry" />Refresh
+    </button>
+  {/snippet}
+
+  <div style="display:grid;grid-template-rows:minmax(0,1fr) auto;gap:8px;min-height:0;min-width:0">
+    <section class="panel" data-panel="esp-ports">
+      <div class="ph">
+        <h2>Approved USB-serial ports</h2>
+        <span class="grow"></span>
+        <span class="kicker">strict 303a + allowlist</span>
+      </div>
+      <div class="pb flush tbl" style="padding:0;display:flex;flex-direction:column">
+        {#if !app.ready}
+          <div class="rows"><Skel rows={3} row="tr dev" cells={2} columns="grid-template-columns:minmax(0,1fr) 72px" /></div>
+        {:else if deviceEntries.length === 0}
+          <div class="pb faint" style="font-size:12px">
+            No approved USB-serial MCU ports detected.
+          </div>
+        {:else}
+          <div class="rows">
+            {#each deviceEntries as entry (entry.id)}
+              {@const watchSummary = espState?.devices[entry.id]?.watch}
+              {@const hBoard = health?.boards.find((b) => b.port === entry.port)}
+              <div
+                class="tr link"
+                class:sel={entry.id === selectedId}
+                style="grid-template-columns:minmax(0,1fr) auto;min-height:36px"
+                role="button"
+                tabindex="0"
+                data-esp-device={entry.id}
+                onclick={() => go("mcu", entry.id)}
+                onkeydown={(event) => event.key === "Enter" && go("mcu", entry.id)}
+              >
+                <div style="min-width:0">
+                  <div class="ell"><b>{entry.serial}</b> <span class="faint mono">{entry.port}</span></div>
+                  <div class="faint ell" style="font-size:11px">{entry.usbId} · {entry.product}</div>
+                </div>
+                <div style="display:flex;gap:4px;align-items:center">
+                  {#if hBoard}
+                    <span class="chip {hBoard.readable && hBoard.writable ? 'ok' : 'warn'}">
+                      {hBoard.readable ? "r" : "-"}{hBoard.writable ? "w" : "-"}
+                    </span>
+                  {/if}
+                  {#if watchSummary && watchSummary.status !== "stopped"}
+                    <span class="chip {watchSummary.status === 'watching' ? 'info' : 'warn'}">{watchSummary.status}</span>
+                  {/if}
+                </div>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    </section>
+
+    <section class="panel" data-panel="esp-manifest">
+      <div class="ph">
+        <h2>Manifest &amp; fleet flash</h2>
+        <span class="grow"></span>
+        {#if fleetVerify}
+          <span class="chip {fleetVerify.ready ? 'ok' : 'warn'}" data-fleet-ready={fleetVerify.ready ? "yes" : "no"}>
+            {fleetVerify.plan.matched_count}/{fleetVerify.plan.image_count} matched
+          </span>
+        {/if}
+      </div>
+      <div class="pb" style="display:flex;flex-direction:column;gap:6px">
+        <label style="display:flex;flex-direction:column;gap:2px;font-size:11px">
+          <span class="muted">Gaia flash-manifest.json</span>
+          <input class="inp" type="text" bind:value={manifestPath} placeholder="/path/to/flash-manifest.json" data-esp-manifest />
+        </label>
+        <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px">
+          <label style="display:flex;flex-direction:column;gap:2px;font-size:11px">
+            <span class="muted">Image (optional)</span>
+            <input class="inp" type="text" bind:value={imageName} placeholder="single-image default" data-esp-image />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:2px;font-size:11px">
+            <span class="muted">Bindings JSON (fleet)</span>
+            <input class="inp" type="text" bind:value={bindingsPath} placeholder="/path/to/bindings.json" data-esp-bindings />
+          </label>
+        </div>
+        <label style="display:flex;align-items:center;gap:6px;font-size:11px">
+          <input type="checkbox" bind:checked={requireSha256Sums} />
+          <span>Require sibling SHA256SUMS verification</span>
+        </label>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn sm" disabled={busy || !manifestPath.trim()} onclick={verifyFleet}>Verify fleet</button>
+          <button class="btn sm pri" disabled={busy || !selectedId || !manifestPath.trim()} onclick={() => flashOrRecover(false)}>
+            <Icon name="bolt" />Flash selected
+          </button>
+          <button class="btn sm" disabled={busy || !selectedId || !manifestPath.trim()} onclick={() => flashOrRecover(true)}>
+            Recover
+          </button>
+          <button class="btn sm pri" disabled={busy || !fleetVerify?.ready} onclick={runFleetFlash}>
+            Fleet flash
+          </button>
+        </div>
+        {#if fleetVerify}
+          <div style="display:flex;flex-direction:column;gap:2px;font-size:11px">
+            {#each fleetVerify.plan.entries as entry (entry.image)}
+              <div class="ell">
+                <span class="chip {entry.status === 'matched' ? 'ok' : 'warn'}">{entry.status}</span>
+                <b>{entry.image}</b>
+                <span class="faint">{entry.port ? entry.port.path : entry.reason}</span>
+              </div>
+            {/each}
+          </div>
+        {/if}
+        {#if fleetStatus}
+          <div class="note {fleetStatus.status === 'failed' ? 'err' : ''}" data-esp-fleet-status={fleetStatus.status}>
+            Fleet job #{fleetStatus.job}: <b>{fleetStatus.status}</b>
+            {#if fleetStatus.report}
+              · {fleetStatus.report.succeeded}/{fleetStatus.report.total} succeeded
+            {:else if fleetStatus.error}
+              · {fleetStatus.error}
+            {/if}
+          </div>
+        {/if}
+      </div>
+    </section>
+  </div>
+
+  <div style="display:grid;grid-template-rows:auto auto minmax(0,1fr);gap:8px;min-height:0;min-width:0">
+    <section class="panel" data-panel="esp-device">
+      <div class="ph">
+        <h2>{selectedEntry ? selectedEntry.serial : "No MCU selected"}</h2>
+        {#if selectedEntry}
+          <span class="chip neu mono">{selectedEntry.port}</span>
+          <span class="chip neu mono">{selectedEntry.usbId}</span>
+        {/if}
+        <span class="grow"></span>
+        <button class="btn sm" disabled={busy || !selectedId} onclick={probeSelected}>
+          <Icon name="chip" />Probe
+        </button>
+        <button
+          class="btn sm {isWatching ? 'quiet' : 'pri'}"
+          style="width:94px;justify-content:center"
+          disabled={busy || !selectedId}
+          onclick={toggleWatch}
+          data-esp-watch-toggle
+        >
+          <Icon name={isWatching ? "stop" : "log"} />{isWatching ? "Stop watch" : "Watch"}
+        </button>
+      </div>
+      <div class="pb" style="display:flex;flex-direction:column;gap:6px">
+        {#if feedback}
+          <div class="note {feedback.tone === 'err' ? 'err' : feedback.tone === 'warn' ? 'warn' : ''}" data-esp-feedback>
+            {feedback.text}
+          </div>
+        {/if}
+        {#if selectedOp}
+          <dl class="kv" data-esp-op-status={selectedOp.status}>
+            <dt>Last job</dt>
+            <dd>
+              #{selectedOp.job} · {selectedOp.kind} ·
+              <span class="chip {selectedOp.status === 'done' ? 'ok' : selectedOp.status === 'failed' ? 'err' : 'info'}">
+                {selectedOp.status}
+              </span>
+            </dd>
+            {#if selectedOp.board}
+              <dt>Chip</dt>
+              <dd>{selectedOp.board.chip}{selectedOp.board.revision ? ` (${selectedOp.board.revision})` : ""}</dd>
+              <dt>Flash / MAC</dt>
+              <dd>{selectedOp.board.flash_size ?? "·"} · {selectedOp.board.mac ?? "·"}</dd>
+            {/if}
+            {#if selectedOp.flash}
+              <dt>Flashed</dt>
+              <dd>{selectedOp.flash.chip} @ {selectedOp.flash.offset_hex} ({selectedOp.flash.port})</dd>
+            {/if}
+            {#if selectedOp.recover}
+              <dt>Recovered</dt>
+              <dd>{selectedOp.recover.chip} @ {selectedOp.recover.offset_hex} (erased &amp; written)</dd>
+            {/if}
+            {#if selectedOp.error}
+              <dt>Error</dt>
+              <dd style="white-space:normal;overflow-wrap:anywhere">
+                {selectedOp.error}
+                {#if selectedOp.needs_manual_boot}
+                  <span class="chip warn">Hold BOOT, press RESET, release BOOT</span>
+                {/if}
+              </dd>
+            {/if}
+          </dl>
+        {:else}
+          <div class="faint" style="font-size:12px">
+            Select an approved port to probe ROM identity, watch serial logs, or flash a verified Gaia manifest.
+          </div>
+        {/if}
+      </div>
+    </section>
+
+    <section class="panel" data-panel="esp-telemetry">
+      <div class="ph">
+        <h2>Live performance scorecard</h2>
+        <span class="grow"></span>
+        <span class="kicker">FPS · AVG / P50 / P90 / P99 / MAX (ms)</span>
+      </div>
+      <div class="pb" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center" data-esp-scorecard>
+        <span class="chip {telemetry ? 'ok' : 'neu'}">FPS {fmtNum(telemetry?.fps_avg)}</span>
+        <span class="chip neu">Latest {fmtNum(telemetry?.fps_latest)}</span>
+        <span class="chip neu">AVG {fmtNum(telemetry?.avg_ms, "ms")}</span>
+        <span class="chip neu">P50 {fmtNum(telemetry?.p50_ms, "ms")}</span>
+        <span class="chip neu">P90 {fmtNum(telemetry?.p90_ms, "ms")}</span>
+        <span class="chip neu">P99 {fmtNum(telemetry?.p99_ms, "ms")}</span>
+        <span class="chip neu">MAX {fmtNum(telemetry?.max_ms, "ms")}</span>
+        {#if telemetry}
+          <span class="faint" style="font-size:11px">{count(telemetry.samples, "sample")}</span>
+        {/if}
+      </div>
+    </section>
+
+    <section class="panel" data-panel="esp-watch-log">
+      <div class="ph">
+        <h2>Serial log</h2>
+        <span class="grow"></span>
+        {#if selectedWatch}
+          <span class="chip {selectedWatch.status === 'watching' ? 'info' : selectedWatch.status === 'paused' ? 'warn' : 'off'}">
+            {selectedWatch.paused_by_claim ? "paused for claim" : selectedWatch.status}
+          </span>
+          <span class="kicker">{count(selectedWatch.lines.length, "line")} · {count(selectedWatch.reconnects, "reconnect")}</span>
+        {:else}
+          <span class="kicker">DTR/RTS-safe read-only</span>
+        {/if}
+      </div>
+      <div class="pb lines" data-esp-watch-lines>
+        {#if watchLines.length === 0}
+          <div class="faint" style="font-size:11px">
+            {isWatching ? "Waiting for serial output…" : "Press Watch to stream serial logs without resetting the board."}
+          </div>
+        {:else}
+          {#each watchLines as rec (rec.seq)}
+            <div class="ln">
+              <span class="t">{clock(rec.ts_ms)}</span>
+              <span class="faint">#{rec.seq}</span>
+              <span>{rec.line}</span>
+            </div>
+          {/each}
+        {/if}
+      </div>
+    </section>
+  </div>
+</Page>

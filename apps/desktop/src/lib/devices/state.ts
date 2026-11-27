@@ -31,13 +31,25 @@ export function stateOf(device: Device): StateWord {
   }
 }
 
+/** Whether this device is reached over a USB-serial MCU link (not a boot ROM, disk, or controller). */
+export function isUsbSerialMcu(device: Device): boolean {
+  return (
+    device.role !== "controller" &&
+    device.identity.state !== "boot-rom" &&
+    device.identity.state !== "removable-disk" &&
+    device.identity.state !== "robot-device" &&
+    device.links.some((sighting) => sighting.kind.kind === "usb-serial")
+  );
+}
+
 /** Where a device's row or tree entry leads. A robot's own device has no screen of its own: it
  *  is a row on its robot's screen. */
-export function pageOf(device: Device): "board" | "flash" | "disk" | "systemcore" | "robot" {
+export function pageOf(device: Device): "board" | "flash" | "disk" | "mcu" | "systemcore" | "robot" {
   if (device.role === "controller") return "systemcore";
   if (device.identity.state === "robot-device" && device.robot !== null) return "robot";
   if (device.presence === "online" && device.identity.state === "boot-rom") return "flash";
   if (device.identity.state === "removable-disk") return "disk";
+  if (isUsbSerialMcu(device)) return "mcu";
   return "board";
 }
 

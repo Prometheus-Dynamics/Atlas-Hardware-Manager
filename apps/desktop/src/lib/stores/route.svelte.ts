@@ -3,10 +3,10 @@
 
 import { breadcrumb } from "./app.svelte";
 
-export type PageName = "devices" | "board" | "flash" | "disk" | "robot" | "systemcore" | "settings";
+export type PageName = "devices" | "board" | "flash" | "disk" | "mcu" | "robot" | "systemcore" | "settings";
 export type Route = { page: PageName; arg: string };
 
-const PAGES: PageName[] = ["devices", "board", "flash", "disk", "robot", "systemcore", "settings"];
+const PAGES: PageName[] = ["devices", "board", "flash", "disk", "mcu", "robot", "systemcore", "settings"];
 
 function parse(hash: string): Route {
   const [, page = "", ...rest] = hash.replace(/^#/, "").split("/");

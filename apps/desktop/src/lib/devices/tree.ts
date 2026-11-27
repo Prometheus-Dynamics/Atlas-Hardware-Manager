@@ -9,7 +9,7 @@ export type RobotEntry = {
   device: Device;
   /** 0 for the robot's own devices, 1 for a board reached through one of them. */
   depth: number;
-  page: "board" | "flash" | "disk" | "systemcore" | "robot";
+  page: ReturnType<typeof pageOf>;
 };
 
 export type RobotGroup = { name: string; entries: RobotEntry[] };
