@@ -10,6 +10,7 @@
 //!
 //! Strictly omits `min` latency everywhere (structs, JSON, and findings).
 
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -370,6 +371,26 @@ pub fn analyze_capture_diagnostics(
         EspError::Manifest(format!("invalid {FLEET_CAPTURE_SUMMARY_FILE} JSON: {err}"))
     })?;
 
+    let mut logs = BTreeMap::new();
+    for board in &summary.boards {
+        let rel = validate_single_jsonl_filename(&board.path)?;
+        let file_path = capture_dir.join(&rel);
+        check_regular_non_symlink(&file_path, &board.path)?;
+        let raw_jsonl = std::fs::read_to_string(&file_path)
+            .map_err(|err| EspError::Io(format!("reading {}: {err}", file_path.display())))?;
+        logs.insert(board.path.clone(), raw_jsonl);
+    }
+
+    analyze_capture_diagnostics_from_memory(capture_dir, &summary, &logs, config)
+}
+
+pub(crate) fn analyze_capture_diagnostics_from_memory(
+    capture_dir: &Path,
+    summary: &FleetCaptureSummary,
+    logs: &BTreeMap<String, String>,
+    config: &DiagnosticsConfig,
+) -> Result<DiagnosticsReport, EspError> {
+    validate_config(config)?;
     let mut boards = Vec::with_capacity(summary.boards.len());
     let mut total_lines = 0u64;
     let mut warn_count = 0usize;
@@ -377,11 +398,13 @@ pub fn analyze_capture_diagnostics(
     let mut overall = DiagnosticsSeverity::Ok;
 
     for board in &summary.boards {
-        let rel = validate_single_jsonl_filename(&board.path)?;
-        let file_path = capture_dir.join(&rel);
-        check_regular_non_symlink(&file_path, &board.path)?;
-        let raw_jsonl = std::fs::read_to_string(&file_path)
-            .map_err(|err| EspError::Io(format!("reading {}: {err}", file_path.display())))?;
+        let _ = validate_single_jsonl_filename(&board.path)?;
+        let raw_jsonl = logs.get(&board.path).ok_or_else(|| {
+            EspError::Manifest(format!(
+                "missing capture log {:?} referenced by {FLEET_CAPTURE_SUMMARY_FILE}",
+                board.path
+            ))
+        })?;
 
         let mut line_count = 0u64;
         let mut reset_count = 0u64;

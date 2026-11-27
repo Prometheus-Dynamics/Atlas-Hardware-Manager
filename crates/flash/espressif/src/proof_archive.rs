@@ -10,12 +10,19 @@
 //! embedded file's exact size and SHA-256 against the embedded `proof-summary.json`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::EspError;
-use crate::bench::{BENCH_TABLE_FORMAT, BENCH_TABLE_VERSION, BenchTableReport};
+use crate::bench::{
+    BENCH_TABLE_FORMAT, BENCH_TABLE_VERSION, BenchTableFormat, BenchTableReport, render_bench_table,
+};
+use crate::diagnostics::{
+    DiagnosticsConfig, DiagnosticsSeverity, analyze_capture_diagnostics_from_memory,
+};
+use crate::fleet_ops::{FLEET_CAPTURE_SUMMARY_FILE, FleetCaptureSummary};
 use crate::manifest::sha256_hex;
 use crate::proof::{
     BENCH_TABLE_JSON_FILE, BENCH_TABLE_MD_FILE, PROOF_BUNDLE_FORMAT, PROOF_BUNDLE_VERSION,
@@ -82,6 +89,25 @@ pub struct ProofArchiveExtraction {
     pub has_report: bool,
     pub has_gaia: bool,
     pub summary: ProofBundleSummary,
+}
+
+/// PR/release-ready Markdown executive summary rendered from a verified proof archive.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProofArchiveSummaryMd {
+    pub archive_path: PathBuf,
+    pub archive_sha256: String,
+    pub archive_size_bytes: u64,
+    pub verified: bool,
+    pub pass: bool,
+    pub soak_pass: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostics_severity: Option<DiagnosticsSeverity>,
+    pub board_count: usize,
+    pub total_lines: u64,
+    pub total_resets: u64,
+    pub has_report: bool,
+    pub has_gaia: bool,
+    pub markdown: String,
 }
 
 fn validate_safe_file_path(path: &Path, label: &str, must_exist: bool) -> Result<(), EspError> {
@@ -645,6 +671,151 @@ pub fn extract_proof_archive(
     })
 }
 
+/// Fail-closed verifies `archive_path` via [`verify_proof_archive`] and renders a PR/release-ready
+/// Markdown executive card summarizing archive SHA-256, soak verdict, diagnostics severity, and
+/// the per-board FPS / AVG / P50 / P90 / P99 / MAX scorecard (strictly omitting `min`).
+pub fn render_proof_archive_summary_md(
+    archive_path: &Path,
+) -> Result<ProofArchiveSummaryMd, EspError> {
+    let (verification, entries) = parse_and_verify_archive(archive_path)?;
+
+    let soak: SoakGateReport = serde_json::from_slice(&entries[SOAK_GATE_FILE])
+        .map_err(|err| EspError::Manifest(format!("invalid embedded {SOAK_GATE_FILE}: {err}")))?;
+    let bench: BenchTableReport =
+        serde_json::from_slice(&entries[BENCH_TABLE_JSON_FILE]).map_err(|err| {
+            EspError::Manifest(format!("invalid embedded {BENCH_TABLE_JSON_FILE}: {err}"))
+        })?;
+    let bench_md = render_bench_table(&bench, BenchTableFormat::Markdown)?;
+
+    let cap_summary_key = format!("captures/{FLEET_CAPTURE_SUMMARY_FILE}");
+    let diagnostics = if let Some(cap_bytes) = entries.get(&cap_summary_key) {
+        let cap_summary: FleetCaptureSummary =
+            serde_json::from_slice(cap_bytes).map_err(|err| {
+                EspError::Manifest(format!("invalid embedded {cap_summary_key}: {err}"))
+            })?;
+        let mut logs = BTreeMap::new();
+        for board in &cap_summary.boards {
+            let log_key = format!("captures/{}", board.path);
+            let raw = entries.get(&log_key).ok_or_else(|| {
+                EspError::Manifest(format!("archive missing embedded capture log {log_key:?}"))
+            })?;
+            let text = String::from_utf8(raw.clone()).map_err(|err| {
+                EspError::Manifest(format!("invalid UTF-8 in embedded {log_key:?}: {err}"))
+            })?;
+            logs.insert(board.path.clone(), text);
+        }
+        Some(analyze_capture_diagnostics_from_memory(
+            Path::new("captures"),
+            &cap_summary,
+            &logs,
+            &DiagnosticsConfig::default(),
+        )?)
+    } else {
+        None
+    };
+
+    let archive_name = archive_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("proof-archive.tar");
+    let passed_soak = soak.boards.iter().filter(|b| b.pass).count();
+    let diag_text = match &diagnostics {
+        Some(d) => format!(
+            "{} ({} warn, {} fail)",
+            d.severity.as_str().to_ascii_uppercase(),
+            d.warn_count,
+            d.fail_count
+        ),
+        None => "N/A".into(),
+    };
+
+    let mut md = String::new();
+    let _ = writeln!(
+        md,
+        "## Hardware Proof Summary — {}\n",
+        if verification.pass { "PASS" } else { "FAIL" }
+    );
+    let _ = writeln!(
+        md,
+        "- **Archive**: `{archive_name}` ({} bytes, {} entries)",
+        verification.size_bytes, verification.entry_count
+    );
+    let _ = writeln!(md, "- **Archive SHA-256**: `{}`", verification.sha256);
+    let _ = writeln!(
+        md,
+        "- **Soak Verdict**: **{}** ({passed_soak}/{} boards, {} lines, {} resets)",
+        if soak.pass { "PASS" } else { "FAIL" },
+        soak.board_count,
+        verification.summary.total_lines,
+        verification.summary.total_resets
+    );
+    let _ = writeln!(md, "- **Diagnostics**: **{diag_text}**");
+    if let Some(m_sha) = &verification.summary.manifest_sha256 {
+        let _ = writeln!(md, "- **Flash Manifest SHA-256**: `{m_sha}`");
+    }
+    let _ = writeln!(
+        md,
+        "- **Embedded Artifacts**: `{PROOF_REPORT_HTML_FILE}` ({}), `{ARCHIVE_GAIA_PROOF_FILE}` ({})\n",
+        if verification.has_report {
+            "present"
+        } else {
+            "absent"
+        },
+        if verification.has_gaia {
+            "present"
+        } else {
+            "absent"
+        }
+    );
+    md.push_str(&bench_md);
+
+    if !verification.summary.failures.is_empty() {
+        md.push_str("\n### Gate Failures\n");
+        for msg in &verification.summary.failures {
+            let _ = writeln!(md, "- {msg}");
+        }
+    }
+    if let Some(d) = &diagnostics {
+        let findings: Vec<String> = d
+            .boards
+            .iter()
+            .flat_map(|b| {
+                b.findings.iter().map(|f| {
+                    format!(
+                        "- `{}` [{}] {}: {}",
+                        b.serial,
+                        f.severity.as_str().to_ascii_uppercase(),
+                        f.category,
+                        f.message
+                    )
+                })
+            })
+            .collect();
+        if !findings.is_empty() {
+            md.push_str("\n### Diagnostics Findings\n");
+            for line in findings {
+                let _ = writeln!(md, "{line}");
+            }
+        }
+    }
+
+    Ok(ProofArchiveSummaryMd {
+        archive_path: archive_path.to_path_buf(),
+        archive_sha256: verification.sha256,
+        archive_size_bytes: verification.size_bytes,
+        verified: true,
+        pass: verification.pass,
+        soak_pass: soak.pass,
+        diagnostics_severity: diagnostics.map(|d| d.severity),
+        board_count: verification.summary.board_count,
+        total_lines: verification.summary.total_lines,
+        total_resets: verification.summary.total_resets,
+        has_report: verification.has_report,
+        has_gaia: verification.has_gaia,
+        markdown: md,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -739,6 +910,20 @@ mod tests {
         assert!(extract_proof_archive(&tar_a, &extracted_dir).is_err());
         // Traversal out_dir must be refused fail-closed!
         assert!(extract_proof_archive(&tar_a, &dir.path().join("../escape-dir")).is_err());
+
+        // PR/release-ready Markdown executive summary strictly omits `min` and verifies SHA-256.
+        let card = render_proof_archive_summary_md(&tar_a).unwrap();
+        assert!(card.verified && card.pass && card.soak_pass);
+        assert_eq!(card.diagnostics_severity, Some(DiagnosticsSeverity::Ok));
+        assert_eq!(card.archive_sha256, rep_a.sha256);
+        assert!(card.markdown.contains("## Hardware Proof Summary — PASS"));
+        assert!(card.markdown.contains(&rep_a.sha256));
+        assert!(card.markdown.contains("| Board / Serial |"));
+        assert!(
+            !card.markdown.to_ascii_lowercase().contains("min"),
+            "{}",
+            card.markdown
+        );
     }
 
     #[test]

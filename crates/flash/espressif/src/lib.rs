@@ -76,7 +76,8 @@ pub use proof::{
 };
 pub use proof_archive::{
     ARCHIVE_GAIA_PROOF_FILE, ProofArchiveConfig, ProofArchiveExtraction, ProofArchiveReport,
-    ProofArchiveVerification, archive_proof_bundle, extract_proof_archive, verify_proof_archive,
+    ProofArchiveSummaryMd, ProofArchiveVerification, archive_proof_bundle, extract_proof_archive,
+    render_proof_archive_summary_md, verify_proof_archive,
 };
 pub use proof_diff::{
     FloatDelta, IntDelta, PROOF_DIFF_FORMAT, PROOF_DIFF_VERSION, ProofDiffConfig, ProofDiffFormat,
