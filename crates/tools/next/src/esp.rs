@@ -5,12 +5,14 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use atlas_espressif::{
-    DEFAULT_BAUD, EspError, EspflashRunner, FlashOptions, PortSelector, PortSource, ResetAfter,
-    ResetBefore, SerialPortInfo, SubprocessRunner, SysfsPortSource, UsbFilter, WatchConfig,
-    discover_ports, flash_bin, load_manifest, parse_flash_offset_hex, probe_board, recover_board,
-    select_port, verify_image_entry, watch_port,
+    DEFAULT_BAUD, EspError, EspflashRunner, FlashOptions, FleetMatchStatus, PortSelector,
+    PortSource, ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo, SubprocessRunner,
+    SysfsPortSource, UsbFilter, WatchConfig, discover_ports, flash_bin, load_manifest,
+    parse_flash_offset_hex, plan_fleet_flash, probe_board, recover_board, select_port,
+    verify_image_entry, verify_manifest, watch_port,
 };
 use serde_json::json;
 
@@ -21,6 +23,7 @@ use crate::Env;
 pub enum EspVerb {
     Ls,
     Info,
+    Verify,
     Flash,
     Watch,
     Recover,
@@ -33,6 +36,8 @@ pub struct EspArgs {
     pub port: Option<PathBuf>,
     pub serial: Option<String>,
     pub allow_usb: Vec<String>,
+    pub bind: Vec<String>,
+    pub require_sha256sums: bool,
     pub manifest: Option<PathBuf>,
     pub image: Option<String>,
     pub bin: Option<PathBuf>,
@@ -42,6 +47,7 @@ pub struct EspArgs {
     pub before: Option<String>,
     pub after: Option<String>,
     pub lines: Option<usize>,
+    pub timeout_s: Option<u64>,
     pub dry_run: bool,
     pub json: bool,
 }
@@ -86,6 +92,7 @@ async fn run_inner<W: Write>(
     match args.verb {
         EspVerb::Ls => run_ls(ports, &filter, args.json, out),
         EspVerb::Info => run_info(args, ports, runner, &filter, out),
+        EspVerb::Verify => run_verify(args, ports, &filter, out),
         EspVerb::Flash => run_flash_or_recover(args, ports, runner, &filter, false, out),
         EspVerb::Recover => run_flash_or_recover(args, ports, runner, &filter, true, out),
         EspVerb::Watch => run_watch(args, ports, &filter, env, out).await,
@@ -283,6 +290,103 @@ fn run_info<W: Write>(
     Ok(0)
 }
 
+fn run_verify<W: Write>(
+    args: &EspArgs,
+    ports: &dyn PortSource,
+    filter: &UsbFilter,
+    out: &mut W,
+) -> Result<i32, EspError> {
+    let manifest_path = args.manifest.as_deref().ok_or_else(|| {
+        EspError::InvalidArg("esp verify requires --manifest <flash-manifest.json>".into())
+    })?;
+    let verified = verify_manifest(manifest_path, args.require_sha256sums)?;
+    let discovered = discover_ports(ports, filter)?;
+    let bindings = args
+        .bind
+        .iter()
+        .map(|spec| SerialImageBinding::parse(spec))
+        .collect::<Result<Vec<_>, _>>()?;
+    let opts = flash_options_from(args, None)?;
+    let plan = plan_fleet_flash(&verified, &discovered, &bindings, &opts)?;
+
+    if args.json {
+        let doc = json!({
+            "ok": true,
+            "verified": verified,
+            "plan": plan,
+        });
+        let _ = writeln!(out, "{doc}");
+        return Ok(0);
+    }
+
+    let _ = writeln!(
+        out,
+        "verified manifest: {} (product {}, {} images, {} bytes, sha256sums: {})",
+        plan.manifest_path.display(),
+        plan.product,
+        plan.image_count,
+        plan.total_bytes,
+        if plan.sha256sums_verified {
+            "verified"
+        } else {
+            "absent"
+        }
+    );
+    for entry in &plan.entries {
+        let status = match entry.status {
+            FleetMatchStatus::Matched => "matched",
+            FleetMatchStatus::Ambiguous => "ambiguous",
+            FleetMatchStatus::Unmatched => "unmatched",
+            FleetMatchStatus::NoUsbMatch => "no-usb-match",
+        };
+        let target = entry
+            .port
+            .as_ref()
+            .map(|p| {
+                format!(
+                    "{} ({} {})",
+                    p.path.display(),
+                    p.usb_id(),
+                    p.serial.as_deref().unwrap_or("-")
+                )
+            })
+            .unwrap_or_else(|| "-".to_owned());
+        let _ = writeln!(
+            out,
+            "  {}\tchip:{}\t{}\t{} B\t{}\t{}\t{}",
+            entry.image,
+            entry.chip.as_deref().unwrap_or("-"),
+            entry.flash_offset_hex,
+            entry.size_bytes,
+            status,
+            target,
+            entry.reason
+        );
+    }
+    if !plan.unassigned_ports.is_empty() {
+        let _ = writeln!(out, "unassigned allowed ports:");
+        for port in &plan.unassigned_ports {
+            let _ = writeln!(
+                out,
+                "  {}\t{}\t{}",
+                port.path.display(),
+                port.usb_id(),
+                port.serial.as_deref().unwrap_or("-")
+            );
+        }
+    }
+    let _ = writeln!(
+        out,
+        "fleet plan: matched={}/{} ambiguous={} unmatched={} ready={}",
+        plan.matched_count,
+        plan.image_count,
+        plan.ambiguous_count,
+        plan.unmatched_count,
+        plan.ready
+    );
+    Ok(0)
+}
+
 fn run_flash_or_recover<W: Write>(
     args: &EspArgs,
     ports: &dyn PortSource,
@@ -406,6 +510,7 @@ async fn run_watch<W: Write>(
     let config = WatchConfig {
         baud: args.baud.unwrap_or(DEFAULT_BAUD),
         max_lines: args.lines,
+        timeout: args.timeout_s.map(Duration::from_secs),
     };
     let stop = Arc::new(AtomicBool::new(false));
     let cancel_task = env.stop.as_ref().map(|notify| {

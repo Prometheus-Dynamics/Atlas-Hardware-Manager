@@ -493,12 +493,13 @@ fn parse_esp(args: &[String]) -> Parsed {
         None | Some("-h" | "--help" | "help") => return Parsed::Help,
         Some("ls") => EspVerb::Ls,
         Some("info") => EspVerb::Info,
+        Some("verify") => EspVerb::Verify,
         Some("flash") => EspVerb::Flash,
         Some("watch") => EspVerb::Watch,
         Some("recover") => EspVerb::Recover,
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown esp subcommand {other:?}; use ls, info, flash, watch or recover"
+                "unknown esp subcommand {other:?}; use ls, info, verify, flash, watch or recover"
             ));
         }
     };
@@ -508,6 +509,8 @@ fn parse_esp(args: &[String]) -> Parsed {
         port: None,
         serial: None,
         allow_usb: Vec::new(),
+        bind: Vec::new(),
+        require_sha256sums: false,
         manifest: None,
         image: None,
         bin: None,
@@ -517,6 +520,7 @@ fn parse_esp(args: &[String]) -> Parsed {
         before: None,
         after: None,
         lines: None,
+        timeout_s: None,
         dry_run: false,
         json: false,
     };
@@ -536,9 +540,24 @@ fn parse_esp(args: &[String]) -> Parsed {
                 Some(spec) => parsed.allow_usb.push(spec.clone()),
                 None => return Parsed::Usage("--allow-usb needs <vid:pid:serial>".into()),
             },
+            "--bind" => {
+                if verb != EspVerb::Verify {
+                    return Parsed::Usage("--bind is only for esp verify".into());
+                }
+                match rest.next() {
+                    Some(spec) => parsed.bind.push(spec.clone()),
+                    None => return Parsed::Usage("--bind needs <serial>=<image>".into()),
+                }
+            }
+            "--require-sha256sums" => {
+                if verb != EspVerb::Verify {
+                    return Parsed::Usage("--require-sha256sums is only for esp verify".into());
+                }
+                parsed.require_sha256sums = true;
+            }
             "--port" => {
-                if verb == EspVerb::Ls {
-                    return Parsed::Usage("--port is not used with esp ls".into());
+                if matches!(verb, EspVerb::Ls | EspVerb::Verify) {
+                    return Parsed::Usage("--port is not used with esp ls or esp verify".into());
                 }
                 match rest.next() {
                     Some(p) => parsed.port = Some(PathBuf::from(p)),
@@ -546,8 +565,8 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--serial" => {
-                if verb == EspVerb::Ls {
-                    return Parsed::Usage("--serial is not used with esp ls".into());
+                if matches!(verb, EspVerb::Ls | EspVerb::Verify) {
+                    return Parsed::Usage("--serial is not used with esp ls or esp verify".into());
                 }
                 match rest.next() {
                     Some(s) => parsed.serial = Some(s.clone()),
@@ -555,9 +574,9 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--manifest" => {
-                if !matches!(verb, EspVerb::Flash | EspVerb::Recover) {
+                if !matches!(verb, EspVerb::Verify | EspVerb::Flash | EspVerb::Recover) {
                     return Parsed::Usage(
-                        "--manifest is only for esp flash and esp recover".into(),
+                        "--manifest is only for esp verify, flash and recover".into(),
                     );
                 }
                 match rest.next() {
@@ -639,6 +658,19 @@ fn parse_esp(args: &[String]) -> Parsed {
                 match rest.next().and_then(|v| v.parse::<usize>().ok()) {
                     Some(n) => parsed.lines = Some(n),
                     None => return Parsed::Usage("--lines needs a non-negative integer".into()),
+                }
+            }
+            "--timeout" => {
+                if verb != EspVerb::Watch {
+                    return Parsed::Usage("--timeout is only for esp watch".into());
+                }
+                match rest.next().and_then(|v| v.parse::<u64>().ok()) {
+                    Some(n) if n > 0 => parsed.timeout_s = Some(n),
+                    _ => {
+                        return Parsed::Usage(
+                            "--timeout needs a positive integer (seconds)".into(),
+                        );
+                    }
                 }
             }
             flag if flag.starts_with("--") => {

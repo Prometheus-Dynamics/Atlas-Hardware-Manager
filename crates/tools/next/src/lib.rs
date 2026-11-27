@@ -90,15 +90,18 @@ pub const USAGE: &str = "usage: atlas-next slots <address> <command> [options]
 
   esp ls [--allow-usb <vid:pid:serial>]... [--json]
   esp info [--port <tty> | --serial <mac>] [--chip <chip>] [--baud <n>] [--allow-usb <vid:pid:serial>]... [--json]
+  esp verify --manifest <flash-manifest.json> [--require-sha256sums] [--bind <serial>=<image>]...
+             [--allow-usb <vid:pid:serial>]... [--baud <n>] [--json]
   esp flash (--manifest <flash-manifest.json> [--image <name>] | --bin <file> --chip <chip> [--offset <hex>])
             [--port <tty> | --serial <mac>] [--baud <n>] [--before <mode>] [--after <mode>]
             [--allow-usb <vid:pid:serial>]... [--dry-run] [--json]
-  esp watch [--port <tty> | --serial <mac>] [--baud <n>] [--lines <n>] [--allow-usb <vid:pid:serial>]... [--json]
+  esp watch [--port <tty> | --serial <mac>] [--baud <n>] [--lines <n>] [--timeout <secs>] [--allow-usb <vid:pid:serial>]... [--json]
   esp recover (--manifest <flash-manifest.json> [--image <name>] | --bin <file> --chip <chip> [--offset <hex>])
               [--port <tty> | --serial <mac>] [--baud <n>] [--before <mode>] [--after <mode>]
               [--allow-usb <vid:pid:serial>]... [--dry-run] [--json]
-                              discover, inspect, flash, watch serial logs, or recover Espressif USB-serial boards
-                              (strict VID 303a by default; opt in USB-UART bridges only with exact --allow-usb)
+                              discover, inspect, verify/plan a fleet manifest, flash, watch serial logs, or recover
+                              Espressif USB-serial boards (strict VID 303a by default; opt in USB-UART bridges
+                              only with exact --allow-usb)
 
 options:
   --state <dir>      where pins and the trial's saved watches live

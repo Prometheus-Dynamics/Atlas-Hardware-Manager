@@ -278,3 +278,148 @@ async fn esp_recover_runs_erase_then_write_and_surfaces_manual_boot_on_sync_fail
     assert_eq!(doc["retryable"], true);
     assert_eq!(doc["needs_manual_boot"], true);
 }
+
+#[tokio::test]
+async fn esp_verify_checks_multi_image_manifest_sha256sums_and_plans_deterministically() {
+    let dir = tempfile::tempdir().unwrap();
+    let img_dir = dir.path().join("images");
+    std::fs::create_dir_all(&img_dir).unwrap();
+    let p1 = b"native-node-image";
+    let p2 = b"bridge-node-image";
+    std::fs::write(img_dir.join("native.bin"), p1).unwrap();
+    std::fs::write(img_dir.join("bridge.bin"), p2).unwrap();
+
+    let sha = |b: &[u8]| -> String {
+        Sha256::digest(b)
+            .iter()
+            .map(|x| format!("{x:02x}"))
+            .collect()
+    };
+    let manifest = FlashManifest {
+        format: FLASH_MANIFEST_FORMAT.into(),
+        version: FLASH_MANIFEST_VERSION,
+        product: "sample-fleet".into(),
+        image_count: 2,
+        images: vec![
+            FlashImageEntry {
+                name: "native-node".into(),
+                chip: Some("esp32c5".into()),
+                target_triple: Some("riscv32imac-unknown-none-elf".into()),
+                image_format: "esp-merged".into(),
+                flash_offset_hex: "0x0".into(),
+                image_path: "images/native.bin".into(),
+                size_bytes: p1.len() as u64,
+                sha256: sha(p1),
+                crc32c: format!("{:08x}", crc32c(p1)),
+                flash_size: Some("4mb".into()),
+                flash_mode: Some("dio".into()),
+                flash_freq: Some("40mhz".into()),
+                baud: None,
+                usb_match: vec![UsbMatch {
+                    vid: "0x303a".into(),
+                    pid: "0x1001".into(),
+                }],
+            },
+            FlashImageEntry {
+                name: "bridge-node".into(),
+                chip: Some("esp32p4".into()),
+                target_triple: Some("riscv32imafc-unknown-none-elf".into()),
+                image_format: "esp-merged".into(),
+                flash_offset_hex: "0x0".into(),
+                image_path: "images/bridge.bin".into(),
+                size_bytes: p2.len() as u64,
+                sha256: sha(p2),
+                crc32c: format!("{:08x}", crc32c(p2)),
+                flash_size: Some("32mb".into()),
+                flash_mode: Some("dio".into()),
+                flash_freq: Some("40mhz".into()),
+                baud: Some(460_800),
+                usb_match: vec![UsbMatch {
+                    vid: "0x1a86".into(),
+                    pid: "0x55d3".into(),
+                }],
+            },
+        ],
+    };
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+    let manifest_path = dir.path().join(FLASH_MANIFEST_FILE);
+    std::fs::write(&manifest_path, &manifest_bytes).unwrap();
+    let sums = format!(
+        "{}  {}\n{}  images/native.bin\n{}  images/bridge.bin\n",
+        sha(&manifest_bytes),
+        FLASH_MANIFEST_FILE,
+        sha(p1),
+        sha(p2),
+    );
+    std::fs::write(dir.path().join(atlas_espressif::SHA256SUMS_FILE), sums).unwrap();
+
+    let mut env = Env::new(None);
+    env.esp_ports = Some(sample_ports());
+
+    // Without --allow-usb: native matches 1-to-1, bridge is unmatched.
+    let mut out1 = Vec::new();
+    let code1 = execute(
+        &[
+            "esp".into(),
+            "verify".into(),
+            "--manifest".into(),
+            manifest_path.display().to_string(),
+            "--require-sha256sums".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut out1,
+    )
+    .await;
+    assert_eq!(code1, 0);
+    let doc1: Value = serde_json::from_slice(&out1).unwrap();
+    assert_eq!(doc1["ok"], true);
+    assert_eq!(doc1["plan"]["sha256sums_verified"], true);
+    assert_eq!(doc1["plan"]["matched_count"], 1);
+    assert_eq!(doc1["plan"]["unmatched_count"], 1);
+    assert_eq!(doc1["plan"]["ready"], false);
+
+    // With exact --allow-usb for bridge: both match uniquely, ready == true.
+    let mut out2 = Vec::new();
+    let code2 = execute(
+        &[
+            "esp".into(),
+            "verify".into(),
+            "--manifest".into(),
+            manifest_path.display().to_string(),
+            "--require-sha256sums".into(),
+            "--allow-usb".into(),
+            "1a86:55d3:BRIDGE777".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut out2,
+    )
+    .await;
+    assert_eq!(code2, 0);
+    let doc2: Value = serde_json::from_slice(&out2).unwrap();
+    assert_eq!(doc2["plan"]["ready"], true);
+    assert_eq!(doc2["plan"]["matched_count"], 2);
+
+    // Tampering with SHA256SUMS fails closed.
+    std::fs::write(
+        dir.path().join(atlas_espressif::SHA256SUMS_FILE),
+        "0000000000000000000000000000000000000000000000000000000000000000  flash-manifest.json\n",
+    )
+    .unwrap();
+    let mut out3 = Vec::new();
+    let code3 = execute(
+        &[
+            "esp".into(),
+            "verify".into(),
+            "--manifest".into(),
+            manifest_path.display().to_string(),
+            "--require-sha256sums".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut out3,
+    )
+    .await;
+    assert_eq!(code3, 1);
+}
