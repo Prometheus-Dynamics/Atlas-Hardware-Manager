@@ -508,10 +508,11 @@ fn parse_esp(args: &[String]) -> Parsed {
         Some("proof-diff") => EspVerb::ProofDiff,
         Some("proof-list") => EspVerb::ProofList,
         Some("proof-export-gaia") => EspVerb::ProofExportGaia,
+        Some("diagnostics") => EspVerb::Diagnostics,
         Some("recover") => EspVerb::Recover,
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia or recover"
+                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, diagnostics or recover"
             ));
         }
     };
@@ -550,6 +551,9 @@ fn parse_esp(args: &[String]) -> Parsed {
         min_fps: None,
         max_fps_drop_pct: None,
         max_p99_growth_pct: None,
+        max_die_c: None,
+        max_heap_drop_bytes: None,
+        max_p99_ms: None,
         fail_on_pattern: Vec::new(),
         reattach: false,
         dry_run: false,
@@ -582,9 +586,11 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::ProofDiff
                         | EspVerb::ProofList
                         | EspVerb::ProofExportGaia
+                        | EspVerb::Diagnostics
                 ) {
                     return Parsed::Usage(
-                        "--allow-usb is not used with esp soak-gate, bench-table or proof-*".into(),
+                        "--allow-usb is not used with esp soak-gate, bench-table, diagnostics or proof-*"
+                            .into(),
                     );
                 }
                 match rest.next() {
@@ -652,9 +658,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::ProofDiff
                         | EspVerb::ProofList
                         | EspVerb::ProofExportGaia
+                        | EspVerb::Diagnostics
                 ) {
                     return Parsed::Usage(
-                        "--port is not used with ls, verify, soak-gate, bench-table, bindings-init, proof-*, or fleet-* subcommands"
+                        "--port is not used with ls, verify, soak-gate, bench-table, bindings-init, diagnostics, proof-*, or fleet-* subcommands"
                             .into(),
                     );
                 }
@@ -678,9 +685,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::ProofDiff
                         | EspVerb::ProofList
                         | EspVerb::ProofExportGaia
+                        | EspVerb::Diagnostics
                 ) {
                     return Parsed::Usage(
-                        "--serial is not used with esp ls, verify, fleet-flash, fleet-health, soak-gate, bench-table, bindings-init or proof-*"
+                        "--serial is not used with esp ls, verify, fleet-flash, fleet-health, soak-gate, bench-table, bindings-init, diagnostics or proof-*"
                             .into(),
                     );
                 }
@@ -759,9 +767,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::ProofDiff
                         | EspVerb::ProofList
                         | EspVerb::ProofExportGaia
+                        | EspVerb::Diagnostics
                 ) {
                     return Parsed::Usage(
-                        "--baud is not used with esp ls, soak-gate, bench-table, bindings-init or proof-*"
+                        "--baud is not used with esp ls, soak-gate, bench-table, bindings-init, diagnostics or proof-*"
                             .into(),
                     );
                 }
@@ -916,10 +925,13 @@ fn parse_esp(args: &[String]) -> Parsed {
             "--capture-dir" => {
                 if !matches!(
                     verb,
-                    EspVerb::SoakGate | EspVerb::BenchTable | EspVerb::ProofBundle
+                    EspVerb::SoakGate
+                        | EspVerb::BenchTable
+                        | EspVerb::ProofBundle
+                        | EspVerb::Diagnostics
                 ) {
                     return Parsed::Usage(
-                        "--capture-dir is only for esp soak-gate, bench-table and proof-bundle"
+                        "--capture-dir is only for esp soak-gate, bench-table, proof-bundle and diagnostics"
                             .into(),
                     );
                 }
@@ -1004,6 +1016,47 @@ fn parse_esp(args: &[String]) -> Parsed {
                         return Parsed::Usage(
                             "--max-p99-growth-pct needs a non-negative number".into(),
                         );
+                    }
+                }
+            }
+            "--max-die-c" => {
+                if verb != EspVerb::Diagnostics {
+                    return Parsed::Usage("--max-die-c is only for esp diagnostics".into());
+                }
+                match rest.next() {
+                    Some(v) if v.parse::<f64>().is_ok_and(|f| f.is_finite() && f > 0.0) => {
+                        parsed.max_die_c = Some(v.clone());
+                    }
+                    _ => {
+                        return Parsed::Usage("--max-die-c needs a positive number (°C)".into());
+                    }
+                }
+            }
+            "--max-heap-drop-bytes" => {
+                if verb != EspVerb::Diagnostics {
+                    return Parsed::Usage(
+                        "--max-heap-drop-bytes is only for esp diagnostics".into(),
+                    );
+                }
+                match rest.next().and_then(|v| v.parse::<u64>().ok()) {
+                    Some(n) => parsed.max_heap_drop_bytes = Some(n),
+                    None => {
+                        return Parsed::Usage(
+                            "--max-heap-drop-bytes needs a non-negative integer".into(),
+                        );
+                    }
+                }
+            }
+            "--max-p99-ms" => {
+                if verb != EspVerb::Diagnostics {
+                    return Parsed::Usage("--max-p99-ms is only for esp diagnostics".into());
+                }
+                match rest.next() {
+                    Some(v) if v.parse::<f64>().is_ok_and(|f| f.is_finite() && f > 0.0) => {
+                        parsed.max_p99_ms = Some(v.clone());
+                    }
+                    _ => {
+                        return Parsed::Usage("--max-p99-ms needs a positive number (ms)".into());
                     }
                 }
             }

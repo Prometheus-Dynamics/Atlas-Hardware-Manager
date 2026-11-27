@@ -8,16 +8,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use atlas_espressif::{
-    BenchTableFormat, CaptureConfig, CaptureOpener, DEFAULT_BAUD, DefaultCaptureOpener, EspError,
-    EspflashRunner, FlashOptions, FleetMatchStatus, PortSelector, PortSource, ProofBundleConfig,
-    ProofDiffConfig, ProofDiffFormat, ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo,
-    SoakGateConfig, SubprocessRunner, SysfsPortSource, UsbFilter, WatchConfig, build_bench_table,
-    build_proof_bundle, capture_serial, check_fleet_health, default_fail_patterns,
-    diff_proof_bundles, discover_ports, evaluate_soak_gate, execute_fleet_flash,
-    export_gaia_hardware_proof, flash_bin, fleet_capture, init_bindings_template,
-    list_proof_bundles, load_bindings_file, load_manifest, parse_flash_offset_hex,
-    plan_fleet_flash, probe_board, recover_board, render_bench_table, render_proof_diff,
-    select_port, verify_image_entry, verify_manifest, verify_proof_bundle, watch_port,
+    BenchTableFormat, CaptureConfig, CaptureOpener, DEFAULT_BAUD, DefaultCaptureOpener,
+    DiagnosticsConfig, DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions,
+    FleetMatchStatus, PortSelector, PortSource, ProofBundleConfig, ProofDiffConfig,
+    ProofDiffFormat, ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig,
+    SubprocessRunner, SysfsPortSource, UsbFilter, WatchConfig, analyze_capture_diagnostics,
+    build_bench_table, build_proof_bundle, capture_serial, check_fleet_health,
+    default_fail_patterns, diff_proof_bundles, discover_ports, evaluate_soak_gate,
+    execute_fleet_flash, export_gaia_hardware_proof, flash_bin, fleet_capture,
+    init_bindings_template, list_proof_bundles, load_bindings_file, load_manifest,
+    parse_flash_offset_hex, plan_fleet_flash, probe_board, recover_board, render_bench_table,
+    render_proof_diff, select_port, verify_image_entry, verify_manifest, verify_proof_bundle,
+    watch_port,
 };
 use serde_json::json;
 
@@ -43,6 +45,7 @@ pub enum EspVerb {
     ProofDiff,
     ProofList,
     ProofExportGaia,
+    Diagnostics,
     Recover,
 }
 
@@ -82,6 +85,9 @@ pub struct EspArgs {
     pub min_fps: Option<String>,
     pub max_fps_drop_pct: Option<String>,
     pub max_p99_growth_pct: Option<String>,
+    pub max_die_c: Option<String>,
+    pub max_heap_drop_bytes: Option<u64>,
+    pub max_p99_ms: Option<String>,
     pub fail_on_pattern: Vec<String>,
     pub reattach: bool,
     pub dry_run: bool,
@@ -158,6 +164,7 @@ async fn run_inner<W: Write>(
         EspVerb::ProofDiff => run_proof_diff(args, out),
         EspVerb::ProofList => run_proof_list(args, out),
         EspVerb::ProofExportGaia => run_proof_export_gaia(args, out),
+        EspVerb::Diagnostics => run_diagnostics(args, out),
     }
 }
 
@@ -1445,6 +1452,69 @@ fn run_proof_export_gaia<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, E
         let _ = writeln!(out, "{pretty}");
     }
     Ok(if proof.pass { 0 } else { 1 })
+}
+
+fn run_diagnostics<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
+    let capture_dir = args.capture_dir.as_deref().ok_or_else(|| {
+        EspError::InvalidArg("esp diagnostics requires --capture-dir <dir>".into())
+    })?;
+    let mut config = DiagnosticsConfig::default();
+    if let Some(raw) = args.max_die_c.as_deref() {
+        config.max_die_c = parse_opt_pct(Some(raw), "--max-die-c")?;
+    }
+    if let Some(bytes) = args.max_heap_drop_bytes {
+        config.max_heap_drop_bytes = Some(bytes);
+    }
+    if let Some(raw) = args.max_p99_ms.as_deref() {
+        config.max_p99_ms = parse_opt_pct(Some(raw), "--max-p99-ms")?;
+    }
+
+    let report = analyze_capture_diagnostics(capture_dir, &config)?;
+    let ok = report.severity != DiagnosticsSeverity::Fail;
+    if args.json {
+        let doc = json!({
+            "ok": ok,
+            "action": "diagnostics",
+            "report": report,
+        });
+        let _ = writeln!(out, "{doc}");
+        return Ok(if ok { 0 } else { 1 });
+    }
+    let _ = writeln!(
+        out,
+        "diagnostics: {} ({} board(s), {} warn, {} fail) -- {}",
+        report.severity.as_str().to_ascii_uppercase(),
+        report.board_count,
+        report.warn_count,
+        report.fail_count,
+        report.capture_dir.display()
+    );
+    for b in &report.boards {
+        let _ = writeln!(
+            out,
+            "  {}\t{}\t{}\tresets={}\tur={}\tdrp={}\tpeak_die={}\tp99={}\tmax={}",
+            b.severity.as_str().to_ascii_uppercase(),
+            b.serial,
+            b.port,
+            b.reset_count,
+            b.underrun_events,
+            b.drop_events,
+            b.peak_die_c
+                .map_or_else(|| "-".into(), |v| format!("{v:.1}C")),
+            b.p99_ms.map_or_else(|| "-".into(), |v| format!("{v:.2}ms")),
+            b.max_ms.map_or_else(|| "-".into(), |v| format!("{v:.2}ms")),
+        );
+        for f in &b.findings {
+            let _ = writeln!(
+                out,
+                "    [{}] {}: {}",
+                f.severity.as_str().to_ascii_uppercase(),
+                f.category,
+                f.message
+            );
+        }
+    }
+    Ok(if ok { 0 } else { 1 })
 }
 
 fn write_error<W: Write>(err: &EspError, as_json: bool, out: &mut W) {

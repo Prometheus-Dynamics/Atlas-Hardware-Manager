@@ -1749,3 +1749,131 @@ async fn esp_proof_list_and_gaia_hardware_proof_export_verify_and_omit_min() {
     .await;
     assert_eq!(rc_exp_bad, 1);
 }
+
+#[tokio::test]
+async fn esp_diagnostics_cli_reports_ok_and_detects_anomalies_omitting_min() {
+    let dir = tempfile::tempdir().unwrap();
+    let write_cap = |name: &str, lines: &[&str]| {
+        let cap_dir = dir.path().join(name);
+        std::fs::create_dir_all(&cap_dir).unwrap();
+        let mut raw = String::new();
+        for (idx, line) in lines.iter().enumerate() {
+            let rec = atlas_espressif::CaptureRecord {
+                ts_ms: 1_000 + (idx as u64) * 1_000,
+                seq: (idx as u64) + 1,
+                port: "/dev/ttyACM2".into(),
+                serial: Some("AA:BB:CC:00:00:01".into()),
+                line: (*line).into(),
+            };
+            raw.push_str(&serde_json::to_string(&rec).unwrap());
+            raw.push('\n');
+        }
+        std::fs::write(cap_dir.join("aa-bb-cc-00-00-01.jsonl"), raw).unwrap();
+        let summary = atlas_espressif::FleetCaptureSummary {
+            out_dir: cap_dir.clone(),
+            boards: vec![atlas_espressif::FleetCaptureBoardSummary {
+                serial: "AA:BB:CC:00:00:01".into(),
+                bound_image: Some("mcu-fw".into()),
+                port: "/dev/ttyACM2".into(),
+                path: "aa-bb-cc-00-00-01.jsonl".into(),
+                lines: lines.len() as u64,
+                reconnects: 0,
+                duration_ms: 10_000,
+                ok: true,
+                error: None,
+            }],
+            total_lines: lines.len() as u64,
+            total_reconnects: 0,
+            ok: true,
+        };
+        std::fs::write(
+            cap_dir.join(atlas_espressif::FLEET_CAPTURE_SUMMARY_FILE),
+            serde_json::to_string_pretty(&summary).unwrap(),
+        )
+        .unwrap();
+        cap_dir
+    };
+
+    let clean_dir = write_cap(
+        "clean",
+        &[
+            "dash: f=60 fps=50.0 min=3.0ms avg=20.0ms p50=15.0ms p90=25.0ms p99=28.0ms max=30.0ms die=48.0C heap=32768B ur=0 drp=0",
+            "dash: f=120 fps=50.5 avg=19.8ms p50=15.0ms p90=25.0ms p99=28.5ms max=30.5ms die=48.5C heap=32768B ur=0 drp=0",
+        ],
+    );
+    let bad_dir = write_cap(
+        "anomalous",
+        &[
+            "rst:0x3 (SW_RESET),boot:0x8",
+            "dash: f=60 fps=22.0 avg=45.0ms p50=40.0ms p90=60.0ms p99=72.0ms max=80.0ms die=90.0C heap=65536B ur=2 drp=1",
+            "dash: f=120 fps=21.0 avg=46.0ms p50=41.0ms p90=62.0ms p99=74.0ms max=82.0ms die=91.0C heap=40960B ur=0 drp=0",
+        ],
+    );
+
+    let env = Env::new(None);
+    let mut ok_out = Vec::new();
+    let rc_ok = execute(
+        &[
+            "esp".into(),
+            "diagnostics".into(),
+            "--capture-dir".into(),
+            clean_dir.display().to_string(),
+            "--max-die-c".into(),
+            "85.0".into(),
+            "--max-heap-drop-bytes".into(),
+            "16384".into(),
+            "--max-p99-ms".into(),
+            "40.0".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut ok_out,
+    )
+    .await;
+    assert_eq!(rc_ok, 0, "{}", String::from_utf8_lossy(&ok_out));
+    let ok_doc: Value = serde_json::from_slice(&ok_out).unwrap();
+    assert_eq!(ok_doc["ok"], true);
+    assert_eq!(
+        ok_doc["report"]["format"],
+        atlas_espressif::DIAGNOSTICS_FORMAT
+    );
+    assert_eq!(ok_doc["report"]["severity"], "ok");
+    assert!(
+        !serde_json::to_string(&ok_doc["report"])
+            .unwrap()
+            .contains("\"min")
+    );
+
+    let mut bad_out = Vec::new();
+    let rc_bad = execute(
+        &[
+            "esp".into(),
+            "diagnostics".into(),
+            "--capture-dir".into(),
+            bad_dir.display().to_string(),
+            "--max-die-c".into(),
+            "85.0".into(),
+            "--max-heap-drop-bytes".into(),
+            "16384".into(),
+            "--max-p99-ms".into(),
+            "50.0".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut bad_out,
+    )
+    .await;
+    assert_eq!(rc_bad, 1, "{}", String::from_utf8_lossy(&bad_out));
+    let bad_doc: Value = serde_json::from_slice(&bad_out).unwrap();
+    assert_eq!(bad_doc["ok"], false);
+    assert_eq!(bad_doc["report"]["severity"], "fail");
+    assert_eq!(bad_doc["report"]["boards"][0]["reset_count"], 1);
+    assert_eq!(bad_doc["report"]["boards"][0]["heap_sustained_drop"], true);
+    assert!(
+        bad_doc["report"]["boards"][0]["findings"]
+            .as_array()
+            .unwrap()
+            .len()
+            >= 6
+    );
+}
