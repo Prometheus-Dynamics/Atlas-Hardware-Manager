@@ -1,0 +1,35 @@
+//! Espressif MCU flashing, discovery, log watching, and recovery without Atlas core types.
+//!
+//! This crate keeps every board and product name out of code:
+//! - [`port`] discovers USB-serial devices strictly matching a configured [`UsbFilter`]
+//!   (defaulting to Espressif vendor `0x303a`, plus optional explicit data-only
+//!   `vid:pid:serial` allowlist entries) without ever opening non-matching ports.
+//! - [`manifest`] parses and fail-closed verifies Gaia's `gaia.flash-manifest` v1
+//!   (`flash-manifest.json`), checking format, version, path safety (no traversal or
+//!   symlinks), exact size, SHA-256, Castagnoli CRC-32C, and optional chip match.
+//! - [`runner`] drives the external `espflash` CLI behind [`EspflashRunner`] so unit
+//!   tests run deterministically with fakes while production runs use pinned `espflash`.
+//! - [`watch`] reads plain UTF-8 serial log lines without toggling DTR/RTS reset lines.
+
+pub mod error;
+pub mod manifest;
+pub mod port;
+pub mod runner;
+pub mod watch;
+
+pub use error::EspError;
+pub use manifest::{
+    ALLOWED_IMAGE_FORMATS, FLASH_MANIFEST_FILE, FLASH_MANIFEST_FORMAT, FLASH_MANIFEST_VERSION,
+    FlashImageEntry, FlashManifest, UsbMatch, VerifiedImage, crc32c, load_manifest,
+    parse_flash_offset_hex, verify_image_entry,
+};
+pub use port::{
+    AllowUsbEntry, ESPRESSIF_VID, PortSelector, PortSource, SerialPortInfo, SysfsPortSource,
+    UsbFilter, discover_ports, select_port,
+};
+pub use runner::{
+    BoardInfo, CommandOutput, EspflashRunner, FlashOptions, FlashOutcome, RecoverOutcome,
+    ResetAfter, ResetBefore, SubprocessRunner, check_espflash_version, detect_manual_boot_needed,
+    flash_bin, parse_board_info, probe_board, recover_board,
+};
+pub use watch::{DEFAULT_BAUD, WatchConfig, watch_port, watch_reader};
