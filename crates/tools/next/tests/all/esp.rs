@@ -1986,3 +1986,125 @@ async fn esp_proof_report_cli_writes_verified_dark_html_svg_and_refuses_tamper()
     .await;
     assert_eq!(rc_bad, 1);
 }
+
+#[tokio::test]
+async fn esp_proof_archive_cli_is_byte_reproducible_verifies_ustar_and_refuses_tamper() {
+    let dir = tempfile::tempdir().unwrap();
+    let cap_dir = dir.path().join("cap");
+    std::fs::create_dir_all(&cap_dir).unwrap();
+    let rec = atlas_espressif::CaptureRecord {
+        ts_ms: 1_000,
+        seq: 1,
+        port: "/dev/ttyACM2".into(),
+        serial: Some("AA:BB:CC:00:00:01".into()),
+        line: "dash: f=60 fps=53.5 min=2.5ms avg=18.7ms p50=15.0ms p90=24.0ms p99=26.0ms max=28.0ms die=47.0C tags=2 heap=32768B ur=0 drp=0".into(),
+    };
+    std::fs::write(
+        cap_dir.join("aa-bb-cc-00-00-01.jsonl"),
+        format!("{}\n", serde_json::to_string(&rec).unwrap()),
+    )
+    .unwrap();
+    let summary = atlas_espressif::FleetCaptureSummary {
+        out_dir: cap_dir.clone(),
+        boards: vec![atlas_espressif::FleetCaptureBoardSummary {
+            serial: "AA:BB:CC:00:00:01".into(),
+            bound_image: Some("mcu-fw".into()),
+            port: "/dev/ttyACM2".into(),
+            path: "aa-bb-cc-00-00-01.jsonl".into(),
+            lines: 1,
+            reconnects: 0,
+            duration_ms: 10_000,
+            ok: true,
+            error: None,
+        }],
+        total_lines: 1,
+        total_reconnects: 0,
+        ok: true,
+    };
+    std::fs::write(
+        cap_dir.join(atlas_espressif::FLEET_CAPTURE_SUMMARY_FILE),
+        serde_json::to_string_pretty(&summary).unwrap(),
+    )
+    .unwrap();
+
+    let env = Env::new(None);
+    let bundle_dir = dir.path().join("bundle");
+    let mut b_out = Vec::new();
+    assert_eq!(
+        execute(
+            &[
+                "esp".into(),
+                "proof-bundle".into(),
+                "--capture-dir".into(),
+                cap_dir.display().to_string(),
+                "--out-dir".into(),
+                bundle_dir.display().to_string(),
+                "--json".into(),
+            ],
+            &env,
+            &mut b_out,
+        )
+        .await,
+        0
+    );
+
+    let tar_a = dir.path().join("a.tar");
+    let tar_b = dir.path().join("b.tar");
+    let mut out_a = Vec::new();
+    let mut out_b = Vec::new();
+    for (tar, buf) in [(&tar_a, &mut out_a), (&tar_b, &mut out_b)] {
+        let rc = execute(
+            &[
+                "esp".into(),
+                "proof-archive".into(),
+                "--bundle-dir".into(),
+                bundle_dir.display().to_string(),
+                "--out".into(),
+                tar.display().to_string(),
+                "--include-report".into(),
+                "--include-gaia".into(),
+                "--json".into(),
+            ],
+            &env,
+            buf,
+        )
+        .await;
+        assert_eq!(rc, 0, "{}", String::from_utf8_lossy(buf));
+    }
+
+    let doc_a: Value = serde_json::from_slice(&out_a).unwrap();
+    let doc_b: Value = serde_json::from_slice(&out_b).unwrap();
+    assert_eq!(doc_a["ok"], true);
+    assert_eq!(doc_a["archive"]["sha256"], doc_b["archive"]["sha256"]);
+    assert_eq!(
+        doc_a["archive"]["size_bytes"],
+        doc_b["archive"]["size_bytes"]
+    );
+    assert_eq!(
+        std::fs::read(&tar_a).unwrap(),
+        std::fs::read(&tar_b).unwrap()
+    );
+
+    let verified = atlas_espressif::verify_proof_archive(&tar_a).unwrap();
+    assert!(verified.verified && verified.pass);
+    assert!(verified.has_report && verified.has_gaia);
+
+    // Tamper bundle -> proof-archive fails closed (exit 1)!
+    let md_path = bundle_dir.join(atlas_espressif::BENCH_TABLE_MD_FILE);
+    let orig = std::fs::read_to_string(&md_path).unwrap();
+    std::fs::write(&md_path, format!("{orig}x")).unwrap();
+    let mut bad_out = Vec::new();
+    let rc_bad = execute(
+        &[
+            "esp".into(),
+            "proof-archive".into(),
+            "--bundle-dir".into(),
+            bundle_dir.display().to_string(),
+            "--json".into(),
+        ],
+        &env,
+        &mut bad_out,
+    )
+    .await;
+    assert_eq!(rc_bad, 1);
+}

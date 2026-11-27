@@ -10,15 +10,16 @@ use std::time::Duration;
 use atlas_espressif::{
     BenchTableFormat, CaptureConfig, CaptureOpener, DEFAULT_BAUD, DefaultCaptureOpener,
     DiagnosticsConfig, DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions,
-    FleetMatchStatus, PROOF_REPORT_HTML_FILE, PortSelector, PortSource, ProofBundleConfig,
-    ProofDiffConfig, ProofDiffFormat, ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo,
-    SoakGateConfig, SubprocessRunner, SysfsPortSource, UsbFilter, WatchConfig,
-    analyze_capture_diagnostics, build_bench_table, build_proof_bundle, capture_serial,
-    check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
-    evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof, flash_bin, fleet_capture,
-    init_bindings_template, list_proof_bundles, load_bindings_file, load_manifest,
-    parse_flash_offset_hex, plan_fleet_flash, probe_board, recover_board, render_bench_table,
-    render_proof_diff, select_port, verify_image_entry, verify_manifest, verify_proof_bundle,
+    FleetMatchStatus, PROOF_REPORT_HTML_FILE, PortSelector, PortSource, ProofArchiveConfig,
+    ProofBundleConfig, ProofDiffConfig, ProofDiffFormat, ResetAfter, ResetBefore,
+    SerialImageBinding, SerialPortInfo, SoakGateConfig, SubprocessRunner, SysfsPortSource,
+    UsbFilter, WatchConfig, analyze_capture_diagnostics, archive_proof_bundle, build_bench_table,
+    build_proof_bundle, capture_serial, check_fleet_health, default_fail_patterns,
+    diff_proof_bundles, discover_ports, evaluate_soak_gate, execute_fleet_flash,
+    export_gaia_hardware_proof, flash_bin, fleet_capture, init_bindings_template,
+    list_proof_bundles, load_bindings_file, load_manifest, parse_flash_offset_hex,
+    plan_fleet_flash, probe_board, recover_board, render_bench_table, render_proof_diff,
+    select_port, verify_image_entry, verify_manifest, verify_proof_archive, verify_proof_bundle,
     watch_port, write_proof_bundle_report,
 };
 use serde_json::json;
@@ -46,6 +47,7 @@ pub enum EspVerb {
     ProofList,
     ProofExportGaia,
     ProofReport,
+    ProofArchive,
     Diagnostics,
     Recover,
 }
@@ -90,6 +92,8 @@ pub struct EspArgs {
     pub max_heap_drop_bytes: Option<u64>,
     pub max_p99_ms: Option<String>,
     pub fail_on_pattern: Vec<String>,
+    pub include_report: bool,
+    pub include_gaia: bool,
     pub reattach: bool,
     pub dry_run: bool,
     pub json: bool,
@@ -166,6 +170,7 @@ async fn run_inner<W: Write>(
         EspVerb::ProofList => run_proof_list(args, out),
         EspVerb::ProofExportGaia => run_proof_export_gaia(args, out),
         EspVerb::ProofReport => run_proof_report(args, out),
+        EspVerb::ProofArchive => run_proof_archive(args, out),
         EspVerb::Diagnostics => run_diagnostics(args, out),
     }
 }
@@ -1485,6 +1490,49 @@ fn run_proof_report<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspErr
         meta.out_file.display()
     );
     Ok(if meta.pass { 0 } else { 1 })
+}
+
+fn default_archive_out_path(bundle_dir: &Path) -> PathBuf {
+    let mut os = bundle_dir.as_os_str().to_os_string();
+    os.push(".tar");
+    PathBuf::from(os)
+}
+
+fn run_proof_archive<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
+    let bundle_dir = args.bundle_dir.as_deref().ok_or_else(|| {
+        EspError::InvalidArg("esp proof-archive requires --bundle-dir <dir>".into())
+    })?;
+    let out_file = args
+        .out_file
+        .clone()
+        .unwrap_or_else(|| default_archive_out_path(bundle_dir));
+    let config = ProofArchiveConfig {
+        include_report: args.include_report,
+        include_gaia: args.include_gaia,
+    };
+    let archive = archive_proof_bundle(bundle_dir, &out_file, &config)?;
+    // Immediately self-verify the written POSIX ustar archive fail-closed.
+    let _ = verify_proof_archive(&out_file)?;
+    if args.json {
+        let doc = json!({
+            "ok": archive.pass,
+            "action": "proof-archive",
+            "out": archive.out_file,
+            "archive": archive,
+        });
+        let _ = writeln!(out, "{doc}");
+        return Ok(if archive.pass { 0 } else { 1 });
+    }
+    let _ = writeln!(
+        out,
+        "proof-archive: {} ({} entries, {} bytes, sha256:{}) -> {}",
+        if archive.pass { "PASS" } else { "FAIL" },
+        archive.entry_count,
+        archive.size_bytes,
+        &archive.sha256[..16.min(archive.sha256.len())],
+        archive.out_file.display()
+    );
+    Ok(if archive.pass { 0 } else { 1 })
 }
 
 fn run_diagnostics<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
