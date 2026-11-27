@@ -24,17 +24,18 @@ use async_trait::async_trait;
 use atlas_driver::DriverError;
 use atlas_espressif::{
     BenchTableFormat, BoardInfo, CaptureConfig, CaptureOpener, CaptureRecord, DEFAULT_BAUD,
-    DefaultCaptureOpener, EspError, EspflashRunner, FlashOptions, FlashOutcome,
-    FleetCaptureSummary, FleetFlashReport, FleetMatchStatus, FleetPlan, PROOF_LIST_FORMAT,
-    PROOF_LIST_VERSION, PortSelector, PortSource, ProofBundleConfig, ProofBundleListReport,
-    ProofBundleSummary, ProofDiffConfig, ProofDiffFormat, RecoverOutcome, ResetAfter, ResetBefore,
-    SerialImageBinding, SerialPortInfo, SoakGateConfig, SoakGateReport, SoakTelemetrySummary,
-    SubprocessRunner, SysfsPortSource, UsbFilter, build_bench_table, build_proof_bundle,
-    capture_serial, check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
-    evaluate_soak_gate, execute_fleet_flash, flash_bin, fleet_capture, init_bindings_template,
-    list_proof_bundles, load_bindings_file, plan_fleet_flash, probe_board, recover_board,
-    render_bench_table, render_proof_diff, select_port, summarize_telemetry_lines, verify_manifest,
-    verify_proof_bundle,
+    DefaultCaptureOpener, DiagnosticsConfig, DiagnosticsReport, DiagnosticsSeverity, EspError,
+    EspflashRunner, FlashOptions, FlashOutcome, FleetCaptureSummary, FleetFlashReport,
+    FleetMatchStatus, FleetPlan, PROOF_LIST_FORMAT, PROOF_LIST_VERSION, PortSelector, PortSource,
+    ProofBundleConfig, ProofBundleListReport, ProofBundleSummary, ProofDiffConfig, ProofDiffFormat,
+    RecoverOutcome, ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig,
+    SoakGateReport, SoakTelemetrySummary, SubprocessRunner, SysfsPortSource, UsbFilter,
+    analyze_capture_diagnostics, build_bench_table, build_proof_bundle, capture_serial,
+    check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
+    evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof, flash_bin, fleet_capture,
+    init_bindings_template, list_proof_bundles, load_bindings_file, plan_fleet_flash, probe_board,
+    recover_board, render_bench_table, render_proof_diff, select_port, summarize_telemetry_lines,
+    verify_manifest, verify_proof_bundle,
 };
 use atlas_jobs::{DeviceClaim, Event, JobKind, JobRecord, JobStatus};
 use atlas_types::DeviceKey;
@@ -325,6 +326,7 @@ struct State {
     last_capture: Option<EspCaptureStatus>,
     last_soak_gate: Option<SoakGateReport>,
     last_proof_bundle: Option<EspProofBundleStatus>,
+    last_diagnostics: Option<DiagnosticsReport>,
     capture_stop: Option<Arc<AtomicBool>>,
     ports_by_device: BTreeMap<String, String>,
     watches: BTreeMap<String, WatchSlot>,
@@ -412,6 +414,7 @@ impl EspManager {
             "capture": state.last_capture,
             "soak_gate": state.last_soak_gate,
             "proof_bundle": state.last_proof_bundle,
+            "diagnostics": state.last_diagnostics,
         })
     }
 
@@ -1101,6 +1104,8 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "esp.proof_verify" => run_proof_verify(arguments).await,
         "esp.proof_diff" => run_proof_diff(arguments).await,
         "esp.proof_list" => run_proof_list(core, arguments).await,
+        "esp.proof_export_gaia" => run_proof_export_gaia(core, arguments).await,
+        "esp.diagnostics" => run_diagnostics(core, arguments).await,
         "esp.watch.start" => watch_start(core, arguments).await,
         "esp.watch.stop" => watch_stop(core, arguments).await,
         "esp.watch.tail" => watch_tail(core, arguments),
@@ -2304,5 +2309,111 @@ async fn run_proof_list(core: &Core, arguments: Value) -> CallResult {
         "ok": true,
         "dir": report.dir,
         "list": report,
+    }))
+}
+
+#[derive(Deserialize)]
+struct ProofExportGaiaArgs {
+    bundle_dir: PathBuf,
+    #[serde(default)]
+    out_file: Option<PathBuf>,
+}
+
+fn sanitize_filename_stem(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('-');
+    if trimmed.is_empty() {
+        format!("proof-{}", now_ms())
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+async fn run_proof_export_gaia(core: &Core, arguments: Value) -> CallResult {
+    let req: ProofExportGaiaArgs = args("esp.proof_export_gaia", arguments)?;
+    let out_file = match req.out_file {
+        Some(path) => path,
+        None => {
+            let stem = req
+                .bundle_dir
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(sanitize_filename_stem)
+                .unwrap_or_else(|| format!("proof-{}", now_ms()));
+            core.dirs()
+                .map(|d| {
+                    d.state
+                        .join("esp-proof-bundles")
+                        .join(format!("{stem}-gaia-hardware-proof.json"))
+                })
+                .ok_or_else(|| CallError("esp.proof_export_gaia requires `out_file`".into()))?
+        }
+    };
+
+    let bundle_dir = req.bundle_dir;
+    let out_bg = out_file.clone();
+    let proof =
+        tokio::task::spawn_blocking(move || export_gaia_hardware_proof(&bundle_dir, Some(&out_bg)))
+            .await
+            .map_err(|err| CallError(err.to_string()))?
+            .map_err(|err| CallError(err.to_string()))?;
+
+    Ok(json!({
+        "ok": proof.pass,
+        "out_file": out_file,
+        "gaia_proof": proof,
+    }))
+}
+
+#[derive(Deserialize)]
+struct DiagnosticsArgs {
+    capture_dir: PathBuf,
+    #[serde(default)]
+    max_die_c: Option<f64>,
+    #[serde(default)]
+    max_heap_drop_bytes: Option<u64>,
+    #[serde(default)]
+    max_p99_ms: Option<f64>,
+}
+
+async fn run_diagnostics(core: &Core, arguments: Value) -> CallResult {
+    let req: DiagnosticsArgs = args("esp.diagnostics", arguments)?;
+    let mut config = DiagnosticsConfig::default();
+    if let Some(v) = req.max_die_c {
+        config.max_die_c = Some(v);
+    }
+    if let Some(v) = req.max_heap_drop_bytes {
+        config.max_heap_drop_bytes = Some(v);
+    }
+    if let Some(v) = req.max_p99_ms {
+        config.max_p99_ms = Some(v);
+    }
+
+    let capture_dir = req.capture_dir;
+    let report =
+        tokio::task::spawn_blocking(move || analyze_capture_diagnostics(&capture_dir, &config))
+            .await
+            .map_err(|err| CallError(err.to_string()))?
+            .map_err(|err| CallError(err.to_string()))?;
+
+    {
+        let mut state = lock(&core.esp().shared.state);
+        state.last_diagnostics = Some(report.clone());
+    }
+    core.esp().shared.mark_dirty(None);
+
+    let ok = report.severity != DiagnosticsSeverity::Fail;
+    Ok(json!({
+        "ok": ok,
+        "report": report,
     }))
 }

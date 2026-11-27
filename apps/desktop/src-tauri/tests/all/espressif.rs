@@ -1502,6 +1502,157 @@ async fn sim_mcu_full_rpc_flow_ports_health_probe_watch_fleet_capture_and_soak_g
     assert_eq!(pl_after["list"]["bundles"][0]["device_count"], 2);
     assert_eq!(pl_after["list"]["bundles"][0]["aggregate_fps"], 51.0);
 
+    // 7h. esp.proof_export_gaia exports Gaia hardware-proof JSON safely under
+    //     dirs.state/esp-proof-bundles/, omits `min`, and refuses traversal & tamper fail-closed.
+    let gaia_exp = call(
+        &core,
+        "esp.proof_export_gaia",
+        json!({ "bundle_dir": proof_dir }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(gaia_exp["ok"], true);
+    assert_eq!(
+        gaia_exp["gaia_proof"]["format"],
+        atlas_espressif::GAIA_HARDWARE_PROOF_FORMAT
+    );
+    assert_eq!(gaia_exp["gaia_proof"]["device_count"], 2);
+    let gaia_out_path = PathBuf::from(gaia_exp["out_file"].as_str().unwrap());
+    assert!(gaia_out_path.is_file());
+    assert!(
+        !std::fs::read_to_string(&gaia_out_path)
+            .unwrap()
+            .contains("\"min")
+    );
+    assert!(
+        call(
+            &core,
+            "esp.proof_export_gaia",
+            json!({ "bundle_dir": proof_dir, "out_file": "../escape-gaia.json" }),
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        call(
+            &core,
+            "esp.proof_export_gaia",
+            json!({ "bundle_dir": deg_proof_dir }),
+        )
+        .await
+        .is_err()
+    );
+
+    // 7i. esp.diagnostics scans clean capture -> severity="ok" (published in topic `esp`),
+    //     refuses `..` traversal, and detects reset + underrun/drop + thermal + heap leak + P99 spike.
+    let diag_ok = call(
+        &core,
+        "esp.diagnostics",
+        json!({ "capture_dir": cap_dir, "max_p99_ms": 40.0 }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(diag_ok["ok"], true);
+    assert_eq!(
+        diag_ok["report"]["format"],
+        atlas_espressif::DIAGNOSTICS_FORMAT
+    );
+    assert_eq!(diag_ok["report"]["severity"], "ok");
+    assert!(
+        !serde_json::to_string(&diag_ok["report"])
+            .unwrap()
+            .contains("\"min")
+    );
+    let esp_diag =
+        wait_for_topic(&core, esp::TOPIC, |v| v["diagnostics"]["severity"] == "ok").await;
+    assert_eq!(esp_diag["diagnostics"]["board_count"], 2);
+
+    assert!(
+        call(
+            &core,
+            "esp.diagnostics",
+            json!({ "capture_dir": "../escape-diag" }),
+        )
+        .await
+        .is_err()
+    );
+
+    let anom_cap_dir = dir.path().join("soak-anomalous");
+    std::fs::create_dir_all(&anom_cap_dir).unwrap();
+    let anom_lines = [
+        "rst:0x3 (SW_RESET),boot:0x8",
+        "dash: f=60 fps=24.0 avg=42.0ms p50=38.0ms p90=58.0ms p99=72.0ms max=85.0ms die=89.5C heap=65536B ur=2 drp=3",
+        "dash: f=120 fps=23.0 avg=43.0ms p50=39.0ms p90=60.0ms p99=74.0ms max=86.0ms die=90.2C heap=49152B ur=0 drp=0",
+        "dash: f=180 fps=22.0 avg=44.0ms p50=40.0ms p90=62.0ms p99=76.0ms max=88.0ms die=91.0C heap=32768B ur=0 drp=0",
+    ];
+    let mut anom_raw = String::new();
+    for (idx, line) in anom_lines.iter().enumerate() {
+        let rec = atlas_espressif::CaptureRecord {
+            ts_ms: 1_000 + (idx as u64) * 1_000,
+            seq: (idx as u64) + 1,
+            port: "/dev/ttyACM2".into(),
+            serial: Some("AA:BB:CC:00:00:01".into()),
+            line: (*line).into(),
+        };
+        anom_raw.push_str(&serde_json::to_string(&rec).unwrap());
+        anom_raw.push('\n');
+    }
+    std::fs::write(anom_cap_dir.join("aa-bb-cc-00-00-01.jsonl"), anom_raw).unwrap();
+    let anom_summary = atlas_espressif::FleetCaptureSummary {
+        out_dir: anom_cap_dir.clone(),
+        boards: vec![atlas_espressif::FleetCaptureBoardSummary {
+            serial: "AA:BB:CC:00:00:01".into(),
+            bound_image: None,
+            port: "/dev/ttyACM2".into(),
+            path: "aa-bb-cc-00-00-01.jsonl".into(),
+            lines: anom_lines.len() as u64,
+            reconnects: 0,
+            duration_ms: 10_000,
+            ok: true,
+            error: None,
+        }],
+        total_lines: anom_lines.len() as u64,
+        total_reconnects: 0,
+        ok: true,
+    };
+    std::fs::write(
+        anom_cap_dir.join(atlas_espressif::FLEET_CAPTURE_SUMMARY_FILE),
+        serde_json::to_string_pretty(&anom_summary).unwrap(),
+    )
+    .unwrap();
+
+    let diag_bad = call(
+        &core,
+        "esp.diagnostics",
+        json!({
+            "capture_dir": anom_cap_dir,
+            "max_die_c": 85.0,
+            "max_heap_drop_bytes": 16_384,
+            "max_p99_ms": 50.0,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(diag_bad["ok"], false);
+    assert_eq!(diag_bad["report"]["severity"], "fail");
+    let findings = diag_bad["report"]["boards"][0]["findings"]
+        .as_array()
+        .unwrap();
+    let cats: Vec<&str> = findings
+        .iter()
+        .filter_map(|f| f["category"].as_str())
+        .collect();
+    for expected in [
+        "reset",
+        "underrun",
+        "drop",
+        "thermal",
+        "heap_leak",
+        "latency_spike",
+    ] {
+        assert!(cats.contains(&expected), "missing {expected} in {cats:?}");
+    }
+
     // 8. Stop watch cleanly.
     call(&core, "esp.watch.stop", json!({ "device": dev_a }))
         .await
