@@ -369,12 +369,91 @@ export type EspProofDiffResult = {
   rendered: string;
 };
 
+export type EspGaiaHardwareProof = {
+  format: string;
+  version: number;
+  pass: boolean;
+  verified: boolean;
+  bundle_dir: string;
+  proof_summary_sha256: string;
+  manifest_sha256?: string;
+  device_count: number;
+  passed_device_count: number;
+  total_lines: number;
+  total_resets: number;
+  aggregate_fps?: number;
+  sha256_checksums: Record<string, string>;
+  failures?: string[];
+};
+
+export type EspGaiaExportResult = {
+  ok: boolean;
+  out_file: string;
+  gaia_proof: EspGaiaHardwareProof;
+};
+
+export type EspDiagnosticsSeverity = "ok" | "warn" | "fail";
+
+export type EspDiagnosticsFinding = {
+  severity: EspDiagnosticsSeverity;
+  category: string;
+  message: string;
+  line_seq?: number;
+};
+
+export type EspDiagnosticsBoardReport = {
+  serial: string;
+  bound_image?: string | null;
+  port: string;
+  path: string;
+  severity: EspDiagnosticsSeverity;
+  lines: number;
+  reconnects: number;
+  reset_count: number;
+  underrun_events: number;
+  drop_events: number;
+  peak_die_c?: number;
+  heap_samples: number;
+  first_heap_bytes?: number;
+  last_heap_bytes?: number;
+  heap_drop_bytes?: number;
+  heap_sustained_drop: boolean;
+  fps_avg?: number;
+  avg_ms?: number;
+  p50_ms?: number;
+  p90_ms?: number;
+  p99_ms?: number;
+  max_ms?: number;
+  findings?: EspDiagnosticsFinding[];
+};
+
+export type EspDiagnosticsReport = {
+  format: string;
+  version: number;
+  severity: EspDiagnosticsSeverity;
+  capture_dir: string;
+  board_count: number;
+  total_lines: number;
+  warn_count: number;
+  fail_count: number;
+  max_die_c?: number;
+  max_heap_drop_bytes?: number;
+  max_p99_ms?: number;
+  boards: EspDiagnosticsBoardReport[];
+};
+
+export type EspDiagnosticsResult = {
+  ok: boolean;
+  report: EspDiagnosticsReport;
+};
+
 export type EspTopic = {
   devices: Record<string, EspDeviceView>;
   fleet: EspFleetStatus | null;
   capture: EspCaptureStatus | null;
   soak_gate: EspSoakGateReport | null;
   proof_bundle: EspProofBundleStatus | null;
+  diagnostics: EspDiagnosticsReport | null;
 };
 
 export type EspFleetPlanEntry = {

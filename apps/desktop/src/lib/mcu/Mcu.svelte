@@ -18,8 +18,10 @@
     formatUsbId,
     type EspBenchTableReport,
     type EspBenchTableResult,
+    type EspDiagnosticsResult,
     type EspFleetVerifyResult,
     type EspFloatDelta,
+    type EspGaiaExportResult,
     type EspHealthReport,
     type EspIntDelta,
     type EspPort,
@@ -63,6 +65,7 @@
   let maxP99GrowthPct = $state("10");
   let proofVerifyResult = $state<EspProofVerifyResult | null>(null);
   let proofDiffResult = $state<EspProofDiffReport | null>(null);
+  let gaiaExportResult = $state<EspGaiaExportResult | null>(null);
 
   const espState = $derived(topic<EspTopic>("esp"));
   const invUsbSerial = $derived(inventory().devices.filter(isUsbSerialMcu));
@@ -112,6 +115,8 @@
   const captureStatus = $derived(espState?.capture ?? null);
   const soakGate = $derived(espState?.soak_gate ?? null);
   const proofBundle = $derived(espState?.proof_bundle ?? null);
+  const diagnostics = $derived(espState?.diagnostics ?? null);
+  const diagIssueCount = $derived(diagnostics ? diagnostics.warn_count + diagnostics.fail_count : 0);
   const soakPassedBoards = $derived(soakGate ? soakGate.boards.filter((b) => b.pass).length : 0);
   const effectiveCaptureDir = $derived(captureDir.trim() || captureStatus?.out_dir || "");
 
@@ -365,6 +370,40 @@
     }
   }
 
+  async function runExportGaia() {
+    if (!candidateBundle) return;
+    gaiaExportResult = null;
+    const res = (await runCall(
+      "esp.proof_export_gaia",
+      { bundle_dir: candidateBundle },
+      "Gaia hardware proof exported",
+    )) as EspGaiaExportResult | undefined;
+    if (res?.gaia_proof) {
+      gaiaExportResult = res;
+      feedback = {
+        tone: res.gaia_proof.pass ? "ok" : "warn",
+        text: `Gaia proof exported (${count(res.gaia_proof.device_count, "device")}) → ${res.out_file}`,
+      };
+    }
+  }
+
+  async function runDiagnostics() {
+    const dir = effectiveCaptureDir;
+    if (!dir) return;
+    const res = (await runCall(
+      "esp.diagnostics",
+      { capture_dir: dir },
+      "Capture diagnostics complete",
+    )) as EspDiagnosticsResult | undefined;
+    if (res?.report) {
+      const sev = res.report.severity;
+      feedback = {
+        tone: sev === "ok" ? "ok" : sev === "warn" ? "warn" : "err",
+        text: `Diagnostics ${sev.toUpperCase()} (${res.report.warn_count} warn, ${res.report.fail_count} fail)`,
+      };
+    }
+  }
+
   const fmtNum = (value: number | undefined, unit = "") =>
     value === undefined ? "·" : `${value.toFixed(2)}${unit}`;
 
@@ -448,6 +487,15 @@
       <span class="chip {proofBundle.summary.pass ? 'ok' : 'err'}" data-esp-proof-pill={proofBundle.summary.pass ? "pass" : "fail"}>
         <span class="dot {proofBundle.summary.pass ? 'ok' : 'err'}"></span>
         Proof {proofBundle.summary.pass ? "PASS" : "FAIL"} · {count(proofBundle.summary.files.length, "file")}
+      </span>
+    {/if}
+    {#if diagnostics}
+      <span
+        class="chip {diagnostics.severity === 'ok' ? 'ok' : diagnostics.severity === 'warn' ? 'warn' : 'err'}"
+        data-esp-diag-pill={diagnostics.severity}
+      >
+        <span class="dot {diagnostics.severity === 'ok' ? 'ok' : diagnostics.severity === 'warn' ? 'warn' : 'err'}"></span>
+        Diag {diagnostics.severity.toUpperCase()}{diagIssueCount > 0 ? ` · ${diagIssueCount}` : ""}
       </span>
     {/if}
   {/snippet}
@@ -684,6 +732,7 @@
           <button class="btn sm" disabled={busy || deviceEntries.length === 0} onclick={runFleetCapture}>Capture fleet</button>
           <button class="btn sm pri" disabled={busy || !effectiveCaptureDir} onclick={runSoakGate}>Soak gate</button>
           <button class="btn sm" disabled={busy || !effectiveCaptureDir} onclick={runBenchTable} data-esp-bench-btn>Bench table</button>
+          <button class="btn sm" disabled={busy || !effectiveCaptureDir} onclick={runDiagnostics} data-esp-diag-btn>Diagnostics</button>
           <button class="btn sm pri" disabled={busy || !effectiveCaptureDir} onclick={runProofBundle} data-esp-proof-btn>
             <Icon name="bundle" />Export proof
           </button>
@@ -757,6 +806,30 @@
                 {/if}
                 {#if board.failures && board.failures.length > 0}
                   <span class="chip err">{board.failures[0]}</span>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        {/if}
+        {#if diagnostics}
+          <div style="display:flex;flex-direction:column;gap:4px;font-size:11px" data-esp-diag-findings>
+            {#each diagnostics.boards as board (board.serial + board.port)}
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                <span class="chip {board.severity === 'ok' ? 'ok' : board.severity === 'warn' ? 'warn' : 'err'}">
+                  Diag {board.severity.toUpperCase()}
+                </span>
+                <b class="mono">{board.serial}</b>
+                <span class="faint mono">
+                  rst {board.reset_count} · ur {board.underrun_events} · drp {board.drop_events}
+                  {#if board.peak_die_c !== undefined} · die {board.peak_die_c.toFixed(1)}C{/if}
+                  {#if board.heap_drop_bytes !== undefined && board.heap_drop_bytes > 0} · heap -{fmtHeap(board.heap_drop_bytes)}{/if}
+                  {#if board.p99_ms !== undefined} · P99 {fmtNum(board.p99_ms, "ms")}{/if}
+                  {#if board.max_ms !== undefined} · MAX {fmtNum(board.max_ms, "ms")}{/if}
+                </span>
+                {#if board.findings && board.findings.length > 0}
+                  {#each board.findings as f (f.category + f.message)}
+                    <span class="chip {f.severity === 'fail' ? 'err' : 'warn'}">{f.category}: {f.message}</span>
+                  {/each}
                 {/if}
               </div>
             {/each}
@@ -844,6 +917,22 @@
             >
               Diff
             </button>
+            <button
+              class="btn sm"
+              disabled={busy || !candidateBundle}
+              onclick={runExportGaia}
+              data-esp-proof-gaia-btn
+            >
+              Export Gaia JSON
+            </button>
+          </div>
+        {/if}
+        {#if gaiaExportResult}
+          <div class="note {gaiaExportResult.gaia_proof.pass ? '' : 'warn'}" data-esp-proof-gaia-status>
+            Gaia hardware proof: <b>{gaiaExportResult.gaia_proof.pass ? "PASS" : "FAIL"}</b>
+            · {count(gaiaExportResult.gaia_proof.device_count, "device")}
+            · {count(Object.keys(gaiaExportResult.gaia_proof.sha256_checksums).length, "checksum")}
+            → <span class="mono">{gaiaExportResult.out_file}</span>
           </div>
         {/if}
         {#if proofVerifyResult}
