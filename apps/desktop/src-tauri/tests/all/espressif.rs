@@ -1653,6 +1653,56 @@ async fn sim_mcu_full_rpc_flow_ports_health_probe_watch_fleet_capture_and_soak_g
         assert!(cats.contains(&expected), "missing {expected} in {cats:?}");
     }
 
+    // 7j. esp.proof_report writes a verified, zero-script, zero-URL dark HTML+SVG report
+    //     under <bundle-dir>/proof-report.html and refuses traversal & tamper fail-closed.
+    let rep_ok = call(
+        &core,
+        "esp.proof_report",
+        json!({ "bundle_dir": proof_dir }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rep_ok["ok"], true);
+    assert_eq!(rep_ok["report"]["verified"], true);
+    assert_eq!(rep_ok["report"]["diagnostics_severity"], "ok");
+    let rep_path = PathBuf::from(rep_ok["out_file"].as_str().unwrap());
+    assert_eq!(
+        rep_path,
+        proof_dir.join(atlas_espressif::PROOF_REPORT_HTML_FILE)
+    );
+    assert!(rep_path.is_file());
+    let rep_html = std::fs::read_to_string(&rep_path).unwrap();
+    let rep_lower = rep_html.to_ascii_lowercase();
+    assert!(!rep_lower.contains("<script"));
+    assert!(!rep_lower.contains("http://") && !rep_lower.contains("https://"));
+    assert!(rep_html.contains("<svg "));
+    assert!(rep_html.contains("P99 (ms)"));
+    assert!(!rep_lower.contains("min (ms)"));
+    // Writing proof-report.html inside bundle_dir keeps verify_proof_bundle 100% green.
+    assert!(
+        atlas_espressif::verify_proof_bundle(&proof_dir)
+            .unwrap()
+            .pass
+    );
+    assert!(
+        call(
+            &core,
+            "esp.proof_report",
+            json!({ "bundle_dir": proof_dir, "out_file": "../escape-report.html" }),
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        call(
+            &core,
+            "esp.proof_report",
+            json!({ "bundle_dir": deg_proof_dir }),
+        )
+        .await
+        .is_err()
+    );
+
     // 8. Stop watch cleanly.
     call(&core, "esp.watch.stop", json!({ "device": dev_a }))
         .await
