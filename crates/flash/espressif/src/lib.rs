@@ -13,6 +13,7 @@
 
 pub mod bench;
 pub mod capture;
+pub mod diagnostics;
 pub mod error;
 pub mod fleet;
 pub mod fleet_ops;
@@ -33,6 +34,11 @@ pub use bench::{
 pub use capture::{
     CaptureConfig, CaptureOpener, CaptureRecord, CaptureReport, DEFAULT_REATTACH_CAP,
     DEFAULT_REATTACH_POLL, DefaultCaptureOpener, capture_serial,
+};
+pub use diagnostics::{
+    DEFAULT_MAX_DIE_C, DEFAULT_MAX_HEAP_DROP_BYTES, DIAGNOSTICS_FORMAT, DIAGNOSTICS_VERSION,
+    DiagnosticsBoardReport, DiagnosticsConfig, DiagnosticsFinding, DiagnosticsReport,
+    DiagnosticsSeverity, analyze_capture_diagnostics,
 };
 pub use error::EspError;
 pub use fleet::{
