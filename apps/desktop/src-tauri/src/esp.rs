@@ -372,13 +372,15 @@ impl EspManager {
         if job.kind != KIND {
             return;
         }
+        let step_op = job.steps.first().map(String::as_str);
         let mut state = lock(&self.shared.state);
         let mut touched = false;
         if let Some(status_entry) = state
             .ops_by_device
             .values_mut()
-            .find(|op| op.job == job.id.0)
+            .find(|op| op.job == job.id.0 || step_op == Some(op.op.as_str()))
         {
+            status_entry.job = job.id.0;
             apply_job_status(
                 &job.status,
                 &mut status_entry.status,
@@ -387,7 +389,12 @@ impl EspManager {
             );
             touched = true;
         }
-        if let Some(fleet) = state.last_fleet.as_mut().filter(|f| f.job == job.id.0) {
+        if let Some(fleet) = state
+            .last_fleet
+            .as_mut()
+            .filter(|f| f.job == job.id.0 || step_op == Some(f.op.as_str()))
+        {
+            fleet.job = job.id.0;
             apply_job_status(
                 &job.status,
                 &mut fleet.status,
@@ -1154,7 +1161,7 @@ async fn submit_esp_op(
     let port_str = port.path.display().to_string();
     let kind_label = spec.kind_label();
 
-    let op_id = {
+    let (op_id, previous) = {
         let mut state = lock(&shared.state);
         state.next_op += 1;
         let op_id = format!("op:{}", state.next_op);
@@ -1162,30 +1169,52 @@ async fn submit_esp_op(
         state
             .ports_by_device
             .insert(device_id.clone(), port_str.clone());
-        op_id
+        // Pre-insert BEFORE `jobs().submit()` so a fast `run_step` / `Event::Job` can never race
+        // with initialization or have its recorded payload overwritten.
+        let prev = state.ops_by_device.insert(
+            device_id.clone(),
+            EspOpStatus {
+                op: op_id.clone(),
+                kind: kind_label,
+                job: 0,
+                status: "queued",
+                board: None,
+                flash: None,
+                recover: None,
+                error: None,
+                needs_manual_boot: false,
+                retryable: false,
+                updated_ms: now_ms(),
+            },
+        );
+        (op_id, prev)
     };
 
     let claim = DeviceClaim::writes([key]).quiet().at(port_str.clone());
     match core.jobs().submit(KIND, claim, vec![op_id.clone()]).await {
         Ok(job_id) => {
+            let current = core
+                .jobs()
+                .list()
+                .into_iter()
+                .find(|record| record.id == job_id);
             {
                 let mut state = lock(&shared.state);
-                state.ops_by_device.insert(
-                    device_id.clone(),
-                    EspOpStatus {
-                        op: op_id.clone(),
-                        kind: kind_label,
-                        job: job_id.0,
-                        status: "queued",
-                        board: None,
-                        flash: None,
-                        recover: None,
-                        error: None,
-                        needs_manual_boot: false,
-                        retryable: false,
-                        updated_ms: now_ms(),
-                    },
-                );
+                if let Some(entry) = state
+                    .ops_by_device
+                    .get_mut(&device_id)
+                    .filter(|e| e.op == op_id)
+                {
+                    entry.job = job_id.0;
+                    if let Some(record) = &current {
+                        apply_job_status(
+                            &record.status,
+                            &mut entry.status,
+                            &mut entry.error,
+                            &mut entry.updated_ms,
+                        );
+                    }
+                }
             }
             shared.mark_dirty(None);
             core.log().breadcrumb(&format!(
@@ -1205,7 +1234,22 @@ async fn submit_esp_op(
             Ok(resp)
         }
         Err(err) => {
-            lock(&shared.state).pending.remove(&op_id);
+            let mut state = lock(&shared.state);
+            state.pending.remove(&op_id);
+            if state
+                .ops_by_device
+                .get(&device_id)
+                .is_some_and(|e| e.op == op_id)
+            {
+                match previous {
+                    Some(prev) => {
+                        state.ops_by_device.insert(device_id, prev);
+                    }
+                    None => {
+                        state.ops_by_device.remove(&device_id);
+                    }
+                }
+            }
             Err(CallError(err.to_string()))
         }
     }
@@ -1443,7 +1487,7 @@ async fn start_fleet_flash(core: &Core, arguments: Value) -> CallResult {
     }
 
     let shared = &core.esp().shared;
-    let op_id = {
+    let (op_id, previous_fleet) = {
         let mut state = lock(&shared.state);
         state.next_op += 1;
         let op_id = format!("op:{}", state.next_op);
@@ -1456,25 +1500,41 @@ async fn start_fleet_flash(core: &Core, arguments: Value) -> CallResult {
                 opts,
             },
         );
-        op_id
+        let prev = state.last_fleet.replace(EspFleetStatus {
+            op: op_id.clone(),
+            job: 0,
+            status: "queued",
+            devices: device_ids.clone(),
+            report: None,
+            error: None,
+            needs_manual_boot: false,
+            retryable: false,
+            updated_ms: now_ms(),
+        });
+        (op_id, prev)
     };
 
     let claim = DeviceClaim::writes(keys).quiet();
     match core.jobs().submit(KIND, claim, vec![op_id.clone()]).await {
         Ok(job_id) => {
+            let current = core
+                .jobs()
+                .list()
+                .into_iter()
+                .find(|record| record.id == job_id);
             {
                 let mut state = lock(&shared.state);
-                state.last_fleet = Some(EspFleetStatus {
-                    op: op_id.clone(),
-                    job: job_id.0,
-                    status: "queued",
-                    devices: device_ids.clone(),
-                    report: None,
-                    error: None,
-                    needs_manual_boot: false,
-                    retryable: false,
-                    updated_ms: now_ms(),
-                });
+                if let Some(fleet) = state.last_fleet.as_mut().filter(|f| f.op == op_id) {
+                    fleet.job = job_id.0;
+                    if let Some(record) = &current {
+                        apply_job_status(
+                            &record.status,
+                            &mut fleet.status,
+                            &mut fleet.error,
+                            &mut fleet.updated_ms,
+                        );
+                    }
+                }
             }
             shared.mark_dirty(None);
             core.log().breadcrumb(&format!(
@@ -1490,7 +1550,11 @@ async fn start_fleet_flash(core: &Core, arguments: Value) -> CallResult {
             }))
         }
         Err(err) => {
-            lock(&shared.state).pending.remove(&op_id);
+            let mut state = lock(&shared.state);
+            state.pending.remove(&op_id);
+            if state.last_fleet.as_ref().is_some_and(|f| f.op == op_id) {
+                state.last_fleet = previous_fleet;
+            }
             Err(CallError(err.to_string()))
         }
     }
