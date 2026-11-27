@@ -219,13 +219,16 @@ fn parse_line(line: &str) -> ParsedLine {
         is_bench: is_bench_line(line),
         ..ParsedLine::default()
     };
+    let mut prev_num: Option<f64> = None;
     for raw_tok in line.split_ascii_whitespace() {
         let tok =
             raw_tok.trim_matches(|c: char| matches!(c, ',' | ';' | '|' | '(' | ')' | '[' | ']'));
         if tok.is_empty() {
+            prev_num = None;
             continue;
         }
         if let Some((k, v)) = tok.split_once('=') {
+            prev_num = None;
             match k.to_ascii_lowercase().as_str() {
                 "fps" => {
                     if let Ok(fps) = v.parse::<f64>()
@@ -275,12 +278,25 @@ fn parse_line(line: &str) -> ParsedLine {
             }
         } else {
             let lower = tok.to_ascii_lowercase();
-            if let Some(num) = lower.strip_suffix("fps")
+            if lower == "fps" {
+                if let Some(fps) = prev_num {
+                    out.fps = Some(fps);
+                }
+                prev_num = None;
+            } else if let Some(num) = lower.strip_suffix("fps")
                 && let Ok(fps) = num.parse::<f64>()
                 && fps.is_finite()
                 && fps >= 0.0
             {
                 out.fps = Some(fps);
+                prev_num = None;
+            } else if let Ok(n) = tok.parse::<f64>()
+                && n.is_finite()
+                && n >= 0.0
+            {
+                prev_num = Some(n);
+            } else {
+                prev_num = None;
             }
         }
     }
@@ -350,6 +366,27 @@ fn percentile(values: &mut [f64], pct: f64) -> Option<f64> {
 
 fn max_val(values: &[f64]) -> Option<f64> {
     values.iter().copied().reduce(f64::max).map(round2)
+}
+
+fn enforce_monotonic_percentiles(
+    p50: Option<f64>,
+    p90: Option<f64>,
+    p99: Option<f64>,
+    max: Option<f64>,
+) -> (Option<f64>, Option<f64>, Option<f64>, Option<f64>) {
+    let p90 = match (p90, p50) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, _) => a,
+    };
+    let p99 = match (p99, p90.or(p50)) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, _) => a,
+    };
+    let max = match (max, p99.or(p90).or(p50)) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, _) => a,
+    };
+    (p50, p90, p99, max)
 }
 
 /// Builds a cross-board [`BenchTableReport`] from a `fleet-capture` directory.
@@ -439,12 +476,12 @@ pub fn build_bench_table(capture_dir: &Path) -> Result<BenchTableReport, EspErro
             .copied()
             .map(round2);
         let avg_ms = mean(&primary.avg).or_else(|| mean(&fallback.avg));
-        let p50_ms =
-            percentile(&mut primary.p50, 0.50).or_else(|| percentile(&mut fallback.p50, 0.50));
-        let p90_ms =
-            percentile(&mut primary.p90, 0.90).or_else(|| percentile(&mut fallback.p90, 0.90));
-        let p99_ms = max_val(&primary.p99).or_else(|| max_val(&fallback.p99));
-        let max_ms = max_val(&primary.max).or_else(|| max_val(&fallback.max));
+        let (p50_ms, p90_ms, p99_ms, max_ms) = enforce_monotonic_percentiles(
+            percentile(&mut primary.p50, 0.50).or_else(|| percentile(&mut fallback.p50, 0.50)),
+            percentile(&mut primary.p90, 0.90).or_else(|| percentile(&mut fallback.p90, 0.90)),
+            max_val(&primary.p99).or_else(|| max_val(&fallback.p99)),
+            max_val(&primary.max).or_else(|| max_val(&fallback.max)),
+        );
         let tags_latest = primary.tags_latest.or(fallback.tags_latest);
         let tags_max = match (primary.tags_max, fallback.tags_max) {
             (Some(a), Some(b)) => Some(a.max(b)),
@@ -735,6 +772,37 @@ mod tests {
 
         let json_str = render_bench_table(&report, BenchTableFormat::Json).unwrap();
         assert!(!json_str.contains("\"min"));
+    }
+
+    #[test]
+    fn parses_space_separated_fps_and_enforces_monotonic_percentiles() {
+        let dir = write_fixture(&[
+            (
+                "CC:68:C7:15:57:30",
+                None,
+                "/dev/ttyACM4",
+                &[
+                    "LIVE f=13980 44.4 FPS AVG=22.3ms P50=17.4ms P90=41.6ms P99=41.6ms MAX=41.6ms heap=56924B tags=2",
+                    "LIVE f=14040 45.2 FPS AVG=22.1ms P50=17.4ms P90=34.8ms P99=41.6ms MAX=41.6ms heap=56924B tags=2",
+                ],
+            ),
+            (
+                "9C:CC:01:D7:D8:B4",
+                None,
+                "/dev/ttyACM5",
+                &[
+                    "heartbeat: f=8400 fps=24.8 avg=37.7ms p50=30ms p90=59ms p99=59ms max=58.5ms tags=2 heap=56940B",
+                ],
+            ),
+        ]);
+        let report = build_bench_table(dir.path()).unwrap();
+        assert_eq!(report.rows[0].fps_avg, Some(44.8));
+        assert_eq!(report.rows[0].fps_latest, Some(45.2));
+        // Bucketed p99=59ms vs exact max=58.5ms -> monotonic MAX >= P99 >= P90 >= P50!
+        assert_eq!(report.rows[1].p50_ms, Some(30.0));
+        assert_eq!(report.rows[1].p90_ms, Some(59.0));
+        assert_eq!(report.rows[1].p99_ms, Some(59.0));
+        assert_eq!(report.rows[1].max_ms, Some(59.0));
     }
 
     #[test]

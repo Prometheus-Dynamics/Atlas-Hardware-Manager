@@ -171,13 +171,16 @@ impl LineMetrics {
 
 fn parse_telemetry_line(line: &str) -> LineMetrics {
     let mut m = LineMetrics::default();
+    let mut prev_num: Option<f64> = None;
     for raw_tok in line.split_ascii_whitespace() {
         let tok =
             raw_tok.trim_matches(|c: char| matches!(c, ',' | ';' | '|' | '(' | ')' | '[' | ']'));
         if tok.is_empty() {
+            prev_num = None;
             continue;
         }
         if let Some((k, v)) = tok.split_once('=') {
+            prev_num = None;
             let key = k.to_ascii_lowercase();
             match key.as_str() {
                 "fps" => {
@@ -218,12 +221,25 @@ fn parse_telemetry_line(line: &str) -> LineMetrics {
             }
         } else {
             let lower = tok.to_ascii_lowercase();
-            if let Some(num) = lower.strip_suffix("fps")
+            if lower == "fps" {
+                if let Some(fps) = prev_num {
+                    m.fps = Some(fps);
+                }
+                prev_num = None;
+            } else if let Some(num) = lower.strip_suffix("fps")
                 && let Ok(fps) = num.parse::<f64>()
                 && fps.is_finite()
                 && fps >= 0.0
             {
                 m.fps = Some(fps);
+                prev_num = None;
+            } else if let Ok(n) = tok.parse::<f64>()
+                && n.is_finite()
+                && n >= 0.0
+            {
+                prev_num = Some(n);
+            } else {
+                prev_num = None;
             }
         }
     }
@@ -296,15 +312,29 @@ pub fn summarize_telemetry_lines<'a>(
         return None;
     }
 
+    let p50_ms = percentile(&mut p50, 0.50);
+    let p90_ms = match (percentile(&mut p90, 0.90), p50_ms) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, _) => a,
+    };
+    let p99_ms = match (max_val(&p99), p90_ms.or(p50_ms)) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, _) => a,
+    };
+    let max_ms = match (max_val(&max), p99_ms.or(p90_ms).or(p50_ms)) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, _) => a,
+    };
+
     Some(SoakTelemetrySummary {
         samples,
         fps_latest: fps.last().copied().map(round2),
         fps_avg: mean(&fps),
         avg_ms: mean(&avg),
-        p50_ms: percentile(&mut p50, 0.50),
-        p90_ms: percentile(&mut p90, 0.90),
-        p99_ms: max_val(&p99),
-        max_ms: max_val(&max),
+        p50_ms,
+        p90_ms,
+        p99_ms,
+        max_ms,
     })
 }
 
@@ -727,5 +757,16 @@ mod tests {
 
         // Plain non-telemetry lines omit `telemetry` entirely.
         assert!(summarize_telemetry_lines(["boot complete", "ready"]).is_none());
+
+        // Space-separated `<N> FPS` and monotonic MAX >= P99 >= P90 >= P50.
+        let t2 = summarize_telemetry_lines([
+            "LIVE f=14040 45.2 FPS AVG=22.1ms P50=30ms P90=59ms P99=59ms MAX=58.5ms",
+        ])
+        .unwrap();
+        assert_eq!(t2.fps_avg, Some(45.2));
+        assert_eq!(t2.p50_ms, Some(30.0));
+        assert_eq!(t2.p90_ms, Some(59.0));
+        assert_eq!(t2.p99_ms, Some(59.0));
+        assert_eq!(t2.max_ms, Some(59.0));
     }
 }

@@ -424,14 +424,17 @@ pub fn analyze_capture_diagnostics(
 
             let mut line_underrun = false;
             let mut line_drop = false;
+            let mut prev_num: Option<f64> = None;
 
             for raw_tok in rec.line.split_ascii_whitespace() {
                 let tok = raw_tok
                     .trim_matches(|c: char| matches!(c, ',' | ';' | '|' | '(' | ')' | '[' | ']'));
                 if tok.is_empty() {
+                    prev_num = None;
                     continue;
                 }
                 if let Some((k, v)) = tok.split_once('=') {
+                    prev_num = None;
                     match k.to_ascii_lowercase().as_str() {
                         "fps" => {
                             if let Ok(fps) = v.parse::<f64>()
@@ -483,7 +486,7 @@ pub fn analyze_capture_diagnostics(
                                 line_drop = true;
                             }
                         }
-                        "die" | "die_c" | "temp" | "temp_c" => {
+                        "die" | "die_c" | "temp" | "temp_c" | "soc" => {
                             if let Some(temp) = parse_temp_c(v, false)
                                 && peak_die_c.is_none_or(|cur| temp > cur)
                             {
@@ -509,12 +512,25 @@ pub fn analyze_capture_diagnostics(
                     }
                 } else {
                     let lower = tok.to_ascii_lowercase();
-                    if let Some(num) = lower.strip_suffix("fps")
+                    if lower == "fps" {
+                        if let Some(fps) = prev_num {
+                            fps_vals.push(fps);
+                        }
+                        prev_num = None;
+                    } else if let Some(num) = lower.strip_suffix("fps")
                         && let Ok(fps) = num.parse::<f64>()
                         && fps.is_finite()
                         && fps >= 0.0
                     {
                         fps_vals.push(fps);
+                        prev_num = None;
+                    } else if let Ok(n) = tok.parse::<f64>()
+                        && n.is_finite()
+                        && n >= 0.0
+                    {
+                        prev_num = Some(n);
+                    } else {
+                        prev_num = None;
                     }
                 }
             }
@@ -632,9 +648,18 @@ pub fn analyze_capture_diagnostics(
         let fps_avg = mean(&fps_vals);
         let avg_ms = mean(&avg_vals);
         let p50_ms = percentile(&mut p50_vals, 0.50);
-        let p90_ms = percentile(&mut p90_vals, 0.90);
-        let p99_ms = max_val(&p99_vals);
-        let max_ms = max_val(&max_vals);
+        let p90_ms = match (percentile(&mut p90_vals, 0.90), p50_ms) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, _) => a,
+        };
+        let p99_ms = match (max_val(&p99_vals), p90_ms.or(p50_ms)) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, _) => a,
+        };
+        let max_ms = match (max_val(&max_vals), p99_ms.or(p90_ms).or(p50_ms)) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, _) => a,
+        };
 
         if let Some(cap) = config.max_p99_ms {
             if let Some(p99) = p99_ms
