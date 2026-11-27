@@ -21,6 +21,7 @@ pub mod manifest;
 pub mod port;
 pub mod proof;
 pub mod proof_diff;
+pub mod proof_ops;
 pub mod runner;
 pub mod soak;
 pub mod watch;
@@ -68,6 +69,11 @@ pub use proof::{
 pub use proof_diff::{
     FloatDelta, IntDelta, PROOF_DIFF_FORMAT, PROOF_DIFF_VERSION, ProofDiffConfig, ProofDiffFormat,
     ProofDiffReport, ProofDiffRow, diff_proof_bundles, render_proof_diff,
+};
+pub use proof_ops::{
+    GAIA_HARDWARE_PROOF_FORMAT, GAIA_HARDWARE_PROOF_VERSION, GaiaHardwareProof,
+    GaiaHardwareProofDevice, PROOF_LIST_FORMAT, PROOF_LIST_VERSION, ProofBundleListEntry,
+    ProofBundleListReport, export_gaia_hardware_proof, list_proof_bundles,
 };
 pub use runner::{
     BoardInfo, CommandOutput, EspflashRunner, FlashOptions, FlashOutcome, RecoverOutcome,
