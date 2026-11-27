@@ -713,3 +713,108 @@ async fn esp_capture_writes_reattached_jsonl_and_flash_refuses_corrupt_esp_merge
     assert_eq!(rc_bad, 1);
     assert!(runner.calls().is_empty());
 }
+
+#[tokio::test]
+async fn esp_fleet_health_and_fleet_capture_work_concurrently_without_touching_unapproved_ports() {
+    use std::collections::BTreeMap;
+    use std::io::{Cursor, Read};
+
+    use atlas_espressif::{CaptureOpener, FLEET_CAPTURE_SUMMARY_FILE, FleetCaptureSummary};
+
+    #[derive(Debug)]
+    struct MapOpener(BTreeMap<PathBuf, Vec<u8>>);
+    impl CaptureOpener for MapOpener {
+        fn open(&self, port: &SerialPortInfo, _baud: u32) -> Result<Box<dyn Read>, EspError> {
+            Ok(Box::new(Cursor::new(
+                self.0.get(&port.path).cloned().unwrap_or_default(),
+            )))
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let tty_a = dir.path().join("ttyACM2");
+    let tty_b = dir.path().join("ttyACM3");
+    std::fs::write(&tty_a, b"").unwrap();
+    std::fs::write(&tty_b, b"").unwrap();
+
+    let ports = Arc::new(FakePorts(vec![
+        SerialPortInfo {
+            path: tty_a.clone(),
+            vid: ESPRESSIF_VID,
+            pid: 0x1001,
+            serial: Some("AA:BB:CC:00:00:01".into()),
+            product: Some("USB JTAG/serial debug unit".into()),
+            usb_port: Some("1-1".into()),
+        },
+        SerialPortInfo {
+            path: tty_b.clone(),
+            vid: ESPRESSIF_VID,
+            pid: 0x1001,
+            serial: Some("AA:BB:CC:00:00:02".into()),
+            product: Some("USB JTAG/serial debug unit".into()),
+            usb_port: Some("1-2".into()),
+        },
+        SerialPortInfo {
+            path: PathBuf::from("/dev/ttyACM9"),
+            vid: 0x1a86,
+            pid: 0x55d2,
+            serial: Some("CONSOLE".into()),
+            product: Some("USB Dual_Serial".into()),
+            usb_port: Some("1-9".into()),
+        },
+    ]));
+    let runner = Arc::new(FakeRunner::new(vec![Ok(CommandOutput {
+        status_code: Some(0),
+        stdout: "espflash 4.7.0".into(),
+        stderr: String::new(),
+    })]));
+    let opener = Arc::new(MapOpener(BTreeMap::from([
+        (tty_a, b"line a1\nline a2\n".to_vec()),
+        (tty_b, b"line b1\n".to_vec()),
+    ])));
+
+    let mut env = Env::new(None);
+    env.esp_ports = Some(ports);
+    env.esp_runner = Some(runner);
+    env.esp_opener = Some(opener);
+
+    // 1. Passive fleet-health reports both 303a boards (never 1a86:55d2) + espflash 4.7.0.
+    let mut health_out = Vec::new();
+    let rc_h = execute(&words("esp fleet-health --json"), &env, &mut health_out).await;
+    assert_eq!(rc_h, 0);
+    let h_doc: Value = serde_json::from_slice(&health_out).unwrap();
+    assert_eq!(h_doc["ok"], true);
+    assert_eq!(h_doc["health"]["device_count"], 2);
+    assert_eq!(h_doc["health"]["espflash_ok"], true);
+
+    // 2. Concurrent fleet-capture writes 2 per-serial JSONL files + fleet-capture-summary.json.
+    let out_dir = dir.path().join("cap");
+    let mut cap_out = Vec::new();
+    let rc_c = execute(
+        &[
+            "esp".into(),
+            "fleet-capture".into(),
+            "--out-dir".into(),
+            out_dir.display().to_string(),
+            "--timeout".into(),
+            "5".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut cap_out,
+    )
+    .await;
+    assert_eq!(rc_c, 0);
+    let c_doc: Value = serde_json::from_slice(&cap_out).unwrap();
+    assert_eq!(c_doc["ok"], true);
+    assert_eq!(c_doc["summary"]["total_lines"], 3);
+
+    let summary: FleetCaptureSummary = serde_json::from_str(
+        &std::fs::read_to_string(out_dir.join(FLEET_CAPTURE_SUMMARY_FILE)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(summary.boards.len(), 2);
+    assert_eq!(summary.total_lines, 3);
+    assert!(out_dir.join("aa-bb-cc-00-00-01.jsonl").is_file());
+    assert!(out_dir.join("aa-bb-cc-00-00-02.jsonl").is_file());
+}

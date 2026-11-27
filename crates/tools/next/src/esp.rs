@@ -11,9 +11,9 @@ use atlas_espressif::{
     CaptureConfig, CaptureOpener, DEFAULT_BAUD, DefaultCaptureOpener, EspError, EspflashRunner,
     FlashOptions, FleetMatchStatus, PortSelector, PortSource, ResetAfter, ResetBefore,
     SerialImageBinding, SerialPortInfo, SubprocessRunner, SysfsPortSource, UsbFilter, WatchConfig,
-    capture_serial, discover_ports, execute_fleet_flash, flash_bin, load_bindings_file,
-    load_manifest, parse_flash_offset_hex, plan_fleet_flash, probe_board, recover_board,
-    select_port, verify_image_entry, verify_manifest, watch_port,
+    capture_serial, check_fleet_health, discover_ports, execute_fleet_flash, flash_bin,
+    fleet_capture, load_bindings_file, load_manifest, parse_flash_offset_hex, plan_fleet_flash,
+    probe_board, recover_board, select_port, verify_image_entry, verify_manifest, watch_port,
 };
 use serde_json::json;
 
@@ -29,6 +29,8 @@ pub enum EspVerb {
     FleetFlash,
     Watch,
     Capture,
+    FleetCapture,
+    FleetHealth,
     Recover,
 }
 
@@ -37,7 +39,7 @@ pub enum EspVerb {
 pub struct EspArgs {
     pub verb: EspVerb,
     pub port: Option<PathBuf>,
-    pub serial: Option<String>,
+    pub serials: Vec<String>,
     pub allow_usb: Vec<String>,
     pub bindings_file: Option<PathBuf>,
     pub bind: Vec<String>,
@@ -54,6 +56,7 @@ pub struct EspArgs {
     pub timeout_s: Option<u64>,
     pub watch_secs: Option<u64>,
     pub out_file: Option<PathBuf>,
+    pub out_dir: Option<PathBuf>,
     pub reattach: bool,
     pub dry_run: bool,
     pub json: bool,
@@ -119,17 +122,22 @@ async fn run_inner<W: Write>(
         EspVerb::Recover => run_flash_or_recover(args, ports, runner, &filter, true, out),
         EspVerb::Watch => run_watch(args, ports, &filter, env, out).await,
         EspVerb::Capture => run_capture(args, ports, &filter, env, out).await,
+        EspVerb::FleetCapture => run_fleet_capture(args, ports, &filter, &bindings, env, out).await,
+        EspVerb::FleetHealth => run_fleet_health(args, ports, runner, &filter, &bindings, out),
     }
 }
 
 fn selector_from(args: &EspArgs) -> Result<PortSelector, EspError> {
-    match (&args.port, &args.serial) {
-        (Some(_), Some(_)) => Err(EspError::InvalidArg(
+    match (&args.port, args.serials.as_slice()) {
+        (Some(_), [_, ..]) => Err(EspError::InvalidArg(
             "pass either --port or --serial, not both".into(),
         )),
-        (Some(path), None) => Ok(PortSelector::Path(path.clone())),
-        (None, Some(serial)) => Ok(PortSelector::Serial(serial.clone())),
-        (None, None) => Ok(PortSelector::Auto),
+        (Some(path), []) => Ok(PortSelector::Path(path.clone())),
+        (None, [only]) => Ok(PortSelector::Serial(only.clone())),
+        (None, []) => Ok(PortSelector::Auto),
+        (None, _) => Err(EspError::InvalidArg(
+            "only one --serial is allowed for this subcommand".into(),
+        )),
     }
 }
 
@@ -789,6 +797,144 @@ async fn run_capture<W: Write>(
         }
     }
     Ok(0)
+}
+
+async fn run_fleet_capture<W: Write>(
+    args: &EspArgs,
+    ports: &dyn PortSource,
+    filter: &UsbFilter,
+    bindings: &[SerialImageBinding],
+    env: &Env,
+    out: &mut W,
+) -> Result<i32, EspError> {
+    let out_dir = args
+        .out_dir
+        .as_deref()
+        .ok_or_else(|| EspError::InvalidArg("esp fleet-capture requires --out-dir <dir>".into()))?;
+    let default_opener: Arc<dyn CaptureOpener> = Arc::new(DefaultCaptureOpener);
+    let opener = env.esp_opener.as_deref().unwrap_or(default_opener.as_ref());
+    let config = CaptureConfig {
+        baud: args.baud.unwrap_or(DEFAULT_BAUD),
+        max_lines: args.lines.map(|n| n as u64),
+        timeout: args.timeout_s.map(Duration::from_secs),
+        reattach: args.reattach,
+        ..CaptureConfig::default()
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let cancel_task = env.stop.as_ref().map(|notify| {
+        let notify = Arc::clone(notify);
+        let flag = Arc::clone(&stop);
+        tokio::spawn(async move {
+            notify.notified().await;
+            flag.store(true, Ordering::Relaxed);
+        })
+    });
+
+    let summary_res = fleet_capture(
+        ports,
+        opener,
+        filter,
+        &args.serials,
+        bindings,
+        out_dir,
+        &config,
+        &stop,
+    );
+    if let Some(handle) = cancel_task {
+        handle.abort();
+    }
+
+    let summary = summary_res?;
+    if args.json {
+        let doc = json!({
+            "ok": summary.ok,
+            "action": "fleet-capture",
+            "summary": summary,
+        });
+        let _ = writeln!(out, "{doc}");
+    } else {
+        let _ = writeln!(
+            out,
+            "fleet-capture: {} board(s), {} total line(s), {} reconnect(s) -> {}",
+            summary.boards.len(),
+            summary.total_lines,
+            summary.total_reconnects,
+            summary.out_dir.display()
+        );
+        for b in &summary.boards {
+            let _ = writeln!(
+                out,
+                "  {}\t{}\t{}\t{} lines\t{} reconnects\t{}ms\t{}",
+                if b.ok { "ok" } else { "FAIL" },
+                b.port,
+                b.serial,
+                b.lines,
+                b.reconnects,
+                b.duration_ms,
+                b.path
+            );
+        }
+    }
+    Ok(if summary.ok { 0 } else { 1 })
+}
+
+fn run_fleet_health<W: Write>(
+    args: &EspArgs,
+    ports: &dyn PortSource,
+    runner: &dyn EspflashRunner,
+    filter: &UsbFilter,
+    bindings: &[SerialImageBinding],
+    out: &mut W,
+) -> Result<i32, EspError> {
+    let report = check_fleet_health(ports, runner, filter, bindings)?;
+    let healthy = report.espflash_ok && report.all_accessible && report.missing_bindings.is_empty();
+    if args.json {
+        let doc = json!({
+            "ok": healthy,
+            "action": "fleet-health",
+            "health": report,
+        });
+        let _ = writeln!(out, "{doc}");
+        return Ok(if healthy { 0 } else { 1 });
+    }
+    let _ = writeln!(
+        out,
+        "espflash: {} ({})",
+        if report.espflash_ok { "ok" } else { "MISSING" },
+        report
+            .espflash_version
+            .as_deref()
+            .or(report.espflash_error.as_deref())
+            .unwrap_or("-")
+    );
+    if report.boards.is_empty() {
+        let _ = writeln!(out, "devices:  none found");
+    } else {
+        for b in &report.boards {
+            let perms = format!(
+                "{}{}",
+                if b.readable { "r" } else { "-" },
+                if b.writable { "w" } else { "-" }
+            );
+            let _ = writeln!(
+                out,
+                "  {}\t{}\t{}\tperms:{}\tbound:{}\t{}",
+                b.port.display(),
+                b.usb_id,
+                b.serial.as_deref().unwrap_or("-"),
+                perms,
+                b.bound_image.as_deref().unwrap_or("-"),
+                b.status
+            );
+        }
+    }
+    if !report.missing_bindings.is_empty() {
+        let _ = writeln!(out, "missing bindings:");
+        for m in &report.missing_bindings {
+            let _ = writeln!(out, "  {} -> {}", m.serial, m.image);
+        }
+    }
+    Ok(if healthy { 0 } else { 1 })
 }
 
 fn write_error<W: Write>(err: &EspError, as_json: bool, out: &mut W) {

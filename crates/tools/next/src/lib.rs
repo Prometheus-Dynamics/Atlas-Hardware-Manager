@@ -101,6 +101,9 @@ pub const USAGE: &str = "usage: atlas-next slots <address> <command> [options]
   esp watch [--port <tty> | --serial <mac>] [--baud <n>] [--lines <n>] [--timeout <secs>] [--allow-usb <vid:pid:serial>]... [--json]
   esp capture [--port <tty> | --serial <mac>] [--out <file.jsonl>] [--baud <n>] [--lines <n>] [--timeout <secs>]
               [--reattach] [--allow-usb <vid:pid:serial>]... [--json]
+  esp fleet-capture --out-dir <dir> [--bindings <file.json>] [--serial <mac>]... [--baud <n>] [--lines <n>]
+                    [--timeout <secs>] [--reattach] [--allow-usb <vid:pid:serial>]... [--json]
+  esp fleet-health [--bindings <file.json>] [--bind <serial>=<image>]... [--allow-usb <vid:pid:serial>]... [--json]
   esp recover (--manifest <flash-manifest.json> [--image <name>] [--require-sha256sums] | --bin <file> --chip <chip> [--offset <hex>])
               [--port <tty> | --serial <mac>] [--baud <n>] [--before <mode>] [--after <mode>]
               [--allow-usb <vid:pid:serial>]... [--dry-run] [--json]
@@ -201,18 +204,21 @@ pub async fn execute<W: Write>(args: &[String], env: &Env, out: &mut W) -> i32 {
 /// cleanly (every other command keeps the default Ctrl-C).
 #[must_use]
 pub fn is_trial(args: &[String]) -> bool {
-    matches!(
-        args::parse(args),
+    match args::parse(args) {
         args::Parsed::UsbBoot(_)
-            | args::Parsed::Esp(esp::EspArgs {
-                verb: esp::EspVerb::Watch | esp::EspVerb::Capture | esp::EspVerb::FleetFlash,
-                ..
-            })
-            | args::Parsed::Run(args::Command {
-                verb: args::Verb::Trial(_),
-                ..
-            })
-    )
+        | args::Parsed::Run(args::Command {
+            verb: args::Verb::Trial(_),
+            ..
+        }) => true,
+        args::Parsed::Esp(esp_args) => matches!(
+            esp_args.verb,
+            esp::EspVerb::Watch
+                | esp::EspVerb::Capture
+                | esp::EspVerb::FleetCapture
+                | esp::EspVerb::FleetFlash
+        ),
+        _ => false,
+    }
 }
 
 /// An Orion address as Orion reads it. Nothing is added to the text: a bare `127.0.0.1:9200` is

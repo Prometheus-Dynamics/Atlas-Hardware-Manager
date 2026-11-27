@@ -57,7 +57,7 @@ pub enum Parsed {
     /// `usb-boot`: USB boot a board through an agent with a built image's boot files.
     UsbBoot(UsbBootOptions),
     /// `esp`: discover, inspect, flash, watch, or recover Espressif USB-serial boards.
-    Esp(crate::esp::EspArgs),
+    Esp(Box<crate::esp::EspArgs>),
     Help,
     Usage(String),
 }
@@ -498,10 +498,12 @@ fn parse_esp(args: &[String]) -> Parsed {
         Some("fleet-flash") => EspVerb::FleetFlash,
         Some("watch") => EspVerb::Watch,
         Some("capture") => EspVerb::Capture,
+        Some("fleet-capture") => EspVerb::FleetCapture,
+        Some("fleet-health") => EspVerb::FleetHealth,
         Some("recover") => EspVerb::Recover,
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture or recover"
+                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health or recover"
             ));
         }
     };
@@ -509,7 +511,7 @@ fn parse_esp(args: &[String]) -> Parsed {
     let mut parsed = EspArgs {
         verb: verb.clone(),
         port: None,
-        serial: None,
+        serials: Vec::new(),
         allow_usb: Vec::new(),
         bindings_file: None,
         bind: Vec::new(),
@@ -526,6 +528,7 @@ fn parse_esp(args: &[String]) -> Parsed {
         timeout_s: None,
         watch_secs: None,
         out_file: None,
+        out_dir: None,
         reattach: false,
         dry_run: false,
         json: false,
@@ -552,9 +555,16 @@ fn parse_esp(args: &[String]) -> Parsed {
                 None => return Parsed::Usage("--allow-usb needs <vid:pid:serial>".into()),
             },
             "--bindings" => {
-                if !matches!(verb, EspVerb::Verify | EspVerb::FleetFlash) {
+                if !matches!(
+                    verb,
+                    EspVerb::Verify
+                        | EspVerb::FleetFlash
+                        | EspVerb::FleetCapture
+                        | EspVerb::FleetHealth
+                ) {
                     return Parsed::Usage(
-                        "--bindings is only for esp verify and esp fleet-flash".into(),
+                        "--bindings is only for esp verify, fleet-flash, fleet-capture and fleet-health"
+                            .into(),
                     );
                 }
                 match rest.next() {
@@ -563,9 +573,12 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--bind" => {
-                if !matches!(verb, EspVerb::Verify | EspVerb::FleetFlash) {
+                if !matches!(
+                    verb,
+                    EspVerb::Verify | EspVerb::FleetFlash | EspVerb::FleetHealth
+                ) {
                     return Parsed::Usage(
-                        "--bind is only for esp verify and esp fleet-flash".into(),
+                        "--bind is only for esp verify, fleet-flash and fleet-health".into(),
                     );
                 }
                 match rest.next() {
@@ -586,9 +599,16 @@ fn parse_esp(args: &[String]) -> Parsed {
                 parsed.require_sha256sums = true;
             }
             "--port" => {
-                if matches!(verb, EspVerb::Ls | EspVerb::Verify | EspVerb::FleetFlash) {
+                if matches!(
+                    verb,
+                    EspVerb::Ls
+                        | EspVerb::Verify
+                        | EspVerb::FleetFlash
+                        | EspVerb::FleetCapture
+                        | EspVerb::FleetHealth
+                ) {
                     return Parsed::Usage(
-                        "--port is not used with esp ls, esp verify or esp fleet-flash".into(),
+                        "--port is not used with ls, verify, or fleet-* subcommands".into(),
                     );
                 }
                 match rest.next() {
@@ -597,13 +617,17 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--serial" => {
-                if matches!(verb, EspVerb::Ls | EspVerb::Verify | EspVerb::FleetFlash) {
+                if matches!(
+                    verb,
+                    EspVerb::Ls | EspVerb::Verify | EspVerb::FleetFlash | EspVerb::FleetHealth
+                ) {
                     return Parsed::Usage(
-                        "--serial is not used with esp ls, esp verify or esp fleet-flash".into(),
+                        "--serial is not used with esp ls, verify, fleet-flash or fleet-health"
+                            .into(),
                     );
                 }
                 match rest.next() {
-                    Some(s) => parsed.serial = Some(s.clone()),
+                    Some(s) => parsed.serials.push(s.clone()),
                     None => return Parsed::Usage("--serial needs a USB serial or MAC".into()),
                 }
             }
@@ -707,8 +731,13 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--lines" => {
-                if !matches!(verb, EspVerb::Watch | EspVerb::Capture) {
-                    return Parsed::Usage("--lines is only for esp watch and esp capture".into());
+                if !matches!(
+                    verb,
+                    EspVerb::Watch | EspVerb::Capture | EspVerb::FleetCapture
+                ) {
+                    return Parsed::Usage(
+                        "--lines is only for esp watch, capture and fleet-capture".into(),
+                    );
                 }
                 match rest.next().and_then(|v| v.parse::<usize>().ok()) {
                     Some(n) => parsed.lines = Some(n),
@@ -716,8 +745,13 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--timeout" => {
-                if !matches!(verb, EspVerb::Watch | EspVerb::Capture) {
-                    return Parsed::Usage("--timeout is only for esp watch and esp capture".into());
+                if !matches!(
+                    verb,
+                    EspVerb::Watch | EspVerb::Capture | EspVerb::FleetCapture
+                ) {
+                    return Parsed::Usage(
+                        "--timeout is only for esp watch, capture and fleet-capture".into(),
+                    );
                 }
                 match rest.next().and_then(|v| v.parse::<u64>().ok()) {
                     Some(n) if n > 0 => parsed.timeout_s = Some(n),
@@ -737,9 +771,20 @@ fn parse_esp(args: &[String]) -> Parsed {
                     None => return Parsed::Usage("--out needs a JSONL output file path".into()),
                 }
             }
+            "--out-dir" => {
+                if verb != EspVerb::FleetCapture {
+                    return Parsed::Usage("--out-dir is only for esp fleet-capture".into());
+                }
+                match rest.next() {
+                    Some(p) => parsed.out_dir = Some(PathBuf::from(p)),
+                    None => return Parsed::Usage("--out-dir needs a directory path".into()),
+                }
+            }
             "--reattach" => {
-                if verb != EspVerb::Capture {
-                    return Parsed::Usage("--reattach is only for esp capture".into());
+                if !matches!(verb, EspVerb::Capture | EspVerb::FleetCapture) {
+                    return Parsed::Usage(
+                        "--reattach is only for esp capture and esp fleet-capture".into(),
+                    );
                 }
                 parsed.reattach = true;
             }
@@ -765,7 +810,7 @@ fn parse_esp(args: &[String]) -> Parsed {
         }
     }
 
-    Parsed::Esp(parsed)
+    Parsed::Esp(Box::new(parsed))
 }
 
 #[cfg(test)]
