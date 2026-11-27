@@ -70,6 +70,20 @@ pub struct ProofArchiveVerification {
     pub summary: ProofBundleSummary,
 }
 
+/// Extraction result returned by [`extract_proof_archive`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProofArchiveExtraction {
+    pub archive_path: PathBuf,
+    pub out_dir: PathBuf,
+    pub verified: bool,
+    pub pass: bool,
+    pub extracted_count: usize,
+    pub archive_sha256: String,
+    pub has_report: bool,
+    pub has_gaia: bool,
+    pub summary: ProofBundleSummary,
+}
+
 fn validate_safe_file_path(path: &Path, label: &str, must_exist: bool) -> Result<(), EspError> {
     if path.as_os_str().is_empty() || path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(EspError::InvalidArg(format!(
@@ -302,6 +316,13 @@ pub fn archive_proof_bundle(
 /// nodes/path traversal/duplicates/unexpected entries, and checks every internal file's exact size
 /// and SHA-256 against the embedded `proof-summary.json`.
 pub fn verify_proof_archive(archive_path: &Path) -> Result<ProofArchiveVerification, EspError> {
+    let (verification, _) = parse_and_verify_archive(archive_path)?;
+    Ok(verification)
+}
+
+fn parse_and_verify_archive(
+    archive_path: &Path,
+) -> Result<(ProofArchiveVerification, BTreeMap<String, Vec<u8>>), EspError> {
     validate_safe_file_path(archive_path, "proof archive", true)?;
     let raw = std::fs::read(archive_path)
         .map_err(|err| EspError::Io(format!("reading {}: {err}", archive_path.display())))?;
@@ -517,7 +538,7 @@ pub fn verify_proof_archive(archive_path: &Path) -> Result<ProofArchiveVerificat
         }
     }
 
-    Ok(ProofArchiveVerification {
+    let verification = ProofArchiveVerification {
         archive_path: archive_path.to_path_buf(),
         verified: true,
         pass: summary.pass,
@@ -527,6 +548,100 @@ pub fn verify_proof_archive(archive_path: &Path) -> Result<ProofArchiveVerificat
         has_report: entries.contains_key(PROOF_REPORT_HTML_FILE),
         has_gaia: entries.contains_key(ARCHIVE_GAIA_PROOF_FILE),
         summary,
+    };
+    Ok((verification, entries))
+}
+
+fn validate_empty_extract_dir(out_dir: &Path) -> Result<(), EspError> {
+    if out_dir.as_os_str().is_empty()
+        || out_dir
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(EspError::InvalidArg(format!(
+            "refusing unsafe proof-extract out_dir {}",
+            out_dir.display()
+        )));
+    }
+    if let Some(parent) = out_dir.parent()
+        && !parent.as_os_str().is_empty()
+        && let Ok(meta) = std::fs::symlink_metadata(parent)
+        && meta.file_type().is_symlink()
+    {
+        return Err(EspError::InvalidArg(format!(
+            "refusing proof-extract out_dir {} under symlink parent {}",
+            out_dir.display(),
+            parent.display()
+        )));
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(out_dir) {
+        if meta.file_type().is_symlink() {
+            return Err(EspError::InvalidArg(format!(
+                "refusing symlink proof-extract out_dir {}",
+                out_dir.display()
+            )));
+        }
+        if !meta.file_type().is_dir() {
+            return Err(EspError::InvalidArg(format!(
+                "proof-extract out_dir {} exists and is not a directory",
+                out_dir.display()
+            )));
+        }
+        let mut iter = std::fs::read_dir(out_dir)
+            .map_err(|err| EspError::Io(format!("reading {}: {err}", out_dir.display())))?;
+        if iter.next().is_some() {
+            return Err(EspError::InvalidArg(format!(
+                "refusing proof-extract into non-empty directory {}",
+                out_dir.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Fail-closed verifies `archive_path` via [`verify_proof_archive`], refuses symlinked, traversal,
+/// or non-empty target collisions on `out_dir`, extracts every verified regular file cleanly, and
+/// confirms [`verify_proof_bundle`] passes on `out_dir` before returning.
+pub fn extract_proof_archive(
+    archive_path: &Path,
+    out_dir: &Path,
+) -> Result<ProofArchiveExtraction, EspError> {
+    validate_empty_extract_dir(out_dir)?;
+    let (verification, entries) = parse_and_verify_archive(archive_path)?;
+
+    std::fs::create_dir_all(out_dir)
+        .map_err(|err| EspError::Io(format!("creating {}: {err}", out_dir.display())))?;
+
+    for (rel, payload) in &entries {
+        validate_clean_archive_rel_path(rel)?;
+        let dest = out_dir.join(rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| EspError::Io(format!("creating {}: {err}", parent.display())))?;
+        }
+        if std::fs::symlink_metadata(&dest).is_ok() {
+            return Err(EspError::InvalidArg(format!(
+                "refusing proof-extract collision at {}",
+                dest.display()
+            )));
+        }
+        std::fs::write(&dest, payload)
+            .map_err(|err| EspError::Io(format!("writing {}: {err}", dest.display())))?;
+    }
+
+    // Confirm full extracted bundle passes verify_proof_bundle fail-closed!
+    let verified_dir = verify_proof_bundle(out_dir)?;
+
+    Ok(ProofArchiveExtraction {
+        archive_path: archive_path.to_path_buf(),
+        out_dir: out_dir.to_path_buf(),
+        verified: true,
+        pass: verified_dir.pass,
+        extracted_count: entries.len(),
+        archive_sha256: verification.sha256,
+        has_report: verification.has_report,
+        has_gaia: verification.has_gaia,
+        summary: verified_dir,
     })
 }
 
@@ -609,6 +724,21 @@ mod tests {
         assert!(verified.has_report && verified.has_gaia);
         assert_eq!(verified.sha256, rep_a.sha256);
         assert_eq!(verified.entry_count, rep_a.entry_count);
+
+        // Extract archive into fresh dir -> verify_proof_bundle passes and collisions are refused.
+        let extracted_dir = dir.path().join("extracted");
+        let ext = extract_proof_archive(&tar_a, &extracted_dir).unwrap();
+        assert!(ext.verified && ext.pass && ext.has_report && ext.has_gaia);
+        assert_eq!(ext.extracted_count, rep_a.entry_count);
+        assert_eq!(ext.archive_sha256, rep_a.sha256);
+        assert!(extracted_dir.join(PROOF_REPORT_HTML_FILE).is_file());
+        assert!(extracted_dir.join(ARCHIVE_GAIA_PROOF_FILE).is_file());
+        assert!(verify_proof_bundle(&extracted_dir).unwrap().pass);
+
+        // Re-extracting into the now non-empty dir must be refused fail-closed!
+        assert!(extract_proof_archive(&tar_a, &extracted_dir).is_err());
+        // Traversal out_dir must be refused fail-closed!
+        assert!(extract_proof_archive(&tar_a, &dir.path().join("../escape-dir")).is_err());
     }
 
     #[test]

@@ -75,8 +75,8 @@ pub use proof::{
     ProofBundleSummary, SOAK_GATE_FILE, build_proof_bundle, verify_proof_bundle,
 };
 pub use proof_archive::{
-    ARCHIVE_GAIA_PROOF_FILE, ProofArchiveConfig, ProofArchiveReport, ProofArchiveVerification,
-    archive_proof_bundle, verify_proof_archive,
+    ARCHIVE_GAIA_PROOF_FILE, ProofArchiveConfig, ProofArchiveExtraction, ProofArchiveReport,
+    ProofArchiveVerification, archive_proof_bundle, extract_proof_archive, verify_proof_archive,
 };
 pub use proof_diff::{
     FloatDelta, IntDelta, PROOF_DIFF_FORMAT, PROOF_DIFF_VERSION, ProofDiffConfig, ProofDiffFormat,
