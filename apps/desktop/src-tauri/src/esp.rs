@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -24,11 +24,12 @@ use async_trait::async_trait;
 use atlas_driver::DriverError;
 use atlas_espressif::{
     BoardInfo, CaptureConfig, CaptureOpener, CaptureRecord, DEFAULT_BAUD, DefaultCaptureOpener,
-    EspError, EspflashRunner, FlashOptions, FlashOutcome, FleetFlashReport, FleetMatchStatus,
-    FleetPlan, PortSelector, PortSource, RecoverOutcome, ResetAfter, ResetBefore,
-    SerialImageBinding, SerialPortInfo, SoakTelemetrySummary, SubprocessRunner, SysfsPortSource,
-    UsbFilter, capture_serial, check_fleet_health, discover_ports, execute_fleet_flash, flash_bin,
-    load_bindings_file, plan_fleet_flash, probe_board, recover_board, select_port,
+    EspError, EspflashRunner, FlashOptions, FlashOutcome, FleetCaptureSummary, FleetFlashReport,
+    FleetMatchStatus, FleetPlan, PortSelector, PortSource, RecoverOutcome, ResetAfter, ResetBefore,
+    SerialImageBinding, SerialPortInfo, SoakGateConfig, SoakGateReport, SoakTelemetrySummary,
+    SubprocessRunner, SysfsPortSource, UsbFilter, capture_serial, check_fleet_health,
+    default_fail_patterns, discover_ports, evaluate_soak_gate, execute_fleet_flash, flash_bin,
+    fleet_capture, load_bindings_file, plan_fleet_flash, probe_board, recover_board, select_port,
     summarize_telemetry_lines, verify_manifest,
 };
 use atlas_jobs::{DeviceClaim, Event, JobKind, JobRecord, JobStatus};
@@ -156,6 +157,14 @@ enum OpSpec {
         filter: UsbFilter,
         opts: FlashOptions,
     },
+    FleetCapture {
+        devices: Vec<String>,
+        serials: Vec<String>,
+        bindings: Vec<SerialImageBinding>,
+        filter: UsbFilter,
+        out_dir: PathBuf,
+        config: CaptureConfig,
+    },
 }
 
 impl OpSpec {
@@ -164,7 +173,9 @@ impl OpSpec {
             Self::Probe { device, .. }
             | Self::Flash { device, .. }
             | Self::Recover { device, .. } => vec![device.clone()],
-            Self::FleetFlash { devices, .. } => devices.clone(),
+            Self::FleetFlash { devices, .. } | Self::FleetCapture { devices, .. } => {
+                devices.clone()
+            }
         }
     }
 
@@ -174,8 +185,24 @@ impl OpSpec {
             Self::Flash { .. } => "flash",
             Self::Recover { .. } => "recover",
             Self::FleetFlash { .. } => "fleet-flash",
+            Self::FleetCapture { .. } => "fleet-capture",
         }
     }
+}
+
+/// Last known fleet-capture status, published inside topic [`TOPIC`].
+#[derive(Clone, Debug, Serialize)]
+pub struct EspCaptureStatus {
+    pub op: String,
+    pub job: u64,
+    pub status: &'static str,
+    pub devices: Vec<String>,
+    pub out_dir: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<FleetCaptureSummary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub updated_ms: u64,
 }
 
 /// Last known fleet-flash status, published inside topic [`TOPIC`].
@@ -282,6 +309,9 @@ struct State {
     pending: BTreeMap<String, OpSpec>,
     ops_by_device: BTreeMap<String, EspOpStatus>,
     last_fleet: Option<EspFleetStatus>,
+    last_capture: Option<EspCaptureStatus>,
+    last_soak_gate: Option<SoakGateReport>,
+    capture_stop: Option<Arc<AtomicBool>>,
     ports_by_device: BTreeMap<String, String>,
     watches: BTreeMap<String, WatchSlot>,
     dirty_watches: BTreeSet<String>,
@@ -365,6 +395,8 @@ impl EspManager {
         json!({
             "devices": devices,
             "fleet": state.last_fleet,
+            "capture": state.last_capture,
+            "soak_gate": state.last_soak_gate,
         })
     }
 
@@ -403,6 +435,20 @@ impl EspManager {
             );
             touched = true;
         }
+        if let Some(capture) = state
+            .last_capture
+            .as_mut()
+            .filter(|c| c.job == job.id.0 || step_op == Some(c.op.as_str()))
+        {
+            capture.job = job.id.0;
+            apply_job_status(
+                &job.status,
+                &mut capture.status,
+                &mut capture.error,
+                &mut capture.updated_ms,
+            );
+            touched = true;
+        }
         drop(state);
         if touched {
             self.shared.dirty.notify_one();
@@ -418,6 +464,9 @@ impl EspManager {
                 let state = lock(&self.0.state);
                 for slot in state.watches.values() {
                     slot.stop.store(true, Ordering::Relaxed);
+                }
+                if let Some(stop) = &state.capture_stop {
+                    stop.store(true, Ordering::Relaxed);
                 }
             }
         }
@@ -525,9 +574,10 @@ impl JobKind for EspOpKind {
             })?;
         let devices = spec.devices();
         let is_fleet = matches!(spec, OpSpec::FleetFlash { .. });
+        let is_capture = matches!(spec, OpSpec::FleetCapture { .. });
 
         // Pause every active serial watch across all claimed devices so serial FDs are completely
-        // closed before espflash opens any port under this DeviceClaim.
+        // closed before espflash or fleet_capture opens any port under this DeviceClaim.
         let mut paused_watches = Vec::new();
         for dev in &devices {
             if pause_watch_for_claim(&self.0, dev).await {
@@ -535,11 +585,22 @@ impl JobKind for EspOpKind {
             }
         }
 
+        let capture_stop = Arc::new(AtomicBool::new(false));
+        if is_capture {
+            lock(&self.0.state).capture_stop = Some(Arc::clone(&capture_stop));
+        }
+
         let shared = Arc::clone(&self.0);
         let run_spec = spec.clone();
-        let outcome = tokio::task::spawn_blocking(move || execute_op(&shared.backend, &run_spec))
-            .await
-            .map_err(|err| DriverError::Other(format!("Espressif task panicked: {err}")));
+        let stop_bg = Arc::clone(&capture_stop);
+        let outcome =
+            tokio::task::spawn_blocking(move || execute_op(&shared.backend, &run_spec, &stop_bg))
+                .await
+                .map_err(|err| DriverError::Other(format!("Espressif task panicked: {err}")));
+
+        if is_capture {
+            lock(&self.0.state).capture_stop = None;
+        }
 
         // Resume any watches that were paused for this claim before returning so callers
         // observing `done` / `failed` never race a follow-up `esp.watch.stop`.
@@ -576,6 +637,30 @@ impl JobKind for EspOpKind {
                     Ok(())
                 }
             }
+            Ok(Ok(OpResult::FleetCapture(summary))) => {
+                let err_summary = if summary.ok {
+                    None
+                } else {
+                    let failed = summary.boards.iter().filter(|b| !b.ok).count();
+                    Some(format!(
+                        "fleet-capture failed on {failed}/{} board(s)",
+                        summary.boards.len()
+                    ))
+                };
+                let mut state = lock(&self.0.state);
+                state.pending.remove(step);
+                if let Some(capture) = state.last_capture.as_mut() {
+                    capture.summary = Some(summary);
+                    capture.error = err_summary.clone();
+                    capture.updated_ms = now_ms();
+                }
+                drop(state);
+                if let Some(msg) = err_summary {
+                    Err(DriverError::Incompatible(msg))
+                } else {
+                    Ok(())
+                }
+            }
             Ok(Ok(op_result)) => {
                 let device_id = &devices[0];
                 let mut state = lock(&self.0.state);
@@ -589,7 +674,7 @@ impl JobKind for EspOpKind {
                         OpResult::Probe(info) => entry.board = Some(info),
                         OpResult::Flash(f) => entry.flash = Some(f),
                         OpResult::Recover(r) => entry.recover = Some(r),
-                        OpResult::FleetFlash(_) => {}
+                        OpResult::FleetFlash(_) | OpResult::FleetCapture(_) => {}
                     }
                 }
                 drop(state);
@@ -612,6 +697,11 @@ impl JobKind for EspOpKind {
                         fleet.retryable = retryable;
                         fleet.updated_ms = now_ms();
                     }
+                } else if is_capture {
+                    if let Some(capture) = state.last_capture.as_mut() {
+                        capture.error = Some(msg);
+                        capture.updated_ms = now_ms();
+                    }
                 } else if let Some(entry) = state.ops_by_device.get_mut(&devices[0]) {
                     entry.error = Some(msg);
                     entry.needs_manual_boot = needs_manual_boot;
@@ -629,6 +719,11 @@ impl JobKind for EspOpKind {
                         fleet.error = Some(drv_err.to_string());
                         fleet.updated_ms = now_ms();
                     }
+                } else if is_capture {
+                    if let Some(capture) = state.last_capture.as_mut() {
+                        capture.error = Some(drv_err.to_string());
+                        capture.updated_ms = now_ms();
+                    }
                 } else if let Some(entry) = state.ops_by_device.get_mut(&devices[0]) {
                     entry.error = Some(drv_err.to_string());
                     entry.updated_ms = now_ms();
@@ -645,9 +740,14 @@ enum OpResult {
     Flash(FlashOutcome),
     Recover(RecoverOutcome),
     FleetFlash(FleetFlashReport),
+    FleetCapture(FleetCaptureSummary),
 }
 
-fn execute_op(backend: &EspBackend, spec: &OpSpec) -> Result<OpResult, EspError> {
+fn execute_op(
+    backend: &EspBackend,
+    spec: &OpSpec,
+    stop: &AtomicBool,
+) -> Result<OpResult, EspError> {
     match spec {
         OpSpec::Probe {
             port, chip, opts, ..
@@ -727,6 +827,26 @@ fn execute_op(backend: &EspBackend, spec: &OpSpec) -> Result<OpResult, EspError>
             }
             let report = execute_fleet_flash(backend.runner.as_ref(), plan, opts)?;
             Ok(OpResult::FleetFlash(report))
+        }
+        OpSpec::FleetCapture {
+            serials,
+            bindings,
+            filter,
+            out_dir,
+            config,
+            ..
+        } => {
+            let summary = fleet_capture(
+                backend.ports.as_ref(),
+                backend.opener.as_ref(),
+                filter,
+                serials,
+                bindings,
+                out_dir,
+                config,
+                stop,
+            )?;
+            Ok(OpResult::FleetCapture(summary))
         }
     }
 }
@@ -958,6 +1078,8 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "esp.recover" => start_flash_or_recover(core, arguments, true).await,
         "esp.fleet_verify" => fleet_verify(core, arguments).await,
         "esp.fleet_flash" => start_fleet_flash(core, arguments).await,
+        "esp.fleet_capture" => start_fleet_capture(core, arguments).await,
+        "esp.soak_gate" => run_soak_gate(core, arguments).await,
         "esp.watch.start" => watch_start(core, arguments).await,
         "esp.watch.stop" => watch_stop(core, arguments).await,
         "esp.watch.tail" => watch_tail(core, arguments),
@@ -1558,4 +1680,274 @@ async fn start_fleet_flash(core: &Core, arguments: Value) -> CallResult {
             Err(CallError(err.to_string()))
         }
     }
+}
+
+/// Maximum allowed duration for one RPC-triggered `esp.fleet_capture` (24 hours).
+const MAX_FLEET_CAPTURE_SECS: u64 = 86_400;
+/// Default bounded capture duration when neither `timeout_secs` nor `lines` is specified.
+const DEFAULT_FLEET_CAPTURE_SECS: u64 = 15;
+
+fn validate_safe_capture_out_dir(path: &Path) -> Result<(), CallError> {
+    if path.as_os_str().is_empty() {
+        return Err(CallError("out_dir must not be empty".into()));
+    }
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(CallError(format!(
+            "refusing out_dir {} containing parent traversal (`..`)",
+            path.display()
+        )));
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(CallError(format!(
+                "refusing symlink out_dir {}",
+                path.display()
+            )));
+        }
+        if !meta.file_type().is_dir() {
+            return Err(CallError(format!(
+                "out_dir {} exists and is not a directory",
+                path.display()
+            )));
+        }
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && let Ok(meta) = std::fs::symlink_metadata(parent)
+        && meta.file_type().is_symlink()
+    {
+        return Err(CallError(format!(
+            "refusing out_dir {} under symlink parent {}",
+            path.display(),
+            parent.display()
+        )));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct FleetCaptureArgs {
+    #[serde(default)]
+    out_dir: Option<PathBuf>,
+    #[serde(default)]
+    serials: Vec<String>,
+    #[serde(default)]
+    bindings_file: Option<PathBuf>,
+    #[serde(default)]
+    baud: Option<u32>,
+    #[serde(default)]
+    lines: Option<u64>,
+    #[serde(default)]
+    timeout_secs: Option<u64>,
+    #[serde(default = "default_true")]
+    reattach: bool,
+}
+
+async fn start_fleet_capture(core: &Core, arguments: Value) -> CallResult {
+    let req: FleetCaptureArgs = args("esp.fleet_capture", arguments)?;
+    let out_dir = match req.out_dir {
+        Some(dir) => dir,
+        None => core
+            .dirs()
+            .map(|d| {
+                d.state
+                    .join("esp-captures")
+                    .join(format!("soak-{}", now_ms()))
+            })
+            .ok_or_else(|| CallError("esp.fleet_capture requires `out_dir`".into()))?,
+    };
+    validate_safe_capture_out_dir(&out_dir)?;
+
+    let timeout_secs = match (req.timeout_secs, req.lines) {
+        (Some(0), _) => {
+            return Err(CallError(
+                "esp.fleet_capture `timeout_secs` must be > 0".into(),
+            ));
+        }
+        (Some(s), _) if s > MAX_FLEET_CAPTURE_SECS => {
+            return Err(CallError(format!(
+                "esp.fleet_capture `timeout_secs` ({s}) exceeds cap {MAX_FLEET_CAPTURE_SECS}"
+            )));
+        }
+        (Some(s), _) => Some(s),
+        (None, Some(0)) => {
+            return Err(CallError("esp.fleet_capture `lines` must be > 0".into()));
+        }
+        (None, Some(_)) => Some(MAX_FLEET_CAPTURE_SECS),
+        (None, None) => Some(DEFAULT_FLEET_CAPTURE_SECS),
+    };
+
+    let shared = Arc::clone(&core.esp().shared);
+    let serials_bg = req.serials.clone();
+    let bindings_file = req.bindings_file.clone();
+    let (filter, bindings, keys, device_ids) = tokio::task::spawn_blocking(move || {
+        let mut filter = shared.backend.filter.clone();
+        let mut bindings = Vec::new();
+        if let Some(path) = bindings_file {
+            let loaded = load_bindings_file(&path).map_err(|err| CallError(err.to_string()))?;
+            for entry in loaded.allow_usb {
+                filter.allow_exact(entry);
+            }
+            bindings.extend(loaded.bindings);
+        }
+        let all_ports = discover_ports(shared.backend.ports.as_ref(), &filter)
+            .map_err(|err| CallError(err.to_string()))?;
+        let wanted: Vec<SerialPortInfo> = if serials_bg.is_empty() {
+            all_ports
+        } else {
+            let set: BTreeSet<String> = serials_bg
+                .iter()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .collect();
+            all_ports
+                .into_iter()
+                .filter(|p| {
+                    p.normalized_serial()
+                        .is_some_and(|s| set.contains(&s.to_ascii_lowercase()))
+                })
+                .collect()
+        };
+        if wanted.is_empty() {
+            return Err(CallError(
+                "no approved Espressif USB-serial ports found for esp.fleet_capture".into(),
+            ));
+        }
+        let mut keys = Vec::with_capacity(wanted.len());
+        let mut device_ids = Vec::with_capacity(wanted.len());
+        for port in &wanted {
+            let key = device_key_for_port(port)?;
+            device_ids.push(key.to_string());
+            keys.push(key);
+        }
+        Ok::<_, CallError>((filter, bindings, keys, device_ids))
+    })
+    .await
+    .map_err(|err| CallError(err.to_string()))??;
+
+    let config = CaptureConfig {
+        baud: req.baud.unwrap_or(DEFAULT_BAUD),
+        max_lines: req.lines,
+        timeout: timeout_secs.map(Duration::from_secs),
+        reattach: req.reattach,
+        poll_interval: Duration::from_millis(25),
+        ..CaptureConfig::default()
+    };
+
+    let shared = &core.esp().shared;
+    let (op_id, previous_capture) = {
+        let mut state = lock(&shared.state);
+        state.next_op += 1;
+        let op_id = format!("op:{}", state.next_op);
+        state.pending.insert(
+            op_id.clone(),
+            OpSpec::FleetCapture {
+                devices: device_ids.clone(),
+                serials: req.serials,
+                bindings,
+                filter,
+                out_dir: out_dir.clone(),
+                config,
+            },
+        );
+        let prev = state.last_capture.replace(EspCaptureStatus {
+            op: op_id.clone(),
+            job: 0,
+            status: "queued",
+            devices: device_ids.clone(),
+            out_dir: out_dir.clone(),
+            summary: None,
+            error: None,
+            updated_ms: now_ms(),
+        });
+        (op_id, prev)
+    };
+
+    let claim = DeviceClaim::writes(keys).quiet();
+    match core.jobs().submit(KIND, claim, vec![op_id.clone()]).await {
+        Ok(job_id) => {
+            let current = core
+                .jobs()
+                .list()
+                .into_iter()
+                .find(|record| record.id == job_id);
+            {
+                let mut state = lock(&shared.state);
+                if let Some(capture) = state.last_capture.as_mut().filter(|c| c.op == op_id) {
+                    capture.job = job_id.0;
+                    if let Some(record) = &current {
+                        apply_job_status(
+                            &record.status,
+                            &mut capture.status,
+                            &mut capture.error,
+                            &mut capture.updated_ms,
+                        );
+                    }
+                }
+            }
+            shared.mark_dirty(None);
+            core.log().breadcrumb(&format!(
+                "esp fleet-capture queued for {} board(s) -> {} (job {})",
+                device_ids.len(),
+                out_dir.display(),
+                job_id.0
+            ));
+            Ok(json!({
+                "job": job_id.0,
+                "op": op_id,
+                "devices": device_ids,
+                "out_dir": out_dir,
+            }))
+        }
+        Err(err) => {
+            let mut state = lock(&shared.state);
+            state.pending.remove(&op_id);
+            if state.last_capture.as_ref().is_some_and(|c| c.op == op_id) {
+                state.last_capture = previous_capture;
+            }
+            Err(CallError(err.to_string()))
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct SoakGateArgs {
+    capture_dir: PathBuf,
+    #[serde(default)]
+    min_duration_secs: Option<u64>,
+    #[serde(default)]
+    max_gap_ms: Option<u64>,
+    #[serde(default)]
+    fail_on_pattern: Vec<String>,
+}
+
+async fn run_soak_gate(core: &Core, arguments: Value) -> CallResult {
+    let req: SoakGateArgs = args("esp.soak_gate", arguments)?;
+    let mut fail_patterns = default_fail_patterns();
+    fail_patterns.extend(
+        req.fail_on_pattern
+            .into_iter()
+            .filter(|p| !p.trim().is_empty()),
+    );
+    let config = SoakGateConfig {
+        min_duration_secs: req.min_duration_secs,
+        max_gap_ms: req.max_gap_ms,
+        fail_patterns,
+        ..SoakGateConfig::default()
+    };
+    let capture_dir = req.capture_dir;
+    let report = tokio::task::spawn_blocking(move || evaluate_soak_gate(&capture_dir, &config))
+        .await
+        .map_err(|err| CallError(err.to_string()))?
+        .map_err(|err| CallError(err.to_string()))?;
+
+    {
+        let mut state = lock(&core.esp().shared.state);
+        state.last_soak_gate = Some(report.clone());
+    }
+    core.esp().shared.mark_dirty(None);
+
+    Ok(json!({
+        "ok": report.pass,
+        "report": report,
+    }))
 }

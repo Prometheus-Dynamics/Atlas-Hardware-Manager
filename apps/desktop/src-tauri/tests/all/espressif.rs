@@ -971,3 +971,247 @@ async fn esp_fleet_verify_and_fleet_flash_enforce_readiness_and_device_claim() {
         .unwrap();
     assert_eq!(active_watchers.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sim_mcu_full_rpc_flow_ports_health_probe_watch_fleet_capture_and_soak_gate() {
+    let dir = tempfile::tempdir().unwrap();
+    let tty_a = dir.path().join("ttyACM2");
+    let tty_b = dir.path().join("ttyACM3");
+    std::fs::write(&tty_a, b"").unwrap();
+    std::fs::write(&tty_b, b"").unwrap();
+
+    let ports_src = Arc::new(FakePorts(vec![
+        SerialPortInfo {
+            path: tty_a,
+            vid: ESPRESSIF_VID,
+            pid: 0x1001,
+            serial: Some("AA:BB:CC:00:00:01".into()),
+            product: Some("USB JTAG/serial debug unit".into()),
+            usb_port: Some("1-1".into()),
+        },
+        SerialPortInfo {
+            path: tty_b,
+            vid: ESPRESSIF_VID,
+            pid: 0x1001,
+            serial: Some("AA:BB:CC:00:00:02".into()),
+            product: Some("USB JTAG/serial debug unit".into()),
+            usb_port: Some("1-2".into()),
+        },
+        SerialPortInfo {
+            path: PathBuf::from("/dev/ttyACM9"),
+            vid: 0x1a86,
+            pid: 0x55d2,
+            serial: Some("CONSOLE01".into()),
+            product: Some("USB Dual_Serial".into()),
+            usb_port: Some("1-9".into()),
+        },
+    ]));
+
+    let active_watchers = Arc::new(AtomicUsize::new(0));
+    let watch_opens = Arc::new(AtomicUsize::new(0));
+    let runner_calls = Arc::new(Mutex::new(Vec::new()));
+    let runner = Arc::new(ClaimCheckingRunner {
+        active_watchers: Arc::clone(&active_watchers),
+        calls: Arc::clone(&runner_calls),
+    });
+    let opener = Arc::new(TrackedOpener {
+        active: Arc::clone(&active_watchers),
+        opens: Arc::clone(&watch_opens),
+        payload: concat!(
+            "dash: f=60 fps=50.0 min=3.0ms avg=20000us p50=15000us p90=30000us p99=32000us max=35000us underrun=false\n",
+            "dash: f=120 fps=52.0 min=2.5ms avg=19000us p50=14000us p90=29000us p99=33000us max=34000us underrun=false\n",
+        )
+        .as_bytes()
+        .to_vec(),
+    });
+    let (filter, _) = espressif_filter_from("");
+
+    let mut parts = Parts::default();
+    parts.registry.register(Arc::new(EspressifDriver::new(
+        ports_src.clone(),
+        runner.clone(),
+        filter.clone(),
+    )));
+    parts.links.push(Link {
+        id: LinkId::new(USB_SERIAL_LINK),
+        kind: LinkKind::UsbSerial,
+        label: "USB serial".into(),
+    });
+    parts.esp = Some(EspBackend {
+        ports: ports_src,
+        runner,
+        opener,
+        filter,
+    });
+
+    let core = Core::open_with_parts(
+        Options {
+            scan: ScanConfig {
+                tick: Duration::from_millis(10),
+                interval: Duration::from_millis(40),
+                ..ScanConfig::default()
+            },
+            ..Options::new(Some(Dirs::under(dir.path())), Mode::Sim)
+        },
+        parts,
+    )
+    .await;
+
+    let dev_a = "espressif:aa:bb:cc:00:00:01";
+    let (manifest_path, bindings_path) = write_two_board_fleet_manifest(&dir.path().join("rel"));
+
+    // 1. esp.ports & esp.health
+    let ports_out = call(&core, "esp.ports", json!({})).await.unwrap();
+    assert_eq!(ports_out["ports"].as_array().unwrap().len(), 2);
+    let health_out = call(&core, "esp.health", json!({})).await.unwrap();
+    assert_eq!(health_out["espflash_ok"], true);
+    assert_eq!(health_out["device_count"], 2);
+
+    // 2. esp.watch.start + esp.watch.tail (live FPS & AVG/P50/P90/P99/MAX, strictly no min)
+    call(&core, "esp.watch.start", json!({ "device": dev_a }))
+        .await
+        .unwrap();
+    wait_for_topic(&core, &esp::watch_topic(dev_a), |v| {
+        v["lines"].as_array().is_some_and(|a| a.len() >= 2)
+    })
+    .await;
+    let tail = call(&core, "esp.watch.tail", json!({ "device": dev_a }))
+        .await
+        .unwrap();
+    assert_eq!(tail["telemetry"]["fps_avg"], 51.0);
+    assert_eq!(tail["telemetry"]["avg_ms"], 19.5);
+    assert_eq!(tail["telemetry"]["max_ms"], 35.0);
+    assert!(tail["telemetry"].get("min_ms").is_none());
+
+    // 3. esp.probe under DeviceClaim (pauses watch -> probes -> resumes watch)
+    let probe = call(&core, "esp.probe", json!({ "device": dev_a }))
+        .await
+        .unwrap();
+    let probe_job = probe["job"].as_u64().unwrap();
+    let esp_probe = wait_for_topic(&core, esp::TOPIC, |v| {
+        v["devices"][dev_a]["last_op"]["job"] == probe_job
+            && v["devices"][dev_a]["last_op"]["status"] == "done"
+    })
+    .await;
+    assert_eq!(
+        esp_probe["devices"][dev_a]["last_op"]["board"]["chip"],
+        "esp32c3"
+    );
+
+    // 4. esp.fleet_verify & esp.fleet_flash under multi-device DeviceClaim
+    let fv = call(
+        &core,
+        "esp.fleet_verify",
+        json!({
+            "manifest": manifest_path,
+            "bindings_file": bindings_path,
+            "require_sha256sums": true,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(fv["ready"], true);
+
+    let ff = call(
+        &core,
+        "esp.fleet_flash",
+        json!({
+            "manifest": manifest_path,
+            "bindings_file": bindings_path,
+            "require_sha256sums": true,
+        }),
+    )
+    .await
+    .unwrap();
+    let ff_job = ff["job"].as_u64().unwrap();
+    let esp_ff = wait_for_topic(&core, esp::TOPIC, |v| {
+        v["fleet"]["job"] == ff_job && v["fleet"]["status"] == "done"
+    })
+    .await;
+    assert_eq!(esp_ff["fleet"]["report"]["succeeded"], 2);
+
+    // 5. esp.fleet_capture refuses parent traversal fail-closed, then captures both boards under
+    //    DeviceClaim (pausing active watch on dev_a and resuming afterward).
+    assert!(
+        call(
+            &core,
+            "esp.fleet_capture",
+            json!({ "out_dir": "../escape", "lines": 2 }),
+        )
+        .await
+        .is_err()
+    );
+    let cap_dir = dir.path().join("soak-capture");
+    let opens_before_cap = watch_opens.load(Ordering::SeqCst);
+    let fc = call(
+        &core,
+        "esp.fleet_capture",
+        json!({
+            "out_dir": cap_dir,
+            "lines": 2,
+            "timeout_secs": 5,
+            "reattach": false,
+        }),
+    )
+    .await
+    .unwrap();
+    let fc_job = fc["job"].as_u64().unwrap();
+    let esp_fc = wait_for_topic(&core, esp::TOPIC, |v| {
+        v["capture"]["job"] == fc_job && v["capture"]["status"] == "done"
+    })
+    .await;
+    assert_eq!(esp_fc["capture"]["summary"]["ok"], true);
+    assert_eq!(esp_fc["capture"]["summary"]["total_lines"], 4);
+
+    // Watch automatically resumed on dev_a after fleet_capture finished.
+    wait_for_topic(&core, &esp::watch_topic(dev_a), |v| {
+        v["status"] == "watching" && watch_opens.load(Ordering::SeqCst) > opens_before_cap
+    })
+    .await;
+
+    // 6. esp.soak_gate evaluates the captured directory -> PASS + FPS & AVG/P50/P90/P99/MAX
+    //    scorecard (strictly omitting min) and publishes it into topic `esp`.
+    let sg_ok = call(
+        &core,
+        "esp.soak_gate",
+        json!({
+            "capture_dir": cap_dir,
+            "min_duration_secs": 0,
+            "max_gap_ms": 5000,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(sg_ok["ok"], true);
+    assert_eq!(sg_ok["report"]["pass"], true);
+    assert_eq!(sg_ok["report"]["board_count"], 2);
+    let b0_tel = &sg_ok["report"]["boards"][0]["telemetry"];
+    assert_eq!(b0_tel["fps_avg"], 51.0);
+    assert_eq!(b0_tel["avg_ms"], 19.5);
+    assert_eq!(b0_tel["p99_ms"], 33.0);
+    assert_eq!(b0_tel["max_ms"], 35.0);
+    assert!(b0_tel.get("min_ms").is_none() && b0_tel.get("min").is_none());
+
+    let esp_sg = wait_for_topic(&core, esp::TOPIC, |v| v["soak_gate"]["pass"] == true).await;
+    assert_eq!(esp_sg["soak_gate"]["board_count"], 2);
+
+    // 7. esp.soak_gate fails closed when a custom fail pattern matches.
+    let sg_fail = call(
+        &core,
+        "esp.soak_gate",
+        json!({
+            "capture_dir": cap_dir,
+            "fail_on_pattern": ["f=120"],
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(sg_fail["ok"], false);
+    assert_eq!(sg_fail["report"]["pass"], false);
+
+    // 8. Stop watch cleanly.
+    call(&core, "esp.watch.stop", json!({ "device": dev_a }))
+        .await
+        .unwrap();
+    assert_eq!(active_watchers.load(Ordering::SeqCst), 0);
+}
