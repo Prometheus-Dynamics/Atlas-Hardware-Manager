@@ -56,6 +56,8 @@ pub enum Parsed {
     Cycle(CycleArgs),
     /// `usb-boot`: USB boot a board through an agent with a built image's boot files.
     UsbBoot(UsbBootOptions),
+    /// `esp`: discover, inspect, flash, watch, or recover Espressif USB-serial boards.
+    Esp(crate::esp::EspArgs),
     Help,
     Usage(String),
 }
@@ -114,9 +116,10 @@ pub fn parse(args: &[String]) -> Parsed {
         Some("hold") => return parse_seconds("hold", Verb::Hold, &args[1..]),
         Some("time") => return parse_seconds("time", Verb::Time, &args[1..]),
         Some("offers") => return parse_offers(&args[1..]),
+        Some("esp") => return parse_esp(&args[1..]),
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown command {other:?}; the commands are slots, enrol, identity, bench-key, cycle, usb-boot, hold, time and offers"
+                "unknown command {other:?}; the commands are slots, enrol, identity, bench-key, cycle, usb-boot, hold, time, offers and esp"
             ));
         }
     }
@@ -480,6 +483,174 @@ fn parse_bench_key(args: &[String]) -> Parsed {
         },
         _ => Parsed::Usage("bench-key needs one directory: bench-key <directory>".into()),
     }
+}
+
+/// Reads the operands of `esp <ls|info|flash|watch|recover> [options]`.
+fn parse_esp(args: &[String]) -> Parsed {
+    use crate::esp::{EspArgs, EspVerb};
+
+    let verb = match args.first().map(String::as_str) {
+        None | Some("-h" | "--help" | "help") => return Parsed::Help,
+        Some("ls") => EspVerb::Ls,
+        Some("info") => EspVerb::Info,
+        Some("flash") => EspVerb::Flash,
+        Some("watch") => EspVerb::Watch,
+        Some("recover") => EspVerb::Recover,
+        Some(other) => {
+            return Parsed::Usage(format!(
+                "unknown esp subcommand {other:?}; use ls, info, flash, watch or recover"
+            ));
+        }
+    };
+
+    let mut parsed = EspArgs {
+        verb: verb.clone(),
+        port: None,
+        serial: None,
+        allow_usb: Vec::new(),
+        manifest: None,
+        image: None,
+        bin: None,
+        chip: None,
+        offset: None,
+        baud: None,
+        before: None,
+        after: None,
+        lines: None,
+        dry_run: false,
+        json: false,
+    };
+
+    let mut rest = args[1..].iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "-h" | "--help" => return Parsed::Help,
+            "--json" => parsed.json = true,
+            "--dry-run" => {
+                if !matches!(verb, EspVerb::Flash | EspVerb::Recover) {
+                    return Parsed::Usage("--dry-run is only for esp flash and esp recover".into());
+                }
+                parsed.dry_run = true;
+            }
+            "--allow-usb" => match rest.next() {
+                Some(spec) => parsed.allow_usb.push(spec.clone()),
+                None => return Parsed::Usage("--allow-usb needs <vid:pid:serial>".into()),
+            },
+            "--port" => {
+                if verb == EspVerb::Ls {
+                    return Parsed::Usage("--port is not used with esp ls".into());
+                }
+                match rest.next() {
+                    Some(p) => parsed.port = Some(PathBuf::from(p)),
+                    None => return Parsed::Usage("--port needs a device path".into()),
+                }
+            }
+            "--serial" => {
+                if verb == EspVerb::Ls {
+                    return Parsed::Usage("--serial is not used with esp ls".into());
+                }
+                match rest.next() {
+                    Some(s) => parsed.serial = Some(s.clone()),
+                    None => return Parsed::Usage("--serial needs a USB serial or MAC".into()),
+                }
+            }
+            "--manifest" => {
+                if !matches!(verb, EspVerb::Flash | EspVerb::Recover) {
+                    return Parsed::Usage(
+                        "--manifest is only for esp flash and esp recover".into(),
+                    );
+                }
+                match rest.next() {
+                    Some(p) => parsed.manifest = Some(PathBuf::from(p)),
+                    None => {
+                        return Parsed::Usage("--manifest needs a flash-manifest.json path".into());
+                    }
+                }
+            }
+            "--image" => {
+                if !matches!(verb, EspVerb::Flash | EspVerb::Recover) {
+                    return Parsed::Usage("--image is only for esp flash and esp recover".into());
+                }
+                match rest.next() {
+                    Some(name) => parsed.image = Some(name.clone()),
+                    None => return Parsed::Usage("--image needs an image name".into()),
+                }
+            }
+            "--bin" => {
+                if !matches!(verb, EspVerb::Flash | EspVerb::Recover) {
+                    return Parsed::Usage("--bin is only for esp flash and esp recover".into());
+                }
+                match rest.next() {
+                    Some(p) => parsed.bin = Some(PathBuf::from(p)),
+                    None => return Parsed::Usage("--bin needs a binary file path".into()),
+                }
+            }
+            "--chip" => {
+                if !matches!(verb, EspVerb::Info | EspVerb::Flash | EspVerb::Recover) {
+                    return Parsed::Usage("--chip is only for esp info, flash and recover".into());
+                }
+                match rest.next() {
+                    Some(c) => parsed.chip = Some(c.clone()),
+                    None => return Parsed::Usage("--chip needs a chip name".into()),
+                }
+            }
+            "--offset" => {
+                if !matches!(verb, EspVerb::Flash | EspVerb::Recover) {
+                    return Parsed::Usage("--offset is only for esp flash and esp recover".into());
+                }
+                match rest.next() {
+                    Some(o) => parsed.offset = Some(o.clone()),
+                    None => return Parsed::Usage("--offset needs a hex address like 0x0".into()),
+                }
+            }
+            "--baud" => {
+                if verb == EspVerb::Ls {
+                    return Parsed::Usage("--baud is not used with esp ls".into());
+                }
+                match rest.next().and_then(|v| v.parse::<u32>().ok()) {
+                    Some(b) if b > 0 => parsed.baud = Some(b),
+                    _ => return Parsed::Usage("--baud needs a positive integer".into()),
+                }
+            }
+            "--before" => {
+                if !matches!(verb, EspVerb::Info | EspVerb::Flash | EspVerb::Recover) {
+                    return Parsed::Usage(
+                        "--before is only for esp info, flash and recover".into(),
+                    );
+                }
+                match rest.next() {
+                    Some(v) => parsed.before = Some(v.clone()),
+                    None => return Parsed::Usage("--before needs a reset mode".into()),
+                }
+            }
+            "--after" => {
+                if !matches!(verb, EspVerb::Info | EspVerb::Flash | EspVerb::Recover) {
+                    return Parsed::Usage("--after is only for esp info, flash and recover".into());
+                }
+                match rest.next() {
+                    Some(v) => parsed.after = Some(v.clone()),
+                    None => return Parsed::Usage("--after needs a reset mode".into()),
+                }
+            }
+            "--lines" => {
+                if verb != EspVerb::Watch {
+                    return Parsed::Usage("--lines is only for esp watch".into());
+                }
+                match rest.next().and_then(|v| v.parse::<usize>().ok()) {
+                    Some(n) => parsed.lines = Some(n),
+                    None => return Parsed::Usage("--lines needs a non-negative integer".into()),
+                }
+            }
+            flag if flag.starts_with("--") => {
+                return Parsed::Usage(format!("unknown option {flag}"));
+            }
+            other => {
+                return Parsed::Usage(format!("unexpected positional argument {other:?} for esp"));
+            }
+        }
+    }
+
+    Parsed::Esp(parsed)
 }
 
 #[cfg(test)]

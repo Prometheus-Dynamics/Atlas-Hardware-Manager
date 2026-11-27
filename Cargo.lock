@@ -629,6 +629,7 @@ dependencies = [
  "atlas-actions",
  "atlas-board-slots",
  "atlas-bundle",
+ "atlas-espressif",
  "atlas-files",
  "atlas-image",
  "atlas-jobs",

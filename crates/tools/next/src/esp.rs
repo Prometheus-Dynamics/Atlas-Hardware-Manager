@@ -1,0 +1,449 @@
+//! `atlas-next esp`: discover, inspect, flash (from a Gaia `gaia.flash-manifest` v1 or raw
+//! binary), watch serial logs, and recover Espressif USB-serial boards.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use atlas_espressif::{
+    DEFAULT_BAUD, EspError, EspflashRunner, FlashOptions, PortSelector, PortSource, ResetAfter,
+    ResetBefore, SerialPortInfo, SubprocessRunner, SysfsPortSource, UsbFilter, WatchConfig,
+    discover_ports, flash_bin, load_manifest, parse_flash_offset_hex, probe_board, recover_board,
+    select_port, verify_image_entry, watch_port,
+};
+use serde_json::json;
+
+use crate::Env;
+
+/// Subcommand of `atlas-next esp`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EspVerb {
+    Ls,
+    Info,
+    Flash,
+    Watch,
+    Recover,
+}
+
+/// Parsed options for `atlas-next esp <verb>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EspArgs {
+    pub verb: EspVerb,
+    pub port: Option<PathBuf>,
+    pub serial: Option<String>,
+    pub allow_usb: Vec<String>,
+    pub manifest: Option<PathBuf>,
+    pub image: Option<String>,
+    pub bin: Option<PathBuf>,
+    pub chip: Option<String>,
+    pub offset: Option<String>,
+    pub baud: Option<u32>,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub lines: Option<usize>,
+    pub dry_run: bool,
+    pub json: bool,
+}
+
+struct FlashInput {
+    path: PathBuf,
+    chip: String,
+    offset: u32,
+    offset_hex: String,
+    manifest_name: Option<String>,
+    image_format: Option<String>,
+    size_bytes: Option<u64>,
+    sha256: Option<String>,
+    crc32c: Option<String>,
+    manifest_baud: Option<u32>,
+}
+
+/// Executes an `atlas-next esp` subcommand and returns the process exit code.
+pub async fn run<W: Write>(args: &EspArgs, env: &Env, out: &mut W) -> i32 {
+    let default_ports: Arc<dyn PortSource> = Arc::new(SysfsPortSource::new());
+    let default_runner: Arc<dyn EspflashRunner> = Arc::new(SubprocessRunner::new());
+    let ports = env.esp_ports.as_deref().unwrap_or(default_ports.as_ref());
+    let runner = env.esp_runner.as_deref().unwrap_or(default_runner.as_ref());
+
+    match run_inner(args, ports, runner, env, out).await {
+        Ok(code) => code,
+        Err(err) => {
+            write_error(&err, args.json, out);
+            1
+        }
+    }
+}
+
+async fn run_inner<W: Write>(
+    args: &EspArgs,
+    ports: &dyn PortSource,
+    runner: &dyn EspflashRunner,
+    env: &Env,
+    out: &mut W,
+) -> Result<i32, EspError> {
+    let filter = UsbFilter::with_allow_specs(&args.allow_usb)?;
+    match args.verb {
+        EspVerb::Ls => run_ls(ports, &filter, args.json, out),
+        EspVerb::Info => run_info(args, ports, runner, &filter, out),
+        EspVerb::Flash => run_flash_or_recover(args, ports, runner, &filter, false, out),
+        EspVerb::Recover => run_flash_or_recover(args, ports, runner, &filter, true, out),
+        EspVerb::Watch => run_watch(args, ports, &filter, env, out).await,
+    }
+}
+
+fn selector_from(args: &EspArgs) -> Result<PortSelector, EspError> {
+    match (&args.port, &args.serial) {
+        (Some(_), Some(_)) => Err(EspError::InvalidArg(
+            "pass either --port or --serial, not both".into(),
+        )),
+        (Some(path), None) => Ok(PortSelector::Path(path.clone())),
+        (None, Some(serial)) => Ok(PortSelector::Serial(serial.clone())),
+        (None, None) => Ok(PortSelector::Auto),
+    }
+}
+
+fn flash_options_from(
+    args: &EspArgs,
+    fallback_baud: Option<u32>,
+) -> Result<FlashOptions, EspError> {
+    let before = match args.before.as_deref() {
+        Some(text) => ResetBefore::parse(text)?,
+        None => ResetBefore::DefaultReset,
+    };
+    let after = match args.after.as_deref() {
+        Some(text) => ResetAfter::parse(text)?,
+        None => ResetAfter::HardReset,
+    };
+    Ok(FlashOptions {
+        baud: args.baud.or(fallback_baud),
+        before,
+        after,
+    })
+}
+
+fn resolve_flash_input(args: &EspArgs) -> Result<FlashInput, EspError> {
+    match (&args.manifest, &args.bin) {
+        (Some(manifest_path), None) => {
+            if args.offset.is_some() {
+                return Err(EspError::InvalidArg(
+                    "--offset cannot be used with --manifest; the manifest owns flash_offset_hex"
+                        .into(),
+                ));
+            }
+            let manifest = load_manifest(manifest_path)?;
+            let entry = manifest.select_image(args.image.as_deref())?;
+            let root = manifest_path.parent().unwrap_or_else(|| Path::new("."));
+            let verified = verify_image_entry(root, entry, args.chip.as_deref())?;
+            let chip = verified
+                .chip
+                .clone()
+                .or_else(|| args.chip.clone())
+                .ok_or_else(|| {
+                    EspError::Manifest(format!(
+                        "image {:?} declares no chip; pass --chip <chip>",
+                        verified.name
+                    ))
+                })?;
+            Ok(FlashInput {
+                path: verified.path,
+                chip,
+                offset: verified.flash_offset,
+                offset_hex: verified.flash_offset_hex,
+                manifest_name: Some(verified.name),
+                image_format: Some(verified.image_format),
+                size_bytes: Some(verified.size_bytes),
+                sha256: Some(verified.sha256),
+                crc32c: Some(verified.crc32c),
+                manifest_baud: verified.baud,
+            })
+        }
+        (None, Some(bin_path)) => {
+            if args.image.is_some() {
+                return Err(EspError::InvalidArg(
+                    "--image is only valid with --manifest".into(),
+                ));
+            }
+            let chip = args.chip.clone().ok_or_else(|| {
+                EspError::InvalidArg("--bin requires --chip <chip> (for example esp32c5)".into())
+            })?;
+            let offset_hex = args.offset.clone().unwrap_or_else(|| "0x0".to_owned());
+            let offset = parse_flash_offset_hex(&offset_hex)?;
+            if !bin_path.is_file() {
+                return Err(EspError::Io(format!(
+                    "image file {} does not exist or is not a regular file",
+                    bin_path.display()
+                )));
+            }
+            Ok(FlashInput {
+                path: bin_path.clone(),
+                chip,
+                offset,
+                offset_hex,
+                manifest_name: None,
+                image_format: None,
+                size_bytes: std::fs::metadata(bin_path).ok().map(|m| m.len()),
+                sha256: None,
+                crc32c: None,
+                manifest_baud: None,
+            })
+        }
+        (Some(_), Some(_)) => Err(EspError::InvalidArg(
+            "pass either --manifest or --bin, not both".into(),
+        )),
+        (None, None) => Err(EspError::InvalidArg(
+            "pass either --manifest <flash-manifest.json> or --bin <file> --chip <chip>".into(),
+        )),
+    }
+}
+
+fn run_ls<W: Write>(
+    ports: &dyn PortSource,
+    filter: &UsbFilter,
+    as_json: bool,
+    out: &mut W,
+) -> Result<i32, EspError> {
+    let found = discover_ports(ports, filter)?;
+    if as_json {
+        let doc = json!({
+            "ok": true,
+            "count": found.len(),
+            "devices": found,
+        });
+        let _ = writeln!(out, "{doc}");
+        return Ok(0);
+    }
+    if found.is_empty() {
+        let _ = writeln!(out, "no allowed Espressif USB-serial devices found");
+        return Ok(0);
+    }
+    for port in &found {
+        let serial = port.serial.as_deref().unwrap_or("-");
+        let usb_port = port.usb_port.as_deref().unwrap_or("-");
+        let product = port.product.as_deref().unwrap_or("-");
+        let _ = writeln!(
+            out,
+            "{}\t{}\t{}\tusb:{}\t{}",
+            port.path.display(),
+            port.usb_id(),
+            serial,
+            usb_port,
+            product
+        );
+    }
+    Ok(0)
+}
+
+fn run_info<W: Write>(
+    args: &EspArgs,
+    ports: &dyn PortSource,
+    runner: &dyn EspflashRunner,
+    filter: &UsbFilter,
+    out: &mut W,
+) -> Result<i32, EspError> {
+    let port = select_port(ports, filter, &selector_from(args)?)?;
+    let opts = flash_options_from(args, None)?;
+    let info = probe_board(runner, &port, args.chip.as_deref(), &opts)?;
+    if args.json {
+        let doc = json!({
+            "ok": true,
+            "port": port,
+            "board_info": info,
+        });
+        let _ = writeln!(out, "{doc}");
+        return Ok(0);
+    }
+    let _ = writeln!(
+        out,
+        "port:       {} ({})",
+        port.path.display(),
+        port.usb_id()
+    );
+    let _ = writeln!(
+        out,
+        "chip:       {}{}",
+        info.chip,
+        info.revision
+            .as_deref()
+            .map(|r| format!(" (revision {r})"))
+            .unwrap_or_default()
+    );
+    if let Some(xtal) = &info.crystal_freq {
+        let _ = writeln!(out, "crystal:    {xtal}");
+    }
+    if let Some(flash) = &info.flash_size {
+        let _ = writeln!(out, "flash:      {flash}");
+    }
+    if let Some(mac) = &info.mac {
+        let _ = writeln!(out, "mac:        {mac}");
+    }
+    if let Some(features) = &info.features {
+        let _ = writeln!(out, "features:   {features}");
+    }
+    Ok(0)
+}
+
+fn run_flash_or_recover<W: Write>(
+    args: &EspArgs,
+    ports: &dyn PortSource,
+    runner: &dyn EspflashRunner,
+    filter: &UsbFilter,
+    recover: bool,
+    out: &mut W,
+) -> Result<i32, EspError> {
+    // Verify the image and manifest fail-closed BEFORE touching any serial port.
+    let input = resolve_flash_input(args)?;
+    let port = select_port(ports, filter, &selector_from(args)?)?;
+    let opts = flash_options_from(args, input.manifest_baud)?;
+    let action = if recover { "recover" } else { "flash" };
+
+    if args.dry_run {
+        let write_args = atlas_espressif::runner::build_write_bin_args(
+            &port,
+            &input.path,
+            &input.chip,
+            input.offset,
+            &opts,
+        )?;
+        if args.json {
+            let doc = json!({
+                "ok": true,
+                "dry_run": true,
+                "action": action,
+                "port": port,
+                "chip": input.chip,
+                "offset": input.offset_hex,
+                "image": input.path,
+                "manifest_image": input.manifest_name,
+                "image_format": input.image_format,
+                "size_bytes": input.size_bytes,
+                "sha256": input.sha256,
+                "crc32c": input.crc32c,
+                "espflash_args": write_args,
+            });
+            let _ = writeln!(out, "{doc}");
+        } else {
+            let _ = writeln!(
+                out,
+                "dry-run ({action}): verified {} (chip {}, offset {}, {} bytes) -> {} ({})",
+                input.path.display(),
+                input.chip,
+                input.offset_hex,
+                input.size_bytes.unwrap_or(0),
+                port.path.display(),
+                port.usb_id()
+            );
+            if recover {
+                let _ = writeln!(
+                    out,
+                    "step 1: espflash erase-flash --port {} --chip {} --after no-reset",
+                    port.path.display(),
+                    input.chip
+                );
+            }
+            let _ = writeln!(
+                out,
+                "step {}: espflash {}",
+                if recover { 2 } else { 1 },
+                write_args.join(" ")
+            );
+        }
+        return Ok(0);
+    }
+
+    if recover {
+        let outcome = recover_board(runner, &port, &input.path, &input.chip, input.offset, &opts)?;
+        if args.json {
+            let doc = json!({
+                "ok": true,
+                "action": "recover",
+                "port": port,
+                "outcome": outcome,
+            });
+            let _ = writeln!(out, "{doc}");
+        } else {
+            let _ = writeln!(
+                out,
+                "recovered {} (chip {}) at {} from {}",
+                outcome.port.display(),
+                outcome.chip,
+                outcome.offset_hex,
+                outcome.image.display()
+            );
+        }
+    } else {
+        let outcome = flash_bin(runner, &port, &input.path, &input.chip, input.offset, &opts)?;
+        if args.json {
+            let doc = json!({
+                "ok": true,
+                "action": "flash",
+                "port": port,
+                "outcome": outcome,
+            });
+            let _ = writeln!(out, "{doc}");
+        } else {
+            let _ = writeln!(
+                out,
+                "flashed {} (chip {}) at {} from {}",
+                outcome.port.display(),
+                outcome.chip,
+                outcome.offset_hex,
+                outcome.image.display()
+            );
+        }
+    }
+    Ok(0)
+}
+
+async fn run_watch<W: Write>(
+    args: &EspArgs,
+    ports: &dyn PortSource,
+    filter: &UsbFilter,
+    env: &Env,
+    out: &mut W,
+) -> Result<i32, EspError> {
+    let port: SerialPortInfo = select_port(ports, filter, &selector_from(args)?)?;
+    let config = WatchConfig {
+        baud: args.baud.unwrap_or(DEFAULT_BAUD),
+        max_lines: args.lines,
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let cancel_task = env.stop.as_ref().map(|notify| {
+        let notify = Arc::clone(notify);
+        let flag = Arc::clone(&stop);
+        tokio::spawn(async move {
+            notify.notified().await;
+            flag.store(true, Ordering::Relaxed);
+        })
+    });
+
+    let as_json = args.json;
+    let port_display = port.path.display().to_string();
+    let result = watch_port(&port, &config, &stop, |line| {
+        if as_json {
+            let _ = writeln!(out, "{}", json!({ "port": port_display, "line": line }));
+        } else {
+            let _ = writeln!(out, "{line}");
+        }
+        let _ = out.flush();
+    });
+    if let Some(handle) = cancel_task {
+        handle.abort();
+    }
+    result?;
+    Ok(0)
+}
+
+fn write_error<W: Write>(err: &EspError, as_json: bool, out: &mut W) {
+    if as_json {
+        let doc = json!({
+            "ok": false,
+            "error": err.to_string(),
+            "retryable": err.is_retryable(),
+            "needs_manual_boot": err.needs_manual_boot(),
+        });
+        let _ = writeln!(out, "{doc}");
+    } else {
+        let _ = writeln!(out, "atlas-next esp: {err}");
+    }
+}

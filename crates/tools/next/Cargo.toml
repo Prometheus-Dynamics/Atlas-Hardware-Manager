@@ -16,6 +16,8 @@ atlas-board-slots = { path = "../../drivers/board-slots" }
 atlas-bundle = { path = "../../core/bundle" }
 # usb-boot reads the slot and the boot partition out of the product's OS image.
 atlas-image = { path = "../../flash/image" }
+# esp discovers, probes, flashes, watches, and recovers Espressif USB-serial boards.
+atlas-espressif = { path = "../../flash/espressif" }
 atlas-files = { path = "../../board/files" }
 lemnos-slot-store = { workspace = true }
 atlas-release = { path = "../../core/release" }

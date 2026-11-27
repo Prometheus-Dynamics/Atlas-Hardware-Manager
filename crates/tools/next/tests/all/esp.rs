@@ -1,0 +1,280 @@
+//! Integration tests for `atlas-next esp ls|info|flash|watch|recover` using injected fakes.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use atlas_espressif::{
+    CommandOutput, ESPRESSIF_VID, EspError, EspflashRunner, FLASH_MANIFEST_FILE,
+    FLASH_MANIFEST_FORMAT, FLASH_MANIFEST_VERSION, FlashImageEntry, FlashManifest, PortSource,
+    SerialPortInfo, UsbMatch, crc32c,
+};
+use atlas_next::{Env, execute};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+#[derive(Debug)]
+struct FakePorts(Vec<SerialPortInfo>);
+
+impl PortSource for FakePorts {
+    fn list_usb_serial_ports(&self) -> Result<Vec<SerialPortInfo>, EspError> {
+        Ok(self.0.clone())
+    }
+}
+
+#[derive(Debug)]
+struct FakeRunner {
+    calls: Mutex<Vec<Vec<String>>>,
+    responses: Mutex<Vec<Result<CommandOutput, EspError>>>,
+}
+
+impl FakeRunner {
+    fn new(responses: Vec<Result<CommandOutput, EspError>>) -> Self {
+        Self {
+            calls: Mutex::new(Vec::new()),
+            responses: Mutex::new(responses),
+        }
+    }
+
+    fn calls(&self) -> Vec<Vec<String>> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl EspflashRunner for FakeRunner {
+    fn run(&self, args: &[String]) -> Result<CommandOutput, EspError> {
+        self.calls.lock().unwrap().push(args.to_vec());
+        self.responses.lock().unwrap().remove(0)
+    }
+}
+
+fn sample_ports() -> Arc<FakePorts> {
+    Arc::new(FakePorts(vec![
+        SerialPortInfo {
+            path: PathBuf::from("/dev/ttyACM2"),
+            vid: ESPRESSIF_VID,
+            pid: 0x1001,
+            serial: Some("CC:68:C7:15:57:30".into()),
+            product: Some("USB JTAG/serial debug unit".into()),
+            usb_port: Some("1-3.1".into()),
+        },
+        SerialPortInfo {
+            path: PathBuf::from("/dev/ttyACM9"),
+            vid: 0x1a86,
+            pid: 0x55d2,
+            serial: Some("BENCH0001".into()),
+            product: Some("USB Dual_Serial".into()),
+            usb_port: Some("1-3.2".into()),
+        },
+        SerialPortInfo {
+            path: PathBuf::from("/dev/ttyACM6"),
+            vid: 0x1a86,
+            pid: 0x55d3,
+            serial: Some("BRIDGE777".into()),
+            product: Some("USB Single Serial".into()),
+            usb_port: Some("1-3.3".into()),
+        },
+    ]))
+}
+
+fn make_manifest_tree(payload: &[u8], chip: &str) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let img_dir = dir.path().join("images");
+    std::fs::create_dir_all(&img_dir).unwrap();
+    std::fs::write(img_dir.join("app.bin"), payload).unwrap();
+
+    let sha: String = Sha256::digest(payload)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let manifest = FlashManifest {
+        format: FLASH_MANIFEST_FORMAT.into(),
+        version: FLASH_MANIFEST_VERSION,
+        product: "sample-fleet".into(),
+        image_count: 1,
+        images: vec![FlashImageEntry {
+            name: "sample-node".into(),
+            chip: Some(chip.into()),
+            target_triple: Some("riscv32imac-unknown-none-elf".into()),
+            image_format: "esp-merged".into(),
+            flash_offset_hex: "0x0".into(),
+            image_path: "images/app.bin".into(),
+            size_bytes: payload.len() as u64,
+            sha256: sha,
+            crc32c: format!("{:08x}", crc32c(payload)),
+            flash_size: Some("4mb".into()),
+            flash_mode: Some("dio".into()),
+            flash_freq: Some("40mhz".into()),
+            baud: Some(460_800),
+            usb_match: vec![UsbMatch {
+                vid: "0x303a".into(),
+                pid: "0x1001".into(),
+            }],
+        }],
+    };
+    let path = dir.path().join(FLASH_MANIFEST_FILE);
+    std::fs::write(&path, serde_json::to_string_pretty(&manifest).unwrap()).unwrap();
+    (dir, path)
+}
+
+fn words(s: &str) -> Vec<String> {
+    s.split_whitespace().map(str::to_owned).collect()
+}
+
+#[tokio::test]
+async fn esp_ls_lists_only_303a_by_default_and_honors_exact_allow_usb() {
+    let mut env = Env::new(None);
+    env.esp_ports = Some(sample_ports());
+
+    let mut out = Vec::new();
+    let code = execute(&words("esp ls --json"), &env, &mut out).await;
+    assert_eq!(code, 0);
+    let doc: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(doc["count"], 1);
+    assert_eq!(doc["devices"][0]["path"], "/dev/ttyACM2");
+
+    let mut out2 = Vec::new();
+    let code2 = execute(
+        &words("esp ls --allow-usb 1a86:55d3:BRIDGE777 --json"),
+        &env,
+        &mut out2,
+    )
+    .await;
+    assert_eq!(code2, 0);
+    let doc2: Value = serde_json::from_slice(&out2).unwrap();
+    assert_eq!(doc2["count"], 2);
+}
+
+#[tokio::test]
+async fn esp_info_refuses_unapproved_port_and_probes_allowed_port() {
+    let runner = Arc::new(FakeRunner::new(vec![Ok(CommandOutput {
+        status_code: Some(0),
+        stdout: "Chip type: esp32c5 (revision v1.2)\nCrystal frequency: 48 MHz\nFlash size: 4MB\nMAC address: cc:68:c7:15:57:30\n".into(),
+        stderr: String::new(),
+    })]));
+    let mut env = Env::new(None);
+    env.esp_ports = Some(sample_ports());
+    env.esp_runner = Some(runner.clone());
+
+    // Refuses 1a86:55d2 without ever invoking espflash.
+    let mut blocked = Vec::new();
+    let code = execute(
+        &words("esp info --port /dev/ttyACM9 --json"),
+        &env,
+        &mut blocked,
+    )
+    .await;
+    assert_eq!(code, 1);
+    assert!(runner.calls().is_empty());
+    let err_doc: Value = serde_json::from_slice(&blocked).unwrap();
+    assert_eq!(err_doc["ok"], false);
+
+    // Succeeds on 303a:1001.
+    let mut ok = Vec::new();
+    let code = execute(&words("esp info --json"), &env, &mut ok).await;
+    assert_eq!(code, 0);
+    let doc: Value = serde_json::from_slice(&ok).unwrap();
+    assert_eq!(doc["ok"], true);
+    assert_eq!(doc["board_info"]["chip"], "esp32c5");
+    assert_eq!(runner.calls().len(), 1);
+}
+
+#[tokio::test]
+async fn esp_flash_manifest_verifies_dry_run_and_executes_and_rejects_tamper() {
+    let (dir, manifest_path) = make_manifest_tree(b"verified-merged-image", "esp32c5");
+    let runner = Arc::new(FakeRunner::new(vec![Ok(CommandOutput {
+        status_code: Some(0),
+        stdout: "Flashing has completed!".into(),
+        stderr: String::new(),
+    })]));
+    let mut env = Env::new(None);
+    env.esp_ports = Some(sample_ports());
+    env.esp_runner = Some(runner.clone());
+
+    // Dry-run verifies the manifest and invokes zero espflash commands.
+    let mut dry = Vec::new();
+    let args = vec![
+        "esp".into(),
+        "flash".into(),
+        "--manifest".into(),
+        manifest_path.display().to_string(),
+        "--dry-run".into(),
+        "--json".into(),
+    ];
+    let code = execute(&args, &env, &mut dry).await;
+    assert_eq!(code, 0);
+    assert!(runner.calls().is_empty());
+    let dry_doc: Value = serde_json::from_slice(&dry).unwrap();
+    assert_eq!(dry_doc["dry_run"], true);
+    assert_eq!(dry_doc["chip"], "esp32c5");
+    assert_eq!(dry_doc["offset"], "0x0");
+
+    // Live flash (against fake runner) invokes espflash write-bin with manifest baud & offset.
+    let mut live = Vec::new();
+    let live_args = vec![
+        "esp".into(),
+        "flash".into(),
+        "--manifest".into(),
+        manifest_path.display().to_string(),
+        "--image".into(),
+        "sample-node".into(),
+        "--json".into(),
+    ];
+    let code = execute(&live_args, &env, &mut live).await;
+    assert_eq!(code, 0);
+    let calls = runner.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0][0], "write-bin");
+    assert!(calls[0].windows(2).any(|w| w == ["--baud", "460800"]));
+
+    // Tampering with the binary fails closed BEFORE touching espflash.
+    std::fs::write(dir.path().join("images/app.bin"), b"tampered-merged-image").unwrap();
+    let mut bad = Vec::new();
+    let code = execute(&live_args, &env, &mut bad).await;
+    assert_eq!(code, 1);
+    assert_eq!(runner.calls().len(), 1);
+}
+
+#[tokio::test]
+async fn esp_recover_runs_erase_then_write_and_surfaces_manual_boot_on_sync_fail() {
+    let (_dir, manifest_path) = make_manifest_tree(b"recovery-image", "esp32c5");
+    let runner = Arc::new(FakeRunner::new(vec![
+        Ok(CommandOutput {
+            status_code: Some(0),
+            stdout: "Erased".into(),
+            stderr: String::new(),
+        }),
+        Ok(CommandOutput {
+            status_code: Some(0),
+            stdout: "Flashed".into(),
+            stderr: String::new(),
+        }),
+        Ok(CommandOutput {
+            status_code: Some(1),
+            stdout: String::new(),
+            stderr: "Error: Failed to connect: timed out waiting for packet header".into(),
+        }),
+    ]));
+    let mut env = Env::new(None);
+    env.esp_ports = Some(sample_ports());
+    env.esp_runner = Some(runner.clone());
+
+    let args = vec![
+        "esp".into(),
+        "recover".into(),
+        "--manifest".into(),
+        manifest_path.display().to_string(),
+        "--json".into(),
+    ];
+    let mut ok = Vec::new();
+    assert_eq!(execute(&args, &env, &mut ok).await, 0);
+    assert_eq!(runner.calls().len(), 2);
+    assert_eq!(runner.calls()[0][0], "erase-flash");
+    assert_eq!(runner.calls()[1][0], "write-bin");
+
+    // Next attempt hits a simulated sync timeout -> JSON marks retryable + needs_manual_boot.
+    let mut sync_fail = Vec::new();
+    assert_eq!(execute(&args, &env, &mut sync_fail).await, 1);
+    let doc: Value = serde_json::from_slice(&sync_fail).unwrap();
+    assert_eq!(doc["retryable"], true);
+    assert_eq!(doc["needs_manual_boot"], true);
+}
