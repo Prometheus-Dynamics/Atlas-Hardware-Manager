@@ -437,6 +437,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-driver-espressif"
+version = "2026.1.0-dev"
+dependencies = [
+ "async-trait",
+ "atlas-driver",
+ "atlas-espressif",
+ "atlas-types",
+ "tokio",
+]
+
+[[package]]
 name = "atlas-driver-k230"
 version = "2026.1.0-dev"
 dependencies = [

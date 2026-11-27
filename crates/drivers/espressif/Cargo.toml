@@ -1,0 +1,19 @@
+[package]
+name = "atlas-driver-espressif"
+description = "The Espressif USB-serial driver: passively discovers allowed Espressif devices on USB-serial links, identifies them without resetting running firmware, and checks espflash readiness."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+async-trait = "0.1"
+atlas-driver = { path = "../../core/driver" }
+atlas-espressif = { path = "../../flash/espressif" }
+atlas-types = { path = "../../core/types" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[lints]
+workspace = true
