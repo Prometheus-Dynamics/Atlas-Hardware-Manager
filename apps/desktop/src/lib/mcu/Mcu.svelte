@@ -29,6 +29,7 @@
     type EspProofBundleSummary,
     type EspProofDiffReport,
     type EspProofDiffResult,
+    type EspProofHtmlReportResult,
     type EspProofListResult,
     type EspProofVerifyResult,
     type EspTopic,
@@ -66,6 +67,7 @@
   let proofVerifyResult = $state<EspProofVerifyResult | null>(null);
   let proofDiffResult = $state<EspProofDiffReport | null>(null);
   let gaiaExportResult = $state<EspGaiaExportResult | null>(null);
+  let htmlReportResult = $state<EspProofHtmlReportResult | null>(null);
 
   const espState = $derived(topic<EspTopic>("esp"));
   const invUsbSerial = $derived(inventory().devices.filter(isUsbSerialMcu));
@@ -383,6 +385,23 @@
       feedback = {
         tone: res.gaia_proof.pass ? "ok" : "warn",
         text: `Gaia proof exported (${count(res.gaia_proof.device_count, "device")}) → ${res.out_file}`,
+      };
+    }
+  }
+
+  async function runHtmlReport() {
+    if (!candidateBundle) return;
+    htmlReportResult = null;
+    const res = (await runCall(
+      "esp.proof_report",
+      { bundle_dir: candidateBundle },
+      "HTML proof report generated",
+    )) as EspProofHtmlReportResult | undefined;
+    if (res?.report) {
+      htmlReportResult = res;
+      feedback = {
+        tone: res.report.pass ? "ok" : "warn",
+        text: `HTML report ${res.report.pass ? "PASS" : "FAIL"} (${fmtHeap(res.report.size_bytes)}) → ${res.out_file}`,
       };
     }
   }
@@ -925,6 +944,14 @@
             >
               Export Gaia JSON
             </button>
+            <button
+              class="btn sm"
+              disabled={busy || !candidateBundle}
+              onclick={runHtmlReport}
+              data-esp-proof-html-btn
+            >
+              HTML Report
+            </button>
           </div>
         {/if}
         {#if gaiaExportResult}
@@ -933,6 +960,14 @@
             · {count(gaiaExportResult.gaia_proof.device_count, "device")}
             · {count(Object.keys(gaiaExportResult.gaia_proof.sha256_checksums).length, "checksum")}
             → <span class="mono">{gaiaExportResult.out_file}</span>
+          </div>
+        {/if}
+        {#if htmlReportResult}
+          <div class="note {htmlReportResult.report.pass ? '' : 'warn'}" data-esp-proof-html-status>
+            HTML report: <b>{htmlReportResult.report.pass ? "PASS" : "FAIL"}</b>
+            · {fmtHeap(htmlReportResult.report.size_bytes)}
+            · {count(htmlReportResult.report.file_count, "file")} verified
+            → <span class="mono">{htmlReportResult.out_file}</span>
           </div>
         {/if}
         {#if proofVerifyResult}

@@ -392,6 +392,24 @@ export type EspGaiaExportResult = {
   gaia_proof: EspGaiaHardwareProof;
 };
 
+export type EspProofHtmlReportMeta = {
+  bundle_dir: string;
+  out_file: string;
+  pass: boolean;
+  verified: boolean;
+  diagnostics_severity?: EspDiagnosticsSeverity;
+  board_count: number;
+  file_count: number;
+  size_bytes: number;
+  sha256: string;
+};
+
+export type EspProofHtmlReportResult = {
+  ok: boolean;
+  out_file: string;
+  report: EspProofHtmlReportMeta;
+};
+
 export type EspDiagnosticsSeverity = "ok" | "warn" | "fail";
 
 export type EspDiagnosticsFinding = {
