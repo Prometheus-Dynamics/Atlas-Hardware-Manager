@@ -11,18 +11,29 @@
 //!   tests run deterministically with fakes while production runs use pinned `espflash`.
 //! - [`watch`] reads plain UTF-8 serial log lines without toggling DTR/RTS reset lines.
 
+pub mod capture;
 pub mod error;
 pub mod fleet;
+pub mod image_check;
 pub mod manifest;
 pub mod port;
 pub mod runner;
 pub mod watch;
 
+pub use capture::{
+    CaptureConfig, CaptureOpener, CaptureRecord, CaptureReport, DEFAULT_REATTACH_CAP,
+    DEFAULT_REATTACH_POLL, DefaultCaptureOpener, capture_serial,
+};
 pub use error::EspError;
 pub use fleet::{
     BINDINGS_FORMAT, BINDINGS_VERSION, BindingsFile, FleetFlashEntryResult, FleetFlashReport,
     FleetMatchStatus, FleetPlan, FleetPlanEntry, LoadedBindings, SerialImageBinding,
     execute_fleet_flash, load_bindings_file, plan_fleet_flash,
+};
+pub use image_check::{
+    ESP_IMAGE_MAGIC, EspMergedSummary, MIN_MERGED_IMAGE_BYTES, PARTITION_TABLE_MAGIC,
+    PARTITION_TABLE_OFFSET, bootloader_offset_for_chip, chip_id_for_chip, synthetic_esp_merged,
+    validate_esp_app_file, validate_esp_merged_bytes, validate_esp_merged_file,
 };
 pub use manifest::{
     ALLOWED_IMAGE_FORMATS, FLASH_MANIFEST_FILE, FLASH_MANIFEST_FORMAT, FLASH_MANIFEST_VERSION,

@@ -448,6 +448,13 @@ pub fn verify_image_entry(
         )));
     }
 
+    // Defense-in-depth binary structure check before any bytes ever reach `espflash`.
+    if entry.image_format == "esp-merged" && offset == 0 {
+        crate::image_check::validate_esp_merged_file(&cur, entry.chip.as_deref())?;
+    } else if entry.image_format == "esp-app" {
+        crate::image_check::validate_esp_app_file(&cur)?;
+    }
+
     Ok(VerifiedImage {
         name: entry.name.clone(),
         chip: entry.chip.clone(),
@@ -713,8 +720,8 @@ mod tests {
 
     #[test]
     fn valid_manifest_verifies_end_to_end() {
-        let payload = b"merged-firmware-bytes-0123456789";
-        let (dir, manifest_path) = make_manifest_dir(payload, "esp32c5");
+        let payload = crate::image_check::synthetic_esp_merged("esp32c5", b"demo-c5");
+        let (dir, manifest_path) = make_manifest_dir(&payload, "esp32c5");
         let manifest = load_manifest(&manifest_path).unwrap();
         let entry = manifest.select_image(None).unwrap();
         let verified = verify_image_entry(dir.path(), entry, Some("esp32c5")).unwrap();

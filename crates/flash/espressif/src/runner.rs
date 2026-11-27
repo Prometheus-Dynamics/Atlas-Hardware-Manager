@@ -420,6 +420,9 @@ pub fn flash_bin(
         )));
     }
     let norm_chip = validate_chip_name(chip)?;
+    if offset == 0 {
+        crate::image_check::validate_esp_merged_file(image_path, Some(&norm_chip))?;
+    }
     let args = build_write_bin_args(port, image_path, &norm_chip, offset, opts)?;
     let out = runner.run(&args)?;
     if !out.success() {
@@ -452,6 +455,9 @@ pub fn recover_board(
         )));
     }
     let norm_chip = validate_chip_name(chip)?;
+    if offset == 0 {
+        crate::image_check::validate_esp_merged_file(image_path, Some(&norm_chip))?;
+    }
     let mut erase_args = vec![
         "erase-flash".to_owned(),
         "--port".to_owned(),
@@ -570,7 +576,11 @@ MAC address:       CC:68:C7:15:57:30
     #[test]
     fn recover_runs_erase_no_reset_then_write_bin() {
         let tmp = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(tmp.path(), b"fake-merged-image").unwrap();
+        std::fs::write(
+            tmp.path(),
+            crate::image_check::synthetic_esp_merged("esp32c5", b"fake-merged-image"),
+        )
+        .unwrap();
         let runner = FakeRunner::with_responses(vec![
             Ok(CommandOutput {
                 status_code: Some(0),

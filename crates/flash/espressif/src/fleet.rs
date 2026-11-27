@@ -598,12 +598,12 @@ mod tests {
         let img_dir = dir.path().join("images");
         std::fs::create_dir_all(&img_dir).unwrap();
 
-        let p_a = b"image-alpha-bytes";
-        let p_b = b"image-beta-bytes-longer";
-        let p_c = b"image-gamma-bridge";
-        std::fs::write(img_dir.join("alpha.bin"), p_a).unwrap();
-        std::fs::write(img_dir.join("beta.bin"), p_b).unwrap();
-        std::fs::write(img_dir.join("gamma.bin"), p_c).unwrap();
+        let p_a = crate::image_check::synthetic_esp_merged("esp32c3", b"image-alpha-bytes");
+        let p_b = crate::image_check::synthetic_esp_merged("esp32c5", b"image-beta-bytes-longer");
+        let p_c = crate::image_check::synthetic_esp_merged("esp32p4", b"image-gamma-bridge");
+        std::fs::write(img_dir.join("alpha.bin"), &p_a).unwrap();
+        std::fs::write(img_dir.join("beta.bin"), &p_b).unwrap();
+        std::fs::write(img_dir.join("gamma.bin"), &p_c).unwrap();
 
         let manifest = FlashManifest {
             format: FLASH_MANIFEST_FORMAT.into(),
@@ -619,8 +619,8 @@ mod tests {
                     flash_offset_hex: "0x0".into(),
                     image_path: "images/alpha.bin".into(),
                     size_bytes: p_a.len() as u64,
-                    sha256: sha(p_a),
-                    crc32c: format!("{:08x}", crc32c(p_a)),
+                    sha256: sha(&p_a),
+                    crc32c: format!("{:08x}", crc32c(&p_a)),
                     flash_size: Some("4mb".into()),
                     flash_mode: Some("dio".into()),
                     flash_freq: Some("40mhz".into()),
@@ -638,8 +638,8 @@ mod tests {
                     flash_offset_hex: "0x0".into(),
                     image_path: "images/beta.bin".into(),
                     size_bytes: p_b.len() as u64,
-                    sha256: sha(p_b),
-                    crc32c: format!("{:08x}", crc32c(p_b)),
+                    sha256: sha(&p_b),
+                    crc32c: format!("{:08x}", crc32c(&p_b)),
                     flash_size: Some("4mb".into()),
                     flash_mode: Some("dio".into()),
                     flash_freq: Some("40mhz".into()),
@@ -657,8 +657,8 @@ mod tests {
                     flash_offset_hex: "0x0".into(),
                     image_path: "images/gamma.bin".into(),
                     size_bytes: p_c.len() as u64,
-                    sha256: sha(p_c),
-                    crc32c: format!("{:08x}", crc32c(p_c)),
+                    sha256: sha(&p_c),
+                    crc32c: format!("{:08x}", crc32c(&p_c)),
                     flash_size: Some("32mb".into()),
                     flash_mode: Some("dio".into()),
                     flash_freq: Some("40mhz".into()),
@@ -678,9 +678,9 @@ mod tests {
             "{}  {}\n{}  images/alpha.bin\n{}  images/beta.bin\n{}  images/gamma.bin\n",
             sha(&manifest_bytes),
             FLASH_MANIFEST_FILE,
-            sha(p_a),
-            sha(p_b),
-            sha(p_c),
+            sha(&p_a),
+            sha(&p_b),
+            sha(&p_c),
         );
         std::fs::write(dir.path().join(SHA256SUMS_FILE), sums).unwrap();
         (dir, manifest_path)

@@ -123,6 +123,24 @@ where
     Ok(emitted)
 }
 
+/// Opens a serial port read-only (DTR/RTS-safe) as a boxed [`Read`] stream.
+pub(crate) fn open_serial_reader(
+    path: &std::path::Path,
+    baud: u32,
+) -> Result<Box<dyn Read>, EspError> {
+    #[cfg(target_os = "linux")]
+    {
+        Ok(Box::new(linux::LinuxSerialPort::open(path, baud)?))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (path, baud);
+        Err(EspError::Unsupported(
+            "direct serial log watching is implemented on Linux only".into(),
+        ))
+    }
+}
+
 /// Opens an already-allowlisted serial port read-only (without toggling DTR/RTS) and streams
 /// plain UTF-8 lines to `on_line` until `stop` is set, `config.max_lines` is reached, or EOF.
 pub fn watch_port<F>(
@@ -134,18 +152,8 @@ pub fn watch_port<F>(
 where
     F: FnMut(&str),
 {
-    #[cfg(target_os = "linux")]
-    {
-        let mut serial = linux::LinuxSerialPort::open(&port.path, config.baud)?;
-        watch_reader_with_timeout(&mut serial, config.max_lines, config.timeout, stop, on_line)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (port, config, stop, on_line);
-        Err(EspError::Unsupported(
-            "direct serial log watching is implemented on Linux only".into(),
-        ))
-    }
+    let mut serial = open_serial_reader(&port.path, config.baud)?;
+    watch_reader_with_timeout(&mut serial, config.max_lines, config.timeout, stop, on_line)
 }
 
 #[cfg(target_os = "linux")]
