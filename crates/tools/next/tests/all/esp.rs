@@ -2136,6 +2136,36 @@ async fn esp_proof_archive_cli_is_byte_reproducible_verifies_ustar_and_refuses_t
             .pass
     );
 
+    // Standalone esp proof-summary-md emits PR-ready Markdown omitting `min` and verifies SHA-256.
+    let summary_md_path = dir.path().join("PR-SUMMARY.md");
+    let mut sum_out = Vec::new();
+    let rc_sum = execute(
+        &[
+            "esp".into(),
+            "proof-summary-md".into(),
+            "--archive".into(),
+            tar_a.display().to_string(),
+            "--out".into(),
+            summary_md_path.display().to_string(),
+            "--json".into(),
+        ],
+        &env,
+        &mut sum_out,
+    )
+    .await;
+    assert_eq!(rc_sum, 0, "{}", String::from_utf8_lossy(&sum_out));
+    let sum_doc: Value = serde_json::from_slice(&sum_out).unwrap();
+    assert_eq!(sum_doc["ok"], true);
+    assert_eq!(sum_doc["summary"]["verified"], true);
+    assert_eq!(sum_doc["summary"]["diagnostics_severity"], "ok");
+    let md_written = std::fs::read_to_string(&summary_md_path).unwrap();
+    assert!(md_written.contains("## Hardware Proof Summary — PASS"));
+    assert!(md_written.contains("| Board / Serial |"));
+    assert!(
+        !md_written.to_ascii_lowercase().contains("min"),
+        "{md_written}"
+    );
+
     let mut ext_collide = Vec::new();
     assert_eq!(
         execute(

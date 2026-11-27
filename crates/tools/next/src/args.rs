@@ -512,11 +512,12 @@ fn parse_esp(args: &[String]) -> Parsed {
         Some("proof-archive") => EspVerb::ProofArchive,
         Some("proof-archive-verify") => EspVerb::ProofArchiveVerify,
         Some("proof-extract") => EspVerb::ProofExtract,
+        Some("proof-summary-md") => EspVerb::ProofSummaryMd,
         Some("diagnostics") => EspVerb::Diagnostics,
         Some("recover") => EspVerb::Recover,
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, diagnostics or recover"
+                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics or recover"
             ));
         }
     };
@@ -597,6 +598,7 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::ProofArchive
                         | EspVerb::ProofArchiveVerify
                         | EspVerb::ProofExtract
+                        | EspVerb::ProofSummaryMd
                         | EspVerb::Diagnostics
                 ) {
                     return Parsed::Usage(
@@ -673,6 +675,7 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::ProofArchive
                         | EspVerb::ProofArchiveVerify
                         | EspVerb::ProofExtract
+                        | EspVerb::ProofSummaryMd
                         | EspVerb::Diagnostics
                 ) {
                     return Parsed::Usage(
@@ -704,6 +707,7 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::ProofArchive
                         | EspVerb::ProofArchiveVerify
                         | EspVerb::ProofExtract
+                        | EspVerb::ProofSummaryMd
                         | EspVerb::Diagnostics
                 ) {
                     return Parsed::Usage(
@@ -790,6 +794,7 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::ProofArchive
                         | EspVerb::ProofArchiveVerify
                         | EspVerb::ProofExtract
+                        | EspVerb::ProofSummaryMd
                         | EspVerb::Diagnostics
                 ) {
                     return Parsed::Usage(
@@ -882,9 +887,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::ProofExportGaia
                         | EspVerb::ProofReport
                         | EspVerb::ProofArchive
+                        | EspVerb::ProofSummaryMd
                 ) {
                     return Parsed::Usage(
-                        "--out is only for esp capture, bench-table, bindings-init, proof-diff, proof-export-gaia, proof-report and proof-archive"
+                        "--out is only for esp capture, bench-table, bindings-init, proof-diff, proof-export-gaia, proof-report, proof-archive and proof-summary-md"
                             .into(),
                     );
                 }
@@ -931,9 +937,12 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--archive" => {
-                if !matches!(verb, EspVerb::ProofArchiveVerify | EspVerb::ProofExtract) {
+                if !matches!(
+                    verb,
+                    EspVerb::ProofArchiveVerify | EspVerb::ProofExtract | EspVerb::ProofSummaryMd
+                ) {
                     return Parsed::Usage(
-                        "--archive is only for esp proof-archive-verify and esp proof-extract"
+                        "--archive is only for esp proof-archive-verify, proof-extract and proof-summary-md"
                             .into(),
                     );
                 }

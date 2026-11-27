@@ -19,8 +19,9 @@ use atlas_espressif::{
     export_gaia_hardware_proof, extract_proof_archive, flash_bin, fleet_capture,
     init_bindings_template, list_proof_bundles, load_bindings_file, load_manifest,
     parse_flash_offset_hex, plan_fleet_flash, probe_board, recover_board, render_bench_table,
-    render_proof_diff, select_port, verify_image_entry, verify_manifest, verify_proof_archive,
-    verify_proof_bundle, watch_port, write_proof_bundle_report,
+    render_proof_archive_summary_md, render_proof_diff, select_port, verify_image_entry,
+    verify_manifest, verify_proof_archive, verify_proof_bundle, watch_port,
+    write_proof_bundle_report,
 };
 use serde_json::json;
 
@@ -50,6 +51,7 @@ pub enum EspVerb {
     ProofArchive,
     ProofArchiveVerify,
     ProofExtract,
+    ProofSummaryMd,
     Diagnostics,
     Recover,
 }
@@ -176,6 +178,7 @@ async fn run_inner<W: Write>(
         EspVerb::ProofArchive => run_proof_archive(args, out),
         EspVerb::ProofArchiveVerify => run_proof_archive_verify(args, out),
         EspVerb::ProofExtract => run_proof_extract(args, out),
+        EspVerb::ProofSummaryMd => run_proof_summary_md(args, out),
         EspVerb::Diagnostics => run_diagnostics(args, out),
     }
 }
@@ -1592,6 +1595,47 @@ fn run_proof_extract<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspEr
         out_dir.display()
     );
     Ok(if extracted.pass { 0 } else { 1 })
+}
+
+fn run_proof_summary_md<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
+    let archive_path = args.archive.as_deref().ok_or_else(|| {
+        EspError::InvalidArg("esp proof-summary-md requires --archive <bundle.tar>".into())
+    })?;
+    let card = render_proof_archive_summary_md(archive_path)?;
+    if let Some(out_path) = &args.out_file {
+        write_safe_output_file(out_path, &card.markdown)?;
+        if args.json {
+            let doc = json!({
+                "ok": card.pass,
+                "action": "proof-summary-md",
+                "out": out_path,
+                "summary": card,
+            });
+            let _ = writeln!(out, "{doc}");
+        } else {
+            let _ = writeln!(
+                out,
+                "proof-summary-md: {} ({} board(s), sha256:{}) -> {}",
+                if card.pass { "PASS" } else { "FAIL" },
+                card.board_count,
+                &card.archive_sha256[..16.min(card.archive_sha256.len())],
+                out_path.display()
+            );
+        }
+    } else if args.json {
+        let doc = json!({
+            "ok": card.pass,
+            "action": "proof-summary-md",
+            "summary": card,
+        });
+        let _ = writeln!(out, "{doc}");
+    } else {
+        let _ = write!(out, "{}", card.markdown);
+        if !card.markdown.ends_with('\n') {
+            let _ = writeln!(out);
+        }
+    }
+    Ok(if card.pass { 0 } else { 1 })
 }
 
 fn run_diagnostics<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
