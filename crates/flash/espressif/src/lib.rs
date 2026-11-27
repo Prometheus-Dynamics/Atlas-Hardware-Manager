@@ -19,6 +19,7 @@ pub mod image_check;
 pub mod manifest;
 pub mod port;
 pub mod runner;
+pub mod soak;
 pub mod watch;
 
 pub use capture::{
@@ -55,5 +56,9 @@ pub use runner::{
     BoardInfo, CommandOutput, EspflashRunner, FlashOptions, FlashOutcome, RecoverOutcome,
     ResetAfter, ResetBefore, SubprocessRunner, check_espflash_version, detect_manual_boot_needed,
     flash_bin, parse_board_info, probe_board, recover_board,
+};
+pub use soak::{
+    DEFAULT_FAIL_PATTERNS, SoakBoardVerdict, SoakGateConfig, SoakGateReport, default_fail_patterns,
+    evaluate_soak_gate,
 };
 pub use watch::{DEFAULT_BAUD, WatchConfig, watch_port, watch_reader, watch_reader_with_timeout};
