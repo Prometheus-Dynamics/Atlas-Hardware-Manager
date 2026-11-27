@@ -423,3 +423,173 @@ async fn esp_verify_checks_multi_image_manifest_sha256sums_and_plans_determinist
     .await;
     assert_eq!(code3, 1);
 }
+
+#[tokio::test]
+async fn esp_fleet_flash_loads_bindings_json_refuses_unready_and_flashes_ready() {
+    let dir = tempfile::tempdir().unwrap();
+    let img_dir = dir.path().join("images");
+    std::fs::create_dir_all(&img_dir).unwrap();
+    let p1 = b"native-node-image";
+    let p2 = b"bridge-node-image";
+    std::fs::write(img_dir.join("native.bin"), p1).unwrap();
+    std::fs::write(img_dir.join("bridge.bin"), p2).unwrap();
+
+    let sha = |b: &[u8]| -> String {
+        Sha256::digest(b)
+            .iter()
+            .map(|x| format!("{x:02x}"))
+            .collect()
+    };
+    let manifest = FlashManifest {
+        format: FLASH_MANIFEST_FORMAT.into(),
+        version: FLASH_MANIFEST_VERSION,
+        product: "sample-fleet".into(),
+        image_count: 2,
+        images: vec![
+            FlashImageEntry {
+                name: "native-node".into(),
+                chip: Some("esp32c5".into()),
+                target_triple: Some("riscv32imac-unknown-none-elf".into()),
+                image_format: "esp-merged".into(),
+                flash_offset_hex: "0x0".into(),
+                image_path: "images/native.bin".into(),
+                size_bytes: p1.len() as u64,
+                sha256: sha(p1),
+                crc32c: format!("{:08x}", crc32c(p1)),
+                flash_size: Some("4mb".into()),
+                flash_mode: Some("dio".into()),
+                flash_freq: Some("40mhz".into()),
+                baud: None,
+                usb_match: vec![UsbMatch {
+                    vid: "0x303a".into(),
+                    pid: "0x1001".into(),
+                }],
+            },
+            FlashImageEntry {
+                name: "bridge-node".into(),
+                chip: Some("esp32p4".into()),
+                target_triple: Some("riscv32imafc-unknown-none-elf".into()),
+                image_format: "esp-merged".into(),
+                flash_offset_hex: "0x0".into(),
+                image_path: "images/bridge.bin".into(),
+                size_bytes: p2.len() as u64,
+                sha256: sha(p2),
+                crc32c: format!("{:08x}", crc32c(p2)),
+                flash_size: Some("32mb".into()),
+                flash_mode: Some("dio".into()),
+                flash_freq: Some("40mhz".into()),
+                baud: Some(460_800),
+                usb_match: vec![UsbMatch {
+                    vid: "0x1a86".into(),
+                    pid: "0x55d3".into(),
+                }],
+            },
+        ],
+    };
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+    let manifest_path = dir.path().join(FLASH_MANIFEST_FILE);
+    std::fs::write(&manifest_path, &manifest_bytes).unwrap();
+    let sums = format!(
+        "{}  {}\n{}  images/native.bin\n{}  images/bridge.bin\n",
+        sha(&manifest_bytes),
+        FLASH_MANIFEST_FILE,
+        sha(p1),
+        sha(p2),
+    );
+    std::fs::write(dir.path().join(atlas_espressif::SHA256SUMS_FILE), sums).unwrap();
+
+    let bindings_path = dir.path().join("bindings.json");
+    std::fs::write(
+        &bindings_path,
+        r#"{
+            "format": "atlas.esp-bindings",
+            "version": 1,
+            "allow_usb": ["1a86:55d3:BRIDGE777"],
+            "bindings": {
+                "CC:68:C7:15:57:30": "native-node"
+            }
+        }"#,
+    )
+    .unwrap();
+
+    let runner = Arc::new(FakeRunner::new(vec![
+        Ok(CommandOutput {
+            status_code: Some(0),
+            stdout: "flashed native".into(),
+            stderr: String::new(),
+        }),
+        Ok(CommandOutput {
+            status_code: Some(0),
+            stdout: "flashed bridge".into(),
+            stderr: String::new(),
+        }),
+    ]));
+    let mut env = Env::new(None);
+    env.esp_ports = Some(sample_ports());
+    env.esp_runner = Some(runner.clone());
+
+    // Without --bindings: bridge-node is unmatched -> fleet-flash refuses with zero espflash calls!
+    let mut refused = Vec::new();
+    let rc_refused = execute(
+        &[
+            "esp".into(),
+            "fleet-flash".into(),
+            "--manifest".into(),
+            manifest_path.display().to_string(),
+            "--require-sha256sums".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut refused,
+    )
+    .await;
+    assert_eq!(rc_refused, 1);
+    assert!(runner.calls().is_empty());
+
+    // With --bindings + --dry-run: ready == true, zero espflash calls.
+    let mut dry = Vec::new();
+    let rc_dry = execute(
+        &[
+            "esp".into(),
+            "fleet-flash".into(),
+            "--manifest".into(),
+            manifest_path.display().to_string(),
+            "--bindings".into(),
+            bindings_path.display().to_string(),
+            "--require-sha256sums".into(),
+            "--dry-run".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut dry,
+    )
+    .await;
+    assert_eq!(rc_dry, 0);
+    assert!(runner.calls().is_empty());
+    let dry_doc: Value = serde_json::from_slice(&dry).unwrap();
+    assert_eq!(dry_doc["plan"]["ready"], true);
+
+    // Live fleet-flash (against fake runner): invokes write-bin twice in deterministic order.
+    let mut live = Vec::new();
+    let rc_live = execute(
+        &[
+            "esp".into(),
+            "fleet-flash".into(),
+            "--manifest".into(),
+            manifest_path.display().to_string(),
+            "--bindings".into(),
+            bindings_path.display().to_string(),
+            "--require-sha256sums".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut live,
+    )
+    .await;
+    assert_eq!(rc_live, 0);
+    let live_doc: Value = serde_json::from_slice(&live).unwrap();
+    assert_eq!(live_doc["ok"], true);
+    assert_eq!(live_doc["report"]["succeeded"], 2);
+    assert_eq!(live_doc["report"]["failed"], 0);
+    assert_eq!(runner.calls().len(), 2);
+}

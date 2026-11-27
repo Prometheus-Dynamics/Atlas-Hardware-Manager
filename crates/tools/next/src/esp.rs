@@ -10,9 +10,9 @@ use std::time::Duration;
 use atlas_espressif::{
     DEFAULT_BAUD, EspError, EspflashRunner, FlashOptions, FleetMatchStatus, PortSelector,
     PortSource, ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo, SubprocessRunner,
-    SysfsPortSource, UsbFilter, WatchConfig, discover_ports, flash_bin, load_manifest,
-    parse_flash_offset_hex, plan_fleet_flash, probe_board, recover_board, select_port,
-    verify_image_entry, verify_manifest, watch_port,
+    SysfsPortSource, UsbFilter, WatchConfig, discover_ports, execute_fleet_flash, flash_bin,
+    load_bindings_file, load_manifest, parse_flash_offset_hex, plan_fleet_flash, probe_board,
+    recover_board, select_port, verify_image_entry, verify_manifest, watch_port,
 };
 use serde_json::json;
 
@@ -25,6 +25,7 @@ pub enum EspVerb {
     Info,
     Verify,
     Flash,
+    FleetFlash,
     Watch,
     Recover,
 }
@@ -36,6 +37,7 @@ pub struct EspArgs {
     pub port: Option<PathBuf>,
     pub serial: Option<String>,
     pub allow_usb: Vec<String>,
+    pub bindings_file: Option<PathBuf>,
     pub bind: Vec<String>,
     pub require_sha256sums: bool,
     pub manifest: Option<PathBuf>,
@@ -48,6 +50,7 @@ pub struct EspArgs {
     pub after: Option<String>,
     pub lines: Option<usize>,
     pub timeout_s: Option<u64>,
+    pub watch_secs: Option<u64>,
     pub dry_run: bool,
     pub json: bool,
 }
@@ -88,12 +91,27 @@ async fn run_inner<W: Write>(
     env: &Env,
     out: &mut W,
 ) -> Result<i32, EspError> {
-    let filter = UsbFilter::with_allow_specs(&args.allow_usb)?;
+    let mut filter = UsbFilter::with_allow_specs(&args.allow_usb)?;
+    let mut bindings = Vec::new();
+    if let Some(path) = &args.bindings_file {
+        let loaded = load_bindings_file(path)?;
+        for entry in loaded.allow_usb {
+            filter.allow_exact(entry);
+        }
+        bindings.extend(loaded.bindings);
+    }
+    for spec in &args.bind {
+        bindings.push(SerialImageBinding::parse(spec)?);
+    }
+
     match args.verb {
         EspVerb::Ls => run_ls(ports, &filter, args.json, out),
         EspVerb::Info => run_info(args, ports, runner, &filter, out),
-        EspVerb::Verify => run_verify(args, ports, &filter, out),
+        EspVerb::Verify => run_verify(args, ports, &filter, &bindings, out),
         EspVerb::Flash => run_flash_or_recover(args, ports, runner, &filter, false, out),
+        EspVerb::FleetFlash => {
+            run_fleet_flash(args, ports, runner, &filter, &bindings, env, out).await
+        }
         EspVerb::Recover => run_flash_or_recover(args, ports, runner, &filter, true, out),
         EspVerb::Watch => run_watch(args, ports, &filter, env, out).await,
     }
@@ -137,6 +155,9 @@ fn resolve_flash_input(args: &EspArgs) -> Result<FlashInput, EspError> {
                     "--offset cannot be used with --manifest; the manifest owns flash_offset_hex"
                         .into(),
                 ));
+            }
+            if args.require_sha256sums {
+                let _ = verify_manifest(manifest_path, true)?;
             }
             let manifest = load_manifest(manifest_path)?;
             let entry = manifest.select_image(args.image.as_deref())?;
@@ -294,6 +315,7 @@ fn run_verify<W: Write>(
     args: &EspArgs,
     ports: &dyn PortSource,
     filter: &UsbFilter,
+    bindings: &[SerialImageBinding],
     out: &mut W,
 ) -> Result<i32, EspError> {
     let manifest_path = args.manifest.as_deref().ok_or_else(|| {
@@ -301,13 +323,8 @@ fn run_verify<W: Write>(
     })?;
     let verified = verify_manifest(manifest_path, args.require_sha256sums)?;
     let discovered = discover_ports(ports, filter)?;
-    let bindings = args
-        .bind
-        .iter()
-        .map(|spec| SerialImageBinding::parse(spec))
-        .collect::<Result<Vec<_>, _>>()?;
     let opts = flash_options_from(args, None)?;
-    let plan = plan_fleet_flash(&verified, &discovered, &bindings, &opts)?;
+    let plan = plan_fleet_flash(&verified, &discovered, bindings, &opts)?;
 
     if args.json {
         let doc = json!({
@@ -385,6 +402,162 @@ fn run_verify<W: Write>(
         plan.ready
     );
     Ok(0)
+}
+
+async fn run_fleet_flash<W: Write>(
+    args: &EspArgs,
+    ports: &dyn PortSource,
+    runner: &dyn EspflashRunner,
+    filter: &UsbFilter,
+    bindings: &[SerialImageBinding],
+    env: &Env,
+    out: &mut W,
+) -> Result<i32, EspError> {
+    let manifest_path = args.manifest.as_deref().ok_or_else(|| {
+        EspError::InvalidArg("esp fleet-flash requires --manifest <flash-manifest.json>".into())
+    })?;
+    let verified = verify_manifest(manifest_path, args.require_sha256sums)?;
+    let discovered = discover_ports(ports, filter)?;
+    let opts = flash_options_from(args, None)?;
+    let plan = plan_fleet_flash(&verified, &discovered, bindings, &opts)?;
+    if !plan.ready {
+        return Err(EspError::Manifest(format!(
+            "refusing fleet-flash: plan is not ready (matched={}/{}, ambiguous={}, unmatched={}); run `esp verify` or supply --bindings/--bind",
+            plan.matched_count, plan.image_count, plan.ambiguous_count, plan.unmatched_count
+        )));
+    }
+
+    if args.dry_run {
+        if args.json {
+            let doc = json!({
+                "ok": true,
+                "dry_run": true,
+                "action": "fleet-flash",
+                "plan": plan,
+            });
+            let _ = writeln!(out, "{doc}");
+        } else {
+            let _ = writeln!(
+                out,
+                "dry-run (fleet-flash): ready {}/{} images ({} bytes, sha256sums: {})",
+                plan.matched_count,
+                plan.image_count,
+                plan.total_bytes,
+                if plan.sha256sums_verified {
+                    "verified"
+                } else {
+                    "absent"
+                }
+            );
+            for (idx, entry) in plan.entries.iter().enumerate() {
+                let cmd = entry
+                    .espflash_args
+                    .as_ref()
+                    .map(|a| a.join(" "))
+                    .unwrap_or_default();
+                let _ = writeln!(out, "  step {}: [{}] espflash {cmd}", idx + 1, entry.image);
+            }
+        }
+        return Ok(0);
+    }
+
+    let report = execute_fleet_flash(runner, &plan, &opts)?;
+    let mut watched_lines = Vec::<serde_json::Value>::new();
+    if let Some(secs) = args.watch_secs
+        && secs > 0
+        && report.succeeded > 0
+    {
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancel_task = env.stop.as_ref().map(|notify| {
+            let notify = Arc::clone(notify);
+            let flag = Arc::clone(&stop);
+            tokio::spawn(async move {
+                notify.notified().await;
+                flag.store(true, Ordering::Relaxed);
+            })
+        });
+        let watch_cfg = WatchConfig {
+            baud: args.baud.unwrap_or(DEFAULT_BAUD),
+            max_lines: None,
+            timeout: Some(Duration::from_secs(secs)),
+        };
+        for entry in &plan.entries {
+            let Some(port) = &entry.port else { continue };
+            let was_ok = report
+                .results
+                .iter()
+                .any(|r| r.image == entry.image && r.ok);
+            if !was_ok || stop.load(Ordering::Relaxed) {
+                continue;
+            }
+            let mut lines = Vec::new();
+            let _ = watch_port(port, &watch_cfg, &stop, |line| {
+                lines.push(line.to_owned());
+            });
+            if args.json {
+                watched_lines.push(json!({
+                    "image": entry.image,
+                    "port": port.path,
+                    "lines": lines,
+                }));
+            } else {
+                let _ = writeln!(
+                    out,
+                    "--- watch {} ({}, {}s) ---",
+                    entry.image,
+                    port.path.display(),
+                    secs
+                );
+                for line in lines {
+                    let _ = writeln!(out, "  {line}");
+                }
+            }
+        }
+        if let Some(handle) = cancel_task {
+            handle.abort();
+        }
+    }
+
+    let ok = report.failed == 0;
+    if args.json {
+        let mut doc = json!({
+            "ok": ok,
+            "action": "fleet-flash",
+            "report": report,
+        });
+        if !watched_lines.is_empty() {
+            doc["watch"] = serde_json::Value::Array(watched_lines);
+        }
+        let _ = writeln!(out, "{doc}");
+    } else {
+        for r in &report.results {
+            if r.ok {
+                let _ = writeln!(
+                    out,
+                    "  ok   {}\t{}\t{}\t{}",
+                    r.image,
+                    r.chip,
+                    r.port.display(),
+                    r.offset_hex
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "  FAIL {}\t{}\t{}\t{}",
+                    r.image,
+                    r.chip,
+                    r.port.display(),
+                    r.error.as_deref().unwrap_or("unknown error")
+                );
+            }
+        }
+        let _ = writeln!(
+            out,
+            "fleet-flash: succeeded={}/{} failed={}",
+            report.succeeded, report.total, report.failed
+        );
+    }
+    Ok(if ok { 0 } else { 1 })
 }
 
 fn run_flash_or_recover<W: Write>(

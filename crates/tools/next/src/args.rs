@@ -495,11 +495,12 @@ fn parse_esp(args: &[String]) -> Parsed {
         Some("info") => EspVerb::Info,
         Some("verify") => EspVerb::Verify,
         Some("flash") => EspVerb::Flash,
+        Some("fleet-flash") => EspVerb::FleetFlash,
         Some("watch") => EspVerb::Watch,
         Some("recover") => EspVerb::Recover,
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown esp subcommand {other:?}; use ls, info, verify, flash, watch or recover"
+                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch or recover"
             ));
         }
     };
@@ -509,6 +510,7 @@ fn parse_esp(args: &[String]) -> Parsed {
         port: None,
         serial: None,
         allow_usb: Vec::new(),
+        bindings_file: None,
         bind: Vec::new(),
         require_sha256sums: false,
         manifest: None,
@@ -521,6 +523,7 @@ fn parse_esp(args: &[String]) -> Parsed {
         after: None,
         lines: None,
         timeout_s: None,
+        watch_secs: None,
         dry_run: false,
         json: false,
     };
@@ -531,8 +534,13 @@ fn parse_esp(args: &[String]) -> Parsed {
             "-h" | "--help" => return Parsed::Help,
             "--json" => parsed.json = true,
             "--dry-run" => {
-                if !matches!(verb, EspVerb::Flash | EspVerb::Recover) {
-                    return Parsed::Usage("--dry-run is only for esp flash and esp recover".into());
+                if !matches!(
+                    verb,
+                    EspVerb::Flash | EspVerb::FleetFlash | EspVerb::Recover
+                ) {
+                    return Parsed::Usage(
+                        "--dry-run is only for esp flash, fleet-flash and recover".into(),
+                    );
                 }
                 parsed.dry_run = true;
             }
@@ -540,9 +548,22 @@ fn parse_esp(args: &[String]) -> Parsed {
                 Some(spec) => parsed.allow_usb.push(spec.clone()),
                 None => return Parsed::Usage("--allow-usb needs <vid:pid:serial>".into()),
             },
+            "--bindings" => {
+                if !matches!(verb, EspVerb::Verify | EspVerb::FleetFlash) {
+                    return Parsed::Usage(
+                        "--bindings is only for esp verify and esp fleet-flash".into(),
+                    );
+                }
+                match rest.next() {
+                    Some(path) => parsed.bindings_file = Some(PathBuf::from(path)),
+                    None => return Parsed::Usage("--bindings needs a JSON file path".into()),
+                }
+            }
             "--bind" => {
-                if verb != EspVerb::Verify {
-                    return Parsed::Usage("--bind is only for esp verify".into());
+                if !matches!(verb, EspVerb::Verify | EspVerb::FleetFlash) {
+                    return Parsed::Usage(
+                        "--bind is only for esp verify and esp fleet-flash".into(),
+                    );
                 }
                 match rest.next() {
                     Some(spec) => parsed.bind.push(spec.clone()),
@@ -550,14 +571,22 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--require-sha256sums" => {
-                if verb != EspVerb::Verify {
-                    return Parsed::Usage("--require-sha256sums is only for esp verify".into());
+                if !matches!(
+                    verb,
+                    EspVerb::Verify | EspVerb::Flash | EspVerb::FleetFlash | EspVerb::Recover
+                ) {
+                    return Parsed::Usage(
+                        "--require-sha256sums is only for esp verify, flash, fleet-flash and recover"
+                            .into(),
+                    );
                 }
                 parsed.require_sha256sums = true;
             }
             "--port" => {
-                if matches!(verb, EspVerb::Ls | EspVerb::Verify) {
-                    return Parsed::Usage("--port is not used with esp ls or esp verify".into());
+                if matches!(verb, EspVerb::Ls | EspVerb::Verify | EspVerb::FleetFlash) {
+                    return Parsed::Usage(
+                        "--port is not used with esp ls, esp verify or esp fleet-flash".into(),
+                    );
                 }
                 match rest.next() {
                     Some(p) => parsed.port = Some(PathBuf::from(p)),
@@ -565,8 +594,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--serial" => {
-                if matches!(verb, EspVerb::Ls | EspVerb::Verify) {
-                    return Parsed::Usage("--serial is not used with esp ls or esp verify".into());
+                if matches!(verb, EspVerb::Ls | EspVerb::Verify | EspVerb::FleetFlash) {
+                    return Parsed::Usage(
+                        "--serial is not used with esp ls, esp verify or esp fleet-flash".into(),
+                    );
                 }
                 match rest.next() {
                     Some(s) => parsed.serial = Some(s.clone()),
@@ -574,9 +605,12 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--manifest" => {
-                if !matches!(verb, EspVerb::Verify | EspVerb::Flash | EspVerb::Recover) {
+                if !matches!(
+                    verb,
+                    EspVerb::Verify | EspVerb::Flash | EspVerb::FleetFlash | EspVerb::Recover
+                ) {
                     return Parsed::Usage(
-                        "--manifest is only for esp verify, flash and recover".into(),
+                        "--manifest is only for esp verify, flash, fleet-flash and recover".into(),
                     );
                 }
                 match rest.next() {
@@ -632,9 +666,17 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--before" => {
-                if !matches!(verb, EspVerb::Info | EspVerb::Flash | EspVerb::Recover) {
+                if !matches!(
+                    verb,
+                    EspVerb::Info
+                        | EspVerb::Verify
+                        | EspVerb::Flash
+                        | EspVerb::FleetFlash
+                        | EspVerb::Recover
+                ) {
                     return Parsed::Usage(
-                        "--before is only for esp info, flash and recover".into(),
+                        "--before is only for esp info, verify, flash, fleet-flash and recover"
+                            .into(),
                     );
                 }
                 match rest.next() {
@@ -643,8 +685,18 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--after" => {
-                if !matches!(verb, EspVerb::Info | EspVerb::Flash | EspVerb::Recover) {
-                    return Parsed::Usage("--after is only for esp info, flash and recover".into());
+                if !matches!(
+                    verb,
+                    EspVerb::Info
+                        | EspVerb::Verify
+                        | EspVerb::Flash
+                        | EspVerb::FleetFlash
+                        | EspVerb::Recover
+                ) {
+                    return Parsed::Usage(
+                        "--after is only for esp info, verify, flash, fleet-flash and recover"
+                            .into(),
+                    );
                 }
                 match rest.next() {
                     Some(v) => parsed.after = Some(v.clone()),
@@ -669,6 +721,19 @@ fn parse_esp(args: &[String]) -> Parsed {
                     _ => {
                         return Parsed::Usage(
                             "--timeout needs a positive integer (seconds)".into(),
+                        );
+                    }
+                }
+            }
+            "--watch-secs" => {
+                if verb != EspVerb::FleetFlash {
+                    return Parsed::Usage("--watch-secs is only for esp fleet-flash".into());
+                }
+                match rest.next().and_then(|v| v.parse::<u64>().ok()) {
+                    Some(n) if n > 0 => parsed.watch_secs = Some(n),
+                    _ => {
+                        return Parsed::Usage(
+                            "--watch-secs needs a positive integer (seconds)".into(),
                         );
                     }
                 }
