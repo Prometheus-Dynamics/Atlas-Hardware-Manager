@@ -141,7 +141,8 @@ pub fn real(teams: &TeamList) -> (Parts, Vec<String>) {
     let (esp_filter, mut refused) = espressif_filter_from(&allow_list);
     parts
         .registry
-        .register(Arc::new(EspressifDriver::sysfs(esp_filter)));
+        .register(Arc::new(EspressifDriver::sysfs(esp_filter.clone())));
+    parts.esp = Some(crate::esp::EspBackend::real(esp_filter));
     for driver in atlas_robot::drivers(Arc::new(HttpReach::new()), Arc::new(teams.clone())) {
         parts.registry.register(driver);
     }

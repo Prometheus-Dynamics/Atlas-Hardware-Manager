@@ -21,6 +21,7 @@ pub mod board;
 pub mod call;
 pub mod core;
 pub mod drivers;
+pub mod esp;
 pub mod flash;
 pub mod open;
 pub mod paths;

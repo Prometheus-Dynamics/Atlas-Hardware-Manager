@@ -109,6 +109,7 @@ async fn route(core: &Core, name: &str, arguments: Value) -> CallResult {
         _ if name.starts_with("support.") => crate::support::call(core, name, arguments).await,
         _ if name.starts_with("robot.") => crate::robot::call(core, name, arguments).await,
         _ if name.starts_with("board.") => crate::board::call(core, name, arguments).await,
+        _ if name.starts_with("esp.") => crate::esp::call(core, name, arguments).await,
         _ if name.starts_with("flash.") || name.starts_with("disk.") => {
             crate::flash::call(core, name, arguments).await
         }

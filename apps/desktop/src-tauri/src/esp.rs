@@ -1,0 +1,1215 @@
+//! Board-agnostic Espressif USB-serial device management in the desktop core.
+//!
+//! Exposes `esp.*` calls through [`crate::call::call`]:
+//! - `esp.ports` / `esp.health`: passive discovery and non-resetting host/port readiness checks
+//!   strictly governed by [`UsbFilter`] (`0x303a` default + exact `ATLAS_ESP_ALLOW_USB`).
+//! - `esp.probe` / `esp.flash` / `esp.recover`: ROM-loader operations executed asynchronously as
+//!   `atlas-jobs` jobs (`KIND = "esp-op"`) under a quiet [`DeviceClaim`], pausing any active
+//!   serial watch on that device before `espflash` opens the port and resuming it afterward.
+//!   Manifest-backed flashes and recoveries verify `gaia.flash-manifest` v1 (SHA-256, CRC-32C,
+//!   `esp-merged` header sanity, and optional `SHA256SUMS`) fail-closed before claiming or
+//!   touching the port.
+//! - `esp.watch.start` / `esp.watch.stop` / `esp.watch.tail`: DTR/RTS-safe read-only serial log
+//!   watching published as whole-snapshot `esp-watch:<device>` topics, including live FPS and
+//!   AVG/P50/P90/P99/MAX telemetry summary (strictly omitting `min`).
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use atlas_driver::DriverError;
+use atlas_espressif::{
+    BoardInfo, CaptureConfig, CaptureOpener, CaptureRecord, DEFAULT_BAUD, DefaultCaptureOpener,
+    EspError, EspflashRunner, FlashOptions, FlashOutcome, PortSelector, PortSource, RecoverOutcome,
+    ResetAfter, ResetBefore, SerialPortInfo, SoakTelemetrySummary, SubprocessRunner,
+    SysfsPortSource, UsbFilter, capture_serial, check_fleet_health, discover_ports, flash_bin,
+    probe_board, recover_board, select_port, summarize_telemetry_lines, verify_manifest,
+};
+use atlas_jobs::{DeviceClaim, Event, JobKind, JobRecord, JobStatus};
+use atlas_types::DeviceKey;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::Notify;
+
+use crate::call::{CallError, CallResult, args};
+use crate::core::{Core, now_ms};
+
+/// Whole-snapshot topic describing Espressif operations and watch summaries.
+pub const TOPIC: &str = "esp";
+/// `atlas-jobs` job kind for Espressif probe, flash, and recover operations.
+pub const KIND: &str = "esp-op";
+/// Maximum buffered serial log lines per watched device.
+const LOG_LINES: usize = 200;
+
+/// Whole-snapshot topic for one watched Espressif device's live log tail and telemetry.
+#[must_use]
+pub fn watch_topic(device: &str) -> String {
+    format!("esp-watch:{device}")
+}
+
+/// Injectable I/O seams for [`EspManager`].
+pub struct EspBackend {
+    pub ports: Arc<dyn PortSource>,
+    pub runner: Arc<dyn EspflashRunner>,
+    pub opener: Arc<dyn CaptureOpener>,
+    pub filter: UsbFilter,
+}
+
+impl std::fmt::Debug for EspBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EspBackend")
+            .field("filter", &self.filter)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug)]
+struct EmptyPorts;
+
+impl PortSource for EmptyPorts {
+    fn list_usb_serial_ports(&self) -> Result<Vec<SerialPortInfo>, EspError> {
+        Ok(Vec::new())
+    }
+}
+
+#[derive(Debug)]
+struct DisabledRunner;
+
+impl EspflashRunner for DisabledRunner {
+    fn run(&self, _args: &[String]) -> Result<atlas_espressif::CommandOutput, EspError> {
+        Err(EspError::Unsupported(
+            "Espressif runner is disabled in this mode".into(),
+        ))
+    }
+}
+
+#[derive(Debug)]
+struct DisabledOpener;
+
+impl CaptureOpener for DisabledOpener {
+    fn open(&self, _port: &SerialPortInfo, _baud: u32) -> Result<Box<dyn io::Read>, EspError> {
+        Err(EspError::Unsupported(
+            "Espressif serial watch is disabled in this mode".into(),
+        ))
+    }
+}
+
+impl EspBackend {
+    /// Production backend using passive Linux sysfs discovery, system `espflash`, and DTR/RTS-safe
+    /// read-only serial watching, strictly governed by `filter`.
+    #[must_use]
+    pub fn real(filter: UsbFilter) -> Self {
+        Self {
+            ports: Arc::new(SysfsPortSource::new()),
+            runner: Arc::new(SubprocessRunner::new()),
+            opener: Arc::new(DefaultCaptureOpener),
+            filter,
+        }
+    }
+
+    /// Inert backend used when no Espressif backend was configured (for example, default sim mode):
+    /// touches nothing on the host computer.
+    #[must_use]
+    pub fn disabled() -> Self {
+        Self {
+            ports: Arc::new(EmptyPorts),
+            runner: Arc::new(DisabledRunner),
+            opener: Arc::new(DisabledOpener),
+            filter: UsbFilter::espressif_only(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum OpSpec {
+    Probe {
+        device: String,
+        port: SerialPortInfo,
+        chip: Option<String>,
+        opts: FlashOptions,
+    },
+    Flash {
+        device: String,
+        port: SerialPortInfo,
+        image_path: PathBuf,
+        chip: String,
+        offset: u32,
+        opts: FlashOptions,
+    },
+    Recover {
+        device: String,
+        port: SerialPortInfo,
+        image_path: PathBuf,
+        chip: String,
+        offset: u32,
+        opts: FlashOptions,
+    },
+}
+
+impl OpSpec {
+    fn device(&self) -> &str {
+        match self {
+            Self::Probe { device, .. }
+            | Self::Flash { device, .. }
+            | Self::Recover { device, .. } => device,
+        }
+    }
+
+    fn kind_label(&self) -> &'static str {
+        match self {
+            Self::Probe { .. } => "probe",
+            Self::Flash { .. } => "flash",
+            Self::Recover { .. } => "recover",
+        }
+    }
+}
+
+/// Last known operation status for one Espressif device, published inside topic [`TOPIC`].
+#[derive(Clone, Debug, Serialize)]
+pub struct EspOpStatus {
+    pub op: String,
+    pub kind: &'static str,
+    pub job: u64,
+    pub status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub board: Option<BoardInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flash: Option<FlashOutcome>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recover: Option<RecoverOutcome>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub needs_manual_boot: bool,
+    pub retryable: bool,
+    pub updated_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct EspWatchSummary {
+    status: &'static str,
+    paused_by_claim: bool,
+    lines: usize,
+    reconnects: u32,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct EspDeviceView {
+    device: String,
+    port: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_op: Option<EspOpStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    watch: Option<EspWatchSummary>,
+}
+
+struct WatchSlot {
+    device: String,
+    port: PathBuf,
+    selector: PortSelector,
+    baud: u32,
+    reattach: bool,
+    status: &'static str,
+    paused_by_claim: bool,
+    stop: Arc<AtomicBool>,
+    handle: Option<tokio::task::JoinHandle<()>>,
+    lines: VecDeque<CaptureRecord>,
+    reconnects: u32,
+    error: Option<String>,
+}
+
+impl WatchSlot {
+    fn snapshot(&self, limit: Option<usize>) -> Value {
+        let total = self.lines.len();
+        let skip = limit.map_or(0, |n| total.saturating_sub(n));
+        let lines: Vec<&CaptureRecord> = self.lines.iter().skip(skip).collect();
+        let telemetry: Option<SoakTelemetrySummary> =
+            summarize_telemetry_lines(self.lines.iter().map(|r| r.line.as_str()));
+        json!({
+            "device": self.device,
+            "port": self.port,
+            "status": self.status,
+            "paused_by_claim": self.paused_by_claim,
+            "reconnects": self.reconnects,
+            "lines": lines,
+            "telemetry": telemetry,
+            "error": self.error,
+        })
+    }
+
+    fn summary(&self) -> EspWatchSummary {
+        EspWatchSummary {
+            status: self.status,
+            paused_by_claim: self.paused_by_claim,
+            lines: self.lines.len(),
+            reconnects: self.reconnects,
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    next_op: u64,
+    pending: BTreeMap<String, OpSpec>,
+    ops_by_device: BTreeMap<String, EspOpStatus>,
+    ports_by_device: BTreeMap<String, String>,
+    watches: BTreeMap<String, WatchSlot>,
+    dirty_watches: BTreeSet<String>,
+}
+
+struct Shared {
+    backend: EspBackend,
+    state: Mutex<State>,
+    dirty: Notify,
+}
+
+impl Shared {
+    fn mark_dirty(&self, watch_device: Option<&str>) {
+        if let Some(dev) = watch_device {
+            lock(&self.state).dirty_watches.insert(dev.to_owned());
+        }
+        self.dirty.notify_one();
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+/// Espressif USB-serial device manager held by [`Core`].
+#[derive(Clone)]
+pub struct EspManager {
+    shared: Arc<Shared>,
+}
+
+impl std::fmt::Debug for EspManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EspManager")
+            .field("filter", &self.shared.backend.filter)
+            .finish_non_exhaustive()
+    }
+}
+
+impl EspManager {
+    #[must_use]
+    pub fn new(backend: EspBackend) -> Self {
+        Self {
+            shared: Arc::new(Shared {
+                backend,
+                state: Mutex::new(State::default()),
+                dirty: Notify::new(),
+            }),
+        }
+    }
+
+    /// The `atlas-jobs` [`JobKind`] that runs Espressif probe/flash/recover jobs under a quiet
+    /// [`DeviceClaim`].
+    #[must_use]
+    pub fn kind(&self) -> Arc<dyn JobKind> {
+        Arc::new(EspOpKind(Arc::clone(&self.shared)))
+    }
+
+    fn overview(&self) -> Value {
+        let state = lock(&self.shared.state);
+        let mut keys: BTreeSet<&String> = BTreeSet::new();
+        keys.extend(state.ops_by_device.keys());
+        keys.extend(state.watches.keys());
+        let devices: BTreeMap<String, EspDeviceView> = keys
+            .into_iter()
+            .map(|dev| {
+                let port = state
+                    .watches
+                    .get(dev)
+                    .map(|w| w.port.display().to_string())
+                    .or_else(|| state.ports_by_device.get(dev).cloned())
+                    .unwrap_or_default();
+                let view = EspDeviceView {
+                    device: dev.clone(),
+                    port,
+                    last_op: state.ops_by_device.get(dev).cloned(),
+                    watch: state.watches.get(dev).map(WatchSlot::summary),
+                };
+                (dev.clone(), view)
+            })
+            .collect();
+        json!({ "devices": devices })
+    }
+
+    fn job_changed(&self, job: &JobRecord) {
+        if job.kind != KIND {
+            return;
+        }
+        let mut state = lock(&self.shared.state);
+        let Some(status_entry) = state
+            .ops_by_device
+            .values_mut()
+            .find(|op| op.job == job.id.0)
+        else {
+            return;
+        };
+        match &job.status {
+            JobStatus::Queued => status_entry.status = "queued",
+            JobStatus::Running => status_entry.status = "running",
+            JobStatus::Retrying { error, .. } => {
+                status_entry.status = "retrying";
+                if status_entry.error.is_none() {
+                    status_entry.error = Some(error.clone());
+                }
+            }
+            JobStatus::Paused => status_entry.status = "paused",
+            JobStatus::Done => status_entry.status = "done",
+            JobStatus::Failed { reason } => {
+                status_entry.status = "failed";
+                if status_entry.error.is_none() {
+                    status_entry.error = Some(reason.clone());
+                }
+            }
+            JobStatus::Unknown { reason, .. } => {
+                status_entry.status = "unknown";
+                if status_entry.error.is_none() {
+                    status_entry.error = Some(reason.clone());
+                }
+            }
+            JobStatus::Cancelled => status_entry.status = "cancelled",
+            JobStatus::Interrupted { .. } => status_entry.status = "interrupted",
+        }
+        status_entry.updated_ms = now_ms();
+        drop(state);
+        self.shared.dirty.notify_one();
+    }
+
+    /// Background publisher loop (spawned once by [`Core`]): keeps topic [`TOPIC`] and every
+    /// `esp-watch:<device>` topic updated as whole snapshots.
+    pub async fn follow(self, core: Core) {
+        struct StopWatchesOnDrop(Arc<Shared>);
+        impl Drop for StopWatchesOnDrop {
+            fn drop(&mut self) {
+                let state = lock(&self.0.state);
+                for slot in state.watches.values() {
+                    slot.stop.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+        let _guard = StopWatchesOnDrop(Arc::clone(&self.shared));
+        core.publish(TOPIC, self.overview());
+        let mut events = core.events().subscribe();
+        loop {
+            tokio::select! {
+                () = self.shared.dirty.notified() => {
+                    self.publish_dirty(&core);
+                }
+                event = events.recv() => match event {
+                    Ok(Event::Job { job }) if job.kind == KIND => {
+                        self.job_changed(&job);
+                        self.publish_dirty(&core);
+                    }
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                }
+            }
+        }
+    }
+
+    fn publish_dirty(&self, core: &Core) {
+        core.publish(TOPIC, self.overview());
+        let dirty: Vec<(String, Value)> = {
+            let mut state = lock(&self.shared.state);
+            let names: Vec<String> = std::mem::take(&mut state.dirty_watches)
+                .into_iter()
+                .collect();
+            names
+                .into_iter()
+                .filter_map(|dev| {
+                    state
+                        .watches
+                        .get(&dev)
+                        .map(|slot| (dev, slot.snapshot(None)))
+                })
+                .collect()
+        };
+        for (dev, snapshot) in dirty {
+            core.publish(&watch_topic(&dev), snapshot);
+        }
+    }
+}
+
+struct EspOpKind(Arc<Shared>);
+
+#[async_trait]
+impl JobKind for EspOpKind {
+    fn name(&self) -> &str {
+        KIND
+    }
+
+    fn resumable(&self) -> bool {
+        false
+    }
+
+    fn needs_board_identity(&self) -> bool {
+        true
+    }
+
+    async fn run_step(&self, _claim: &DeviceClaim, step: &str) -> Result<(), DriverError> {
+        let spec = lock(&self.0.state)
+            .pending
+            .get(step)
+            .cloned()
+            .ok_or_else(|| {
+                DriverError::Incompatible(format!("Espressif operation {step} is no longer queued"))
+            })?;
+        let device_id = spec.device().to_owned();
+
+        // Pause any active serial watch on this device so the serial FD is completely closed
+        // before espflash opens the port under this DeviceClaim.
+        let paused_watch = pause_watch_for_claim(&self.0, &device_id).await;
+
+        let shared = Arc::clone(&self.0);
+        let run_spec = spec.clone();
+        let outcome = tokio::task::spawn_blocking(move || execute_op(&shared.backend, &run_spec))
+            .await
+            .map_err(|err| DriverError::Other(format!("Espressif task panicked: {err}")));
+
+        // Resume any watch that was paused for this claim before publishing the final op status so
+        // callers observing `done` / `failed` never race a follow-up `esp.watch.stop`.
+        if paused_watch {
+            resume_watch_after_claim(&self.0, &device_id);
+        }
+
+        match outcome {
+            Ok(Ok(op_result)) => {
+                let mut state = lock(&self.0.state);
+                state.pending.remove(step);
+                if let Some(entry) = state.ops_by_device.get_mut(&device_id) {
+                    entry.error = None;
+                    entry.needs_manual_boot = false;
+                    entry.retryable = false;
+                    entry.updated_ms = now_ms();
+                    match op_result {
+                        OpResult::Probe(info) => entry.board = Some(info),
+                        OpResult::Flash(f) => entry.flash = Some(f),
+                        OpResult::Recover(r) => entry.recover = Some(r),
+                    }
+                }
+                drop(state);
+                // `job_changed` transitions `status` to `"done"` only after `atlas-jobs` releases
+                // the DeviceClaim and emits `Event::Job`.
+                Ok(())
+            }
+            Ok(Err(err)) => {
+                let retryable = err.is_retryable();
+                let needs_manual_boot = err.needs_manual_boot();
+                let msg = err.to_string();
+                let mut state = lock(&self.0.state);
+                if !retryable {
+                    state.pending.remove(step);
+                }
+                if let Some(entry) = state.ops_by_device.get_mut(&device_id) {
+                    entry.error = Some(msg);
+                    entry.needs_manual_boot = needs_manual_boot;
+                    entry.retryable = retryable;
+                    entry.updated_ms = now_ms();
+                }
+                drop(state);
+                Err(map_esp_error(err))
+            }
+            Err(drv_err) => {
+                let mut state = lock(&self.0.state);
+                state.pending.remove(step);
+                if let Some(entry) = state.ops_by_device.get_mut(&device_id) {
+                    entry.error = Some(drv_err.to_string());
+                    entry.updated_ms = now_ms();
+                }
+                drop(state);
+                Err(drv_err)
+            }
+        }
+    }
+}
+
+enum OpResult {
+    Probe(BoardInfo),
+    Flash(FlashOutcome),
+    Recover(RecoverOutcome),
+}
+
+fn execute_op(backend: &EspBackend, spec: &OpSpec) -> Result<OpResult, EspError> {
+    match spec {
+        OpSpec::Probe {
+            port, chip, opts, ..
+        } => {
+            // Re-verify port against UsbFilter right before opening.
+            let verified_port = select_port(
+                backend.ports.as_ref(),
+                &backend.filter,
+                &PortSelector::Path(port.path.clone()),
+            )?;
+            let info = probe_board(
+                backend.runner.as_ref(),
+                &verified_port,
+                chip.as_deref(),
+                opts,
+            )?;
+            Ok(OpResult::Probe(info))
+        }
+        OpSpec::Flash {
+            port,
+            image_path,
+            chip,
+            offset,
+            opts,
+            ..
+        } => {
+            let verified_port = select_port(
+                backend.ports.as_ref(),
+                &backend.filter,
+                &PortSelector::Path(port.path.clone()),
+            )?;
+            let outcome = flash_bin(
+                backend.runner.as_ref(),
+                &verified_port,
+                image_path,
+                chip,
+                *offset,
+                opts,
+            )?;
+            Ok(OpResult::Flash(outcome))
+        }
+        OpSpec::Recover {
+            port,
+            image_path,
+            chip,
+            offset,
+            opts,
+            ..
+        } => {
+            let verified_port = select_port(
+                backend.ports.as_ref(),
+                &backend.filter,
+                &PortSelector::Path(port.path.clone()),
+            )?;
+            let outcome = recover_board(
+                backend.runner.as_ref(),
+                &verified_port,
+                image_path,
+                chip,
+                *offset,
+                opts,
+            )?;
+            Ok(OpResult::Recover(outcome))
+        }
+    }
+}
+
+fn map_esp_error(err: EspError) -> DriverError {
+    if err.is_retryable() {
+        DriverError::Unreachable(err.to_string())
+    } else {
+        DriverError::Incompatible(err.to_string())
+    }
+}
+
+fn device_key_for_port(port: &SerialPortInfo) -> Result<DeviceKey, CallError> {
+    DeviceKey::board(atlas_driver_espressif::FAMILY, port.stable_serial())
+        .map_err(|err| CallError(format!("invalid Espressif device key: {err}")))
+}
+
+fn resolve_approved_port(
+    backend: &EspBackend,
+    device: Option<&str>,
+    serial: Option<&str>,
+    port: Option<&str>,
+) -> Result<(DeviceKey, SerialPortInfo), CallError> {
+    let specified =
+        usize::from(device.is_some()) + usize::from(serial.is_some()) + usize::from(port.is_some());
+    if specified > 1 {
+        return Err(CallError(
+            "pass at most one of `device`, `serial`, or `port`".into(),
+        ));
+    }
+    let chosen = if let Some(dev_str) = device {
+        let wanted = DeviceKey::parse(dev_str)
+            .ok_or_else(|| CallError(format!("invalid device key {dev_str:?}")))?;
+        let approved = discover_ports(backend.ports.as_ref(), &backend.filter)
+            .map_err(|err| CallError(err.to_string()))?;
+        approved
+            .into_iter()
+            .find(|p| device_key_for_port(p).ok().as_ref() == Some(&wanted))
+            .ok_or_else(|| {
+                CallError(format!(
+                    "no approved Espressif USB-serial port matches device {dev_str:?}"
+                ))
+            })?
+    } else {
+        let selector = match (serial, port) {
+            (Some(s), None) => PortSelector::Serial(s.to_owned()),
+            (None, Some(p)) => PortSelector::Path(PathBuf::from(p)),
+            _ => PortSelector::Auto,
+        };
+        select_port(backend.ports.as_ref(), &backend.filter, &selector)
+            .map_err(|err| CallError(err.to_string()))?
+    };
+    let key = device_key_for_port(&chosen)?;
+    Ok((key, chosen))
+}
+
+struct WatchSink {
+    shared: Arc<Shared>,
+    device: String,
+    buf: Vec<u8>,
+}
+
+impl WatchSink {
+    fn new(shared: Arc<Shared>, device: String) -> Self {
+        Self {
+            shared,
+            device,
+            buf: Vec::new(),
+        }
+    }
+
+    fn flush_line(&mut self, raw: &[u8]) {
+        let text = std::str::from_utf8(raw).unwrap_or("").trim();
+        if text.is_empty() {
+            return;
+        }
+        let Ok(record) = serde_json::from_str::<CaptureRecord>(text) else {
+            return;
+        };
+        let mut state = lock(&self.shared.state);
+        if let Some(slot) = state.watches.get_mut(&self.device) {
+            slot.lines.push_back(record);
+            while slot.lines.len() > LOG_LINES {
+                slot.lines.pop_front();
+            }
+            state.dirty_watches.insert(self.device.clone());
+        }
+        drop(state);
+        self.shared.dirty.notify_one();
+    }
+}
+
+impl Write for WatchSink {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.buf.extend_from_slice(data);
+        while let Some(pos) = self.buf.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.buf.drain(..=pos).collect();
+            self.flush_line(&line);
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn spawn_watch_task(shared: &Arc<Shared>, device: &str) {
+    let (selector, baud, reattach, stop) = {
+        let mut state = lock(&shared.state);
+        let Some(slot) = state.watches.get_mut(device) else {
+            return;
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        slot.stop = Arc::clone(&stop);
+        slot.status = "watching";
+        slot.paused_by_claim = false;
+        slot.error = None;
+        (slot.selector.clone(), slot.baud, slot.reattach, stop)
+    };
+    shared.mark_dirty(Some(device));
+
+    let shared_bg = Arc::clone(shared);
+    let dev_bg = device.to_owned();
+    let handle = tokio::task::spawn_blocking(move || {
+        let config = CaptureConfig {
+            baud,
+            reattach,
+            poll_interval: Duration::from_millis(25),
+            ..CaptureConfig::default()
+        };
+        let mut sink = WatchSink::new(Arc::clone(&shared_bg), dev_bg.clone());
+        let res = capture_serial(
+            shared_bg.backend.ports.as_ref(),
+            shared_bg.backend.opener.as_ref(),
+            &shared_bg.backend.filter,
+            &selector,
+            &config,
+            &stop,
+            &mut sink,
+        );
+        let mut state = lock(&shared_bg.state);
+        if let Some(slot) = state.watches.get_mut(&dev_bg)
+            && Arc::ptr_eq(&slot.stop, &stop)
+        {
+            match res {
+                Ok(report) => {
+                    slot.reconnects = slot.reconnects.saturating_add(report.reconnects);
+                    if !slot.paused_by_claim && slot.status == "watching" {
+                        slot.status = "stopped";
+                    }
+                }
+                Err(err) => {
+                    if !slot.paused_by_claim && !stop.load(Ordering::Relaxed) {
+                        slot.status = "error";
+                        slot.error = Some(err.to_string());
+                    }
+                }
+            }
+            state.dirty_watches.insert(dev_bg.clone());
+        }
+        drop(state);
+        shared_bg.dirty.notify_one();
+    });
+
+    let mut state = lock(&shared.state);
+    if let Some(slot) = state.watches.get_mut(device) {
+        slot.handle = Some(handle);
+    }
+}
+
+async fn pause_watch_for_claim(shared: &Arc<Shared>, device: &str) -> bool {
+    let handle = {
+        let mut state = lock(&shared.state);
+        let Some(slot) = state.watches.get_mut(device) else {
+            return false;
+        };
+        if slot.status != "watching" {
+            return false;
+        }
+        slot.stop.store(true, Ordering::Relaxed);
+        slot.status = "paused";
+        slot.paused_by_claim = true;
+        let handle = slot.handle.take();
+        state.dirty_watches.insert(device.to_owned());
+        handle
+    };
+    shared.dirty.notify_one();
+    if let Some(handle) = handle {
+        let _ = handle.await;
+    }
+    true
+}
+
+fn resume_watch_after_claim(shared: &Arc<Shared>, device: &str) {
+    let should_resume = {
+        let state = lock(&shared.state);
+        state
+            .watches
+            .get(device)
+            .is_some_and(|slot| slot.paused_by_claim && slot.status == "paused")
+    };
+    if should_resume {
+        spawn_watch_task(shared, device);
+    }
+}
+
+fn parse_reset_before(raw: Option<&str>) -> Result<ResetBefore, CallError> {
+    match raw {
+        None => Ok(ResetBefore::DefaultReset),
+        Some(s) => ResetBefore::parse(s).map_err(|err| CallError(err.to_string())),
+    }
+}
+
+fn parse_reset_after(raw: Option<&str>) -> Result<ResetAfter, CallError> {
+    match raw {
+        None => Ok(ResetAfter::HardReset),
+        Some(s) => ResetAfter::parse(s).map_err(|err| CallError(err.to_string())),
+    }
+}
+
+/// Dispatches `esp.*` calls from [`crate::call::call`].
+pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
+    match name {
+        "esp.ports" => list_ports(core).await,
+        "esp.health" => health(core).await,
+        "esp.probe" => start_probe(core, arguments).await,
+        "esp.flash" => start_flash_or_recover(core, arguments, false).await,
+        "esp.recover" => start_flash_or_recover(core, arguments, true).await,
+        "esp.watch.start" => watch_start(core, arguments).await,
+        "esp.watch.stop" => watch_stop(core, arguments).await,
+        "esp.watch.tail" => watch_tail(core, arguments),
+        _ => Err(CallError(format!("no call named `{name}` in this build"))),
+    }
+}
+
+async fn list_ports(core: &Core) -> CallResult {
+    let shared = Arc::clone(&core.esp().shared);
+    let ports = tokio::task::spawn_blocking(move || {
+        discover_ports(shared.backend.ports.as_ref(), &shared.backend.filter)
+    })
+    .await
+    .map_err(|err| CallError(err.to_string()))?
+    .map_err(|err| CallError(err.to_string()))?;
+    Ok(json!({ "ports": ports }))
+}
+
+async fn health(core: &Core) -> CallResult {
+    let shared = Arc::clone(&core.esp().shared);
+    let report = tokio::task::spawn_blocking(move || {
+        check_fleet_health(
+            shared.backend.ports.as_ref(),
+            shared.backend.runner.as_ref(),
+            &shared.backend.filter,
+            &[],
+        )
+    })
+    .await
+    .map_err(|err| CallError(err.to_string()))?
+    .map_err(|err| CallError(err.to_string()))?;
+    serde_json::to_value(report).map_err(|err| CallError(err.to_string()))
+}
+
+#[derive(Deserialize)]
+struct ProbeArgs {
+    #[serde(default)]
+    device: Option<String>,
+    #[serde(default)]
+    serial: Option<String>,
+    #[serde(default)]
+    port: Option<String>,
+    #[serde(default)]
+    chip: Option<String>,
+    #[serde(default)]
+    baud: Option<u32>,
+    #[serde(default)]
+    before: Option<String>,
+    #[serde(default)]
+    after: Option<String>,
+}
+
+async fn start_probe(core: &Core, arguments: Value) -> CallResult {
+    let req: ProbeArgs = args("esp.probe", arguments)?;
+    let opts = FlashOptions {
+        baud: req.baud,
+        before: parse_reset_before(req.before.as_deref())?,
+        after: parse_reset_after(req.after.as_deref())?,
+    };
+    let shared = Arc::clone(&core.esp().shared);
+    let (key, port) = tokio::task::spawn_blocking(move || {
+        resolve_approved_port(
+            &shared.backend,
+            req.device.as_deref(),
+            req.serial.as_deref(),
+            req.port.as_deref(),
+        )
+    })
+    .await
+    .map_err(|err| CallError(err.to_string()))??;
+
+    let device_id = key.to_string();
+    let spec = OpSpec::Probe {
+        device: device_id.clone(),
+        port: port.clone(),
+        chip: req.chip,
+        opts,
+    };
+    submit_esp_op(core, key, port, spec, None).await
+}
+
+#[derive(Deserialize)]
+struct FlashArgs {
+    #[serde(default)]
+    device: Option<String>,
+    #[serde(default)]
+    serial: Option<String>,
+    #[serde(default)]
+    port: Option<String>,
+    manifest: PathBuf,
+    #[serde(default)]
+    image: Option<String>,
+    #[serde(default)]
+    require_sha256sums: bool,
+    #[serde(default)]
+    baud: Option<u32>,
+    #[serde(default)]
+    before: Option<String>,
+    #[serde(default)]
+    after: Option<String>,
+}
+
+async fn start_flash_or_recover(core: &Core, arguments: Value, recover: bool) -> CallResult {
+    let call_name = if recover { "esp.recover" } else { "esp.flash" };
+    let req: FlashArgs = args(call_name, arguments)?;
+    let before = parse_reset_before(req.before.as_deref())?;
+    let after = parse_reset_after(req.after.as_deref())?;
+
+    // Verify manifest + SHA-256 + CRC-32C + esp-merged header sanity (+ optional SHA256SUMS)
+    // AND resolve the approved port strictly via UsbFilter BEFORE claiming or touching the board.
+    let shared = Arc::clone(&core.esp().shared);
+    let (key, port, verified, chip) = tokio::task::spawn_blocking(move || {
+        let verified_manifest = verify_manifest(&req.manifest, req.require_sha256sums)
+            .map_err(|err| CallError(err.to_string()))?;
+        let verified = match req.image.as_deref() {
+            Some(wanted) => verified_manifest
+                .images
+                .into_iter()
+                .find(|img| img.name == wanted)
+                .ok_or_else(|| {
+                    CallError(format!(
+                        "manifest {} has no image named {wanted:?}",
+                        req.manifest.display()
+                    ))
+                })?,
+            None => match verified_manifest.images.as_slice() {
+                [_] => verified_manifest.images.into_iter().next().unwrap(),
+                [] => return Err(CallError("manifest contains no images".into())),
+                many => {
+                    let names: Vec<&str> = many.iter().map(|i| i.name.as_str()).collect();
+                    return Err(CallError(format!(
+                        "manifest has multiple images ({}); pass `image`",
+                        names.join(", ")
+                    )));
+                }
+            },
+        };
+        let chip = verified.chip.clone().ok_or_else(|| {
+            CallError(format!(
+                "manifest image {:?} does not specify a target chip",
+                verified.name
+            ))
+        })?;
+        let (key, port) = resolve_approved_port(
+            &shared.backend,
+            req.device.as_deref(),
+            req.serial.as_deref(),
+            req.port.as_deref(),
+        )?;
+        Ok::<_, CallError>((key, port, verified, chip))
+    })
+    .await
+    .map_err(|err| CallError(err.to_string()))??;
+
+    let opts = FlashOptions {
+        baud: req.baud.or(verified.baud),
+        before,
+        after,
+    };
+    let device_id = key.to_string();
+    let verified_json = json!({
+        "image": verified.name,
+        "chip": chip,
+        "offset": verified.flash_offset_hex,
+        "format": verified.image_format,
+        "size_bytes": verified.size_bytes,
+        "sha256": verified.sha256,
+        "crc32c": verified.crc32c,
+    });
+    let spec = if recover {
+        OpSpec::Recover {
+            device: device_id,
+            port: port.clone(),
+            image_path: verified.path,
+            chip,
+            offset: verified.flash_offset,
+            opts,
+        }
+    } else {
+        OpSpec::Flash {
+            device: device_id,
+            port: port.clone(),
+            image_path: verified.path,
+            chip,
+            offset: verified.flash_offset,
+            opts,
+        }
+    };
+    submit_esp_op(core, key, port, spec, Some(verified_json)).await
+}
+
+async fn submit_esp_op(
+    core: &Core,
+    key: DeviceKey,
+    port: SerialPortInfo,
+    spec: OpSpec,
+    verified: Option<Value>,
+) -> CallResult {
+    let shared = &core.esp().shared;
+    let device_id = key.to_string();
+    let port_str = port.path.display().to_string();
+    let kind_label = spec.kind_label();
+
+    let op_id = {
+        let mut state = lock(&shared.state);
+        state.next_op += 1;
+        let op_id = format!("op:{}", state.next_op);
+        state.pending.insert(op_id.clone(), spec);
+        state
+            .ports_by_device
+            .insert(device_id.clone(), port_str.clone());
+        op_id
+    };
+
+    let claim = DeviceClaim::writes([key]).quiet().at(port_str.clone());
+    match core.jobs().submit(KIND, claim, vec![op_id.clone()]).await {
+        Ok(job_id) => {
+            {
+                let mut state = lock(&shared.state);
+                state.ops_by_device.insert(
+                    device_id.clone(),
+                    EspOpStatus {
+                        op: op_id.clone(),
+                        kind: kind_label,
+                        job: job_id.0,
+                        status: "queued",
+                        board: None,
+                        flash: None,
+                        recover: None,
+                        error: None,
+                        needs_manual_boot: false,
+                        retryable: false,
+                        updated_ms: now_ms(),
+                    },
+                );
+            }
+            shared.mark_dirty(None);
+            core.log().breadcrumb(&format!(
+                "esp {kind_label} queued for {device_id} on {port_str} (job {})",
+                job_id.0
+            ));
+            let mut resp = json!({
+                "job": job_id.0,
+                "op": op_id,
+                "kind": kind_label,
+                "device": device_id,
+                "port": port_str,
+            });
+            if let Some(v) = verified {
+                resp["verified"] = v;
+            }
+            Ok(resp)
+        }
+        Err(err) => {
+            lock(&shared.state).pending.remove(&op_id);
+            Err(CallError(err.to_string()))
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct WatchStartArgs {
+    #[serde(default)]
+    device: Option<String>,
+    #[serde(default)]
+    serial: Option<String>,
+    #[serde(default)]
+    port: Option<String>,
+    #[serde(default)]
+    baud: Option<u32>,
+    #[serde(default = "default_true")]
+    reattach: bool,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+async fn watch_start(core: &Core, arguments: Value) -> CallResult {
+    let req: WatchStartArgs = args("esp.watch.start", arguments)?;
+    let shared = Arc::clone(&core.esp().shared);
+    let (key, port) = tokio::task::spawn_blocking(move || {
+        resolve_approved_port(
+            &shared.backend,
+            req.device.as_deref(),
+            req.serial.as_deref(),
+            req.port.as_deref(),
+        )
+    })
+    .await
+    .map_err(|err| CallError(err.to_string()))??;
+
+    let device_id = key.to_string();
+    let port_str = port.path.display().to_string();
+    let selector = port
+        .serial
+        .as_deref()
+        .map(|s| PortSelector::Serial(s.to_owned()))
+        .unwrap_or_else(|| PortSelector::Path(port.path.clone()));
+    let baud = req.baud.unwrap_or(DEFAULT_BAUD);
+
+    // Stop any previous watch task on this device cleanly before starting a fresh one.
+    let prev_handle = {
+        let mut state = lock(&core.esp().shared.state);
+        state
+            .ports_by_device
+            .insert(device_id.clone(), port_str.clone());
+        let prev = state.watches.get_mut(&device_id).and_then(|slot| {
+            slot.stop.store(true, Ordering::Relaxed);
+            slot.handle.take()
+        });
+        state.watches.insert(
+            device_id.clone(),
+            WatchSlot {
+                device: device_id.clone(),
+                port: port.path.clone(),
+                selector,
+                baud,
+                reattach: req.reattach,
+                status: "watching",
+                paused_by_claim: false,
+                stop: Arc::new(AtomicBool::new(false)),
+                handle: None,
+                lines: VecDeque::new(),
+                reconnects: 0,
+                error: None,
+            },
+        );
+        prev
+    };
+    if let Some(handle) = prev_handle {
+        let _ = handle.await;
+    }
+
+    spawn_watch_task(&core.esp().shared, &device_id);
+    core.log()
+        .breadcrumb(&format!("esp watch started for {device_id} on {port_str}"));
+
+    Ok(json!({
+        "device": device_id,
+        "port": port_str,
+        "topic": watch_topic(&device_id),
+        "status": "watching",
+    }))
+}
+
+#[derive(Deserialize)]
+struct WatchDeviceArgs {
+    device: String,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+async fn watch_stop(core: &Core, arguments: Value) -> CallResult {
+    let req: WatchDeviceArgs = args("esp.watch.stop", arguments)?;
+    let (stopped, handle) = {
+        let mut state = lock(&core.esp().shared.state);
+        let Some(slot) = state.watches.get_mut(&req.device) else {
+            return Ok(json!({ "device": req.device, "stopped": false }));
+        };
+        slot.stop.store(true, Ordering::Relaxed);
+        slot.paused_by_claim = false;
+        slot.status = "stopped";
+        let handle = slot.handle.take();
+        state.dirty_watches.insert(req.device.clone());
+        (true, handle)
+    };
+    core.esp().shared.dirty.notify_one();
+    if let Some(handle) = handle {
+        let _ = handle.await;
+    }
+    Ok(json!({ "device": req.device, "stopped": stopped }))
+}
+
+fn watch_tail(core: &Core, arguments: Value) -> CallResult {
+    let req: WatchDeviceArgs = args("esp.watch.tail", arguments)?;
+    let state = lock(&core.esp().shared.state);
+    let slot = state.watches.get(&req.device).ok_or_else(|| {
+        CallError(format!(
+            "no Espressif serial watch is active for {}",
+            req.device
+        ))
+    })?;
+    Ok(slot.snapshot(req.limit))
+}

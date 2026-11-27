@@ -3,19 +3,24 @@
 //! across links and host readiness health checks.
 
 use std::collections::BTreeMap;
+use std::io::{self, Read};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use atlas_app::call::call;
 use atlas_app::core::Parts;
 use atlas_app::drivers::{NETWORK_LINK, USB_SERIAL_LINK, espressif_filter_from};
+use atlas_app::esp::{self, EspBackend};
 use atlas_app::paths::Dirs;
 use atlas_app::view::topic;
 use atlas_app::{Core, Mode, Options};
 use atlas_driver::{Driver, DriverRegistry, HealthStatus};
 use atlas_driver_espressif::EspressifDriver;
 use atlas_espressif::{
-    CommandOutput, ESPRESSIF_VID, EspError, EspflashRunner, PortSource, SerialPortInfo,
+    CaptureOpener, CommandOutput, ESPRESSIF_VID, EspError, EspflashRunner, FLASH_MANIFEST_FILE,
+    PortSource, SHA256SUMS_FILE, SerialPortInfo, crc32c, sha256_hex, synthetic_esp_merged,
 };
 use atlas_inventory::Inventory;
 use atlas_jobs::ScanConfig;
@@ -23,7 +28,7 @@ use atlas_types::{
     CapabilityKind, CapabilitySet, DeviceKey, DeviceState, Identity, LemnosState, Link, LinkId,
     LinkKind,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 #[derive(Debug)]
 struct FakePorts(Vec<SerialPortInfo>);
@@ -330,4 +335,406 @@ async fn espressif_usb_serial_flows_through_core_scan_inventory_and_snapshot_upd
     })
     .await;
     assert_eq!(after_replug.len(), 2);
+}
+
+struct TrackedReader {
+    data: Vec<u8>,
+    pos: usize,
+    active: Arc<AtomicUsize>,
+}
+
+impl Read for TrackedReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.pos < self.data.len() {
+            let n = buf.len().min(self.data.len() - self.pos);
+            buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+            self.pos += n;
+            return Ok(n);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+        Err(io::Error::new(io::ErrorKind::WouldBlock, "idle"))
+    }
+}
+
+impl Drop for TrackedReader {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[derive(Debug)]
+struct TrackedOpener {
+    active: Arc<AtomicUsize>,
+    opens: Arc<AtomicUsize>,
+    payload: Vec<u8>,
+}
+
+impl CaptureOpener for TrackedOpener {
+    fn open(&self, _port: &SerialPortInfo, _baud: u32) -> Result<Box<dyn Read>, EspError> {
+        self.active.fetch_add(1, Ordering::SeqCst);
+        self.opens.fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(TrackedReader {
+            data: self.payload.clone(),
+            pos: 0,
+            active: Arc::clone(&self.active),
+        }))
+    }
+}
+
+#[derive(Debug)]
+struct ClaimCheckingRunner {
+    active_watchers: Arc<AtomicUsize>,
+    calls: Arc<Mutex<Vec<Vec<String>>>>,
+}
+
+impl EspflashRunner for ClaimCheckingRunner {
+    fn run(&self, args: &[String]) -> Result<CommandOutput, EspError> {
+        // `--version` is passive health check; any port-touching command MUST run with 0 active
+        // watch readers on the claimed device.
+        if args.first().map(String::as_str) != Some("--version") {
+            assert_eq!(
+                self.active_watchers.load(Ordering::SeqCst),
+                0,
+                "active watch reader was NOT paused before running espflash {args:?}"
+            );
+        }
+        self.calls.lock().unwrap().push(args.to_vec());
+        let stdout = match args.first().map(String::as_str) {
+            Some("--version") => "espflash 4.7.0\n".into(),
+            Some("board-info") => concat!(
+                "Chip type:         esp32c3 (revision v0.4)\n",
+                "Crystal frequency: 40 MHz\n",
+                "Flash size:        4MB\n",
+                "Features:          WiFi, BLE\n",
+                "MAC address:       aa:bb:cc:11:22:33\n"
+            )
+            .into(),
+            Some("write-bin") => "Flashing has completed!\n".into(),
+            Some("erase-flash") => "Flash has been erased!\n".into(),
+            _ => String::new(),
+        };
+        Ok(CommandOutput {
+            status_code: Some(0),
+            stdout,
+            stderr: String::new(),
+        })
+    }
+}
+
+fn write_test_manifest(dir: &std::path::Path) -> PathBuf {
+    let images_dir = dir.join("images");
+    std::fs::create_dir_all(&images_dir).unwrap();
+    let bin_bytes = synthetic_esp_merged("esp32c3", b"test-mcu-fw");
+    let bin_rel = "images/fw.bin";
+    let bin_path = dir.join(bin_rel);
+    std::fs::write(&bin_path, &bin_bytes).unwrap();
+    let bin_sha = sha256_hex(&bin_bytes);
+    let bin_crc = format!("{:08x}", crc32c(&bin_bytes));
+
+    let manifest = json!({
+        "format": "gaia.flash-manifest",
+        "version": 1,
+        "product": "test-mcu-fleet",
+        "image_count": 1,
+        "images": [{
+            "name": "test-mcu-fw",
+            "chip": "esp32c3",
+            "image_format": "esp-merged",
+            "image_path": bin_rel,
+            "flash_offset_hex": "0x0",
+            "baud": 460_800,
+            "size_bytes": bin_bytes.len(),
+            "sha256": bin_sha,
+            "crc32c": bin_crc,
+        }]
+    });
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+    let manifest_path = dir.join(FLASH_MANIFEST_FILE);
+    std::fs::write(&manifest_path, &manifest_bytes).unwrap();
+    let manifest_sha = sha256_hex(&manifest_bytes);
+    let sums = format!("{manifest_sha}  {FLASH_MANIFEST_FILE}\n{bin_sha}  {bin_rel}\n");
+    std::fs::write(dir.join(SHA256SUMS_FILE), sums).unwrap();
+    manifest_path
+}
+
+async fn wait_for_topic(core: &Core, topic_name: &str, pred: impl Fn(&Value) -> bool) -> Value {
+    let mut updates = core.subscribe();
+    let wait = async {
+        if let Some(current) = core.topics().get(topic_name)
+            && pred(current)
+        {
+            return current.clone();
+        }
+        loop {
+            match updates.recv().await {
+                Ok(update) if update.topic == topic_name && pred(&update.data) => {
+                    return update.data;
+                }
+                Ok(_) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    if let Some(current) = core.topics().get(topic_name)
+                        && pred(current)
+                    {
+                        return current.clone();
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                    panic!("core update channel closed while waiting for {topic_name}");
+                }
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(15), wait)
+        .await
+        .unwrap_or_else(|_| {
+            panic!(
+                "timed out waiting for topic {topic_name}; latest: {}",
+                core.topics()
+                    .get(topic_name)
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            )
+        })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn esp_rpc_manages_probe_manifest_flash_recover_and_watch_under_device_claim() {
+    let (filter, refused) = espressif_filter_from("1a86:55d3:BRIDGE01");
+    assert!(refused.is_empty());
+
+    let active_watchers = Arc::new(AtomicUsize::new(0));
+    let watch_opens = Arc::new(AtomicUsize::new(0));
+    let runner_calls = Arc::new(Mutex::new(Vec::new()));
+
+    let dir = tempfile::tempdir().unwrap();
+    let tty_ok = dir.path().join("ttyACM5");
+    let tty_bridge = dir.path().join("ttyACM6");
+    std::fs::write(&tty_ok, b"").unwrap();
+    std::fs::write(&tty_bridge, b"").unwrap();
+    let ports_vec = vec![
+        SerialPortInfo {
+            path: tty_ok.clone(),
+            vid: ESPRESSIF_VID,
+            pid: 0x1001,
+            serial: Some("AA:BB:CC:11:22:33".into()),
+            product: Some("USB JTAG/serial debug unit".into()),
+            usb_port: Some("1-4.1".into()),
+        },
+        SerialPortInfo {
+            path: PathBuf::from("/dev/ttyACM9"),
+            vid: 0x1a86,
+            pid: 0x55d2,
+            serial: Some("CONSOLE01".into()),
+            product: Some("USB Dual_Serial".into()),
+            usb_port: Some("1-4.2".into()),
+        },
+        SerialPortInfo {
+            path: tty_bridge,
+            vid: 0x1a86,
+            pid: 0x55d3,
+            serial: Some("BRIDGE01".into()),
+            product: Some("USB Single Serial".into()),
+            usb_port: Some("1-4.3".into()),
+        },
+    ];
+
+    let ports_src = Arc::new(FakePorts(ports_vec));
+    let runner = Arc::new(ClaimCheckingRunner {
+        active_watchers: Arc::clone(&active_watchers),
+        calls: Arc::clone(&runner_calls),
+    });
+    let opener = Arc::new(TrackedOpener {
+        active: Arc::clone(&active_watchers),
+        opens: Arc::clone(&watch_opens),
+        payload: b"dash: f=60 fps=50.0 min=3.0ms avg=20000us p50=15000us p90=30000us p99=32000us max=35000us\n"
+            .to_vec(),
+    });
+
+    let mut parts = Parts::default();
+    parts.registry.register(Arc::new(EspressifDriver::new(
+        ports_src.clone(),
+        runner.clone(),
+        filter.clone(),
+    )));
+    parts.links.push(Link {
+        id: LinkId::new(USB_SERIAL_LINK),
+        kind: LinkKind::UsbSerial,
+        label: "USB serial".into(),
+    });
+    parts.esp = Some(EspBackend {
+        ports: ports_src,
+        runner,
+        opener,
+        filter,
+    });
+
+    let core = Core::open_with_parts(
+        Options {
+            scan: ScanConfig {
+                tick: Duration::from_millis(10),
+                interval: Duration::from_millis(40),
+                ..ScanConfig::default()
+            },
+            ..Options::new(Some(Dirs::under(dir.path())), Mode::Sim)
+        },
+        parts,
+    )
+    .await;
+
+    let native_id = "espressif:aa:bb:cc:11:22:33";
+
+    // 1. Passive ports & health obey UsbFilter (excluding 1a86:55d2).
+    let listed = call(&core, "esp.ports", json!({})).await.unwrap();
+    assert_eq!(listed["ports"].as_array().unwrap().len(), 2);
+    let health = call(&core, "esp.health", json!({})).await.unwrap();
+    assert_eq!(health["espflash_ok"], true);
+    assert_eq!(health["device_count"], 2);
+
+    // 2. Unapproved port (/dev/ttyACM9, 1a86:55d2) is refused fail-closed.
+    assert!(
+        call(&core, "esp.probe", json!({ "port": "/dev/ttyACM9" }))
+            .await
+            .is_err()
+    );
+    assert!(
+        call(&core, "esp.watch.start", json!({ "port": "/dev/ttyACM9" }))
+            .await
+            .is_err()
+    );
+
+    // 3. Start watch via call(), verify live esp-watch:<device> topic + telemetry scorecard (no min).
+    let w_start = call(&core, "esp.watch.start", json!({ "device": native_id }))
+        .await
+        .unwrap();
+    assert_eq!(w_start["topic"], esp::watch_topic(native_id));
+    let w_snap = wait_for_topic(&core, &esp::watch_topic(native_id), |v| {
+        v["lines"].as_array().is_some_and(|a| !a.is_empty())
+    })
+    .await;
+    assert_eq!(w_snap["status"], "watching");
+    assert_eq!(w_snap["telemetry"]["fps_avg"], 50.0);
+    assert_eq!(w_snap["telemetry"]["avg_ms"], 20.0);
+    assert_eq!(w_snap["telemetry"]["max_ms"], 35.0);
+    assert!(w_snap["telemetry"].get("min_ms").is_none());
+    assert_eq!(active_watchers.load(Ordering::SeqCst), 1);
+
+    let tail = call(
+        &core,
+        "esp.watch.tail",
+        json!({ "device": native_id, "limit": 5 }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(tail["lines"].as_array().unwrap().len(), 1);
+
+    // 4. Probe via call() under DeviceClaim: pauses active watch (asserted inside ClaimCheckingRunner),
+    //    publishes BoardInfo in `esp` topic, and automatically resumes watch afterward.
+    let opens_before_probe = watch_opens.load(Ordering::SeqCst);
+    let probe_res = call(&core, "esp.probe", json!({ "device": native_id }))
+        .await
+        .unwrap();
+    let probe_job = probe_res["job"].as_u64().unwrap();
+    let esp_after_probe = wait_for_topic(&core, esp::TOPIC, |v| {
+        let op = &v["devices"][native_id]["last_op"];
+        op["job"] == probe_job && op["status"] == "done"
+    })
+    .await;
+    assert_eq!(
+        esp_after_probe["devices"][native_id]["last_op"]["board"]["chip"],
+        "esp32c3"
+    );
+    // Watch automatically resumed (new open count > before).
+    wait_for_topic(&core, &esp::watch_topic(native_id), |v| {
+        v["status"] == "watching" && watch_opens.load(Ordering::SeqCst) > opens_before_probe
+    })
+    .await;
+
+    // 5. Manifest-verified flash via call(): first refuse a tampered manifest BEFORE touching port.
+    let manifest_dir = dir.path().join("release");
+    let manifest_path = write_test_manifest(&manifest_dir);
+    let tampered_dir = dir.path().join("tampered");
+    let tampered_manifest = write_test_manifest(&tampered_dir);
+    std::fs::write(tampered_dir.join("images/fw.bin"), b"corrupted").unwrap();
+    let calls_before_tamper = runner_calls.lock().unwrap().len();
+    assert!(
+        call(
+            &core,
+            "esp.flash",
+            json!({
+                "device": native_id,
+                "manifest": tampered_manifest,
+                "require_sha256sums": true,
+            })
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(runner_calls.lock().unwrap().len(), calls_before_tamper);
+
+    // 6. Valid manifest flash runs under DeviceClaim (pausing watch -> write-bin -> resuming watch).
+    let opens_before_flash = watch_opens.load(Ordering::SeqCst);
+    let flash_res = call(
+        &core,
+        "esp.flash",
+        json!({
+            "device": native_id,
+            "manifest": manifest_path,
+            "require_sha256sums": true,
+        }),
+    )
+    .await
+    .unwrap();
+    let flash_job = flash_res["job"].as_u64().unwrap();
+    assert_eq!(flash_res["verified"]["chip"], "esp32c3");
+    let esp_after_flash = wait_for_topic(&core, esp::TOPIC, |v| {
+        let op = &v["devices"][native_id]["last_op"];
+        op["job"] == flash_job && op["status"] == "done"
+    })
+    .await;
+    assert_eq!(
+        esp_after_flash["devices"][native_id]["last_op"]["flash"]["offset_hex"],
+        "0x0"
+    );
+    wait_for_topic(&core, &esp::watch_topic(native_id), |v| {
+        v["status"] == "watching" && watch_opens.load(Ordering::SeqCst) > opens_before_flash
+    })
+    .await;
+
+    // 7. Manifest-verified recover runs erase-flash + write-bin under DeviceClaim.
+    let recover_res = call(
+        &core,
+        "esp.recover",
+        json!({
+            "device": native_id,
+            "manifest": manifest_path,
+            "require_sha256sums": true,
+        }),
+    )
+    .await
+    .unwrap();
+    let recover_job = recover_res["job"].as_u64().unwrap();
+    let esp_after_recover = wait_for_topic(&core, esp::TOPIC, |v| {
+        let op = &v["devices"][native_id]["last_op"];
+        op["job"] == recover_job && op["status"] == "done"
+    })
+    .await;
+    let recover_out = &esp_after_recover["devices"][native_id]["last_op"]["recover"];
+    assert_eq!(recover_out["chip"], "esp32c3");
+    assert!(
+        recover_out["erase_output"]
+            .as_str()
+            .is_some_and(|s| s.contains("erased"))
+    );
+    assert!(
+        recover_out["flash_output"]
+            .as_str()
+            .is_some_and(|s| s.contains("completed"))
+    );
+
+    // 8. Stop watch cleanly and confirm zero active watch readers remain.
+    let stopped = call(&core, "esp.watch.stop", json!({ "device": native_id }))
+        .await
+        .unwrap();
+    assert_eq!(stopped["stopped"], true);
+    assert_eq!(active_watchers.load(Ordering::SeqCst), 0);
 }

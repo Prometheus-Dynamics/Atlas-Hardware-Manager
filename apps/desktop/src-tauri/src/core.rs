@@ -119,6 +119,8 @@ pub struct Parts {
     pub disk_writer: Option<Arc<dyn crate::flash::DiskWriter>>,
     /// The network the app's own updates are read through. `None` is the real one.
     pub fetch: Option<Arc<dyn atlas_release::Fetch>>,
+    /// The Espressif USB-serial management backend. `None` leaves it inert (touches nothing).
+    pub esp: Option<crate::esp::EspBackend>,
 }
 
 impl std::fmt::Debug for Parts {
@@ -162,6 +164,7 @@ struct Inner {
     scan: Mutex<Option<ScanControl>>,
     sessions: Option<Arc<atlas_session::Sessions>>,
     boards: crate::board::Boards,
+    esp: crate::esp::EspManager,
     flashes: crate::flash::Flashes,
     app_update: crate::update::Updates,
     trust: crate::trust::Trust,
@@ -319,6 +322,7 @@ impl Core {
             roms,
             disk_writer,
             fetch,
+            esp: esp_backend,
         } = parts;
         // A real disk is written by the privileged helper, when it is beside the app.
         let disk_writer = disk_writer.or_else(|| {
@@ -326,6 +330,10 @@ impl Core {
             let helper = crate::flash::HelperWriter::find(&work)?;
             Some(Arc::new(helper) as Arc<dyn crate::flash::DiskWriter>)
         });
+        let esp = crate::esp::EspManager::new(
+            esp_backend.unwrap_or_else(crate::esp::EspBackend::disabled),
+        );
+        job_kinds.push(esp.kind());
         let flashes = crate::flash::Flashes::new(
             roms,
             disk_writer,
@@ -370,6 +378,7 @@ impl Core {
                 scan: Mutex::new(None),
                 sessions,
                 boards,
+                esp,
                 flashes,
                 app_update,
                 trust,
@@ -389,6 +398,7 @@ impl Core {
         let receiver = events.subscribe();
         tokio::spawn(core.clone().follow(receiver));
         tokio::spawn(core.clone().save_when_wanted());
+        tokio::spawn(core.esp().clone().follow(core.clone()));
         tokio::spawn(core.flashes().clone().follow(core.clone()));
         tokio::spawn(core.app_update().clone().follow(core.clone()));
         let control = start_scan(registry, links, events, scan, holds);
@@ -410,6 +420,12 @@ impl Core {
     #[must_use]
     pub fn flashes(&self) -> &crate::flash::Flashes {
         &self.inner.flashes
+    }
+
+    /// Espressif USB-serial device management (probe, flash, recover, watch).
+    #[must_use]
+    pub fn esp(&self) -> &crate::esp::EspManager {
+        &self.inner.esp
     }
 
     #[must_use]
