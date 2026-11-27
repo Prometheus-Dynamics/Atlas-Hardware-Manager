@@ -497,10 +497,11 @@ fn parse_esp(args: &[String]) -> Parsed {
         Some("flash") => EspVerb::Flash,
         Some("fleet-flash") => EspVerb::FleetFlash,
         Some("watch") => EspVerb::Watch,
+        Some("capture") => EspVerb::Capture,
         Some("recover") => EspVerb::Recover,
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch or recover"
+                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture or recover"
             ));
         }
     };
@@ -524,6 +525,8 @@ fn parse_esp(args: &[String]) -> Parsed {
         lines: None,
         timeout_s: None,
         watch_secs: None,
+        out_file: None,
+        reattach: false,
         dry_run: false,
         json: false,
     };
@@ -704,8 +707,8 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--lines" => {
-                if verb != EspVerb::Watch {
-                    return Parsed::Usage("--lines is only for esp watch".into());
+                if !matches!(verb, EspVerb::Watch | EspVerb::Capture) {
+                    return Parsed::Usage("--lines is only for esp watch and esp capture".into());
                 }
                 match rest.next().and_then(|v| v.parse::<usize>().ok()) {
                     Some(n) => parsed.lines = Some(n),
@@ -713,8 +716,8 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--timeout" => {
-                if verb != EspVerb::Watch {
-                    return Parsed::Usage("--timeout is only for esp watch".into());
+                if !matches!(verb, EspVerb::Watch | EspVerb::Capture) {
+                    return Parsed::Usage("--timeout is only for esp watch and esp capture".into());
                 }
                 match rest.next().and_then(|v| v.parse::<u64>().ok()) {
                     Some(n) if n > 0 => parsed.timeout_s = Some(n),
@@ -724,6 +727,21 @@ fn parse_esp(args: &[String]) -> Parsed {
                         );
                     }
                 }
+            }
+            "--out" => {
+                if verb != EspVerb::Capture {
+                    return Parsed::Usage("--out is only for esp capture".into());
+                }
+                match rest.next() {
+                    Some(p) => parsed.out_file = Some(PathBuf::from(p)),
+                    None => return Parsed::Usage("--out needs a JSONL output file path".into()),
+                }
+            }
+            "--reattach" => {
+                if verb != EspVerb::Capture {
+                    return Parsed::Usage("--reattach is only for esp capture".into());
+                }
+                parsed.reattach = true;
             }
             "--watch-secs" => {
                 if verb != EspVerb::FleetFlash {

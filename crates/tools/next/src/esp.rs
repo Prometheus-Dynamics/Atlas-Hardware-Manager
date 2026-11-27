@@ -8,11 +8,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use atlas_espressif::{
-    DEFAULT_BAUD, EspError, EspflashRunner, FlashOptions, FleetMatchStatus, PortSelector,
-    PortSource, ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo, SubprocessRunner,
-    SysfsPortSource, UsbFilter, WatchConfig, discover_ports, execute_fleet_flash, flash_bin,
-    load_bindings_file, load_manifest, parse_flash_offset_hex, plan_fleet_flash, probe_board,
-    recover_board, select_port, verify_image_entry, verify_manifest, watch_port,
+    CaptureConfig, CaptureOpener, DEFAULT_BAUD, DefaultCaptureOpener, EspError, EspflashRunner,
+    FlashOptions, FleetMatchStatus, PortSelector, PortSource, ResetAfter, ResetBefore,
+    SerialImageBinding, SerialPortInfo, SubprocessRunner, SysfsPortSource, UsbFilter, WatchConfig,
+    capture_serial, discover_ports, execute_fleet_flash, flash_bin, load_bindings_file,
+    load_manifest, parse_flash_offset_hex, plan_fleet_flash, probe_board, recover_board,
+    select_port, verify_image_entry, verify_manifest, watch_port,
 };
 use serde_json::json;
 
@@ -27,6 +28,7 @@ pub enum EspVerb {
     Flash,
     FleetFlash,
     Watch,
+    Capture,
     Recover,
 }
 
@@ -51,6 +53,8 @@ pub struct EspArgs {
     pub lines: Option<usize>,
     pub timeout_s: Option<u64>,
     pub watch_secs: Option<u64>,
+    pub out_file: Option<PathBuf>,
+    pub reattach: bool,
     pub dry_run: bool,
     pub json: bool,
 }
@@ -114,6 +118,7 @@ async fn run_inner<W: Write>(
         }
         EspVerb::Recover => run_flash_or_recover(args, ports, runner, &filter, true, out),
         EspVerb::Watch => run_watch(args, ports, &filter, env, out).await,
+        EspVerb::Capture => run_capture(args, ports, &filter, env, out).await,
     }
 }
 
@@ -709,6 +714,80 @@ async fn run_watch<W: Write>(
         handle.abort();
     }
     result?;
+    Ok(0)
+}
+
+async fn run_capture<W: Write>(
+    args: &EspArgs,
+    ports: &dyn PortSource,
+    filter: &UsbFilter,
+    env: &Env,
+    out: &mut W,
+) -> Result<i32, EspError> {
+    let default_opener: Arc<dyn CaptureOpener> = Arc::new(DefaultCaptureOpener);
+    let opener = env.esp_opener.as_deref().unwrap_or(default_opener.as_ref());
+    let selector = selector_from(args)?;
+    let config = CaptureConfig {
+        baud: args.baud.unwrap_or(DEFAULT_BAUD),
+        max_lines: args.lines.map(|n| n as u64),
+        timeout: args.timeout_s.map(Duration::from_secs),
+        reattach: args.reattach,
+        ..CaptureConfig::default()
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let cancel_task = env.stop.as_ref().map(|notify| {
+        let notify = Arc::clone(notify);
+        let flag = Arc::clone(&stop);
+        tokio::spawn(async move {
+            notify.notified().await;
+            flag.store(true, Ordering::Relaxed);
+        })
+    });
+
+    let report_res = if let Some(out_path) = &args.out_file {
+        if let Some(parent) = out_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| EspError::Io(format!("creating {}: {err}", parent.display())))?;
+        }
+        let mut file = std::fs::File::create(out_path)
+            .map_err(|err| EspError::Io(format!("creating {}: {err}", out_path.display())))?;
+        let mut report =
+            capture_serial(ports, opener, filter, &selector, &config, &stop, &mut file)?;
+        report.out_path = Some(out_path.clone());
+        Ok(report)
+    } else {
+        capture_serial(ports, opener, filter, &selector, &config, &stop, out)
+    };
+
+    if let Some(handle) = cancel_task {
+        handle.abort();
+    }
+
+    let report = report_res?;
+    if args.out_file.is_some() {
+        if args.json {
+            let doc = json!({
+                "ok": true,
+                "action": "capture",
+                "report": report,
+            });
+            let _ = writeln!(out, "{doc}");
+        } else {
+            let _ = writeln!(
+                out,
+                "captured {} line(s) ({} reconnect(s)) to {}",
+                report.lines_captured,
+                report.reconnects,
+                report
+                    .out_path
+                    .as_deref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default()
+            );
+        }
+    }
     Ok(0)
 }
 

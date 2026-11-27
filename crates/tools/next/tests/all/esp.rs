@@ -76,13 +76,14 @@ fn sample_ports() -> Arc<FakePorts> {
     ]))
 }
 
-fn make_manifest_tree(payload: &[u8], chip: &str) -> (tempfile::TempDir, PathBuf) {
+fn make_manifest_tree(tag: &[u8], chip: &str) -> (tempfile::TempDir, PathBuf) {
+    let payload = atlas_espressif::synthetic_esp_merged(chip, tag);
     let dir = tempfile::tempdir().unwrap();
     let img_dir = dir.path().join("images");
     std::fs::create_dir_all(&img_dir).unwrap();
-    std::fs::write(img_dir.join("app.bin"), payload).unwrap();
+    std::fs::write(img_dir.join("app.bin"), &payload).unwrap();
 
-    let sha: String = Sha256::digest(payload)
+    let sha: String = Sha256::digest(&payload)
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
@@ -100,7 +101,7 @@ fn make_manifest_tree(payload: &[u8], chip: &str) -> (tempfile::TempDir, PathBuf
             image_path: "images/app.bin".into(),
             size_bytes: payload.len() as u64,
             sha256: sha,
-            crc32c: format!("{:08x}", crc32c(payload)),
+            crc32c: format!("{:08x}", crc32c(&payload)),
             flash_size: Some("4mb".into()),
             flash_mode: Some("dio".into()),
             flash_freq: Some("40mhz".into()),
@@ -284,10 +285,10 @@ async fn esp_verify_checks_multi_image_manifest_sha256sums_and_plans_determinist
     let dir = tempfile::tempdir().unwrap();
     let img_dir = dir.path().join("images");
     std::fs::create_dir_all(&img_dir).unwrap();
-    let p1 = b"native-node-image";
-    let p2 = b"bridge-node-image";
-    std::fs::write(img_dir.join("native.bin"), p1).unwrap();
-    std::fs::write(img_dir.join("bridge.bin"), p2).unwrap();
+    let p1 = atlas_espressif::synthetic_esp_merged("esp32c5", b"native-node-image");
+    let p2 = atlas_espressif::synthetic_esp_merged("esp32p4", b"bridge-node-image");
+    std::fs::write(img_dir.join("native.bin"), &p1).unwrap();
+    std::fs::write(img_dir.join("bridge.bin"), &p2).unwrap();
 
     let sha = |b: &[u8]| -> String {
         Sha256::digest(b)
@@ -309,8 +310,8 @@ async fn esp_verify_checks_multi_image_manifest_sha256sums_and_plans_determinist
                 flash_offset_hex: "0x0".into(),
                 image_path: "images/native.bin".into(),
                 size_bytes: p1.len() as u64,
-                sha256: sha(p1),
-                crc32c: format!("{:08x}", crc32c(p1)),
+                sha256: sha(&p1),
+                crc32c: format!("{:08x}", crc32c(&p1)),
                 flash_size: Some("4mb".into()),
                 flash_mode: Some("dio".into()),
                 flash_freq: Some("40mhz".into()),
@@ -328,8 +329,8 @@ async fn esp_verify_checks_multi_image_manifest_sha256sums_and_plans_determinist
                 flash_offset_hex: "0x0".into(),
                 image_path: "images/bridge.bin".into(),
                 size_bytes: p2.len() as u64,
-                sha256: sha(p2),
-                crc32c: format!("{:08x}", crc32c(p2)),
+                sha256: sha(&p2),
+                crc32c: format!("{:08x}", crc32c(&p2)),
                 flash_size: Some("32mb".into()),
                 flash_mode: Some("dio".into()),
                 flash_freq: Some("40mhz".into()),
@@ -348,8 +349,8 @@ async fn esp_verify_checks_multi_image_manifest_sha256sums_and_plans_determinist
         "{}  {}\n{}  images/native.bin\n{}  images/bridge.bin\n",
         sha(&manifest_bytes),
         FLASH_MANIFEST_FILE,
-        sha(p1),
-        sha(p2),
+        sha(&p1),
+        sha(&p2),
     );
     std::fs::write(dir.path().join(atlas_espressif::SHA256SUMS_FILE), sums).unwrap();
 
@@ -429,10 +430,10 @@ async fn esp_fleet_flash_loads_bindings_json_refuses_unready_and_flashes_ready()
     let dir = tempfile::tempdir().unwrap();
     let img_dir = dir.path().join("images");
     std::fs::create_dir_all(&img_dir).unwrap();
-    let p1 = b"native-node-image";
-    let p2 = b"bridge-node-image";
-    std::fs::write(img_dir.join("native.bin"), p1).unwrap();
-    std::fs::write(img_dir.join("bridge.bin"), p2).unwrap();
+    let p1 = atlas_espressif::synthetic_esp_merged("esp32c5", b"native-node-image");
+    let p2 = atlas_espressif::synthetic_esp_merged("esp32p4", b"bridge-node-image");
+    std::fs::write(img_dir.join("native.bin"), &p1).unwrap();
+    std::fs::write(img_dir.join("bridge.bin"), &p2).unwrap();
 
     let sha = |b: &[u8]| -> String {
         Sha256::digest(b)
@@ -454,8 +455,8 @@ async fn esp_fleet_flash_loads_bindings_json_refuses_unready_and_flashes_ready()
                 flash_offset_hex: "0x0".into(),
                 image_path: "images/native.bin".into(),
                 size_bytes: p1.len() as u64,
-                sha256: sha(p1),
-                crc32c: format!("{:08x}", crc32c(p1)),
+                sha256: sha(&p1),
+                crc32c: format!("{:08x}", crc32c(&p1)),
                 flash_size: Some("4mb".into()),
                 flash_mode: Some("dio".into()),
                 flash_freq: Some("40mhz".into()),
@@ -473,8 +474,8 @@ async fn esp_fleet_flash_loads_bindings_json_refuses_unready_and_flashes_ready()
                 flash_offset_hex: "0x0".into(),
                 image_path: "images/bridge.bin".into(),
                 size_bytes: p2.len() as u64,
-                sha256: sha(p2),
-                crc32c: format!("{:08x}", crc32c(p2)),
+                sha256: sha(&p2),
+                crc32c: format!("{:08x}", crc32c(&p2)),
                 flash_size: Some("32mb".into()),
                 flash_mode: Some("dio".into()),
                 flash_freq: Some("40mhz".into()),
@@ -493,8 +494,8 @@ async fn esp_fleet_flash_loads_bindings_json_refuses_unready_and_flashes_ready()
         "{}  {}\n{}  images/native.bin\n{}  images/bridge.bin\n",
         sha(&manifest_bytes),
         FLASH_MANIFEST_FILE,
-        sha(p1),
-        sha(p2),
+        sha(&p1),
+        sha(&p2),
     );
     std::fs::write(dir.path().join(atlas_espressif::SHA256SUMS_FILE), sums).unwrap();
 
@@ -592,4 +593,123 @@ async fn esp_fleet_flash_loads_bindings_json_refuses_unready_and_flashes_ready()
     assert_eq!(live_doc["report"]["succeeded"], 2);
     assert_eq!(live_doc["report"]["failed"], 0);
     assert_eq!(runner.calls().len(), 2);
+}
+
+#[tokio::test]
+async fn esp_capture_writes_reattached_jsonl_and_flash_refuses_corrupt_esp_merged() {
+    use std::collections::VecDeque;
+    use std::io::{Cursor, Read};
+
+    use atlas_espressif::{CaptureOpener, CaptureRecord};
+
+    #[derive(Debug)]
+    struct ScriptedPorts(Mutex<VecDeque<Vec<SerialPortInfo>>>);
+    impl PortSource for ScriptedPorts {
+        fn list_usb_serial_ports(&self) -> Result<Vec<SerialPortInfo>, EspError> {
+            let mut q = self.0.lock().unwrap();
+            if q.len() > 1 {
+                Ok(q.pop_front().unwrap())
+            } else {
+                Ok(q.front().cloned().unwrap_or_default())
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    struct ScriptedOpener(Mutex<VecDeque<Vec<u8>>>);
+    impl CaptureOpener for ScriptedOpener {
+        fn open(&self, _port: &SerialPortInfo, _baud: u32) -> Result<Box<dyn Read>, EspError> {
+            let bytes = self.0.lock().unwrap().pop_front().unwrap_or_default();
+            Ok(Box::new(Cursor::new(bytes)))
+        }
+    }
+
+    let p_a = SerialPortInfo {
+        path: PathBuf::from("/dev/ttyACM5"),
+        vid: ESPRESSIF_VID,
+        pid: 0x1001,
+        serial: Some("CC:68:C7:15:57:30".into()),
+        product: Some("USB JTAG/serial debug unit".into()),
+        usb_port: Some("1-3.1".into()),
+    };
+    let p_b = SerialPortInfo {
+        path: PathBuf::from("/dev/ttyACM8"),
+        ..p_a.clone()
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let jsonl_path = dir.path().join("soak.jsonl");
+
+    let mut env = Env::new(None);
+    env.esp_ports = Some(Arc::new(ScriptedPorts(Mutex::new(VecDeque::from([
+        vec![p_a],
+        vec![],
+        vec![p_b],
+    ])))));
+    env.esp_opener = Some(Arc::new(ScriptedOpener(Mutex::new(VecDeque::from([
+        b"boot 1\n".to_vec(),
+        b"boot 2\n".to_vec(),
+    ])))));
+
+    let mut out = Vec::new();
+    let rc = execute(
+        &[
+            "esp".into(),
+            "capture".into(),
+            "--serial".into(),
+            "CC:68:C7:15:57:30".into(),
+            "--out".into(),
+            jsonl_path.display().to_string(),
+            "--lines".into(),
+            "2".into(),
+            "--timeout".into(),
+            "5".into(),
+            "--reattach".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut out,
+    )
+    .await;
+    assert_eq!(rc, 0);
+    let summary: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(summary["ok"], true);
+    assert_eq!(summary["report"]["lines_captured"], 2);
+    assert_eq!(summary["report"]["reconnects"], 1);
+
+    let raw_jsonl = std::fs::read_to_string(&jsonl_path).unwrap();
+    let recs: Vec<CaptureRecord> = raw_jsonl
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(recs.len(), 2);
+    assert_eq!(recs[0].seq, 1);
+    assert_eq!(recs[0].port, "/dev/ttyACM5");
+    assert_eq!(recs[1].seq, 2);
+    assert_eq!(recs[1].port, "/dev/ttyACM8");
+
+    // Pre-flash defense-in-depth refuses a raw --bin lacking 0xE9 / 0xAA 0x50 before espflash.
+    let bad_bin = dir.path().join("corrupt.bin");
+    std::fs::write(&bad_bin, vec![0x00u8; 40_000]).unwrap();
+    let runner = Arc::new(FakeRunner::new(vec![]));
+    let mut env2 = Env::new(None);
+    env2.esp_ports = Some(sample_ports());
+    env2.esp_runner = Some(runner.clone());
+    let mut err_out = Vec::new();
+    let rc_bad = execute(
+        &[
+            "esp".into(),
+            "flash".into(),
+            "--bin".into(),
+            bad_bin.display().to_string(),
+            "--chip".into(),
+            "esp32c5".into(),
+            "--json".into(),
+        ],
+        &env2,
+        &mut err_out,
+    )
+    .await;
+    assert_eq!(rc_bad, 1);
+    assert!(runner.calls().is_empty());
 }

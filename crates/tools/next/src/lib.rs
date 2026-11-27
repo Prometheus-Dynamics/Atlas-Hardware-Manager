@@ -99,6 +99,8 @@ pub const USAGE: &str = "usage: atlas-next slots <address> <command> [options]
                   [--allow-usb <vid:pid:serial>]... [--baud <n>] [--before <mode>] [--after <mode>]
                   [--watch-secs <secs>] [--dry-run] [--json]
   esp watch [--port <tty> | --serial <mac>] [--baud <n>] [--lines <n>] [--timeout <secs>] [--allow-usb <vid:pid:serial>]... [--json]
+  esp capture [--port <tty> | --serial <mac>] [--out <file.jsonl>] [--baud <n>] [--lines <n>] [--timeout <secs>]
+              [--reattach] [--allow-usb <vid:pid:serial>]... [--json]
   esp recover (--manifest <flash-manifest.json> [--image <name>] [--require-sha256sums] | --bin <file> --chip <chip> [--offset <hex>])
               [--port <tty> | --serial <mac>] [--baud <n>] [--before <mode>] [--after <mode>]
               [--allow-usb <vid:pid:serial>]... [--dry-run] [--json]
@@ -142,6 +144,8 @@ pub struct Env {
     pub esp_ports: Option<Arc<dyn atlas_espressif::PortSource>>,
     /// Optional `espflash` runner override for `atlas-next esp` (defaults to subprocess `espflash`).
     pub esp_runner: Option<Arc<dyn atlas_espressif::EspflashRunner>>,
+    /// Optional serial capture opener override for `atlas-next esp capture` tests.
+    pub esp_opener: Option<Arc<dyn atlas_espressif::CaptureOpener>>,
 }
 
 impl Env {
@@ -159,6 +163,7 @@ impl Env {
             info_in_pin: cycle::INFO_IN_PIN,
             esp_ports: None,
             esp_runner: None,
+            esp_opener: None,
         }
     }
 }
@@ -200,7 +205,7 @@ pub fn is_trial(args: &[String]) -> bool {
         args::parse(args),
         args::Parsed::UsbBoot(_)
             | args::Parsed::Esp(esp::EspArgs {
-                verb: esp::EspVerb::Watch | esp::EspVerb::FleetFlash,
+                verb: esp::EspVerb::Watch | esp::EspVerb::Capture | esp::EspVerb::FleetFlash,
                 ..
             })
             | args::Parsed::Run(args::Command {

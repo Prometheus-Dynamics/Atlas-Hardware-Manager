@@ -161,6 +161,7 @@ pub fn env(state: &Path) -> Env {
         info_in_pin: false,
         esp_ports: None,
         esp_runner: None,
+        esp_opener: None,
     }
 }
 
