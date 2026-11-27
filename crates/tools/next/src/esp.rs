@@ -9,13 +9,14 @@ use std::time::Duration;
 
 use atlas_espressif::{
     BenchTableFormat, CaptureConfig, CaptureOpener, DEFAULT_BAUD, DefaultCaptureOpener, EspError,
-    EspflashRunner, FlashOptions, FleetMatchStatus, PortSelector, PortSource, ResetAfter,
-    ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig, SubprocessRunner,
-    SysfsPortSource, UsbFilter, WatchConfig, build_bench_table, capture_serial, check_fleet_health,
-    default_fail_patterns, discover_ports, evaluate_soak_gate, execute_fleet_flash, flash_bin,
-    fleet_capture, init_bindings_template, load_bindings_file, load_manifest,
-    parse_flash_offset_hex, plan_fleet_flash, probe_board, recover_board, render_bench_table,
-    select_port, verify_image_entry, verify_manifest, watch_port,
+    EspflashRunner, FlashOptions, FleetMatchStatus, PortSelector, PortSource, ProofBundleConfig,
+    ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig, SubprocessRunner,
+    SysfsPortSource, UsbFilter, WatchConfig, build_bench_table, build_proof_bundle, capture_serial,
+    check_fleet_health, default_fail_patterns, discover_ports, evaluate_soak_gate,
+    execute_fleet_flash, flash_bin, fleet_capture, init_bindings_template, load_bindings_file,
+    load_manifest, parse_flash_offset_hex, plan_fleet_flash, probe_board, recover_board,
+    render_bench_table, select_port, verify_image_entry, verify_manifest, verify_proof_bundle,
+    watch_port,
 };
 use serde_json::json;
 
@@ -36,6 +37,7 @@ pub enum EspVerb {
     SoakGate,
     BenchTable,
     BindingsInit,
+    ProofBundle,
     Recover,
 }
 
@@ -66,6 +68,8 @@ pub struct EspArgs {
     pub format: Option<String>,
     pub min_duration_secs: Option<u64>,
     pub max_gap_ms: Option<u64>,
+    pub max_resets: Option<u32>,
+    pub min_fps: Option<String>,
     pub fail_on_pattern: Vec<String>,
     pub reattach: bool,
     pub dry_run: bool,
@@ -137,6 +141,7 @@ async fn run_inner<W: Write>(
         EspVerb::SoakGate => run_soak_gate(args, out),
         EspVerb::BenchTable => run_bench_table(args, out),
         EspVerb::BindingsInit => run_bindings_init(args, ports, &filter, out),
+        EspVerb::ProofBundle => run_proof_bundle(args, out),
     }
 }
 
@@ -1148,6 +1153,64 @@ fn run_bindings_init<W: Write>(
         let _ = writeln!(out, "{template_json}");
     }
     Ok(0)
+}
+
+fn run_proof_bundle<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
+    let capture_dir = args.capture_dir.as_deref().ok_or_else(|| {
+        EspError::InvalidArg("esp proof-bundle requires --capture-dir <dir>".into())
+    })?;
+    let out_dir = args
+        .out_dir
+        .as_deref()
+        .ok_or_else(|| EspError::InvalidArg("esp proof-bundle requires --out-dir <dir>".into()))?;
+    let min_fps = match args.min_fps.as_deref() {
+        Some(raw) => {
+            let v: f64 = raw
+                .parse()
+                .map_err(|_| EspError::InvalidArg(format!("invalid --min-fps value {raw:?}")))?;
+            Some(v)
+        }
+        None => None,
+    };
+    let mut fail_patterns = default_fail_patterns();
+    fail_patterns.extend(args.fail_on_pattern.iter().cloned());
+    let config = ProofBundleConfig {
+        min_duration_secs: args.min_duration_secs,
+        max_gap_ms: args.max_gap_ms,
+        max_resets: args.max_resets,
+        min_fps,
+        fail_patterns,
+        manifest_path: args.manifest.clone(),
+    };
+    let _ = build_proof_bundle(capture_dir, out_dir, &config)?;
+    // Immediately self-verify every SHA-256 in the newly written bundle fail-closed.
+    let verified = verify_proof_bundle(out_dir)?;
+
+    if args.json {
+        let doc = json!({
+            "ok": verified.pass,
+            "action": "proof-bundle",
+            "out_dir": out_dir,
+            "verified": true,
+            "summary": verified,
+        });
+        let _ = writeln!(out, "{doc}");
+        return Ok(if verified.pass { 0 } else { 1 });
+    }
+    let _ = writeln!(
+        out,
+        "proof-bundle: {} ({} board(s), {} line(s), {} reset(s), {} file(s) SHA-256 verified) -> {}",
+        if verified.pass { "PASS" } else { "FAIL" },
+        verified.board_count,
+        verified.total_lines,
+        verified.total_resets,
+        verified.files.len(),
+        out_dir.display()
+    );
+    for msg in &verified.failures {
+        let _ = writeln!(out, "  - {msg}");
+    }
+    Ok(if verified.pass { 0 } else { 1 })
 }
 
 fn write_error<W: Write>(err: &EspError, as_json: bool, out: &mut W) {

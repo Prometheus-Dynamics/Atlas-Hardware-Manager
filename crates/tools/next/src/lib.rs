@@ -107,6 +107,8 @@ pub const USAGE: &str = "usage: atlas-next slots <address> <command> [options]
   esp soak-gate --capture-dir <dir> [--min-duration-secs <secs>] [--max-gap-ms <ms>] [--fail-on-pattern <str>]... [--json]
   esp bench-table --capture-dir <dir> [--format md|json|ascii] [--out <file>] [--json]
   esp bindings-init --manifest <flash-manifest.json> [--allow-usb <vid:pid:serial>]... [--out <bindings.json>] [--json]
+  esp proof-bundle --capture-dir <dir> --out-dir <dir> [--manifest <flash-manifest.json>] [--min-duration-secs <secs>]
+                   [--max-gap-ms <ms>] [--max-resets <n>] [--min-fps <f>] [--fail-on-pattern <str>]... [--json]
   esp recover (--manifest <flash-manifest.json> [--image <name>] [--require-sha256sums] | --bin <file> --chip <chip> [--offset <hex>])
               [--port <tty> | --serial <mac>] [--baud <n>] [--before <mode>] [--after <mode>]
               [--allow-usb <vid:pid:serial>]... [--dry-run] [--json]

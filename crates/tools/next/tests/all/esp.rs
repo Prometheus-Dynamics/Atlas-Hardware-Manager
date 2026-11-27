@@ -1221,3 +1221,116 @@ async fn esp_bindings_init_generates_passive_template_without_guessing_shared_vi
     );
     assert!(written["bindings"].get("CONSOLE01").is_none());
 }
+
+#[tokio::test]
+async fn esp_proof_bundle_exports_verifiable_bundle_and_enforces_min_fps_and_max_resets() {
+    let dir = tempfile::tempdir().unwrap();
+    let cap_dir = dir.path().join("cap");
+    std::fs::create_dir_all(&cap_dir).unwrap();
+    let rec = atlas_espressif::CaptureRecord {
+        ts_ms: 1_000,
+        seq: 1,
+        port: "/dev/ttyACM2".into(),
+        serial: Some("AA:BB:CC:00:00:01".into()),
+        line: "dash: f=60 fps=48.0 min=3.0ms avg=20000us p50=15000us p90=28000us p99=30000us max=31000us tags=2 heap=32768B underrun=false".into(),
+    };
+    std::fs::write(
+        cap_dir.join("aa-bb-cc-00-00-01.jsonl"),
+        format!("{}\n", serde_json::to_string(&rec).unwrap()),
+    )
+    .unwrap();
+    let summary = atlas_espressif::FleetCaptureSummary {
+        out_dir: cap_dir.clone(),
+        boards: vec![atlas_espressif::FleetCaptureBoardSummary {
+            serial: "AA:BB:CC:00:00:01".into(),
+            bound_image: None,
+            port: "/dev/ttyACM2".into(),
+            path: "aa-bb-cc-00-00-01.jsonl".into(),
+            lines: 1,
+            reconnects: 0,
+            duration_ms: 10_000,
+            ok: true,
+            error: None,
+        }],
+        total_lines: 1,
+        total_reconnects: 0,
+        ok: true,
+    };
+    std::fs::write(
+        cap_dir.join(atlas_espressif::FLEET_CAPTURE_SUMMARY_FILE),
+        serde_json::to_string_pretty(&summary).unwrap(),
+    )
+    .unwrap();
+
+    let env = Env::new(None);
+    let out_pass = dir.path().join("bundle-pass");
+    let mut stdout_ok = Vec::new();
+    let rc_ok = execute(
+        &[
+            "esp".into(),
+            "proof-bundle".into(),
+            "--capture-dir".into(),
+            cap_dir.display().to_string(),
+            "--out-dir".into(),
+            out_pass.display().to_string(),
+            "--max-resets".into(),
+            "0".into(),
+            "--min-fps".into(),
+            "40.0".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut stdout_ok,
+    )
+    .await;
+    assert_eq!(rc_ok, 0, "{}", String::from_utf8_lossy(&stdout_ok));
+    let doc: Value = serde_json::from_slice(&stdout_ok).unwrap();
+    assert_eq!(doc["ok"], true);
+    assert_eq!(doc["verified"], true);
+    assert_eq!(
+        doc["summary"]["format"],
+        atlas_espressif::PROOF_BUNDLE_FORMAT
+    );
+    let verified = atlas_espressif::verify_proof_bundle(&out_pass).unwrap();
+    assert!(verified.pass);
+    assert!(out_pass.join(atlas_espressif::SOAK_GATE_FILE).is_file());
+    assert!(
+        out_pass
+            .join(atlas_espressif::BENCH_TABLE_MD_FILE)
+            .is_file()
+    );
+    assert!(
+        out_pass
+            .join(atlas_espressif::BENCH_TABLE_JSON_FILE)
+            .is_file()
+    );
+    assert!(out_pass.join(atlas_espressif::PROOF_SUMMARY_FILE).is_file());
+
+    let out_fail = dir.path().join("bundle-fail");
+    let mut stdout_fail = Vec::new();
+    let rc_fail = execute(
+        &[
+            "esp".into(),
+            "proof-bundle".into(),
+            "--capture-dir".into(),
+            cap_dir.display().to_string(),
+            "--out-dir".into(),
+            out_fail.display().to_string(),
+            "--min-fps".into(),
+            "60.0".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut stdout_fail,
+    )
+    .await;
+    assert_eq!(rc_fail, 1, "{}", String::from_utf8_lossy(&stdout_fail));
+    let fail_doc: Value = serde_json::from_slice(&stdout_fail).unwrap();
+    assert_eq!(fail_doc["ok"], false);
+    assert_eq!(fail_doc["verified"], true);
+    assert!(
+        !atlas_espressif::verify_proof_bundle(&out_fail)
+            .unwrap()
+            .pass
+    );
+}

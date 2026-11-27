@@ -503,10 +503,11 @@ fn parse_esp(args: &[String]) -> Parsed {
         Some("soak-gate") => EspVerb::SoakGate,
         Some("bench-table") => EspVerb::BenchTable,
         Some("bindings-init") => EspVerb::BindingsInit,
+        Some("proof-bundle") => EspVerb::ProofBundle,
         Some("recover") => EspVerb::Recover,
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init or recover"
+                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle or recover"
             ));
         }
     };
@@ -536,6 +537,8 @@ fn parse_esp(args: &[String]) -> Parsed {
         format: None,
         min_duration_secs: None,
         max_gap_ms: None,
+        max_resets: None,
+        min_fps: None,
         fail_on_pattern: Vec::new(),
         reattach: false,
         dry_run: false,
@@ -559,9 +562,13 @@ fn parse_esp(args: &[String]) -> Parsed {
                 parsed.dry_run = true;
             }
             "--allow-usb" => {
-                if matches!(verb, EspVerb::SoakGate | EspVerb::BenchTable) {
+                if matches!(
+                    verb,
+                    EspVerb::SoakGate | EspVerb::BenchTable | EspVerb::ProofBundle
+                ) {
                     return Parsed::Usage(
-                        "--allow-usb is not used with esp soak-gate or esp bench-table".into(),
+                        "--allow-usb is not used with esp soak-gate, bench-table or proof-bundle"
+                            .into(),
                     );
                 }
                 match rest.next() {
@@ -624,9 +631,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::SoakGate
                         | EspVerb::BenchTable
                         | EspVerb::BindingsInit
+                        | EspVerb::ProofBundle
                 ) {
                     return Parsed::Usage(
-                        "--port is not used with ls, verify, soak-gate, bench-table, bindings-init, or fleet-* subcommands"
+                        "--port is not used with ls, verify, soak-gate, bench-table, bindings-init, proof-bundle, or fleet-* subcommands"
                             .into(),
                     );
                 }
@@ -645,9 +653,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::SoakGate
                         | EspVerb::BenchTable
                         | EspVerb::BindingsInit
+                        | EspVerb::ProofBundle
                 ) {
                     return Parsed::Usage(
-                        "--serial is not used with esp ls, verify, fleet-flash, fleet-health, soak-gate, bench-table or bindings-init"
+                        "--serial is not used with esp ls, verify, fleet-flash, fleet-health, soak-gate, bench-table, bindings-init or proof-bundle"
                             .into(),
                     );
                 }
@@ -663,10 +672,11 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::Flash
                         | EspVerb::FleetFlash
                         | EspVerb::BindingsInit
+                        | EspVerb::ProofBundle
                         | EspVerb::Recover
                 ) {
                     return Parsed::Usage(
-                        "--manifest is only for esp verify, flash, fleet-flash, bindings-init and recover"
+                        "--manifest is only for esp verify, flash, fleet-flash, bindings-init, proof-bundle and recover"
                             .into(),
                     );
                 }
@@ -716,10 +726,14 @@ fn parse_esp(args: &[String]) -> Parsed {
             "--baud" => {
                 if matches!(
                     verb,
-                    EspVerb::Ls | EspVerb::SoakGate | EspVerb::BenchTable | EspVerb::BindingsInit
+                    EspVerb::Ls
+                        | EspVerb::SoakGate
+                        | EspVerb::BenchTable
+                        | EspVerb::BindingsInit
+                        | EspVerb::ProofBundle
                 ) {
                     return Parsed::Usage(
-                        "--baud is not used with esp ls, soak-gate, bench-table or bindings-init"
+                        "--baud is not used with esp ls, soak-gate, bench-table, bindings-init or proof-bundle"
                             .into(),
                     );
                 }
@@ -813,8 +827,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--out-dir" => {
-                if verb != EspVerb::FleetCapture {
-                    return Parsed::Usage("--out-dir is only for esp fleet-capture".into());
+                if !matches!(verb, EspVerb::FleetCapture | EspVerb::ProofBundle) {
+                    return Parsed::Usage(
+                        "--out-dir is only for esp fleet-capture and esp proof-bundle".into(),
+                    );
                 }
                 match rest.next() {
                     Some(p) => parsed.out_dir = Some(PathBuf::from(p)),
@@ -843,9 +859,13 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--capture-dir" => {
-                if !matches!(verb, EspVerb::SoakGate | EspVerb::BenchTable) {
+                if !matches!(
+                    verb,
+                    EspVerb::SoakGate | EspVerb::BenchTable | EspVerb::ProofBundle
+                ) {
                     return Parsed::Usage(
-                        "--capture-dir is only for esp soak-gate and esp bench-table".into(),
+                        "--capture-dir is only for esp soak-gate, bench-table and proof-bundle"
+                            .into(),
                     );
                 }
                 match rest.next() {
@@ -863,8 +883,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--min-duration-secs" => {
-                if verb != EspVerb::SoakGate {
-                    return Parsed::Usage("--min-duration-secs is only for esp soak-gate".into());
+                if !matches!(verb, EspVerb::SoakGate | EspVerb::ProofBundle) {
+                    return Parsed::Usage(
+                        "--min-duration-secs is only for esp soak-gate and esp proof-bundle".into(),
+                    );
                 }
                 match rest.next().and_then(|v| v.parse::<u64>().ok()) {
                     Some(n) => parsed.min_duration_secs = Some(n),
@@ -876,8 +898,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--max-gap-ms" => {
-                if verb != EspVerb::SoakGate {
-                    return Parsed::Usage("--max-gap-ms is only for esp soak-gate".into());
+                if !matches!(verb, EspVerb::SoakGate | EspVerb::ProofBundle) {
+                    return Parsed::Usage(
+                        "--max-gap-ms is only for esp soak-gate and esp proof-bundle".into(),
+                    );
                 }
                 match rest.next().and_then(|v| v.parse::<u64>().ok()) {
                     Some(n) if n > 0 => parsed.max_gap_ms = Some(n),
@@ -888,9 +912,35 @@ fn parse_esp(args: &[String]) -> Parsed {
                     }
                 }
             }
+            "--max-resets" => {
+                if verb != EspVerb::ProofBundle {
+                    return Parsed::Usage("--max-resets is only for esp proof-bundle".into());
+                }
+                match rest.next().and_then(|v| v.parse::<u32>().ok()) {
+                    Some(n) => parsed.max_resets = Some(n),
+                    None => {
+                        return Parsed::Usage("--max-resets needs a non-negative integer".into());
+                    }
+                }
+            }
+            "--min-fps" => {
+                if verb != EspVerb::ProofBundle {
+                    return Parsed::Usage("--min-fps is only for esp proof-bundle".into());
+                }
+                match rest.next() {
+                    Some(v) if v.parse::<f64>().is_ok_and(|f| f.is_finite() && f >= 0.0) => {
+                        parsed.min_fps = Some(v.clone());
+                    }
+                    _ => {
+                        return Parsed::Usage("--min-fps needs a non-negative number".into());
+                    }
+                }
+            }
             "--fail-on-pattern" => {
-                if verb != EspVerb::SoakGate {
-                    return Parsed::Usage("--fail-on-pattern is only for esp soak-gate".into());
+                if !matches!(verb, EspVerb::SoakGate | EspVerb::ProofBundle) {
+                    return Parsed::Usage(
+                        "--fail-on-pattern is only for esp soak-gate and esp proof-bundle".into(),
+                    );
                 }
                 match rest.next() {
                     Some(pat) if !pat.trim().is_empty() => parsed.fail_on_pattern.push(pat.clone()),
