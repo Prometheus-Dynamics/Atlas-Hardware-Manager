@@ -200,11 +200,59 @@ pub fn now_ms() -> u64 {
         })
 }
 
+struct BuiltParts {
+    parts: Parts,
+    #[cfg(feature = "sim")]
+    sim: Option<crate::sim::World>,
+    unused: Vec<String>,
+}
+
 impl Core {
     /// Reads what was saved, starts the background work and returns. Needs a running tokio
     /// runtime. It never fails: a file that cannot be used is put aside and said in the log, and
     /// the app opens without it.
     pub async fn open(options: Options) -> Self {
+        Self::open_inner(options, |mode, scene, teams| {
+            #[cfg(feature = "sim")]
+            if *mode == Mode::Sim {
+                let mut parts = Parts::default();
+                let (world, unused) =
+                    crate::sim::World::install(&mut parts, crate::sim::Scene::named(scene), teams);
+                return BuiltParts {
+                    parts,
+                    sim: Some(world),
+                    unused,
+                };
+            }
+            #[cfg(not(feature = "sim"))]
+            let _ = (mode, scene);
+            let (parts, unused) = crate::drivers::real(teams);
+            BuiltParts {
+                parts,
+                #[cfg(feature = "sim")]
+                sim: None,
+                unused,
+            }
+        })
+        .await
+    }
+
+    /// Opens the core with caller-provided drivers and links, running the exact same scan,
+    /// inventory, and whole-snapshot topic pipeline as [`Core::open`].
+    pub async fn open_with_parts(options: Options, parts: Parts) -> Self {
+        Self::open_inner(options, |_, _, _| BuiltParts {
+            parts,
+            #[cfg(feature = "sim")]
+            sim: None,
+            unused: Vec::new(),
+        })
+        .await
+    }
+
+    async fn open_inner(
+        options: Options,
+        build_parts: impl FnOnce(&Mode, &str, &TeamList) -> BuiltParts,
+    ) -> Self {
         let Options {
             dirs,
             mode,
@@ -254,21 +302,12 @@ impl Core {
 
         let teams = TeamList::default();
         teams.follow(&inventory);
-        #[cfg(feature = "sim")]
-        let (parts, sim, unused) = if mode == Mode::Sim {
-            let mut parts = Parts::default();
-            let (world, unused) =
-                crate::sim::World::install(&mut parts, crate::sim::Scene::named(&scene), &teams);
-            (parts, Some(world), unused)
-        } else {
-            let (parts, unused) = crate::drivers::real(&teams);
-            (parts, None, unused)
-        };
-        #[cfg(not(feature = "sim"))]
-        let (parts, unused) = {
-            let _ = scene;
-            crate::drivers::real(&teams)
-        };
+        let BuiltParts {
+            parts,
+            #[cfg(feature = "sim")]
+            sim,
+            unused,
+        } = build_parts(&mode, &scene, &teams);
         for line in unused {
             log.notice(&format!("left out at start: {line}"));
         }
@@ -445,6 +484,12 @@ impl Core {
     #[must_use]
     pub fn holds(&self) -> &DeviceHolds {
         &self.inner.holds
+    }
+
+    /// The drivers registered with this core.
+    #[must_use]
+    pub fn registry(&self) -> &DriverRegistry {
+        &self.inner.registry
     }
 
     /// The simulated devices, in the simulated mode.
