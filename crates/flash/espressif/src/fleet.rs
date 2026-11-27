@@ -9,14 +9,222 @@
 //!   with all candidate ports so the caller can bind explicitly.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::EspError;
-use crate::manifest::{VerifiedImage, VerifiedManifest};
-use crate::port::SerialPortInfo;
-use crate::runner::{FlashOptions, build_write_bin_args};
+use crate::manifest::{VerifiedImage, VerifiedManifest, parse_flash_offset_hex};
+use crate::port::{AllowUsbEntry, SerialPortInfo};
+use crate::runner::{EspflashRunner, FlashOptions, build_write_bin_args, flash_bin};
+
+/// Schema identifier for a data-driven serial-to-image bindings file.
+pub const BINDINGS_FORMAT: &str = "atlas.esp-bindings";
+/// Schema version for [`BindingsFile`].
+pub const BINDINGS_VERSION: u32 = 1;
+
+/// Data-driven JSON file mapping hardware USB serials/MACs to manifest image names (plus optional
+/// explicit exact `vid:pid:serial` allowlist entries).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BindingsFile {
+    pub format: String,
+    pub version: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allow_usb: Vec<String>,
+    #[serde(default)]
+    pub bindings: BTreeMap<String, String>,
+}
+
+/// Validated entries parsed from a [`BindingsFile`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LoadedBindings {
+    pub allow_usb: Vec<AllowUsbEntry>,
+    pub bindings: Vec<SerialImageBinding>,
+}
+
+/// Reads and validates a data-driven `atlas.esp-bindings` v1 JSON file fail-closed (rejecting
+/// symlinks, unknown fields, bad versions, blank serials/images, and wildcard `allow_usb`).
+pub fn load_bindings_file(path: &Path) -> Result<LoadedBindings, EspError> {
+    let meta = std::fs::symlink_metadata(path).map_err(|err| {
+        EspError::Io(format!(
+            "cannot stat bindings file {}: {err}",
+            path.display()
+        ))
+    })?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return Err(EspError::InvalidArg(format!(
+            "bindings file {} must be a regular non-symlink file",
+            path.display()
+        )));
+    }
+    let raw = std::fs::read_to_string(path)
+        .map_err(|err| EspError::Io(format!("reading {}: {err}", path.display())))?;
+    let parsed: BindingsFile = serde_json::from_str(&raw)
+        .map_err(|err| EspError::InvalidArg(format!("invalid bindings JSON: {err}")))?;
+    if parsed.format != BINDINGS_FORMAT {
+        return Err(EspError::InvalidArg(format!(
+            "bindings file has format {:?}, expected {:?}",
+            parsed.format, BINDINGS_FORMAT
+        )));
+    }
+    if parsed.version != BINDINGS_VERSION {
+        return Err(EspError::InvalidArg(format!(
+            "bindings file has version {}, expected {}",
+            parsed.version, BINDINGS_VERSION
+        )));
+    }
+    let mut allow_usb = Vec::with_capacity(parsed.allow_usb.len());
+    for spec in &parsed.allow_usb {
+        allow_usb.push(AllowUsbEntry::parse(spec)?);
+    }
+    let mut bindings = Vec::with_capacity(parsed.bindings.len());
+    for (serial, image) in &parsed.bindings {
+        let serial = serial.trim();
+        let image = image.trim();
+        if serial.is_empty() || image.is_empty() {
+            return Err(EspError::InvalidArg(
+                "bindings file contains a blank serial or image name".into(),
+            ));
+        }
+        bindings.push(SerialImageBinding {
+            serial: serial.to_owned(),
+            image: image.to_owned(),
+        });
+    }
+    Ok(LoadedBindings {
+        allow_usb,
+        bindings,
+    })
+}
+
+/// Per-board outcome of one entry inside [`FleetFlashReport`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FleetFlashEntryResult {
+    pub image: String,
+    pub chip: String,
+    pub port: PathBuf,
+    pub offset_hex: String,
+    pub sha256: String,
+    pub crc32c: String,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub retryable: bool,
+    pub needs_manual_boot: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub output: String,
+}
+
+/// Summary report returned by [`execute_fleet_flash`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FleetFlashReport {
+    pub product: String,
+    pub manifest_path: PathBuf,
+    pub manifest_sha256: String,
+    pub sha256sums_verified: bool,
+    pub total: usize,
+    pub succeeded: usize,
+    pub failed: usize,
+    pub results: Vec<FleetFlashEntryResult>,
+}
+
+/// Executes a ready [`FleetPlan`] sequentially across every matched board.
+///
+/// Fails closed BEFORE sending a single byte to any board if `!plan.ready` or if any entry is
+/// unmatched, ambiguous, or missing chip/port metadata.
+pub fn execute_fleet_flash(
+    runner: &dyn EspflashRunner,
+    plan: &FleetPlan,
+    base_opts: &FlashOptions,
+) -> Result<FleetFlashReport, EspError> {
+    if !plan.ready || plan.entries.is_empty() {
+        return Err(EspError::Manifest(format!(
+            "refusing fleet-flash: plan is not ready (matched={}/{}, ambiguous={}, unmatched={})",
+            plan.matched_count, plan.image_count, plan.ambiguous_count, plan.unmatched_count
+        )));
+    }
+    // Pre-validate every entry before touching any hardware.
+    let mut jobs = Vec::with_capacity(plan.entries.len());
+    for entry in &plan.entries {
+        if entry.status != FleetMatchStatus::Matched {
+            return Err(EspError::Manifest(format!(
+                "refusing fleet-flash: image {:?} is not matched ({})",
+                entry.image, entry.reason
+            )));
+        }
+        let port = entry.port.as_ref().ok_or_else(|| {
+            EspError::Manifest(format!(
+                "refusing fleet-flash: image {:?} has no resolved port",
+                entry.image
+            ))
+        })?;
+        let chip = entry.chip.as_deref().ok_or_else(|| {
+            EspError::Manifest(format!(
+                "refusing fleet-flash: image {:?} declares no chip",
+                entry.image
+            ))
+        })?;
+        let offset = parse_flash_offset_hex(&entry.flash_offset_hex)?;
+        jobs.push((entry, port, chip, offset));
+    }
+
+    let mut results = Vec::with_capacity(jobs.len());
+    let mut succeeded = 0usize;
+    let mut failed = 0usize;
+    for (entry, port, chip, offset) in jobs {
+        let opts = FlashOptions {
+            baud: base_opts.baud.or(entry.baud),
+            before: base_opts.before,
+            after: base_opts.after,
+        };
+        match flash_bin(runner, port, &entry.image_path, chip, offset, &opts) {
+            Ok(outcome) => {
+                succeeded += 1;
+                results.push(FleetFlashEntryResult {
+                    image: entry.image.clone(),
+                    chip: outcome.chip,
+                    port: outcome.port,
+                    offset_hex: outcome.offset_hex,
+                    sha256: entry.sha256.clone(),
+                    crc32c: entry.crc32c.clone(),
+                    ok: true,
+                    error: None,
+                    retryable: false,
+                    needs_manual_boot: false,
+                    output: outcome.output,
+                });
+            }
+            Err(err) => {
+                failed += 1;
+                results.push(FleetFlashEntryResult {
+                    image: entry.image.clone(),
+                    chip: chip.to_owned(),
+                    port: port.path.clone(),
+                    offset_hex: entry.flash_offset_hex.clone(),
+                    sha256: entry.sha256.clone(),
+                    crc32c: entry.crc32c.clone(),
+                    ok: false,
+                    error: Some(err.to_string()),
+                    retryable: err.is_retryable(),
+                    needs_manual_boot: err.needs_manual_boot(),
+                    output: String::new(),
+                });
+            }
+        }
+    }
+
+    Ok(FleetFlashReport {
+        product: plan.product.clone(),
+        manifest_path: plan.manifest_path.clone(),
+        manifest_sha256: plan.manifest_sha256.clone(),
+        sha256sums_verified: plan.sha256sums_verified,
+        total: results.len(),
+        succeeded,
+        failed,
+        results,
+    })
+}
 
 /// One explicit serial-to-image binding (`<serial>=<image>`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -568,5 +776,104 @@ mod tests {
             full.entries[1].port.as_ref().unwrap().path,
             PathBuf::from("/dev/ttyACM3")
         );
+    }
+
+    #[test]
+    fn bindings_file_loads_valid_and_refuses_wildcards_or_bad_format() {
+        let dir = tempfile::tempdir().unwrap();
+        let good_path = dir.path().join("bindings.json");
+        std::fs::write(
+            &good_path,
+            r#"{
+                "format": "atlas.esp-bindings",
+                "version": 1,
+                "allow_usb": ["1a86:55d3:BRIDGE99"],
+                "bindings": {
+                    "AA:BB:CC:00:00:01": "node-a",
+                    "AA:BB:CC:00:00:02": "node-b"
+                }
+            }"#,
+        )
+        .unwrap();
+        let loaded = load_bindings_file(&good_path).unwrap();
+        assert_eq!(loaded.allow_usb.len(), 1);
+        assert_eq!(loaded.bindings.len(), 2);
+
+        let bad_wild = dir.path().join("bad.json");
+        std::fs::write(
+            &bad_wild,
+            r#"{"format":"atlas.esp-bindings","version":1,"allow_usb":["1a86:55d3:*"],"bindings":{}}"#,
+        )
+        .unwrap();
+        assert!(load_bindings_file(&bad_wild).is_err());
+    }
+
+    #[test]
+    fn execute_fleet_flash_refuses_unready_plan_and_flashes_ready_plan() {
+        use std::sync::Mutex;
+
+        use crate::runner::CommandOutput;
+
+        #[derive(Debug)]
+        struct SeqRunner {
+            calls: Mutex<Vec<Vec<String>>>,
+            responses: Mutex<Vec<CommandOutput>>,
+        }
+        impl EspflashRunner for SeqRunner {
+            fn run(&self, args: &[String]) -> Result<CommandOutput, EspError> {
+                self.calls.lock().unwrap().push(args.to_vec());
+                Ok(self.responses.lock().unwrap().remove(0))
+            }
+        }
+
+        let (_dir, manifest_path) = make_fleet_dir();
+        let verified = verify_manifest(&manifest_path, true).unwrap();
+        let ports = fleet_ports();
+
+        // Unready plan must refuse BEFORE invoking espflash.
+        let unready = plan_fleet_flash(&verified, &ports, &[], &FlashOptions::default()).unwrap();
+        let runner = SeqRunner {
+            calls: Mutex::new(Vec::new()),
+            responses: Mutex::new(Vec::new()),
+        };
+        assert!(execute_fleet_flash(&runner, &unready, &FlashOptions::default()).is_err());
+        assert!(runner.calls.lock().unwrap().is_empty());
+
+        // Ready plan flashes all 3 boards in deterministic order and reports partial failure cleanly.
+        let bindings = vec![
+            SerialImageBinding::parse("aa:bb:cc:00:00:01=node-a").unwrap(),
+            SerialImageBinding::parse("aa:bb:cc:00:00:02=node-b").unwrap(),
+        ];
+        let ready =
+            plan_fleet_flash(&verified, &ports, &bindings, &FlashOptions::default()).unwrap();
+        let runner2 = SeqRunner {
+            calls: Mutex::new(Vec::new()),
+            responses: Mutex::new(vec![
+                CommandOutput {
+                    status_code: Some(0),
+                    stdout: "ok a".into(),
+                    stderr: String::new(),
+                },
+                CommandOutput {
+                    status_code: Some(1),
+                    stdout: String::new(),
+                    stderr: "Failed to connect: timed out waiting for packet header".into(),
+                },
+                CommandOutput {
+                    status_code: Some(0),
+                    stdout: "ok c".into(),
+                    stderr: String::new(),
+                },
+            ]),
+        };
+        let report = execute_fleet_flash(&runner2, &ready, &FlashOptions::default()).unwrap();
+        assert_eq!(report.total, 3);
+        assert_eq!(report.succeeded, 2);
+        assert_eq!(report.failed, 1);
+        assert!(report.results[0].ok);
+        assert!(!report.results[1].ok);
+        assert!(report.results[1].needs_manual_boot);
+        assert!(report.results[2].ok);
+        assert_eq!(runner2.calls.lock().unwrap().len(), 3);
     }
 }

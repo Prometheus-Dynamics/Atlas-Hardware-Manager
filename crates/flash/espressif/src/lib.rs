@@ -20,7 +20,9 @@ pub mod watch;
 
 pub use error::EspError;
 pub use fleet::{
-    FleetMatchStatus, FleetPlan, FleetPlanEntry, SerialImageBinding, plan_fleet_flash,
+    BINDINGS_FORMAT, BINDINGS_VERSION, BindingsFile, FleetFlashEntryResult, FleetFlashReport,
+    FleetMatchStatus, FleetPlan, FleetPlanEntry, LoadedBindings, SerialImageBinding,
+    execute_fleet_flash, load_bindings_file, plan_fleet_flash,
 };
 pub use manifest::{
     ALLOWED_IMAGE_FORMATS, FLASH_MANIFEST_FILE, FLASH_MANIFEST_FORMAT, FLASH_MANIFEST_VERSION,
