@@ -14,6 +14,7 @@
 pub mod capture;
 pub mod error;
 pub mod fleet;
+pub mod fleet_ops;
 pub mod image_check;
 pub mod manifest;
 pub mod port;
@@ -29,6 +30,11 @@ pub use fleet::{
     BINDINGS_FORMAT, BINDINGS_VERSION, BindingsFile, FleetFlashEntryResult, FleetFlashReport,
     FleetMatchStatus, FleetPlan, FleetPlanEntry, LoadedBindings, SerialImageBinding,
     execute_fleet_flash, load_bindings_file, plan_fleet_flash,
+};
+pub use fleet_ops::{
+    FLEET_CAPTURE_SUMMARY_FILE, FleetCaptureBoardSummary, FleetCaptureSummary, FleetHealthBoard,
+    FleetHealthReport, PortPermissions, check_fleet_health, check_port_permissions, fleet_capture,
+    sanitize_serial_stem,
 };
 pub use image_check::{
     ESP_IMAGE_MAGIC, EspMergedSummary, MIN_MERGED_IMAGE_BYTES, PARTITION_TABLE_MAGIC,
