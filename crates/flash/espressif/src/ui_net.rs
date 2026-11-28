@@ -4742,6 +4742,9 @@ pub const EXPOSURE_GATE_FILE: &str = "exposure.json";
 /// Filename written for Gaia `mcu-max-latency-sla-gate` input inside `--out-dir`.
 pub const MAX_LATENCY_SLA_GATE_FILE: &str = "max-latency-sla.json";
 
+/// Filename written for Gaia `mcu-core-balance-gate` input inside `--out-dir`.
+pub const CORE_BALANCE_GATE_FILE: &str = "core-balance.json";
+
 /// Physical or logical MCU link transport matching Gaia's `mcu_link_health_gate`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -5347,6 +5350,33 @@ pub struct UiGateMaxLatencySlaDoc {
     pub targets: Vec<UiGateMaxLatencySlaTarget>,
 }
 
+/// One target row in Gaia-ready `core-balance.json` (`mcu-core-balance-gate` v1, aligned with
+/// Daedalus `McuDualCoreBalanceMonitor`, strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateCoreBalanceTarget {
+    pub label: String,
+    pub health: crate::ui_core_balance::UiCoreBalanceHealth,
+    pub window_samples: u64,
+    pub windows_completed: u64,
+    pub parallel_efficiency_permille: u64,
+    pub lifetime_parallel_efficiency_permille: u64,
+    pub last_core0_permille: u64,
+    pub last_core1_permille: u64,
+    pub last_imbalance_permille: u64,
+    pub last_parallel_efficiency_permille: u64,
+    pub window: crate::ui_core_balance::UiCoreBalanceCounts,
+    pub lifetime: crate::ui_core_balance::UiCoreBalanceCounts,
+    pub core0_permille: crate::ui_core_balance::UiCoreBalanceDistWindow,
+    pub core1_permille: crate::ui_core_balance::UiCoreBalanceDistWindow,
+    pub imbalance_permille: crate::ui_core_balance::UiCoreBalanceDistWindow,
+}
+
+/// Deterministic Gaia-ready `core-balance.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateCoreBalanceDoc {
+    pub targets: Vec<UiGateCoreBalanceTarget>,
+}
+
 /// Configuration for [`export_ui_gates`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiGatesExportConfig {
@@ -5378,6 +5408,7 @@ pub struct UiGatesExportSummary {
     pub memory_headroom_path: String,
     pub exposure_path: String,
     pub max_latency_sla_path: String,
+    pub core_balance_path: String,
     pub exported_files: Vec<String>,
     pub transport: LinkTransportKind,
     pub total: usize,
@@ -5401,6 +5432,7 @@ pub struct UiGatesExportSummary {
     pub memory_headroom: UiGateMemoryHeadroomDoc,
     pub exposure: UiGateExposureDoc,
     pub max_latency_sla: UiGateMaxLatencySlaDoc,
+    pub core_balance: UiGateCoreBalanceDoc,
     pub boards: Vec<UiDoctorReport>,
 }
 
@@ -7019,6 +7051,7 @@ pub fn export_ui_gates(
         memory_headroom: crate::ui_memory_headroom::UiMemoryHeadroomBoardSummary,
         exposure: crate::ui_exposure::UiExposureBoardSummary,
         max_latency_sla: crate::ui_max_latency_sla::UiMaxLatencySlaBoardSummary,
+        core_balance: crate::ui_core_balance::UiCoreBalanceBoardSummary,
     }
 
     let audited: Result<Vec<AuditedGateBoard>, EspError> = std::thread::scope(|s| {
@@ -7073,6 +7106,11 @@ pub fn export_ui_gates(
                         None,
                         doctor_opts.timeout_ms,
                     )?;
+                    let core_balance = crate::ui_core_balance::fetch_ui_core_balance(
+                        lbl.as_str(),
+                        &u,
+                        doctor_opts.timeout_ms,
+                    )?;
                     let mut rtts = measure_link_rtt_samples_us(&u, doctor_opts.timeout_ms, 5);
                     let hdr_us = quantize_nonneg_u64(report.smoke.browser_hdr_rtt_ms, 1000.0);
                     if hdr_us > 0 {
@@ -7091,6 +7129,7 @@ pub fn export_ui_gates(
                         memory_headroom,
                         exposure,
                         max_latency_sla,
+                        core_balance,
                     })
                 })
             })
@@ -7125,6 +7164,7 @@ pub fn export_ui_gates(
     let mut memory_headroom_targets = Vec::with_capacity(audited.len());
     let mut exposure_targets = Vec::with_capacity(audited.len());
     let mut max_latency_sla_targets = Vec::with_capacity(audited.len());
+    let mut core_balance_targets = Vec::with_capacity(audited.len());
     let mut boards = Vec::with_capacity(audited.len());
 
     for AuditedGateBoard {
@@ -7140,6 +7180,7 @@ pub fn export_ui_gates(
         memory_headroom,
         exposure,
         max_latency_sla,
+        core_balance,
     } in audited
     {
         let browser_hdr_rtt_us =
@@ -7317,7 +7358,7 @@ pub fn export_ui_gates(
             mean_luma: exposure.mean_luma,
         });
         max_latency_sla_targets.push(UiGateMaxLatencySlaTarget {
-            label,
+            label: label.clone(),
             verdict: max_latency_sla.sla_verdict,
             recommended_action: max_latency_sla.recommended_action,
             loop_max_budget_us: max_latency_sla.loop_max_budget_us,
@@ -7337,6 +7378,24 @@ pub fn export_ui_gates(
             worst_offender_idx: max_latency_sla.worst_offender_idx,
             worst_offender_stage: max_latency_sla.worst_offender_stage,
             stages: max_latency_sla.stages,
+        });
+        core_balance_targets.push(UiGateCoreBalanceTarget {
+            label,
+            health: core_balance.health,
+            window_samples: core_balance.window_samples,
+            windows_completed: core_balance.windows_completed,
+            parallel_efficiency_permille: core_balance.parallel_efficiency_permille,
+            lifetime_parallel_efficiency_permille: core_balance
+                .lifetime_parallel_efficiency_permille,
+            last_core0_permille: core_balance.last_core0_permille,
+            last_core1_permille: core_balance.last_core1_permille,
+            last_imbalance_permille: core_balance.last_imbalance_permille,
+            last_parallel_efficiency_permille: core_balance.last_parallel_efficiency_permille,
+            window: core_balance.window,
+            lifetime: core_balance.lifetime,
+            core0_permille: core_balance.core0_permille,
+            core1_permille: core_balance.core1_permille,
+            imbalance_permille: core_balance.imbalance_permille,
         });
         boards.push(report);
     }
@@ -7398,6 +7457,9 @@ pub fn export_ui_gates(
     let max_latency_sla = UiGateMaxLatencySlaDoc {
         targets: max_latency_sla_targets,
     };
+    let core_balance = UiGateCoreBalanceDoc {
+        targets: core_balance_targets,
+    };
 
     std::fs::create_dir_all(out_dir)
         .map_err(|err| EspError::Io(format!("creating {}: {err}", out_dir.display())))?;
@@ -7453,6 +7515,8 @@ pub fn export_ui_gates(
         .map_err(|err| EspError::Io(format!("serializing {EXPOSURE_GATE_FILE}: {err}")))?;
     let max_latency_sla_json = serde_json::to_string_pretty(&max_latency_sla)
         .map_err(|err| EspError::Io(format!("serializing {MAX_LATENCY_SLA_GATE_FILE}: {err}")))?;
+    let core_balance_json = serde_json::to_string_pretty(&core_balance)
+        .map_err(|err| EspError::Io(format!("serializing {CORE_BALANCE_GATE_FILE}: {err}")))?;
 
     let link_path = write_safe(LINK_HEALTH_GATE_FILE, &format!("{link_json}\n"))?;
     let quad_path = write_safe(QUAD_STABILITY_GATE_FILE, &format!("{quad_json}\n"))?;
@@ -7482,6 +7546,7 @@ pub fn export_ui_gates(
         MAX_LATENCY_SLA_GATE_FILE,
         &format!("{max_latency_sla_json}\n"),
     )?;
+    let core_balance_path = write_safe(CORE_BALANCE_GATE_FILE, &format!("{core_balance_json}\n"))?;
 
     let total = boards.len();
     let passed = boards.iter().filter(|b| b.passed).count();
@@ -7509,6 +7574,7 @@ pub fn export_ui_gates(
         memory_headroom_path: memory_headroom_path.display().to_string(),
         exposure_path: exposure_path.display().to_string(),
         max_latency_sla_path: max_latency_sla_path.display().to_string(),
+        core_balance_path: core_balance_path.display().to_string(),
         exported_files: vec![
             LINK_HEALTH_GATE_FILE.into(),
             QUAD_STABILITY_GATE_FILE.into(),
@@ -7528,6 +7594,7 @@ pub fn export_ui_gates(
             MEMORY_HEADROOM_GATE_FILE.into(),
             EXPOSURE_GATE_FILE.into(),
             MAX_LATENCY_SLA_GATE_FILE.into(),
+            CORE_BALANCE_GATE_FILE.into(),
         ],
         transport: cfg.transport,
         total,
@@ -7551,6 +7618,7 @@ pub fn export_ui_gates(
         memory_headroom,
         exposure,
         max_latency_sla,
+        core_balance,
         boards,
     })
 }
@@ -9503,8 +9571,8 @@ mod tests {
         assert!(q0["opp_side_skew_pct"]["max"].is_number());
         assert!(q0["opp_side_skew_pct_x100"]["max_pct_x100"].is_u64());
 
-        // Verify all 18 Gaia gate files (strictly zero min).
-        assert_eq!(summary.exported_files.len(), 18);
+        // Verify all 19 Gaia gate files (strictly zero min).
+        assert_eq!(summary.exported_files.len(), 19);
         let budget_txt = std::fs::read_to_string(out_dir.join(FRAME_BUDGET_GATE_FILE)).unwrap();
         let optics_txt = std::fs::read_to_string(out_dir.join(OPTICS_GATE_FILE)).unwrap();
         let clock_txt = std::fs::read_to_string(out_dir.join(CLOCK_SYNC_GATE_FILE)).unwrap();
@@ -9523,6 +9591,8 @@ mod tests {
             std::fs::read_to_string(out_dir.join(MEMORY_HEADROOM_GATE_FILE)).unwrap();
         let exposure_txt = std::fs::read_to_string(out_dir.join(EXPOSURE_GATE_FILE)).unwrap();
         let sla_txt = std::fs::read_to_string(out_dir.join(MAX_LATENCY_SLA_GATE_FILE)).unwrap();
+        let core_balance_txt =
+            std::fs::read_to_string(out_dir.join(CORE_BALANCE_GATE_FILE)).unwrap();
         assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
         assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
         assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -9539,6 +9609,7 @@ mod tests {
         assert!(!memory_headroom_txt.contains("\"min") && !memory_headroom_txt.contains("_min"));
         assert!(!exposure_txt.contains("\"min") && !exposure_txt.contains("_min"));
         assert!(!sla_txt.contains("\"min") && !sla_txt.contains("_min"));
+        assert!(!core_balance_txt.contains("\"min") && !core_balance_txt.contains("_min"));
 
         let budget_doc: Value = serde_json::from_str(&budget_txt).unwrap();
         let b0 = &budget_doc["targets"][0];
@@ -9887,6 +9958,32 @@ mod tests {
             );
             assert_eq!(st["breach_count"], 0);
             assert_eq!(st["worst_breach_excess_us"], 0);
+        }
+
+        let cb_doc: Value = serde_json::from_str(&core_balance_txt).unwrap();
+        let cb0 = &cb_doc["targets"][0];
+        assert_eq!(cb0["label"], "mcu0");
+        assert_eq!(cb0["health"], "balanced");
+        assert_eq!(cb0["parallel_efficiency_permille"], 1000);
+        assert_eq!(cb0["lifetime_parallel_efficiency_permille"], 1000);
+        let cb_frames = cb0["window"]["frames"].as_u64().unwrap();
+        assert!(cb_frames >= 1);
+        assert_eq!(cb0["window"]["saturated_core0_frames"], 0);
+        assert_eq!(cb0["window"]["saturated_core1_frames"], 0);
+        assert_eq!(cb0["window"]["starved_peer_frames"], 0);
+        assert_eq!(cb0["window"]["skewed_frames"], 0);
+        for key in ["core0_permille", "core1_permille", "imbalance_permille"] {
+            let d = &cb0[key];
+            assert_eq!(d["samples"].as_u64().unwrap(), cb_frames);
+            let avg = d["avg"].as_u64().unwrap();
+            let p50 = d["p50"].as_u64().unwrap();
+            let p90 = d["p90"].as_u64().unwrap();
+            let p99 = d["p99"].as_u64().unwrap();
+            let max = d["max"].as_u64().unwrap();
+            let lmax = d["lifetime_max"].as_u64().unwrap();
+            assert!(
+                avg <= max && p50 <= p90 && p90 <= p99 && p99 <= max && max <= lmax && lmax <= 1000
+            );
         }
     }
 }
