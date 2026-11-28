@@ -4509,7 +4509,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert_eq!(res["boards"][0]["telemetry"]["loop_p50_ms"], 11.0);
     assert_eq!(res["boards"][0]["telemetry"]["loop_p99_ms"], 16.4);
     assert_eq!(res["boards"][0]["telemetry"]["loop_max_ms"], 17.6);
-    assert_eq!(res["exported_files"].as_array().unwrap().len(), 28);
+    assert_eq!(res["exported_files"].as_array().unwrap().len(), 29);
     let budget_txt = std::fs::read_to_string(out_dir.join("frame-budget.json")).unwrap();
     let optics_txt = std::fs::read_to_string(out_dir.join("optics.json")).unwrap();
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
@@ -4539,6 +4539,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
         std::fs::read_to_string(out_dir.join("camera-integrity.json")).unwrap();
     let relay_link_txt = std::fs::read_to_string(out_dir.join("relay-link.json")).unwrap();
     let display_health_txt = std::fs::read_to_string(out_dir.join("display-health.json")).unwrap();
+    let media_receipt_txt = std::fs::read_to_string(out_dir.join("media-receipt.json")).unwrap();
     assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
     assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -4565,6 +4566,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert!(!camera_integrity_txt.contains("\"min") && !camera_integrity_txt.contains("_min"));
     assert!(!relay_link_txt.contains("\"min") && !relay_link_txt.contains("_min"));
     assert!(!display_health_txt.contains("\"min") && !display_health_txt.contains("_min"));
+    assert!(!media_receipt_txt.contains("\"min") && !media_receipt_txt.contains("_min"));
     let budget_doc: serde_json::Value = serde_json::from_str(&budget_txt).unwrap();
     assert_eq!(budget_doc["targets"][0]["target_period_us"], 33_333);
     assert_eq!(budget_doc["targets"][0]["frames_total"], 100);
@@ -5123,6 +5125,30 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
                 && d_max <= d_lmax
                 && d_p99 <= ceiling
         );
+    }
+
+    assert!(
+        res["media_receipt_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("media-receipt.json")
+    );
+    let mr_doc: serde_json::Value = serde_json::from_str(&media_receipt_txt).unwrap();
+    let mr0 = &mr_doc["targets"][0];
+    assert!(mr0["label"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(mr0["overall"], "nominal");
+    assert_eq!(mr0["worst_stage"], "none");
+    assert_eq!(mr0["active_stage_mask"], 15);
+    assert_eq!(mr0["nominal_count"], 4);
+    assert_eq!(mr0["degraded_count"], 0);
+    assert_eq!(mr0["critical_count"], 0);
+    assert_eq!(mr0["media_score_permille"], 1000);
+    assert!(mr0["worst_total_max_us"].as_u64().unwrap() <= 20_000);
+    assert_eq!(mr0["total_crc_errors"], 0);
+    assert_eq!(mr0["total_underruns"], 0);
+    for stage in ["vision", "camera", "relay", "display"] {
+        assert_eq!(mr0["stages"][stage]["present"], true);
+        assert_eq!(mr0["stages"][stage]["verdict"], "nominal");
     }
 }
 
@@ -8232,6 +8258,159 @@ async fn esp_ui_display_health_inspects_measured_derived_tearing_underrun_and_re
     assert_eq!(f_res["report"]["worst_underrun_count"], 3);
     assert_eq!(f_res["report"]["worst_vsync_timeout_count"], 2);
     assert_eq!(f_res["report"]["worst_redraw_p99_us"], 18_400);
+    let f_raw = serde_json::to_string(&f_res).unwrap();
+    assert!(!f_raw.contains("\"min") && !f_raw.contains("_min"));
+}
+
+#[tokio::test]
+async fn esp_ui_media_receipt_inspects_measured_derived_degraded_critical_and_rejects_public() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    // 1. Fail-closed on empty targets and public IP.
+    assert!(
+        call(&core, "esp.ui_media_receipt", json!({}))
+            .await
+            .is_err()
+    );
+    let err = call(
+        &core,
+        "esp.ui_media_receipt",
+        json!({ "urls": ["http://8.8.8.8/"] }),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.0.contains("refused non-local"), "unexpected: {}", err.0);
+
+    let spawn_mock = |mode: &'static str| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let srv = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut conn, _)) => {
+                        let _ = conn.set_nonblocking(false);
+                        let _ = conn.set_read_timeout(Some(Duration::from_millis(250)));
+                        let mut buf = [0u8; 2048];
+                        let n = conn.read(&mut buf).unwrap_or(0);
+                        let first = std::str::from_utf8(&buf[..n])
+                            .unwrap_or("")
+                            .lines()
+                            .next()
+                            .unwrap_or("");
+                        let path = first.split_whitespace().nth(1).unwrap_or("/");
+                        let (status, body) = match (mode, path) {
+                            ("measured_nominal", "/v1/media/receipt") => (
+                                "200 OK",
+                                r#"{"label":"media-a","overall":"nominal","worst_stage":"none","active_stage_mask":15,"nominal_count":4,"degraded_count":0,"critical_count":0,"media_score_permille":1000,"worst_total_max_us":14800,"total_crc_errors":0,"total_underruns":0,"stages":{"vision":{"present":true,"verdict":"nominal","detail":14800},"camera":{"present":true,"verdict":"nominal","detail":0},"relay":{"present":true,"verdict":"nominal","detail":0},"display":{"present":true,"verdict":"nominal","detail":9100}}}"#,
+                            ),
+                            ("derived_nominal", "/v1/metrics") => (
+                                "200 OK",
+                                r#"{"device":"media-b","vision":{"loop_avg_ms":10.5,"loop_max_ms":15.2}}"#,
+                            ),
+                            ("derived_nominal", "/v1/logs") => {
+                                ("200 OK", r#"{"lines":["INFO media pipeline clean"]}"#)
+                            }
+                            ("measured_critical", "/v1/media/receipt") => (
+                                "200 OK",
+                                r#"{"label":"media-bad","overall":"critical","worst_stage":"display","active_stage_mask":15,"nominal_count":2,"degraded_count":1,"critical_count":1,"media_score_permille":450,"worst_total_max_us":24600,"total_crc_errors":2,"total_underruns":3,"stages":{"vision":{"present":true,"verdict":"nominal","detail":16000},"camera":{"present":true,"verdict":"nominal","detail":0},"relay":{"present":true,"verdict":"degraded","detail":35},"display":{"present":true,"verdict":"critical","detail":24600}}}"#,
+                            ),
+                            _ => ("404 Not Found", r#"{"error":"not found"}"#),
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = conn.write_all(resp.as_bytes());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, stop, srv)
+    };
+
+    // 2. Measured nominal + derived nominal via target_keys (PASS, zero min).
+    let (m_addr, m_stop, m_srv) = spawn_mock("measured_nominal");
+    let (d_addr, d_stop, d_srv) = spawn_mock("derived_nominal");
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "mr_meas", "url": format!("http://{m_addr}/"), "label": "Measured Media" }),
+    )
+    .await
+    .unwrap();
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "mr_der", "url": format!("http://{d_addr}/"), "label": "Derived Media" }),
+    )
+    .await
+    .unwrap();
+
+    let ok_res = call(
+        &core,
+        "esp.ui_media_receipt",
+        json!({
+            "target_keys": ["direct:mr_meas", "direct:mr_der"],
+            "timeout_ms": 1500
+        }),
+    )
+    .await
+    .unwrap();
+    m_stop.store(true, Ordering::Relaxed);
+    d_stop.store(true, Ordering::Relaxed);
+    m_srv.join().unwrap();
+    d_srv.join().unwrap();
+
+    assert_eq!(ok_res["ok"], true);
+    assert_eq!(ok_res["verdict"], "nominal");
+    assert_eq!(ok_res["report"]["board_count"], 2);
+    assert_eq!(ok_res["report"]["passing_boards"], 2);
+    assert_eq!(ok_res["report"]["boards"][0]["source"], "measured");
+    assert_eq!(ok_res["report"]["boards"][1]["source"], "derived");
+    assert_eq!(ok_res["report"]["boards"][0]["active_stage_mask"], 15);
+    assert_eq!(ok_res["report"]["boards"][1]["active_stage_mask"], 15);
+    let raw = serde_json::to_string(&ok_res).unwrap();
+    assert!(!raw.contains("\"min") && !raw.contains("_min"));
+
+    // 3. Measured critical board -> FAIL, zero min.
+    let (f_addr, f_stop, f_srv) = spawn_mock("measured_critical");
+    let f_res = call(
+        &core,
+        "esp.ui_media_receipt",
+        json!({
+            "urls": [format!("http://{f_addr}/")],
+            "timeout_ms": 1500
+        }),
+    )
+    .await
+    .unwrap();
+    f_stop.store(true, Ordering::Relaxed);
+    f_srv.join().unwrap();
+
+    assert_eq!(f_res["ok"], false);
+    assert_eq!(f_res["verdict"], "critical");
+    assert_eq!(f_res["report"]["floor_media_score_permille"], 450);
+    assert_eq!(f_res["report"]["worst_total_max_us"], 24_600);
+    assert_eq!(f_res["report"]["total_crc_errors"], 2);
+    assert_eq!(f_res["report"]["total_underruns"], 3);
     let f_raw = serde_json::to_string(&f_res).unwrap();
     assert!(!f_raw.contains("\"min") && !f_raw.contains("_min"));
 }
