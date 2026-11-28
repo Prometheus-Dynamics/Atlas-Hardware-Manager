@@ -301,6 +301,130 @@ pub struct DeviceCalibrationResult {
     pub error: Option<String>,
 }
 
+/// Format identifier for multi-board live latency benchmark JSON exports.
+pub const DEVICE_BENCH_FORMAT: &str = "atlas.esp-ui-bench";
+
+/// Schema version for [`DEVICE_BENCH_FORMAT`].
+pub const DEVICE_BENCH_VERSION: u32 = 1;
+
+/// Maximum bounded sample count per [`sample_device_bench`] run.
+pub const MAX_BENCH_SAMPLES: usize = 500;
+
+/// Maximum bounded inter-sample interval in milliseconds.
+pub const MAX_BENCH_INTERVAL_MS: u64 = 5_000;
+
+/// Default sample count for live device latency benchmarking.
+pub const DEFAULT_BENCH_SAMPLES: usize = 20;
+
+/// Default inter-sample interval in milliseconds.
+pub const DEFAULT_BENCH_INTERVAL_MS: u64 = 100;
+
+/// Default per-request HTTP timeout in milliseconds for live benchmarking.
+pub const DEFAULT_BENCH_TIMEOUT_MS: u64 = 1_500;
+
+/// Bounded configuration for live on-device worst-case `MAX` latency & floor-FPS sampling.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeviceBenchConfig {
+    pub samples: usize,
+    pub interval_ms: u64,
+    pub timeout_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_frame_ms: Option<f64>,
+}
+
+impl Default for DeviceBenchConfig {
+    fn default() -> Self {
+        Self {
+            samples: DEFAULT_BENCH_SAMPLES,
+            interval_ms: DEFAULT_BENCH_INTERVAL_MS,
+            timeout_ms: DEFAULT_BENCH_TIMEOUT_MS,
+            max_frame_ms: None,
+        }
+    }
+}
+
+impl DeviceBenchConfig {
+    /// Validates sample count (`1..=500`), interval (`0..=5000` ms), timeout (`50..=30000` ms),
+    /// and optional worst-case `max_frame_ms` ceiling (`> 0.0` and finite).
+    pub fn validate(&self) -> Result<(), EspError> {
+        if self.samples == 0 || self.samples > MAX_BENCH_SAMPLES {
+            return Err(EspError::InvalidArg(format!(
+                "invalid bench samples {} (expected 1..={MAX_BENCH_SAMPLES})",
+                self.samples
+            )));
+        }
+        if self.interval_ms > MAX_BENCH_INTERVAL_MS {
+            return Err(EspError::InvalidArg(format!(
+                "invalid bench interval_ms {} (expected 0..={MAX_BENCH_INTERVAL_MS})",
+                self.interval_ms
+            )));
+        }
+        if !(50..=30_000).contains(&self.timeout_ms) {
+            return Err(EspError::InvalidArg(format!(
+                "invalid bench timeout_ms {} (expected 50..=30000)",
+                self.timeout_ms
+            )));
+        }
+        if let Some(ceiling) = self.max_frame_ms
+            && (!ceiling.is_finite() || ceiling <= 0.0)
+        {
+            return Err(EspError::InvalidArg(format!(
+                "invalid bench max_frame_ms {ceiling} (expected finite value > 0.0)"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Deterministic worst-case `MAX` latency & floor-FPS summary for one on-device endpoint.
+/// Strictly reports `AVG / P50 / P90 / P99 / MAX` and omits `min`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeviceBenchSummary {
+    pub url: String,
+    pub samples_requested: usize,
+    pub samples_ok: usize,
+    pub faulted_samples: usize,
+    pub passed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_frame_ms_ceiling: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub det_avg_us: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub det_p50_us: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub det_p90_us: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub det_p99_us: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub det_max_us: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub det_avg_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub det_p50_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub det_p90_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub det_p99_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub det_max_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spike_ratio: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub floor_fps: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avg_fps: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_tags: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_temp_c: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_fault: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure_reason: Option<String>,
+}
+
 /// Result of applying camera and/or pipeline control patches to one local on-device endpoint.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeviceControlResult {
@@ -1582,6 +1706,301 @@ pub fn put_device_calibration(
     }
 }
 
+fn nearest_rank_percentile_u64(sorted: &[u64], pct: usize) -> Option<u64> {
+    if sorted.is_empty() {
+        return None;
+    }
+    let idx = (sorted.len() * pct).div_ceil(100).saturating_sub(1);
+    sorted.get(idx.min(sorted.len() - 1)).copied()
+}
+
+fn us_to_ms_3(us: u64) -> f64 {
+    ((us as f64 / 1000.0) * 1000.0).round() / 1000.0
+}
+
+/// Computes a pure deterministic [`DeviceBenchSummary`] from collected [`DeviceMetricsSnapshot`]
+/// samples, strictly reporting `AVG / P50 / P90 / P99 / MAX`, `spike_ratio = max / p50`, and
+/// `floor_fps = 1000.0 / max_ms` (omitting `min` everywhere).
+#[must_use]
+pub fn summarize_device_bench_samples(
+    url: &str,
+    samples_requested: usize,
+    max_frame_ms_ceiling: Option<f64>,
+    snapshots: &[DeviceMetricsSnapshot],
+) -> DeviceBenchSummary {
+    let mut samples_ok = 0usize;
+    let mut faulted_samples = 0usize;
+    let mut avgs = Vec::new();
+    let mut p50s = Vec::new();
+    let mut p90s = Vec::new();
+    let mut p99s = Vec::new();
+    let mut maxes = Vec::new();
+    let mut fps_vals = Vec::new();
+    let mut max_tags: Option<u32> = None;
+    let mut max_temp_c: Option<f64> = None;
+    let mut runtime: Option<String> = None;
+    let mut last_fault: Option<String> = None;
+
+    for snap in snapshots {
+        if snap.runtime.is_some() {
+            runtime.clone_from(&snap.runtime);
+        }
+        if !snap.ok {
+            if let Some(err) = &snap.error {
+                last_fault = Some(err.clone());
+            }
+            continue;
+        }
+        samples_ok += 1;
+        if snap.is_faulted() {
+            faulted_samples += 1;
+            let code = snap
+                .fault
+                .clone()
+                .or_else(|| snap.health_status.clone())
+                .unwrap_or_else(|| "fault".into());
+            last_fault = Some(match &snap.fault_detail {
+                Some(detail) => format!("{code}: {detail}"),
+                None => code,
+            });
+        }
+        if let Some(v) = snap.det_avg_us {
+            avgs.push(v);
+        }
+        if let Some(v) = snap.det_p50_us {
+            p50s.push(v);
+        }
+        if let Some(v) = snap.det_p90_us {
+            p90s.push(v);
+        }
+        if let Some(v) = snap.det_p99_us {
+            p99s.push(v);
+        }
+        if let Some(v) = snap
+            .det_max_us
+            .or(snap.det_p99_us)
+            .or(snap.det_p90_us)
+            .or(snap.det_p50_us)
+            .or(snap.det_avg_us)
+        {
+            maxes.push(v);
+        }
+        if let Some(fps) = snap.fps
+            && fps.is_finite()
+            && fps > 0.0
+        {
+            fps_vals.push(fps);
+        }
+        if let Some(tags) = snap.tags_detected {
+            max_tags = Some(max_tags.map_or(tags, |cur| cur.max(tags)));
+        }
+        if let Some(temp) = snap.temp_c
+            && temp.is_finite()
+        {
+            let rounded = (temp * 10.0).round() / 10.0;
+            max_temp_c = Some(max_temp_c.map_or(rounded, |cur| cur.max(rounded)));
+        }
+    }
+
+    let mut fallback_series = if !avgs.is_empty() {
+        avgs.clone()
+    } else {
+        maxes.clone()
+    };
+    fallback_series.sort_unstable();
+
+    let det_avg_us = if !avgs.is_empty() {
+        let sum: u128 = avgs.iter().map(|&v| u128::from(v)).sum();
+        Some((sum / avgs.len() as u128) as u64)
+    } else if !fallback_series.is_empty() {
+        let sum: u128 = fallback_series.iter().map(|&v| u128::from(v)).sum();
+        Some((sum / fallback_series.len() as u128) as u64)
+    } else {
+        None
+    };
+
+    p50s.sort_unstable();
+    p90s.sort_unstable();
+    p99s.sort_unstable();
+
+    let det_p50_us = nearest_rank_percentile_u64(&p50s, 50)
+        .or_else(|| nearest_rank_percentile_u64(&fallback_series, 50));
+    let mut det_p90_us = nearest_rank_percentile_u64(&p90s, 90)
+        .or_else(|| nearest_rank_percentile_u64(&fallback_series, 90));
+    let mut det_p99_us = nearest_rank_percentile_u64(&p99s, 99)
+        .or_else(|| nearest_rank_percentile_u64(&fallback_series, 99));
+    let mut det_max_us = maxes.iter().copied().max();
+
+    // Enforce monotonic AVG/P50 <= P90 <= P99 <= MAX invariants across windows.
+    if let (Some(p50), Some(p90)) = (det_p50_us, det_p90_us) {
+        det_p90_us = Some(p90.max(p50));
+    }
+    if let (Some(p90), Some(p99)) = (det_p90_us, det_p99_us) {
+        det_p99_us = Some(p99.max(p90));
+    }
+    if let (Some(p99), Some(mx)) = (det_p99_us, det_max_us) {
+        det_max_us = Some(mx.max(p99));
+    }
+
+    let det_avg_ms = det_avg_us.map(us_to_ms_3);
+    let det_p50_ms = det_p50_us.map(us_to_ms_3);
+    let det_p90_ms = det_p90_us.map(us_to_ms_3);
+    let det_p99_ms = det_p99_us.map(us_to_ms_3);
+    let det_max_ms = det_max_us.map(us_to_ms_3);
+
+    let spike_ratio = match (det_max_us, det_p50_us) {
+        (Some(mx), Some(p50)) if p50 > 0 => {
+            Some(((mx as f64 / p50 as f64) * 100.0).round() / 100.0)
+        }
+        _ => None,
+    };
+    let floor_fps = det_max_ms
+        .filter(|&ms| ms > 0.0)
+        .map(|ms| ((1000.0 / ms) * 10.0).round() / 10.0);
+    let avg_fps = if !fps_vals.is_empty() {
+        let mean = fps_vals.iter().sum::<f64>() / fps_vals.len() as f64;
+        Some((mean * 10.0).round() / 10.0)
+    } else {
+        det_avg_ms
+            .filter(|&ms| ms > 0.0)
+            .map(|ms| ((1000.0 / ms) * 10.0).round() / 10.0)
+    };
+
+    let mut reasons = Vec::new();
+    if samples_ok == 0 {
+        reasons.push("no reachable samples".to_owned());
+    }
+    if faulted_samples > 0 {
+        let note = last_fault
+            .as_deref()
+            .map_or_else(String::new, |f| format!(" ({f})"));
+        reasons.push(format!("{faulted_samples} faulted sample(s){note}"));
+    }
+    if let Some(ceiling) = max_frame_ms_ceiling {
+        match det_max_ms {
+            Some(max_ms) if max_ms > ceiling => {
+                reasons.push(format!(
+                    "MAX latency {max_ms:.2}ms exceeded ceiling {ceiling:.2}ms"
+                ));
+            }
+            None => {
+                reasons.push(format!(
+                    "no latency samples reported to verify {ceiling:.2}ms ceiling"
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+
+    let passed = reasons.is_empty();
+    let failure_reason = if reasons.is_empty() {
+        None
+    } else {
+        Some(reasons.join("; "))
+    };
+
+    DeviceBenchSummary {
+        url: url.to_owned(),
+        samples_requested,
+        samples_ok,
+        faulted_samples,
+        passed,
+        max_frame_ms_ceiling,
+        det_avg_us,
+        det_p50_us,
+        det_p90_us,
+        det_p99_us,
+        det_max_us,
+        det_avg_ms,
+        det_p50_ms,
+        det_p90_ms,
+        det_p99_ms,
+        det_max_ms,
+        spike_ratio,
+        floor_fps,
+        avg_fps,
+        max_tags,
+        max_temp_c,
+        runtime,
+        last_fault,
+        failure_reason,
+    }
+}
+
+/// Polls a strictly validated local on-device HTTP endpoint (`/v1/metrics`, `/v1/outputs`,
+/// `/v1/health`) over `config.samples` iterations and computes a deterministic worst-case `MAX`
+/// latency & floor-FPS [`DeviceBenchSummary`] (omitting `min`).
+pub fn sample_device_bench(
+    base_url: &str,
+    config: &DeviceBenchConfig,
+) -> Result<DeviceBenchSummary, EspError> {
+    let valid = validate_direct_device_http_url(base_url)?;
+    config.validate()?;
+    let timeout = Duration::from_millis(config.timeout_ms);
+    let interval = Duration::from_millis(config.interval_ms);
+
+    let mut snapshots = Vec::with_capacity(config.samples);
+    for idx in 0..config.samples {
+        let snap = fetch_device_metrics(&valid.normalized_url, timeout)?;
+        snapshots.push(snap);
+        if idx + 1 < config.samples && !interval.is_zero() {
+            std::thread::sleep(interval);
+        }
+    }
+
+    Ok(summarize_device_bench_samples(
+        &valid.normalized_url,
+        config.samples,
+        config.max_frame_ms,
+        &snapshots,
+    ))
+}
+
+/// Renders a concise worst-case `MAX` & floor-FPS table for one or more boards (strictly
+/// omitting `min`).
+#[must_use]
+pub fn render_fleet_bench_table(rows: &[(String, &DeviceBenchSummary)]) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "| Board | Status | Samples | AVG | P50 | P90 | P99 | MAX | Spike | Floor FPS | Avg FPS | Tags | Temp | Faults |"
+    );
+    let _ = writeln!(
+        out,
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+    );
+    let fmt_ms = |v: Option<f64>| v.map_or_else(|| "-".into(), |m| format!("{m:.2}ms"));
+    let fmt_fps = |v: Option<f64>| v.map_or_else(|| "-".into(), |f| format!("{f:.1}"));
+    for (label, s) in rows {
+        let status = if s.passed { "PASS" } else { "FAIL" };
+        let spike = s
+            .spike_ratio
+            .map_or_else(|| "-".into(), |r| format!("{r:.2}x"));
+        let tags = s.max_tags.map_or_else(|| "-".into(), |t| t.to_string());
+        let temp = s
+            .max_temp_c
+            .map_or_else(|| "-".into(), |t| format!("{t:.1}C"));
+        let safe_label = label.replace('|', "/");
+        let _ = writeln!(
+            out,
+            "| `{safe_label}` | {status} | {}/{} | {} | {} | {} | {} | {} | {spike} | {} | {} | {tags} | {temp} | {} |",
+            s.samples_ok,
+            s.samples_requested,
+            fmt_ms(s.det_avg_ms),
+            fmt_ms(s.det_p50_ms),
+            fmt_ms(s.det_p90_ms),
+            fmt_ms(s.det_p99_ms),
+            fmt_ms(s.det_max_ms),
+            fmt_fps(s.floor_fps),
+            fmt_fps(s.avg_fps),
+            s.faulted_samples,
+        );
+    }
+    out
+}
+
 fn json_f64(val: &Value, key: &str) -> Option<f64> {
     let f = val.get(key)?.as_f64()?;
     if f.is_finite() { Some(f) } else { None }
@@ -2520,5 +2939,164 @@ mod tests {
         assert_eq!(cal_json["fy"], 551.0);
         assert_eq!(cal_json["cx"], 321.5);
         assert_eq!(cal_json["cy"], 239.5);
+    }
+
+    #[test]
+    fn sample_device_bench_computes_max_floor_fps_spike_ratio_and_enforces_ceiling_and_faults() {
+        // 1. Fail-closed validation before any network I/O.
+        assert!(sample_device_bench("http://8.8.8.8/", &DeviceBenchConfig::default()).is_err());
+        for bad in [
+            DeviceBenchConfig {
+                samples: 0,
+                ..DeviceBenchConfig::default()
+            },
+            DeviceBenchConfig {
+                samples: MAX_BENCH_SAMPLES + 1,
+                ..DeviceBenchConfig::default()
+            },
+            DeviceBenchConfig {
+                interval_ms: MAX_BENCH_INTERVAL_MS + 1,
+                ..DeviceBenchConfig::default()
+            },
+            DeviceBenchConfig {
+                max_frame_ms: Some(0.0),
+                ..DeviceBenchConfig::default()
+            },
+            DeviceBenchConfig {
+                max_frame_ms: Some(-5.0),
+                ..DeviceBenchConfig::default()
+            },
+        ] {
+            assert!(bad.validate().is_err(), "expected invalid config: {bad:?}");
+        }
+
+        // 2. Live loopback server serving 4 samples with one worst-case 25ms spike.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let max_us_seq = [10_000u64, 12_000, 25_000, 11_000];
+            let mut metrics_idx = 0usize;
+            // 4 samples * 3 requests (/v1/metrics, /v1/outputs, /v1/health) = 12 requests
+            for _ in 0..12 {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut req = [0u8; 1024];
+                let n = conn.read(&mut req).unwrap_or(0);
+                let text = String::from_utf8_lossy(&req[..n]);
+                let body = if text.starts_with("GET /v1/metrics ") {
+                    let mx = max_us_seq[metrics_idx.min(max_us_seq.len() - 1)];
+                    metrics_idx += 1;
+                    format!(
+                        r#"{{"runtime":"no_std","temperature_c":44.5,"vision":{{"fps":36.0,"det_avg_us":8000,"det_p50_us":10000,"det_p90_us":12000,"det_p99_us":14000,"det_max_us":{mx}}}}}"#
+                    )
+                } else if text.starts_with("GET /v1/outputs ") {
+                    r#"[{"port":"detections","value":{"detections":[{"id":1},{"id":2}]}}]"#.into()
+                } else {
+                    r#"{"service":"helios-api","status":"ok","runtime":"no_std"}"#.into()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = conn.write_all(resp.as_bytes());
+            }
+        });
+
+        let cfg = DeviceBenchConfig {
+            samples: 4,
+            interval_ms: 0,
+            timeout_ms: 500,
+            max_frame_ms: Some(33.3),
+        };
+        let summary = sample_device_bench(&format!("http://{addr}/"), &cfg).unwrap();
+        server.join().unwrap();
+
+        assert!(summary.passed, "{summary:?}");
+        assert_eq!(summary.samples_requested, 4);
+        assert_eq!(summary.samples_ok, 4);
+        assert_eq!(summary.faulted_samples, 0);
+        assert_eq!(summary.det_p50_us, Some(10_000));
+        assert_eq!(summary.det_max_us, Some(25_000));
+        assert_eq!(summary.det_max_ms, Some(25.0));
+        assert_eq!(summary.spike_ratio, Some(2.5));
+        assert_eq!(summary.floor_fps, Some(40.0));
+        assert_eq!(summary.avg_fps, Some(36.0));
+        assert_eq!(summary.max_tags, Some(2));
+        assert_eq!(summary.max_temp_c, Some(44.5));
+
+        // Verify strictly zero `min` in JSON and rendered table.
+        let raw_json = serde_json::to_string(&summary).unwrap();
+        assert!(!raw_json.contains("\"min") && !raw_json.contains("det_min_us"));
+        let table = render_fleet_bench_table(&[("Board A".into(), &summary)]);
+        assert!(table.contains("| PASS | 4/4 |"));
+        assert!(table.contains("25.00ms"));
+        assert!(table.contains("2.50x"));
+        assert!(table.contains("40.0"));
+        assert!(!table.contains("| MIN |"));
+
+        // 3. Ceiling breach & device fault must fail closed.
+        let strict = summarize_device_bench_samples(
+            "http://127.0.0.1:5810/",
+            1,
+            Some(20.0),
+            &[DeviceMetricsSnapshot {
+                url: "http://127.0.0.1:5810/".into(),
+                ok: true,
+                rtt_ms: 1.0,
+                fps: Some(30.0),
+                det_avg_us: Some(10_000),
+                det_p50_us: Some(10_000),
+                det_p90_us: Some(15_000),
+                det_p99_us: Some(20_000),
+                det_max_us: Some(25_000),
+                cpu_percent: None,
+                temp_c: None,
+                tags_detected: None,
+                uptime_s: None,
+                runtime: Some("no_std".into()),
+                is_mcu_runtime: true,
+                health_status: Some("ok".into()),
+                fault: None,
+                fault_detail: None,
+                error: None,
+            }],
+        );
+        assert!(!strict.passed);
+        assert!(
+            strict
+                .failure_reason
+                .as_deref()
+                .unwrap_or("")
+                .contains("exceeded ceiling")
+        );
+
+        let faulted = summarize_device_bench_samples(
+            "http://127.0.0.1:5810/",
+            1,
+            Some(33.3),
+            &[DeviceMetricsSnapshot {
+                url: "http://127.0.0.1:5810/".into(),
+                ok: true,
+                rtt_ms: 1.0,
+                fps: Some(30.0),
+                det_avg_us: Some(8_000),
+                det_p50_us: Some(8_000),
+                det_p90_us: Some(9_000),
+                det_p99_us: Some(10_000),
+                det_max_us: Some(11_000),
+                cpu_percent: None,
+                temp_c: None,
+                tags_detected: None,
+                uptime_s: None,
+                runtime: Some("no_std".into()),
+                is_mcu_runtime: true,
+                health_status: Some("degraded".into()),
+                fault: Some("csi_timeout".into()),
+                fault_detail: Some("csi=250ms".into()),
+                error: None,
+            }],
+        );
+        assert!(!faulted.passed);
+        assert_eq!(faulted.faulted_samples, 1);
     }
 }

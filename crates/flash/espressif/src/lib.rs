@@ -113,15 +113,18 @@ pub use tunnel::{
     validate_unix_socket_path,
 };
 pub use ui_net::{
-    CameraCalibrationPayload, CameraSettingsPatch, CandidateTarget, DEFAULT_HTTP_DISCOVER_TIMEOUT,
+    CameraCalibrationPayload, CameraSettingsPatch, CandidateTarget, DEFAULT_BENCH_INTERVAL_MS,
+    DEFAULT_BENCH_SAMPLES, DEFAULT_BENCH_TIMEOUT_MS, DEFAULT_HTTP_DISCOVER_TIMEOUT,
+    DEVICE_BENCH_FORMAT, DEVICE_BENCH_VERSION, DeviceBenchConfig, DeviceBenchSummary,
     DeviceCalibrationResult, DeviceControlResult, DeviceMetricsSnapshot, DiscoveredUiEndpoint,
     FLEET_UI_REPORT_FORMAT, FLEET_UI_REPORT_VERSION, FleetReport, FleetReportBoard,
-    LocalNetInterface, MAX_CALIBRATION_DIM, MAX_DISCOVER_CANDIDATES, MIN_CALIBRATION_DIM,
-    NetInterfaceSource, PipelinePatch, SystemNetInterfaceSource, UiNetDiscoverConfig,
-    UiNetDiscoverReport, apply_device_control, build_fleet_report, candidates_from_interfaces,
-    discover_ui_net_endpoints, expand_local_cidr, fetch_device_metrics, parse_proc_net_route,
-    patch_device_camera_settings, patch_device_pipeline, probe_health_endpoint,
-    put_device_calibration, render_fleet_report_markdown,
+    LocalNetInterface, MAX_BENCH_INTERVAL_MS, MAX_BENCH_SAMPLES, MAX_CALIBRATION_DIM,
+    MAX_DISCOVER_CANDIDATES, MIN_CALIBRATION_DIM, NetInterfaceSource, PipelinePatch,
+    SystemNetInterfaceSource, UiNetDiscoverConfig, UiNetDiscoverReport, apply_device_control,
+    build_fleet_report, candidates_from_interfaces, discover_ui_net_endpoints, expand_local_cidr,
+    fetch_device_metrics, parse_proc_net_route, patch_device_camera_settings,
+    patch_device_pipeline, probe_health_endpoint, put_device_calibration, render_fleet_bench_table,
+    render_fleet_report_markdown, sample_device_bench, summarize_device_bench_samples,
 };
 pub use watch::{
     DEFAULT_BAUD, SerialFault, SerialFaultSummary, WatchConfig, parse_serial_fault_line,
