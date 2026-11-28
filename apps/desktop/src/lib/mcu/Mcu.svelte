@@ -36,6 +36,8 @@
     type EspProofListResult,
     type EspProofVerifyResult,
     type EspTopic,
+    type EspUiTunnelStartResult,
+    type EspUiTunnelStopResult,
     type EspWatchSnapshot,
   } from "./types";
 
@@ -76,6 +78,13 @@
   let extractOutDir = $state("");
   let archiveVerifyResult = $state<EspProofArchiveVerifyResult | null>(null);
   let archiveExtractResult = $state<EspProofArchiveExtractResult | null>(null);
+
+  let tunnelTransport = $state<"serial" | "unix">("serial");
+  let tunnelBaud = $state("115200");
+  let tunnelUnixSocket = $state("");
+  let tunnelBindPort = $state("");
+  let selectedTunnelId = $state("");
+  let tunnelFrameNonce = $state(0);
 
   const espState = $derived(topic<EspTopic>("esp"));
   const invUsbSerial = $derived(inventory().devices.filter(isUsbSerialMcu));
@@ -126,6 +135,13 @@
   const soakGate = $derived(espState?.soak_gate ?? null);
   const proofBundle = $derived(espState?.proof_bundle ?? null);
   const diagnostics = $derived(espState?.diagnostics ?? null);
+  const tunnels = $derived(espState?.tunnels ?? []);
+  const activeTunnel = $derived(
+    tunnels.find((t) => t.id === selectedTunnelId) ??
+      tunnels.find((t) => t.id === selectedId) ??
+      tunnels[0] ??
+      null,
+  );
   const diagIssueCount = $derived(diagnostics ? diagnostics.warn_count + diagnostics.fail_count : 0);
   const soakPassedBoards = $derived(soakGate ? soakGate.boards.filter((b) => b.pass).length : 0);
   const effectiveCaptureDir = $derived(captureDir.trim() || captureStatus?.out_dir || "");
@@ -548,6 +564,54 @@
     const fps = b.aggregate_fps !== undefined ? ` · ${b.aggregate_fps.toFixed(1)}fps` : "";
     return `${b.name} (${state} · ${b.device_count}d${fps})`;
   };
+
+  async function startUiTunnel() {
+    const args: Record<string, unknown> = {};
+    if (tunnelTransport === "unix") {
+      if (!tunnelUnixSocket.trim()) return;
+      args.unix_socket = tunnelUnixSocket.trim();
+    } else {
+      if (!selectedId) return;
+      args.device = selectedId;
+      const baudVal = Number.parseInt(tunnelBaud.trim(), 10);
+      if (Number.isFinite(baudVal) && baudVal > 0) {
+        args.baud = baudVal;
+      }
+    }
+    const portVal = Number.parseInt(tunnelBindPort.trim(), 10);
+    if (Number.isFinite(portVal) && portVal >= 0 && portVal <= 65535) {
+      args.bind_port = portVal;
+    }
+    const res = (await runCall(
+      "esp.ui_tunnel_start",
+      args,
+      "Device Web UI tunnel started",
+    )) as EspUiTunnelStartResult | undefined;
+    if (res?.tunnel) {
+      selectedTunnelId = res.tunnel.id;
+      tunnelFrameNonce += 1;
+      feedback = {
+        tone: "ok",
+        text: `Device Web UI tunnel live at ${res.tunnel.url}`,
+      };
+    }
+  }
+
+  async function stopUiTunnel(tunnelId: string) {
+    if (!tunnelId) return;
+    const res = (await runCall(
+      "esp.ui_tunnel_stop",
+      { id: tunnelId },
+      `Stopped UI tunnel ${tunnelId}`,
+    )) as EspUiTunnelStopResult | undefined;
+    if (res && selectedTunnelId === tunnelId) {
+      selectedTunnelId = "";
+    }
+  }
+
+  function reloadTunnelFrame() {
+    tunnelFrameNonce += 1;
+  }
 </script>
 
 <Page
@@ -557,6 +621,9 @@
 >
   {#snippet chips()}
     <span class="chip neu" data-esp-ports-count>{count(deviceEntries.length, "port")}</span>
+    {#if tunnels.length > 0}
+      <span class="chip ok" data-esp-tunnels-count>{count(tunnels.length, "UI tunnel")}</span>
+    {/if}
     {#if health}
       <span class="chip {health.espflash_ok ? 'ok' : 'warn'}" data-esp-health>
         <span class="dot {health.espflash_ok ? 'ok' : 'warn'}"></span>
@@ -1151,6 +1218,158 @@
               {allDiffRegressions.join(" · ")}
             </div>
           {/if}
+        {/if}
+      </div>
+    </section>
+
+    <section class="panel" data-panel="esp-ui-tunnel">
+      <div class="ph">
+        <h2>Device Web UI (USB-UART Tunnel)</h2>
+        <span class="grow"></span>
+        {#if activeTunnel}
+          <span class="chip {activeTunnel.running ? 'ok' : 'warn'}" data-esp-tunnel-state>
+            {activeTunnel.running ? "ONLINE" : "STOPPED"}
+          </span>
+          <span class="chip neu mono" data-esp-tunnel-rtt>
+            RTT {activeTunnel.rtt_ms !== null ? `${activeTunnel.rtt_ms.toFixed(1)}ms` : "—"}
+          </span>
+          <span class="kicker">{count(tunnels.length, "tunnel")}</span>
+        {:else}
+          <span class="kicker">HMCU v1 loopback proxy · 127.0.0.1 only</span>
+        {/if}
+      </div>
+      <div class="pb" style="display:flex;flex-direction:column;gap:8px">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center" data-esp-tunnel-controls>
+          <select
+            class="inp"
+            style="width:124px"
+            bind:value={tunnelTransport}
+            title="Tunnel transport"
+            data-esp-tunnel-transport
+          >
+            <option value="serial">USB-Serial</option>
+            <option value="unix">Unix Socket</option>
+          </select>
+          {#if tunnelTransport === "serial"}
+            <input
+              class="inp"
+              style="width:104px"
+              type="text"
+              bind:value={tunnelBaud}
+              placeholder="115200"
+              title="Serial baud rate (9600..=4000000)"
+              data-esp-tunnel-baud
+            />
+            <span class="kicker mono">
+              {selectedEntry ? `${selectedEntry.port} (${selectedEntry.usbId})` : "Select a USB-serial MCU"}
+            </span>
+          {:else}
+            <input
+              class="inp"
+              style="flex:1;min-width:180px"
+              type="text"
+              bind:value={tunnelUnixSocket}
+              placeholder="/tmp/device-hmcu.sock"
+              title="Unix domain socket path for HMCU v1 tunnel"
+              data-esp-tunnel-unix
+            />
+          {/if}
+          <input
+            class="inp"
+            style="width:86px"
+            type="text"
+            bind:value={tunnelBindPort}
+            placeholder="port (auto)"
+            title="Optional local loopback port (blank = ephemeral)"
+            data-esp-tunnel-port
+          />
+          <button
+            class="btn sm pri"
+            disabled={busy || (tunnelTransport === "serial" ? !selectedId : !tunnelUnixSocket.trim())}
+            onclick={startUiTunnel}
+            data-esp-tunnel-start
+          >
+            Start UI Tunnel
+          </button>
+          {#if activeTunnel}
+            <button
+              class="btn sm"
+              disabled={busy}
+              onclick={() => stopUiTunnel(activeTunnel.id)}
+              data-esp-tunnel-stop
+            >
+              Stop
+            </button>
+            <button
+              class="btn sm"
+              onclick={reloadTunnelFrame}
+              data-esp-tunnel-reload
+            >
+              Reload
+            </button>
+            <a
+              class="btn sm"
+              href={activeTunnel.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-esp-tunnel-open
+            >
+              Open in Tab
+            </a>
+          {/if}
+        </div>
+
+        {#if tunnels.length > 1}
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center" data-esp-tunnel-tabs>
+            {#each tunnels as t (t.id)}
+              <button
+                class="btn sm {activeTunnel?.id === t.id ? 'pri' : ''}"
+                onclick={() => {
+                  selectedTunnelId = t.id;
+                }}
+              >
+                {t.id} ({t.listen_addr})
+              </button>
+            {/each}
+          </div>
+        {/if}
+
+        {#if activeTunnel}
+          <div
+            style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:11px"
+            data-esp-tunnel-stats
+          >
+            <span class="mono">{activeTunnel.url}</span>
+            <span class="kicker">·</span>
+            <span class="mono">{activeTunnel.label}</span>
+            <span class="kicker">·</span>
+            <span class="mono">frames {activeTunnel.frames_ok}</span>
+            <span class="chip {activeTunnel.crc_errors > 0 ? 'warn' : 'neu'} mono">
+              crc_err {activeTunnel.crc_errors}
+            </span>
+            <span class="mono">TX {fmtHeap(activeTunnel.bytes_tx)}</span>
+            <span class="mono">RX {fmtHeap(activeTunnel.bytes_rx)}</span>
+            <span class="mono">
+              streams {activeTunnel.active_streams}/{activeTunnel.total_streams}
+            </span>
+          </div>
+          {#if activeTunnel.last_error}
+            <div class="note warn" data-esp-tunnel-error>{activeTunnel.last_error}</div>
+          {/if}
+          {#if activeTunnel.running}
+            {#key `${activeTunnel.id}:${activeTunnel.url}:${tunnelFrameNonce}`}
+              <iframe
+                src={activeTunnel.url}
+                title={`Device Web UI (${activeTunnel.label})`}
+                style="width:100%;height:540px;border:1px solid var(--glass-border);border-radius:6px;background:var(--bg)"
+                data-esp-tunnel-iframe
+              ></iframe>
+            {/key}
+          {/if}
+        {:else}
+          <div class="faint" style="font-size:11px">
+            Start a USB-UART or Unix-socket HMCU v1 tunnel to open the device's on-chip Web UI directly inside Atlas or in a browser tab without Wi-Fi or extra cables.
+          </div>
         {/if}
       </div>
     </section>

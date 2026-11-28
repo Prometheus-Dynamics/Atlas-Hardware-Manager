@@ -518,6 +518,55 @@ export type EspDiagnosticsResult = {
   report: EspDiagnosticsReport;
 };
 
+export type EspUiTunnelTransport =
+  | {
+      kind: "serial";
+      path: string;
+      baud: number;
+      serial?: string | null;
+      vid_pid?: string | null;
+    }
+  | {
+      kind: "unix_socket";
+      path: string;
+    };
+
+export type EspUiTunnelStatus = {
+  id: string;
+  label: string;
+  transport: EspUiTunnelTransport;
+  listen_addr: string;
+  url: string;
+  running: boolean;
+  frames_ok: number;
+  crc_errors: number;
+  bytes_tx: number;
+  bytes_rx: number;
+  active_streams: number;
+  total_streams: number;
+  rtt_ms: number | null;
+  pings_sent: number;
+  pongs_received: number;
+  last_error: string | null;
+};
+
+export type EspUiTunnelStartResult = {
+  ok: boolean;
+  tunnel: EspUiTunnelStatus;
+};
+
+export type EspUiTunnelStopResult = {
+  ok: boolean;
+  id: string;
+  stopped: boolean;
+  tunnel: EspUiTunnelStatus | null;
+};
+
+export type EspUiTunnelListResult = {
+  ok: boolean;
+  tunnels: EspUiTunnelStatus[];
+};
+
 export type EspTopic = {
   devices: Record<string, EspDeviceView>;
   fleet: EspFleetStatus | null;
@@ -525,6 +574,7 @@ export type EspTopic = {
   soak_gate: EspSoakGateReport | null;
   proof_bundle: EspProofBundleStatus | null;
   diagnostics: EspDiagnosticsReport | null;
+  tunnels?: EspUiTunnelStatus[];
 };
 
 export type EspFleetPlanEntry = {
