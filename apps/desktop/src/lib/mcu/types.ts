@@ -1186,6 +1186,7 @@ export type EspUiExportGatesResult = {
   relay_link_path: string;
   display_health_path: string;
   media_receipt_path: string;
+  node_executive_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -2853,6 +2854,76 @@ export type EspUiMediaReceiptResult = {
   ok: boolean;
   verdict: EspUiMediaReceiptVerdict;
   report: EspUiMediaReceiptReport;
+  markdown: string;
+};
+
+export type EspUiNodeExecutiveSource = "measured" | "derived";
+
+export type EspUiNodeExecutiveVerdict = "ready" | "degraded" | "blocked";
+
+export type EspUiNodeExecutiveDomainEntry = {
+  present: boolean;
+  verdict: EspUiNodeExecutiveVerdict;
+  score_permille: number;
+  worst_sub: string;
+};
+
+export type EspUiNodeExecutiveDomains = {
+  vision: EspUiNodeExecutiveDomainEntry;
+  media: EspUiNodeExecutiveDomainEntry;
+  runtime: EspUiNodeExecutiveDomainEntry;
+  platform: EspUiNodeExecutiveDomainEntry;
+};
+
+export type EspUiNodeExecutiveBoardSummary = {
+  url: string;
+  target: string;
+  source: EspUiNodeExecutiveSource;
+  ok: boolean;
+  overall: EspUiNodeExecutiveVerdict;
+  worst_domain: string;
+  worst_sub: string;
+  active_domain_mask: number;
+  active_domains: number;
+  ready_count: number;
+  degraded_count: number;
+  blocked_count: number;
+  executive_score_permille: number;
+  worst_latency_us: number;
+  total_fault_events: number;
+  domains: EspUiNodeExecutiveDomains;
+  note: string | null;
+  issues: string[];
+};
+
+export type EspUiNodeExecutiveReport = {
+  format: string;
+  version: number;
+  ok: boolean;
+  board_count: number;
+  passing_boards: number;
+  failing_boards: number;
+  worst_overall: EspUiNodeExecutiveVerdict;
+  worst_domain: string;
+  worst_sub: string;
+  floor_executive_score_permille: number;
+  floor_active_domains: number;
+  common_active_domain_mask: number;
+  total_ready_count: number;
+  total_degraded_count: number;
+  total_blocked_count: number;
+  worst_degraded_count: number;
+  worst_blocked_count: number;
+  worst_latency_us: number;
+  total_fault_events: number;
+  worst_fault_events: number;
+  boards: EspUiNodeExecutiveBoardSummary[];
+};
+
+export type EspUiNodeExecutiveResult = {
+  ok: boolean;
+  verdict: EspUiNodeExecutiveVerdict;
+  report: EspUiNodeExecutiveReport;
   markdown: string;
 };
 

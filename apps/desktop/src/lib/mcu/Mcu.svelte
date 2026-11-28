@@ -106,6 +106,11 @@
     type EspUiMediaReceiptVerdict,
     type EspUiMediaStageEntry,
     type EspUiMediaStages,
+    type EspUiNodeExecutiveDomainEntry,
+    type EspUiNodeExecutiveDomains,
+    type EspUiNodeExecutiveResult,
+    type EspUiNodeExecutiveSource,
+    type EspUiNodeExecutiveVerdict,
     type EspUiStageProfilerResult,
     type EspUiStageProfilerSource,
     type EspUiSoakResult,
@@ -250,6 +255,8 @@
   let uiDisplayHealthResult = $state<EspUiDisplayHealthResult | null>(null);
   let uiMediaReceiptOpen = $state(false);
   let uiMediaReceiptResult = $state<EspUiMediaReceiptResult | null>(null);
+  let uiNodeExecutiveOpen = $state(false);
+  let uiNodeExecutiveResult = $state<EspUiNodeExecutiveResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -2200,6 +2207,58 @@
     }
   }
 
+  function nodeExecutiveVerdictChip(verdict: EspUiNodeExecutiveVerdict): string {
+    if (verdict === "ready") return "ok";
+    if (verdict === "degraded") return "warn";
+    return "err";
+  }
+
+  function nodeExecutiveVerdictLabel(verdict: EspUiNodeExecutiveVerdict): string {
+    if (verdict === "ready") return "Ready";
+    if (verdict === "degraded") return "Degraded";
+    return "Blocked";
+  }
+
+  function nodeExecutiveSourceChip(source: EspUiNodeExecutiveSource): string {
+    return source === "measured" ? "info" : "neu";
+  }
+
+  function nodeExecutiveDomainEntries(
+    domains: EspUiNodeExecutiveDomains,
+  ): Array<{ name: "vision" | "media" | "runtime" | "platform"; entry: EspUiNodeExecutiveDomainEntry }> {
+    return [
+      { name: "vision", entry: domains.vision },
+      { name: "media", entry: domains.media },
+      { name: "runtime", entry: domains.runtime },
+      { name: "platform", entry: domains.platform },
+    ];
+  }
+
+  async function runUiNodeExecutive() {
+    const args: Record<string, unknown> = {
+      timeout_ms: 2000,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_node_executive",
+      args,
+      "Inspected live MCU 4-domain node executive receipt",
+    )) as EspUiNodeExecutiveResult | undefined;
+    if (res) {
+      uiNodeExecutiveResult = res;
+      uiNodeExecutiveOpen = true;
+      const r = res.report;
+      const scorePct = (r.floor_executive_score_permille / 10).toFixed(1);
+      const worstLatMs = (r.worst_latency_us / 1000).toFixed(2);
+      feedback = {
+        tone: res.ok ? (r.worst_overall === "ready" ? "ok" : "warn") : "err",
+        text: `Executive ${nodeExecutiveVerdictLabel(r.worst_overall)}: ${scorePct}% · active ${r.floor_active_domains}/4 · worst ${worstLatMs}ms · faults ${r.total_fault_events}`,
+      };
+    }
+  }
+
   async function exportUiGaiaGates() {
     const args: Record<string, unknown> = {
       frames: 6,
@@ -4097,8 +4156,32 @@
             <button
               class="btn sm"
               disabled={busy}
+              onclick={runUiNodeExecutive}
+              title="Inspect live MCU 4-domain node executive receipt (vision, media, runtime, platform verdict, score %, worst latency ms, fault count, measured vs derived provenance)"
+              data-esp-ui-node-executive-btn
+            >
+              Executive
+            </button>
+            {#if uiNodeExecutiveResult}
+              {@const neRep = uiNodeExecutiveResult.report}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiNodeExecutiveOpen = !uiNodeExecutiveOpen;
+                }}
+                aria-expanded={uiNodeExecutiveOpen}
+                data-esp-ui-node-executive-chip
+              >
+                <span class="chip {nodeExecutiveVerdictChip(neRep.worst_overall)} mono">
+                  Executive {nodeExecutiveVerdictLabel(neRep.worst_overall)} · {(neRep.floor_executive_score_permille / 10).toFixed(1)}% · {(neRep.worst_latency_us / 1000).toFixed(2)}ms · Faults {neRep.total_fault_events}
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
+              disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, vision-compliance.json, vision-budget.json, camera-integrity.json, relay-link.json, display-health.json, and media-receipt.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, vision-compliance.json, vision-budget.json, camera-integrity.json, relay-link.json, display-health.json, media-receipt.json, and node-executive.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -4177,6 +4260,105 @@
               </span>
             {/if}
           </div>
+
+          {#if uiNodeExecutiveOpen && uiNodeExecutiveResult}
+            {@const neRep = uiNodeExecutiveResult.report}
+            {@const neMeasured = neRep.boards.filter((b) => b.source === "measured").length}
+            {@const neDerived = neRep.boards.length - neMeasured}
+            <div style="display:flex;flex-direction:column;gap:8px" data-esp-ui-node-executive-panel>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Executive ({neRep.ok ? "PASS" : "FAIL"} · {neRep.passing_boards}/{neRep.board_count} PASS · {neMeasured} measured / {neDerived} derived)
+                </span>
+                <span
+                  class="chip {nodeExecutiveVerdictChip(neRep.worst_overall)} mono"
+                  data-esp-ui-node-executive-verdict-pill
+                >
+                  {nodeExecutiveVerdictLabel(neRep.worst_overall)} · {(neRep.floor_executive_score_permille / 10).toFixed(1)}%
+                </span>
+                <span class="chip info mono" data-esp-ui-node-executive-domains-pill>
+                  Active {neRep.floor_active_domains}/4 (0x{neRep.common_active_domain_mask.toString(16).padStart(2, "0")}) · R {neRep.total_ready_count} / D {neRep.total_degraded_count} / B {neRep.total_blocked_count}
+                </span>
+                <span class="chip neu mono" data-esp-ui-node-executive-latency-pill>
+                  Worst {(neRep.worst_latency_us / 1000).toFixed(2)}ms ({neRep.worst_domain}/{neRep.worst_sub})
+                </span>
+                <span
+                  class="chip {neRep.total_fault_events > 0 ? 'err' : 'ok'} mono"
+                  data-esp-ui-node-executive-faults-pill
+                >
+                  Faults {neRep.total_fault_events}
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  disabled={busy}
+                  onclick={runUiNodeExecutive}
+                  data-esp-ui-node-executive-refresh-btn
+                >
+                  Refresh
+                </button>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiNodeExecutiveOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+
+              {#each neRep.boards as b (b.url)}
+                {@const bLabel = unifiedUiTabs.find((t) => t.url === b.url)?.label ?? b.target}
+                <div
+                  style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--glass-strong);border:1px solid var(--glass-border)"
+                  data-esp-ui-node-executive-board={b.target}
+                >
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                    <span class="mono" style="font-weight:600">{bLabel}</span>
+                    <span
+                      class="chip {nodeExecutiveSourceChip(b.source)} mono"
+                      title={`Provenance: ${b.source}`}
+                      data-esp-ui-node-executive-board-source={b.target}
+                    >
+                      {b.source}
+                    </span>
+                    <span
+                      class="chip {nodeExecutiveVerdictChip(b.overall)} mono"
+                      data-esp-ui-node-executive-board-verdict={b.target}
+                    >
+                      {nodeExecutiveVerdictLabel(b.overall)} · {(b.executive_score_permille / 10).toFixed(1)}%
+                    </span>
+                    <span class="chip {b.ok ? 'ok' : 'err'} mono">
+                      {b.ok ? "PASS" : "FAIL"}
+                    </span>
+                    <span class="chip neu mono" data-esp-ui-node-executive-board-latency={b.target}>
+                      Worst {(b.worst_latency_us / 1000).toFixed(2)}ms · {b.worst_domain}/{b.worst_sub}
+                    </span>
+                    <span
+                      class="chip {b.total_fault_events > 0 ? 'err' : 'ok'} mono"
+                      data-esp-ui-node-executive-board-faults={b.target}
+                    >
+                      Faults {b.total_fault_events}
+                    </span>
+                  </div>
+                  <div
+                    style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px"
+                    data-esp-ui-node-executive-board-domains={b.target}
+                  >
+                    {#each nodeExecutiveDomainEntries(b.domains) as dom (dom.name)}
+                      <span
+                        class="chip {dom.entry.present ? nodeExecutiveVerdictChip(dom.entry.verdict) : 'neu'} mono"
+                        title={`${dom.name}: ${dom.entry.present ? `${nodeExecutiveVerdictLabel(dom.entry.verdict)} ${(dom.entry.score_permille / 10).toFixed(1)}% (worst ${dom.entry.worst_sub})` : "absent"}`}
+                        data-esp-ui-node-executive-domain={`${b.target}:${dom.name}`}
+                      >
+                        {dom.name} · {dom.entry.present ? `${nodeExecutiveVerdictLabel(dom.entry.verdict)} (${(dom.entry.score_permille / 10).toFixed(1)}%)` : "absent"}
+                      </span>
+                    {/each}
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
 
           {#if uiMediaReceiptOpen && uiMediaReceiptResult}
             {@const mrRep = uiMediaReceiptResult.report}
