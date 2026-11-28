@@ -521,10 +521,11 @@ fn parse_esp(args: &[String]) -> Parsed {
         Some("ui-report") => EspVerb::UiReport,
         Some("ui-control") => EspVerb::UiControl,
         Some("ui-calib") => EspVerb::UiCalib,
+        Some("ui-bench") => EspVerb::UiBench,
         Some("recover") => EspVerb::Recover,
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib or recover"
+                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench or recover"
             ));
         }
     };
@@ -589,6 +590,9 @@ fn parse_esp(args: &[String]) -> Parsed {
         calib_fy: None,
         calib_cx: None,
         calib_cy: None,
+        bench_samples: None,
+        bench_interval_ms: None,
+        bench_max_ms: None,
         fail_on_pattern: Vec::new(),
         include_report: false,
         include_gaia: false,
@@ -927,9 +931,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::ProofArchive
                         | EspVerb::ProofSummaryMd
                         | EspVerb::UiReport
+                        | EspVerb::UiBench
                 ) {
                     return Parsed::Usage(
-                        "--out is only for esp capture, bench-table, bindings-init, proof-diff, proof-export-gaia, proof-report, proof-archive, proof-summary-md and ui-report"
+                        "--out is only for esp capture, bench-table, bindings-init, proof-diff, proof-export-gaia, proof-report, proof-archive, proof-summary-md, ui-report and ui-bench"
                             .into(),
                     );
                 }
@@ -1243,9 +1248,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::UiReport
                         | EspVerb::UiControl
                         | EspVerb::UiCalib
+                        | EspVerb::UiBench
                 ) {
                     return Parsed::Usage(
-                        "--timeout-ms is only for esp ui-probe, ui-discover, ui-metrics, ui-report, ui-control and ui-calib"
+                        "--timeout-ms is only for esp ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib and ui-bench"
                             .into(),
                     );
                 }
@@ -1257,16 +1263,53 @@ fn parse_esp(args: &[String]) -> Parsed {
             "--url" => {
                 if !matches!(
                     verb,
-                    EspVerb::UiMetrics | EspVerb::UiReport | EspVerb::UiControl | EspVerb::UiCalib
+                    EspVerb::UiMetrics
+                        | EspVerb::UiReport
+                        | EspVerb::UiControl
+                        | EspVerb::UiCalib
+                        | EspVerb::UiBench
                 ) {
                     return Parsed::Usage(
-                        "--url is only for esp ui-metrics, esp ui-report, esp ui-control and esp ui-calib"
+                        "--url is only for esp ui-metrics, esp ui-report, esp ui-control, esp ui-calib and esp ui-bench"
                             .into(),
                     );
                 }
                 match rest.next() {
                     Some(v) if !v.trim().is_empty() => parsed.urls.push(v.clone()),
                     _ => return Parsed::Usage("--url needs http://<local-ip>[:port]/".into()),
+                }
+            }
+            "--samples" => {
+                if verb != EspVerb::UiBench {
+                    return Parsed::Usage("--samples is only for esp ui-bench".into());
+                }
+                match rest.next().and_then(|v| v.parse::<usize>().ok()) {
+                    Some(n) => parsed.bench_samples = Some(n),
+                    None => return Parsed::Usage("--samples needs an integer (1..=500)".into()),
+                }
+            }
+            "--interval-ms" => {
+                if verb != EspVerb::UiBench {
+                    return Parsed::Usage("--interval-ms is only for esp ui-bench".into());
+                }
+                match rest.next().and_then(|v| v.parse::<u64>().ok()) {
+                    Some(ms) => parsed.bench_interval_ms = Some(ms),
+                    None => {
+                        return Parsed::Usage("--interval-ms needs an integer (0..=5000)".into());
+                    }
+                }
+            }
+            "--max-ms" => {
+                if verb != EspVerb::UiBench {
+                    return Parsed::Usage("--max-ms is only for esp ui-bench".into());
+                }
+                match rest.next() {
+                    Some(v) if !v.trim().is_empty() => parsed.bench_max_ms = Some(v.clone()),
+                    _ => {
+                        return Parsed::Usage(
+                            "--max-ms needs a positive latency ceiling (ms)".into(),
+                        );
+                    }
                 }
             }
             "--camera" | "--camera-id" => {

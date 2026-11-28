@@ -10,23 +10,26 @@ use std::time::Duration;
 
 use atlas_espressif::{
     BenchTableFormat, CameraCalibrationPayload, CameraSettingsPatch, CaptureConfig, CaptureOpener,
-    DEFAULT_BAUD, DEFAULT_HTTP_DISCOVER_TIMEOUT, DEFAULT_PROBE_TIMEOUT, DEFAULT_TUNNEL_PORT,
-    DefaultCaptureOpener, DiagnosticsConfig, DiagnosticsSeverity, EspError, EspflashRunner,
-    FlashOptions, FleetMatchStatus, FleetReportBoard, PROOF_REPORT_HTML_FILE, PipelinePatch,
-    PortSelector, PortSource, ProofArchiveConfig, ProofBundleConfig, ProofDiffConfig,
-    ProofDiffFormat, ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig,
-    SubprocessRunner, SysfsPortSource, SystemNetInterfaceSource, TunnelConfig, TunnelTransport,
-    UiNetDiscoverConfig, UsbFilter, WatchConfig, analyze_capture_diagnostics, apply_device_control,
+    DEFAULT_BAUD, DEFAULT_BENCH_INTERVAL_MS, DEFAULT_BENCH_SAMPLES, DEFAULT_BENCH_TIMEOUT_MS,
+    DEFAULT_HTTP_DISCOVER_TIMEOUT, DEFAULT_PROBE_TIMEOUT, DEFAULT_TUNNEL_PORT, DEVICE_BENCH_FORMAT,
+    DEVICE_BENCH_VERSION, DefaultCaptureOpener, DeviceBenchConfig, DiagnosticsConfig,
+    DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions, FleetMatchStatus,
+    FleetReportBoard, PROOF_REPORT_HTML_FILE, PipelinePatch, PortSelector, PortSource,
+    ProofArchiveConfig, ProofBundleConfig, ProofDiffConfig, ProofDiffFormat, ResetAfter,
+    ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig, SubprocessRunner,
+    SysfsPortSource, SystemNetInterfaceSource, TunnelConfig, TunnelTransport, UiNetDiscoverConfig,
+    UsbFilter, WatchConfig, analyze_capture_diagnostics, apply_device_control,
     archive_proof_bundle, build_bench_table, build_fleet_report, build_proof_bundle,
     capture_serial, check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
     discover_ui_net_endpoints, evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof,
     extract_proof_archive, fetch_device_metrics, flash_bin, fleet_capture, init_bindings_template,
     list_proof_bundles, load_bindings_file, load_manifest, parse_flash_offset_hex,
     plan_fleet_flash, probe_board, probe_tunnel, put_device_calibration, recover_board,
-    render_bench_table, render_fleet_report_markdown, render_proof_archive_summary_md,
-    render_proof_diff, select_port, start_tunnel, validate_direct_device_http_url,
-    validate_unix_socket_path, verify_image_entry, verify_manifest, verify_proof_archive,
-    verify_proof_bundle, watch_port, write_proof_bundle_report,
+    render_bench_table, render_fleet_bench_table, render_fleet_report_markdown,
+    render_proof_archive_summary_md, render_proof_diff, sample_device_bench, select_port,
+    start_tunnel, validate_direct_device_http_url, validate_unix_socket_path, verify_image_entry,
+    verify_manifest, verify_proof_archive, verify_proof_bundle, watch_port,
+    write_proof_bundle_report,
 };
 use serde_json::json;
 
@@ -65,6 +68,7 @@ pub enum EspVerb {
     UiReport,
     UiControl,
     UiCalib,
+    UiBench,
     Recover,
 }
 
@@ -130,6 +134,9 @@ pub struct EspArgs {
     pub calib_fy: Option<String>,
     pub calib_cx: Option<String>,
     pub calib_cy: Option<String>,
+    pub bench_samples: Option<usize>,
+    pub bench_interval_ms: Option<u64>,
+    pub bench_max_ms: Option<String>,
     pub fail_on_pattern: Vec<String>,
     pub include_report: bool,
     pub include_gaia: bool,
@@ -221,6 +228,7 @@ async fn run_inner<W: Write>(
         EspVerb::UiReport => run_ui_report(args, out),
         EspVerb::UiControl => run_ui_control(args, out),
         EspVerb::UiCalib => run_ui_calib(args, out),
+        EspVerb::UiBench => run_ui_bench(args, out),
     }
 }
 
@@ -2342,6 +2350,114 @@ fn run_ui_calib<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> 
     }
     let _ = out.flush();
     Ok(if all_ok { 0 } else { 1 })
+}
+
+fn run_ui_bench<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
+    if args.urls.is_empty() {
+        return Err(EspError::InvalidArg(
+            "esp ui-bench requires at least one --url <http://local-ip[:port]/>".into(),
+        ));
+    }
+    let max_frame_ms = match args.bench_max_ms.as_deref() {
+        Some(raw) => Some(raw.parse::<f64>().map_err(|_| {
+            EspError::InvalidArg(format!(
+                "invalid --max-ms {raw:?} (expected finite number > 0)"
+            ))
+        })?),
+        None => None,
+    };
+    let config = DeviceBenchConfig {
+        samples: args.bench_samples.unwrap_or(DEFAULT_BENCH_SAMPLES),
+        interval_ms: args.bench_interval_ms.unwrap_or(DEFAULT_BENCH_INTERVAL_MS),
+        timeout_ms: args.timeout_ms.unwrap_or(DEFAULT_BENCH_TIMEOUT_MS),
+        max_frame_ms,
+    };
+    config.validate()?;
+
+    // Validate every URL and optional output path fail-closed before touching any socket.
+    for raw_url in &args.urls {
+        validate_direct_device_http_url(raw_url)?;
+    }
+    if let Some(out_path) = &args.out_file {
+        validate_safe_out_path(out_path)?;
+    }
+
+    let results: Result<Vec<_>, EspError> = std::thread::scope(|s| {
+        let handles: Vec<_> = args
+            .urls
+            .iter()
+            .map(|url| {
+                let cfg_ref = &config;
+                s.spawn(move || sample_device_bench(url, cfg_ref))
+            })
+            .collect();
+        let mut out_vec = Vec::with_capacity(handles.len());
+        for h in handles {
+            let res = h
+                .join()
+                .map_err(|_| EspError::Io("bench worker thread panicked".into()))??;
+            out_vec.push(res);
+        }
+        Ok(out_vec)
+    });
+    let results = results?;
+
+    let total = results.len();
+    let passed_count = results.iter().filter(|r| r.passed).count();
+    let failed_count = total - passed_count;
+    let all_passed = failed_count == 0;
+
+    let doc = json!({
+        "ok": all_passed,
+        "format": DEVICE_BENCH_FORMAT,
+        "version": DEVICE_BENCH_VERSION,
+        "action": "ui-bench",
+        "config": config,
+        "total": total,
+        "passed": passed_count,
+        "failed": failed_count,
+        "out_file": args.out_file,
+        "boards": results,
+    });
+
+    if let Some(out_path) = &args.out_file {
+        let pretty = serde_json::to_string_pretty(&doc)
+            .map_err(|err| EspError::Io(format!("serializing ui-bench JSON: {err}")))?;
+        write_safe_output_file(out_path, &format!("{pretty}\n"))?;
+    }
+
+    if args.json {
+        let _ = writeln!(out, "{doc}");
+    } else {
+        let rows: Vec<(String, _)> = results.iter().map(|r| (r.url.clone(), r)).collect();
+        let table = render_fleet_bench_table(&rows);
+        let _ = write!(out, "{table}");
+        for r in &results {
+            if let Some(reason) = &r.failure_reason {
+                let _ = writeln!(out, "FAIL\t{}\t{reason}", r.url);
+            }
+        }
+    }
+    let _ = out.flush();
+    Ok(if all_passed { 0 } else { 1 })
+}
+
+fn validate_safe_out_path(path: &Path) -> Result<(), EspError> {
+    if path.as_os_str().is_empty() || path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(EspError::InvalidArg(format!(
+            "refusing unsafe output path {}",
+            path.display()
+        )));
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(EspError::InvalidArg(format!(
+            "refusing to overwrite symlink {}",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 fn write_error<W: Write>(err: &EspError, as_json: bool, out: &mut W) {

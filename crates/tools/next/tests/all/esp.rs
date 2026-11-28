@@ -3314,3 +3314,143 @@ async fn esp_ui_calib_broadcasts_and_refuses_invalid_or_public() {
         assert!(log.contains("\"cy\":239.5"));
     }
 }
+
+#[tokio::test]
+async fn esp_ui_bench_samples_concurrently_enforces_max_ms_ceiling_and_writes_json() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let env = Env::new(None);
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1. Fail-closed on public IP or invalid --samples 0.
+    for bad_args in [
+        vec![
+            "esp",
+            "ui-bench",
+            "--url",
+            "http://8.8.8.8/",
+            "--samples",
+            "2",
+            "--json",
+        ],
+        vec![
+            "esp",
+            "ui-bench",
+            "--url",
+            "http://127.0.0.1:5810/",
+            "--samples",
+            "0",
+            "--json",
+        ],
+    ] {
+        let mut err_out = Vec::new();
+        let argv: Vec<String> = bad_args.into_iter().map(str::to_owned).collect();
+        assert_eq!(execute(&argv, &env, &mut err_out).await, 1);
+    }
+
+    let spawn_board = |max_us: u64, total_samples: usize| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            for _ in 0..(total_samples * 3) {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut req = [0u8; 1024];
+                let n = conn.read(&mut req).unwrap_or(0);
+                let text = String::from_utf8_lossy(&req[..n]);
+                let body = if text.starts_with("GET /v1/metrics ") {
+                    format!(
+                        r#"{{"runtime":"no_std","temperature_c":42.0,"vision":{{"fps":36.0,"det_avg_us":8000,"det_p50_us":9000,"det_p90_us":12000,"det_p99_us":15000,"det_max_us":{max_us}}}}}"#
+                    )
+                } else if text.starts_with("GET /v1/outputs ") {
+                    r#"[{"port":"detections","value":{"detections":[{"id":7}]}}]"#.into()
+                } else {
+                    r#"{"service":"helios-api","status":"ok","runtime":"no_std"}"#.into()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = conn.write_all(resp.as_bytes());
+            }
+        });
+        (addr, handle)
+    };
+
+    // Board A (18ms MAX) serves 3 samples in mixed run + 2 samples in passing run = 5 samples.
+    // Board B (42ms MAX) breaches --max-ms 33.3 in mixed run (3 samples).
+    let (addr_a, srv_a) = spawn_board(18_000, 5);
+    let (addr_b, srv_b) = spawn_board(42_000, 3);
+
+    let out_json = dir.path().join("bench-out.json");
+    let mut mixed_out = Vec::new();
+    let rc_mix = execute(
+        &[
+            "esp".into(),
+            "ui-bench".into(),
+            "--url".into(),
+            format!("http://{addr_a}/"),
+            "--url".into(),
+            format!("http://{addr_b}/"),
+            "--samples".into(),
+            "3".into(),
+            "--interval-ms".into(),
+            "0".into(),
+            "--max-ms".into(),
+            "33.3".into(),
+            "--timeout-ms".into(),
+            "500".into(),
+            "--out".into(),
+            out_json.display().to_string(),
+            "--json".into(),
+        ],
+        &env,
+        &mut mixed_out,
+    )
+    .await;
+    srv_b.join().unwrap();
+
+    assert_eq!(rc_mix, 1, "{}", String::from_utf8_lossy(&mixed_out));
+    let raw_mix = String::from_utf8(mixed_out).unwrap();
+    assert!(!raw_mix.contains("\"min") && !raw_mix.contains("det_min_us"));
+    let doc_mix: Value = serde_json::from_str(&raw_mix).unwrap();
+    assert_eq!(doc_mix["ok"], false);
+    assert_eq!(doc_mix["total"], 2);
+    assert_eq!(doc_mix["passed"], 1);
+    assert_eq!(doc_mix["failed"], 1);
+
+    let disk_json = std::fs::read_to_string(&out_json).unwrap();
+    assert!(!disk_json.contains("\"min") && !disk_json.contains("det_min_us"));
+    assert!(disk_json.contains("atlas.esp-ui-bench"));
+
+    // Passing board alone -> exit 0 and concise human table omitting MIN.
+    let mut ok_out = Vec::new();
+    let rc_ok = execute(
+        &[
+            "esp".into(),
+            "ui-bench".into(),
+            "--url".into(),
+            format!("http://{addr_a}/"),
+            "--samples".into(),
+            "2".into(),
+            "--interval-ms".into(),
+            "0".into(),
+            "--max-ms".into(),
+            "33.3".into(),
+            "--timeout-ms".into(),
+            "500".into(),
+        ],
+        &env,
+        &mut ok_out,
+    )
+    .await;
+    srv_a.join().unwrap();
+
+    assert_eq!(rc_ok, 0, "{}", String::from_utf8_lossy(&ok_out));
+    let table = String::from_utf8(ok_out).unwrap();
+    assert!(table.contains("| AVG | P50 | P90 | P99 | MAX | Spike | Floor FPS |"));
+    assert!(table.contains("18.00ms"));
+    assert!(table.contains("2.00x"));
+    assert!(!table.contains("| MIN |"));
+}
