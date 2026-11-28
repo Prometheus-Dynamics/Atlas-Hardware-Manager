@@ -119,4 +119,7 @@ pub use ui_net::{
     discover_ui_net_endpoints, expand_local_cidr, fetch_device_metrics, parse_proc_net_route,
     probe_health_endpoint,
 };
-pub use watch::{DEFAULT_BAUD, WatchConfig, watch_port, watch_reader, watch_reader_with_timeout};
+pub use watch::{
+    DEFAULT_BAUD, SerialFault, SerialFaultSummary, WatchConfig, parse_serial_fault_line,
+    summarize_serial_faults, watch_port, watch_reader, watch_reader_with_timeout,
+};

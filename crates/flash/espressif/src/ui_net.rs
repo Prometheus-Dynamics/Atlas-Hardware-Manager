@@ -83,6 +83,12 @@ pub struct DiscoveredUiEndpoint {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub runtime: Option<String>,
     pub is_mcu_runtime: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub health_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fault: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fault_detail: Option<String>,
 }
 
 /// Summary of one read-only USB-NCM / LAN HTTP Web UI auto-discovery scan.
@@ -125,7 +131,26 @@ pub struct DeviceMetricsSnapshot {
     pub runtime: Option<String>,
     pub is_mcu_runtime: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub health_status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fault: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fault_detail: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+impl DeviceMetricsSnapshot {
+    /// Returns `true` when the device reports a degraded health status or explicit fault code.
+    #[must_use]
+    pub fn is_faulted(&self) -> bool {
+        self.fault.is_some()
+            || self.health_status.as_deref().is_some_and(|s| {
+                s.eq_ignore_ascii_case("degraded")
+                    || s.eq_ignore_ascii_case("fault")
+                    || s.eq_ignore_ascii_case("error")
+            })
+    }
 }
 
 /// Configuration for [`discover_ui_net_endpoints`].
@@ -532,14 +557,34 @@ pub fn probe_health_endpoint(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
-    let health_ok = obj.get("ok").and_then(Value::as_bool) == Some(true)
+    let health_status = obj
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let fault = obj
+        .get("fault")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let fault_detail = obj
+        .get("fault_detail")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let health_recognized = obj.get("ok").and_then(Value::as_bool) == Some(true)
         || obj.get("healthy").and_then(Value::as_bool) == Some(true)
-        || obj
-            .get("status")
-            .and_then(Value::as_str)
-            .is_some_and(|s| s.eq_ignore_ascii_case("ok") || s.eq_ignore_ascii_case("healthy"));
+        || fault.is_some()
+        || health_status.as_deref().is_some_and(|s| {
+            s.eq_ignore_ascii_case("ok")
+                || s.eq_ignore_ascii_case("healthy")
+                || s.eq_ignore_ascii_case("degraded")
+        });
 
-    if service.is_none() && runtime.is_none() && !health_ok {
+    if service.is_none() && runtime.is_none() && !health_recognized {
         return None;
     }
 
@@ -558,6 +603,9 @@ pub fn probe_health_endpoint(
         version,
         runtime,
         is_mcu_runtime,
+        health_status,
+        fault,
+        fault_detail,
     })
 }
 
@@ -606,6 +654,9 @@ pub fn fetch_device_metrics(
                 uptime_s: None,
                 runtime: None,
                 is_mcu_runtime: false,
+                health_status: None,
+                fault: None,
+                fault_detail: None,
                 error: Some(err.to_string()),
             });
         }
@@ -628,6 +679,9 @@ pub fn fetch_device_metrics(
             uptime_s: None,
             runtime: None,
             is_mcu_runtime: false,
+            health_status: None,
+            fault: None,
+            fault_detail: None,
             error: Some(format!("/v1/metrics returned HTTP {status}")),
         });
     }
@@ -675,19 +729,24 @@ pub fn fetch_device_metrics(
     .filter(|(code, _, _)| (200..=299).contains(code))
     .and_then(|(_, val, _)| extract_tags_detected(&val));
 
-    // Best-effort runtime identification from `GET /v1/health` if absent in `/v1/metrics`.
-    if runtime.is_none()
-        && let Ok((code, health_val, _)) =
-            http_get_json(ip, &valid.host, valid.port, "/v1/health", effective_timeout)
+    // Always fetch `GET /v1/health` (best-effort) so fail-loud `status`/`fault`/`fault_detail`
+    // and `runtime` are surfaced immediately even when `/v1/metrics` is still answering.
+    let mut health_status: Option<String> = None;
+    let mut fault: Option<String> = None;
+    let mut fault_detail: Option<String> = None;
+    if let Ok((code, health_val, _)) =
+        http_get_json(ip, &valid.host, valid.port, "/v1/health", effective_timeout)
         && (200..=299).contains(&code)
     {
-        runtime = health_val
-            .get("runtime")
-            .or_else(|| health_val.get("target"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
+        if runtime.is_none() {
+            runtime = health_val
+                .get("runtime")
+                .or_else(|| health_val.get("target"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+        }
         if service.is_none() {
             service = health_val
                 .get("service")
@@ -696,6 +755,24 @@ pub fn fetch_device_metrics(
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
         }
+        health_status = health_val
+            .get("status")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        fault = health_val
+            .get("fault")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        fault_detail = health_val
+            .get("fault_detail")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
     }
 
     let is_mcu_runtime = detect_mcu_runtime(service.as_deref(), runtime.as_deref());
@@ -716,6 +793,9 @@ pub fn fetch_device_metrics(
         uptime_s,
         runtime,
         is_mcu_runtime,
+        health_status,
+        fault,
+        fault_detail,
         error: None,
     })
 }
@@ -1259,10 +1339,73 @@ mod tests {
         assert_eq!(snap.uptime_s, Some(99));
         assert_eq!(snap.runtime.as_deref(), Some("no_std"));
         assert!(snap.is_mcu_runtime);
+        assert_eq!(snap.health_status.as_deref(), Some("ok"));
+        assert_eq!(snap.fault, None);
+        assert!(!snap.is_faulted());
         let serialized = serde_json::to_string(&snap).unwrap();
         assert!(
             !serialized.contains("min"),
             "must strictly omit min: {serialized}"
+        );
+    }
+
+    #[test]
+    fn surfaces_degraded_health_fault_and_fault_detail_in_metrics_and_discovery() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            // 1 request for discovery `/v1/health`, then 3 requests for `fetch_device_metrics`.
+            for _ in 0..4 {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut req = [0u8; 512];
+                let n = conn.read(&mut req).unwrap_or(0);
+                let head = String::from_utf8_lossy(&req[..n]);
+                let body = if head.starts_with("GET /v1/metrics ") {
+                    r#"{"cpu":0.25,"temperature_c":52.0,"vision":{"fps":0.0,"det_avg_us":0,"det_p50_us":0,"det_p90_us":0,"det_p99_us":0,"det_max_us":0}}"#
+                } else if head.starts_with("GET /v1/outputs ") {
+                    r#"[{"pipeline":"p0","port":"detections","value":{"detections":[]}}]"#
+                } else {
+                    r#"{"service":"helios-api","status":"degraded","api_version":"v1","version":"0.2.0","runtime":"no_std","fault":"csi_timeout","fault_detail":"csi=250ms isp_int=0x10000006"}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = conn.write_all(resp.as_bytes());
+            }
+        });
+
+        let src = FakeNetSource(Vec::new());
+        let disc = discover_ui_net_endpoints(
+            &src,
+            &UiNetDiscoverConfig {
+                scan_host_interfaces: false,
+                explicit_ips: vec![format!("http://{addr}/")],
+                explicit_cidrs: Vec::new(),
+                timeout: Duration::from_millis(500),
+            },
+        )
+        .unwrap();
+        assert_eq!(disc.endpoints.len(), 1);
+        assert_eq!(disc.endpoints[0].health_status.as_deref(), Some("degraded"));
+        assert_eq!(disc.endpoints[0].fault.as_deref(), Some("csi_timeout"));
+        assert_eq!(
+            disc.endpoints[0].fault_detail.as_deref(),
+            Some("csi=250ms isp_int=0x10000006")
+        );
+
+        let snap =
+            fetch_device_metrics(&format!("http://{addr}/"), Duration::from_millis(500)).unwrap();
+        server.join().unwrap();
+
+        assert!(snap.ok);
+        assert!(snap.is_faulted());
+        assert_eq!(snap.health_status.as_deref(), Some("degraded"));
+        assert_eq!(snap.fault.as_deref(), Some("csi_timeout"));
+        assert_eq!(
+            snap.fault_detail.as_deref(),
+            Some("csi=250ms isp_int=0x10000006")
         );
     }
 }

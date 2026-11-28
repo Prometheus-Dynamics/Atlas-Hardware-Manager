@@ -9,8 +9,102 @@ use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
+
 use crate::EspError;
 use crate::port::SerialPortInfo;
+
+/// Structured hardware/pipeline fault parsed from a firmware serial log line (`FAULT:` / `FAULT `).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SerialFault {
+    pub code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub raw_line: String,
+}
+
+/// Summary of structured `FAULT:` / `FAULT ` lines observed across a serial watch stream.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SerialFaultSummary {
+    pub count: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest: Option<SerialFault>,
+}
+
+/// Parses a structured `FAULT:` or `FAULT ` marker from a firmware serial log line.
+///
+/// Recognizes lines such as:
+/// - `FAULT: csi_timeout csi=250ms isp_int=0x10000006`
+/// - `FAULT: isp_error: reg=0x10000006`
+/// - `FAULT blank_frame luma_avg=0`
+/// - `E (450) cam: FAULT: dma_underrun`
+///
+/// Ignores benign status fields such as `fault=none`, `fault=ok`, `faults=0`, or `default`.
+#[must_use]
+pub fn parse_serial_fault_line(line: &str) -> Option<SerialFault> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let bytes = trimmed.as_bytes();
+    let mut i = 0usize;
+    let mut after_marker: Option<&str> = None;
+    while i + 5 <= bytes.len() {
+        let boundary_before =
+            i == 0 || !bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_';
+        if boundary_before && &bytes[i..i + 5] == b"FAULT" {
+            let next = bytes.get(i + 5).copied();
+            if matches!(next, Some(b':' | b' ' | b'\t')) {
+                after_marker = Some(trimmed[i + 6..].trim());
+                break;
+            }
+        }
+        i += 1;
+    }
+    let rest = after_marker?;
+    if rest.is_empty() {
+        return None;
+    }
+
+    let mut parts = rest.splitn(2, |c: char| c.is_whitespace());
+    let raw_code = parts.next()?.trim_end_matches([':', ',', ';']);
+    if raw_code.is_empty()
+        || raw_code.eq_ignore_ascii_case("none")
+        || raw_code.eq_ignore_ascii_case("ok")
+        || raw_code.eq_ignore_ascii_case("cleared")
+        || raw_code == "0"
+    {
+        return None;
+    }
+    let detail = parts
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    Some(SerialFault {
+        code: raw_code.to_owned(),
+        detail,
+        raw_line: trimmed.to_owned(),
+    })
+}
+
+/// Aggregates structured `FAULT:` / `FAULT ` lines across a serial log slice, tracking total
+/// fault count and the most recent fault.
+#[must_use]
+pub fn summarize_serial_faults<'a, I>(lines: I) -> SerialFaultSummary
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    let mut summary = SerialFaultSummary::default();
+    for line in lines {
+        if let Some(fault) = parse_serial_fault_line(line) {
+            summary.count = summary.count.saturating_add(1);
+            summary.latest = Some(fault);
+        }
+    }
+    summary
+}
 
 /// Default serial baud rate for UART and USB-Serial-JTAG log watching.
 pub const DEFAULT_BAUD: u32 = 115_200;
@@ -423,5 +517,47 @@ mod tests {
         .unwrap();
         assert_eq!(count2, 0);
         assert!(lines2.is_empty());
+    }
+
+    #[test]
+    fn parse_serial_fault_line_recognizes_structured_faults_and_ignores_benign_lines() {
+        let a = parse_serial_fault_line("FAULT: csi_timeout csi=250ms isp_int=0x10000006").unwrap();
+        assert_eq!(a.code, "csi_timeout");
+        assert_eq!(a.detail.as_deref(), Some("csi=250ms isp_int=0x10000006"));
+
+        let b = parse_serial_fault_line("E (450) cam: FAULT: isp_error: reg=0x10000006").unwrap();
+        assert_eq!(b.code, "isp_error");
+        assert_eq!(b.detail.as_deref(), Some("reg=0x10000006"));
+
+        let c = parse_serial_fault_line("FAULT blank_frame luma_avg=0").unwrap();
+        assert_eq!(c.code, "blank_frame");
+        assert_eq!(c.detail.as_deref(), Some("luma_avg=0"));
+
+        let d = parse_serial_fault_line("FAULT: sensor_error").unwrap();
+        assert_eq!(d.code, "sensor_error");
+        assert_eq!(d.detail, None);
+
+        for benign in [
+            "I (100) boot: default config loaded",
+            "dash: fps=36.0 fault=none faults=0",
+            "FAULT: none",
+            "FAULT: ok",
+            "FAULT: cleared",
+            "non_fault: ok",
+        ] {
+            assert!(
+                parse_serial_fault_line(benign).is_none(),
+                "unexpected fault parsed from {benign:?}"
+            );
+        }
+
+        let summary = summarize_serial_faults([
+            "I (10) boot: ready",
+            "FAULT: dma_underrun ch=0",
+            "dash: fps=20.0",
+            "FAULT: csi_timeout csi=250ms",
+        ]);
+        assert_eq!(summary.count, 2);
+        assert_eq!(summary.latest.as_ref().unwrap().code, "csi_timeout");
     }
 }
