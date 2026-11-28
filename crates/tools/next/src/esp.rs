@@ -16,21 +16,22 @@ use atlas_espressif::{
     DEFAULT_HTTP_DISCOVER_TIMEOUT, DEFAULT_MAX_FPS_DROP_PCT, DEFAULT_MAX_LATENCY_REGRESSION_PCT,
     DEFAULT_PROBE_TIMEOUT, DEFAULT_RECORD_FRAMES, DEFAULT_RECORD_INTERVAL_MS,
     DEFAULT_RECORD_TIMEOUT_MS, DEFAULT_SNAPSHOT_TIMEOUT_MS, DEFAULT_TUNNEL_PORT,
-    DEFAULT_UI_SMOKE_TIMEOUT_MS, DEFAULT_UI_WATCH_INTERVAL_MS, DEFAULT_UI_WATCH_TIMEOUT_MS,
-    DEVICE_BENCH_FORMAT, DEVICE_BENCH_VERSION, DEVICE_RECORD_FORMAT, DEVICE_RECORD_VERSION,
-    DEVICE_SNAPSHOT_FORMAT, DEVICE_SNAPSHOT_VERSION, DEVICE_UI_DOCTOR_FORMAT,
-    DEVICE_UI_DOCTOR_VERSION, DEVICE_UI_SMOKE_FORMAT, DEVICE_UI_SMOKE_VERSION,
-    DEVICE_UI_WATCH_FORMAT, DEVICE_UI_WATCH_VERSION, DefaultCaptureOpener, DeviceBenchConfig,
-    DiagnosticsConfig, DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions,
-    FleetMatchStatus, FleetReportBoard, LinkTransportKind, PROOF_REPORT_HTML_FILE, PipelinePatch,
-    PortSelector, PortSource, ProofArchiveConfig, ProofBundleConfig, ProofDiffConfig,
-    ProofDiffFormat, RELEASE_PREFLIGHT_FORMAT, RELEASE_PREFLIGHT_VERSION,
+    DEFAULT_UI_SMOKE_TIMEOUT_MS, DEFAULT_UI_SOAK_DURATION_S, DEFAULT_UI_SOAK_INTERVAL_MS,
+    DEFAULT_UI_SOAK_MAX_FAULTS, DEFAULT_UI_SOAK_TIMEOUT_MS, DEFAULT_UI_WATCH_INTERVAL_MS,
+    DEFAULT_UI_WATCH_TIMEOUT_MS, DEVICE_BENCH_FORMAT, DEVICE_BENCH_VERSION, DEVICE_RECORD_FORMAT,
+    DEVICE_RECORD_VERSION, DEVICE_SNAPSHOT_FORMAT, DEVICE_SNAPSHOT_VERSION,
+    DEVICE_UI_DOCTOR_FORMAT, DEVICE_UI_DOCTOR_VERSION, DEVICE_UI_SMOKE_FORMAT,
+    DEVICE_UI_SMOKE_VERSION, DEVICE_UI_WATCH_FORMAT, DEVICE_UI_WATCH_VERSION, DefaultCaptureOpener,
+    DeviceBenchConfig, DiagnosticsConfig, DiagnosticsSeverity, EspError, EspflashRunner,
+    FlashOptions, FleetMatchStatus, FleetReportBoard, LinkTransportKind, PROOF_REPORT_HTML_FILE,
+    PipelinePatch, PortSelector, PortSource, ProofArchiveConfig, ProofBundleConfig,
+    ProofDiffConfig, ProofDiffFormat, RELEASE_PREFLIGHT_FORMAT, RELEASE_PREFLIGHT_VERSION,
     RELEASE_SEAL_VERIFY_FORMAT, RELEASE_SEAL_VERIFY_VERSION, RecordCaptureConfig, ResetAfter,
     ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig, SubprocessRunner,
     SysfsPortSource, SystemNetInterfaceSource, TunnelConfig, TunnelTransport, UiBenchDiffConfig,
-    UiDoctorOptions, UiGatesExportConfig, UiNetDiscoverConfig, UsbFilter, WatchConfig,
-    analyze_capture_diagnostics, apply_device_control, archive_proof_bundle, build_bench_table,
-    build_fleet_report, build_proof_bundle, capture_serial, check_fleet_health,
+    UiDoctorOptions, UiGatesExportConfig, UiNetDiscoverConfig, UiSoakConfig, UsbFilter,
+    WatchConfig, analyze_capture_diagnostics, apply_device_control, archive_proof_bundle,
+    build_bench_table, build_fleet_report, build_proof_bundle, capture_serial, check_fleet_health,
     compare_ui_doctor_paths, default_fail_patterns, diff_proof_bundles, discover_ports,
     discover_ui_net_endpoints, evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof,
     export_ui_gates, extract_proof_archive, fetch_device_calibration, fetch_device_metrics,
@@ -42,11 +43,12 @@ use atlas_espressif::{
     render_fleet_calibration_table, render_fleet_doctor_table, render_fleet_record_table,
     render_fleet_report_markdown, render_fleet_smoke_table, render_proof_archive_summary_md,
     render_proof_diff, render_release_preflight_table, render_release_seal_table,
-    render_ui_bench_diff_table, run_device_ui_smoke, run_ui_doctor, sample_device_bench,
-    select_port, slug_for_device_url, start_tunnel, validate_direct_device_http_url,
-    validate_unix_socket_path, verify_image_entry, verify_manifest, verify_proof_archive,
-    verify_proof_bundle, verify_release_merkle_seal, watch_port, write_device_snapshot_bundle,
-    write_proof_bundle_report, write_recorded_sequence_bundle,
+    render_ui_bench_diff_table, render_ui_soak_table, run_device_ui_smoke, run_fleet_ui_soak,
+    run_ui_doctor, sample_device_bench, select_port, slug_for_device_url, start_tunnel,
+    validate_direct_device_http_url, validate_unix_socket_path, verify_image_entry,
+    verify_manifest, verify_proof_archive, verify_proof_bundle, verify_release_merkle_seal,
+    watch_port, write_device_snapshot_bundle, write_proof_bundle_report,
+    write_recorded_sequence_bundle,
 };
 use serde_json::json;
 
@@ -93,6 +95,7 @@ pub enum EspVerb {
     UiDoctor,
     UiExportGates,
     UiBenchDiff,
+    UiSoak,
     ReleaseVerify,
     ReleasePreflight,
     Recover,
@@ -178,6 +181,11 @@ pub struct EspArgs {
     pub markdown: bool,
     pub transport: Option<String>,
     pub max_latency_regression_pct: Option<String>,
+    pub soak_duration_s: Option<String>,
+    pub max_det_ms: Option<String>,
+    pub max_temp_c: Option<String>,
+    pub max_mem_drop_kb: Option<u64>,
+    pub max_faults: Option<usize>,
     pub fail_on_pattern: Vec<String>,
     pub include_report: bool,
     pub include_gaia: bool,
@@ -277,6 +285,7 @@ async fn run_inner<W: Write>(
         EspVerb::UiDoctor => run_ui_doctor_cmd(args, out),
         EspVerb::UiExportGates => run_ui_export_gates(args, out),
         EspVerb::UiBenchDiff => run_ui_bench_diff(args, out),
+        EspVerb::UiSoak => run_ui_soak_cmd(args, out),
         EspVerb::ReleaseVerify => run_release_verify(args, out),
         EspVerb::ReleasePreflight => run_release_preflight(args, out),
     }
@@ -3350,6 +3359,12 @@ fn run_ui_export_gates<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, Esp
             summary.ota_rollout_path,
             summary.ota_rollout.targets.len()
         );
+        let _ = writeln!(
+            out,
+            "exported: {} ({} target(s))",
+            summary.watchdog_path,
+            summary.watchdog.targets.len()
+        );
     }
     let _ = out.flush();
     Ok(if all_passed { 0 } else { 1 })
@@ -3391,6 +3406,96 @@ fn run_ui_bench_diff<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspEr
         let doc = json!({
             "ok": report.passed,
             "action": "ui-bench-diff",
+            "verdict": report.verdict,
+            "report": report,
+            "markdown": if args.markdown { Some(&markdown) } else { None },
+        });
+        let _ = writeln!(out, "{doc}");
+    } else {
+        let _ = write!(out, "{markdown}");
+    }
+    let _ = out.flush();
+    Ok(if report.passed { 0 } else { 1 })
+}
+
+fn run_ui_soak_cmd<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
+    if args.urls.is_empty() && !args.discover {
+        return Err(EspError::InvalidArg(
+            "esp ui-soak requires at least one --url <http://local-ip[:port]/> or --discover"
+                .into(),
+        ));
+    }
+    let duration_s = match args.soak_duration_s.as_deref() {
+        Some(s) => s
+            .parse::<f64>()
+            .map_err(|_| EspError::InvalidArg(format!("invalid --duration-s value {s:?}")))?,
+        None => DEFAULT_UI_SOAK_DURATION_S,
+    };
+    let max_det_ms = match args.max_det_ms.as_deref() {
+        Some(s) => Some(
+            s.parse::<f64>()
+                .map_err(|_| EspError::InvalidArg(format!("invalid --max-det-ms value {s:?}")))?,
+        ),
+        None => None,
+    };
+    let max_temp_c = match args.max_temp_c.as_deref() {
+        Some(s) => Some(
+            s.parse::<f64>()
+                .map_err(|_| EspError::InvalidArg(format!("invalid --max-temp-c value {s:?}")))?,
+        ),
+        None => None,
+    };
+    let timeout_ms = args.timeout_ms.unwrap_or(DEFAULT_UI_SOAK_TIMEOUT_MS);
+    let cfg = UiSoakConfig {
+        duration_s,
+        interval_ms: args
+            .bench_interval_ms
+            .unwrap_or(DEFAULT_UI_SOAK_INTERVAL_MS),
+        timeout_ms,
+        max_det_ms,
+        max_temp_c,
+        max_mem_drop_kb: args.max_mem_drop_kb,
+        max_faults: args.max_faults.unwrap_or(DEFAULT_UI_SOAK_MAX_FAULTS),
+    };
+    cfg.validate()?;
+
+    let mut targets: Vec<(String, String)> = Vec::new();
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for raw_url in &args.urls {
+        let valid = validate_direct_device_http_url(raw_url)?;
+        if seen.insert(valid.normalized_url.clone()) {
+            let label = slug_for_device_url(&valid.normalized_url);
+            targets.push((label, valid.normalized_url));
+        }
+    }
+    if args.discover {
+        let disc_cfg = UiNetDiscoverConfig {
+            timeout: Duration::from_millis(
+                timeout_ms.min(DEFAULT_HTTP_DISCOVER_TIMEOUT.as_millis() as u64),
+            ),
+            ..UiNetDiscoverConfig::default()
+        };
+        let disc = discover_ui_net_endpoints(&SystemNetInterfaceSource, &disc_cfg)?;
+        for ep in disc.endpoints {
+            if seen.insert(ep.url.clone()) {
+                let label = slug_for_device_url(&ep.url);
+                targets.push((label, ep.url));
+            }
+        }
+    }
+    if targets.is_empty() {
+        return Err(EspError::InvalidArg(
+            "esp ui-soak found 0 target boards (pass --url or check local endpoints)".into(),
+        ));
+    }
+
+    let report = run_fleet_ui_soak(&targets, &cfg)?;
+    let markdown = render_ui_soak_table(&report);
+
+    if args.json {
+        let doc = json!({
+            "ok": report.passed,
+            "action": "ui-soak",
             "verdict": report.verdict,
             "report": report,
             "markdown": if args.markdown { Some(&markdown) } else { None },

@@ -4913,12 +4913,14 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     assert_eq!(optics_doc["targets"][0]["ae_state"], "auto");
     assert_eq!(optics_doc["targets"][0]["anti_flicker_hz"], 60);
 
-    // Also verify clock-sync.json and ota-rollout.json (all 6 files, Gaia-schema-valid defaults, zero min).
-    assert_eq!(doc["export"]["exported_files"].as_array().unwrap().len(), 6);
+    // Also verify clock-sync.json, ota-rollout.json, and watchdog.json (all 7 files, Gaia-schema-valid defaults, zero min).
+    assert_eq!(doc["export"]["exported_files"].as_array().unwrap().len(), 7);
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
     let ota_txt = std::fs::read_to_string(out_dir.join("ota-rollout.json")).unwrap();
+    let wdt_txt = std::fs::read_to_string(out_dir.join("watchdog.json")).unwrap();
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
     assert!(!ota_txt.contains("\"min") && !ota_txt.contains("_min"));
+    assert!(!wdt_txt.contains("\"min") && !wdt_txt.contains("_min"));
     let clock_doc: Value = serde_json::from_str(&clock_txt).unwrap();
     assert_eq!(clock_doc["targets"][0]["lock_state"], "locked");
     assert_eq!(clock_doc["targets"][0]["residual_us"]["max_us"], 0);
@@ -4948,6 +4950,22 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     );
     assert_eq!(ota_doc["targets"][0]["rollback_reason"], "none");
     assert_eq!(ota_doc["targets"][0]["staged_image_crc32c"], "00000000");
+
+    let wdt_doc: Value = serde_json::from_str(&wdt_txt).unwrap();
+    assert_eq!(wdt_doc["targets"][0]["hung_critical_mask"], 0);
+    assert_eq!(wdt_doc["targets"][0]["wdt_starvation_events"], 0);
+    assert!(
+        !wdt_doc["targets"][0]["tasks"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        wdt_doc["targets"][0]["tasks"][0]["timeout_ms"]
+            .as_u64()
+            .unwrap()
+            >= 1
+    );
 }
 
 #[tokio::test]
@@ -5143,4 +5161,175 @@ async fn esp_ui_bench_diff_passes_speedup_and_fails_on_max_latency_or_pose_flip_
             .iter()
             .any(|v| v.as_str().unwrap_or("").contains("det MAX"))
     );
+}
+
+#[tokio::test]
+async fn esp_ui_soak_passes_healthy_board_and_exits_nonzero_on_injected_failures() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let env = Env::new(None);
+
+    // 1. Missing --url / --discover fails closed.
+    let mut missing = Vec::new();
+    assert_eq!(
+        execute(
+            &["esp".into(), "ui-soak".into(), "--json".into()],
+            &env,
+            &mut missing,
+        )
+        .await,
+        1
+    );
+
+    let spawn_mock = |fail_mode: bool| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let tick = Arc::new(AtomicUsize::new(0));
+        let handle = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut conn, _)) => {
+                        let _ = conn.set_nonblocking(false);
+                        let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
+                        let mut buf = [0u8; 1024];
+                        let n = conn.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let path = req.split_whitespace().nth(1).unwrap_or("/");
+                        let t = if path == "/v1/metrics" {
+                            tick.fetch_add(1, Ordering::Relaxed)
+                        } else {
+                            tick.load(Ordering::Relaxed)
+                        };
+                        let body = if path == "/v1/metrics" {
+                            if fail_mode {
+                                let psram = 16_777_216u64.saturating_sub((t as u64) * 300 * 1024);
+                                let det_max = if t >= 1 { 40_000 } else { 14_000 };
+                                let temp = if t >= 1 { 85.0 } else { 50.0 };
+                                format!(
+                                    r#"{{"temperature_c":{temp},"memory":{{"free_sram_bytes":262144,"free_psram_bytes":{psram}}},"vision":{{"fps":29.5,"det_avg_us":15000,"det_p99_us":24000,"det_max_us":{det_max}}},"camera_fault":{{"state":"healthy","active_faults":0}}}}"#
+                                )
+                            } else {
+                                r#"{"temperature_c":44.0,"memory":{"free_sram_bytes":262144,"free_psram_bytes":16777216},"vision":{"fps":37.5,"det_avg_us":10500,"det_p50_us":10100,"det_p90_us":12000,"det_p99_us":13500,"det_max_us":15000},"camera_fault":{"state":"healthy","active_faults":0}}"#.into()
+                            }
+                        } else if fail_mode && t >= 1 {
+                            r#"{"status":"degraded","fault":"sensor_watchdog_reset"}"#.into()
+                        } else {
+                            r#"{"status":"ok"}"#.into()
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = conn.write_all(resp.as_bytes());
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, stop, handle)
+    };
+
+    // 2. Healthy board -> exit 0 (JSON + Markdown, strictly zero min).
+    let (ok_addr, ok_stop, ok_srv) = spawn_mock(false);
+    let mut ok_out = Vec::new();
+    let rc_ok = execute(
+        &[
+            "esp".into(),
+            "ui-soak".into(),
+            "--url".into(),
+            format!("http://{ok_addr}/"),
+            "--duration-s".into(),
+            "0.12".into(),
+            "--interval-ms".into(),
+            "25".into(),
+            "--max-det-ms".into(),
+            "25.0".into(),
+            "--max-temp-c".into(),
+            "75.0".into(),
+            "--max-mem-drop-kb".into(),
+            "256".into(),
+            "--max-faults".into(),
+            "0".into(),
+            "--markdown".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut ok_out,
+    )
+    .await;
+    ok_stop.store(true, Ordering::Relaxed);
+    ok_srv.join().unwrap();
+
+    assert_eq!(rc_ok, 0, "{}", String::from_utf8_lossy(&ok_out));
+    let ok_raw = String::from_utf8(ok_out).unwrap();
+    assert!(!ok_raw.contains("\"min") && !ok_raw.contains("_min"));
+    let ok_doc: Value = serde_json::from_str(&ok_raw).unwrap();
+    assert_eq!(ok_doc["ok"], true);
+    assert_eq!(ok_doc["action"], "ui-soak");
+    assert_eq!(ok_doc["verdict"], "PASS");
+    assert_eq!(ok_doc["report"]["boards"][0]["fault_ticks"], 0);
+    assert_eq!(ok_doc["report"]["boards"][0]["mem_drop_kb"], 0);
+    assert!(
+        ok_doc["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("ui-soak: PASS")
+    );
+
+    // 3. Injected thermal + memory-leak + MAX-latency + fault -> exit 1 (`FAIL`).
+    let (bad_addr, bad_stop, bad_srv) = spawn_mock(true);
+    let mut bad_out = Vec::new();
+    let rc_bad = execute(
+        &[
+            "esp".into(),
+            "ui-soak".into(),
+            "--url".into(),
+            format!("http://{bad_addr}/"),
+            "--duration-s".into(),
+            "0.12".into(),
+            "--interval-ms".into(),
+            "25".into(),
+            "--max-det-ms".into(),
+            "25.0".into(),
+            "--max-temp-c".into(),
+            "75.0".into(),
+            "--max-mem-drop-kb".into(),
+            "256".into(),
+            "--max-faults".into(),
+            "0".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut bad_out,
+    )
+    .await;
+    bad_stop.store(true, Ordering::Relaxed);
+    bad_srv.join().unwrap();
+
+    assert_eq!(rc_bad, 1, "{}", String::from_utf8_lossy(&bad_out));
+    let bad_doc: Value = serde_json::from_slice(&bad_out).unwrap();
+    assert_eq!(bad_doc["ok"], false);
+    assert_eq!(bad_doc["verdict"], "FAIL");
+    let failures = bad_doc["report"]["failures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(" | ");
+    assert!(failures.contains("det MAX"), "{failures}");
+    assert!(failures.contains("temp MAX"), "{failures}");
+    assert!(failures.contains("memory dropped"), "{failures}");
+    assert!(failures.contains("fault_ticks"), "{failures}");
 }
