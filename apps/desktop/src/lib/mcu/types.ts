@@ -50,6 +50,12 @@ export type EspCaptureRecord = {
   line: string;
 };
 
+export type EspSerialFault = {
+  code: string;
+  detail?: string;
+  raw_line: string;
+};
+
 export type EspWatchSnapshot = {
   device: string;
   port: string;
@@ -58,6 +64,8 @@ export type EspWatchSnapshot = {
   reconnects: number;
   lines: EspCaptureRecord[];
   telemetry: EspTelemetrySummary | null;
+  fault_count?: number;
+  latest_fault?: EspSerialFault | null;
   error: string | null;
 };
 
@@ -107,6 +115,8 @@ export type EspWatchSummary = {
   paused_by_claim: boolean;
   lines: number;
   reconnects: number;
+  fault_count?: number;
+  latest_fault?: EspSerialFault | null;
 };
 
 export type EspDeviceView = {
@@ -621,6 +631,9 @@ export type EspDiscoveredUiEndpoint = {
   version?: string | null;
   runtime?: string | null;
   is_mcu_runtime: boolean;
+  health_status?: string | null;
+  fault?: string | null;
+  fault_detail?: string | null;
 };
 
 export type EspUiNetDiscoverReport = {
@@ -658,6 +671,9 @@ export type EspDeviceMetricsSnapshot = {
   uptime_s?: number;
   runtime?: string;
   is_mcu_runtime: boolean;
+  health_status?: string;
+  fault?: string;
+  fault_detail?: string;
   error?: string;
 };
 

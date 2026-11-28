@@ -191,6 +191,7 @@
   );
   const activeTunnel = $derived(activeUiTab?.kind === "tunnel" ? activeUiTab.tunnel : null);
   const activeDirectTarget = $derived(activeUiTab?.kind === "direct" ? activeUiTab.target : null);
+  const activeMetrics = $derived(activeUiTab ? uiMetrics[activeUiTab.key] ?? null : null);
   const diagIssueCount = $derived(diagnostics ? diagnostics.warn_count + diagnostics.fail_count : 0);
   const soakPassedBoards = $derived(soakGate ? soakGate.boards.filter((b) => b.pass).length : 0);
   const effectiveCaptureDir = $derived(captureDir.trim() || captureStatus?.out_dir || "");
@@ -799,6 +800,20 @@
   const fmtUsMs = (us: number | undefined) =>
     us !== undefined ? `${(us / 1000).toFixed(1)}ms` : "·";
 
+  const metricsFaultLabel = (
+    m: { fault?: string | null; health_status?: string | null } | null | undefined,
+  ): string | null => {
+    if (!m) return null;
+    if (m.fault) return m.fault;
+    if (
+      m.health_status &&
+      ["degraded", "fault", "error"].includes(m.health_status.toLowerCase())
+    ) {
+      return m.health_status;
+    }
+    return null;
+  };
+
   const formatTabMetrics = (m: EspDeviceMetricsSnapshot | undefined): string => {
     if (!m?.ok) return "";
     const parts: string[] = [];
@@ -912,6 +927,15 @@
                   {/if}
                   {#if watchSummary && watchSummary.status !== "stopped"}
                     <span class="chip {watchSummary.status === 'watching' ? 'info' : 'warn'}">{watchSummary.status}</span>
+                  {/if}
+                  {#if watchSummary?.latest_fault}
+                    <span
+                      class="chip err"
+                      title={watchSummary.latest_fault.detail ?? watchSummary.latest_fault.raw_line}
+                      data-esp-port-fault
+                    >
+                      FAULT: {watchSummary.latest_fault.code}
+                    </span>
                   {/if}
                 </div>
               </div>
@@ -1655,15 +1679,21 @@
             {#if uiNetDiscover.endpoints.length > 0}
               <div class="tbl" style="font-size:11px">
                 {#each uiNetDiscover.endpoints as ep (ep.url)}
+                  {@const epFault = metricsFaultLabel(ep)}
                   <div
                     class="tr"
                     style="grid-template-columns:auto minmax(0,1fr) auto auto auto;min-height:28px;align-items:center"
                     data-esp-discovered-endpoint={ep.url}
                   >
-                    <div>
+                    <div style="display:flex;gap:4px;align-items:center">
                       <span class="chip {ep.is_mcu_runtime ? 'ok' : 'info'}">
                         {ep.is_mcu_runtime ? "MCU" : "HOST"}
                       </span>
+                      {#if epFault}
+                        <span class="chip err" title={ep.fault_detail ?? epFault} data-esp-discovered-fault={ep.url}>
+                          FAULT: {epFault}
+                        </span>
+                      {/if}
                     </div>
                     <div class="ell mono">
                       <b>{ep.service ?? ep.host}</b>
@@ -1695,6 +1725,7 @@
             {#each unifiedUiTabs as tab (tab.key)}
               {@const tm = uiMetrics[tab.key]}
               {@const summary = formatTabMetrics(tm)}
+              {@const tabFault = metricsFaultLabel(tm)}
               <button
                 class="btn sm {activeUiTab?.key === tab.key ? 'pri' : ''}"
                 onclick={() => {
@@ -1703,7 +1734,16 @@
                 data-esp-ui-tab={tab.key}
               >
                 <span>[{tab.kind === "tunnel" ? "HMCU" : "IP"}] {tab.label}</span>
-                {#if summary}
+                {#if tabFault}
+                  <span
+                    class="chip err"
+                    style="margin-left:6px"
+                    title={tm?.fault_detail ?? tabFault}
+                    data-esp-ui-tab-fault={tab.key}
+                  >
+                    FAULT: {tabFault}
+                  </span>
+                {:else if summary}
                   <span class="mono" style="opacity:0.88;margin-left:6px" data-esp-ui-tab-metrics={tab.key}>
                     {summary}
                   </span>
@@ -1716,11 +1756,11 @@
             <div class="tbl" style="font-size:11px" data-esp-ui-fleet-table>
               <div
                 class="tr h"
-                style="grid-template-columns:minmax(0,1.2fr) 54px 66px 64px 64px 62px 62px 62px 62px 52px 56px 56px"
+                style="grid-template-columns:minmax(0,1.2fr) 54px 104px 60px 60px 58px 58px 58px 58px 48px 52px 52px"
               >
                 <div>Board UI</div>
                 <div>Link</div>
-                <div>Runtime</div>
+                <div>Status / RT</div>
                 <div>FPS</div>
                 <div>AVG</div>
                 <div>P50</div>
@@ -1733,10 +1773,11 @@
               </div>
               {#each unifiedUiTabs as tab (tab.key)}
                 {@const m = uiMetrics[tab.key]}
+                {@const rowFault = metricsFaultLabel(m)}
                 <div
                   class="tr link"
                   class:sel={activeUiTab?.key === tab.key}
-                  style="grid-template-columns:minmax(0,1.2fr) 54px 66px 64px 64px 62px 62px 62px 62px 52px 56px 56px;min-height:24px"
+                  style="grid-template-columns:minmax(0,1.2fr) 54px 104px 60px 60px 58px 58px 58px 58px 48px 52px 52px;min-height:24px"
                   role="button"
                   tabindex="0"
                   onclick={() => {
@@ -1753,7 +1794,15 @@
                       {tab.kind === "tunnel" ? "HMCU" : "IP"}
                     </span>
                   </div>
-                  <div class="ell mono">{m?.runtime ?? (m?.is_mcu_runtime ? "no_std" : "·")}</div>
+                  <div class="ell">
+                    {#if rowFault}
+                      <span class="chip err" title={m?.fault_detail ?? rowFault} data-esp-ui-fleet-fault={tab.key}>
+                        FAULT: {rowFault}
+                      </span>
+                    {:else}
+                      <span class="mono">{m?.runtime ?? (m?.is_mcu_runtime ? "no_std" : "·")}</span>
+                    {/if}
+                  </div>
                   <div class="mono">{m?.ok && m.fps !== undefined ? m.fps.toFixed(1) : "·"}</div>
                   <div class="mono">{m?.ok ? fmtUsMs(m.det_avg_us) : "·"}</div>
                   <div class="mono">{m?.ok ? fmtUsMs(m.det_p50_us) : "·"}</div>
@@ -1795,6 +1844,14 @@
           {#if activeTunnel.last_error}
             <div class="note warn" data-esp-tunnel-error>{activeTunnel.last_error}</div>
           {/if}
+          {#if metricsFaultLabel(activeMetrics)}
+            <div class="note err" data-esp-ui-fault-banner>
+              <b>FAULT: {metricsFaultLabel(activeMetrics)}</b>
+              {#if activeMetrics?.fault_detail}
+                · <span class="mono">{activeMetrics.fault_detail}</span>
+              {/if}
+            </div>
+          {/if}
           {#if activeTunnel.running}
             {#key `${activeTunnel.id}:${activeTunnel.url}:${tunnelFrameNonce}`}
               <iframe
@@ -1816,6 +1873,14 @@
             <span class="kicker">·</span>
             <span class="mono">direct local IP</span>
           </div>
+          {#if metricsFaultLabel(activeMetrics)}
+            <div class="note err" data-esp-ui-fault-banner>
+              <b>FAULT: {metricsFaultLabel(activeMetrics)}</b>
+              {#if activeMetrics?.fault_detail}
+                · <span class="mono">{activeMetrics.fault_detail}</span>
+              {/if}
+            </div>
+          {/if}
           {#key `${activeDirectTarget.id}:${activeDirectTarget.url}:${tunnelFrameNonce}`}
             <iframe
               src={activeDirectTarget.url}
@@ -1846,6 +1911,17 @@
         {/if}
       </div>
       <div class="pb lines" data-esp-watch-lines>
+        {#if selectedWatch?.latest_fault}
+          <div class="note err" style="margin-bottom:6px" data-esp-watch-fault>
+            <b>SERIAL FAULT: {selectedWatch.latest_fault.code}</b>
+            {#if selectedWatch.latest_fault.detail}
+              · <span class="mono">{selectedWatch.latest_fault.detail}</span>
+            {/if}
+            {#if (selectedWatch.fault_count ?? 0) > 1}
+              · <span class="mono">{count(selectedWatch.fault_count ?? 0, "fault")}</span>
+            {/if}
+          </div>
+        {/if}
         {#if watchLines.length === 0}
           <div class="faint" style="font-size:11px">
             {isWatching ? "Waiting for serial output…" : "Press Watch to stream serial logs without resetting the board."}
