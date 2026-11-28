@@ -1157,6 +1157,7 @@ export type EspUiExportGatesResult = {
   thermal_power_path: string;
   nvram_health_path: string;
   alert_gate_path: string;
+  calib_session_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -1322,6 +1323,7 @@ export type EspUiCalibSolvedSummary = {
   p2: number;
   k3: number;
   reprojection_rms_px?: number;
+  reprojection_max_px?: number;
 };
 
 export type EspUiCalibSessionReport = {
@@ -1341,9 +1343,12 @@ export type EspUiCalibSessionReport = {
   target_shots: number;
   rejected_shots: number;
   progress_pct: number;
+  scale_mask: number;
+  tilt_mask: number;
   scale_diversity_ok: boolean;
   tilt_diversity_ok: boolean;
   ready_to_solve: boolean;
+  converged: boolean;
   solved?: EspUiCalibSolvedSummary;
 };
 

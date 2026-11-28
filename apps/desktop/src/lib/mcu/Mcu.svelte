@@ -50,6 +50,7 @@
     type EspUiAlertSeverity,
     type EspUiAlertsResult,
     type EspUiBenchDiffResult,
+    type EspUiCalibSessionResult,
     type EspUiDoctorResult,
     type EspUiExportGatesResult,
     type EspUiMetricDelta,
@@ -158,6 +159,9 @@
   let uiSoakResult = $state<EspUiSoakResult | null>(null);
   let uiAlertsOpen = $state(false);
   let uiAlertsResult = $state<EspUiAlertsResult | null>(null);
+  let uiCalibSessionOpen = $state(false);
+  let uiCalibSessionCameraId = $state("");
+  let uiCalibSessionResult = $state<EspUiCalibSessionResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -1269,6 +1273,46 @@
       feedback = {
         tone: res.ok ? (res.report.warning_count > 0 ? "warn" : "ok") : "err",
         text: `Alerts ${res.verdict}: ${res.report.fatal_count} fatal · ${res.report.critical_count} critical · ${res.report.warning_count} warn`,
+      };
+    }
+  }
+
+  function calibCellCovered(mask: number, row: number, col: number): boolean {
+    if (!Number.isFinite(mask) || mask <= 0) return false;
+    const bit = BigInt(row * 8 + col);
+    return ((BigInt(Math.trunc(mask)) >> bit) & 1n) === 1n;
+  }
+
+  async function runUiCalibSession(action: "status" | "start" | "reset") {
+    const tab = activeUiTab ?? unifiedUiTabs[0] ?? null;
+    if (!tab) {
+      feedback = { tone: "warn", text: "Select or add a Device UI target first" };
+      return;
+    }
+    const args: Record<string, unknown> = {
+      target_key: tab.key,
+      action,
+      timeout_ms: 2000,
+    };
+    const cid = uiCalibSessionCameraId.trim();
+    if (cid.length > 0) {
+      args.camera_id = cid;
+    }
+    const verb = action === "start" ? "Started" : action === "reset" ? "Reset" : "Refreshed";
+    const res = (await runCall(
+      "esp.ui_calib_session",
+      args,
+      `${verb} guided calibration session on ${tab.label}`,
+    )) as EspUiCalibSessionResult | undefined;
+    if (res) {
+      uiCalibSessionResult = res;
+      uiCalibSessionOpen = true;
+      const r = res.report;
+      feedback = {
+        tone: r.session_supported ? "ok" : "warn",
+        text: r.session_supported
+          ? `Calibration (${r.camera_id}): ${r.state} · ${r.cells_covered}/${r.cells_total} cells · ${r.accepted_shots} shots (${r.progress_pct.toFixed(0)}%)`
+          : `Calibration (${r.camera_id}): session endpoint unavailable (showing active intrinsics)`,
       };
     }
   }
@@ -2722,8 +2766,32 @@
             <button
               class="btn sm"
               disabled={busy}
+              onclick={() => runUiCalibSession("status")}
+              title="Inspect or drive guided 8x6 spatial coverage camera calibration session (Start / Refresh / Reset)"
+              data-esp-ui-calib-session-btn
+            >
+              Guided Calibration
+            </button>
+            {#if uiCalibSessionResult}
+              {@const csRep = uiCalibSessionResult.report}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiCalibSessionOpen = !uiCalibSessionOpen;
+                }}
+                aria-expanded={uiCalibSessionOpen}
+                data-esp-ui-calib-session-chip
+              >
+                <span class="chip {csRep.converged || csRep.ready_to_solve ? 'ok' : csRep.session_supported ? 'info' : 'warn'} mono">
+                  Calib {csRep.cells_covered}/{csRep.cells_total} ({csRep.state})
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
+              disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, and alert-gate.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, and calib-session.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -2802,6 +2870,153 @@
               </span>
             {/if}
           </div>
+
+          {#if uiCalibSessionOpen && uiCalibSessionResult}
+            {@const csRep = uiCalibSessionResult.report}
+            {@const csSolved = csRep.solved}
+            <div style="display:flex;flex-direction:column;gap:8px" data-esp-ui-calib-session-panel>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Guided Calibration ({csRep.camera_id} · {csRep.state})
+                </span>
+                <input
+                  class="inp mono"
+                  style="width:76px;height:20px;font-size:11px"
+                  bind:value={uiCalibSessionCameraId}
+                  placeholder={csRep.camera_id}
+                  aria-label="Calibration camera id"
+                  data-esp-ui-calib-camera-input
+                />
+                <button
+                  class="btn sm pri"
+                  disabled={busy}
+                  onclick={() => runUiCalibSession("start")}
+                  data-esp-ui-calib-start-btn
+                >
+                  Start
+                </button>
+                <button
+                  class="btn sm"
+                  disabled={busy}
+                  onclick={() => runUiCalibSession("status")}
+                  data-esp-ui-calib-refresh-btn
+                >
+                  Refresh
+                </button>
+                <button
+                  class="btn sm"
+                  disabled={busy}
+                  onclick={() => runUiCalibSession("reset")}
+                  data-esp-ui-calib-reset-btn
+                >
+                  Reset
+                </button>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiCalibSessionOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                <span class="chip {csRep.session_supported ? 'info' : 'warn'} mono">
+                  {csRep.session_supported ? csRep.state.toUpperCase() : "FALLBACK"}
+                </span>
+                <span class="chip neu mono" data-esp-ui-calib-progress>
+                  Progress {csRep.progress_pct.toFixed(1)}%
+                </span>
+                <span class="chip neu mono" data-esp-ui-calib-shots>
+                  Shots {csRep.accepted_shots}{csRep.target_shots > 0 ? `/${csRep.target_shots}` : ""} ({csRep.rejected_shots} rej)
+                </span>
+                <span class="chip {csRep.cells_covered > 0 ? 'ok' : 'neu'} mono" data-esp-ui-calib-cells>
+                  Grid {csRep.cells_covered}/{csRep.cells_total}
+                </span>
+                <span
+                  class="chip {csRep.scale_diversity_ok ? 'ok' : 'warn'} mono"
+                  title={`scale_mask=0x${csRep.scale_mask.toString(16)} (far|mid|near)`}
+                  data-esp-ui-calib-scale-badge
+                >
+                  Scale {csRep.scale_diversity_ok ? "OK" : "NEED"} (0x{csRep.scale_mask.toString(16)})
+                </span>
+                <span
+                  class="chip {csRep.tilt_diversity_ok ? 'ok' : 'warn'} mono"
+                  title={`tilt_mask=0x${csRep.tilt_mask.toString(16)} (pitch±|yaw±)`}
+                  data-esp-ui-calib-tilt-badge
+                >
+                  Tilt {csRep.tilt_diversity_ok ? "OK" : "NEED"} (0x{csRep.tilt_mask.toString(16)})
+                </span>
+                <span
+                  class="chip {csRep.converged || csRep.ready_to_solve ? 'ok' : 'neu'} mono"
+                  data-esp-ui-calib-ready-badge
+                >
+                  {csRep.converged ? "CONVERGED" : csRep.ready_to_solve ? "READY" : "COLLECTING"}
+                </span>
+              </div>
+
+              <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-start">
+                <div style="display:flex;flex-direction:column;gap:4px">
+                  <span class="kicker" style="font-size:10px">8×6 Spatial Coverage</span>
+                  <div
+                    style="display:grid;grid-template-columns:repeat(8,18px);gap:3px;padding:6px;border-radius:6px;background:var(--glass-strong);border:1px solid var(--glass-border)"
+                    role="grid"
+                    aria-label="8 by 6 spatial coverage matrix"
+                    data-esp-ui-calib-grid
+                  >
+                    {#each [0, 1, 2, 3, 4, 5] as row (row)}
+                      {#each [0, 1, 2, 3, 4, 5, 6, 7] as col (`${row}-${col}`)}
+                        {@const covered = calibCellCovered(csRep.grid_mask, row, col)}
+                        <div
+                          title={`Cell r${row}c${col}: ${covered ? "covered" : "uncovered"}`}
+                          data-esp-ui-calib-cell={`${row}-${col}`}
+                          data-covered={covered ? "true" : "false"}
+                          style={`width:18px;height:14px;border-radius:3px;border:1px solid ${covered ? "var(--ok)" : "var(--glass-border)"};background:${covered ? "var(--ok-bg)" : "var(--neutral-bg)"}`}
+                        ></div>
+                      {/each}
+                    {/each}
+                  </div>
+                </div>
+
+                <div style="display:flex;flex-direction:column;gap:4px;min-width:260px;flex:1">
+                  <span class="kicker" style="font-size:10px">Active Solved Intrinsics</span>
+                  {#if csSolved}
+                    <div class="tbl" style="font-size:11px" data-esp-ui-calib-solved>
+                      <div
+                        class="tr"
+                        style="grid-template-columns:repeat(4,minmax(0,1fr));min-height:24px;align-items:center;font-weight:600"
+                      >
+                        <span class="mono">fx / fy</span>
+                        <span class="mono">cx / cy</span>
+                        <span class="mono">k1 / k2</span>
+                        <span class="mono">Reproj RMS / MAX</span>
+                      </div>
+                      <div
+                        class="tr"
+                        style="grid-template-columns:repeat(4,minmax(0,1fr));min-height:26px;align-items:center"
+                      >
+                        <span class="mono">{csSolved.fx.toFixed(2)} / {csSolved.fy.toFixed(2)}</span>
+                        <span class="mono">{csSolved.cx.toFixed(2)} / {csSolved.cy.toFixed(2)}</span>
+                        <span class="mono">{csSolved.k1.toFixed(5)} / {csSolved.k2.toFixed(5)}</span>
+                        <span class="mono">
+                          {csSolved.reprojection_rms_px !== undefined ? `${csSolved.reprojection_rms_px.toFixed(3)}px` : "·"}
+                          {#if csSolved.reprojection_max_px !== undefined}
+                            / {csSolved.reprojection_max_px.toFixed(3)}px
+                          {/if}
+                        </span>
+                      </div>
+                    </div>
+                  {:else}
+                    <div class="note" data-esp-ui-calib-solved-empty>
+                      No active solved calibration reported by board yet.
+                    </div>
+                  {/if}
+                </div>
+              </div>
+            </div>
+          {/if}
 
           {#if uiAlertsOpen && uiAlertsResult}
             {@const alertsRep = uiAlertsResult.report}
