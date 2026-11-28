@@ -4913,14 +4913,14 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     assert_eq!(optics_doc["targets"][0]["ae_state"], "auto");
     assert_eq!(optics_doc["targets"][0]["anti_flicker_hz"], 60);
 
-    // Also verify all 13 Gaia gate files (Gaia-schema-valid defaults, strictly zero min)
+    // Also verify all 14 Gaia gate files (Gaia-schema-valid defaults, strictly zero min)
     // and full-loop latency telemetry propagation.
     assert_eq!(doc["export"]["boards"][0]["telemetry"]["loop_p50_ms"], 11.3);
     assert_eq!(doc["export"]["boards"][0]["telemetry"]["loop_p99_ms"], 16.9);
     assert_eq!(doc["export"]["boards"][0]["telemetry"]["loop_max_ms"], 18.1);
     assert_eq!(
         doc["export"]["exported_files"].as_array().unwrap().len(),
-        13
+        14
     );
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
     let ota_txt = std::fs::read_to_string(out_dir.join("ota-rollout.json")).unwrap();
@@ -4931,6 +4931,7 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     let calib_txt = std::fs::read_to_string(out_dir.join("calib-session.json")).unwrap();
     let power_txt = std::fs::read_to_string(out_dir.join("power-rails.json")).unwrap();
     let fleet_peers_txt = std::fs::read_to_string(out_dir.join("fleet-peers.json")).unwrap();
+    let stage_profiler_txt = std::fs::read_to_string(out_dir.join("stage-profiler.json")).unwrap();
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
     assert!(!ota_txt.contains("\"min") && !ota_txt.contains("_min"));
     assert!(!wdt_txt.contains("\"min") && !wdt_txt.contains("_min"));
@@ -4940,6 +4941,7 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     assert!(!calib_txt.contains("\"min") && !calib_txt.contains("_min"));
     assert!(!power_txt.contains("\"min") && !power_txt.contains("_min"));
     assert!(!fleet_peers_txt.contains("\"min") && !fleet_peers_txt.contains("_min"));
+    assert!(!stage_profiler_txt.contains("\"min") && !stage_profiler_txt.contains("_min"));
     let clock_doc: Value = serde_json::from_str(&clock_txt).unwrap();
     assert_eq!(clock_doc["targets"][0]["lock_state"], "locked");
     assert_eq!(clock_doc["targets"][0]["residual_us"]["max_us"], 0);
@@ -5063,6 +5065,17 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     assert_eq!(peers[0]["alert_bitmask"], 0);
     assert_eq!(peers[0]["highest_severity"], "none");
     assert_eq!(peers[0]["stale"], false);
+
+    let stage_profiler_doc: Value = serde_json::from_str(&stage_profiler_txt).unwrap();
+    let sp0 = &stage_profiler_doc["targets"][0];
+    assert!(sp0["total"]["p50_us"].as_u64().unwrap() <= sp0["total"]["max_us"].as_u64().unwrap());
+    assert!(
+        sp0["total"]["max_us"].as_u64().unwrap()
+            <= sp0["total"]["lifetime_max_us"].as_u64().unwrap()
+    );
+    assert_eq!(sp0["spike_count"], 0);
+    assert_eq!(sp0["worst_frame"]["dominant_stage"], "det");
+    assert_eq!(sp0["worst_frame"]["unaccounted_us"], 0);
 }
 
 #[tokio::test]
@@ -5888,4 +5901,152 @@ async fn esp_ui_power_rails_measures_rails_synthesizes_fallback_and_flags_faults
     assert_eq!(bad_doc["ok"], false);
     assert_eq!(bad_doc["verdict"], "FAIL");
     assert_eq!(bad_doc["report"]["total_brownout_events"], 1);
+}
+
+#[tokio::test]
+async fn esp_ui_stage_profiler_parses_loop_spikes_and_fallback_and_rejects_public() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let env = Env::new(None);
+
+    // 1. Public IP rejected fail-closed.
+    let mut err_out = Vec::new();
+    let rc_err = execute(
+        &[
+            "esp".into(),
+            "ui-stage-profiler".into(),
+            "--url".into(),
+            "http://8.8.8.8/".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut err_out,
+    )
+    .await;
+    assert_ne!(rc_err, 0);
+
+    let spawn_mock = |mode: &'static str| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let srv = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut conn, _)) => {
+                        let _ = conn.set_read_timeout(Some(Duration::from_millis(500)));
+                        let mut buf = [0u8; 4096];
+                        let n = conn.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let path = req
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .split_whitespace()
+                            .nth(1)
+                            .unwrap_or("/");
+                        let (status, body) = match (mode, path) {
+                            ("measured_ok", "/v1/profiler") => (
+                                "200 OK",
+                                r#"{"total":{"avg_us":14000,"p50_us":13600,"p90_us":16000,"p99_us":18200,"max_us":19400,"lifetime_max_us":20100},"spike_threshold_us":33333,"spike_count":0,"stages":[{"tag":"det","avg_us":9200,"p50_us":9000,"p90_us":10500,"p99_us":11900,"max_us":12500,"lifetime_max_us":13000},{"tag":"isp","avg_us":3000,"p50_us":2900,"p90_us":3500,"p99_us":4000,"max_us":4400,"lifetime_max_us":4600},{"tag":"jpeg","avg_us":1800,"p50_us":1700,"p90_us":2000,"p99_us":2300,"max_us":2500,"lifetime_max_us":2500}],"worst_frame":{"frame_idx":64,"total_us":19400,"dominant_stage":"det","dominant_stage_us":12500,"dominant_share_permille":644,"unaccounted_us":0,"stage_us":[{"tag":"det","us":12500},{"tag":"isp","us":4400},{"tag":"jpeg","us":2500}]}}"#,
+                            ),
+                            ("synthesized", "/v1/metrics") => (
+                                "200 OK",
+                                r#"{"vision":{"fps":38.0,"frames_total":120,"det_avg_us":9000,"det_p50_us":8800,"det_p90_us":10800,"det_p99_us":12400,"det_max_us":13200,"loop_avg_us":12000,"loop_p50_us":11700,"loop_p90_us":14400,"loop_p99_us":16500,"loop_max_us":17800}}"#,
+                            ),
+                            ("spike_logs", "/v1/metrics") => (
+                                "200 OK",
+                                r#"{"vision":{"fps":29.0,"det_avg_us":12000,"det_p50_us":11500,"det_p90_us":14000,"det_p99_us":16000,"det_max_us":17000,"loop_avg_us":18000,"loop_p50_us":17500,"loop_p90_us":24000,"loop_p99_us":31000,"loop_max_us":44200}}"#,
+                            ),
+                            ("spike_logs", "/v1/logs") => (
+                                "200 OK",
+                                r#"["WARN loop_spike f=982 t=44200 d=16800 ip=3100 jp=18400 b4=1200 ae=450 dr=900 p=1100 c=600 v=400 e=350"]"#,
+                            ),
+                            _ => ("404 Not Found", r#"{"error":"not found"}"#),
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = conn.write_all(resp.as_bytes());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, stop, srv)
+    };
+
+    // 2. Clean measured + synthesized fleet -> exit 0, strictly zero min.
+    let (ok_addr, ok_stop, ok_srv) = spawn_mock("measured_ok");
+    let (syn_addr, syn_stop, syn_srv) = spawn_mock("synthesized");
+    let mut ok_out = Vec::new();
+    let rc_ok = execute(
+        &[
+            "esp".into(),
+            "ui-stage-profiler".into(),
+            "--url".into(),
+            format!("http://{ok_addr}/"),
+            "--url".into(),
+            format!("http://{syn_addr}/"),
+            "--markdown".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut ok_out,
+    )
+    .await;
+    ok_stop.store(true, Ordering::Relaxed);
+    syn_stop.store(true, Ordering::Relaxed);
+    ok_srv.join().unwrap();
+    syn_srv.join().unwrap();
+
+    assert_eq!(rc_ok, 0, "{}", String::from_utf8_lossy(&ok_out));
+    let ok_raw = String::from_utf8(ok_out).unwrap();
+    assert!(!ok_raw.contains("\"min") && !ok_raw.contains("_min"));
+    let ok_doc: Value = serde_json::from_str(&ok_raw).unwrap();
+    assert_eq!(ok_doc["ok"], true);
+    assert_eq!(ok_doc["action"], "ui-stage-profiler");
+    assert_eq!(ok_doc["verdict"], "PASS");
+    assert_eq!(ok_doc["report"]["measured_boards"], 1);
+    assert_eq!(ok_doc["report"]["synthesized_boards"], 1);
+    assert_eq!(ok_doc["report"]["total_spike_count"], 0);
+    assert!(ok_doc["markdown"].as_str().unwrap().contains("measured"));
+    assert!(ok_doc["markdown"].as_str().unwrap().contains("synthesized"));
+
+    // 3. Spike-log board -> exit 1 (`FAIL`), dominant stage = `jpeg`.
+    let (sp_addr, sp_stop, sp_srv) = spawn_mock("spike_logs");
+    let mut sp_out = Vec::new();
+    let rc_sp = execute(
+        &[
+            "esp".into(),
+            "ui-stage-profiler".into(),
+            "--url".into(),
+            format!("http://{sp_addr}/"),
+            "--json".into(),
+        ],
+        &env,
+        &mut sp_out,
+    )
+    .await;
+    sp_stop.store(true, Ordering::Relaxed);
+    sp_srv.join().unwrap();
+    assert_eq!(rc_sp, 1, "{}", String::from_utf8_lossy(&sp_out));
+    let sp_raw = String::from_utf8(sp_out).unwrap();
+    assert!(!sp_raw.contains("\"min") && !sp_raw.contains("_min"));
+    let sp_doc: Value = serde_json::from_str(&sp_raw).unwrap();
+    assert_eq!(sp_doc["ok"], false);
+    assert_eq!(sp_doc["verdict"], "FAIL");
+    assert_eq!(sp_doc["report"]["spike_log_boards"], 1);
+    assert_eq!(sp_doc["report"]["total_spike_count"], 1);
+    assert_eq!(sp_doc["report"]["worst_dominant_stage"], "jpeg");
+    assert_eq!(sp_doc["report"]["worst_dominant_stage_us"], 18_400);
 }
