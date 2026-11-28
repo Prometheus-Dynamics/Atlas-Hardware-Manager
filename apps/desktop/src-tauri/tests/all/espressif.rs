@@ -2961,3 +2961,190 @@ async fn esp_ui_fleet_control_broadcasts_to_all_attached_boards_and_supports_sin
     assert!(log_b.contains("\"exposure_time_us\":4000"));
     assert!(!log_b.contains("\"enabled\":false"));
 }
+
+#[tokio::test]
+async fn esp_ui_fleet_calibration_pushes_to_all_or_single_and_refuses_invalid() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    // 1. Fail-closed on invalid intrinsics or empty fleet.
+    assert!(
+        call(
+            &core,
+            "esp.ui_fleet_calibration",
+            json!({ "width": 640, "height": 480, "fx": 0.0, "fy": 550.0, "cx": 320.0, "cy": 240.0 }),
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        call(
+            &core,
+            "esp.ui_fleet_calibration",
+            json!({ "width": 8, "height": 480, "fx": 550.0, "fy": 550.0, "cx": 320.0, "cy": 240.0 }),
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        call(
+            &core,
+            "esp.ui_fleet_calibration",
+            json!({ "width": 640, "height": 480, "fx": 550.0, "fy": 550.0, "cx": 320.0, "cy": 240.0 }),
+        )
+        .await
+        .is_err()
+    );
+
+    let spawn_board = |expected_reqs: usize| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_bg = Arc::clone(&seen);
+        let handle = std::thread::spawn(move || {
+            let read_full_http = |conn: &mut std::net::TcpStream| -> String {
+                let _ = conn.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 1024];
+                loop {
+                    if let Some(sep) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = std::str::from_utf8(&raw[..sep]).unwrap_or("");
+                        let expected_body = head
+                            .lines()
+                            .skip(1)
+                            .find_map(|line| {
+                                let (k, v) = line.split_once(':')?;
+                                k.trim()
+                                    .eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        if raw.len() >= sep + 4 + expected_body {
+                            break;
+                        }
+                    }
+                    match conn.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => raw.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                String::from_utf8_lossy(&raw).into_owned()
+            };
+            for _ in 0..expected_reqs {
+                let (mut conn, _) = listener.accept().unwrap();
+                let text = read_full_http(&mut conn);
+                seen_bg.lock().unwrap().push(text.clone());
+                let body = if text.starts_with("GET /v1/cameras ") {
+                    r#"[{"id":"cam0"}]"#
+                } else {
+                    r#"{"calibrations":[{"width":640,"height":480,"fx":552.5,"fy":551.0,"cx":321.5,"cy":239.5}]}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = conn.write_all(resp.as_bytes());
+            }
+        });
+        (addr, seen, handle)
+    };
+
+    // Board A receives broadcast (2 reqs) + single-target push (2 reqs) = 4 reqs.
+    // Board B receives broadcast (2 reqs).
+    let (addr_a, seen_a, srv_a) = spawn_board(4);
+    let (addr_b, seen_b, srv_b) = spawn_board(2);
+
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "b1", "url": format!("http://{addr_a}/"), "label": "Board 1" }),
+    )
+    .await
+    .unwrap();
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "b2", "url": format!("http://{addr_b}/"), "label": "Board 2" }),
+    )
+    .await
+    .unwrap();
+
+    // 2. Broadcast calibration to all attached boards concurrently.
+    let all_res = call(
+        &core,
+        "esp.ui_fleet_calibration",
+        json!({
+            "width": 640,
+            "height": 480,
+            "fx": 552.5,
+            "fy": 551.0,
+            "cx": 321.5,
+            "cy": 239.5,
+            "timeout_ms": 500,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(all_res["ok"], true);
+    assert_eq!(all_res["total"], 2);
+    assert_eq!(all_res["succeeded"], 2);
+    assert_eq!(all_res["failed"], 0);
+
+    // 3. Unknown target key refused; single-target push hits only `direct:b1`.
+    assert!(
+        call(
+            &core,
+            "esp.ui_fleet_calibration",
+            json!({
+                "target_keys": ["direct:missing"],
+                "width": 800,
+                "height": 600,
+                "fx": 610.0,
+                "fy": 610.0,
+                "cx": 400.0,
+                "cy": 300.0,
+            }),
+        )
+        .await
+        .is_err()
+    );
+    let one_res = call(
+        &core,
+        "esp.ui_fleet_calibration",
+        json!({
+            "target_keys": ["direct:b1"],
+            "width": 800,
+            "height": 600,
+            "fx": 610.0,
+            "fy": 610.0,
+            "cx": 400.0,
+            "cy": 300.0,
+            "timeout_ms": 500,
+        }),
+    )
+    .await
+    .unwrap();
+    srv_a.join().unwrap();
+    srv_b.join().unwrap();
+
+    assert_eq!(one_res["ok"], true);
+    assert_eq!(one_res["total"], 1);
+    assert_eq!(one_res["succeeded"], 1);
+
+    let log_a = seen_a.lock().unwrap().join("\n");
+    let log_b = seen_b.lock().unwrap().join("\n");
+    assert!(log_a.contains("PUT /v1/cameras/cam0/calibration"));
+    assert!(log_a.contains("\"fx\":552.5"));
+    assert!(log_a.contains("\"fx\":610.0"));
+    assert!(log_b.contains("\"fx\":552.5"));
+    assert!(!log_b.contains("\"fx\":610.0"));
+}

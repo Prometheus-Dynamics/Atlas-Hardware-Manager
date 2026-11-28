@@ -23,13 +23,14 @@ use std::time::Duration;
 use async_trait::async_trait;
 use atlas_driver::DriverError;
 use atlas_espressif::{
-    BenchTableFormat, BoardInfo, CameraSettingsPatch, CaptureConfig, CaptureOpener, CaptureRecord,
-    DEFAULT_BAUD, DEFAULT_HTTP_DISCOVER_TIMEOUT, DEFAULT_PING_INTERVAL, DEFAULT_PROBE_TIMEOUT,
-    DefaultCaptureOpener, DeviceControlResult, DeviceMetricsSnapshot, DiagnosticsConfig,
-    DiagnosticsReport, DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions, FlashOutcome,
-    FleetCaptureSummary, FleetFlashReport, FleetMatchStatus, FleetPlan, FleetReportBoard,
-    PROOF_LIST_FORMAT, PROOF_LIST_VERSION, PROOF_REPORT_HTML_FILE, PipelinePatch, PortSelector,
-    PortSource, ProofArchiveConfig, ProofBundleConfig, ProofBundleListReport, ProofBundleSummary,
+    BenchTableFormat, BoardInfo, CameraCalibrationPayload, CameraSettingsPatch, CaptureConfig,
+    CaptureOpener, CaptureRecord, DEFAULT_BAUD, DEFAULT_HTTP_DISCOVER_TIMEOUT,
+    DEFAULT_PING_INTERVAL, DEFAULT_PROBE_TIMEOUT, DefaultCaptureOpener, DeviceCalibrationResult,
+    DeviceControlResult, DeviceMetricsSnapshot, DiagnosticsConfig, DiagnosticsReport,
+    DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions, FlashOutcome, FleetCaptureSummary,
+    FleetFlashReport, FleetMatchStatus, FleetPlan, FleetReportBoard, PROOF_LIST_FORMAT,
+    PROOF_LIST_VERSION, PROOF_REPORT_HTML_FILE, PipelinePatch, PortSelector, PortSource,
+    ProofArchiveConfig, ProofBundleConfig, ProofBundleListReport, ProofBundleSummary,
     ProofDiffConfig, ProofDiffFormat, RecoverOutcome, ResetAfter, ResetBefore, SerialFault,
     SerialImageBinding, SerialPortInfo, SoakGateConfig, SoakGateReport, SoakTelemetrySummary,
     SubprocessRunner, SysfsPortSource, SystemNetInterfaceSource, TunnelConfig, TunnelHandle,
@@ -39,11 +40,11 @@ use atlas_espressif::{
     default_fail_patterns, diff_proof_bundles, discover_ports, discover_ui_net_endpoints,
     evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof, extract_proof_archive,
     fetch_device_metrics, flash_bin, fleet_capture, init_bindings_template, list_proof_bundles,
-    load_bindings_file, plan_fleet_flash, probe_board, probe_tunnel, recover_board,
-    render_bench_table, render_fleet_report_markdown, render_proof_diff, select_port, start_tunnel,
-    summarize_serial_faults, summarize_telemetry_lines, validate_direct_device_http_url,
-    validate_unix_socket_path, verify_manifest, verify_proof_archive, verify_proof_bundle,
-    write_proof_bundle_report,
+    load_bindings_file, plan_fleet_flash, probe_board, probe_tunnel, put_device_calibration,
+    recover_board, render_bench_table, render_fleet_report_markdown, render_proof_diff,
+    select_port, start_tunnel, summarize_serial_faults, summarize_telemetry_lines,
+    validate_direct_device_http_url, validate_unix_socket_path, verify_manifest,
+    verify_proof_archive, verify_proof_bundle, write_proof_bundle_report,
 };
 use atlas_jobs::{DeviceClaim, Event, JobKind, JobRecord, JobStatus};
 use atlas_types::DeviceKey;
@@ -1251,6 +1252,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "esp.ui_fleet_snapshot" => ui_fleet_snapshot(core, arguments).await,
         "esp.ui_fleet_report" => ui_fleet_report(core, arguments).await,
         "esp.ui_fleet_control" => ui_fleet_control(core, arguments).await,
+        "esp.ui_fleet_calibration" => ui_fleet_calibration(core, arguments).await,
         _ => Err(CallError(format!("no call named `{name}` in this build"))),
     }
 }
@@ -3652,6 +3654,136 @@ async fn ui_fleet_control(core: &Core, arguments: Value) -> CallResult {
 
     Ok(json!({
         "ok": failed == 0,
+        "total": total,
+        "succeeded": succeeded,
+        "failed": failed,
+        "results": results,
+    }))
+}
+
+#[derive(Deserialize)]
+struct UiFleetCalibrationArgs {
+    #[serde(default)]
+    target_keys: Vec<String>,
+    #[serde(default)]
+    camera_id: Option<String>,
+    width: u16,
+    height: u16,
+    fx: f64,
+    fy: f64,
+    cx: f64,
+    cy: f64,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+}
+
+async fn ui_fleet_calibration(core: &Core, arguments: Value) -> CallResult {
+    let req: UiFleetCalibrationArgs = args("esp.ui_fleet_calibration", arguments)?;
+    let payload = CameraCalibrationPayload {
+        width: req.width,
+        height: req.height,
+        fx: req.fx,
+        fy: req.fy,
+        cx: req.cx,
+        cy: req.cy,
+    };
+    payload
+        .validate()
+        .map_err(|err| CallError(err.to_string()))?;
+
+    let timeout = match req.timeout_ms {
+        Some(ms) => Duration::from_millis(ms.clamp(50, 5_000)),
+        None => Duration::from_millis(500),
+    };
+
+    let shared = Arc::clone(&core.esp().shared);
+    let available: BTreeMap<String, String> = {
+        let state = lock(&shared.state);
+        let mut map = BTreeMap::new();
+        for (id, handle) in &state.tunnels {
+            let st = handle.status();
+            if st.running {
+                map.insert(format!("tunnel:{id}"), st.url);
+            }
+        }
+        for (id, target) in &state.ui_targets {
+            map.insert(format!("direct:{id}"), target.url.clone());
+        }
+        map
+    };
+
+    let selected: Vec<(String, String)> = if req.target_keys.is_empty() {
+        available.into_iter().collect()
+    } else {
+        let mut out = Vec::with_capacity(req.target_keys.len());
+        let mut seen = BTreeSet::new();
+        for key in &req.target_keys {
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            let url = available.get(key).cloned().ok_or_else(|| {
+                CallError(format!("unknown or inactive Device UI target key {key:?}"))
+            })?;
+            out.push((key.clone(), url));
+        }
+        out
+    };
+
+    if selected.is_empty() {
+        return Err(CallError(
+            "no active HMCU tunnels or direct IP targets attached for calibration push".into(),
+        ));
+    }
+
+    let camera_id = req.camera_id;
+    let payload_bg = payload.clone();
+    let results: BTreeMap<String, DeviceCalibrationResult> =
+        tokio::task::spawn_blocking(move || {
+            let mut handles = Vec::with_capacity(selected.len());
+            for (key, url) in selected {
+                let cid = camera_id.clone();
+                let cal = payload_bg.clone();
+                handles.push(std::thread::spawn(move || {
+                    let res = put_device_calibration(&url, cid.as_deref(), &cal, timeout);
+                    (key, url, res)
+                }));
+            }
+            let mut map = BTreeMap::new();
+            for h in handles {
+                if let Ok((key, url, res)) = h.join() {
+                    match res {
+                        Ok(cal_res) => {
+                            map.insert(key, cal_res);
+                        }
+                        Err(err) => {
+                            map.insert(
+                                key,
+                                DeviceCalibrationResult {
+                                    url,
+                                    ok: false,
+                                    rtt_ms: 0.0,
+                                    camera_id: None,
+                                    status: None,
+                                    response: None,
+                                    error: Some(err.to_string()),
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+            map
+        })
+        .await
+        .map_err(|err| CallError(err.to_string()))?;
+
+    let total = results.len();
+    let succeeded = results.values().filter(|r| r.ok).count();
+    let failed = total - succeeded;
+
+    Ok(json!({
+        "ok": failed == 0,
+        "calibration": payload,
         "total": total,
         "succeeded": succeeded,
         "failed": failed,
