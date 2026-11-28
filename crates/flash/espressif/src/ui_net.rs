@@ -192,6 +192,71 @@ pub struct FleetReport {
     pub boards: Vec<FleetReportBoard>,
 }
 
+/// Camera control patch for `PATCH /v1/cameras/{id}/settings`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CameraSettingsPatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ae_enable: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exposure_us: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gain: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_rate: Option<u16>,
+}
+
+impl CameraSettingsPatch {
+    /// Returns `true` when no camera control fields are set.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.ae_enable.is_none()
+            && self.exposure_us.is_none()
+            && self.gain.is_none()
+            && self.frame_rate.is_none()
+    }
+}
+
+/// Pipeline configuration patch for `PATCH /v1/pipelines/{id}`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PipelinePatch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dictionary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tag_size_mm: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+}
+
+impl PipelinePatch {
+    /// Returns `true` when no pipeline control fields are set.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.dictionary.is_none() && self.tag_size_mm.is_none() && self.enabled.is_none()
+    }
+}
+
+/// Result of applying camera and/or pipeline control patches to one local on-device endpoint.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeviceControlResult {
+    pub url: String,
+    pub ok: bool,
+    pub rtt_ms: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera_status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera_response: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pipeline_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pipeline_status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pipeline_response: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// Builds a deterministic [`FleetReport`] from board entries, resolving combined HTTP + serial
 /// fault states and aggregate pass/fail counts.
 #[must_use]
@@ -1037,6 +1102,18 @@ fn http_get_json(
     path: &str,
     timeout: Duration,
 ) -> Result<(u16, Value, f64), EspError> {
+    http_request_json(ip, host, port, "GET", path, None, timeout)
+}
+
+fn http_request_json(
+    ip: IpAddr,
+    host: &str,
+    port: u16,
+    method: &str,
+    path: &str,
+    body: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<(u16, Value, f64), EspError> {
     if !is_allowed_local_device_ip(ip) {
         return Err(EspError::InvalidArg(format!("refused non-local IP {ip}")));
     }
@@ -1053,12 +1130,24 @@ fn http_get_json(
         (IpAddr::V6(_), 80) => format!("[{host}]"),
         (IpAddr::V6(_), p) => format!("[{host}]:{p}"),
     };
-    let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: {host_header}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
-    );
+    let request_head = if let Some(payload) = body {
+        format!(
+            "{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
+            payload.len()
+        )
+    } else {
+        format!(
+            "{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+        )
+    };
     stream
-        .write_all(request.as_bytes())
-        .map_err(|err| EspError::Io(format!("writing HTTP GET {path}: {err}")))?;
+        .write_all(request_head.as_bytes())
+        .map_err(|err| EspError::Io(format!("writing HTTP {method} {path}: {err}")))?;
+    if let Some(payload) = body {
+        stream
+            .write_all(payload)
+            .map_err(|err| EspError::Io(format!("writing HTTP {method} {path} body: {err}")))?;
+    }
     let _ = stream.flush();
 
     let mut raw = Vec::with_capacity(1024);
@@ -1089,6 +1178,265 @@ fn http_get_json(
     let json_val: Value = serde_json::from_slice(&body)
         .map_err(|err| EspError::ParseOutput(format!("invalid JSON from {path}: {err}")))?;
     Ok((code, json_val, rtt_ms))
+}
+
+fn validate_path_segment(label: &str, raw: &str) -> Result<String, EspError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+    {
+        return Err(EspError::InvalidArg(format!(
+            "invalid {label} {raw:?} (allowed: ASCII alphanumeric, '-', '_', '.', ':')"
+        )));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn resolve_first_id(
+    ip: IpAddr,
+    host: &str,
+    port: u16,
+    list_path: &str,
+    fallback: &str,
+    timeout: Duration,
+) -> String {
+    if let Ok((code, val, _)) = http_get_json(ip, host, port, list_path, timeout)
+        && (200..=299).contains(&code)
+        && let Some(arr) = val.as_array()
+        && let Some(id) = arr
+            .first()
+            .and_then(|item| item.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        && validate_path_segment("id", id).is_ok()
+    {
+        return id.to_owned();
+    }
+    fallback.to_owned()
+}
+
+fn serialize_camera_patch_body(patch: &CameraSettingsPatch) -> Result<Vec<u8>, EspError> {
+    let mut map = serde_json::Map::new();
+    if let Some(ae) = patch.ae_enable {
+        map.insert("ae_enable".into(), Value::Bool(ae));
+    }
+    if let Some(exp) = patch.exposure_us {
+        map.insert("exposure_time_us".into(), Value::from(exp));
+    }
+    if let Some(gain) = patch.gain {
+        if !gain.is_finite() || gain < 0.0 {
+            return Err(EspError::InvalidArg(format!(
+                "invalid gain {gain} (expected finite value >= 0.0)"
+            )));
+        }
+        let rounded = (gain * 10.0).round() / 10.0;
+        map.insert("gain".into(), Value::from(rounded));
+    }
+    if let Some(fps) = patch.frame_rate {
+        if fps == 0 {
+            return Err(EspError::InvalidArg("frame_rate must be > 0".into()));
+        }
+        map.insert("frame_rate".into(), Value::from(fps));
+    }
+    serde_json::to_vec(&Value::Object(map))
+        .map_err(|err| EspError::InvalidArg(format!("encoding camera settings patch: {err}")))
+}
+
+fn serialize_pipeline_patch_body(patch: &PipelinePatch) -> Result<Vec<u8>, EspError> {
+    let mut map = serde_json::Map::new();
+    if let Some(dict) = &patch.dictionary {
+        let valid_dict = validate_path_segment("dictionary", dict)?;
+        map.insert("dictionary".into(), Value::String(valid_dict));
+    }
+    if let Some(mm) = patch.tag_size_mm {
+        if mm == 0 {
+            return Err(EspError::InvalidArg("tag_size_mm must be > 0".into()));
+        }
+        map.insert("tag_size_mm".into(), Value::from(mm));
+    }
+    if let Some(en) = patch.enabled {
+        map.insert("enabled".into(), Value::Bool(en));
+    }
+    serde_json::to_vec(&Value::Object(map))
+        .map_err(|err| EspError::InvalidArg(format!("encoding pipeline patch: {err}")))
+}
+
+/// Applies camera settings via `PATCH /v1/cameras/{id}/settings` on a strictly validated local
+/// on-device HTTP endpoint.
+pub fn patch_device_camera_settings(
+    base_url: &str,
+    camera_id: Option<&str>,
+    patch: &CameraSettingsPatch,
+    timeout: Duration,
+) -> Result<DeviceControlResult, EspError> {
+    apply_device_control(base_url, camera_id, Some(patch), None, None, timeout)
+}
+
+/// Applies pipeline configuration via `PATCH /v1/pipelines/{id}` on a strictly validated local
+/// on-device HTTP endpoint.
+pub fn patch_device_pipeline(
+    base_url: &str,
+    pipeline_id: Option<&str>,
+    patch: &PipelinePatch,
+    timeout: Duration,
+) -> Result<DeviceControlResult, EspError> {
+    apply_device_control(base_url, None, None, pipeline_id, Some(patch), timeout)
+}
+
+/// Applies camera and/or pipeline control patches on a strictly validated local on-device HTTP
+/// endpoint (`PATCH /v1/cameras/{id}/settings` and/or `PATCH /v1/pipelines/{id}`).
+pub fn apply_device_control(
+    base_url: &str,
+    camera_id: Option<&str>,
+    camera_patch: Option<&CameraSettingsPatch>,
+    pipeline_id: Option<&str>,
+    pipeline_patch: Option<&PipelinePatch>,
+    timeout: Duration,
+) -> Result<DeviceControlResult, EspError> {
+    let valid = validate_direct_device_http_url(base_url)?;
+    let ip: IpAddr = valid
+        .host
+        .parse()
+        .map_err(|_| EspError::InvalidArg(format!("invalid host IP {:?}", valid.host)))?;
+
+    let active_cam = camera_patch.filter(|p| !p.is_empty());
+    let active_pipe = pipeline_patch.filter(|p| !p.is_empty());
+    if active_cam.is_none() && active_pipe.is_none() {
+        return Err(EspError::InvalidArg(
+            "at least one camera or pipeline control parameter is required".into(),
+        ));
+    }
+
+    let explicit_cam_id = match camera_id {
+        Some(id) => Some(validate_path_segment("camera_id", id)?),
+        None => None,
+    };
+    let explicit_pipe_id = match pipeline_id {
+        Some(id) => Some(validate_path_segment("pipeline_id", id)?),
+        None => None,
+    };
+    let cam_body = match active_cam {
+        Some(p) => Some(serialize_camera_patch_body(p)?),
+        None => None,
+    };
+    let pipe_body = match active_pipe {
+        Some(p) => Some(serialize_pipeline_patch_body(p)?),
+        None => None,
+    };
+
+    let effective_timeout = if timeout.is_zero() {
+        DEFAULT_HTTP_DISCOVER_TIMEOUT
+    } else {
+        timeout
+    };
+
+    let mut total_rtt_ms = 0.0f64;
+    let mut ok = true;
+    let mut errors = Vec::new();
+    let mut out_cam_id = None;
+    let mut out_cam_status = None;
+    let mut out_cam_resp = None;
+    let mut out_pipe_id = None;
+    let mut out_pipe_status = None;
+    let mut out_pipe_resp = None;
+
+    if let Some(body) = cam_body {
+        let cid = explicit_cam_id.unwrap_or_else(|| {
+            resolve_first_id(
+                ip,
+                &valid.host,
+                valid.port,
+                "/v1/cameras",
+                "cam0",
+                effective_timeout,
+            )
+        });
+        let path = format!("/v1/cameras/{cid}/settings");
+        out_cam_id = Some(cid);
+        match http_request_json(
+            ip,
+            &valid.host,
+            valid.port,
+            "PATCH",
+            &path,
+            Some(&body),
+            effective_timeout,
+        ) {
+            Ok((code, resp, rtt)) => {
+                total_rtt_ms += rtt;
+                out_cam_status = Some(code);
+                out_cam_resp = Some(resp);
+                if !(200..=299).contains(&code) {
+                    ok = false;
+                    errors.push(format!("{path} returned HTTP {code}"));
+                }
+            }
+            Err(err) => {
+                ok = false;
+                errors.push(err.to_string());
+            }
+        }
+    }
+
+    if let Some(body) = pipe_body {
+        let pid = explicit_pipe_id.unwrap_or_else(|| {
+            resolve_first_id(
+                ip,
+                &valid.host,
+                valid.port,
+                "/v1/pipelines",
+                "pipe0",
+                effective_timeout,
+            )
+        });
+        let path = format!("/v1/pipelines/{pid}");
+        out_pipe_id = Some(pid);
+        match http_request_json(
+            ip,
+            &valid.host,
+            valid.port,
+            "PATCH",
+            &path,
+            Some(&body),
+            effective_timeout,
+        ) {
+            Ok((code, resp, rtt)) => {
+                total_rtt_ms += rtt;
+                out_pipe_status = Some(code);
+                out_pipe_resp = Some(resp);
+                if !(200..=299).contains(&code) {
+                    ok = false;
+                    errors.push(format!("{path} returned HTTP {code}"));
+                }
+            }
+            Err(err) => {
+                ok = false;
+                errors.push(err.to_string());
+            }
+        }
+    }
+
+    Ok(DeviceControlResult {
+        url: valid.normalized_url,
+        ok,
+        rtt_ms: (total_rtt_ms * 100.0).round() / 100.0,
+        camera_id: out_cam_id,
+        camera_status: out_cam_status,
+        camera_response: out_cam_resp,
+        pipeline_id: out_pipe_id,
+        pipeline_status: out_pipe_status,
+        pipeline_response: out_pipe_resp,
+        error: if errors.is_empty() {
+            None
+        } else {
+            Some(errors.join("; "))
+        },
+    })
 }
 
 fn json_f64(val: &Value, key: &str) -> Option<f64> {
@@ -1747,5 +2095,114 @@ mod tests {
         assert!(md.contains("36.0"));
         assert!(md.contains("6.2ms"));
         assert!(!md.contains("| MIN |") && !md.contains("det_min_us"));
+    }
+
+    #[test]
+    fn patch_device_camera_and_pipeline_controls_validate_and_send_exact_json() {
+        let cam_patch = CameraSettingsPatch {
+            ae_enable: Some(false),
+            exposure_us: Some(4000),
+            gain: Some(4.5),
+            frame_rate: Some(36),
+        };
+        let pipe_patch = PipelinePatch {
+            dictionary: Some("apriltag_36h11".into()),
+            tag_size_mm: Some(165),
+            enabled: Some(true),
+        };
+
+        // Fail-closed refusals before opening any socket.
+        assert!(
+            patch_device_camera_settings(
+                "http://8.8.8.8/",
+                None,
+                &cam_patch,
+                Duration::from_millis(100)
+            )
+            .is_err()
+        );
+        assert!(
+            patch_device_camera_settings(
+                "http://127.0.0.1:5810/",
+                Some("../bad"),
+                &cam_patch,
+                Duration::from_millis(100)
+            )
+            .is_err()
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let seen_bg = Arc::clone(&seen);
+
+        let server = thread::spawn(move || {
+            // Expect: GET /v1/cameras, PATCH /v1/cameras/csi0/settings, GET /v1/pipelines, PATCH /v1/pipelines/apriltag0
+            for _ in 0..4 {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut req = [0u8; 2048];
+                let n = conn.read(&mut req).unwrap_or(0);
+                let text = String::from_utf8_lossy(&req[..n]).into_owned();
+                let req_line = text.lines().next().unwrap_or("").to_owned();
+                let body_part = text
+                    .split_once("\r\n\r\n")
+                    .map(|(_, b)| b.to_owned())
+                    .unwrap_or_default();
+                seen_bg.lock().unwrap().push((req_line.clone(), body_part));
+
+                let body = if req_line.starts_with("GET /v1/cameras ") {
+                    r#"[{"id":"csi0","name":"Camera 0"}]"#
+                } else if req_line.starts_with("GET /v1/pipelines ") {
+                    r#"[{"id":"apriltag0","enabled":true}]"#
+                } else if req_line.starts_with("PATCH /v1/cameras/csi0/settings ") {
+                    r#"{"ae_enable":false,"exposure_time_us":4000,"gain":4.5,"frame_rate":36}"#
+                } else {
+                    r#"{"id":"apriltag0","dictionary":"apriltag_36h11","tag_size_mm":165,"enabled":true}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = conn.write_all(resp.as_bytes());
+            }
+        });
+
+        let res = apply_device_control(
+            &format!("http://{addr}/"),
+            None,
+            Some(&cam_patch),
+            None,
+            Some(&pipe_patch),
+            Duration::from_millis(500),
+        )
+        .unwrap();
+        server.join().unwrap();
+
+        assert!(res.ok, "{res:?}");
+        assert_eq!(res.camera_id.as_deref(), Some("csi0"));
+        assert_eq!(res.camera_status, Some(200));
+        assert_eq!(res.pipeline_id.as_deref(), Some("apriltag0"));
+        assert_eq!(res.pipeline_status, Some(200));
+
+        let recorded = seen.lock().unwrap();
+        let cam_req = recorded
+            .iter()
+            .find(|(line, _)| line.starts_with("PATCH /v1/cameras/csi0/settings "))
+            .unwrap();
+        let cam_json: Value = serde_json::from_str(&cam_req.1).unwrap();
+        assert_eq!(cam_json["ae_enable"], false);
+        assert_eq!(cam_json["exposure_time_us"], 4000);
+        assert_eq!(cam_json["gain"], 4.5);
+        assert_eq!(cam_json["frame_rate"], 36);
+
+        let pipe_req = recorded
+            .iter()
+            .find(|(line, _)| line.starts_with("PATCH /v1/pipelines/apriltag0 "))
+            .unwrap();
+        let pipe_json: Value = serde_json::from_str(&pipe_req.1).unwrap();
+        assert_eq!(pipe_json["dictionary"], "apriltag_36h11");
+        assert_eq!(pipe_json["tag_size_mm"], 165);
+        assert_eq!(pipe_json["enabled"], true);
     }
 }
