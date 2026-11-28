@@ -4509,7 +4509,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert_eq!(res["boards"][0]["telemetry"]["loop_p50_ms"], 11.0);
     assert_eq!(res["boards"][0]["telemetry"]["loop_p99_ms"], 16.4);
     assert_eq!(res["boards"][0]["telemetry"]["loop_max_ms"], 17.6);
-    assert_eq!(res["exported_files"].as_array().unwrap().len(), 32);
+    assert_eq!(res["exported_files"].as_array().unwrap().len(), 33);
     let budget_txt = std::fs::read_to_string(out_dir.join("frame-budget.json")).unwrap();
     let optics_txt = std::fs::read_to_string(out_dir.join("optics.json")).unwrap();
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
@@ -4544,6 +4544,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     let fleet_executive_txt =
         std::fs::read_to_string(out_dir.join("fleet-executive.json")).unwrap();
     let ops_health_txt = std::fs::read_to_string(out_dir.join("ops-health.json")).unwrap();
+    let reliability_txt = std::fs::read_to_string(out_dir.join("reliability.json")).unwrap();
     assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
     assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -4574,6 +4575,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert!(!node_executive_txt.contains("\"min") && !node_executive_txt.contains("_min"));
     assert!(!fleet_executive_txt.contains("\"min") && !fleet_executive_txt.contains("_min"));
     assert!(!ops_health_txt.contains("\"min") && !ops_health_txt.contains("_min"));
+    assert!(!reliability_txt.contains("\"min") && !reliability_txt.contains("_min"));
     let budget_doc: serde_json::Value = serde_json::from_str(&budget_txt).unwrap();
     assert_eq!(budget_doc["targets"][0]["target_period_us"], 33_333);
     assert_eq!(budget_doc["targets"][0]["frames_total"], 100);
@@ -5247,6 +5249,33 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
         assert_eq!(oh_monitors[idx]["present"], true);
         assert_eq!(oh_monitors[idx]["verdict"], "ready");
     }
+
+    assert!(
+        res["reliability_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("reliability.json")
+    );
+    let rel_doc: serde_json::Value = serde_json::from_str(&reliability_txt).unwrap();
+    let rel0 = &rel_doc["targets"][0];
+    assert!(rel0["label"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(rel0["overall"], "healthy");
+    assert_eq!(rel0["worst_monitor"], "none");
+    assert_eq!(rel0["active_monitor_mask"], 7);
+    assert_eq!(rel0["healthy_count"], 3);
+    assert_eq!(rel0["degraded_count"], 0);
+    assert_eq!(rel0["faulted_count"], 0);
+    assert_eq!(rel0["reliability_score_permille"], 1000);
+    assert_eq!(rel0["total_rollbacks"], 0);
+    assert_eq!(rel0["total_unexpected_resets"], 0);
+    let rel_monitors = rel0["monitors"].as_array().unwrap();
+    assert_eq!(rel_monitors.len(), 3);
+    for (idx, expected_name) in ["storage", "ota", "watchdog"].iter().enumerate() {
+        assert_eq!(rel_monitors[idx]["name"], *expected_name);
+        assert_eq!(rel_monitors[idx]["present"], true);
+        assert_eq!(rel_monitors[idx]["verdict"], "healthy");
+    }
+    assert_eq!(rel_monitors[0]["detail"], rel0["max_wear_permille"]);
 }
 
 #[tokio::test]
@@ -9069,6 +9098,182 @@ async fn esp_ui_ops_health_inspects_measured_derived_degraded_critical_and_rejec
     assert_eq!(f_res["report"]["floor_ops_score_permille"], 550);
     assert_eq!(f_res["report"]["worst_throttle_level"], 3);
     assert_eq!(f_res["report"]["total_brownouts"], 2);
+    let f_raw = serde_json::to_string(&f_res).unwrap();
+    assert!(!f_raw.contains("\"min") && !f_raw.contains("_min"));
+}
+
+#[tokio::test]
+async fn esp_ui_reliability_inspects_measured_derived_degraded_faulted_and_rejects_public() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    // 1. Public IP must be rejected fail-closed.
+    let err = call(
+        &core,
+        "esp.ui_reliability",
+        json!({ "urls": ["http://8.8.8.8/"] }),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.0.contains("non-local") || err.0.contains("public") || err.0.contains("local"),
+        "unexpected error: {}",
+        err.0
+    );
+
+    let spawn_mock = |mode: &'static str| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut s, _)) => {
+                        let _ = s.set_read_timeout(Some(Duration::from_millis(200)));
+                        let mut buf = [0u8; 4096];
+                        let n = s.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let path = req
+                            .lines()
+                            .next()
+                            .and_then(|l| l.split_whitespace().nth(1))
+                            .unwrap_or("/");
+                        let (status, body) = match (mode, path) {
+                            ("measured_healthy", "/v1/reliability/health") => (
+                                200,
+                                r#"{"overall":"healthy","worst_monitor":"none","active_monitor_mask":7,"healthy_count":3,"degraded_count":0,"faulted_count":0,"reliability_score_permille":1000,"max_wear_permille":180,"total_rollbacks":0,"total_unexpected_resets":0,"monitors":[{"name":"storage","present":true,"verdict":"healthy","detail":180},{"name":"ota","present":true,"verdict":"healthy","detail":0},{"name":"watchdog","present":true,"verdict":"healthy","detail":0}]}"#,
+                            ),
+                            ("derived_healthy", "/v1/reliability/health") => {
+                                (404, r#"{"error":"not_found"}"#)
+                            }
+                            ("derived_healthy", "/v1/metrics") => (
+                                200,
+                                r#"{"fps":45.0,"frames_ok":300,"frames_err":0,"loop_p99_ms":16.5,"loop_max_ms":18.0,"heap_free_bytes":220000,"uptime_s":120,"cpu_temp_c":46.0}"#,
+                            ),
+                            ("derived_healthy", "/v1/health") => {
+                                (200, r#"{"status":"ok","uptime_s":120}"#)
+                            }
+                            ("derived_healthy", "/v1/logs") => (
+                                200,
+                                r#"{"lines":["I storage: wear=12%","I ota: slot A verified"]}"#,
+                            ),
+                            ("measured_degraded", "/v1/reliability/health") => (
+                                200,
+                                r#"{"overall":"degraded","worst_monitor":"storage","active_monitor_mask":7,"healthy_count":2,"degraded_count":1,"faulted_count":0,"reliability_score_permille":800,"max_wear_permille":860,"total_rollbacks":0,"total_unexpected_resets":0,"monitors":[{"name":"storage","present":true,"verdict":"degraded","detail":860},{"name":"ota","present":true,"verdict":"healthy","detail":0},{"name":"watchdog","present":true,"verdict":"healthy","detail":0}]}"#,
+                            ),
+                            ("measured_faulted", "/v1/reliability/health") => (
+                                200,
+                                r#"{"overall":"faulted","worst_monitor":"watchdog","active_monitor_mask":7,"healthy_count":2,"degraded_count":0,"faulted_count":1,"reliability_score_permille":550,"max_wear_permille":210,"total_rollbacks":1,"total_unexpected_resets":2,"monitors":[{"name":"storage","present":true,"verdict":"healthy","detail":210},{"name":"ota","present":true,"verdict":"healthy","detail":1},{"name":"watchdog","present":true,"verdict":"faulted","detail":2}]}"#,
+                            ),
+                            _ => (404, r#"{"error":"not_found"}"#),
+                        };
+                        let reason = if status == 200 { "OK" } else { "Not Found" };
+                        let resp = format!(
+                            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = s.write_all(resp.as_bytes());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, stop, handle)
+    };
+
+    // 2. Measured healthy + derived healthy -> PASS, zero min.
+    let (m_addr, m_stop, m_srv) = spawn_mock("measured_healthy");
+    let (d_addr, d_stop, d_srv) = spawn_mock("derived_healthy");
+    let ok_res = call(
+        &core,
+        "esp.ui_reliability",
+        json!({
+            "urls": [format!("http://{m_addr}/"), format!("http://{d_addr}/")],
+            "timeout_ms": 1500
+        }),
+    )
+    .await
+    .unwrap();
+    m_stop.store(true, Ordering::Relaxed);
+    d_stop.store(true, Ordering::Relaxed);
+    m_srv.join().unwrap();
+    d_srv.join().unwrap();
+
+    assert_eq!(ok_res["ok"], true);
+    assert_eq!(ok_res["verdict"], "healthy");
+    assert_eq!(ok_res["report"]["board_count"], 2);
+    assert_eq!(ok_res["report"]["passing_boards"], 2);
+    assert_eq!(ok_res["report"]["total_active_monitors"], 6);
+    assert_eq!(ok_res["report"]["total_healthy_monitors"], 6);
+    assert_eq!(ok_res["report"]["boards"][0]["source"], "measured");
+    assert_eq!(ok_res["report"]["boards"][1]["source"], "derived");
+    assert!(
+        ok_res["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("MCU 3-Monitor Persistence & Reliability Health")
+    );
+    let ok_raw = serde_json::to_string(&ok_res).unwrap();
+    assert!(!ok_raw.contains("\"min") && !ok_raw.contains("_min"));
+
+    // 3. Measured degraded -> FAIL, zero min.
+    let (deg_addr, deg_stop, deg_srv) = spawn_mock("measured_degraded");
+    let deg_res = call(
+        &core,
+        "esp.ui_reliability",
+        json!({
+            "urls": [format!("http://{deg_addr}/")],
+            "timeout_ms": 1500
+        }),
+    )
+    .await
+    .unwrap();
+    deg_stop.store(true, Ordering::Relaxed);
+    deg_srv.join().unwrap();
+
+    assert_eq!(deg_res["ok"], false);
+    assert_eq!(deg_res["verdict"], "degraded");
+    assert_eq!(deg_res["report"]["worst_monitor"], "storage");
+    assert_eq!(deg_res["report"]["worst_wear_permille"], 860);
+    let deg_raw = serde_json::to_string(&deg_res).unwrap();
+    assert!(!deg_raw.contains("\"min") && !deg_raw.contains("_min"));
+
+    // 4. Measured faulted -> FAIL, zero min.
+    let (f_addr, f_stop, f_srv) = spawn_mock("measured_faulted");
+    let f_res = call(
+        &core,
+        "esp.ui_reliability",
+        json!({
+            "urls": [format!("http://{f_addr}/")],
+            "timeout_ms": 1500
+        }),
+    )
+    .await
+    .unwrap();
+    f_stop.store(true, Ordering::Relaxed);
+    f_srv.join().unwrap();
+
+    assert_eq!(f_res["ok"], false);
+    assert_eq!(f_res["verdict"], "faulted");
+    assert_eq!(f_res["report"]["worst_monitor"], "watchdog");
+    assert_eq!(f_res["report"]["floor_reliability_score_permille"], 550);
+    assert_eq!(f_res["report"]["total_rollbacks"], 1);
+    assert_eq!(f_res["report"]["total_unexpected_resets"], 2);
     let f_raw = serde_json::to_string(&f_res).unwrap();
     assert!(!f_raw.contains("\"min") && !f_raw.contains("_min"));
 }
