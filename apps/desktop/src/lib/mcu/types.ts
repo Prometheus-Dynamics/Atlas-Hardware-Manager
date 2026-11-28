@@ -735,6 +735,33 @@ export type EspUiFleetControlResult = {
   results: Record<string, EspDeviceControlResult>;
 };
 
+export type EspCameraCalibrationPayload = {
+  width: number;
+  height: number;
+  fx: number;
+  fy: number;
+  cx: number;
+  cy: number;
+};
+
+export type EspDeviceCalibrationResult = {
+  url: string;
+  ok: boolean;
+  rtt_ms: number;
+  camera_id?: string;
+  status?: number;
+  error?: string;
+};
+
+export type EspUiFleetCalibrationResult = {
+  ok: boolean;
+  calibration: EspCameraCalibrationPayload;
+  total: number;
+  succeeded: number;
+  failed: number;
+  results: Record<string, EspDeviceCalibrationResult>;
+};
+
 export type EspTopic = {
   devices: Record<string, EspDeviceView>;
   fleet: EspFleetStatus | null;

@@ -41,6 +41,7 @@
     type EspDirectUiTargetResult,
     type EspDiscoveredUiEndpoint,
     type EspTopic,
+    type EspUiFleetCalibrationResult,
     type EspUiFleetControlResult,
     type EspUiFleetReportResult,
     type EspUiFleetSnapshotResult,
@@ -110,6 +111,15 @@
   let ctrlTagSizeMm = $state("");
   let ctrlEnabled = $state<"" | "true" | "false">("");
   let ctrlResult = $state<EspUiFleetControlResult | null>(null);
+
+  let calibOpen = $state(false);
+  let calibWidth = $state("640");
+  let calibHeight = $state("480");
+  let calibFx = $state("550.0");
+  let calibFy = $state("550.0");
+  let calibCx = $state("320.0");
+  let calibCy = $state("240.0");
+  let calibResult = $state<EspUiFleetCalibrationResult | null>(null);
 
   const espState = $derived(topic<EspTopic>("esp"));
   const invUsbSerial = $derived(inventory().devices.filter(isUsbSerialMcu));
@@ -886,6 +896,42 @@
       feedback = {
         tone: res.ok ? "ok" : "warn",
         text: `Control applied: ${res.succeeded}/${res.total} board(s) updated${res.failed > 0 ? ` (${res.failed} failed)` : ""}`,
+      };
+    }
+  }
+
+  const parsedCalibration = $derived.by(() => {
+    const width = Number.parseInt(calibWidth.trim(), 10);
+    const height = Number.parseInt(calibHeight.trim(), 10);
+    const fx = Number.parseFloat(calibFx.trim());
+    const fy = Number.parseFloat(calibFy.trim());
+    const cx = Number.parseFloat(calibCx.trim());
+    const cy = Number.parseFloat(calibCy.trim());
+    const dimOk = (v: number) => Number.isInteger(v) && v >= 16 && v <= 16384;
+    const fltOk = (v: number) => Number.isFinite(v) && v > 0 && v <= 16384;
+    if (!dimOk(width) || !dimOk(height) || !fltOk(fx) || !fltOk(fy) || !fltOk(cx) || !fltOk(cy)) {
+      return null;
+    }
+    return { width, height, fx, fy, cx, cy };
+  });
+
+  async function pushFleetCalibration() {
+    const cal = parsedCalibration;
+    if (!cal) return;
+    const args: Record<string, unknown> = { ...cal, timeout_ms: 500 };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_fleet_calibration",
+      args,
+      "Pushed live camera calibration",
+    )) as EspUiFleetCalibrationResult | undefined;
+    if (res) {
+      calibResult = res;
+      feedback = {
+        tone: res.ok ? "ok" : "warn",
+        text: `Calibration pushed: ${res.succeeded}/${res.total} board(s) updated${res.failed > 0 ? ` (${res.failed} failed)` : ""}`,
       };
     }
   }
@@ -2019,12 +2065,99 @@
             >
               Apply Control
             </button>
+            <button
+              class="btn sm"
+              onclick={() => {
+                calibOpen = !calibOpen;
+              }}
+              aria-expanded={calibOpen}
+              title="Toggle live pinhole camera intrinsics push (PUT /v1/cameras/:id/calibration)"
+              data-esp-calib-toggle
+            >
+              Calibration (fx/fy/cx/cy) {calibOpen ? "▴" : "▾"}
+            </button>
             {#if ctrlResult}
               <span class="chip {ctrlResult.ok ? 'ok' : 'warn'} mono" data-esp-ctrl-status>
                 {ctrlResult.succeeded}/{ctrlResult.total} applied
               </span>
             {/if}
           </div>
+
+          {#if calibOpen}
+            <div
+              style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"
+              data-esp-fleet-calib-bar
+            >
+              <span class="kicker">Intrinsics</span>
+              <input
+                class="inp"
+                style="width:68px"
+                type="text"
+                bind:value={calibWidth}
+                placeholder="W"
+                title="Calibration image width in pixels (16..=16384)"
+                data-esp-calib-width
+              />
+              <input
+                class="inp"
+                style="width:68px"
+                type="text"
+                bind:value={calibHeight}
+                placeholder="H"
+                title="Calibration image height in pixels (16..=16384)"
+                data-esp-calib-height
+              />
+              <input
+                class="inp"
+                style="width:78px"
+                type="text"
+                bind:value={calibFx}
+                placeholder="fx"
+                title="Focal length X in pixels (> 0)"
+                data-esp-calib-fx
+              />
+              <input
+                class="inp"
+                style="width:78px"
+                type="text"
+                bind:value={calibFy}
+                placeholder="fy"
+                title="Focal length Y in pixels (> 0)"
+                data-esp-calib-fy
+              />
+              <input
+                class="inp"
+                style="width:78px"
+                type="text"
+                bind:value={calibCx}
+                placeholder="cx"
+                title="Principal point X in pixels (> 0)"
+                data-esp-calib-cx
+              />
+              <input
+                class="inp"
+                style="width:78px"
+                type="text"
+                bind:value={calibCy}
+                placeholder="cy"
+                title="Principal point Y in pixels (> 0)"
+                data-esp-calib-cy
+              />
+              <button
+                class="btn sm pri"
+                disabled={busy || !parsedCalibration}
+                onclick={pushFleetCalibration}
+                data-esp-calib-push
+              >
+                Push Calibration
+              </button>
+              {#if calibResult}
+                <span class="chip {calibResult.ok ? 'ok' : 'warn'} mono" data-esp-calib-status>
+                  {calibResult.succeeded}/{calibResult.total} calibrated
+                </span>
+              {/if}
+            </div>
+          {/if}
         {/if}
 
         {#if fleetReportResult}
