@@ -32,6 +32,7 @@ pub mod tunnel;
 pub mod ui_alerts;
 pub mod ui_calib_session;
 pub mod ui_diff;
+pub mod ui_frame_pacer;
 pub mod ui_net;
 pub mod ui_power_rails;
 pub mod ui_soak;
@@ -147,6 +148,12 @@ pub use ui_diff::{
     UiBenchDiffConfig, UiBenchDiffReport, UiBenchDiffRow, UiIntDelta, UiMetricDelta,
     compare_ui_doctor_paths, compare_ui_doctor_reports, render_ui_bench_diff_table,
 };
+pub use ui_frame_pacer::{
+    DEFAULT_NOMINAL_FRAME_PERIOD_US, DEFAULT_UI_FRAME_PACER_TIMEOUT_MS, UI_FRAME_PACER_FORMAT,
+    UI_FRAME_PACER_VERSION, UiFramePacerBoardSummary, UiFramePacerReport, UiFramePacerSource,
+    UiFramePacingVerdict, fetch_fleet_ui_frame_pacer, fetch_ui_frame_pacer,
+    render_ui_frame_pacer_table,
+};
 pub use ui_net::{
     ALERT_GATE_FILE, CALIB_SESSION_GATE_FILE, CLOCK_SYNC_GATE_FILE, CameraCalibrationPayload,
     CameraSettingsPatch, CandidateTarget, CornerJitterStats, DEFAULT_BENCH_INTERVAL_MS,
@@ -163,28 +170,29 @@ pub use ui_net::{
     DeviceCalibrationRead, DeviceCalibrationResult, DeviceControlResult, DeviceMetricsSnapshot,
     DeviceSnapshotBundle, DeviceUiSmokeResult, DeviceWatchTick, DiscoveredUiEndpoint,
     FLEET_PEERS_GATE_FILE, FLEET_UI_REPORT_FORMAT, FLEET_UI_REPORT_VERSION, FRAME_BUDGET_GATE_FILE,
-    FleetReport, FleetReportBoard, LINK_HEALTH_GATE_FILE, LinkTransportKind, LocalNetInterface,
-    MAX_BENCH_INTERVAL_MS, MAX_BENCH_SAMPLES, MAX_CALIBRATION_DIM, MAX_DISCOVER_CANDIDATES,
-    MAX_RECORD_FRAMES, MAX_RECORD_INTERVAL_MS, MAX_SMOKE_INDEX_BYTES, MAX_SNAPSHOT_JPEG_BYTES,
-    MIN_CALIBRATION_DIM, NVRAM_HEALTH_GATE_FILE, NetInterfaceSource, OPTICS_GATE_FILE,
-    OTA_ROLLOUT_GATE_FILE, OppSideSkewStats, POWER_RAILS_GATE_FILE, PipelinePatch,
-    QUAD_STABILITY_GATE_FILE, RecordCaptureConfig, RecordedSequenceBundle, RecordedSequenceSummary,
-    STAGE_PROFILER_GATE_FILE, SystemNetInterfaceSource, THERMAL_POWER_GATE_FILE,
-    UI_GATES_EXPORT_FORMAT, UI_GATES_EXPORT_VERSION, UiDoctorCheck, UiDoctorOptions,
-    UiDoctorReport, UiDoctorTelemetry, UiGateAlertDoc, UiGateAlertEntry, UiGateAlertTarget,
-    UiGateCalibSessionDoc, UiGateCalibSessionTarget, UiGateClockSyncDoc, UiGateClockSyncTarget,
-    UiGateFleetPeerEntry, UiGateFleetPeersDoc, UiGateFleetPeersTarget, UiGateFleetRttUs,
-    UiGateFrameBudgetDoc, UiGateFrameBudgetTarget, UiGateJitterMpx, UiGateJitterPx,
-    UiGateLinkHealthDoc, UiGateLinkHealthTarget, UiGateNvramHealthDoc, UiGateNvramHealthTarget,
-    UiGateOpticsAe, UiGateOpticsAwb, UiGateOpticsDoc, UiGateOpticsFocus, UiGateOpticsSharpness,
-    UiGateOpticsTarget, UiGateOtaRolloutDoc, UiGateOtaRolloutTarget, UiGatePowerMw,
-    UiGatePowerRailEntry, UiGatePowerRailsDoc, UiGatePowerRailsTarget, UiGateQuadStabilityDoc,
-    UiGateQuadStabilityTarget, UiGateRttUs, UiGateSkewPct, UiGateSkewPctX100,
-    UiGateStageProfilerDoc, UiGateStageProfilerTarget, UiGateTempCx10, UiGateThermalPowerDoc,
-    UiGateThermalPowerTarget, UiGateWatchdogDoc, UiGateWatchdogGapMs, UiGateWatchdogTarget,
-    UiGateWatchdogTask, UiGatesExportConfig, UiGatesExportSummary, UiNetDiscoverConfig,
-    UiNetDiscoverReport, WATCHDOG_GATE_FILE, analyze_recorded_sequence, apply_device_control,
-    build_fleet_report, candidates_from_interfaces, discover_ui_net_endpoints, encode_base64,
+    FRAME_PACER_GATE_FILE, FleetReport, FleetReportBoard, LINK_HEALTH_GATE_FILE, LinkTransportKind,
+    LocalNetInterface, MAX_BENCH_INTERVAL_MS, MAX_BENCH_SAMPLES, MAX_CALIBRATION_DIM,
+    MAX_DISCOVER_CANDIDATES, MAX_RECORD_FRAMES, MAX_RECORD_INTERVAL_MS, MAX_SMOKE_INDEX_BYTES,
+    MAX_SNAPSHOT_JPEG_BYTES, MIN_CALIBRATION_DIM, NVRAM_HEALTH_GATE_FILE, NetInterfaceSource,
+    OPTICS_GATE_FILE, OTA_ROLLOUT_GATE_FILE, OppSideSkewStats, POWER_RAILS_GATE_FILE,
+    PipelinePatch, QUAD_STABILITY_GATE_FILE, RecordCaptureConfig, RecordedSequenceBundle,
+    RecordedSequenceSummary, STAGE_PROFILER_GATE_FILE, SystemNetInterfaceSource,
+    THERMAL_POWER_GATE_FILE, UI_GATES_EXPORT_FORMAT, UI_GATES_EXPORT_VERSION, UiDoctorCheck,
+    UiDoctorOptions, UiDoctorReport, UiDoctorTelemetry, UiGateAlertDoc, UiGateAlertEntry,
+    UiGateAlertTarget, UiGateCalibSessionDoc, UiGateCalibSessionTarget, UiGateClockSyncDoc,
+    UiGateClockSyncTarget, UiGateFleetPeerEntry, UiGateFleetPeersDoc, UiGateFleetPeersTarget,
+    UiGateFleetRttUs, UiGateFrameBudgetDoc, UiGateFrameBudgetTarget, UiGateFramePacerDoc,
+    UiGateFramePacerTarget, UiGateJitterMpx, UiGateJitterPx, UiGateLinkHealthDoc,
+    UiGateLinkHealthTarget, UiGateNvramHealthDoc, UiGateNvramHealthTarget, UiGateOpticsAe,
+    UiGateOpticsAwb, UiGateOpticsDoc, UiGateOpticsFocus, UiGateOpticsSharpness, UiGateOpticsTarget,
+    UiGateOtaRolloutDoc, UiGateOtaRolloutTarget, UiGatePowerMw, UiGatePowerRailEntry,
+    UiGatePowerRailsDoc, UiGatePowerRailsTarget, UiGateQuadStabilityDoc, UiGateQuadStabilityTarget,
+    UiGateRttUs, UiGateSkewPct, UiGateSkewPctX100, UiGateStageProfilerDoc,
+    UiGateStageProfilerTarget, UiGateTempCx10, UiGateThermalPowerDoc, UiGateThermalPowerTarget,
+    UiGateWatchdogDoc, UiGateWatchdogGapMs, UiGateWatchdogTarget, UiGateWatchdogTask,
+    UiGatesExportConfig, UiGatesExportSummary, UiNetDiscoverConfig, UiNetDiscoverReport,
+    WATCHDOG_GATE_FILE, analyze_recorded_sequence, apply_device_control, build_fleet_report,
+    candidates_from_interfaces, discover_ui_net_endpoints, encode_base64,
     encode_dmca_calibration_blob, expand_local_cidr, export_ui_gates, fetch_device_calibration,
     fetch_device_metrics, fetch_device_snapshot, format_watch_tick_line,
     parse_dmca_calibration_blob, parse_proc_net_route, patch_device_camera_settings,

@@ -4730,6 +4730,9 @@ pub const FLEET_PEERS_GATE_FILE: &str = "fleet-peers.json";
 /// Filename written for Gaia `mcu-stage-profiler-gate` input inside `--out-dir`.
 pub const STAGE_PROFILER_GATE_FILE: &str = "stage-profiler.json";
 
+/// Filename written for Gaia `mcu-frame-pacer-gate` input inside `--out-dir`.
+pub const FRAME_PACER_GATE_FILE: &str = "frame-pacer.json";
+
 /// Physical or logical MCU link transport matching Gaia's `mcu_link_health_gate`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -5232,6 +5235,33 @@ pub struct UiGateStageProfilerDoc {
     pub targets: Vec<UiGateStageProfilerTarget>,
 }
 
+/// One target row in Gaia-ready `frame-pacer.json` (`mcu-frame-pacer-gate` v1, aligned with
+/// Daedalus `McuFramePacerDiscipline`, strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateFramePacerTarget {
+    pub label: String,
+    pub nominal_period_us: u64,
+    pub frames: u64,
+    pub on_time_frames: u64,
+    pub jitter_frames: u64,
+    pub single_slip_frames: u64,
+    pub double_slip_frames: u64,
+    pub severe_slip_frames: u64,
+    pub vsync_timeout_count: u64,
+    pub underrun_count: u64,
+    pub on_time_permille: u64,
+    pub pacing_verdict: crate::ui_frame_pacer::UiFramePacingVerdict,
+    pub frame_period_us: crate::ui_stage_profiler::UiStageWindowUs,
+    pub capture_wait_us: crate::ui_stage_profiler::UiStageWindowUs,
+    pub display_vsync_us: crate::ui_stage_profiler::UiStageWindowUs,
+}
+
+/// Deterministic Gaia-ready `frame-pacer.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateFramePacerDoc {
+    pub targets: Vec<UiGateFramePacerTarget>,
+}
+
 /// Configuration for [`export_ui_gates`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiGatesExportConfig {
@@ -5259,6 +5289,7 @@ pub struct UiGatesExportSummary {
     pub power_rails_path: String,
     pub fleet_peers_path: String,
     pub stage_profiler_path: String,
+    pub frame_pacer_path: String,
     pub exported_files: Vec<String>,
     pub transport: LinkTransportKind,
     pub total: usize,
@@ -5278,6 +5309,7 @@ pub struct UiGatesExportSummary {
     pub power_rails: UiGatePowerRailsDoc,
     pub fleet_peers: UiGateFleetPeersDoc,
     pub stage_profiler: UiGateStageProfilerDoc,
+    pub frame_pacer: UiGateFramePacerDoc,
     pub boards: Vec<UiDoctorReport>,
 }
 
@@ -6853,7 +6885,8 @@ fn build_fleet_peers_gate_doc(
 /// Gaia-ready `link-health.json`, `quad-stability.json`, `frame-budget.json`, `optics.json`,
 /// `clock-sync.json`, `ota-rollout.json`, `watchdog.json`, `thermal-power.json`,
 /// `nvram-health.json`, `alert-gate.json`, `calib-session.json`, `power-rails.json`,
-/// `fleet-peers.json`, and `stage-profiler.json` into `out_dir`, strictly omitting any `min` keys.
+/// `fleet-peers.json`, `stage-profiler.json`, and `frame-pacer.json` into `out_dir`, strictly
+/// omitting any `min` keys.
 pub fn export_ui_gates(
     targets: &[(String, String)],
     out_dir: &Path,
@@ -6891,6 +6924,7 @@ pub fn export_ui_gates(
         calib_session: crate::ui_calib_session::UiCalibSessionReport,
         power_rails: crate::ui_power_rails::UiPowerRailsBoardSummary,
         stage_profiler: crate::ui_stage_profiler::UiStageProfilerBoardSummary,
+        frame_pacer: crate::ui_frame_pacer::UiFramePacerBoardSummary,
     }
 
     let audited: Result<Vec<AuditedGateBoard>, EspError> = std::thread::scope(|s| {
@@ -6924,6 +6958,11 @@ pub fn export_ui_gates(
                         &u,
                         doctor_opts.timeout_ms,
                     )?;
+                    let frame_pacer = crate::ui_frame_pacer::fetch_ui_frame_pacer(
+                        Some(lbl.as_str()),
+                        &u,
+                        doctor_opts.timeout_ms,
+                    )?;
                     let mut rtts = measure_link_rtt_samples_us(&u, doctor_opts.timeout_ms, 5);
                     let hdr_us = quantize_nonneg_u64(report.smoke.browser_hdr_rtt_ms, 1000.0);
                     if hdr_us > 0 {
@@ -6938,6 +6977,7 @@ pub fn export_ui_gates(
                         calib_session,
                         power_rails,
                         stage_profiler,
+                        frame_pacer,
                     })
                 })
             })
@@ -6968,6 +7008,7 @@ pub fn export_ui_gates(
     let mut calib_session_targets = Vec::with_capacity(audited.len());
     let mut power_rails_targets = Vec::with_capacity(audited.len());
     let mut stage_profiler_targets = Vec::with_capacity(audited.len());
+    let mut frame_pacer_targets = Vec::with_capacity(audited.len());
     let mut boards = Vec::with_capacity(audited.len());
 
     for AuditedGateBoard {
@@ -6979,6 +7020,7 @@ pub fn export_ui_gates(
         calib_session,
         power_rails,
         stage_profiler,
+        frame_pacer,
     } in audited
     {
         let browser_hdr_rtt_us =
@@ -7108,12 +7150,29 @@ pub fn export_ui_gates(
         ));
         power_rails_targets.push(build_power_rails_gate_target(label.clone(), &power_rails));
         stage_profiler_targets.push(UiGateStageProfilerTarget {
-            label,
+            label: label.clone(),
             total: stage_profiler.total,
             spike_threshold_us: stage_profiler.spike_threshold_us,
             spike_count: stage_profiler.spike_count,
             stages: stage_profiler.stages,
             worst_frame: stage_profiler.worst_frame,
+        });
+        frame_pacer_targets.push(UiGateFramePacerTarget {
+            label,
+            nominal_period_us: frame_pacer.nominal_period_us,
+            frames: frame_pacer.frames,
+            on_time_frames: frame_pacer.on_time_frames,
+            jitter_frames: frame_pacer.jitter_frames,
+            single_slip_frames: frame_pacer.single_slip_frames,
+            double_slip_frames: frame_pacer.double_slip_frames,
+            severe_slip_frames: frame_pacer.severe_slip_frames,
+            vsync_timeout_count: frame_pacer.vsync_timeout_count,
+            underrun_count: frame_pacer.underrun_count,
+            on_time_permille: frame_pacer.on_time_permille,
+            pacing_verdict: frame_pacer.pacing_verdict,
+            frame_period_us: frame_pacer.frame_period_us,
+            capture_wait_us: frame_pacer.capture_wait_us,
+            display_vsync_us: frame_pacer.display_vsync_us,
         });
         boards.push(report);
     }
@@ -7163,6 +7222,9 @@ pub fn export_ui_gates(
     let stage_profiler = UiGateStageProfilerDoc {
         targets: stage_profiler_targets,
     };
+    let frame_pacer = UiGateFramePacerDoc {
+        targets: frame_pacer_targets,
+    };
 
     std::fs::create_dir_all(out_dir)
         .map_err(|err| EspError::Io(format!("creating {}: {err}", out_dir.display())))?;
@@ -7210,6 +7272,8 @@ pub fn export_ui_gates(
         .map_err(|err| EspError::Io(format!("serializing {FLEET_PEERS_GATE_FILE}: {err}")))?;
     let stage_profiler_json = serde_json::to_string_pretty(&stage_profiler)
         .map_err(|err| EspError::Io(format!("serializing {STAGE_PROFILER_GATE_FILE}: {err}")))?;
+    let frame_pacer_json = serde_json::to_string_pretty(&frame_pacer)
+        .map_err(|err| EspError::Io(format!("serializing {FRAME_PACER_GATE_FILE}: {err}")))?;
 
     let link_path = write_safe(LINK_HEALTH_GATE_FILE, &format!("{link_json}\n"))?;
     let quad_path = write_safe(QUAD_STABILITY_GATE_FILE, &format!("{quad_json}\n"))?;
@@ -7229,6 +7293,7 @@ pub fn export_ui_gates(
         STAGE_PROFILER_GATE_FILE,
         &format!("{stage_profiler_json}\n"),
     )?;
+    let frame_pacer_path = write_safe(FRAME_PACER_GATE_FILE, &format!("{frame_pacer_json}\n"))?;
 
     let total = boards.len();
     let passed = boards.iter().filter(|b| b.passed).count();
@@ -7252,6 +7317,7 @@ pub fn export_ui_gates(
         power_rails_path: power_rails_path.display().to_string(),
         fleet_peers_path: fleet_peers_path.display().to_string(),
         stage_profiler_path: stage_profiler_path.display().to_string(),
+        frame_pacer_path: frame_pacer_path.display().to_string(),
         exported_files: vec![
             LINK_HEALTH_GATE_FILE.into(),
             QUAD_STABILITY_GATE_FILE.into(),
@@ -7267,6 +7333,7 @@ pub fn export_ui_gates(
             POWER_RAILS_GATE_FILE.into(),
             FLEET_PEERS_GATE_FILE.into(),
             STAGE_PROFILER_GATE_FILE.into(),
+            FRAME_PACER_GATE_FILE.into(),
         ],
         transport: cfg.transport,
         total,
@@ -7286,6 +7353,7 @@ pub fn export_ui_gates(
         power_rails,
         fleet_peers,
         stage_profiler,
+        frame_pacer,
         boards,
     })
 }
@@ -9238,8 +9306,8 @@ mod tests {
         assert!(q0["opp_side_skew_pct"]["max"].is_number());
         assert!(q0["opp_side_skew_pct_x100"]["max_pct_x100"].is_u64());
 
-        // Verify all 14 Gaia gate files (strictly zero min).
-        assert_eq!(summary.exported_files.len(), 14);
+        // Verify all 15 Gaia gate files (strictly zero min).
+        assert_eq!(summary.exported_files.len(), 15);
         let budget_txt = std::fs::read_to_string(out_dir.join(FRAME_BUDGET_GATE_FILE)).unwrap();
         let optics_txt = std::fs::read_to_string(out_dir.join(OPTICS_GATE_FILE)).unwrap();
         let clock_txt = std::fs::read_to_string(out_dir.join(CLOCK_SYNC_GATE_FILE)).unwrap();
@@ -9253,6 +9321,7 @@ mod tests {
         let fleet_peers_txt = std::fs::read_to_string(out_dir.join(FLEET_PEERS_GATE_FILE)).unwrap();
         let stage_profiler_txt =
             std::fs::read_to_string(out_dir.join(STAGE_PROFILER_GATE_FILE)).unwrap();
+        let frame_pacer_txt = std::fs::read_to_string(out_dir.join(FRAME_PACER_GATE_FILE)).unwrap();
         assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
         assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
         assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -9265,6 +9334,7 @@ mod tests {
         assert!(!power_txt.contains("\"min") && !power_txt.contains("_min"));
         assert!(!fleet_peers_txt.contains("\"min") && !fleet_peers_txt.contains("_min"));
         assert!(!stage_profiler_txt.contains("\"min") && !stage_profiler_txt.contains("_min"));
+        assert!(!frame_pacer_txt.contains("\"min") && !frame_pacer_txt.contains("_min"));
 
         let budget_doc: Value = serde_json::from_str(&budget_txt).unwrap();
         let b0 = &budget_doc["targets"][0];
@@ -9519,5 +9589,27 @@ mod tests {
         assert_eq!(wf["dominant_stage"], "det");
         assert!(wf["dominant_share_permille"].as_u64().unwrap() <= 1000);
         assert_eq!(wf["unaccounted_us"], 0);
+
+        let frame_pacer_doc: Value = serde_json::from_str(&frame_pacer_txt).unwrap();
+        let p0 = &frame_pacer_doc["targets"][0];
+        assert_eq!(p0["label"], "mcu0");
+        assert!(p0["nominal_period_us"].as_u64().unwrap() >= 1);
+        assert_eq!(p0["on_time_permille"], 1000);
+        assert_eq!(p0["pacing_verdict"], "locked");
+        assert_eq!(p0["severe_slip_frames"], 0);
+        assert_eq!(p0["vsync_timeout_count"], 0);
+        assert_eq!(p0["underrun_count"], 0);
+        assert!(
+            p0["frame_period_us"]["p50_us"].as_u64().unwrap()
+                <= p0["frame_period_us"]["max_us"].as_u64().unwrap()
+        );
+        assert!(
+            p0["capture_wait_us"]["p50_us"].as_u64().unwrap()
+                <= p0["capture_wait_us"]["max_us"].as_u64().unwrap()
+        );
+        assert!(
+            p0["display_vsync_us"]["p50_us"].as_u64().unwrap()
+                <= p0["display_vsync_us"]["max_us"].as_u64().unwrap()
+        );
     }
 }
