@@ -4223,3 +4223,150 @@ async fn esp_ui_record_audits_concurrent_boards_exports_bundle_and_fails_on_drif
     let summary_txt = std::fs::read_to_string(out_ok.join("summary.json")).unwrap();
     assert!(!summary_txt.contains("\"min") && !summary_txt.contains("det_min_us"));
 }
+
+#[tokio::test]
+async fn esp_release_verify_checks_merkle_bundle_and_fails_on_tamper() {
+    use atlas_espressif::build_release_merkle_seal;
+
+    let env = Env::new(None);
+    let dir = tempfile::tempdir().unwrap();
+    let bundle_dir = dir.path().join("release-bundle");
+    std::fs::create_dir_all(bundle_dir.join("boards")).unwrap();
+
+    // 1. Missing --seal fails closed.
+    let mut missing_out = Vec::new();
+    assert_eq!(
+        execute(
+            &["esp".into(), "release-verify".into(), "--json".into()],
+            &env,
+            &mut missing_out,
+        )
+        .await,
+        1
+    );
+
+    // 2. Write a 3-leaf offline factory release bundle (odd leaf count, zero board names, zero min).
+    let leaf_a_bytes = br#"{"format":"gaia.flash-manifest","version":1}"#;
+    let leaf_b_bytes = [0xE9u8, 0x02, 0x00, 0x20, 0xAB, 0xCD, 0xEF, 0x01];
+    let leaf_c_bytes =
+        br#"{"vision":{"fps":36.0,"det_p50_us":9100,"det_p99_us":13900,"det_max_us":15200}}"#;
+    let leaf_a = bundle_dir.join("flash-manifest.json");
+    let leaf_b = bundle_dir.join("boards/mcu-a.bin");
+    let leaf_c = bundle_dir.join("telemetry-summary.json");
+    std::fs::write(&leaf_a, leaf_a_bytes).unwrap();
+    std::fs::write(&leaf_b, leaf_b_bytes).unwrap();
+    std::fs::write(&leaf_c, leaf_c_bytes).unwrap();
+
+    let seal = build_release_merkle_seal(
+        "2026.1.0-factory",
+        "2e3e9e6a",
+        &[
+            ("flash-manifest.json", leaf_a_bytes.as_slice()),
+            ("boards/mcu-a.bin", leaf_b_bytes.as_slice()),
+            ("telemetry-summary.json", leaf_c_bytes.as_slice()),
+        ],
+    )
+    .unwrap();
+    let seal_path = bundle_dir.join("release-merkle-seal.json");
+    std::fs::write(&seal_path, serde_json::to_string_pretty(&seal).unwrap()).unwrap();
+
+    // 3. Valid PASS in human table mode (defaults bundle_dir to seal parent).
+    let mut tbl_out = Vec::new();
+    let rc_tbl = execute(
+        &[
+            "esp".into(),
+            "release-verify".into(),
+            "--seal".into(),
+            seal_path.display().to_string(),
+            "--expected-root".into(),
+            seal.merkle_root_sha256.clone(),
+        ],
+        &env,
+        &mut tbl_out,
+    )
+    .await;
+    assert_eq!(rc_tbl, 0, "{}", String::from_utf8_lossy(&tbl_out));
+    let table = String::from_utf8(tbl_out).unwrap();
+    assert!(table.contains("release-verify: PASS"));
+    assert!(table.contains(&seal.merkle_root_sha256));
+    assert!(table.contains("| Idx | Artifact | Bytes | SHA-256 | Proof | Status |"));
+    assert!(table.contains("boards/mcu-a.bin"));
+    assert!(table.contains("flash-manifest.json"));
+    assert!(table.contains("telemetry-summary.json"));
+    assert!(!table.contains("| MIN |"));
+
+    // 4. Valid PASS in JSON mode with explicit --bundle-dir.
+    let mut json_out = Vec::new();
+    let rc_json = execute(
+        &[
+            "esp".into(),
+            "release-verify".into(),
+            "--seal".into(),
+            seal_path.display().to_string(),
+            "--bundle-dir".into(),
+            bundle_dir.display().to_string(),
+            "--expected-root".into(),
+            seal.merkle_root_sha256.clone(),
+            "--json".into(),
+        ],
+        &env,
+        &mut json_out,
+    )
+    .await;
+    assert_eq!(rc_json, 0, "{}", String::from_utf8_lossy(&json_out));
+    let raw_json = String::from_utf8(json_out).unwrap();
+    assert!(!raw_json.contains("\"min") && !raw_json.contains("det_min_us"));
+    let doc: Value = serde_json::from_str(&raw_json).unwrap();
+    assert_eq!(doc["ok"], true);
+    assert_eq!(doc["action"], "release-verify");
+    assert_eq!(doc["verification"]["verified"], true);
+    assert_eq!(doc["verification"]["all_proofs_verified"], true);
+    assert_eq!(doc["verification"]["leaf_count"], 3);
+    assert_eq!(
+        doc["verification"]["merkle_root_sha256"],
+        seal.merkle_root_sha256
+    );
+
+    // 5. Wrong --expected-root fails closed (exit 1).
+    let wrong_root = "f".repeat(64);
+    let mut bad_root_out = Vec::new();
+    let rc_bad_root = execute(
+        &[
+            "esp".into(),
+            "release-verify".into(),
+            "--seal".into(),
+            seal_path.display().to_string(),
+            "--expected-root".into(),
+            wrong_root,
+            "--json".into(),
+        ],
+        &env,
+        &mut bad_root_out,
+    )
+    .await;
+    assert_eq!(rc_bad_root, 1);
+    let bad_root_doc: Value = serde_json::from_slice(&bad_root_out).unwrap();
+    assert_eq!(bad_root_doc["ok"], false);
+
+    // 6. 1-bit flip in firmware artifact fails closed (exit 1).
+    let mut flipped = std::fs::read(&leaf_b).unwrap();
+    flipped[3] ^= 0x01;
+    std::fs::write(&leaf_b, &flipped).unwrap();
+
+    let mut tamper_out = Vec::new();
+    let rc_tamper = execute(
+        &[
+            "esp".into(),
+            "release-verify".into(),
+            "--seal".into(),
+            seal_path.display().to_string(),
+            "--json".into(),
+        ],
+        &env,
+        &mut tamper_out,
+    )
+    .await;
+    assert_eq!(rc_tamper, 1);
+    let tamper_doc: Value = serde_json::from_slice(&tamper_out).unwrap();
+    assert_eq!(tamper_doc["ok"], false);
+}

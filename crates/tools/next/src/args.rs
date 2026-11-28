@@ -526,10 +526,11 @@ fn parse_esp(args: &[String]) -> Parsed {
         Some("ui-smoke") => EspVerb::UiSmoke,
         Some("ui-watch") => EspVerb::UiWatch,
         Some("ui-record") => EspVerb::UiRecord,
+        Some("release-verify") => EspVerb::ReleaseVerify,
         Some("recover") => EspVerb::Recover,
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench, ui-snapshot, ui-smoke, ui-watch, ui-record or recover"
+                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench, ui-snapshot, ui-smoke, ui-watch, ui-record, release-verify or recover"
             ));
         }
     };
@@ -606,6 +607,8 @@ fn parse_esp(args: &[String]) -> Parsed {
         max_skew_pct: None,
         max_jitter_px: None,
         max_pose_flips: None,
+        seal_file: None,
+        expected_root: None,
         fail_on_pattern: Vec::new(),
         include_report: false,
         include_gaia: false,
@@ -646,9 +649,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::ProofExtract
                         | EspVerb::ProofSummaryMd
                         | EspVerb::Diagnostics
+                        | EspVerb::ReleaseVerify
                 ) {
                     return Parsed::Usage(
-                        "--allow-usb is not used with esp soak-gate, bench-table, diagnostics or proof-*"
+                        "--allow-usb is not used with esp soak-gate, bench-table, diagnostics, release-verify or proof-*"
                             .into(),
                     );
                 }
@@ -732,9 +736,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::ProofExtract
                         | EspVerb::ProofSummaryMd
                         | EspVerb::Diagnostics
+                        | EspVerb::ReleaseVerify
                 ) {
                     return Parsed::Usage(
-                        "--port is not used with ls, verify, soak-gate, bench-table, bindings-init, diagnostics, proof-*, or fleet-* subcommands"
+                        "--port is not used with ls, verify, soak-gate, bench-table, bindings-init, diagnostics, release-verify, proof-*, or fleet-* subcommands"
                             .into(),
                     );
                 }
@@ -764,9 +769,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::ProofExtract
                         | EspVerb::ProofSummaryMd
                         | EspVerb::Diagnostics
+                        | EspVerb::ReleaseVerify
                 ) {
                     return Parsed::Usage(
-                        "--serial is not used with esp ls, verify, fleet-flash, fleet-health, soak-gate, bench-table, bindings-init, diagnostics or proof-*"
+                        "--serial is not used with esp ls, verify, fleet-flash, fleet-health, soak-gate, bench-table, bindings-init, diagnostics, release-verify or proof-*"
                             .into(),
                     );
                 }
@@ -1071,15 +1077,44 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::ProofExportGaia
                         | EspVerb::ProofReport
                         | EspVerb::ProofArchive
+                        | EspVerb::ReleaseVerify
                 ) {
                     return Parsed::Usage(
-                        "--bundle-dir is only for esp proof-verify, proof-export-gaia, proof-report and proof-archive"
+                        "--bundle-dir is only for esp proof-verify, proof-export-gaia, proof-report, proof-archive and release-verify"
                             .into(),
                     );
                 }
                 match rest.next() {
                     Some(p) => parsed.bundle_dir = Some(PathBuf::from(p)),
                     None => return Parsed::Usage("--bundle-dir needs a directory path".into()),
+                }
+            }
+            "--seal" => {
+                if verb != EspVerb::ReleaseVerify {
+                    return Parsed::Usage("--seal is only for esp release-verify".into());
+                }
+                match rest.next() {
+                    Some(p) if !p.trim().is_empty() => parsed.seal_file = Some(PathBuf::from(p)),
+                    _ => {
+                        return Parsed::Usage(
+                            "--seal needs a release-merkle-seal.json path".into(),
+                        );
+                    }
+                }
+            }
+            "--expected-root" => {
+                if verb != EspVerb::ReleaseVerify {
+                    return Parsed::Usage("--expected-root is only for esp release-verify".into());
+                }
+                match rest.next() {
+                    Some(root) if !root.trim().is_empty() => {
+                        parsed.expected_root = Some(root.clone());
+                    }
+                    _ => {
+                        return Parsed::Usage(
+                            "--expected-root needs a 64-char hex SHA-256 Merkle root".into(),
+                        );
+                    }
                 }
             }
             "--include-report" => {

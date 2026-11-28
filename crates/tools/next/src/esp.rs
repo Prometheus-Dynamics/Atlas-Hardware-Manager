@@ -20,24 +20,25 @@ use atlas_espressif::{
     DeviceBenchConfig, DiagnosticsConfig, DiagnosticsSeverity, EspError, EspflashRunner,
     FlashOptions, FleetMatchStatus, FleetReportBoard, PROOF_REPORT_HTML_FILE, PipelinePatch,
     PortSelector, PortSource, ProofArchiveConfig, ProofBundleConfig, ProofDiffConfig,
-    ProofDiffFormat, RecordCaptureConfig, ResetAfter, ResetBefore, SerialImageBinding,
-    SerialPortInfo, SoakGateConfig, SubprocessRunner, SysfsPortSource, SystemNetInterfaceSource,
-    TunnelConfig, TunnelTransport, UiNetDiscoverConfig, UsbFilter, WatchConfig,
-    analyze_capture_diagnostics, apply_device_control, archive_proof_bundle, build_bench_table,
-    build_fleet_report, build_proof_bundle, capture_serial, check_fleet_health,
-    default_fail_patterns, diff_proof_bundles, discover_ports, discover_ui_net_endpoints,
-    evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof, extract_proof_archive,
-    fetch_device_calibration, fetch_device_metrics, fetch_device_snapshot, flash_bin,
-    fleet_capture, format_watch_tick_line, init_bindings_template, list_proof_bundles,
+    ProofDiffFormat, RELEASE_SEAL_VERIFY_FORMAT, RELEASE_SEAL_VERIFY_VERSION, RecordCaptureConfig,
+    ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig, SubprocessRunner,
+    SysfsPortSource, SystemNetInterfaceSource, TunnelConfig, TunnelTransport, UiNetDiscoverConfig,
+    UsbFilter, WatchConfig, analyze_capture_diagnostics, apply_device_control,
+    archive_proof_bundle, build_bench_table, build_fleet_report, build_proof_bundle,
+    capture_serial, check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
+    discover_ui_net_endpoints, evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof,
+    extract_proof_archive, fetch_device_calibration, fetch_device_metrics, fetch_device_snapshot,
+    flash_bin, fleet_capture, format_watch_tick_line, init_bindings_template, list_proof_bundles,
     load_bindings_file, load_manifest, parse_dmca_calibration_blob, parse_flash_offset_hex,
     plan_fleet_flash, poll_device_watch_tick, probe_board, probe_tunnel, put_device_calibration,
     record_device_sequence, recover_board, render_bench_table, render_fleet_bench_table,
     render_fleet_calibration_table, render_fleet_record_table, render_fleet_report_markdown,
     render_fleet_smoke_table, render_proof_archive_summary_md, render_proof_diff,
-    run_device_ui_smoke, sample_device_bench, select_port, slug_for_device_url, start_tunnel,
-    validate_direct_device_http_url, validate_unix_socket_path, verify_image_entry,
-    verify_manifest, verify_proof_archive, verify_proof_bundle, watch_port,
-    write_device_snapshot_bundle, write_proof_bundle_report, write_recorded_sequence_bundle,
+    render_release_seal_table, run_device_ui_smoke, sample_device_bench, select_port,
+    slug_for_device_url, start_tunnel, validate_direct_device_http_url, validate_unix_socket_path,
+    verify_image_entry, verify_manifest, verify_proof_archive, verify_proof_bundle,
+    verify_release_merkle_seal, watch_port, write_device_snapshot_bundle,
+    write_proof_bundle_report, write_recorded_sequence_bundle,
 };
 use serde_json::json;
 
@@ -81,6 +82,7 @@ pub enum EspVerb {
     UiSmoke,
     UiWatch,
     UiRecord,
+    ReleaseVerify,
     Recover,
 }
 
@@ -158,6 +160,8 @@ pub struct EspArgs {
     pub max_skew_pct: Option<String>,
     pub max_jitter_px: Option<String>,
     pub max_pose_flips: Option<usize>,
+    pub seal_file: Option<PathBuf>,
+    pub expected_root: Option<String>,
     pub fail_on_pattern: Vec<String>,
     pub include_report: bool,
     pub include_gaia: bool,
@@ -254,6 +258,7 @@ async fn run_inner<W: Write>(
         EspVerb::UiSmoke => run_ui_smoke(args, out),
         EspVerb::UiWatch => run_ui_watch(args, env, out).await,
         EspVerb::UiRecord => run_ui_record(args, out),
+        EspVerb::ReleaseVerify => run_release_verify(args, out),
     }
 }
 
@@ -3000,6 +3005,37 @@ fn run_ui_record<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError>
     }
     let _ = out.flush();
     Ok(if all_passed { 0 } else { 1 })
+}
+
+fn run_release_verify<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
+    let seal_path = args.seal_file.as_deref().ok_or_else(|| {
+        EspError::Manifest("esp release-verify requires --seal <release-merkle-seal.json>".into())
+    })?;
+    let default_bundle_dir = match seal_path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let bundle_dir = args.bundle_dir.as_deref().unwrap_or(default_bundle_dir);
+
+    let verification =
+        verify_release_merkle_seal(seal_path, bundle_dir, args.expected_root.as_deref())
+            .map_err(EspError::Manifest)?;
+
+    if args.json {
+        let doc = json!({
+            "ok": verification.verified,
+            "format": RELEASE_SEAL_VERIFY_FORMAT,
+            "version": RELEASE_SEAL_VERIFY_VERSION,
+            "action": "release-verify",
+            "verification": verification,
+        });
+        let _ = writeln!(out, "{doc}");
+    } else {
+        let table = render_release_seal_table(&verification);
+        let _ = write!(out, "{table}");
+    }
+    let _ = out.flush();
+    Ok(if verification.verified { 0 } else { 1 })
 }
 
 fn write_error<W: Write>(err: &EspError, as_json: bool, out: &mut W) {
