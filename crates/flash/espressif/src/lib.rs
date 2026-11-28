@@ -32,6 +32,7 @@ pub mod tunnel;
 pub mod ui_alerts;
 pub mod ui_calib_session;
 pub mod ui_diff;
+pub mod ui_exposure;
 pub mod ui_frame_pacer;
 pub mod ui_memory_headroom;
 pub mod ui_net;
@@ -149,6 +150,12 @@ pub use ui_diff::{
     UiBenchDiffConfig, UiBenchDiffReport, UiBenchDiffRow, UiIntDelta, UiMetricDelta,
     compare_ui_doctor_paths, compare_ui_doctor_reports, render_ui_bench_diff_table,
 };
+pub use ui_exposure::{
+    DEFAULT_EXPOSURE_FRAME_BUDGET_US, DEFAULT_UI_EXPOSURE_TIMEOUT_MS, UI_EXPOSURE_FORMAT,
+    UI_EXPOSURE_VERSION, UiExposureBoardSummary, UiExposureCounts, UiExposureDistWindow,
+    UiExposureHealth, UiExposureLastSample, UiExposureReport, UiExposureSource,
+    fetch_fleet_ui_exposure, fetch_ui_exposure, render_ui_exposure_table,
+};
 pub use ui_frame_pacer::{
     DEFAULT_NOMINAL_FRAME_PERIOD_US, DEFAULT_UI_FRAME_PACER_TIMEOUT_MS, UI_FRAME_PACER_FORMAT,
     UI_FRAME_PACER_VERSION, UiFramePacerBoardSummary, UiFramePacerReport, UiFramePacerSource,
@@ -177,18 +184,19 @@ pub use ui_net::{
     DMCA_CALIB_BLOB_MAGIC, DMCA_CALIB_BLOB_VERSION, DeviceBenchConfig, DeviceBenchSummary,
     DeviceCalibrationRead, DeviceCalibrationResult, DeviceControlResult, DeviceMetricsSnapshot,
     DeviceSnapshotBundle, DeviceUiSmokeResult, DeviceWatchTick, DiscoveredUiEndpoint,
-    FLEET_PEERS_GATE_FILE, FLEET_UI_REPORT_FORMAT, FLEET_UI_REPORT_VERSION, FRAME_BUDGET_GATE_FILE,
-    FRAME_PACER_GATE_FILE, FleetReport, FleetReportBoard, LINK_HEALTH_GATE_FILE, LinkTransportKind,
-    LocalNetInterface, MAX_BENCH_INTERVAL_MS, MAX_BENCH_SAMPLES, MAX_CALIBRATION_DIM,
-    MAX_DISCOVER_CANDIDATES, MAX_RECORD_FRAMES, MAX_RECORD_INTERVAL_MS, MAX_SMOKE_INDEX_BYTES,
-    MAX_SNAPSHOT_JPEG_BYTES, MEMORY_HEADROOM_GATE_FILE, MIN_CALIBRATION_DIM,
-    NVRAM_HEALTH_GATE_FILE, NetInterfaceSource, OPTICS_GATE_FILE, OTA_ROLLOUT_GATE_FILE,
-    OppSideSkewStats, POWER_RAILS_GATE_FILE, PipelinePatch, QUAD_STABILITY_GATE_FILE,
-    RecordCaptureConfig, RecordedSequenceBundle, RecordedSequenceSummary, STAGE_PROFILER_GATE_FILE,
-    SystemNetInterfaceSource, THERMAL_POWER_GATE_FILE, UI_GATES_EXPORT_FORMAT,
-    UI_GATES_EXPORT_VERSION, UiDoctorCheck, UiDoctorOptions, UiDoctorReport, UiDoctorTelemetry,
-    UiGateAlertDoc, UiGateAlertEntry, UiGateAlertTarget, UiGateCalibSessionDoc,
-    UiGateCalibSessionTarget, UiGateClockSyncDoc, UiGateClockSyncTarget, UiGateFleetPeerEntry,
+    EXPOSURE_GATE_FILE, FLEET_PEERS_GATE_FILE, FLEET_UI_REPORT_FORMAT, FLEET_UI_REPORT_VERSION,
+    FRAME_BUDGET_GATE_FILE, FRAME_PACER_GATE_FILE, FleetReport, FleetReportBoard,
+    LINK_HEALTH_GATE_FILE, LinkTransportKind, LocalNetInterface, MAX_BENCH_INTERVAL_MS,
+    MAX_BENCH_SAMPLES, MAX_CALIBRATION_DIM, MAX_DISCOVER_CANDIDATES, MAX_RECORD_FRAMES,
+    MAX_RECORD_INTERVAL_MS, MAX_SMOKE_INDEX_BYTES, MAX_SNAPSHOT_JPEG_BYTES,
+    MEMORY_HEADROOM_GATE_FILE, MIN_CALIBRATION_DIM, NVRAM_HEALTH_GATE_FILE, NetInterfaceSource,
+    OPTICS_GATE_FILE, OTA_ROLLOUT_GATE_FILE, OppSideSkewStats, POWER_RAILS_GATE_FILE,
+    PipelinePatch, QUAD_STABILITY_GATE_FILE, RecordCaptureConfig, RecordedSequenceBundle,
+    RecordedSequenceSummary, STAGE_PROFILER_GATE_FILE, SystemNetInterfaceSource,
+    THERMAL_POWER_GATE_FILE, UI_GATES_EXPORT_FORMAT, UI_GATES_EXPORT_VERSION, UiDoctorCheck,
+    UiDoctorOptions, UiDoctorReport, UiDoctorTelemetry, UiGateAlertDoc, UiGateAlertEntry,
+    UiGateAlertTarget, UiGateCalibSessionDoc, UiGateCalibSessionTarget, UiGateClockSyncDoc,
+    UiGateClockSyncTarget, UiGateExposureDoc, UiGateExposureTarget, UiGateFleetPeerEntry,
     UiGateFleetPeersDoc, UiGateFleetPeersTarget, UiGateFleetRttUs, UiGateFrameBudgetDoc,
     UiGateFrameBudgetTarget, UiGateFramePacerDoc, UiGateFramePacerTarget, UiGateJitterMpx,
     UiGateJitterPx, UiGateLinkHealthDoc, UiGateLinkHealthTarget, UiGateMemoryHeadroomDoc,
