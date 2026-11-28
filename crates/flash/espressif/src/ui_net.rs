@@ -425,6 +425,46 @@ pub struct DeviceBenchSummary {
     pub failure_reason: Option<String>,
 }
 
+/// Format identifier for synchronized JPEG + telemetry snapshot bundles.
+pub const DEVICE_SNAPSHOT_FORMAT: &str = "atlas.esp-ui-snapshot";
+
+/// Schema version for [`DEVICE_SNAPSHOT_FORMAT`].
+pub const DEVICE_SNAPSHOT_VERSION: u32 = 1;
+
+/// Strict upper bound (512 KiB) for a single captured JPEG snapshot frame.
+pub const MAX_SNAPSHOT_JPEG_BYTES: usize = 512 * 1024;
+
+/// Default timeout in milliseconds for synchronized snapshot capture.
+pub const DEFAULT_SNAPSHOT_TIMEOUT_MS: u64 = 3_000;
+
+/// Synchronized live JPEG frame + `/v1/health` + `/v1/metrics` + `/v1/outputs` bundle from one
+/// local on-device HTTP endpoint (strictly omitting `min` keys).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeviceSnapshotBundle {
+    pub format: String,
+    pub version: u32,
+    pub url: String,
+    pub camera_id: String,
+    pub jpeg_bytes: usize,
+    pub jpeg_sha256: String,
+    pub rtt_ms: f64,
+    pub metrics: DeviceMetricsSnapshot,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub health: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outputs: Option<Value>,
+    #[serde(skip)]
+    pub jpeg: Vec<u8>,
+}
+
+impl DeviceSnapshotBundle {
+    /// Returns the captured JPEG encoded as a `data:image/jpeg;base64,...` data URL.
+    #[must_use]
+    pub fn jpeg_data_url(&self) -> String {
+        format!("data:image/jpeg;base64,{}", encode_base64(&self.jpeg))
+    }
+}
+
 /// Result of applying camera and/or pipeline control patches to one local on-device endpoint.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeviceControlResult {
@@ -2001,6 +2041,449 @@ pub fn render_fleet_bench_table(rows: &[(String, &DeviceBenchSummary)]) -> Strin
     out
 }
 
+/// Encodes raw bytes using standard RFC 4648 Base64 (zero external dependencies).
+#[must_use]
+pub fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = if chunk.len() > 1 {
+            u32::from(chunk[1])
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            u32::from(chunk[2])
+        } else {
+            0
+        };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+/// Derives a deterministic, filesystem-safe filename slug from a local device URL.
+#[must_use]
+pub fn slug_for_device_url(url: &str) -> String {
+    let trimmed = url
+        .trim()
+        .strip_prefix("http://")
+        .or_else(|| url.trim().strip_prefix("https://"))
+        .unwrap_or(url.trim())
+        .trim_end_matches('/');
+    let mut out = String::with_capacity(trimmed.len());
+    let mut last_dash = false;
+    for ch in trimmed.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash && !out.is_empty() {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    let clean = out.trim_matches('-');
+    if clean.is_empty() {
+        "device".to_owned()
+    } else {
+        clean.to_owned()
+    }
+}
+
+fn strip_min_keys(val: &mut Value) {
+    match val {
+        Value::Object(map) => {
+            map.retain(|k, _| {
+                let lower = k.to_ascii_lowercase();
+                lower != "min" && lower != "det_min_us" && lower != "min_us" && lower != "min_ms"
+            });
+            for v in map.values_mut() {
+                strip_min_keys(v);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                strip_min_keys(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn parse_content_length_header(headers: &str) -> Option<usize> {
+    headers.lines().skip(1).find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        k.trim()
+            .eq_ignore_ascii_case("content-length")
+            .then(|| v.trim().parse::<usize>().ok())
+            .flatten()
+    })
+}
+
+fn header_value_ci<'a>(headers: &'a str, name: &str) -> Option<&'a str> {
+    headers.lines().skip(1).find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        k.trim().eq_ignore_ascii_case(name).then(|| v.trim())
+    })
+}
+
+fn validate_jpeg_frame(bytes: &[u8]) -> Result<(), EspError> {
+    if bytes.len() < 4 {
+        return Err(EspError::ParseOutput(format!(
+            "invalid JPEG snapshot: too short ({} bytes)",
+            bytes.len()
+        )));
+    }
+    if bytes.len() > MAX_SNAPSHOT_JPEG_BYTES {
+        return Err(EspError::ParseOutput(format!(
+            "JPEG snapshot exceeded hard cap ({} > {MAX_SNAPSHOT_JPEG_BYTES} bytes)",
+            bytes.len()
+        )));
+    }
+    if !bytes.starts_with(&[0xFF, 0xD8]) {
+        return Err(EspError::ParseOutput(
+            "invalid JPEG snapshot: missing SOI marker (0xFF 0xD8)".into(),
+        ));
+    }
+    if !bytes.ends_with(&[0xFF, 0xD9]) {
+        return Err(EspError::ParseOutput(
+            "invalid JPEG snapshot: missing EOI marker (0xFF 0xD9)".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn try_extract_mjpeg_frame(body: &[u8]) -> Result<Option<Vec<u8>>, EspError> {
+    let Some(part_sep) = body.windows(4).position(|w| w == b"\r\n\r\n") else {
+        if body.len() > 8192 {
+            return Err(EspError::ParseOutput(
+                "MJPEG stream part headers exceeded 8 KiB without terminator".into(),
+            ));
+        }
+        return Ok(None);
+    };
+    let part_head = std::str::from_utf8(&body[..part_sep]).map_err(|_| {
+        EspError::ParseOutput(
+            "non-UTF-8 headers inside multipart/x-mixed-replace MJPEG part".into(),
+        )
+    })?;
+    let part_body = &body[part_sep + 4..];
+
+    if let Some(cl) = parse_content_length_header(part_head) {
+        if cl > MAX_SNAPSHOT_JPEG_BYTES {
+            return Err(EspError::ParseOutput(format!(
+                "MJPEG frame Content-Length {cl} exceeded hard cap {MAX_SNAPSHOT_JPEG_BYTES} bytes"
+            )));
+        }
+        if part_body.len() < cl {
+            return Ok(None);
+        }
+        let frame = part_body[..cl].to_vec();
+        validate_jpeg_frame(&frame)?;
+        return Ok(Some(frame));
+    }
+
+    // Fallback for multipart MJPEG streams without per-part Content-Length: scan SOI..=EOI.
+    let Some(soi) = part_body.windows(2).position(|w| w == [0xFF, 0xD8]) else {
+        if part_body.len() > MAX_SNAPSHOT_JPEG_BYTES {
+            return Err(EspError::ParseOutput(
+                "MJPEG stream exceeded hard cap before JPEG SOI marker".into(),
+            ));
+        }
+        return Ok(None);
+    };
+    let after_soi = &part_body[soi..];
+    if let Some(rel_eoi) = after_soi[2..].windows(2).position(|w| w == [0xFF, 0xD9]) {
+        let frame_len = 2 + rel_eoi + 2;
+        if frame_len > MAX_SNAPSHOT_JPEG_BYTES {
+            return Err(EspError::ParseOutput(format!(
+                "MJPEG frame exceeded hard cap ({frame_len} > {MAX_SNAPSHOT_JPEG_BYTES} bytes)"
+            )));
+        }
+        let frame = after_soi[..frame_len].to_vec();
+        validate_jpeg_frame(&frame)?;
+        return Ok(Some(frame));
+    }
+    if after_soi.len() > MAX_SNAPSHOT_JPEG_BYTES {
+        return Err(EspError::ParseOutput(format!(
+            "MJPEG frame exceeded hard cap {MAX_SNAPSHOT_JPEG_BYTES} bytes without EOI marker"
+        )));
+    }
+    Ok(None)
+}
+
+fn fetch_single_jpeg(
+    ip: IpAddr,
+    host: &str,
+    port: u16,
+    path: &str,
+    timeout: Duration,
+) -> Result<(Vec<u8>, f64), EspError> {
+    const MAX_HEADER_BYTES: usize = 16 * 1024;
+    if !is_allowed_local_device_ip(ip) {
+        return Err(EspError::InvalidArg(format!("refused non-local IP {ip}")));
+    }
+    let addr = SocketAddr::new(ip, port);
+    let started = Instant::now();
+    let mut stream = TcpStream::connect_timeout(&addr, timeout)
+        .map_err(|err| EspError::Io(format!("connecting to {addr}{path}: {err}")))?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+
+    let host_header = match (ip, port) {
+        (IpAddr::V4(_), 80) => host.to_owned(),
+        (IpAddr::V4(_), p) => format!("{host}:{p}"),
+        (IpAddr::V6(_), 80) => format!("[{host}]"),
+        (IpAddr::V6(_), p) => format!("[{host}]:{p}"),
+    };
+    let wire = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host_header}\r\nAccept: image/jpeg, multipart/x-mixed-replace\r\nConnection: close\r\n\r\n"
+    );
+    stream
+        .write_all(wire.as_bytes())
+        .map_err(|err| EspError::Io(format!("writing HTTP GET {path}: {err}")))?;
+    let _ = stream.flush();
+
+    let mut raw = Vec::with_capacity(8192);
+    let mut buf = [0u8; 4096];
+    let mut header_end: Option<usize> = None;
+    let mut is_multipart = false;
+    let mut is_chunked = false;
+    let mut expected_len: Option<usize> = None;
+
+    loop {
+        if let Some(end) = header_end {
+            let body = &raw[end..];
+            if is_multipart {
+                if let Some(frame) = try_extract_mjpeg_frame(body)? {
+                    let rtt_ms = (started.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+                    return Ok((frame, rtt_ms));
+                }
+            } else if let Some(cl) = expected_len {
+                if body.len() >= cl {
+                    let frame = body[..cl].to_vec();
+                    validate_jpeg_frame(&frame)?;
+                    let rtt_ms = (started.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+                    return Ok((frame, rtt_ms));
+                }
+            } else if !is_chunked && body.len() > MAX_SNAPSHOT_JPEG_BYTES {
+                return Err(EspError::ParseOutput(format!(
+                    "JPEG snapshot exceeded hard cap ({} > {MAX_SNAPSHOT_JPEG_BYTES} bytes)",
+                    body.len()
+                )));
+            }
+            if body.len() > MAX_SNAPSHOT_JPEG_BYTES + 16 * 1024 {
+                return Err(EspError::ParseOutput(format!(
+                    "snapshot response exceeded hard cap {MAX_SNAPSHOT_JPEG_BYTES} bytes"
+                )));
+            }
+        } else if raw.len() > MAX_HEADER_BYTES {
+            return Err(EspError::ParseOutput(format!(
+                "HTTP response headers from {path} exceeded {MAX_HEADER_BYTES} bytes"
+            )));
+        }
+
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                raw.extend_from_slice(&buf[..n]);
+                if header_end.is_none()
+                    && let Some(sep) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    let head = std::str::from_utf8(&raw[..sep]).map_err(|_| {
+                        EspError::ParseOutput(format!("non-UTF-8 HTTP headers from {path}"))
+                    })?;
+                    let status_line = head.lines().next().ok_or_else(|| {
+                        EspError::ParseOutput(format!("empty HTTP status line from {path}"))
+                    })?;
+                    let mut parts = status_line.split_whitespace();
+                    let proto = parts.next().unwrap_or("");
+                    let code: u16 = parts.next().and_then(|s| s.parse().ok()).ok_or_else(|| {
+                        EspError::ParseOutput(format!("malformed HTTP status line from {path}"))
+                    })?;
+                    if !proto.starts_with("HTTP/") {
+                        return Err(EspError::ParseOutput(format!(
+                            "malformed HTTP response from {path}"
+                        )));
+                    }
+                    if !(200..=299).contains(&code) {
+                        return Err(EspError::Io(format!("{path} returned HTTP {code}")));
+                    }
+                    is_multipart = header_value_ci(head, "content-type").is_some_and(|ct| {
+                        ct.to_ascii_lowercase()
+                            .contains("multipart/x-mixed-replace")
+                    });
+                    is_chunked = is_chunked_encoding(head);
+                    expected_len = parse_content_length_header(head);
+                    if !is_multipart
+                        && let Some(cl) = expected_len
+                        && cl > MAX_SNAPSHOT_JPEG_BYTES
+                    {
+                        return Err(EspError::ParseOutput(format!(
+                            "JPEG snapshot Content-Length {cl} exceeded hard cap {MAX_SNAPSHOT_JPEG_BYTES} bytes"
+                        )));
+                    }
+                    header_end = Some(sep + 4);
+                }
+            }
+            Err(err) => {
+                return Err(EspError::Io(format!("reading JPEG from {path}: {err}")));
+            }
+        }
+    }
+
+    let end = header_end.ok_or_else(|| {
+        EspError::ParseOutput(format!("incomplete HTTP response headers from {path}"))
+    })?;
+    let body = &raw[end..];
+    let frame = if is_multipart {
+        try_extract_mjpeg_frame(body)?.ok_or_else(|| {
+            EspError::ParseOutput(format!(
+                "MJPEG stream from {path} closed before a complete JPEG frame"
+            ))
+        })?
+    } else if is_chunked {
+        decode_chunked_body(body).ok_or_else(|| {
+            EspError::ParseOutput(format!("malformed chunked JPEG body from {path}"))
+        })?
+    } else if let Some(cl) = expected_len {
+        if body.len() < cl {
+            return Err(EspError::ParseOutput(format!(
+                "truncated JPEG snapshot from {path}: got {} of {cl} bytes",
+                body.len()
+            )));
+        }
+        body[..cl].to_vec()
+    } else {
+        body.to_vec()
+    };
+
+    validate_jpeg_frame(&frame)?;
+    let rtt_ms = (started.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+    Ok((frame, rtt_ms))
+}
+
+/// Captures a synchronized live JPEG frame (`/v1/cameras/{id}/preview`, handling both direct
+/// `image/jpeg` and `multipart/x-mixed-replace` MJPEG streams) plus `/v1/health`, `/v1/metrics`,
+/// and `/v1/outputs` from a strictly validated local on-device HTTP endpoint.
+///
+/// Fails closed on public/non-local IPs, invalid camera IDs, frames larger than 512 KiB, or
+/// frames missing JPEG `SOI` (`0xFF 0xD8`) / `EOI` (`0xFF 0xD9`). Strictly omits `min` keys.
+pub fn fetch_device_snapshot(
+    base_url: &str,
+    camera_id: Option<&str>,
+    timeout_ms: u64,
+) -> Result<DeviceSnapshotBundle, EspError> {
+    let valid = validate_direct_device_http_url(base_url)?;
+    if !(50..=30_000).contains(&timeout_ms) {
+        return Err(EspError::InvalidArg(format!(
+            "invalid snapshot timeout_ms {timeout_ms} (expected 50..=30000)"
+        )));
+    }
+    let ip: IpAddr = valid
+        .host
+        .parse()
+        .map_err(|_| EspError::InvalidArg(format!("invalid host IP {:?}", valid.host)))?;
+    let explicit_cam_id = match camera_id {
+        Some(id) => Some(validate_path_segment("camera_id", id)?),
+        None => None,
+    };
+
+    let timeout = Duration::from_millis(timeout_ms);
+    let cid = explicit_cam_id.unwrap_or_else(|| {
+        resolve_first_id(ip, &valid.host, valid.port, "/v1/cameras", "cam0", timeout)
+    });
+    let preview_path = format!("/v1/cameras/{cid}/preview");
+    let (jpeg, rtt_ms) = fetch_single_jpeg(ip, &valid.host, valid.port, &preview_path, timeout)?;
+    let jpeg_sha256 = crate::manifest::sha256_hex(&jpeg);
+    let jpeg_bytes = jpeg.len();
+
+    let metrics = fetch_device_metrics(&valid.normalized_url, timeout)?;
+    let health = http_get_json(ip, &valid.host, valid.port, "/v1/health", timeout)
+        .ok()
+        .filter(|(code, _, _)| (200..=299).contains(code))
+        .map(|(_, mut v, _)| {
+            strip_min_keys(&mut v);
+            v
+        });
+    let outputs = http_get_json(ip, &valid.host, valid.port, "/v1/outputs", timeout)
+        .ok()
+        .filter(|(code, _, _)| (200..=299).contains(code))
+        .map(|(_, mut v, _)| {
+            strip_min_keys(&mut v);
+            v
+        });
+
+    Ok(DeviceSnapshotBundle {
+        format: DEVICE_SNAPSHOT_FORMAT.into(),
+        version: DEVICE_SNAPSHOT_VERSION,
+        url: valid.normalized_url,
+        camera_id: cid,
+        jpeg_bytes,
+        jpeg_sha256,
+        rtt_ms,
+        metrics,
+        health,
+        outputs,
+        jpeg,
+    })
+}
+
+/// Safely writes `<slug>.jpg` and `<slug>.json` inside `out_dir`, refusing path traversal or
+/// symlinks.
+pub fn write_device_snapshot_bundle(
+    out_dir: &std::path::Path,
+    slug: &str,
+    bundle: &DeviceSnapshotBundle,
+) -> Result<(std::path::PathBuf, std::path::PathBuf), EspError> {
+    if out_dir.as_os_str().is_empty()
+        || out_dir
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(EspError::InvalidArg(format!(
+            "refusing unsafe snapshot out_dir {}",
+            out_dir.display()
+        )));
+    }
+    let safe_slug = slug_for_device_url(slug);
+    std::fs::create_dir_all(out_dir)
+        .map_err(|err| EspError::Io(format!("creating {}: {err}", out_dir.display())))?;
+
+    let jpg_path = out_dir.join(format!("{safe_slug}.jpg"));
+    let json_path = out_dir.join(format!("{safe_slug}.json"));
+    for path in [&jpg_path, &json_path] {
+        if let Ok(meta) = std::fs::symlink_metadata(path)
+            && meta.file_type().is_symlink()
+        {
+            return Err(EspError::InvalidArg(format!(
+                "refusing to overwrite symlink {}",
+                path.display()
+            )));
+        }
+    }
+    std::fs::write(&jpg_path, &bundle.jpeg)
+        .map_err(|err| EspError::Io(format!("writing {}: {err}", jpg_path.display())))?;
+    let json_text = serde_json::to_string_pretty(bundle)
+        .map_err(|err| EspError::Io(format!("serializing snapshot JSON: {err}")))?;
+    std::fs::write(&json_path, format!("{json_text}\n"))
+        .map_err(|err| EspError::Io(format!("writing {}: {err}", json_path.display())))?;
+    Ok((jpg_path, json_path))
+}
+
 fn json_f64(val: &Value, key: &str) -> Option<f64> {
     let f = val.get(key)?.as_f64()?;
     if f.is_finite() { Some(f) } else { None }
@@ -3098,5 +3581,100 @@ mod tests {
         );
         assert!(!faulted.passed);
         assert_eq!(faulted.faulted_samples, 1);
+    }
+
+    #[test]
+    fn fetch_device_snapshot_supports_direct_jpeg_and_mjpeg_and_rejects_corrupt_or_oversized() {
+        // Minimal valid JPEG SOI + APP0 payload + EOI.
+        let sample_jpeg: Vec<u8> = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x02, 0xAB, 0xCD, 0xFF, 0xD9];
+
+        // 1. Fail-closed on public IP or unsafe camera_id before opening any socket.
+        assert!(fetch_device_snapshot("http://8.8.8.8/", None, 500).is_err());
+        assert!(fetch_device_snapshot("http://127.0.0.1:5810/", Some("../bad"), 500).is_err());
+
+        // 2. Multipart MJPEG stream (like helios-mcu /v1/cameras/csi0/preview) + synchronized JSON.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let jpeg_for_srv = sample_jpeg.clone();
+        let mjpeg_srv = thread::spawn(move || {
+            // GET /v1/cameras, GET /v1/cameras/csi0/preview, GET /v1/metrics, /v1/outputs, /v1/health, /v1/health, /v1/outputs = 7 reqs
+            for _ in 0..7 {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut req = [0u8; 1024];
+                let n = conn.read(&mut req).unwrap_or(0);
+                let text = String::from_utf8_lossy(&req[..n]);
+                if text.starts_with("GET /v1/cameras/csi0/preview ") {
+                    let head = "HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\nCache-Control: no-cache\r\n\r\n";
+                    let part_head = format!(
+                        "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+                        jpeg_for_srv.len()
+                    );
+                    let mut wire = Vec::new();
+                    wire.extend_from_slice(head.as_bytes());
+                    wire.extend_from_slice(part_head.as_bytes());
+                    wire.extend_from_slice(&jpeg_for_srv);
+                    wire.extend_from_slice(b"\r\n");
+                    let _ = conn.write_all(&wire);
+                    continue;
+                }
+                let body = if text.starts_with("GET /v1/cameras ") {
+                    r#"[{"id":"csi0"}]"#
+                } else if text.starts_with("GET /v1/metrics ") {
+                    r#"{"runtime":"no_std","vision":{"fps":36.0,"det_avg_us":8000,"det_p50_us":8500,"det_p90_us":11000,"det_p99_us":13000,"det_max_us":15000,"det_min_us":1234}}"#
+                } else if text.starts_with("GET /v1/outputs ") {
+                    r#"[{"port":"detections","value":{"detections":[{"id":4}]}}]"#
+                } else {
+                    r#"{"service":"helios-api","status":"ok","runtime":"no_std"}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = conn.write_all(resp.as_bytes());
+            }
+        });
+
+        let bundle = fetch_device_snapshot(&format!("http://{addr}/"), None, 1000).unwrap();
+        mjpeg_srv.join().unwrap();
+
+        assert_eq!(bundle.camera_id, "csi0");
+        assert_eq!(bundle.jpeg, sample_jpeg);
+        assert_eq!(bundle.jpeg_bytes, sample_jpeg.len());
+        assert!(
+            bundle
+                .jpeg_data_url()
+                .starts_with("data:image/jpeg;base64,")
+        );
+        assert_eq!(bundle.metrics.tags_detected, Some(1));
+        assert_eq!(bundle.metrics.det_max_us, Some(15_000));
+        let json_str = serde_json::to_string(&bundle).unwrap();
+        assert!(!json_str.contains("det_min_us") && !json_str.contains("\"min\""));
+
+        // 3. Corrupt JPEG (missing EOI) & oversized Content-Length (> 512 KiB) must fail closed.
+        let bad_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let bad_addr = bad_listener.local_addr().unwrap();
+        let bad_srv = thread::spawn(move || {
+            // Request 1: corrupt bytes (no EOI).
+            let (mut c1, _) = bad_listener.accept().unwrap();
+            let mut b = [0u8; 512];
+            let _ = c1.read(&mut b);
+            let mut r1 = b"HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 4\r\nConnection: close\r\n\r\n".to_vec();
+            r1.extend_from_slice(&[0xFF, 0xD8, 0x00, 0x00]);
+            let _ = c1.write_all(&r1);
+
+            // Request 2: oversized Content-Length > 512 KiB.
+            let (mut c2, _) = bad_listener.accept().unwrap();
+            let _ = c2.read(&mut b);
+            let r2 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                MAX_SNAPSHOT_JPEG_BYTES + 1
+            );
+            let _ = c2.write_all(r2.as_bytes());
+        });
+
+        assert!(fetch_device_snapshot(&format!("http://{bad_addr}/"), Some("cam0"), 500).is_err());
+        assert!(fetch_device_snapshot(&format!("http://{bad_addr}/"), Some("cam0"), 500).is_err());
+        bad_srv.join().unwrap();
     }
 }
