@@ -4506,17 +4506,19 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert_eq!(quad_doc["targets"][0]["frames_ok"], 3);
     assert_eq!(quad_doc["targets"][0]["pose_flip_count"], 0);
 
-    assert_eq!(res["exported_files"].as_array().unwrap().len(), 7);
+    assert_eq!(res["exported_files"].as_array().unwrap().len(), 8);
     let budget_txt = std::fs::read_to_string(out_dir.join("frame-budget.json")).unwrap();
     let optics_txt = std::fs::read_to_string(out_dir.join("optics.json")).unwrap();
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
     let ota_txt = std::fs::read_to_string(out_dir.join("ota-rollout.json")).unwrap();
     let wdt_txt = std::fs::read_to_string(out_dir.join("watchdog.json")).unwrap();
+    let thermal_txt = std::fs::read_to_string(out_dir.join("thermal-power.json")).unwrap();
     assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
     assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
     assert!(!ota_txt.contains("\"min") && !ota_txt.contains("_min"));
     assert!(!wdt_txt.contains("\"min") && !wdt_txt.contains("_min"));
+    assert!(!thermal_txt.contains("\"min") && !thermal_txt.contains("_min"));
     let budget_doc: serde_json::Value = serde_json::from_str(&budget_txt).unwrap();
     assert_eq!(budget_doc["targets"][0]["target_period_us"], 33_333);
     assert_eq!(budget_doc["targets"][0]["frames_total"], 100);
@@ -4564,6 +4566,17 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
             .unwrap()
             .is_empty()
     );
+    assert!(
+        res["thermal_power_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("thermal-power.json")
+    );
+    let thermal_doc: serde_json::Value = serde_json::from_str(&thermal_txt).unwrap();
+    assert_eq!(thermal_doc["targets"][0]["zone"], "nominal");
+    assert_eq!(thermal_doc["targets"][0]["ambient_c_x10"], 250);
+    assert_eq!(thermal_doc["targets"][0]["time_in_throttle_ms"], 0);
+    assert_eq!(thermal_doc["targets"][0]["critical_entries"], 0);
 }
 
 #[tokio::test]

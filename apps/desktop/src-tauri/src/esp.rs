@@ -5034,6 +5034,7 @@ async fn ui_export_gates(core: &Core, arguments: Value) -> CallResult {
         "clock_sync_path": summary.clock_sync_path,
         "ota_rollout_path": summary.ota_rollout_path,
         "watchdog_path": summary.watchdog_path,
+        "thermal_power_path": summary.thermal_power_path,
         "exported_files": summary.exported_files,
         "transport": summary.transport,
         "total": summary.total,
@@ -5046,6 +5047,7 @@ async fn ui_export_gates(core: &Core, arguments: Value) -> CallResult {
         "clock_sync": summary.clock_sync,
         "ota_rollout": summary.ota_rollout,
         "watchdog": summary.watchdog,
+        "thermal_power": summary.thermal_power,
         "boards": summary.boards,
     }))
 }

@@ -51,6 +51,7 @@
     type EspUiDoctorResult,
     type EspUiExportGatesResult,
     type EspUiMetricDelta,
+    type EspUiSoakResult,
     type EspUiFleetRecordResult,
     type EspUiFleetReportResult,
     type EspUiFleetSmokeResult,
@@ -151,6 +152,8 @@
   let pinnedBaselineAtMs = $state<number | null>(null);
   let uiBenchDiffOpen = $state(false);
   let uiBenchDiffResult = $state<EspUiBenchDiffResult | null>(null);
+  let uiSoakOpen = $state(false);
+  let uiSoakResult = $state<EspUiSoakResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -1211,6 +1214,31 @@
     if (!m || Math.abs(m.delta) < 0.05) return "neu";
     const improved = higherIsBetter ? m.delta > 0 : m.delta < 0;
     return improved ? "ok" : "err";
+  }
+
+  async function runUiFleetSoak() {
+    const args: Record<string, unknown> = {
+      duration_s: 10,
+      interval_ms: 500,
+      timeout_ms: 2000,
+      max_faults: 0,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_soak",
+      args,
+      "MCU 10s live soak finished",
+    )) as EspUiSoakResult | undefined;
+    if (res) {
+      uiSoakResult = res;
+      uiSoakOpen = true;
+      feedback = {
+        tone: res.ok ? "ok" : "warn",
+        text: `10s Soak ${res.verdict}: ${res.report.passed_boards}/${res.report.total} board(s) healthy`,
+      };
+    }
   }
 
   async function exportUiGaiaGates() {
@@ -2573,6 +2601,29 @@
             </button>
             <button
               class="btn sm"
+              disabled={busy}
+              onclick={runUiFleetSoak}
+              title="Run 10s live telemetry soak polling /v1/metrics + /v1/health for latency, thermal, memory-drop, and fault checks"
+              data-esp-ui-soak-btn
+            >
+              Run 10s Soak
+            </button>
+            {#if uiSoakResult}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiSoakOpen = !uiSoakOpen;
+                }}
+                aria-expanded={uiSoakOpen}
+                data-esp-ui-soak-chip
+              >
+                <span class="chip {uiSoakResult.ok ? 'ok' : 'err'} mono">
+                  Soak {uiSoakResult.report.passed_boards}/{uiSoakResult.report.total} {uiSoakResult.verdict}
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
               disabled={busy || !uiDoctorResult}
               onclick={pinDoctorBaseline}
               title="Pin the current Doctor capture as the before-flash baseline"
@@ -2616,7 +2667,7 @@
               class="btn sm"
               disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, and watchdog.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, and thermal-power.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -2695,6 +2746,73 @@
               </span>
             {/if}
           </div>
+
+          {#if uiSoakOpen && uiSoakResult}
+            {@const soakRep = uiSoakResult.report}
+            <div style="display:flex;flex-direction:column;gap:6px" data-esp-ui-soak-panel>
+              <div style="display:flex;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Live 10s Telemetry Soak ({soakRep.passed_boards}/{soakRep.total} {soakRep.verdict})
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiSoakOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+              <div class="tbl" style="font-size:11px" data-esp-ui-soak-table>
+                <div
+                  class="tr"
+                  style="grid-template-columns:minmax(0,1fr) auto auto auto auto auto auto auto;min-height:24px;align-items:center;font-weight:600"
+                >
+                  <span>Board</span>
+                  <span>Verdict</span>
+                  <span class="mono">Samples</span>
+                  <span class="mono">FPS</span>
+                  <span class="mono">det P50/P99/MAX</span>
+                  <span class="mono">Temp MAX</span>
+                  <span class="mono">Mem Drop KB</span>
+                  <span class="mono">Faults</span>
+                </div>
+                {#each soakRep.boards as sRow (sRow.label)}
+                  {@const sLabel = unifiedUiTabs.find((t) => t.key === sRow.label)?.label ?? sRow.label}
+                  <div
+                    class="tr"
+                    style="grid-template-columns:minmax(0,1fr) auto auto auto auto auto auto auto;min-height:26px;align-items:center"
+                    data-esp-ui-soak-row={sRow.label}
+                  >
+                    <span class="mono" style="overflow:hidden;text-overflow:ellipsis">{sLabel}</span>
+                    <span class="chip {sRow.passed ? 'ok' : 'err'} mono">{sRow.verdict}</span>
+                    <span class="mono">{sRow.samples_ok}/{sRow.samples_total}</span>
+                    <span class="mono">{sRow.fps ? sRow.fps.avg.toFixed(1) : "·"}</span>
+                    <span class="mono">
+                      {#if sRow.det_ms}
+                        {sRow.det_ms.p50.toFixed(1)}/{sRow.det_ms.p99.toFixed(1)}/{sRow.det_ms.max.toFixed(1)}ms
+                      {:else}
+                        ·
+                      {/if}
+                    </span>
+                    <span class="mono">{sRow.temp_c ? `${sRow.temp_c.max.toFixed(1)}°C` : "·"}</span>
+                    <span class="chip {sRow.mem_drop_kb && sRow.mem_drop_kb > 0 ? 'warn' : 'neu'} mono">
+                      {sRow.mem_drop_kb !== undefined ? `${sRow.mem_drop_kb} KB` : "·"}
+                    </span>
+                    <span class="chip {sRow.fault_ticks > 0 ? 'err' : 'ok'} mono">
+                      {sRow.fault_ticks}
+                    </span>
+                  </div>
+                  {#if sRow.failures && sRow.failures.length > 0}
+                    <div class="note err" style="margin:2px 0 4px" data-esp-ui-soak-fail={sRow.label}>
+                      <b>{sLabel}:</b> {sRow.failures.join(" · ")}
+                    </div>
+                  {/if}
+                {/each}
+              </div>
+            </div>
+          {/if}
 
           {#if uiBenchDiffOpen && uiBenchDiffResult}
             {@const diffRep = uiBenchDiffResult.report}

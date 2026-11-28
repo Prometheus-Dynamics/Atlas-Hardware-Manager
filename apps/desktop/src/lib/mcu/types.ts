@@ -1154,6 +1154,7 @@ export type EspUiExportGatesResult = {
   clock_sync_path: string;
   ota_rollout_path: string;
   watchdog_path: string;
+  thermal_power_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -1208,6 +1209,54 @@ export type EspUiBenchDiffResult = {
   ok: boolean;
   verdict: string;
   report: EspUiBenchDiffReport;
+  markdown: string;
+};
+
+export type EspUiSoakQuantiles = {
+  avg: number;
+  p50: number;
+  p90: number;
+  p99: number;
+  max: number;
+};
+
+export type EspUiSoakBoardReport = {
+  label: string;
+  url: string;
+  passed: boolean;
+  verdict: string;
+  samples_total: number;
+  samples_ok: number;
+  samples_error: number;
+  fault_ticks: number;
+  elapsed_ms: number;
+  fps?: EspUiSoakQuantiles;
+  det_ms?: EspUiSoakQuantiles;
+  temp_c?: EspUiSoakQuantiles;
+  mem_start_kb?: number;
+  mem_end_kb?: number;
+  mem_floor_kb?: number;
+  mem_drop_kb?: number;
+  last_fault?: string;
+  failures?: string[];
+};
+
+export type EspUiSoakReport = {
+  format: string;
+  version: number;
+  passed: boolean;
+  verdict: string;
+  total: number;
+  passed_boards: number;
+  failed_boards: number;
+  boards: EspUiSoakBoardReport[];
+  failures?: string[];
+};
+
+export type EspUiSoakResult = {
+  ok: boolean;
+  verdict: string;
+  report: EspUiSoakReport;
   markdown: string;
 };
 
