@@ -38,21 +38,21 @@ use atlas_espressif::{
     DeviceControlResult, DeviceMetricsSnapshot, DeviceUiSmokeResult, DeviceWatchTick,
     DiagnosticsConfig, DiagnosticsReport, DiagnosticsSeverity, EspError, EspflashRunner,
     FlashOptions, FlashOutcome, FleetCaptureSummary, FleetFlashReport, FleetMatchStatus, FleetPlan,
-    FleetReportBoard, PROOF_LIST_FORMAT, PROOF_LIST_VERSION, PROOF_REPORT_HTML_FILE, PipelinePatch,
-    PortSelector, PortSource, ProofArchiveConfig, ProofBundleConfig, ProofBundleListReport,
-    ProofBundleSummary, ProofDiffConfig, ProofDiffFormat, RELEASE_PREFLIGHT_FORMAT,
-    RELEASE_PREFLIGHT_VERSION, RELEASE_SEAL_VERIFY_FORMAT, RELEASE_SEAL_VERIFY_VERSION,
-    RecordCaptureConfig, RecordedSequenceSummary, RecoverOutcome, ResetAfter, ResetBefore,
-    SerialFault, SerialImageBinding, SerialPortInfo, SoakGateConfig, SoakGateReport,
-    SoakTelemetrySummary, SubprocessRunner, SysfsPortSource, SystemNetInterfaceSource,
-    TunnelConfig, TunnelHandle, TunnelStatus, TunnelTransport, UiDoctorOptions, UiDoctorReport,
-    UiNetDiscoverConfig, UiNetDiscoverReport, UsbFilter, analyze_capture_diagnostics,
-    apply_device_control, archive_proof_bundle, build_bench_table, build_fleet_report,
-    build_proof_bundle, capture_serial, check_fleet_health, default_fail_patterns,
-    diff_proof_bundles, discover_ports, discover_ui_net_endpoints, evaluate_soak_gate,
-    execute_fleet_flash, export_gaia_hardware_proof, extract_proof_archive,
-    fetch_device_calibration, fetch_device_metrics, fetch_device_snapshot, flash_bin,
-    fleet_capture, init_bindings_template, list_proof_bundles, load_bindings_file,
+    FleetReportBoard, LinkTransportKind, PROOF_LIST_FORMAT, PROOF_LIST_VERSION,
+    PROOF_REPORT_HTML_FILE, PipelinePatch, PortSelector, PortSource, ProofArchiveConfig,
+    ProofBundleConfig, ProofBundleListReport, ProofBundleSummary, ProofDiffConfig, ProofDiffFormat,
+    RELEASE_PREFLIGHT_FORMAT, RELEASE_PREFLIGHT_VERSION, RELEASE_SEAL_VERIFY_FORMAT,
+    RELEASE_SEAL_VERIFY_VERSION, RecordCaptureConfig, RecordedSequenceSummary, RecoverOutcome,
+    ResetAfter, ResetBefore, SerialFault, SerialImageBinding, SerialPortInfo, SoakGateConfig,
+    SoakGateReport, SoakTelemetrySummary, SubprocessRunner, SysfsPortSource,
+    SystemNetInterfaceSource, TunnelConfig, TunnelHandle, TunnelStatus, TunnelTransport,
+    UiDoctorOptions, UiDoctorReport, UiGatesExportConfig, UiNetDiscoverConfig, UiNetDiscoverReport,
+    UsbFilter, analyze_capture_diagnostics, apply_device_control, archive_proof_bundle,
+    build_bench_table, build_fleet_report, build_proof_bundle, capture_serial, check_fleet_health,
+    default_fail_patterns, diff_proof_bundles, discover_ports, discover_ui_net_endpoints,
+    evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof, export_ui_gates,
+    extract_proof_archive, fetch_device_calibration, fetch_device_metrics, fetch_device_snapshot,
+    flash_bin, fleet_capture, init_bindings_template, list_proof_bundles, load_bindings_file,
     plan_fleet_flash, poll_device_watch_tick, preflight_release_bundle, probe_board, probe_tunnel,
     put_device_calibration, record_device_sequence, recover_board, render_bench_table,
     render_fleet_doctor_table, render_fleet_report_markdown, render_proof_diff,
@@ -1276,6 +1276,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "esp.ui_fleet_watch_tick" => ui_fleet_watch_tick(core, arguments).await,
         "esp.ui_fleet_record" => ui_fleet_record(core, arguments).await,
         "esp.ui_doctor" => ui_doctor(core, arguments).await,
+        "esp.ui_export_gates" => ui_export_gates(core, arguments).await,
         "esp.release_verify_bundle" => run_release_verify_bundle(arguments).await,
         "esp.release_preflight" => run_release_preflight(arguments).await,
         _ => Err(CallError(format!("no call named `{name}` in this build"))),
@@ -4873,5 +4874,145 @@ async fn ui_doctor(core: &Core, arguments: Value) -> CallResult {
         "failed": failed,
         "results": results,
         "markdown": markdown,
+    }))
+}
+
+#[derive(Deserialize)]
+struct UiExportGatesArgs {
+    out_dir: PathBuf,
+    #[serde(default)]
+    target_keys: Vec<String>,
+    #[serde(default)]
+    urls: Vec<String>,
+    #[serde(default)]
+    discover: bool,
+    #[serde(default)]
+    transport: Option<String>,
+    #[serde(default)]
+    frames: Option<usize>,
+    #[serde(default)]
+    interval_ms: Option<u64>,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+    #[serde(default)]
+    camera_id: Option<String>,
+    #[serde(default)]
+    max_jitter_px: Option<f64>,
+    #[serde(default)]
+    max_skew_pct: Option<f64>,
+    #[serde(default)]
+    max_pose_flips: Option<usize>,
+}
+
+async fn ui_export_gates(core: &Core, arguments: Value) -> CallResult {
+    let req: UiExportGatesArgs = args("esp.ui_export_gates", arguments)?;
+    validate_safe_capture_out_dir(&req.out_dir)?;
+    let transport = match req.transport.as_deref() {
+        Some(raw) => LinkTransportKind::parse(raw).map_err(|err| CallError(err.to_string()))?,
+        None => LinkTransportKind::Ethernet,
+    };
+    let doctor = UiDoctorOptions {
+        frames: req.frames.unwrap_or(DEFAULT_DOCTOR_FRAMES),
+        interval_ms: req.interval_ms.unwrap_or(DEFAULT_DOCTOR_INTERVAL_MS),
+        timeout_ms: req.timeout_ms.unwrap_or(DEFAULT_DOCTOR_TIMEOUT_MS),
+        camera_id: req.camera_id,
+        max_jitter_px: Some(req.max_jitter_px.unwrap_or(DEFAULT_DOCTOR_MAX_JITTER_PX)),
+        max_skew_pct: Some(req.max_skew_pct.unwrap_or(DEFAULT_DOCTOR_MAX_SKEW_PCT)),
+        max_pose_flips: Some(req.max_pose_flips.unwrap_or(DEFAULT_DOCTOR_MAX_POSE_FLIPS)),
+    };
+    doctor
+        .validate()
+        .map_err(|err| CallError(err.to_string()))?;
+
+    let shared = Arc::clone(&core.esp().shared);
+    let available: BTreeMap<String, String> = {
+        let state = lock(&shared.state);
+        let mut map = BTreeMap::new();
+        for (id, handle) in &state.tunnels {
+            let st = handle.status();
+            if st.running {
+                map.insert(format!("tunnel:{id}"), st.url);
+            }
+        }
+        for (id, target) in &state.ui_targets {
+            map.insert(format!("direct:{id}"), target.url.clone());
+        }
+        map
+    };
+
+    let mut selected: Vec<(String, String)> = Vec::new();
+    let mut seen_urls: BTreeSet<String> = BTreeSet::new();
+
+    if !req.target_keys.is_empty() {
+        let mut seen_keys = BTreeSet::new();
+        for key in &req.target_keys {
+            if !seen_keys.insert(key.clone()) {
+                continue;
+            }
+            let url = available.get(key).cloned().ok_or_else(|| {
+                CallError(format!("unknown or inactive Device UI target key {key:?}"))
+            })?;
+            seen_urls.insert(url.clone());
+            selected.push((key.clone(), url));
+        }
+    } else if req.urls.is_empty() && !req.discover {
+        for (key, url) in available {
+            if seen_urls.insert(url.clone()) {
+                selected.push((key, url));
+            }
+        }
+    }
+
+    for raw_url in &req.urls {
+        let valid =
+            validate_direct_device_http_url(raw_url).map_err(|err| CallError(err.to_string()))?;
+        if seen_urls.insert(valid.normalized_url.clone()) {
+            let label = slug_for_device_url(&valid.normalized_url);
+            selected.push((label, valid.normalized_url));
+        }
+    }
+
+    let discover_flag = req.discover;
+    let out_dir = req.out_dir;
+    let cfg = UiGatesExportConfig { transport, doctor };
+    let summary = tokio::task::spawn_blocking(move || -> Result<_, CallError> {
+        let mut targets = selected;
+        if discover_flag {
+            let disc_cfg = UiNetDiscoverConfig {
+                timeout: Duration::from_millis(
+                    cfg.doctor
+                        .timeout_ms
+                        .min(DEFAULT_HTTP_DISCOVER_TIMEOUT.as_millis() as u64),
+                ),
+                ..UiNetDiscoverConfig::default()
+            };
+            let disc = discover_ui_net_endpoints(&SystemNetInterfaceSource, &disc_cfg)
+                .map_err(|err| CallError(err.to_string()))?;
+            for ep in disc.endpoints {
+                if seen_urls.insert(ep.url.clone()) {
+                    let label = slug_for_device_url(&ep.url);
+                    targets.push((label, ep.url));
+                }
+            }
+        }
+        export_ui_gates(&targets, &out_dir, &cfg).map_err(|err| CallError(err.to_string()))
+    })
+    .await
+    .map_err(|err| CallError(err.to_string()))??;
+
+    Ok(json!({
+        "ok": summary.failed == 0 && summary.total > 0,
+        "format": summary.format,
+        "version": summary.version,
+        "out_dir": summary.out_dir,
+        "link_health_path": summary.link_health_path,
+        "quad_stability_path": summary.quad_stability_path,
+        "transport": summary.transport,
+        "total": summary.total,
+        "passed": summary.passed,
+        "failed": summary.failed,
+        "link_health": summary.link_health,
+        "quad_stability": summary.quad_stability,
+        "boards": summary.boards,
     }))
 }

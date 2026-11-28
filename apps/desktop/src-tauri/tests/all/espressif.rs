@@ -4352,3 +4352,157 @@ async fn esp_ui_doctor_audits_attached_boards_and_reports_per_check_failures() {
     assert!(md.contains("| `direct:b1` | PASS | PASS | PASS | PASS |"));
     assert!(!md.contains("| MIN |"));
 }
+
+#[tokio::test]
+async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    // 1. Traversal out_dir and invalid transport fail closed.
+    assert!(
+        call(
+            &core,
+            "esp.ui_export_gates",
+            json!({ "out_dir": "../escape-gates" }),
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        call(
+            &core,
+            "esp.ui_export_gates",
+            json!({
+                "out_dir": dir.path().join("bad-tr"),
+                "transport": "invalid_bus",
+            }),
+        )
+        .await
+        .is_err()
+    );
+
+    let real_calib = r#"{"calibrations":[{"width":1280,"height":960,"model":"pinhole","fx":1177.4,"fy":1177.4,"cx":640.0,"cy":480.0,"distortion":{"k1":0.0,"k2":0.0,"k3":0.0,"k4":0.0,"k5":0.0,"k6":0.0,"p1":0.0,"p2":0.0},"source":"mcu-flash","saved_at_ms":0}]}"#;
+    let sample_jpeg: Vec<u8> = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x02, 0x44, 0x55, 0xFF, 0xD9];
+    let stable_frame = r#"[{"port":"detections","value":{"detections":[{"id":8,"corners":[{"x":100.0,"y":100.0},{"x":200.0,"y":100.0},{"x":200.0,"y":200.0},{"x":100.0,"y":200.0}]}]}},{"port":"poses","value":{"poses":[{"id":8,"translation":{"x":0.0,"y":0.0,"z":1.0},"rotation":{"w":1.0,"x":0.0,"y":0.0,"z":0.0}}]}}]"#;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let jpg_bg = sample_jpeg.clone();
+    let srv = std::thread::spawn(move || {
+        let mut workers = Vec::new();
+        while !stop_bg.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut conn, _)) => {
+                    let jpg = jpg_bg.clone();
+                    workers.push(std::thread::spawn(move || {
+                        let _ = conn.set_nonblocking(false);
+                        let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
+                        let mut buf = [0u8; 2048];
+                        let n = conn.read(&mut buf).unwrap_or(0);
+                        let text = String::from_utf8_lossy(&buf[..n]);
+                        if text.starts_with("GET / ") {
+                            let html = "<!doctype html><html><body><div id='app'></div></body></html>";
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                html.len(),
+                                html
+                            );
+                            let _ = conn.write_all(resp.as_bytes());
+                        } else if text.starts_with("GET /v1/cameras/cam0/preview ") {
+                            let mut wire = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                jpg.len()
+                            )
+                            .into_bytes();
+                            wire.extend_from_slice(&jpg);
+                            let _ = conn.write_all(&wire);
+                        } else {
+                            let body = if text.starts_with("GET /v1/cameras/cam0/calibration ") {
+                                real_calib
+                            } else if text.starts_with("GET /v1/cameras ") {
+                                r#"[{"id":"cam0"}]"#
+                            } else if text.starts_with("GET /v1/pipelines ") {
+                                r#"[{"id":"pipe0","enabled":true}]"#
+                            } else if text.starts_with("GET /v1/outputs ") {
+                                stable_frame
+                            } else if text.starts_with("GET /v1/metrics ") {
+                                r#"{"temperature_c":41.0,"runtime":"no_std","vision":{"fps":38.0,"det_avg_us":8900,"det_p50_us":8600,"det_p90_us":11500,"det_p99_us":13200,"det_max_us":14300}}"#
+                            } else {
+                                r#"{"service":"helios-api","status":"ok","runtime":"no_std"}"#
+                            };
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = conn.write_all(resp.as_bytes());
+                        }
+                    }));
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+        for w in workers {
+            let _ = w.join();
+        }
+    });
+
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "b1", "url": format!("http://{addr}/"), "label": "Board 1" }),
+    )
+    .await
+    .unwrap();
+
+    let out_dir = dir.path().join("sim-gates");
+    let res = call(
+        &core,
+        "esp.ui_export_gates",
+        json!({
+            "out_dir": out_dir,
+            "transport": "usb_ncm",
+            "frames": 3,
+            "interval_ms": 0,
+            "timeout_ms": 1500,
+        }),
+    )
+    .await
+    .unwrap();
+    stop.store(true, Ordering::Relaxed);
+    srv.join().unwrap();
+
+    assert_eq!(res["ok"], true);
+    assert_eq!(res["total"], 1);
+    assert_eq!(res["passed"], 1);
+    assert_eq!(res["transport"], "usb_ncm");
+    let raw = serde_json::to_string(&res).unwrap();
+    assert!(!raw.contains("\"min") && !raw.contains("_min"));
+
+    let link_txt = std::fs::read_to_string(out_dir.join("link-health.json")).unwrap();
+    let quad_txt = std::fs::read_to_string(out_dir.join("quad-stability.json")).unwrap();
+    assert!(!link_txt.contains("\"min") && !link_txt.contains("_min"));
+    assert!(!quad_txt.contains("\"min") && !quad_txt.contains("_min"));
+    let link_doc: serde_json::Value = serde_json::from_str(&link_txt).unwrap();
+    assert_eq!(link_doc["targets"][0]["transport"], "usb_ncm");
+    assert_eq!(link_doc["targets"][0]["concurrent_burst_ok"], true);
+    let quad_doc: serde_json::Value = serde_json::from_str(&quad_txt).unwrap();
+    assert_eq!(quad_doc["targets"][0]["frames_ok"], 3);
+    assert_eq!(quad_doc["targets"][0]["pose_flip_count"], 0);
+}
