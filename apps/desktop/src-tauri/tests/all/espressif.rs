@@ -4509,7 +4509,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert_eq!(res["boards"][0]["telemetry"]["loop_p50_ms"], 11.0);
     assert_eq!(res["boards"][0]["telemetry"]["loop_p99_ms"], 16.4);
     assert_eq!(res["boards"][0]["telemetry"]["loop_max_ms"], 17.6);
-    assert_eq!(res["exported_files"].as_array().unwrap().len(), 20);
+    assert_eq!(res["exported_files"].as_array().unwrap().len(), 21);
     let budget_txt = std::fs::read_to_string(out_dir.join("frame-budget.json")).unwrap();
     let optics_txt = std::fs::read_to_string(out_dir.join("optics.json")).unwrap();
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
@@ -4529,6 +4529,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     let sla_txt = std::fs::read_to_string(out_dir.join("max-latency-sla.json")).unwrap();
     let core_balance_txt = std::fs::read_to_string(out_dir.join("core-balance.json")).unwrap();
     let health_rollup_txt = std::fs::read_to_string(out_dir.join("health-rollup.json")).unwrap();
+    let dma_contention_txt = std::fs::read_to_string(out_dir.join("dma-contention.json")).unwrap();
     assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
     assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -4547,6 +4548,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert!(!sla_txt.contains("\"min") && !sla_txt.contains("_min"));
     assert!(!core_balance_txt.contains("\"min") && !core_balance_txt.contains("_min"));
     assert!(!health_rollup_txt.contains("\"min") && !health_rollup_txt.contains("_min"));
+    assert!(!dma_contention_txt.contains("\"min") && !dma_contention_txt.contains("_min"));
     let budget_doc: serde_json::Value = serde_json::from_str(&budget_txt).unwrap();
     assert_eq!(budget_doc["targets"][0]["target_period_us"], 33_333);
     assert_eq!(budget_doc["targets"][0]["frames_total"], 100);
@@ -4877,6 +4879,39 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
         hr0["subsystems"].as_array().unwrap().len() as u64,
         hr_active
     );
+
+    assert!(
+        res["dma_contention_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("dma-contention.json")
+    );
+    let dma_doc: serde_json::Value = serde_json::from_str(&dma_contention_txt).unwrap();
+    let dma0 = &dma_doc["targets"][0];
+    assert!(matches!(
+        dma0["health"].as_str(),
+        Some("clear" | "contended")
+    ));
+    let dma_frames = dma0["frames"].as_u64().unwrap();
+    assert!(dma_frames >= 1);
+    assert!(dma0["bus_budget_kib_per_s"].as_u64().unwrap() >= 1);
+    assert_eq!(dma0["underruns"], 0);
+    assert_eq!(dma0["timeouts"], 0);
+    let dma_channels = dma0["channels"].as_array().unwrap();
+    assert!(!dma_channels.is_empty());
+    let dom_idx = dma0["dominant_channel_idx"].as_u64().unwrap() as usize;
+    assert_eq!(dma0["dominant_channel"], dma_channels[dom_idx]["name"]);
+    for (key, cap) in [("stall_us", u64::MAX), ("bus_util_permille", 1000)] {
+        let d = &dma0[key];
+        assert_eq!(d["samples"].as_u64().unwrap(), dma_frames);
+        let avg = d["avg"].as_u64().unwrap();
+        let p50 = d["p50"].as_u64().unwrap();
+        let p90 = d["p90"].as_u64().unwrap();
+        let p99 = d["p99"].as_u64().unwrap();
+        let max = d["max"].as_u64().unwrap();
+        let lmax = d["lifetime_max"].as_u64().unwrap();
+        assert!(avg <= max && p50 <= p90 && p90 <= p99 && p99 <= max && max <= lmax && lmax <= cap);
+    }
 }
 
 #[tokio::test]
@@ -6748,4 +6783,159 @@ async fn esp_ui_health_rollup_inspects_measured_16_derived_sparse_critical_and_r
     assert_eq!(c_res["report"]["worst_subsystem_tag"], "memory");
     let c_raw = serde_json::to_string(&c_res).unwrap();
     assert!(!c_raw.contains("\"min") && !c_raw.contains("_min"));
+}
+
+#[tokio::test]
+async fn esp_ui_dma_contention_inspects_measured_derived_logs_underrun_and_rejects_public() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    // 1. Fail-closed on empty targets and public IP.
+    assert!(
+        call(&core, "esp.ui_dma_contention", json!({}))
+            .await
+            .is_err()
+    );
+    assert!(
+        call(
+            &core,
+            "esp.ui_dma_contention",
+            json!({ "urls": ["http://8.8.8.8/"] })
+        )
+        .await
+        .is_err()
+    );
+
+    let spawn_mock = |mode: &'static str| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let srv = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut conn, _)) => {
+                        let _ = conn.set_read_timeout(Some(Duration::from_millis(500)));
+                        let mut buf = [0u8; 4096];
+                        let n = conn.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let path = req
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .split_whitespace()
+                            .nth(1)
+                            .unwrap_or("/");
+                        let (status, body) = match (mode, path) {
+                            ("measured_clear", "/v1/dma") => (
+                                "200 OK",
+                                r#"{"health":"clear","frames":64,"bus_budget_kib_per_s":204800,"last_kib_per_s":51200,"peak_kib_per_s":76800,"lifetime_peak_kib_per_s":92160,"last_util_permille":250,"peak_util_permille":375,"dominant_channel_idx":0,"dominant_channel":"csi_rx","underruns":0,"timeouts":0,"lifetime_underruns":0,"lifetime_timeouts":0,"stall_us":{"samples":64,"avg":210,"p50":200,"p90":340,"p99":490,"max":580,"lifetime_max":640},"bus_util_permille":{"samples":64,"avg":240,"p50":230,"p90":320,"p99":370,"max":375,"lifetime_max":450},"channels":[{"idx":0,"name":"csi_rx","bytes":6291456,"window_kib":6144,"stall_us":580,"window_peak_stall_us":580,"lifetime_peak_stall_us":640,"underruns":0,"timeouts":0,"lifetime_underruns":0,"lifetime_timeouts":0},{"idx":1,"name":"isp_out","bytes":3145728,"window_kib":3072,"stall_us":220,"window_peak_stall_us":220,"lifetime_peak_stall_us":300,"underruns":0,"timeouts":0,"lifetime_underruns":0,"lifetime_timeouts":0}]}"#,
+                            ),
+                            ("derived_logs", "/v1/metrics") => (
+                                "200 OK",
+                                r#"{"vision":{"fps":30.0,"frames_total":90,"isp_us":1450,"loop_max_us":18000},"resolution":{"width":640,"height":480}}"#,
+                            ),
+                            ("derived_logs", "/v1/logs") => (
+                                "200 OK",
+                                r#"{"lines":["loop_spike total=22000 p=1900 c=2600 v=400 e=1200","loop_spike total=24000 p=2100 c=3100 v=500 e=1400"]}"#,
+                            ),
+                            ("measured_underrun", "/v1/dma") => (
+                                "200 OK",
+                                r#"{"health":"underrun","frames":40,"bus_budget_kib_per_s":204800,"last_kib_per_s":184000,"peak_kib_per_s":200000,"lifetime_peak_kib_per_s":204800,"last_util_permille":898,"peak_util_permille":976,"dominant_channel_idx":0,"dominant_channel":"csi_rx","underruns":3,"timeouts":1,"lifetime_underruns":5,"lifetime_timeouts":2,"stall_us":{"samples":40,"avg":1800,"p50":1600,"p90":3400,"p99":5200,"max":6100,"lifetime_max":6500},"bus_util_permille":{"samples":40,"avg":820,"p50":810,"p90":940,"p99":970,"max":976,"lifetime_max":1000},"channels":[{"idx":0,"name":"csi_rx","bytes":12582912,"window_kib":12288,"stall_us":6100,"window_peak_stall_us":6100,"lifetime_peak_stall_us":6500,"underruns":3,"timeouts":1,"lifetime_underruns":5,"lifetime_timeouts":2}]}"#,
+                            ),
+                            _ => ("404 Not Found", r#"{"error":"not found"}"#),
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = conn.write_all(resp.as_bytes());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, stop, srv)
+    };
+
+    // 2. Measured clear + derived logs via target_keys (PASS, zero min).
+    let (m_addr, m_stop, m_srv) = spawn_mock("measured_clear");
+    let (d_addr, d_stop, d_srv) = spawn_mock("derived_logs");
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "dma_meas", "url": format!("http://{m_addr}/"), "label": "Measured DMA" }),
+    )
+    .await
+    .unwrap();
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "dma_logs", "url": format!("http://{d_addr}/"), "label": "Derived Logs" }),
+    )
+    .await
+    .unwrap();
+
+    let ok_res = call(
+        &core,
+        "esp.ui_dma_contention",
+        json!({
+            "target_keys": ["direct:dma_meas", "direct:dma_logs"],
+            "timeout_ms": 1500
+        }),
+    )
+    .await
+    .unwrap();
+    m_stop.store(true, Ordering::Relaxed);
+    d_stop.store(true, Ordering::Relaxed);
+    m_srv.join().unwrap();
+    d_srv.join().unwrap();
+
+    assert_eq!(ok_res["ok"], true);
+    assert_eq!(ok_res["verdict"], "PASS");
+    assert_eq!(ok_res["report"]["measured_boards"], 1);
+    assert_eq!(ok_res["report"]["derived_boards"], 1);
+    assert_eq!(ok_res["report"]["boards"][0]["health"], "clear");
+    assert_eq!(ok_res["report"]["boards"][1]["health"], "contended");
+    assert_eq!(ok_res["report"]["boards"][1]["dominant_channel"], "csi");
+    assert_eq!(ok_res["report"]["boards"][1]["stall_us"]["max"], 7100);
+    let raw = serde_json::to_string(&ok_res).unwrap();
+    assert!(!raw.contains("\"min") && !raw.contains("_min"));
+
+    // 3. Measured underrun board -> FAIL.
+    let (u_addr, u_stop, u_srv) = spawn_mock("measured_underrun");
+    let u_res = call(
+        &core,
+        "esp.ui_dma_contention",
+        json!({
+            "urls": [format!("http://{u_addr}/")],
+            "timeout_ms": 1500
+        }),
+    )
+    .await
+    .unwrap();
+    u_stop.store(true, Ordering::Relaxed);
+    u_srv.join().unwrap();
+
+    assert_eq!(u_res["ok"], false);
+    assert_eq!(u_res["verdict"], "FAIL");
+    assert_eq!(u_res["report"]["worst_health"], "underrun");
+    assert_eq!(u_res["report"]["total_underruns"], 3);
+    assert_eq!(u_res["report"]["total_timeouts"], 1);
+    let u_raw = serde_json::to_string(&u_res).unwrap();
+    assert!(!u_raw.contains("\"min") && !u_raw.contains("_min"));
 }
