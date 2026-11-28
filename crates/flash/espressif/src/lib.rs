@@ -44,6 +44,7 @@ pub mod ui_net;
 pub mod ui_power_rails;
 pub mod ui_soak;
 pub mod ui_stage_profiler;
+pub mod ui_vision_compliance;
 pub mod ui_work_scheduler;
 pub mod watch;
 
@@ -257,9 +258,10 @@ pub use ui_net::{
     UiGatePowerMw, UiGatePowerRailEntry, UiGatePowerRailsDoc, UiGatePowerRailsTarget,
     UiGateQuadStabilityDoc, UiGateQuadStabilityTarget, UiGateRttUs, UiGateSkewPct,
     UiGateSkewPctX100, UiGateStageProfilerDoc, UiGateStageProfilerTarget, UiGateTempCx10,
-    UiGateThermalPowerDoc, UiGateThermalPowerTarget, UiGateWatchdogDoc, UiGateWatchdogGapMs,
-    UiGateWatchdogTarget, UiGateWatchdogTask, UiGateWorkSchedulerDoc, UiGateWorkSchedulerTarget,
-    UiGatesExportConfig, UiGatesExportSummary, UiNetDiscoverConfig, UiNetDiscoverReport,
+    UiGateThermalPowerDoc, UiGateThermalPowerTarget, UiGateVisionComplianceDoc,
+    UiGateVisionComplianceTarget, UiGateWatchdogDoc, UiGateWatchdogGapMs, UiGateWatchdogTarget,
+    UiGateWatchdogTask, UiGateWorkSchedulerDoc, UiGateWorkSchedulerTarget, UiGatesExportConfig,
+    UiGatesExportSummary, UiNetDiscoverConfig, UiNetDiscoverReport, VISION_COMPLIANCE_GATE_FILE,
     WATCHDOG_GATE_FILE, WORK_SCHEDULER_GATE_FILE, analyze_recorded_sequence, apply_device_control,
     build_fleet_report, candidates_from_interfaces, discover_ui_net_endpoints, encode_base64,
     encode_dmca_calibration_blob, expand_local_cidr, export_ui_gates, fetch_device_calibration,
@@ -290,6 +292,15 @@ pub use ui_stage_profiler::{
     UiStageProfilerBoardSummary, UiStageProfilerReport, UiStageProfilerSource, UiStageWindowUs,
     UiWorstFrameProfile, UiWorstFrameStageSample, fetch_fleet_ui_stage_profiler,
     fetch_ui_stage_profiler, parse_loop_spike_line, render_ui_stage_profiler_table,
+};
+pub use ui_vision_compliance::{
+    CANONICAL_VISION_CHECK_NAMES, DEFAULT_COMPLIANCE_FAIL_PENALTY, DEFAULT_COMPLIANCE_WARN_PENALTY,
+    DEFAULT_UI_VISION_COMPLIANCE_TIMEOUT_MS, UI_VISION_COMPLIANCE_FORMAT,
+    UI_VISION_COMPLIANCE_VERSION, UiVisionComplianceBoardSummary, UiVisionComplianceCheckEntry,
+    UiVisionComplianceReport, UiVisionComplianceSource, UiVisionComplianceVerdict,
+    VISION_COMPLIANCE_CHECK_COUNT, VISION_COMPLIANCE_FULL_MASK, fetch_fleet_ui_vision_compliance,
+    fetch_ui_vision_compliance, fmt_vision_mask_hex, fmt_vision_permille_pct,
+    render_ui_vision_compliance_table,
 };
 pub use ui_work_scheduler::{
     DEFAULT_UI_WORK_SCHEDULER_TIMEOUT_MS, DEFAULT_WORK_SCHEDULER_HEAVY_THRESHOLD_US,
