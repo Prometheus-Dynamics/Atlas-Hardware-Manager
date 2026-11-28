@@ -1175,6 +1175,7 @@ export type EspUiExportGatesResult = {
   memory_headroom_path: string;
   exposure_path: string;
   max_latency_sla_path: string;
+  core_balance_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -1862,6 +1863,95 @@ export type EspUiMaxLatencySlaResult = {
   ok: boolean;
   verdict: string;
   report: EspUiMaxLatencySlaReport;
+  markdown: string;
+};
+
+export type EspUiCoreBalanceSource = "measured" | "derived";
+
+export type EspUiCoreBalanceHealth =
+  | "balanced"
+  | "skewed"
+  | "starved"
+  | "saturated";
+
+export type EspUiCoreBalanceDistWindow = {
+  samples: number;
+  avg: number;
+  p50: number;
+  p90: number;
+  p99: number;
+  max: number;
+  lifetime_max: number;
+};
+
+export type EspUiCoreBalanceCounts = {
+  frames: number;
+  saturated_core0_frames: number;
+  saturated_core1_frames: number;
+  starved_peer_frames: number;
+  skewed_frames: number;
+};
+
+export type EspUiCoreBalanceBoardSummary = {
+  board: string;
+  url: string;
+  reachable: boolean;
+  source: EspUiCoreBalanceSource;
+  measured: boolean;
+  core_count: number;
+  dual_core: boolean;
+  passed: boolean;
+  verdict: string;
+  health: EspUiCoreBalanceHealth;
+  window_samples: number;
+  windows_completed: number;
+  parallel_efficiency_permille: number;
+  lifetime_parallel_efficiency_permille: number;
+  last_core0_permille: number;
+  last_core1_permille: number;
+  last_imbalance_permille: number;
+  last_parallel_efficiency_permille: number;
+  window: EspUiCoreBalanceCounts;
+  lifetime: EspUiCoreBalanceCounts;
+  core0_permille: EspUiCoreBalanceDistWindow;
+  core1_permille: EspUiCoreBalanceDistWindow;
+  imbalance_permille: EspUiCoreBalanceDistWindow;
+};
+
+export type EspUiCoreBalanceReport = {
+  format: string;
+  version: number;
+  passed: boolean;
+  verdict: string;
+  total_boards: number;
+  passed_boards: number;
+  failed_boards: number;
+  measured_boards: number;
+  derived_boards: number;
+  dual_core_boards: number;
+  single_core_boards: number;
+  worst_health: EspUiCoreBalanceHealth;
+  floor_parallel_efficiency_permille: number;
+  floor_lifetime_parallel_efficiency_permille: number;
+  worst_core0_p99_permille: number;
+  worst_core0_max_permille: number;
+  worst_core1_p99_permille: number;
+  worst_core1_max_permille: number;
+  worst_imbalance_p99_permille: number;
+  worst_imbalance_max_permille: number;
+  total_frames: number;
+  total_saturated_core0_frames: number;
+  total_saturated_core1_frames: number;
+  total_saturated_frames: number;
+  total_starved_peer_frames: number;
+  total_skewed_frames: number;
+  boards: EspUiCoreBalanceBoardSummary[];
+};
+
+export type EspUiCoreBalanceResult = {
+  ok: boolean;
+  verdict: string;
+  report: EspUiCoreBalanceReport;
   markdown: string;
 };
 

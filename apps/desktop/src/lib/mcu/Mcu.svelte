@@ -69,6 +69,9 @@
     type EspUiLatencySlaVerdict,
     type EspUiMaxLatencySlaResult,
     type EspUiMaxLatencySlaSource,
+    type EspUiCoreBalanceHealth,
+    type EspUiCoreBalanceResult,
+    type EspUiCoreBalanceSource,
     type EspUiStageProfilerResult,
     type EspUiStageProfilerSource,
     type EspUiSoakResult,
@@ -191,6 +194,8 @@
   let uiExposureResult = $state<EspUiExposureResult | null>(null);
   let uiMaxLatencySlaOpen = $state(false);
   let uiMaxLatencySlaResult = $state<EspUiMaxLatencySlaResult | null>(null);
+  let uiCoreBalanceOpen = $state(false);
+  let uiCoreBalanceResult = $state<EspUiCoreBalanceResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -1634,6 +1639,53 @@
       feedback = {
         tone: res.ok ? (r.worst_sla_verdict === "compliant" ? "ok" : "warn") : "err",
         text: `MAX SLA ${slaVerdictLabel(r.worst_sla_verdict)} (${r.verdict}): ${compPct}% compliance · loop MAX ${(r.worst_loop_window_max_us / 1000).toFixed(1)}/${(r.loop_max_budget_us / 1000).toFixed(1)}ms · breaches ${r.total_breach_frames}`,
+      };
+    }
+  }
+
+  function coreBalanceHealthChip(health: EspUiCoreBalanceHealth): string {
+    if (health === "balanced") return "ok";
+    if (health === "skewed") return "warn";
+    return "err";
+  }
+
+  function coreBalanceHealthLabel(health: EspUiCoreBalanceHealth): string {
+    if (health === "balanced") return "Balanced";
+    if (health === "skewed") return "Skewed";
+    if (health === "starved") return "Starved";
+    return "Saturated";
+  }
+
+  function coreBalanceBarToken(permille: number, health: EspUiCoreBalanceHealth): string {
+    if (permille >= 900 || health === "saturated") return "var(--err)";
+    if (permille >= 700 || health === "starved" || health === "skewed") return "var(--warn)";
+    return "var(--ok)";
+  }
+
+  function coreBalanceSourceChip(source: EspUiCoreBalanceSource): string {
+    return source === "measured" ? "info" : "neu";
+  }
+
+  async function runUiCoreBalance() {
+    const args: Record<string, unknown> = {
+      timeout_ms: 2000,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_core_balance",
+      args,
+      "Inspected live MCU SMP dual-core load balance and parallel efficiency",
+    )) as EspUiCoreBalanceResult | undefined;
+    if (res) {
+      uiCoreBalanceResult = res;
+      uiCoreBalanceOpen = true;
+      const r = res.report;
+      const effPct = (r.floor_parallel_efficiency_permille / 10).toFixed(1);
+      feedback = {
+        tone: res.ok ? (r.worst_health === "balanced" ? "ok" : "warn") : "err",
+        text: `SMP Core Balance ${coreBalanceHealthLabel(r.worst_health)} (${r.verdict}): eff ${effPct}% · C0 MAX ${(r.worst_core0_max_permille / 10).toFixed(1)}% · C1 MAX ${(r.worst_core1_max_permille / 10).toFixed(1)}% · sat ${r.total_saturated_frames} · starved ${r.total_starved_peer_frames}`,
       };
     }
   }
@@ -3271,8 +3323,32 @@
             <button
               class="btn sm"
               disabled={busy}
+              onclick={runUiCoreBalance}
+              title="Inspect live MCU SMP core load balance (C0 vs C1 utilization, parallel efficiency, saturation/starvation/skew counts)"
+              data-esp-ui-core-balance-btn
+            >
+              Core Balance
+            </button>
+            {#if uiCoreBalanceResult}
+              {@const cbRep = uiCoreBalanceResult.report}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiCoreBalanceOpen = !uiCoreBalanceOpen;
+                }}
+                aria-expanded={uiCoreBalanceOpen}
+                data-esp-ui-core-balance-chip
+              >
+                <span class="chip {coreBalanceHealthChip(cbRep.worst_health)} mono">
+                  SMP {coreBalanceHealthLabel(cbRep.worst_health)} · {(cbRep.floor_parallel_efficiency_permille / 10).toFixed(1)}%
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
+              disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, and max-latency-sla.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, and core-balance.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -3351,6 +3427,133 @@
               </span>
             {/if}
           </div>
+
+          {#if uiCoreBalanceOpen && uiCoreBalanceResult}
+            {@const cbRep = uiCoreBalanceResult.report}
+            <div style="display:flex;flex-direction:column;gap:8px" data-esp-ui-core-balance-panel>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  SMP Core Balance ({cbRep.verdict} · {cbRep.passed_boards}/{cbRep.total_boards} PASS · {cbRep.measured_boards} measured / {cbRep.derived_boards} derived · {cbRep.dual_core_boards} dual / {cbRep.single_core_boards} 1-core)
+                </span>
+                <span
+                  class="chip {coreBalanceHealthChip(cbRep.worst_health)} mono"
+                  data-esp-ui-core-balance-health-pill
+                >
+                  {coreBalanceHealthLabel(cbRep.worst_health)} · {(cbRep.floor_parallel_efficiency_permille / 10).toFixed(1)}% eff
+                </span>
+                <span class="chip info mono" data-esp-ui-core-balance-peaks-pill>
+                  C0 MAX {(cbRep.worst_core0_max_permille / 10).toFixed(1)}% · C1 MAX {(cbRep.worst_core1_max_permille / 10).toFixed(1)}% · Imb MAX {(cbRep.worst_imbalance_max_permille / 10).toFixed(1)}%
+                </span>
+                <span
+                  class="chip {cbRep.total_saturated_frames + cbRep.total_starved_peer_frames > 0 ? 'err' : cbRep.total_skewed_frames > 0 ? 'warn' : 'ok'} mono"
+                  data-esp-ui-core-balance-anomalies-pill
+                >
+                  Sat {cbRep.total_saturated_core0_frames}/{cbRep.total_saturated_core1_frames} · Starved {cbRep.total_starved_peer_frames} · Skewed {cbRep.total_skewed_frames}
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  disabled={busy}
+                  onclick={runUiCoreBalance}
+                  data-esp-ui-core-balance-refresh-btn
+                >
+                  Refresh
+                </button>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiCoreBalanceOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+
+              {#each cbRep.boards as cb (cb.board)}
+                {@const cbLabel = unifiedUiTabs.find((t) => t.key === cb.board)?.label ?? cb.board}
+                {@const c0Pct = cb.last_core0_permille / 10}
+                {@const c1Pct = cb.last_core1_permille / 10}
+                {@const effPct = cb.parallel_efficiency_permille / 10}
+                <div
+                  style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--glass-strong);border:1px solid var(--glass-border)"
+                  data-esp-ui-core-balance-board={cb.board}
+                >
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                    <span class="mono" style="font-weight:600">{cbLabel}</span>
+                    <span class="chip {coreBalanceSourceChip(cb.source)} mono" title={`Provenance: ${cb.source}`}>
+                      {cb.source}
+                    </span>
+                    <span class="chip neu mono">
+                      {cb.dual_core ? `${cb.core_count}-core SMP` : "1-core"}
+                    </span>
+                    <span
+                      class="chip {coreBalanceHealthChip(cb.health)} mono"
+                      data-esp-ui-core-balance-board-health={cb.board}
+                    >
+                      {coreBalanceHealthLabel(cb.health)}
+                    </span>
+                    <span class="chip {cb.passed ? 'ok' : 'err'} mono">
+                      {cb.verdict}
+                    </span>
+                    <span class="chip info mono" data-esp-ui-core-balance-board-eff={cb.board}>
+                      Eff {effPct.toFixed(1)}%
+                    </span>
+                    <span class="mono">
+                      C0 {c0Pct.toFixed(1)}% · {cb.dual_core ? `C1 ${c1Pct.toFixed(1)}% · Imb ${(cb.last_imbalance_permille / 10).toFixed(1)}%` : "C1 N/A (1-core)"}
+                    </span>
+                    <span class="mono">
+                      Sat {cb.window.saturated_core0_frames}/{cb.window.saturated_core1_frames} · Starved {cb.window.starved_peer_frames} · Skewed {cb.window.skewed_frames} ({cb.window.frames}f)
+                    </span>
+                  </div>
+
+                  <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:11px" class="mono">
+                    <div style="flex:1 1 180px;display:flex;align-items:center;gap:6px">
+                      <span>C0</span>
+                      <div
+                        style="flex:1;height:7px;border-radius:4px;overflow:hidden;background:var(--neutral-bg);border:1px solid var(--glass-border)"
+                        title={`Core 0: last ${c0Pct.toFixed(1)}%, AVG ${(cb.core0_permille.avg / 10).toFixed(1)}%, P50 ${(cb.core0_permille.p50 / 10).toFixed(1)}%, P90 ${(cb.core0_permille.p90 / 10).toFixed(1)}%, P99 ${(cb.core0_permille.p99 / 10).toFixed(1)}%, MAX ${(cb.core0_permille.max / 10).toFixed(1)}%`}
+                        data-esp-ui-core-balance-c0-bar={cb.board}
+                      >
+                        <div
+                          style={`width:${clampPct(c0Pct).toFixed(1)}%;height:100%;background:${coreBalanceBarToken(cb.last_core0_permille, cb.health)}`}
+                        ></div>
+                      </div>
+                      <span>{c0Pct.toFixed(1)}%</span>
+                    </div>
+                    {#if cb.dual_core}
+                      <div style="flex:1 1 180px;display:flex;align-items:center;gap:6px">
+                        <span>C1</span>
+                        <div
+                          style="flex:1;height:7px;border-radius:4px;overflow:hidden;background:var(--neutral-bg);border:1px solid var(--glass-border)"
+                          title={`Core 1: last ${c1Pct.toFixed(1)}%, AVG ${(cb.core1_permille.avg / 10).toFixed(1)}%, P50 ${(cb.core1_permille.p50 / 10).toFixed(1)}%, P90 ${(cb.core1_permille.p90 / 10).toFixed(1)}%, P99 ${(cb.core1_permille.p99 / 10).toFixed(1)}%, MAX ${(cb.core1_permille.max / 10).toFixed(1)}%`}
+                          data-esp-ui-core-balance-c1-bar={cb.board}
+                        >
+                          <div
+                            style={`width:${clampPct(c1Pct).toFixed(1)}%;height:100%;background:${coreBalanceBarToken(cb.last_core1_permille, cb.health)}`}
+                          ></div>
+                        </div>
+                        <span>{c1Pct.toFixed(1)}%</span>
+                      </div>
+                    {/if}
+                  </div>
+
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;font-size:11px" class="mono">
+                    <span class="chip neu mono">
+                      C0 AVG/P50/P90/P99/MAX {(cb.core0_permille.avg / 10).toFixed(1)}/{(cb.core0_permille.p50 / 10).toFixed(1)}/{(cb.core0_permille.p90 / 10).toFixed(1)}/{(cb.core0_permille.p99 / 10).toFixed(1)}/{(cb.core0_permille.max / 10).toFixed(1)}%
+                    </span>
+                    {#if cb.dual_core}
+                      <span class="chip neu mono">
+                        C1 AVG/P50/P90/P99/MAX {(cb.core1_permille.avg / 10).toFixed(1)}/{(cb.core1_permille.p50 / 10).toFixed(1)}/{(cb.core1_permille.p90 / 10).toFixed(1)}/{(cb.core1_permille.p99 / 10).toFixed(1)}/{(cb.core1_permille.max / 10).toFixed(1)}%
+                      </span>
+                      <span class="chip neu mono">
+                        Imb P50/P99/MAX {(cb.imbalance_permille.p50 / 10).toFixed(1)}/{(cb.imbalance_permille.p99 / 10).toFixed(1)}/{(cb.imbalance_permille.max / 10).toFixed(1)}%
+                      </span>
+                    {/if}
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
 
           {#if uiMaxLatencySlaOpen && uiMaxLatencySlaResult}
             {@const slaRep = uiMaxLatencySlaResult.report}
