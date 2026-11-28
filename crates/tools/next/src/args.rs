@@ -523,10 +523,11 @@ fn parse_esp(args: &[String]) -> Parsed {
         Some("ui-calib") => EspVerb::UiCalib,
         Some("ui-bench") => EspVerb::UiBench,
         Some("ui-snapshot") => EspVerb::UiSnapshot,
+        Some("ui-smoke") => EspVerb::UiSmoke,
         Some("recover") => EspVerb::Recover,
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench, ui-snapshot or recover"
+                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench, ui-snapshot, ui-smoke or recover"
             ));
         }
     };
@@ -1254,9 +1255,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::UiCalib
                         | EspVerb::UiBench
                         | EspVerb::UiSnapshot
+                        | EspVerb::UiSmoke
                 ) {
                     return Parsed::Usage(
-                        "--timeout-ms is only for esp ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench and ui-snapshot"
+                        "--timeout-ms is only for esp ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench, ui-snapshot and ui-smoke"
                             .into(),
                     );
                 }
@@ -1274,9 +1276,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::UiCalib
                         | EspVerb::UiBench
                         | EspVerb::UiSnapshot
+                        | EspVerb::UiSmoke
                 ) {
                     return Parsed::Usage(
-                        "--url is only for esp ui-metrics, esp ui-report, esp ui-control, esp ui-calib, esp ui-bench and esp ui-snapshot"
+                        "--url is only for esp ui-metrics, esp ui-report, esp ui-control, esp ui-calib, esp ui-bench, esp ui-snapshot and esp ui-smoke"
                             .into(),
                     );
                 }

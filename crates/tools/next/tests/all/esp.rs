@@ -3593,3 +3593,152 @@ async fn esp_ui_snapshot_captures_mjpeg_and_jpeg_bundles_concurrently_and_refuse
         assert!(meta.contains("atlas.esp-ui-snapshot"));
     }
 }
+
+#[tokio::test]
+async fn esp_ui_smoke_verifies_concurrent_boards_and_fails_on_fifo_truncation_or_public_ip() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let env = Env::new(None);
+
+    // 1. Fail-closed on public IP.
+    let mut bad_out = Vec::new();
+    assert_eq!(
+        execute(
+            &[
+                "esp".into(),
+                "ui-smoke".into(),
+                "--url".into(),
+                "http://8.8.8.8/".into(),
+                "--json".into(),
+            ],
+            &env,
+            &mut bad_out,
+        )
+        .await,
+        1
+    );
+
+    let sample_jpeg: Vec<u8> = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x02, 0x77, 0x88, 0xFF, 0xD9];
+
+    let spawn_board = |reject_large_headers: bool, rounds: usize, jpeg: Vec<u8>| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let mut workers = Vec::new();
+            for _ in 0..(rounds * 11) {
+                let (mut conn, _) = listener.accept().unwrap();
+                let jpg = jpeg.clone();
+                workers.push(std::thread::spawn(move || {
+                    let mut buf = [0u8; 2048];
+                    let n = conn.read(&mut buf).unwrap_or(0);
+                    if reject_large_headers && n > 200 {
+                        let _ = conn.write_all(
+                            b"HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                        return;
+                    }
+                    let text = String::from_utf8_lossy(&buf[..n]);
+                    if text.starts_with("GET / ") {
+                        let html = "<!doctype html><html><body><div id='app'></div></body></html>";
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            html.len(),
+                            html
+                        );
+                        let _ = conn.write_all(resp.as_bytes());
+                    } else if text.starts_with("GET /v1/cameras/cam0/preview ") {
+                        let mut wire = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            jpg.len()
+                        )
+                        .into_bytes();
+                        wire.extend_from_slice(&jpg);
+                        let _ = conn.write_all(&wire);
+                    } else {
+                        let body = if text.starts_with("GET /v1/cameras ") {
+                            r#"[{"id":"cam0"}]"#
+                        } else if text.starts_with("GET /v1/pipelines ") {
+                            r#"[{"id":"pipe0","enabled":true}]"#
+                        } else if text.starts_with("GET /v1/outputs ") {
+                            r#"[]"#
+                        } else if text.starts_with("GET /v1/metrics ") {
+                            r#"{"runtime":"no_std","vision":{"fps":36.0,"det_max_us":15000}}"#
+                        } else {
+                            r#"{"service":"helios-api","status":"ok","runtime":"no_std"}"#
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = conn.write_all(resp.as_bytes());
+                    }
+                }));
+            }
+            for w in workers {
+                w.join().unwrap();
+            }
+        });
+        (addr, handle)
+    };
+
+    // Board A passes (2 rounds); Board B rejects > 200B headers (1 round).
+    let (addr_a, srv_a) = spawn_board(false, 2, sample_jpeg.clone());
+    let (addr_b, srv_b) = spawn_board(true, 1, sample_jpeg);
+
+    let mut mix_out = Vec::new();
+    let rc_mix = execute(
+        &[
+            "esp".into(),
+            "ui-smoke".into(),
+            "--url".into(),
+            format!("http://{addr_a}/"),
+            "--url".into(),
+            format!("http://{addr_b}/"),
+            "--timeout-ms".into(),
+            "1500".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut mix_out,
+    )
+    .await;
+    srv_b.join().unwrap();
+
+    assert_eq!(rc_mix, 1, "{}", String::from_utf8_lossy(&mix_out));
+    let raw_mix = String::from_utf8(mix_out).unwrap();
+    assert!(!raw_mix.contains("\"min") && !raw_mix.contains("det_min_us"));
+    let doc: Value = serde_json::from_str(&raw_mix).unwrap();
+    assert_eq!(doc["ok"], false);
+    assert_eq!(doc["total"], 2);
+    assert_eq!(doc["passed"], 1);
+    assert_eq!(doc["failed"], 1);
+
+    // Passing board alone -> exit 0 and crisp table.
+    let mut ok_out = Vec::new();
+    let rc_ok = execute(
+        &[
+            "esp".into(),
+            "ui-smoke".into(),
+            "--url".into(),
+            format!("http://{addr_a}/"),
+            "--timeout-ms".into(),
+            "1500".into(),
+        ],
+        &env,
+        &mut ok_out,
+    )
+    .await;
+    srv_a.join().unwrap();
+
+    assert_eq!(rc_ok, 0, "{}", String::from_utf8_lossy(&ok_out));
+    let table = String::from_utf8(ok_out).unwrap();
+    assert!(
+        table.contains("| Board | Status | Index | Hdr RTT | API | Preview | 4x Burst | Fault |")
+    );
+    assert!(table.contains("| PASS |"));
+    assert!(table.contains("5/5"));
+    assert!(table.contains("4/4"));
+    assert!(!table.contains("| MIN |"));
+}

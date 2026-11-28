@@ -12,8 +12,9 @@ use atlas_espressif::{
     BenchTableFormat, CameraCalibrationPayload, CameraSettingsPatch, CaptureConfig, CaptureOpener,
     DEFAULT_BAUD, DEFAULT_BENCH_INTERVAL_MS, DEFAULT_BENCH_SAMPLES, DEFAULT_BENCH_TIMEOUT_MS,
     DEFAULT_HTTP_DISCOVER_TIMEOUT, DEFAULT_PROBE_TIMEOUT, DEFAULT_SNAPSHOT_TIMEOUT_MS,
-    DEFAULT_TUNNEL_PORT, DEVICE_BENCH_FORMAT, DEVICE_BENCH_VERSION, DEVICE_SNAPSHOT_FORMAT,
-    DEVICE_SNAPSHOT_VERSION, DefaultCaptureOpener, DeviceBenchConfig, DiagnosticsConfig,
+    DEFAULT_TUNNEL_PORT, DEFAULT_UI_SMOKE_TIMEOUT_MS, DEVICE_BENCH_FORMAT, DEVICE_BENCH_VERSION,
+    DEVICE_SNAPSHOT_FORMAT, DEVICE_SNAPSHOT_VERSION, DEVICE_UI_SMOKE_FORMAT,
+    DEVICE_UI_SMOKE_VERSION, DefaultCaptureOpener, DeviceBenchConfig, DiagnosticsConfig,
     DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions, FleetMatchStatus,
     FleetReportBoard, PROOF_REPORT_HTML_FILE, PipelinePatch, PortSelector, PortSource,
     ProofArchiveConfig, ProofBundleConfig, ProofDiffConfig, ProofDiffFormat, ResetAfter,
@@ -27,9 +28,10 @@ use atlas_espressif::{
     init_bindings_template, list_proof_bundles, load_bindings_file, load_manifest,
     parse_flash_offset_hex, plan_fleet_flash, probe_board, probe_tunnel, put_device_calibration,
     recover_board, render_bench_table, render_fleet_bench_table, render_fleet_report_markdown,
-    render_proof_archive_summary_md, render_proof_diff, sample_device_bench, select_port,
-    slug_for_device_url, start_tunnel, validate_direct_device_http_url, validate_unix_socket_path,
-    verify_image_entry, verify_manifest, verify_proof_archive, verify_proof_bundle, watch_port,
+    render_fleet_smoke_table, render_proof_archive_summary_md, render_proof_diff,
+    run_device_ui_smoke, sample_device_bench, select_port, slug_for_device_url, start_tunnel,
+    validate_direct_device_http_url, validate_unix_socket_path, verify_image_entry,
+    verify_manifest, verify_proof_archive, verify_proof_bundle, watch_port,
     write_device_snapshot_bundle, write_proof_bundle_report,
 };
 use serde_json::json;
@@ -71,6 +73,7 @@ pub enum EspVerb {
     UiCalib,
     UiBench,
     UiSnapshot,
+    UiSmoke,
     Recover,
 }
 
@@ -232,6 +235,7 @@ async fn run_inner<W: Write>(
         EspVerb::UiCalib => run_ui_calib(args, out),
         EspVerb::UiBench => run_ui_bench(args, out),
         EspVerb::UiSnapshot => run_ui_snapshot(args, out),
+        EspVerb::UiSmoke => run_ui_smoke(args, out),
     }
 }
 
@@ -2605,6 +2609,70 @@ fn run_ui_snapshot<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspErro
     }
     let _ = out.flush();
     Ok(if all_ok { 0 } else { 1 })
+}
+
+fn run_ui_smoke<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
+    if args.urls.is_empty() {
+        return Err(EspError::InvalidArg(
+            "esp ui-smoke requires at least one --url <http://local-ip[:port]/>".into(),
+        ));
+    }
+    let timeout_ms = args.timeout_ms.unwrap_or(DEFAULT_UI_SMOKE_TIMEOUT_MS);
+    if !(50..=30_000).contains(&timeout_ms) {
+        return Err(EspError::InvalidArg(format!(
+            "invalid --timeout-ms {timeout_ms} (expected 50..=30000)"
+        )));
+    }
+    for raw_url in &args.urls {
+        validate_direct_device_http_url(raw_url)?;
+    }
+
+    let results: Result<Vec<_>, EspError> = std::thread::scope(|s| {
+        let handles: Vec<_> = args
+            .urls
+            .iter()
+            .map(|url| s.spawn(move || run_device_ui_smoke(url, timeout_ms)))
+            .collect();
+        let mut out_vec = Vec::with_capacity(handles.len());
+        for h in handles {
+            let res = h
+                .join()
+                .map_err(|_| EspError::Io("ui-smoke worker thread panicked".into()))??;
+            out_vec.push(res);
+        }
+        Ok(out_vec)
+    });
+    let results = results?;
+
+    let total = results.len();
+    let passed = results.iter().filter(|r| r.passed).count();
+    let failed = total - passed;
+    let all_passed = failed == 0 && total > 0;
+
+    if args.json {
+        let doc = json!({
+            "ok": all_passed,
+            "format": DEVICE_UI_SMOKE_FORMAT,
+            "version": DEVICE_UI_SMOKE_VERSION,
+            "action": "ui-smoke",
+            "total": total,
+            "passed": passed,
+            "failed": failed,
+            "boards": results,
+        });
+        let _ = writeln!(out, "{doc}");
+    } else {
+        let rows: Vec<(String, _)> = results.iter().map(|r| (r.url.clone(), r)).collect();
+        let table = render_fleet_smoke_table(&rows);
+        let _ = write!(out, "{table}");
+        for r in &results {
+            for f in &r.failures {
+                let _ = writeln!(out, "FAIL\t{}\t{f}", r.url);
+            }
+        }
+    }
+    let _ = out.flush();
+    Ok(if all_passed { 0 } else { 1 })
 }
 
 fn write_error<W: Write>(err: &EspError, as_json: bool, out: &mut W) {
