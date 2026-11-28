@@ -56,6 +56,9 @@
     type EspUiMetricDelta,
     type EspUiPowerRailHealth,
     type EspUiPowerRailsResult,
+    type EspUiFramePacerResult,
+    type EspUiFramePacerSource,
+    type EspUiFramePacingVerdict,
     type EspUiStageProfilerResult,
     type EspUiStageProfilerSource,
     type EspUiSoakResult,
@@ -170,6 +173,8 @@
   let uiPowerRailsResult = $state<EspUiPowerRailsResult | null>(null);
   let uiStageProfilerOpen = $state(false);
   let uiStageProfilerResult = $state<EspUiStageProfilerResult | null>(null);
+  let uiFramePacerOpen = $state(false);
+  let uiFramePacerResult = $state<EspUiFramePacerResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -1401,6 +1406,55 @@
       feedback = {
         tone: res.ok ? "ok" : "err",
         text: `Stage Profiler ${r.verdict}: dominant ${r.worst_dominant_stage || "none"} (${domPct}%) · ${r.total_spike_count} spikes · worst MAX ${(r.worst_total_max_us / 1000).toFixed(1)}ms`,
+      };
+    }
+  }
+
+  function pacingVerdictChip(verdict: EspUiFramePacingVerdict): string {
+    if (verdict === "locked") return "ok";
+    if (verdict === "jittery" || verdict === "slipping") return "warn";
+    return "err";
+  }
+
+  function pacingVerdictLabel(verdict: EspUiFramePacingVerdict): string {
+    if (verdict === "locked") return "Locked";
+    if (verdict === "jittery") return "Jittery";
+    if (verdict === "slipping") return "Slipping";
+    return "Stalled";
+  }
+
+  function pacingBarToken(verdict: EspUiFramePacingVerdict): string {
+    if (verdict === "locked") return "var(--ok)";
+    if (verdict === "jittery" || verdict === "slipping") return "var(--warn)";
+    return "var(--err)";
+  }
+
+  function pacerSourceChip(source: EspUiFramePacerSource): string {
+    return source === "measured" ? "info" : "neu";
+  }
+
+  async function runUiFramePacer() {
+    const args: Record<string, unknown> = {
+      timeout_ms: 2000,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_frame_pacer",
+      args,
+      "Inspected live MCU camera/display frame pacer discipline and VSYNC slips",
+    )) as EspUiFramePacerResult | undefined;
+    if (res) {
+      uiFramePacerResult = res;
+      uiFramePacerOpen = true;
+      const r = res.report;
+      const onTimePct = (r.floor_on_time_permille / 10).toFixed(1);
+      const slips =
+        r.total_single_slip_frames + r.total_double_slip_frames + r.total_severe_slip_frames;
+      feedback = {
+        tone: res.ok ? (r.worst_pacing_verdict === "locked" ? "ok" : "warn") : "err",
+        text: `Frame Pacer ${pacingVerdictLabel(r.worst_pacing_verdict)} (${r.verdict}): ${onTimePct}% on-time · ${slips} slips (${r.total_severe_slip_frames} severe) · VSYNC ${r.total_vsync_timeout_count}`,
       };
     }
   }
@@ -2942,8 +2996,32 @@
             <button
               class="btn sm"
               disabled={busy}
+              onclick={runUiFramePacer}
+              title="Inspect live MCU camera/display frame pacer discipline, VSYNC timeouts, underruns, and slip counts (AVG / P50 / P90 / P99 / MAX)"
+              data-esp-ui-frame-pacer-btn
+            >
+              Frame Pacer
+            </button>
+            {#if uiFramePacerResult}
+              {@const fpRep = uiFramePacerResult.report}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiFramePacerOpen = !uiFramePacerOpen;
+                }}
+                aria-expanded={uiFramePacerOpen}
+                data-esp-ui-frame-pacer-chip
+              >
+                <span class="chip {pacingVerdictChip(fpRep.worst_pacing_verdict)} mono">
+                  Pacer {pacingVerdictLabel(fpRep.worst_pacing_verdict)} · {(fpRep.floor_on_time_permille / 10).toFixed(1)}%
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
+              disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, and stage-profiler.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, and frame-pacer.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -3022,6 +3100,105 @@
               </span>
             {/if}
           </div>
+
+          {#if uiFramePacerOpen && uiFramePacerResult}
+            {@const fpRep = uiFramePacerResult.report}
+            <div style="display:flex;flex-direction:column;gap:8px" data-esp-ui-frame-pacer-panel>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Frame Pacer ({fpRep.verdict} · {fpRep.passed_boards}/{fpRep.total_boards} PASS · {fpRep.measured_boards} measured / {fpRep.derived_boards} derived)
+                </span>
+                <span
+                  class="chip {pacingVerdictChip(fpRep.worst_pacing_verdict)} mono"
+                  data-esp-ui-frame-pacer-verdict-pill
+                >
+                  {pacingVerdictLabel(fpRep.worst_pacing_verdict)} · {(fpRep.floor_on_time_permille / 10).toFixed(1)}% ({fpRep.floor_on_time_permille}‰)
+                </span>
+                <span
+                  class="chip {fpRep.total_severe_slip_frames > 0 ? 'err' : fpRep.total_single_slip_frames + fpRep.total_double_slip_frames > 0 ? 'warn' : 'ok'} mono"
+                  data-esp-ui-frame-pacer-slips-pill
+                >
+                  Slips 1x:{fpRep.total_single_slip_frames} · 2x:{fpRep.total_double_slip_frames} · Sev:{fpRep.total_severe_slip_frames}
+                </span>
+                <span class="chip {fpRep.total_vsync_timeout_count + fpRep.total_underrun_count > 0 ? 'err' : 'neu'} mono">
+                  VSYNC {fpRep.total_vsync_timeout_count} · UR {fpRep.total_underrun_count}
+                </span>
+                <span class="mono">
+                  Period P99 {(fpRep.worst_frame_period_p99_us / 1000).toFixed(1)}ms · MAX {(fpRep.worst_frame_period_max_us / 1000).toFixed(1)}ms
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  disabled={busy}
+                  onclick={runUiFramePacer}
+                  data-esp-ui-frame-pacer-refresh-btn
+                >
+                  Refresh
+                </button>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiFramePacerOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+
+              {#each fpRep.boards as pb (pb.board)}
+                {@const pbLabel = unifiedUiTabs.find((t) => t.key === pb.board)?.label ?? pb.board}
+                {@const onTimePct = pb.on_time_permille / 10}
+                <div
+                  style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--glass-strong);border:1px solid var(--glass-border)"
+                  data-esp-ui-frame-pacer-board={pb.board}
+                >
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                    <span class="mono" style="font-weight:600">{pbLabel}</span>
+                    <span class="chip {pacerSourceChip(pb.source)} mono" title={`Provenance: ${pb.source}`}>
+                      {pb.source}
+                    </span>
+                    <span class="chip {pacingVerdictChip(pb.pacing_verdict)} mono">
+                      {pacingVerdictLabel(pb.pacing_verdict)} · {onTimePct.toFixed(1)}%
+                    </span>
+                    <span class="chip {pb.passed ? 'ok' : 'err'} mono">
+                      {pb.verdict}
+                    </span>
+                    <span class="mono">
+                      Nominal {(pb.nominal_period_us / 1000).toFixed(2)}ms · {pb.frames} frames
+                    </span>
+                    <span class="mono">
+                      OT {pb.on_time_frames} · Jit {pb.jitter_frames} · 1x {pb.single_slip_frames} · 2x {pb.double_slip_frames} · Sev {pb.severe_slip_frames}
+                    </span>
+                    <span class="mono">
+                      VSYNC {pb.vsync_timeout_count} · UR {pb.underrun_count}
+                    </span>
+                  </div>
+
+                  <div
+                    style="display:flex;width:100%;height:8px;border-radius:4px;overflow:hidden;background:var(--neutral-bg);border:1px solid var(--glass-border)"
+                    title={`On-time frames: ${pb.on_time_frames}/${pb.frames} (${onTimePct.toFixed(1)}%)`}
+                    data-esp-ui-frame-pacer-bar={pb.board}
+                  >
+                    <div
+                      style={`width:${Math.max(0, Math.min(100, onTimePct)).toFixed(1)}%;height:100%;background:${pacingBarToken(pb.pacing_verdict)}`}
+                    ></div>
+                  </div>
+
+                  <div style="display:flex;flex-wrap:wrap;gap:12px;font-size:11px" class="mono">
+                    <span>
+                      Period AVG/P50/P90/P99/MAX {(pb.frame_period_us.avg_us / 1000).toFixed(1)}/{(pb.frame_period_us.p50_us / 1000).toFixed(1)}/{(pb.frame_period_us.p90_us / 1000).toFixed(1)}/{(pb.frame_period_us.p99_us / 1000).toFixed(1)}/{(pb.frame_period_us.max_us / 1000).toFixed(1)}ms (life {(pb.frame_period_us.lifetime_max_us / 1000).toFixed(1)}ms)
+                    </span>
+                    <span>
+                      Capture Wait P99/MAX {(pb.capture_wait_us.p99_us / 1000).toFixed(1)}/{(pb.capture_wait_us.max_us / 1000).toFixed(1)}ms
+                    </span>
+                    <span>
+                      Display VSYNC P99/MAX {(pb.display_vsync_us.p99_us / 1000).toFixed(1)}/{(pb.display_vsync_us.max_us / 1000).toFixed(1)}ms
+                    </span>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
 
           {#if uiStageProfilerOpen && uiStageProfilerResult}
             {@const spRep = uiStageProfilerResult.report}

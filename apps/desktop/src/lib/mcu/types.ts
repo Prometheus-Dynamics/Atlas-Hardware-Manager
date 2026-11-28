@@ -1171,6 +1171,7 @@ export type EspUiExportGatesResult = {
   power_rails_path: string;
   fleet_peers_path: string;
   stage_profiler_path: string;
+  frame_pacer_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -1532,6 +1533,63 @@ export type EspUiStageProfilerResult = {
   ok: boolean;
   verdict: string;
   report: EspUiStageProfilerReport;
+  markdown: string;
+};
+
+export type EspUiFramePacerSource = "measured" | "derived";
+
+export type EspUiFramePacingVerdict = "locked" | "jittery" | "slipping" | "stalled";
+
+export type EspUiFramePacerBoardSummary = {
+  board: string;
+  url: string;
+  reachable: boolean;
+  source: EspUiFramePacerSource;
+  measured: boolean;
+  passed: boolean;
+  verdict: string;
+  nominal_period_us: number;
+  frames: number;
+  on_time_frames: number;
+  jitter_frames: number;
+  single_slip_frames: number;
+  double_slip_frames: number;
+  severe_slip_frames: number;
+  vsync_timeout_count: number;
+  underrun_count: number;
+  on_time_permille: number;
+  pacing_verdict: EspUiFramePacingVerdict;
+  frame_period_us: EspUiStageWindowUs;
+  capture_wait_us: EspUiStageWindowUs;
+  display_vsync_us: EspUiStageWindowUs;
+};
+
+export type EspUiFramePacerReport = {
+  format: string;
+  version: number;
+  passed: boolean;
+  verdict: string;
+  total_boards: number;
+  passed_boards: number;
+  failed_boards: number;
+  measured_boards: number;
+  derived_boards: number;
+  worst_pacing_verdict: EspUiFramePacingVerdict;
+  floor_on_time_permille: number;
+  total_single_slip_frames: number;
+  total_double_slip_frames: number;
+  total_severe_slip_frames: number;
+  total_vsync_timeout_count: number;
+  total_underrun_count: number;
+  worst_frame_period_p99_us: number;
+  worst_frame_period_max_us: number;
+  boards: EspUiFramePacerBoardSummary[];
+};
+
+export type EspUiFramePacerResult = {
+  ok: boolean;
+  verdict: string;
+  report: EspUiFramePacerReport;
   markdown: string;
 };
 
