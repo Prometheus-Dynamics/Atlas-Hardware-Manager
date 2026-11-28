@@ -3321,6 +3321,18 @@ fn run_ui_export_gates<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, Esp
             summary.quad_stability_path,
             summary.quad_stability.targets.len()
         );
+        let _ = writeln!(
+            out,
+            "exported: {} ({} target(s))",
+            summary.frame_budget_path,
+            summary.frame_budget.targets.len()
+        );
+        let _ = writeln!(
+            out,
+            "exported: {} ({} target(s))",
+            summary.optics_path,
+            summary.optics.targets.len()
+        );
     }
     let _ = out.flush();
     Ok(if all_passed { 0 } else { 1 })
