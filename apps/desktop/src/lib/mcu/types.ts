@@ -1188,6 +1188,7 @@ export type EspUiExportGatesResult = {
   media_receipt_path: string;
   node_executive_path: string;
   fleet_executive_path: string;
+  ops_health_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -3019,6 +3020,69 @@ export type EspUiFleetExecutiveResult = {
   ok: boolean;
   verdict: EspUiFleetExecutiveVerdict;
   report: EspUiFleetExecutiveReport;
+  markdown: string;
+};
+
+export type EspUiOpsHealthSource = "measured" | "derived";
+
+export type EspUiOpsHealthVerdict = "ready" | "degraded" | "critical";
+
+export type EspUiOpsHealthMonitorEntry = {
+  name: string;
+  present: boolean;
+  verdict: EspUiOpsHealthVerdict;
+  detail: number;
+};
+
+export type EspUiOpsHealthBoardSummary = {
+  url: string;
+  target: string;
+  source: EspUiOpsHealthSource;
+  ok: boolean;
+  overall: EspUiOpsHealthVerdict;
+  worst_monitor: string;
+  active_monitor_mask: number;
+  active_monitor_count: number;
+  ready_count: number;
+  degraded_count: number;
+  critical_count: number;
+  ops_score_permille: number;
+  max_throttle_level: number;
+  total_brownouts: number;
+  total_net_conflicts: number;
+  monitors: EspUiOpsHealthMonitorEntry[];
+  note: string | null;
+  issues: string[];
+};
+
+export type EspUiOpsHealthReport = {
+  format: string;
+  version: number;
+  ok: boolean;
+  board_count: number;
+  passing_boards: number;
+  failing_boards: number;
+  worst_overall: EspUiOpsHealthVerdict;
+  worst_monitor: string;
+  floor_ops_score_permille: number;
+  floor_active_monitors: number;
+  common_active_monitor_mask: number;
+  total_active_monitors: number;
+  total_ready_monitors: number;
+  total_degraded_monitors: number;
+  total_critical_monitors: number;
+  worst_degraded_count: number;
+  worst_critical_count: number;
+  worst_throttle_level: number;
+  total_brownouts: number;
+  total_net_conflicts: number;
+  boards: EspUiOpsHealthBoardSummary[];
+};
+
+export type EspUiOpsHealthResult = {
+  ok: boolean;
+  verdict: EspUiOpsHealthVerdict;
+  report: EspUiOpsHealthReport;
   markdown: string;
 };
 

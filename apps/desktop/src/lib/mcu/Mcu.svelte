@@ -114,6 +114,9 @@
     type EspUiFleetExecutiveResult,
     type EspUiFleetExecutiveSource,
     type EspUiFleetExecutiveVerdict,
+    type EspUiOpsHealthResult,
+    type EspUiOpsHealthSource,
+    type EspUiOpsHealthVerdict,
     type EspUiStageProfilerResult,
     type EspUiStageProfilerSource,
     type EspUiSoakResult,
@@ -262,6 +265,8 @@
   let uiNodeExecutiveResult = $state<EspUiNodeExecutiveResult | null>(null);
   let uiFleetExecutiveOpen = $state(false);
   let uiFleetExecutiveResult = $state<EspUiFleetExecutiveResult | null>(null);
+  let uiOpsHealthOpen = $state(false);
+  let uiOpsHealthResult = $state<EspUiOpsHealthResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -2305,6 +2310,46 @@
     }
   }
 
+  function opsHealthVerdictChip(verdict: EspUiOpsHealthVerdict): string {
+    if (verdict === "ready") return "ok";
+    if (verdict === "degraded") return "warn";
+    return "err";
+  }
+
+  function opsHealthVerdictLabel(verdict: EspUiOpsHealthVerdict): string {
+    if (verdict === "ready") return "Ready";
+    if (verdict === "degraded") return "Degraded";
+    return "Critical";
+  }
+
+  function opsHealthSourceChip(source: EspUiOpsHealthSource): string {
+    return source === "measured" ? "info" : "neu";
+  }
+
+  async function runUiOpsHealth() {
+    const args: Record<string, unknown> = {
+      timeout_ms: 2000,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_ops_health",
+      args,
+      "Inspected live MCU 4-monitor operations health receipt",
+    )) as EspUiOpsHealthResult | undefined;
+    if (res) {
+      uiOpsHealthResult = res;
+      uiOpsHealthOpen = true;
+      const r = res.report;
+      const scorePct = (r.floor_ops_score_permille / 10).toFixed(1);
+      feedback = {
+        tone: res.ok ? (r.worst_overall === "ready" ? "ok" : "warn") : "err",
+        text: `Ops Health ${opsHealthVerdictLabel(r.worst_overall)}: ${scorePct}% · ${r.floor_active_monitors}/4 active · R ${r.total_ready_monitors}/D ${r.total_degraded_monitors}/C ${r.total_critical_monitors} · throttle ${r.worst_throttle_level} · brownouts ${r.total_brownouts}`,
+      };
+    }
+  }
+
   async function exportUiGaiaGates() {
     const args: Record<string, unknown> = {
       frames: 6,
@@ -4250,8 +4295,32 @@
             <button
               class="btn sm"
               disabled={busy}
+              onclick={runUiOpsHealth}
+              title="Inspect live MCU 4-monitor operations health receipt (calib, timesync, netstack, pwrtherm; Ready/Degraded/Critical verdict, ops score %, throttle/brownouts/net-conflicts, measured vs derived provenance)"
+              data-esp-ui-ops-health-btn
+            >
+              Ops Health
+            </button>
+            {#if uiOpsHealthResult}
+              {@const ohRep = uiOpsHealthResult.report}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiOpsHealthOpen = !uiOpsHealthOpen;
+                }}
+                aria-expanded={uiOpsHealthOpen}
+                data-esp-ui-ops-health-chip
+              >
+                <span class="chip {opsHealthVerdictChip(ohRep.worst_overall)} mono">
+                  Ops {opsHealthVerdictLabel(ohRep.worst_overall)} · {(ohRep.floor_ops_score_permille / 10).toFixed(1)}% · {ohRep.floor_active_monitors}/4 · R {ohRep.total_ready_monitors}/D {ohRep.total_degraded_monitors}/C {ohRep.total_critical_monitors}
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
+              disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, vision-compliance.json, vision-budget.json, camera-integrity.json, relay-link.json, display-health.json, media-receipt.json, node-executive.json, and fleet-executive.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, vision-compliance.json, vision-budget.json, camera-integrity.json, relay-link.json, display-health.json, media-receipt.json, node-executive.json, fleet-executive.json, and ops-health.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -4330,6 +4399,104 @@
               </span>
             {/if}
           </div>
+
+          {#if uiOpsHealthOpen && uiOpsHealthResult}
+            {@const ohRep = uiOpsHealthResult.report}
+            {@const ohMeasured = ohRep.boards.filter((b) => b.source === "measured").length}
+            {@const ohDerived = ohRep.boards.length - ohMeasured}
+            <div style="display:flex;flex-direction:column;gap:8px" data-esp-ui-ops-health-panel>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Ops Health ({ohRep.ok ? "PASS" : "FAIL"} · {ohRep.passing_boards}/{ohRep.board_count} PASS · {ohMeasured} measured / {ohDerived} derived)
+                </span>
+                <span
+                  class="chip {opsHealthVerdictChip(ohRep.worst_overall)} mono"
+                  data-esp-ui-ops-health-verdict-pill
+                >
+                  {opsHealthVerdictLabel(ohRep.worst_overall)} · {(ohRep.floor_ops_score_permille / 10).toFixed(1)}%
+                </span>
+                <span class="chip info mono" data-esp-ui-ops-health-counts-pill>
+                  {ohRep.floor_active_monitors}/4 active · R {ohRep.total_ready_monitors} / D {ohRep.total_degraded_monitors} / C {ohRep.total_critical_monitors}
+                </span>
+                <span
+                  class="chip {ohRep.worst_throttle_level > 0 || ohRep.total_brownouts > 0 || ohRep.total_net_conflicts > 0 ? 'err' : 'ok'} mono"
+                  data-esp-ui-ops-health-faults-pill
+                >
+                  Throttle {ohRep.worst_throttle_level} · Brownouts {ohRep.total_brownouts} · Net {ohRep.total_net_conflicts} · Worst {ohRep.worst_monitor}
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  disabled={busy}
+                  onclick={runUiOpsHealth}
+                  data-esp-ui-ops-health-refresh-btn
+                >
+                  Refresh
+                </button>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiOpsHealthOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+
+              {#each ohRep.boards as b (b.url)}
+                {@const bLabel = unifiedUiTabs.find((t) => t.url === b.url)?.label ?? b.target}
+                <div
+                  style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--glass-strong);border:1px solid var(--glass-border)"
+                  data-esp-ui-ops-health-board={b.target}
+                >
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                    <span class="mono" style="font-weight:600">{bLabel}</span>
+                    <span
+                      class="chip {opsHealthSourceChip(b.source)} mono"
+                      title={`Provenance: ${b.source}`}
+                      data-esp-ui-ops-health-board-source={b.target}
+                    >
+                      {b.source}
+                    </span>
+                    <span
+                      class="chip {opsHealthVerdictChip(b.overall)} mono"
+                      data-esp-ui-ops-health-board-verdict={b.target}
+                    >
+                      {opsHealthVerdictLabel(b.overall)} · {(b.ops_score_permille / 10).toFixed(1)}%
+                    </span>
+                    <span class="chip {b.ok ? 'ok' : 'err'} mono">
+                      {b.ok ? "PASS" : "FAIL"}
+                    </span>
+                    <span class="chip info mono" data-esp-ui-ops-health-board-counts={b.target}>
+                      {b.active_monitor_count}/4 · R {b.ready_count} / D {b.degraded_count} / C {b.critical_count}
+                    </span>
+                    <span
+                      class="chip {b.max_throttle_level > 0 || b.total_brownouts > 0 || b.total_net_conflicts > 0 ? 'err' : 'ok'} mono"
+                      data-esp-ui-ops-health-board-faults={b.target}
+                    >
+                      Throttle {b.max_throttle_level} · Brownouts {b.total_brownouts} · Net {b.total_net_conflicts} · Worst {b.worst_monitor}
+                    </span>
+                  </div>
+                  {#if b.monitors.length > 0}
+                    <div
+                      style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px"
+                      data-esp-ui-ops-health-board-monitors={b.target}
+                    >
+                      {#each b.monitors as m (m.name)}
+                        <span
+                          class="chip {m.present ? opsHealthVerdictChip(m.verdict) : 'neu'} mono"
+                          title={`${m.name}: ${m.present ? opsHealthVerdictLabel(m.verdict) : "absent"} (detail ${m.detail})`}
+                          data-esp-ui-ops-health-monitor={`${b.target}:${m.name}`}
+                        >
+                          {m.name} · {m.present ? opsHealthVerdictLabel(m.verdict) : "Absent"}{m.detail > 0 ? ` (${m.detail})` : ""}
+                        </span>
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {/if}
 
           {#if uiFleetExecutiveOpen && uiFleetExecutiveResult}
             {@const feRep = uiFleetExecutiveResult.report}
