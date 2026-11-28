@@ -4509,7 +4509,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert_eq!(res["boards"][0]["telemetry"]["loop_p50_ms"], 11.0);
     assert_eq!(res["boards"][0]["telemetry"]["loop_p99_ms"], 16.4);
     assert_eq!(res["boards"][0]["telemetry"]["loop_max_ms"], 17.6);
-    assert_eq!(res["exported_files"].as_array().unwrap().len(), 21);
+    assert_eq!(res["exported_files"].as_array().unwrap().len(), 22);
     let budget_txt = std::fs::read_to_string(out_dir.join("frame-budget.json")).unwrap();
     let optics_txt = std::fs::read_to_string(out_dir.join("optics.json")).unwrap();
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
@@ -4530,6 +4530,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     let core_balance_txt = std::fs::read_to_string(out_dir.join("core-balance.json")).unwrap();
     let health_rollup_txt = std::fs::read_to_string(out_dir.join("health-rollup.json")).unwrap();
     let dma_contention_txt = std::fs::read_to_string(out_dir.join("dma-contention.json")).unwrap();
+    let work_scheduler_txt = std::fs::read_to_string(out_dir.join("work-scheduler.json")).unwrap();
     assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
     assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -4549,6 +4550,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert!(!core_balance_txt.contains("\"min") && !core_balance_txt.contains("_min"));
     assert!(!health_rollup_txt.contains("\"min") && !health_rollup_txt.contains("_min"));
     assert!(!dma_contention_txt.contains("\"min") && !dma_contention_txt.contains("_min"));
+    assert!(!work_scheduler_txt.contains("\"min") && !work_scheduler_txt.contains("_min"));
     let budget_doc: serde_json::Value = serde_json::from_str(&budget_txt).unwrap();
     assert_eq!(budget_doc["targets"][0]["target_period_us"], 33_333);
     assert_eq!(budget_doc["targets"][0]["frames_total"], 100);
@@ -4912,6 +4914,35 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
         let lmax = d["lifetime_max"].as_u64().unwrap();
         assert!(avg <= max && p50 <= p90 && p90 <= p99 && p99 <= max && max <= lmax && lmax <= cap);
     }
+
+    assert!(
+        res["work_scheduler_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("work-scheduler.json")
+    );
+    let ws_doc: serde_json::Value = serde_json::from_str(&work_scheduler_txt).unwrap();
+    let ws0 = &ws_doc["targets"][0];
+    assert!(matches!(
+        ws0["health"].as_str(),
+        Some("balanced" | "deferred")
+    ));
+    let ws_frames = ws0["frames_planned"].as_u64().unwrap();
+    assert!(ws_frames >= 1);
+    assert_eq!(ws0["total_deadline_overrides"], 0);
+    let ws_jobs = ws0["jobs"].as_array().unwrap();
+    assert!(!ws_jobs.is_empty());
+    assert_eq!(ws0["job_count"].as_u64().unwrap(), ws_jobs.len() as u64);
+    let hr = &ws0["headroom_us"];
+    let hr_samples = hr["samples"].as_u64().unwrap();
+    assert!(hr_samples >= 1 && hr_samples <= ws_frames);
+    let avg = hr["avg"].as_u64().unwrap();
+    let p50 = hr["p50"].as_u64().unwrap();
+    let p90 = hr["p90"].as_u64().unwrap();
+    let p99 = hr["p99"].as_u64().unwrap();
+    let max = hr["max"].as_u64().unwrap();
+    let lmax = hr["lifetime_max"].as_u64().unwrap();
+    assert!(avg <= max && p50 <= p90 && p90 <= p99 && p99 <= max && max <= lmax);
 }
 
 #[tokio::test]
@@ -6938,4 +6969,157 @@ async fn esp_ui_dma_contention_inspects_measured_derived_logs_underrun_and_rejec
     assert_eq!(u_res["report"]["total_timeouts"], 1);
     let u_raw = serde_json::to_string(&u_res).unwrap();
     assert!(!u_raw.contains("\"min") && !u_raw.contains("_min"));
+}
+
+#[tokio::test]
+async fn esp_ui_work_scheduler_inspects_measured_derived_logs_override_and_rejects_public() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    // 1. Fail-closed on empty targets and public IP.
+    assert!(
+        call(&core, "esp.ui_work_scheduler", json!({}))
+            .await
+            .is_err()
+    );
+    assert!(
+        call(
+            &core,
+            "esp.ui_work_scheduler",
+            json!({ "urls": ["http://8.8.8.8/"] })
+        )
+        .await
+        .is_err()
+    );
+
+    let spawn_mock = |mode: &'static str| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let srv = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut conn, _)) => {
+                        let _ = conn.set_read_timeout(Some(Duration::from_millis(500)));
+                        let mut buf = [0u8; 4096];
+                        let n = conn.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let path = req
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .split_whitespace()
+                            .nth(1)
+                            .unwrap_or("/");
+                        let (status, body) = match (mode, path) {
+                            ("measured_balanced", "/v1/scheduler") => (
+                                "200 OK",
+                                r#"{"health":"balanced","job_count":3,"frames_planned":120,"windows_completed":1,"last_grant_mask":5,"last_remaining_headroom_us":14200,"total_grants":110,"total_deferrals":2,"total_deadline_overrides":0,"heavy_collisions_avoided":2,"window_deferrals":2,"window_deadline_overrides":0,"headroom_us":{"samples":120,"avg":14100,"p50":14200,"p90":15800,"p99":16900,"max":17500,"lifetime_max":18000},"defer_age_frames":{"samples":2,"avg":1,"p50":1,"p90":2,"p99":2,"max":2,"lifetime_max":2},"jobs":[{"id":0,"tag":"jpg","cadence_frames":2,"max_defer_frames":4,"priority":3,"ewma_cost_us":1850,"last_actual_us":1820,"max_actual_us":2100,"grants":60,"deferrals":0,"deadline_overrides":0,"max_defer_age":0},{"id":1,"tag":"b4","cadence_frames":4,"max_defer_frames":6,"priority":2,"ewma_cost_us":1620,"last_actual_us":1600,"max_actual_us":1740,"grants":30,"deferrals":2,"deadline_overrides":0,"max_defer_age":2},{"id":2,"tag":"ae","cadence_frames":6,"max_defer_frames":8,"priority":1,"ewma_cost_us":380,"last_actual_us":360,"max_actual_us":420,"grants":20,"deferrals":0,"deadline_overrides":0,"max_defer_age":0}]}"#,
+                            ),
+                            ("derived_logs", "/v1/metrics") => (
+                                "200 OK",
+                                r#"{"vision":{"fps":30.0,"frames_total":96,"loop_avg_us":15000,"loop_p50_us":14800,"loop_p90_us":17200,"loop_p99_us":18900,"loop_max_us":19800}}"#,
+                            ),
+                            ("derived_logs", "/v1/logs") => (
+                                "200 OK",
+                                r#"{"lines":["loop_spike t=19200 sl=280 b4=1750 dr=1620 jpg=2100 ae=310","loop_spike t=18600 sl=240 b4=1680 dr=900 jpg=1950"]}"#,
+                            ),
+                            ("measured_override", "/v1/scheduler") => (
+                                "200 OK",
+                                r#"{"health":"starvation_override","job_count":2,"frames_planned":60,"windows_completed":0,"last_grant_mask":3,"last_remaining_headroom_us":0,"total_grants":45,"total_deferrals":8,"total_deadline_overrides":2,"heavy_collisions_avoided":5,"window_deferrals":8,"window_deadline_overrides":2,"headroom_us":{"samples":60,"avg":1200,"p50":900,"p90":2400,"p99":3800,"max":4200,"lifetime_max":4200},"defer_age_frames":{"samples":8,"avg":3,"p50":3,"p90":5,"p99":6,"max":6,"lifetime_max":6},"jobs":[{"id":0,"tag":"jpg","cadence_frames":2,"max_defer_frames":4,"priority":3,"ewma_cost_us":3200,"last_actual_us":3400,"max_actual_us":3800,"grants":30,"deferrals":2,"deadline_overrides":1,"max_defer_age":4},{"id":1,"tag":"b4","cadence_frames":4,"max_defer_frames":6,"priority":2,"ewma_cost_us":2400,"last_actual_us":2500,"max_actual_us":2900,"grants":15,"deferrals":6,"deadline_overrides":1,"max_defer_age":6}]}"#,
+                            ),
+                            _ => ("404 Not Found", r#"{"error":"not found"}"#),
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = conn.write_all(resp.as_bytes());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, stop, srv)
+    };
+
+    // 2. Measured balanced + derived collision logs via target_keys (PASS, zero min).
+    let (m_addr, m_stop, m_srv) = spawn_mock("measured_balanced");
+    let (d_addr, d_stop, d_srv) = spawn_mock("derived_logs");
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "ws_meas", "url": format!("http://{m_addr}/"), "label": "Measured Sched" }),
+    )
+    .await
+    .unwrap();
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "ws_logs", "url": format!("http://{d_addr}/"), "label": "Derived Logs" }),
+    )
+    .await
+    .unwrap();
+
+    let ok_res = call(
+        &core,
+        "esp.ui_work_scheduler",
+        json!({
+            "target_keys": ["direct:ws_meas", "direct:ws_logs"],
+            "timeout_ms": 1500
+        }),
+    )
+    .await
+    .unwrap();
+    m_stop.store(true, Ordering::Relaxed);
+    d_stop.store(true, Ordering::Relaxed);
+    m_srv.join().unwrap();
+    d_srv.join().unwrap();
+
+    assert_eq!(ok_res["ok"], true);
+    assert_eq!(ok_res["verdict"], "PASS");
+    assert_eq!(ok_res["report"]["measured_boards"], 1);
+    assert_eq!(ok_res["report"]["derived_boards"], 1);
+    assert_eq!(ok_res["report"]["boards"][0]["health"], "balanced");
+    assert_eq!(ok_res["report"]["boards"][1]["health"], "deferred");
+    assert_eq!(ok_res["report"]["boards"][1]["heavy_collisions_avoided"], 2);
+    let raw = serde_json::to_string(&ok_res).unwrap();
+    assert!(!raw.contains("\"min") && !raw.contains("_min"));
+
+    // 3. Measured starvation_override board -> FAIL.
+    let (o_addr, o_stop, o_srv) = spawn_mock("measured_override");
+    let o_res = call(
+        &core,
+        "esp.ui_work_scheduler",
+        json!({
+            "urls": [format!("http://{o_addr}/")],
+            "timeout_ms": 1500
+        }),
+    )
+    .await
+    .unwrap();
+    o_stop.store(true, Ordering::Relaxed);
+    o_srv.join().unwrap();
+
+    assert_eq!(o_res["ok"], false);
+    assert_eq!(o_res["verdict"], "FAIL");
+    assert_eq!(o_res["report"]["worst_health"], "starvation_override");
+    assert_eq!(o_res["report"]["total_deadline_overrides"], 2);
+    let o_raw = serde_json::to_string(&o_res).unwrap();
+    assert!(!o_raw.contains("\"min") && !o_raw.contains("_min"));
 }
