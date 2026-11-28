@@ -4763,6 +4763,9 @@ pub const VISION_COMPLIANCE_GATE_FILE: &str = "vision-compliance.json";
 /// Filename written for Gaia `mcu-vision-budget-gate` input inside `--out-dir`.
 pub const VISION_BUDGET_GATE_FILE: &str = "vision-budget.json";
 
+/// Filename written for Gaia `mcu-camera-integrity-gate` input inside `--out-dir`.
+pub const CAMERA_INTEGRITY_GATE_FILE: &str = "camera-integrity.json";
+
 /// Physical or logical MCU link transport matching Gaia's `mcu_link_health_gate`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -5562,6 +5565,36 @@ pub struct UiGateVisionBudgetDoc {
     pub targets: Vec<UiGateVisionBudgetTarget>,
 }
 
+/// One target entry inside Gaia-ready `camera-integrity.json` (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateCameraIntegrityTarget {
+    pub target: String,
+    pub verdict: crate::ui_camera_integrity::UiCameraIntegrityVerdict,
+    pub target_period_us: u32,
+    pub window_samples: u32,
+    pub windows_completed: u32,
+    pub total_frames: u32,
+    pub sof_skip_count: u32,
+    pub frame_drop_count: u32,
+    pub crc_err_count: u32,
+    pub dma_underrun_count: u32,
+    pub stale_frame_count: u32,
+    pub drop_rate_permille: u16,
+    pub crc_err_rate_permille: u16,
+    pub clean_streak: u32,
+    pub max_clean_streak: u32,
+    pub last: crate::ui_camera_integrity::UiCameraIntegrityLastFrame,
+    pub window: crate::ui_camera_integrity::UiCameraIntegrityCounts,
+    pub lifetime: crate::ui_camera_integrity::UiCameraIntegrityCounts,
+    pub jitter_us: crate::ui_camera_integrity::UiCameraJitterDist,
+}
+
+/// Deterministic Gaia-ready `camera-integrity.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateCameraIntegrityDoc {
+    pub targets: Vec<UiGateCameraIntegrityTarget>,
+}
+
 /// Configuration for [`export_ui_gates`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiGatesExportConfig {
@@ -5600,6 +5633,7 @@ pub struct UiGatesExportSummary {
     pub fleet_beacons_path: String,
     pub vision_compliance_path: String,
     pub vision_budget_path: String,
+    pub camera_integrity_path: String,
     pub exported_files: Vec<String>,
     pub transport: LinkTransportKind,
     pub total: usize,
@@ -5630,6 +5664,7 @@ pub struct UiGatesExportSummary {
     pub fleet_beacons: UiGateFleetBeaconsDoc,
     pub vision_compliance: UiGateVisionComplianceDoc,
     pub vision_budget: UiGateVisionBudgetDoc,
+    pub camera_integrity: UiGateCameraIntegrityDoc,
     pub boards: Vec<UiDoctorReport>,
 }
 
@@ -7255,6 +7290,7 @@ pub fn export_ui_gates(
         fleet_beacons: crate::ui_fleet_beacons::UiFleetBeaconsBoardSummary,
         vision_compliance: crate::ui_vision_compliance::UiVisionComplianceBoardSummary,
         vision_budget: crate::ui_vision_budget::UiVisionBudgetBoardSummary,
+        camera_integrity: crate::ui_camera_integrity::UiCameraIntegrityBoardSummary,
     }
 
     let audited: Result<Vec<AuditedGateBoard>, EspError> = std::thread::scope(|s| {
@@ -7345,6 +7381,11 @@ pub fn export_ui_gates(
                         &u,
                         Duration::from_millis(doctor_opts.timeout_ms),
                     )?;
+                    let camera_integrity = crate::ui_camera_integrity::fetch_ui_camera_integrity(
+                        lbl.as_str(),
+                        &u,
+                        Duration::from_millis(doctor_opts.timeout_ms),
+                    )?;
                     let mut rtts = measure_link_rtt_samples_us(&u, doctor_opts.timeout_ms, 5);
                     let hdr_us = quantize_nonneg_u64(report.smoke.browser_hdr_rtt_ms, 1000.0);
                     if hdr_us > 0 {
@@ -7370,6 +7411,7 @@ pub fn export_ui_gates(
                         fleet_beacons,
                         vision_compliance,
                         vision_budget,
+                        camera_integrity,
                     })
                 })
             })
@@ -7411,6 +7453,7 @@ pub fn export_ui_gates(
     let mut fleet_beacons_targets = Vec::with_capacity(audited.len());
     let mut vision_compliance_targets = Vec::with_capacity(audited.len());
     let mut vision_budget_targets = Vec::with_capacity(audited.len());
+    let mut camera_integrity_targets = Vec::with_capacity(audited.len());
     let mut boards = Vec::with_capacity(audited.len());
 
     for AuditedGateBoard {
@@ -7433,6 +7476,7 @@ pub fn export_ui_gates(
         fleet_beacons,
         vision_compliance,
         vision_budget,
+        camera_integrity,
     } in audited
     {
         let browser_hdr_rtt_us =
@@ -7742,7 +7786,7 @@ pub fn export_ui_gates(
             checks: vision_compliance.checks,
         });
         vision_budget_targets.push(UiGateVisionBudgetTarget {
-            label,
+            label: label.clone(),
             verdict: vision_budget.budget_verdict,
             dominant_stage: vision_budget.dominant_stage,
             target_period_us: vision_budget.target_period_us,
@@ -7756,6 +7800,27 @@ pub fn export_ui_gates(
             total_us: vision_budget.total_us,
             headroom_us: vision_budget.headroom_us,
             stages: vision_budget.stages,
+        });
+        camera_integrity_targets.push(UiGateCameraIntegrityTarget {
+            target: label,
+            verdict: camera_integrity.integrity_verdict,
+            target_period_us: camera_integrity.target_period_us,
+            window_samples: camera_integrity.window_samples,
+            windows_completed: camera_integrity.windows_completed,
+            total_frames: camera_integrity.total_frames,
+            sof_skip_count: camera_integrity.sof_skip_count,
+            frame_drop_count: camera_integrity.frame_drop_count,
+            crc_err_count: camera_integrity.crc_err_count,
+            dma_underrun_count: camera_integrity.dma_underrun_count,
+            stale_frame_count: camera_integrity.stale_frame_count,
+            drop_rate_permille: camera_integrity.drop_rate_permille,
+            crc_err_rate_permille: camera_integrity.crc_err_rate_permille,
+            clean_streak: camera_integrity.clean_streak,
+            max_clean_streak: camera_integrity.max_clean_streak,
+            last: camera_integrity.last,
+            window: camera_integrity.window,
+            lifetime: camera_integrity.lifetime,
+            jitter_us: camera_integrity.jitter_us,
         });
         boards.push(report);
     }
@@ -7838,6 +7903,9 @@ pub fn export_ui_gates(
     let vision_budget = UiGateVisionBudgetDoc {
         targets: vision_budget_targets,
     };
+    let camera_integrity = UiGateCameraIntegrityDoc {
+        targets: camera_integrity_targets,
+    };
 
     std::fs::create_dir_all(out_dir)
         .map_err(|err| EspError::Io(format!("creating {}: {err}", out_dir.display())))?;
@@ -7907,6 +7975,8 @@ pub fn export_ui_gates(
         .map_err(|err| EspError::Io(format!("serializing {VISION_COMPLIANCE_GATE_FILE}: {err}")))?;
     let vision_budget_json = serde_json::to_string_pretty(&vision_budget)
         .map_err(|err| EspError::Io(format!("serializing {VISION_BUDGET_GATE_FILE}: {err}")))?;
+    let camera_integrity_json = serde_json::to_string_pretty(&camera_integrity)
+        .map_err(|err| EspError::Io(format!("serializing {CAMERA_INTEGRITY_GATE_FILE}: {err}")))?;
 
     let link_path = write_safe(LINK_HEALTH_GATE_FILE, &format!("{link_json}\n"))?;
     let quad_path = write_safe(QUAD_STABILITY_GATE_FILE, &format!("{quad_json}\n"))?;
@@ -7955,6 +8025,10 @@ pub fn export_ui_gates(
     )?;
     let vision_budget_path =
         write_safe(VISION_BUDGET_GATE_FILE, &format!("{vision_budget_json}\n"))?;
+    let camera_integrity_path = write_safe(
+        CAMERA_INTEGRITY_GATE_FILE,
+        &format!("{camera_integrity_json}\n"),
+    )?;
 
     let total = boards.len();
     let passed = boards.iter().filter(|b| b.passed).count();
@@ -7989,6 +8063,7 @@ pub fn export_ui_gates(
         fleet_beacons_path: fleet_beacons_path.display().to_string(),
         vision_compliance_path: vision_compliance_path.display().to_string(),
         vision_budget_path: vision_budget_path.display().to_string(),
+        camera_integrity_path: camera_integrity_path.display().to_string(),
         exported_files: vec![
             LINK_HEALTH_GATE_FILE.into(),
             QUAD_STABILITY_GATE_FILE.into(),
@@ -8015,6 +8090,7 @@ pub fn export_ui_gates(
             FLEET_BEACONS_GATE_FILE.into(),
             VISION_COMPLIANCE_GATE_FILE.into(),
             VISION_BUDGET_GATE_FILE.into(),
+            CAMERA_INTEGRITY_GATE_FILE.into(),
         ],
         transport: cfg.transport,
         total,
@@ -8045,6 +8121,7 @@ pub fn export_ui_gates(
         fleet_beacons,
         vision_compliance,
         vision_budget,
+        camera_integrity,
         boards,
     })
 }
@@ -9997,8 +10074,8 @@ mod tests {
         assert!(q0["opp_side_skew_pct"]["max"].is_number());
         assert!(q0["opp_side_skew_pct_x100"]["max_pct_x100"].is_u64());
 
-        // Verify all 25 Gaia gate files (strictly zero min).
-        assert_eq!(summary.exported_files.len(), 25);
+        // Verify all 26 Gaia gate files (strictly zero min).
+        assert_eq!(summary.exported_files.len(), 26);
         let budget_txt = std::fs::read_to_string(out_dir.join(FRAME_BUDGET_GATE_FILE)).unwrap();
         let optics_txt = std::fs::read_to_string(out_dir.join(OPTICS_GATE_FILE)).unwrap();
         let clock_txt = std::fs::read_to_string(out_dir.join(CLOCK_SYNC_GATE_FILE)).unwrap();
@@ -10031,6 +10108,8 @@ mod tests {
             std::fs::read_to_string(out_dir.join(VISION_COMPLIANCE_GATE_FILE)).unwrap();
         let vision_budget_txt =
             std::fs::read_to_string(out_dir.join(VISION_BUDGET_GATE_FILE)).unwrap();
+        let camera_integrity_txt =
+            std::fs::read_to_string(out_dir.join(CAMERA_INTEGRITY_GATE_FILE)).unwrap();
         assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
         assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
         assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -10056,6 +10135,7 @@ mod tests {
             !vision_compliance_txt.contains("\"min") && !vision_compliance_txt.contains("_min")
         );
         assert!(!vision_budget_txt.contains("\"min") && !vision_budget_txt.contains("_min"));
+        assert!(!camera_integrity_txt.contains("\"min") && !camera_integrity_txt.contains("_min"));
 
         let budget_doc: Value = serde_json::from_str(&budget_txt).unwrap();
         let b0 = &budget_doc["targets"][0];
@@ -10561,5 +10641,27 @@ mod tests {
             let lmax = s["lifetime_max"].as_u64().unwrap();
             assert!(avg <= max && p50 <= p90 && p90 <= p99 && p99 <= max && max <= lmax);
         }
+
+        let ci_doc: Value = serde_json::from_str(&camera_integrity_txt).unwrap();
+        let ci0 = &ci_doc["targets"][0];
+        assert_eq!(ci0["target"], "mcu0");
+        assert_eq!(ci0["verdict"], "clean");
+        assert!(ci0["target_period_us"].as_u64().unwrap() > 0);
+        assert!(ci0["window_samples"].as_u64().unwrap() > 0);
+        assert_eq!(ci0["total_frames"], ci0["window"]["total_frames"]);
+        assert_eq!(ci0["drop_rate_permille"], 0);
+        assert_eq!(ci0["crc_err_rate_permille"], 0);
+        assert_eq!(ci0["last"]["clean"], true);
+        let j = &ci0["jitter_us"];
+        assert!(j["samples"].as_u64().unwrap() <= ci0["window"]["total_frames"].as_u64().unwrap());
+        let j_avg = j["avg"].as_u64().unwrap();
+        let j_p50 = j["p50"].as_u64().unwrap();
+        let j_p90 = j["p90"].as_u64().unwrap();
+        let j_p99 = j["p99"].as_u64().unwrap();
+        let j_max = j["max"].as_u64().unwrap();
+        let j_lmax = j["lifetime_max"].as_u64().unwrap();
+        assert!(
+            j_avg <= j_max && j_p50 <= j_p90 && j_p90 <= j_p99 && j_p99 <= j_max && j_max <= j_lmax
+        );
     }
 }
