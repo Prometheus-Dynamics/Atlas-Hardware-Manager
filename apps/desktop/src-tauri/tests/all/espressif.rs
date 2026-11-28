@@ -3569,3 +3569,116 @@ async fn esp_ui_fleet_smoke_checks_boards_concurrently_and_catches_header_trunca
     assert_eq!(one_res["ok"], true);
     assert_eq!(one_res["passed"], 1);
 }
+
+#[tokio::test]
+async fn esp_ui_fleet_watch_tick_tracks_tag_ids_max_breaches_and_faults() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    // 1. Fail-closed on empty fleet or invalid max_frame_ms.
+    assert!(
+        call(&core, "esp.ui_fleet_watch_tick", json!({}))
+            .await
+            .is_err()
+    );
+    assert!(
+        call(
+            &core,
+            "esp.ui_fleet_watch_tick",
+            json!({ "max_frame_ms": -5.0 })
+        )
+        .await
+        .is_err()
+    );
+
+    let spawn_board = |det_max_us: u64, faulted: bool, rounds: usize| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            for _ in 0..(rounds * 3) {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 1024];
+                let n = conn.read(&mut buf).unwrap_or(0);
+                let text = String::from_utf8_lossy(&buf[..n]);
+                let body = if text.starts_with("GET /v1/metrics ") {
+                    format!(
+                        r#"{{"temperature_c":42.5,"vision":{{"fps":36.0,"det_p50_us":9000,"det_max_us":{det_max_us}}}}}"#
+                    )
+                } else if text.starts_with("GET /v1/outputs ") {
+                    r#"[{"port":"detections","value":{"detections":[{"id":9},{"id":3}]}}]"#.into()
+                } else if faulted {
+                    r#"{"node_id":"node-b","status":"degraded","fault":"csi_timeout"}"#.into()
+                } else {
+                    r#"{"node_id":"node-a","status":"ok"}"#.into()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = conn.write_all(resp.as_bytes());
+            }
+        });
+        (addr, handle)
+    };
+
+    let (addr_a, srv_a) = spawn_board(14_000, false, 2);
+    let (addr_b, srv_b) = spawn_board(41_000, true, 1);
+
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "b1", "url": format!("http://{addr_a}/"), "label": "Board 1" }),
+    )
+    .await
+    .unwrap();
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "b2", "url": format!("http://{addr_b}/"), "label": "Board 2" }),
+    )
+    .await
+    .unwrap();
+
+    // 2. Fleet watch tick reports Board A healthy + tag_ids [3, 9], Board B max_breached + faulted.
+    let res = call(
+        &core,
+        "esp.ui_fleet_watch_tick",
+        json!({ "timeout_ms": 1000, "max_frame_ms": 33.3 }),
+    )
+    .await
+    .unwrap();
+    srv_b.join().unwrap();
+
+    assert_eq!(res["ok"], false);
+    assert_eq!(res["total"], 2);
+    assert_eq!(res["fault_count"], 1);
+    assert_eq!(res["max_breach_count"], 1);
+    assert_eq!(res["ticks"]["direct:b1"]["tag_ids"], json!([3, 9]));
+    assert_eq!(res["ticks"]["direct:b1"]["max_breached"], false);
+    assert_eq!(res["ticks"]["direct:b2"]["max_breached"], true);
+    assert_eq!(res["ticks"]["direct:b2"]["fault"], "csi_timeout");
+
+    let raw = serde_json::to_string(&res).unwrap();
+    assert!(!raw.contains("\"min") && !raw.contains("det_min_us"));
+
+    // 3. Single-target tick on healthy Board A -> ok: true!
+    let one = call(
+        &core,
+        "esp.ui_fleet_watch_tick",
+        json!({ "target_keys": ["direct:b1"], "timeout_ms": 1000, "max_frame_ms": 33.3 }),
+    )
+    .await
+    .unwrap();
+    srv_a.join().unwrap();
+    assert_eq!(one["ok"], true);
+    assert_eq!(one["max_breach_count"], 0);
+    assert_eq!(one["fault_count"], 0);
+}

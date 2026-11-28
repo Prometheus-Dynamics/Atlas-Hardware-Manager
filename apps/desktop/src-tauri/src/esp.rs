@@ -27,29 +27,31 @@ use atlas_espressif::{
     CaptureOpener, CaptureRecord, DEFAULT_BAUD, DEFAULT_BENCH_INTERVAL_MS, DEFAULT_BENCH_SAMPLES,
     DEFAULT_BENCH_TIMEOUT_MS, DEFAULT_HTTP_DISCOVER_TIMEOUT, DEFAULT_PING_INTERVAL,
     DEFAULT_PROBE_TIMEOUT, DEFAULT_SNAPSHOT_TIMEOUT_MS, DEFAULT_UI_SMOKE_TIMEOUT_MS,
-    DEVICE_BENCH_FORMAT, DEVICE_BENCH_VERSION, DEVICE_SNAPSHOT_FORMAT, DEVICE_SNAPSHOT_VERSION,
-    DEVICE_UI_SMOKE_FORMAT, DEVICE_UI_SMOKE_VERSION, DefaultCaptureOpener, DeviceBenchConfig,
+    DEFAULT_UI_WATCH_TIMEOUT_MS, DEVICE_BENCH_FORMAT, DEVICE_BENCH_VERSION, DEVICE_SNAPSHOT_FORMAT,
+    DEVICE_SNAPSHOT_VERSION, DEVICE_UI_SMOKE_FORMAT, DEVICE_UI_SMOKE_VERSION,
+    DEVICE_UI_WATCH_FORMAT, DEVICE_UI_WATCH_VERSION, DefaultCaptureOpener, DeviceBenchConfig,
     DeviceBenchSummary, DeviceCalibrationResult, DeviceControlResult, DeviceMetricsSnapshot,
-    DeviceUiSmokeResult, DiagnosticsConfig, DiagnosticsReport, DiagnosticsSeverity, EspError,
-    EspflashRunner, FlashOptions, FlashOutcome, FleetCaptureSummary, FleetFlashReport,
-    FleetMatchStatus, FleetPlan, FleetReportBoard, PROOF_LIST_FORMAT, PROOF_LIST_VERSION,
-    PROOF_REPORT_HTML_FILE, PipelinePatch, PortSelector, PortSource, ProofArchiveConfig,
-    ProofBundleConfig, ProofBundleListReport, ProofBundleSummary, ProofDiffConfig, ProofDiffFormat,
-    RecoverOutcome, ResetAfter, ResetBefore, SerialFault, SerialImageBinding, SerialPortInfo,
-    SoakGateConfig, SoakGateReport, SoakTelemetrySummary, SubprocessRunner, SysfsPortSource,
-    SystemNetInterfaceSource, TunnelConfig, TunnelHandle, TunnelStatus, TunnelTransport,
-    UiNetDiscoverConfig, UiNetDiscoverReport, UsbFilter, analyze_capture_diagnostics,
-    apply_device_control, archive_proof_bundle, build_bench_table, build_fleet_report,
-    build_proof_bundle, capture_serial, check_fleet_health, default_fail_patterns,
-    diff_proof_bundles, discover_ports, discover_ui_net_endpoints, evaluate_soak_gate,
-    execute_fleet_flash, export_gaia_hardware_proof, extract_proof_archive, fetch_device_metrics,
-    fetch_device_snapshot, flash_bin, fleet_capture, init_bindings_template, list_proof_bundles,
-    load_bindings_file, plan_fleet_flash, probe_board, probe_tunnel, put_device_calibration,
-    recover_board, render_bench_table, render_fleet_report_markdown, render_proof_diff,
-    run_device_ui_smoke, sample_device_bench, select_port, slug_for_device_url, start_tunnel,
-    summarize_serial_faults, summarize_telemetry_lines, validate_direct_device_http_url,
-    validate_unix_socket_path, verify_manifest, verify_proof_archive, verify_proof_bundle,
-    write_device_snapshot_bundle, write_proof_bundle_report,
+    DeviceUiSmokeResult, DeviceWatchTick, DiagnosticsConfig, DiagnosticsReport,
+    DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions, FlashOutcome, FleetCaptureSummary,
+    FleetFlashReport, FleetMatchStatus, FleetPlan, FleetReportBoard, PROOF_LIST_FORMAT,
+    PROOF_LIST_VERSION, PROOF_REPORT_HTML_FILE, PipelinePatch, PortSelector, PortSource,
+    ProofArchiveConfig, ProofBundleConfig, ProofBundleListReport, ProofBundleSummary,
+    ProofDiffConfig, ProofDiffFormat, RecoverOutcome, ResetAfter, ResetBefore, SerialFault,
+    SerialImageBinding, SerialPortInfo, SoakGateConfig, SoakGateReport, SoakTelemetrySummary,
+    SubprocessRunner, SysfsPortSource, SystemNetInterfaceSource, TunnelConfig, TunnelHandle,
+    TunnelStatus, TunnelTransport, UiNetDiscoverConfig, UiNetDiscoverReport, UsbFilter,
+    analyze_capture_diagnostics, apply_device_control, archive_proof_bundle, build_bench_table,
+    build_fleet_report, build_proof_bundle, capture_serial, check_fleet_health,
+    default_fail_patterns, diff_proof_bundles, discover_ports, discover_ui_net_endpoints,
+    evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof, extract_proof_archive,
+    fetch_device_metrics, fetch_device_snapshot, flash_bin, fleet_capture, init_bindings_template,
+    list_proof_bundles, load_bindings_file, plan_fleet_flash, poll_device_watch_tick, probe_board,
+    probe_tunnel, put_device_calibration, recover_board, render_bench_table,
+    render_fleet_report_markdown, render_proof_diff, run_device_ui_smoke, sample_device_bench,
+    select_port, slug_for_device_url, start_tunnel, summarize_serial_faults,
+    summarize_telemetry_lines, validate_direct_device_http_url, validate_unix_socket_path,
+    verify_manifest, verify_proof_archive, verify_proof_bundle, write_device_snapshot_bundle,
+    write_proof_bundle_report,
 };
 use atlas_jobs::{DeviceClaim, Event, JobKind, JobRecord, JobStatus};
 use atlas_types::DeviceKey;
@@ -1261,6 +1263,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "esp.ui_fleet_bench" => ui_fleet_bench(core, arguments).await,
         "esp.ui_fleet_capture_snapshot" => ui_fleet_capture_snapshot(core, arguments).await,
         "esp.ui_fleet_smoke" => ui_fleet_smoke(core, arguments).await,
+        "esp.ui_fleet_watch_tick" => ui_fleet_watch_tick(core, arguments).await,
         _ => Err(CallError(format!("no call named `{name}` in this build"))),
     }
 }
@@ -4203,5 +4206,135 @@ async fn ui_fleet_smoke(core: &Core, arguments: Value) -> CallResult {
         "passed": passed,
         "failed": failed,
         "results": results,
+    }))
+}
+
+#[derive(Deserialize)]
+struct UiFleetWatchTickArgs {
+    #[serde(default)]
+    target_keys: Vec<String>,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+    #[serde(default)]
+    max_frame_ms: Option<f64>,
+}
+
+async fn ui_fleet_watch_tick(core: &Core, arguments: Value) -> CallResult {
+    let req: UiFleetWatchTickArgs = args("esp.ui_fleet_watch_tick", arguments)?;
+    let timeout_ms = req.timeout_ms.unwrap_or(DEFAULT_UI_WATCH_TIMEOUT_MS);
+    if !(50..=30_000).contains(&timeout_ms) {
+        return Err(CallError(format!(
+            "invalid timeout_ms {timeout_ms} (expected 50..=30000)"
+        )));
+    }
+    if let Some(ceil) = req.max_frame_ms
+        && (!ceil.is_finite() || ceil <= 0.0)
+    {
+        return Err(CallError(format!(
+            "invalid max_frame_ms {ceil} (expected finite value > 0.0)"
+        )));
+    }
+
+    let shared = Arc::clone(&core.esp().shared);
+    let available: BTreeMap<String, String> = {
+        let state = lock(&shared.state);
+        let mut map = BTreeMap::new();
+        for (id, handle) in &state.tunnels {
+            let st = handle.status();
+            if st.running {
+                map.insert(format!("tunnel:{id}"), st.url);
+            }
+        }
+        for (id, target) in &state.ui_targets {
+            map.insert(format!("direct:{id}"), target.url.clone());
+        }
+        map
+    };
+
+    let selected: Vec<(String, String)> = if req.target_keys.is_empty() {
+        available.into_iter().collect()
+    } else {
+        let mut out = Vec::with_capacity(req.target_keys.len());
+        let mut seen = BTreeSet::new();
+        for key in &req.target_keys {
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            let url = available.get(key).cloned().ok_or_else(|| {
+                CallError(format!("unknown or inactive Device UI target key {key:?}"))
+            })?;
+            out.push((key.clone(), url));
+        }
+        out
+    };
+
+    if selected.is_empty() {
+        return Err(CallError(
+            "no active HMCU tunnels or direct IP targets attached for watch tick".into(),
+        ));
+    }
+
+    let max_frame_ms = req.max_frame_ms;
+    let ticks: BTreeMap<String, DeviceWatchTick> = tokio::task::spawn_blocking(move || {
+        let mut handles = Vec::with_capacity(selected.len());
+        for (key, url) in selected {
+            handles.push(std::thread::spawn(move || {
+                let res = poll_device_watch_tick(&url, timeout_ms, max_frame_ms);
+                (key, url, res)
+            }));
+        }
+        let mut map = BTreeMap::new();
+        for h in handles {
+            if let Ok((key, url, res)) = h.join() {
+                match res {
+                    Ok(tick) => {
+                        map.insert(key, tick);
+                    }
+                    Err(err) => {
+                        map.insert(
+                            key,
+                            DeviceWatchTick {
+                                url,
+                                device: None,
+                                fps: None,
+                                det_p50_ms: None,
+                                det_max_ms: None,
+                                tags_detected: None,
+                                tag_ids: Vec::new(),
+                                temp_c: None,
+                                fault: None,
+                                fault_detail: None,
+                                max_breached: false,
+                                ok: false,
+                                error: Some(err.to_string()),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        map
+    })
+    .await
+    .map_err(|err| CallError(err.to_string()))?;
+
+    let total = ticks.len();
+    let fault_count = ticks
+        .values()
+        .filter(|t| !t.ok || t.fault.is_some())
+        .count();
+    let max_breach_count = ticks.values().filter(|t| t.max_breached).count();
+    let ok_count = total - fault_count;
+
+    Ok(json!({
+        "ok": fault_count == 0 && max_breach_count == 0,
+        "format": DEVICE_UI_WATCH_FORMAT,
+        "version": DEVICE_UI_WATCH_VERSION,
+        "total": total,
+        "ok_count": ok_count,
+        "fault_count": fault_count,
+        "max_breach_count": max_breach_count,
+        "max_frame_ms": max_frame_ms,
+        "ticks": ticks,
     }))
 }
