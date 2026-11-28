@@ -96,10 +96,15 @@ pub use proof_report::{
     write_proof_bundle_report,
 };
 pub use release_seal::{
-    MERKLE_LEAF_DOMAIN, MERKLE_NODE_DOMAIN, RELEASE_MERKLE_SEAL_FORMAT,
-    RELEASE_MERKLE_SEAL_VERSION, RELEASE_SEAL_VERIFY_FORMAT, RELEASE_SEAL_VERIFY_VERSION,
-    ReleaseMerkleLeaf, ReleaseMerkleSeal, ReleaseSealLeafStatus, ReleaseSealVerification,
-    build_release_merkle_seal, merkle_leaf_hash, merkle_node_hash, merkle_proof_depth,
+    DMBH_BLOB_LEN, DMBH_BLOB_MAGIC, DMBH_BLOB_PAYLOAD_LEN, DMBH_BLOB_VERSION, DmbhPreflightInfo,
+    DmcaPreflightInfo, GSPD_PATCH_HEADER_LEN, GSPD_PATCH_MAGIC, GSPD_PATCH_VERSION,
+    GspdPreflightInfo, MERKLE_LEAF_DOMAIN, MERKLE_NODE_DOMAIN, RELEASE_MERKLE_SEAL_FORMAT,
+    RELEASE_MERKLE_SEAL_VERSION, RELEASE_PREFLIGHT_FORMAT, RELEASE_PREFLIGHT_VERSION,
+    RELEASE_SEAL_VERIFY_FORMAT, RELEASE_SEAL_VERIFY_VERSION, ReleaseMerkleLeaf, ReleaseMerkleSeal,
+    ReleasePreflightReport, ReleaseSealLeafStatus, ReleaseSealVerification,
+    build_release_merkle_seal, encode_dmbh_boot_health_blob, encode_gspd_delta_patch,
+    merkle_leaf_hash, merkle_node_hash, merkle_proof_depth, parse_dmbh_boot_health_blob,
+    parse_gspd_delta_patch, preflight_release_bundle, render_release_preflight_table,
     render_release_seal_table, verify_merkle_inclusion_proof, verify_release_merkle_seal,
 };
 pub use runner::{

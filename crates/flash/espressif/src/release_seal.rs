@@ -694,6 +694,762 @@ pub fn render_release_seal_table(v: &ReleaseSealVerification) -> String {
     out
 }
 
+/// Schema identifier for [`ReleasePreflightReport`].
+pub const RELEASE_PREFLIGHT_FORMAT: &str = "atlas.esp-release-preflight";
+/// Schema version for [`ReleasePreflightReport`].
+pub const RELEASE_PREFLIGHT_VERSION: u32 = 1;
+
+/// 4-byte magic prefix for `DMBH` v1 A/B boot-health blobs (`boot.dmbh.bin`).
+pub const DMBH_BLOB_MAGIC: [u8; 4] = *b"DMBH";
+/// Wire version for `DMBH` v1 blobs.
+pub const DMBH_BLOB_VERSION: u16 = 1;
+/// Payload byte length covered by the trailing Castagnoli CRC-32C (`0..60`).
+pub const DMBH_BLOB_PAYLOAD_LEN: usize = 60;
+/// Exact fixed binary size of a `DMBH` v1 boot-health blob (`64 B` LE).
+pub const DMBH_BLOB_LEN: usize = 64;
+
+/// 4-byte magic prefix for `GSPD` v1 sector delta patches (`ota-delta.gspd`).
+pub const GSPD_PATCH_MAGIC: [u8; 4] = *b"GSPD";
+/// Wire version for `GSPD` v1 delta patches.
+pub const GSPD_PATCH_VERSION: u32 = 1;
+/// Exact fixed binary header size of a `GSPD` v1 delta patch (`128 B` LE).
+pub const GSPD_PATCH_HEADER_LEN: usize = 128;
+
+/// Validated `128 B` `DMCA` v1 camera calibration artifact summary.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DmcaPreflightInfo {
+    pub artifact: String,
+    pub width: u16,
+    pub height: u16,
+    pub fx: f64,
+    pub fy: f64,
+    pub cx: f64,
+    pub cy: f64,
+    pub hfov_deg: f64,
+    pub crc32c: String,
+}
+
+/// Validated `64 B` `DMBH` v1 A/B boot-health artifact summary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmbhPreflightInfo {
+    pub artifact: String,
+    pub seq: u32,
+    pub active_slot: String,
+    pub state: String,
+    pub boot_attempts: u8,
+    pub max_boot_attempts: u8,
+    pub last_reset_reason: String,
+    pub rollback_count: u32,
+    pub confirmed_image_crc32c: String,
+    pub pending_image_crc32c: String,
+    pub stable_frames_required: u32,
+    pub blob_crc32c: String,
+}
+
+/// Validated `GSPD` v1 OTA sector delta patch artifact summary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GspdPreflightInfo {
+    pub artifact: String,
+    pub wire_version: u32,
+    pub sector_size: u32,
+    pub total_sectors: u32,
+    pub base_size_bytes: u64,
+    pub target_size_bytes: u64,
+    pub base_sha256: String,
+    pub target_sha256: String,
+    pub base_crc32c: String,
+    pub target_crc32c: String,
+    pub modified_sectors: u32,
+    pub unchanged_sectors: u32,
+    pub erased_sectors: u32,
+    pub header_crc32c: String,
+    pub payload_crc32c: String,
+    pub patch_size_bytes: u64,
+}
+
+/// Combined verified pre-flash release bundle preflight report (strictly omitting `min`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReleasePreflightReport {
+    pub format: String,
+    pub version: u32,
+    pub pass: bool,
+    pub verified: bool,
+    pub seal: ReleaseSealVerification,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dmca: Option<DmcaPreflightInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dmbh: Option<DmbhPreflightInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gspd: Option<GspdPreflightInfo>,
+}
+
+/// Encodes a valid `64 B` LE `DMBH` v1 boot-health blob with trailing Castagnoli CRC-32C
+/// (byte-for-byte compatible with Gaia's `gaia.firmware.boot-health-pack` v1).
+#[allow(clippy::too_many_arguments)]
+pub fn encode_dmbh_boot_health_blob(
+    seq: u32,
+    active_slot: &str,
+    state: &str,
+    boot_attempts: u8,
+    max_boot_attempts: u8,
+    last_reset_reason: &str,
+    rollback_count: u32,
+    confirmed_image_crc32c: u32,
+    pending_image_crc32c: u32,
+    stable_frames_required: u32,
+) -> Result<[u8; DMBH_BLOB_LEN], String> {
+    let slot_byte = match active_slot.trim().to_ascii_uppercase().as_str() {
+        "A" => 0u8,
+        "B" => 1u8,
+        other => {
+            return Err(format!(
+                "invalid DMBH active_slot `{other}` (expected A or B)"
+            ));
+        }
+    };
+    let state_byte = match state.trim().to_ascii_lowercase().as_str() {
+        "confirmed" => 0u8,
+        "pending_verify" => 1u8,
+        "rolled_back" => 2u8,
+        other => {
+            return Err(format!(
+                "invalid DMBH state `{other}` (expected confirmed, pending_verify or rolled_back)"
+            ));
+        }
+    };
+    let reset_byte = match last_reset_reason.trim().to_ascii_lowercase().as_str() {
+        "power_on" => 0u8,
+        "software" => 1u8,
+        "watchdog" => 2u8,
+        "panic" => 3u8,
+        "brownout" => 4u8,
+        "ota_switch" => 5u8,
+        other => {
+            return Err(format!("invalid DMBH last_reset_reason `{other}`"));
+        }
+    };
+    if max_boot_attempts == 0 {
+        return Err("DMBH max_boot_attempts must be >= 1".into());
+    }
+    if stable_frames_required == 0 {
+        return Err("DMBH stable_frames_required must be >= 1".into());
+    }
+
+    let mut out = [0u8; DMBH_BLOB_LEN];
+    out[0..4].copy_from_slice(&DMBH_BLOB_MAGIC);
+    out[4..6].copy_from_slice(&DMBH_BLOB_VERSION.to_le_bytes());
+    out[6..8].copy_from_slice(&0u16.to_le_bytes());
+    out[8..12].copy_from_slice(&seq.to_le_bytes());
+    out[12] = slot_byte;
+    out[13] = state_byte;
+    out[14] = boot_attempts;
+    out[15] = max_boot_attempts;
+    out[16] = reset_byte;
+    out[17..20].copy_from_slice(&[0u8; 3]);
+    out[20..24].copy_from_slice(&rollback_count.to_le_bytes());
+    out[24..28].copy_from_slice(&confirmed_image_crc32c.to_le_bytes());
+    out[28..32].copy_from_slice(&pending_image_crc32c.to_le_bytes());
+    out[32..36].copy_from_slice(&stable_frames_required.to_le_bytes());
+    out[36..DMBH_BLOB_PAYLOAD_LEN].fill(0);
+
+    let crc = crate::manifest::crc32c(&out[..DMBH_BLOB_PAYLOAD_LEN]);
+    out[DMBH_BLOB_PAYLOAD_LEN..DMBH_BLOB_LEN].copy_from_slice(&crc.to_le_bytes());
+    Ok(out)
+}
+
+/// Fail-closed parser and Castagnoli CRC-32C validator for a `64 B` LE `DMBH` v1 boot-health blob.
+pub fn parse_dmbh_boot_health_blob(
+    artifact: &str,
+    frame: &[u8],
+) -> Result<DmbhPreflightInfo, String> {
+    if frame.len() != DMBH_BLOB_LEN {
+        return Err(format!(
+            "`{artifact}` length ({} B) must be exactly {DMBH_BLOB_LEN} B",
+            frame.len()
+        ));
+    }
+    if frame.iter().all(|&b| b == 0xFF) {
+        return Err(format!("`{artifact}` contains all 0xFF (erased slot)"));
+    }
+    let expected_crc = crate::manifest::crc32c(&frame[..DMBH_BLOB_PAYLOAD_LEN]);
+    let stored_crc = u32::from_le_bytes([frame[60], frame[61], frame[62], frame[63]]);
+    if expected_crc != stored_crc {
+        return Err(format!(
+            "`{artifact}` Castagnoli CRC-32C mismatch (stored {stored_crc:08x}, computed {expected_crc:08x})"
+        ));
+    }
+    if frame[0..4] != DMBH_BLOB_MAGIC {
+        return Err(format!(
+            "`{artifact}` invalid magic {:?} (expected `DMBH`)",
+            &frame[0..4]
+        ));
+    }
+    let version = u16::from_le_bytes([frame[4], frame[5]]);
+    if version != DMBH_BLOB_VERSION {
+        return Err(format!(
+            "`{artifact}` unsupported DMBH wire version {version} (expected {DMBH_BLOB_VERSION})"
+        ));
+    }
+    if frame[6..8] != [0, 0] {
+        return Err(format!("`{artifact}` reserved header flags must be zero"));
+    }
+    let seq = u32::from_le_bytes([frame[8], frame[9], frame[10], frame[11]]);
+    let active_slot = match frame[12] {
+        0 => "A",
+        1 => "B",
+        other => {
+            return Err(format!(
+                "`{artifact}` invalid active_slot discriminant {other}"
+            ));
+        }
+    };
+    let state = match frame[13] {
+        0 => "confirmed",
+        1 => "pending_verify",
+        2 => "rolled_back",
+        other => {
+            return Err(format!("`{artifact}` invalid state discriminant {other}"));
+        }
+    };
+    let boot_attempts = frame[14];
+    let max_boot_attempts = frame[15];
+    let last_reset_reason = match frame[16] {
+        0 => "power_on",
+        1 => "software",
+        2 => "watchdog",
+        3 => "panic",
+        4 => "brownout",
+        5 => "ota_switch",
+        other => {
+            return Err(format!(
+                "`{artifact}` invalid last_reset_reason discriminant {other}"
+            ));
+        }
+    };
+    if frame[17..20] != [0, 0, 0] {
+        return Err(format!("`{artifact}` non-zero padding bytes at 17..20"));
+    }
+    let rollback_count = u32::from_le_bytes([frame[20], frame[21], frame[22], frame[23]]);
+    let confirmed_crc = u32::from_le_bytes([frame[24], frame[25], frame[26], frame[27]]);
+    let pending_crc = u32::from_le_bytes([frame[28], frame[29], frame[30], frame[31]]);
+    let stable_frames_required = u32::from_le_bytes([frame[32], frame[33], frame[34], frame[35]]);
+    if frame[36..60].iter().any(|&b| b != 0) {
+        return Err(format!("`{artifact}` non-zero reserved tail at 36..60"));
+    }
+    if max_boot_attempts == 0 {
+        return Err(format!("`{artifact}` max_boot_attempts must be >= 1"));
+    }
+    if stable_frames_required == 0 {
+        return Err(format!("`{artifact}` stable_frames_required must be >= 1"));
+    }
+
+    Ok(DmbhPreflightInfo {
+        artifact: artifact.to_owned(),
+        seq,
+        active_slot: active_slot.to_owned(),
+        state: state.to_owned(),
+        boot_attempts,
+        max_boot_attempts,
+        last_reset_reason: last_reset_reason.to_owned(),
+        rollback_count,
+        confirmed_image_crc32c: format!("{confirmed_crc:08x}"),
+        pending_image_crc32c: format!("{pending_crc:08x}"),
+        stable_frames_required,
+        blob_crc32c: format!("{stored_crc:08x}"),
+    })
+}
+
+fn read_u32_le(buf: &[u8], off: usize) -> Result<u32, String> {
+    let slice: [u8; 4] = buf
+        .get(off..off + 4)
+        .ok_or_else(|| format!("unexpected EOF reading u32 at offset {off}"))?
+        .try_into()
+        .map_err(|_| "u32 slice".to_owned())?;
+    Ok(u32::from_le_bytes(slice))
+}
+
+fn read_u64_le(buf: &[u8], off: usize) -> Result<u64, String> {
+    let slice: [u8; 8] = buf
+        .get(off..off + 8)
+        .ok_or_else(|| format!("unexpected EOF reading u64 at offset {off}"))?
+        .try_into()
+        .map_err(|_| "u64 slice".to_owned())?;
+    Ok(u64::from_le_bytes(slice))
+}
+
+/// Fail-closed parser and header/payload Castagnoli CRC-32C validator for a `GSPD` v1
+/// sector delta patch (`ota-delta.gspd`, matching Gaia's `gaia.firmware.ota-sector-diff` v1).
+pub fn parse_gspd_delta_patch(artifact: &str, patch: &[u8]) -> Result<GspdPreflightInfo, String> {
+    if patch.len() < GSPD_PATCH_HEADER_LEN {
+        return Err(format!(
+            "`{artifact}` length ({} B) is shorter than {GSPD_PATCH_HEADER_LEN}-byte GSPD header",
+            patch.len()
+        ));
+    }
+    if patch[0..4] != GSPD_PATCH_MAGIC {
+        return Err(format!(
+            "`{artifact}` invalid magic {:?} (expected `GSPD`)",
+            &patch[0..4]
+        ));
+    }
+    let stored_hdr_crc = read_u32_le(patch, 124)?;
+    let calc_hdr_crc = crate::manifest::crc32c(&patch[0..124]);
+    if stored_hdr_crc != calc_hdr_crc {
+        return Err(format!(
+            "`{artifact}` header CRC-32C mismatch (stored {stored_hdr_crc:08x}, computed {calc_hdr_crc:08x})"
+        ));
+    }
+
+    let wire_version = read_u32_le(patch, 4)?;
+    if wire_version != GSPD_PATCH_VERSION {
+        return Err(format!(
+            "`{artifact}` unsupported GSPD wire version {wire_version} (expected {GSPD_PATCH_VERSION})"
+        ));
+    }
+    let sector_size = read_u32_le(patch, 8)?;
+    if !(256..=65536).contains(&sector_size) || !sector_size.is_power_of_two() {
+        return Err(format!(
+            "`{artifact}` invalid sector_size {sector_size} (expected power of two in 256..=65536)"
+        ));
+    }
+    let total_sectors = read_u32_le(patch, 12)?;
+    let base_size_bytes = read_u64_le(patch, 16)?;
+    let target_size_bytes = read_u64_le(patch, 24)?;
+    if target_size_bytes == 0 {
+        return Err(format!("`{artifact}` declares target_size_bytes=0"));
+    }
+    let base_sha_raw: [u8; 32] = patch[32..64]
+        .try_into()
+        .map_err(|_| "base_sha256 slice".to_owned())?;
+    let target_sha_raw: [u8; 32] = patch[64..96]
+        .try_into()
+        .map_err(|_| "target_sha256 slice".to_owned())?;
+    let base_crc = read_u32_le(patch, 96)?;
+    let target_crc = read_u32_le(patch, 100)?;
+    let hdr_mod = read_u32_le(patch, 104)?;
+    let hdr_unch = read_u32_le(patch, 108)?;
+    let hdr_erased = read_u32_le(patch, 112)?;
+    let reserved = read_u32_le(patch, 116)?;
+    if reserved != 0 {
+        return Err(format!(
+            "`{artifact}` non-zero reserved header field {reserved:#x}"
+        ));
+    }
+    let stored_payload_crc = read_u32_le(patch, 120)?;
+
+    let payload = &patch[GSPD_PATCH_HEADER_LEN..];
+    let calc_payload_crc = crate::manifest::crc32c(payload);
+    if stored_payload_crc != calc_payload_crc {
+        return Err(format!(
+            "`{artifact}` payload CRC-32C mismatch (stored {stored_payload_crc:08x}, computed {calc_payload_crc:08x})"
+        ));
+    }
+
+    let expected_sectors = target_size_bytes.div_ceil(u64::from(sector_size));
+    if u64::from(total_sectors) != expected_sectors {
+        return Err(format!(
+            "`{artifact}` total_sectors={total_sectors} does not match target_size_bytes={target_size_bytes} / sector_size={sector_size} (expected {expected_sectors})"
+        ));
+    }
+
+    // Walk every 12-byte sector descriptor (plus inline modified sector bytes) to guarantee
+    // structural framing integrity and per-sector CRC-32C for modified/erased sectors.
+    let mut pos = 0usize;
+    let mut count_unch = 0u32;
+    let mut count_erased = 0u32;
+    let mut count_mod = 0u32;
+    let sec_sz_u64 = u64::from(sector_size);
+
+    for idx in 0..total_sectors {
+        let desc = payload.get(pos..pos + 12).ok_or_else(|| {
+            format!("`{artifact}` truncated at sector {idx} descriptor (offset {pos:#x})")
+        })?;
+        let op = desc[0];
+        if desc[1..4] != [0, 0, 0] {
+            return Err(format!(
+                "`{artifact}` sector {idx} has non-zero reserved descriptor bytes"
+            ));
+        }
+        let write_len = u32::from_le_bytes([desc[4], desc[5], desc[6], desc[7]]);
+        let expected_sec_crc = u32::from_le_bytes([desc[8], desc[9], desc[10], desc[11]]);
+        pos += 12;
+
+        let start = u64::from(idx) * sec_sz_u64;
+        let expected_len = (target_size_bytes - start).min(sec_sz_u64) as u32;
+        if write_len != expected_len {
+            return Err(format!(
+                "`{artifact}` sector {idx} length {write_len} != expected {expected_len}"
+            ));
+        }
+        let wlen = write_len as usize;
+        match op {
+            0 => {
+                count_unch = count_unch.saturating_add(1);
+            }
+            1 => {
+                count_erased = count_erased.saturating_add(1);
+                let erased = vec![0xFFu8; wlen];
+                let got_crc = crate::manifest::crc32c(&erased);
+                if got_crc != expected_sec_crc {
+                    return Err(format!(
+                        "`{artifact}` sector {idx} (erased) CRC-32C mismatch (expected {expected_sec_crc:08x}, got {got_crc:08x})"
+                    ));
+                }
+            }
+            2 => {
+                count_mod = count_mod.saturating_add(1);
+                let data = payload.get(pos..pos + wlen).ok_or_else(|| {
+                    format!(
+                        "`{artifact}` truncated reading {wlen} B payload for modified sector {idx}"
+                    )
+                })?;
+                pos += wlen;
+                let got_crc = crate::manifest::crc32c(data);
+                if got_crc != expected_sec_crc {
+                    return Err(format!(
+                        "`{artifact}` sector {idx} (modified) CRC-32C mismatch (expected {expected_sec_crc:08x}, got {got_crc:08x})"
+                    ));
+                }
+            }
+            other => {
+                return Err(format!(
+                    "`{artifact}` sector {idx} has unknown op code {other}"
+                ));
+            }
+        }
+    }
+
+    if pos != payload.len() {
+        return Err(format!(
+            "`{artifact}` trailing bytes after sector table ({pos} consumed vs {} payload bytes)",
+            payload.len()
+        ));
+    }
+    if count_mod != hdr_mod || count_unch != hdr_unch || count_erased != hdr_erased {
+        return Err(format!(
+            "`{artifact}` sector count mismatch (header mod={hdr_mod} unch={hdr_unch} erased={hdr_erased}, table mod={count_mod} unch={count_unch} erased={count_erased})"
+        ));
+    }
+
+    Ok(GspdPreflightInfo {
+        artifact: artifact.to_owned(),
+        wire_version,
+        sector_size,
+        total_sectors,
+        base_size_bytes,
+        target_size_bytes,
+        base_sha256: hex_of_32(&base_sha_raw),
+        target_sha256: hex_of_32(&target_sha_raw),
+        base_crc32c: format!("{base_crc:08x}"),
+        target_crc32c: format!("{target_crc:08x}"),
+        modified_sectors: count_mod,
+        unchanged_sectors: count_unch,
+        erased_sectors: count_erased,
+        header_crc32c: format!("{stored_hdr_crc:08x}"),
+        payload_crc32c: format!("{stored_payload_crc:08x}"),
+        patch_size_bytes: patch.len() as u64,
+    })
+}
+
+/// Pure-Rust encoder for a valid `GSPD` v1 sector delta patch between `base` and `target`
+/// (byte-for-byte compatible with Gaia's `gaia.firmware.ota-sector-diff` v1).
+pub fn encode_gspd_delta_patch(
+    base: &[u8],
+    target: &[u8],
+    sector_size: u32,
+) -> Result<Vec<u8>, String> {
+    if !(256..=65536).contains(&sector_size) || !sector_size.is_power_of_two() {
+        return Err(format!(
+            "invalid sector_size {sector_size} (expected power of two in 256..=65536)"
+        ));
+    }
+    if target.is_empty() {
+        return Err("target image must be non-empty".into());
+    }
+    let sec_sz = sector_size as usize;
+    let total_sectors = target.len().div_ceil(sec_sz);
+    let total_sectors_u32 =
+        u32::try_from(total_sectors).map_err(|_| "total_sectors exceeds u32".to_owned())?;
+
+    let mut payload = Vec::new();
+    let mut mod_cnt = 0u32;
+    let mut unch_cnt = 0u32;
+    let mut erased_cnt = 0u32;
+
+    for idx in 0..total_sectors {
+        let start = idx * sec_sz;
+        let end = (start + sec_sz).min(target.len());
+        let slice = &target[start..end];
+        let crc = crate::manifest::crc32c(slice);
+        let len_u32 = slice.len() as u32;
+
+        let is_unchanged = base.get(start..end) == Some(slice);
+        let is_erased = !is_unchanged && slice.iter().all(|&b| b == 0xFF);
+        let op = if is_unchanged {
+            unch_cnt += 1;
+            0u8
+        } else if is_erased {
+            erased_cnt += 1;
+            1u8
+        } else {
+            mod_cnt += 1;
+            2u8
+        };
+
+        payload.push(op);
+        payload.extend_from_slice(&[0u8; 3]);
+        payload.extend_from_slice(&len_u32.to_le_bytes());
+        payload.extend_from_slice(&crc.to_le_bytes());
+        if op == 2 {
+            payload.extend_from_slice(slice);
+        }
+    }
+
+    let base_sha = sha256_32(base);
+    let target_sha = sha256_32(target);
+    let base_crc = crate::manifest::crc32c(base);
+    let target_crc = crate::manifest::crc32c(target);
+    let payload_crc = crate::manifest::crc32c(&payload);
+
+    let mut hdr = [0u8; GSPD_PATCH_HEADER_LEN];
+    hdr[0..4].copy_from_slice(&GSPD_PATCH_MAGIC);
+    hdr[4..8].copy_from_slice(&GSPD_PATCH_VERSION.to_le_bytes());
+    hdr[8..12].copy_from_slice(&sector_size.to_le_bytes());
+    hdr[12..16].copy_from_slice(&total_sectors_u32.to_le_bytes());
+    hdr[16..24].copy_from_slice(&(base.len() as u64).to_le_bytes());
+    hdr[24..32].copy_from_slice(&(target.len() as u64).to_le_bytes());
+    hdr[32..64].copy_from_slice(&base_sha);
+    hdr[64..96].copy_from_slice(&target_sha);
+    hdr[96..100].copy_from_slice(&base_crc.to_le_bytes());
+    hdr[100..104].copy_from_slice(&target_crc.to_le_bytes());
+    hdr[104..108].copy_from_slice(&mod_cnt.to_le_bytes());
+    hdr[108..112].copy_from_slice(&unch_cnt.to_le_bytes());
+    hdr[112..116].copy_from_slice(&erased_cnt.to_le_bytes());
+    hdr[116..120].copy_from_slice(&0u32.to_le_bytes());
+    hdr[120..124].copy_from_slice(&payload_crc.to_le_bytes());
+    let hdr_crc = crate::manifest::crc32c(&hdr[0..124]);
+    hdr[124..128].copy_from_slice(&hdr_crc.to_le_bytes());
+
+    let mut out = Vec::with_capacity(GSPD_PATCH_HEADER_LEN + payload.len());
+    out.extend_from_slice(&hdr);
+    out.extend_from_slice(&payload);
+    Ok(out)
+}
+
+fn leaf_basename(logical_name: &str) -> &str {
+    logical_name.rsplit('/').next().unwrap_or(logical_name)
+}
+
+fn read_verified_leaf_bytes(
+    bundle_dir: &Path,
+    leaf: &ReleaseSealLeafStatus,
+) -> Result<Vec<u8>, String> {
+    let mut artifact_path = bundle_dir.to_path_buf();
+    for seg in leaf.logical_name.split('/') {
+        artifact_path.push(seg);
+        let meta = std::fs::symlink_metadata(&artifact_path)
+            .map_err(|err| format!("stat artifact `{}`: {err}", leaf.logical_name))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!("refusing symlink artifact `{}`", leaf.logical_name));
+        }
+    }
+    let bytes = std::fs::read(&artifact_path)
+        .map_err(|err| format!("reading artifact `{}`: {err}", leaf.logical_name))?;
+    let actual_sha = hex_of_32(&sha256_32(&bytes));
+    if actual_sha != leaf.sha256 {
+        return Err(format!(
+            "artifact `{}` changed during preflight (expected {}, got {actual_sha})",
+            leaf.logical_name, leaf.sha256
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Verified pre-flash release bundle preflight combining Step 34's fail-closed Gaia SHA-256
+/// Merkle seal verification with deep binary validation of sealed `calib.dmca.bin` (`DMCA` v1),
+/// `boot.dmbh.bin` (`DMBH` v1), and `ota-delta.gspd` (`GSPD` v1) artifacts.
+pub fn preflight_release_bundle(
+    seal_path: &Path,
+    bundle_dir: &Path,
+    expected_root: Option<&str>,
+) -> Result<ReleasePreflightReport, String> {
+    let seal = verify_release_merkle_seal(seal_path, bundle_dir, expected_root)?;
+
+    let mut dmca: Option<DmcaPreflightInfo> = None;
+    let mut dmbh: Option<DmbhPreflightInfo> = None;
+    let mut gspd: Option<GspdPreflightInfo> = None;
+
+    for leaf in &seal.leaves {
+        match leaf_basename(&leaf.logical_name) {
+            "calib.dmca.bin" => {
+                if dmca.is_some() {
+                    return Err(format!(
+                        "multiple `calib.dmca.bin` artifacts in sealed bundle (second: `{}`)",
+                        leaf.logical_name
+                    ));
+                }
+                let bytes = read_verified_leaf_bytes(bundle_dir, leaf)?;
+                let calib = crate::ui_net::parse_dmca_calibration_blob(&bytes)?;
+                let stored_crc =
+                    u32::from_le_bytes([bytes[124], bytes[125], bytes[126], bytes[127]]);
+                let hfov_deg = 2.0
+                    * (f64::from(calib.width) / (2.0 * calib.fx))
+                        .atan()
+                        .to_degrees();
+                dmca = Some(DmcaPreflightInfo {
+                    artifact: leaf.logical_name.clone(),
+                    width: calib.width,
+                    height: calib.height,
+                    fx: calib.fx,
+                    fy: calib.fy,
+                    cx: calib.cx,
+                    cy: calib.cy,
+                    hfov_deg,
+                    crc32c: format!("{stored_crc:08x}"),
+                });
+            }
+            "boot.dmbh.bin" => {
+                if dmbh.is_some() {
+                    return Err(format!(
+                        "multiple `boot.dmbh.bin` artifacts in sealed bundle (second: `{}`)",
+                        leaf.logical_name
+                    ));
+                }
+                let bytes = read_verified_leaf_bytes(bundle_dir, leaf)?;
+                dmbh = Some(parse_dmbh_boot_health_blob(&leaf.logical_name, &bytes)?);
+            }
+            "ota-delta.gspd" => {
+                if gspd.is_some() {
+                    return Err(format!(
+                        "multiple `ota-delta.gspd` artifacts in sealed bundle (second: `{}`)",
+                        leaf.logical_name
+                    ));
+                }
+                let bytes = read_verified_leaf_bytes(bundle_dir, leaf)?;
+                gspd = Some(parse_gspd_delta_patch(&leaf.logical_name, &bytes)?);
+            }
+            _ => {}
+        }
+    }
+
+    Ok(ReleasePreflightReport {
+        format: RELEASE_PREFLIGHT_FORMAT.into(),
+        version: RELEASE_PREFLIGHT_VERSION,
+        pass: true,
+        verified: true,
+        seal,
+        dmca,
+        dmbh,
+        gspd,
+    })
+}
+
+/// Renders a crisp pre-flash release preflight Markdown summary table (strictly omitting `min`).
+#[must_use]
+pub fn render_release_preflight_table(report: &ReleasePreflightReport) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    let verdict = if report.pass && report.verified {
+        "PASS"
+    } else {
+        "FAIL"
+    };
+    let _ = writeln!(
+        out,
+        "release-preflight: {verdict} (version={} rev={} leaves={} depth={} bytes={})",
+        report.seal.release_version,
+        report.seal.git_rev,
+        report.seal.leaf_count,
+        report.seal.tree_depth,
+        report.seal.total_bytes
+    );
+    let _ = writeln!(
+        out,
+        "merkle_root_sha256: {}",
+        report.seal.merkle_root_sha256
+    );
+    let _ = writeln!(out, "seal_sha256:        {}", report.seal.seal_sha256);
+    let _ = writeln!(out, "| Check | Status | Details |");
+    let _ = writeln!(out, "|---|---|---|");
+    let _ = writeln!(
+        out,
+        "| Merkle Seal | PASS | {} leaves, depth {}, all proofs verified |",
+        report.seal.leaf_count, report.seal.tree_depth
+    );
+    match &report.dmca {
+        Some(d) => {
+            let _ = writeln!(
+                out,
+                "| DMCA (`{}`) | PASS | {}x{} fx={:.1} fy={:.1} hfov={:.1}deg crc={} |",
+                d.artifact, d.width, d.height, d.fx, d.fy, d.hfov_deg, d.crc32c
+            );
+        }
+        None => {
+            let _ = writeln!(
+                out,
+                "| DMCA (`calib.dmca.bin`) | ABSENT | not present in seal |"
+            );
+        }
+    }
+    match &report.dmbh {
+        Some(b) => {
+            let _ = writeln!(
+                out,
+                "| DMBH (`{}`) | PASS | slot {} state={} seq={} attempts={}/{} crc={} |",
+                b.artifact,
+                b.active_slot,
+                b.state,
+                b.seq,
+                b.boot_attempts,
+                b.max_boot_attempts,
+                b.blob_crc32c
+            );
+        }
+        None => {
+            let _ = writeln!(
+                out,
+                "| DMBH (`boot.dmbh.bin`) | ABSENT | not present in seal |"
+            );
+        }
+    }
+    match &report.gspd {
+        Some(g) => {
+            let _ = writeln!(
+                out,
+                "| GSPD (`{}`) | PASS | {} sectors ({}M/{}U/{}E) {}B hdr_crc={} pay_crc={} |",
+                g.artifact,
+                g.total_sectors,
+                g.modified_sectors,
+                g.unchanged_sectors,
+                g.erased_sectors,
+                g.patch_size_bytes,
+                g.header_crc32c,
+                g.payload_crc32c
+            );
+        }
+        None => {
+            let _ = writeln!(
+                out,
+                "| GSPD (`ota-delta.gspd`) | ABSENT | not present in seal |"
+            );
+        }
+    }
+    let _ = writeln!(out);
+    let _ = writeln!(out, "| Idx | Artifact | Bytes | SHA-256 | Proof | Status |");
+    let _ = writeln!(out, "|---:|---|---:|---|---:|---|");
+    for leaf in &report.seal.leaves {
+        let short_sha = &leaf.sha256[..16.min(leaf.sha256.len())];
+        let st = if leaf.ok { "OK" } else { "FAIL" };
+        let _ = writeln!(
+            out,
+            "| {} | `{}` | {} | `{short_sha}…` | {} | {st} |",
+            leaf.leaf_index, leaf.logical_name, leaf.byte_len, leaf.proof_depth
+        );
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -825,5 +1581,142 @@ mod tests {
             .unwrap();
             assert!(verify_release_merkle_seal(&sym_seal_path, sym_dir.path(), None).is_err());
         }
+    }
+
+    #[test]
+    fn preflight_validates_merkle_plus_dmca_dmbh_gspd_and_rejects_corrupt_blobs() {
+        use crate::ui_net::{CameraCalibrationPayload, encode_dmca_calibration_blob};
+
+        let dmca_bytes = encode_dmca_calibration_blob(&CameraCalibrationPayload {
+            width: 640,
+            height: 480,
+            fx: 554.256,
+            fy: 554.256,
+            cx: 320.0,
+            cy: 240.0,
+        })
+        .unwrap();
+
+        let dmbh_bytes = encode_dmbh_boot_health_blob(
+            0,
+            "A",
+            "confirmed",
+            0,
+            3,
+            "power_on",
+            0,
+            0x1234_5678,
+            0,
+            150,
+        )
+        .unwrap();
+
+        let mut base_img = vec![0x11u8; 4096 * 3];
+        base_img[0] = 0xE9;
+        let mut target_img = base_img.clone();
+        // Sector 0 unchanged, Sector 1 modified, Sector 2 erased (all 0xFF).
+        target_img[4096] = 0x42;
+        target_img[4096 * 2..4096 * 3].fill(0xFF);
+        let gspd_bytes = encode_gspd_delta_patch(&base_img, &target_img, 4096).unwrap();
+
+        let manifest_json = br#"{"format":"gaia.flash-manifest","version":1,"det_max_us":14800}"#;
+
+        // 1. Full sealed factory release bundle passes preflight cleanly.
+        let dir = tempfile::tempdir().unwrap();
+        let (seal_path, seal) = write_bundle(
+            dir.path(),
+            &[
+                ("flash-manifest.json", manifest_json),
+                ("calib.dmca.bin", &dmca_bytes),
+                ("boot.dmbh.bin", &dmbh_bytes),
+                ("ota-delta.gspd", &gspd_bytes),
+            ],
+        );
+
+        let report =
+            preflight_release_bundle(&seal_path, dir.path(), Some(&seal.merkle_root_sha256))
+                .unwrap();
+        assert!(report.pass && report.verified);
+        assert_eq!(report.seal.leaf_count, 4);
+
+        let dmca = report.dmca.as_ref().unwrap();
+        assert_eq!(dmca.width, 640);
+        assert_eq!(dmca.height, 480);
+        assert!((dmca.hfov_deg - 60.0).abs() < 0.2);
+
+        let dmbh = report.dmbh.as_ref().unwrap();
+        assert_eq!(dmbh.active_slot, "A");
+        assert_eq!(dmbh.state, "confirmed");
+        assert_eq!(dmbh.max_boot_attempts, 3);
+        assert_eq!(dmbh.confirmed_image_crc32c, "12345678");
+
+        let gspd = report.gspd.as_ref().unwrap();
+        assert_eq!(gspd.wire_version, 1);
+        assert_eq!(gspd.sector_size, 4096);
+        assert_eq!(gspd.total_sectors, 3);
+        assert_eq!(gspd.unchanged_sectors, 1);
+        assert_eq!(gspd.modified_sectors, 1);
+        assert_eq!(gspd.erased_sectors, 1);
+
+        let raw = serde_json::to_string(&report).unwrap();
+        assert!(!raw.contains("\"min") && !raw.contains("det_min_us"));
+
+        let table = render_release_preflight_table(&report);
+        assert!(table.contains("release-preflight: PASS"));
+        assert!(table.contains("| DMCA (`calib.dmca.bin`) | PASS |"));
+        assert!(table.contains("| DMBH (`boot.dmbh.bin`) | PASS |"));
+        assert!(table.contains("| GSPD (`ota-delta.gspd`) | PASS |"));
+        assert!(!table.contains("| MIN |"));
+
+        // 2. Seal-only bundle (no binary artifacts) passes with all optional sections absent.
+        let dir_only = tempfile::tempdir().unwrap();
+        let (seal_only, _) =
+            write_bundle(dir_only.path(), &[("flash-manifest.json", manifest_json)]);
+        let rep_only = preflight_release_bundle(&seal_only, dir_only.path(), None).unwrap();
+        assert!(
+            rep_only.pass
+                && rep_only.dmca.is_none()
+                && rep_only.dmbh.is_none()
+                && rep_only.gspd.is_none()
+        );
+
+        // 3. Even when freshly sealed, corrupted DMCA CRC-32C fails closed.
+        let dir_bad_dmca = tempfile::tempdir().unwrap();
+        let mut bad_dmca = dmca_bytes;
+        bad_dmca[127] ^= 0x01;
+        let (s_bad_dmca, _) = write_bundle(dir_bad_dmca.path(), &[("calib.dmca.bin", &bad_dmca)]);
+        assert!(preflight_release_bundle(&s_bad_dmca, dir_bad_dmca.path(), None).is_err());
+
+        // 4. Freshly sealed corrupted DMBH CRC-32C and bad length fail closed.
+        let dir_bad_dmbh = tempfile::tempdir().unwrap();
+        let mut bad_dmbh = dmbh_bytes;
+        bad_dmbh[63] ^= 0x01;
+        let (s_bad_dmbh, _) = write_bundle(dir_bad_dmbh.path(), &[("boot.dmbh.bin", &bad_dmbh)]);
+        assert!(preflight_release_bundle(&s_bad_dmbh, dir_bad_dmbh.path(), None).is_err());
+        assert!(parse_dmbh_boot_health_blob("boot.dmbh.bin", &dmbh_bytes[..63]).is_err());
+
+        // 5. Freshly sealed corrupted GSPD header CRC-32C and payload CRC-32C fail closed.
+        let dir_bad_gspd_hdr = tempfile::tempdir().unwrap();
+        let mut bad_gspd_hdr = gspd_bytes.clone();
+        bad_gspd_hdr[127] ^= 0x01;
+        let (s_bad_hdr, _) = write_bundle(
+            dir_bad_gspd_hdr.path(),
+            &[("ota-delta.gspd", &bad_gspd_hdr)],
+        );
+        assert!(preflight_release_bundle(&s_bad_hdr, dir_bad_gspd_hdr.path(), None).is_err());
+
+        let dir_bad_gspd_pay = tempfile::tempdir().unwrap();
+        let mut bad_gspd_pay = gspd_bytes.clone();
+        let last = bad_gspd_pay.len() - 1;
+        bad_gspd_pay[last] ^= 0x01;
+        let (s_bad_pay, _) = write_bundle(
+            dir_bad_gspd_pay.path(),
+            &[("ota-delta.gspd", &bad_gspd_pay)],
+        );
+        assert!(preflight_release_bundle(&s_bad_pay, dir_bad_gspd_pay.path(), None).is_err());
+
+        // 6. Wrong expected_root fails closed even with valid binary artifacts.
+        let wrong_root = "e".repeat(64);
+        assert!(preflight_release_bundle(&seal_path, dir.path(), Some(&wrong_root)).is_err());
     }
 }
