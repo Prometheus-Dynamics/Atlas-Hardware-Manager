@@ -29,6 +29,7 @@ pub mod release_seal;
 pub mod runner;
 pub mod soak;
 pub mod tunnel;
+pub mod ui_alerts;
 pub mod ui_diff;
 pub mod ui_net;
 pub mod ui_soak;
@@ -126,6 +127,11 @@ pub use tunnel::{
     encode_frame_into, is_allowed_local_device_ip, probe_tunnel, probe_tunnel_over_streams,
     start_tunnel, start_tunnel_over_streams, validate_direct_device_http_url,
     validate_unix_socket_path,
+};
+pub use ui_alerts::{
+    DEFAULT_UI_ALERTS_TIMEOUT_MS, UI_ALERTS_FORMAT, UI_ALERTS_VERSION, UiAlertItem,
+    UiAlertSeverity, UiAlertsBoardSummary, UiAlertsReport, fetch_fleet_ui_alerts, fetch_ui_alerts,
+    render_ui_alerts_table,
 };
 pub use ui_diff::{
     DEFAULT_MAX_FPS_DROP_PCT, DEFAULT_MAX_JITTER_REGRESSION_PCT, DEFAULT_MAX_JITTER_REGRESSION_PX,
