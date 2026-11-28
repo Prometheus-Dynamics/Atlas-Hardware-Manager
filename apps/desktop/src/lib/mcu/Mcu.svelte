@@ -46,6 +46,7 @@
     type EspUiFleetCaptureSnapshotResult,
     type EspUiFleetControlResult,
     type EspUiFleetReportResult,
+    type EspUiFleetSmokeResult,
     type EspUiFleetSnapshotResult,
     type EspUiNetDiscoverResult,
     type EspUiProbeAllResult,
@@ -131,6 +132,9 @@
 
   let uiSnapOpen = $state(false);
   let uiSnapResult = $state<EspUiFleetCaptureSnapshotResult | null>(null);
+
+  let uiSmokeOpen = $state(false);
+  let uiSmokeResult = $state<EspUiFleetSmokeResult | null>(null);
 
   const espState = $derived(topic<EspTopic>("esp"));
   const invUsbSerial = $derived(inventory().devices.filter(isUsbSerialMcu));
@@ -1005,6 +1009,26 @@
       feedback = {
         tone: res.ok ? "ok" : "warn",
         text: `Snapshot captured: ${res.succeeded}/${res.total} board(s)${res.failed > 0 ? ` (${res.failed} failed)` : ""}`,
+      };
+    }
+  }
+
+  async function runUiFleetSmoke() {
+    const args: Record<string, unknown> = { timeout_ms: 4000 };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_fleet_smoke",
+      args,
+      "Browser-grade UI smoke check finished",
+    )) as EspUiFleetSmokeResult | undefined;
+    if (res) {
+      uiSmokeResult = res;
+      uiSmokeOpen = true;
+      feedback = {
+        tone: res.ok ? "ok" : "warn",
+        text: `UI Smoke ${res.ok ? "PASS" : "FAIL"}: ${res.passed}/${res.total} board(s) passed browser-header + 4x burst checks`,
       };
     }
   }
@@ -2169,6 +2193,15 @@
             >
               Snapshot
             </button>
+            <button
+              class="btn sm"
+              disabled={busy}
+              onclick={runUiFleetSmoke}
+              title="Run >=450B browser-header GET /, 5x /v1/* API, JPEG preview, and 4x concurrent burst smoke check"
+              data-esp-ui-smoke-btn
+            >
+              UI Smoke
+            </button>
             {#if uiSnapResult}
               <button
                 class="btn sm"
@@ -2179,6 +2212,20 @@
                 data-esp-ui-snapshot-toggle
               >
                 Snaps ({uiSnapResult.succeeded}/{uiSnapResult.total}) {uiSnapOpen ? "▴" : "▾"}
+              </button>
+            {/if}
+            {#if uiSmokeResult}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiSmokeOpen = !uiSmokeOpen;
+                }}
+                aria-expanded={uiSmokeOpen}
+                data-esp-ui-smoke-chip
+              >
+                <span class="chip {uiSmokeResult.ok ? 'ok' : 'err'} mono">
+                  Smoke {uiSmokeResult.passed}/{uiSmokeResult.total} {uiSmokeResult.ok ? "PASS" : "FAIL"}
+                </span>
               </button>
             {/if}
             {#if ctrlResult}
@@ -2192,6 +2239,63 @@
               </span>
             {/if}
           </div>
+
+          {#if uiSmokeOpen && uiSmokeResult}
+            <div style="display:flex;flex-direction:column;gap:6px" data-esp-ui-smoke-panel>
+              <div style="display:flex;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Browser-Header UI Smoke ({uiSmokeResult.passed}/{uiSmokeResult.total})
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiSmokeOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+              <div class="tbl" style="font-size:11px" data-esp-ui-smoke-table>
+                <div
+                  class="tr"
+                  style="grid-template-columns:minmax(0,1fr) auto auto auto auto auto auto auto;min-height:24px;align-items:center;font-weight:600"
+                >
+                  <span>Board</span>
+                  <span>Status</span>
+                  <span class="mono">Index</span>
+                  <span class="mono">Hdr RTT</span>
+                  <span class="mono">API</span>
+                  <span class="mono">Preview</span>
+                  <span class="mono">4x Burst</span>
+                  <span class="mono">Fault</span>
+                </div>
+                {#each Object.entries(uiSmokeResult.results) as [mKey, mRes] (mKey)}
+                  {@const tabLabel = unifiedUiTabs.find((t) => t.key === mKey)?.label ?? mKey}
+                  <div
+                    class="tr"
+                    style="grid-template-columns:minmax(0,1fr) auto auto auto auto auto auto auto;min-height:26px;align-items:center"
+                    data-esp-ui-smoke-row={mKey}
+                  >
+                    <span class="mono" style="overflow:hidden;text-overflow:ellipsis">{tabLabel}</span>
+                    <span class="chip {mRes.passed ? 'ok' : 'err'} mono">
+                      {mRes.passed ? "PASS" : "FAIL"}
+                    </span>
+                    <span class="mono">
+                      {mRes.index_ok ? `${fmtHeap(mRes.index_bytes)}${mRes.index_gzip ? " gz" : ""}` : "FAIL"}
+                    </span>
+                    <span class="mono">{mRes.browser_hdr_rtt_ms.toFixed(1)}ms</span>
+                    <span class="mono">{mRes.api_ok_count}/{mRes.api_total}</span>
+                    <span class="mono">
+                      {mRes.preview_ok && mRes.preview_jpeg_bytes !== undefined ? fmtHeap(mRes.preview_jpeg_bytes) : "FAIL"}
+                    </span>
+                    <span class="mono">{mRes.concurrent_4_ok ? "4/4" : "FAIL"}</span>
+                    <span class="mono">{mRes.fault ?? "ok"}</span>
+                  </div>
+                {/each}
+              </div>
+            </div>
+          {/if}
 
           {#if uiSnapOpen && uiSnapResult}
             <div style="display:flex;flex-direction:column;gap:6px" data-esp-ui-snapshot-strip>

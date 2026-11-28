@@ -836,6 +836,35 @@ export type EspUiFleetCaptureSnapshotResult = {
   results: Record<string, EspDeviceSnapshotEntry>;
 };
 
+export type EspDeviceUiSmokeResult = {
+  url: string;
+  passed: boolean;
+  index_ok: boolean;
+  index_bytes: number;
+  index_gzip: boolean;
+  browser_hdr_bytes: number;
+  browser_hdr_rtt_ms: number;
+  api_ok_count: number;
+  api_total: number;
+  preview_ok: boolean;
+  preview_jpeg_bytes?: number;
+  concurrent_4_ok: boolean;
+  camera_id?: string;
+  fault?: string | null;
+  fault_detail?: string | null;
+  failures?: string[];
+};
+
+export type EspUiFleetSmokeResult = {
+  ok: boolean;
+  format: string;
+  version: number;
+  total: number;
+  passed: number;
+  failed: number;
+  results: Record<string, EspDeviceUiSmokeResult>;
+};
+
 export type EspTopic = {
   devices: Record<string, EspDeviceView>;
   fleet: EspFleetStatus | null;
