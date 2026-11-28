@@ -114,10 +114,11 @@ pub use tunnel::{
 };
 pub use ui_net::{
     CandidateTarget, DEFAULT_HTTP_DISCOVER_TIMEOUT, DeviceMetricsSnapshot, DiscoveredUiEndpoint,
+    FLEET_UI_REPORT_FORMAT, FLEET_UI_REPORT_VERSION, FleetReport, FleetReportBoard,
     LocalNetInterface, MAX_DISCOVER_CANDIDATES, NetInterfaceSource, SystemNetInterfaceSource,
-    UiNetDiscoverConfig, UiNetDiscoverReport, candidates_from_interfaces,
+    UiNetDiscoverConfig, UiNetDiscoverReport, build_fleet_report, candidates_from_interfaces,
     discover_ui_net_endpoints, expand_local_cidr, fetch_device_metrics, parse_proc_net_route,
-    probe_health_endpoint,
+    probe_health_endpoint, render_fleet_report_markdown,
 };
 pub use watch::{
     DEFAULT_BAUD, SerialFault, SerialFaultSummary, WatchConfig, parse_serial_fault_line,

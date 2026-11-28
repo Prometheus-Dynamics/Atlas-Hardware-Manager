@@ -18,7 +18,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::EspError;
-use crate::tunnel::{is_allowed_local_device_ip, validate_direct_device_http_url};
+use crate::tunnel::{TunnelStatus, is_allowed_local_device_ip, validate_direct_device_http_url};
+use crate::watch::SerialFaultSummary;
+
+/// Schema format identifier for [`FleetReport`].
+pub const FLEET_UI_REPORT_FORMAT: &str = "atlas.esp-ui-fleet-report";
+/// Schema version for [`FleetReport`].
+pub const FLEET_UI_REPORT_VERSION: u32 = 1;
 
 /// Default per-endpoint TCP connect/read timeout for `/v1/health` probing.
 pub const DEFAULT_HTTP_DISCOVER_TIMEOUT: Duration = Duration::from_millis(250);
@@ -151,6 +157,230 @@ impl DeviceMetricsSnapshot {
                     || s.eq_ignore_ascii_case("error")
             })
     }
+}
+
+/// One board entry inside a multi-board [`FleetReport`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FleetReportBoard {
+    pub key: String,
+    pub label: String,
+    pub link_kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tunnel: Option<TunnelStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<DeviceMetricsSnapshot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serial_faults: Option<SerialFaultSummary>,
+    pub faulted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_fault: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_fault_detail: Option<String>,
+}
+
+/// Deterministic multi-board fleet incident & telemetry snapshot report (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FleetReport {
+    pub format: String,
+    pub version: u32,
+    pub board_count: usize,
+    pub healthy_count: usize,
+    pub faulted_count: usize,
+    pub pass: bool,
+    pub boards: Vec<FleetReportBoard>,
+}
+
+/// Builds a deterministic [`FleetReport`] from board entries, resolving combined HTTP + serial
+/// fault states and aggregate pass/fail counts.
+#[must_use]
+pub fn build_fleet_report(mut boards: Vec<FleetReportBoard>) -> FleetReport {
+    boards.sort_by(|a, b| a.key.cmp(&b.key));
+    let mut healthy_count = 0usize;
+    let mut faulted_count = 0usize;
+
+    for b in &mut boards {
+        let http_fault = b.metrics.as_ref().and_then(|m| {
+            if let Some(code) = &m.fault {
+                Some((code.clone(), m.fault_detail.clone()))
+            } else if m.is_faulted() {
+                Some((
+                    m.health_status.clone().unwrap_or_else(|| "degraded".into()),
+                    m.fault_detail.clone(),
+                ))
+            } else if !m.ok {
+                Some(("unreachable".into(), m.error.clone()))
+            } else {
+                None
+            }
+        });
+        let serial_fault = b
+            .serial_faults
+            .as_ref()
+            .and_then(|sf| sf.latest.as_ref())
+            .map(|f| (f.code.clone(), f.detail.clone()));
+
+        let combined = http_fault.or(serial_fault);
+        if let Some((code, detail)) = combined {
+            b.faulted = true;
+            b.active_fault = Some(code);
+            b.active_fault_detail = detail;
+            faulted_count += 1;
+        } else {
+            b.faulted = false;
+            b.active_fault = None;
+            b.active_fault_detail = None;
+            healthy_count += 1;
+        }
+    }
+
+    let board_count = boards.len();
+    let pass = faulted_count == 0;
+    FleetReport {
+        format: FLEET_UI_REPORT_FORMAT.into(),
+        version: FLEET_UI_REPORT_VERSION,
+        board_count,
+        healthy_count,
+        faulted_count,
+        pass,
+        boards,
+    }
+}
+
+/// Renders a deterministic Markdown incident & telemetry report for [`FleetReport`], strictly
+/// reporting AVG / P50 / P90 / P99 / MAX detection latencies (omitting `min`).
+#[must_use]
+pub fn render_fleet_report_markdown(report: &FleetReport) -> String {
+    use std::fmt::Write as _;
+
+    let mut md = String::new();
+    let verdict = if report.pass { "PASS" } else { "FAULTED" };
+    let _ = writeln!(md, "# Atlas MCU Fleet Incident & Telemetry Report");
+    let _ = writeln!(md);
+    let _ = writeln!(
+        md,
+        "- **Verdict**: `{verdict}` ({} board(s), {} healthy, {} faulted)",
+        report.board_count, report.healthy_count, report.faulted_count
+    );
+    let _ = writeln!(md);
+
+    if report.boards.is_empty() {
+        let _ = writeln!(
+            md,
+            "_No active device tunnels, direct IP targets, or serial fault watches._"
+        );
+        return md;
+    }
+
+    let _ = writeln!(
+        md,
+        "| Board | Link | Status | Runtime | FPS | AVG | P50 | P90 | P99 | MAX | Tags | CPU | Temp |"
+    );
+    let _ = writeln!(
+        md,
+        "|---|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+    );
+
+    let fmt_us =
+        |v: Option<u64>| v.map_or_else(|| "-".into(), |u| format!("{:.1}ms", u as f64 / 1000.0));
+
+    for b in &report.boards {
+        let status = match &b.active_fault {
+            Some(code) => format!("FAULT: {code}"),
+            None => "OK".into(),
+        };
+        let m = b.metrics.as_ref().filter(|m| m.ok);
+        let rt = b
+            .metrics
+            .as_ref()
+            .and_then(|m| m.runtime.as_deref())
+            .unwrap_or("-");
+        let fps = m
+            .and_then(|m| m.fps)
+            .map_or_else(|| "-".into(), |v| format!("{v:.1}"));
+        let avg = fmt_us(m.and_then(|m| m.det_avg_us));
+        let p50 = fmt_us(m.and_then(|m| m.det_p50_us));
+        let p90 = fmt_us(m.and_then(|m| m.det_p90_us));
+        let p99 = fmt_us(m.and_then(|m| m.det_p99_us));
+        let max = fmt_us(m.and_then(|m| m.det_max_us));
+        let tags = m
+            .and_then(|m| m.tags_detected)
+            .map_or_else(|| "-".into(), |v| v.to_string());
+        let cpu = m
+            .and_then(|m| m.cpu_percent)
+            .map_or_else(|| "-".into(), |v| format!("{v:.0}%"));
+        let temp = m
+            .and_then(|m| m.temp_c)
+            .map_or_else(|| "-".into(), |v| format!("{v:.1}C"));
+
+        let label = b.label.replace('|', "/");
+        let _ = writeln!(
+            md,
+            "| `{label}` | {} | {status} | {rt} | {fps} | {avg} | {p50} | {p90} | {p99} | {max} | {tags} | {cpu} | {temp} |",
+            b.link_kind
+        );
+    }
+
+    let faulted_boards: Vec<&FleetReportBoard> =
+        report.boards.iter().filter(|b| b.faulted).collect();
+    if !faulted_boards.is_empty() {
+        let _ = writeln!(md);
+        let _ = writeln!(md, "## Active Faults");
+        for b in faulted_boards {
+            let code = b.active_fault.as_deref().unwrap_or("fault");
+            let detail = b.active_fault_detail.as_deref().unwrap_or("-");
+            let url = b.url.as_deref().unwrap_or("-");
+            let _ = writeln!(
+                md,
+                "- **`{}`** ({}, `{url}`): `{code}` — `{detail}`",
+                b.label, b.link_kind
+            );
+            if let Some(sf) = &b.serial_faults
+                && let Some(latest) = &sf.latest
+            {
+                let _ = writeln!(
+                    md,
+                    "  - Serial log ({} fault line(s)): `{}`",
+                    sf.count, latest.raw_line
+                );
+            }
+        }
+    }
+
+    let tunnels_with_stats: Vec<&FleetReportBoard> = report
+        .boards
+        .iter()
+        .filter(|b| b.tunnel.is_some())
+        .collect();
+    if !tunnels_with_stats.is_empty() {
+        let _ = writeln!(md);
+        let _ = writeln!(md, "## HMCU Tunnel Diagnostics");
+        for b in tunnels_with_stats {
+            if let Some(t) = &b.tunnel {
+                let rtt = t.rtt_ms.map_or_else(|| "-".into(), |v| format!("{v:.1}ms"));
+                let err_suffix = t
+                    .last_error
+                    .as_deref()
+                    .map_or_else(String::new, |e| format!(" · error: `{e}`"));
+                let _ = writeln!(
+                    md,
+                    "- **`{}`** (`{}`): running={}, rtt={rtt}, frames_ok={}, crc_errors={}, tx={}B, rx={}B, streams={}/{}{err_suffix}",
+                    b.label,
+                    t.url,
+                    t.running,
+                    t.frames_ok,
+                    t.crc_errors,
+                    t.bytes_tx,
+                    t.bytes_rx,
+                    t.active_streams,
+                    t.total_streams
+                );
+            }
+        }
+    }
+
+    md
 }
 
 /// Configuration for [`discover_ui_net_endpoints`].
@@ -1407,5 +1637,115 @@ mod tests {
             snap.fault_detail.as_deref(),
             Some("csi=250ms isp_int=0x10000006")
         );
+    }
+
+    #[test]
+    fn builds_and_renders_multi_board_fleet_report_omitting_min() {
+        use crate::watch::SerialFault;
+
+        let report = build_fleet_report(vec![
+            FleetReportBoard {
+                key: "direct:b-fault".into(),
+                label: "Board B".into(),
+                link_kind: "direct_ip".into(),
+                url: Some("http://10.42.0.2/".into()),
+                tunnel: None,
+                metrics: Some(DeviceMetricsSnapshot {
+                    url: "http://10.42.0.2/".into(),
+                    ok: true,
+                    rtt_ms: 1.5,
+                    fps: Some(0.0),
+                    det_avg_us: Some(0),
+                    det_p50_us: Some(0),
+                    det_p90_us: Some(0),
+                    det_p99_us: Some(0),
+                    det_max_us: Some(0),
+                    cpu_percent: Some(22.0),
+                    temp_c: Some(54.0),
+                    tags_detected: Some(0),
+                    uptime_s: Some(30),
+                    runtime: Some("no_std".into()),
+                    is_mcu_runtime: true,
+                    health_status: Some("degraded".into()),
+                    fault: Some("csi_timeout".into()),
+                    fault_detail: Some("csi=250ms isp_int=0x10000006".into()),
+                    error: None,
+                }),
+                serial_faults: None,
+                faulted: false,
+                active_fault: None,
+                active_fault_detail: None,
+            },
+            FleetReportBoard {
+                key: "tunnel:a-ok".into(),
+                label: "Board A".into(),
+                link_kind: "hmcu".into(),
+                url: Some("http://127.0.0.1:5810/".into()),
+                tunnel: None,
+                metrics: Some(DeviceMetricsSnapshot {
+                    url: "http://127.0.0.1:5810/".into(),
+                    ok: true,
+                    rtt_ms: 2.1,
+                    fps: Some(36.0),
+                    det_avg_us: Some(6200),
+                    det_p50_us: Some(6000),
+                    det_p90_us: Some(7100),
+                    det_p99_us: Some(8500),
+                    det_max_us: Some(9200),
+                    cpu_percent: Some(42.0),
+                    temp_c: Some(59.0),
+                    tags_detected: Some(5),
+                    uptime_s: Some(120),
+                    runtime: Some("no_std".into()),
+                    is_mcu_runtime: true,
+                    health_status: Some("ok".into()),
+                    fault: None,
+                    fault_detail: None,
+                    error: None,
+                }),
+                serial_faults: None,
+                faulted: false,
+                active_fault: None,
+                active_fault_detail: None,
+            },
+            FleetReportBoard {
+                key: "watch:c-serial".into(),
+                label: "Board C".into(),
+                link_kind: "serial_watch".into(),
+                url: None,
+                tunnel: None,
+                metrics: None,
+                serial_faults: Some(SerialFaultSummary {
+                    count: 2,
+                    latest: Some(SerialFault {
+                        code: "blank_frame".into(),
+                        detail: Some("luma_avg=0".into()),
+                        raw_line: "FAULT: blank_frame luma_avg=0".into(),
+                    }),
+                }),
+                faulted: false,
+                active_fault: None,
+                active_fault_detail: None,
+            },
+        ]);
+
+        assert_eq!(report.format, FLEET_UI_REPORT_FORMAT);
+        assert_eq!(report.version, FLEET_UI_REPORT_VERSION);
+        assert_eq!(report.board_count, 3);
+        assert_eq!(report.healthy_count, 1);
+        assert_eq!(report.faulted_count, 2);
+        assert!(!report.pass);
+
+        let json_str = serde_json::to_string(&report).unwrap();
+        assert!(!json_str.contains("\"min") && !json_str.contains("det_min_us"));
+
+        let md = render_fleet_report_markdown(&report);
+        assert!(md.contains("`FAULTED` (3 board(s), 1 healthy, 2 faulted)"));
+        assert!(md.contains("FAULT: csi_timeout"));
+        assert!(md.contains("csi=250ms isp_int=0x10000006"));
+        assert!(md.contains("FAULT: blank_frame"));
+        assert!(md.contains("36.0"));
+        assert!(md.contains("6.2ms"));
+        assert!(!md.contains("| MIN |") && !md.contains("det_min_us"));
     }
 }
