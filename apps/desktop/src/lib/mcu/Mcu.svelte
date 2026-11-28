@@ -62,6 +62,9 @@
     type EspUiMemoryHeadroomResult,
     type EspUiMemoryHeadroomSource,
     type EspUiMemoryHealth,
+    type EspUiExposureHealth,
+    type EspUiExposureResult,
+    type EspUiExposureSource,
     type EspUiStageProfilerResult,
     type EspUiStageProfilerSource,
     type EspUiSoakResult,
@@ -180,6 +183,8 @@
   let uiFramePacerResult = $state<EspUiFramePacerResult | null>(null);
   let uiMemoryHeadroomOpen = $state(false);
   let uiMemoryHeadroomResult = $state<EspUiMemoryHeadroomResult | null>(null);
+  let uiExposureOpen = $state(false);
+  let uiExposureResult = $state<EspUiExposureResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -1517,6 +1522,57 @@
       feedback = {
         tone: res.ok ? (r.worst_health === "nominal" ? "ok" : "warn") : "err",
         text: `Memory Headroom ${memoryHealthLabel(r.worst_health)} (${r.verdict}): SRAM ${sramPct}% · ${psramText} · Stack ${(r.worst_stack_util_permille / 10).toFixed(1)}% · OOM ${r.total_oom_events}`,
+      };
+    }
+  }
+
+  function exposureHealthChip(health: EspUiExposureHealth): string {
+    if (health === "nominal") return "ok";
+    if (health === "dim_high_gain" || health === "clipped") return "warn";
+    return "err";
+  }
+
+  function exposureHealthLabel(health: EspUiExposureHealth): string {
+    if (health === "nominal") return "Nominal";
+    if (health === "dim_high_gain") return "DimHighGain";
+    if (health === "clipped") return "Clipped";
+    if (health === "budget_limited") return "BudgetLimited";
+    return "Faulted";
+  }
+
+  function exposureBarToken(health: EspUiExposureHealth, pct: number): string {
+    if (health === "faulted" || health === "budget_limited" || pct >= 100) return "var(--err)";
+    if (health === "dim_high_gain" || health === "clipped" || pct >= 80) return "var(--warn)";
+    return "var(--ok)";
+  }
+
+  function exposureSourceChip(source: EspUiExposureSource): string {
+    return source === "measured" ? "info" : "neu";
+  }
+
+  function fmtGainQ8(gainQ8: number): string {
+    return `${(gainQ8 / 256).toFixed(2)}x`;
+  }
+
+  async function runUiExposure() {
+    const args: Record<string, unknown> = {
+      timeout_ms: 2000,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_exposure",
+      args,
+      "Inspected live MCU camera exposure, gain, and AE budget health",
+    )) as EspUiExposureResult | undefined;
+    if (res) {
+      uiExposureResult = res;
+      uiExposureOpen = true;
+      const r = res.report;
+      feedback = {
+        tone: res.ok ? (r.worst_health === "nominal" ? "ok" : "warn") : "err",
+        text: `Exposure / AE ${exposureHealthLabel(r.worst_health)} (${r.verdict}): exp MAX ${(r.worst_exposure_max_us / 1000).toFixed(1)}ms · gain ${fmtGainQ8(r.worst_gain_q8_max)} · budget-ex ${r.total_budget_exceeded_frames} · faults ${r.total_fault_frames}`,
       };
     }
   }
@@ -3106,8 +3162,32 @@
             <button
               class="btn sm"
               disabled={busy}
+              onclick={runUiExposure}
+              title="Inspect live MCU camera exposure_us, analogue gain, AE state, mean luma, and frame-budget health (AVG / P50 / P90 / P99 / MAX)"
+              data-esp-ui-exposure-btn
+            >
+              Exposure / AE
+            </button>
+            {#if uiExposureResult}
+              {@const exRep = uiExposureResult.report}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiExposureOpen = !uiExposureOpen;
+                }}
+                aria-expanded={uiExposureOpen}
+                data-esp-ui-exposure-chip
+              >
+                <span class="chip {exposureHealthChip(exRep.worst_health)} mono">
+                  AE {exposureHealthLabel(exRep.worst_health)} · {(exRep.worst_exposure_max_us / 1000).toFixed(1)}ms · {fmtGainQ8(exRep.worst_gain_q8_max)}
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
+              disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, and memory-headroom.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, and exposure.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -3186,6 +3266,112 @@
               </span>
             {/if}
           </div>
+
+          {#if uiExposureOpen && uiExposureResult}
+            {@const exRep = uiExposureResult.report}
+            <div style="display:flex;flex-direction:column;gap:8px" data-esp-ui-exposure-panel>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Exposure / AE ({exRep.verdict} · {exRep.passed_boards}/{exRep.total_boards} PASS · {exRep.measured_boards} measured / {exRep.derived_boards} derived)
+                </span>
+                <span
+                  class="chip {exposureHealthChip(exRep.worst_health)} mono"
+                  data-esp-ui-exposure-health-pill
+                >
+                  {exposureHealthLabel(exRep.worst_health)}
+                </span>
+                <span class="chip info mono" data-esp-ui-exposure-timing-pill>
+                  Exp P99 {(exRep.worst_exposure_p99_us / 1000).toFixed(1)}ms · MAX {(exRep.worst_exposure_max_us / 1000).toFixed(1)}ms · Gain {fmtGainQ8(exRep.worst_gain_q8_max)}
+                </span>
+                <span
+                  class="chip {exRep.total_budget_exceeded_frames + exRep.total_fault_frames > 0 ? 'err' : exRep.total_clipped_frames + exRep.total_saturated_gain_frames > 0 ? 'warn' : 'ok'} mono"
+                  data-esp-ui-exposure-anomalies-pill
+                >
+                  BudgetEx {exRep.total_budget_exceeded_frames} · Clip {exRep.total_clipped_frames} · SatGain {exRep.total_saturated_gain_frames} · Fault {exRep.total_fault_frames}
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  disabled={busy}
+                  onclick={runUiExposure}
+                  data-esp-ui-exposure-refresh-btn
+                >
+                  Refresh
+                </button>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiExposureOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+
+              {#each exRep.boards as eb (eb.board)}
+                {@const ebLabel = unifiedUiTabs.find((t) => t.key === eb.board)?.label ?? eb.board}
+                {@const budgetUs = Math.max(1, eb.last.frame_budget_us)}
+                {@const budgetPct = (eb.last.exposure_us / budgetUs) * 100}
+                <div
+                  style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--glass-strong);border:1px solid var(--glass-border)"
+                  data-esp-ui-exposure-board={eb.board}
+                >
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                    <span class="mono" style="font-weight:600">{ebLabel}</span>
+                    <span class="chip {exposureSourceChip(eb.source)} mono" title={`Provenance: ${eb.source}`}>
+                      {eb.source}
+                    </span>
+                    <span
+                      class="chip {exposureHealthChip(eb.health)} mono"
+                      data-esp-ui-exposure-board-health={eb.board}
+                    >
+                      {exposureHealthLabel(eb.health)}
+                    </span>
+                    <span class="chip {eb.passed ? 'ok' : 'err'} mono">
+                      {eb.verdict}
+                    </span>
+                    <span class="chip neu mono" data-esp-ui-exposure-board-ae={eb.board}>
+                      AE {eb.ae_state}
+                    </span>
+                    <span class="mono">
+                      exp {eb.last.exposure_us}µs / {eb.last.frame_budget_us}µs ({budgetPct.toFixed(0)}%)
+                    </span>
+                    <span class="mono">
+                      gain {fmtGainQ8(eb.last.gain_q8)}
+                    </span>
+                    <span class="mono">
+                      luma {eb.last.mean_luma}/255
+                    </span>
+                    <span class="chip {eb.driver_fault || eb.window.budget_exceeded_frames > 0 ? 'err' : eb.window.clipped_frames + eb.window.saturated_gain_frames > 0 ? 'warn' : 'neu'} mono">
+                      BEx {eb.window.budget_exceeded_frames} · Clip {eb.window.clipped_frames} · Sat {eb.window.saturated_gain_frames} · Flt {eb.window.fault_frames}
+                    </span>
+                  </div>
+
+                  <div
+                    style="display:flex;width:100%;height:7px;border-radius:4px;overflow:hidden;background:var(--neutral-bg);border:1px solid var(--glass-border)"
+                    title={`Exposure ${eb.last.exposure_us}µs vs ${eb.last.frame_budget_us}µs frame budget (${budgetPct.toFixed(1)}%)`}
+                    data-esp-ui-exposure-bar={eb.board}
+                  >
+                    <div
+                      style={`width:${clampPct(budgetPct).toFixed(1)}%;height:100%;background:${exposureBarToken(eb.health, budgetPct)}`}
+                    ></div>
+                  </div>
+
+                  <div style="display:flex;flex-wrap:wrap;gap:12px;font-size:11px" class="mono">
+                    <span>
+                      Exp AVG/P50/P90/P99/MAX {eb.exposure_us.avg}/{eb.exposure_us.p50}/{eb.exposure_us.p90}/{eb.exposure_us.p99}/{eb.exposure_us.max}µs (life {eb.exposure_us.lifetime_max}µs)
+                    </span>
+                    <span>
+                      Gain P50/P99/MAX {fmtGainQ8(eb.gain_q8.p50)}/{fmtGainQ8(eb.gain_q8.p99)}/{fmtGainQ8(eb.gain_q8.max)} (life {fmtGainQ8(eb.gain_q8.lifetime_max)})
+                    </span>
+                    <span>
+                      Luma AVG/P50/P99/MAX {eb.mean_luma.avg}/{eb.mean_luma.p50}/{eb.mean_luma.p99}/{eb.mean_luma.max}
+                    </span>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
 
           {#if uiMemoryHeadroomOpen && uiMemoryHeadroomResult}
             {@const mhRep = uiMemoryHeadroomResult.report}

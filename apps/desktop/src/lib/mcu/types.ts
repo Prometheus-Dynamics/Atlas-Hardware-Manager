@@ -1173,6 +1173,7 @@ export type EspUiExportGatesResult = {
   stage_profiler_path: string;
   frame_pacer_path: string;
   memory_headroom_path: string;
+  exposure_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -1678,6 +1679,100 @@ export type EspUiMemoryHeadroomResult = {
   ok: boolean;
   verdict: string;
   report: EspUiMemoryHeadroomReport;
+  markdown: string;
+};
+
+export type EspUiExposureSource = "measured" | "derived";
+
+export type EspUiExposureHealth =
+  | "nominal"
+  | "dim_high_gain"
+  | "clipped"
+  | "budget_limited"
+  | "faulted";
+
+export type EspUiExposureDistWindow = {
+  samples: number;
+  avg: number;
+  p50: number;
+  p90: number;
+  p99: number;
+  max: number;
+  lifetime_max: number;
+};
+
+export type EspUiExposureLastSample = {
+  exposure_us: number;
+  gain_q8: number;
+  mean_luma: number;
+  dark_permille: number;
+  bright_permille: number;
+  frame_budget_us: number;
+};
+
+export type EspUiExposureCounts = {
+  frames: number;
+  budget_exceeded_frames: number;
+  clipped_frames: number;
+  saturated_gain_frames: number;
+  underexposed_frames: number;
+  fault_frames: number;
+  budget_exceeded_permille: number;
+  clipped_permille: number;
+  saturated_gain_permille: number;
+};
+
+export type EspUiExposureBoardSummary = {
+  board: string;
+  url: string;
+  camera_id: string;
+  reachable: boolean;
+  source: EspUiExposureSource;
+  measured: boolean;
+  passed: boolean;
+  verdict: string;
+  ae_state: string;
+  health: EspUiExposureHealth;
+  driver_fault: boolean;
+  window_samples: number;
+  windows_completed: number;
+  last: EspUiExposureLastSample;
+  window: EspUiExposureCounts;
+  lifetime: EspUiExposureCounts;
+  exposure_us: EspUiExposureDistWindow;
+  gain_q8: EspUiExposureDistWindow;
+  mean_luma: EspUiExposureDistWindow;
+};
+
+export type EspUiExposureReport = {
+  format: string;
+  version: number;
+  passed: boolean;
+  verdict: string;
+  total_boards: number;
+  passed_boards: number;
+  failed_boards: number;
+  measured_boards: number;
+  derived_boards: number;
+  worst_health: EspUiExposureHealth;
+  any_driver_fault: boolean;
+  total_frames: number;
+  total_budget_exceeded_frames: number;
+  total_clipped_frames: number;
+  total_saturated_gain_frames: number;
+  total_underexposed_frames: number;
+  total_fault_frames: number;
+  worst_exposure_p99_us: number;
+  worst_exposure_max_us: number;
+  worst_gain_q8_max: number;
+  worst_mean_luma_max: number;
+  boards: EspUiExposureBoardSummary[];
+};
+
+export type EspUiExposureResult = {
+  ok: boolean;
+  verdict: string;
+  report: EspUiExposureReport;
   markdown: string;
 };
 
