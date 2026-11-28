@@ -1170,6 +1170,7 @@ export type EspUiExportGatesResult = {
   calib_session_path: string;
   power_rails_path: string;
   fleet_peers_path: string;
+  stage_profiler_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -1449,6 +1450,88 @@ export type EspUiPowerRailsResult = {
   ok: boolean;
   verdict: string;
   report: EspUiPowerRailsReport;
+  markdown: string;
+};
+
+export type EspUiStageProfilerSource = "measured" | "spike_logs" | "synthesized";
+
+export type EspUiStageWindowUs = {
+  avg_us: number;
+  p50_us: number;
+  p90_us: number;
+  p99_us: number;
+  max_us: number;
+  lifetime_max_us: number;
+};
+
+export type EspUiStageProfileEntry = {
+  tag: string;
+  avg_us: number;
+  p50_us: number;
+  p90_us: number;
+  p99_us: number;
+  max_us: number;
+  lifetime_max_us: number;
+};
+
+export type EspUiWorstFrameStageSample = {
+  tag: string;
+  us: number;
+};
+
+export type EspUiWorstFrameProfile = {
+  frame_idx: number;
+  total_us: number;
+  dominant_stage: string;
+  dominant_stage_us: number;
+  dominant_share_permille: number;
+  unaccounted_us: number;
+  stage_us: EspUiWorstFrameStageSample[];
+};
+
+export type EspUiStageProfilerBoardSummary = {
+  board: string;
+  url: string;
+  reachable: boolean;
+  source: EspUiStageProfilerSource;
+  measured: boolean;
+  passed: boolean;
+  verdict: string;
+  total: EspUiStageWindowUs;
+  spike_threshold_us: number;
+  spike_count: number;
+  stage_count: number;
+  stages: EspUiStageProfileEntry[];
+  worst_frame: EspUiWorstFrameProfile;
+  spike_log_lines_parsed: number;
+};
+
+export type EspUiStageProfilerReport = {
+  format: string;
+  version: number;
+  passed: boolean;
+  verdict: string;
+  total_boards: number;
+  passed_boards: number;
+  failed_boards: number;
+  measured_boards: number;
+  spike_log_boards: number;
+  synthesized_boards: number;
+  total_spike_count: number;
+  worst_total_p99_us: number;
+  worst_total_max_us: number;
+  worst_lifetime_max_us: number;
+  worst_unaccounted_us: number;
+  worst_dominant_stage: string;
+  worst_dominant_stage_us: number;
+  worst_dominant_share_permille: number;
+  boards: EspUiStageProfilerBoardSummary[];
+};
+
+export type EspUiStageProfilerResult = {
+  ok: boolean;
+  verdict: string;
+  report: EspUiStageProfilerReport;
   markdown: string;
 };
 

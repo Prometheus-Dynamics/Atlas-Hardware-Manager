@@ -56,6 +56,8 @@
     type EspUiMetricDelta,
     type EspUiPowerRailHealth,
     type EspUiPowerRailsResult,
+    type EspUiStageProfilerResult,
+    type EspUiStageProfilerSource,
     type EspUiSoakResult,
     type EspUiFleetRecordResult,
     type EspUiFleetReportResult,
@@ -166,6 +168,8 @@
   let uiCalibSessionResult = $state<EspUiCalibSessionResult | null>(null);
   let uiPowerRailsOpen = $state(false);
   let uiPowerRailsResult = $state<EspUiPowerRailsResult | null>(null);
+  let uiStageProfilerOpen = $state(false);
+  let uiStageProfilerResult = $state<EspUiStageProfilerResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -1352,6 +1356,51 @@
       feedback = {
         tone: res.ok ? (r.verdict === "WARN" ? "warn" : "ok") : "err",
         text: `Power Rails ${r.verdict}: ${r.worst_poe_utilization_pct.toFixed(1)}% PoE · ${r.total_faulted_rails} faulted · ${r.total_brownout_events} brownouts`,
+      };
+    }
+  }
+
+  function stageSourceChip(source: EspUiStageProfilerSource): string {
+    if (source === "measured") return "info";
+    if (source === "spike_logs") return "warn";
+    return "neu";
+  }
+
+  const STAGE_SERIES_TOKENS = [
+    "var(--series-1)",
+    "var(--series-2)",
+    "var(--series-3)",
+    "var(--series-4)",
+    "var(--series-5)",
+    "var(--series-6)",
+    "var(--series-7)",
+  ] as const;
+
+  function stageSegmentToken(idx: number, isDominant: boolean, hasSpikes: boolean): string {
+    if (isDominant) return hasSpikes ? "var(--err)" : "var(--accent)";
+    return STAGE_SERIES_TOKENS[idx % STAGE_SERIES_TOKENS.length] ?? "var(--series-1)";
+  }
+
+  async function runUiStageProfiler() {
+    const args: Record<string, unknown> = {
+      timeout_ms: 2000,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_stage_profiler",
+      args,
+      "Inspected live MCU multi-stage pipeline profiler and spike attribution",
+    )) as EspUiStageProfilerResult | undefined;
+    if (res) {
+      uiStageProfilerResult = res;
+      uiStageProfilerOpen = true;
+      const r = res.report;
+      const domPct = (r.worst_dominant_share_permille / 10).toFixed(1);
+      feedback = {
+        tone: res.ok ? "ok" : "err",
+        text: `Stage Profiler ${r.verdict}: dominant ${r.worst_dominant_stage || "none"} (${domPct}%) · ${r.total_spike_count} spikes · worst MAX ${(r.worst_total_max_us / 1000).toFixed(1)}ms`,
       };
     }
   }
@@ -2869,8 +2918,32 @@
             <button
               class="btn sm"
               disabled={busy}
+              onclick={runUiStageProfiler}
+              title="Inspect live MCU pipeline stage latency breakdown and worst-frame spike attribution (AVG / P50 / P90 / P99 / MAX)"
+              data-esp-ui-stage-profiler-btn
+            >
+              Stage Profiler
+            </button>
+            {#if uiStageProfilerResult}
+              {@const spRep = uiStageProfilerResult.report}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiStageProfilerOpen = !uiStageProfilerOpen;
+                }}
+                aria-expanded={uiStageProfilerOpen}
+                data-esp-ui-stage-profiler-chip
+              >
+                <span class="chip {spRep.passed ? 'ok' : 'err'} mono">
+                  Stages {spRep.verdict} · {spRep.worst_dominant_stage || "none"} {(spRep.worst_dominant_share_permille / 10).toFixed(1)}%
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
+              disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, and fleet-peers.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, and stage-profiler.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -2949,6 +3022,135 @@
               </span>
             {/if}
           </div>
+
+          {#if uiStageProfilerOpen && uiStageProfilerResult}
+            {@const spRep = uiStageProfilerResult.report}
+            <div style="display:flex;flex-direction:column;gap:8px" data-esp-ui-stage-profiler-panel>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Stage Attribution ({spRep.verdict} · {spRep.passed_boards}/{spRep.total_boards} PASS · {spRep.measured_boards} measured / {spRep.spike_log_boards} spike logs / {spRep.synthesized_boards} synthesized)
+                </span>
+                <span class="chip {spRep.total_spike_count > 0 ? 'err' : 'ok'} mono" data-esp-ui-stage-spikes-pill>
+                  Spikes {spRep.total_spike_count}
+                </span>
+                <span class="chip {spRep.total_spike_count > 0 ? 'warn' : 'info'} mono" data-esp-ui-stage-dominant-pill>
+                  Dominant {spRep.worst_dominant_stage || "none"} {(spRep.worst_dominant_share_permille / 10).toFixed(1)}%
+                </span>
+                <span class="mono">
+                  Worst P99 {(spRep.worst_total_p99_us / 1000).toFixed(1)}ms · MAX {(spRep.worst_total_max_us / 1000).toFixed(1)}ms
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  disabled={busy}
+                  onclick={runUiStageProfiler}
+                  data-esp-ui-stage-refresh-btn
+                >
+                  Refresh
+                </button>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiStageProfilerOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+
+              {#each spRep.boards as sb (sb.board)}
+                {@const sbLabel = unifiedUiTabs.find((t) => t.key === sb.board)?.label ?? sb.board}
+                {@const wf = sb.worst_frame}
+                {@const barDenom = Math.max(1, wf.total_us)}
+                <div
+                  style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--glass-strong);border:1px solid var(--glass-border)"
+                  data-esp-ui-stage-board={sb.board}
+                >
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                    <span class="mono" style="font-weight:600">{sbLabel}</span>
+                    <span class="chip {stageSourceChip(sb.source)} mono" title={`Provenance: ${sb.source}`}>
+                      {sb.source}
+                    </span>
+                    <span class="chip {sb.passed ? 'ok' : 'err'} mono">
+                      {sb.verdict}
+                    </span>
+                    <span class="mono">
+                      Total P50/P99/MAX {(sb.total.p50_us / 1000).toFixed(1)}/{(sb.total.p99_us / 1000).toFixed(1)}/{(sb.total.max_us / 1000).toFixed(1)}ms (life {(sb.total.lifetime_max_us / 1000).toFixed(1)}ms)
+                    </span>
+                    <span class="chip {sb.spike_count > 0 ? 'err' : 'info'} mono" data-esp-ui-stage-board-dominant={sb.board}>
+                      Frame #{wf.frame_idx} dominant: {wf.dominant_stage} {(wf.dominant_stage_us / 1000).toFixed(2)}ms ({(wf.dominant_share_permille / 10).toFixed(1)}%)
+                    </span>
+                    <span class="chip {wf.unaccounted_us > 0 ? 'warn' : 'neu'} mono">
+                      Unacc {(wf.unaccounted_us / 1000).toFixed(2)}ms
+                    </span>
+                  </div>
+
+                  <div
+                    style="display:flex;width:100%;height:10px;border-radius:5px;overflow:hidden;background:var(--neutral-bg);border:1px solid var(--glass-border)"
+                    title={`Worst frame #${wf.frame_idx} (${(wf.total_us / 1000).toFixed(2)}ms) stage attribution`}
+                    data-esp-ui-stage-bar={sb.board}
+                  >
+                    {#each wf.stage_us as seg, segIdx (seg.tag)}
+                      {@const pct = (seg.us / barDenom) * 100}
+                      {@const isDom = seg.tag === wf.dominant_stage}
+                      {#if seg.us > 0}
+                        <div
+                          style={`width:${pct.toFixed(2)}%;height:100%;background:${stageSegmentToken(segIdx, isDom, sb.spike_count > 0)}`}
+                          title={`${seg.tag}: ${(seg.us / 1000).toFixed(2)}ms (${pct.toFixed(1)}%)${isDom ? " [dominant]" : ""}`}
+                        ></div>
+                      {/if}
+                    {/each}
+                    {#if wf.unaccounted_us > 0}
+                      {@const unaccPct = (wf.unaccounted_us / barDenom) * 100}
+                      <div
+                        style={`width:${unaccPct.toFixed(2)}%;height:100%;background:var(--offline)`}
+                        title={`unaccounted: ${(wf.unaccounted_us / 1000).toFixed(2)}ms (${unaccPct.toFixed(1)}%)`}
+                      ></div>
+                    {/if}
+                  </div>
+
+                  <div class="tbl" style="font-size:11px" data-esp-ui-stage-table={sb.board}>
+                    <div
+                      class="tr"
+                      style="grid-template-columns:minmax(0,1fr) auto auto auto auto;min-height:22px;align-items:center;font-weight:600"
+                    >
+                      <span>Stage</span>
+                      <span class="mono">Worst Frame</span>
+                      <span class="mono">Share</span>
+                      <span class="mono">P50 / P90 / P99 / MAX</span>
+                      <span class="mono">Lifetime MAX</span>
+                    </div>
+                    {#each sb.stages as st, stIdx (st.tag)}
+                      {@const wfSample = wf.stage_us.find((x) => x.tag === st.tag)}
+                      {@const wfUs = wfSample?.us ?? 0}
+                      {@const wfPct = (wfUs / barDenom) * 100}
+                      {@const isDom = st.tag === wf.dominant_stage}
+                      <div
+                        class="tr"
+                        style="grid-template-columns:minmax(0,1fr) auto auto auto auto;min-height:22px;align-items:center"
+                      >
+                        <span style="display:flex;align-items:center;gap:6px">
+                          <span
+                            style={`display:inline-block;width:8px;height:8px;border-radius:2px;background:${stageSegmentToken(stIdx, isDom, sb.spike_count > 0)}`}
+                          ></span>
+                          <span class="mono" style={isDom ? "font-weight:600" : ""}>{st.tag}</span>
+                          {#if isDom}
+                            <span class="chip {sb.spike_count > 0 ? 'err' : 'warn'} mono">dominant</span>
+                          {/if}
+                        </span>
+                        <span class="mono">{(wfUs / 1000).toFixed(2)}ms</span>
+                        <span class="mono">{wfPct.toFixed(1)}%</span>
+                        <span class="mono">
+                          {(st.p50_us / 1000).toFixed(1)}/{(st.p90_us / 1000).toFixed(1)}/{(st.p99_us / 1000).toFixed(1)}/{(st.max_us / 1000).toFixed(1)}ms
+                        </span>
+                        <span class="mono">{(st.lifetime_max_us / 1000).toFixed(1)}ms</span>
+                      </div>
+                    {/each}
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
 
           {#if uiPowerRailsOpen && uiPowerRailsResult}
             {@const prRep = uiPowerRailsResult.report}
