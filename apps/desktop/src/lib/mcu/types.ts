@@ -915,6 +915,60 @@ export type EspUiFleetWatchTickResult = {
   ticks: Record<string, EspDeviceWatchTick>;
 };
 
+export type EspRecordCaptureConfig = {
+  frames: number;
+  interval_ms: number;
+  timeout_ms: number;
+  max_skew_pct?: number;
+  max_jitter_px?: number;
+  max_pose_flips?: number;
+};
+
+export type EspCornerJitterStats = {
+  samples: number;
+  avg_px: number;
+  p50_px: number;
+  p90_px: number;
+  p99_px: number;
+  max_px: number;
+};
+
+export type EspOppSideSkewStats = {
+  samples: number;
+  avg_pct: number;
+  p90_pct: number;
+  max_pct: number;
+};
+
+export type EspRecordedSequenceSummary = {
+  format: string;
+  version: number;
+  url: string;
+  frames_requested: number;
+  frames_ok: number;
+  unique_tag_ids: number[];
+  total_detections: number;
+  corner_jitter_px?: EspCornerJitterStats;
+  opp_side_skew_pct?: EspOppSideSkewStats;
+  pose_flip_count: number;
+  pose_pairs_checked: number;
+  jpeg_bytes?: number;
+  passed: boolean;
+  failures?: string[];
+};
+
+export type EspUiFleetRecordResult = {
+  ok: boolean;
+  format: string;
+  version: number;
+  config: EspRecordCaptureConfig;
+  out_dir?: string | null;
+  total: number;
+  passed: number;
+  failed: number;
+  results: Record<string, EspRecordedSequenceSummary>;
+};
+
 export type EspTopic = {
   devices: Record<string, EspDeviceView>;
   fleet: EspFleetStatus | null;

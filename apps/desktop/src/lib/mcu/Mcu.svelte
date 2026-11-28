@@ -46,6 +46,7 @@
     type EspUiFleetCalibrationResult,
     type EspUiFleetCaptureSnapshotResult,
     type EspUiFleetControlResult,
+    type EspUiFleetRecordResult,
     type EspUiFleetReportResult,
     type EspUiFleetSmokeResult,
     type EspUiFleetSnapshotResult,
@@ -137,6 +138,8 @@
 
   let uiSmokeOpen = $state(false);
   let uiSmokeResult = $state<EspUiFleetSmokeResult | null>(null);
+  let uiRecordOpen = $state(false);
+  let uiRecordResult = $state<EspUiFleetRecordResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
 
   const espState = $derived(topic<EspTopic>("esp"));
@@ -1062,6 +1065,33 @@
       feedback = {
         tone: res.ok ? "ok" : "warn",
         text: `UI Smoke ${res.ok ? "PASS" : "FAIL"}: ${res.passed}/${res.total} board(s) passed browser-header + 4x burst checks`,
+      };
+    }
+  }
+
+  async function runUiFleetQuadAudit() {
+    const args: Record<string, unknown> = {
+      frames: 25,
+      interval_ms: 80,
+      timeout_ms: 2000,
+      max_skew_pct: 15.0,
+      max_jitter_px: 8.0,
+      max_pose_flips: 0,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_fleet_record",
+      args,
+      "Live quad/pose stability audit finished",
+    )) as EspUiFleetRecordResult | undefined;
+    if (res) {
+      uiRecordResult = res;
+      uiRecordOpen = true;
+      feedback = {
+        tone: res.ok ? "ok" : "warn",
+        text: `Quad Audit ${res.ok ? "PASS" : "FAIL"}: ${res.passed}/${res.total} board(s) within jitter/skew/flip limits`,
       };
     }
   }
@@ -2292,6 +2322,15 @@
             >
               UI Smoke
             </button>
+            <button
+              class="btn sm"
+              disabled={busy}
+              onclick={runUiFleetQuadAudit}
+              title="Capture 25 live frames and audit corner jitter, trapezoid skew %, and >30° quaternion flips"
+              data-esp-ui-record-btn
+            >
+              Quad Audit
+            </button>
             {#if uiSnapResult}
               <button
                 class="btn sm"
@@ -2318,6 +2357,20 @@
                 </span>
               </button>
             {/if}
+            {#if uiRecordResult}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiRecordOpen = !uiRecordOpen;
+                }}
+                aria-expanded={uiRecordOpen}
+                data-esp-ui-record-chip
+              >
+                <span class="chip {uiRecordResult.ok ? 'ok' : 'err'} mono">
+                  Audit {uiRecordResult.passed}/{uiRecordResult.total} {uiRecordResult.ok ? "PASS" : "FAIL"}
+                </span>
+              </button>
+            {/if}
             {#if ctrlResult}
               <span class="chip {ctrlResult.ok ? 'ok' : 'warn'} mono" data-esp-ctrl-status>
                 {ctrlResult.succeeded}/{ctrlResult.total} applied
@@ -2329,6 +2382,67 @@
               </span>
             {/if}
           </div>
+
+          {#if uiRecordOpen && uiRecordResult}
+            <div style="display:flex;flex-direction:column;gap:6px" data-esp-ui-record-panel>
+              <div style="display:flex;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Quad &amp; Pose Stability Audit ({uiRecordResult.passed}/{uiRecordResult.total})
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiRecordOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+              <div class="tbl" style="font-size:11px" data-esp-ui-record-table>
+                <div
+                  class="tr"
+                  style="grid-template-columns:minmax(0,1fr) auto auto auto auto auto auto auto;min-height:24px;align-items:center;font-weight:600"
+                >
+                  <span>Board</span>
+                  <span>Status</span>
+                  <span class="mono">Frames</span>
+                  <span class="mono">Tags</span>
+                  <span class="mono">Jitter P50</span>
+                  <span class="mono">Jitter MAX</span>
+                  <span class="mono">Skew MAX%</span>
+                  <span class="mono">Flips</span>
+                </div>
+                {#each Object.entries(uiRecordResult.results) as [rKey, rSum] (rKey)}
+                  {@const tabLabel = unifiedUiTabs.find((t) => t.key === rKey)?.label ?? rKey}
+                  <div
+                    class="tr"
+                    style="grid-template-columns:minmax(0,1fr) auto auto auto auto auto auto auto;min-height:26px;align-items:center"
+                    data-esp-ui-record-row={rKey}
+                  >
+                    <span class="mono" style="overflow:hidden;text-overflow:ellipsis">{tabLabel}</span>
+                    <span class="chip {rSum.passed ? 'ok' : 'err'} mono">
+                      {rSum.passed ? "PASS" : "FAIL"}
+                    </span>
+                    <span class="mono">{rSum.frames_ok}/{rSum.frames_requested}</span>
+                    <span class="mono">{rSum.unique_tag_ids.length}</span>
+                    <span class="mono">
+                      {rSum.corner_jitter_px ? `${rSum.corner_jitter_px.p50_px.toFixed(1)}px` : "·"}
+                    </span>
+                    <span class="mono">
+                      {rSum.corner_jitter_px ? `${rSum.corner_jitter_px.max_px.toFixed(1)}px` : "·"}
+                    </span>
+                    <span class="mono">
+                      {rSum.opp_side_skew_pct ? `${rSum.opp_side_skew_pct.max_pct.toFixed(1)}%` : "·"}
+                    </span>
+                    <span class="chip {rSum.pose_flip_count > 0 ? 'err' : 'neu'} mono">
+                      {rSum.pose_flip_count}
+                    </span>
+                  </div>
+                {/each}
+              </div>
+            </div>
+          {/if}
 
           {#if uiSmokeOpen && uiSmokeResult}
             <div style="display:flex;flex-direction:column;gap:6px" data-esp-ui-smoke-panel>
