@@ -520,10 +520,11 @@ fn parse_esp(args: &[String]) -> Parsed {
         Some("ui-metrics") => EspVerb::UiMetrics,
         Some("ui-report") => EspVerb::UiReport,
         Some("ui-control") => EspVerb::UiControl,
+        Some("ui-calib") => EspVerb::UiCalib,
         Some("recover") => EspVerb::Recover,
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe, ui-discover, ui-metrics, ui-report, ui-control or recover"
+                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib or recover"
             ));
         }
     };
@@ -582,6 +583,12 @@ fn parse_esp(args: &[String]) -> Parsed {
         dictionary: None,
         tag_size_mm: None,
         pipeline_enabled: None,
+        calib_width: None,
+        calib_height: None,
+        calib_fx: None,
+        calib_fy: None,
+        calib_cx: None,
+        calib_cy: None,
         fail_on_pattern: Vec::new(),
         include_report: false,
         include_gaia: false,
@@ -1235,9 +1242,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::UiMetrics
                         | EspVerb::UiReport
                         | EspVerb::UiControl
+                        | EspVerb::UiCalib
                 ) {
                     return Parsed::Usage(
-                        "--timeout-ms is only for esp ui-probe, ui-discover, ui-metrics, ui-report and ui-control"
+                        "--timeout-ms is only for esp ui-probe, ui-discover, ui-metrics, ui-report, ui-control and ui-calib"
                             .into(),
                     );
                 }
@@ -1249,10 +1257,11 @@ fn parse_esp(args: &[String]) -> Parsed {
             "--url" => {
                 if !matches!(
                     verb,
-                    EspVerb::UiMetrics | EspVerb::UiReport | EspVerb::UiControl
+                    EspVerb::UiMetrics | EspVerb::UiReport | EspVerb::UiControl | EspVerb::UiCalib
                 ) {
                     return Parsed::Usage(
-                        "--url is only for esp ui-metrics, esp ui-report and esp ui-control".into(),
+                        "--url is only for esp ui-metrics, esp ui-report, esp ui-control and esp ui-calib"
+                            .into(),
                     );
                 }
                 match rest.next() {
@@ -1260,13 +1269,69 @@ fn parse_esp(args: &[String]) -> Parsed {
                     _ => return Parsed::Usage("--url needs http://<local-ip>[:port]/".into()),
                 }
             }
-            "--camera" => {
-                if verb != EspVerb::UiControl {
-                    return Parsed::Usage("--camera is only for esp ui-control".into());
+            "--camera" | "--camera-id" => {
+                if !matches!(verb, EspVerb::UiControl | EspVerb::UiCalib) {
+                    return Parsed::Usage(
+                        "--camera / --camera-id is only for esp ui-control and esp ui-calib".into(),
+                    );
                 }
                 match rest.next() {
                     Some(v) if !v.trim().is_empty() => parsed.camera_id = Some(v.clone()),
-                    _ => return Parsed::Usage("--camera needs a camera id".into()),
+                    _ => return Parsed::Usage("--camera-id needs a camera id".into()),
+                }
+            }
+            "--width" => {
+                if verb != EspVerb::UiCalib {
+                    return Parsed::Usage("--width is only for esp ui-calib".into());
+                }
+                match rest.next().and_then(|v| v.parse::<u16>().ok()) {
+                    Some(w) => parsed.calib_width = Some(w),
+                    None => return Parsed::Usage("--width needs an integer (pixels)".into()),
+                }
+            }
+            "--height" => {
+                if verb != EspVerb::UiCalib {
+                    return Parsed::Usage("--height is only for esp ui-calib".into());
+                }
+                match rest.next().and_then(|v| v.parse::<u16>().ok()) {
+                    Some(h) => parsed.calib_height = Some(h),
+                    None => return Parsed::Usage("--height needs an integer (pixels)".into()),
+                }
+            }
+            "--fx" => {
+                if verb != EspVerb::UiCalib {
+                    return Parsed::Usage("--fx is only for esp ui-calib".into());
+                }
+                match rest.next() {
+                    Some(v) if !v.trim().is_empty() => parsed.calib_fx = Some(v.clone()),
+                    _ => return Parsed::Usage("--fx needs a positive number".into()),
+                }
+            }
+            "--fy" => {
+                if verb != EspVerb::UiCalib {
+                    return Parsed::Usage("--fy is only for esp ui-calib".into());
+                }
+                match rest.next() {
+                    Some(v) if !v.trim().is_empty() => parsed.calib_fy = Some(v.clone()),
+                    _ => return Parsed::Usage("--fy needs a positive number".into()),
+                }
+            }
+            "--cx" => {
+                if verb != EspVerb::UiCalib {
+                    return Parsed::Usage("--cx is only for esp ui-calib".into());
+                }
+                match rest.next() {
+                    Some(v) if !v.trim().is_empty() => parsed.calib_cx = Some(v.clone()),
+                    _ => return Parsed::Usage("--cx needs a positive number".into()),
+                }
+            }
+            "--cy" => {
+                if verb != EspVerb::UiCalib {
+                    return Parsed::Usage("--cy is only for esp ui-calib".into());
+                }
+                match rest.next() {
+                    Some(v) if !v.trim().is_empty() => parsed.calib_cy = Some(v.clone()),
+                    _ => return Parsed::Usage("--cy needs a positive number".into()),
                 }
             }
             "--pipeline" => {

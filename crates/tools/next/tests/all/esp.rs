@@ -3132,3 +3132,185 @@ async fn esp_ui_control_broadcasts_camera_and_pipeline_patches_and_refuses_publi
         assert!(log.contains("\"tag_size_mm\":150"));
     }
 }
+
+#[tokio::test]
+async fn esp_ui_calib_broadcasts_and_refuses_invalid_or_public() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let env = Env::new(None);
+
+    // 1. Refuse public IP and zero/negative focal length fail-closed.
+    for bad_args in [
+        vec![
+            "esp",
+            "ui-calib",
+            "--url",
+            "http://8.8.8.8/",
+            "--width",
+            "640",
+            "--height",
+            "480",
+            "--fx",
+            "550.0",
+            "--fy",
+            "550.0",
+            "--cx",
+            "320.0",
+            "--cy",
+            "240.0",
+            "--json",
+        ],
+        vec![
+            "esp",
+            "ui-calib",
+            "--url",
+            "http://127.0.0.1:5810/",
+            "--width",
+            "640",
+            "--height",
+            "480",
+            "--fx",
+            "0.0",
+            "--fy",
+            "550.0",
+            "--cx",
+            "320.0",
+            "--cy",
+            "240.0",
+            "--json",
+        ],
+        vec![
+            "esp",
+            "ui-calib",
+            "--url",
+            "http://127.0.0.1:5810/",
+            "--width",
+            "8",
+            "--height",
+            "480",
+            "--fx",
+            "550.0",
+            "--fy",
+            "550.0",
+            "--cx",
+            "320.0",
+            "--cy",
+            "240.0",
+            "--json",
+        ],
+    ] {
+        let mut err_out = Vec::new();
+        let argv: Vec<String> = bad_args.into_iter().map(str::to_owned).collect();
+        assert_eq!(execute(&argv, &env, &mut err_out).await, 1);
+    }
+
+    // 2. Push calibration concurrently to 2 loopback boards.
+    let spawn_board = || {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_bg = Arc::clone(&seen);
+        let handle = std::thread::spawn(move || {
+            let read_full_http = |conn: &mut std::net::TcpStream| -> String {
+                let _ = conn.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 1024];
+                loop {
+                    if let Some(sep) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = std::str::from_utf8(&raw[..sep]).unwrap_or("");
+                        let expected_body = head
+                            .lines()
+                            .skip(1)
+                            .find_map(|line| {
+                                let (k, v) = line.split_once(':')?;
+                                k.trim()
+                                    .eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        if raw.len() >= sep + 4 + expected_body {
+                            break;
+                        }
+                    }
+                    match conn.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => raw.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                String::from_utf8_lossy(&raw).into_owned()
+            };
+            for _ in 0..2 {
+                let (mut conn, _) = listener.accept().unwrap();
+                let text = read_full_http(&mut conn);
+                seen_bg.lock().unwrap().push(text.clone());
+                let body = if text.starts_with("GET /v1/cameras ") {
+                    r#"[{"id":"cam0"}]"#
+                } else {
+                    r#"{"calibrations":[{"width":640,"height":480,"fx":552.5,"fy":551.0,"cx":321.5,"cy":239.5}]}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = conn.write_all(resp.as_bytes());
+            }
+        });
+        (addr, seen, handle)
+    };
+
+    let (addr_a, seen_a, srv_a) = spawn_board();
+    let (addr_b, seen_b, srv_b) = spawn_board();
+
+    let mut ok_out = Vec::new();
+    let rc = execute(
+        &[
+            "esp".into(),
+            "ui-calib".into(),
+            "--url".into(),
+            format!("http://{addr_a}/"),
+            "--url".into(),
+            format!("http://{addr_b}/"),
+            "--width".into(),
+            "640".into(),
+            "--height".into(),
+            "480".into(),
+            "--fx".into(),
+            "552.5".into(),
+            "--fy".into(),
+            "551.0".into(),
+            "--cx".into(),
+            "321.5".into(),
+            "--cy".into(),
+            "239.5".into(),
+            "--timeout-ms".into(),
+            "500".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut ok_out,
+    )
+    .await;
+    srv_a.join().unwrap();
+    srv_b.join().unwrap();
+
+    assert_eq!(rc, 0, "{}", String::from_utf8_lossy(&ok_out));
+    let doc: Value = serde_json::from_slice(&ok_out).unwrap();
+    assert_eq!(doc["ok"], true);
+    assert_eq!(doc["total"], 2);
+    assert_eq!(doc["succeeded"], 2);
+    assert_eq!(doc["failed"], 0);
+
+    for seen in [seen_a, seen_b] {
+        let log = seen.lock().unwrap().join("\n");
+        assert!(log.contains("PUT /v1/cameras/cam0/calibration"));
+        assert!(log.contains("\"width\":640"));
+        assert!(log.contains("\"height\":480"));
+        assert!(log.contains("\"fx\":552.5"));
+        assert!(log.contains("\"fy\":551.0"));
+        assert!(log.contains("\"cx\":321.5"));
+        assert!(log.contains("\"cy\":239.5"));
+    }
+}

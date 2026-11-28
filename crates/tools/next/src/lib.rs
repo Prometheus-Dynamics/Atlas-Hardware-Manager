@@ -131,6 +131,8 @@ pub const USAGE: &str = "usage: atlas-next slots <address> <command> [options]
   esp ui-control --url <http://local-ip[:port]/> [--url ...] [--camera <id>] [--pipeline <id>]
                  [--ae true|false] [--exposure-us <n>] [--gain <f>] [--fps <n>]
                  [--dictionary <name>] [--tag-size-mm <n>] [--enabled true|false] [--timeout-ms <ms>] [--json]
+  esp ui-calib --url <http://local-ip[:port]/> [--url ...] --width <px> --height <px>
+               --fx <f> --fy <f> --cx <f> --cy <f> [--camera-id <id>] [--timeout-ms <ms>] [--json]
   esp recover (--manifest <flash-manifest.json> [--image <name>] [--require-sha256sums] | --bin <file> --chip <chip> [--offset <hex>])
               [--port <tty> | --serial <mac>] [--baud <n>] [--before <mode>] [--after <mode>]
               [--allow-usb <vid:pid:serial>]... [--dry-run] [--json]

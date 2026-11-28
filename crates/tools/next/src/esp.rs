@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use atlas_espressif::{
-    BenchTableFormat, CameraSettingsPatch, CaptureConfig, CaptureOpener, DEFAULT_BAUD,
-    DEFAULT_HTTP_DISCOVER_TIMEOUT, DEFAULT_PROBE_TIMEOUT, DEFAULT_TUNNEL_PORT,
+    BenchTableFormat, CameraCalibrationPayload, CameraSettingsPatch, CaptureConfig, CaptureOpener,
+    DEFAULT_BAUD, DEFAULT_HTTP_DISCOVER_TIMEOUT, DEFAULT_PROBE_TIMEOUT, DEFAULT_TUNNEL_PORT,
     DefaultCaptureOpener, DiagnosticsConfig, DiagnosticsSeverity, EspError, EspflashRunner,
     FlashOptions, FleetMatchStatus, FleetReportBoard, PROOF_REPORT_HTML_FILE, PipelinePatch,
     PortSelector, PortSource, ProofArchiveConfig, ProofBundleConfig, ProofDiffConfig,
@@ -22,10 +22,11 @@ use atlas_espressif::{
     discover_ui_net_endpoints, evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof,
     extract_proof_archive, fetch_device_metrics, flash_bin, fleet_capture, init_bindings_template,
     list_proof_bundles, load_bindings_file, load_manifest, parse_flash_offset_hex,
-    plan_fleet_flash, probe_board, probe_tunnel, recover_board, render_bench_table,
-    render_fleet_report_markdown, render_proof_archive_summary_md, render_proof_diff, select_port,
-    start_tunnel, validate_unix_socket_path, verify_image_entry, verify_manifest,
-    verify_proof_archive, verify_proof_bundle, watch_port, write_proof_bundle_report,
+    plan_fleet_flash, probe_board, probe_tunnel, put_device_calibration, recover_board,
+    render_bench_table, render_fleet_report_markdown, render_proof_archive_summary_md,
+    render_proof_diff, select_port, start_tunnel, validate_direct_device_http_url,
+    validate_unix_socket_path, verify_image_entry, verify_manifest, verify_proof_archive,
+    verify_proof_bundle, watch_port, write_proof_bundle_report,
 };
 use serde_json::json;
 
@@ -63,6 +64,7 @@ pub enum EspVerb {
     UiMetrics,
     UiReport,
     UiControl,
+    UiCalib,
     Recover,
 }
 
@@ -122,6 +124,12 @@ pub struct EspArgs {
     pub dictionary: Option<String>,
     pub tag_size_mm: Option<u16>,
     pub pipeline_enabled: Option<bool>,
+    pub calib_width: Option<u16>,
+    pub calib_height: Option<u16>,
+    pub calib_fx: Option<String>,
+    pub calib_fy: Option<String>,
+    pub calib_cx: Option<String>,
+    pub calib_cy: Option<String>,
     pub fail_on_pattern: Vec<String>,
     pub include_report: bool,
     pub include_gaia: bool,
@@ -212,6 +220,7 @@ async fn run_inner<W: Write>(
         EspVerb::UiMetrics => run_ui_metrics(args, out),
         EspVerb::UiReport => run_ui_report(args, out),
         EspVerb::UiControl => run_ui_control(args, out),
+        EspVerb::UiCalib => run_ui_calib(args, out),
     }
 }
 
@@ -2229,6 +2238,105 @@ fn run_ui_control<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError
                 out,
                 "  {verdict}\t{}\tcam={:?}({:?})\tpipe={:?}({:?})\t{:.1}ms{err_note}",
                 r.url, r.camera_id, r.camera_status, r.pipeline_id, r.pipeline_status, r.rtt_ms
+            );
+        }
+    }
+    let _ = out.flush();
+    Ok(if all_ok { 0 } else { 1 })
+}
+
+fn run_ui_calib<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
+    if args.urls.is_empty() {
+        return Err(EspError::InvalidArg(
+            "esp ui-calib requires at least one --url <http://local-ip[:port]/>".into(),
+        ));
+    }
+    let width = args.calib_width.ok_or_else(|| {
+        EspError::InvalidArg("esp ui-calib requires --width <px> (16..=16384)".into())
+    })?;
+    let height = args.calib_height.ok_or_else(|| {
+        EspError::InvalidArg("esp ui-calib requires --height <px> (16..=16384)".into())
+    })?;
+    let parse_f = |opt: Option<&str>, flag: &str| -> Result<f64, EspError> {
+        let raw = opt
+            .ok_or_else(|| EspError::InvalidArg(format!("esp ui-calib requires {flag} <value>")))?;
+        raw.parse::<f64>().map_err(|_| {
+            EspError::InvalidArg(format!("invalid {flag} {raw:?} (expected finite number)"))
+        })
+    };
+    let payload = CameraCalibrationPayload {
+        width,
+        height,
+        fx: parse_f(args.calib_fx.as_deref(), "--fx")?,
+        fy: parse_f(args.calib_fy.as_deref(), "--fy")?,
+        cx: parse_f(args.calib_cx.as_deref(), "--cx")?,
+        cy: parse_f(args.calib_cy.as_deref(), "--cy")?,
+    };
+    payload.validate()?;
+
+    // Validate every URL fail-closed before touching any socket.
+    for raw_url in &args.urls {
+        validate_direct_device_http_url(raw_url)?;
+    }
+
+    let timeout = match args.timeout_ms {
+        Some(ms) => Duration::from_millis(ms.clamp(50, 5_000)),
+        None => DEFAULT_HTTP_DISCOVER_TIMEOUT,
+    };
+
+    let camera_id = args.camera_id.as_deref();
+    let results: Result<Vec<_>, EspError> = std::thread::scope(|s| {
+        let handles: Vec<_> = args
+            .urls
+            .iter()
+            .map(|url| {
+                let payload_ref = &payload;
+                s.spawn(move || put_device_calibration(url, camera_id, payload_ref, timeout))
+            })
+            .collect();
+        let mut out_vec = Vec::with_capacity(handles.len());
+        for h in handles {
+            let res = h
+                .join()
+                .map_err(|_| EspError::Io("calibration worker thread panicked".into()))??;
+            out_vec.push(res);
+        }
+        Ok(out_vec)
+    });
+    let results = results?;
+
+    let total = results.len();
+    let succeeded = results.iter().filter(|r| r.ok).count();
+    let failed = total - succeeded;
+    let all_ok = failed == 0;
+
+    if args.json {
+        let doc = json!({
+            "ok": all_ok,
+            "action": "ui-calib",
+            "calibration": payload,
+            "total": total,
+            "succeeded": succeeded,
+            "failed": failed,
+            "results": results,
+        });
+        let _ = writeln!(out, "{doc}");
+    } else {
+        let _ = writeln!(
+            out,
+            "ui-calib: {succeeded}/{total} board(s) calibrated ({}x{}, fx={:.1}, fy={:.1}, cx={:.1}, cy={:.1})",
+            payload.width, payload.height, payload.fx, payload.fy, payload.cx, payload.cy
+        );
+        for r in &results {
+            let verdict = if r.ok { "OK" } else { "FAIL" };
+            let err_note = r
+                .error
+                .as_deref()
+                .map_or_else(String::new, |e| format!(" -- {e}"));
+            let _ = writeln!(
+                out,
+                "  {verdict}\t{}\tcam={:?}({:?})\t{:.1}ms{err_note}",
+                r.url, r.camera_id, r.status, r.rtt_ms
             );
         }
     }
