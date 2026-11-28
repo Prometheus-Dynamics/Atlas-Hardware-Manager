@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -3518,29 +3519,61 @@ fn extract_distortion_fields(val: &Value) -> (Option<Vec<f64>>, bool) {
     let Some(obj) = candidate.as_object() else {
         return (None, false);
     };
-    if let Some(arr_val) = obj.get("distortion").or_else(|| obj.get("dist_coeffs")) {
-        let Some(arr) = arr_val.as_array() else {
-            return (None, true);
-        };
-        let mut coeffs = Vec::with_capacity(arr.len());
-        for item in arr {
-            let Some(v) = item.as_f64() else {
-                return (None, true);
-            };
-            if !v.is_finite() || v.abs() > 100.0 {
-                return (None, true);
+    const CANONICAL_KEYS: [&str; 8] = ["k1", "k2", "p1", "p2", "k3", "k4", "k5", "k6"];
+    if let Some(dist_val) = obj.get("distortion").or_else(|| obj.get("dist_coeffs")) {
+        match dist_val {
+            Value::Null => return (None, false),
+            Value::Array(arr) => {
+                let mut coeffs = Vec::with_capacity(arr.len());
+                for item in arr {
+                    let Some(v) = item.as_f64() else {
+                        return (None, true);
+                    };
+                    if !v.is_finite() || v.abs() > 100.0 {
+                        return (None, true);
+                    }
+                    coeffs.push(v);
+                }
+                return (Some(coeffs), false);
             }
-            coeffs.push(v);
+            Value::Object(map) => {
+                let mut coeffs = Vec::with_capacity(map.len());
+                for &k in &CANONICAL_KEYS {
+                    if let Some(item) = map.get(k) {
+                        let Some(v) = item.as_f64() else {
+                            return (None, true);
+                        };
+                        if !v.is_finite() || v.abs() > 100.0 {
+                            return (None, true);
+                        }
+                        coeffs.push(v);
+                    }
+                }
+                let mut extra_keys: Vec<&String> = map
+                    .keys()
+                    .filter(|k| !CANONICAL_KEYS.contains(&k.as_str()))
+                    .collect();
+                extra_keys.sort();
+                for k in extra_keys {
+                    let Some(v) = map.get(k).and_then(Value::as_f64) else {
+                        return (None, true);
+                    };
+                    if !v.is_finite() || v.abs() > 100.0 {
+                        return (None, true);
+                    }
+                    coeffs.push(v);
+                }
+                return (Some(coeffs), false);
+            }
+            _ => return (None, true),
         }
-        return (Some(coeffs), false);
     }
-    let keys = ["k1", "k2", "p1", "p2", "k3"];
-    let any_key = keys.iter().any(|k| obj.contains_key(*k));
+    let any_key = CANONICAL_KEYS.iter().any(|k| obj.contains_key(*k));
     if !any_key {
         return (None, false);
     }
-    let mut coeffs = Vec::with_capacity(keys.len());
-    for k in keys {
+    let mut coeffs = Vec::with_capacity(CANONICAL_KEYS.len());
+    for k in CANONICAL_KEYS {
         if let Some(item) = obj.get(k) {
             let Some(v) = item.as_f64() else {
                 return (None, true);
@@ -4581,6 +4614,513 @@ pub fn render_fleet_doctor_table(rows: &[(String, &UiDoctorReport)]) -> String {
         }
     }
     out
+}
+
+/// Format identifier for Gaia-ready MCU gate export summaries (`atlas-next esp ui-export-gates`).
+pub const UI_GATES_EXPORT_FORMAT: &str = "atlas.esp-ui-gates-export";
+
+/// Schema version for [`UI_GATES_EXPORT_FORMAT`].
+pub const UI_GATES_EXPORT_VERSION: u32 = 1;
+
+/// Filename written for Gaia `mcu_link_health_gate` input inside `--out-dir`.
+pub const LINK_HEALTH_GATE_FILE: &str = "link-health.json";
+
+/// Filename written for Gaia `mcu_quad_stability_gate` input inside `--out-dir`.
+pub const QUAD_STABILITY_GATE_FILE: &str = "quad-stability.json";
+
+/// Physical or logical MCU link transport matching Gaia's `mcu_link_health_gate`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkTransportKind {
+    #[default]
+    Ethernet,
+    UsbNcm,
+    Wifi,
+    UsbUart,
+}
+
+impl LinkTransportKind {
+    /// Parses `ethernet`, `usb_ncm`, `wifi`, or `usb_uart` (case/hyphen insensitive).
+    pub fn parse(raw: &str) -> Result<Self, EspError> {
+        match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "ethernet" => Ok(Self::Ethernet),
+            "usb_ncm" => Ok(Self::UsbNcm),
+            "wifi" => Ok(Self::Wifi),
+            "usb_uart" => Ok(Self::UsbUart),
+            other => Err(EspError::InvalidArg(format!(
+                "unsupported link transport {other:?} (expected ethernet, usb_ncm, wifi or usb_uart)"
+            ))),
+        }
+    }
+
+    /// Canonical snake_case wire label matching Gaia `LinkTransport`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ethernet => "ethernet",
+            Self::UsbNcm => "usb_ncm",
+            Self::Wifi => "wifi",
+            Self::UsbUart => "usb_uart",
+        }
+    }
+}
+
+/// Round-trip latency quantiles in microseconds (`AVG / P50 / P90 / P99 / MAX` only — never `min`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateRttUs {
+    pub avg_us: u64,
+    pub p50_us: u64,
+    pub p90_us: u64,
+    pub p99_us: u64,
+    pub max_us: u64,
+}
+
+/// One target entry in exported `link-health.json` (matching Gaia `mcu_link_health_gate`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateLinkHealthTarget {
+    pub label: String,
+    pub transport: LinkTransportKind,
+    pub rtt_us: UiGateRttUs,
+    pub crc_errors: u64,
+    pub loss_permille: u64,
+    pub browser_hdr_rtt_us: u64,
+    pub api_ok_count: u64,
+    pub api_total: u64,
+    pub concurrent_burst_ok: bool,
+    pub preview_jpeg_bytes: u64,
+}
+
+/// Deterministic Gaia-ready `link-health.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateLinkHealthDoc {
+    pub targets: Vec<UiGateLinkHealthTarget>,
+}
+
+/// Floating-point corner jitter quantiles in px (`AVG / P50 / P90 / P99 / MAX`, omitting `min`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UiGateJitterPx {
+    pub avg: f64,
+    pub p50: f64,
+    pub p90: f64,
+    pub p99: f64,
+    pub max: f64,
+}
+
+/// Integer milli-pixel corner jitter quantiles (`AVG / P50 / P90 / P99 / MAX`, omitting `min`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateJitterMpx {
+    pub avg_mpx: u64,
+    pub p50_mpx: u64,
+    pub p90_mpx: u64,
+    pub p99_mpx: u64,
+    pub max_mpx: u64,
+}
+
+/// Floating-point opposite-side trapezoid skew quantiles in percent (`AVG / P90 / MAX`, omitting `min`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UiGateSkewPct {
+    pub avg: f64,
+    pub p90: f64,
+    pub max: f64,
+}
+
+/// Integer hundredths-of-percent skew quantiles (`AVG / P90 / MAX`, omitting `min`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateSkewPctX100 {
+    pub avg_pct_x100: u64,
+    pub p90_pct_x100: u64,
+    pub max_pct_x100: u64,
+}
+
+/// One target entry in exported `quad-stability.json` (matching Gaia `mcu_quad_stability_gate`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UiGateQuadStabilityTarget {
+    pub label: String,
+    pub frames_ok: u64,
+    pub tags_observed: u64,
+    pub corner_jitter_px: UiGateJitterPx,
+    pub corner_jitter_mpx: UiGateJitterMpx,
+    pub opp_side_skew_pct: UiGateSkewPct,
+    pub opp_side_skew_pct_x100: UiGateSkewPctX100,
+    pub pose_flip_count: u64,
+    pub drift_events: u64,
+    pub skew_rejects: u64,
+}
+
+/// Deterministic Gaia-ready `quad-stability.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UiGateQuadStabilityDoc {
+    pub targets: Vec<UiGateQuadStabilityTarget>,
+}
+
+/// Configuration for [`export_ui_gates`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct UiGatesExportConfig {
+    pub transport: LinkTransportKind,
+    pub doctor: UiDoctorOptions,
+}
+
+/// Result summary returned by [`export_ui_gates`] (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UiGatesExportSummary {
+    pub format: String,
+    pub version: u32,
+    pub out_dir: String,
+    pub link_health_path: String,
+    pub quad_stability_path: String,
+    pub transport: LinkTransportKind,
+    pub total: usize,
+    pub passed: usize,
+    pub failed: usize,
+    pub link_health: UiGateLinkHealthDoc,
+    pub quad_stability: UiGateQuadStabilityDoc,
+    pub boards: Vec<UiDoctorReport>,
+}
+
+fn sanitize_gate_label(raw: &str, url: &str) -> String {
+    let candidate = raw.trim();
+    let base: String = if candidate.is_empty()
+        || candidate.contains("://")
+        || candidate.contains('/')
+        || candidate.contains('\\')
+        || candidate.contains("..")
+    {
+        slug_for_device_url(url)
+    } else {
+        candidate
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':') {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect()
+    };
+    let clean = base.trim_matches('-');
+    if clean.is_empty() || clean.contains("..") {
+        slug_for_device_url(url)
+    } else {
+        clean.to_owned()
+    }
+}
+
+fn summarize_rtt_samples_us(mut samples_us: Vec<u64>, fallback_us: u64) -> UiGateRttUs {
+    if samples_us.is_empty() {
+        let v = fallback_us.max(1);
+        return UiGateRttUs {
+            avg_us: v,
+            p50_us: v,
+            p90_us: v,
+            p99_us: v,
+            max_us: v,
+        };
+    }
+    samples_us.sort_unstable();
+    let n = samples_us.len();
+    let sum: u128 = samples_us.iter().map(|&x| u128::from(x)).sum();
+    let avg = (sum / (n as u128)) as u64;
+    let pct = |num: usize, den: usize| -> u64 {
+        let idx = ((n - 1) * num) / den;
+        samples_us[idx]
+    };
+    let p50 = pct(50, 100);
+    let p90 = pct(90, 100).max(p50);
+    let p99 = pct(99, 100).max(p90);
+    let max = samples_us[n - 1].max(p99).max(avg).max(1);
+    UiGateRttUs {
+        avg_us: avg.min(max),
+        p50_us: p50.min(max),
+        p90_us: p90.min(max),
+        p99_us: p99.min(max),
+        max_us: max,
+    }
+}
+
+fn measure_link_rtt_samples_us(base_url: &str, timeout_ms: u64, count: usize) -> Vec<u64> {
+    let Ok(valid) = validate_direct_device_http_url(base_url) else {
+        return Vec::new();
+    };
+    let Ok(ip) = valid.host.parse::<IpAddr>() else {
+        return Vec::new();
+    };
+    let timeout = Duration::from_millis(timeout_ms);
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let t0 = Instant::now();
+        if let Ok((code, _, _)) = http_get_json(ip, &valid.host, valid.port, "/v1/health", timeout)
+            && (200..=299).contains(&code)
+        {
+            let us = (t0.elapsed().as_micros() as u64).max(1);
+            out.push(us);
+        }
+    }
+    out
+}
+
+fn quantize_nonneg_u64(v: f64, scale: f64) -> u64 {
+    if !v.is_finite() || v <= 0.0 {
+        return 0;
+    }
+    let scaled = (v * scale).round();
+    if !scaled.is_finite() || scaled <= 0.0 {
+        0
+    } else if scaled >= (u64::MAX as f64) {
+        u64::MAX
+    } else {
+        scaled as u64
+    }
+}
+
+fn validate_export_out_dir(out_dir: &Path) -> Result<(), EspError> {
+    if out_dir.as_os_str().is_empty()
+        || out_dir
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(EspError::InvalidArg(format!(
+            "refusing unsafe export out_dir `{}`",
+            out_dir.display()
+        )));
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(out_dir) {
+        if meta.file_type().is_symlink() {
+            return Err(EspError::InvalidArg(format!(
+                "refusing symlink export out_dir `{}`",
+                out_dir.display()
+            )));
+        }
+        if !meta.is_dir() {
+            return Err(EspError::InvalidArg(format!(
+                "export out_dir `{}` exists and is not a directory",
+                out_dir.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Runs [`run_ui_doctor`] across all target MCUs concurrently and writes deterministic,
+/// Gaia-ready `link-health.json` (for `mcu_link_health_gate`) and `quad-stability.json`
+/// (for `mcu_quad_stability_gate`) into `out_dir`, strictly omitting any `min` keys.
+pub fn export_ui_gates(
+    targets: &[(String, String)],
+    out_dir: &Path,
+    cfg: &UiGatesExportConfig,
+) -> Result<UiGatesExportSummary, EspError> {
+    if targets.is_empty() {
+        return Err(EspError::InvalidArg(
+            "export_ui_gates requires at least one target board".into(),
+        ));
+    }
+    validate_export_out_dir(out_dir)?;
+    cfg.doctor.validate()?;
+
+    let mut prepared: Vec<(String, String)> = Vec::with_capacity(targets.len());
+    let mut label_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for (raw_label, raw_url) in targets {
+        let valid = validate_direct_device_http_url(raw_url)?;
+        let base_label = sanitize_gate_label(raw_label, &valid.normalized_url);
+        let n = label_counts.entry(base_label.clone()).or_insert(0);
+        *n += 1;
+        let label = if *n == 1 {
+            base_label
+        } else {
+            format!("{base_label}-{n}")
+        };
+        prepared.push((label, valid.normalized_url));
+    }
+
+    let audited: Result<Vec<(String, UiDoctorReport, Vec<u64>)>, EspError> =
+        std::thread::scope(|s| {
+            let handles: Vec<_> = prepared
+                .iter()
+                .map(|(label, url)| {
+                    let doctor_opts = &cfg.doctor;
+                    let lbl = label.clone();
+                    let u = url.clone();
+                    s.spawn(move || {
+                        let report = run_ui_doctor(&u, doctor_opts)?;
+                        let mut rtts = measure_link_rtt_samples_us(&u, doctor_opts.timeout_ms, 5);
+                        let hdr_us = quantize_nonneg_u64(report.smoke.browser_hdr_rtt_ms, 1000.0);
+                        if hdr_us > 0 {
+                            rtts.push(hdr_us);
+                        }
+                        Ok::<_, EspError>((lbl, report, rtts))
+                    })
+                })
+                .collect();
+            let mut results = Vec::with_capacity(handles.len());
+            for h in handles {
+                let item = h
+                    .join()
+                    .map_err(|_| EspError::Io("ui-export-gates worker thread panicked".into()))??;
+                results.push(item);
+            }
+            Ok(results)
+        });
+    let mut audited = audited?;
+    // Deterministic canonical ordering by clean target label.
+    audited.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut link_targets = Vec::with_capacity(audited.len());
+    let mut quad_targets = Vec::with_capacity(audited.len());
+    let mut boards = Vec::with_capacity(audited.len());
+
+    for (label, report, rtts) in audited {
+        let browser_hdr_rtt_us =
+            quantize_nonneg_u64(report.smoke.browser_hdr_rtt_ms, 1000.0).max(1);
+        let rtt_us = summarize_rtt_samples_us(rtts, browser_hdr_rtt_us);
+        let req_frames = report.record.frames_requested.max(1) as u64;
+        let ok_frames = (report.record.frames_ok as u64).min(req_frames);
+        let loss_permille = ((req_frames - ok_frames) * 1000) / req_frames;
+
+        link_targets.push(UiGateLinkHealthTarget {
+            label: label.clone(),
+            transport: cfg.transport,
+            rtt_us,
+            crc_errors: 0,
+            loss_permille,
+            browser_hdr_rtt_us,
+            api_ok_count: report.smoke.api_ok_count as u64,
+            api_total: report.smoke.api_total as u64,
+            concurrent_burst_ok: report.smoke.concurrent_4_ok,
+            preview_jpeg_bytes: report.smoke.preview_jpeg_bytes.unwrap_or(0) as u64,
+        });
+
+        let (j_avg, j_p50, j_p90, j_p99, j_max) = match &report.record.corner_jitter_px {
+            Some(j) => {
+                let p50 = j.p50_px.max(0.0);
+                let p90 = j.p90_px.max(p50);
+                let p99 = j.p99_px.max(p90);
+                let max = j.max_px.max(p99).max(j.avg_px.max(0.0));
+                let avg = j.avg_px.max(0.0).min(max);
+                (avg, p50, p90, p99, max)
+            }
+            None => (0.0, 0.0, 0.0, 0.0, 0.0),
+        };
+        let p50_mpx = quantize_nonneg_u64(j_p50, 1000.0);
+        let p90_mpx = quantize_nonneg_u64(j_p90, 1000.0).max(p50_mpx);
+        let p99_mpx = quantize_nonneg_u64(j_p99, 1000.0).max(p90_mpx);
+        let avg_mpx_raw = quantize_nonneg_u64(j_avg, 1000.0);
+        let max_mpx = quantize_nonneg_u64(j_max, 1000.0)
+            .max(p99_mpx)
+            .max(avg_mpx_raw);
+        let avg_mpx = avg_mpx_raw.min(max_mpx);
+
+        let (s_avg, s_p90, s_max) = match &report.record.opp_side_skew_pct {
+            Some(k) => {
+                let p90 = k.p90_pct.max(0.0);
+                let max = k.max_pct.max(p90).max(k.avg_pct.max(0.0));
+                let avg = k.avg_pct.max(0.0).min(max);
+                (avg, p90, max)
+            }
+            None => (0.0, 0.0, 0.0),
+        };
+        let s_p90_x100 = quantize_nonneg_u64(s_p90, 100.0);
+        let s_avg_x100_raw = quantize_nonneg_u64(s_avg, 100.0);
+        let s_max_x100 = quantize_nonneg_u64(s_max, 100.0)
+            .max(s_p90_x100)
+            .max(s_avg_x100_raw);
+        let s_avg_x100 = s_avg_x100_raw.min(s_max_x100);
+
+        let drift_events = cfg
+            .doctor
+            .max_jitter_px
+            .map_or(0, |limit| u64::from(j_max > limit));
+        let skew_rejects = cfg
+            .doctor
+            .max_skew_pct
+            .map_or(0, |limit| u64::from(s_max > limit));
+
+        quad_targets.push(UiGateQuadStabilityTarget {
+            label,
+            frames_ok: report.record.frames_ok as u64,
+            tags_observed: report.record.unique_tag_ids.len() as u64,
+            corner_jitter_px: UiGateJitterPx {
+                avg: (avg_mpx as f64) / 1000.0,
+                p50: (p50_mpx as f64) / 1000.0,
+                p90: (p90_mpx as f64) / 1000.0,
+                p99: (p99_mpx as f64) / 1000.0,
+                max: (max_mpx as f64) / 1000.0,
+            },
+            corner_jitter_mpx: UiGateJitterMpx {
+                avg_mpx,
+                p50_mpx,
+                p90_mpx,
+                p99_mpx,
+                max_mpx,
+            },
+            opp_side_skew_pct: UiGateSkewPct {
+                avg: (s_avg_x100 as f64) / 100.0,
+                p90: (s_p90_x100 as f64) / 100.0,
+                max: (s_max_x100 as f64) / 100.0,
+            },
+            opp_side_skew_pct_x100: UiGateSkewPctX100 {
+                avg_pct_x100: s_avg_x100,
+                p90_pct_x100: s_p90_x100,
+                max_pct_x100: s_max_x100,
+            },
+            pose_flip_count: report.record.pose_flip_count as u64,
+            drift_events,
+            skew_rejects,
+        });
+
+        boards.push(report);
+    }
+
+    let link_health = UiGateLinkHealthDoc {
+        targets: link_targets,
+    };
+    let quad_stability = UiGateQuadStabilityDoc {
+        targets: quad_targets,
+    };
+
+    std::fs::create_dir_all(out_dir)
+        .map_err(|err| EspError::Io(format!("creating {}: {err}", out_dir.display())))?;
+
+    let write_safe = |name: &str, content: &str| -> Result<PathBuf, EspError> {
+        let p = out_dir.join(name);
+        if let Ok(meta) = std::fs::symlink_metadata(&p)
+            && meta.file_type().is_symlink()
+        {
+            return Err(EspError::InvalidArg(format!(
+                "refusing to overwrite symlink {}",
+                p.display()
+            )));
+        }
+        std::fs::write(&p, content.as_bytes())
+            .map_err(|err| EspError::Io(format!("writing {}: {err}", p.display())))?;
+        Ok(p)
+    };
+
+    let link_json = serde_json::to_string_pretty(&link_health)
+        .map_err(|err| EspError::Io(format!("serializing {LINK_HEALTH_GATE_FILE}: {err}")))?;
+    let quad_json = serde_json::to_string_pretty(&quad_stability)
+        .map_err(|err| EspError::Io(format!("serializing {QUAD_STABILITY_GATE_FILE}: {err}")))?;
+
+    let link_path = write_safe(LINK_HEALTH_GATE_FILE, &format!("{link_json}\n"))?;
+    let quad_path = write_safe(QUAD_STABILITY_GATE_FILE, &format!("{quad_json}\n"))?;
+
+    let total = boards.len();
+    let passed = boards.iter().filter(|b| b.passed).count();
+    let failed = total - passed;
+
+    Ok(UiGatesExportSummary {
+        format: UI_GATES_EXPORT_FORMAT.into(),
+        version: UI_GATES_EXPORT_VERSION,
+        out_dir: out_dir.display().to_string(),
+        link_health_path: link_path.display().to_string(),
+        quad_stability_path: quad_path.display().to_string(),
+        transport: cfg.transport,
+        total,
+        passed,
+        failed,
+        link_health,
+        quad_stability,
+        boards,
+    })
 }
 
 fn json_f64(val: &Value, key: &str) -> Option<f64> {
@@ -6334,5 +6874,169 @@ mod tests {
                 .iter()
                 .any(|f| f.contains("ui-calib") && f.contains("distortion"))
         );
+    }
+
+    #[test]
+    fn ui_doctor_accepts_real_mcu_object_distortion_and_exports_gaia_gates() {
+        // Exact real-world /v1/cameras/{id}/calibration payload returned by helios-mcu.
+        let real_mcu_calib = r#"{"calibrations":[{"width":1280,"height":960,"model":"pinhole","fx":1177.4,"fy":1177.4,"cx":640.0,"cy":480.0,"distortion":{"k1":0.0,"k2":0.0,"k3":0.0,"k4":0.0,"k5":0.0,"k6":0.0,"p1":0.0,"p2":0.0},"source":"mcu-flash","saved_at_ms":0}]}"#;
+        let bad_obj_calib = r#"{"calibrations":[{"width":1280,"height":960,"fx":1177.4,"fy":1177.4,"distortion":{"k1":999.0,"p1":0.0}}]}"#;
+
+        let parsed_ok: Value = serde_json::from_str(real_mcu_calib).unwrap();
+        let (coeffs, bad) = extract_distortion_fields(&parsed_ok);
+        assert!(!bad);
+        assert_eq!(coeffs.unwrap().len(), 8);
+
+        let parsed_bad: Value = serde_json::from_str(bad_obj_calib).unwrap();
+        let (_, is_bad) = extract_distortion_fields(&parsed_bad);
+        assert!(is_bad);
+
+        let sample_jpeg: Vec<u8> = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x02, 0x10, 0x20, 0xFF, 0xD9];
+        let stable_frame = r#"[{"port":"detections","value":{"detections":[{"id":11,"corners":[{"x":100.0,"y":100.0},{"x":200.0,"y":100.0},{"x":200.0,"y":200.0},{"x":100.0,"y":200.0}]}]}},{"port":"poses","value":{"poses":[{"id":11,"translation":{"x":0.0,"y":0.0,"z":1.0},"rotation":{"w":1.0,"x":0.0,"y":0.0,"z":0.0}}]}}]"#;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_bg = std::sync::Arc::clone(&stop);
+        let jpg_bg = sample_jpeg.clone();
+        let srv = std::thread::spawn(move || {
+            let mut workers = Vec::new();
+            while !stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut conn, _)) => {
+                        let jpg = jpg_bg.clone();
+                        workers.push(std::thread::spawn(move || {
+                            let _ = conn.set_nonblocking(false);
+                            let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
+                            let mut buf = [0u8; 2048];
+                            let n = conn.read(&mut buf).unwrap_or(0);
+                            let text = String::from_utf8_lossy(&buf[..n]);
+                            if text.starts_with("GET / ") {
+                                let html = "<!doctype html><html><body><div id='app'></div></body></html>";
+                                let resp = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    html.len(),
+                                    html
+                                );
+                                let _ = conn.write_all(resp.as_bytes());
+                            } else if text.starts_with("GET /v1/cameras/cam0/preview ") {
+                                let mut wire = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    jpg.len()
+                                )
+                                .into_bytes();
+                                wire.extend_from_slice(&jpg);
+                                let _ = conn.write_all(&wire);
+                            } else {
+                                let body = if text.starts_with("GET /v1/cameras/cam0/calibration ") {
+                                    real_mcu_calib
+                                } else if text.starts_with("GET /v1/cameras ") {
+                                    r#"[{"id":"cam0"}]"#
+                                } else if text.starts_with("GET /v1/pipelines ") {
+                                    r#"[{"id":"pipe0","enabled":true}]"#
+                                } else if text.starts_with("GET /v1/outputs ") {
+                                    stable_frame
+                                } else if text.starts_with("GET /v1/metrics ") {
+                                    r#"{"temperature_c":42.0,"runtime":"no_std","vision":{"fps":36.5,"det_avg_us":9500,"det_p50_us":9100,"det_p90_us":12100,"det_p99_us":14200,"det_max_us":15100}}"#
+                                } else {
+                                    r#"{"service":"helios-api","status":"ok","runtime":"no_std"}"#
+                                };
+                                let resp = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    body.len(),
+                                    body
+                                );
+                                let _ = conn.write_all(resp.as_bytes());
+                            }
+                        }));
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+            for w in workers {
+                let _ = w.join();
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let out_dir = dir.path().join("gaia-gates");
+        let cfg = UiGatesExportConfig {
+            transport: LinkTransportKind::UsbNcm,
+            doctor: UiDoctorOptions {
+                frames: 3,
+                interval_ms: 0,
+                timeout_ms: 1500,
+                camera_id: None,
+                max_jitter_px: Some(8.0),
+                max_skew_pct: Some(15.0),
+                max_pose_flips: Some(0),
+            },
+        };
+
+        // Fail-closed on traversal out_dir before touching network.
+        assert!(
+            export_ui_gates(
+                &[("mcu0".into(), format!("http://{addr}/"))],
+                Path::new("../escape-gates"),
+                &cfg,
+            )
+            .is_err()
+        );
+
+        let summary = export_ui_gates(
+            &[("mcu0".into(), format!("http://{addr}/"))],
+            &out_dir,
+            &cfg,
+        )
+        .unwrap();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        srv.join().unwrap();
+
+        assert_eq!(summary.total, 1);
+        assert_eq!(summary.passed, 1);
+        assert_eq!(summary.failed, 0);
+        assert!(summary.boards[0].passed, "{:?}", summary.boards[0].failures);
+        assert_eq!(summary.boards[0].distortion.as_ref().unwrap().len(), 8);
+
+        let link_txt = std::fs::read_to_string(out_dir.join(LINK_HEALTH_GATE_FILE)).unwrap();
+        let quad_txt = std::fs::read_to_string(out_dir.join(QUAD_STABILITY_GATE_FILE)).unwrap();
+        assert!(!link_txt.contains("\"min") && !link_txt.contains("_min"));
+        assert!(!quad_txt.contains("\"min") && !quad_txt.contains("_min"));
+
+        let link_doc: Value = serde_json::from_str(&link_txt).unwrap();
+        let t0 = &link_doc["targets"][0];
+        assert_eq!(t0["label"], "mcu0");
+        assert_eq!(t0["transport"], "usb_ncm");
+        assert_eq!(t0["crc_errors"], 0);
+        assert_eq!(t0["loss_permille"], 0);
+        assert_eq!(t0["concurrent_burst_ok"], true);
+        assert_eq!(t0["preview_jpeg_bytes"], sample_jpeg.len() as u64);
+        assert!(t0["rtt_us"]["max_us"].as_u64().unwrap() >= 1);
+        assert!(
+            t0["rtt_us"]["p50_us"].as_u64().unwrap() <= t0["rtt_us"]["p90_us"].as_u64().unwrap()
+        );
+        assert!(
+            t0["rtt_us"]["p90_us"].as_u64().unwrap() <= t0["rtt_us"]["p99_us"].as_u64().unwrap()
+        );
+        assert!(
+            t0["rtt_us"]["p99_us"].as_u64().unwrap() <= t0["rtt_us"]["max_us"].as_u64().unwrap()
+        );
+
+        let quad_doc: Value = serde_json::from_str(&quad_txt).unwrap();
+        let q0 = &quad_doc["targets"][0];
+        assert_eq!(q0["label"], "mcu0");
+        assert_eq!(q0["frames_ok"], 3);
+        assert_eq!(q0["tags_observed"], 1);
+        assert_eq!(q0["pose_flip_count"], 0);
+        assert_eq!(q0["drift_events"], 0);
+        assert_eq!(q0["skew_rejects"], 0);
+        assert!(q0["corner_jitter_px"]["max"].is_number());
+        assert!(q0["corner_jitter_mpx"]["max_mpx"].is_u64());
+        assert!(q0["opp_side_skew_pct"]["max"].is_number());
+        assert!(q0["opp_side_skew_pct_x100"]["max_pct_x100"].is_u64());
     }
 }
