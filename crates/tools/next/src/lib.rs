@@ -144,6 +144,7 @@ pub const USAGE: &str = "usage: atlas-next slots <address> <command> [options]
                 [--out-dir <dir>] [--max-skew-pct <f>] [--max-jitter-px <f>] [--max-pose-flips <n>]
                 [--timeout-ms <ms>] [--json]
   esp release-verify --seal <release-merkle-seal.json> [--bundle-dir <dir>] [--expected-root <64-hex>] [--json]
+  esp release-preflight --seal <release-merkle-seal.json> [--bundle-dir <dir>] [--expected-root <64-hex>] [--json]
   esp recover (--manifest <flash-manifest.json> [--image <name>] [--require-sha256sums] | --bin <file> --chip <chip> [--offset <hex>])
               [--port <tty> | --serial <mac>] [--baud <n>] [--before <mode>] [--after <mode>]
               [--allow-usb <vid:pid:serial>]... [--dry-run] [--json]

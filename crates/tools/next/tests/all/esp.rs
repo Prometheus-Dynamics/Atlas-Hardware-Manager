@@ -4370,3 +4370,165 @@ async fn esp_release_verify_checks_merkle_bundle_and_fails_on_tamper() {
     let tamper_doc: Value = serde_json::from_slice(&tamper_out).unwrap();
     assert_eq!(tamper_doc["ok"], false);
 }
+
+#[tokio::test]
+async fn esp_release_preflight_validates_merkle_and_binary_artifacts_and_fails_closed() {
+    use atlas_espressif::{
+        CameraCalibrationPayload, build_release_merkle_seal, encode_dmbh_boot_health_blob,
+        encode_dmca_calibration_blob, encode_gspd_delta_patch,
+    };
+
+    let env = Env::new(None);
+    let dir = tempfile::tempdir().unwrap();
+    let bundle_dir = dir.path().join("preflight-bundle");
+    std::fs::create_dir_all(&bundle_dir).unwrap();
+
+    // 1. Missing --seal fails closed.
+    let mut missing_out = Vec::new();
+    assert_eq!(
+        execute(
+            &["esp".into(), "release-preflight".into(), "--json".into()],
+            &env,
+            &mut missing_out,
+        )
+        .await,
+        1
+    );
+
+    let dmca_bytes = encode_dmca_calibration_blob(&CameraCalibrationPayload {
+        width: 640,
+        height: 480,
+        fx: 554.256,
+        fy: 554.256,
+        cx: 320.0,
+        cy: 240.0,
+    })
+    .unwrap();
+    let dmbh_bytes = encode_dmbh_boot_health_blob(
+        0,
+        "A",
+        "confirmed",
+        0,
+        3,
+        "power_on",
+        0,
+        0xCAFE_BABE,
+        0,
+        150,
+    )
+    .unwrap();
+    let mut base_img = vec![0x22u8; 4096 * 2];
+    base_img[0] = 0xE9;
+    let mut target_img = base_img.clone();
+    target_img[4096] = 0x99;
+    let gspd_bytes = encode_gspd_delta_patch(&base_img, &target_img, 4096).unwrap();
+    let manifest_bytes = br#"{"format":"gaia.flash-manifest","version":1,"det_max_us":14500}"#;
+
+    std::fs::write(bundle_dir.join("flash-manifest.json"), manifest_bytes).unwrap();
+    std::fs::write(bundle_dir.join("calib.dmca.bin"), dmca_bytes).unwrap();
+    std::fs::write(bundle_dir.join("boot.dmbh.bin"), dmbh_bytes).unwrap();
+    std::fs::write(bundle_dir.join("ota-delta.gspd"), &gspd_bytes).unwrap();
+
+    let seal = build_release_merkle_seal(
+        "2026.1.0-factory",
+        "c915d3b4",
+        &[
+            ("flash-manifest.json", manifest_bytes.as_slice()),
+            ("calib.dmca.bin", dmca_bytes.as_slice()),
+            ("boot.dmbh.bin", dmbh_bytes.as_slice()),
+            ("ota-delta.gspd", gspd_bytes.as_slice()),
+        ],
+    )
+    .unwrap();
+    let seal_path = bundle_dir.join("release-merkle-seal.json");
+    std::fs::write(&seal_path, serde_json::to_string_pretty(&seal).unwrap()).unwrap();
+
+    // 2. Human Markdown table PASS.
+    let mut tbl_out = Vec::new();
+    let rc_tbl = execute(
+        &[
+            "esp".into(),
+            "release-preflight".into(),
+            "--seal".into(),
+            seal_path.display().to_string(),
+            "--expected-root".into(),
+            seal.merkle_root_sha256.clone(),
+        ],
+        &env,
+        &mut tbl_out,
+    )
+    .await;
+    assert_eq!(rc_tbl, 0, "{}", String::from_utf8_lossy(&tbl_out));
+    let table = String::from_utf8(tbl_out).unwrap();
+    assert!(table.contains("release-preflight: PASS"));
+    assert!(table.contains("| DMCA (`calib.dmca.bin`) | PASS |"));
+    assert!(table.contains("| DMBH (`boot.dmbh.bin`) | PASS |"));
+    assert!(table.contains("| GSPD (`ota-delta.gspd`) | PASS |"));
+    assert!(!table.contains("| MIN |"));
+
+    // 3. JSON output PASS with DMCA/DMBH/GSPD fields and zero `min`.
+    let mut json_out = Vec::new();
+    let rc_json = execute(
+        &[
+            "esp".into(),
+            "release-preflight".into(),
+            "--seal".into(),
+            seal_path.display().to_string(),
+            "--bundle-dir".into(),
+            bundle_dir.display().to_string(),
+            "--expected-root".into(),
+            seal.merkle_root_sha256.clone(),
+            "--json".into(),
+        ],
+        &env,
+        &mut json_out,
+    )
+    .await;
+    assert_eq!(rc_json, 0, "{}", String::from_utf8_lossy(&json_out));
+    let raw = String::from_utf8(json_out).unwrap();
+    assert!(!raw.contains("\"min") && !raw.contains("det_min_us"));
+    let doc: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(doc["ok"], true);
+    assert_eq!(doc["action"], "release-preflight");
+    assert_eq!(doc["preflight"]["dmca"]["width"], 640);
+    assert_eq!(doc["preflight"]["dmbh"]["active_slot"], "A");
+    assert_eq!(doc["preflight"]["dmbh"]["state"], "confirmed");
+    assert_eq!(doc["preflight"]["gspd"]["total_sectors"], 2);
+    assert_eq!(doc["preflight"]["gspd"]["modified_sectors"], 1);
+
+    // 4. Freshly re-sealed corrupted boot.dmbh.bin still fails closed (exit 1).
+    let bad_dir = dir.path().join("bad-dmbh");
+    std::fs::create_dir_all(&bad_dir).unwrap();
+    let mut bad_dmbh = dmbh_bytes;
+    bad_dmbh[63] ^= 0x01;
+    std::fs::write(bad_dir.join("boot.dmbh.bin"), bad_dmbh).unwrap();
+    let bad_seal = build_release_merkle_seal(
+        "2026.1.0-factory",
+        "c915d3b4",
+        &[("boot.dmbh.bin", bad_dmbh.as_slice())],
+    )
+    .unwrap();
+    let bad_seal_path = bad_dir.join("release-merkle-seal.json");
+    std::fs::write(
+        &bad_seal_path,
+        serde_json::to_string_pretty(&bad_seal).unwrap(),
+    )
+    .unwrap();
+
+    let mut bad_out = Vec::new();
+    let rc_bad = execute(
+        &[
+            "esp".into(),
+            "release-preflight".into(),
+            "--seal".into(),
+            bad_seal_path.display().to_string(),
+            "--json".into(),
+        ],
+        &env,
+        &mut bad_out,
+    )
+    .await;
+    assert_eq!(rc_bad, 1);
+    let bad_doc: Value = serde_json::from_slice(&bad_out).unwrap();
+    assert_eq!(bad_doc["ok"], false);
+}
