@@ -1155,6 +1155,7 @@ export type EspUiExportGatesResult = {
   ota_rollout_path: string;
   watchdog_path: string;
   thermal_power_path: string;
+  nvram_health_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -1257,6 +1258,53 @@ export type EspUiSoakResult = {
   ok: boolean;
   verdict: string;
   report: EspUiSoakReport;
+  markdown: string;
+};
+
+export type EspUiAlertSeverity = "fatal" | "critical" | "warning" | "info";
+
+export type EspUiAlertItem = {
+  board: string;
+  url: string;
+  severity: EspUiAlertSeverity;
+  subsystem: string;
+  code: string;
+  message: string;
+};
+
+export type EspUiAlertsBoardSummary = {
+  board: string;
+  url: string;
+  reachable: boolean;
+  passed: boolean;
+  verdict: string;
+  fatal_count: number;
+  critical_count: number;
+  warning_count: number;
+  info_count: number;
+  alerts?: EspUiAlertItem[];
+};
+
+export type EspUiAlertsReport = {
+  format: string;
+  version: number;
+  passed: boolean;
+  verdict: string;
+  total_boards: number;
+  passed_boards: number;
+  failed_boards: number;
+  fatal_count: number;
+  critical_count: number;
+  warning_count: number;
+  info_count: number;
+  boards: EspUiAlertsBoardSummary[];
+  alerts: EspUiAlertItem[];
+};
+
+export type EspUiAlertsResult = {
+  ok: boolean;
+  verdict: string;
+  report: EspUiAlertsReport;
   markdown: string;
 };
 

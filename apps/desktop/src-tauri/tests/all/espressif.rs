@@ -4506,19 +4506,21 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert_eq!(quad_doc["targets"][0]["frames_ok"], 3);
     assert_eq!(quad_doc["targets"][0]["pose_flip_count"], 0);
 
-    assert_eq!(res["exported_files"].as_array().unwrap().len(), 8);
+    assert_eq!(res["exported_files"].as_array().unwrap().len(), 9);
     let budget_txt = std::fs::read_to_string(out_dir.join("frame-budget.json")).unwrap();
     let optics_txt = std::fs::read_to_string(out_dir.join("optics.json")).unwrap();
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
     let ota_txt = std::fs::read_to_string(out_dir.join("ota-rollout.json")).unwrap();
     let wdt_txt = std::fs::read_to_string(out_dir.join("watchdog.json")).unwrap();
     let thermal_txt = std::fs::read_to_string(out_dir.join("thermal-power.json")).unwrap();
+    let nvram_txt = std::fs::read_to_string(out_dir.join("nvram-health.json")).unwrap();
     assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
     assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
     assert!(!ota_txt.contains("\"min") && !ota_txt.contains("_min"));
     assert!(!wdt_txt.contains("\"min") && !wdt_txt.contains("_min"));
     assert!(!thermal_txt.contains("\"min") && !thermal_txt.contains("_min"));
+    assert!(!nvram_txt.contains("\"min") && !nvram_txt.contains("_min"));
     let budget_doc: serde_json::Value = serde_json::from_str(&budget_txt).unwrap();
     assert_eq!(budget_doc["targets"][0]["target_period_us"], 33_333);
     assert_eq!(budget_doc["targets"][0]["frames_total"], 100);
@@ -4577,6 +4579,20 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert_eq!(thermal_doc["targets"][0]["ambient_c_x10"], 250);
     assert_eq!(thermal_doc["targets"][0]["time_in_throttle_ms"], 0);
     assert_eq!(thermal_doc["targets"][0]["critical_entries"], 0);
+
+    assert!(
+        res["nvram_health_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("nvram-health.json")
+    );
+    let nvram_doc: serde_json::Value = serde_json::from_str(&nvram_txt).unwrap();
+    assert!(nvram_doc["targets"][0]["slot_capacity"].as_u64().unwrap() >= 1);
+    assert!(
+        nvram_doc["targets"][0]["valid_records"].as_u64().unwrap()
+            <= nvram_doc["targets"][0]["slot_capacity"].as_u64().unwrap()
+    );
+    assert_eq!(nvram_doc["targets"][0]["corrupt_discarded"], 0);
 }
 
 #[tokio::test]
@@ -4954,4 +4970,126 @@ async fn esp_ui_soak_passes_healthy_board_and_fails_on_injected_regressions() {
     assert!(failures.contains("temp MAX"), "{failures}");
     assert!(failures.contains("memory dropped"), "{failures}");
     assert!(failures.contains("fault_ticks"), "{failures}");
+}
+
+#[tokio::test]
+async fn esp_ui_alerts_prioritizes_severities_and_passes_clean_boards() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    // 1. Empty fleet and invalid timeout fail closed.
+    assert!(call(&core, "esp.ui_alerts", json!({})).await.is_err());
+    assert!(
+        call(
+            &core,
+            "esp.ui_alerts",
+            json!({ "urls": ["http://127.0.0.1:80/"], "timeout_ms": 10 }),
+        )
+        .await
+        .is_err()
+    );
+
+    let spawn_mock = |critical_mode: bool| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut conn, _)) => {
+                        let _ = conn.set_nonblocking(false);
+                        let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
+                        let mut buf = [0u8; 1024];
+                        let n = conn.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let path = req.split_whitespace().nth(1).unwrap_or("/");
+                        let (code, body) = match path {
+                            "/v1/health" if critical_mode => (
+                                200,
+                                r#"{"status":"degraded","fault":"csi_timeout","nvram_ring":{"corrupt_discarded":1}}"#,
+                            ),
+                            "/v1/health" => (200, r#"{"status":"ok"}"#),
+                            "/v1/metrics" if critical_mode => (
+                                200,
+                                r#"{"temperature_c":87.0,"memory":{"free_sram_bytes":16384},"vision":{"fps":22.0,"det_max_us":45000},"camera_fault":{"state":"latched","active_faults":1}}"#,
+                            ),
+                            "/v1/metrics" => (
+                                200,
+                                r#"{"temperature_c":44.0,"memory":{"free_sram_bytes":262144},"vision":{"fps":38.0,"det_max_us":14000},"camera_fault":{"state":"healthy","active_faults":0}}"#,
+                            ),
+                            "/v1/cameras" => (200, r#"[{"id":"cam0","fps_configured":30}]"#),
+                            _ => (404, "{}"),
+                        };
+                        let reason = if code == 200 { "OK" } else { "Not Found" };
+                        let resp = format!(
+                            "HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = conn.write_all(resp.as_bytes());
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, stop, handle)
+    };
+
+    // 2. Clean target -> OK (zero min).
+    let (ok_addr, ok_stop, ok_srv) = spawn_mock(false);
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "b1", "url": format!("http://{ok_addr}/"), "label": "Board 1" }),
+    )
+    .await
+    .unwrap();
+    let ok_res = call(
+        &core,
+        "esp.ui_alerts",
+        json!({ "target_keys": ["direct:b1"], "timeout_ms": 1500 }),
+    )
+    .await
+    .unwrap();
+    ok_stop.store(true, Ordering::Relaxed);
+    ok_srv.join().unwrap();
+
+    assert_eq!(ok_res["ok"], true);
+    assert_eq!(ok_res["verdict"], "OK");
+    assert_eq!(ok_res["report"]["fatal_count"], 0);
+    assert_eq!(ok_res["report"]["critical_count"], 0);
+    let ok_raw = serde_json::to_string(&ok_res).unwrap();
+    assert!(!ok_raw.contains("\"min") && !ok_raw.contains("_min"));
+
+    // 3. Fatal + Critical board -> FAIL with Fatal sorted first.
+    let (bad_addr, bad_stop, bad_srv) = spawn_mock(true);
+    let bad_res = call(
+        &core,
+        "esp.ui_alerts",
+        json!({ "urls": [format!("http://{bad_addr}/")], "timeout_ms": 1500 }),
+    )
+    .await
+    .unwrap();
+    bad_stop.store(true, Ordering::Relaxed);
+    bad_srv.join().unwrap();
+
+    assert_eq!(bad_res["ok"], false);
+    assert_eq!(bad_res["verdict"], "FAIL");
+    assert_eq!(bad_res["report"]["alerts"][0]["severity"], "fatal");
+    assert!(bad_res["report"]["critical_count"].as_u64().unwrap() >= 2);
 }

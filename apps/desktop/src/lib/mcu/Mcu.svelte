@@ -47,6 +47,8 @@
     type EspUiFleetCalibrationResult,
     type EspUiFleetCaptureSnapshotResult,
     type EspUiFleetControlResult,
+    type EspUiAlertSeverity,
+    type EspUiAlertsResult,
     type EspUiBenchDiffResult,
     type EspUiDoctorResult,
     type EspUiExportGatesResult,
@@ -154,6 +156,8 @@
   let uiBenchDiffResult = $state<EspUiBenchDiffResult | null>(null);
   let uiSoakOpen = $state(false);
   let uiSoakResult = $state<EspUiSoakResult | null>(null);
+  let uiAlertsOpen = $state(false);
+  let uiAlertsResult = $state<EspUiAlertsResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -1237,6 +1241,34 @@
       feedback = {
         tone: res.ok ? "ok" : "warn",
         text: `10s Soak ${res.verdict}: ${res.report.passed_boards}/${res.report.total} board(s) healthy`,
+      };
+    }
+  }
+
+  function alertSeverityChip(sev: EspUiAlertSeverity): "err" | "warn" | "info" {
+    if (sev === "fatal" || sev === "critical") return "err";
+    if (sev === "warning") return "warn";
+    return "info";
+  }
+
+  async function runUiFleetAlerts() {
+    const args: Record<string, unknown> = {
+      timeout_ms: 2000,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_alerts",
+      args,
+      "Inspected live MCU diagnostic alerts",
+    )) as EspUiAlertsResult | undefined;
+    if (res) {
+      uiAlertsResult = res;
+      uiAlertsOpen = true;
+      feedback = {
+        tone: res.ok ? (res.report.warning_count > 0 ? "warn" : "ok") : "err",
+        text: `Alerts ${res.verdict}: ${res.report.fatal_count} fatal · ${res.report.critical_count} critical · ${res.report.warning_count} warn`,
       };
     }
   }
@@ -2624,6 +2656,30 @@
             {/if}
             <button
               class="btn sm"
+              disabled={busy}
+              onclick={runUiFleetAlerts}
+              title="Inspect live /v1/health, /v1/metrics, /v1/cameras, and /v1/mcu/diagnostics prioritized alerts (Fatal > Critical > Warning > Info)"
+              data-esp-ui-alerts-btn
+            >
+              Active Alerts
+            </button>
+            {#if uiAlertsResult}
+              {@const aRep = uiAlertsResult.report}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiAlertsOpen = !uiAlertsOpen;
+                }}
+                aria-expanded={uiAlertsOpen}
+                data-esp-ui-alerts-chip
+              >
+                <span class="chip {aRep.passed ? (aRep.warning_count > 0 ? 'warn' : 'ok') : 'err'} mono">
+                  Alerts {aRep.verdict}{aRep.alerts.length > 0 ? ` (${aRep.alerts.length})` : ""}
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
               disabled={busy || !uiDoctorResult}
               onclick={pinDoctorBaseline}
               title="Pin the current Doctor capture as the before-flash baseline"
@@ -2667,7 +2723,7 @@
               class="btn sm"
               disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, and thermal-power.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, and nvram-health.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -2746,6 +2802,60 @@
               </span>
             {/if}
           </div>
+
+          {#if uiAlertsOpen && uiAlertsResult}
+            {@const alertsRep = uiAlertsResult.report}
+            <div style="display:flex;flex-direction:column;gap:6px" data-esp-ui-alerts-panel>
+              <div style="display:flex;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Active Alerts ({alertsRep.verdict} · {alertsRep.fatal_count} fatal · {alertsRep.critical_count} critical · {alertsRep.warning_count} warn · {alertsRep.info_count} info)
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiAlertsOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+              {#if alertsRep.alerts.length === 0}
+                <div class="note" data-esp-ui-alerts-empty>
+                  No active diagnostic alerts across {count(alertsRep.total_boards, "board")}.
+                </div>
+              {:else}
+                <div class="tbl" style="font-size:11px" data-esp-ui-alerts-table>
+                  <div
+                    class="tr"
+                    style="grid-template-columns:auto minmax(0,0.8fr) auto auto minmax(0,2fr);min-height:24px;align-items:center;font-weight:600"
+                  >
+                    <span>Severity</span>
+                    <span>Board</span>
+                    <span>Subsystem</span>
+                    <span>Code</span>
+                    <span>Message</span>
+                  </div>
+                  {#each alertsRep.alerts as item (`${item.board}:${item.code}`)}
+                    {@const aLabel = unifiedUiTabs.find((t) => t.key === item.board)?.label ?? item.board}
+                    <div
+                      class="tr"
+                      style="grid-template-columns:auto minmax(0,0.8fr) auto auto minmax(0,2fr);min-height:26px;align-items:center"
+                      data-esp-ui-alert-row={`${item.severity}:${item.code}`}
+                    >
+                      <span class="chip {alertSeverityChip(item.severity)} mono">
+                        {item.severity.toUpperCase()}
+                      </span>
+                      <span class="mono" style="overflow:hidden;text-overflow:ellipsis">{aLabel}</span>
+                      <span class="chip neu mono">{item.subsystem}</span>
+                      <span class="mono">{item.code}</span>
+                      <span style="white-space:normal;overflow-wrap:anywhere">{item.message}</span>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+            </div>
+          {/if}
 
           {#if uiSoakOpen && uiSoakResult}
             {@const soakRep = uiSoakResult.report}
