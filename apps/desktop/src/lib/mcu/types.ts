@@ -1151,11 +1151,63 @@ export type EspUiExportGatesResult = {
   quad_stability_path: string;
   frame_budget_path: string;
   optics_path: string;
+  clock_sync_path: string;
+  ota_rollout_path: string;
   exported_files: string[];
   transport: string;
   total: number;
   passed: number;
   failed: number;
+};
+
+export type EspUiMetricDelta = {
+  before: number;
+  after: number;
+  delta: number;
+  delta_pct?: number;
+};
+
+export type EspUiIntDelta = {
+  before: number;
+  after: number;
+  delta: number;
+};
+
+export type EspUiBenchDiffRow = {
+  board: string;
+  verdict: string;
+  passed: boolean;
+  fps?: EspUiMetricDelta;
+  det_avg_ms?: EspUiMetricDelta;
+  det_p50_ms?: EspUiMetricDelta;
+  det_p90_ms?: EspUiMetricDelta;
+  det_p99_ms?: EspUiMetricDelta;
+  det_max_ms?: EspUiMetricDelta;
+  jitter_p50_px?: EspUiMetricDelta;
+  jitter_max_px?: EspUiMetricDelta;
+  skew_max_pct?: EspUiMetricDelta;
+  pose_flips?: EspUiIntDelta;
+  browser_hdr_rtt_ms?: EspUiMetricDelta;
+  regressions?: string[];
+};
+
+export type EspUiBenchDiffReport = {
+  format: string;
+  version: number;
+  verdict: string;
+  passed: boolean;
+  total_boards: number;
+  passed_boards: number;
+  regressed_boards: number;
+  rows: EspUiBenchDiffRow[];
+  regressions?: string[];
+};
+
+export type EspUiBenchDiffResult = {
+  ok: boolean;
+  verdict: string;
+  report: EspUiBenchDiffReport;
+  markdown: string;
 };
 
 export function espDeviceIdForPort(port: EspPort): string {

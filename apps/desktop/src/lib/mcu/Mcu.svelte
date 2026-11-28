@@ -47,8 +47,10 @@
     type EspUiFleetCalibrationResult,
     type EspUiFleetCaptureSnapshotResult,
     type EspUiFleetControlResult,
+    type EspUiBenchDiffResult,
     type EspUiDoctorResult,
     type EspUiExportGatesResult,
+    type EspUiMetricDelta,
     type EspUiFleetRecordResult,
     type EspUiFleetReportResult,
     type EspUiFleetSmokeResult,
@@ -145,6 +147,10 @@
   let uiRecordResult = $state<EspUiFleetRecordResult | null>(null);
   let uiDoctorOpen = $state(false);
   let uiDoctorResult = $state<EspUiDoctorResult | null>(null);
+  let pinnedDoctorBaseline = $state<EspUiDoctorResult | null>(null);
+  let pinnedBaselineAtMs = $state<number | null>(null);
+  let uiBenchDiffOpen = $state(false);
+  let uiBenchDiffResult = $state<EspUiBenchDiffResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -1161,6 +1167,50 @@
         text: `Doctor ${res.ok ? "PASS" : "FAIL"}: ${res.passed}/${res.total} board(s) passed smoke + calib + stability`,
       };
     }
+  }
+
+  function pinDoctorBaseline() {
+    if (!uiDoctorResult) return;
+    pinnedDoctorBaseline = structuredClone($state.snapshot(uiDoctorResult));
+    pinnedBaselineAtMs = Date.now();
+    uiBenchDiffResult = null;
+    uiBenchDiffOpen = false;
+    feedback = {
+      tone: "ok",
+      text: `Baseline pinned (${count(pinnedDoctorBaseline.total, "board")}) — flash or adjust settings, run Doctor again, then Compare vs Baseline`,
+    };
+  }
+
+  async function compareDoctorVsBaseline() {
+    if (!pinnedDoctorBaseline || !uiDoctorResult) return;
+    const res = (await runCall(
+      "esp.ui_bench_diff",
+      {
+        before_json: $state.snapshot(pinnedDoctorBaseline),
+        after_json: $state.snapshot(uiDoctorResult),
+      },
+      "Compared live MCU doctor run against pinned baseline",
+    )) as EspUiBenchDiffResult | undefined;
+    if (res) {
+      uiBenchDiffResult = res;
+      uiBenchDiffOpen = true;
+      feedback = {
+        tone: res.ok ? "ok" : "warn",
+        text: `Bench diff ${res.verdict}: ${res.report.passed_boards}/${res.report.total_boards} board(s) within regression budget`,
+      };
+    }
+  }
+
+  function fmtBenchDelta(m: EspUiMetricDelta | undefined, unit = "", digits = 1): string {
+    if (!m) return "·";
+    const sign = m.delta > 0 ? "+" : "";
+    return `${m.before.toFixed(digits)}→${m.after.toFixed(digits)} (${sign}${m.delta.toFixed(digits)}${unit})`;
+  }
+
+  function benchDeltaTone(m: EspUiMetricDelta | undefined, higherIsBetter: boolean): "ok" | "err" | "neu" {
+    if (!m || Math.abs(m.delta) < 0.05) return "neu";
+    const improved = higherIsBetter ? m.delta > 0 : m.delta < 0;
+    return improved ? "ok" : "err";
   }
 
   async function exportUiGaiaGates() {
@@ -2523,9 +2573,50 @@
             </button>
             <button
               class="btn sm"
+              disabled={busy || !uiDoctorResult}
+              onclick={pinDoctorBaseline}
+              title="Pin the current Doctor capture as the before-flash baseline"
+              data-esp-ui-doctor-pin-btn
+            >
+              Pin Baseline
+            </button>
+            <button
+              class="btn sm"
+              disabled={busy || !pinnedDoctorBaseline || !uiDoctorResult}
+              onclick={compareDoctorVsBaseline}
+              title="Compare the latest Doctor capture against the pinned baseline (strictly zero min)"
+              data-esp-ui-doctor-compare-btn
+            >
+              Compare vs Baseline
+            </button>
+            {#if pinnedDoctorBaseline}
+              <span
+                class="chip info mono"
+                title={pinnedBaselineAtMs ? `Pinned at ${clock(pinnedBaselineAtMs)}` : "Baseline pinned"}
+                data-esp-ui-doctor-baseline-chip
+              >
+                Baseline pinned
+              </span>
+            {/if}
+            {#if uiBenchDiffResult}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiBenchDiffOpen = !uiBenchDiffOpen;
+                }}
+                aria-expanded={uiBenchDiffOpen}
+                data-esp-ui-bench-diff-chip
+              >
+                <span class="chip {uiBenchDiffResult.ok ? 'ok' : 'err'} mono">
+                  Diff {uiBenchDiffResult.verdict}
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
               disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, and optics.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, and ota-rollout.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -2604,6 +2695,75 @@
               </span>
             {/if}
           </div>
+
+          {#if uiBenchDiffOpen && uiBenchDiffResult}
+            {@const diffRep = uiBenchDiffResult.report}
+            <div style="display:flex;flex-direction:column;gap:6px" data-esp-ui-bench-diff-panel>
+              <div style="display:flex;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Before vs After Firmware Delta ({diffRep.passed_boards}/{diffRep.total_boards} {diffRep.verdict})
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiBenchDiffOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+              <div class="tbl" style="font-size:11px" data-esp-ui-bench-diff-table>
+                <div
+                  class="tr"
+                  style="grid-template-columns:minmax(0,1fr) auto auto auto auto auto auto auto auto auto;min-height:24px;align-items:center;font-weight:600"
+                >
+                  <span>Board</span>
+                  <span>Verdict</span>
+                  <span class="mono">FPS</span>
+                  <span class="mono">det AVG</span>
+                  <span class="mono">det P50</span>
+                  <span class="mono">det P99</span>
+                  <span class="mono">det MAX</span>
+                  <span class="mono">Jitter MAX</span>
+                  <span class="mono">Skew MAX%</span>
+                  <span class="mono">Pose Flips</span>
+                </div>
+                {#each diffRep.rows as row (row.board)}
+                  {@const rowLabel = unifiedUiTabs.find((t) => t.key === row.board)?.label ?? row.board}
+                  <div
+                    class="tr"
+                    style="grid-template-columns:minmax(0,1fr) auto auto auto auto auto auto auto auto auto;min-height:26px;align-items:center"
+                    data-esp-ui-bench-diff-row={row.board}
+                  >
+                    <span class="mono" style="overflow:hidden;text-overflow:ellipsis">{rowLabel}</span>
+                    <span class="chip {row.passed ? 'ok' : 'err'} mono">{row.verdict}</span>
+                    <span class="chip {benchDeltaTone(row.fps, true)} mono">{fmtBenchDelta(row.fps)}</span>
+                    <span class="chip {benchDeltaTone(row.det_avg_ms, false)} mono">{fmtBenchDelta(row.det_avg_ms, "ms")}</span>
+                    <span class="chip {benchDeltaTone(row.det_p50_ms, false)} mono">{fmtBenchDelta(row.det_p50_ms, "ms")}</span>
+                    <span class="chip {benchDeltaTone(row.det_p99_ms, false)} mono">{fmtBenchDelta(row.det_p99_ms, "ms")}</span>
+                    <span class="chip {benchDeltaTone(row.det_max_ms, false)} mono">{fmtBenchDelta(row.det_max_ms, "ms")}</span>
+                    <span class="chip {benchDeltaTone(row.jitter_max_px, false)} mono">{fmtBenchDelta(row.jitter_max_px, "px", 2)}</span>
+                    <span class="chip {benchDeltaTone(row.skew_max_pct, false)} mono">{fmtBenchDelta(row.skew_max_pct, "%")}</span>
+                    <span
+                      class="chip {row.pose_flips ? (row.pose_flips.delta > 0 || row.pose_flips.after > 0 ? 'err' : row.pose_flips.delta < 0 ? 'ok' : 'neu') : 'neu'} mono"
+                    >
+                      {#if row.pose_flips}
+                        {row.pose_flips.before}→{row.pose_flips.after}{row.pose_flips.delta !== 0 ? ` (${row.pose_flips.delta > 0 ? "+" : ""}${row.pose_flips.delta})` : ""}
+                      {:else}
+                        ·
+                      {/if}
+                    </span>
+                  </div>
+                  {#if row.regressions && row.regressions.length > 0}
+                    <div class="note err" style="margin:2px 0 4px" data-esp-ui-bench-diff-fail={row.board}>
+                      <b>{rowLabel}:</b> {row.regressions.join(" · ")}
+                    </div>
+                  {/if}
+                {/each}
+              </div>
+            </div>
+          {/if}
 
           {#if uiDoctorOpen && uiDoctorResult}
             <div style="display:flex;flex-direction:column;gap:6px" data-esp-ui-doctor-panel>

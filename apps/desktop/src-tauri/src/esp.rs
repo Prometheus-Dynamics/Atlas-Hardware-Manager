@@ -51,11 +51,11 @@ use atlas_espressif::{
     UiBenchDiffConfig, UiDoctorOptions, UiDoctorReport, UiGatesExportConfig, UiNetDiscoverConfig,
     UiNetDiscoverReport, UsbFilter, analyze_capture_diagnostics, apply_device_control,
     archive_proof_bundle, build_bench_table, build_fleet_report, build_proof_bundle,
-    capture_serial, check_fleet_health, compare_ui_doctor_paths, default_fail_patterns,
-    diff_proof_bundles, discover_ports, discover_ui_net_endpoints, evaluate_soak_gate,
-    execute_fleet_flash, export_gaia_hardware_proof, export_ui_gates, extract_proof_archive,
-    fetch_device_calibration, fetch_device_metrics, fetch_device_snapshot, flash_bin,
-    fleet_capture, init_bindings_template, list_proof_bundles, load_bindings_file,
+    capture_serial, check_fleet_health, compare_ui_doctor_paths, compare_ui_doctor_reports,
+    default_fail_patterns, diff_proof_bundles, discover_ports, discover_ui_net_endpoints,
+    evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof, export_ui_gates,
+    extract_proof_archive, fetch_device_calibration, fetch_device_metrics, fetch_device_snapshot,
+    flash_bin, fleet_capture, init_bindings_template, list_proof_bundles, load_bindings_file,
     plan_fleet_flash, poll_device_watch_tick, preflight_release_bundle, probe_board, probe_tunnel,
     put_device_calibration, record_device_sequence, recover_board, render_bench_table,
     render_fleet_doctor_table, render_fleet_report_markdown, render_proof_diff,
@@ -5029,6 +5029,8 @@ async fn ui_export_gates(core: &Core, arguments: Value) -> CallResult {
         "quad_stability_path": summary.quad_stability_path,
         "frame_budget_path": summary.frame_budget_path,
         "optics_path": summary.optics_path,
+        "clock_sync_path": summary.clock_sync_path,
+        "ota_rollout_path": summary.ota_rollout_path,
         "exported_files": summary.exported_files,
         "transport": summary.transport,
         "total": summary.total,
@@ -5038,14 +5040,22 @@ async fn ui_export_gates(core: &Core, arguments: Value) -> CallResult {
         "quad_stability": summary.quad_stability,
         "frame_budget": summary.frame_budget,
         "optics": summary.optics,
+        "clock_sync": summary.clock_sync,
+        "ota_rollout": summary.ota_rollout,
         "boards": summary.boards,
     }))
 }
 
 #[derive(Deserialize)]
 struct UiBenchDiffArgs {
-    before: PathBuf,
-    after: PathBuf,
+    #[serde(default)]
+    before: Option<PathBuf>,
+    #[serde(default)]
+    after: Option<PathBuf>,
+    #[serde(default)]
+    before_json: Option<Value>,
+    #[serde(default)]
+    after_json: Option<Value>,
     #[serde(default)]
     max_latency_regression_pct: Option<f64>,
     #[serde(default)]
@@ -5058,15 +5068,6 @@ struct UiBenchDiffArgs {
 
 async fn ui_bench_diff(arguments: Value) -> CallResult {
     let req: UiBenchDiffArgs = args("esp.ui_bench_diff", arguments)?;
-    for (label, path) in [("before", &req.before), ("after", &req.after)] {
-        if path.as_os_str().is_empty()
-            || path.components().any(|c| matches!(c, Component::ParentDir))
-        {
-            return Err(CallError(format!(
-                "esp.ui_bench_diff: invalid {label} path (empty or contains `..`)"
-            )));
-        }
-    }
     let cfg = UiBenchDiffConfig {
         max_latency_regression_pct: req
             .max_latency_regression_pct
@@ -5081,13 +5082,34 @@ async fn ui_bench_diff(arguments: Value) -> CallResult {
     };
     cfg.validate().map_err(|err| CallError(err.to_string()))?;
 
-    let before = req.before;
-    let after = req.after;
-    let report =
-        tokio::task::spawn_blocking(move || compare_ui_doctor_paths(&before, &after, &cfg))
-            .await
-            .map_err(|err| CallError(err.to_string()))?
-            .map_err(|err| CallError(err.to_string()))?;
+    let report = match (req.before_json, req.after_json, req.before, req.after) {
+        (Some(before_val), Some(after_val), None, None) => tokio::task::spawn_blocking(move || {
+            compare_ui_doctor_reports(&before_val, &after_val, &cfg)
+        })
+        .await
+        .map_err(|err| CallError(err.to_string()))?
+        .map_err(|err| CallError(err.to_string()))?,
+        (None, None, Some(before), Some(after)) => {
+            for (label, path) in [("before", &before), ("after", &after)] {
+                if path.as_os_str().is_empty()
+                    || path.components().any(|c| matches!(c, Component::ParentDir))
+                {
+                    return Err(CallError(format!(
+                        "esp.ui_bench_diff: invalid {label} path (empty or contains `..`)"
+                    )));
+                }
+            }
+            tokio::task::spawn_blocking(move || compare_ui_doctor_paths(&before, &after, &cfg))
+                .await
+                .map_err(|err| CallError(err.to_string()))?
+                .map_err(|err| CallError(err.to_string()))?
+        }
+        _ => {
+            return Err(CallError(
+                "esp.ui_bench_diff requires either (`before`, `after`) paths or (`before_json`, `after_json`) payloads".into(),
+            ));
+        }
+    };
 
     let markdown = render_ui_bench_diff_table(&report);
     Ok(json!({
