@@ -30,6 +30,7 @@ pub mod runner;
 pub mod soak;
 pub mod tunnel;
 pub mod ui_alerts;
+pub mod ui_calib_session;
 pub mod ui_diff;
 pub mod ui_net;
 pub mod ui_soak;
@@ -132,6 +133,11 @@ pub use ui_alerts::{
     DEFAULT_UI_ALERTS_TIMEOUT_MS, UI_ALERTS_FORMAT, UI_ALERTS_VERSION, UiAlertItem,
     UiAlertSeverity, UiAlertsBoardSummary, UiAlertsReport, fetch_fleet_ui_alerts, fetch_ui_alerts,
     render_ui_alerts_table,
+};
+pub use ui_calib_session::{
+    CALIB_GRID_COLS, CALIB_GRID_ROWS, CALIB_GRID_TOTAL, DEFAULT_UI_CALIB_SESSION_TIMEOUT_MS,
+    UI_CALIB_SESSION_FORMAT, UI_CALIB_SESSION_VERSION, UiCalibSessionAction, UiCalibSessionReport,
+    UiCalibSolvedSummary, fetch_or_control_calib_session, render_ui_calib_session_markdown,
 };
 pub use ui_diff::{
     DEFAULT_MAX_FPS_DROP_PCT, DEFAULT_MAX_JITTER_REGRESSION_PCT, DEFAULT_MAX_JITTER_REGRESSION_PX,
