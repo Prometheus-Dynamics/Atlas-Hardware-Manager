@@ -1178,6 +1178,7 @@ export type EspUiExportGatesResult = {
   core_balance_path: string;
   health_rollup_path: string;
   dma_contention_path: string;
+  work_scheduler_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -2125,6 +2126,95 @@ export type EspUiDmaContentionResult = {
   ok: boolean;
   verdict: string;
   report: EspUiDmaContentionReport;
+  markdown: string;
+};
+
+export type EspUiWorkSchedulerSource = "measured" | "derived";
+
+export type EspUiWorkSchedulerHealth =
+  | "balanced"
+  | "deferred"
+  | "starvation_override"
+  | "overloaded";
+
+export type EspUiWorkDistWindow = {
+  samples: number;
+  avg: number;
+  p50: number;
+  p90: number;
+  p99: number;
+  max: number;
+  lifetime_max: number;
+};
+
+export type EspUiWorkJobEntry = {
+  id: number;
+  tag: string;
+  cadence_frames: number;
+  max_defer_frames: number;
+  priority: number;
+  ewma_cost_us: number;
+  last_actual_us: number;
+  max_actual_us: number;
+  grants: number;
+  deferrals: number;
+  deadline_overrides: number;
+  max_defer_age: number;
+};
+
+export type EspUiWorkSchedulerBoardSummary = {
+  board: string;
+  url: string;
+  reachable: boolean;
+  source: EspUiWorkSchedulerSource;
+  measured: boolean;
+  passed: boolean;
+  verdict: string;
+  health: EspUiWorkSchedulerHealth;
+  job_count: number;
+  frames_planned: number;
+  windows_completed: number;
+  last_grant_mask: number;
+  last_remaining_headroom_us: number;
+  total_grants: number;
+  total_deferrals: number;
+  total_deadline_overrides: number;
+  heavy_collisions_avoided: number;
+  window_deferrals: number;
+  window_deadline_overrides: number;
+  headroom_us: EspUiWorkDistWindow;
+  defer_age_frames: EspUiWorkDistWindow;
+  worst_job_ewma_cost_us: number;
+  jobs: EspUiWorkJobEntry[];
+};
+
+export type EspUiWorkSchedulerReport = {
+  format: string;
+  version: number;
+  passed: boolean;
+  verdict: string;
+  total_boards: number;
+  passed_boards: number;
+  failed_boards: number;
+  measured_boards: number;
+  derived_boards: number;
+  worst_health: EspUiWorkSchedulerHealth;
+  total_frames_planned: number;
+  total_grants: number;
+  total_deferrals: number;
+  total_deadline_overrides: number;
+  total_heavy_collisions_avoided: number;
+  worst_deferral_p99_frames: number;
+  worst_deferral_max_frames: number;
+  worst_job_ewma_cost_us: number;
+  floor_headroom_p50_us: number;
+  boards: EspUiWorkSchedulerBoardSummary[];
+};
+
+export type EspUiWorkSchedulerResult = {
+  ok: boolean;
+  verdict: string;
+  report: EspUiWorkSchedulerReport;
   markdown: string;
 };
 

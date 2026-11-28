@@ -79,6 +79,9 @@
     type EspUiDmaBusHealth,
     type EspUiDmaContentionResult,
     type EspUiDmaContentionSource,
+    type EspUiWorkSchedulerHealth,
+    type EspUiWorkSchedulerResult,
+    type EspUiWorkSchedulerSource,
     type EspUiStageProfilerResult,
     type EspUiStageProfilerSource,
     type EspUiSoakResult,
@@ -207,6 +210,8 @@
   let uiHealthRollupResult = $state<EspUiHealthRollupResult | null>(null);
   let uiDmaContentionOpen = $state(false);
   let uiDmaContentionResult = $state<EspUiDmaContentionResult | null>(null);
+  let uiWorkSchedulerOpen = $state(false);
+  let uiWorkSchedulerResult = $state<EspUiWorkSchedulerResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -1791,6 +1796,46 @@
       feedback = {
         tone: res.ok ? (r.worst_health === "clear" ? "ok" : "warn") : "err",
         text: `DMA Bus ${dmaHealthLabel(r.worst_health)} (${r.verdict}): stall P99 ${r.worst_stall_p99_us}µs / MAX ${r.worst_stall_max_us}µs · util ${utilPct}% · underruns ${r.total_underruns} · timeouts ${r.total_timeouts}`,
+      };
+    }
+  }
+
+  function workSchedHealthChip(health: EspUiWorkSchedulerHealth): string {
+    if (health === "balanced") return "ok";
+    if (health === "deferred") return "warn";
+    return "err";
+  }
+
+  function workSchedHealthLabel(health: EspUiWorkSchedulerHealth): string {
+    if (health === "balanced") return "Balanced";
+    if (health === "deferred") return "Deferred";
+    if (health === "starvation_override") return "Override";
+    return "Overloaded";
+  }
+
+  function workSchedSourceChip(source: EspUiWorkSchedulerSource): string {
+    return source === "measured" ? "info" : "neu";
+  }
+
+  async function runUiWorkScheduler() {
+    const args: Record<string, unknown> = {
+      timeout_ms: 2000,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_work_scheduler",
+      args,
+      "Inspected live MCU anti-collision periodic work scheduler",
+    )) as EspUiWorkSchedulerResult | undefined;
+    if (res) {
+      uiWorkSchedulerResult = res;
+      uiWorkSchedulerOpen = true;
+      const r = res.report;
+      feedback = {
+        tone: res.ok ? (r.worst_health === "balanced" ? "ok" : "warn") : "err",
+        text: `Work Scheduler ${workSchedHealthLabel(r.worst_health)} (${r.verdict}): headroom P50 ≥${r.floor_headroom_p50_us}µs · defer ${r.total_deferrals} · collisions ${r.total_heavy_collisions_avoided} · overrides ${r.total_deadline_overrides}`,
       };
     }
   }
@@ -3500,8 +3545,32 @@
             <button
               class="btn sm"
               disabled={busy}
+              onclick={runUiWorkScheduler}
+              title="Inspect live MCU anti-collision periodic work scheduler (headroom AVG/P50/P90/P99/MAX, deferred/collision counters, deadline overrides)"
+              data-esp-ui-work-scheduler-btn
+            >
+              Work Scheduler
+            </button>
+            {#if uiWorkSchedulerResult}
+              {@const wsRep = uiWorkSchedulerResult.report}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiWorkSchedulerOpen = !uiWorkSchedulerOpen;
+                }}
+                aria-expanded={uiWorkSchedulerOpen}
+                data-esp-ui-work-scheduler-chip
+              >
+                <span class="chip {workSchedHealthChip(wsRep.worst_health)} mono">
+                  Sched {workSchedHealthLabel(wsRep.worst_health)} · Defer {wsRep.total_deferrals} · Col {wsRep.total_heavy_collisions_avoided}
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
+              disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, and dma-contention.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, and work-scheduler.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -3580,6 +3649,103 @@
               </span>
             {/if}
           </div>
+
+          {#if uiWorkSchedulerOpen && uiWorkSchedulerResult}
+            {@const wsRep = uiWorkSchedulerResult.report}
+            <div style="display:flex;flex-direction:column;gap:8px" data-esp-ui-work-scheduler-panel>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Work Scheduler ({wsRep.verdict} · {wsRep.passed_boards}/{wsRep.total_boards} PASS · {wsRep.measured_boards} measured / {wsRep.derived_boards} derived)
+                </span>
+                <span
+                  class="chip {workSchedHealthChip(wsRep.worst_health)} mono"
+                  data-esp-ui-work-scheduler-health-pill
+                >
+                  {workSchedHealthLabel(wsRep.worst_health)} · Headroom P50 ≥{wsRep.floor_headroom_p50_us}µs
+                </span>
+                <span class="chip info mono" data-esp-ui-work-scheduler-counts-pill>
+                  Grants {wsRep.total_grants} · Deferred {wsRep.total_deferrals} · Collisions {wsRep.total_heavy_collisions_avoided}
+                </span>
+                <span
+                  class="chip {wsRep.total_deadline_overrides > 0 ? 'err' : 'ok'} mono"
+                  data-esp-ui-work-scheduler-overrides-pill
+                >
+                  Overrides {wsRep.total_deadline_overrides} · Worst EWMA {wsRep.worst_job_ewma_cost_us}µs
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  disabled={busy}
+                  onclick={runUiWorkScheduler}
+                  data-esp-ui-work-scheduler-refresh-btn
+                >
+                  Refresh
+                </button>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiWorkSchedulerOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+
+              {#each wsRep.boards as wb (wb.board)}
+                {@const wbLabel = unifiedUiTabs.find((t) => t.key === wb.board)?.label ?? wb.board}
+                <div
+                  style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--glass-strong);border:1px solid var(--glass-border)"
+                  data-esp-ui-work-scheduler-board={wb.board}
+                >
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                    <span class="mono" style="font-weight:600">{wbLabel}</span>
+                    <span class="chip {workSchedSourceChip(wb.source)} mono" title={`Provenance: ${wb.source}`}>
+                      {wb.source}
+                    </span>
+                    <span
+                      class="chip {workSchedHealthChip(wb.health)} mono"
+                      data-esp-ui-work-scheduler-board-health={wb.board}
+                    >
+                      {workSchedHealthLabel(wb.health)}
+                    </span>
+                    <span class="chip {wb.passed ? 'ok' : 'err'} mono">
+                      {wb.verdict}
+                    </span>
+                    <span class="mono" data-esp-ui-work-scheduler-board-headroom={wb.board}>
+                      Headroom AVG {wb.headroom_us.avg} / P50 {wb.headroom_us.p50} / P90 {wb.headroom_us.p90} / P99 {wb.headroom_us.p99} / MAX {wb.headroom_us.max}µs
+                    </span>
+                    <span class="chip info mono" data-esp-ui-work-scheduler-board-counters={wb.board}>
+                      Defer {wb.total_deferrals} · Col {wb.heavy_collisions_avoided}
+                    </span>
+                    <span
+                      class="chip {wb.total_deadline_overrides > 0 ? 'err' : 'ok'} mono"
+                      data-esp-ui-work-scheduler-board-overrides={wb.board}
+                    >
+                      OV {wb.total_deadline_overrides}{#if wb.defer_age_frames.max > 0} · Age P99 {wb.defer_age_frames.p99}/MAX {wb.defer_age_frames.max}f{/if}
+                    </span>
+                  </div>
+
+                  {#if wb.jobs.length > 0}
+                    <div
+                      style="display:flex;flex-wrap:wrap;gap:4px;font-size:11px"
+                      class="mono"
+                      data-esp-ui-work-scheduler-jobs={wb.board}
+                    >
+                      {#each wb.jobs as job (`${job.id}:${job.tag}`)}
+                        <span
+                          class="chip {job.deadline_overrides > 0 ? 'err' : job.deferrals > 0 ? 'warn' : 'neu'} mono"
+                          title={`#${job.id} ${job.tag}: cadence ${job.cadence_frames}f, max_defer ${job.max_defer_frames}f, prio ${job.priority}, EWMA ${job.ewma_cost_us}µs (last ${job.last_actual_us}µs, max ${job.max_actual_us}µs), grants ${job.grants}, deferrals ${job.deferrals}, overrides ${job.deadline_overrides}`}
+                          data-esp-ui-work-scheduler-job={`${wb.board}:${job.tag}`}
+                        >
+                          {job.tag}: {job.ewma_cost_us}µs · G {job.grants}{#if job.deferrals > 0} · D {job.deferrals}{/if}{#if job.deadline_overrides > 0} · OV {job.deadline_overrides}{/if}
+                        </span>
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {/if}
 
           {#if uiDmaContentionOpen && uiDmaContentionResult}
             {@const dmaRep = uiDmaContentionResult.report}
