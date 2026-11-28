@@ -26,17 +26,19 @@ use atlas_espressif::{
     BenchTableFormat, BoardInfo, CameraCalibrationPayload, CameraSettingsPatch, CaptureConfig,
     CaptureOpener, CaptureRecord, DEFAULT_BAUD, DEFAULT_BENCH_INTERVAL_MS, DEFAULT_BENCH_SAMPLES,
     DEFAULT_BENCH_TIMEOUT_MS, DEFAULT_HTTP_DISCOVER_TIMEOUT, DEFAULT_PING_INTERVAL,
-    DEFAULT_PROBE_TIMEOUT, DEFAULT_SNAPSHOT_TIMEOUT_MS, DEFAULT_UI_SMOKE_TIMEOUT_MS,
-    DEFAULT_UI_WATCH_TIMEOUT_MS, DEVICE_BENCH_FORMAT, DEVICE_BENCH_VERSION, DEVICE_SNAPSHOT_FORMAT,
-    DEVICE_SNAPSHOT_VERSION, DEVICE_UI_SMOKE_FORMAT, DEVICE_UI_SMOKE_VERSION,
-    DEVICE_UI_WATCH_FORMAT, DEVICE_UI_WATCH_VERSION, DefaultCaptureOpener, DeviceBenchConfig,
-    DeviceBenchSummary, DeviceCalibrationRead, DeviceCalibrationResult, DeviceControlResult,
-    DeviceMetricsSnapshot, DeviceUiSmokeResult, DeviceWatchTick, DiagnosticsConfig,
-    DiagnosticsReport, DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions, FlashOutcome,
-    FleetCaptureSummary, FleetFlashReport, FleetMatchStatus, FleetPlan, FleetReportBoard,
-    PROOF_LIST_FORMAT, PROOF_LIST_VERSION, PROOF_REPORT_HTML_FILE, PipelinePatch, PortSelector,
-    PortSource, ProofArchiveConfig, ProofBundleConfig, ProofBundleListReport, ProofBundleSummary,
-    ProofDiffConfig, ProofDiffFormat, RecoverOutcome, ResetAfter, ResetBefore, SerialFault,
+    DEFAULT_PROBE_TIMEOUT, DEFAULT_RECORD_FRAMES, DEFAULT_RECORD_INTERVAL_MS,
+    DEFAULT_RECORD_TIMEOUT_MS, DEFAULT_SNAPSHOT_TIMEOUT_MS, DEFAULT_UI_SMOKE_TIMEOUT_MS,
+    DEFAULT_UI_WATCH_TIMEOUT_MS, DEVICE_BENCH_FORMAT, DEVICE_BENCH_VERSION, DEVICE_RECORD_FORMAT,
+    DEVICE_RECORD_VERSION, DEVICE_SNAPSHOT_FORMAT, DEVICE_SNAPSHOT_VERSION, DEVICE_UI_SMOKE_FORMAT,
+    DEVICE_UI_SMOKE_VERSION, DEVICE_UI_WATCH_FORMAT, DEVICE_UI_WATCH_VERSION, DefaultCaptureOpener,
+    DeviceBenchConfig, DeviceBenchSummary, DeviceCalibrationRead, DeviceCalibrationResult,
+    DeviceControlResult, DeviceMetricsSnapshot, DeviceUiSmokeResult, DeviceWatchTick,
+    DiagnosticsConfig, DiagnosticsReport, DiagnosticsSeverity, EspError, EspflashRunner,
+    FlashOptions, FlashOutcome, FleetCaptureSummary, FleetFlashReport, FleetMatchStatus, FleetPlan,
+    FleetReportBoard, PROOF_LIST_FORMAT, PROOF_LIST_VERSION, PROOF_REPORT_HTML_FILE, PipelinePatch,
+    PortSelector, PortSource, ProofArchiveConfig, ProofBundleConfig, ProofBundleListReport,
+    ProofBundleSummary, ProofDiffConfig, ProofDiffFormat, RecordCaptureConfig,
+    RecordedSequenceSummary, RecoverOutcome, ResetAfter, ResetBefore, SerialFault,
     SerialImageBinding, SerialPortInfo, SoakGateConfig, SoakGateReport, SoakTelemetrySummary,
     SubprocessRunner, SysfsPortSource, SystemNetInterfaceSource, TunnelConfig, TunnelHandle,
     TunnelStatus, TunnelTransport, UiNetDiscoverConfig, UiNetDiscoverReport, UsbFilter,
@@ -47,11 +49,12 @@ use atlas_espressif::{
     fetch_device_calibration, fetch_device_metrics, fetch_device_snapshot, flash_bin,
     fleet_capture, init_bindings_template, list_proof_bundles, load_bindings_file,
     plan_fleet_flash, poll_device_watch_tick, probe_board, probe_tunnel, put_device_calibration,
-    recover_board, render_bench_table, render_fleet_report_markdown, render_proof_diff,
-    run_device_ui_smoke, sample_device_bench, select_port, slug_for_device_url, start_tunnel,
-    summarize_serial_faults, summarize_telemetry_lines, validate_direct_device_http_url,
-    validate_unix_socket_path, verify_manifest, verify_proof_archive, verify_proof_bundle,
-    write_device_snapshot_bundle, write_proof_bundle_report,
+    record_device_sequence, recover_board, render_bench_table, render_fleet_report_markdown,
+    render_proof_diff, run_device_ui_smoke, sample_device_bench, select_port, slug_for_device_url,
+    start_tunnel, summarize_serial_faults, summarize_telemetry_lines,
+    validate_direct_device_http_url, validate_unix_socket_path, verify_manifest,
+    verify_proof_archive, verify_proof_bundle, write_device_snapshot_bundle,
+    write_proof_bundle_report, write_recorded_sequence_bundle,
 };
 use atlas_jobs::{DeviceClaim, Event, JobKind, JobRecord, JobStatus};
 use atlas_types::DeviceKey;
@@ -1265,6 +1268,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "esp.ui_fleet_capture_snapshot" => ui_fleet_capture_snapshot(core, arguments).await,
         "esp.ui_fleet_smoke" => ui_fleet_smoke(core, arguments).await,
         "esp.ui_fleet_watch_tick" => ui_fleet_watch_tick(core, arguments).await,
+        "esp.ui_fleet_record" => ui_fleet_record(core, arguments).await,
         _ => Err(CallError(format!("no call named `{name}` in this build"))),
     }
 }
@@ -4449,6 +4453,159 @@ async fn ui_fleet_calibration_read(core: &Core, arguments: Value) -> CallResult 
         "ok": failed == 0,
         "total": total,
         "succeeded": succeeded,
+        "failed": failed,
+        "results": results,
+    }))
+}
+
+#[derive(Deserialize)]
+struct UiFleetRecordArgs {
+    #[serde(default)]
+    target_keys: Vec<String>,
+    #[serde(default)]
+    frames: Option<usize>,
+    #[serde(default)]
+    interval_ms: Option<u64>,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+    #[serde(default)]
+    max_skew_pct: Option<f64>,
+    #[serde(default)]
+    max_jitter_px: Option<f64>,
+    #[serde(default)]
+    max_pose_flips: Option<usize>,
+    #[serde(default)]
+    out_dir: Option<PathBuf>,
+}
+
+async fn ui_fleet_record(core: &Core, arguments: Value) -> CallResult {
+    let req: UiFleetRecordArgs = args("esp.ui_fleet_record", arguments)?;
+    let config = RecordCaptureConfig {
+        frames: req.frames.unwrap_or(DEFAULT_RECORD_FRAMES),
+        interval_ms: req.interval_ms.unwrap_or(DEFAULT_RECORD_INTERVAL_MS),
+        timeout_ms: req.timeout_ms.unwrap_or(DEFAULT_RECORD_TIMEOUT_MS),
+        max_skew_pct: req.max_skew_pct,
+        max_jitter_px: req.max_jitter_px,
+        max_pose_flips: req.max_pose_flips,
+    };
+    config
+        .validate()
+        .map_err(|err| CallError(err.to_string()))?;
+    if let Some(dir) = &req.out_dir {
+        validate_safe_capture_out_dir(dir)?;
+    }
+
+    let shared = Arc::clone(&core.esp().shared);
+    let available: BTreeMap<String, String> = {
+        let state = lock(&shared.state);
+        let mut map = BTreeMap::new();
+        for (id, handle) in &state.tunnels {
+            let st = handle.status();
+            if st.running {
+                map.insert(format!("tunnel:{id}"), st.url);
+            }
+        }
+        for (id, target) in &state.ui_targets {
+            map.insert(format!("direct:{id}"), target.url.clone());
+        }
+        map
+    };
+
+    let selected: Vec<(String, String)> = if req.target_keys.is_empty() {
+        available.into_iter().collect()
+    } else {
+        let mut out = Vec::with_capacity(req.target_keys.len());
+        let mut seen = BTreeSet::new();
+        for key in &req.target_keys {
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            let url = available.get(key).cloned().ok_or_else(|| {
+                CallError(format!("unknown or inactive Device UI target key {key:?}"))
+            })?;
+            out.push((key.clone(), url));
+        }
+        out
+    };
+
+    if selected.is_empty() {
+        return Err(CallError(
+            "no active HMCU tunnels or direct IP targets attached for quad stability audit".into(),
+        ));
+    }
+
+    let cfg_bg = config.clone();
+    let out_dir_bg = req.out_dir.clone();
+    let multi = selected.len() > 1;
+    let results: BTreeMap<String, RecordedSequenceSummary> =
+        tokio::task::spawn_blocking(move || {
+            let mut handles = Vec::with_capacity(selected.len());
+            for (key, url) in selected {
+                let cfg = cfg_bg.clone();
+                let out_dir_opt = out_dir_bg.clone();
+                handles.push(std::thread::spawn(move || {
+                    let res = record_device_sequence(&url, &cfg).and_then(|bundle| {
+                        if let Some(root) = &out_dir_opt {
+                            let dest = if multi {
+                                root.join(slug_for_device_url(&key))
+                            } else {
+                                root.clone()
+                            };
+                            write_recorded_sequence_bundle(&dest, &bundle)?;
+                        }
+                        Ok(bundle.summary)
+                    });
+                    (key, url, cfg, res)
+                }));
+            }
+            let mut map = BTreeMap::new();
+            for h in handles {
+                if let Ok((key, url, cfg, res)) = h.join() {
+                    match res {
+                        Ok(summary) => {
+                            map.insert(key, summary);
+                        }
+                        Err(err) => {
+                            map.insert(
+                                key,
+                                RecordedSequenceSummary {
+                                    format: DEVICE_RECORD_FORMAT.into(),
+                                    version: DEVICE_RECORD_VERSION,
+                                    url,
+                                    frames_requested: cfg.frames,
+                                    frames_ok: 0,
+                                    unique_tag_ids: Vec::new(),
+                                    total_detections: 0,
+                                    corner_jitter_px: None,
+                                    opp_side_skew_pct: None,
+                                    pose_flip_count: 0,
+                                    pose_pairs_checked: 0,
+                                    jpeg_bytes: None,
+                                    passed: false,
+                                    failures: vec![err.to_string()],
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+            map
+        })
+        .await
+        .map_err(|err| CallError(err.to_string()))?;
+
+    let total = results.len();
+    let passed = results.values().filter(|r| r.passed).count();
+    let failed = total - passed;
+
+    Ok(json!({
+        "ok": failed == 0,
+        "format": DEVICE_RECORD_FORMAT,
+        "version": DEVICE_RECORD_VERSION,
+        "config": config,
+        "out_dir": req.out_dir,
+        "total": total,
+        "passed": passed,
         "failed": failed,
         "results": results,
     }))

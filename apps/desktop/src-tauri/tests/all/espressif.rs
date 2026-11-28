@@ -3763,3 +3763,153 @@ async fn esp_ui_fleet_calibration_read_returns_intrinsics_and_hfov() {
     let raw = serde_json::to_string(&res).unwrap();
     assert!(!raw.contains("\"min") && !raw.contains("det_min_us"));
 }
+
+#[tokio::test]
+async fn esp_ui_fleet_record_audits_quad_jitter_skew_and_pose_flips_concurrently() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    // 1. Fail-closed on invalid frames=0 or empty fleet.
+    assert!(
+        call(&core, "esp.ui_fleet_record", json!({ "frames": 0 }))
+            .await
+            .is_err()
+    );
+    assert!(
+        call(&core, "esp.ui_fleet_record", json!({ "frames": 3 }))
+            .await
+            .is_err()
+    );
+
+    let stable_frame = r#"[{"port":"detections","value":{"detections":[{"id":4,"corners":[{"x":100.0,"y":100.0},{"x":200.0,"y":100.0},{"x":200.0,"y":200.0},{"x":100.0,"y":200.0}]}]}},{"port":"poses","value":{"poses":[{"id":4,"translation":{"x":0.0,"y":0.0,"z":1.0},"rotation":{"w":1.0,"x":0.0,"y":0.0,"z":0.0}}]}}]"#;
+    let drifted_frame = r#"[{"port":"detections","value":{"detections":[{"id":4,"corners":[{"x":100.0,"y":100.0},{"x":200.0,"y":100.0},{"x":225.0,"y":200.0},{"x":75.0,"y":200.0}]}]}},{"port":"poses","value":{"poses":[{"id":4,"translation":{"x":0.0,"y":0.0,"z":1.0},"rotation":{"w":0.6,"x":0.8,"y":0.0,"z":0.0}}]}}]"#;
+    let sample_jpeg: Vec<u8> = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x02, 0x33, 0x44, 0xFF, 0xD9];
+
+    let spawn_board = |alternate_drift: bool,
+                       rounds: usize,
+                       frames_per_round: usize,
+                       jpeg: Vec<u8>| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let mut out_idx = 0usize;
+            for _ in 0..(rounds * (2 + frames_per_round)) {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 1024];
+                let n = conn.read(&mut buf).unwrap_or(0);
+                let text = String::from_utf8_lossy(&buf[..n]);
+                if text.starts_with("GET /v1/cameras/cam0/preview ") {
+                    let mut wire = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        jpeg.len()
+                    )
+                    .into_bytes();
+                    wire.extend_from_slice(&jpeg);
+                    let _ = conn.write_all(&wire);
+                    continue;
+                }
+                let body = if text.starts_with("GET /v1/cameras ") {
+                    r#"[{"id":"cam0"}]"#
+                } else {
+                    let use_drift = alternate_drift && (out_idx % 2 == 1);
+                    out_idx += 1;
+                    if use_drift {
+                        drifted_frame
+                    } else {
+                        stable_frame
+                    }
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = conn.write_all(resp.as_bytes());
+            }
+        });
+        (addr, handle)
+    };
+
+    let (addr_a, srv_a) = spawn_board(false, 2, 3, sample_jpeg.clone());
+    let (addr_b, srv_b) = spawn_board(true, 1, 3, sample_jpeg);
+
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "b1", "url": format!("http://{addr_a}/"), "label": "Board 1" }),
+    )
+    .await
+    .unwrap();
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "b2", "url": format!("http://{addr_b}/"), "label": "Board 2" }),
+    )
+    .await
+    .unwrap();
+
+    // 2. Fleet audit catches Board B drift & flip while Board A passes.
+    let res = call(
+        &core,
+        "esp.ui_fleet_record",
+        json!({
+            "frames": 3,
+            "interval_ms": 0,
+            "timeout_ms": 1000,
+            "max_skew_pct": 15.0,
+            "max_jitter_px": 8.0,
+            "max_pose_flips": 0,
+        }),
+    )
+    .await
+    .unwrap();
+    srv_b.join().unwrap();
+
+    assert_eq!(res["ok"], false);
+    assert_eq!(res["total"], 2);
+    assert_eq!(res["passed"], 1);
+    assert_eq!(res["failed"], 1);
+    assert_eq!(res["results"]["direct:b1"]["passed"], true);
+    assert_eq!(res["results"]["direct:b2"]["passed"], false);
+    assert!(
+        res["results"]["direct:b2"]["pose_flip_count"]
+            .as_u64()
+            .unwrap()
+            >= 1
+    );
+
+    let raw = serde_json::to_string(&res).unwrap();
+    assert!(!raw.contains("\"min") && !raw.contains("det_min_us"));
+
+    // 3. Single-target audit on stable Board A passes and exports bundle files.
+    let out_dir = dir.path().join("audit-b1");
+    let one = call(
+        &core,
+        "esp.ui_fleet_record",
+        json!({
+            "target_keys": ["direct:b1"],
+            "frames": 3,
+            "interval_ms": 0,
+            "timeout_ms": 1000,
+            "max_skew_pct": 15.0,
+            "max_jitter_px": 8.0,
+            "max_pose_flips": 0,
+            "out_dir": out_dir,
+        }),
+    )
+    .await
+    .unwrap();
+    srv_a.join().unwrap();
+
+    assert_eq!(one["ok"], true);
+    assert_eq!(one["passed"], 1);
+    assert!(out_dir.join("summary.json").is_file());
+    assert!(out_dir.join("frame0.jpg").is_file());
+}
