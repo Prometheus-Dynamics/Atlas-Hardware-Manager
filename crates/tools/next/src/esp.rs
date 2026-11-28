@@ -1950,9 +1950,19 @@ fn run_ui_discover<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspErro
         let svc = ep.service.as_deref().unwrap_or("-");
         let ver = ep.version.as_deref().unwrap_or("-");
         let rt = ep.runtime.as_deref().unwrap_or("-");
+        let fault_suffix = match (&ep.fault, &ep.health_status) {
+            (Some(code), _) => match &ep.fault_detail {
+                Some(detail) => format!("\tFAULT={code} ({detail})"),
+                None => format!("\tFAULT={code}"),
+            },
+            (None, Some(st)) if st.eq_ignore_ascii_case("degraded") => {
+                "\tFAULT=degraded".to_owned()
+            }
+            _ => String::new(),
+        };
         let _ = writeln!(
             out,
-            "  [{kind}]\t{}\t{}\t{}\t{}\t{:.1}ms\t({})",
+            "  [{kind}]\t{}\t{}\t{}\t{}\t{:.1}ms\t({}){fault_suffix}",
             ep.url, svc, ver, rt, ep.rtt_ms, ep.source
         );
     }
@@ -1969,9 +1979,11 @@ fn run_ui_metrics<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError
         None => DEFAULT_HTTP_DISCOVER_TIMEOUT,
     };
     let snap = fetch_device_metrics(url, timeout)?;
+    let faulted = snap.is_faulted();
     if args.json {
         let doc = json!({
             "ok": snap.ok,
+            "faulted": faulted,
             "action": "ui-metrics",
             "metrics": snap,
         });
@@ -1991,9 +2003,22 @@ fn run_ui_metrics<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError
     }
     let fmt_us =
         |v: Option<u64>| v.map_or_else(|| "-".into(), |u| format!("{:.2}ms", u as f64 / 1000.0));
+    let fault_banner = if faulted {
+        let code = snap
+            .fault
+            .as_deref()
+            .or(snap.health_status.as_deref())
+            .unwrap_or("degraded");
+        match &snap.fault_detail {
+            Some(detail) => format!("  FAULT={code} ({detail})"),
+            None => format!("  FAULT={code}"),
+        }
+    } else {
+        String::new()
+    };
     let _ = writeln!(
         out,
-        "ui-metrics: {} ({})  FPS={}  AVG={}  P50={}  P90={}  P99={}  MAX={}  tags={}  CPU={}  temp={}",
+        "ui-metrics: {} ({})  FPS={}  AVG={}  P50={}  P90={}  P99={}  MAX={}  tags={}  CPU={}  temp={}{fault_banner}",
         snap.url,
         snap.runtime.as_deref().unwrap_or("-"),
         snap.fps.map_or_else(|| "-".into(), |v| format!("{v:.1}")),

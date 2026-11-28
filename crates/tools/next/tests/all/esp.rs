@@ -2775,4 +2775,89 @@ async fn esp_ui_metrics_fetches_loopback_metrics_omits_min_and_refuses_public() 
     assert_eq!(doc["metrics"]["temp_c"], 57.5);
     assert_eq!(doc["metrics"]["runtime"], "no_std");
     assert_eq!(doc["metrics"]["is_mcu_runtime"], true);
+    assert_eq!(doc["faulted"], false);
+
+    // 3. Degraded / faulted `/v1/health` surfaces `fault` and `fault_detail` fail-loudly in both
+    //    `esp ui-discover` and `esp ui-metrics`.
+    let fault_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let fault_addr = fault_listener.local_addr().unwrap();
+    let fault_server = std::thread::spawn(move || {
+        for _ in 0..4 {
+            let (mut conn, _) = fault_listener.accept().unwrap();
+            let mut req = [0u8; 512];
+            let n = conn.read(&mut req).unwrap_or(0);
+            let head = String::from_utf8_lossy(&req[..n]);
+            let body = if head.starts_with("GET /v1/metrics ") {
+                r#"{"cpu":0.20,"temperature_c":51.0,"vision":{"fps":0.0,"det_avg_us":0,"det_p50_us":0,"det_p90_us":0,"det_p99_us":0,"det_max_us":0}}"#
+            } else if head.starts_with("GET /v1/outputs ") {
+                r#"[{"pipeline":"p0","port":"detections","value":{"detections":[]}}]"#
+            } else {
+                r#"{"service":"helios-api","status":"degraded","version":"0.2.0","runtime":"no_std","fault":"csi_timeout","fault_detail":"csi=250ms isp_int=0x10000006"}"#
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = conn.write_all(resp.as_bytes());
+        }
+    });
+
+    let mut disc_fault_out = Vec::new();
+    assert_eq!(
+        execute(
+            &[
+                "esp".into(),
+                "ui-discover".into(),
+                "--no-host-scan".into(),
+                "--ip".into(),
+                format!("http://{fault_addr}/"),
+                "--timeout-ms".into(),
+                "400".into(),
+                "--json".into(),
+            ],
+            &env,
+            &mut disc_fault_out,
+        )
+        .await,
+        0
+    );
+    let df_doc: Value = serde_json::from_slice(&disc_fault_out).unwrap();
+    assert_eq!(
+        df_doc["report"]["endpoints"][0]["health_status"],
+        "degraded"
+    );
+    assert_eq!(df_doc["report"]["endpoints"][0]["fault"], "csi_timeout");
+    assert_eq!(
+        df_doc["report"]["endpoints"][0]["fault_detail"],
+        "csi=250ms isp_int=0x10000006"
+    );
+
+    let mut met_fault_out = Vec::new();
+    assert_eq!(
+        execute(
+            &[
+                "esp".into(),
+                "ui-metrics".into(),
+                "--url".into(),
+                format!("http://{fault_addr}/"),
+                "--timeout-ms".into(),
+                "400".into(),
+                "--json".into(),
+            ],
+            &env,
+            &mut met_fault_out,
+        )
+        .await,
+        0
+    );
+    fault_server.join().unwrap();
+    let mf_doc: Value = serde_json::from_slice(&met_fault_out).unwrap();
+    assert_eq!(mf_doc["faulted"], true);
+    assert_eq!(mf_doc["metrics"]["health_status"], "degraded");
+    assert_eq!(mf_doc["metrics"]["fault"], "csi_timeout");
+    assert_eq!(
+        mf_doc["metrics"]["fault_detail"],
+        "csi=250ms isp_int=0x10000006"
+    );
 }
