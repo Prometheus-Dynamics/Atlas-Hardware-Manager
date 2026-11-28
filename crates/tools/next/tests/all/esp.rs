@@ -4913,14 +4913,14 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     assert_eq!(optics_doc["targets"][0]["ae_state"], "auto");
     assert_eq!(optics_doc["targets"][0]["anti_flicker_hz"], 60);
 
-    // Also verify all 22 Gaia gate files (Gaia-schema-valid defaults, strictly zero min)
+    // Also verify all 23 Gaia gate files (Gaia-schema-valid defaults, strictly zero min)
     // and full-loop latency telemetry propagation.
     assert_eq!(doc["export"]["boards"][0]["telemetry"]["loop_p50_ms"], 11.3);
     assert_eq!(doc["export"]["boards"][0]["telemetry"]["loop_p99_ms"], 16.9);
     assert_eq!(doc["export"]["boards"][0]["telemetry"]["loop_max_ms"], 18.1);
     assert_eq!(
         doc["export"]["exported_files"].as_array().unwrap().len(),
-        22
+        23
     );
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
     let ota_txt = std::fs::read_to_string(out_dir.join("ota-rollout.json")).unwrap();
@@ -4941,6 +4941,7 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     let health_rollup_txt = std::fs::read_to_string(out_dir.join("health-rollup.json")).unwrap();
     let dma_contention_txt = std::fs::read_to_string(out_dir.join("dma-contention.json")).unwrap();
     let work_scheduler_txt = std::fs::read_to_string(out_dir.join("work-scheduler.json")).unwrap();
+    let fleet_beacons_txt = std::fs::read_to_string(out_dir.join("fleet-beacons.json")).unwrap();
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
     assert!(!ota_txt.contains("\"min") && !ota_txt.contains("_min"));
     assert!(!wdt_txt.contains("\"min") && !wdt_txt.contains("_min"));
@@ -4959,6 +4960,7 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     assert!(!health_rollup_txt.contains("\"min") && !health_rollup_txt.contains("_min"));
     assert!(!dma_contention_txt.contains("\"min") && !dma_contention_txt.contains("_min"));
     assert!(!work_scheduler_txt.contains("\"min") && !work_scheduler_txt.contains("_min"));
+    assert!(!fleet_beacons_txt.contains("\"min") && !fleet_beacons_txt.contains("_min"));
     let clock_doc: Value = serde_json::from_str(&clock_txt).unwrap();
     assert_eq!(clock_doc["targets"][0]["lock_state"], "locked");
     assert_eq!(clock_doc["targets"][0]["residual_us"]["max_us"], 0);
@@ -5260,6 +5262,33 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     let max = hr["max"].as_u64().unwrap();
     let lmax = hr["lifetime_max"].as_u64().unwrap();
     assert!(avg <= max && p50 <= p90 && p90 <= p99 && p99 <= max && max <= lmax);
+
+    let fb_doc: Value = serde_json::from_str(&fleet_beacons_txt).unwrap();
+    let fb0 = &fb_doc["targets"][0];
+    assert!(fb0["online_nodes"].as_u64().unwrap() >= 1);
+    assert_eq!(fb0["critical_nodes"], 0);
+    assert!(fb0["fleet_health_score_permille"].as_u64().unwrap() <= 1000);
+    assert!(matches!(
+        fb0["worst_overall"].as_str(),
+        Some("ok" | "warn" | "degraded")
+    ));
+    let fb_nodes = fb0["nodes"].as_array().unwrap();
+    assert!(!fb_nodes.is_empty());
+    let fb_lm = &fb0["loop_max_us"];
+    assert_eq!(
+        fb_lm["samples"].as_u64().unwrap(),
+        fb0["online_nodes"].as_u64().unwrap()
+    );
+    assert_eq!(
+        fb_lm["max"].as_u64().unwrap(),
+        fb0["worst_loop_max_us"].as_u64().unwrap()
+    );
+    let fb_avg = fb_lm["avg"].as_u64().unwrap();
+    let fb_p50 = fb_lm["p50"].as_u64().unwrap();
+    let fb_p90 = fb_lm["p90"].as_u64().unwrap();
+    let fb_p99 = fb_lm["p99"].as_u64().unwrap();
+    let fb_max = fb_lm["max"].as_u64().unwrap();
+    assert!(fb_avg <= fb_max && fb_p50 <= fb_p90 && fb_p90 <= fb_p99 && fb_p99 <= fb_max);
 }
 
 #[tokio::test]
@@ -7450,4 +7479,160 @@ async fn esp_ui_work_scheduler_inspects_measured_derived_logs_override_and_rejec
     assert_eq!(o_doc["verdict"], "FAIL");
     assert_eq!(o_doc["report"]["worst_health"], "starvation_override");
     assert_eq!(o_doc["report"]["total_deadline_overrides"], 2);
+}
+
+#[tokio::test]
+async fn esp_ui_fleet_beacons_inspects_measured_derived_na_temp_critical_and_rejects_public() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let env = Env::new(None);
+
+    // 1. Public IP rejected fail-closed.
+    let mut err_out = Vec::new();
+    let rc_err = execute(
+        &[
+            "esp".into(),
+            "ui-fleet-beacons".into(),
+            "--url".into(),
+            "http://8.8.8.8/".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut err_out,
+    )
+    .await;
+    assert_ne!(rc_err, 0);
+
+    let spawn_mock = |mode: &'static str| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let srv = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut conn, _)) => {
+                        let _ = conn.set_read_timeout(Some(Duration::from_millis(500)));
+                        let mut buf = [0u8; 4096];
+                        let n = conn.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let path = req
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .split_whitespace()
+                            .nth(1)
+                            .unwrap_or("/");
+                        let (status, body) = match (mode, path) {
+                            ("measured_ok", "/v1/fleet/beacons") => (
+                                "200 OK",
+                                r#"{"online_nodes":2,"stale_nodes":0,"ok_nodes":1,"warn_nodes":1,"degraded_nodes":0,"critical_nodes":0,"worst_overall":"warn","worst_node_hash":287454020,"worst_node_hash_hex":"0x11223344","worst_loop_max_us":18500,"worst_det_max_us":9400,"fleet_health_score_permille":930,"total_beacons_ingested":120,"total_seq_gaps":0,"total_out_of_order":0,"loop_max_us":{"samples":2,"avg":16500,"p50":14500,"p90":18500,"p99":18500,"max":18500},"temp_c_x10":{"samples":2,"avg":500,"p50":480,"p90":520,"p99":520,"max":520},"nodes":[{"node_id_hash":287454020,"node_id_hash_hex":"0x11223344","stale":false,"age_ms":120,"beacons_received":60,"seq_gaps":0,"out_of_order":0,"last_seq":60,"overall":"warn","health_score_permille":860,"active_subsystem_mask":15,"active_subsystem_mask_hex":"0x000f","active_subsystem_count":4,"fps_x10":300,"det_p50_us":8000,"det_max_us":9400,"loop_p50_us":14000,"loop_p99_us":17200,"loop_max_us":18500,"temp_c_x10":520,"sram_util_permille":440,"power_mw":2400,"alert_mask":1,"fault_count":0,"uptime_s":900},{"node_id_hash":287454021,"node_id_hash_hex":"0x11223345","stale":false,"age_ms":110,"beacons_received":60,"seq_gaps":0,"out_of_order":0,"last_seq":60,"overall":"ok","health_score_permille":1000,"active_subsystem_mask":15,"active_subsystem_mask_hex":"0x000f","active_subsystem_count":4,"fps_x10":300,"det_p50_us":7500,"det_max_us":8900,"loop_p50_us":13000,"loop_p99_us":14100,"loop_max_us":14500,"temp_c_x10":480,"sram_util_permille":380,"power_mw":2100,"alert_mask":0,"fault_count":0,"uptime_s":905}]}"#,
+                            ),
+                            ("derived_na_temp", "/v1/metrics") => (
+                                "200 OK",
+                                r#"{"vision":{"fps":25.0,"frames_total":80,"det_p50_us":11000,"det_max_us":14200,"loop_p50_us":16000,"loop_p99_us":19500,"loop_max_us":22000},"uptime_s":120}"#,
+                            ),
+                            ("derived_na_temp", "/v1/health") => (
+                                "200 OK",
+                                r#"{"service":"helios-api","status":"ok","mac":"aa:bb:cc:dd:ee:01"}"#,
+                            ),
+                            ("measured_critical", "/v1/fleet/beacons") => (
+                                "200 OK",
+                                r#"{"online_nodes":1,"stale_nodes":0,"ok_nodes":0,"warn_nodes":0,"degraded_nodes":0,"critical_nodes":1,"worst_overall":"critical","worst_node_hash":305419896,"worst_node_hash_hex":"0x12345678","worst_loop_max_us":72000,"worst_det_max_us":45000,"fleet_health_score_permille":250,"total_beacons_ingested":10,"total_seq_gaps":4,"total_out_of_order":1,"loop_max_us":{"samples":1,"avg":72000,"p50":72000,"p90":72000,"p99":72000,"max":72000},"temp_c_x10":{"samples":1,"avg":920,"p50":920,"p90":920,"p99":920,"max":920},"nodes":[{"node_id_hash":305419896,"node_id_hash_hex":"0x12345678","stale":false,"age_ms":50,"beacons_received":10,"seq_gaps":4,"out_of_order":1,"last_seq":14,"overall":"critical","health_score_permille":250,"active_subsystem_mask":15,"active_subsystem_mask_hex":"0x000f","active_subsystem_count":4,"fps_x10":120,"det_p50_us":30000,"det_max_us":45000,"loop_p50_us":52000,"loop_p99_us":68000,"loop_max_us":72000,"temp_c_x10":920,"sram_util_permille":940,"power_mw":4800,"alert_mask":15,"fault_count":3,"uptime_s":45}]}"#,
+                            ),
+                            _ => ("404 Not Found", r#"{"error":"not found"}"#),
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = conn.write_all(resp.as_bytes());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, stop, srv)
+    };
+
+    // 2. Measured fleet + derived board with N/A temp (-32768) -> exit 0, strictly zero min.
+    let (m_addr, m_stop, m_srv) = spawn_mock("measured_ok");
+    let (d_addr, d_stop, d_srv) = spawn_mock("derived_na_temp");
+    let mut ok_out = Vec::new();
+    let rc_ok = execute(
+        &[
+            "esp".into(),
+            "ui-fleet-beacons".into(),
+            "--url".into(),
+            format!("http://{m_addr}/"),
+            "--url".into(),
+            format!("http://{d_addr}/"),
+            "--markdown".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut ok_out,
+    )
+    .await;
+    m_stop.store(true, Ordering::Relaxed);
+    d_stop.store(true, Ordering::Relaxed);
+    m_srv.join().unwrap();
+    d_srv.join().unwrap();
+
+    assert_eq!(rc_ok, 0, "{}", String::from_utf8_lossy(&ok_out));
+    let ok_raw = String::from_utf8(ok_out).unwrap();
+    assert!(!ok_raw.contains("\"min") && !ok_raw.contains("_min"));
+    let ok_doc: Value = serde_json::from_str(&ok_raw).unwrap();
+    assert_eq!(ok_doc["ok"], true);
+    assert_eq!(ok_doc["action"], "ui-fleet-beacons");
+    assert_eq!(ok_doc["verdict"], "PASS");
+    assert_eq!(ok_doc["report"]["measured_boards"], 1);
+    assert_eq!(ok_doc["report"]["derived_boards"], 1);
+    assert_eq!(ok_doc["report"]["total_online_nodes"], 3);
+    assert_eq!(ok_doc["report"]["total_critical_nodes"], 0);
+    assert_eq!(ok_doc["report"]["boards"][0]["source"], "measured");
+    assert_eq!(ok_doc["report"]["boards"][0]["online_nodes"], 2);
+    assert_eq!(ok_doc["report"]["boards"][1]["source"], "derived");
+    assert_eq!(ok_doc["report"]["boards"][1]["temp_c_x10"]["samples"], 0);
+    assert_eq!(ok_doc["report"]["boards"][1]["temp_c_x10"]["max"], -32768);
+    assert!(
+        ok_doc["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("Fleet Health Beacons")
+    );
+
+    // 3. Critical node board -> exit 1 (`FAIL`).
+    let (c_addr, c_stop, c_srv) = spawn_mock("measured_critical");
+    let mut c_out = Vec::new();
+    let rc_c = execute(
+        &[
+            "esp".into(),
+            "ui-fleet-beacons".into(),
+            "--url".into(),
+            format!("http://{c_addr}/"),
+            "--json".into(),
+        ],
+        &env,
+        &mut c_out,
+    )
+    .await;
+    c_stop.store(true, Ordering::Relaxed);
+    c_srv.join().unwrap();
+    assert_eq!(rc_c, 1, "{}", String::from_utf8_lossy(&c_out));
+    let c_raw = String::from_utf8(c_out).unwrap();
+    assert!(!c_raw.contains("\"min") && !c_raw.contains("_min"));
+    let c_doc: Value = serde_json::from_str(&c_raw).unwrap();
+    assert_eq!(c_doc["ok"], false);
+    assert_eq!(c_doc["verdict"], "FAIL");
+    assert_eq!(c_doc["report"]["worst_overall"], "critical");
+    assert_eq!(c_doc["report"]["total_critical_nodes"], 1);
 }
