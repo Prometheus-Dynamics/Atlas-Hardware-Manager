@@ -1153,6 +1153,7 @@ export type EspUiExportGatesResult = {
   optics_path: string;
   clock_sync_path: string;
   ota_rollout_path: string;
+  watchdog_path: string;
   exported_files: string[];
   transport: string;
   total: number;

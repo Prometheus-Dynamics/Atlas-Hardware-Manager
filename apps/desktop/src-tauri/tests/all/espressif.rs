@@ -4506,15 +4506,17 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert_eq!(quad_doc["targets"][0]["frames_ok"], 3);
     assert_eq!(quad_doc["targets"][0]["pose_flip_count"], 0);
 
-    assert_eq!(res["exported_files"].as_array().unwrap().len(), 6);
+    assert_eq!(res["exported_files"].as_array().unwrap().len(), 7);
     let budget_txt = std::fs::read_to_string(out_dir.join("frame-budget.json")).unwrap();
     let optics_txt = std::fs::read_to_string(out_dir.join("optics.json")).unwrap();
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
     let ota_txt = std::fs::read_to_string(out_dir.join("ota-rollout.json")).unwrap();
+    let wdt_txt = std::fs::read_to_string(out_dir.join("watchdog.json")).unwrap();
     assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
     assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
     assert!(!ota_txt.contains("\"min") && !ota_txt.contains("_min"));
+    assert!(!wdt_txt.contains("\"min") && !wdt_txt.contains("_min"));
     let budget_doc: serde_json::Value = serde_json::from_str(&budget_txt).unwrap();
     assert_eq!(budget_doc["targets"][0]["target_period_us"], 33_333);
     assert_eq!(budget_doc["targets"][0]["frames_total"], 100);
@@ -4546,6 +4548,21 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
             .as_str()
             .unwrap()
             .ends_with("ota-rollout.json")
+    );
+    assert!(
+        res["watchdog_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("watchdog.json")
+    );
+    let wdt_doc: serde_json::Value = serde_json::from_str(&wdt_txt).unwrap();
+    assert_eq!(wdt_doc["targets"][0]["hung_critical_mask"], 0);
+    assert_eq!(wdt_doc["targets"][0]["wdt_starvation_events"], 0);
+    assert!(
+        !wdt_doc["targets"][0]["tasks"]
+            .as_array()
+            .unwrap()
+            .is_empty()
     );
 }
 
@@ -4766,4 +4783,162 @@ async fn esp_ui_bench_diff_detects_speedup_regression_and_rejects_traversal() {
             .iter()
             .any(|v| v.as_str().unwrap_or("").contains("pose flips"))
     );
+}
+
+#[tokio::test]
+async fn esp_ui_soak_passes_healthy_board_and_fails_on_injected_regressions() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    // 1. Fail-closed on empty fleet or invalid duration_s.
+    assert!(
+        call(&core, "esp.ui_soak", json!({ "duration_s": 0.1 }))
+            .await
+            .is_err()
+    );
+    assert!(
+        call(
+            &core,
+            "esp.ui_soak",
+            json!({ "duration_s": 0.0, "urls": ["http://127.0.0.1:80/"] }),
+        )
+        .await
+        .is_err()
+    );
+
+    let spawn_mock = |fail_mode: bool| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let tick = Arc::new(AtomicUsize::new(0));
+        let handle = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut conn, _)) => {
+                        let _ = conn.set_nonblocking(false);
+                        let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
+                        let mut buf = [0u8; 1024];
+                        let n = conn.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let path = req.split_whitespace().nth(1).unwrap_or("/");
+                        let t = if path == "/v1/metrics" {
+                            tick.fetch_add(1, Ordering::Relaxed)
+                        } else {
+                            tick.load(Ordering::Relaxed)
+                        };
+                        let body = if path == "/v1/metrics" {
+                            if fail_mode {
+                                let psram = 16_777_216u64.saturating_sub((t as u64) * 300 * 1024);
+                                let det_max = if t >= 1 { 42_000 } else { 15_000 };
+                                let temp = if t >= 1 { 84.0 } else { 49.0 };
+                                format!(
+                                    r#"{{"temperature_c":{temp},"memory":{{"free_sram_bytes":262144,"free_psram_bytes":{psram}}},"vision":{{"fps":30.0,"det_avg_us":15000,"det_p99_us":24000,"det_max_us":{det_max}}},"camera_fault":{{"state":"healthy","active_faults":0}}}}"#
+                                )
+                            } else {
+                                r#"{"temperature_c":43.5,"memory":{"free_sram_bytes":262144,"free_psram_bytes":16777216},"vision":{"fps":38.0,"det_avg_us":10000,"det_p50_us":9800,"det_p90_us":12000,"det_p99_us":13200,"det_max_us":14500},"camera_fault":{"state":"healthy","active_faults":0}}"#.into()
+                            }
+                        } else if fail_mode && t >= 1 {
+                            r#"{"status":"degraded","fault":"csi_timeout"}"#.into()
+                        } else {
+                            r#"{"status":"ok"}"#.into()
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = conn.write_all(resp.as_bytes());
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, stop, handle)
+    };
+
+    // 2. Healthy board soak -> PASS + strictly zero min.
+    let (ok_addr, ok_stop, ok_srv) = spawn_mock(false);
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "b1", "url": format!("http://{ok_addr}/"), "label": "Board 1" }),
+    )
+    .await
+    .unwrap();
+
+    let ok_res = call(
+        &core,
+        "esp.ui_soak",
+        json!({
+            "target_keys": ["direct:b1"],
+            "duration_s": 0.12,
+            "interval_ms": 25,
+            "timeout_ms": 1000,
+            "max_det_ms": 25.0,
+            "max_temp_c": 75.0,
+            "max_mem_drop_kb": 256,
+            "max_faults": 0,
+        }),
+    )
+    .await
+    .unwrap();
+    ok_stop.store(true, Ordering::Relaxed);
+    ok_srv.join().unwrap();
+
+    assert_eq!(ok_res["ok"], true);
+    assert_eq!(ok_res["verdict"], "PASS");
+    assert_eq!(ok_res["report"]["boards"][0]["fault_ticks"], 0);
+    assert_eq!(ok_res["report"]["boards"][0]["mem_drop_kb"], 0);
+    let raw = serde_json::to_string(&ok_res).unwrap();
+    assert!(!raw.contains("\"min") && !raw.contains("_min"));
+
+    // 3. Injected thermal + memory-leak + det MAX + fault -> FAIL.
+    let (bad_addr, bad_stop, bad_srv) = spawn_mock(true);
+    let bad_res = call(
+        &core,
+        "esp.ui_soak",
+        json!({
+            "urls": [format!("http://{bad_addr}/")],
+            "duration_s": 0.12,
+            "interval_ms": 25,
+            "timeout_ms": 1000,
+            "max_det_ms": 25.0,
+            "max_temp_c": 75.0,
+            "max_mem_drop_kb": 256,
+            "max_faults": 0,
+        }),
+    )
+    .await
+    .unwrap();
+    bad_stop.store(true, Ordering::Relaxed);
+    bad_srv.join().unwrap();
+
+    assert_eq!(bad_res["ok"], false);
+    assert_eq!(bad_res["verdict"], "FAIL");
+    let failures = bad_res["report"]["failures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect::<Vec<_>>()
+        .join(" | ");
+    assert!(failures.contains("det MAX"), "{failures}");
+    assert!(failures.contains("temp MAX"), "{failures}");
+    assert!(failures.contains("memory dropped"), "{failures}");
+    assert!(failures.contains("fault_ticks"), "{failures}");
 }

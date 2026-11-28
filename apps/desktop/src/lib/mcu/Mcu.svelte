@@ -2616,7 +2616,7 @@
               class="btn sm"
               disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, and ota-rollout.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, and watchdog.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
