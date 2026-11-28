@@ -3148,3 +3148,134 @@ async fn esp_ui_fleet_calibration_pushes_to_all_or_single_and_refuses_invalid() 
     assert!(log_b.contains("\"fx\":552.5"));
     assert!(!log_b.contains("\"fx\":610.0"));
 }
+
+#[tokio::test]
+async fn esp_ui_fleet_bench_samples_boards_concurrently_and_enforces_max_ceiling() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    // 1. Fail-closed on invalid config or empty fleet.
+    assert!(
+        call(&core, "esp.ui_fleet_bench", json!({ "samples": 0 }))
+            .await
+            .is_err()
+    );
+    assert!(
+        call(
+            &core,
+            "esp.ui_fleet_bench",
+            json!({ "samples": 2, "max_frame_ms": -1.0 })
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        call(&core, "esp.ui_fleet_bench", json!({ "samples": 2 }))
+            .await
+            .is_err()
+    );
+
+    let spawn_board = |max_us: u64, total_samples: usize| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            for _ in 0..(total_samples * 3) {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut req = [0u8; 1024];
+                let n = conn.read(&mut req).unwrap_or(0);
+                let text = String::from_utf8_lossy(&req[..n]);
+                let body = if text.starts_with("GET /v1/metrics ") {
+                    format!(
+                        r#"{{"runtime":"no_std","temperature_c":41.0,"vision":{{"fps":36.0,"det_avg_us":8000,"det_p50_us":8000,"det_p90_us":11000,"det_p99_us":14000,"det_max_us":{max_us}}}}}"#
+                    )
+                } else if text.starts_with("GET /v1/outputs ") {
+                    r#"[{"port":"detections","value":{"detections":[{"id":1},{"id":2}]}}]"#.into()
+                } else {
+                    r#"{"service":"helios-api","status":"ok","runtime":"no_std"}"#.into()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = conn.write_all(resp.as_bytes());
+            }
+        });
+        (addr, handle)
+    };
+
+    // Board A (16ms MAX): 3 samples in fleet run + 2 samples in single-target run = 5 samples.
+    // Board B (40ms MAX): 3 samples in fleet run (breaches 33.3ms ceiling).
+    let (addr_a, srv_a) = spawn_board(16_000, 5);
+    let (addr_b, srv_b) = spawn_board(40_000, 3);
+
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "b1", "url": format!("http://{addr_a}/"), "label": "Board 1" }),
+    )
+    .await
+    .unwrap();
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "b2", "url": format!("http://{addr_b}/"), "label": "Board 2" }),
+    )
+    .await
+    .unwrap();
+
+    // 2. Fleet bench across both boards -> Board A passes, Board B fails ceiling.
+    let fleet_res = call(
+        &core,
+        "esp.ui_fleet_bench",
+        json!({
+            "samples": 3,
+            "interval_ms": 0,
+            "timeout_ms": 500,
+            "max_frame_ms": 33.3,
+        }),
+    )
+    .await
+    .unwrap();
+    srv_b.join().unwrap();
+
+    assert_eq!(fleet_res["ok"], false);
+    assert_eq!(fleet_res["total"], 2);
+    assert_eq!(fleet_res["passed"], 1);
+    assert_eq!(fleet_res["failed"], 1);
+    assert_eq!(fleet_res["results"]["direct:b1"]["passed"], true);
+    assert_eq!(fleet_res["results"]["direct:b2"]["passed"], false);
+
+    let raw = serde_json::to_string(&fleet_res).unwrap();
+    assert!(!raw.contains("\"min") && !raw.contains("det_min_us"));
+
+    // 3. Single-target bench on Board A passes cleanly.
+    let one_res = call(
+        &core,
+        "esp.ui_fleet_bench",
+        json!({
+            "target_keys": ["direct:b1"],
+            "samples": 2,
+            "interval_ms": 0,
+            "timeout_ms": 500,
+            "max_frame_ms": 33.3,
+        }),
+    )
+    .await
+    .unwrap();
+    srv_a.join().unwrap();
+
+    assert_eq!(one_res["ok"], true);
+    assert_eq!(one_res["total"], 1);
+    assert_eq!(one_res["passed"], 1);
+    assert_eq!(one_res["results"]["direct:b1"]["det_max_ms"], 16.0);
+    assert_eq!(one_res["results"]["direct:b1"]["floor_fps"], 62.5);
+    assert_eq!(one_res["results"]["direct:b1"]["spike_ratio"], 2.0);
+}
