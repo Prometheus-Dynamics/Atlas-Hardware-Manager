@@ -516,10 +516,11 @@ fn parse_esp(args: &[String]) -> Parsed {
         Some("diagnostics") => EspVerb::Diagnostics,
         Some("ui-proxy") => EspVerb::UiProxy,
         Some("ui-probe") => EspVerb::UiProbe,
+        Some("ui-discover") => EspVerb::UiDiscover,
         Some("recover") => EspVerb::Recover,
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe or recover"
+                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe, ui-discover or recover"
             ));
         }
     };
@@ -565,6 +566,9 @@ fn parse_esp(args: &[String]) -> Parsed {
         unix_socket: None,
         bind_addr: None,
         timeout_ms: None,
+        ips: Vec::new(),
+        cidrs: Vec::new(),
+        no_host_scan: false,
         fail_on_pattern: Vec::new(),
         include_report: false,
         include_gaia: false,
@@ -1210,13 +1214,45 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--timeout-ms" => {
-                if verb != EspVerb::UiProbe {
-                    return Parsed::Usage("--timeout-ms is only for esp ui-probe".into());
+                if !matches!(verb, EspVerb::UiProbe | EspVerb::UiDiscover) {
+                    return Parsed::Usage(
+                        "--timeout-ms is only for esp ui-probe and esp ui-discover".into(),
+                    );
                 }
                 match rest.next().and_then(|v| v.parse::<u64>().ok()) {
                     Some(ms) if ms > 0 => parsed.timeout_ms = Some(ms),
                     _ => return Parsed::Usage("--timeout-ms needs a positive integer (ms)".into()),
                 }
+            }
+            "--ip" => {
+                if verb != EspVerb::UiDiscover {
+                    return Parsed::Usage("--ip is only for esp ui-discover".into());
+                }
+                match rest.next() {
+                    Some(v) if !v.trim().is_empty() => parsed.ips.push(v.clone()),
+                    _ => {
+                        return Parsed::Usage("--ip needs a local IP or http://<ip>[:port]".into());
+                    }
+                }
+            }
+            "--cidr" => {
+                if verb != EspVerb::UiDiscover {
+                    return Parsed::Usage("--cidr is only for esp ui-discover".into());
+                }
+                match rest.next() {
+                    Some(v) if !v.trim().is_empty() => parsed.cidrs.push(v.clone()),
+                    _ => {
+                        return Parsed::Usage(
+                            "--cidr needs a local IPv4 CIDR (e.g. 10.42.0.0/29)".into(),
+                        );
+                    }
+                }
+            }
+            "--no-host-scan" => {
+                if verb != EspVerb::UiDiscover {
+                    return Parsed::Usage("--no-host-scan is only for esp ui-discover".into());
+                }
+                parsed.no_host_scan = true;
             }
             "--fail-on-pattern" => {
                 if !matches!(verb, EspVerb::SoakGate | EspVerb::ProofBundle) {

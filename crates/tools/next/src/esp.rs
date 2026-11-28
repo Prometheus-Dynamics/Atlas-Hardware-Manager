@@ -9,20 +9,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use atlas_espressif::{
-    BenchTableFormat, CaptureConfig, CaptureOpener, DEFAULT_BAUD, DEFAULT_PROBE_TIMEOUT,
-    DEFAULT_TUNNEL_PORT, DefaultCaptureOpener, DiagnosticsConfig, DiagnosticsSeverity, EspError,
-    EspflashRunner, FlashOptions, FleetMatchStatus, PROOF_REPORT_HTML_FILE, PortSelector,
-    PortSource, ProofArchiveConfig, ProofBundleConfig, ProofDiffConfig, ProofDiffFormat,
-    ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig, SubprocessRunner,
-    SysfsPortSource, TunnelConfig, TunnelTransport, UsbFilter, WatchConfig,
-    analyze_capture_diagnostics, archive_proof_bundle, build_bench_table, build_proof_bundle,
-    capture_serial, check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
-    evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof, extract_proof_archive,
-    flash_bin, fleet_capture, init_bindings_template, list_proof_bundles, load_bindings_file,
-    load_manifest, parse_flash_offset_hex, plan_fleet_flash, probe_board, probe_tunnel,
-    recover_board, render_bench_table, render_proof_archive_summary_md, render_proof_diff,
-    select_port, start_tunnel, validate_unix_socket_path, verify_image_entry, verify_manifest,
-    verify_proof_archive, verify_proof_bundle, watch_port, write_proof_bundle_report,
+    BenchTableFormat, CaptureConfig, CaptureOpener, DEFAULT_BAUD, DEFAULT_HTTP_DISCOVER_TIMEOUT,
+    DEFAULT_PROBE_TIMEOUT, DEFAULT_TUNNEL_PORT, DefaultCaptureOpener, DiagnosticsConfig,
+    DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions, FleetMatchStatus,
+    PROOF_REPORT_HTML_FILE, PortSelector, PortSource, ProofArchiveConfig, ProofBundleConfig,
+    ProofDiffConfig, ProofDiffFormat, ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo,
+    SoakGateConfig, SubprocessRunner, SysfsPortSource, SystemNetInterfaceSource, TunnelConfig,
+    TunnelTransport, UiNetDiscoverConfig, UsbFilter, WatchConfig, analyze_capture_diagnostics,
+    archive_proof_bundle, build_bench_table, build_proof_bundle, capture_serial,
+    check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
+    discover_ui_net_endpoints, evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof,
+    extract_proof_archive, flash_bin, fleet_capture, init_bindings_template, list_proof_bundles,
+    load_bindings_file, load_manifest, parse_flash_offset_hex, plan_fleet_flash, probe_board,
+    probe_tunnel, recover_board, render_bench_table, render_proof_archive_summary_md,
+    render_proof_diff, select_port, start_tunnel, validate_unix_socket_path, verify_image_entry,
+    verify_manifest, verify_proof_archive, verify_proof_bundle, watch_port,
+    write_proof_bundle_report,
 };
 use serde_json::json;
 
@@ -56,6 +58,7 @@ pub enum EspVerb {
     Diagnostics,
     UiProxy,
     UiProbe,
+    UiDiscover,
     Recover,
 }
 
@@ -102,6 +105,9 @@ pub struct EspArgs {
     pub unix_socket: Option<String>,
     pub bind_addr: Option<String>,
     pub timeout_ms: Option<u64>,
+    pub ips: Vec<String>,
+    pub cidrs: Vec<String>,
+    pub no_host_scan: bool,
     pub fail_on_pattern: Vec<String>,
     pub include_report: bool,
     pub include_gaia: bool,
@@ -188,6 +194,7 @@ async fn run_inner<W: Write>(
         EspVerb::Diagnostics => run_diagnostics(args, out),
         EspVerb::UiProxy => run_ui_proxy(args, ports, &filter, env, out).await,
         EspVerb::UiProbe => run_ui_probe(args, ports, &filter, out),
+        EspVerb::UiDiscover => run_ui_discover(args, out),
     }
 }
 
@@ -1904,6 +1911,50 @@ fn run_ui_probe<W: Write>(
     }
     let _ = out.flush();
     Ok(if result.responsive { 0 } else { 1 })
+}
+
+fn run_ui_discover<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
+    let timeout = match args.timeout_ms {
+        Some(ms) => Duration::from_millis(ms.clamp(50, 5_000)),
+        None => DEFAULT_HTTP_DISCOVER_TIMEOUT,
+    };
+    let config = UiNetDiscoverConfig {
+        scan_host_interfaces: !args.no_host_scan,
+        explicit_ips: args.ips.clone(),
+        explicit_cidrs: args.cidrs.clone(),
+        timeout,
+    };
+    let report = discover_ui_net_endpoints(&SystemNetInterfaceSource, &config)?;
+    if args.json {
+        let doc = json!({
+            "ok": true,
+            "action": "ui-discover",
+            "report": report,
+        });
+        let _ = writeln!(out, "{doc}");
+        let _ = out.flush();
+        return Ok(0);
+    }
+    let _ = writeln!(
+        out,
+        "ui-discover: found {} endpoint(s) ({} probed across {} host interface(s))",
+        report.endpoints.len(),
+        report.candidates_probed,
+        report.interfaces_scanned
+    );
+    for ep in &report.endpoints {
+        let kind = if ep.is_mcu_runtime { "MCU" } else { "HOST" };
+        let svc = ep.service.as_deref().unwrap_or("-");
+        let ver = ep.version.as_deref().unwrap_or("-");
+        let rt = ep.runtime.as_deref().unwrap_or("-");
+        let _ = writeln!(
+            out,
+            "  [{kind}]\t{}\t{}\t{}\t{}\t{:.1}ms\t({})",
+            ep.url, svc, ver, rt, ep.rtt_ms, ep.source
+        );
+    }
+    let _ = out.flush();
+    Ok(0)
 }
 
 fn write_error<W: Write>(err: &EspError, as_json: bool, out: &mut W) {

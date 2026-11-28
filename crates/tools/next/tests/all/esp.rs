@@ -2607,3 +2607,90 @@ async fn esp_ui_probe_reports_rtt_timeout_and_refuses_unallowlisted_usb() {
     silent_stop.store(true, std::sync::atomic::Ordering::Relaxed);
     silent_thread.join().unwrap();
 }
+
+#[tokio::test]
+async fn esp_ui_discover_probes_local_health_and_refuses_public_targets() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut conn, _) = listener.accept().unwrap();
+        let mut req = [0u8; 512];
+        let _ = conn.read(&mut req);
+        let body = r#"{"ok":true,"service":"helios-mcu","version":"0.2.1","runtime":"no_std-mcu"}"#;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = conn.write_all(resp.as_bytes());
+    });
+
+    let env = Env::new(None);
+
+    // 1. Public IP and CIDR are refused fail-closed.
+    let mut bad_out = Vec::new();
+    assert_eq!(
+        execute(
+            &[
+                "esp".into(),
+                "ui-discover".into(),
+                "--no-host-scan".into(),
+                "--ip".into(),
+                "8.8.8.8".into(),
+                "--json".into(),
+            ],
+            &env,
+            &mut bad_out,
+        )
+        .await,
+        1
+    );
+    bad_out.clear();
+    assert_eq!(
+        execute(
+            &[
+                "esp".into(),
+                "ui-discover".into(),
+                "--no-host-scan".into(),
+                "--cidr".into(),
+                "1.1.1.0/29".into(),
+                "--json".into(),
+            ],
+            &env,
+            &mut bad_out,
+        )
+        .await,
+        1
+    );
+
+    // 2. Local loopback health endpoint is discovered with runtime/service/version metadata.
+    let mut ok_out = Vec::new();
+    let rc = execute(
+        &[
+            "esp".into(),
+            "ui-discover".into(),
+            "--no-host-scan".into(),
+            "--ip".into(),
+            format!("http://{addr}/"),
+            "--timeout-ms".into(),
+            "400".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut ok_out,
+    )
+    .await;
+    server.join().unwrap();
+    assert_eq!(rc, 0, "{}", String::from_utf8_lossy(&ok_out));
+    let doc: Value = serde_json::from_slice(&ok_out).unwrap();
+    assert_eq!(doc["ok"], true);
+    assert_eq!(doc["action"], "ui-discover");
+    assert_eq!(doc["report"]["endpoints"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["report"]["endpoints"][0]["service"], "helios-mcu");
+    assert_eq!(doc["report"]["endpoints"][0]["version"], "0.2.1");
+    assert_eq!(doc["report"]["endpoints"][0]["runtime"], "no_std-mcu");
+    assert_eq!(doc["report"]["endpoints"][0]["is_mcu_runtime"], true);
+}
