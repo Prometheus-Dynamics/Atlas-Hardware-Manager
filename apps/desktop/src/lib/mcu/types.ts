@@ -1174,6 +1174,7 @@ export type EspUiExportGatesResult = {
   frame_pacer_path: string;
   memory_headroom_path: string;
   exposure_path: string;
+  max_latency_sla_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -1773,6 +1774,94 @@ export type EspUiExposureResult = {
   ok: boolean;
   verdict: string;
   report: EspUiExposureReport;
+  markdown: string;
+};
+
+export type EspUiMaxLatencySlaSource = "measured" | "derived";
+
+export type EspUiLatencySlaVerdict =
+  | "compliant"
+  | "margin_tight"
+  | "breached"
+  | "chronic_breach";
+
+export type EspUiLatencySlaAction =
+  | "none"
+  | "defer_telemetry"
+  | "skip_preview"
+  | "shed_auxiliary"
+  | "step_down_mode";
+
+export type EspUiLatencySlaStage = {
+  idx: number;
+  tag: string;
+  max_budget_us: number;
+  window_max_us: number;
+  lifetime_max_us: number;
+  breach_count: number;
+  lifetime_breach_count: number;
+  consecutive_breach_streak: number;
+  worst_breach_excess_us: number;
+};
+
+export type EspUiMaxLatencySlaBoardSummary = {
+  board: string;
+  url: string;
+  reachable: boolean;
+  source: EspUiMaxLatencySlaSource;
+  measured: boolean;
+  passed: boolean;
+  verdict: string;
+  sla_verdict: EspUiLatencySlaVerdict;
+  recommended_action: EspUiLatencySlaAction;
+  loop_max_budget_us: number;
+  window_samples: number;
+  windows_completed: number;
+  compliance_permille: number;
+  lifetime_compliance_permille: number;
+  frames: number;
+  breach_frames: number;
+  lifetime_frames: number;
+  lifetime_breach_frames: number;
+  loop_window_max_us: number;
+  loop_lifetime_max_us: number;
+  loop_worst_excess_us: number;
+  max_breach_streak: number;
+  clean_streak: number;
+  worst_offender_idx?: number;
+  worst_offender_stage: string;
+  stages: EspUiLatencySlaStage[];
+};
+
+export type EspUiMaxLatencySlaReport = {
+  format: string;
+  version: number;
+  passed: boolean;
+  verdict: string;
+  loop_max_budget_us: number;
+  total_boards: number;
+  passed_boards: number;
+  failed_boards: number;
+  measured_boards: number;
+  derived_boards: number;
+  worst_sla_verdict: EspUiLatencySlaVerdict;
+  worst_recommended_action: EspUiLatencySlaAction;
+  floor_compliance_permille: number;
+  floor_lifetime_compliance_permille: number;
+  total_frames: number;
+  total_breach_frames: number;
+  total_stage_breach_count: number;
+  worst_consecutive_breach_streak: number;
+  worst_loop_window_max_us: number;
+  worst_loop_excess_us: number;
+  worst_stage_excess_us: number;
+  boards: EspUiMaxLatencySlaBoardSummary[];
+};
+
+export type EspUiMaxLatencySlaResult = {
+  ok: boolean;
+  verdict: string;
+  report: EspUiMaxLatencySlaReport;
   markdown: string;
 };
 

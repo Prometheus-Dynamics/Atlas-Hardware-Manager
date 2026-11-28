@@ -65,6 +65,10 @@
     type EspUiExposureHealth,
     type EspUiExposureResult,
     type EspUiExposureSource,
+    type EspUiLatencySlaAction,
+    type EspUiLatencySlaVerdict,
+    type EspUiMaxLatencySlaResult,
+    type EspUiMaxLatencySlaSource,
     type EspUiStageProfilerResult,
     type EspUiStageProfilerSource,
     type EspUiSoakResult,
@@ -185,6 +189,8 @@
   let uiMemoryHeadroomResult = $state<EspUiMemoryHeadroomResult | null>(null);
   let uiExposureOpen = $state(false);
   let uiExposureResult = $state<EspUiExposureResult | null>(null);
+  let uiMaxLatencySlaOpen = $state(false);
+  let uiMaxLatencySlaResult = $state<EspUiMaxLatencySlaResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -1573,6 +1579,61 @@
       feedback = {
         tone: res.ok ? (r.worst_health === "nominal" ? "ok" : "warn") : "err",
         text: `Exposure / AE ${exposureHealthLabel(r.worst_health)} (${r.verdict}): exp MAX ${(r.worst_exposure_max_us / 1000).toFixed(1)}ms · gain ${fmtGainQ8(r.worst_gain_q8_max)} · budget-ex ${r.total_budget_exceeded_frames} · faults ${r.total_fault_frames}`,
+      };
+    }
+  }
+
+  function slaVerdictChip(verdict: EspUiLatencySlaVerdict): string {
+    if (verdict === "compliant") return "ok";
+    if (verdict === "margin_tight") return "warn";
+    return "err";
+  }
+
+  function slaVerdictLabel(verdict: EspUiLatencySlaVerdict): string {
+    if (verdict === "compliant") return "Compliant";
+    if (verdict === "margin_tight") return "MarginTight";
+    if (verdict === "breached") return "Breached";
+    return "ChronicBreach";
+  }
+
+  function slaBarToken(verdict: EspUiLatencySlaVerdict, pct: number): string {
+    if (verdict === "breached" || verdict === "chronic_breach" || pct > 100) return "var(--err)";
+    if (verdict === "margin_tight" || pct >= 85) return "var(--warn)";
+    return "var(--ok)";
+  }
+
+  function slaSourceChip(source: EspUiMaxLatencySlaSource): string {
+    return source === "measured" ? "info" : "neu";
+  }
+
+  function slaActionLabel(action: EspUiLatencySlaAction): string {
+    if (action === "none") return "none";
+    if (action === "defer_telemetry") return "defer_telemetry";
+    if (action === "skip_preview") return "skip_preview";
+    if (action === "shed_auxiliary") return "shed_auxiliary";
+    return "step_down_mode";
+  }
+
+  async function runUiMaxLatencySla() {
+    const args: Record<string, unknown> = {
+      timeout_ms: 2000,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_max_latency_sla",
+      args,
+      "Inspected live MCU hard-MAX latency SLA compliance",
+    )) as EspUiMaxLatencySlaResult | undefined;
+    if (res) {
+      uiMaxLatencySlaResult = res;
+      uiMaxLatencySlaOpen = true;
+      const r = res.report;
+      const compPct = (r.floor_compliance_permille / 10).toFixed(1);
+      feedback = {
+        tone: res.ok ? (r.worst_sla_verdict === "compliant" ? "ok" : "warn") : "err",
+        text: `MAX SLA ${slaVerdictLabel(r.worst_sla_verdict)} (${r.verdict}): ${compPct}% compliance · loop MAX ${(r.worst_loop_window_max_us / 1000).toFixed(1)}/${(r.loop_max_budget_us / 1000).toFixed(1)}ms · breaches ${r.total_breach_frames}`,
       };
     }
   }
@@ -3186,8 +3247,32 @@
             <button
               class="btn sm"
               disabled={busy}
+              onclick={runUiMaxLatencySla}
+              title="Inspect live MCU hard worst-case MAX latency SLA compliance, per-stage budgets, breach streaks, and throttle actions"
+              data-esp-ui-max-latency-sla-btn
+            >
+              MAX SLA
+            </button>
+            {#if uiMaxLatencySlaResult}
+              {@const slaRep = uiMaxLatencySlaResult.report}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiMaxLatencySlaOpen = !uiMaxLatencySlaOpen;
+                }}
+                aria-expanded={uiMaxLatencySlaOpen}
+                data-esp-ui-max-latency-sla-chip
+              >
+                <span class="chip {slaVerdictChip(slaRep.worst_sla_verdict)} mono">
+                  SLA {slaVerdictLabel(slaRep.worst_sla_verdict)} · {(slaRep.floor_compliance_permille / 10).toFixed(1)}%
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
+              disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, and exposure.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, and max-latency-sla.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -3266,6 +3351,113 @@
               </span>
             {/if}
           </div>
+
+          {#if uiMaxLatencySlaOpen && uiMaxLatencySlaResult}
+            {@const slaRep = uiMaxLatencySlaResult.report}
+            <div style="display:flex;flex-direction:column;gap:8px" data-esp-ui-max-latency-sla-panel>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Hard-MAX Latency SLA ({slaRep.verdict} · {slaRep.passed_boards}/{slaRep.total_boards} PASS · {slaRep.measured_boards} measured / {slaRep.derived_boards} derived)
+                </span>
+                <span
+                  class="chip {slaVerdictChip(slaRep.worst_sla_verdict)} mono"
+                  data-esp-ui-max-latency-sla-verdict-pill
+                >
+                  {slaVerdictLabel(slaRep.worst_sla_verdict)} · {(slaRep.floor_compliance_permille / 10).toFixed(1)}%
+                </span>
+                <span class="chip info mono" data-esp-ui-max-latency-sla-loop-pill>
+                  Loop MAX {(slaRep.worst_loop_window_max_us / 1000).toFixed(1)} / {(slaRep.loop_max_budget_us / 1000).toFixed(1)}ms{#if slaRep.worst_loop_excess_us > 0} (+{(slaRep.worst_loop_excess_us / 1000).toFixed(1)}ms){/if}
+                </span>
+                <span
+                  class="chip {slaRep.total_breach_frames > 0 ? 'err' : 'ok'} mono"
+                  data-esp-ui-max-latency-sla-breaches-pill
+                >
+                  Breaches {slaRep.total_breach_frames}/{slaRep.total_frames} · Streak {slaRep.worst_consecutive_breach_streak} · Action {slaActionLabel(slaRep.worst_recommended_action)}
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  disabled={busy}
+                  onclick={runUiMaxLatencySla}
+                  data-esp-ui-max-latency-sla-refresh-btn
+                >
+                  Refresh
+                </button>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiMaxLatencySlaOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+
+              {#each slaRep.boards as sb (sb.board)}
+                {@const sbLabel = unifiedUiTabs.find((t) => t.key === sb.board)?.label ?? sb.board}
+                {@const budgetUs = Math.max(1, sb.loop_max_budget_us)}
+                {@const loopPct = (sb.loop_window_max_us / budgetUs) * 100}
+                <div
+                  style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--glass-strong);border:1px solid var(--glass-border)"
+                  data-esp-ui-max-latency-sla-board={sb.board}
+                >
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                    <span class="mono" style="font-weight:600">{sbLabel}</span>
+                    <span class="chip {slaSourceChip(sb.source)} mono" title={`Provenance: ${sb.source}`}>
+                      {sb.source}
+                    </span>
+                    <span
+                      class="chip {slaVerdictChip(sb.sla_verdict)} mono"
+                      data-esp-ui-max-latency-sla-board-verdict={sb.board}
+                    >
+                      {slaVerdictLabel(sb.sla_verdict)} · {(sb.compliance_permille / 10).toFixed(1)}%
+                    </span>
+                    <span class="chip {sb.passed ? 'ok' : 'err'} mono">
+                      {sb.verdict}
+                    </span>
+                    <span class="mono">
+                      Loop MAX {(sb.loop_window_max_us / 1000).toFixed(2)}/{(sb.loop_max_budget_us / 1000).toFixed(1)}ms ({loopPct.toFixed(0)}%)
+                    </span>
+                    <span
+                      class="chip {sb.worst_offender_stage ? 'warn' : 'neu'} mono"
+                      data-esp-ui-max-latency-sla-board-offender={sb.board}
+                    >
+                      Offender {sb.worst_offender_stage || "none"}
+                    </span>
+                    <span class="chip neu mono">
+                      Action {slaActionLabel(sb.recommended_action)}
+                    </span>
+                    <span class="mono">
+                      Breaches {sb.breach_frames}/{sb.frames} · Streak {sb.max_breach_streak}
+                    </span>
+                  </div>
+
+                  <div
+                    style="display:flex;width:100%;height:7px;border-radius:4px;overflow:hidden;background:var(--neutral-bg);border:1px solid var(--glass-border)"
+                    title={`Loop MAX ${sb.loop_window_max_us}µs vs ${sb.loop_max_budget_us}µs SLA budget (${loopPct.toFixed(1)}%)`}
+                    data-esp-ui-max-latency-sla-bar={sb.board}
+                  >
+                    <div
+                      style={`width:${clampPct(loopPct).toFixed(1)}%;height:100%;background:${slaBarToken(sb.sla_verdict, loopPct)}`}
+                    ></div>
+                  </div>
+
+                  {#if sb.stages.length > 0}
+                    <div style="display:flex;flex-wrap:wrap;gap:6px;font-size:11px" class="mono">
+                      {#each sb.stages as st (st.tag)}
+                        <span
+                          class="chip {st.breach_count > 0 ? 'err' : 'neu'} mono"
+                          title={`Stage ${st.tag}: window MAX ${st.window_max_us}µs / budget ${st.max_budget_us}µs (life ${st.lifetime_max_us}µs, breaches ${st.breach_count})`}
+                        >
+                          {st.tag} {(st.window_max_us / 1000).toFixed(1)}/{(st.max_budget_us / 1000).toFixed(1)}ms{#if st.worst_breach_excess_us > 0} (+{(st.worst_breach_excess_us / 1000).toFixed(1)}ms){/if}
+                        </span>
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {/if}
 
           {#if uiExposureOpen && uiExposureResult}
             {@const exRep = uiExposureResult.report}
