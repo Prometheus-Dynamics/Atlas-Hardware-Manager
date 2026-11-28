@@ -4724,6 +4724,9 @@ pub const CALIB_SESSION_GATE_FILE: &str = "calib-session.json";
 /// Filename written for Gaia `mcu-power-rails-gate` input inside `--out-dir`.
 pub const POWER_RAILS_GATE_FILE: &str = "power-rails.json";
 
+/// Filename written for Gaia `mcu-fleet-peers-gate` input inside `--out-dir`.
+pub const FLEET_PEERS_GATE_FILE: &str = "fleet-peers.json";
+
 /// Physical or logical MCU link transport matching Gaia's `mcu_link_health_gate`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -5161,6 +5164,53 @@ pub struct UiGatePowerRailsDoc {
     pub targets: Vec<UiGatePowerRailsTarget>,
 }
 
+/// Fleet peer RTT latency quantiles in microseconds (`AVG / P50 / P90 / P99 / MAX`, omitting `min`)
+/// aligned with Gaia `mcu-fleet-peers-gate`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateFleetRttUs {
+    pub avg: u64,
+    pub p50: u64,
+    pub p90: u64,
+    pub p99: u64,
+    pub max: u64,
+}
+
+/// One peer entry in Gaia-ready `fleet-peers.json` (`mcu-fleet-peers-gate` v1, aligned with
+/// Daedalus `McuFleetPeerTable`, strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateFleetPeerEntry {
+    pub peer_id: u64,
+    pub name_tag: String,
+    pub ipv4: String,
+    pub transport: LinkTransportKind,
+    pub role: String,
+    pub alert_bitmask: u64,
+    pub highest_severity: String,
+    pub temp_c_x10: i64,
+    pub fps_x10: u64,
+    pub rtt_us: u64,
+    pub stale: bool,
+}
+
+/// One target row in Gaia-ready `fleet-peers.json` (`mcu-fleet-peers-gate` v1, strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateFleetPeersTarget {
+    pub label: String,
+    pub online_peers: u64,
+    pub degraded_peers: u64,
+    pub stale_evicted: u64,
+    pub coordinator_id: Option<u64>,
+    pub rtt_us: UiGateFleetRttUs,
+    pub temp_c_x10: UiGateTempCx10,
+    pub peers: Vec<UiGateFleetPeerEntry>,
+}
+
+/// Deterministic Gaia-ready `fleet-peers.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateFleetPeersDoc {
+    pub targets: Vec<UiGateFleetPeersTarget>,
+}
+
 /// Configuration for [`export_ui_gates`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiGatesExportConfig {
@@ -5186,6 +5236,7 @@ pub struct UiGatesExportSummary {
     pub alert_gate_path: String,
     pub calib_session_path: String,
     pub power_rails_path: String,
+    pub fleet_peers_path: String,
     pub exported_files: Vec<String>,
     pub transport: LinkTransportKind,
     pub total: usize,
@@ -5203,6 +5254,7 @@ pub struct UiGatesExportSummary {
     pub alert_gate: UiGateAlertDoc,
     pub calib_session: UiGateCalibSessionDoc,
     pub power_rails: UiGatePowerRailsDoc,
+    pub fleet_peers: UiGateFleetPeersDoc,
     pub boards: Vec<UiDoctorReport>,
 }
 
@@ -6615,9 +6667,170 @@ fn build_power_rails_gate_target(
     }
 }
 
+fn summarize_fleet_rtt_us(samples: &[u64]) -> UiGateFleetRttUs {
+    if samples.is_empty() {
+        return UiGateFleetRttUs {
+            avg: 0,
+            p50: 0,
+            p90: 0,
+            p99: 0,
+            max: 0,
+        };
+    }
+    let mut sorted = samples.to_vec();
+    sorted.sort_unstable();
+    let n = sorted.len();
+    let pick = |pct: usize| -> u64 {
+        let idx = ((n * pct).div_ceil(100)).saturating_sub(1).min(n - 1);
+        sorted[idx]
+    };
+    let p50 = pick(50);
+    let p90 = pick(90).max(p50);
+    let p99 = pick(99).max(p90);
+    let max = sorted[n - 1].max(p99);
+    let sum: u128 = sorted.iter().map(|&v| u128::from(v)).sum();
+    let avg = ((sum / (n as u128)) as u64).min(max);
+    UiGateFleetRttUs {
+        avg,
+        p50,
+        p90,
+        p99,
+        max,
+    }
+}
+
+fn summarize_fleet_temp_c_x10(samples: &[i64]) -> UiGateTempCx10 {
+    if samples.is_empty() {
+        return UiGateTempCx10 {
+            avg: 0,
+            p50: 0,
+            p90: 0,
+            p99: 0,
+            max: 0,
+        };
+    }
+    let mut sorted = samples.to_vec();
+    sorted.sort_unstable();
+    let n = sorted.len();
+    let pick = |pct: usize| -> i64 {
+        let idx = ((n * pct).div_ceil(100)).saturating_sub(1).min(n - 1);
+        sorted[idx]
+    };
+    let p50 = pick(50);
+    let p90 = pick(90).max(p50);
+    let p99 = pick(99).max(p90);
+    let max = sorted[n - 1].max(p99);
+    let sum: i128 = sorted.iter().map(|&v| i128::from(v)).sum();
+    let avg = ((sum / (n as i128)) as i64).min(max);
+    UiGateTempCx10 {
+        avg,
+        p50,
+        p90,
+        p99,
+        max,
+    }
+}
+
+fn build_fleet_peers_gate_doc(
+    link_targets: &[UiGateLinkHealthTarget],
+    alert_targets: &[UiGateAlertTarget],
+    thermal_targets: &[UiGateThermalPowerTarget],
+    boards: &[UiDoctorReport],
+) -> UiGateFleetPeersDoc {
+    let mut peers = Vec::with_capacity(boards.len());
+    let mut online_peers = 0u64;
+    let mut degraded_peers = 0u64;
+    let mut coordinator_id: Option<u64> = None;
+    let mut online_rtts = Vec::with_capacity(boards.len());
+    let mut online_temps = Vec::with_capacity(boards.len());
+    let mut all_rtts = Vec::with_capacity(boards.len());
+    let mut all_temps = Vec::with_capacity(boards.len());
+
+    for (idx, (((link, alert), thermal), report)) in link_targets
+        .iter()
+        .zip(alert_targets.iter())
+        .zip(thermal_targets.iter())
+        .zip(boards.iter())
+        .enumerate()
+    {
+        let peer_id = (idx as u64) + 1;
+        let ipv4 = validate_direct_device_http_url(&report.url)
+            .ok()
+            .and_then(|u| u.host.parse::<std::net::Ipv4Addr>().ok())
+            .map(|ip| ip.to_string())
+            .unwrap_or_else(|| "127.0.0.1".to_owned());
+        let stale = !report.smoke.index_ok && report.smoke.api_ok_count == 0;
+        let role = if !stale && coordinator_id.is_none() {
+            coordinator_id = Some(peer_id);
+            "coordinator".to_owned()
+        } else {
+            "follower".to_owned()
+        };
+        let alert_bitmask = u64::from(alert.alert_bitmask);
+        let highest_severity = alert.highest_severity.clone();
+        let temp_c_x10 = thermal.temp_c_x10.avg;
+        let fps_x10 = quantize_nonneg_u64(
+            report.telemetry.as_ref().and_then(|t| t.fps).unwrap_or(0.0),
+            10.0,
+        );
+        let rtt_us = link.rtt_us.p50_us;
+
+        all_rtts.push(rtt_us);
+        all_temps.push(temp_c_x10);
+        if !stale {
+            online_peers = online_peers.saturating_add(1);
+            if alert_bitmask != 0 || highest_severity != "none" {
+                degraded_peers = degraded_peers.saturating_add(1);
+            }
+            online_rtts.push(rtt_us);
+            online_temps.push(temp_c_x10);
+        }
+
+        peers.push(UiGateFleetPeerEntry {
+            peer_id,
+            name_tag: link.label.clone(),
+            ipv4,
+            transport: link.transport,
+            role,
+            alert_bitmask,
+            highest_severity,
+            temp_c_x10,
+            fps_x10,
+            rtt_us,
+            stale,
+        });
+    }
+
+    let rtt_samples = if online_rtts.is_empty() {
+        &all_rtts
+    } else {
+        &online_rtts
+    };
+    let temp_samples = if online_temps.is_empty() {
+        &all_temps
+    } else {
+        &online_temps
+    };
+
+    UiGateFleetPeersDoc {
+        targets: vec![UiGateFleetPeersTarget {
+            label: "fleet".to_owned(),
+            online_peers,
+            degraded_peers,
+            stale_evicted: 0,
+            coordinator_id,
+            rtt_us: summarize_fleet_rtt_us(rtt_samples),
+            temp_c_x10: summarize_fleet_temp_c_x10(temp_samples),
+            peers,
+        }],
+    }
+}
+
 /// Runs [`run_ui_doctor`] across all target MCUs concurrently and writes deterministic,
 /// Gaia-ready `link-health.json`, `quad-stability.json`, `frame-budget.json`, `optics.json`,
-/// `clock-sync.json`, and `ota-rollout.json` into `out_dir`, strictly omitting any `min` keys.
+/// `clock-sync.json`, `ota-rollout.json`, `watchdog.json`, `thermal-power.json`,
+/// `nvram-health.json`, `alert-gate.json`, `calib-session.json`, `power-rails.json`, and
+/// `fleet-peers.json` into `out_dir`, strictly omitting any `min` keys.
 pub fn export_ui_gates(
     targets: &[(String, String)],
     out_dir: &Path,
@@ -6901,6 +7114,12 @@ pub fn export_ui_gates(
     let power_rails = UiGatePowerRailsDoc {
         targets: power_rails_targets,
     };
+    let fleet_peers = build_fleet_peers_gate_doc(
+        &link_health.targets,
+        &alert_gate.targets,
+        &thermal_power.targets,
+        &boards,
+    );
 
     std::fs::create_dir_all(out_dir)
         .map_err(|err| EspError::Io(format!("creating {}: {err}", out_dir.display())))?;
@@ -6944,6 +7163,8 @@ pub fn export_ui_gates(
         .map_err(|err| EspError::Io(format!("serializing {CALIB_SESSION_GATE_FILE}: {err}")))?;
     let power_rails_json = serde_json::to_string_pretty(&power_rails)
         .map_err(|err| EspError::Io(format!("serializing {POWER_RAILS_GATE_FILE}: {err}")))?;
+    let fleet_peers_json = serde_json::to_string_pretty(&fleet_peers)
+        .map_err(|err| EspError::Io(format!("serializing {FLEET_PEERS_GATE_FILE}: {err}")))?;
 
     let link_path = write_safe(LINK_HEALTH_GATE_FILE, &format!("{link_json}\n"))?;
     let quad_path = write_safe(QUAD_STABILITY_GATE_FILE, &format!("{quad_json}\n"))?;
@@ -6958,6 +7179,7 @@ pub fn export_ui_gates(
     let calib_session_path =
         write_safe(CALIB_SESSION_GATE_FILE, &format!("{calib_session_json}\n"))?;
     let power_rails_path = write_safe(POWER_RAILS_GATE_FILE, &format!("{power_rails_json}\n"))?;
+    let fleet_peers_path = write_safe(FLEET_PEERS_GATE_FILE, &format!("{fleet_peers_json}\n"))?;
 
     let total = boards.len();
     let passed = boards.iter().filter(|b| b.passed).count();
@@ -6979,6 +7201,7 @@ pub fn export_ui_gates(
         alert_gate_path: alert_path.display().to_string(),
         calib_session_path: calib_session_path.display().to_string(),
         power_rails_path: power_rails_path.display().to_string(),
+        fleet_peers_path: fleet_peers_path.display().to_string(),
         exported_files: vec![
             LINK_HEALTH_GATE_FILE.into(),
             QUAD_STABILITY_GATE_FILE.into(),
@@ -6992,6 +7215,7 @@ pub fn export_ui_gates(
             ALERT_GATE_FILE.into(),
             CALIB_SESSION_GATE_FILE.into(),
             POWER_RAILS_GATE_FILE.into(),
+            FLEET_PEERS_GATE_FILE.into(),
         ],
         transport: cfg.transport,
         total,
@@ -7009,6 +7233,7 @@ pub fn export_ui_gates(
         alert_gate,
         calib_session,
         power_rails,
+        fleet_peers,
         boards,
     })
 }
@@ -8961,8 +9186,8 @@ mod tests {
         assert!(q0["opp_side_skew_pct"]["max"].is_number());
         assert!(q0["opp_side_skew_pct_x100"]["max_pct_x100"].is_u64());
 
-        // Verify all 12 Gaia gate files (strictly zero min).
-        assert_eq!(summary.exported_files.len(), 12);
+        // Verify all 13 Gaia gate files (strictly zero min).
+        assert_eq!(summary.exported_files.len(), 13);
         let budget_txt = std::fs::read_to_string(out_dir.join(FRAME_BUDGET_GATE_FILE)).unwrap();
         let optics_txt = std::fs::read_to_string(out_dir.join(OPTICS_GATE_FILE)).unwrap();
         let clock_txt = std::fs::read_to_string(out_dir.join(CLOCK_SYNC_GATE_FILE)).unwrap();
@@ -8973,6 +9198,7 @@ mod tests {
         let alert_txt = std::fs::read_to_string(out_dir.join(ALERT_GATE_FILE)).unwrap();
         let calib_txt = std::fs::read_to_string(out_dir.join(CALIB_SESSION_GATE_FILE)).unwrap();
         let power_txt = std::fs::read_to_string(out_dir.join(POWER_RAILS_GATE_FILE)).unwrap();
+        let fleet_peers_txt = std::fs::read_to_string(out_dir.join(FLEET_PEERS_GATE_FILE)).unwrap();
         assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
         assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
         assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -8983,6 +9209,7 @@ mod tests {
         assert!(!alert_txt.contains("\"min") && !alert_txt.contains("_min"));
         assert!(!calib_txt.contains("\"min") && !calib_txt.contains("_min"));
         assert!(!power_txt.contains("\"min") && !power_txt.contains("_min"));
+        assert!(!fleet_peers_txt.contains("\"min") && !fleet_peers_txt.contains("_min"));
 
         let budget_doc: Value = serde_json::from_str(&budget_txt).unwrap();
         let b0 = &budget_doc["targets"][0];
@@ -9177,5 +9404,39 @@ mod tests {
         assert!(r0["lowest_mv"].as_u64().unwrap() <= r0["peak_mv"].as_u64().unwrap());
         assert!(r0["power_mw"]["p50"].as_u64().unwrap() <= r0["power_mw"]["max"].as_u64().unwrap());
         assert_eq!(r0["health"], "nominal");
+
+        let fleet_peers_doc: Value = serde_json::from_str(&fleet_peers_txt).unwrap();
+        let fp0 = &fleet_peers_doc["targets"][0];
+        assert_eq!(fp0["label"], "fleet");
+        assert_eq!(fp0["online_peers"], 1);
+        assert_eq!(fp0["degraded_peers"], 0);
+        assert_eq!(fp0["stale_evicted"], 0);
+        assert_eq!(fp0["coordinator_id"], 1);
+        assert!(fp0["rtt_us"]["p50"].as_u64().unwrap() <= fp0["rtt_us"]["p90"].as_u64().unwrap());
+        assert!(fp0["rtt_us"]["p90"].as_u64().unwrap() <= fp0["rtt_us"]["p99"].as_u64().unwrap());
+        assert!(fp0["rtt_us"]["p99"].as_u64().unwrap() <= fp0["rtt_us"]["max"].as_u64().unwrap());
+        assert!(
+            fp0["temp_c_x10"]["p50"].as_i64().unwrap()
+                <= fp0["temp_c_x10"]["p90"].as_i64().unwrap()
+        );
+        assert!(
+            fp0["temp_c_x10"]["p90"].as_i64().unwrap()
+                <= fp0["temp_c_x10"]["p99"].as_i64().unwrap()
+        );
+        assert!(
+            fp0["temp_c_x10"]["p99"].as_i64().unwrap()
+                <= fp0["temp_c_x10"]["max"].as_i64().unwrap()
+        );
+        let peers = fp0["peers"].as_array().unwrap();
+        assert_eq!(peers.len(), 1);
+        assert_eq!(peers[0]["peer_id"], 1);
+        assert_eq!(peers[0]["name_tag"], "mcu0");
+        assert_eq!(peers[0]["ipv4"], "127.0.0.1");
+        assert_eq!(peers[0]["transport"], "usb_ncm");
+        assert_eq!(peers[0]["role"], "coordinator");
+        assert_eq!(peers[0]["alert_bitmask"], 0);
+        assert_eq!(peers[0]["highest_severity"], "none");
+        assert_eq!(peers[0]["fps_x10"], 365);
+        assert_eq!(peers[0]["stale"], false);
     }
 }
