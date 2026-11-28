@@ -4766,6 +4766,9 @@ pub const VISION_BUDGET_GATE_FILE: &str = "vision-budget.json";
 /// Filename written for Gaia `mcu-camera-integrity-gate` input inside `--out-dir`.
 pub const CAMERA_INTEGRITY_GATE_FILE: &str = "camera-integrity.json";
 
+/// Filename written for Gaia `mcu-relay-link-gate` input inside `--out-dir`.
+pub const RELAY_LINK_GATE_FILE: &str = "relay-link.json";
+
 /// Physical or logical MCU link transport matching Gaia's `mcu_link_health_gate`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -5595,6 +5598,36 @@ pub struct UiGateCameraIntegrityDoc {
     pub targets: Vec<UiGateCameraIntegrityTarget>,
 }
 
+/// One target entry inside Gaia-ready `relay-link.json` (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateRelayLinkTarget {
+    pub target: String,
+    pub verdict: crate::ui_relay_link::UiRelayLinkVerdict,
+    pub window_samples: u32,
+    pub windows_completed: u32,
+    pub now_ms: u32,
+    pub stale_timeout_ms: u32,
+    pub enabled_sinks: u8,
+    pub stale_sinks: u8,
+    pub total_frames: u32,
+    pub total_acked: u32,
+    pub total_crc_errors: u32,
+    pub total_drops: u32,
+    pub total_bytes_sent: u32,
+    pub crc_err_rate_permille: u16,
+    pub drop_rate_permille: u16,
+    pub tx_throughput_kbps: u32,
+    pub lifetime: crate::ui_relay_link::UiRelayLinkLifetimeCounts,
+    pub latency_us: crate::ui_relay_link::UiRelayLinkLatencyDist,
+    pub sinks: Vec<crate::ui_relay_link::UiRelayLinkSinkRow>,
+}
+
+/// Deterministic Gaia-ready `relay-link.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateRelayLinkDoc {
+    pub targets: Vec<UiGateRelayLinkTarget>,
+}
+
 /// Configuration for [`export_ui_gates`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiGatesExportConfig {
@@ -5634,6 +5667,7 @@ pub struct UiGatesExportSummary {
     pub vision_compliance_path: String,
     pub vision_budget_path: String,
     pub camera_integrity_path: String,
+    pub relay_link_path: String,
     pub exported_files: Vec<String>,
     pub transport: LinkTransportKind,
     pub total: usize,
@@ -5665,6 +5699,7 @@ pub struct UiGatesExportSummary {
     pub vision_compliance: UiGateVisionComplianceDoc,
     pub vision_budget: UiGateVisionBudgetDoc,
     pub camera_integrity: UiGateCameraIntegrityDoc,
+    pub relay_link: UiGateRelayLinkDoc,
     pub boards: Vec<UiDoctorReport>,
 }
 
@@ -7291,6 +7326,7 @@ pub fn export_ui_gates(
         vision_compliance: crate::ui_vision_compliance::UiVisionComplianceBoardSummary,
         vision_budget: crate::ui_vision_budget::UiVisionBudgetBoardSummary,
         camera_integrity: crate::ui_camera_integrity::UiCameraIntegrityBoardSummary,
+        relay_link: crate::ui_relay_link::UiRelayLinkBoardSummary,
     }
 
     let audited: Result<Vec<AuditedGateBoard>, EspError> = std::thread::scope(|s| {
@@ -7386,6 +7422,11 @@ pub fn export_ui_gates(
                         &u,
                         Duration::from_millis(doctor_opts.timeout_ms),
                     )?;
+                    let relay_link = crate::ui_relay_link::fetch_ui_relay_link(
+                        lbl.as_str(),
+                        &u,
+                        Duration::from_millis(doctor_opts.timeout_ms),
+                    )?;
                     let mut rtts = measure_link_rtt_samples_us(&u, doctor_opts.timeout_ms, 5);
                     let hdr_us = quantize_nonneg_u64(report.smoke.browser_hdr_rtt_ms, 1000.0);
                     if hdr_us > 0 {
@@ -7412,6 +7453,7 @@ pub fn export_ui_gates(
                         vision_compliance,
                         vision_budget,
                         camera_integrity,
+                        relay_link,
                     })
                 })
             })
@@ -7454,6 +7496,7 @@ pub fn export_ui_gates(
     let mut vision_compliance_targets = Vec::with_capacity(audited.len());
     let mut vision_budget_targets = Vec::with_capacity(audited.len());
     let mut camera_integrity_targets = Vec::with_capacity(audited.len());
+    let mut relay_link_targets = Vec::with_capacity(audited.len());
     let mut boards = Vec::with_capacity(audited.len());
 
     for AuditedGateBoard {
@@ -7477,6 +7520,7 @@ pub fn export_ui_gates(
         vision_compliance,
         vision_budget,
         camera_integrity,
+        relay_link,
     } in audited
     {
         let browser_hdr_rtt_us =
@@ -7802,7 +7846,7 @@ pub fn export_ui_gates(
             stages: vision_budget.stages,
         });
         camera_integrity_targets.push(UiGateCameraIntegrityTarget {
-            target: label,
+            target: label.clone(),
             verdict: camera_integrity.integrity_verdict,
             target_period_us: camera_integrity.target_period_us,
             window_samples: camera_integrity.window_samples,
@@ -7821,6 +7865,27 @@ pub fn export_ui_gates(
             window: camera_integrity.window,
             lifetime: camera_integrity.lifetime,
             jitter_us: camera_integrity.jitter_us,
+        });
+        relay_link_targets.push(UiGateRelayLinkTarget {
+            target: label,
+            verdict: relay_link.relay_verdict,
+            window_samples: relay_link.window_samples,
+            windows_completed: relay_link.windows_completed,
+            now_ms: relay_link.now_ms,
+            stale_timeout_ms: relay_link.stale_timeout_ms,
+            enabled_sinks: relay_link.enabled_sinks,
+            stale_sinks: relay_link.stale_sinks,
+            total_frames: relay_link.total_frames,
+            total_acked: relay_link.total_acked,
+            total_crc_errors: relay_link.total_crc_errors,
+            total_drops: relay_link.total_drops,
+            total_bytes_sent: relay_link.total_bytes_sent,
+            crc_err_rate_permille: relay_link.crc_err_rate_permille,
+            drop_rate_permille: relay_link.drop_rate_permille,
+            tx_throughput_kbps: relay_link.tx_throughput_kbps,
+            lifetime: relay_link.lifetime,
+            latency_us: relay_link.latency_us,
+            sinks: relay_link.sinks,
         });
         boards.push(report);
     }
@@ -7906,6 +7971,9 @@ pub fn export_ui_gates(
     let camera_integrity = UiGateCameraIntegrityDoc {
         targets: camera_integrity_targets,
     };
+    let relay_link = UiGateRelayLinkDoc {
+        targets: relay_link_targets,
+    };
 
     std::fs::create_dir_all(out_dir)
         .map_err(|err| EspError::Io(format!("creating {}: {err}", out_dir.display())))?;
@@ -7977,6 +8045,8 @@ pub fn export_ui_gates(
         .map_err(|err| EspError::Io(format!("serializing {VISION_BUDGET_GATE_FILE}: {err}")))?;
     let camera_integrity_json = serde_json::to_string_pretty(&camera_integrity)
         .map_err(|err| EspError::Io(format!("serializing {CAMERA_INTEGRITY_GATE_FILE}: {err}")))?;
+    let relay_link_json = serde_json::to_string_pretty(&relay_link)
+        .map_err(|err| EspError::Io(format!("serializing {RELAY_LINK_GATE_FILE}: {err}")))?;
 
     let link_path = write_safe(LINK_HEALTH_GATE_FILE, &format!("{link_json}\n"))?;
     let quad_path = write_safe(QUAD_STABILITY_GATE_FILE, &format!("{quad_json}\n"))?;
@@ -8029,6 +8099,7 @@ pub fn export_ui_gates(
         CAMERA_INTEGRITY_GATE_FILE,
         &format!("{camera_integrity_json}\n"),
     )?;
+    let relay_link_path = write_safe(RELAY_LINK_GATE_FILE, &format!("{relay_link_json}\n"))?;
 
     let total = boards.len();
     let passed = boards.iter().filter(|b| b.passed).count();
@@ -8064,6 +8135,7 @@ pub fn export_ui_gates(
         vision_compliance_path: vision_compliance_path.display().to_string(),
         vision_budget_path: vision_budget_path.display().to_string(),
         camera_integrity_path: camera_integrity_path.display().to_string(),
+        relay_link_path: relay_link_path.display().to_string(),
         exported_files: vec![
             LINK_HEALTH_GATE_FILE.into(),
             QUAD_STABILITY_GATE_FILE.into(),
@@ -8091,6 +8163,7 @@ pub fn export_ui_gates(
             VISION_COMPLIANCE_GATE_FILE.into(),
             VISION_BUDGET_GATE_FILE.into(),
             CAMERA_INTEGRITY_GATE_FILE.into(),
+            RELAY_LINK_GATE_FILE.into(),
         ],
         transport: cfg.transport,
         total,
@@ -8122,6 +8195,7 @@ pub fn export_ui_gates(
         vision_compliance,
         vision_budget,
         camera_integrity,
+        relay_link,
         boards,
     })
 }
@@ -10074,8 +10148,8 @@ mod tests {
         assert!(q0["opp_side_skew_pct"]["max"].is_number());
         assert!(q0["opp_side_skew_pct_x100"]["max_pct_x100"].is_u64());
 
-        // Verify all 26 Gaia gate files (strictly zero min).
-        assert_eq!(summary.exported_files.len(), 26);
+        // Verify all 27 Gaia gate files (strictly zero min).
+        assert_eq!(summary.exported_files.len(), 27);
         let budget_txt = std::fs::read_to_string(out_dir.join(FRAME_BUDGET_GATE_FILE)).unwrap();
         let optics_txt = std::fs::read_to_string(out_dir.join(OPTICS_GATE_FILE)).unwrap();
         let clock_txt = std::fs::read_to_string(out_dir.join(CLOCK_SYNC_GATE_FILE)).unwrap();
@@ -10110,6 +10184,7 @@ mod tests {
             std::fs::read_to_string(out_dir.join(VISION_BUDGET_GATE_FILE)).unwrap();
         let camera_integrity_txt =
             std::fs::read_to_string(out_dir.join(CAMERA_INTEGRITY_GATE_FILE)).unwrap();
+        let relay_link_txt = std::fs::read_to_string(out_dir.join(RELAY_LINK_GATE_FILE)).unwrap();
         assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
         assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
         assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -10136,6 +10211,7 @@ mod tests {
         );
         assert!(!vision_budget_txt.contains("\"min") && !vision_budget_txt.contains("_min"));
         assert!(!camera_integrity_txt.contains("\"min") && !camera_integrity_txt.contains("_min"));
+        assert!(!relay_link_txt.contains("\"min") && !relay_link_txt.contains("_min"));
 
         let budget_doc: Value = serde_json::from_str(&budget_txt).unwrap();
         let b0 = &budget_doc["targets"][0];
@@ -10662,6 +10738,37 @@ mod tests {
         let j_lmax = j["lifetime_max"].as_u64().unwrap();
         assert!(
             j_avg <= j_max && j_p50 <= j_p90 && j_p90 <= j_p99 && j_p99 <= j_max && j_max <= j_lmax
+        );
+
+        let rl_doc: Value = serde_json::from_str(&relay_link_txt).unwrap();
+        let rl0 = &rl_doc["targets"][0];
+        assert_eq!(rl0["target"], "mcu0");
+        assert_eq!(rl0["verdict"], "healthy");
+        assert!(rl0["window_samples"].as_u64().unwrap() > 0);
+        assert!(rl0["stale_timeout_ms"].as_u64().unwrap() > 0);
+        assert_eq!(rl0["stale_sinks"], 0);
+        assert_eq!(rl0["crc_err_rate_permille"], 0);
+        assert_eq!(rl0["drop_rate_permille"], 0);
+        let rl_sinks = rl0["sinks"].as_array().unwrap();
+        assert_eq!(
+            rl_sinks.len(),
+            rl0["enabled_sinks"].as_u64().unwrap() as usize
+        );
+        let rl_lat = &rl0["latency_us"];
+        assert_eq!(rl_lat["samples"], rl0["total_frames"]);
+        let r_avg = rl_lat["avg"].as_u64().unwrap();
+        let r_p50 = rl_lat["p50"].as_u64().unwrap();
+        let r_p90 = rl_lat["p90"].as_u64().unwrap();
+        let r_p99 = rl_lat["p99"].as_u64().unwrap();
+        let r_max = rl_lat["max"].as_u64().unwrap();
+        let r_lmax = rl_lat["lifetime_max"].as_u64().unwrap();
+        assert!(
+            r_avg <= r_max
+                && r_p50 <= r_p90
+                && r_p90 <= r_p99
+                && r_p99 <= r_max
+                && r_max <= r_lmax
+                && r_p99 <= 5_000
         );
     }
 }

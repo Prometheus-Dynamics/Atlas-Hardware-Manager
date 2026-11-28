@@ -43,6 +43,7 @@ pub mod ui_max_latency_sla;
 pub mod ui_memory_headroom;
 pub mod ui_net;
 pub mod ui_power_rails;
+pub mod ui_relay_link;
 pub mod ui_soak;
 pub mod ui_stage_profiler;
 pub mod ui_vision_budget;
@@ -257,22 +258,23 @@ pub use ui_net::{
     MAX_SMOKE_INDEX_BYTES, MAX_SNAPSHOT_JPEG_BYTES, MEMORY_HEADROOM_GATE_FILE, MIN_CALIBRATION_DIM,
     NVRAM_HEALTH_GATE_FILE, NetInterfaceSource, OPTICS_GATE_FILE, OTA_ROLLOUT_GATE_FILE,
     OppSideSkewStats, POWER_RAILS_GATE_FILE, PipelinePatch, QUAD_STABILITY_GATE_FILE,
-    RecordCaptureConfig, RecordedSequenceBundle, RecordedSequenceSummary, STAGE_PROFILER_GATE_FILE,
-    SystemNetInterfaceSource, THERMAL_POWER_GATE_FILE, UI_GATES_EXPORT_FORMAT,
-    UI_GATES_EXPORT_VERSION, UiDoctorCheck, UiDoctorOptions, UiDoctorReport, UiDoctorTelemetry,
-    UiGateAlertDoc, UiGateAlertEntry, UiGateAlertTarget, UiGateCalibSessionDoc,
-    UiGateCalibSessionTarget, UiGateCameraIntegrityDoc, UiGateCameraIntegrityTarget,
-    UiGateClockSyncDoc, UiGateClockSyncTarget, UiGateCoreBalanceDoc, UiGateCoreBalanceTarget,
-    UiGateDmaContentionDoc, UiGateDmaContentionTarget, UiGateExposureDoc, UiGateExposureTarget,
-    UiGateFleetBeaconsDoc, UiGateFleetBeaconsTarget, UiGateFleetPeerEntry, UiGateFleetPeersDoc,
-    UiGateFleetPeersTarget, UiGateFleetRttUs, UiGateFrameBudgetDoc, UiGateFrameBudgetTarget,
-    UiGateFramePacerDoc, UiGateFramePacerTarget, UiGateHealthRollupDoc, UiGateHealthRollupTarget,
-    UiGateJitterMpx, UiGateJitterPx, UiGateLinkHealthDoc, UiGateLinkHealthTarget,
-    UiGateMaxLatencySlaDoc, UiGateMaxLatencySlaTarget, UiGateMemoryHeadroomDoc,
-    UiGateMemoryHeadroomTarget, UiGateNvramHealthDoc, UiGateNvramHealthTarget, UiGateOpticsAe,
-    UiGateOpticsAwb, UiGateOpticsDoc, UiGateOpticsFocus, UiGateOpticsSharpness, UiGateOpticsTarget,
-    UiGateOtaRolloutDoc, UiGateOtaRolloutTarget, UiGatePowerMw, UiGatePowerRailEntry,
-    UiGatePowerRailsDoc, UiGatePowerRailsTarget, UiGateQuadStabilityDoc, UiGateQuadStabilityTarget,
+    RELAY_LINK_GATE_FILE, RecordCaptureConfig, RecordedSequenceBundle, RecordedSequenceSummary,
+    STAGE_PROFILER_GATE_FILE, SystemNetInterfaceSource, THERMAL_POWER_GATE_FILE,
+    UI_GATES_EXPORT_FORMAT, UI_GATES_EXPORT_VERSION, UiDoctorCheck, UiDoctorOptions,
+    UiDoctorReport, UiDoctorTelemetry, UiGateAlertDoc, UiGateAlertEntry, UiGateAlertTarget,
+    UiGateCalibSessionDoc, UiGateCalibSessionTarget, UiGateCameraIntegrityDoc,
+    UiGateCameraIntegrityTarget, UiGateClockSyncDoc, UiGateClockSyncTarget, UiGateCoreBalanceDoc,
+    UiGateCoreBalanceTarget, UiGateDmaContentionDoc, UiGateDmaContentionTarget, UiGateExposureDoc,
+    UiGateExposureTarget, UiGateFleetBeaconsDoc, UiGateFleetBeaconsTarget, UiGateFleetPeerEntry,
+    UiGateFleetPeersDoc, UiGateFleetPeersTarget, UiGateFleetRttUs, UiGateFrameBudgetDoc,
+    UiGateFrameBudgetTarget, UiGateFramePacerDoc, UiGateFramePacerTarget, UiGateHealthRollupDoc,
+    UiGateHealthRollupTarget, UiGateJitterMpx, UiGateJitterPx, UiGateLinkHealthDoc,
+    UiGateLinkHealthTarget, UiGateMaxLatencySlaDoc, UiGateMaxLatencySlaTarget,
+    UiGateMemoryHeadroomDoc, UiGateMemoryHeadroomTarget, UiGateNvramHealthDoc,
+    UiGateNvramHealthTarget, UiGateOpticsAe, UiGateOpticsAwb, UiGateOpticsDoc, UiGateOpticsFocus,
+    UiGateOpticsSharpness, UiGateOpticsTarget, UiGateOtaRolloutDoc, UiGateOtaRolloutTarget,
+    UiGatePowerMw, UiGatePowerRailEntry, UiGatePowerRailsDoc, UiGatePowerRailsTarget,
+    UiGateQuadStabilityDoc, UiGateQuadStabilityTarget, UiGateRelayLinkDoc, UiGateRelayLinkTarget,
     UiGateRttUs, UiGateSkewPct, UiGateSkewPctX100, UiGateStageProfilerDoc,
     UiGateStageProfilerTarget, UiGateTempCx10, UiGateThermalPowerDoc, UiGateThermalPowerTarget,
     UiGateVisionBudgetDoc, UiGateVisionBudgetTarget, UiGateVisionComplianceDoc,
@@ -297,6 +299,17 @@ pub use ui_power_rails::{
     UI_POWER_RAILS_VERSION, UiPowerRailEntry, UiPowerRailHealth, UiPowerRailWindowMw,
     UiPowerRailsBoardSummary, UiPowerRailsReport, UiPowerRailsSource, fetch_fleet_ui_power_rails,
     fetch_ui_power_rails, render_ui_power_rails_table,
+};
+pub use ui_relay_link::{
+    DEFAULT_RELAY_LOSSY_CRC_PERMILLE, DEFAULT_RELAY_LOSSY_DROP_PERMILLE,
+    DEFAULT_RELAY_LOSSY_LATENCY_P99_US, DEFAULT_RELAY_SINKS, DEFAULT_RELAY_STALE_TIMEOUT_MS,
+    DEFAULT_RELAY_STALLED_CRC_PERMILLE, DEFAULT_RELAY_STALLED_DROP_PERMILLE,
+    DEFAULT_RELAY_STALLED_LATENCY_P99_US, DEFAULT_RELAY_WINDOW, DEFAULT_UI_RELAY_LINK_TIMEOUT_MS,
+    RELAY_SINK_TAG_MAX_LEN, UI_RELAY_LINK_FORMAT, UI_RELAY_LINK_VERSION, UiRelayLinkBoardSummary,
+    UiRelayLinkLatencyDist, UiRelayLinkLifetimeCounts, UiRelayLinkReport, UiRelayLinkSinkRow,
+    UiRelayLinkSource, UiRelayLinkVerdict, fetch_fleet_ui_relay_link, fetch_ui_relay_link,
+    fmt_relay_link_permille_pct, relay_elapsed_ms_since, relay_permille_u32,
+    relay_throughput_kbps_u32, render_ui_relay_link_table,
 };
 pub use ui_soak::{
     DEFAULT_UI_SOAK_DURATION_S, DEFAULT_UI_SOAK_INTERVAL_MS, DEFAULT_UI_SOAK_MAX_FAULTS,
