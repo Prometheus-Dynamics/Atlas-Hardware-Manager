@@ -1130,24 +1130,24 @@ fn http_request_json(
         (IpAddr::V6(_), 80) => format!("[{host}]"),
         (IpAddr::V6(_), p) => format!("[{host}]:{p}"),
     };
-    let request_head = if let Some(payload) = body {
-        format!(
+    let wire = if let Some(payload) = body {
+        let head = format!(
             "{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
             payload.len()
-        )
+        );
+        let mut buf = Vec::with_capacity(head.len() + payload.len());
+        buf.extend_from_slice(head.as_bytes());
+        buf.extend_from_slice(payload);
+        buf
     } else {
         format!(
             "{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
         )
+        .into_bytes()
     };
     stream
-        .write_all(request_head.as_bytes())
+        .write_all(&wire)
         .map_err(|err| EspError::Io(format!("writing HTTP {method} {path}: {err}")))?;
-    if let Some(payload) = body {
-        stream
-            .write_all(payload)
-            .map_err(|err| EspError::Io(format!("writing HTTP {method} {path} body: {err}")))?;
-    }
     let _ = stream.flush();
 
     let mut raw = Vec::with_capacity(1024);
@@ -2137,12 +2137,39 @@ mod tests {
         let seen_bg = Arc::clone(&seen);
 
         let server = thread::spawn(move || {
+            let read_full_http = |conn: &mut std::net::TcpStream| -> String {
+                let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 1024];
+                loop {
+                    if let Some(sep) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = std::str::from_utf8(&raw[..sep]).unwrap_or("");
+                        let expected_body = head
+                            .lines()
+                            .skip(1)
+                            .find_map(|line| {
+                                let (k, v) = line.split_once(':')?;
+                                k.trim()
+                                    .eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        if raw.len() >= sep + 4 + expected_body {
+                            break;
+                        }
+                    }
+                    match conn.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => raw.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                String::from_utf8_lossy(&raw).into_owned()
+            };
             // Expect: GET /v1/cameras, PATCH /v1/cameras/csi0/settings, GET /v1/pipelines, PATCH /v1/pipelines/apriltag0
             for _ in 0..4 {
                 let (mut conn, _) = listener.accept().unwrap();
-                let mut req = [0u8; 2048];
-                let n = conn.read(&mut req).unwrap_or(0);
-                let text = String::from_utf8_lossy(&req[..n]).into_owned();
+                let text = read_full_http(&mut conn);
                 let req_line = text.lines().next().unwrap_or("").to_owned();
                 let body_part = text
                     .split_once("\r\n\r\n")

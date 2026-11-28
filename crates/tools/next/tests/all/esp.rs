@@ -3030,11 +3030,38 @@ async fn esp_ui_control_broadcasts_camera_and_pipeline_patches_and_refuses_publi
         let seen = Arc::new(Mutex::new(Vec::<String>::new()));
         let seen_bg = Arc::clone(&seen);
         let handle = std::thread::spawn(move || {
+            let read_full_http = |conn: &mut std::net::TcpStream| -> String {
+                let _ = conn.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 1024];
+                loop {
+                    if let Some(sep) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = std::str::from_utf8(&raw[..sep]).unwrap_or("");
+                        let expected_body = head
+                            .lines()
+                            .skip(1)
+                            .find_map(|line| {
+                                let (k, v) = line.split_once(':')?;
+                                k.trim()
+                                    .eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        if raw.len() >= sep + 4 + expected_body {
+                            break;
+                        }
+                    }
+                    match conn.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => raw.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                String::from_utf8_lossy(&raw).into_owned()
+            };
             for _ in 0..4 {
                 let (mut conn, _) = listener.accept().unwrap();
-                let mut req = [0u8; 2048];
-                let n = conn.read(&mut req).unwrap_or(0);
-                let text = String::from_utf8_lossy(&req[..n]).into_owned();
+                let text = read_full_http(&mut conn);
                 seen_bg.lock().unwrap().push(text.clone());
                 let body = if text.starts_with("GET /v1/cameras ") {
                     r#"[{"id":"cam0"}]"#
