@@ -1184,6 +1184,7 @@ export type EspUiExportGatesResult = {
   vision_budget_path: string;
   camera_integrity_path: string;
   relay_link_path: string;
+  display_health_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -2690,6 +2691,97 @@ export type EspUiRelayLinkResult = {
   ok: boolean;
   verdict: string;
   report: EspUiRelayLinkReport;
+  markdown: string;
+};
+
+export type EspUiDisplayHealthSource = "measured" | "derived";
+
+export type EspUiDisplayHealthVerdict = "smooth" | "tearing_risk" | "underrun";
+
+export type EspUiDisplayHealthLastCommit = {
+  vsync_wait_us: number;
+  redraw_us: number;
+  dirty_area_permille: number;
+  committed: boolean;
+  underrun: boolean;
+  vsync_timeout: boolean;
+  skipped: boolean;
+};
+
+export type EspUiDisplayHealthCounts = {
+  events: number;
+  frames_committed: number;
+  underrun_count: number;
+  vsync_timeout_count: number;
+  skipped_commits: number;
+  dirty_area_permille: number;
+};
+
+export type EspUiDisplayHealthDist = {
+  samples: number;
+  avg: number;
+  p50: number;
+  p90: number;
+  p99: number;
+  max: number;
+  lifetime_max: number;
+};
+
+export type EspUiDisplayHealthBoardSummary = {
+  url: string;
+  target: string;
+  source: EspUiDisplayHealthSource;
+  ok: boolean;
+  verdict: EspUiDisplayHealthVerdict;
+  target_period_us: number;
+  fb_pixels: number;
+  window_samples: number;
+  windows_completed: number;
+  frames_committed: number;
+  underrun_count: number;
+  vsync_timeout_count: number;
+  skipped_commits: number;
+  refresh_fps_x10: number;
+  dirty_area_permille: number;
+  last: EspUiDisplayHealthLastCommit;
+  window: EspUiDisplayHealthCounts;
+  lifetime: EspUiDisplayHealthCounts;
+  vsync_wait_us: EspUiDisplayHealthDist;
+  redraw_us: EspUiDisplayHealthDist;
+  note: string | null;
+  issues: string[];
+};
+
+export type EspUiDisplayHealthReport = {
+  format: string;
+  version: number;
+  ok: boolean;
+  board_count: number;
+  passing_boards: number;
+  failing_boards: number;
+  worst_verdict: EspUiDisplayHealthVerdict;
+  total_frames_committed: number;
+  total_underrun_count: number;
+  total_vsync_timeout_count: number;
+  total_skipped_commits: number;
+  worst_underrun_count: number;
+  worst_vsync_timeout_count: number;
+  worst_skipped_commits: number;
+  floor_refresh_fps_x10: number;
+  worst_dirty_area_permille: number;
+  worst_vsync_wait_p99_us: number;
+  worst_vsync_wait_max_us: number;
+  worst_vsync_wait_lifetime_max_us: number;
+  worst_redraw_p99_us: number;
+  worst_redraw_max_us: number;
+  worst_redraw_lifetime_max_us: number;
+  boards: EspUiDisplayHealthBoardSummary[];
+};
+
+export type EspUiDisplayHealthResult = {
+  ok: boolean;
+  verdict: EspUiDisplayHealthVerdict;
+  report: EspUiDisplayHealthReport;
   markdown: string;
 };
 

@@ -98,6 +98,9 @@
     type EspUiRelayLinkResult,
     type EspUiRelayLinkSource,
     type EspUiRelayLinkVerdict,
+    type EspUiDisplayHealthResult,
+    type EspUiDisplayHealthSource,
+    type EspUiDisplayHealthVerdict,
     type EspUiStageProfilerResult,
     type EspUiStageProfilerSource,
     type EspUiSoakResult,
@@ -238,6 +241,8 @@
   let uiCameraIntegrityResult = $state<EspUiCameraIntegrityResult | null>(null);
   let uiRelayLinkOpen = $state(false);
   let uiRelayLinkResult = $state<EspUiRelayLinkResult | null>(null);
+  let uiDisplayHealthOpen = $state(false);
+  let uiDisplayHealthResult = $state<EspUiDisplayHealthResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -2091,6 +2096,47 @@
     }
   }
 
+  function displayHealthVerdictChip(verdict: EspUiDisplayHealthVerdict): string {
+    if (verdict === "smooth") return "ok";
+    if (verdict === "tearing_risk") return "warn";
+    return "err";
+  }
+
+  function displayHealthVerdictLabel(verdict: EspUiDisplayHealthVerdict): string {
+    if (verdict === "smooth") return "Smooth";
+    if (verdict === "tearing_risk") return "TearingRisk";
+    return "Underrun";
+  }
+
+  function displayHealthSourceChip(source: EspUiDisplayHealthSource): string {
+    return source === "measured" ? "info" : "neu";
+  }
+
+  async function runUiDisplayHealth() {
+    const args: Record<string, unknown> = {
+      timeout_ms: 2000,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_display_health",
+      args,
+      "Inspected live MCU display pipeline commit & VSYNC health",
+    )) as EspUiDisplayHealthResult | undefined;
+    if (res) {
+      uiDisplayHealthResult = res;
+      uiDisplayHealthOpen = true;
+      const r = res.report;
+      const fps = (r.floor_refresh_fps_x10 / 10).toFixed(1);
+      const dirtyPct = (r.worst_dirty_area_permille / 10).toFixed(1);
+      feedback = {
+        tone: res.ok ? (r.worst_verdict === "smooth" ? "ok" : "warn") : "err",
+        text: `Display Health ${displayHealthVerdictLabel(r.worst_verdict)}: ${fps} FPS · dirty ${dirtyPct}% · underrun ${r.total_underrun_count} · VSYNC TO ${r.total_vsync_timeout_count} · VSYNC/Redraw P99 ${r.worst_vsync_wait_p99_us}/${r.worst_redraw_p99_us}µs`,
+      };
+    }
+  }
+
   async function exportUiGaiaGates() {
     const args: Record<string, unknown> = {
       frames: 6,
@@ -3940,8 +3986,32 @@
             <button
               class="btn sm"
               disabled={busy}
+              onclick={runUiDisplayHealth}
+              title="Inspect live MCU display pipeline commit & VSYNC health (refresh FPS, dirty area %, underrun/timeout/skipped counts, VSYNC & redraw AVG/P50/P90/P99/MAX, measured vs derived provenance)"
+              data-esp-ui-display-health-btn
+            >
+              Display Health
+            </button>
+            {#if uiDisplayHealthResult}
+              {@const dhRep = uiDisplayHealthResult.report}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiDisplayHealthOpen = !uiDisplayHealthOpen;
+                }}
+                aria-expanded={uiDisplayHealthOpen}
+                data-esp-ui-display-health-chip
+              >
+                <span class="chip {displayHealthVerdictChip(dhRep.worst_verdict)} mono">
+                  Display {displayHealthVerdictLabel(dhRep.worst_verdict)} · {(dhRep.floor_refresh_fps_x10 / 10).toFixed(1)} FPS · dirty {(dhRep.worst_dirty_area_permille / 10).toFixed(1)}% · redraw P99 {dhRep.worst_redraw_p99_us}µs
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
+              disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, vision-compliance.json, vision-budget.json, camera-integrity.json, and relay-link.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, vision-compliance.json, vision-budget.json, camera-integrity.json, relay-link.json, and display-health.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -4020,6 +4090,99 @@
               </span>
             {/if}
           </div>
+
+          {#if uiDisplayHealthOpen && uiDisplayHealthResult}
+            {@const dhRep = uiDisplayHealthResult.report}
+            {@const dhMeasured = dhRep.boards.filter((b) => b.source === "measured").length}
+            {@const dhDerived = dhRep.boards.length - dhMeasured}
+            <div style="display:flex;flex-direction:column;gap:8px" data-esp-ui-display-health-panel>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Display Health ({dhRep.ok ? "PASS" : "FAIL"} · {dhRep.passing_boards}/{dhRep.board_count} PASS · {dhMeasured} measured / {dhDerived} derived)
+                </span>
+                <span
+                  class="chip {displayHealthVerdictChip(dhRep.worst_verdict)} mono"
+                  data-esp-ui-display-health-verdict-pill
+                >
+                  {displayHealthVerdictLabel(dhRep.worst_verdict)}
+                </span>
+                <span class="chip info mono" data-esp-ui-display-health-fps-pill>
+                  {(dhRep.floor_refresh_fps_x10 / 10).toFixed(1)} FPS · Dirty {(dhRep.worst_dirty_area_permille / 10).toFixed(1)}%
+                </span>
+                <span
+                  class="chip {dhRep.total_underrun_count > 0 || dhRep.total_vsync_timeout_count > 0 ? 'err' : dhRep.total_skipped_commits > 0 ? 'warn' : 'ok'} mono"
+                  data-esp-ui-display-health-faults-pill
+                >
+                  Underrun {dhRep.total_underrun_count} · VSYNC TO {dhRep.total_vsync_timeout_count} · Skip {dhRep.total_skipped_commits}
+                </span>
+                <span class="chip neu mono" data-esp-ui-display-health-latency-pill>
+                  VSYNC P99/MAX {dhRep.worst_vsync_wait_p99_us}/{dhRep.worst_vsync_wait_max_us}µs · Redraw P99/MAX {dhRep.worst_redraw_p99_us}/{dhRep.worst_redraw_max_us}µs
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  disabled={busy}
+                  onclick={runUiDisplayHealth}
+                  data-esp-ui-display-health-refresh-btn
+                >
+                  Refresh
+                </button>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiDisplayHealthOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+
+              {#each dhRep.boards as b (b.url)}
+                {@const bLabel = unifiedUiTabs.find((t) => t.url === b.url)?.label ?? b.target}
+                <div
+                  style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--glass-strong);border:1px solid var(--glass-border)"
+                  data-esp-ui-display-health-board={b.target}
+                >
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                    <span class="mono" style="font-weight:600">{bLabel}</span>
+                    <span
+                      class="chip {displayHealthSourceChip(b.source)} mono"
+                      title={`Provenance: ${b.source}`}
+                      data-esp-ui-display-health-board-source={b.target}
+                    >
+                      {b.source}
+                    </span>
+                    <span
+                      class="chip {displayHealthVerdictChip(b.verdict)} mono"
+                      data-esp-ui-display-health-board-verdict={b.target}
+                    >
+                      {displayHealthVerdictLabel(b.verdict)}
+                    </span>
+                    <span class="chip {b.ok ? 'ok' : 'err'} mono">
+                      {b.ok ? "PASS" : "FAIL"}
+                    </span>
+                    <span class="chip info mono" data-esp-ui-display-health-board-fps={b.target}>
+                      {(b.refresh_fps_x10 / 10).toFixed(1)} FPS · {b.frames_committed}/{b.window.events} committed · dirty {(b.dirty_area_permille / 10).toFixed(1)}%
+                    </span>
+                    <span
+                      class="chip {b.underrun_count > 0 || b.vsync_timeout_count > 0 ? 'err' : b.skipped_commits > 0 ? 'warn' : 'ok'} mono"
+                      data-esp-ui-display-health-board-faults={b.target}
+                    >
+                      Underrun {b.underrun_count} · VSYNC TO {b.vsync_timeout_count} · Skip {b.skipped_commits}
+                    </span>
+                  </div>
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                    <span class="chip neu mono" data-esp-ui-display-health-board-vsync={b.target}>
+                      VSYNC AVG/P50/P90/P99/MAX {b.vsync_wait_us.avg}/{b.vsync_wait_us.p50}/{b.vsync_wait_us.p90}/{b.vsync_wait_us.p99}/{b.vsync_wait_us.max}µs (LMAX {b.vsync_wait_us.lifetime_max}µs)
+                    </span>
+                    <span class="chip neu mono" data-esp-ui-display-health-board-redraw={b.target}>
+                      Redraw AVG/P50/P90/P99/MAX {b.redraw_us.avg}/{b.redraw_us.p50}/{b.redraw_us.p90}/{b.redraw_us.p99}/{b.redraw_us.max}µs (LMAX {b.redraw_us.lifetime_max}µs)
+                    </span>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
 
           {#if uiRelayLinkOpen && uiRelayLinkResult}
             {@const rlRep = uiRelayLinkResult.report}
