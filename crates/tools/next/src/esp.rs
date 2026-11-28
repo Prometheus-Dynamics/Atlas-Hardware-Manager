@@ -21,18 +21,19 @@ use atlas_espressif::{
     DEVICE_UI_DOCTOR_FORMAT, DEVICE_UI_DOCTOR_VERSION, DEVICE_UI_SMOKE_FORMAT,
     DEVICE_UI_SMOKE_VERSION, DEVICE_UI_WATCH_FORMAT, DEVICE_UI_WATCH_VERSION, DefaultCaptureOpener,
     DeviceBenchConfig, DiagnosticsConfig, DiagnosticsSeverity, EspError, EspflashRunner,
-    FlashOptions, FleetMatchStatus, FleetReportBoard, PROOF_REPORT_HTML_FILE, PipelinePatch,
-    PortSelector, PortSource, ProofArchiveConfig, ProofBundleConfig, ProofDiffConfig,
-    ProofDiffFormat, RELEASE_PREFLIGHT_FORMAT, RELEASE_PREFLIGHT_VERSION,
+    FlashOptions, FleetMatchStatus, FleetReportBoard, LinkTransportKind, PROOF_REPORT_HTML_FILE,
+    PipelinePatch, PortSelector, PortSource, ProofArchiveConfig, ProofBundleConfig,
+    ProofDiffConfig, ProofDiffFormat, RELEASE_PREFLIGHT_FORMAT, RELEASE_PREFLIGHT_VERSION,
     RELEASE_SEAL_VERIFY_FORMAT, RELEASE_SEAL_VERIFY_VERSION, RecordCaptureConfig, ResetAfter,
     ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig, SubprocessRunner,
     SysfsPortSource, SystemNetInterfaceSource, TunnelConfig, TunnelTransport, UiDoctorOptions,
-    UiNetDiscoverConfig, UsbFilter, WatchConfig, analyze_capture_diagnostics, apply_device_control,
-    archive_proof_bundle, build_bench_table, build_fleet_report, build_proof_bundle,
-    capture_serial, check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
-    discover_ui_net_endpoints, evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof,
-    extract_proof_archive, fetch_device_calibration, fetch_device_metrics, fetch_device_snapshot,
-    flash_bin, fleet_capture, format_watch_tick_line, init_bindings_template, list_proof_bundles,
+    UiGatesExportConfig, UiNetDiscoverConfig, UsbFilter, WatchConfig, analyze_capture_diagnostics,
+    apply_device_control, archive_proof_bundle, build_bench_table, build_fleet_report,
+    build_proof_bundle, capture_serial, check_fleet_health, default_fail_patterns,
+    diff_proof_bundles, discover_ports, discover_ui_net_endpoints, evaluate_soak_gate,
+    execute_fleet_flash, export_gaia_hardware_proof, export_ui_gates, extract_proof_archive,
+    fetch_device_calibration, fetch_device_metrics, fetch_device_snapshot, flash_bin,
+    fleet_capture, format_watch_tick_line, init_bindings_template, list_proof_bundles,
     load_bindings_file, load_manifest, parse_dmca_calibration_blob, parse_flash_offset_hex,
     plan_fleet_flash, poll_device_watch_tick, preflight_release_bundle, probe_board, probe_tunnel,
     put_device_calibration, record_device_sequence, recover_board, render_bench_table,
@@ -88,6 +89,7 @@ pub enum EspVerb {
     UiWatch,
     UiRecord,
     UiDoctor,
+    UiExportGates,
     ReleaseVerify,
     ReleasePreflight,
     Recover,
@@ -171,6 +173,7 @@ pub struct EspArgs {
     pub expected_root: Option<String>,
     pub discover: bool,
     pub markdown: bool,
+    pub transport: Option<String>,
     pub fail_on_pattern: Vec<String>,
     pub include_report: bool,
     pub include_gaia: bool,
@@ -268,6 +271,7 @@ async fn run_inner<W: Write>(
         EspVerb::UiWatch => run_ui_watch(args, env, out).await,
         EspVerb::UiRecord => run_ui_record(args, out),
         EspVerb::UiDoctor => run_ui_doctor_cmd(args, out),
+        EspVerb::UiExportGates => run_ui_export_gates(args, out),
         EspVerb::ReleaseVerify => run_release_verify(args, out),
         EspVerb::ReleasePreflight => run_release_preflight(args, out),
     }
@@ -3200,6 +3204,123 @@ fn run_ui_doctor_cmd<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspEr
         let _ = writeln!(out, "{doc}");
     } else {
         let _ = write!(out, "{markdown}");
+    }
+    let _ = out.flush();
+    Ok(if all_passed { 0 } else { 1 })
+}
+
+fn run_ui_export_gates<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
+    if args.urls.is_empty() && !args.discover {
+        return Err(EspError::InvalidArg(
+            "esp ui-export-gates requires at least one --url <http://local-ip[:port]/> or --discover"
+                .into(),
+        ));
+    }
+    let out_dir = args.out_dir.as_deref().ok_or_else(|| {
+        EspError::InvalidArg("esp ui-export-gates requires --out-dir <dir>".into())
+    })?;
+    let transport = match args.transport.as_deref() {
+        Some(raw) => LinkTransportKind::parse(raw)?,
+        None => LinkTransportKind::Ethernet,
+    };
+
+    let parse_opt_f = |raw: Option<&str>, flag: &str| -> Result<Option<f64>, EspError> {
+        match raw {
+            None => Ok(None),
+            Some(s) => {
+                let v = s
+                    .parse::<f64>()
+                    .map_err(|_| EspError::InvalidArg(format!("invalid {flag} value {s:?}")))?;
+                if !v.is_finite() || v < 0.0 {
+                    return Err(EspError::InvalidArg(format!(
+                        "{flag} must be finite and >= 0.0 (got {s:?})"
+                    )));
+                }
+                Ok(Some(v))
+            }
+        }
+    };
+
+    let timeout_ms = args.timeout_ms.unwrap_or(DEFAULT_DOCTOR_TIMEOUT_MS);
+    let doctor = UiDoctorOptions {
+        frames: args.record_frames.unwrap_or(DEFAULT_DOCTOR_FRAMES),
+        interval_ms: args.bench_interval_ms.unwrap_or(DEFAULT_DOCTOR_INTERVAL_MS),
+        timeout_ms,
+        camera_id: args.camera_id.clone(),
+        max_jitter_px: match parse_opt_f(args.max_jitter_px.as_deref(), "--max-jitter-px")? {
+            Some(v) => Some(v),
+            None => Some(DEFAULT_DOCTOR_MAX_JITTER_PX),
+        },
+        max_skew_pct: match parse_opt_f(args.max_skew_pct.as_deref(), "--max-skew-pct")? {
+            Some(v) => Some(v),
+            None => Some(DEFAULT_DOCTOR_MAX_SKEW_PCT),
+        },
+        max_pose_flips: Some(args.max_pose_flips.unwrap_or(DEFAULT_DOCTOR_MAX_POSE_FLIPS)),
+    };
+    doctor.validate()?;
+
+    let mut targets: Vec<(String, String)> = Vec::new();
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for raw_url in &args.urls {
+        let valid = validate_direct_device_http_url(raw_url)?;
+        if seen.insert(valid.normalized_url.clone()) {
+            let label = slug_for_device_url(&valid.normalized_url);
+            targets.push((label, valid.normalized_url));
+        }
+    }
+    if args.discover {
+        let disc_cfg = UiNetDiscoverConfig {
+            timeout: Duration::from_millis(
+                timeout_ms.min(DEFAULT_HTTP_DISCOVER_TIMEOUT.as_millis() as u64),
+            ),
+            ..UiNetDiscoverConfig::default()
+        };
+        let disc = discover_ui_net_endpoints(&SystemNetInterfaceSource, &disc_cfg)?;
+        for ep in disc.endpoints {
+            if seen.insert(ep.url.clone()) {
+                let label = slug_for_device_url(&ep.url);
+                targets.push((label, ep.url));
+            }
+        }
+    }
+    if targets.is_empty() {
+        return Err(EspError::InvalidArg(
+            "esp ui-export-gates found 0 target boards (pass --url or check local endpoints)"
+                .into(),
+        ));
+    }
+
+    let summary = export_ui_gates(
+        &targets,
+        out_dir,
+        &UiGatesExportConfig { transport, doctor },
+    )?;
+    let all_passed = summary.failed == 0 && summary.total > 0;
+
+    if args.json {
+        let doc = json!({
+            "ok": all_passed,
+            "action": "ui-export-gates",
+            "export": summary,
+        });
+        let _ = writeln!(out, "{doc}");
+    } else {
+        let rows: Vec<(String, _)> = summary.boards.iter().map(|r| (r.url.clone(), r)).collect();
+        let table = render_fleet_doctor_table(&rows);
+        let _ = write!(out, "{table}");
+        let _ = writeln!(
+            out,
+            "exported: {} ({} target(s), transport={})",
+            summary.link_health_path,
+            summary.link_health.targets.len(),
+            summary.transport.as_str()
+        );
+        let _ = writeln!(
+            out,
+            "exported: {} ({} target(s))",
+            summary.quad_stability_path,
+            summary.quad_stability.targets.len()
+        );
     }
     let _ = out.flush();
     Ok(if all_passed { 0 } else { 1 })

@@ -527,12 +527,13 @@ fn parse_esp(args: &[String]) -> Parsed {
         Some("ui-watch") => EspVerb::UiWatch,
         Some("ui-record") => EspVerb::UiRecord,
         Some("ui-doctor") => EspVerb::UiDoctor,
+        Some("ui-export-gates") => EspVerb::UiExportGates,
         Some("release-verify") => EspVerb::ReleaseVerify,
         Some("release-preflight") => EspVerb::ReleasePreflight,
         Some("recover") => EspVerb::Recover,
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench, ui-snapshot, ui-smoke, ui-watch, ui-record, ui-doctor, release-verify, release-preflight or recover"
+                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench, ui-snapshot, ui-smoke, ui-watch, ui-record, ui-doctor, ui-export-gates, release-verify, release-preflight or recover"
             ));
         }
     };
@@ -613,6 +614,7 @@ fn parse_esp(args: &[String]) -> Parsed {
         expected_root: None,
         discover: false,
         markdown: false,
+        transport: None,
         fail_on_pattern: Vec::new(),
         include_report: false,
         include_gaia: false,
@@ -999,9 +1001,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::ProofExtract
                         | EspVerb::UiSnapshot
                         | EspVerb::UiRecord
+                        | EspVerb::UiExportGates
                 ) {
                     return Parsed::Usage(
-                        "--out-dir is only for esp fleet-capture, proof-bundle, proof-extract, ui-snapshot and ui-record"
+                        "--out-dir is only for esp fleet-capture, proof-bundle, proof-extract, ui-snapshot, ui-record and ui-export-gates"
                             .into(),
                     );
                 }
@@ -1319,9 +1322,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::UiWatch
                         | EspVerb::UiRecord
                         | EspVerb::UiDoctor
+                        | EspVerb::UiExportGates
                 ) {
                     return Parsed::Usage(
-                        "--timeout-ms is only for esp ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench, ui-snapshot, ui-smoke, ui-watch, ui-record and ui-doctor"
+                        "--timeout-ms is only for esp ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench, ui-snapshot, ui-smoke, ui-watch, ui-record, ui-doctor and ui-export-gates"
                             .into(),
                     );
                 }
@@ -1343,9 +1347,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::UiWatch
                         | EspVerb::UiRecord
                         | EspVerb::UiDoctor
+                        | EspVerb::UiExportGates
                 ) {
                     return Parsed::Usage(
-                        "--url is only for esp ui-metrics, esp ui-report, esp ui-control, esp ui-calib, esp ui-bench, esp ui-snapshot, esp ui-smoke, esp ui-watch, esp ui-record and esp ui-doctor"
+                        "--url is only for esp ui-metrics, esp ui-report, esp ui-control, esp ui-calib, esp ui-bench, esp ui-snapshot, esp ui-smoke, esp ui-watch, esp ui-record, esp ui-doctor and esp ui-export-gates"
                             .into(),
                     );
                 }
@@ -1355,10 +1360,25 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--discover" => {
-                if verb != EspVerb::UiDoctor {
-                    return Parsed::Usage("--discover is only for esp ui-doctor".into());
+                if !matches!(verb, EspVerb::UiDoctor | EspVerb::UiExportGates) {
+                    return Parsed::Usage(
+                        "--discover is only for esp ui-doctor and esp ui-export-gates".into(),
+                    );
                 }
                 parsed.discover = true;
+            }
+            "--transport" => {
+                if verb != EspVerb::UiExportGates {
+                    return Parsed::Usage("--transport is only for esp ui-export-gates".into());
+                }
+                match rest.next() {
+                    Some(v) if !v.trim().is_empty() => parsed.transport = Some(v.clone()),
+                    _ => {
+                        return Parsed::Usage(
+                            "--transport needs ethernet, usb_ncm, wifi or usb_uart".into(),
+                        );
+                    }
+                }
             }
             "--markdown" => {
                 if verb != EspVerb::UiDoctor {
@@ -1378,10 +1398,14 @@ fn parse_esp(args: &[String]) -> Parsed {
             "--interval-ms" => {
                 if !matches!(
                     verb,
-                    EspVerb::UiBench | EspVerb::UiWatch | EspVerb::UiRecord | EspVerb::UiDoctor
+                    EspVerb::UiBench
+                        | EspVerb::UiWatch
+                        | EspVerb::UiRecord
+                        | EspVerb::UiDoctor
+                        | EspVerb::UiExportGates
                 ) {
                     return Parsed::Usage(
-                        "--interval-ms is only for esp ui-bench, esp ui-watch, esp ui-record and esp ui-doctor"
+                        "--interval-ms is only for esp ui-bench, esp ui-watch, esp ui-record, esp ui-doctor and esp ui-export-gates"
                             .into(),
                     );
                 }
@@ -1393,9 +1417,13 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--frames" => {
-                if !matches!(verb, EspVerb::UiRecord | EspVerb::UiDoctor) {
+                if !matches!(
+                    verb,
+                    EspVerb::UiRecord | EspVerb::UiDoctor | EspVerb::UiExportGates
+                ) {
                     return Parsed::Usage(
-                        "--frames is only for esp ui-record and esp ui-doctor".into(),
+                        "--frames is only for esp ui-record, esp ui-doctor and esp ui-export-gates"
+                            .into(),
                     );
                 }
                 match rest.next().and_then(|v| v.parse::<usize>().ok()) {
@@ -1404,9 +1432,13 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--max-skew-pct" => {
-                if !matches!(verb, EspVerb::UiRecord | EspVerb::UiDoctor) {
+                if !matches!(
+                    verb,
+                    EspVerb::UiRecord | EspVerb::UiDoctor | EspVerb::UiExportGates
+                ) {
                     return Parsed::Usage(
-                        "--max-skew-pct is only for esp ui-record and esp ui-doctor".into(),
+                        "--max-skew-pct is only for esp ui-record, esp ui-doctor and esp ui-export-gates"
+                            .into(),
                     );
                 }
                 match rest.next() {
@@ -1415,9 +1447,13 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--max-jitter-px" => {
-                if !matches!(verb, EspVerb::UiRecord | EspVerb::UiDoctor) {
+                if !matches!(
+                    verb,
+                    EspVerb::UiRecord | EspVerb::UiDoctor | EspVerb::UiExportGates
+                ) {
                     return Parsed::Usage(
-                        "--max-jitter-px is only for esp ui-record and esp ui-doctor".into(),
+                        "--max-jitter-px is only for esp ui-record, esp ui-doctor and esp ui-export-gates"
+                            .into(),
                     );
                 }
                 match rest.next() {
@@ -1428,9 +1464,13 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--max-pose-flips" => {
-                if !matches!(verb, EspVerb::UiRecord | EspVerb::UiDoctor) {
+                if !matches!(
+                    verb,
+                    EspVerb::UiRecord | EspVerb::UiDoctor | EspVerb::UiExportGates
+                ) {
                     return Parsed::Usage(
-                        "--max-pose-flips is only for esp ui-record and esp ui-doctor".into(),
+                        "--max-pose-flips is only for esp ui-record, esp ui-doctor and esp ui-export-gates"
+                            .into(),
                     );
                 }
                 match rest.next().and_then(|v| v.parse::<usize>().ok()) {
@@ -1481,10 +1521,14 @@ fn parse_esp(args: &[String]) -> Parsed {
             "--camera" | "--camera-id" => {
                 if !matches!(
                     verb,
-                    EspVerb::UiControl | EspVerb::UiCalib | EspVerb::UiSnapshot | EspVerb::UiDoctor
+                    EspVerb::UiControl
+                        | EspVerb::UiCalib
+                        | EspVerb::UiSnapshot
+                        | EspVerb::UiDoctor
+                        | EspVerb::UiExportGates
                 ) {
                     return Parsed::Usage(
-                        "--camera / --camera-id is only for esp ui-control, esp ui-calib, esp ui-snapshot and esp ui-doctor"
+                        "--camera / --camera-id is only for esp ui-control, esp ui-calib, esp ui-snapshot, esp ui-doctor and esp ui-export-gates"
                             .into(),
                     );
                 }
