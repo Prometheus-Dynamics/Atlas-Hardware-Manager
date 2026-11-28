@@ -3391,6 +3391,12 @@ fn run_ui_export_gates<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, Esp
             summary.alert_gate_path,
             summary.alert_gate.targets.len()
         );
+        let _ = writeln!(
+            out,
+            "exported: {} ({} target(s))",
+            summary.calib_session_path,
+            summary.calib_session.targets.len()
+        );
     }
     let _ = out.flush();
     Ok(if all_passed { 0 } else { 1 })
