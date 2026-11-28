@@ -38,35 +38,36 @@ use atlas_espressif::{
     DEFAULT_UI_MAX_LATENCY_SLA_TIMEOUT_MS, DEFAULT_UI_MEMORY_HEADROOM_TIMEOUT_MS,
     DEFAULT_UI_POWER_RAILS_TIMEOUT_MS, DEFAULT_UI_SMOKE_TIMEOUT_MS, DEFAULT_UI_SOAK_DURATION_S,
     DEFAULT_UI_SOAK_INTERVAL_MS, DEFAULT_UI_SOAK_MAX_FAULTS, DEFAULT_UI_SOAK_TIMEOUT_MS,
-    DEFAULT_UI_STAGE_PROFILER_TIMEOUT_MS, DEFAULT_UI_VISION_COMPLIANCE_TIMEOUT_MS,
-    DEFAULT_UI_WATCH_TIMEOUT_MS, DEFAULT_UI_WORK_SCHEDULER_TIMEOUT_MS, DEVICE_BENCH_FORMAT,
-    DEVICE_BENCH_VERSION, DEVICE_RECORD_FORMAT, DEVICE_RECORD_VERSION, DEVICE_SNAPSHOT_FORMAT,
-    DEVICE_SNAPSHOT_VERSION, DEVICE_UI_DOCTOR_FORMAT, DEVICE_UI_DOCTOR_VERSION,
-    DEVICE_UI_SMOKE_FORMAT, DEVICE_UI_SMOKE_VERSION, DEVICE_UI_WATCH_FORMAT,
-    DEVICE_UI_WATCH_VERSION, DefaultCaptureOpener, DeviceBenchConfig, DeviceBenchSummary,
-    DeviceCalibrationRead, DeviceCalibrationResult, DeviceControlResult, DeviceMetricsSnapshot,
-    DeviceUiSmokeResult, DeviceWatchTick, DiagnosticsConfig, DiagnosticsReport,
-    DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions, FlashOutcome, FleetCaptureSummary,
-    FleetFlashReport, FleetMatchStatus, FleetPlan, FleetReportBoard, LinkTransportKind,
-    PROOF_LIST_FORMAT, PROOF_LIST_VERSION, PROOF_REPORT_HTML_FILE, PipelinePatch, PortSelector,
-    PortSource, ProofArchiveConfig, ProofBundleConfig, ProofBundleListReport, ProofBundleSummary,
-    ProofDiffConfig, ProofDiffFormat, RELEASE_PREFLIGHT_FORMAT, RELEASE_PREFLIGHT_VERSION,
-    RELEASE_SEAL_VERIFY_FORMAT, RELEASE_SEAL_VERIFY_VERSION, RecordCaptureConfig,
-    RecordedSequenceSummary, RecoverOutcome, ResetAfter, ResetBefore, SerialFault,
-    SerialImageBinding, SerialPortInfo, SoakGateConfig, SoakGateReport, SoakTelemetrySummary,
-    SubprocessRunner, SysfsPortSource, SystemNetInterfaceSource, TunnelConfig, TunnelHandle,
-    TunnelStatus, TunnelTransport, UiBenchDiffConfig, UiCalibSessionAction, UiDoctorOptions,
-    UiDoctorReport, UiGatesExportConfig, UiNetDiscoverConfig, UiNetDiscoverReport, UiSoakConfig,
-    UsbFilter, analyze_capture_diagnostics, apply_device_control, archive_proof_bundle,
-    build_bench_table, build_fleet_report, build_proof_bundle, capture_serial, check_fleet_health,
-    compare_ui_doctor_paths, compare_ui_doctor_reports, default_fail_patterns, diff_proof_bundles,
-    discover_ports, discover_ui_net_endpoints, evaluate_soak_gate, execute_fleet_flash,
-    export_gaia_hardware_proof, export_ui_gates, extract_proof_archive, fetch_device_calibration,
-    fetch_device_metrics, fetch_device_snapshot, fetch_fleet_ui_alerts,
-    fetch_fleet_ui_core_balance, fetch_fleet_ui_dma_contention, fetch_fleet_ui_exposure,
-    fetch_fleet_ui_fleet_beacons, fetch_fleet_ui_frame_pacer, fetch_fleet_ui_health_rollup,
-    fetch_fleet_ui_max_latency_sla, fetch_fleet_ui_memory_headroom, fetch_fleet_ui_power_rails,
-    fetch_fleet_ui_stage_profiler, fetch_fleet_ui_vision_compliance, fetch_fleet_ui_work_scheduler,
+    DEFAULT_UI_STAGE_PROFILER_TIMEOUT_MS, DEFAULT_UI_VISION_BUDGET_TIMEOUT_MS,
+    DEFAULT_UI_VISION_COMPLIANCE_TIMEOUT_MS, DEFAULT_UI_WATCH_TIMEOUT_MS,
+    DEFAULT_UI_WORK_SCHEDULER_TIMEOUT_MS, DEVICE_BENCH_FORMAT, DEVICE_BENCH_VERSION,
+    DEVICE_RECORD_FORMAT, DEVICE_RECORD_VERSION, DEVICE_SNAPSHOT_FORMAT, DEVICE_SNAPSHOT_VERSION,
+    DEVICE_UI_DOCTOR_FORMAT, DEVICE_UI_DOCTOR_VERSION, DEVICE_UI_SMOKE_FORMAT,
+    DEVICE_UI_SMOKE_VERSION, DEVICE_UI_WATCH_FORMAT, DEVICE_UI_WATCH_VERSION, DefaultCaptureOpener,
+    DeviceBenchConfig, DeviceBenchSummary, DeviceCalibrationRead, DeviceCalibrationResult,
+    DeviceControlResult, DeviceMetricsSnapshot, DeviceUiSmokeResult, DeviceWatchTick,
+    DiagnosticsConfig, DiagnosticsReport, DiagnosticsSeverity, EspError, EspflashRunner,
+    FlashOptions, FlashOutcome, FleetCaptureSummary, FleetFlashReport, FleetMatchStatus, FleetPlan,
+    FleetReportBoard, LinkTransportKind, PROOF_LIST_FORMAT, PROOF_LIST_VERSION,
+    PROOF_REPORT_HTML_FILE, PipelinePatch, PortSelector, PortSource, ProofArchiveConfig,
+    ProofBundleConfig, ProofBundleListReport, ProofBundleSummary, ProofDiffConfig, ProofDiffFormat,
+    RELEASE_PREFLIGHT_FORMAT, RELEASE_PREFLIGHT_VERSION, RELEASE_SEAL_VERIFY_FORMAT,
+    RELEASE_SEAL_VERIFY_VERSION, RecordCaptureConfig, RecordedSequenceSummary, RecoverOutcome,
+    ResetAfter, ResetBefore, SerialFault, SerialImageBinding, SerialPortInfo, SoakGateConfig,
+    SoakGateReport, SoakTelemetrySummary, SubprocessRunner, SysfsPortSource,
+    SystemNetInterfaceSource, TunnelConfig, TunnelHandle, TunnelStatus, TunnelTransport,
+    UiBenchDiffConfig, UiCalibSessionAction, UiDoctorOptions, UiDoctorReport, UiGatesExportConfig,
+    UiNetDiscoverConfig, UiNetDiscoverReport, UiSoakConfig, UsbFilter, analyze_capture_diagnostics,
+    apply_device_control, archive_proof_bundle, build_bench_table, build_fleet_report,
+    build_proof_bundle, capture_serial, check_fleet_health, compare_ui_doctor_paths,
+    compare_ui_doctor_reports, default_fail_patterns, diff_proof_bundles, discover_ports,
+    discover_ui_net_endpoints, evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof,
+    export_ui_gates, extract_proof_archive, fetch_device_calibration, fetch_device_metrics,
+    fetch_device_snapshot, fetch_fleet_ui_alerts, fetch_fleet_ui_core_balance,
+    fetch_fleet_ui_dma_contention, fetch_fleet_ui_exposure, fetch_fleet_ui_fleet_beacons,
+    fetch_fleet_ui_frame_pacer, fetch_fleet_ui_health_rollup, fetch_fleet_ui_max_latency_sla,
+    fetch_fleet_ui_memory_headroom, fetch_fleet_ui_power_rails, fetch_fleet_ui_stage_profiler,
+    fetch_fleet_ui_vision_budget, fetch_fleet_ui_vision_compliance, fetch_fleet_ui_work_scheduler,
     fetch_or_control_calib_session, flash_bin, fleet_capture, init_bindings_template,
     list_proof_bundles, load_bindings_file, plan_fleet_flash, poll_device_watch_tick,
     preflight_release_bundle, probe_board, probe_tunnel, put_device_calibration,
@@ -77,11 +78,12 @@ use atlas_espressif::{
     render_ui_exposure_table, render_ui_fleet_beacons_table, render_ui_frame_pacer_table,
     render_ui_health_rollup_table, render_ui_max_latency_sla_table,
     render_ui_memory_headroom_table, render_ui_power_rails_table, render_ui_soak_table,
-    render_ui_stage_profiler_table, render_ui_vision_compliance_table,
-    render_ui_work_scheduler_table, run_device_ui_smoke, run_fleet_ui_soak, run_ui_doctor,
-    sample_device_bench, select_port, slug_for_device_url, start_tunnel, summarize_serial_faults,
-    summarize_telemetry_lines, validate_direct_device_http_url, validate_unix_socket_path,
-    verify_manifest, verify_proof_archive, verify_proof_bundle, verify_release_merkle_seal,
+    render_ui_stage_profiler_table, render_ui_vision_budget_table,
+    render_ui_vision_compliance_table, render_ui_work_scheduler_table, run_device_ui_smoke,
+    run_fleet_ui_soak, run_ui_doctor, sample_device_bench, select_port, slug_for_device_url,
+    start_tunnel, summarize_serial_faults, summarize_telemetry_lines,
+    validate_direct_device_http_url, validate_unix_socket_path, verify_manifest,
+    verify_proof_archive, verify_proof_bundle, verify_release_merkle_seal,
     write_device_snapshot_bundle, write_proof_bundle_report, write_recorded_sequence_bundle,
 };
 use atlas_jobs::{DeviceClaim, Event, JobKind, JobRecord, JobStatus};
@@ -1315,6 +1317,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "esp.ui_work_scheduler" => ui_work_scheduler(core, arguments).await,
         "esp.ui_fleet_beacons" => ui_fleet_beacons(core, arguments).await,
         "esp.ui_vision_compliance" => ui_vision_compliance(core, arguments).await,
+        "esp.ui_vision_budget" => ui_vision_budget(core, arguments).await,
         "esp.release_verify_bundle" => run_release_verify_bundle(arguments).await,
         "esp.release_preflight" => run_release_preflight(arguments).await,
         _ => Err(CallError(format!("no call named `{name}` in this build"))),
@@ -6689,6 +6692,111 @@ async fn ui_vision_compliance(core: &Core, arguments: Value) -> CallResult {
     .map_err(|err| CallError(err.to_string()))??;
 
     let markdown = render_ui_vision_compliance_table(&report);
+    Ok(json!({
+        "ok": report.passed,
+        "verdict": report.verdict,
+        "report": report,
+        "markdown": markdown,
+    }))
+}
+
+#[derive(Deserialize)]
+struct UiVisionBudgetArgs {
+    #[serde(default)]
+    target_keys: Vec<String>,
+    #[serde(default)]
+    urls: Vec<String>,
+    #[serde(default)]
+    discover: bool,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+}
+
+async fn ui_vision_budget(core: &Core, arguments: Value) -> CallResult {
+    let req: UiVisionBudgetArgs = args("esp.ui_vision_budget", arguments)?;
+    let timeout_ms = req
+        .timeout_ms
+        .unwrap_or(DEFAULT_UI_VISION_BUDGET_TIMEOUT_MS);
+    if !(50..=30_000).contains(&timeout_ms) {
+        return Err(CallError(format!(
+            "esp.ui_vision_budget: invalid timeout_ms {timeout_ms} (expected 50..=30000)"
+        )));
+    }
+
+    let shared = Arc::clone(&core.esp().shared);
+    let available: BTreeMap<String, String> = {
+        let state = lock(&shared.state);
+        let mut map = BTreeMap::new();
+        for (id, handle) in &state.tunnels {
+            let st = handle.status();
+            if st.running {
+                map.insert(format!("tunnel:{id}"), st.url);
+            }
+        }
+        for (id, target) in &state.ui_targets {
+            map.insert(format!("direct:{id}"), target.url.clone());
+        }
+        map
+    };
+
+    let mut selected: Vec<(String, String)> = Vec::new();
+    let mut seen_urls: BTreeSet<String> = BTreeSet::new();
+
+    if !req.target_keys.is_empty() {
+        let mut seen_keys = BTreeSet::new();
+        for key in &req.target_keys {
+            if !seen_keys.insert(key.clone()) {
+                continue;
+            }
+            let url = available.get(key).cloned().ok_or_else(|| {
+                CallError(format!("unknown or inactive Device UI target key {key:?}"))
+            })?;
+            seen_urls.insert(url.clone());
+            selected.push((key.clone(), url));
+        }
+    } else if req.urls.is_empty() && !req.discover {
+        for (key, url) in available {
+            if seen_urls.insert(url.clone()) {
+                selected.push((key, url));
+            }
+        }
+    }
+
+    for raw_url in &req.urls {
+        let valid =
+            validate_direct_device_http_url(raw_url).map_err(|err| CallError(err.to_string()))?;
+        if seen_urls.insert(valid.normalized_url.clone()) {
+            let label = slug_for_device_url(&valid.normalized_url);
+            selected.push((label, valid.normalized_url));
+        }
+    }
+
+    let discover_flag = req.discover;
+    let report = tokio::task::spawn_blocking(move || -> Result<_, CallError> {
+        let mut targets = selected;
+        if discover_flag {
+            let disc_cfg = UiNetDiscoverConfig {
+                timeout: Duration::from_millis(
+                    timeout_ms.min(DEFAULT_HTTP_DISCOVER_TIMEOUT.as_millis() as u64),
+                ),
+                ..UiNetDiscoverConfig::default()
+            };
+            let disc = discover_ui_net_endpoints(&SystemNetInterfaceSource, &disc_cfg)
+                .map_err(|err| CallError(err.to_string()))?;
+            for ep in disc.endpoints {
+                if seen_urls.insert(ep.url.clone()) {
+                    let label = slug_for_device_url(&ep.url);
+                    targets.push((label, ep.url));
+                }
+            }
+        }
+        fetch_fleet_ui_vision_budget(&targets, Duration::from_millis(timeout_ms))
+            .map_err(|err| CallError(err.to_string()))
+    })
+    .await
+    .map_err(|err| CallError(err.to_string()))??;
+
+    let markdown = render_ui_vision_budget_table(&report);
     Ok(json!({
         "ok": report.passed,
         "verdict": report.verdict,
