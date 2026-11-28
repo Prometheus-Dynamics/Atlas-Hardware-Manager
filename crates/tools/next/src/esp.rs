@@ -11,11 +11,14 @@ use std::time::Duration;
 use atlas_espressif::{
     BenchTableFormat, CameraCalibrationPayload, CameraSettingsPatch, CaptureConfig, CaptureOpener,
     DEFAULT_BAUD, DEFAULT_BENCH_INTERVAL_MS, DEFAULT_BENCH_SAMPLES, DEFAULT_BENCH_TIMEOUT_MS,
+    DEFAULT_DOCTOR_FRAMES, DEFAULT_DOCTOR_INTERVAL_MS, DEFAULT_DOCTOR_MAX_JITTER_PX,
+    DEFAULT_DOCTOR_MAX_POSE_FLIPS, DEFAULT_DOCTOR_MAX_SKEW_PCT, DEFAULT_DOCTOR_TIMEOUT_MS,
     DEFAULT_HTTP_DISCOVER_TIMEOUT, DEFAULT_PROBE_TIMEOUT, DEFAULT_RECORD_FRAMES,
     DEFAULT_RECORD_INTERVAL_MS, DEFAULT_RECORD_TIMEOUT_MS, DEFAULT_SNAPSHOT_TIMEOUT_MS,
     DEFAULT_TUNNEL_PORT, DEFAULT_UI_SMOKE_TIMEOUT_MS, DEFAULT_UI_WATCH_INTERVAL_MS,
     DEFAULT_UI_WATCH_TIMEOUT_MS, DEVICE_BENCH_FORMAT, DEVICE_BENCH_VERSION, DEVICE_RECORD_FORMAT,
-    DEVICE_RECORD_VERSION, DEVICE_SNAPSHOT_FORMAT, DEVICE_SNAPSHOT_VERSION, DEVICE_UI_SMOKE_FORMAT,
+    DEVICE_RECORD_VERSION, DEVICE_SNAPSHOT_FORMAT, DEVICE_SNAPSHOT_VERSION,
+    DEVICE_UI_DOCTOR_FORMAT, DEVICE_UI_DOCTOR_VERSION, DEVICE_UI_SMOKE_FORMAT,
     DEVICE_UI_SMOKE_VERSION, DEVICE_UI_WATCH_FORMAT, DEVICE_UI_WATCH_VERSION, DefaultCaptureOpener,
     DeviceBenchConfig, DiagnosticsConfig, DiagnosticsSeverity, EspError, EspflashRunner,
     FlashOptions, FleetMatchStatus, FleetReportBoard, PROOF_REPORT_HTML_FILE, PipelinePatch,
@@ -23,8 +26,8 @@ use atlas_espressif::{
     ProofDiffFormat, RELEASE_PREFLIGHT_FORMAT, RELEASE_PREFLIGHT_VERSION,
     RELEASE_SEAL_VERIFY_FORMAT, RELEASE_SEAL_VERIFY_VERSION, RecordCaptureConfig, ResetAfter,
     ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig, SubprocessRunner,
-    SysfsPortSource, SystemNetInterfaceSource, TunnelConfig, TunnelTransport, UiNetDiscoverConfig,
-    UsbFilter, WatchConfig, analyze_capture_diagnostics, apply_device_control,
+    SysfsPortSource, SystemNetInterfaceSource, TunnelConfig, TunnelTransport, UiDoctorOptions,
+    UiNetDiscoverConfig, UsbFilter, WatchConfig, analyze_capture_diagnostics, apply_device_control,
     archive_proof_bundle, build_bench_table, build_fleet_report, build_proof_bundle,
     capture_serial, check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
     discover_ui_net_endpoints, evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof,
@@ -33,14 +36,14 @@ use atlas_espressif::{
     load_bindings_file, load_manifest, parse_dmca_calibration_blob, parse_flash_offset_hex,
     plan_fleet_flash, poll_device_watch_tick, preflight_release_bundle, probe_board, probe_tunnel,
     put_device_calibration, record_device_sequence, recover_board, render_bench_table,
-    render_fleet_bench_table, render_fleet_calibration_table, render_fleet_record_table,
-    render_fleet_report_markdown, render_fleet_smoke_table, render_proof_archive_summary_md,
-    render_proof_diff, render_release_preflight_table, render_release_seal_table,
-    run_device_ui_smoke, sample_device_bench, select_port, slug_for_device_url, start_tunnel,
-    validate_direct_device_http_url, validate_unix_socket_path, verify_image_entry,
-    verify_manifest, verify_proof_archive, verify_proof_bundle, verify_release_merkle_seal,
-    watch_port, write_device_snapshot_bundle, write_proof_bundle_report,
-    write_recorded_sequence_bundle,
+    render_fleet_bench_table, render_fleet_calibration_table, render_fleet_doctor_table,
+    render_fleet_record_table, render_fleet_report_markdown, render_fleet_smoke_table,
+    render_proof_archive_summary_md, render_proof_diff, render_release_preflight_table,
+    render_release_seal_table, run_device_ui_smoke, run_ui_doctor, sample_device_bench,
+    select_port, slug_for_device_url, start_tunnel, validate_direct_device_http_url,
+    validate_unix_socket_path, verify_image_entry, verify_manifest, verify_proof_archive,
+    verify_proof_bundle, verify_release_merkle_seal, watch_port, write_device_snapshot_bundle,
+    write_proof_bundle_report, write_recorded_sequence_bundle,
 };
 use serde_json::json;
 
@@ -84,6 +87,7 @@ pub enum EspVerb {
     UiSmoke,
     UiWatch,
     UiRecord,
+    UiDoctor,
     ReleaseVerify,
     ReleasePreflight,
     Recover,
@@ -165,6 +169,8 @@ pub struct EspArgs {
     pub max_pose_flips: Option<usize>,
     pub seal_file: Option<PathBuf>,
     pub expected_root: Option<String>,
+    pub discover: bool,
+    pub markdown: bool,
     pub fail_on_pattern: Vec<String>,
     pub include_report: bool,
     pub include_gaia: bool,
@@ -261,6 +267,7 @@ async fn run_inner<W: Write>(
         EspVerb::UiSmoke => run_ui_smoke(args, out),
         EspVerb::UiWatch => run_ui_watch(args, env, out).await,
         EspVerb::UiRecord => run_ui_record(args, out),
+        EspVerb::UiDoctor => run_ui_doctor_cmd(args, out),
         EspVerb::ReleaseVerify => run_release_verify(args, out),
         EspVerb::ReleasePreflight => run_release_preflight(args, out),
     }
@@ -3076,6 +3083,126 @@ fn run_release_preflight<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, E
     } else {
         1
     })
+}
+
+fn run_ui_doctor_cmd<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
+    if args.urls.is_empty() && !args.discover {
+        return Err(EspError::InvalidArg(
+            "esp ui-doctor requires at least one --url <http://local-ip[:port]/> or --discover"
+                .into(),
+        ));
+    }
+
+    let parse_opt_f = |raw: Option<&str>, flag: &str| -> Result<Option<f64>, EspError> {
+        match raw {
+            None => Ok(None),
+            Some(s) => {
+                let v = s
+                    .parse::<f64>()
+                    .map_err(|_| EspError::InvalidArg(format!("invalid {flag} value {s:?}")))?;
+                if !v.is_finite() || v < 0.0 {
+                    return Err(EspError::InvalidArg(format!(
+                        "{flag} must be finite and >= 0.0 (got {s:?})"
+                    )));
+                }
+                Ok(Some(v))
+            }
+        }
+    };
+
+    let timeout_ms = args.timeout_ms.unwrap_or(DEFAULT_DOCTOR_TIMEOUT_MS);
+    let opts = UiDoctorOptions {
+        frames: args.record_frames.unwrap_or(DEFAULT_DOCTOR_FRAMES),
+        interval_ms: args.bench_interval_ms.unwrap_or(DEFAULT_DOCTOR_INTERVAL_MS),
+        timeout_ms,
+        camera_id: args.camera_id.clone(),
+        max_jitter_px: match parse_opt_f(args.max_jitter_px.as_deref(), "--max-jitter-px")? {
+            Some(v) => Some(v),
+            None => Some(DEFAULT_DOCTOR_MAX_JITTER_PX),
+        },
+        max_skew_pct: match parse_opt_f(args.max_skew_pct.as_deref(), "--max-skew-pct")? {
+            Some(v) => Some(v),
+            None => Some(DEFAULT_DOCTOR_MAX_SKEW_PCT),
+        },
+        max_pose_flips: Some(args.max_pose_flips.unwrap_or(DEFAULT_DOCTOR_MAX_POSE_FLIPS)),
+    };
+    opts.validate()?;
+
+    let mut targets: Vec<String> = Vec::new();
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for raw_url in &args.urls {
+        let valid = validate_direct_device_http_url(raw_url)?;
+        if seen.insert(valid.normalized_url.clone()) {
+            targets.push(valid.normalized_url);
+        }
+    }
+    if args.discover {
+        let disc_cfg = UiNetDiscoverConfig {
+            timeout: Duration::from_millis(
+                timeout_ms.min(DEFAULT_HTTP_DISCOVER_TIMEOUT.as_millis() as u64),
+            ),
+            ..UiNetDiscoverConfig::default()
+        };
+        let disc = discover_ui_net_endpoints(&SystemNetInterfaceSource, &disc_cfg)?;
+        for ep in disc.endpoints {
+            if seen.insert(ep.url.clone()) {
+                targets.push(ep.url);
+            }
+        }
+    }
+    if targets.is_empty() {
+        return Err(EspError::InvalidArg(
+            "esp ui-doctor found 0 target boards (pass --url or check local USB-NCM / LAN endpoints)"
+                .into(),
+        ));
+    }
+
+    let reports: Result<Vec<_>, EspError> = std::thread::scope(|s| {
+        let handles: Vec<_> = targets
+            .iter()
+            .map(|url| {
+                let opts_ref = &opts;
+                s.spawn(move || run_ui_doctor(url, opts_ref))
+            })
+            .collect();
+        let mut collected = Vec::with_capacity(handles.len());
+        for h in handles {
+            let rep = h
+                .join()
+                .map_err(|_| EspError::Io("ui-doctor worker thread panicked".into()))??;
+            collected.push(rep);
+        }
+        Ok(collected)
+    });
+    let reports = reports?;
+
+    let total = reports.len();
+    let passed = reports.iter().filter(|r| r.passed).count();
+    let failed = total - passed;
+    let all_passed = failed == 0 && total > 0;
+
+    let rows: Vec<(String, _)> = reports.iter().map(|r| (r.url.clone(), r)).collect();
+    let markdown = render_fleet_doctor_table(&rows);
+
+    if args.json {
+        let doc = json!({
+            "ok": all_passed,
+            "format": DEVICE_UI_DOCTOR_FORMAT,
+            "version": DEVICE_UI_DOCTOR_VERSION,
+            "action": "ui-doctor",
+            "options": opts,
+            "total": total,
+            "passed": passed,
+            "failed": failed,
+            "boards": reports,
+            "markdown": if args.markdown { Some(&markdown) } else { None },
+        });
+        let _ = writeln!(out, "{doc}");
+    } else {
+        let _ = write!(out, "{markdown}");
+    }
+    let _ = out.flush();
+    Ok(if all_passed { 0 } else { 1 })
 }
 
 fn write_error<W: Write>(err: &EspError, as_json: bool, out: &mut W) {

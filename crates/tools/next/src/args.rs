@@ -526,12 +526,13 @@ fn parse_esp(args: &[String]) -> Parsed {
         Some("ui-smoke") => EspVerb::UiSmoke,
         Some("ui-watch") => EspVerb::UiWatch,
         Some("ui-record") => EspVerb::UiRecord,
+        Some("ui-doctor") => EspVerb::UiDoctor,
         Some("release-verify") => EspVerb::ReleaseVerify,
         Some("release-preflight") => EspVerb::ReleasePreflight,
         Some("recover") => EspVerb::Recover,
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench, ui-snapshot, ui-smoke, ui-watch, ui-record, release-verify, release-preflight or recover"
+                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench, ui-snapshot, ui-smoke, ui-watch, ui-record, ui-doctor, release-verify, release-preflight or recover"
             ));
         }
     };
@@ -610,6 +611,8 @@ fn parse_esp(args: &[String]) -> Parsed {
         max_pose_flips: None,
         seal_file: None,
         expected_root: None,
+        discover: false,
+        markdown: false,
         fail_on_pattern: Vec::new(),
         include_report: false,
         include_gaia: false,
@@ -1315,9 +1318,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::UiSmoke
                         | EspVerb::UiWatch
                         | EspVerb::UiRecord
+                        | EspVerb::UiDoctor
                 ) {
                     return Parsed::Usage(
-                        "--timeout-ms is only for esp ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench, ui-snapshot, ui-smoke, ui-watch and ui-record"
+                        "--timeout-ms is only for esp ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench, ui-snapshot, ui-smoke, ui-watch, ui-record and ui-doctor"
                             .into(),
                     );
                 }
@@ -1338,9 +1342,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::UiSmoke
                         | EspVerb::UiWatch
                         | EspVerb::UiRecord
+                        | EspVerb::UiDoctor
                 ) {
                     return Parsed::Usage(
-                        "--url is only for esp ui-metrics, esp ui-report, esp ui-control, esp ui-calib, esp ui-bench, esp ui-snapshot, esp ui-smoke, esp ui-watch and esp ui-record"
+                        "--url is only for esp ui-metrics, esp ui-report, esp ui-control, esp ui-calib, esp ui-bench, esp ui-snapshot, esp ui-smoke, esp ui-watch, esp ui-record and esp ui-doctor"
                             .into(),
                     );
                 }
@@ -1348,6 +1353,18 @@ fn parse_esp(args: &[String]) -> Parsed {
                     Some(v) if !v.trim().is_empty() => parsed.urls.push(v.clone()),
                     _ => return Parsed::Usage("--url needs http://<local-ip>[:port]/".into()),
                 }
+            }
+            "--discover" => {
+                if verb != EspVerb::UiDoctor {
+                    return Parsed::Usage("--discover is only for esp ui-doctor".into());
+                }
+                parsed.discover = true;
+            }
+            "--markdown" => {
+                if verb != EspVerb::UiDoctor {
+                    return Parsed::Usage("--markdown is only for esp ui-doctor".into());
+                }
+                parsed.markdown = true;
             }
             "--samples" => {
                 if verb != EspVerb::UiBench {
@@ -1361,10 +1378,10 @@ fn parse_esp(args: &[String]) -> Parsed {
             "--interval-ms" => {
                 if !matches!(
                     verb,
-                    EspVerb::UiBench | EspVerb::UiWatch | EspVerb::UiRecord
+                    EspVerb::UiBench | EspVerb::UiWatch | EspVerb::UiRecord | EspVerb::UiDoctor
                 ) {
                     return Parsed::Usage(
-                        "--interval-ms is only for esp ui-bench, esp ui-watch and esp ui-record"
+                        "--interval-ms is only for esp ui-bench, esp ui-watch, esp ui-record and esp ui-doctor"
                             .into(),
                     );
                 }
@@ -1376,8 +1393,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--frames" => {
-                if verb != EspVerb::UiRecord {
-                    return Parsed::Usage("--frames is only for esp ui-record".into());
+                if !matches!(verb, EspVerb::UiRecord | EspVerb::UiDoctor) {
+                    return Parsed::Usage(
+                        "--frames is only for esp ui-record and esp ui-doctor".into(),
+                    );
                 }
                 match rest.next().and_then(|v| v.parse::<usize>().ok()) {
                     Some(n) => parsed.record_frames = Some(n),
@@ -1385,8 +1404,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--max-skew-pct" => {
-                if verb != EspVerb::UiRecord {
-                    return Parsed::Usage("--max-skew-pct is only for esp ui-record".into());
+                if !matches!(verb, EspVerb::UiRecord | EspVerb::UiDoctor) {
+                    return Parsed::Usage(
+                        "--max-skew-pct is only for esp ui-record and esp ui-doctor".into(),
+                    );
                 }
                 match rest.next() {
                     Some(v) if !v.trim().is_empty() => parsed.max_skew_pct = Some(v.clone()),
@@ -1394,8 +1415,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--max-jitter-px" => {
-                if verb != EspVerb::UiRecord {
-                    return Parsed::Usage("--max-jitter-px is only for esp ui-record".into());
+                if !matches!(verb, EspVerb::UiRecord | EspVerb::UiDoctor) {
+                    return Parsed::Usage(
+                        "--max-jitter-px is only for esp ui-record and esp ui-doctor".into(),
+                    );
                 }
                 match rest.next() {
                     Some(v) if !v.trim().is_empty() => parsed.max_jitter_px = Some(v.clone()),
@@ -1405,8 +1428,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--max-pose-flips" => {
-                if verb != EspVerb::UiRecord {
-                    return Parsed::Usage("--max-pose-flips is only for esp ui-record".into());
+                if !matches!(verb, EspVerb::UiRecord | EspVerb::UiDoctor) {
+                    return Parsed::Usage(
+                        "--max-pose-flips is only for esp ui-record and esp ui-doctor".into(),
+                    );
                 }
                 match rest.next().and_then(|v| v.parse::<usize>().ok()) {
                     Some(n) => parsed.max_pose_flips = Some(n),
@@ -1456,10 +1481,10 @@ fn parse_esp(args: &[String]) -> Parsed {
             "--camera" | "--camera-id" => {
                 if !matches!(
                     verb,
-                    EspVerb::UiControl | EspVerb::UiCalib | EspVerb::UiSnapshot
+                    EspVerb::UiControl | EspVerb::UiCalib | EspVerb::UiSnapshot | EspVerb::UiDoctor
                 ) {
                     return Parsed::Usage(
-                        "--camera / --camera-id is only for esp ui-control, esp ui-calib and esp ui-snapshot"
+                        "--camera / --camera-id is only for esp ui-control, esp ui-calib, esp ui-snapshot and esp ui-doctor"
                             .into(),
                     );
                 }

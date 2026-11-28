@@ -4532,3 +4532,198 @@ async fn esp_release_preflight_validates_merkle_and_binary_artifacts_and_fails_c
     let bad_doc: Value = serde_json::from_slice(&bad_out).unwrap();
     assert_eq!(bad_doc["ok"], false);
 }
+
+#[tokio::test]
+async fn esp_ui_doctor_runs_combined_readiness_audit_and_fails_loud_on_broken_board() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let env = Env::new(None);
+
+    // 1. Fail-closed on missing --url/--discover or public IP.
+    let mut missing_out = Vec::new();
+    assert_eq!(
+        execute(
+            &["esp".into(), "ui-doctor".into(), "--json".into()],
+            &env,
+            &mut missing_out
+        )
+        .await,
+        1
+    );
+    let mut pub_out = Vec::new();
+    assert_eq!(
+        execute(
+            &[
+                "esp".into(),
+                "ui-doctor".into(),
+                "--url".into(),
+                "http://8.8.8.8/".into(),
+                "--json".into(),
+            ],
+            &env,
+            &mut pub_out,
+        )
+        .await,
+        1
+    );
+
+    let sample_jpeg: Vec<u8> = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x02, 0x12, 0x34, 0xFF, 0xD9];
+    let stable_frame = r#"[{"port":"detections","value":{"detections":[{"id":7,"corners":[{"x":100.0,"y":100.0},{"x":200.0,"y":100.0},{"x":200.0,"y":200.0},{"x":100.0,"y":200.0}]}]}},{"port":"poses","value":{"poses":[{"id":7,"translation":{"x":0.0,"y":0.0,"z":1.0},"rotation":{"w":1.0,"x":0.0,"y":0.0,"z":0.0}}]}}]"#;
+
+    let spawn_board = |missing_calib: bool, jpeg: Vec<u8>| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            let mut workers = Vec::new();
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut conn, _)) => {
+                        let jpg = jpeg.clone();
+                        workers.push(std::thread::spawn(move || {
+                            let _ = conn.set_nonblocking(false);
+                            let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
+                            let mut buf = [0u8; 2048];
+                            let n = conn.read(&mut buf).unwrap_or(0);
+                            let text = String::from_utf8_lossy(&buf[..n]);
+                            if text.starts_with("GET / ") {
+                                let html = "<!doctype html><html><body><div id='app'></div></body></html>";
+                                let resp = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    html.len(),
+                                    html
+                                );
+                                let _ = conn.write_all(resp.as_bytes());
+                            } else if text.starts_with("GET /v1/cameras/cam0/preview ") {
+                                let mut wire = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    jpg.len()
+                                )
+                                .into_bytes();
+                                wire.extend_from_slice(&jpg);
+                                let _ = conn.write_all(&wire);
+                            } else if text.starts_with("GET /v1/cameras/cam0/calibration ") {
+                                if missing_calib {
+                                    let _ = conn.write_all(
+                                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                                    );
+                                } else {
+                                    let body = r#"{"width":640,"height":480,"fx":554.3,"fy":554.3,"cx":320.0,"cy":240.0,"k1":-0.08,"k2":0.01}"#;
+                                    let resp = format!(
+                                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                        body.len(),
+                                        body
+                                    );
+                                    let _ = conn.write_all(resp.as_bytes());
+                                }
+                            } else {
+                                let body = if text.starts_with("GET /v1/cameras ") {
+                                    r#"[{"id":"cam0"}]"#
+                                } else if text.starts_with("GET /v1/pipelines ") {
+                                    r#"[{"id":"pipe0","enabled":true}]"#
+                                } else if text.starts_with("GET /v1/outputs ") {
+                                    stable_frame
+                                } else if text.starts_with("GET /v1/metrics ") {
+                                    r#"{"temperature_c":40.0,"runtime":"no_std","vision":{"fps":37.5,"det_avg_us":9100,"det_p50_us":8800,"det_p90_us":11800,"det_p99_us":13500,"det_max_us":14700}}"#
+                                } else {
+                                    r#"{"service":"helios-api","status":"ok","runtime":"no_std"}"#
+                                };
+                                let resp = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    body.len(),
+                                    body
+                                );
+                                let _ = conn.write_all(resp.as_bytes());
+                            }
+                        }));
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+            for w in workers {
+                let _ = w.join();
+            }
+        });
+        (addr, stop, handle)
+    };
+
+    let (addr_a, stop_a, srv_a) = spawn_board(false, sample_jpeg.clone());
+    let (addr_b, stop_b, srv_b) = spawn_board(true, sample_jpeg);
+
+    // 2. Concurrent audit of healthy Board A + uncalibrated Board B -> exit 1 + JSON (zero min).
+    let mut mix_out = Vec::new();
+    let rc_mix = execute(
+        &[
+            "esp".into(),
+            "ui-doctor".into(),
+            "--url".into(),
+            format!("http://{addr_a}/"),
+            "--url".into(),
+            format!("http://{addr_b}/"),
+            "--frames".into(),
+            "3".into(),
+            "--interval-ms".into(),
+            "0".into(),
+            "--timeout-ms".into(),
+            "1500".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut mix_out,
+    )
+    .await;
+    stop_b.store(true, Ordering::Relaxed);
+    srv_b.join().unwrap();
+
+    assert_eq!(rc_mix, 1, "{}", String::from_utf8_lossy(&mix_out));
+    let raw_mix = String::from_utf8(mix_out).unwrap();
+    assert!(!raw_mix.contains("\"min") && !raw_mix.contains("det_min_us"));
+    let doc: Value = serde_json::from_str(&raw_mix).unwrap();
+    assert_eq!(doc["ok"], false);
+    assert_eq!(doc["action"], "ui-doctor");
+    assert_eq!(doc["total"], 2);
+    assert_eq!(doc["passed"], 1);
+    assert_eq!(doc["failed"], 1);
+    assert_eq!(doc["boards"][0]["passed"], true);
+    assert_eq!(doc["boards"][1]["passed"], false);
+
+    // 3. Healthy Board A alone with --markdown -> exit 0 + crisp matrix table (zero min).
+    let mut md_out = Vec::new();
+    let rc_md = execute(
+        &[
+            "esp".into(),
+            "ui-doctor".into(),
+            "--url".into(),
+            format!("http://{addr_a}/"),
+            "--frames".into(),
+            "3".into(),
+            "--interval-ms".into(),
+            "0".into(),
+            "--timeout-ms".into(),
+            "1500".into(),
+            "--markdown".into(),
+        ],
+        &env,
+        &mut md_out,
+    )
+    .await;
+    stop_a.store(true, Ordering::Relaxed);
+    srv_a.join().unwrap();
+
+    assert_eq!(rc_md, 0, "{}", String::from_utf8_lossy(&md_out));
+    let md = String::from_utf8(md_out).unwrap();
+    assert!(md.contains(
+        "| Board | Verdict | Smoke | Calib | Record | FPS | P50 / P99 / MAX | Jitter MAX | Skew MAX% | Flips |"
+    ));
+    assert!(md.contains("| PASS | PASS | PASS | PASS |"));
+    assert!(!md.contains("| MIN |"));
+}
