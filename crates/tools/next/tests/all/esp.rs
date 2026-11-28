@@ -4913,14 +4913,16 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     assert_eq!(optics_doc["targets"][0]["ae_state"], "auto");
     assert_eq!(optics_doc["targets"][0]["anti_flicker_hz"], 60);
 
-    // Also verify clock-sync.json, ota-rollout.json, and watchdog.json (all 7 files, Gaia-schema-valid defaults, zero min).
-    assert_eq!(doc["export"]["exported_files"].as_array().unwrap().len(), 7);
+    // Also verify clock-sync.json, ota-rollout.json, watchdog.json, and thermal-power.json (all 8 files, Gaia-schema-valid defaults, zero min).
+    assert_eq!(doc["export"]["exported_files"].as_array().unwrap().len(), 8);
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
     let ota_txt = std::fs::read_to_string(out_dir.join("ota-rollout.json")).unwrap();
     let wdt_txt = std::fs::read_to_string(out_dir.join("watchdog.json")).unwrap();
+    let thermal_txt = std::fs::read_to_string(out_dir.join("thermal-power.json")).unwrap();
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
     assert!(!ota_txt.contains("\"min") && !ota_txt.contains("_min"));
     assert!(!wdt_txt.contains("\"min") && !wdt_txt.contains("_min"));
+    assert!(!thermal_txt.contains("\"min") && !thermal_txt.contains("_min"));
     let clock_doc: Value = serde_json::from_str(&clock_txt).unwrap();
     assert_eq!(clock_doc["targets"][0]["lock_state"], "locked");
     assert_eq!(clock_doc["targets"][0]["residual_us"]["max_us"], 0);
@@ -4965,6 +4967,20 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
             .as_u64()
             .unwrap()
             >= 1
+    );
+
+    let thermal_doc: Value = serde_json::from_str(&thermal_txt).unwrap();
+    assert_eq!(thermal_doc["targets"][0]["zone"], "nominal");
+    assert_eq!(thermal_doc["targets"][0]["ambient_c_x10"], 250);
+    assert_eq!(thermal_doc["targets"][0]["time_in_throttle_ms"], 0);
+    assert_eq!(thermal_doc["targets"][0]["critical_entries"], 0);
+    assert!(
+        thermal_doc["targets"][0]["temp_c_x10"]["p50"]
+            .as_i64()
+            .unwrap()
+            <= thermal_doc["targets"][0]["temp_c_x10"]["max"]
+                .as_i64()
+                .unwrap()
     );
 }
 

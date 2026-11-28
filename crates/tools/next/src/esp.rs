@@ -3365,6 +3365,12 @@ fn run_ui_export_gates<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, Esp
             summary.watchdog_path,
             summary.watchdog.targets.len()
         );
+        let _ = writeln!(
+            out,
+            "exported: {} ({} target(s))",
+            summary.thermal_power_path,
+            summary.thermal_power.targets.len()
+        );
     }
     let _ = out.flush();
     Ok(if all_passed { 0 } else { 1 })
