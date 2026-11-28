@@ -111,6 +111,9 @@
     type EspUiNodeExecutiveResult,
     type EspUiNodeExecutiveSource,
     type EspUiNodeExecutiveVerdict,
+    type EspUiFleetExecutiveResult,
+    type EspUiFleetExecutiveSource,
+    type EspUiFleetExecutiveVerdict,
     type EspUiStageProfilerResult,
     type EspUiStageProfilerSource,
     type EspUiSoakResult,
@@ -257,6 +260,8 @@
   let uiMediaReceiptResult = $state<EspUiMediaReceiptResult | null>(null);
   let uiNodeExecutiveOpen = $state(false);
   let uiNodeExecutiveResult = $state<EspUiNodeExecutiveResult | null>(null);
+  let uiFleetExecutiveOpen = $state(false);
+  let uiFleetExecutiveResult = $state<EspUiFleetExecutiveResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -2259,6 +2264,47 @@
     }
   }
 
+  function fleetExecutiveVerdictChip(verdict: EspUiFleetExecutiveVerdict): string {
+    if (verdict === "ready") return "ok";
+    if (verdict === "degraded") return "warn";
+    return "err";
+  }
+
+  function fleetExecutiveVerdictLabel(verdict: EspUiFleetExecutiveVerdict): string {
+    if (verdict === "ready") return "Ready";
+    if (verdict === "degraded") return "Degraded";
+    return "Blocked";
+  }
+
+  function fleetExecutiveSourceChip(source: EspUiFleetExecutiveSource): string {
+    return source === "measured" ? "info" : "neu";
+  }
+
+  async function runUiFleetExecutive() {
+    const args: Record<string, unknown> = {
+      timeout_ms: 2000,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_fleet_executive",
+      args,
+      "Inspected live MCU multi-node fleet executive rollup",
+    )) as EspUiFleetExecutiveResult | undefined;
+    if (res) {
+      uiFleetExecutiveResult = res;
+      uiFleetExecutiveOpen = true;
+      const r = res.report;
+      const scorePct = (r.floor_fleet_score_permille / 10).toFixed(1);
+      const worstLatMs = (r.worst_latency_us / 1000).toFixed(2);
+      feedback = {
+        tone: res.ok ? (r.worst_verdict === "ready" ? "ok" : "warn") : "err",
+        text: `Fleet Executive ${fleetExecutiveVerdictLabel(r.worst_verdict)}: ${scorePct}% · R ${r.total_ready_nodes}/D ${r.total_degraded_nodes}/B ${r.total_blocked_nodes}/S ${r.total_stale_nodes} · worst ${worstLatMs}ms`,
+      };
+    }
+  }
+
   async function exportUiGaiaGates() {
     const args: Record<string, unknown> = {
       frames: 6,
@@ -4180,8 +4226,32 @@
             <button
               class="btn sm"
               disabled={busy}
+              onclick={runUiFleetExecutive}
+              title="Inspect live MCU multi-node fleet executive rollup (Ready/Degraded/Blocked verdict, fleet score %, ready/degraded/blocked/stale counts, worst latency AVG/P50/P90/P99/MAX, measured vs derived provenance)"
+              data-esp-ui-fleet-executive-btn
+            >
+              Fleet Executive
+            </button>
+            {#if uiFleetExecutiveResult}
+              {@const feRep = uiFleetExecutiveResult.report}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiFleetExecutiveOpen = !uiFleetExecutiveOpen;
+                }}
+                aria-expanded={uiFleetExecutiveOpen}
+                data-esp-ui-fleet-executive-chip
+              >
+                <span class="chip {fleetExecutiveVerdictChip(feRep.worst_verdict)} mono">
+                  Fleet Exec {fleetExecutiveVerdictLabel(feRep.worst_verdict)} · {(feRep.floor_fleet_score_permille / 10).toFixed(1)}% · R {feRep.total_ready_nodes}/D {feRep.total_degraded_nodes}/B {feRep.total_blocked_nodes}/S {feRep.total_stale_nodes} · {(feRep.worst_latency_us / 1000).toFixed(2)}ms
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
+              disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, vision-compliance.json, vision-budget.json, camera-integrity.json, relay-link.json, display-health.json, media-receipt.json, and node-executive.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, vision-compliance.json, vision-budget.json, camera-integrity.json, relay-link.json, display-health.json, media-receipt.json, node-executive.json, and fleet-executive.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -4260,6 +4330,111 @@
               </span>
             {/if}
           </div>
+
+          {#if uiFleetExecutiveOpen && uiFleetExecutiveResult}
+            {@const feRep = uiFleetExecutiveResult.report}
+            {@const feMeasured = feRep.boards.filter((b) => b.source === "measured").length}
+            {@const feDerived = feRep.boards.length - feMeasured}
+            {@const feLat = feRep.worst_latency_dist}
+            <div style="display:flex;flex-direction:column;gap:8px" data-esp-ui-fleet-executive-panel>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Fleet Executive ({feRep.ok ? "PASS" : "FAIL"} · {feRep.passing_boards}/{feRep.board_count} PASS · {feMeasured} measured / {feDerived} derived)
+                </span>
+                <span
+                  class="chip {fleetExecutiveVerdictChip(feRep.worst_verdict)} mono"
+                  data-esp-ui-fleet-executive-verdict-pill
+                >
+                  {fleetExecutiveVerdictLabel(feRep.worst_verdict)} · {(feRep.floor_fleet_score_permille / 10).toFixed(1)}%
+                </span>
+                <span class="chip info mono" data-esp-ui-fleet-executive-counts-pill>
+                  R {feRep.total_ready_nodes} / D {feRep.total_degraded_nodes} / B {feRep.total_blocked_nodes} / S {feRep.total_stale_nodes} ({feRep.total_active_nodes} active)
+                </span>
+                <span class="chip neu mono" data-esp-ui-fleet-executive-latency-pill>
+                  Lat AVG {(feLat.avg / 1000).toFixed(2)} / P50 {(feLat.p50 / 1000).toFixed(2)} / P90 {(feLat.p90 / 1000).toFixed(2)} / P99 {(feLat.p99 / 1000).toFixed(2)} / MAX {(feLat.max / 1000).toFixed(2)}ms
+                </span>
+                <span
+                  class="chip {feRep.total_fault_events > 0 ? 'err' : 'ok'} mono"
+                  data-esp-ui-fleet-executive-faults-pill
+                >
+                  Faults {feRep.total_fault_events} · Worst {feRep.worst_node_id}
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  disabled={busy}
+                  onclick={runUiFleetExecutive}
+                  data-esp-ui-fleet-executive-refresh-btn
+                >
+                  Refresh
+                </button>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiFleetExecutiveOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+
+              {#each feRep.boards as b (b.url)}
+                {@const bLabel = unifiedUiTabs.find((t) => t.url === b.url)?.label ?? b.target}
+                <div
+                  style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--glass-strong);border:1px solid var(--glass-border)"
+                  data-esp-ui-fleet-executive-board={b.target}
+                >
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                    <span class="mono" style="font-weight:600">{bLabel}</span>
+                    <span
+                      class="chip {fleetExecutiveSourceChip(b.source)} mono"
+                      title={`Provenance: ${b.source}`}
+                      data-esp-ui-fleet-executive-board-source={b.target}
+                    >
+                      {b.source}
+                    </span>
+                    <span
+                      class="chip {fleetExecutiveVerdictChip(b.verdict)} mono"
+                      data-esp-ui-fleet-executive-board-verdict={b.target}
+                    >
+                      {fleetExecutiveVerdictLabel(b.verdict)} · {(b.fleet_score_permille / 10).toFixed(1)}%
+                    </span>
+                    <span class="chip {b.ok ? 'ok' : 'err'} mono">
+                      {b.ok ? "PASS" : "FAIL"}
+                    </span>
+                    <span class="chip info mono" data-esp-ui-fleet-executive-board-counts={b.target}>
+                      R {b.ready_nodes} / D {b.degraded_nodes} / B {b.blocked_nodes} / S {b.stale_nodes}
+                    </span>
+                    <span class="chip neu mono" data-esp-ui-fleet-executive-board-latency={b.target}>
+                      AVG {(b.latency_us.avg / 1000).toFixed(2)} / P50 {(b.latency_us.p50 / 1000).toFixed(2)} / P90 {(b.latency_us.p90 / 1000).toFixed(2)} / P99 {(b.latency_us.p99 / 1000).toFixed(2)} / MAX {(b.latency_us.max / 1000).toFixed(2)}ms
+                    </span>
+                    <span
+                      class="chip {b.total_fault_events > 0 ? 'err' : 'ok'} mono"
+                      data-esp-ui-fleet-executive-board-faults={b.target}
+                    >
+                      Faults {b.total_fault_events} · Worst {b.worst_node_id}
+                    </span>
+                  </div>
+                  {#if b.nodes.length > 0}
+                    <div
+                      style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px"
+                      data-esp-ui-fleet-executive-board-nodes={b.target}
+                    >
+                      {#each b.nodes as n (n.node_id)}
+                        <span
+                          class="chip {n.stale ? 'warn' : fleetExecutiveVerdictChip(n.overall)} mono"
+                          title={`${n.node_id}: ${n.stale ? "stale" : fleetExecutiveVerdictLabel(n.overall)} ${(n.score_permille / 10).toFixed(1)}% · ${(n.worst_latency_us / 1000).toFixed(2)}ms (${n.worst_domain}/${n.worst_sub})`}
+                          data-esp-ui-fleet-executive-node={`${b.target}:${n.node_id}`}
+                        >
+                          {n.node_id} · {n.stale ? "Stale" : fleetExecutiveVerdictLabel(n.overall)} ({(n.score_permille / 10).toFixed(1)}% · {(n.worst_latency_us / 1000).toFixed(2)}ms)
+                        </span>
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {/if}
 
           {#if uiNodeExecutiveOpen && uiNodeExecutiveResult}
             {@const neRep = uiNodeExecutiveResult.report}

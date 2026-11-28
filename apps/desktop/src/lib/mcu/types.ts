@@ -1187,6 +1187,7 @@ export type EspUiExportGatesResult = {
   display_health_path: string;
   media_receipt_path: string;
   node_executive_path: string;
+  fleet_executive_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -2924,6 +2925,100 @@ export type EspUiNodeExecutiveResult = {
   ok: boolean;
   verdict: EspUiNodeExecutiveVerdict;
   report: EspUiNodeExecutiveReport;
+  markdown: string;
+};
+
+export type EspUiFleetExecutiveSource = "measured" | "derived";
+
+export type EspUiFleetExecutiveVerdict = "ready" | "degraded" | "blocked";
+
+export type EspUiFleetExecutiveLatencyDist = {
+  samples: number;
+  avg: number;
+  p50: number;
+  p90: number;
+  p99: number;
+  max: number;
+  lifetime_max: number;
+};
+
+export type EspUiFleetExecutiveNodeEntry = {
+  node_id: string;
+  overall: EspUiFleetExecutiveVerdict;
+  worst_domain: string;
+  worst_sub: string;
+  stale: boolean;
+  seq: number;
+  uptime_ms: number;
+  score_permille: number;
+  active_domain_mask: number;
+  worst_latency_us: number;
+  total_fault_events: number;
+  rx_count: number;
+};
+
+export type EspUiFleetExecutiveBoardSummary = {
+  url: string;
+  target: string;
+  source: EspUiFleetExecutiveSource;
+  ok: boolean;
+  verdict: EspUiFleetExecutiveVerdict;
+  worst_node_id: string;
+  now_ms: number;
+  stale_timeout_ms: number;
+  active_nodes: number;
+  ready_nodes: number;
+  degraded_nodes: number;
+  blocked_nodes: number;
+  stale_nodes: number;
+  fleet_score_permille: number;
+  worst_latency_us: number;
+  total_fault_events: number;
+  ingested_beacons: number;
+  rejected_out_of_order: number;
+  rejected_bad_beacons: number;
+  rejected_table_full: number;
+  latency_us: EspUiFleetExecutiveLatencyDist;
+  nodes: EspUiFleetExecutiveNodeEntry[];
+  note: string | null;
+  issues: string[];
+};
+
+export type EspUiFleetExecutiveReport = {
+  format: string;
+  version: number;
+  ok: boolean;
+  board_count: number;
+  passing_boards: number;
+  failing_boards: number;
+  worst_verdict: EspUiFleetExecutiveVerdict;
+  worst_node_id: string;
+  floor_ready_nodes: number;
+  floor_fleet_score_permille: number;
+  total_active_nodes: number;
+  total_ready_nodes: number;
+  total_degraded_nodes: number;
+  total_blocked_nodes: number;
+  total_stale_nodes: number;
+  worst_degraded_nodes: number;
+  worst_blocked_nodes: number;
+  worst_stale_nodes: number;
+  worst_latency_us: number;
+  worst_window_max_us: number;
+  worst_lifetime_max_us: number;
+  worst_latency_dist: EspUiFleetExecutiveLatencyDist;
+  total_fault_events: number;
+  total_ingested_beacons: number;
+  total_rejected_out_of_order: number;
+  total_rejected_bad_beacons: number;
+  total_rejected_table_full: number;
+  boards: EspUiFleetExecutiveBoardSummary[];
+};
+
+export type EspUiFleetExecutiveResult = {
+  ok: boolean;
+  verdict: EspUiFleetExecutiveVerdict;
+  report: EspUiFleetExecutiveReport;
   markdown: string;
 };
 
