@@ -4509,7 +4509,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert_eq!(res["boards"][0]["telemetry"]["loop_p50_ms"], 11.0);
     assert_eq!(res["boards"][0]["telemetry"]["loop_p99_ms"], 16.4);
     assert_eq!(res["boards"][0]["telemetry"]["loop_max_ms"], 17.6);
-    assert_eq!(res["exported_files"].as_array().unwrap().len(), 14);
+    assert_eq!(res["exported_files"].as_array().unwrap().len(), 15);
     let budget_txt = std::fs::read_to_string(out_dir.join("frame-budget.json")).unwrap();
     let optics_txt = std::fs::read_to_string(out_dir.join("optics.json")).unwrap();
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
@@ -4522,6 +4522,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     let power_txt = std::fs::read_to_string(out_dir.join("power-rails.json")).unwrap();
     let fleet_peers_txt = std::fs::read_to_string(out_dir.join("fleet-peers.json")).unwrap();
     let stage_profiler_txt = std::fs::read_to_string(out_dir.join("stage-profiler.json")).unwrap();
+    let frame_pacer_txt = std::fs::read_to_string(out_dir.join("frame-pacer.json")).unwrap();
     assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
     assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -4534,6 +4535,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert!(!power_txt.contains("\"min") && !power_txt.contains("_min"));
     assert!(!fleet_peers_txt.contains("\"min") && !fleet_peers_txt.contains("_min"));
     assert!(!stage_profiler_txt.contains("\"min") && !stage_profiler_txt.contains("_min"));
+    assert!(!frame_pacer_txt.contains("\"min") && !frame_pacer_txt.contains("_min"));
     let budget_doc: serde_json::Value = serde_json::from_str(&budget_txt).unwrap();
     assert_eq!(budget_doc["targets"][0]["target_period_us"], 33_333);
     assert_eq!(budget_doc["targets"][0]["frames_total"], 100);
@@ -4703,6 +4705,40 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert_eq!(sp0["spike_count"], 0);
     assert_eq!(sp0["worst_frame"]["dominant_stage"], "det");
     assert_eq!(sp0["worst_frame"]["unaccounted_us"], 0);
+
+    assert!(
+        res["frame_pacer_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("frame-pacer.json")
+    );
+    let frame_pacer_doc: serde_json::Value = serde_json::from_str(&frame_pacer_txt).unwrap();
+    let pacer0 = &frame_pacer_doc["targets"][0];
+    assert!(pacer0["nominal_period_us"].as_u64().unwrap() >= 1);
+    let pacer_frames = pacer0["frames"].as_u64().unwrap();
+    assert!(pacer_frames >= 1);
+    assert_eq!(
+        pacer_frames,
+        pacer0["on_time_frames"].as_u64().unwrap()
+            + pacer0["jitter_frames"].as_u64().unwrap()
+            + pacer0["single_slip_frames"].as_u64().unwrap()
+            + pacer0["double_slip_frames"].as_u64().unwrap()
+            + pacer0["severe_slip_frames"].as_u64().unwrap()
+    );
+    assert_eq!(pacer0["on_time_permille"], 1000);
+    assert_eq!(pacer0["pacing_verdict"], "locked");
+    assert_eq!(pacer0["severe_slip_frames"], 0);
+    assert_eq!(pacer0["vsync_timeout_count"], 0);
+    assert_eq!(pacer0["underrun_count"], 0);
+    for key in ["frame_period_us", "capture_wait_us", "display_vsync_us"] {
+        let s = &pacer0[key];
+        let p50 = s["p50_us"].as_u64().unwrap();
+        let p90 = s["p90_us"].as_u64().unwrap();
+        let p99 = s["p99_us"].as_u64().unwrap();
+        let max = s["max_us"].as_u64().unwrap();
+        let lmax = s["lifetime_max_us"].as_u64().unwrap();
+        assert!(p50 <= p90 && p90 <= p99 && p99 <= max && max <= lmax);
+    }
 }
 
 #[tokio::test]
@@ -5648,4 +5684,158 @@ async fn esp_ui_stage_profiler_parses_loop_spikes_and_rejects_public() {
     assert_eq!(sp_res["report"]["spike_log_boards"], 1);
     assert_eq!(sp_res["report"]["worst_dominant_stage"], "jpeg");
     assert_eq!(sp_res["report"]["worst_dominant_stage_us"], 18_400);
+}
+
+#[tokio::test]
+async fn esp_ui_frame_pacer_inspects_measured_derived_and_slipping_and_rejects_public() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    // 1. Fail-closed on empty targets and public IP.
+    assert!(call(&core, "esp.ui_frame_pacer", json!({})).await.is_err());
+    assert!(
+        call(
+            &core,
+            "esp.ui_frame_pacer",
+            json!({ "urls": ["http://8.8.8.8/"] })
+        )
+        .await
+        .is_err()
+    );
+
+    let spawn_mock = |mode: &'static str| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let srv = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut conn, _)) => {
+                        let _ = conn.set_read_timeout(Some(Duration::from_millis(500)));
+                        let mut buf = [0u8; 4096];
+                        let n = conn.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let path = req
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .split_whitespace()
+                            .nth(1)
+                            .unwrap_or("/");
+                        let (status, body) = match (mode, path) {
+                            ("measured", "/v1/pacer") => (
+                                "200 OK",
+                                r#"{"nominal_period_us":33333,"frames":120,"on_time_frames":120,"jitter_frames":0,"single_slip_frames":0,"double_slip_frames":0,"severe_slip_frames":0,"vsync_timeout_count":0,"underrun_count":0,"on_time_permille":1000,"pacing_verdict":"locked","frame_period_us":{"avg_us":33300,"p50_us":33320,"p90_us":33380,"p99_us":33450,"max_us":33500,"lifetime_max_us":33600},"capture_wait_us":{"avg_us":1500,"p50_us":1480,"p90_us":1650,"p99_us":1800,"max_us":1900,"lifetime_max_us":2000},"display_vsync_us":{"avg_us":400,"p50_us":390,"p90_us":450,"p99_us":500,"max_us":540,"lifetime_max_us":600}}"#,
+                            ),
+                            ("derived", "/v1/cameras") => {
+                                ("200 OK", r#"[{"id":"cam0","fps_configured":30}]"#)
+                            }
+                            ("derived", "/v1/metrics") => (
+                                "200 OK",
+                                r#"{"vision":{"fps":30.0,"frames_total":90,"det_avg_us":9100,"det_p50_us":8900,"det_p90_us":10800,"det_p99_us":12400,"det_max_us":13200,"loop_avg_us":12000,"loop_p50_us":11700,"loop_p90_us":14400,"loop_p99_us":16500,"loop_max_us":17800}}"#,
+                            ),
+                            ("slipping", "/v1/cameras") => {
+                                ("200 OK", r#"[{"id":"cam0","fps_configured":30}]"#)
+                            }
+                            ("slipping", "/v1/metrics") => (
+                                "200 OK",
+                                r#"{"vision":{"fps":25.0,"frames_total":60,"det_avg_us":14000,"det_p50_us":13500,"det_p90_us":18000,"det_p99_us":22000,"det_max_us":24000,"loop_avg_us":22000,"loop_p50_us":21000,"loop_p90_us":34000,"loop_p99_us":68000,"loop_max_us":115000}}"#,
+                            ),
+                            ("slipping", "/v1/logs") => (
+                                "200 OK",
+                                r#"["WARN loop_spike f=410 t=115000 d=24000 ip=4000 jp=78000 b4=1000 ae=400 dr=900 p=1100 c=600 v=400 e=300"]"#,
+                            ),
+                            _ => ("404 Not Found", r#"{"error":"not found"}"#),
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = conn.write_all(resp.as_bytes());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, stop, srv)
+    };
+
+    // 2. Measured + derived targets via target_keys (zero min).
+    let (m_addr, m_stop, m_srv) = spawn_mock("measured");
+    let (d_addr, d_stop, d_srv) = spawn_mock("derived");
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "fp_meas", "url": format!("http://{m_addr}/"), "label": "Measured" }),
+    )
+    .await
+    .unwrap();
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "fp_der", "url": format!("http://{d_addr}/"), "label": "Derived" }),
+    )
+    .await
+    .unwrap();
+
+    let ok_res = call(
+        &core,
+        "esp.ui_frame_pacer",
+        json!({ "target_keys": ["direct:fp_meas", "direct:fp_der"], "timeout_ms": 1500 }),
+    )
+    .await
+    .unwrap();
+    m_stop.store(true, Ordering::Relaxed);
+    d_stop.store(true, Ordering::Relaxed);
+    m_srv.join().unwrap();
+    d_srv.join().unwrap();
+
+    assert_eq!(ok_res["ok"], true);
+    assert_eq!(ok_res["verdict"], "PASS");
+    assert_eq!(ok_res["report"]["measured_boards"], 1);
+    assert_eq!(ok_res["report"]["derived_boards"], 1);
+    assert_eq!(ok_res["report"]["passed_boards"], 2);
+    assert_eq!(ok_res["report"]["worst_pacing_verdict"], "locked");
+    assert_eq!(ok_res["report"]["floor_on_time_permille"], 1000);
+    let raw = serde_json::to_string(&ok_res).unwrap();
+    assert!(!raw.contains("\"min") && !raw.contains("_min"));
+
+    // 3. Severe-slipping board -> FAIL.
+    let (sl_addr, sl_stop, sl_srv) = spawn_mock("slipping");
+    let sl_res = call(
+        &core,
+        "esp.ui_frame_pacer",
+        json!({ "urls": [format!("http://{sl_addr}/")], "timeout_ms": 1500 }),
+    )
+    .await
+    .unwrap();
+    sl_stop.store(true, Ordering::Relaxed);
+    sl_srv.join().unwrap();
+
+    assert_eq!(sl_res["ok"], false);
+    assert_eq!(sl_res["verdict"], "FAIL");
+    assert_eq!(sl_res["report"]["derived_boards"], 1);
+    assert!(
+        sl_res["report"]["total_severe_slip_frames"]
+            .as_u64()
+            .unwrap()
+            >= 1
+    );
+    let sl_raw = serde_json::to_string(&sl_res).unwrap();
+    assert!(!sl_raw.contains("\"min") && !sl_raw.contains("_min"));
 }
