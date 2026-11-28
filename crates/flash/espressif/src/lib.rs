@@ -113,9 +113,10 @@ pub use tunnel::{
     validate_unix_socket_path,
 };
 pub use ui_net::{
-    CandidateTarget, DEFAULT_HTTP_DISCOVER_TIMEOUT, DiscoveredUiEndpoint, LocalNetInterface,
-    MAX_DISCOVER_CANDIDATES, NetInterfaceSource, SystemNetInterfaceSource, UiNetDiscoverConfig,
-    UiNetDiscoverReport, candidates_from_interfaces, discover_ui_net_endpoints, expand_local_cidr,
-    parse_proc_net_route, probe_health_endpoint,
+    CandidateTarget, DEFAULT_HTTP_DISCOVER_TIMEOUT, DeviceMetricsSnapshot, DiscoveredUiEndpoint,
+    LocalNetInterface, MAX_DISCOVER_CANDIDATES, NetInterfaceSource, SystemNetInterfaceSource,
+    UiNetDiscoverConfig, UiNetDiscoverReport, candidates_from_interfaces,
+    discover_ui_net_endpoints, expand_local_cidr, fetch_device_metrics, parse_proc_net_route,
+    probe_health_endpoint,
 };
 pub use watch::{DEFAULT_BAUD, WatchConfig, watch_port, watch_reader, watch_reader_with_timeout};

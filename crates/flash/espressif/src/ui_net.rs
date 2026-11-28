@@ -93,6 +93,41 @@ pub struct UiNetDiscoverReport {
     pub endpoints: Vec<DiscoveredUiEndpoint>,
 }
 
+/// Live on-device vision and system telemetry fetched from `GET /v1/metrics` (plus optional
+/// `GET /v1/outputs` tag count and `GET /v1/health` runtime). Strictly reports AVG/P50/P90/P99/MAX
+/// latency and omits `min`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeviceMetricsSnapshot {
+    pub url: String,
+    pub ok: bool,
+    pub rtt_ms: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fps: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub det_avg_us: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub det_p50_us: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub det_p90_us: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub det_p99_us: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub det_max_us: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cpu_percent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temp_c: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags_detected: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uptime_s: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
+    pub is_mcu_runtime: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// Configuration for [`discover_ui_net_endpoints`].
 #[derive(Clone, Debug)]
 pub struct UiNetDiscoverConfig {
@@ -526,6 +561,292 @@ pub fn probe_health_endpoint(
     })
 }
 
+/// Fetches live telemetry (`GET /v1/metrics`, plus best-effort `GET /v1/outputs` tag count and
+/// `GET /v1/health` runtime) from a strictly validated local-only on-device HTTP endpoint.
+///
+/// Strictly parses AVG / P50 / P90 / P99 / MAX detection latencies (`det_avg_us`, `det_p50_us`,
+/// `det_p90_us`, `det_p99_us`, `det_max_us`) and never exposes `min`.
+pub fn fetch_device_metrics(
+    base_url: &str,
+    timeout: Duration,
+) -> Result<DeviceMetricsSnapshot, EspError> {
+    let valid = validate_direct_device_http_url(base_url)?;
+    let ip: IpAddr = valid
+        .host
+        .parse()
+        .map_err(|_| EspError::InvalidArg(format!("invalid host IP {:?}", valid.host)))?;
+    let effective_timeout = if timeout.is_zero() {
+        DEFAULT_HTTP_DISCOVER_TIMEOUT
+    } else {
+        timeout
+    };
+
+    let (status, metrics_json, rtt_ms) = match http_get_json(
+        ip,
+        &valid.host,
+        valid.port,
+        "/v1/metrics",
+        effective_timeout,
+    ) {
+        Ok(res) => res,
+        Err(err) => {
+            return Ok(DeviceMetricsSnapshot {
+                url: valid.normalized_url,
+                ok: false,
+                rtt_ms: 0.0,
+                fps: None,
+                det_avg_us: None,
+                det_p50_us: None,
+                det_p90_us: None,
+                det_p99_us: None,
+                det_max_us: None,
+                cpu_percent: None,
+                temp_c: None,
+                tags_detected: None,
+                uptime_s: None,
+                runtime: None,
+                is_mcu_runtime: false,
+                error: Some(err.to_string()),
+            });
+        }
+    };
+
+    if !(200..=299).contains(&status) {
+        return Ok(DeviceMetricsSnapshot {
+            url: valid.normalized_url,
+            ok: false,
+            rtt_ms,
+            fps: None,
+            det_avg_us: None,
+            det_p50_us: None,
+            det_p90_us: None,
+            det_p99_us: None,
+            det_max_us: None,
+            cpu_percent: None,
+            temp_c: None,
+            tags_detected: None,
+            uptime_s: None,
+            runtime: None,
+            is_mcu_runtime: false,
+            error: Some(format!("/v1/metrics returned HTTP {status}")),
+        });
+    }
+
+    let vision = metrics_json.get("vision").unwrap_or(&metrics_json);
+    let fps = json_f64(vision, "fps").or_else(|| json_f64(&metrics_json, "fps"));
+    let det_avg_us =
+        json_u64(vision, "det_avg_us").or_else(|| json_u64(&metrics_json, "det_avg_us"));
+    let det_p50_us =
+        json_u64(vision, "det_p50_us").or_else(|| json_u64(&metrics_json, "det_p50_us"));
+    let det_p90_us =
+        json_u64(vision, "det_p90_us").or_else(|| json_u64(&metrics_json, "det_p90_us"));
+    let det_p99_us =
+        json_u64(vision, "det_p99_us").or_else(|| json_u64(&metrics_json, "det_p99_us"));
+    let det_max_us =
+        json_u64(vision, "det_max_us").or_else(|| json_u64(&metrics_json, "det_max_us"));
+
+    let cpu_percent = extract_cpu_percent(&metrics_json);
+    let temp_c =
+        json_f64(&metrics_json, "temperature_c").or_else(|| json_f64(&metrics_json, "temp_c"));
+    let uptime_s = json_u64(&metrics_json, "uptime_s");
+
+    let mut runtime = metrics_json
+        .get("runtime")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let mut service = metrics_json
+        .get("service")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    // Best-effort tag count from `GET /v1/outputs`.
+    let tags_detected = http_get_json(
+        ip,
+        &valid.host,
+        valid.port,
+        "/v1/outputs",
+        effective_timeout,
+    )
+    .ok()
+    .filter(|(code, _, _)| (200..=299).contains(code))
+    .and_then(|(_, val, _)| extract_tags_detected(&val));
+
+    // Best-effort runtime identification from `GET /v1/health` if absent in `/v1/metrics`.
+    if runtime.is_none()
+        && let Ok((code, health_val, _)) =
+            http_get_json(ip, &valid.host, valid.port, "/v1/health", effective_timeout)
+        && (200..=299).contains(&code)
+    {
+        runtime = health_val
+            .get("runtime")
+            .or_else(|| health_val.get("target"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if service.is_none() {
+            service = health_val
+                .get("service")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+        }
+    }
+
+    let is_mcu_runtime = detect_mcu_runtime(service.as_deref(), runtime.as_deref());
+
+    Ok(DeviceMetricsSnapshot {
+        url: valid.normalized_url,
+        ok: true,
+        rtt_ms,
+        fps,
+        det_avg_us,
+        det_p50_us,
+        det_p90_us,
+        det_p99_us,
+        det_max_us,
+        cpu_percent,
+        temp_c,
+        tags_detected,
+        uptime_s,
+        runtime,
+        is_mcu_runtime,
+        error: None,
+    })
+}
+
+fn http_get_json(
+    ip: IpAddr,
+    host: &str,
+    port: u16,
+    path: &str,
+    timeout: Duration,
+) -> Result<(u16, Value, f64), EspError> {
+    if !is_allowed_local_device_ip(ip) {
+        return Err(EspError::InvalidArg(format!("refused non-local IP {ip}")));
+    }
+    let addr = SocketAddr::new(ip, port);
+    let started = Instant::now();
+    let mut stream = TcpStream::connect_timeout(&addr, timeout)
+        .map_err(|err| EspError::Io(format!("connecting to {addr}{path}: {err}")))?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+
+    let host_header = match (ip, port) {
+        (IpAddr::V4(_), 80) => host.to_owned(),
+        (IpAddr::V4(_), p) => format!("{host}:{p}"),
+        (IpAddr::V6(_), 80) => format!("[{host}]"),
+        (IpAddr::V6(_), p) => format!("[{host}]:{p}"),
+    };
+    let request = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host_header}\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|err| EspError::Io(format!("writing HTTP GET {path}: {err}")))?;
+    let _ = stream.flush();
+
+    let mut raw = Vec::with_capacity(1024);
+    let mut buf = [0u8; 1024];
+    loop {
+        if raw.len() >= MAX_HEALTH_RESPONSE_BYTES {
+            break;
+        }
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                let take = n.min(MAX_HEALTH_RESPONSE_BYTES - raw.len());
+                raw.extend_from_slice(&buf[..take]);
+            }
+            Err(_) => break,
+        }
+    }
+    let rtt_ms = (started.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+    let (code, headers, body_raw) = parse_http_response(&raw)
+        .ok_or_else(|| EspError::ParseOutput(format!("malformed HTTP response from {path}")))?;
+    let body = if is_chunked_encoding(headers) {
+        decode_chunked_body(body_raw).ok_or_else(|| {
+            EspError::ParseOutput(format!("malformed chunked HTTP body from {path}"))
+        })?
+    } else {
+        body_raw.to_vec()
+    };
+    let json_val: Value = serde_json::from_slice(&body)
+        .map_err(|err| EspError::ParseOutput(format!("invalid JSON from {path}: {err}")))?;
+    Ok((code, json_val, rtt_ms))
+}
+
+fn json_f64(val: &Value, key: &str) -> Option<f64> {
+    let f = val.get(key)?.as_f64()?;
+    if f.is_finite() { Some(f) } else { None }
+}
+
+fn json_u64(val: &Value, key: &str) -> Option<u64> {
+    if let Some(u) = val.get(key)?.as_u64() {
+        return Some(u);
+    }
+    let f = val.get(key)?.as_f64()?;
+    if f.is_finite() && f >= 0.0 {
+        Some(f.round() as u64)
+    } else {
+        None
+    }
+}
+
+fn extract_cpu_percent(val: &Value) -> Option<f64> {
+    if let Some(pct) = json_f64(val, "cpu_percent") {
+        return Some((pct * 10.0).round() / 10.0);
+    }
+    if let Some(items) = val.get("metrics").and_then(Value::as_array) {
+        for item in items {
+            if item.get("id").and_then(Value::as_str) == Some("cpu")
+                && let Some(v) = json_f64(item, "value")
+            {
+                return Some((v * 10.0).round() / 10.0);
+            }
+        }
+    }
+    if let Some(cpu) = json_f64(val, "cpu") {
+        let pct = if cpu <= 1.0 { cpu * 100.0 } else { cpu };
+        return Some((pct * 10.0).round() / 10.0);
+    }
+    None
+}
+
+fn extract_tags_detected(val: &Value) -> Option<u32> {
+    if let Some(arr) = val.as_array() {
+        let mut found = false;
+        let mut total = 0usize;
+        for entry in arr {
+            let is_det = entry.get("port").and_then(Value::as_str) == Some("detections");
+            if let Some(dets) = entry
+                .get("value")
+                .and_then(|v| v.get("detections"))
+                .and_then(Value::as_array)
+            {
+                found = true;
+                total = total.saturating_add(dets.len());
+            } else if is_det && let Some(dets) = entry.get("value").and_then(Value::as_array) {
+                found = true;
+                total = total.saturating_add(dets.len());
+            }
+        }
+        return if found { Some(total as u32) } else { None };
+    }
+    if let Some(n) = json_u64(val, "tags_detected") {
+        return Some(n as u32);
+    }
+    if let Some(dets) = val.get("detections").and_then(Value::as_array) {
+        return Some(dets.len() as u32);
+    }
+    None
+}
+
 fn detect_mcu_runtime(service: Option<&str>, runtime: Option<&str>) -> bool {
     let check = |s: &str| {
         let lower = s.to_ascii_lowercase();
@@ -890,5 +1211,58 @@ mod tests {
             },
         );
         assert!(refused.is_err());
+    }
+
+    #[test]
+    fn fetch_device_metrics_parses_helios_mcu_endpoints_omits_min_and_refuses_public() {
+        assert!(fetch_device_metrics("http://8.8.8.8/", Duration::from_millis(100)).is_err());
+        assert!(fetch_device_metrics("https://10.42.0.1/", Duration::from_millis(100)).is_err());
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut req = [0u8; 512];
+                let n = conn.read(&mut req).unwrap_or(0);
+                let head = String::from_utf8_lossy(&req[..n]);
+                let body = if head.starts_with("GET /v1/metrics ") {
+                    r#"{"at_ms":1000,"cpu":0.42,"temperature_c":59.0,"uptime_s":99,"vision":{"fps":36.0,"det_min_us":100,"det_avg_us":6200,"det_p50_us":6000,"det_p90_us":7100,"det_p99_us":8500,"det_max_us":9200},"metrics":[{"id":"cpu","value":42.0}]}"#
+                } else if head.starts_with("GET /v1/outputs ") {
+                    r#"[{"pipeline":"p0","port":"detections","value":{"detections":[{"id":1},{"id":2},{"id":3},{"id":4},{"id":5}]}},{"pipeline":"p0","port":"poses","value":{"poses":[]}}]"#
+                } else {
+                    r#"{"service":"helios-api","status":"ok","version":"0.2.0","runtime":"no_std"}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = conn.write_all(resp.as_bytes());
+            }
+        });
+
+        let snap =
+            fetch_device_metrics(&format!("http://{addr}/"), Duration::from_millis(500)).unwrap();
+        server.join().unwrap();
+
+        assert!(snap.ok);
+        assert_eq!(snap.fps, Some(36.0));
+        assert_eq!(snap.det_avg_us, Some(6200));
+        assert_eq!(snap.det_p50_us, Some(6000));
+        assert_eq!(snap.det_p90_us, Some(7100));
+        assert_eq!(snap.det_p99_us, Some(8500));
+        assert_eq!(snap.det_max_us, Some(9200));
+        assert_eq!(snap.cpu_percent, Some(42.0));
+        assert_eq!(snap.temp_c, Some(59.0));
+        assert_eq!(snap.tags_detected, Some(5));
+        assert_eq!(snap.uptime_s, Some(99));
+        assert_eq!(snap.runtime.as_deref(), Some("no_std"));
+        assert!(snap.is_mcu_runtime);
+        let serialized = serde_json::to_string(&snap).unwrap();
+        assert!(
+            !serialized.contains("min"),
+            "must strictly omit min: {serialized}"
+        );
     }
 }
