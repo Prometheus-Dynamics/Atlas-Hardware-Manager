@@ -4506,7 +4506,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert_eq!(quad_doc["targets"][0]["frames_ok"], 3);
     assert_eq!(quad_doc["targets"][0]["pose_flip_count"], 0);
 
-    assert_eq!(res["exported_files"].as_array().unwrap().len(), 10);
+    assert_eq!(res["exported_files"].as_array().unwrap().len(), 11);
     let budget_txt = std::fs::read_to_string(out_dir.join("frame-budget.json")).unwrap();
     let optics_txt = std::fs::read_to_string(out_dir.join("optics.json")).unwrap();
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
@@ -4515,6 +4515,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     let thermal_txt = std::fs::read_to_string(out_dir.join("thermal-power.json")).unwrap();
     let nvram_txt = std::fs::read_to_string(out_dir.join("nvram-health.json")).unwrap();
     let alert_txt = std::fs::read_to_string(out_dir.join("alert-gate.json")).unwrap();
+    let calib_txt = std::fs::read_to_string(out_dir.join("calib-session.json")).unwrap();
     assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
     assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -4523,6 +4524,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert!(!thermal_txt.contains("\"min") && !thermal_txt.contains("_min"));
     assert!(!nvram_txt.contains("\"min") && !nvram_txt.contains("_min"));
     assert!(!alert_txt.contains("\"min") && !alert_txt.contains("_min"));
+    assert!(!calib_txt.contains("\"min") && !calib_txt.contains("_min"));
     let budget_doc: serde_json::Value = serde_json::from_str(&budget_txt).unwrap();
     assert_eq!(budget_doc["targets"][0]["target_period_us"], 33_333);
     assert_eq!(budget_doc["targets"][0]["frames_total"], 100);
@@ -4608,6 +4610,29 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert_eq!(alert_doc["targets"][0]["fatal_count"], 0);
     assert_eq!(alert_doc["targets"][0]["critical_count"], 0);
     assert_eq!(alert_doc["targets"][0]["healthy_for_production"], true);
+
+    assert!(
+        res["calib_session_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("calib-session.json")
+    );
+    let calib_doc: serde_json::Value = serde_json::from_str(&calib_txt).unwrap();
+    let cs0 = &calib_doc["targets"][0];
+    let grid_mask = cs0["grid_mask"].as_u64().unwrap();
+    assert!(grid_mask <= 0x0000_FFFF_FFFF_FFFFu64);
+    assert_eq!(
+        cs0["cells_covered"].as_u64().unwrap(),
+        u64::from(grid_mask.count_ones())
+    );
+    assert!(cs0["scale_mask"].as_u64().unwrap() <= 0x7);
+    assert!(cs0["tilt_mask"].as_u64().unwrap() <= 0xF);
+    assert!(
+        cs0["reprojection_rms_mpx"].as_u64().unwrap()
+            <= cs0["reprojection_max_mpx"].as_u64().unwrap()
+    );
+    assert!(cs0["fx_x10"].as_u64().unwrap() > 0);
+    assert!(cs0["fy_x10"].as_u64().unwrap() > 0);
 }
 
 #[tokio::test]

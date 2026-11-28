@@ -5042,6 +5042,7 @@ async fn ui_export_gates(core: &Core, arguments: Value) -> CallResult {
         "thermal_power_path": summary.thermal_power_path,
         "nvram_health_path": summary.nvram_health_path,
         "alert_gate_path": summary.alert_gate_path,
+        "calib_session_path": summary.calib_session_path,
         "exported_files": summary.exported_files,
         "transport": summary.transport,
         "total": summary.total,
@@ -5057,6 +5058,7 @@ async fn ui_export_gates(core: &Core, arguments: Value) -> CallResult {
         "thermal_power": summary.thermal_power,
         "nvram_health": summary.nvram_health,
         "alert_gate": summary.alert_gate,
+        "calib_session": summary.calib_session,
         "boards": summary.boards,
     }))
 }
