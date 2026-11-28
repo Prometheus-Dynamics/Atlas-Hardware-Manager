@@ -1180,6 +1180,7 @@ export type EspUiExportGatesResult = {
   dma_contention_path: string;
   work_scheduler_path: string;
   fleet_beacons_path: string;
+  vision_compliance_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -2326,6 +2327,66 @@ export type EspUiFleetBeaconsResult = {
   ok: boolean;
   verdict: string;
   report: EspUiFleetBeaconsReport;
+  markdown: string;
+};
+
+export type EspUiVisionComplianceSource = "measured" | "derived";
+
+export type EspUiVisionComplianceVerdict = "pass" | "warn" | "fail";
+
+export type EspUiVisionComplianceCheckEntry = {
+  id: number;
+  name: string;
+  verdict: EspUiVisionComplianceVerdict;
+  detail: number;
+};
+
+export type EspUiVisionComplianceBoardSummary = {
+  board: string;
+  url: string;
+  reachable: boolean;
+  source: EspUiVisionComplianceSource;
+  measured: boolean;
+  passed: boolean;
+  verdict: string;
+  overall: EspUiVisionComplianceVerdict;
+  vision_score_permille: number;
+  active_count: number;
+  pass_count: number;
+  warn_count: number;
+  fail_count: number;
+  active_check_mask: number;
+  active_check_mask_hex: string;
+  worst_check: string;
+  checks: EspUiVisionComplianceCheckEntry[];
+};
+
+export type EspUiVisionComplianceReport = {
+  format: string;
+  version: number;
+  passed: boolean;
+  verdict: string;
+  total_boards: number;
+  passed_boards: number;
+  failed_boards: number;
+  measured_boards: number;
+  derived_boards: number;
+  worst_overall: EspUiVisionComplianceVerdict;
+  floor_vision_score_permille: number;
+  floor_active_count: number;
+  common_active_mask: number;
+  common_active_mask_hex: string;
+  total_pass_count: number;
+  total_warn_count: number;
+  total_fail_count: number;
+  worst_check: string;
+  boards: EspUiVisionComplianceBoardSummary[];
+};
+
+export type EspUiVisionComplianceResult = {
+  ok: boolean;
+  verdict: string;
+  report: EspUiVisionComplianceReport;
   markdown: string;
 };
 

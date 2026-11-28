@@ -84,6 +84,9 @@
     type EspUiWorkSchedulerSource,
     type EspUiFleetBeaconsResult,
     type EspUiFleetBeaconsSource,
+    type EspUiVisionComplianceResult,
+    type EspUiVisionComplianceSource,
+    type EspUiVisionComplianceVerdict,
     type EspUiStageProfilerResult,
     type EspUiStageProfilerSource,
     type EspUiSoakResult,
@@ -216,6 +219,8 @@
   let uiWorkSchedulerResult = $state<EspUiWorkSchedulerResult | null>(null);
   let uiFleetBeaconsOpen = $state(false);
   let uiFleetBeaconsResult = $state<EspUiFleetBeaconsResult | null>(null);
+  let uiVisionComplianceOpen = $state(false);
+  let uiVisionComplianceResult = $state<EspUiVisionComplianceResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -1875,6 +1880,52 @@
       feedback = {
         tone: res.ok ? (r.worst_overall === "ok" ? "ok" : "warn") : "err",
         text: `Fleet Beacons ${rollupVerdictLabel(r.worst_overall)} (${r.verdict}): ${r.total_online_nodes} online · ${r.total_degraded_nodes} deg · ${r.total_critical_nodes} crit · score ${scorePct}% · loop MAX ${r.worst_loop_max_us}µs`,
+      };
+    }
+  }
+
+  function visionComplianceVerdictChip(verdict: EspUiVisionComplianceVerdict): string {
+    if (verdict === "pass") return "ok";
+    if (verdict === "warn") return "warn";
+    return "err";
+  }
+
+  function visionComplianceVerdictLabel(verdict: EspUiVisionComplianceVerdict): string {
+    if (verdict === "pass") return "Pass";
+    if (verdict === "warn") return "Warn";
+    return "Fail";
+  }
+
+  function visionComplianceScoreToken(verdict: EspUiVisionComplianceVerdict): string {
+    if (verdict === "pass") return "var(--ok)";
+    if (verdict === "warn") return "var(--warn)";
+    return "var(--err)";
+  }
+
+  function visionComplianceSourceChip(source: EspUiVisionComplianceSource): string {
+    return source === "measured" ? "info" : "neu";
+  }
+
+  async function runUiVisionCompliance() {
+    const args: Record<string, unknown> = {
+      timeout_ms: 2000,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_vision_compliance",
+      args,
+      "Inspected live MCU unified 6-check vision compliance",
+    )) as EspUiVisionComplianceResult | undefined;
+    if (res) {
+      uiVisionComplianceResult = res;
+      uiVisionComplianceOpen = true;
+      const r = res.report;
+      const scorePct = (r.floor_vision_score_permille / 10).toFixed(1);
+      feedback = {
+        tone: res.ok ? (r.worst_overall === "pass" ? "ok" : "warn") : "err",
+        text: `Vision Compliance ${visionComplianceVerdictLabel(r.worst_overall)} (${r.verdict}): score ${scorePct}% · mask ${r.common_active_mask_hex} · P/W/F ${r.total_pass_count}/${r.total_warn_count}/${r.total_fail_count}${r.worst_check ? ` · worst ${r.worst_check}` : ""}`,
       };
     }
   }
@@ -3632,8 +3683,32 @@
             <button
               class="btn sm"
               disabled={busy}
+              onclick={runUiVisionCompliance}
+              title="Inspect live MCU unified 6-check vision compliance (pose, coplanar, latency, pacer, ae, sync; score %, active-check mask, measured vs derived provenance)"
+              data-esp-ui-vision-compliance-btn
+            >
+              Vision Compliance
+            </button>
+            {#if uiVisionComplianceResult}
+              {@const vcRep = uiVisionComplianceResult.report}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiVisionComplianceOpen = !uiVisionComplianceOpen;
+                }}
+                aria-expanded={uiVisionComplianceOpen}
+                data-esp-ui-vision-compliance-chip
+              >
+                <span class="chip {visionComplianceVerdictChip(vcRep.worst_overall)} mono">
+                  Compliance {visionComplianceVerdictLabel(vcRep.worst_overall)} · {(vcRep.floor_vision_score_permille / 10).toFixed(1)}% · {vcRep.common_active_mask_hex}
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
+              disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, and fleet-beacons.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, and vision-compliance.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -3712,6 +3787,114 @@
               </span>
             {/if}
           </div>
+
+          {#if uiVisionComplianceOpen && uiVisionComplianceResult}
+            {@const vcRep = uiVisionComplianceResult.report}
+            <div style="display:flex;flex-direction:column;gap:8px" data-esp-ui-vision-compliance-panel>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Vision Compliance ({vcRep.verdict} · {vcRep.passed_boards}/{vcRep.total_boards} PASS · {vcRep.measured_boards} measured / {vcRep.derived_boards} derived)
+                </span>
+                <span
+                  class="chip {visionComplianceVerdictChip(vcRep.worst_overall)} mono"
+                  data-esp-ui-vision-compliance-verdict-pill
+                >
+                  {visionComplianceVerdictLabel(vcRep.worst_overall)} · {(vcRep.floor_vision_score_permille / 10).toFixed(1)}%
+                </span>
+                <span class="chip info mono" data-esp-ui-vision-compliance-mask-pill>
+                  Active ≥{vcRep.floor_active_count}/6 ({vcRep.common_active_mask_hex}) · P {vcRep.total_pass_count} / W {vcRep.total_warn_count} / F {vcRep.total_fail_count}
+                </span>
+                {#if vcRep.worst_check}
+                  <span
+                    class="chip {visionComplianceVerdictChip(vcRep.worst_overall)} mono"
+                    data-esp-ui-vision-compliance-worst-pill
+                  >
+                    Worst: {vcRep.worst_check}
+                  </span>
+                {/if}
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  disabled={busy}
+                  onclick={runUiVisionCompliance}
+                  data-esp-ui-vision-compliance-refresh-btn
+                >
+                  Refresh
+                </button>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiVisionComplianceOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+
+              {#each vcRep.boards as vb (vb.board)}
+                {@const vbLabel = unifiedUiTabs.find((t) => t.key === vb.board)?.label ?? vb.board}
+                {@const vbScorePct = vb.vision_score_permille / 10}
+                <div
+                  style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--glass-strong);border:1px solid var(--glass-border)"
+                  data-esp-ui-vision-compliance-board={vb.board}
+                >
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                    <span class="mono" style="font-weight:600">{vbLabel}</span>
+                    <span class="chip {visionComplianceSourceChip(vb.source)} mono" title={`Provenance: ${vb.source}`}>
+                      {vb.source}
+                    </span>
+                    <span
+                      class="chip {visionComplianceVerdictChip(vb.overall)} mono"
+                      data-esp-ui-vision-compliance-board-verdict={vb.board}
+                    >
+                      {visionComplianceVerdictLabel(vb.overall)} · {vbScorePct.toFixed(1)}%
+                    </span>
+                    <span class="chip {vb.passed ? 'ok' : 'err'} mono">
+                      {vb.verdict}
+                    </span>
+                    <span class="chip info mono" data-esp-ui-vision-compliance-board-mask={vb.board}>
+                      {vb.active_count}/6 ({vb.active_check_mask_hex}) · P {vb.pass_count} / W {vb.warn_count} / F {vb.fail_count}
+                    </span>
+                    {#if vb.worst_check}
+                      <span
+                        class="chip {visionComplianceVerdictChip(vb.overall)} mono"
+                        data-esp-ui-vision-compliance-board-worst={vb.board}
+                      >
+                        worst {vb.worst_check}
+                      </span>
+                    {/if}
+                  </div>
+
+                  <div
+                    style="height:4px;border-radius:999px;background:var(--neutral-bg);overflow:hidden"
+                    title={`Vision compliance score: ${vbScorePct.toFixed(1)}%`}
+                  >
+                    <div
+                      style={`height:100%;width:${Math.max(0, Math.min(100, vbScorePct))}%;background:${visionComplianceScoreToken(vb.overall)}`}
+                    ></div>
+                  </div>
+
+                  {#if vb.checks.length > 0}
+                    <div
+                      style="display:flex;flex-wrap:wrap;gap:4px;font-size:11px"
+                      class="mono"
+                      data-esp-ui-vision-compliance-checks={vb.board}
+                    >
+                      {#each vb.checks as chk (`${chk.id}:${chk.name}`)}
+                        <span
+                          class="chip {visionComplianceVerdictChip(chk.verdict)} mono"
+                          title={`#${chk.id} ${chk.name}: ${visionComplianceVerdictLabel(chk.verdict)} (detail ${chk.detail})`}
+                          data-esp-ui-vision-compliance-check={`${vb.board}:${chk.name}`}
+                        >
+                          {chk.id}:{chk.name} · {visionComplianceVerdictLabel(chk.verdict)} ({chk.detail})
+                        </span>
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {/if}
 
           {#if uiFleetBeaconsOpen && uiFleetBeaconsResult}
             {@const fbRep = uiFleetBeaconsResult.report}
