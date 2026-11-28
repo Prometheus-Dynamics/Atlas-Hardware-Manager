@@ -4509,7 +4509,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert_eq!(res["boards"][0]["telemetry"]["loop_p50_ms"], 11.0);
     assert_eq!(res["boards"][0]["telemetry"]["loop_p99_ms"], 16.4);
     assert_eq!(res["boards"][0]["telemetry"]["loop_max_ms"], 17.6);
-    assert_eq!(res["exported_files"].as_array().unwrap().len(), 16);
+    assert_eq!(res["exported_files"].as_array().unwrap().len(), 17);
     let budget_txt = std::fs::read_to_string(out_dir.join("frame-budget.json")).unwrap();
     let optics_txt = std::fs::read_to_string(out_dir.join("optics.json")).unwrap();
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
@@ -4525,6 +4525,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     let frame_pacer_txt = std::fs::read_to_string(out_dir.join("frame-pacer.json")).unwrap();
     let memory_headroom_txt =
         std::fs::read_to_string(out_dir.join("memory-headroom.json")).unwrap();
+    let exposure_txt = std::fs::read_to_string(out_dir.join("exposure.json")).unwrap();
     assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
     assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -4539,6 +4540,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert!(!stage_profiler_txt.contains("\"min") && !stage_profiler_txt.contains("_min"));
     assert!(!frame_pacer_txt.contains("\"min") && !frame_pacer_txt.contains("_min"));
     assert!(!memory_headroom_txt.contains("\"min") && !memory_headroom_txt.contains("_min"));
+    assert!(!exposure_txt.contains("\"min") && !exposure_txt.contains("_min"));
     let budget_doc: serde_json::Value = serde_json::from_str(&budget_txt).unwrap();
     assert_eq!(budget_doc["targets"][0]["target_period_us"], 33_333);
     assert_eq!(budget_doc["targets"][0]["frames_total"], 100);
@@ -4765,6 +4767,33 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert_eq!(mh0["psram"]["present"], false);
     assert_eq!(mh0["psram"]["total_bytes"], 0);
     assert!(!mh0["stack"]["cores"].as_array().unwrap().is_empty());
+
+    assert!(
+        res["exposure_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("exposure.json")
+    );
+    let exposure_doc: serde_json::Value = serde_json::from_str(&exposure_txt).unwrap();
+    let ex0 = &exposure_doc["targets"][0];
+    assert_eq!(ex0["health"], "nominal");
+    assert_eq!(ex0["driver_fault"], false);
+    assert!(ex0["window"]["frames"].as_u64().unwrap() >= 1);
+    assert_eq!(ex0["last"]["exposure_us"], 3600);
+    assert_eq!(ex0["last"]["gain_q8"], 320);
+    assert_eq!(ex0["last"]["frame_budget_us"], 33_333);
+    assert_eq!(ex0["window"]["budget_exceeded_frames"], 0);
+    assert_eq!(ex0["window"]["fault_frames"], 0);
+    for key in ["exposure_us", "gain_q8", "mean_luma"] {
+        let s = &ex0[key];
+        let avg = s["avg"].as_u64().unwrap();
+        let p50 = s["p50"].as_u64().unwrap();
+        let p90 = s["p90"].as_u64().unwrap();
+        let p99 = s["p99"].as_u64().unwrap();
+        let max = s["max"].as_u64().unwrap();
+        let lmax = s["lifetime_max"].as_u64().unwrap();
+        assert!(avg <= max && p50 <= p90 && p90 <= p99 && p99 <= max && max <= lmax);
+    }
 }
 
 #[tokio::test]
@@ -6010,4 +6039,154 @@ async fn esp_ui_memory_headroom_inspects_measured_derived_zero_psram_and_oom_and
     assert_eq!(e_res["report"]["total_oom_events"], 2);
     let e_raw = serde_json::to_string(&e_res).unwrap();
     assert!(!e_raw.contains("\"min") && !e_raw.contains("_min"));
+}
+
+#[tokio::test]
+async fn esp_ui_exposure_inspects_measured_derived_budget_limited_and_rejects_public() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    // 1. Fail-closed on empty targets and public IP.
+    assert!(call(&core, "esp.ui_exposure", json!({})).await.is_err());
+    assert!(
+        call(
+            &core,
+            "esp.ui_exposure",
+            json!({ "urls": ["http://8.8.8.8/"] })
+        )
+        .await
+        .is_err()
+    );
+
+    let spawn_mock = |mode: &'static str| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let srv = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut conn, _)) => {
+                        let _ = conn.set_read_timeout(Some(Duration::from_millis(500)));
+                        let mut buf = [0u8; 4096];
+                        let n = conn.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let path = req
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .split_whitespace()
+                            .nth(1)
+                            .unwrap_or("/");
+                        let (status, body) = match (mode, path) {
+                            ("measured_nominal", "/v1/exposure") => (
+                                "200 OK",
+                                r#"{"camera_id":"cam0","ae_mode":"auto","ae_enable":true,"anti_flicker_hz":60,"health":"nominal","driver_fault":false,"window_samples":120,"windows_completed":4,"last":{"exposure_us":4200,"gain_q8":320,"mean_luma":126,"dark_permille":10,"bright_permille":14,"frame_budget_us":33333},"window":{"frames":120,"budget_exceeded_frames":0,"clipped_frames":0,"saturated_gain_frames":0,"underexposed_frames":0,"fault_frames":0,"budget_exceeded_permille":0,"clipped_permille":0,"saturated_gain_permille":0,"underexposed_permille":0,"fault_permille":0},"lifetime":{"frames":480,"budget_exceeded_frames":0,"clipped_frames":0,"saturated_gain_frames":0,"underexposed_frames":0,"fault_frames":0,"budget_exceeded_permille":0,"clipped_permille":0,"saturated_gain_permille":0,"underexposed_permille":0,"fault_permille":0},"exposure_us":{"samples":120,"avg":4100,"p50":4050,"p90":4250,"p99":4400,"max":4500,"lifetime_max":4600},"gain_q8":{"samples":120,"avg":320,"p50":320,"p90":336,"p99":352,"max":360,"lifetime_max":384},"mean_luma":{"samples":120,"avg":126,"p50":126,"p90":130,"p99":134,"max":138,"lifetime_max":142}}"#,
+                            ),
+                            ("derived_nominal", "/v1/cameras") => (
+                                "200 OK",
+                                r#"[{"id":"cam0","fps_configured":30,"exposure_us":3600,"analogue_gain":1.25,"ae_enable":true,"anti_flicker_hz":60}]"#,
+                            ),
+                            ("derived_nominal", "/v1/metrics") => (
+                                "200 OK",
+                                r#"{"vision":{"fps":30.0,"frames_total":90},"camera_fault":{"state":"healthy","active_faults":0}}"#,
+                            ),
+                            ("budget_limited", "/v1/cameras") => (
+                                "200 OK",
+                                r#"[{"id":"cam0","fps_configured":30,"exposure_us":36000,"analogue_gain":2.0,"ae_enable":true}]"#,
+                            ),
+                            ("budget_limited", "/v1/metrics") => (
+                                "200 OK",
+                                r#"{"vision":{"fps":27.0,"frames_total":60},"camera_fault":{"state":"healthy","active_faults":0}}"#,
+                            ),
+                            _ => ("404 Not Found", r#"{"error":"not found"}"#),
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = conn.write_all(resp.as_bytes());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, stop, srv)
+    };
+
+    // 2. Measured + derived nominal targets via target_keys (zero min).
+    let (m_addr, m_stop, m_srv) = spawn_mock("measured_nominal");
+    let (d_addr, d_stop, d_srv) = spawn_mock("derived_nominal");
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "ex_meas", "url": format!("http://{m_addr}/"), "label": "Measured Exposure" }),
+    )
+    .await
+    .unwrap();
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "ex_der", "url": format!("http://{d_addr}/"), "label": "Derived Exposure" }),
+    )
+    .await
+    .unwrap();
+
+    let ok_res = call(
+        &core,
+        "esp.ui_exposure",
+        json!({ "target_keys": ["direct:ex_meas", "direct:ex_der"], "timeout_ms": 1500 }),
+    )
+    .await
+    .unwrap();
+    m_stop.store(true, Ordering::Relaxed);
+    d_stop.store(true, Ordering::Relaxed);
+    m_srv.join().unwrap();
+    d_srv.join().unwrap();
+
+    assert_eq!(ok_res["ok"], true);
+    assert_eq!(ok_res["verdict"], "PASS");
+    assert_eq!(ok_res["report"]["measured_boards"], 1);
+    assert_eq!(ok_res["report"]["derived_boards"], 1);
+    assert_eq!(ok_res["report"]["worst_health"], "nominal");
+    let raw = serde_json::to_string(&ok_res).unwrap();
+    assert!(!raw.contains("\"min") && !raw.contains("_min"));
+
+    // 3. Budget-limited board -> FAIL.
+    let (b_addr, b_stop, b_srv) = spawn_mock("budget_limited");
+    let b_res = call(
+        &core,
+        "esp.ui_exposure",
+        json!({ "urls": [format!("http://{b_addr}/")], "timeout_ms": 1500 }),
+    )
+    .await
+    .unwrap();
+    b_stop.store(true, Ordering::Relaxed);
+    b_srv.join().unwrap();
+
+    assert_eq!(b_res["ok"], false);
+    assert_eq!(b_res["verdict"], "FAIL");
+    assert_eq!(b_res["report"]["worst_health"], "budget_limited");
+    assert!(
+        b_res["report"]["total_budget_exceeded_frames"]
+            .as_u64()
+            .unwrap()
+            >= 1
+    );
+    let b_raw = serde_json::to_string(&b_res).unwrap();
+    assert!(!b_raw.contains("\"min") && !b_raw.contains("_min"));
 }
