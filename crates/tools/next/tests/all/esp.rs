@@ -4920,7 +4920,7 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     assert_eq!(doc["export"]["boards"][0]["telemetry"]["loop_max_ms"], 18.1);
     assert_eq!(
         doc["export"]["exported_files"].as_array().unwrap().len(),
-        33
+        34
     );
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
     let ota_txt = std::fs::read_to_string(out_dir.join("ota-rollout.json")).unwrap();
@@ -4955,6 +4955,8 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
         std::fs::read_to_string(out_dir.join("fleet-executive.json")).unwrap();
     let ops_health_txt = std::fs::read_to_string(out_dir.join("ops-health.json")).unwrap();
     let reliability_txt = std::fs::read_to_string(out_dir.join("reliability.json")).unwrap();
+    let peripherals_health_txt =
+        std::fs::read_to_string(out_dir.join("peripherals-health.json")).unwrap();
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
     assert!(!ota_txt.contains("\"min") && !ota_txt.contains("_min"));
     assert!(!wdt_txt.contains("\"min") && !wdt_txt.contains("_min"));
@@ -4984,6 +4986,7 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     assert!(!fleet_executive_txt.contains("\"min") && !fleet_executive_txt.contains("_min"));
     assert!(!ops_health_txt.contains("\"min") && !ops_health_txt.contains("_min"));
     assert!(!reliability_txt.contains("\"min") && !reliability_txt.contains("_min"));
+    assert!(!peripherals_health_txt.contains("\"min") && !peripherals_health_txt.contains("_min"));
     let clock_doc: Value = serde_json::from_str(&clock_txt).unwrap();
     assert_eq!(clock_doc["targets"][0]["lock_state"], "locked");
     assert_eq!(clock_doc["targets"][0]["residual_us"]["max_us"], 0);
@@ -5528,6 +5531,27 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
         assert_eq!(rel_monitors[idx]["verdict"], "healthy");
     }
     assert_eq!(rel_monitors[0]["detail"], rel0["max_wear_permille"]);
+
+    let ph_doc: Value = serde_json::from_str(&peripherals_health_txt).unwrap();
+    let ph0 = &ph_doc["targets"][0];
+    assert!(ph0["label"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(ph0["overall"], "nominal");
+    assert_eq!(ph0["worst_monitor"], "none");
+    assert_eq!(ph0["active_monitor_mask"], 7);
+    assert_eq!(ph0["nominal_count"], 3);
+    assert_eq!(ph0["degraded_count"], 0);
+    assert_eq!(ph0["faulted_count"], 0);
+    assert_eq!(ph0["peripherals_score_permille"], 1000);
+    assert_eq!(ph0["total_i2c_errors"], 0);
+    let ph_monitors = ph0["monitors"].as_array().unwrap();
+    assert_eq!(ph_monitors.len(), 3);
+    for (idx, expected_name) in ["imu", "touch", "i2c"].iter().enumerate() {
+        assert_eq!(ph_monitors[idx]["name"], *expected_name);
+        assert_eq!(ph_monitors[idx]["present"], true);
+        assert_eq!(ph_monitors[idx]["verdict"], "nominal");
+    }
+    assert_eq!(ph_monitors[0]["detail"], ph0["motion_blur_risk_permille"]);
+    assert_eq!(ph_monitors[1]["detail"], ph0["worst_touch_p99_us"]);
 }
 
 #[tokio::test]
@@ -9556,4 +9580,199 @@ async fn esp_ui_reliability_inspects_measured_derived_degraded_faulted_and_rejec
     assert_eq!(f_doc["report"]["floor_reliability_score_permille"], 550);
     assert_eq!(f_doc["report"]["total_rollbacks"], 1);
     assert_eq!(f_doc["report"]["total_unexpected_resets"], 2);
+}
+
+#[tokio::test]
+async fn esp_ui_peripherals_health_inspects_measured_derived_degraded_faulted_and_rejects_public() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let env = Env::new(None);
+
+    // 1. Public IP must be rejected fail-closed.
+    let mut pub_out = Vec::new();
+    let rc_pub = execute(
+        &[
+            "esp".into(),
+            "ui-peripherals-health".into(),
+            "--url".into(),
+            "http://8.8.8.8/".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut pub_out,
+    )
+    .await;
+    assert_ne!(rc_pub, 0);
+    let pub_raw = String::from_utf8(pub_out).unwrap();
+    assert!(
+        pub_raw.contains("non-local") || pub_raw.contains("public") || pub_raw.contains("local"),
+        "unexpected error: {pub_raw}"
+    );
+
+    let spawn_mock = |mode: &'static str| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut s, _)) => {
+                        let _ = s.set_read_timeout(Some(Duration::from_millis(200)));
+                        let mut buf = [0u8; 4096];
+                        let n = s.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let path = req
+                            .lines()
+                            .next()
+                            .and_then(|l| l.split_whitespace().nth(1))
+                            .unwrap_or("/");
+                        let (status, body) = match (mode, path) {
+                            ("measured_nominal", "/v1/peripherals/health") => (
+                                200,
+                                r#"{"overall":"nominal","worst_monitor":"none","active_monitor_mask":7,"nominal_count":3,"degraded_count":0,"faulted_count":0,"peripherals_score_permille":1000,"motion_blur_risk_permille":85,"total_i2c_errors":0,"worst_touch_p99_us":4200,"monitors":[{"name":"imu","present":true,"verdict":"nominal","detail":85},{"name":"touch","present":true,"verdict":"nominal","detail":4200},{"name":"i2c","present":true,"verdict":"nominal","detail":0}]}"#,
+                            ),
+                            ("derived_nominal", "/v1/peripherals/health") => {
+                                (404, r#"{"error":"not_found"}"#)
+                            }
+                            ("derived_nominal", "/v1/metrics") => (
+                                200,
+                                r#"{"fps":45.0,"frames_ok":300,"frames_err":0,"loop_p99_ms":16.5,"loop_max_ms":18.0,"heap_free_bytes":220000,"uptime_s":120}"#,
+                            ),
+                            ("derived_nominal", "/v1/health") => {
+                                (200, r#"{"status":"ok","uptime_s":120}"#)
+                            }
+                            ("derived_nominal", "/v1/logs") => (
+                                200,
+                                r#"{"lines":["I imu: steady","I touch: responsive","I i2c: clean"]}"#,
+                            ),
+                            ("measured_degraded", "/v1/peripherals/health") => (
+                                200,
+                                r#"{"overall":"degraded","worst_monitor":"imu","active_monitor_mask":7,"nominal_count":2,"degraded_count":1,"faulted_count":0,"peripherals_score_permille":800,"motion_blur_risk_permille":340,"total_i2c_errors":0,"worst_touch_p99_us":5100,"monitors":[{"name":"imu","present":true,"verdict":"degraded","detail":340},{"name":"touch","present":true,"verdict":"nominal","detail":5100},{"name":"i2c","present":true,"verdict":"nominal","detail":0}]}"#,
+                            ),
+                            ("measured_faulted", "/v1/peripherals/health") => (
+                                200,
+                                r#"{"overall":"faulted","worst_monitor":"i2c","active_monitor_mask":7,"nominal_count":2,"degraded_count":0,"faulted_count":1,"peripherals_score_permille":550,"motion_blur_risk_permille":90,"total_i2c_errors":4,"worst_touch_p99_us":6100,"monitors":[{"name":"imu","present":true,"verdict":"nominal","detail":90},{"name":"touch","present":true,"verdict":"nominal","detail":6100},{"name":"i2c","present":true,"verdict":"faulted","detail":400}]}"#,
+                            ),
+                            _ => (404, r#"{"error":"not_found"}"#),
+                        };
+                        let reason = if status == 200 { "OK" } else { "Not Found" };
+                        let resp = format!(
+                            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = s.write_all(resp.as_bytes());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, stop, handle)
+    };
+
+    // 2. Measured nominal + derived nominal -> exit 0, strictly zero min.
+    let (m_addr, m_stop, m_srv) = spawn_mock("measured_nominal");
+    let (d_addr, d_stop, d_srv) = spawn_mock("derived_nominal");
+    let mut ok_out = Vec::new();
+    let rc_ok = execute(
+        &[
+            "esp".into(),
+            "ui-peripherals-health".into(),
+            "--url".into(),
+            format!("http://{m_addr}/"),
+            "--url".into(),
+            format!("http://{d_addr}/"),
+            "--markdown".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut ok_out,
+    )
+    .await;
+    m_stop.store(true, Ordering::Relaxed);
+    d_stop.store(true, Ordering::Relaxed);
+    m_srv.join().unwrap();
+    d_srv.join().unwrap();
+
+    assert_eq!(rc_ok, 0, "{}", String::from_utf8_lossy(&ok_out));
+    let ok_raw = String::from_utf8(ok_out).unwrap();
+    assert!(!ok_raw.contains("\"min") && !ok_raw.contains("_min"));
+    let ok_doc: Value = serde_json::from_str(&ok_raw).unwrap();
+    assert_eq!(ok_doc["ok"], true);
+    assert_eq!(ok_doc["action"], "ui-peripherals-health");
+    assert_eq!(ok_doc["verdict"], "nominal");
+    assert_eq!(ok_doc["report"]["board_count"], 2);
+    assert_eq!(ok_doc["report"]["passing_boards"], 2);
+    assert_eq!(ok_doc["report"]["total_active_monitors"], 6);
+    assert_eq!(ok_doc["report"]["total_nominal_monitors"], 6);
+    assert_eq!(ok_doc["report"]["boards"][0]["source"], "measured");
+    assert_eq!(ok_doc["report"]["boards"][1]["source"], "derived");
+    assert!(
+        ok_doc["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("MCU 3-Monitor Peripherals Health")
+    );
+
+    // 3. Measured degraded -> exit 1, strictly zero min.
+    let (deg_addr, deg_stop, deg_srv) = spawn_mock("measured_degraded");
+    let mut deg_out = Vec::new();
+    let rc_deg = execute(
+        &[
+            "esp".into(),
+            "ui-peripherals-health".into(),
+            "--url".into(),
+            format!("http://{deg_addr}/"),
+            "--json".into(),
+        ],
+        &env,
+        &mut deg_out,
+    )
+    .await;
+    deg_stop.store(true, Ordering::Relaxed);
+    deg_srv.join().unwrap();
+    assert_eq!(rc_deg, 1, "{}", String::from_utf8_lossy(&deg_out));
+    let deg_raw = String::from_utf8(deg_out).unwrap();
+    assert!(!deg_raw.contains("\"min") && !deg_raw.contains("_min"));
+    let deg_doc: Value = serde_json::from_str(&deg_raw).unwrap();
+    assert_eq!(deg_doc["ok"], false);
+    assert_eq!(deg_doc["verdict"], "degraded");
+    assert_eq!(deg_doc["report"]["worst_monitor"], "imu");
+    assert_eq!(deg_doc["report"]["worst_motion_blur_risk_permille"], 340);
+
+    // 4. Measured faulted -> exit 1, strictly zero min.
+    let (f_addr, f_stop, f_srv) = spawn_mock("measured_faulted");
+    let mut f_out = Vec::new();
+    let rc_f = execute(
+        &[
+            "esp".into(),
+            "ui-peripherals-health".into(),
+            "--url".into(),
+            format!("http://{f_addr}/"),
+            "--json".into(),
+        ],
+        &env,
+        &mut f_out,
+    )
+    .await;
+    f_stop.store(true, Ordering::Relaxed);
+    f_srv.join().unwrap();
+    assert_eq!(rc_f, 1, "{}", String::from_utf8_lossy(&f_out));
+    let f_raw = String::from_utf8(f_out).unwrap();
+    assert!(!f_raw.contains("\"min") && !f_raw.contains("_min"));
+    let f_doc: Value = serde_json::from_str(&f_raw).unwrap();
+    assert_eq!(f_doc["ok"], false);
+    assert_eq!(f_doc["verdict"], "faulted");
+    assert_eq!(f_doc["report"]["worst_monitor"], "i2c");
+    assert_eq!(f_doc["report"]["floor_peripherals_score_permille"], 550);
+    assert_eq!(f_doc["report"]["total_i2c_errors"], 4);
+    assert_eq!(f_doc["report"]["worst_touch_p99_us"], 6100);
 }
