@@ -27,39 +27,43 @@ use atlas_espressif::{
     CaptureOpener, CaptureRecord, DEFAULT_BAUD, DEFAULT_BENCH_INTERVAL_MS, DEFAULT_BENCH_SAMPLES,
     DEFAULT_BENCH_TIMEOUT_MS, DEFAULT_DOCTOR_FRAMES, DEFAULT_DOCTOR_INTERVAL_MS,
     DEFAULT_DOCTOR_MAX_JITTER_PX, DEFAULT_DOCTOR_MAX_POSE_FLIPS, DEFAULT_DOCTOR_MAX_SKEW_PCT,
-    DEFAULT_DOCTOR_TIMEOUT_MS, DEFAULT_HTTP_DISCOVER_TIMEOUT, DEFAULT_PING_INTERVAL,
-    DEFAULT_PROBE_TIMEOUT, DEFAULT_RECORD_FRAMES, DEFAULT_RECORD_INTERVAL_MS,
-    DEFAULT_RECORD_TIMEOUT_MS, DEFAULT_SNAPSHOT_TIMEOUT_MS, DEFAULT_UI_SMOKE_TIMEOUT_MS,
-    DEFAULT_UI_WATCH_TIMEOUT_MS, DEVICE_BENCH_FORMAT, DEVICE_BENCH_VERSION, DEVICE_RECORD_FORMAT,
-    DEVICE_RECORD_VERSION, DEVICE_SNAPSHOT_FORMAT, DEVICE_SNAPSHOT_VERSION,
-    DEVICE_UI_DOCTOR_FORMAT, DEVICE_UI_DOCTOR_VERSION, DEVICE_UI_SMOKE_FORMAT,
-    DEVICE_UI_SMOKE_VERSION, DEVICE_UI_WATCH_FORMAT, DEVICE_UI_WATCH_VERSION, DefaultCaptureOpener,
-    DeviceBenchConfig, DeviceBenchSummary, DeviceCalibrationRead, DeviceCalibrationResult,
-    DeviceControlResult, DeviceMetricsSnapshot, DeviceUiSmokeResult, DeviceWatchTick,
-    DiagnosticsConfig, DiagnosticsReport, DiagnosticsSeverity, EspError, EspflashRunner,
-    FlashOptions, FlashOutcome, FleetCaptureSummary, FleetFlashReport, FleetMatchStatus, FleetPlan,
-    FleetReportBoard, LinkTransportKind, PROOF_LIST_FORMAT, PROOF_LIST_VERSION,
-    PROOF_REPORT_HTML_FILE, PipelinePatch, PortSelector, PortSource, ProofArchiveConfig,
-    ProofBundleConfig, ProofBundleListReport, ProofBundleSummary, ProofDiffConfig, ProofDiffFormat,
+    DEFAULT_DOCTOR_TIMEOUT_MS, DEFAULT_HTTP_DISCOVER_TIMEOUT, DEFAULT_MAX_FPS_DROP_PCT,
+    DEFAULT_MAX_JITTER_REGRESSION_PCT, DEFAULT_MAX_JITTER_REGRESSION_PX,
+    DEFAULT_MAX_LATENCY_REGRESSION_PCT, DEFAULT_PING_INTERVAL, DEFAULT_PROBE_TIMEOUT,
+    DEFAULT_RECORD_FRAMES, DEFAULT_RECORD_INTERVAL_MS, DEFAULT_RECORD_TIMEOUT_MS,
+    DEFAULT_SNAPSHOT_TIMEOUT_MS, DEFAULT_UI_SMOKE_TIMEOUT_MS, DEFAULT_UI_WATCH_TIMEOUT_MS,
+    DEVICE_BENCH_FORMAT, DEVICE_BENCH_VERSION, DEVICE_RECORD_FORMAT, DEVICE_RECORD_VERSION,
+    DEVICE_SNAPSHOT_FORMAT, DEVICE_SNAPSHOT_VERSION, DEVICE_UI_DOCTOR_FORMAT,
+    DEVICE_UI_DOCTOR_VERSION, DEVICE_UI_SMOKE_FORMAT, DEVICE_UI_SMOKE_VERSION,
+    DEVICE_UI_WATCH_FORMAT, DEVICE_UI_WATCH_VERSION, DefaultCaptureOpener, DeviceBenchConfig,
+    DeviceBenchSummary, DeviceCalibrationRead, DeviceCalibrationResult, DeviceControlResult,
+    DeviceMetricsSnapshot, DeviceUiSmokeResult, DeviceWatchTick, DiagnosticsConfig,
+    DiagnosticsReport, DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions, FlashOutcome,
+    FleetCaptureSummary, FleetFlashReport, FleetMatchStatus, FleetPlan, FleetReportBoard,
+    LinkTransportKind, PROOF_LIST_FORMAT, PROOF_LIST_VERSION, PROOF_REPORT_HTML_FILE,
+    PipelinePatch, PortSelector, PortSource, ProofArchiveConfig, ProofBundleConfig,
+    ProofBundleListReport, ProofBundleSummary, ProofDiffConfig, ProofDiffFormat,
     RELEASE_PREFLIGHT_FORMAT, RELEASE_PREFLIGHT_VERSION, RELEASE_SEAL_VERIFY_FORMAT,
     RELEASE_SEAL_VERIFY_VERSION, RecordCaptureConfig, RecordedSequenceSummary, RecoverOutcome,
     ResetAfter, ResetBefore, SerialFault, SerialImageBinding, SerialPortInfo, SoakGateConfig,
     SoakGateReport, SoakTelemetrySummary, SubprocessRunner, SysfsPortSource,
     SystemNetInterfaceSource, TunnelConfig, TunnelHandle, TunnelStatus, TunnelTransport,
-    UiDoctorOptions, UiDoctorReport, UiGatesExportConfig, UiNetDiscoverConfig, UiNetDiscoverReport,
-    UsbFilter, analyze_capture_diagnostics, apply_device_control, archive_proof_bundle,
-    build_bench_table, build_fleet_report, build_proof_bundle, capture_serial, check_fleet_health,
-    default_fail_patterns, diff_proof_bundles, discover_ports, discover_ui_net_endpoints,
-    evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof, export_ui_gates,
-    extract_proof_archive, fetch_device_calibration, fetch_device_metrics, fetch_device_snapshot,
-    flash_bin, fleet_capture, init_bindings_template, list_proof_bundles, load_bindings_file,
+    UiBenchDiffConfig, UiDoctorOptions, UiDoctorReport, UiGatesExportConfig, UiNetDiscoverConfig,
+    UiNetDiscoverReport, UsbFilter, analyze_capture_diagnostics, apply_device_control,
+    archive_proof_bundle, build_bench_table, build_fleet_report, build_proof_bundle,
+    capture_serial, check_fleet_health, compare_ui_doctor_paths, default_fail_patterns,
+    diff_proof_bundles, discover_ports, discover_ui_net_endpoints, evaluate_soak_gate,
+    execute_fleet_flash, export_gaia_hardware_proof, export_ui_gates, extract_proof_archive,
+    fetch_device_calibration, fetch_device_metrics, fetch_device_snapshot, flash_bin,
+    fleet_capture, init_bindings_template, list_proof_bundles, load_bindings_file,
     plan_fleet_flash, poll_device_watch_tick, preflight_release_bundle, probe_board, probe_tunnel,
     put_device_calibration, record_device_sequence, recover_board, render_bench_table,
     render_fleet_doctor_table, render_fleet_report_markdown, render_proof_diff,
-    render_release_preflight_table, render_release_seal_table, run_device_ui_smoke, run_ui_doctor,
-    sample_device_bench, select_port, slug_for_device_url, start_tunnel, summarize_serial_faults,
-    summarize_telemetry_lines, validate_direct_device_http_url, validate_unix_socket_path,
-    verify_manifest, verify_proof_archive, verify_proof_bundle, verify_release_merkle_seal,
+    render_release_preflight_table, render_release_seal_table, render_ui_bench_diff_table,
+    run_device_ui_smoke, run_ui_doctor, sample_device_bench, select_port, slug_for_device_url,
+    start_tunnel, summarize_serial_faults, summarize_telemetry_lines,
+    validate_direct_device_http_url, validate_unix_socket_path, verify_manifest,
+    verify_proof_archive, verify_proof_bundle, verify_release_merkle_seal,
     write_device_snapshot_bundle, write_proof_bundle_report, write_recorded_sequence_bundle,
 };
 use atlas_jobs::{DeviceClaim, Event, JobKind, JobRecord, JobStatus};
@@ -1277,6 +1281,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "esp.ui_fleet_record" => ui_fleet_record(core, arguments).await,
         "esp.ui_doctor" => ui_doctor(core, arguments).await,
         "esp.ui_export_gates" => ui_export_gates(core, arguments).await,
+        "esp.ui_bench_diff" => ui_bench_diff(arguments).await,
         "esp.release_verify_bundle" => run_release_verify_bundle(arguments).await,
         "esp.release_preflight" => run_release_preflight(arguments).await,
         _ => Err(CallError(format!("no call named `{name}` in this build"))),
@@ -5034,5 +5039,61 @@ async fn ui_export_gates(core: &Core, arguments: Value) -> CallResult {
         "frame_budget": summary.frame_budget,
         "optics": summary.optics,
         "boards": summary.boards,
+    }))
+}
+
+#[derive(Deserialize)]
+struct UiBenchDiffArgs {
+    before: PathBuf,
+    after: PathBuf,
+    #[serde(default)]
+    max_latency_regression_pct: Option<f64>,
+    #[serde(default)]
+    max_fps_drop_pct: Option<f64>,
+    #[serde(default)]
+    max_jitter_regression_pct: Option<f64>,
+    #[serde(default)]
+    max_jitter_regression_px: Option<f64>,
+}
+
+async fn ui_bench_diff(arguments: Value) -> CallResult {
+    let req: UiBenchDiffArgs = args("esp.ui_bench_diff", arguments)?;
+    for (label, path) in [("before", &req.before), ("after", &req.after)] {
+        if path.as_os_str().is_empty()
+            || path.components().any(|c| matches!(c, Component::ParentDir))
+        {
+            return Err(CallError(format!(
+                "esp.ui_bench_diff: invalid {label} path (empty or contains `..`)"
+            )));
+        }
+    }
+    let cfg = UiBenchDiffConfig {
+        max_latency_regression_pct: req
+            .max_latency_regression_pct
+            .unwrap_or(DEFAULT_MAX_LATENCY_REGRESSION_PCT),
+        max_fps_drop_pct: req.max_fps_drop_pct.unwrap_or(DEFAULT_MAX_FPS_DROP_PCT),
+        max_jitter_regression_pct: req
+            .max_jitter_regression_pct
+            .unwrap_or(DEFAULT_MAX_JITTER_REGRESSION_PCT),
+        max_jitter_regression_px: req
+            .max_jitter_regression_px
+            .unwrap_or(DEFAULT_MAX_JITTER_REGRESSION_PX),
+    };
+    cfg.validate().map_err(|err| CallError(err.to_string()))?;
+
+    let before = req.before;
+    let after = req.after;
+    let report =
+        tokio::task::spawn_blocking(move || compare_ui_doctor_paths(&before, &after, &cfg))
+            .await
+            .map_err(|err| CallError(err.to_string()))?
+            .map_err(|err| CallError(err.to_string()))?;
+
+    let markdown = render_ui_bench_diff_table(&report);
+    Ok(json!({
+        "ok": report.passed,
+        "verdict": report.verdict,
+        "report": report,
+        "markdown": markdown,
     }))
 }

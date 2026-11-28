@@ -4520,3 +4520,170 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert_eq!(optics_doc["targets"][0]["gain_q8"], 320);
     assert_eq!(optics_doc["targets"][0]["anti_flicker_hz"], 60);
 }
+
+#[tokio::test]
+async fn esp_ui_bench_diff_detects_speedup_regression_and_rejects_traversal() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    // 1. Path traversal and malformed JSON fail closed.
+    assert!(
+        call(
+            &core,
+            "esp.ui_bench_diff",
+            json!({ "before": "../escape.json", "after": dir.path().join("a.json") }),
+        )
+        .await
+        .is_err()
+    );
+    let bad_json = dir.path().join("malformed.json");
+    std::fs::write(&bad_json, b"{not valid json").unwrap();
+    assert!(
+        call(
+            &core,
+            "esp.ui_bench_diff",
+            json!({ "before": bad_json, "after": bad_json }),
+        )
+        .await
+        .is_err()
+    );
+
+    let make_doc = |fps: f64, det_max_ms: f64, flips: usize| {
+        json!({
+            "ok": true,
+            "format": "atlas.esp-ui-doctor",
+            "version": 1,
+            "boards": [{
+                "format": "atlas.esp-ui-doctor",
+                "version": 1,
+                "url": "http://127.0.0.1:5810/",
+                "passed": true,
+                "checks": [
+                    { "name": "ui-smoke", "passed": true, "summary": "ok" },
+                    { "name": "ui-calib", "passed": true, "summary": "ok" },
+                    { "name": "ui-record", "passed": true, "summary": "ok" }
+                ],
+                "telemetry": {
+                    "fps": fps,
+                    "det_avg_ms": det_max_ms * 0.6,
+                    "det_p50_ms": det_max_ms * 0.55,
+                    "det_p90_ms": det_max_ms * 0.8,
+                    "det_p99_ms": det_max_ms * 0.92,
+                    "det_max_ms": det_max_ms
+                },
+                "smoke": {
+                    "url": "http://127.0.0.1:5810/",
+                    "passed": true,
+                    "index_ok": true,
+                    "index_bytes": 1024,
+                    "index_gzip": true,
+                    "browser_hdr_bytes": 520,
+                    "browser_hdr_rtt_ms": 10.0,
+                    "api_ok_count": 5,
+                    "api_total": 5,
+                    "preview_ok": true,
+                    "preview_jpeg_bytes": 4096,
+                    "concurrent_4_ok": true
+                },
+                "calibration": {
+                    "url": "http://127.0.0.1:5810/",
+                    "camera_id": "cam0",
+                    "width": 1280,
+                    "height": 960,
+                    "fx": 1177.4,
+                    "fy": 1177.4,
+                    "cx": 640.0,
+                    "cy": 480.0,
+                    "hfov_deg": 57.0,
+                    "ok": true
+                },
+                "record": {
+                    "format": "atlas.esp-ui-record",
+                    "version": 1,
+                    "url": "http://127.0.0.1:5810/",
+                    "frames_requested": 10,
+                    "frames_ok": 10,
+                    "unique_tag_ids": [1, 2],
+                    "total_detections": 20,
+                    "corner_jitter_px": {
+                        "samples": 10,
+                        "avg_px": 1.0,
+                        "p50_px": 0.9,
+                        "p90_px": 1.5,
+                        "p99_px": 1.8,
+                        "max_px": 2.0
+                    },
+                    "opp_side_skew_pct": {
+                        "samples": 10,
+                        "avg_pct": 2.0,
+                        "p90_pct": 3.5,
+                        "max_pct": 4.0
+                    },
+                    "pose_flip_count": flips,
+                    "pose_pairs_checked": 9,
+                    "passed": true
+                }
+            }]
+        })
+    };
+
+    let before_p = dir.path().join("before.json");
+    let fast_p = dir.path().join("after-fast.json");
+    let reg_p = dir.path().join("after-reg.json");
+    std::fs::write(
+        &before_p,
+        serde_json::to_string_pretty(&make_doc(34.0, 20.0, 0)).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        &fast_p,
+        serde_json::to_string_pretty(&make_doc(39.0, 15.0, 0)).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        &reg_p,
+        serde_json::to_string_pretty(&make_doc(33.0, 23.0, 2)).unwrap(),
+    )
+    .unwrap();
+
+    // 2. Clean speedup -> PASS + zero min.
+    let ok_res = call(
+        &core,
+        "esp.ui_bench_diff",
+        json!({ "before": before_p, "after": fast_p }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok_res["ok"], true);
+    assert_eq!(ok_res["verdict"], "PASS");
+    assert_eq!(ok_res["report"]["rows"][0]["det_max_ms"]["delta"], -5.0);
+    let raw = serde_json::to_string(&ok_res).unwrap();
+    assert!(!raw.contains("\"min") && !raw.contains("_min"));
+
+    // 3. Injected MAX-latency + pose-flip regression -> REGRESSION.
+    let reg_res = call(
+        &core,
+        "esp.ui_bench_diff",
+        json!({
+            "before": before_p,
+            "after": reg_p,
+            "max_latency_regression_pct": 5.0,
+            "max_fps_drop_pct": 5.0,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reg_res["ok"], false);
+    assert_eq!(reg_res["verdict"], "REGRESSION");
+    assert!(
+        reg_res["report"]["regressions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str().unwrap_or("").contains("det MAX"))
+    );
+}
