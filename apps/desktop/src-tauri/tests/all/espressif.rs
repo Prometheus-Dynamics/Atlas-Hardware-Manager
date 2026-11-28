@@ -3682,3 +3682,84 @@ async fn esp_ui_fleet_watch_tick_tracks_tag_ids_max_breaches_and_faults() {
     assert_eq!(one["max_breach_count"], 0);
     assert_eq!(one["fault_count"], 0);
 }
+
+#[tokio::test]
+async fn esp_ui_fleet_calibration_read_returns_intrinsics_and_hfov() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    // Fail-closed on empty fleet or invalid timeout.
+    assert!(
+        call(&core, "esp.ui_fleet_calibration_read", json!({}))
+            .await
+            .is_err()
+    );
+    assert!(
+        call(
+            &core,
+            "esp.ui_fleet_calibration_read",
+            json!({ "timeout_ms": 10 })
+        )
+        .await
+        .is_err()
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let n = conn.read(&mut buf).unwrap_or(0);
+            let text = String::from_utf8_lossy(&buf[..n]);
+            let body = if text.starts_with("GET /v1/cameras ") {
+                r#"[{"id":"csi0"}]"#
+            } else {
+                r#"{"calibrations":[{"width":640,"height":480,"fx":554.3,"fy":554.3,"cx":320.0,"cy":240.0}]}"#
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = conn.write_all(resp.as_bytes());
+        }
+    });
+
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "b1", "url": format!("http://{addr}/"), "label": "Board 1" }),
+    )
+    .await
+    .unwrap();
+
+    let res = call(
+        &core,
+        "esp.ui_fleet_calibration_read",
+        json!({ "target_keys": ["direct:b1"], "timeout_ms": 1000 }),
+    )
+    .await
+    .unwrap();
+    srv.join().unwrap();
+
+    assert_eq!(res["ok"], true);
+    assert_eq!(res["total"], 1);
+    assert_eq!(res["succeeded"], 1);
+    assert_eq!(res["results"]["direct:b1"]["camera_id"], "csi0");
+    assert_eq!(res["results"]["direct:b1"]["width"], 640);
+    assert_eq!(res["results"]["direct:b1"]["height"], 480);
+    assert_eq!(res["results"]["direct:b1"]["fx"], 554.3);
+    let hfov = res["results"]["direct:b1"]["hfov_deg"].as_f64().unwrap();
+    assert!((hfov - 60.0).abs() < 0.2, "unexpected hfov={hfov}");
+
+    let raw = serde_json::to_string(&res).unwrap();
+    assert!(!raw.contains("\"min") && !raw.contains("det_min_us"));
+}
