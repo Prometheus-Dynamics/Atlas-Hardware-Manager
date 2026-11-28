@@ -716,6 +716,25 @@ export type EspUiFleetReportResult = {
   out_file?: string | null;
 };
 
+export type EspDeviceControlResult = {
+  url: string;
+  ok: boolean;
+  rtt_ms: number;
+  camera_id?: string;
+  camera_status?: number;
+  pipeline_id?: string;
+  pipeline_status?: number;
+  error?: string;
+};
+
+export type EspUiFleetControlResult = {
+  ok: boolean;
+  total: number;
+  succeeded: number;
+  failed: number;
+  results: Record<string, EspDeviceControlResult>;
+};
+
 export type EspTopic = {
   devices: Record<string, EspDeviceView>;
   fleet: EspFleetStatus | null;

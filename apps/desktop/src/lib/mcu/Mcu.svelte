@@ -41,6 +41,7 @@
     type EspDirectUiTargetResult,
     type EspDiscoveredUiEndpoint,
     type EspTopic,
+    type EspUiFleetControlResult,
     type EspUiFleetReportResult,
     type EspUiFleetSnapshotResult,
     type EspUiNetDiscoverResult,
@@ -100,6 +101,15 @@
   let tunnelFrameNonce = $state(0);
   let fleetReportOutPath = $state("");
   let fleetReportResult = $state<EspUiFleetReportResult | null>(null);
+
+  let ctrlScope = $state<"all" | "active">("all");
+  let ctrlAe = $state<"" | "true" | "false">("");
+  let ctrlExposureUs = $state("");
+  let ctrlGain = $state("");
+  let ctrlDictionary = $state("");
+  let ctrlTagSizeMm = $state("");
+  let ctrlEnabled = $state<"" | "true" | "false">("");
+  let ctrlResult = $state<EspUiFleetControlResult | null>(null);
 
   const espState = $derived(topic<EspTopic>("esp"));
   const invUsbSerial = $derived(inventory().devices.filter(isUsbSerialMcu));
@@ -829,6 +839,53 @@
           : copied
             ? `Fleet report (${verdict}) copied to clipboard`
             : `Fleet report (${verdict}) generated below`,
+      };
+    }
+  }
+
+  const hasFleetControlValues = $derived(
+    ctrlAe !== "" ||
+      ctrlExposureUs.trim() !== "" ||
+      ctrlGain.trim() !== "" ||
+      ctrlDictionary !== "" ||
+      ctrlTagSizeMm.trim() !== "" ||
+      ctrlEnabled !== "",
+  );
+
+  async function applyFleetControl() {
+    if (!hasFleetControlValues) return;
+    const args: Record<string, unknown> = { timeout_ms: 500 };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    if (ctrlAe === "true") args.ae = true;
+    else if (ctrlAe === "false") args.ae = false;
+    if (ctrlExposureUs.trim()) {
+      const exp = Number.parseInt(ctrlExposureUs.trim(), 10);
+      if (Number.isFinite(exp) && exp >= 0) args.exposure_us = exp;
+    }
+    if (ctrlGain.trim()) {
+      const g = Number.parseFloat(ctrlGain.trim());
+      if (Number.isFinite(g) && g >= 0) args.gain = g;
+    }
+    if (ctrlDictionary) args.dictionary = ctrlDictionary;
+    if (ctrlTagSizeMm.trim()) {
+      const mm = Number.parseInt(ctrlTagSizeMm.trim(), 10);
+      if (Number.isFinite(mm) && mm > 0) args.tag_size_mm = mm;
+    }
+    if (ctrlEnabled === "true") args.enabled = true;
+    else if (ctrlEnabled === "false") args.enabled = false;
+
+    const res = (await runCall(
+      "esp.ui_fleet_control",
+      args,
+      "Applied live control broadcast",
+    )) as EspUiFleetControlResult | undefined;
+    if (res) {
+      ctrlResult = res;
+      feedback = {
+        tone: res.ok ? "ok" : "warn",
+        text: `Control applied: ${res.succeeded}/${res.total} board(s) updated${res.failed > 0 ? ` (${res.failed} failed)` : ""}`,
       };
     }
   }
@@ -1885,6 +1942,89 @@
               </button>
             </div>
           {/if}
+
+          <div
+            style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"
+            data-esp-fleet-control-bar
+          >
+            <select
+              class="inp"
+              style="width:128px"
+              bind:value={ctrlScope}
+              title="Control broadcast target scope"
+              data-esp-ctrl-scope
+            >
+              <option value="all">All boards ({unifiedUiTabs.length})</option>
+              <option value="active">Active tab only</option>
+            </select>
+            <select class="inp" style="width:86px" bind:value={ctrlAe} title="Auto-exposure" data-esp-ctrl-ae>
+              <option value="">AE —</option>
+              <option value="true">AE On</option>
+              <option value="false">AE Off</option>
+            </select>
+            <input
+              class="inp"
+              style="width:86px"
+              type="text"
+              bind:value={ctrlExposureUs}
+              placeholder="exp µs"
+              title="Manual exposure time in microseconds"
+              data-esp-ctrl-exposure
+            />
+            <input
+              class="inp"
+              style="width:68px"
+              type="text"
+              bind:value={ctrlGain}
+              placeholder="gain"
+              title="Sensor gain multiplier (e.g. 2.5)"
+              data-esp-ctrl-gain
+            />
+            <select
+              class="inp"
+              style="width:132px"
+              bind:value={ctrlDictionary}
+              title="AprilTag dictionary"
+              data-esp-ctrl-dict
+            >
+              <option value="">Dict —</option>
+              <option value="apriltag_16h5">apriltag_16h5</option>
+              <option value="apriltag_36h11">apriltag_36h11</option>
+            </select>
+            <input
+              class="inp"
+              style="width:74px"
+              type="text"
+              bind:value={ctrlTagSizeMm}
+              placeholder="tag mm"
+              title="Tag size in millimeters"
+              data-esp-ctrl-tag-mm
+            />
+            <select
+              class="inp"
+              style="width:98px"
+              bind:value={ctrlEnabled}
+              title="Pipeline enabled state"
+              data-esp-ctrl-enabled
+            >
+              <option value="">Pipe —</option>
+              <option value="true">Enabled</option>
+              <option value="false">Paused</option>
+            </select>
+            <button
+              class="btn sm pri"
+              disabled={busy || !hasFleetControlValues}
+              onclick={applyFleetControl}
+              data-esp-ctrl-apply
+            >
+              Apply Control
+            </button>
+            {#if ctrlResult}
+              <span class="chip {ctrlResult.ok ? 'ok' : 'warn'} mono" data-esp-ctrl-status>
+                {ctrlResult.succeeded}/{ctrlResult.total} applied
+              </span>
+            {/if}
+          </div>
         {/if}
 
         {#if fleetReportResult}
