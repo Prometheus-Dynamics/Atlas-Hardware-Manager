@@ -24,20 +24,21 @@ use async_trait::async_trait;
 use atlas_driver::DriverError;
 use atlas_espressif::{
     BenchTableFormat, BoardInfo, CaptureConfig, CaptureOpener, CaptureRecord, DEFAULT_BAUD,
-    DEFAULT_PING_INTERVAL, DEFAULT_PROBE_TIMEOUT, DefaultCaptureOpener, DiagnosticsConfig,
-    DiagnosticsReport, DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions, FlashOutcome,
-    FleetCaptureSummary, FleetFlashReport, FleetMatchStatus, FleetPlan, PROOF_LIST_FORMAT,
-    PROOF_LIST_VERSION, PROOF_REPORT_HTML_FILE, PortSelector, PortSource, ProofArchiveConfig,
-    ProofBundleConfig, ProofBundleListReport, ProofBundleSummary, ProofDiffConfig, ProofDiffFormat,
-    RecoverOutcome, ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig,
-    SoakGateReport, SoakTelemetrySummary, SubprocessRunner, SysfsPortSource, TunnelConfig,
-    TunnelHandle, TunnelStatus, TunnelTransport, UsbFilter, analyze_capture_diagnostics,
-    archive_proof_bundle, build_bench_table, build_proof_bundle, capture_serial,
-    check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
-    evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof, extract_proof_archive,
-    flash_bin, fleet_capture, init_bindings_template, list_proof_bundles, load_bindings_file,
-    plan_fleet_flash, probe_board, probe_tunnel, recover_board, render_bench_table,
-    render_proof_diff, select_port, start_tunnel, summarize_telemetry_lines,
+    DEFAULT_HTTP_DISCOVER_TIMEOUT, DEFAULT_PING_INTERVAL, DEFAULT_PROBE_TIMEOUT,
+    DefaultCaptureOpener, DiagnosticsConfig, DiagnosticsReport, DiagnosticsSeverity, EspError,
+    EspflashRunner, FlashOptions, FlashOutcome, FleetCaptureSummary, FleetFlashReport,
+    FleetMatchStatus, FleetPlan, PROOF_LIST_FORMAT, PROOF_LIST_VERSION, PROOF_REPORT_HTML_FILE,
+    PortSelector, PortSource, ProofArchiveConfig, ProofBundleConfig, ProofBundleListReport,
+    ProofBundleSummary, ProofDiffConfig, ProofDiffFormat, RecoverOutcome, ResetAfter, ResetBefore,
+    SerialImageBinding, SerialPortInfo, SoakGateConfig, SoakGateReport, SoakTelemetrySummary,
+    SubprocessRunner, SysfsPortSource, SystemNetInterfaceSource, TunnelConfig, TunnelHandle,
+    TunnelStatus, TunnelTransport, UiNetDiscoverConfig, UiNetDiscoverReport, UsbFilter,
+    analyze_capture_diagnostics, archive_proof_bundle, build_bench_table, build_proof_bundle,
+    capture_serial, check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
+    discover_ui_net_endpoints, evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof,
+    extract_proof_archive, flash_bin, fleet_capture, init_bindings_template, list_proof_bundles,
+    load_bindings_file, plan_fleet_flash, probe_board, probe_tunnel, recover_board,
+    render_bench_table, render_proof_diff, select_port, start_tunnel, summarize_telemetry_lines,
     validate_direct_device_http_url, validate_unix_socket_path, verify_manifest,
     verify_proof_archive, verify_proof_bundle, write_proof_bundle_report,
 };
@@ -363,6 +364,7 @@ struct State {
     tunnels: BTreeMap<String, TunnelHandle>,
     ui_probes: BTreeMap<String, EspUiProbeStatus>,
     ui_targets: BTreeMap<String, EspDirectUiTarget>,
+    last_ui_net_discover: Option<UiNetDiscoverReport>,
     dirty_watches: BTreeSet<String>,
 }
 
@@ -453,6 +455,7 @@ impl EspManager {
             "tunnels": tunnels,
             "ui_probes": state.ui_probes,
             "ui_targets": ui_targets,
+            "ui_net_discover": state.last_ui_net_discover,
         })
     }
 
@@ -1201,9 +1204,11 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "esp.ui_tunnel_stop" => ui_tunnel_stop(core, arguments).await,
         "esp.ui_tunnel_list" => ui_tunnel_list(core),
         "esp.ui_tunnel_probe" => ui_tunnel_probe(core, arguments).await,
+        "esp.ui_tunnel_probe_all" => ui_tunnel_probe_all(core, arguments).await,
         "esp.ui_target_add" => ui_target_add(core, arguments),
         "esp.ui_target_remove" => ui_target_remove(core, arguments),
         "esp.ui_target_list" => ui_target_list(core),
+        "esp.ui_net_discover" => ui_net_discover(core, arguments).await,
         _ => Err(CallError(format!("no call named `{name}` in this build"))),
     }
 }
@@ -3037,5 +3042,167 @@ fn ui_target_list(core: &Core) -> CallResult {
     Ok(json!({
         "ok": true,
         "targets": targets,
+    }))
+}
+
+#[derive(Deserialize)]
+struct UiTunnelProbeAllArgs {
+    #[serde(default)]
+    baud: Option<u32>,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+}
+
+async fn ui_tunnel_probe_all(core: &Core, arguments: Value) -> CallResult {
+    let req: UiTunnelProbeAllArgs = args("esp.ui_tunnel_probe_all", arguments)?;
+    let shared = Arc::clone(&core.esp().shared);
+    let baud = req.baud.unwrap_or(DEFAULT_BAUD);
+    let timeout = match req.timeout_ms {
+        Some(ms) => Duration::from_millis(ms.clamp(50, 5_000)),
+        None => DEFAULT_PROBE_TIMEOUT,
+    };
+
+    let shared_ports = Arc::clone(&shared);
+    let approved = tokio::task::spawn_blocking(move || {
+        discover_ports(
+            shared_ports.backend.ports.as_ref(),
+            &shared_ports.backend.filter,
+        )
+    })
+    .await
+    .map_err(|err| CallError(err.to_string()))?
+    .map_err(|err| CallError(err.to_string()))?;
+
+    let mut idle_targets: Vec<(String, TunnelTransport)> = Vec::new();
+    let mut skipped_busy = 0usize;
+    {
+        let state = lock(&shared.state);
+        let fleet_busy = state
+            .last_fleet
+            .as_ref()
+            .is_some_and(|f| is_active_job_status(f.status))
+            || state
+                .last_capture
+                .as_ref()
+                .is_some_and(|c| is_active_job_status(c.status));
+        for port in &approved {
+            let Ok(key) = device_key_for_port(port) else {
+                continue;
+            };
+            let device_id = key.to_string();
+            let port_str = port.path.display().to_string();
+            let watched = state
+                .watches
+                .get(&device_id)
+                .is_some_and(|w| matches!(w.status, "watching" | "paused"));
+            let op_busy = fleet_busy
+                || state
+                    .ops_by_device
+                    .get(&device_id)
+                    .is_some_and(|op| is_active_job_status(op.status));
+            let tunnel_busy = state.tunnels.iter().any(|(tid, h)| {
+                tid == &device_id
+                    || matches!(
+                        h.status().transport,
+                        TunnelTransport::Serial { ref path, .. }
+                            if path.display().to_string() == port_str
+                    )
+            });
+            if watched || op_busy || tunnel_busy {
+                skipped_busy += 1;
+            } else {
+                idle_targets.push((device_id, TunnelTransport::from_serial_port(port, baud)));
+            }
+        }
+    }
+
+    let results: Vec<EspUiProbeStatus> = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::with_capacity(idle_targets.len());
+        for (id, transport) in idle_targets {
+            let status = match probe_tunnel(&transport, timeout) {
+                Ok(res) => EspUiProbeStatus {
+                    id,
+                    transport,
+                    responsive: res.responsive,
+                    rtt_ms: res.rtt_ms,
+                    frames_ok: res.frames_ok,
+                    crc_errors: res.crc_errors,
+                    detail: res.detail,
+                    updated_ms: now_ms(),
+                },
+                Err(err) => EspUiProbeStatus {
+                    id,
+                    transport,
+                    responsive: false,
+                    rtt_ms: None,
+                    frames_ok: 0,
+                    crc_errors: 0,
+                    detail: Some(err.to_string()),
+                    updated_ms: now_ms(),
+                },
+            };
+            out.push(status);
+        }
+        out
+    })
+    .await
+    .map_err(|err| CallError(err.to_string()))?;
+
+    let responsive_count = results.iter().filter(|r| r.responsive).count();
+    {
+        let mut state = lock(&shared.state);
+        for st in &results {
+            state.ui_probes.insert(st.id.clone(), st.clone());
+        }
+    }
+    shared.dirty.notify_one();
+
+    Ok(json!({
+        "ok": true,
+        "probed": results.len(),
+        "responsive_count": responsive_count,
+        "skipped_busy": skipped_busy,
+        "results": results,
+    }))
+}
+
+#[derive(Deserialize)]
+struct UiNetDiscoverArgs {
+    #[serde(default)]
+    ips: Vec<String>,
+    #[serde(default)]
+    cidrs: Vec<String>,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+    #[serde(default = "default_true")]
+    scan_host_interfaces: bool,
+}
+
+async fn ui_net_discover(core: &Core, arguments: Value) -> CallResult {
+    let req: UiNetDiscoverArgs = args("esp.ui_net_discover", arguments)?;
+    let timeout = match req.timeout_ms {
+        Some(ms) => Duration::from_millis(ms.clamp(50, 5_000)),
+        None => DEFAULT_HTTP_DISCOVER_TIMEOUT,
+    };
+    let config = UiNetDiscoverConfig {
+        scan_host_interfaces: req.scan_host_interfaces,
+        explicit_ips: req.ips,
+        explicit_cidrs: req.cidrs,
+        timeout,
+    };
+    let report = tokio::task::spawn_blocking(move || {
+        discover_ui_net_endpoints(&SystemNetInterfaceSource, &config)
+    })
+    .await
+    .map_err(|err| CallError(err.to_string()))?
+    .map_err(|err| CallError(err.to_string()))?;
+
+    let shared = &core.esp().shared;
+    lock(&shared.state).last_ui_net_discover = Some(report.clone());
+    shared.dirty.notify_one();
+
+    Ok(json!({
+        "ok": true,
+        "report": report,
     }))
 }

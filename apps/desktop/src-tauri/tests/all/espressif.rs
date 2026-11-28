@@ -2302,3 +2302,155 @@ async fn esp_ui_probe_and_direct_targets_enforce_safety_and_busy_guards() {
     let listed_after = call(&core, "esp.ui_target_list", json!({})).await.unwrap();
     assert_eq!(listed_after["targets"].as_array().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn esp_ui_net_discover_and_probe_all_idle_enforce_safety() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    use atlas_espressif::UsbFilter;
+
+    let dir = tempfile::tempdir().unwrap();
+    let active_watchers = Arc::new(AtomicUsize::new(0));
+    let watch_opens = Arc::new(AtomicUsize::new(0));
+
+    // Two allowed 303a ports (one will be watched/busy, one idle with nonexistent tty path so
+    // probe_all records responsive=false safely) + one disallowed 1a86:55d2 port.
+    let idle_missing = dir.path().join("no-such-tty");
+    let parts = Parts {
+        esp: Some(EspBackend {
+            ports: Arc::new(FakePorts(vec![
+                SerialPortInfo {
+                    path: PathBuf::from("/dev/ttyACM2"),
+                    vid: ESPRESSIF_VID,
+                    pid: 0x1001,
+                    serial: Some("AA:BB:CC:22:33:44".into()),
+                    product: Some("USB JTAG/serial debug unit".into()),
+                    usb_port: Some("1-1".into()),
+                },
+                SerialPortInfo {
+                    path: idle_missing,
+                    vid: ESPRESSIF_VID,
+                    pid: 0x1001,
+                    serial: Some("AA:BB:CC:55:66:77".into()),
+                    product: Some("USB JTAG/serial debug unit".into()),
+                    usb_port: Some("1-2".into()),
+                },
+                SerialPortInfo {
+                    path: PathBuf::from("/dev/ttyACM0"),
+                    vid: 0x1a86,
+                    pid: 0x55d2,
+                    serial: Some("5B7C000001".into()),
+                    product: Some("USB Dual_Serial".into()),
+                    usb_port: Some("1-3.2".into()),
+                },
+            ])),
+            runner: Arc::new(FakeRunner(Ok("espflash 4.7.0".into()))),
+            opener: Arc::new(TrackedOpener {
+                active: Arc::clone(&active_watchers),
+                opens: Arc::clone(&watch_opens),
+                payload: b"boot ok\n".to_vec(),
+            }),
+            filter: UsbFilter::espressif_only(),
+        }),
+        ..Parts::default()
+    };
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        parts,
+    )
+    .await;
+
+    // 1. Refuse public IP and public CIDR fail-closed in esp.ui_net_discover.
+    assert!(
+        call(
+            &core,
+            "esp.ui_net_discover",
+            json!({ "scan_host_interfaces": false, "ips": ["8.8.8.8"] }),
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        call(
+            &core,
+            "esp.ui_net_discover",
+            json!({ "scan_host_interfaces": false, "cidrs": ["1.1.1.0/29"] }),
+        )
+        .await
+        .is_err()
+    );
+
+    // 2. Discover a live loopback no_std MCU /v1/health endpoint and verify topic `esp` publication.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut conn, _) = listener.accept().unwrap();
+        let mut req = [0u8; 512];
+        let _ = conn.read(&mut req);
+        let body = r#"{"ok":true,"service":"helios-mcu","version":"0.2.2","runtime":"no_std-mcu"}"#;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = conn.write_all(resp.as_bytes());
+    });
+
+    let disc = call(
+        &core,
+        "esp.ui_net_discover",
+        json!({
+            "scan_host_interfaces": false,
+            "ips": [format!("http://{addr}/")],
+            "timeout_ms": 400,
+        }),
+    )
+    .await
+    .unwrap();
+    server.join().unwrap();
+
+    assert_eq!(disc["ok"], true);
+    assert_eq!(disc["report"]["endpoints"].as_array().unwrap().len(), 1);
+    assert_eq!(disc["report"]["endpoints"][0]["service"], "helios-mcu");
+    assert_eq!(disc["report"]["endpoints"][0]["runtime"], "no_std-mcu");
+    assert_eq!(disc["report"]["endpoints"][0]["is_mcu_runtime"], true);
+
+    let topic_disc = wait_for_topic(&core, esp::TOPIC, |v| {
+        v["ui_net_discover"]["endpoints"]
+            .as_array()
+            .is_some_and(|arr| arr.len() == 1)
+    })
+    .await;
+    assert_eq!(
+        topic_disc["ui_net_discover"]["endpoints"][0]["service"],
+        "helios-mcu"
+    );
+
+    // 3. esp.ui_tunnel_probe_all skips busy watched port cleanly, probes only idle allowlisted
+    //    ports, and never touches 1a86:55d2.
+    let dev_busy = "espressif:aa:bb:cc:22:33:44";
+    call(&core, "esp.watch.start", json!({ "device": dev_busy }))
+        .await
+        .unwrap();
+    let _watching = wait_for_topic(&core, &esp::watch_topic(dev_busy), |v| {
+        v["status"] == "watching"
+    })
+    .await;
+
+    let probe_all = call(
+        &core,
+        "esp.ui_tunnel_probe_all",
+        json!({ "timeout_ms": 80 }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(probe_all["ok"], true);
+    assert_eq!(probe_all["skipped_busy"], 1);
+    assert_eq!(probe_all["probed"], 1);
+    assert_eq!(probe_all["results"][0]["id"], "espressif:aa:bb:cc:55:66:77");
+
+    call(&core, "esp.watch.stop", json!({ "device": dev_busy }))
+        .await
+        .unwrap();
+}
