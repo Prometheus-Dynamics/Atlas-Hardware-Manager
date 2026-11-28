@@ -1185,6 +1185,7 @@ export type EspUiExportGatesResult = {
   camera_integrity_path: string;
   relay_link_path: string;
   display_health_path: string;
+  media_receipt_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -2782,6 +2783,76 @@ export type EspUiDisplayHealthResult = {
   ok: boolean;
   verdict: EspUiDisplayHealthVerdict;
   report: EspUiDisplayHealthReport;
+  markdown: string;
+};
+
+export type EspUiMediaReceiptSource = "measured" | "derived";
+
+export type EspUiMediaReceiptVerdict = "nominal" | "degraded" | "critical";
+
+export type EspUiMediaStageEntry = {
+  present: boolean;
+  verdict: EspUiMediaReceiptVerdict;
+  detail: number;
+};
+
+export type EspUiMediaStages = {
+  vision: EspUiMediaStageEntry;
+  camera: EspUiMediaStageEntry;
+  relay: EspUiMediaStageEntry;
+  display: EspUiMediaStageEntry;
+};
+
+export type EspUiMediaReceiptBoardSummary = {
+  url: string;
+  target: string;
+  source: EspUiMediaReceiptSource;
+  ok: boolean;
+  overall: EspUiMediaReceiptVerdict;
+  worst_stage: string;
+  active_stage_mask: number;
+  active_stages: number;
+  nominal_count: number;
+  degraded_count: number;
+  critical_count: number;
+  media_score_permille: number;
+  worst_total_max_us: number;
+  total_crc_errors: number;
+  total_underruns: number;
+  stages: EspUiMediaStages;
+  note: string | null;
+  issues: string[];
+};
+
+export type EspUiMediaReceiptReport = {
+  format: string;
+  version: number;
+  ok: boolean;
+  board_count: number;
+  passing_boards: number;
+  failing_boards: number;
+  worst_overall: EspUiMediaReceiptVerdict;
+  worst_stage: string;
+  floor_media_score_permille: number;
+  floor_active_stages: number;
+  common_active_stage_mask: number;
+  total_nominal_count: number;
+  total_degraded_count: number;
+  total_critical_count: number;
+  worst_degraded_count: number;
+  worst_critical_count: number;
+  worst_total_max_us: number;
+  total_crc_errors: number;
+  worst_crc_errors: number;
+  total_underruns: number;
+  worst_underruns: number;
+  boards: EspUiMediaReceiptBoardSummary[];
+};
+
+export type EspUiMediaReceiptResult = {
+  ok: boolean;
+  verdict: EspUiMediaReceiptVerdict;
+  report: EspUiMediaReceiptReport;
   markdown: string;
 };
 

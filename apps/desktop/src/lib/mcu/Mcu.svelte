@@ -101,6 +101,11 @@
     type EspUiDisplayHealthResult,
     type EspUiDisplayHealthSource,
     type EspUiDisplayHealthVerdict,
+    type EspUiMediaReceiptResult,
+    type EspUiMediaReceiptSource,
+    type EspUiMediaReceiptVerdict,
+    type EspUiMediaStageEntry,
+    type EspUiMediaStages,
     type EspUiStageProfilerResult,
     type EspUiStageProfilerSource,
     type EspUiSoakResult,
@@ -243,6 +248,8 @@
   let uiRelayLinkResult = $state<EspUiRelayLinkResult | null>(null);
   let uiDisplayHealthOpen = $state(false);
   let uiDisplayHealthResult = $state<EspUiDisplayHealthResult | null>(null);
+  let uiMediaReceiptOpen = $state(false);
+  let uiMediaReceiptResult = $state<EspUiMediaReceiptResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -2137,6 +2144,62 @@
     }
   }
 
+  function mediaReceiptVerdictChip(verdict: EspUiMediaReceiptVerdict): string {
+    if (verdict === "nominal") return "ok";
+    if (verdict === "degraded") return "warn";
+    return "err";
+  }
+
+  function mediaReceiptVerdictLabel(verdict: EspUiMediaReceiptVerdict): string {
+    if (verdict === "nominal") return "Nominal";
+    if (verdict === "degraded") return "Degraded";
+    return "Critical";
+  }
+
+  function mediaReceiptSourceChip(source: EspUiMediaReceiptSource): string {
+    return source === "measured" ? "info" : "neu";
+  }
+
+  function mediaReceiptStageEntries(
+    stages: EspUiMediaStages,
+  ): Array<{ name: "vision" | "camera" | "relay" | "display"; entry: EspUiMediaStageEntry; detailText: string }> {
+    const fmtLatency = (entry: EspUiMediaStageEntry) =>
+      entry.present ? `${(entry.detail / 1000).toFixed(2)}ms` : "absent";
+    const fmtRate = (entry: EspUiMediaStageEntry) =>
+      entry.present ? `${(entry.detail / 10).toFixed(1)}%` : "absent";
+    return [
+      { name: "vision", entry: stages.vision, detailText: fmtLatency(stages.vision) },
+      { name: "camera", entry: stages.camera, detailText: fmtRate(stages.camera) },
+      { name: "relay", entry: stages.relay, detailText: fmtRate(stages.relay) },
+      { name: "display", entry: stages.display, detailText: fmtLatency(stages.display) },
+    ];
+  }
+
+  async function runUiMediaReceipt() {
+    const args: Record<string, unknown> = {
+      timeout_ms: 2000,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_media_receipt",
+      args,
+      "Inspected live MCU 4-stage media pipeline receipt",
+    )) as EspUiMediaReceiptResult | undefined;
+    if (res) {
+      uiMediaReceiptResult = res;
+      uiMediaReceiptOpen = true;
+      const r = res.report;
+      const scorePct = (r.floor_media_score_permille / 10).toFixed(1);
+      const worstMaxMs = (r.worst_total_max_us / 1000).toFixed(2);
+      feedback = {
+        tone: res.ok ? (r.worst_overall === "nominal" ? "ok" : "warn") : "err",
+        text: `Media Receipt ${mediaReceiptVerdictLabel(r.worst_overall)}: ${scorePct}% · active ${r.floor_active_stages}/4 · worst max ${worstMaxMs}ms · CRC ${r.total_crc_errors} · Underrun ${r.total_underruns}`,
+      };
+    }
+  }
+
   async function exportUiGaiaGates() {
     const args: Record<string, unknown> = {
       frames: 6,
@@ -4010,8 +4073,32 @@
             <button
               class="btn sm"
               disabled={busy}
+              onclick={runUiMediaReceipt}
+              title="Inspect live MCU 4-stage media pipeline receipt (vision, camera, relay, display verdict, score %, worst max ms, CRC/underrun counts, measured vs derived provenance)"
+              data-esp-ui-media-receipt-btn
+            >
+              Media Receipt
+            </button>
+            {#if uiMediaReceiptResult}
+              {@const mrRep = uiMediaReceiptResult.report}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiMediaReceiptOpen = !uiMediaReceiptOpen;
+                }}
+                aria-expanded={uiMediaReceiptOpen}
+                data-esp-ui-media-receipt-chip
+              >
+                <span class="chip {mediaReceiptVerdictChip(mrRep.worst_overall)} mono">
+                  Media {mediaReceiptVerdictLabel(mrRep.worst_overall)} · {(mrRep.floor_media_score_permille / 10).toFixed(1)}% · {(mrRep.worst_total_max_us / 1000).toFixed(2)}ms · CRC {mrRep.total_crc_errors} · UR {mrRep.total_underruns}
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
+              disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, vision-compliance.json, vision-budget.json, camera-integrity.json, relay-link.json, and display-health.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, vision-compliance.json, vision-budget.json, camera-integrity.json, relay-link.json, display-health.json, and media-receipt.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -4090,6 +4177,105 @@
               </span>
             {/if}
           </div>
+
+          {#if uiMediaReceiptOpen && uiMediaReceiptResult}
+            {@const mrRep = uiMediaReceiptResult.report}
+            {@const mrMeasured = mrRep.boards.filter((b) => b.source === "measured").length}
+            {@const mrDerived = mrRep.boards.length - mrMeasured}
+            <div style="display:flex;flex-direction:column;gap:8px" data-esp-ui-media-receipt-panel>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Media Receipt ({mrRep.ok ? "PASS" : "FAIL"} · {mrRep.passing_boards}/{mrRep.board_count} PASS · {mrMeasured} measured / {mrDerived} derived)
+                </span>
+                <span
+                  class="chip {mediaReceiptVerdictChip(mrRep.worst_overall)} mono"
+                  data-esp-ui-media-receipt-verdict-pill
+                >
+                  {mediaReceiptVerdictLabel(mrRep.worst_overall)} · {(mrRep.floor_media_score_permille / 10).toFixed(1)}%
+                </span>
+                <span class="chip info mono" data-esp-ui-media-receipt-stages-pill>
+                  Active {mrRep.floor_active_stages}/4 (0x{mrRep.common_active_stage_mask.toString(16).padStart(2, "0")}) · N {mrRep.total_nominal_count} / D {mrRep.total_degraded_count} / C {mrRep.total_critical_count}
+                </span>
+                <span class="chip neu mono" data-esp-ui-media-receipt-max-pill>
+                  Worst max {(mrRep.worst_total_max_us / 1000).toFixed(2)}ms ({mrRep.worst_stage})
+                </span>
+                <span
+                  class="chip {mrRep.total_crc_errors > 0 || mrRep.total_underruns > 0 ? 'err' : 'ok'} mono"
+                  data-esp-ui-media-receipt-faults-pill
+                >
+                  CRC {mrRep.total_crc_errors} · Underrun {mrRep.total_underruns}
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  disabled={busy}
+                  onclick={runUiMediaReceipt}
+                  data-esp-ui-media-receipt-refresh-btn
+                >
+                  Refresh
+                </button>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiMediaReceiptOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+
+              {#each mrRep.boards as b (b.url)}
+                {@const bLabel = unifiedUiTabs.find((t) => t.url === b.url)?.label ?? b.target}
+                <div
+                  style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--glass-strong);border:1px solid var(--glass-border)"
+                  data-esp-ui-media-receipt-board={b.target}
+                >
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                    <span class="mono" style="font-weight:600">{bLabel}</span>
+                    <span
+                      class="chip {mediaReceiptSourceChip(b.source)} mono"
+                      title={`Provenance: ${b.source}`}
+                      data-esp-ui-media-receipt-board-source={b.target}
+                    >
+                      {b.source}
+                    </span>
+                    <span
+                      class="chip {mediaReceiptVerdictChip(b.overall)} mono"
+                      data-esp-ui-media-receipt-board-verdict={b.target}
+                    >
+                      {mediaReceiptVerdictLabel(b.overall)} · {(b.media_score_permille / 10).toFixed(1)}%
+                    </span>
+                    <span class="chip {b.ok ? 'ok' : 'err'} mono">
+                      {b.ok ? "PASS" : "FAIL"}
+                    </span>
+                    <span class="chip neu mono" data-esp-ui-media-receipt-board-max={b.target}>
+                      Worst max {(b.worst_total_max_us / 1000).toFixed(2)}ms · {b.worst_stage}
+                    </span>
+                    <span
+                      class="chip {b.total_crc_errors > 0 || b.total_underruns > 0 ? 'err' : 'ok'} mono"
+                      data-esp-ui-media-receipt-board-faults={b.target}
+                    >
+                      CRC {b.total_crc_errors} · Underrun {b.total_underruns}
+                    </span>
+                  </div>
+                  <div
+                    style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px"
+                    data-esp-ui-media-receipt-board-stages={b.target}
+                  >
+                    {#each mediaReceiptStageEntries(b.stages) as st (st.name)}
+                      <span
+                        class="chip {st.entry.present ? mediaReceiptVerdictChip(st.entry.verdict) : 'neu'} mono"
+                        title={`${st.name}: ${st.entry.present ? mediaReceiptVerdictLabel(st.entry.verdict) : "absent"} (detail ${st.entry.detail})`}
+                        data-esp-ui-media-receipt-stage={`${b.target}:${st.name}`}
+                      >
+                        {st.name} · {st.entry.present ? mediaReceiptVerdictLabel(st.entry.verdict) : "absent"} ({st.detailText})
+                      </span>
+                    {/each}
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
 
           {#if uiDisplayHealthOpen && uiDisplayHealthResult}
             {@const dhRep = uiDisplayHealthResult.report}
