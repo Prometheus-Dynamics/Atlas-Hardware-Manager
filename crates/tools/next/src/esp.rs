@@ -2127,9 +2127,20 @@ fn run_ui_metrics<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError
     } else {
         String::new()
     };
+    let loop_banner =
+        if snap.loop_p50_us.is_some() || snap.loop_p99_us.is_some() || snap.loop_max_us.is_some() {
+            format!(
+                "  loop(P50={} P99={} MAX={})",
+                fmt_us(snap.loop_p50_us),
+                fmt_us(snap.loop_p99_us),
+                fmt_us(snap.loop_max_us),
+            )
+        } else {
+            String::new()
+        };
     let _ = writeln!(
         out,
-        "ui-metrics: {} ({})  FPS={}  AVG={}  P50={}  P90={}  P99={}  MAX={}  tags={}  CPU={}  temp={}{fault_banner}",
+        "ui-metrics: {} ({})  FPS={}  AVG={}  P50={}  P90={}  P99={}  MAX={}{loop_banner}  tags={}  CPU={}  temp={}{fault_banner}",
         snap.url,
         snap.runtime.as_deref().unwrap_or("-"),
         snap.fps.map_or_else(|| "-".into(), |v| format!("{v:.1}")),
@@ -2694,6 +2705,7 @@ fn run_ui_snapshot<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspErro
                     "tags_detected": bundle.metrics.tags_detected,
                     "fps": bundle.metrics.fps,
                     "det_max_ms": bundle.metrics.det_max_us.map(|u| ((u as f64 / 1000.0) * 100.0).round() / 100.0),
+                    "loop_max_ms": bundle.metrics.loop_max_us.map(|u| ((u as f64 / 1000.0) * 100.0).round() / 100.0),
                     "fault": bundle.metrics.fault,
                     "fault_detail": bundle.metrics.fault_detail,
                     "jpg_path": jpg_path,
@@ -3405,6 +3417,12 @@ fn run_ui_export_gates<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, Esp
             "exported: {} ({} target(s))",
             summary.power_rails_path,
             summary.power_rails.targets.len()
+        );
+        let _ = writeln!(
+            out,
+            "exported: {} ({} target(s))",
+            summary.fleet_peers_path,
+            summary.fleet_peers.targets.len()
         );
     }
     let _ = out.flush();

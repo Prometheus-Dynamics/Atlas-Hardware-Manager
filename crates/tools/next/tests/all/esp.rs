@@ -4827,7 +4827,7 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
                             } else if text.starts_with("GET /v1/outputs ") {
                                 stable_frame
                             } else if text.starts_with("GET /v1/metrics ") {
-                                r#"{"temperature_c":40.0,"runtime":"no_std","vision":{"fps":37.0,"frames_total":90,"det_avg_us":9100,"det_p50_us":8900,"det_p90_us":11900,"det_p99_us":13600,"det_max_us":14500,"total_avg_us":12000,"total_p50_us":11500,"total_p90_us":15000,"total_p99_us":17200,"total_max_us":18400},"camera_fault":{"state":"healthy","active_faults":0}}"#
+                                r#"{"temperature_c":40.0,"runtime":"no_std","vision":{"fps":37.0,"frames_total":90,"det_avg_us":9100,"det_p50_us":8900,"det_p90_us":11900,"det_p99_us":13600,"det_max_us":14500,"loop_avg_us":11700,"loop_p50_us":11300,"loop_p90_us":14700,"loop_p99_us":16900,"loop_max_us":18100,"total_avg_us":12000,"total_p50_us":11500,"total_p90_us":15000,"total_p99_us":17200,"total_max_us":18400},"camera_fault":{"state":"healthy","active_faults":0}}"#
                             } else {
                                 r#"{"service":"helios-api","status":"ok","runtime":"no_std"}"#
                             };
@@ -4913,10 +4913,14 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     assert_eq!(optics_doc["targets"][0]["ae_state"], "auto");
     assert_eq!(optics_doc["targets"][0]["anti_flicker_hz"], 60);
 
-    // Also verify all 12 Gaia gate files (Gaia-schema-valid defaults, strictly zero min).
+    // Also verify all 13 Gaia gate files (Gaia-schema-valid defaults, strictly zero min)
+    // and full-loop latency telemetry propagation.
+    assert_eq!(doc["export"]["boards"][0]["telemetry"]["loop_p50_ms"], 11.3);
+    assert_eq!(doc["export"]["boards"][0]["telemetry"]["loop_p99_ms"], 16.9);
+    assert_eq!(doc["export"]["boards"][0]["telemetry"]["loop_max_ms"], 18.1);
     assert_eq!(
         doc["export"]["exported_files"].as_array().unwrap().len(),
-        12
+        13
     );
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
     let ota_txt = std::fs::read_to_string(out_dir.join("ota-rollout.json")).unwrap();
@@ -4926,6 +4930,7 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     let alert_txt = std::fs::read_to_string(out_dir.join("alert-gate.json")).unwrap();
     let calib_txt = std::fs::read_to_string(out_dir.join("calib-session.json")).unwrap();
     let power_txt = std::fs::read_to_string(out_dir.join("power-rails.json")).unwrap();
+    let fleet_peers_txt = std::fs::read_to_string(out_dir.join("fleet-peers.json")).unwrap();
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
     assert!(!ota_txt.contains("\"min") && !ota_txt.contains("_min"));
     assert!(!wdt_txt.contains("\"min") && !wdt_txt.contains("_min"));
@@ -4934,6 +4939,7 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     assert!(!alert_txt.contains("\"min") && !alert_txt.contains("_min"));
     assert!(!calib_txt.contains("\"min") && !calib_txt.contains("_min"));
     assert!(!power_txt.contains("\"min") && !power_txt.contains("_min"));
+    assert!(!fleet_peers_txt.contains("\"min") && !fleet_peers_txt.contains("_min"));
     let clock_doc: Value = serde_json::from_str(&clock_txt).unwrap();
     assert_eq!(clock_doc["targets"][0]["lock_state"], "locked");
     assert_eq!(clock_doc["targets"][0]["residual_us"]["max_us"], 0);
@@ -5036,6 +5042,27 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     assert!(rails[0]["nominal_mv"].as_u64().unwrap() >= 1);
     assert!(rails[0]["lowest_mv"].as_u64().unwrap() <= rails[0]["peak_mv"].as_u64().unwrap());
     assert_eq!(rails[0]["health"], "nominal");
+
+    let fleet_peers_doc: Value = serde_json::from_str(&fleet_peers_txt).unwrap();
+    let fp0 = &fleet_peers_doc["targets"][0];
+    assert_eq!(fp0["label"], "fleet");
+    assert_eq!(fp0["online_peers"], 1);
+    assert_eq!(fp0["degraded_peers"], 0);
+    assert_eq!(fp0["stale_evicted"], 0);
+    assert_eq!(fp0["coordinator_id"], 1);
+    assert!(fp0["rtt_us"]["p50"].as_u64().unwrap() <= fp0["rtt_us"]["max"].as_u64().unwrap());
+    assert!(
+        fp0["temp_c_x10"]["p50"].as_i64().unwrap() <= fp0["temp_c_x10"]["max"].as_i64().unwrap()
+    );
+    let peers = fp0["peers"].as_array().unwrap();
+    assert_eq!(peers.len(), 1);
+    assert_eq!(peers[0]["peer_id"], 1);
+    assert_eq!(peers[0]["ipv4"], "127.0.0.1");
+    assert_eq!(peers[0]["transport"], "ethernet");
+    assert_eq!(peers[0]["role"], "coordinator");
+    assert_eq!(peers[0]["alert_bitmask"], 0);
+    assert_eq!(peers[0]["highest_severity"], "none");
+    assert_eq!(peers[0]["stale"], false);
 }
 
 #[tokio::test]

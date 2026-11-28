@@ -5051,6 +5051,7 @@ async fn ui_export_gates(core: &Core, arguments: Value) -> CallResult {
         "alert_gate_path": summary.alert_gate_path,
         "calib_session_path": summary.calib_session_path,
         "power_rails_path": summary.power_rails_path,
+        "fleet_peers_path": summary.fleet_peers_path,
         "exported_files": summary.exported_files,
         "transport": summary.transport,
         "total": summary.total,
@@ -5068,6 +5069,7 @@ async fn ui_export_gates(core: &Core, arguments: Value) -> CallResult {
         "alert_gate": summary.alert_gate,
         "calib_session": summary.calib_session,
         "power_rails": summary.power_rails,
+        "fleet_peers": summary.fleet_peers,
         "boards": summary.boards,
     }))
 }
