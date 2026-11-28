@@ -27,22 +27,22 @@ use atlas_espressif::{
     DEFAULT_HTTP_DISCOVER_TIMEOUT, DEFAULT_PING_INTERVAL, DEFAULT_PROBE_TIMEOUT,
     DefaultCaptureOpener, DeviceMetricsSnapshot, DiagnosticsConfig, DiagnosticsReport,
     DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions, FlashOutcome, FleetCaptureSummary,
-    FleetFlashReport, FleetMatchStatus, FleetPlan, PROOF_LIST_FORMAT, PROOF_LIST_VERSION,
-    PROOF_REPORT_HTML_FILE, PortSelector, PortSource, ProofArchiveConfig, ProofBundleConfig,
-    ProofBundleListReport, ProofBundleSummary, ProofDiffConfig, ProofDiffFormat, RecoverOutcome,
-    ResetAfter, ResetBefore, SerialFault, SerialImageBinding, SerialPortInfo, SoakGateConfig,
-    SoakGateReport, SoakTelemetrySummary, SubprocessRunner, SysfsPortSource,
+    FleetFlashReport, FleetMatchStatus, FleetPlan, FleetReportBoard, PROOF_LIST_FORMAT,
+    PROOF_LIST_VERSION, PROOF_REPORT_HTML_FILE, PortSelector, PortSource, ProofArchiveConfig,
+    ProofBundleConfig, ProofBundleListReport, ProofBundleSummary, ProofDiffConfig, ProofDiffFormat,
+    RecoverOutcome, ResetAfter, ResetBefore, SerialFault, SerialImageBinding, SerialPortInfo,
+    SoakGateConfig, SoakGateReport, SoakTelemetrySummary, SubprocessRunner, SysfsPortSource,
     SystemNetInterfaceSource, TunnelConfig, TunnelHandle, TunnelStatus, TunnelTransport,
     UiNetDiscoverConfig, UiNetDiscoverReport, UsbFilter, analyze_capture_diagnostics,
-    archive_proof_bundle, build_bench_table, build_proof_bundle, capture_serial,
-    check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
+    archive_proof_bundle, build_bench_table, build_fleet_report, build_proof_bundle,
+    capture_serial, check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
     discover_ui_net_endpoints, evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof,
     extract_proof_archive, fetch_device_metrics, flash_bin, fleet_capture, init_bindings_template,
     list_proof_bundles, load_bindings_file, plan_fleet_flash, probe_board, probe_tunnel,
-    recover_board, render_bench_table, render_proof_diff, select_port, start_tunnel,
-    summarize_serial_faults, summarize_telemetry_lines, validate_direct_device_http_url,
-    validate_unix_socket_path, verify_manifest, verify_proof_archive, verify_proof_bundle,
-    write_proof_bundle_report,
+    recover_board, render_bench_table, render_fleet_report_markdown, render_proof_diff,
+    select_port, start_tunnel, summarize_serial_faults, summarize_telemetry_lines,
+    validate_direct_device_http_url, validate_unix_socket_path, verify_manifest,
+    verify_proof_archive, verify_proof_bundle, write_proof_bundle_report,
 };
 use atlas_jobs::{DeviceClaim, Event, JobKind, JobRecord, JobStatus};
 use atlas_types::DeviceKey;
@@ -1248,6 +1248,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "esp.ui_target_list" => ui_target_list(core),
         "esp.ui_net_discover" => ui_net_discover(core, arguments).await,
         "esp.ui_fleet_snapshot" => ui_fleet_snapshot(core, arguments).await,
+        "esp.ui_fleet_report" => ui_fleet_report(core, arguments).await,
         _ => Err(CallError(format!("no call named `{name}` in this build"))),
     }
 }
@@ -3355,4 +3356,147 @@ async fn refresh_ui_fleet_metrics(
     };
     shared.dirty.notify_one();
     Ok(snapshot_map)
+}
+
+#[derive(Deserialize)]
+struct UiFleetReportArgs {
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+    #[serde(default = "default_true")]
+    refresh: bool,
+    #[serde(default)]
+    out_file: Option<PathBuf>,
+}
+
+async fn ui_fleet_report(core: &Core, arguments: Value) -> CallResult {
+    let req: UiFleetReportArgs = args("esp.ui_fleet_report", arguments)?;
+    if let Some(path) = &req.out_file {
+        for component in path.components() {
+            if matches!(component, Component::ParentDir) {
+                return Err(CallError(format!(
+                    "refused out_file with '..': {}",
+                    path.display()
+                )));
+            }
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(path)
+            && meta.file_type().is_symlink()
+        {
+            return Err(CallError(format!(
+                "refused symlink out_file: {}",
+                path.display()
+            )));
+        }
+    }
+
+    let shared = Arc::clone(&core.esp().shared);
+    if req.refresh {
+        let has_http = {
+            let state = lock(&shared.state);
+            !state.tunnels.is_empty() || !state.ui_targets.is_empty()
+        };
+        if has_http {
+            let timeout = match req.timeout_ms {
+                Some(ms) => Duration::from_millis(ms.clamp(50, 5_000)),
+                None => Duration::from_millis(350),
+            };
+            let _ = refresh_ui_fleet_metrics(Arc::clone(&shared), timeout).await?;
+        }
+    }
+
+    let boards: Vec<FleetReportBoard> = {
+        let state = lock(&shared.state);
+        let mut list = Vec::new();
+        let mut covered_devices: BTreeSet<String> = BTreeSet::new();
+
+        for (id, handle) in &state.tunnels {
+            let st = handle.status();
+            let key = format!("tunnel:{id}");
+            let metrics = state.ui_metrics.get(&key).cloned();
+            let serial_faults = state
+                .watches
+                .get(id)
+                .map(|w| summarize_serial_faults(w.lines.iter().map(|r| r.line.as_str())))
+                .filter(|sf| sf.count > 0);
+            covered_devices.insert(id.clone());
+            list.push(FleetReportBoard {
+                key,
+                label: id.clone(),
+                link_kind: "hmcu".into(),
+                url: Some(st.url.clone()),
+                tunnel: Some(st),
+                metrics,
+                serial_faults,
+                faulted: false,
+                active_fault: None,
+                active_fault_detail: None,
+            });
+        }
+
+        for (id, target) in &state.ui_targets {
+            let key = format!("direct:{id}");
+            let metrics = state.ui_metrics.get(&key).cloned();
+            list.push(FleetReportBoard {
+                key,
+                label: target.label.clone(),
+                link_kind: "direct_ip".into(),
+                url: Some(target.url.clone()),
+                tunnel: None,
+                metrics,
+                serial_faults: None,
+                faulted: false,
+                active_fault: None,
+                active_fault_detail: None,
+            });
+        }
+
+        for (dev, slot) in &state.watches {
+            if covered_devices.contains(dev) {
+                continue;
+            }
+            let sf = summarize_serial_faults(slot.lines.iter().map(|r| r.line.as_str()));
+            if sf.count > 0 {
+                list.push(FleetReportBoard {
+                    key: format!("watch:{dev}"),
+                    label: dev.clone(),
+                    link_kind: "serial_watch".into(),
+                    url: None,
+                    tunnel: None,
+                    metrics: None,
+                    serial_faults: Some(sf),
+                    faulted: false,
+                    active_fault: None,
+                    active_fault_detail: None,
+                });
+            }
+        }
+
+        list
+    };
+
+    let report = build_fleet_report(boards);
+    let markdown = render_fleet_report_markdown(&report);
+
+    if let Some(out_path) = &req.out_file {
+        let out_bg = out_path.clone();
+        let md_bg = markdown.clone();
+        tokio::task::spawn_blocking(move || {
+            if let Some(parent) = out_bg.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&out_bg, md_bg)
+        })
+        .await
+        .map_err(|err| CallError(err.to_string()))?
+        .map_err(|err| CallError(format!("writing fleet report: {err}")))?;
+    }
+
+    Ok(json!({
+        "ok": true,
+        "report": report,
+        "markdown": markdown,
+        "out_file": req.out_file,
+    }))
 }

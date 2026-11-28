@@ -2654,3 +2654,152 @@ async fn esp_surfaces_http_health_faults_and_serial_watch_fault_lines() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn esp_ui_fleet_report_combines_http_metrics_faults_and_serial_watch_faults_omitting_min() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    use atlas_espressif::{FLEET_UI_REPORT_FORMAT, UsbFilter};
+
+    let dir = tempfile::tempdir().unwrap();
+    let active_watchers = Arc::new(AtomicUsize::new(0));
+    let watch_opens = Arc::new(AtomicUsize::new(0));
+    let parts = Parts {
+        esp: Some(EspBackend {
+            ports: Arc::new(FakePorts(vec![SerialPortInfo {
+                path: PathBuf::from("/dev/ttyACM2"),
+                vid: ESPRESSIF_VID,
+                pid: 0x1001,
+                serial: Some("AA:BB:CC:DE:AD:01".into()),
+                product: Some("USB JTAG/serial debug unit".into()),
+                usb_port: Some("1-1".into()),
+            }])),
+            runner: Arc::new(FakeRunner(Ok("espflash 4.7.0".into()))),
+            opener: Arc::new(TrackedOpener {
+                active: Arc::clone(&active_watchers),
+                opens: Arc::clone(&watch_opens),
+                payload: b"I (1) boot: ok\nFAULT: blank_frame luma_avg=0\n".to_vec(),
+            }),
+            filter: UsbFilter::espressif_only(),
+        }),
+        ..Parts::default()
+    };
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        parts,
+    )
+    .await;
+
+    // 1. Refuse `..` traversal in out_file fail-closed.
+    assert!(
+        call(
+            &core,
+            "esp.ui_fleet_report",
+            json!({ "refresh": false, "out_file": "../escape.md" }),
+        )
+        .await
+        .is_err()
+    );
+
+    // 2. Attach 1 healthy HTTP board + 1 degraded HTTP board + 1 serial-fault watched board.
+    let ok_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let ok_addr = ok_listener.local_addr().unwrap();
+    let ok_server = std::thread::spawn(move || {
+        for _ in 0..3 {
+            let (mut conn, _) = ok_listener.accept().unwrap();
+            let mut req = [0u8; 512];
+            let n = conn.read(&mut req).unwrap_or(0);
+            let head = String::from_utf8_lossy(&req[..n]);
+            let body = if head.starts_with("GET /v1/metrics ") {
+                r#"{"cpu":0.35,"temperature_c":58.0,"vision":{"fps":36.0,"det_min_us":50,"det_avg_us":6200,"det_p50_us":6000,"det_p90_us":7100,"det_p99_us":8400,"det_max_us":9000}}"#
+            } else if head.starts_with("GET /v1/outputs ") {
+                r#"[{"pipeline":"p0","port":"detections","value":{"detections":[{"id":1},{"id":2}]}}]"#
+            } else {
+                r#"{"service":"helios-api","status":"ok","runtime":"no_std"}"#
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = conn.write_all(resp.as_bytes());
+        }
+    });
+
+    let fault_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let fault_addr = fault_listener.local_addr().unwrap();
+    let fault_server = std::thread::spawn(move || {
+        for _ in 0..3 {
+            let (mut conn, _) = fault_listener.accept().unwrap();
+            let mut req = [0u8; 512];
+            let n = conn.read(&mut req).unwrap_or(0);
+            let head = String::from_utf8_lossy(&req[..n]);
+            let body = if head.starts_with("GET /v1/metrics ") {
+                r#"{"cpu":0.20,"temperature_c":52.0,"vision":{"fps":0.0,"det_avg_us":0,"det_p50_us":0,"det_p90_us":0,"det_p99_us":0,"det_max_us":0}}"#
+            } else if head.starts_with("GET /v1/outputs ") {
+                r#"[{"pipeline":"p0","port":"detections","value":{"detections":[]}}]"#
+            } else {
+                r#"{"service":"helios-api","status":"degraded","runtime":"no_std","fault":"csi_timeout","fault_detail":"csi=250ms isp_int=0x10000006"}"#
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = conn.write_all(resp.as_bytes());
+        }
+    });
+
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "ok-1", "url": format!("http://{ok_addr}/"), "label": "Healthy Board" }),
+    )
+    .await
+    .unwrap();
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "fault-2", "url": format!("http://{fault_addr}/"), "label": "Fault Board" }),
+    )
+    .await
+    .unwrap();
+
+    let dev_key = "espressif:aa:bb:cc:de:ad:01";
+    call(&core, "esp.watch.start", json!({ "device": dev_key }))
+        .await
+        .unwrap();
+    let _watch_ready =
+        wait_for_topic(&core, &esp::watch_topic(dev_key), |v| v["fault_count"] == 1).await;
+
+    let out_md = dir.path().join("fleet-report.md");
+    let res = call(
+        &core,
+        "esp.ui_fleet_report",
+        json!({ "timeout_ms": 500, "refresh": true, "out_file": out_md }),
+    )
+    .await
+    .unwrap();
+    ok_server.join().unwrap();
+    fault_server.join().unwrap();
+
+    assert_eq!(res["ok"], true);
+    assert_eq!(res["report"]["format"], FLEET_UI_REPORT_FORMAT);
+    assert_eq!(res["report"]["board_count"], 3);
+    assert_eq!(res["report"]["healthy_count"], 1);
+    assert_eq!(res["report"]["faulted_count"], 2);
+    assert_eq!(res["report"]["pass"], false);
+
+    let raw_json = serde_json::to_string(&res).unwrap();
+    assert!(!raw_json.contains("det_min_us") && !raw_json.contains("\"min"));
+    let md = std::fs::read_to_string(&out_md).unwrap();
+    assert!(md.contains("Healthy Board"));
+    assert!(md.contains("FAULT: csi_timeout"));
+    assert!(md.contains("FAULT: blank_frame"));
+    assert!(!md.contains("| MIN |"));
+
+    call(&core, "esp.watch.stop", json!({ "device": dev_key }))
+        .await
+        .unwrap();
+}
