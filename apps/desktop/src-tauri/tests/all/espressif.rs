@@ -4509,7 +4509,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert_eq!(res["boards"][0]["telemetry"]["loop_p50_ms"], 11.0);
     assert_eq!(res["boards"][0]["telemetry"]["loop_p99_ms"], 16.4);
     assert_eq!(res["boards"][0]["telemetry"]["loop_max_ms"], 17.6);
-    assert_eq!(res["exported_files"].as_array().unwrap().len(), 23);
+    assert_eq!(res["exported_files"].as_array().unwrap().len(), 24);
     let budget_txt = std::fs::read_to_string(out_dir.join("frame-budget.json")).unwrap();
     let optics_txt = std::fs::read_to_string(out_dir.join("optics.json")).unwrap();
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
@@ -4532,6 +4532,8 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     let dma_contention_txt = std::fs::read_to_string(out_dir.join("dma-contention.json")).unwrap();
     let work_scheduler_txt = std::fs::read_to_string(out_dir.join("work-scheduler.json")).unwrap();
     let fleet_beacons_txt = std::fs::read_to_string(out_dir.join("fleet-beacons.json")).unwrap();
+    let vision_compliance_txt =
+        std::fs::read_to_string(out_dir.join("vision-compliance.json")).unwrap();
     assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
     assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -4553,6 +4555,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert!(!dma_contention_txt.contains("\"min") && !dma_contention_txt.contains("_min"));
     assert!(!work_scheduler_txt.contains("\"min") && !work_scheduler_txt.contains("_min"));
     assert!(!fleet_beacons_txt.contains("\"min") && !fleet_beacons_txt.contains("_min"));
+    assert!(!vision_compliance_txt.contains("\"min") && !vision_compliance_txt.contains("_min"));
     let budget_doc: serde_json::Value = serde_json::from_str(&budget_txt).unwrap();
     assert_eq!(budget_doc["targets"][0]["target_period_us"], 33_333);
     assert_eq!(budget_doc["targets"][0]["frames_total"], 100);
@@ -4978,6 +4981,25 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     let fb_p99 = fb_lm["p99"].as_u64().unwrap();
     let fb_max = fb_lm["max"].as_u64().unwrap();
     assert!(fb_avg <= fb_max && fb_p50 <= fb_p90 && fb_p90 <= fb_p99 && fb_p99 <= fb_max);
+
+    assert!(
+        res["vision_compliance_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("vision-compliance.json")
+    );
+    let vc_doc: serde_json::Value = serde_json::from_str(&vision_compliance_txt).unwrap();
+    let vc0 = &vc_doc["targets"][0];
+    assert_eq!(vc0["overall"], "pass");
+    assert_eq!(vc0["active_check_mask"], 0x3F);
+    assert_eq!(vc0["active_check_mask_hex"], "0x3f");
+    assert_eq!(vc0["active_count"], 6);
+    assert_eq!(vc0["pass_count"], 6);
+    assert_eq!(vc0["warn_count"], 0);
+    assert_eq!(vc0["fail_count"], 0);
+    assert_eq!(vc0["vision_score_permille"], 1000);
+    assert_eq!(vc0["worst_check"], "");
+    assert_eq!(vc0["checks"].as_array().unwrap().len(), 6);
 }
 
 #[tokio::test]
@@ -7314,4 +7336,160 @@ async fn esp_ui_fleet_beacons_inspects_measured_derived_na_temp_critical_and_rej
     assert_eq!(c_res["report"]["total_critical_nodes"], 1);
     let c_raw = serde_json::to_string(&c_res).unwrap();
     assert!(!c_raw.contains("\"min") && !c_raw.contains("_min"));
+}
+
+#[tokio::test]
+async fn esp_ui_vision_compliance_inspects_measured_derived_warn_fail_and_rejects_public() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    // 1. Fail-closed on empty targets and public IP.
+    assert!(
+        call(&core, "esp.ui_vision_compliance", json!({}))
+            .await
+            .is_err()
+    );
+    assert!(
+        call(
+            &core,
+            "esp.ui_vision_compliance",
+            json!({ "urls": ["http://8.8.8.8/"] })
+        )
+        .await
+        .is_err()
+    );
+
+    let spawn_mock = |mode: &'static str| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let srv = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut conn, _)) => {
+                        let _ = conn.set_read_timeout(Some(Duration::from_millis(500)));
+                        let mut buf = [0u8; 4096];
+                        let n = conn.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let path = req
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .split_whitespace()
+                            .nth(1)
+                            .unwrap_or("/");
+                        let (status, body) = match (mode, path) {
+                            ("measured_pass", "/v1/vision/compliance") => (
+                                "200 OK",
+                                r#"{"overall":"pass","vision_score_permille":1000,"active_count":6,"pass_count":6,"warn_count":0,"fail_count":0,"active_check_mask":63,"worst_check":"","checks":[{"id":0,"name":"pose","verdict":"pass","detail":120},{"id":1,"name":"coplanar","verdict":"pass","detail":1000},{"id":2,"name":"latency","verdict":"pass","detail":1000},{"id":3,"name":"pacer","verdict":"pass","detail":1000},{"id":4,"name":"ae","verdict":"pass","detail":4200},{"id":5,"name":"sync","verdict":"pass","detail":1000}]}"#,
+                            ),
+                            ("derived_warn", "/v1/metrics") => (
+                                "200 OK",
+                                r#"{"vision":{"fps":30.0,"frames_total":100,"loop_max_us":36000,"det_max_us":22000},"camera":{"exposure_us":4500}}"#,
+                            ),
+                            ("derived_warn", "/v1/health") => {
+                                ("200 OK", r#"{"service":"helios-api","status":"ok"}"#)
+                            }
+                            ("measured_fail", "/v1/vision/compliance") => (
+                                "200 OK",
+                                r#"{"overall":"fail","vision_score_permille":525,"active_count":6,"pass_count":4,"warn_count":1,"fail_count":1,"active_check_mask":63,"worst_check":"pose","checks":[{"id":0,"name":"pose","verdict":"fail","detail":3},{"id":1,"name":"coplanar","verdict":"pass","detail":980},{"id":2,"name":"latency","verdict":"warn","detail":940},{"id":3,"name":"pacer","verdict":"pass","detail":1000},{"id":4,"name":"ae","verdict":"pass","detail":5000},{"id":5,"name":"sync","verdict":"pass","detail":1000}]}"#,
+                            ),
+                            _ => ("404 Not Found", r#"{"error":"not found"}"#),
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = conn.write_all(resp.as_bytes());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, stop, srv)
+    };
+
+    // 2. Measured pass + derived warn via target_keys (PASS, zero min).
+    let (m_addr, m_stop, m_srv) = spawn_mock("measured_pass");
+    let (d_addr, d_stop, d_srv) = spawn_mock("derived_warn");
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "vc_meas", "url": format!("http://{m_addr}/"), "label": "Measured Compliance" }),
+    )
+    .await
+    .unwrap();
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "vc_der", "url": format!("http://{d_addr}/"), "label": "Derived Compliance" }),
+    )
+    .await
+    .unwrap();
+
+    let ok_res = call(
+        &core,
+        "esp.ui_vision_compliance",
+        json!({
+            "target_keys": ["direct:vc_meas", "direct:vc_der"],
+            "timeout_ms": 1500
+        }),
+    )
+    .await
+    .unwrap();
+    m_stop.store(true, Ordering::Relaxed);
+    d_stop.store(true, Ordering::Relaxed);
+    m_srv.join().unwrap();
+    d_srv.join().unwrap();
+
+    assert_eq!(ok_res["ok"], true);
+    assert_eq!(ok_res["verdict"], "PASS");
+    assert_eq!(ok_res["report"]["measured_boards"], 1);
+    assert_eq!(ok_res["report"]["derived_boards"], 1);
+    assert_eq!(ok_res["report"]["common_active_mask_hex"], "0x3f");
+    assert_eq!(ok_res["report"]["worst_overall"], "warn");
+    assert_eq!(ok_res["report"]["worst_check"], "latency");
+    assert_eq!(ok_res["report"]["boards"][0]["source"], "measured");
+    assert_eq!(ok_res["report"]["boards"][1]["source"], "derived");
+    assert_eq!(ok_res["report"]["boards"][1]["vision_score_permille"], 875);
+    let raw = serde_json::to_string(&ok_res).unwrap();
+    assert!(!raw.contains("\"min") && !raw.contains("_min"));
+
+    // 3. Measured fail board -> FAIL.
+    let (f_addr, f_stop, f_srv) = spawn_mock("measured_fail");
+    let f_res = call(
+        &core,
+        "esp.ui_vision_compliance",
+        json!({
+            "urls": [format!("http://{f_addr}/")],
+            "timeout_ms": 1500
+        }),
+    )
+    .await
+    .unwrap();
+    f_stop.store(true, Ordering::Relaxed);
+    f_srv.join().unwrap();
+
+    assert_eq!(f_res["ok"], false);
+    assert_eq!(f_res["verdict"], "FAIL");
+    assert_eq!(f_res["report"]["worst_overall"], "fail");
+    assert_eq!(f_res["report"]["worst_check"], "pose");
+    assert_eq!(f_res["report"]["total_fail_count"], 1);
+    let f_raw = serde_json::to_string(&f_res).unwrap();
+    assert!(!f_raw.contains("\"min") && !f_raw.contains("_min"));
 }
