@@ -4643,6 +4643,9 @@ pub const OTA_ROLLOUT_GATE_FILE: &str = "ota-rollout.json";
 /// Filename written for Gaia `mcu-watchdog-gate` input inside `--out-dir`.
 pub const WATCHDOG_GATE_FILE: &str = "watchdog.json";
 
+/// Filename written for Gaia `mcu-thermal-power-gate` input inside `--out-dir`.
+pub const THERMAL_POWER_GATE_FILE: &str = "thermal-power.json";
+
 /// Physical or logical MCU link transport matching Gaia's `mcu_link_health_gate`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -4926,6 +4929,48 @@ pub struct UiGateWatchdogDoc {
     pub targets: Vec<UiGateWatchdogTarget>,
 }
 
+/// Signed temperature quantiles in tenths of °C for `thermal-power.json`
+/// (`AVG / P50 / P90 / P99 / MAX` only — never `min`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateTempCx10 {
+    pub avg: i64,
+    pub p50: i64,
+    pub p90: i64,
+    pub p99: i64,
+    pub max: i64,
+}
+
+/// Unsigned board rail power quantiles in mW for `thermal-power.json`
+/// (`AVG / P50 / P90 / P99 / MAX` only — never `min`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGatePowerMw {
+    pub avg: u64,
+    pub p50: u64,
+    pub p90: u64,
+    pub p99: u64,
+    pub max: u64,
+}
+
+/// One target entry in exported `thermal-power.json` (aligned with Gaia `mcu-thermal-power-gate`
+/// and Daedalus `McuThermalPowerBudget`, strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateThermalPowerTarget {
+    pub label: String,
+    pub zone: String,
+    pub temp_c_x10: UiGateTempCx10,
+    pub power_mw: UiGatePowerMw,
+    pub ambient_c_x10: i64,
+    pub time_in_throttle_ms: u64,
+    pub soak_duration_ms: u64,
+    pub critical_entries: u64,
+}
+
+/// Deterministic Gaia-ready `thermal-power.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateThermalPowerDoc {
+    pub targets: Vec<UiGateThermalPowerTarget>,
+}
+
 /// Configuration for [`export_ui_gates`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiGatesExportConfig {
@@ -4946,6 +4991,7 @@ pub struct UiGatesExportSummary {
     pub clock_sync_path: String,
     pub ota_rollout_path: String,
     pub watchdog_path: String,
+    pub thermal_power_path: String,
     pub exported_files: Vec<String>,
     pub transport: LinkTransportKind,
     pub total: usize,
@@ -4958,6 +5004,7 @@ pub struct UiGatesExportSummary {
     pub clock_sync: UiGateClockSyncDoc,
     pub ota_rollout: UiGateOtaRolloutDoc,
     pub watchdog: UiGateWatchdogDoc,
+    pub thermal_power: UiGateThermalPowerDoc,
     pub boards: Vec<UiDoctorReport>,
 }
 
@@ -5898,6 +5945,185 @@ fn extract_watchdog_target(
     }
 }
 
+fn monotonic_temp_c_x10(avg: i64, p50: i64, p90: i64, p99: i64, max: i64) -> UiGateTempCx10 {
+    let p90 = p90.max(p50);
+    let p99 = p99.max(p90);
+    let max = max.max(p99).max(avg);
+    let avg = avg.min(max);
+    UiGateTempCx10 {
+        avg,
+        p50: p50.min(max),
+        p90: p90.min(max),
+        p99: p99.min(max),
+        max,
+    }
+}
+
+fn monotonic_power_mw(avg: u64, p50: u64, p90: u64, p99: u64, max: u64) -> UiGatePowerMw {
+    let p90 = p90.max(p50);
+    let p99 = p99.max(p90);
+    let max = max.max(p99).max(avg);
+    let avg = avg.min(max);
+    UiGatePowerMw {
+        avg,
+        p50: p50.min(max),
+        p90: p90.min(max),
+        p99: p99.min(max),
+        max,
+    }
+}
+
+fn parse_temp_c_x10_obj(val: &Value) -> Option<UiGateTempCx10> {
+    let obj = val.as_object()?;
+    let read_i = |keys: &[&str]| {
+        keys.iter().find_map(|k| {
+            obj.get(*k).and_then(|v| {
+                v.as_i64().or_else(|| {
+                    v.as_f64()
+                        .filter(|f| f.is_finite())
+                        .map(|f| f.round() as i64)
+                })
+            })
+        })
+    };
+    let max_v = read_i(&["max", "max_c_x10"])?;
+    let p50 = read_i(&["p50", "p50_c_x10"]).unwrap_or(max_v);
+    let avg = read_i(&["avg", "avg_c_x10"]).unwrap_or(p50);
+    let p90 = read_i(&["p90", "p90_c_x10"]).unwrap_or(p50);
+    let p99 = read_i(&["p99", "p99_c_x10"]).unwrap_or(p90);
+    Some(monotonic_temp_c_x10(avg, p50, p90, p99, max_v))
+}
+
+fn parse_power_mw_obj(val: &Value) -> Option<UiGatePowerMw> {
+    let obj = val.as_object()?;
+    let read_u = |keys: &[&str]| {
+        keys.iter().find_map(|k| {
+            obj.get(*k).and_then(|v| {
+                v.as_u64().or_else(|| {
+                    v.as_f64()
+                        .filter(|f| f.is_finite() && *f >= 0.0)
+                        .map(|f| f.round() as u64)
+                })
+            })
+        })
+    };
+    let max_v = read_u(&["max", "max_mw"])?;
+    let p50 = read_u(&["p50", "p50_mw"]).unwrap_or(max_v);
+    let avg = read_u(&["avg", "avg_mw"]).unwrap_or(p50);
+    let p90 = read_u(&["p90", "p90_mw"]).unwrap_or(p50);
+    let p99 = read_u(&["p99", "p99_mw"]).unwrap_or(p90);
+    Some(monotonic_power_mw(avg, p50, p90, p99, max_v))
+}
+
+fn extract_thermal_power_target(
+    label: String,
+    report: &UiDoctorReport,
+    raw: &RawGateEndpoints,
+) -> UiGateThermalPowerTarget {
+    let blk = raw
+        .metrics
+        .as_ref()
+        .and_then(|m| m.get("thermal_power"))
+        .or_else(|| raw.health.as_ref().and_then(|h| h.get("thermal_power")));
+
+    let scalar_temp_c = raw
+        .metrics
+        .as_ref()
+        .and_then(|m| {
+            json_f64(m, "temperature_c")
+                .or_else(|| json_f64(m, "temp_c"))
+                .or_else(|| {
+                    m.get("thermal")
+                        .and_then(|t| json_f64(t, "die_c").or_else(|| json_f64(t, "temperature_c")))
+                })
+        })
+        .or_else(|| {
+            raw.health
+                .as_ref()
+                .and_then(|h| json_f64(h, "temperature_c").or_else(|| json_f64(h, "temp_c")))
+        })
+        .or_else(|| report.telemetry.as_ref().and_then(|t| t.temp_c));
+
+    let temp_c_x10 = blk
+        .and_then(|b| b.get("temp_c_x10"))
+        .and_then(parse_temp_c_x10_obj)
+        .unwrap_or_else(|| {
+            let t = scalar_temp_c.map_or(250, |c| (c * 10.0).round() as i64);
+            monotonic_temp_c_x10(t, t, t, t, t)
+        });
+
+    let scalar_power_mw = blk
+        .and_then(|b| json_u64(b, "power_mw"))
+        .or_else(|| raw.metrics.as_ref().and_then(|m| json_u64(m, "power_mw")))
+        .or_else(|| raw.health.as_ref().and_then(|h| json_u64(h, "power_mw")));
+
+    let power_mw = blk
+        .and_then(|b| b.get("power_mw"))
+        .and_then(parse_power_mw_obj)
+        .unwrap_or_else(|| {
+            let p = scalar_power_mw.unwrap_or(0);
+            monotonic_power_mw(p, p, p, p, p)
+        });
+
+    let zone = blk
+        .and_then(|b| b.get("zone").and_then(Value::as_str))
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| matches!(s.as_str(), "nominal" | "warm" | "hot" | "critical"))
+        .unwrap_or_else(|| {
+            if temp_c_x10.max >= 850 {
+                "critical".to_owned()
+            } else if temp_c_x10.max >= 750 {
+                "hot".to_owned()
+            } else if temp_c_x10.max >= 650 {
+                "warm".to_owned()
+            } else {
+                "nominal".to_owned()
+            }
+        });
+
+    let ambient_c_x10 = blk
+        .and_then(|b| {
+            b.get("ambient_c_x10").and_then(|v| {
+                v.as_i64().or_else(|| {
+                    v.as_f64()
+                        .filter(|f| f.is_finite())
+                        .map(|f| f.round() as i64)
+                })
+            })
+        })
+        .unwrap_or(250);
+
+    let soak_duration_ms = blk
+        .and_then(|b| json_u64(b, "soak_duration_ms"))
+        .or_else(|| {
+            raw.metrics
+                .as_ref()
+                .and_then(|m| json_u64(m, "uptime_s"))
+                .map(|s| s.saturating_mul(1000))
+        })
+        .unwrap_or(60_000);
+
+    let time_in_throttle_ms = blk
+        .and_then(|b| json_u64(b, "time_in_throttle_ms"))
+        .unwrap_or(0)
+        .min(soak_duration_ms);
+
+    let critical_entries = blk
+        .and_then(|b| json_u64(b, "critical_entries"))
+        .unwrap_or_else(|| u64::from(zone == "critical"));
+
+    UiGateThermalPowerTarget {
+        label,
+        zone,
+        temp_c_x10,
+        power_mw,
+        ambient_c_x10,
+        time_in_throttle_ms,
+        soak_duration_ms,
+        critical_entries,
+    }
+}
+
 /// Runs [`run_ui_doctor`] across all target MCUs concurrently and writes deterministic,
 /// Gaia-ready `link-health.json`, `quad-stability.json`, `frame-budget.json`, `optics.json`,
 /// `clock-sync.json`, and `ota-rollout.json` into `out_dir`, strictly omitting any `min` keys.
@@ -5980,6 +6206,7 @@ pub fn export_ui_gates(
     let mut clock_targets = Vec::with_capacity(audited.len());
     let mut ota_targets = Vec::with_capacity(audited.len());
     let mut watchdog_targets = Vec::with_capacity(audited.len());
+    let mut thermal_targets = Vec::with_capacity(audited.len());
     let mut boards = Vec::with_capacity(audited.len());
 
     for AuditedGateBoard {
@@ -6096,7 +6323,13 @@ pub fn export_ui_gates(
             &raw_ep,
         ));
         ota_targets.push(extract_ota_rollout_target(label.clone(), &report, &raw_ep));
-        watchdog_targets.push(extract_watchdog_target(label, &report, rtt_us, &raw_ep));
+        watchdog_targets.push(extract_watchdog_target(
+            label.clone(),
+            &report,
+            rtt_us,
+            &raw_ep,
+        ));
+        thermal_targets.push(extract_thermal_power_target(label, &report, &raw_ep));
         boards.push(report);
     }
 
@@ -6120,6 +6353,9 @@ pub fn export_ui_gates(
     };
     let watchdog = UiGateWatchdogDoc {
         targets: watchdog_targets,
+    };
+    let thermal_power = UiGateThermalPowerDoc {
+        targets: thermal_targets,
     };
 
     std::fs::create_dir_all(out_dir)
@@ -6154,6 +6390,8 @@ pub fn export_ui_gates(
         .map_err(|err| EspError::Io(format!("serializing {OTA_ROLLOUT_GATE_FILE}: {err}")))?;
     let watchdog_json = serde_json::to_string_pretty(&watchdog)
         .map_err(|err| EspError::Io(format!("serializing {WATCHDOG_GATE_FILE}: {err}")))?;
+    let thermal_json = serde_json::to_string_pretty(&thermal_power)
+        .map_err(|err| EspError::Io(format!("serializing {THERMAL_POWER_GATE_FILE}: {err}")))?;
 
     let link_path = write_safe(LINK_HEALTH_GATE_FILE, &format!("{link_json}\n"))?;
     let quad_path = write_safe(QUAD_STABILITY_GATE_FILE, &format!("{quad_json}\n"))?;
@@ -6162,6 +6400,7 @@ pub fn export_ui_gates(
     let clock_path = write_safe(CLOCK_SYNC_GATE_FILE, &format!("{clock_json}\n"))?;
     let ota_path = write_safe(OTA_ROLLOUT_GATE_FILE, &format!("{ota_json}\n"))?;
     let watchdog_path = write_safe(WATCHDOG_GATE_FILE, &format!("{watchdog_json}\n"))?;
+    let thermal_path = write_safe(THERMAL_POWER_GATE_FILE, &format!("{thermal_json}\n"))?;
 
     let total = boards.len();
     let passed = boards.iter().filter(|b| b.passed).count();
@@ -6178,6 +6417,7 @@ pub fn export_ui_gates(
         clock_sync_path: clock_path.display().to_string(),
         ota_rollout_path: ota_path.display().to_string(),
         watchdog_path: watchdog_path.display().to_string(),
+        thermal_power_path: thermal_path.display().to_string(),
         exported_files: vec![
             LINK_HEALTH_GATE_FILE.into(),
             QUAD_STABILITY_GATE_FILE.into(),
@@ -6186,6 +6426,7 @@ pub fn export_ui_gates(
             CLOCK_SYNC_GATE_FILE.into(),
             OTA_ROLLOUT_GATE_FILE.into(),
             WATCHDOG_GATE_FILE.into(),
+            THERMAL_POWER_GATE_FILE.into(),
         ],
         transport: cfg.transport,
         total,
@@ -6198,6 +6439,7 @@ pub fn export_ui_gates(
         clock_sync,
         ota_rollout,
         watchdog,
+        thermal_power,
         boards,
     })
 }
@@ -8017,7 +8259,7 @@ mod tests {
                                 } else if text.starts_with("GET /v1/outputs ") {
                                     stable_frame
                                 } else if text.starts_with("GET /v1/metrics ") {
-                                    r#"{"temperature_c":42.0,"runtime":"no_std","vision":{"fps":36.5,"frames_total":120,"det_avg_us":9500,"det_p50_us":9100,"det_p90_us":12100,"det_p99_us":14200,"det_max_us":15100,"total_avg_us":13000,"total_p50_us":12500,"total_p90_us":16000,"total_p99_us":18200,"total_max_us":19500},"camera_fault":{"state":"healthy","active_faults":0},"clock_sync":{"lock_state":"locked","residual_us":{"avg":60,"p50":55,"p90":95,"p99":120,"max":160},"drift_ppm_q8":-384,"trigger_skew_max_us":180,"triggers_armed":240,"triggers_missed":0},"watchdog":{"hung_critical_mask":0,"wdt_starvation_events":0,"soak_duration_ms":90000,"tasks":[{"name":"vision","critical":true,"timeout_ms":500,"heartbeat_gap_ms":{"avg_ms":28,"p50_ms":27,"p90_ms":31,"p99_ms":34,"max_ms":38},"overdue_count":0},{"name":"httpd","critical":false,"timeout_ms":1000,"heartbeat_gap_ms":{"avg_ms":45,"p50_ms":40,"p90_ms":55,"p99_ms":70,"max_ms":80},"overdue_count":0}]}}"#
+                                    r#"{"temperature_c":42.0,"runtime":"no_std","vision":{"fps":36.5,"frames_total":120,"det_avg_us":9500,"det_p50_us":9100,"det_p90_us":12100,"det_p99_us":14200,"det_max_us":15100,"total_avg_us":13000,"total_p50_us":12500,"total_p90_us":16000,"total_p99_us":18200,"total_max_us":19500},"camera_fault":{"state":"healthy","active_faults":0},"clock_sync":{"lock_state":"locked","residual_us":{"avg":60,"p50":55,"p90":95,"p99":120,"max":160},"drift_ppm_q8":-384,"trigger_skew_max_us":180,"triggers_armed":240,"triggers_missed":0},"watchdog":{"hung_critical_mask":0,"wdt_starvation_events":0,"soak_duration_ms":90000,"tasks":[{"name":"vision","critical":true,"timeout_ms":500,"heartbeat_gap_ms":{"avg_ms":28,"p50_ms":27,"p90_ms":31,"p99_ms":34,"max_ms":38},"overdue_count":0},{"name":"httpd","critical":false,"timeout_ms":1000,"heartbeat_gap_ms":{"avg_ms":45,"p50_ms":40,"p90_ms":55,"p99_ms":70,"max_ms":80},"overdue_count":0}]},"thermal_power":{"zone":"nominal","temp_c_x10":{"avg":420,"p50":418,"p90":430,"p99":440,"max":445},"power_mw":{"avg":1850,"p50":1820,"p90":1950,"p99":2050,"max":2100},"ambient_c_x10":245,"time_in_throttle_ms":0,"soak_duration_ms":90000,"critical_entries":0}}"#
                                 } else {
                                     r#"{"service":"helios-api","status":"ok","runtime":"no_std","ota_rollout":{"phase":"commit","slot_state":"confirmed","boot_attempt":1,"max_trial_boots":3,"uptime_ms":45000,"required_uptime_ms":30000,"healthy_ticks":30,"required_healthy_ticks":20,"rollback_reason":"none","staged_image_crc32c":"0x89ABCDEF"}}"#
                                 };
@@ -8118,18 +8360,20 @@ mod tests {
         assert!(q0["opp_side_skew_pct"]["max"].is_number());
         assert!(q0["opp_side_skew_pct_x100"]["max_pct_x100"].is_u64());
 
-        // Verify frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, and watchdog.json (all 7 files, zero min).
-        assert_eq!(summary.exported_files.len(), 7);
+        // Verify frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, and thermal-power.json (all 8 files, zero min).
+        assert_eq!(summary.exported_files.len(), 8);
         let budget_txt = std::fs::read_to_string(out_dir.join(FRAME_BUDGET_GATE_FILE)).unwrap();
         let optics_txt = std::fs::read_to_string(out_dir.join(OPTICS_GATE_FILE)).unwrap();
         let clock_txt = std::fs::read_to_string(out_dir.join(CLOCK_SYNC_GATE_FILE)).unwrap();
         let ota_txt = std::fs::read_to_string(out_dir.join(OTA_ROLLOUT_GATE_FILE)).unwrap();
         let wdt_txt = std::fs::read_to_string(out_dir.join(WATCHDOG_GATE_FILE)).unwrap();
+        let thermal_txt = std::fs::read_to_string(out_dir.join(THERMAL_POWER_GATE_FILE)).unwrap();
         assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
         assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
         assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
         assert!(!ota_txt.contains("\"min") && !ota_txt.contains("_min"));
         assert!(!wdt_txt.contains("\"min") && !wdt_txt.contains("_min"));
+        assert!(!thermal_txt.contains("\"min") && !thermal_txt.contains("_min"));
 
         let budget_doc: Value = serde_json::from_str(&budget_txt).unwrap();
         let b0 = &budget_doc["targets"][0];
@@ -8242,5 +8486,26 @@ mod tests {
         assert_eq!(fallback_wdt.tasks.len(), 1);
         assert_eq!(fallback_wdt.tasks[0].name, "vision");
         assert!(fallback_wdt.tasks[0].timeout_ms >= 1);
+
+        let thermal_doc: Value = serde_json::from_str(&thermal_txt).unwrap();
+        let th0 = &thermal_doc["targets"][0];
+        assert_eq!(th0["label"], "mcu0");
+        assert_eq!(th0["zone"], "nominal");
+        assert_eq!(th0["temp_c_x10"]["max"], 445);
+        assert_eq!(th0["power_mw"]["max"], 2100);
+        assert_eq!(th0["ambient_c_x10"], 245);
+        assert_eq!(th0["time_in_throttle_ms"], 0);
+        assert_eq!(th0["soak_duration_ms"], 90000);
+        assert_eq!(th0["critical_entries"], 0);
+
+        let fallback_th =
+            extract_thermal_power_target("mcu-default".into(), &summary.boards[0], &empty_raw);
+        assert_eq!(fallback_th.zone, "nominal");
+        assert_eq!(fallback_th.temp_c_x10.max, 420);
+        assert_eq!(fallback_th.power_mw.max, 0);
+        assert_eq!(fallback_th.ambient_c_x10, 250);
+        assert_eq!(fallback_th.time_in_throttle_ms, 0);
+        assert_eq!(fallback_th.soak_duration_ms, 60_000);
+        assert_eq!(fallback_th.critical_entries, 0);
     }
 }
