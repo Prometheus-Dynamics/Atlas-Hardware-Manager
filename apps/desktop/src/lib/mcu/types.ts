@@ -642,6 +642,31 @@ export type EspUiProbeAllResult = {
   results: EspUiProbeStatus[];
 };
 
+export type EspDeviceMetricsSnapshot = {
+  url: string;
+  ok: boolean;
+  rtt_ms: number;
+  fps?: number;
+  det_avg_us?: number;
+  det_p50_us?: number;
+  det_p90_us?: number;
+  det_p99_us?: number;
+  det_max_us?: number;
+  cpu_percent?: number;
+  temp_c?: number;
+  tags_detected?: number;
+  uptime_s?: number;
+  runtime?: string;
+  is_mcu_runtime: boolean;
+  error?: string;
+};
+
+export type EspUiFleetSnapshotResult = {
+  ok: boolean;
+  count: number;
+  metrics: Record<string, EspDeviceMetricsSnapshot>;
+};
+
 export type EspTopic = {
   devices: Record<string, EspDeviceView>;
   fleet: EspFleetStatus | null;
@@ -652,6 +677,7 @@ export type EspTopic = {
   tunnels?: EspUiTunnelStatus[];
   ui_probes?: Record<string, EspUiProbeStatus>;
   ui_targets?: EspDirectUiTarget[];
+  ui_metrics?: Record<string, EspDeviceMetricsSnapshot>;
   ui_net_discover?: EspUiNetDiscoverReport | null;
 };
 

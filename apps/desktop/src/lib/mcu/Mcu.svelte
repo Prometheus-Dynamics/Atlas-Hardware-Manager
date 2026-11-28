@@ -35,11 +35,13 @@
     type EspProofHtmlReportResult,
     type EspProofListResult,
     type EspProofVerifyResult,
+    type EspDeviceMetricsSnapshot,
     type EspDirectUiTarget,
     type EspDirectUiTargetRemoveResult,
     type EspDirectUiTargetResult,
     type EspDiscoveredUiEndpoint,
     type EspTopic,
+    type EspUiFleetSnapshotResult,
     type EspUiNetDiscoverResult,
     type EspUiProbeAllResult,
     type EspUiProbeResult,
@@ -148,6 +150,7 @@
   const tunnels = $derived(espState?.tunnels ?? []);
   const uiProbes = $derived(espState?.ui_probes ?? {});
   const uiTargets = $derived(espState?.ui_targets ?? []);
+  const uiMetrics = $derived(espState?.ui_metrics ?? {});
   const uiNetDiscover = $derived(espState?.ui_net_discover ?? null);
   const selectedProbe = $derived(selectedId ? uiProbes[selectedId] ?? null : null);
 
@@ -777,6 +780,34 @@
       };
     }
   }
+
+  async function refreshUiFleetSnapshot() {
+    const res = (await runCall(
+      "esp.ui_fleet_snapshot",
+      { timeout_ms: 350 },
+      "Refreshed Device UI fleet telemetry",
+    )) as EspUiFleetSnapshotResult | undefined;
+    if (res) {
+      const okCount = Object.values(res.metrics).filter((m) => m.ok).length;
+      feedback = {
+        tone: okCount > 0 ? "ok" : "warn",
+        text: `Fleet telemetry updated: ${okCount}/${res.count} board(s) online`,
+      };
+    }
+  }
+
+  const fmtUsMs = (us: number | undefined) =>
+    us !== undefined ? `${(us / 1000).toFixed(1)}ms` : "·";
+
+  const formatTabMetrics = (m: EspDeviceMetricsSnapshot | undefined): string => {
+    if (!m?.ok) return "";
+    const parts: string[] = [];
+    if (m.fps !== undefined) parts.push(`${m.fps.toFixed(1)} FPS`);
+    if (m.det_avg_us !== undefined) parts.push(`${(m.det_avg_us / 1000).toFixed(1)} ms`);
+    if (m.tags_detected !== undefined) parts.push(count(m.tags_detected, "tag"));
+    if (m.temp_c !== undefined) parts.push(`${m.temp_c.toFixed(0)}°C`);
+    return parts.join(" · ");
+  };
 
   function reloadTunnelFrame() {
     tunnelFrameNonce += 1;
@@ -1587,6 +1618,15 @@
           {#if activeUiTab}
             <button
               class="btn sm"
+              disabled={busy}
+              onclick={refreshUiFleetSnapshot}
+              title="Refresh live /v1/metrics and /v1/outputs across all attached boards"
+              data-esp-fleet-metrics-refresh
+            >
+              Metrics
+            </button>
+            <button
+              class="btn sm"
               onclick={reloadTunnelFrame}
               data-esp-tunnel-reload
             >
@@ -1653,6 +1693,8 @@
         {#if unifiedUiTabs.length > 0}
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center" data-esp-tunnel-tabs>
             {#each unifiedUiTabs as tab (tab.key)}
+              {@const tm = uiMetrics[tab.key]}
+              {@const summary = formatTabMetrics(tm)}
               <button
                 class="btn sm {activeUiTab?.key === tab.key ? 'pri' : ''}"
                 onclick={() => {
@@ -1660,10 +1702,75 @@
                 }}
                 data-esp-ui-tab={tab.key}
               >
-                [{tab.kind === "tunnel" ? "HMCU" : "IP"}] {tab.label}
+                <span>[{tab.kind === "tunnel" ? "HMCU" : "IP"}] {tab.label}</span>
+                {#if summary}
+                  <span class="mono" style="opacity:0.88;margin-left:6px" data-esp-ui-tab-metrics={tab.key}>
+                    {summary}
+                  </span>
+                {/if}
               </button>
             {/each}
           </div>
+
+          {#if Object.keys(uiMetrics).length > 0}
+            <div class="tbl" style="font-size:11px" data-esp-ui-fleet-table>
+              <div
+                class="tr h"
+                style="grid-template-columns:minmax(0,1.2fr) 54px 66px 64px 64px 62px 62px 62px 62px 52px 56px 56px"
+              >
+                <div>Board UI</div>
+                <div>Link</div>
+                <div>Runtime</div>
+                <div>FPS</div>
+                <div>AVG</div>
+                <div>P50</div>
+                <div>P90</div>
+                <div>P99</div>
+                <div>MAX</div>
+                <div>Tags</div>
+                <div>CPU</div>
+                <div>Temp</div>
+              </div>
+              {#each unifiedUiTabs as tab (tab.key)}
+                {@const m = uiMetrics[tab.key]}
+                <div
+                  class="tr link"
+                  class:sel={activeUiTab?.key === tab.key}
+                  style="grid-template-columns:minmax(0,1.2fr) 54px 66px 64px 64px 62px 62px 62px 62px 52px 56px 56px;min-height:24px"
+                  role="button"
+                  tabindex="0"
+                  onclick={() => {
+                    selectedUiTabKey = tab.key;
+                  }}
+                  onkeydown={(event) => {
+                    if (event.key === "Enter") selectedUiTabKey = tab.key;
+                  }}
+                  data-esp-ui-fleet-row={tab.key}
+                >
+                  <div class="ell mono">{tab.label}</div>
+                  <div>
+                    <span class="chip {tab.kind === 'tunnel' ? 'ok' : 'info'}">
+                      {tab.kind === "tunnel" ? "HMCU" : "IP"}
+                    </span>
+                  </div>
+                  <div class="ell mono">{m?.runtime ?? (m?.is_mcu_runtime ? "no_std" : "·")}</div>
+                  <div class="mono">{m?.ok && m.fps !== undefined ? m.fps.toFixed(1) : "·"}</div>
+                  <div class="mono">{m?.ok ? fmtUsMs(m.det_avg_us) : "·"}</div>
+                  <div class="mono">{m?.ok ? fmtUsMs(m.det_p50_us) : "·"}</div>
+                  <div class="mono">{m?.ok ? fmtUsMs(m.det_p90_us) : "·"}</div>
+                  <div class="mono">{m?.ok ? fmtUsMs(m.det_p99_us) : "·"}</div>
+                  <div class="mono">{m?.ok ? fmtUsMs(m.det_max_us) : "·"}</div>
+                  <div class="mono">{m?.ok && m.tags_detected !== undefined ? m.tags_detected : "·"}</div>
+                  <div class="mono">
+                    {m?.ok && m.cpu_percent !== undefined ? `${m.cpu_percent.toFixed(0)}%` : "·"}
+                  </div>
+                  <div class="mono">
+                    {m?.ok && m.temp_c !== undefined ? `${m.temp_c.toFixed(0)}°C` : "·"}
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
         {/if}
 
         {#if activeTunnel}
