@@ -4745,6 +4745,9 @@ pub const MAX_LATENCY_SLA_GATE_FILE: &str = "max-latency-sla.json";
 /// Filename written for Gaia `mcu-core-balance-gate` input inside `--out-dir`.
 pub const CORE_BALANCE_GATE_FILE: &str = "core-balance.json";
 
+/// Filename written for Gaia `mcu-health-rollup-gate` input inside `--out-dir`.
+pub const HEALTH_ROLLUP_GATE_FILE: &str = "health-rollup.json";
+
 /// Physical or logical MCU link transport matching Gaia's `mcu_link_health_gate`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -5377,6 +5380,31 @@ pub struct UiGateCoreBalanceDoc {
     pub targets: Vec<UiGateCoreBalanceTarget>,
 }
 
+/// One target row for Gaia `gaia.report.mcu-health-rollup-gate` (`health-rollup.json`, strictly
+/// omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateHealthRollupTarget {
+    pub label: String,
+    pub overall: crate::ui_health_rollup::UiRollupVerdict,
+    pub health_score_permille: u64,
+    pub active_count: u64,
+    pub ok_count: u64,
+    pub warn_count: u64,
+    pub degraded_count: u64,
+    pub critical_count: u64,
+    pub active_subsystem_mask: u16,
+    pub active_subsystem_mask_hex: String,
+    pub worst_subsystem: String,
+    pub worst_subsystem_tag: String,
+    pub subsystems: Vec<crate::ui_health_rollup::UiRollupSubsystemRow>,
+}
+
+/// Deterministic Gaia-ready `health-rollup.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateHealthRollupDoc {
+    pub targets: Vec<UiGateHealthRollupTarget>,
+}
+
 /// Configuration for [`export_ui_gates`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiGatesExportConfig {
@@ -5409,6 +5437,7 @@ pub struct UiGatesExportSummary {
     pub exposure_path: String,
     pub max_latency_sla_path: String,
     pub core_balance_path: String,
+    pub health_rollup_path: String,
     pub exported_files: Vec<String>,
     pub transport: LinkTransportKind,
     pub total: usize,
@@ -5433,6 +5462,7 @@ pub struct UiGatesExportSummary {
     pub exposure: UiGateExposureDoc,
     pub max_latency_sla: UiGateMaxLatencySlaDoc,
     pub core_balance: UiGateCoreBalanceDoc,
+    pub health_rollup: UiGateHealthRollupDoc,
     pub boards: Vec<UiDoctorReport>,
 }
 
@@ -7052,6 +7082,7 @@ pub fn export_ui_gates(
         exposure: crate::ui_exposure::UiExposureBoardSummary,
         max_latency_sla: crate::ui_max_latency_sla::UiMaxLatencySlaBoardSummary,
         core_balance: crate::ui_core_balance::UiCoreBalanceBoardSummary,
+        health_rollup: crate::ui_health_rollup::UiHealthRollupBoardSummary,
     }
 
     let audited: Result<Vec<AuditedGateBoard>, EspError> = std::thread::scope(|s| {
@@ -7111,6 +7142,11 @@ pub fn export_ui_gates(
                         &u,
                         doctor_opts.timeout_ms,
                     )?;
+                    let health_rollup = crate::ui_health_rollup::fetch_ui_health_rollup(
+                        &u,
+                        Some(lbl.as_str()),
+                        Duration::from_millis(doctor_opts.timeout_ms),
+                    )?;
                     let mut rtts = measure_link_rtt_samples_us(&u, doctor_opts.timeout_ms, 5);
                     let hdr_us = quantize_nonneg_u64(report.smoke.browser_hdr_rtt_ms, 1000.0);
                     if hdr_us > 0 {
@@ -7130,6 +7166,7 @@ pub fn export_ui_gates(
                         exposure,
                         max_latency_sla,
                         core_balance,
+                        health_rollup,
                     })
                 })
             })
@@ -7165,6 +7202,7 @@ pub fn export_ui_gates(
     let mut exposure_targets = Vec::with_capacity(audited.len());
     let mut max_latency_sla_targets = Vec::with_capacity(audited.len());
     let mut core_balance_targets = Vec::with_capacity(audited.len());
+    let mut health_rollup_targets = Vec::with_capacity(audited.len());
     let mut boards = Vec::with_capacity(audited.len());
 
     for AuditedGateBoard {
@@ -7181,6 +7219,7 @@ pub fn export_ui_gates(
         exposure,
         max_latency_sla,
         core_balance,
+        health_rollup,
     } in audited
     {
         let browser_hdr_rtt_us =
@@ -7380,7 +7419,7 @@ pub fn export_ui_gates(
             stages: max_latency_sla.stages,
         });
         core_balance_targets.push(UiGateCoreBalanceTarget {
-            label,
+            label: label.clone(),
             health: core_balance.health,
             window_samples: core_balance.window_samples,
             windows_completed: core_balance.windows_completed,
@@ -7396,6 +7435,21 @@ pub fn export_ui_gates(
             core0_permille: core_balance.core0_permille,
             core1_permille: core_balance.core1_permille,
             imbalance_permille: core_balance.imbalance_permille,
+        });
+        health_rollup_targets.push(UiGateHealthRollupTarget {
+            label,
+            overall: health_rollup.overall,
+            health_score_permille: health_rollup.health_score_permille,
+            active_count: health_rollup.active_count,
+            ok_count: health_rollup.ok_count,
+            warn_count: health_rollup.warn_count,
+            degraded_count: health_rollup.degraded_count,
+            critical_count: health_rollup.critical_count,
+            active_subsystem_mask: health_rollup.active_subsystem_mask,
+            active_subsystem_mask_hex: health_rollup.active_subsystem_mask_hex,
+            worst_subsystem: health_rollup.worst_subsystem,
+            worst_subsystem_tag: health_rollup.worst_subsystem_tag,
+            subsystems: health_rollup.subsystems,
         });
         boards.push(report);
     }
@@ -7460,6 +7514,9 @@ pub fn export_ui_gates(
     let core_balance = UiGateCoreBalanceDoc {
         targets: core_balance_targets,
     };
+    let health_rollup = UiGateHealthRollupDoc {
+        targets: health_rollup_targets,
+    };
 
     std::fs::create_dir_all(out_dir)
         .map_err(|err| EspError::Io(format!("creating {}: {err}", out_dir.display())))?;
@@ -7517,6 +7574,8 @@ pub fn export_ui_gates(
         .map_err(|err| EspError::Io(format!("serializing {MAX_LATENCY_SLA_GATE_FILE}: {err}")))?;
     let core_balance_json = serde_json::to_string_pretty(&core_balance)
         .map_err(|err| EspError::Io(format!("serializing {CORE_BALANCE_GATE_FILE}: {err}")))?;
+    let health_rollup_json = serde_json::to_string_pretty(&health_rollup)
+        .map_err(|err| EspError::Io(format!("serializing {HEALTH_ROLLUP_GATE_FILE}: {err}")))?;
 
     let link_path = write_safe(LINK_HEALTH_GATE_FILE, &format!("{link_json}\n"))?;
     let quad_path = write_safe(QUAD_STABILITY_GATE_FILE, &format!("{quad_json}\n"))?;
@@ -7547,6 +7606,8 @@ pub fn export_ui_gates(
         &format!("{max_latency_sla_json}\n"),
     )?;
     let core_balance_path = write_safe(CORE_BALANCE_GATE_FILE, &format!("{core_balance_json}\n"))?;
+    let health_rollup_path =
+        write_safe(HEALTH_ROLLUP_GATE_FILE, &format!("{health_rollup_json}\n"))?;
 
     let total = boards.len();
     let passed = boards.iter().filter(|b| b.passed).count();
@@ -7575,6 +7636,7 @@ pub fn export_ui_gates(
         exposure_path: exposure_path.display().to_string(),
         max_latency_sla_path: max_latency_sla_path.display().to_string(),
         core_balance_path: core_balance_path.display().to_string(),
+        health_rollup_path: health_rollup_path.display().to_string(),
         exported_files: vec![
             LINK_HEALTH_GATE_FILE.into(),
             QUAD_STABILITY_GATE_FILE.into(),
@@ -7595,6 +7657,7 @@ pub fn export_ui_gates(
             EXPOSURE_GATE_FILE.into(),
             MAX_LATENCY_SLA_GATE_FILE.into(),
             CORE_BALANCE_GATE_FILE.into(),
+            HEALTH_ROLLUP_GATE_FILE.into(),
         ],
         transport: cfg.transport,
         total,
@@ -7619,6 +7682,7 @@ pub fn export_ui_gates(
         exposure,
         max_latency_sla,
         core_balance,
+        health_rollup,
         boards,
     })
 }
@@ -9571,8 +9635,8 @@ mod tests {
         assert!(q0["opp_side_skew_pct"]["max"].is_number());
         assert!(q0["opp_side_skew_pct_x100"]["max_pct_x100"].is_u64());
 
-        // Verify all 19 Gaia gate files (strictly zero min).
-        assert_eq!(summary.exported_files.len(), 19);
+        // Verify all 20 Gaia gate files (strictly zero min).
+        assert_eq!(summary.exported_files.len(), 20);
         let budget_txt = std::fs::read_to_string(out_dir.join(FRAME_BUDGET_GATE_FILE)).unwrap();
         let optics_txt = std::fs::read_to_string(out_dir.join(OPTICS_GATE_FILE)).unwrap();
         let clock_txt = std::fs::read_to_string(out_dir.join(CLOCK_SYNC_GATE_FILE)).unwrap();
@@ -9593,6 +9657,8 @@ mod tests {
         let sla_txt = std::fs::read_to_string(out_dir.join(MAX_LATENCY_SLA_GATE_FILE)).unwrap();
         let core_balance_txt =
             std::fs::read_to_string(out_dir.join(CORE_BALANCE_GATE_FILE)).unwrap();
+        let health_rollup_txt =
+            std::fs::read_to_string(out_dir.join(HEALTH_ROLLUP_GATE_FILE)).unwrap();
         assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
         assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
         assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -9610,6 +9676,7 @@ mod tests {
         assert!(!exposure_txt.contains("\"min") && !exposure_txt.contains("_min"));
         assert!(!sla_txt.contains("\"min") && !sla_txt.contains("_min"));
         assert!(!core_balance_txt.contains("\"min") && !core_balance_txt.contains("_min"));
+        assert!(!health_rollup_txt.contains("\"min") && !health_rollup_txt.contains("_min"));
 
         let budget_doc: Value = serde_json::from_str(&budget_txt).unwrap();
         let b0 = &budget_doc["targets"][0];
@@ -9985,5 +10052,29 @@ mod tests {
                 avg <= max && p50 <= p90 && p90 <= p99 && p99 <= max && max <= lmax && lmax <= 1000
             );
         }
+
+        let hr_doc: Value = serde_json::from_str(&health_rollup_txt).unwrap();
+        let hr0 = &hr_doc["targets"][0];
+        assert_eq!(hr0["label"], "mcu0");
+        assert_eq!(hr0["overall"], "ok");
+        assert_eq!(hr0["health_score_permille"], 1000);
+        assert_eq!(hr0["worst_subsystem"], "");
+        assert_eq!(hr0["worst_subsystem_tag"], "");
+        let hr_active = hr0["active_count"].as_u64().unwrap();
+        let hr_mask = hr0["active_subsystem_mask"].as_u64().unwrap() as u16;
+        assert!(hr_active >= 6);
+        assert_eq!(u64::from(hr_mask.count_ones()), hr_active);
+        assert_eq!(
+            hr0["active_subsystem_mask_hex"].as_str().unwrap(),
+            format!("0x{hr_mask:04x}")
+        );
+        assert_eq!(hr0["ok_count"].as_u64().unwrap(), hr_active);
+        assert_eq!(hr0["warn_count"], 0);
+        assert_eq!(hr0["degraded_count"], 0);
+        assert_eq!(hr0["critical_count"], 0);
+        assert_eq!(
+            hr0["subsystems"].as_array().unwrap().len() as u64,
+            hr_active
+        );
     }
 }
