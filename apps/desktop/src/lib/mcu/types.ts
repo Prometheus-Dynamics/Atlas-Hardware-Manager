@@ -762,6 +762,51 @@ export type EspUiFleetCalibrationResult = {
   results: Record<string, EspDeviceCalibrationResult>;
 };
 
+export type EspDeviceBenchConfig = {
+  samples: number;
+  interval_ms: number;
+  timeout_ms: number;
+  max_frame_ms?: number;
+};
+
+export type EspDeviceBenchSummary = {
+  url: string;
+  samples_requested: number;
+  samples_ok: number;
+  faulted_samples: number;
+  passed: boolean;
+  max_frame_ms_ceiling?: number;
+  det_avg_us?: number;
+  det_p50_us?: number;
+  det_p90_us?: number;
+  det_p99_us?: number;
+  det_max_us?: number;
+  det_avg_ms?: number;
+  det_p50_ms?: number;
+  det_p90_ms?: number;
+  det_p99_ms?: number;
+  det_max_ms?: number;
+  spike_ratio?: number;
+  floor_fps?: number;
+  avg_fps?: number;
+  max_tags?: number;
+  max_temp_c?: number;
+  runtime?: string;
+  last_fault?: string;
+  failure_reason?: string;
+};
+
+export type EspUiFleetBenchResult = {
+  ok: boolean;
+  format: string;
+  version: number;
+  config: EspDeviceBenchConfig;
+  total: number;
+  passed: number;
+  failed: number;
+  results: Record<string, EspDeviceBenchSummary>;
+};
+
 export type EspTopic = {
   devices: Record<string, EspDeviceView>;
   fleet: EspFleetStatus | null;

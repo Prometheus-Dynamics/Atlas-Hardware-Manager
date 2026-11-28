@@ -41,6 +41,7 @@
     type EspDirectUiTargetResult,
     type EspDiscoveredUiEndpoint,
     type EspTopic,
+    type EspUiFleetBenchResult,
     type EspUiFleetCalibrationResult,
     type EspUiFleetControlResult,
     type EspUiFleetReportResult,
@@ -120,6 +121,12 @@
   let calibCx = $state("320.0");
   let calibCy = $state("240.0");
   let calibResult = $state<EspUiFleetCalibrationResult | null>(null);
+
+  let uiBenchOpen = $state(false);
+  let uiBenchSamples = $state("20");
+  let uiBenchIntervalMs = $state("100");
+  let uiBenchMaxMs = $state("33.3");
+  let uiBenchResult = $state<EspUiFleetBenchResult | null>(null);
 
   const espState = $derived(topic<EspTopic>("esp"));
   const invUsbSerial = $derived(inventory().devices.filter(isUsbSerialMcu));
@@ -932,6 +939,48 @@
       feedback = {
         tone: res.ok ? "ok" : "warn",
         text: `Calibration pushed: ${res.succeeded}/${res.total} board(s) updated${res.failed > 0 ? ` (${res.failed} failed)` : ""}`,
+      };
+    }
+  }
+
+  const parsedUiBench = $derived.by(() => {
+    const samples = Number.parseInt(uiBenchSamples.trim(), 10);
+    const interval_ms = Number.parseInt(uiBenchIntervalMs.trim(), 10);
+    const rawMax = uiBenchMaxMs.trim();
+    const max_frame_ms = rawMax === "" ? undefined : Number.parseFloat(rawMax);
+    if (!Number.isInteger(samples) || samples < 1 || samples > 500) return null;
+    if (!Number.isInteger(interval_ms) || interval_ms < 0 || interval_ms > 5000) return null;
+    if (max_frame_ms !== undefined && (!Number.isFinite(max_frame_ms) || max_frame_ms <= 0)) {
+      return null;
+    }
+    return { samples, interval_ms, max_frame_ms };
+  });
+
+  async function runUiFleetBench() {
+    const cfg = parsedUiBench;
+    if (!cfg) return;
+    const args: Record<string, unknown> = {
+      samples: cfg.samples,
+      interval_ms: cfg.interval_ms,
+      timeout_ms: 1500,
+    };
+    if (cfg.max_frame_ms !== undefined) {
+      args.max_frame_ms = cfg.max_frame_ms;
+    }
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_fleet_bench",
+      args,
+      "Live MAX latency benchmark finished",
+    )) as EspUiFleetBenchResult | undefined;
+    if (res) {
+      uiBenchResult = res;
+      uiBenchOpen = true;
+      feedback = {
+        tone: res.ok ? "ok" : "warn",
+        text: `Bench ${res.ok ? "PASS" : "FAIL"}: ${res.passed}/${res.total} board(s) within MAX latency ceiling`,
       };
     }
   }
@@ -2076,12 +2125,111 @@
             >
               Calibration (fx/fy/cx/cy) {calibOpen ? "▴" : "▾"}
             </button>
+            <button
+              class="btn sm"
+              onclick={() => {
+                uiBenchOpen = !uiBenchOpen;
+              }}
+              aria-expanded={uiBenchOpen}
+              title="Run bounded live worst-case MAX latency & floor-FPS capture across attached boards"
+              data-esp-ui-bench-toggle
+            >
+              Bench (MAX / Floor FPS) {uiBenchOpen ? "▴" : "▾"}
+            </button>
             {#if ctrlResult}
               <span class="chip {ctrlResult.ok ? 'ok' : 'warn'} mono" data-esp-ctrl-status>
                 {ctrlResult.succeeded}/{ctrlResult.total} applied
               </span>
             {/if}
+            {#if uiBenchResult}
+              <span class="chip {uiBenchResult.ok ? 'ok' : 'err'} mono" data-esp-ui-bench-chip>
+                Bench {uiBenchResult.passed}/{uiBenchResult.total} {uiBenchResult.ok ? "PASS" : "FAIL"}
+              </span>
+            {/if}
           </div>
+
+          {#if uiBenchOpen}
+            <div style="display:flex;flex-direction:column;gap:6px" data-esp-ui-bench-panel>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                <span class="kicker">Live Bench</span>
+                <input
+                  class="inp"
+                  style="width:68px"
+                  type="text"
+                  bind:value={uiBenchSamples}
+                  placeholder="samples"
+                  title="Samples per board (1..=500)"
+                  data-esp-ui-bench-samples
+                />
+                <input
+                  class="inp"
+                  style="width:76px"
+                  type="text"
+                  bind:value={uiBenchIntervalMs}
+                  placeholder="int ms"
+                  title="Interval between polls in milliseconds (0..=5000)"
+                  data-esp-ui-bench-interval
+                />
+                <input
+                  class="inp"
+                  style="width:86px"
+                  type="text"
+                  bind:value={uiBenchMaxMs}
+                  placeholder="MAX ms"
+                  title="Worst-case MAX latency ceiling in ms (blank = no ceiling)"
+                  data-esp-ui-bench-max-ms
+                />
+                <button
+                  class="btn sm pri"
+                  disabled={busy || !parsedUiBench}
+                  onclick={runUiFleetBench}
+                  data-esp-ui-bench-run
+                >
+                  Run Bench
+                </button>
+              </div>
+              {#if uiBenchResult}
+                <div class="tbl" style="font-size:11px" data-esp-ui-bench-table>
+                  <div
+                    class="tr"
+                    style="grid-template-columns:minmax(0,1fr) auto auto auto auto auto auto auto auto auto;min-height:24px;align-items:center;font-weight:600"
+                  >
+                    <span>Board</span>
+                    <span>Status</span>
+                    <span class="mono">AVG</span>
+                    <span class="mono">P50</span>
+                    <span class="mono">P90</span>
+                    <span class="mono">P99</span>
+                    <span class="mono">MAX</span>
+                    <span class="mono">Spike</span>
+                    <span class="mono">Floor FPS</span>
+                    <span class="mono">Faults</span>
+                  </div>
+                  {#each Object.entries(uiBenchResult.results) as [bKey, bSum] (bKey)}
+                    {@const tabLabel = unifiedUiTabs.find((t) => t.key === bKey)?.label ?? bKey}
+                    <div
+                      class="tr"
+                      style="grid-template-columns:minmax(0,1fr) auto auto auto auto auto auto auto auto auto;min-height:26px;align-items:center"
+                      data-esp-ui-bench-row={bKey}
+                    >
+                      <span class="mono" style="overflow:hidden;text-overflow:ellipsis">{tabLabel}</span>
+                      <span class="chip {bSum.passed ? 'ok' : 'err'} mono">
+                        {bSum.passed ? "PASS" : "FAIL"}
+                      </span>
+                      <span class="mono">{bSum.det_avg_ms !== undefined ? `${bSum.det_avg_ms.toFixed(1)}ms` : "·"}</span>
+                      <span class="mono">{bSum.det_p50_ms !== undefined ? `${bSum.det_p50_ms.toFixed(1)}ms` : "·"}</span>
+                      <span class="mono">{bSum.det_p90_ms !== undefined ? `${bSum.det_p90_ms.toFixed(1)}ms` : "·"}</span>
+                      <span class="mono">{bSum.det_p99_ms !== undefined ? `${bSum.det_p99_ms.toFixed(1)}ms` : "·"}</span>
+                      <span class="mono">{bSum.det_max_ms !== undefined ? `${bSum.det_max_ms.toFixed(1)}ms` : "·"}</span>
+                      <span class="mono">{bSum.spike_ratio !== undefined ? `${bSum.spike_ratio.toFixed(2)}x` : "·"}</span>
+                      <span class="mono">{bSum.floor_fps !== undefined ? bSum.floor_fps.toFixed(1) : "·"}</span>
+                      <span class="mono">{bSum.faulted_samples}</span>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+            </div>
+          {/if}
 
           {#if calibOpen}
             <div
