@@ -4509,7 +4509,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert_eq!(res["boards"][0]["telemetry"]["loop_p50_ms"], 11.0);
     assert_eq!(res["boards"][0]["telemetry"]["loop_p99_ms"], 16.4);
     assert_eq!(res["boards"][0]["telemetry"]["loop_max_ms"], 17.6);
-    assert_eq!(res["exported_files"].as_array().unwrap().len(), 30);
+    assert_eq!(res["exported_files"].as_array().unwrap().len(), 31);
     let budget_txt = std::fs::read_to_string(out_dir.join("frame-budget.json")).unwrap();
     let optics_txt = std::fs::read_to_string(out_dir.join("optics.json")).unwrap();
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
@@ -4541,6 +4541,8 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     let display_health_txt = std::fs::read_to_string(out_dir.join("display-health.json")).unwrap();
     let media_receipt_txt = std::fs::read_to_string(out_dir.join("media-receipt.json")).unwrap();
     let node_executive_txt = std::fs::read_to_string(out_dir.join("node-executive.json")).unwrap();
+    let fleet_executive_txt =
+        std::fs::read_to_string(out_dir.join("fleet-executive.json")).unwrap();
     assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
     assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -4569,6 +4571,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert!(!display_health_txt.contains("\"min") && !display_health_txt.contains("_min"));
     assert!(!media_receipt_txt.contains("\"min") && !media_receipt_txt.contains("_min"));
     assert!(!node_executive_txt.contains("\"min") && !node_executive_txt.contains("_min"));
+    assert!(!fleet_executive_txt.contains("\"min") && !fleet_executive_txt.contains("_min"));
     let budget_doc: serde_json::Value = serde_json::from_str(&budget_txt).unwrap();
     assert_eq!(budget_doc["targets"][0]["target_period_us"], 33_333);
     assert_eq!(budget_doc["targets"][0]["frames_total"], 100);
@@ -5177,6 +5180,41 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
         assert_eq!(ne0["domains"][domain]["verdict"], "ready");
         assert_eq!(ne0["domains"][domain]["score_permille"], 1000);
     }
+
+    assert!(
+        res["fleet_executive_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("fleet-executive.json")
+    );
+    let fe_doc: serde_json::Value = serde_json::from_str(&fleet_executive_txt).unwrap();
+    let fe0 = &fe_doc["targets"][0];
+    assert!(fe0["label"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(fe0["verdict"], "ready");
+    assert_eq!(fe0["worst_node_id"], "none");
+    assert_eq!(fe0["active_nodes"], 1);
+    assert_eq!(fe0["ready_nodes"], 1);
+    assert_eq!(fe0["degraded_nodes"], 0);
+    assert_eq!(fe0["blocked_nodes"], 0);
+    assert_eq!(fe0["stale_nodes"], 0);
+    assert_eq!(fe0["fleet_score_permille"], 1000);
+    assert!(fe0["worst_latency_us"].as_u64().unwrap() <= 20_000);
+    assert_eq!(fe0["total_fault_events"], 0);
+    let fe_lat = &fe0["latency_us"];
+    let fe_avg = fe_lat["avg"].as_u64().unwrap();
+    let fe_p50 = fe_lat["p50"].as_u64().unwrap();
+    let fe_p90 = fe_lat["p90"].as_u64().unwrap();
+    let fe_p99 = fe_lat["p99"].as_u64().unwrap();
+    let fe_max = fe_lat["max"].as_u64().unwrap();
+    let fe_lmax = fe_lat["lifetime_max"].as_u64().unwrap();
+    assert!(
+        fe_avg <= fe_max
+            && fe_p50 <= fe_p90
+            && fe_p90 <= fe_p99
+            && fe_p99 <= fe_max
+            && fe_max <= fe_lmax
+    );
+    assert_eq!(fe0["nodes"].as_array().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -8627,6 +8665,194 @@ async fn esp_ui_node_executive_inspects_measured_derived_degraded_blocked_and_re
     assert_eq!(f_res["report"]["floor_executive_score_permille"], 450);
     assert_eq!(f_res["report"]["worst_domain"], "platform");
     assert_eq!(f_res["report"]["worst_sub"], "power_rails");
+    assert_eq!(f_res["report"]["worst_latency_us"], 24_600);
+    assert_eq!(f_res["report"]["total_fault_events"], 5);
+    let f_raw = serde_json::to_string(&f_res).unwrap();
+    assert!(!f_raw.contains("\"min") && !f_raw.contains("_min"));
+}
+
+#[tokio::test]
+async fn esp_ui_fleet_executive_inspects_measured_derived_degraded_blocked_and_rejects_public() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    // 1. Fail-closed on empty targets and public IP.
+    assert!(
+        call(&core, "esp.ui_fleet_executive", json!({}))
+            .await
+            .is_err()
+    );
+    let err = call(
+        &core,
+        "esp.ui_fleet_executive",
+        json!({ "urls": ["http://8.8.8.8/"] }),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.0.contains("refused non-local"), "unexpected: {}", err.0);
+
+    let spawn_mock = |mode: &'static str| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let srv = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut conn, _)) => {
+                        let _ = conn.set_nonblocking(false);
+                        let _ = conn.set_read_timeout(Some(Duration::from_millis(250)));
+                        let mut buf = [0u8; 2048];
+                        let n = conn.read(&mut buf).unwrap_or(0);
+                        let first = std::str::from_utf8(&buf[..n])
+                            .unwrap_or("")
+                            .lines()
+                            .next()
+                            .unwrap_or("");
+                        let path = first.split_whitespace().nth(1).unwrap_or("/");
+                        let (status, body) = match (mode, path) {
+                            ("measured_ready", "/v1/fleet/executive") => (
+                                "200 OK",
+                                r#"{"label":"fleet-a","verdict":"ready","worst_node_id":"none","now_ms":12000,"stale_timeout_ms":5000,"active_nodes":2,"ready_nodes":2,"degraded_nodes":0,"blocked_nodes":0,"stale_nodes":0,"fleet_score_permille":1000,"worst_latency_us":14800,"total_fault_events":0,"ingested_beacons":16,"rejected_out_of_order":0,"rejected_bad_beacons":0,"rejected_table_full":0,"latency_us":{"samples":16,"avg":11200,"p50":11000,"p90":13500,"p99":14600,"max":14800,"lifetime_max":15000},"nodes":[{"node_id":"node-a","overall":"ready","worst_domain":"none","worst_sub":"none","stale":false,"seq":8,"uptime_ms":12000,"score_permille":1000,"active_domain_mask":15,"worst_latency_us":12000,"total_fault_events":0,"rx_count":8},{"node_id":"node-b","overall":"ready","worst_domain":"none","worst_sub":"none","stale":false,"seq":8,"uptime_ms":12000,"score_permille":1000,"active_domain_mask":15,"worst_latency_us":14800,"total_fault_events":0,"rx_count":8}]}"#,
+                            ),
+                            ("derived_ready", "/v1/metrics") => (
+                                "200 OK",
+                                r#"{"device":"node-c","vision":{"frames_total":30,"loop_avg_ms":10.5,"loop_p50_ms":10.2,"loop_p90_ms":13.0,"loop_p99_ms":14.5,"loop_max_ms":15.2}}"#,
+                            ),
+                            ("derived_ready", "/v1/health") => {
+                                ("200 OK", r#"{"ok":true,"uptime_s":120}"#)
+                            }
+                            ("derived_ready", "/v1/logs") => {
+                                ("200 OK", r#"{"lines":["INFO fleet executive nominal"]}"#)
+                            }
+                            ("measured_degraded", "/v1/fleet/executive") => (
+                                "200 OK",
+                                r#"{"label":"fleet-deg","verdict":"degraded","worst_node_id":"node-s","now_ms":20000,"stale_timeout_ms":5000,"active_nodes":2,"ready_nodes":1,"degraded_nodes":0,"blocked_nodes":0,"stale_nodes":1,"fleet_score_permille":500,"worst_latency_us":14000,"total_fault_events":0,"ingested_beacons":10,"rejected_out_of_order":1,"rejected_bad_beacons":0,"rejected_table_full":0,"latency_us":{"samples":10,"avg":11000,"p50":10800,"p90":13000,"p99":13900,"max":14000,"lifetime_max":14500},"nodes":[{"node_id":"node-a","overall":"ready","worst_domain":"none","worst_sub":"none","stale":false,"seq":8,"uptime_ms":20000,"score_permille":1000,"active_domain_mask":15,"worst_latency_us":14000,"total_fault_events":0,"rx_count":8},{"node_id":"node-s","overall":"ready","worst_domain":"none","worst_sub":"none","stale":true,"seq":2,"uptime_ms":8000,"score_permille":1000,"active_domain_mask":15,"worst_latency_us":12000,"total_fault_events":0,"rx_count":2}]}"#,
+                            ),
+                            ("measured_blocked", "/v1/fleet/executive") => (
+                                "200 OK",
+                                r#"{"label":"fleet-bad","verdict":"blocked","worst_node_id":"node-x","now_ms":25000,"stale_timeout_ms":5000,"active_nodes":2,"ready_nodes":1,"degraded_nodes":0,"blocked_nodes":1,"stale_nodes":0,"fleet_score_permille":725,"worst_latency_us":24600,"total_fault_events":5,"ingested_beacons":12,"rejected_out_of_order":0,"rejected_bad_beacons":2,"rejected_table_full":0,"latency_us":{"samples":12,"avg":15500,"p50":14000,"p90":21000,"p99":24000,"max":24600,"lifetime_max":25000},"nodes":[{"node_id":"node-a","overall":"ready","worst_domain":"none","worst_sub":"none","stale":false,"seq":6,"uptime_ms":25000,"score_permille":1000,"active_domain_mask":15,"worst_latency_us":13000,"total_fault_events":0,"rx_count":6},{"node_id":"node-x","overall":"blocked","worst_domain":"platform","worst_sub":"power","stale":false,"seq":6,"uptime_ms":25000,"score_permille":450,"active_domain_mask":15,"worst_latency_us":24600,"total_fault_events":5,"rx_count":6}]}"#,
+                            ),
+                            _ => ("404 Not Found", r#"{"error":"not found"}"#),
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = conn.write_all(resp.as_bytes());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, stop, srv)
+    };
+
+    // 2. Measured ready + derived ready via target_keys (PASS, zero min).
+    let (m_addr, m_stop, m_srv) = spawn_mock("measured_ready");
+    let (d_addr, d_stop, d_srv) = spawn_mock("derived_ready");
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "fe_meas", "url": format!("http://{m_addr}/"), "label": "Measured Fleet" }),
+    )
+    .await
+    .unwrap();
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "fe_der", "url": format!("http://{d_addr}/"), "label": "Derived Fleet" }),
+    )
+    .await
+    .unwrap();
+
+    let ok_res = call(
+        &core,
+        "esp.ui_fleet_executive",
+        json!({
+            "target_keys": ["direct:fe_meas", "direct:fe_der"],
+            "timeout_ms": 1500
+        }),
+    )
+    .await
+    .unwrap();
+    m_stop.store(true, Ordering::Relaxed);
+    d_stop.store(true, Ordering::Relaxed);
+    m_srv.join().unwrap();
+    d_srv.join().unwrap();
+
+    assert_eq!(ok_res["ok"], true);
+    assert_eq!(ok_res["verdict"], "ready");
+    assert_eq!(ok_res["report"]["board_count"], 2);
+    assert_eq!(ok_res["report"]["passing_boards"], 2);
+    assert_eq!(ok_res["report"]["total_active_nodes"], 3);
+    assert_eq!(ok_res["report"]["total_ready_nodes"], 3);
+    assert_eq!(ok_res["report"]["boards"][0]["source"], "measured");
+    assert_eq!(ok_res["report"]["boards"][1]["source"], "derived");
+    assert!(
+        ok_res["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("MCU Fleet Executive Rollup")
+    );
+    let raw = serde_json::to_string(&ok_res).unwrap();
+    assert!(!raw.contains("\"min") && !raw.contains("_min"));
+
+    // 3. Measured degraded (stale node) -> FAIL, zero min.
+    let (deg_addr, deg_stop, deg_srv) = spawn_mock("measured_degraded");
+    let deg_res = call(
+        &core,
+        "esp.ui_fleet_executive",
+        json!({
+            "urls": [format!("http://{deg_addr}/")],
+            "timeout_ms": 1500
+        }),
+    )
+    .await
+    .unwrap();
+    deg_stop.store(true, Ordering::Relaxed);
+    deg_srv.join().unwrap();
+
+    assert_eq!(deg_res["ok"], false);
+    assert_eq!(deg_res["verdict"], "degraded");
+    assert_eq!(deg_res["report"]["worst_node_id"], "node-s");
+    assert_eq!(deg_res["report"]["total_stale_nodes"], 1);
+    let deg_raw = serde_json::to_string(&deg_res).unwrap();
+    assert!(!deg_raw.contains("\"min") && !deg_raw.contains("_min"));
+
+    // 4. Measured blocked board -> FAIL, zero min.
+    let (f_addr, f_stop, f_srv) = spawn_mock("measured_blocked");
+    let f_res = call(
+        &core,
+        "esp.ui_fleet_executive",
+        json!({
+            "urls": [format!("http://{f_addr}/")],
+            "timeout_ms": 1500
+        }),
+    )
+    .await
+    .unwrap();
+    f_stop.store(true, Ordering::Relaxed);
+    f_srv.join().unwrap();
+
+    assert_eq!(f_res["ok"], false);
+    assert_eq!(f_res["verdict"], "blocked");
+    assert_eq!(f_res["report"]["worst_node_id"], "node-x");
+    assert_eq!(f_res["report"]["floor_fleet_score_permille"], 725);
     assert_eq!(f_res["report"]["worst_latency_us"], 24_600);
     assert_eq!(f_res["report"]["total_fault_events"], 5);
     let f_raw = serde_json::to_string(&f_res).unwrap();
