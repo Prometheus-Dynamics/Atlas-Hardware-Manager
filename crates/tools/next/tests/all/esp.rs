@@ -4913,14 +4913,14 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     assert_eq!(optics_doc["targets"][0]["ae_state"], "auto");
     assert_eq!(optics_doc["targets"][0]["anti_flicker_hz"], 60);
 
-    // Also verify all 25 Gaia gate files (Gaia-schema-valid defaults, strictly zero min)
+    // Also verify all 26 Gaia gate files (Gaia-schema-valid defaults, strictly zero min)
     // and full-loop latency telemetry propagation.
     assert_eq!(doc["export"]["boards"][0]["telemetry"]["loop_p50_ms"], 11.3);
     assert_eq!(doc["export"]["boards"][0]["telemetry"]["loop_p99_ms"], 16.9);
     assert_eq!(doc["export"]["boards"][0]["telemetry"]["loop_max_ms"], 18.1);
     assert_eq!(
         doc["export"]["exported_files"].as_array().unwrap().len(),
-        25
+        26
     );
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
     let ota_txt = std::fs::read_to_string(out_dir.join("ota-rollout.json")).unwrap();
@@ -4945,6 +4945,8 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     let vision_compliance_txt =
         std::fs::read_to_string(out_dir.join("vision-compliance.json")).unwrap();
     let vision_budget_txt = std::fs::read_to_string(out_dir.join("vision-budget.json")).unwrap();
+    let camera_integrity_txt =
+        std::fs::read_to_string(out_dir.join("camera-integrity.json")).unwrap();
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
     assert!(!ota_txt.contains("\"min") && !ota_txt.contains("_min"));
     assert!(!wdt_txt.contains("\"min") && !wdt_txt.contains("_min"));
@@ -4966,6 +4968,7 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     assert!(!fleet_beacons_txt.contains("\"min") && !fleet_beacons_txt.contains("_min"));
     assert!(!vision_compliance_txt.contains("\"min") && !vision_compliance_txt.contains("_min"));
     assert!(!vision_budget_txt.contains("\"min") && !vision_budget_txt.contains("_min"));
+    assert!(!camera_integrity_txt.contains("\"min") && !camera_integrity_txt.contains("_min"));
     let clock_doc: Value = serde_json::from_str(&clock_txt).unwrap();
     assert_eq!(clock_doc["targets"][0]["lock_state"], "locked");
     assert_eq!(clock_doc["targets"][0]["residual_us"]["max_us"], 0);
@@ -5326,6 +5329,24 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
         let lmax = s["lifetime_max"].as_u64().unwrap();
         assert!(avg <= max && p50 <= p90 && p90 <= p99 && p99 <= max && max <= lmax);
     }
+
+    let ci_doc: Value = serde_json::from_str(&camera_integrity_txt).unwrap();
+    let ci0 = &ci_doc["targets"][0];
+    assert!(ci0["target"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(ci0["verdict"], "clean");
+    assert!(ci0["target_period_us"].as_u64().unwrap() > 0);
+    assert!(ci0["window_samples"].as_u64().unwrap() > 0);
+    assert_eq!(ci0["total_frames"], ci0["window"]["total_frames"]);
+    let j = &ci0["jitter_us"];
+    let j_avg = j["avg"].as_u64().unwrap();
+    let j_p50 = j["p50"].as_u64().unwrap();
+    let j_p90 = j["p90"].as_u64().unwrap();
+    let j_p99 = j["p99"].as_u64().unwrap();
+    let j_max = j["max"].as_u64().unwrap();
+    let j_lmax = j["lifetime_max"].as_u64().unwrap();
+    assert!(
+        j_avg <= j_max && j_p50 <= j_p90 && j_p90 <= j_p99 && j_p99 <= j_max && j_max <= j_lmax
+    );
 }
 
 #[tokio::test]
@@ -7981,4 +8002,163 @@ async fn esp_ui_vision_budget_inspects_measured_derived_tight_overrun_and_reject
     assert_eq!(f_doc["verdict"], "FAIL");
     assert_eq!(f_doc["report"]["worst_verdict"], "overrun");
     assert_eq!(f_doc["report"]["total_overrun_frames"], 12);
+}
+
+#[tokio::test]
+async fn esp_ui_camera_integrity_inspects_measured_derived_degraded_faulted_and_rejects_public() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let env = Env::new(None);
+
+    // 1. Public IP rejected fail-closed.
+    let mut err_out = Vec::new();
+    let rc_err = execute(
+        &[
+            "esp".into(),
+            "ui-camera-integrity".into(),
+            "--url".into(),
+            "http://8.8.8.8/".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut err_out,
+    )
+    .await;
+    assert_ne!(rc_err, 0);
+
+    let spawn_mock = |mode: &'static str| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let srv = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut conn, _)) => {
+                        let _ = conn.set_read_timeout(Some(Duration::from_millis(500)));
+                        let mut buf = [0u8; 4096];
+                        let n = conn.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let path = req
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .split_whitespace()
+                            .nth(1)
+                            .unwrap_or("/");
+                        let (status, body) = match (mode, path) {
+                            ("measured_clean", "/v1/camera/integrity") => (
+                                "200 OK",
+                                r#"{"verdict":"clean","target_period_us":20000,"window_samples":120,"windows_completed":3,"total_frames":120,"sof_skip_count":0,"frame_drop_count":0,"crc_err_count":0,"dma_underrun_count":0,"stale_frame_count":0,"drop_rate_permille":0,"crc_err_rate_permille":0,"clean_streak":360,"max_clean_streak":360,"last":{"period_us":20120,"jitter_us":120,"sof_skip":false,"frame_drop":false,"crc_err":false,"dma_underrun":false,"stale_frame":false,"clean":true},"window":{"total_frames":120,"sof_skip_count":0,"frame_drop_count":0,"crc_err_count":0,"dma_underrun_count":0,"stale_frame_count":0,"drop_rate_permille":0,"crc_err_rate_permille":0},"lifetime":{"total_frames":360,"sof_skip_count":0,"frame_drop_count":0,"crc_err_count":0,"dma_underrun_count":0,"stale_frame_count":0,"drop_rate_permille":0,"crc_err_rate_permille":0},"jitter_us":{"samples":120,"avg":110,"p50":100,"p90":180,"p99":240,"max":300,"lifetime_max":320}}"#,
+                            ),
+                            ("derived_degraded", "/v1/metrics") => (
+                                "200 OK",
+                                r#"{"camera":{"target_period_us":20000,"total_frames":120,"frame_drop_count":2,"sof_skip_count":1,"jitter_avg_us":450,"jitter_p50_us":400,"jitter_p90_us":850,"jitter_p99_us":1200,"jitter_max_us":1600}}"#,
+                            ),
+                            ("derived_degraded", "/v1/logs") => {
+                                ("200 OK", r#"{"lines":["cam sof_skip detected"]}"#)
+                            }
+                            ("measured_faulted", "/v1/camera/integrity") => (
+                                "200 OK",
+                                r#"{"verdict":"faulted","target_period_us":20000,"window_samples":120,"windows_completed":2,"total_frames":120,"sof_skip_count":4,"frame_drop_count":15,"crc_err_count":3,"dma_underrun_count":2,"stale_frame_count":1,"drop_rate_permille":125,"crc_err_rate_permille":25,"clean_streak":0,"max_clean_streak":90,"last":{"period_us":29500,"jitter_us":9500,"sof_skip":false,"frame_drop":true,"crc_err":true,"dma_underrun":false,"stale_frame":false,"clean":false},"window":{"total_frames":120,"sof_skip_count":4,"frame_drop_count":15,"crc_err_count":3,"dma_underrun_count":2,"stale_frame_count":1,"drop_rate_permille":125,"crc_err_rate_permille":25},"lifetime":{"total_frames":240,"sof_skip_count":4,"frame_drop_count":15,"crc_err_count":3,"dma_underrun_count":2,"stale_frame_count":1,"drop_rate_permille":62,"crc_err_rate_permille":12},"jitter_us":{"samples":120,"avg":3200,"p50":2800,"p90":6400,"p99":8900,"max":9500,"lifetime_max":9500}}"#,
+                            ),
+                            _ => ("404 Not Found", r#"{"error":"not found"}"#),
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = conn.write_all(resp.as_bytes());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, stop, srv)
+    };
+
+    // 2. Measured clean + derived degraded -> exit 0 (`PASS`), strictly zero min.
+    let (m_addr, m_stop, m_srv) = spawn_mock("measured_clean");
+    let (d_addr, d_stop, d_srv) = spawn_mock("derived_degraded");
+    let mut ok_out = Vec::new();
+    let rc_ok = execute(
+        &[
+            "esp".into(),
+            "ui-camera-integrity".into(),
+            "--url".into(),
+            format!("http://{m_addr}/"),
+            "--url".into(),
+            format!("http://{d_addr}/"),
+            "--markdown".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut ok_out,
+    )
+    .await;
+    m_stop.store(true, Ordering::Relaxed);
+    d_stop.store(true, Ordering::Relaxed);
+    m_srv.join().unwrap();
+    d_srv.join().unwrap();
+
+    assert_eq!(rc_ok, 0, "{}", String::from_utf8_lossy(&ok_out));
+    let ok_raw = String::from_utf8(ok_out).unwrap();
+    assert!(!ok_raw.contains("\"min") && !ok_raw.contains("_min"));
+    let ok_doc: Value = serde_json::from_str(&ok_raw).unwrap();
+    assert_eq!(ok_doc["ok"], true);
+    assert_eq!(ok_doc["action"], "ui-camera-integrity");
+    assert_eq!(ok_doc["verdict"], "PASS");
+    assert_eq!(ok_doc["report"]["measured_boards"], 1);
+    assert_eq!(ok_doc["report"]["derived_boards"], 1);
+    assert_eq!(ok_doc["report"]["worst_verdict"], "degraded");
+    assert_eq!(ok_doc["report"]["boards"][0]["source"], "measured");
+    assert_eq!(ok_doc["report"]["boards"][0]["integrity_verdict"], "clean");
+    assert_eq!(ok_doc["report"]["boards"][1]["source"], "derived");
+    assert_eq!(
+        ok_doc["report"]["boards"][1]["integrity_verdict"],
+        "degraded"
+    );
+    assert!(
+        ok_doc["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("MCU Camera Frame Integrity")
+    );
+
+    // 3. Measured faulted board -> exit 1 (`FAIL`).
+    let (f_addr, f_stop, f_srv) = spawn_mock("measured_faulted");
+    let mut f_out = Vec::new();
+    let rc_f = execute(
+        &[
+            "esp".into(),
+            "ui-camera-integrity".into(),
+            "--url".into(),
+            format!("http://{f_addr}/"),
+            "--json".into(),
+        ],
+        &env,
+        &mut f_out,
+    )
+    .await;
+    f_stop.store(true, Ordering::Relaxed);
+    f_srv.join().unwrap();
+    assert_eq!(rc_f, 1, "{}", String::from_utf8_lossy(&f_out));
+    let f_raw = String::from_utf8(f_out).unwrap();
+    assert!(!f_raw.contains("\"min") && !f_raw.contains("_min"));
+    let f_doc: Value = serde_json::from_str(&f_raw).unwrap();
+    assert_eq!(f_doc["ok"], false);
+    assert_eq!(f_doc["verdict"], "FAIL");
+    assert_eq!(f_doc["report"]["worst_verdict"], "faulted");
+    assert_eq!(f_doc["report"]["worst_drop_rate_permille"], 125);
+    assert_eq!(f_doc["report"]["worst_crc_err_rate_permille"], 25);
+    assert_eq!(f_doc["report"]["boards"][0]["frame_drop_count"], 15);
+    assert_eq!(f_doc["report"]["boards"][0]["crc_err_count"], 3);
 }
