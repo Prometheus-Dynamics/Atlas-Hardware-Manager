@@ -29,6 +29,7 @@ pub mod release_seal;
 pub mod runner;
 pub mod soak;
 pub mod tunnel;
+pub mod ui_diff;
 pub mod ui_net;
 pub mod watch;
 
@@ -124,6 +125,12 @@ pub use tunnel::{
     encode_frame_into, is_allowed_local_device_ip, probe_tunnel, probe_tunnel_over_streams,
     start_tunnel, start_tunnel_over_streams, validate_direct_device_http_url,
     validate_unix_socket_path,
+};
+pub use ui_diff::{
+    DEFAULT_MAX_FPS_DROP_PCT, DEFAULT_MAX_JITTER_REGRESSION_PCT, DEFAULT_MAX_JITTER_REGRESSION_PX,
+    DEFAULT_MAX_LATENCY_REGRESSION_PCT, UI_BENCH_DIFF_FORMAT, UI_BENCH_DIFF_VERSION,
+    UiBenchDiffConfig, UiBenchDiffReport, UiBenchDiffRow, UiIntDelta, UiMetricDelta,
+    compare_ui_doctor_paths, compare_ui_doctor_reports, render_ui_bench_diff_table,
 };
 pub use ui_net::{
     CameraCalibrationPayload, CameraSettingsPatch, CandidateTarget, CornerJitterStats,
