@@ -43,6 +43,7 @@
     type EspTopic,
     type EspUiFleetBenchResult,
     type EspUiFleetCalibrationResult,
+    type EspUiFleetCaptureSnapshotResult,
     type EspUiFleetControlResult,
     type EspUiFleetReportResult,
     type EspUiFleetSnapshotResult,
@@ -127,6 +128,9 @@
   let uiBenchIntervalMs = $state("100");
   let uiBenchMaxMs = $state("33.3");
   let uiBenchResult = $state<EspUiFleetBenchResult | null>(null);
+
+  let uiSnapOpen = $state(false);
+  let uiSnapResult = $state<EspUiFleetCaptureSnapshotResult | null>(null);
 
   const espState = $derived(topic<EspTopic>("esp"));
   const invUsbSerial = $derived(inventory().devices.filter(isUsbSerialMcu));
@@ -981,6 +985,26 @@
       feedback = {
         tone: res.ok ? "ok" : "warn",
         text: `Bench ${res.ok ? "PASS" : "FAIL"}: ${res.passed}/${res.total} board(s) within MAX latency ceiling`,
+      };
+    }
+  }
+
+  async function captureUiFleetSnapshots() {
+    const args: Record<string, unknown> = { timeout_ms: 3000 };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_fleet_capture_snapshot",
+      args,
+      "Captured live on-chip JPEG snapshot(s)",
+    )) as EspUiFleetCaptureSnapshotResult | undefined;
+    if (res) {
+      uiSnapResult = res;
+      uiSnapOpen = true;
+      feedback = {
+        tone: res.ok ? "ok" : "warn",
+        text: `Snapshot captured: ${res.succeeded}/${res.total} board(s)${res.failed > 0 ? ` (${res.failed} failed)` : ""}`,
       };
     }
   }
@@ -2136,6 +2160,27 @@
             >
               Bench (MAX / Floor FPS) {uiBenchOpen ? "▴" : "▾"}
             </button>
+            <button
+              class="btn sm"
+              disabled={busy}
+              onclick={captureUiFleetSnapshots}
+              title="Grab a synchronized on-chip JPEG frame + /v1/outputs + /v1/health snapshot"
+              data-esp-ui-snapshot-btn
+            >
+              Snapshot
+            </button>
+            {#if uiSnapResult}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiSnapOpen = !uiSnapOpen;
+                }}
+                aria-expanded={uiSnapOpen}
+                data-esp-ui-snapshot-toggle
+              >
+                Snaps ({uiSnapResult.succeeded}/{uiSnapResult.total}) {uiSnapOpen ? "▴" : "▾"}
+              </button>
+            {/if}
             {#if ctrlResult}
               <span class="chip {ctrlResult.ok ? 'ok' : 'warn'} mono" data-esp-ctrl-status>
                 {ctrlResult.succeeded}/{ctrlResult.total} applied
@@ -2147,6 +2192,69 @@
               </span>
             {/if}
           </div>
+
+          {#if uiSnapOpen && uiSnapResult}
+            <div style="display:flex;flex-direction:column;gap:6px" data-esp-ui-snapshot-strip>
+              <div style="display:flex;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Live Snapshots ({uiSnapResult.succeeded}/{uiSnapResult.total})
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiSnapOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:stretch">
+                {#each Object.entries(uiSnapResult.results) as [sKey, sEntry] (sKey)}
+                  {@const tabLabel = unifiedUiTabs.find((t) => t.key === sKey)?.label ?? sKey}
+                  <div
+                    style="display:flex;flex-direction:column;gap:4px;width:196px;padding:6px;border:1px solid var(--glass-border);border-radius:6px;background:var(--bg);font-size:11px"
+                    data-esp-ui-snapshot-card={sKey}
+                  >
+                    <div style="display:flex;gap:4px;align-items:center;justify-content:space-between">
+                      <span class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
+                        {tabLabel}
+                      </span>
+                      {#if sEntry.fault}
+                        <span class="chip err mono">FAULT: {sEntry.fault}</span>
+                      {:else if sEntry.ok}
+                        <span class="chip ok mono">OK</span>
+                      {:else}
+                        <span class="chip err mono">ERR</span>
+                      {/if}
+                    </div>
+                    {#if sEntry.ok && sEntry.jpeg_data_url}
+                      <img
+                        src={sEntry.jpeg_data_url}
+                        alt={`Live snapshot from ${tabLabel}`}
+                        style="width:100%;height:112px;object-fit:contain;border-radius:4px;background:var(--panel)"
+                      />
+                      <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center">
+                        {#if sEntry.tags_detected !== undefined}
+                          <span class="chip neu mono">{count(sEntry.tags_detected, "tag")}</span>
+                        {/if}
+                        {#if sEntry.det_max_ms !== undefined}
+                          <span class="chip neu mono">MAX {sEntry.det_max_ms.toFixed(1)}ms</span>
+                        {/if}
+                        {#if sEntry.jpeg_bytes !== undefined}
+                          <span class="faint mono">{fmtHeap(sEntry.jpeg_bytes)}</span>
+                        {/if}
+                      </div>
+                    {:else}
+                      <div class="note err" style="font-size:10px">
+                        {sEntry.error ?? "Snapshot capture failed"}
+                      </div>
+                    {/if}
+                  </div>
+                {/each}
+              </div>
+            </div>
+          {/if}
 
           {#if uiBenchOpen}
             <div style="display:flex;flex-direction:column;gap:6px" data-esp-ui-bench-panel>

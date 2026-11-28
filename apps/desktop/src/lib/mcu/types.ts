@@ -807,6 +807,35 @@ export type EspUiFleetBenchResult = {
   results: Record<string, EspDeviceBenchSummary>;
 };
 
+export type EspDeviceSnapshotEntry = {
+  url: string;
+  ok: boolean;
+  camera_id?: string;
+  jpeg_bytes?: number;
+  jpeg_sha256?: string;
+  jpeg_data_url?: string;
+  rtt_ms?: number;
+  tags_detected?: number;
+  fps?: number;
+  det_max_ms?: number;
+  fault?: string | null;
+  fault_detail?: string | null;
+  jpg_path?: string | null;
+  json_path?: string | null;
+  error?: string;
+};
+
+export type EspUiFleetCaptureSnapshotResult = {
+  ok: boolean;
+  format: string;
+  version: number;
+  total: number;
+  succeeded: number;
+  failed: number;
+  out_dir?: string | null;
+  results: Record<string, EspDeviceSnapshotEntry>;
+};
+
 export type EspTopic = {
   devices: Record<string, EspDeviceView>;
   fleet: EspFleetStatus | null;
