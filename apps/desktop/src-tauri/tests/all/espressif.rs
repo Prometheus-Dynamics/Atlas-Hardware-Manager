@@ -4506,7 +4506,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert_eq!(quad_doc["targets"][0]["frames_ok"], 3);
     assert_eq!(quad_doc["targets"][0]["pose_flip_count"], 0);
 
-    assert_eq!(res["exported_files"].as_array().unwrap().len(), 11);
+    assert_eq!(res["exported_files"].as_array().unwrap().len(), 12);
     let budget_txt = std::fs::read_to_string(out_dir.join("frame-budget.json")).unwrap();
     let optics_txt = std::fs::read_to_string(out_dir.join("optics.json")).unwrap();
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
@@ -4516,6 +4516,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     let nvram_txt = std::fs::read_to_string(out_dir.join("nvram-health.json")).unwrap();
     let alert_txt = std::fs::read_to_string(out_dir.join("alert-gate.json")).unwrap();
     let calib_txt = std::fs::read_to_string(out_dir.join("calib-session.json")).unwrap();
+    let power_txt = std::fs::read_to_string(out_dir.join("power-rails.json")).unwrap();
     assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
     assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -4525,6 +4526,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert!(!nvram_txt.contains("\"min") && !nvram_txt.contains("_min"));
     assert!(!alert_txt.contains("\"min") && !alert_txt.contains("_min"));
     assert!(!calib_txt.contains("\"min") && !calib_txt.contains("_min"));
+    assert!(!power_txt.contains("\"min") && !power_txt.contains("_min"));
     let budget_doc: serde_json::Value = serde_json::from_str(&budget_txt).unwrap();
     assert_eq!(budget_doc["targets"][0]["target_period_us"], 33_333);
     assert_eq!(budget_doc["targets"][0]["frames_total"], 100);
@@ -4633,6 +4635,23 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     );
     assert!(cs0["fx_x10"].as_u64().unwrap() > 0);
     assert!(cs0["fy_x10"].as_u64().unwrap() > 0);
+
+    assert!(
+        res["power_rails_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("power-rails.json")
+    );
+    let power_doc: serde_json::Value = serde_json::from_str(&power_txt).unwrap();
+    let pr0 = &power_doc["targets"][0];
+    assert!(pr0["poe_class_budget_mw"].as_u64().unwrap() >= 1);
+    assert_eq!(pr0["faulted_rail_mask"], 0);
+    assert_eq!(pr0["brownout_events"], 0);
+    let rails = pr0["rails"].as_array().unwrap();
+    assert!(!rails.is_empty());
+    assert!(rails[0]["nominal_mv"].as_u64().unwrap() >= 1);
+    assert!(rails[0]["lowest_mv"].as_u64().unwrap() <= rails[0]["peak_mv"].as_u64().unwrap());
+    assert_eq!(rails[0]["health"], "nominal");
 }
 
 #[tokio::test]
@@ -5302,4 +5321,136 @@ async fn esp_ui_calib_session_returns_8x6_grid_and_handles_fallback() {
     assert_eq!(fb["report"]["session_supported"], false);
     assert_eq!(fb["report"]["state"], "unsupported");
     assert_eq!(fb["report"]["solved"]["fx"], 915.0);
+}
+
+#[tokio::test]
+async fn esp_ui_power_rails_inspects_measured_and_synthesized_boards() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    // 1. Fail-closed on empty targets and public IP.
+    assert!(call(&core, "esp.ui_power_rails", json!({})).await.is_err());
+    assert!(
+        call(
+            &core,
+            "esp.ui_power_rails",
+            json!({ "urls": ["http://8.8.8.8/"] })
+        )
+        .await
+        .is_err()
+    );
+
+    let spawn_mock = |mode: &'static str| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let srv = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut conn, _)) => {
+                        let _ = conn.set_read_timeout(Some(Duration::from_millis(500)));
+                        let mut buf = [0u8; 4096];
+                        let n = conn.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let path = req
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .split_whitespace()
+                            .nth(1)
+                            .unwrap_or("/");
+                        let (status, body) = match (mode, path) {
+                            ("measured", "/v1/power") => (
+                                "200 OK",
+                                r#"{"total_power_mw":4000,"poe_class_budget_mw":15400,"faulted_rail_mask":0,"brownout_events":0,"rails":[{"name":"vdd_3v3","critical":true,"nominal_mv":3300,"lowest_mv":3260,"peak_mv":3310,"undervolt_floor_mv":3050,"overvolt_ceiling_mv":3550,"power_mw":{"avg":2400,"p50":2390,"p90":2450,"p99":2500,"max":2550},"health":"nominal"}]}"#,
+                            ),
+                            ("synthesized", "/v1/metrics") => (
+                                "200 OK",
+                                r#"{"vdd_mv":3295,"thermal_power":{"power_mw":{"avg":1900,"p50":1880,"p90":1950,"p99":2000,"max":2050}}}"#,
+                            ),
+                            ("fault", "/v1/power") => (
+                                "200 OK",
+                                r#"{"total_power_mw":5300,"poe_class_budget_mw":15400,"faulted_rail_mask":"0x1","brownout_events":2,"brownout_imminent":true,"rails":[{"name":"vdd_3v3","critical":true,"nominal_mv":3300,"lowest_mv":2810,"peak_mv":3300,"undervolt_floor_mv":3050,"overvolt_ceiling_mv":3550,"power_mw":{"avg":3100,"p50":3050,"p90":3200,"p99":3300,"max":3400},"health":"brownout"}]}"#,
+                            ),
+                            _ => ("404 Not Found", r#"{"error":"not found"}"#),
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = conn.write_all(resp.as_bytes());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, stop, srv)
+    };
+
+    // 2. Measured + synthesized targets via target_key (zero min).
+    let (m_addr, m_stop, m_srv) = spawn_mock("measured");
+    let (s_addr, s_stop, s_srv) = spawn_mock("synthesized");
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "p_meas", "url": format!("http://{m_addr}/"), "label": "Measured" }),
+    )
+    .await
+    .unwrap();
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "p_syn", "url": format!("http://{s_addr}/"), "label": "Synth" }),
+    )
+    .await
+    .unwrap();
+
+    let ok_res = call(
+        &core,
+        "esp.ui_power_rails",
+        json!({ "target_keys": ["direct:p_meas", "direct:p_syn"], "timeout_ms": 1500 }),
+    )
+    .await
+    .unwrap();
+    m_stop.store(true, Ordering::Relaxed);
+    s_stop.store(true, Ordering::Relaxed);
+    m_srv.join().unwrap();
+    s_srv.join().unwrap();
+
+    assert_eq!(ok_res["ok"], true);
+    assert_eq!(ok_res["verdict"], "OK");
+    assert_eq!(ok_res["report"]["measured_boards"], 1);
+    assert_eq!(ok_res["report"]["synthesized_boards"], 1);
+    let raw = serde_json::to_string(&ok_res).unwrap();
+    assert!(!raw.contains("\"min") && !raw.contains("_min"));
+
+    // 3. Brownout fault -> FAIL.
+    let (f_addr, f_stop, f_srv) = spawn_mock("fault");
+    let f_res = call(
+        &core,
+        "esp.ui_power_rails",
+        json!({ "urls": [format!("http://{f_addr}/")], "timeout_ms": 1500 }),
+    )
+    .await
+    .unwrap();
+    f_stop.store(true, Ordering::Relaxed);
+    f_srv.join().unwrap();
+    assert_eq!(f_res["ok"], false);
+    assert_eq!(f_res["verdict"], "FAIL");
+    assert_eq!(f_res["report"]["total_brownout_events"], 2);
 }
