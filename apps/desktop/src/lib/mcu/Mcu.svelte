@@ -1383,6 +1383,20 @@
   const fmtUsMs = (us: number | undefined) =>
     us !== undefined ? `${(us / 1000).toFixed(1)}ms` : "·";
 
+  const fmtLoopUsTriple = (m: EspDeviceMetricsSnapshot | null | undefined) => {
+    if (
+      !m?.ok ||
+      (m.loop_p50_us === undefined &&
+        m.loop_p99_us === undefined &&
+        m.loop_max_us === undefined)
+    ) {
+      return "·";
+    }
+    const f = (us: number | undefined) =>
+      us !== undefined ? (us / 1000).toFixed(1) : "·";
+    return `${f(m.loop_p50_us)}/${f(m.loop_p99_us)}/${f(m.loop_max_us)}ms`;
+  };
+
   const fleetMaxAlertValue = $derived.by(() => {
     const raw = fleetMaxAlertMs.trim();
     if (!raw) return null;
@@ -2483,17 +2497,18 @@
             <div class="tbl" style="font-size:11px" data-esp-ui-fleet-table>
               <div
                 class="tr h"
-                style="grid-template-columns:minmax(0,1.2fr) 54px 104px 60px 60px 58px 58px 58px 72px 48px 52px 52px"
+                style="grid-template-columns:minmax(0,1.2fr) 54px 104px 56px 58px 56px 56px 56px 70px 108px 46px 50px 50px"
               >
                 <div>Board UI</div>
                 <div>Link</div>
                 <div>Status / RT</div>
                 <div>FPS</div>
-                <div>AVG</div>
-                <div>P50</div>
-                <div>P90</div>
-                <div>P99</div>
-                <div>MAX</div>
+                <div>det AVG</div>
+                <div>det P50</div>
+                <div>det P90</div>
+                <div>det P99</div>
+                <div>det MAX</div>
+                <div>Loop P50/P99/MAX</div>
                 <div>Tags</div>
                 <div>CPU</div>
                 <div>Temp</div>
@@ -2505,7 +2520,7 @@
                 <div
                   class="tr link"
                   class:sel={activeUiTab?.key === tab.key}
-                  style="grid-template-columns:minmax(0,1.2fr) 54px 104px 60px 60px 58px 58px 58px 72px 48px 52px 52px;min-height:24px"
+                  style="grid-template-columns:minmax(0,1.2fr) 54px 104px 56px 58px 56px 56px 56px 70px 108px 46px 50px 50px;min-height:24px"
                   role="button"
                   tabindex="0"
                   onclick={() => {
@@ -2549,6 +2564,7 @@
                       {m?.ok ? fmtUsMs(m.det_max_us) : "·"}
                     {/if}
                   </div>
+                  <div class="mono" data-esp-ui-fleet-loop={tab.key}>{fmtLoopUsTriple(m)}</div>
                   <div class="mono">{m?.ok && m.tags_detected !== undefined ? m.tags_detected : "·"}</div>
                   <div class="mono">
                     {m?.ok && m.cpu_percent !== undefined ? `${m.cpu_percent.toFixed(0)}%` : "·"}
@@ -2854,7 +2870,7 @@
               class="btn sm"
               disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, and power-rails.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, and fleet-peers.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -3254,13 +3270,14 @@
               <div class="tbl" style="font-size:11px" data-esp-ui-soak-table>
                 <div
                   class="tr"
-                  style="grid-template-columns:minmax(0,1fr) auto auto auto auto auto auto auto;min-height:24px;align-items:center;font-weight:600"
+                  style="grid-template-columns:minmax(0,1fr) auto auto auto auto auto auto auto auto;min-height:24px;align-items:center;font-weight:600"
                 >
                   <span>Board</span>
                   <span>Verdict</span>
                   <span class="mono">Samples</span>
                   <span class="mono">FPS</span>
                   <span class="mono">det P50/P99/MAX</span>
+                  <span class="mono">loop P50/P99/MAX</span>
                   <span class="mono">Temp MAX</span>
                   <span class="mono">Mem Drop KB</span>
                   <span class="mono">Faults</span>
@@ -3269,7 +3286,7 @@
                   {@const sLabel = unifiedUiTabs.find((t) => t.key === sRow.label)?.label ?? sRow.label}
                   <div
                     class="tr"
-                    style="grid-template-columns:minmax(0,1fr) auto auto auto auto auto auto auto;min-height:26px;align-items:center"
+                    style="grid-template-columns:minmax(0,1fr) auto auto auto auto auto auto auto auto;min-height:26px;align-items:center"
                     data-esp-ui-soak-row={sRow.label}
                   >
                     <span class="mono" style="overflow:hidden;text-overflow:ellipsis">{sLabel}</span>
@@ -3279,6 +3296,13 @@
                     <span class="mono">
                       {#if sRow.det_ms}
                         {sRow.det_ms.p50.toFixed(1)}/{sRow.det_ms.p99.toFixed(1)}/{sRow.det_ms.max.toFixed(1)}ms
+                      {:else}
+                        ·
+                      {/if}
+                    </span>
+                    <span class="mono" data-esp-ui-soak-loop={sRow.label}>
+                      {#if sRow.loop_ms}
+                        {sRow.loop_ms.p50.toFixed(1)}/{sRow.loop_ms.p99.toFixed(1)}/{sRow.loop_ms.max.toFixed(1)}ms
                       {:else}
                         ·
                       {/if}
@@ -3321,7 +3345,7 @@
               <div class="tbl" style="font-size:11px" data-esp-ui-bench-diff-table>
                 <div
                   class="tr"
-                  style="grid-template-columns:minmax(0,1fr) auto auto auto auto auto auto auto auto auto;min-height:24px;align-items:center;font-weight:600"
+                  style="grid-template-columns:minmax(0,1fr) auto auto auto auto auto auto auto auto auto auto auto;min-height:24px;align-items:center;font-weight:600"
                 >
                   <span>Board</span>
                   <span>Verdict</span>
@@ -3330,6 +3354,8 @@
                   <span class="mono">det P50</span>
                   <span class="mono">det P99</span>
                   <span class="mono">det MAX</span>
+                  <span class="mono">loop P99</span>
+                  <span class="mono">loop MAX</span>
                   <span class="mono">Jitter MAX</span>
                   <span class="mono">Skew MAX%</span>
                   <span class="mono">Pose Flips</span>
@@ -3338,7 +3364,7 @@
                   {@const rowLabel = unifiedUiTabs.find((t) => t.key === row.board)?.label ?? row.board}
                   <div
                     class="tr"
-                    style="grid-template-columns:minmax(0,1fr) auto auto auto auto auto auto auto auto auto;min-height:26px;align-items:center"
+                    style="grid-template-columns:minmax(0,1fr) auto auto auto auto auto auto auto auto auto auto auto;min-height:26px;align-items:center"
                     data-esp-ui-bench-diff-row={row.board}
                   >
                     <span class="mono" style="overflow:hidden;text-overflow:ellipsis">{rowLabel}</span>
@@ -3348,6 +3374,8 @@
                     <span class="chip {benchDeltaTone(row.det_p50_ms, false)} mono">{fmtBenchDelta(row.det_p50_ms, "ms")}</span>
                     <span class="chip {benchDeltaTone(row.det_p99_ms, false)} mono">{fmtBenchDelta(row.det_p99_ms, "ms")}</span>
                     <span class="chip {benchDeltaTone(row.det_max_ms, false)} mono">{fmtBenchDelta(row.det_max_ms, "ms")}</span>
+                    <span class="chip {benchDeltaTone(row.loop_p99_ms, false)} mono">{fmtBenchDelta(row.loop_p99_ms, "ms")}</span>
+                    <span class="chip {benchDeltaTone(row.loop_max_ms, false)} mono">{fmtBenchDelta(row.loop_max_ms, "ms")}</span>
                     <span class="chip {benchDeltaTone(row.jitter_max_px, false)} mono">{fmtBenchDelta(row.jitter_max_px, "px", 2)}</span>
                     <span class="chip {benchDeltaTone(row.skew_max_pct, false)} mono">{fmtBenchDelta(row.skew_max_pct, "%")}</span>
                     <span
@@ -3389,7 +3417,7 @@
               <div class="tbl" style="font-size:11px" data-esp-ui-doctor-table>
                 <div
                   class="tr"
-                  style="grid-template-columns:minmax(0,1fr) auto auto auto auto auto auto auto auto;min-height:24px;align-items:center;font-weight:600"
+                  style="grid-template-columns:minmax(0,1fr) auto auto auto auto auto auto auto auto auto;min-height:24px;align-items:center;font-weight:600"
                 >
                   <span>Board</span>
                   <span>Verdict</span>
@@ -3397,7 +3425,8 @@
                   <span>Calib</span>
                   <span>Record</span>
                   <span class="mono">FPS</span>
-                  <span class="mono">P50/P99/MAX</span>
+                  <span class="mono">det P50/P99/MAX</span>
+                  <span class="mono">loop P50/P99/MAX</span>
                   <span class="mono">Jitter MAX</span>
                   <span class="mono">Flips</span>
                 </div>
@@ -3408,7 +3437,7 @@
                   {@const cRecord = dRep.checks.find((c) => c.name === "ui-record")}
                   <div
                     class="tr"
-                    style="grid-template-columns:minmax(0,1fr) auto auto auto auto auto auto auto auto;min-height:26px;align-items:center"
+                    style="grid-template-columns:minmax(0,1fr) auto auto auto auto auto auto auto auto auto;min-height:26px;align-items:center"
                     data-esp-ui-doctor-row={dKey}
                   >
                     <span class="mono" style="overflow:hidden;text-overflow:ellipsis">{tabLabel}</span>
@@ -3430,6 +3459,13 @@
                     <span class="mono">
                       {#if dRep.telemetry?.det_p50_ms !== undefined || dRep.telemetry?.det_p99_ms !== undefined || dRep.telemetry?.det_max_ms !== undefined}
                         {dRep.telemetry?.det_p50_ms !== undefined ? dRep.telemetry.det_p50_ms.toFixed(1) : "·"}/{dRep.telemetry?.det_p99_ms !== undefined ? dRep.telemetry.det_p99_ms.toFixed(1) : "·"}/{dRep.telemetry?.det_max_ms !== undefined ? dRep.telemetry.det_max_ms.toFixed(1) : "·"}ms
+                      {:else}
+                        ·
+                      {/if}
+                    </span>
+                    <span class="mono" data-esp-ui-doctor-loop={dKey}>
+                      {#if dRep.telemetry?.loop_p50_ms !== undefined || dRep.telemetry?.loop_p99_ms !== undefined || dRep.telemetry?.loop_max_ms !== undefined}
+                        {dRep.telemetry?.loop_p50_ms !== undefined ? dRep.telemetry.loop_p50_ms.toFixed(1) : "·"}/{dRep.telemetry?.loop_p99_ms !== undefined ? dRep.telemetry.loop_p99_ms.toFixed(1) : "·"}/{dRep.telemetry?.loop_max_ms !== undefined ? dRep.telemetry.loop_max_ms.toFixed(1) : "·"}ms
                       {:else}
                         ·
                       {/if}

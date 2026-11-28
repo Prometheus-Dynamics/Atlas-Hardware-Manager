@@ -665,6 +665,11 @@ export type EspDeviceMetricsSnapshot = {
   det_p90_us?: number;
   det_p99_us?: number;
   det_max_us?: number;
+  loop_avg_us?: number;
+  loop_p50_us?: number;
+  loop_p90_us?: number;
+  loop_p99_us?: number;
+  loop_max_us?: number;
   cpu_percent?: number;
   temp_c?: number;
   tags_detected?: number;
@@ -1112,6 +1117,11 @@ export type EspUiDoctorTelemetry = {
   det_p90_ms?: number;
   det_p99_ms?: number;
   det_max_ms?: number;
+  loop_avg_ms?: number;
+  loop_p50_ms?: number;
+  loop_p90_ms?: number;
+  loop_p99_ms?: number;
+  loop_max_ms?: number;
   temp_c?: number;
   runtime?: string;
   fault?: string;
@@ -1159,6 +1169,7 @@ export type EspUiExportGatesResult = {
   alert_gate_path: string;
   calib_session_path: string;
   power_rails_path: string;
+  fleet_peers_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -1189,6 +1200,11 @@ export type EspUiBenchDiffRow = {
   det_p90_ms?: EspUiMetricDelta;
   det_p99_ms?: EspUiMetricDelta;
   det_max_ms?: EspUiMetricDelta;
+  loop_avg_ms?: EspUiMetricDelta;
+  loop_p50_ms?: EspUiMetricDelta;
+  loop_p90_ms?: EspUiMetricDelta;
+  loop_p99_ms?: EspUiMetricDelta;
+  loop_max_ms?: EspUiMetricDelta;
   jitter_p50_px?: EspUiMetricDelta;
   jitter_max_px?: EspUiMetricDelta;
   skew_max_pct?: EspUiMetricDelta;
@@ -1236,6 +1252,7 @@ export type EspUiSoakBoardReport = {
   elapsed_ms: number;
   fps?: EspUiSoakQuantiles;
   det_ms?: EspUiSoakQuantiles;
+  loop_ms?: EspUiSoakQuantiles;
   temp_c?: EspUiSoakQuantiles;
   mem_start_kb?: number;
   mem_end_kb?: number;
