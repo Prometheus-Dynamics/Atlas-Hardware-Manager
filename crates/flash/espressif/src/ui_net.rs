@@ -4739,6 +4739,9 @@ pub const MEMORY_HEADROOM_GATE_FILE: &str = "memory-headroom.json";
 /// Filename written for Gaia `mcu-exposure-gate` input inside `--out-dir`.
 pub const EXPOSURE_GATE_FILE: &str = "exposure.json";
 
+/// Filename written for Gaia `mcu-max-latency-sla-gate` input inside `--out-dir`.
+pub const MAX_LATENCY_SLA_GATE_FILE: &str = "max-latency-sla.json";
+
 /// Physical or logical MCU link transport matching Gaia's `mcu_link_health_gate`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -5311,6 +5314,39 @@ pub struct UiGateExposureDoc {
     pub targets: Vec<UiGateExposureTarget>,
 }
 
+/// One target row in Gaia-ready `max-latency-sla.json` (`mcu-max-latency-sla-gate` v1, aligned
+/// with Daedalus `McuMaxLatencyGuard`, strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateMaxLatencySlaTarget {
+    pub label: String,
+    pub verdict: crate::ui_max_latency_sla::UiLatencySlaVerdict,
+    pub recommended_action: crate::ui_max_latency_sla::UiLatencySlaAction,
+    pub loop_max_budget_us: u64,
+    pub window_samples: u64,
+    pub windows_completed: u64,
+    pub compliance_permille: u64,
+    pub lifetime_compliance_permille: u64,
+    pub frames: u64,
+    pub breach_frames: u64,
+    pub lifetime_frames: u64,
+    pub lifetime_breach_frames: u64,
+    pub loop_window_max_us: u64,
+    pub loop_lifetime_max_us: u64,
+    pub loop_worst_excess_us: u64,
+    pub max_breach_streak: u64,
+    pub clean_streak: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worst_offender_idx: Option<u64>,
+    pub worst_offender_stage: String,
+    pub stages: Vec<crate::ui_max_latency_sla::UiLatencySlaStage>,
+}
+
+/// Deterministic Gaia-ready `max-latency-sla.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateMaxLatencySlaDoc {
+    pub targets: Vec<UiGateMaxLatencySlaTarget>,
+}
+
 /// Configuration for [`export_ui_gates`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiGatesExportConfig {
@@ -5341,6 +5377,7 @@ pub struct UiGatesExportSummary {
     pub frame_pacer_path: String,
     pub memory_headroom_path: String,
     pub exposure_path: String,
+    pub max_latency_sla_path: String,
     pub exported_files: Vec<String>,
     pub transport: LinkTransportKind,
     pub total: usize,
@@ -5363,6 +5400,7 @@ pub struct UiGatesExportSummary {
     pub frame_pacer: UiGateFramePacerDoc,
     pub memory_headroom: UiGateMemoryHeadroomDoc,
     pub exposure: UiGateExposureDoc,
+    pub max_latency_sla: UiGateMaxLatencySlaDoc,
     pub boards: Vec<UiDoctorReport>,
 }
 
@@ -6980,6 +7018,7 @@ pub fn export_ui_gates(
         frame_pacer: crate::ui_frame_pacer::UiFramePacerBoardSummary,
         memory_headroom: crate::ui_memory_headroom::UiMemoryHeadroomBoardSummary,
         exposure: crate::ui_exposure::UiExposureBoardSummary,
+        max_latency_sla: crate::ui_max_latency_sla::UiMaxLatencySlaBoardSummary,
     }
 
     let audited: Result<Vec<AuditedGateBoard>, EspError> = std::thread::scope(|s| {
@@ -7028,6 +7067,12 @@ pub fn export_ui_gates(
                         &u,
                         doctor_opts.timeout_ms,
                     )?;
+                    let max_latency_sla = crate::ui_max_latency_sla::fetch_ui_max_latency_sla(
+                        lbl.as_str(),
+                        &u,
+                        None,
+                        doctor_opts.timeout_ms,
+                    )?;
                     let mut rtts = measure_link_rtt_samples_us(&u, doctor_opts.timeout_ms, 5);
                     let hdr_us = quantize_nonneg_u64(report.smoke.browser_hdr_rtt_ms, 1000.0);
                     if hdr_us > 0 {
@@ -7045,6 +7090,7 @@ pub fn export_ui_gates(
                         frame_pacer,
                         memory_headroom,
                         exposure,
+                        max_latency_sla,
                     })
                 })
             })
@@ -7078,6 +7124,7 @@ pub fn export_ui_gates(
     let mut frame_pacer_targets = Vec::with_capacity(audited.len());
     let mut memory_headroom_targets = Vec::with_capacity(audited.len());
     let mut exposure_targets = Vec::with_capacity(audited.len());
+    let mut max_latency_sla_targets = Vec::with_capacity(audited.len());
     let mut boards = Vec::with_capacity(audited.len());
 
     for AuditedGateBoard {
@@ -7092,6 +7139,7 @@ pub fn export_ui_gates(
         frame_pacer,
         memory_headroom,
         exposure,
+        max_latency_sla,
     } in audited
     {
         let browser_hdr_rtt_us =
@@ -7256,7 +7304,7 @@ pub fn export_ui_gates(
             stack: memory_headroom.stack,
         });
         exposure_targets.push(UiGateExposureTarget {
-            label,
+            label: label.clone(),
             health: exposure.health,
             driver_fault: exposure.driver_fault,
             window_samples: exposure.window_samples,
@@ -7267,6 +7315,28 @@ pub fn export_ui_gates(
             exposure_us: exposure.exposure_us,
             gain_q8: exposure.gain_q8,
             mean_luma: exposure.mean_luma,
+        });
+        max_latency_sla_targets.push(UiGateMaxLatencySlaTarget {
+            label,
+            verdict: max_latency_sla.sla_verdict,
+            recommended_action: max_latency_sla.recommended_action,
+            loop_max_budget_us: max_latency_sla.loop_max_budget_us,
+            window_samples: max_latency_sla.window_samples,
+            windows_completed: max_latency_sla.windows_completed,
+            compliance_permille: max_latency_sla.compliance_permille,
+            lifetime_compliance_permille: max_latency_sla.lifetime_compliance_permille,
+            frames: max_latency_sla.frames,
+            breach_frames: max_latency_sla.breach_frames,
+            lifetime_frames: max_latency_sla.lifetime_frames,
+            lifetime_breach_frames: max_latency_sla.lifetime_breach_frames,
+            loop_window_max_us: max_latency_sla.loop_window_max_us,
+            loop_lifetime_max_us: max_latency_sla.loop_lifetime_max_us,
+            loop_worst_excess_us: max_latency_sla.loop_worst_excess_us,
+            max_breach_streak: max_latency_sla.max_breach_streak,
+            clean_streak: max_latency_sla.clean_streak,
+            worst_offender_idx: max_latency_sla.worst_offender_idx,
+            worst_offender_stage: max_latency_sla.worst_offender_stage,
+            stages: max_latency_sla.stages,
         });
         boards.push(report);
     }
@@ -7325,6 +7395,9 @@ pub fn export_ui_gates(
     let exposure = UiGateExposureDoc {
         targets: exposure_targets,
     };
+    let max_latency_sla = UiGateMaxLatencySlaDoc {
+        targets: max_latency_sla_targets,
+    };
 
     std::fs::create_dir_all(out_dir)
         .map_err(|err| EspError::Io(format!("creating {}: {err}", out_dir.display())))?;
@@ -7378,6 +7451,8 @@ pub fn export_ui_gates(
         .map_err(|err| EspError::Io(format!("serializing {MEMORY_HEADROOM_GATE_FILE}: {err}")))?;
     let exposure_json = serde_json::to_string_pretty(&exposure)
         .map_err(|err| EspError::Io(format!("serializing {EXPOSURE_GATE_FILE}: {err}")))?;
+    let max_latency_sla_json = serde_json::to_string_pretty(&max_latency_sla)
+        .map_err(|err| EspError::Io(format!("serializing {MAX_LATENCY_SLA_GATE_FILE}: {err}")))?;
 
     let link_path = write_safe(LINK_HEALTH_GATE_FILE, &format!("{link_json}\n"))?;
     let quad_path = write_safe(QUAD_STABILITY_GATE_FILE, &format!("{quad_json}\n"))?;
@@ -7403,6 +7478,10 @@ pub fn export_ui_gates(
         &format!("{memory_headroom_json}\n"),
     )?;
     let exposure_path = write_safe(EXPOSURE_GATE_FILE, &format!("{exposure_json}\n"))?;
+    let max_latency_sla_path = write_safe(
+        MAX_LATENCY_SLA_GATE_FILE,
+        &format!("{max_latency_sla_json}\n"),
+    )?;
 
     let total = boards.len();
     let passed = boards.iter().filter(|b| b.passed).count();
@@ -7429,6 +7508,7 @@ pub fn export_ui_gates(
         frame_pacer_path: frame_pacer_path.display().to_string(),
         memory_headroom_path: memory_headroom_path.display().to_string(),
         exposure_path: exposure_path.display().to_string(),
+        max_latency_sla_path: max_latency_sla_path.display().to_string(),
         exported_files: vec![
             LINK_HEALTH_GATE_FILE.into(),
             QUAD_STABILITY_GATE_FILE.into(),
@@ -7447,6 +7527,7 @@ pub fn export_ui_gates(
             FRAME_PACER_GATE_FILE.into(),
             MEMORY_HEADROOM_GATE_FILE.into(),
             EXPOSURE_GATE_FILE.into(),
+            MAX_LATENCY_SLA_GATE_FILE.into(),
         ],
         transport: cfg.transport,
         total,
@@ -7469,6 +7550,7 @@ pub fn export_ui_gates(
         frame_pacer,
         memory_headroom,
         exposure,
+        max_latency_sla,
         boards,
     })
 }
@@ -9421,8 +9503,8 @@ mod tests {
         assert!(q0["opp_side_skew_pct"]["max"].is_number());
         assert!(q0["opp_side_skew_pct_x100"]["max_pct_x100"].is_u64());
 
-        // Verify all 17 Gaia gate files (strictly zero min).
-        assert_eq!(summary.exported_files.len(), 17);
+        // Verify all 18 Gaia gate files (strictly zero min).
+        assert_eq!(summary.exported_files.len(), 18);
         let budget_txt = std::fs::read_to_string(out_dir.join(FRAME_BUDGET_GATE_FILE)).unwrap();
         let optics_txt = std::fs::read_to_string(out_dir.join(OPTICS_GATE_FILE)).unwrap();
         let clock_txt = std::fs::read_to_string(out_dir.join(CLOCK_SYNC_GATE_FILE)).unwrap();
@@ -9440,6 +9522,7 @@ mod tests {
         let memory_headroom_txt =
             std::fs::read_to_string(out_dir.join(MEMORY_HEADROOM_GATE_FILE)).unwrap();
         let exposure_txt = std::fs::read_to_string(out_dir.join(EXPOSURE_GATE_FILE)).unwrap();
+        let sla_txt = std::fs::read_to_string(out_dir.join(MAX_LATENCY_SLA_GATE_FILE)).unwrap();
         assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
         assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
         assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -9455,6 +9538,7 @@ mod tests {
         assert!(!frame_pacer_txt.contains("\"min") && !frame_pacer_txt.contains("_min"));
         assert!(!memory_headroom_txt.contains("\"min") && !memory_headroom_txt.contains("_min"));
         assert!(!exposure_txt.contains("\"min") && !exposure_txt.contains("_min"));
+        assert!(!sla_txt.contains("\"min") && !sla_txt.contains("_min"));
 
         let budget_doc: Value = serde_json::from_str(&budget_txt).unwrap();
         let b0 = &budget_doc["targets"][0];
@@ -9778,6 +9862,31 @@ mod tests {
             let max = d["max"].as_u64().unwrap();
             let lmax = d["lifetime_max"].as_u64().unwrap();
             assert!(p50 <= p90 && p90 <= p99 && p99 <= max && max <= lmax);
+        }
+
+        let sla_doc: Value = serde_json::from_str(&sla_txt).unwrap();
+        let s0 = &sla_doc["targets"][0];
+        assert_eq!(s0["label"], "mcu0");
+        assert_eq!(s0["verdict"], "compliant");
+        assert_eq!(s0["recommended_action"], "none");
+        assert_eq!(s0["loop_max_budget_us"], 40_000);
+        assert_eq!(s0["compliance_permille"], 1000);
+        assert_eq!(s0["lifetime_compliance_permille"], 1000);
+        assert!(s0["frames"].as_u64().unwrap() >= 1);
+        assert_eq!(s0["breach_frames"], 0);
+        assert_eq!(s0["loop_worst_excess_us"], 0);
+        assert!(
+            s0["loop_window_max_us"].as_u64().unwrap()
+                <= s0["loop_lifetime_max_us"].as_u64().unwrap()
+        );
+        let stages = s0["stages"].as_array().unwrap();
+        assert!(!stages.is_empty());
+        for st in stages {
+            assert!(
+                st["window_max_us"].as_u64().unwrap() <= st["lifetime_max_us"].as_u64().unwrap()
+            );
+            assert_eq!(st["breach_count"], 0);
+            assert_eq!(st["worst_breach_excess_us"], 0);
         }
     }
 }
