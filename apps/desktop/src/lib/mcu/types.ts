@@ -865,6 +865,34 @@ export type EspUiFleetSmokeResult = {
   results: Record<string, EspDeviceUiSmokeResult>;
 };
 
+export type EspDeviceWatchTick = {
+  url: string;
+  device?: string;
+  fps?: number;
+  det_p50_ms?: number;
+  det_max_ms?: number;
+  tags_detected?: number;
+  tag_ids?: number[];
+  temp_c?: number;
+  fault?: string | null;
+  fault_detail?: string | null;
+  max_breached: boolean;
+  ok: boolean;
+  error?: string;
+};
+
+export type EspUiFleetWatchTickResult = {
+  ok: boolean;
+  format: string;
+  version: number;
+  total: number;
+  ok_count: number;
+  fault_count: number;
+  max_breach_count: number;
+  max_frame_ms?: number | null;
+  ticks: Record<string, EspDeviceWatchTick>;
+};
+
 export type EspTopic = {
   devices: Record<string, EspDeviceView>;
   fleet: EspFleetStatus | null;

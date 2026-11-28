@@ -135,6 +135,7 @@
 
   let uiSmokeOpen = $state(false);
   let uiSmokeResult = $state<EspUiFleetSmokeResult | null>(null);
+  let fleetMaxAlertMs = $state("33.3");
 
   const espState = $derived(topic<EspTopic>("esp"));
   const invUsbSerial = $derived(inventory().devices.filter(isUsbSerialMcu));
@@ -1035,6 +1036,23 @@
 
   const fmtUsMs = (us: number | undefined) =>
     us !== undefined ? `${(us / 1000).toFixed(1)}ms` : "·";
+
+  const fleetMaxAlertValue = $derived.by(() => {
+    const raw = fleetMaxAlertMs.trim();
+    if (!raw) return null;
+    const v = Number.parseFloat(raw);
+    return Number.isFinite(v) && v > 0 ? v : null;
+  });
+
+  const isMaxBreached = (m: EspDeviceMetricsSnapshot | null | undefined): boolean =>
+    fleetMaxAlertValue !== null &&
+    Boolean(m?.ok) &&
+    m?.det_max_us !== undefined &&
+    m.det_max_us / 1000 > fleetMaxAlertValue;
+
+  const maxBreachedCount = $derived(
+    unifiedUiTabs.filter((tab) => isMaxBreached(uiMetrics[tab.key])).length,
+  );
 
   const metricsFaultLabel = (
     m: { fault?: string | null; health_status?: string | null } | null | undefined,
@@ -1972,6 +1990,7 @@
               {@const tm = uiMetrics[tab.key]}
               {@const summary = formatTabMetrics(tm)}
               {@const tabFault = metricsFaultLabel(tm)}
+              {@const tabMaxBreach = isMaxBreached(tm)}
               <button
                 class="btn sm {activeUiTab?.key === tab.key ? 'pri' : ''}"
                 onclick={() => {
@@ -1994,15 +2013,41 @@
                     {summary}
                   </span>
                 {/if}
+                {#if tabMaxBreach && tm?.det_max_us !== undefined}
+                  <span
+                    class="chip warn mono"
+                    style="margin-left:6px"
+                    title={`MAX latency ${fmtUsMs(tm.det_max_us)} exceeded ${fleetMaxAlertValue?.toFixed(1)}ms ceiling`}
+                    data-esp-ui-tab-max-alert={tab.key}
+                  >
+                    MAX! {fmtUsMs(tm.det_max_us)}
+                  </span>
+                {/if}
               </button>
             {/each}
+            <span class="grow"></span>
+            <span class="kicker">MAX ceiling (ms)</span>
+            <input
+              class="inp"
+              style="width:72px"
+              type="text"
+              bind:value={fleetMaxAlertMs}
+              placeholder="33.3"
+              title="Live worst-case MAX latency alert threshold in milliseconds (blank disables)"
+              data-esp-fleet-max-ceiling
+            />
+            {#if maxBreachedCount > 0}
+              <span class="chip warn mono" data-esp-fleet-max-breach-count>
+                MAX! {maxBreachedCount}/{unifiedUiTabs.length}
+              </span>
+            {/if}
           </div>
 
           {#if Object.keys(uiMetrics).length > 0}
             <div class="tbl" style="font-size:11px" data-esp-ui-fleet-table>
               <div
                 class="tr h"
-                style="grid-template-columns:minmax(0,1.2fr) 54px 104px 60px 60px 58px 58px 58px 58px 48px 52px 52px"
+                style="grid-template-columns:minmax(0,1.2fr) 54px 104px 60px 60px 58px 58px 58px 72px 48px 52px 52px"
               >
                 <div>Board UI</div>
                 <div>Link</div>
@@ -2020,10 +2065,11 @@
               {#each unifiedUiTabs as tab (tab.key)}
                 {@const m = uiMetrics[tab.key]}
                 {@const rowFault = metricsFaultLabel(m)}
+                {@const rowMaxBreach = isMaxBreached(m)}
                 <div
                   class="tr link"
                   class:sel={activeUiTab?.key === tab.key}
-                  style="grid-template-columns:minmax(0,1.2fr) 54px 104px 60px 60px 58px 58px 58px 58px 48px 52px 52px;min-height:24px"
+                  style="grid-template-columns:minmax(0,1.2fr) 54px 104px 60px 60px 58px 58px 58px 72px 48px 52px 52px;min-height:24px"
                   role="button"
                   tabindex="0"
                   onclick={() => {
@@ -2054,7 +2100,19 @@
                   <div class="mono">{m?.ok ? fmtUsMs(m.det_p50_us) : "·"}</div>
                   <div class="mono">{m?.ok ? fmtUsMs(m.det_p90_us) : "·"}</div>
                   <div class="mono">{m?.ok ? fmtUsMs(m.det_p99_us) : "·"}</div>
-                  <div class="mono">{m?.ok ? fmtUsMs(m.det_max_us) : "·"}</div>
+                  <div class="mono">
+                    {#if rowMaxBreach && m?.det_max_us !== undefined}
+                      <span
+                        class="chip warn mono"
+                        title={`MAX ${fmtUsMs(m.det_max_us)} > ${fleetMaxAlertValue?.toFixed(1)}ms`}
+                        data-esp-ui-fleet-max-alert={tab.key}
+                      >
+                        MAX! {fmtUsMs(m.det_max_us)}
+                      </span>
+                    {:else}
+                      {m?.ok ? fmtUsMs(m.det_max_us) : "·"}
+                    {/if}
+                  </div>
                   <div class="mono">{m?.ok && m.tags_detected !== undefined ? m.tags_detected : "·"}</div>
                   <div class="mono">
                     {m?.ok && m.cpu_percent !== undefined ? `${m.cpu_percent.toFixed(0)}%` : "·"}
