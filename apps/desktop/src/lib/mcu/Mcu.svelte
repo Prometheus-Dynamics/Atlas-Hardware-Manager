@@ -95,6 +95,9 @@
     type EspUiCameraIntegrityResult,
     type EspUiCameraIntegritySource,
     type EspUiCameraIntegrityVerdict,
+    type EspUiRelayLinkResult,
+    type EspUiRelayLinkSource,
+    type EspUiRelayLinkVerdict,
     type EspUiStageProfilerResult,
     type EspUiStageProfilerSource,
     type EspUiSoakResult,
@@ -233,6 +236,8 @@
   let uiVisionBudgetResult = $state<EspUiVisionBudgetResult | null>(null);
   let uiCameraIntegrityOpen = $state(false);
   let uiCameraIntegrityResult = $state<EspUiCameraIntegrityResult | null>(null);
+  let uiRelayLinkOpen = $state(false);
+  let uiRelayLinkResult = $state<EspUiRelayLinkResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -2041,6 +2046,47 @@
       feedback = {
         tone: res.ok ? (r.worst_verdict === "clean" ? "ok" : "warn") : "err",
         text: `Camera Integrity ${cameraIntegrityVerdictLabel(r.worst_verdict)} (${r.verdict}): drop ${dropPct}% · CRC ${crcPct}% · SOF ${r.worst_sof_skip_count} / DMA ${r.worst_dma_underrun_count} / Stale ${r.worst_stale_frame_count} · jitter P99/MAX ${r.worst_jitter_p99_us}/${r.worst_jitter_max_us}µs`,
+      };
+    }
+  }
+
+  function relayLinkVerdictChip(verdict: EspUiRelayLinkVerdict): string {
+    if (verdict === "healthy") return "ok";
+    if (verdict === "lossy") return "warn";
+    return "err";
+  }
+
+  function relayLinkVerdictLabel(verdict: EspUiRelayLinkVerdict): string {
+    if (verdict === "healthy") return "Healthy";
+    if (verdict === "lossy") return "Lossy";
+    return "Stalled";
+  }
+
+  function relayLinkSourceChip(source: EspUiRelayLinkSource): string {
+    return source === "measured" ? "info" : "neu";
+  }
+
+  async function runUiRelayLink() {
+    const args: Record<string, unknown> = {
+      timeout_ms: 2000,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_relay_link",
+      args,
+      "Inspected live MCU multi-sink relay link health",
+    )) as EspUiRelayLinkResult | undefined;
+    if (res) {
+      uiRelayLinkResult = res;
+      uiRelayLinkOpen = true;
+      const r = res.report;
+      const crcPct = (r.worst_crc_err_rate_permille / 10).toFixed(1);
+      const dropPct = (r.worst_drop_rate_permille / 10).toFixed(1);
+      feedback = {
+        tone: res.ok ? (r.worst_verdict === "healthy" ? "ok" : "warn") : "err",
+        text: `Relay Link ${relayLinkVerdictLabel(r.worst_verdict)} (${r.verdict}): ${r.total_tx_throughput_kbps} kbps · CRC ${crcPct}% · drop ${dropPct}% · sinks ${r.total_enabled_sinks} (stale ${r.total_stale_sinks}) · TX P99/MAX ${r.worst_tx_p99_us}/${r.worst_tx_max_us}µs`,
       };
     }
   }
@@ -3870,8 +3916,32 @@
             <button
               class="btn sm"
               disabled={busy}
+              onclick={runUiRelayLink}
+              title="Inspect live MCU multi-sink relay link health (throughput kbps, CRC/drop rates, per-sink stats & stale flags, TX latency AVG/P50/P90/P99/MAX, measured vs derived provenance)"
+              data-esp-ui-relay-link-btn
+            >
+              Relay Link
+            </button>
+            {#if uiRelayLinkResult}
+              {@const rlRep = uiRelayLinkResult.report}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiRelayLinkOpen = !uiRelayLinkOpen;
+                }}
+                aria-expanded={uiRelayLinkOpen}
+                data-esp-ui-relay-link-chip
+              >
+                <span class="chip {relayLinkVerdictChip(rlRep.worst_verdict)} mono">
+                  Relay {relayLinkVerdictLabel(rlRep.worst_verdict)} · {rlRep.total_tx_throughput_kbps} kbps · crc {(rlRep.worst_crc_err_rate_permille / 10).toFixed(1)}% · drop {(rlRep.worst_drop_rate_permille / 10).toFixed(1)}% · P99 {rlRep.worst_tx_p99_us}µs
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
+              disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, vision-compliance.json, vision-budget.json, and camera-integrity.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, vision-compliance.json, vision-budget.json, camera-integrity.json, and relay-link.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -3950,6 +4020,110 @@
               </span>
             {/if}
           </div>
+
+          {#if uiRelayLinkOpen && uiRelayLinkResult}
+            {@const rlRep = uiRelayLinkResult.report}
+            <div style="display:flex;flex-direction:column;gap:8px" data-esp-ui-relay-link-panel>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Relay Link ({rlRep.verdict} · {rlRep.passed_boards}/{rlRep.total_boards} PASS · {rlRep.measured_boards} measured / {rlRep.derived_boards} derived)
+                </span>
+                <span
+                  class="chip {relayLinkVerdictChip(rlRep.worst_verdict)} mono"
+                  data-esp-ui-relay-link-verdict-pill
+                >
+                  {relayLinkVerdictLabel(rlRep.worst_verdict)}
+                </span>
+                <span class="chip info mono" data-esp-ui-relay-link-throughput-pill>
+                  {rlRep.total_tx_throughput_kbps} kbps · Sinks {rlRep.total_enabled_sinks} (stale {rlRep.total_stale_sinks})
+                </span>
+                <span
+                  class="chip {rlRep.worst_crc_err_rate_permille > 0 || rlRep.worst_drop_rate_permille > 0 ? 'warn' : 'ok'} mono"
+                  data-esp-ui-relay-link-rates-pill
+                >
+                  CRC {(rlRep.worst_crc_err_rate_permille / 10).toFixed(1)}% · Drop {(rlRep.worst_drop_rate_permille / 10).toFixed(1)}%
+                </span>
+                <span class="chip neu mono" data-esp-ui-relay-link-latency-pill>
+                  TX P99/MAX/LMAX {rlRep.worst_tx_p99_us}/{rlRep.worst_tx_max_us}/{rlRep.worst_tx_lifetime_max_us}µs
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  disabled={busy}
+                  onclick={runUiRelayLink}
+                  data-esp-ui-relay-link-refresh-btn
+                >
+                  Refresh
+                </button>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiRelayLinkOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+
+              {#each rlRep.boards as b (b.board)}
+                {@const bLabel = unifiedUiTabs.find((t) => t.key === b.board)?.label ?? b.board}
+                <div
+                  style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--glass-strong);border:1px solid var(--glass-border)"
+                  data-esp-ui-relay-link-board={b.board}
+                >
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                    <span class="mono" style="font-weight:600">{bLabel}</span>
+                    <span
+                      class="chip {relayLinkSourceChip(b.source)} mono"
+                      title={`Provenance: ${b.source}`}
+                      data-esp-ui-relay-link-board-source={b.board}
+                    >
+                      {b.source}
+                    </span>
+                    <span
+                      class="chip {relayLinkVerdictChip(b.relay_verdict)} mono"
+                      data-esp-ui-relay-link-board-verdict={b.board}
+                    >
+                      {relayLinkVerdictLabel(b.relay_verdict)}
+                    </span>
+                    <span class="chip {b.passed ? 'ok' : 'err'} mono">
+                      {b.verdict}
+                    </span>
+                    <span class="chip info mono" data-esp-ui-relay-link-board-kbps={b.board}>
+                      {b.tx_throughput_kbps} kbps · {b.total_acked}/{b.total_frames} ack
+                    </span>
+                    <span
+                      class="chip {b.crc_err_rate_permille > 0 || b.drop_rate_permille > 0 ? 'warn' : 'ok'} mono"
+                      data-esp-ui-relay-link-board-rates={b.board}
+                    >
+                      CRC {b.total_crc_errors} ({(b.crc_err_rate_permille / 10).toFixed(1)}%) · Drop {b.total_drops} ({(b.drop_rate_permille / 10).toFixed(1)}%)
+                    </span>
+                    <span class="chip neu mono" data-esp-ui-relay-link-board-latency={b.board}>
+                      TX AVG/P50/P90/P99/MAX {b.latency_us.avg}/{b.latency_us.p50}/{b.latency_us.p90}/{b.latency_us.p99}/{b.latency_us.max}µs (LMAX {b.latency_us.lifetime_max}µs)
+                    </span>
+                  </div>
+
+                  {#if b.sinks.length > 0}
+                    <div
+                      style="display:flex;flex-wrap:wrap;gap:4px;font-size:11px"
+                      class="mono"
+                      data-esp-ui-relay-link-sinks={b.board}
+                    >
+                      {#each b.sinks as sink (`${sink.index}:${sink.tag}`)}
+                        <span
+                          class="chip {sink.stale ? 'err' : sink.crc_err_count > 0 || sink.drop_count > 0 ? 'warn' : 'ok'} mono"
+                          title={`Sink #${sink.index} (${sink.tag}): ${sink.frames_acked}/${sink.frames_sent} acked · CRC ${sink.crc_err_count} (${(sink.crc_err_rate_permille / 10).toFixed(1)}%) · drop ${sink.drop_count} (${(sink.drop_rate_permille / 10).toFixed(1)}%) · ${sink.bytes_sent} B · last_seen ${sink.last_seen_ms}ms`}
+                          data-esp-ui-relay-link-sink={`${b.board}:${sink.tag}`}
+                        >
+                          {sink.tag} · {sink.frames_acked}/{sink.frames_sent} · crc {sink.crc_err_count} · drop {sink.drop_count} · {sink.stale ? "stale" : "live"}
+                        </span>
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {/if}
 
           {#if uiCameraIntegrityOpen && uiCameraIntegrityResult}
             {@const ciRep = uiCameraIntegrityResult.report}

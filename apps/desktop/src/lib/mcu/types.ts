@@ -1183,6 +1183,7 @@ export type EspUiExportGatesResult = {
   vision_compliance_path: string;
   vision_budget_path: string;
   camera_integrity_path: string;
+  relay_link_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -2590,6 +2591,105 @@ export type EspUiCameraIntegrityResult = {
   ok: boolean;
   verdict: string;
   report: EspUiCameraIntegrityReport;
+  markdown: string;
+};
+
+export type EspUiRelayLinkSource = "measured" | "derived";
+
+export type EspUiRelayLinkVerdict = "healthy" | "lossy" | "stalled";
+
+export type EspUiRelayLinkLifetimeCounts = {
+  total_frames: number;
+  total_acked: number;
+  total_crc_errors: number;
+  total_drops: number;
+  total_bytes_sent: number;
+  crc_err_rate_permille: number;
+  drop_rate_permille: number;
+};
+
+export type EspUiRelayLinkLatencyDist = {
+  samples: number;
+  avg: number;
+  p50: number;
+  p90: number;
+  p99: number;
+  max: number;
+  lifetime_max: number;
+};
+
+export type EspUiRelayLinkSinkRow = {
+  index: number;
+  tag: string;
+  frames_sent: number;
+  frames_acked: number;
+  crc_err_count: number;
+  drop_count: number;
+  bytes_sent: number;
+  crc_err_rate_permille: number;
+  drop_rate_permille: number;
+  last_seen_ms: number;
+  stale: boolean;
+};
+
+export type EspUiRelayLinkBoardSummary = {
+  board: string;
+  url: string;
+  reachable: boolean;
+  source: EspUiRelayLinkSource;
+  measured: boolean;
+  passed: boolean;
+  verdict: string;
+  relay_verdict: EspUiRelayLinkVerdict;
+  window_samples: number;
+  windows_completed: number;
+  now_ms: number;
+  stale_timeout_ms: number;
+  enabled_sinks: number;
+  stale_sinks: number;
+  total_frames: number;
+  total_acked: number;
+  total_crc_errors: number;
+  total_drops: number;
+  total_bytes_sent: number;
+  crc_err_rate_permille: number;
+  drop_rate_permille: number;
+  tx_throughput_kbps: number;
+  lifetime: EspUiRelayLinkLifetimeCounts;
+  latency_us: EspUiRelayLinkLatencyDist;
+  sinks: EspUiRelayLinkSinkRow[];
+  log_anomalies_parsed: number;
+};
+
+export type EspUiRelayLinkReport = {
+  format: string;
+  version: number;
+  passed: boolean;
+  verdict: string;
+  total_boards: number;
+  passed_boards: number;
+  failed_boards: number;
+  measured_boards: number;
+  derived_boards: number;
+  worst_verdict: EspUiRelayLinkVerdict;
+  total_enabled_sinks: number;
+  total_stale_sinks: number;
+  worst_stale_sinks: number;
+  worst_crc_err_rate_permille: number;
+  worst_drop_rate_permille: number;
+  worst_tx_p99_us: number;
+  worst_tx_max_us: number;
+  worst_tx_lifetime_max_us: number;
+  total_tx_throughput_kbps: number;
+  total_window_frames: number;
+  total_lifetime_frames: number;
+  boards: EspUiRelayLinkBoardSummary[];
+};
+
+export type EspUiRelayLinkResult = {
+  ok: boolean;
+  verdict: string;
+  report: EspUiRelayLinkReport;
   markdown: string;
 };
 
