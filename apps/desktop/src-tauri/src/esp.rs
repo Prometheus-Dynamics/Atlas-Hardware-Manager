@@ -3316,6 +3316,9 @@ async fn refresh_ui_fleet_metrics(
                         uptime_s: None,
                         runtime: None,
                         is_mcu_runtime: false,
+                        health_status: None,
+                        fault: None,
+                        fault_detail: None,
                         error: Some(err.to_string()),
                     },
                 };
