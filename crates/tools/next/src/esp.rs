@@ -12,16 +12,17 @@ use atlas_espressif::{
     BenchTableFormat, CaptureConfig, CaptureOpener, DEFAULT_BAUD, DEFAULT_HTTP_DISCOVER_TIMEOUT,
     DEFAULT_PROBE_TIMEOUT, DEFAULT_TUNNEL_PORT, DefaultCaptureOpener, DiagnosticsConfig,
     DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions, FleetMatchStatus,
-    PROOF_REPORT_HTML_FILE, PortSelector, PortSource, ProofArchiveConfig, ProofBundleConfig,
-    ProofDiffConfig, ProofDiffFormat, ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo,
-    SoakGateConfig, SubprocessRunner, SysfsPortSource, SystemNetInterfaceSource, TunnelConfig,
-    TunnelTransport, UiNetDiscoverConfig, UsbFilter, WatchConfig, analyze_capture_diagnostics,
-    archive_proof_bundle, build_bench_table, build_proof_bundle, capture_serial,
-    check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
-    discover_ui_net_endpoints, evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof,
-    extract_proof_archive, fetch_device_metrics, flash_bin, fleet_capture, init_bindings_template,
-    list_proof_bundles, load_bindings_file, load_manifest, parse_flash_offset_hex,
-    plan_fleet_flash, probe_board, probe_tunnel, recover_board, render_bench_table,
+    FleetReportBoard, PROOF_REPORT_HTML_FILE, PortSelector, PortSource, ProofArchiveConfig,
+    ProofBundleConfig, ProofDiffConfig, ProofDiffFormat, ResetAfter, ResetBefore,
+    SerialImageBinding, SerialPortInfo, SoakGateConfig, SubprocessRunner, SysfsPortSource,
+    SystemNetInterfaceSource, TunnelConfig, TunnelTransport, UiNetDiscoverConfig, UsbFilter,
+    WatchConfig, analyze_capture_diagnostics, archive_proof_bundle, build_bench_table,
+    build_fleet_report, build_proof_bundle, capture_serial, check_fleet_health,
+    default_fail_patterns, diff_proof_bundles, discover_ports, discover_ui_net_endpoints,
+    evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof, extract_proof_archive,
+    fetch_device_metrics, flash_bin, fleet_capture, init_bindings_template, list_proof_bundles,
+    load_bindings_file, load_manifest, parse_flash_offset_hex, plan_fleet_flash, probe_board,
+    probe_tunnel, recover_board, render_bench_table, render_fleet_report_markdown,
     render_proof_archive_summary_md, render_proof_diff, select_port, start_tunnel,
     validate_unix_socket_path, verify_image_entry, verify_manifest, verify_proof_archive,
     verify_proof_bundle, watch_port, write_proof_bundle_report,
@@ -60,6 +61,7 @@ pub enum EspVerb {
     UiProbe,
     UiDiscover,
     UiMetrics,
+    UiReport,
     Recover,
 }
 
@@ -109,7 +111,7 @@ pub struct EspArgs {
     pub ips: Vec<String>,
     pub cidrs: Vec<String>,
     pub no_host_scan: bool,
-    pub url: Option<String>,
+    pub urls: Vec<String>,
     pub fail_on_pattern: Vec<String>,
     pub include_report: bool,
     pub include_gaia: bool,
@@ -198,6 +200,7 @@ async fn run_inner<W: Write>(
         EspVerb::UiProbe => run_ui_probe(args, ports, &filter, out),
         EspVerb::UiDiscover => run_ui_discover(args, out),
         EspVerb::UiMetrics => run_ui_metrics(args, out),
+        EspVerb::UiReport => run_ui_report(args, out),
     }
 }
 
@@ -1971,9 +1974,19 @@ fn run_ui_discover<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspErro
 }
 
 fn run_ui_metrics<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
-    let url = args.url.as_deref().ok_or_else(|| {
-        EspError::InvalidArg("esp ui-metrics requires --url <http://local-ip[:port]/>".into())
-    })?;
+    let url = match args.urls.as_slice() {
+        [only] => only.as_str(),
+        [] => {
+            return Err(EspError::InvalidArg(
+                "esp ui-metrics requires --url <http://local-ip[:port]/>".into(),
+            ));
+        }
+        _ => {
+            return Err(EspError::InvalidArg(
+                "esp ui-metrics takes one --url (use esp ui-report for multiple boards)".into(),
+            ));
+        }
+    };
     let timeout = match args.timeout_ms {
         Some(ms) => Duration::from_millis(ms.clamp(50, 5_000)),
         None => DEFAULT_HTTP_DISCOVER_TIMEOUT,
@@ -2036,6 +2049,93 @@ fn run_ui_metrics<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError
     );
     let _ = out.flush();
     Ok(0)
+}
+
+fn run_ui_report<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
+    if args.urls.is_empty() {
+        return Err(EspError::InvalidArg(
+            "esp ui-report requires at least one --url <http://local-ip[:port]/>".into(),
+        ));
+    }
+    if let Some(out_path) = &args.out_file {
+        for component in out_path.components() {
+            if matches!(component, Component::ParentDir) {
+                return Err(EspError::InvalidArg(format!(
+                    "refused --out path with '..': {}",
+                    out_path.display()
+                )));
+            }
+        }
+    }
+    let timeout = match args.timeout_ms {
+        Some(ms) => Duration::from_millis(ms.clamp(50, 5_000)),
+        None => DEFAULT_HTTP_DISCOVER_TIMEOUT,
+    };
+
+    let mut boards = Vec::with_capacity(args.urls.len());
+    for (idx, raw_url) in args.urls.iter().enumerate() {
+        let snap = fetch_device_metrics(raw_url, timeout)?;
+        let link_kind =
+            if snap.url.starts_with("http://127.0.0.1:") || snap.url.starts_with("http://[::1]:") {
+                "hmcu"
+            } else {
+                "direct_ip"
+            };
+        let label = snap
+            .url
+            .trim_start_matches("http://")
+            .trim_end_matches('/')
+            .to_owned();
+        boards.push(FleetReportBoard {
+            key: format!("board-{idx:02}:{label}"),
+            label,
+            link_kind: link_kind.into(),
+            url: Some(snap.url.clone()),
+            tunnel: None,
+            metrics: Some(snap),
+            serial_faults: None,
+            faulted: false,
+            active_fault: None,
+            active_fault_detail: None,
+        });
+    }
+
+    let report = build_fleet_report(boards);
+    let markdown = render_fleet_report_markdown(&report);
+
+    if let Some(out_path) = &args.out_file {
+        if let Some(parent) = out_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|err| {
+                EspError::Io(format!(
+                    "creating output directory {}: {err}",
+                    parent.display()
+                ))
+            })?;
+        }
+        std::fs::write(out_path, &markdown).map_err(|err| {
+            EspError::Io(format!(
+                "writing fleet report {}: {err}",
+                out_path.display()
+            ))
+        })?;
+    }
+
+    if args.json {
+        let doc = json!({
+            "ok": report.pass,
+            "action": "ui-report",
+            "out_file": args.out_file,
+            "report": report,
+            "markdown": markdown,
+        });
+        let _ = writeln!(out, "{doc}");
+    } else {
+        let _ = write!(out, "{markdown}");
+    }
+    let _ = out.flush();
+    Ok(if report.pass { 0 } else { 1 })
 }
 
 fn write_error<W: Write>(err: &EspError, as_json: bool, out: &mut W) {

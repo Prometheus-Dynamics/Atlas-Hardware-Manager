@@ -2861,3 +2861,137 @@ async fn esp_ui_metrics_fetches_loopback_metrics_omits_min_and_refuses_public() 
         "csi=250ms isp_int=0x10000006"
     );
 }
+
+#[tokio::test]
+async fn esp_ui_report_exports_healthy_and_faulted_multi_board_report_omitting_min() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let env = Env::new(None);
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1. Refuse public IP and `..` --out traversal fail-closed.
+    let mut err_out = Vec::new();
+    assert_eq!(
+        execute(
+            &[
+                "esp".into(),
+                "ui-report".into(),
+                "--url".into(),
+                "http://8.8.8.8/".into(),
+                "--json".into(),
+            ],
+            &env,
+            &mut err_out,
+        )
+        .await,
+        1
+    );
+
+    // 2. Two loopback boards: one healthy (36.0 FPS), one faulted (csi_timeout).
+    let ok_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let ok_addr = ok_listener.local_addr().unwrap();
+    let ok_server = std::thread::spawn(move || {
+        // Serve 2 rounds (one 2-board report + one 1-board healthy report) = 6 requests.
+        for _ in 0..6 {
+            let (mut conn, _) = ok_listener.accept().unwrap();
+            let mut req = [0u8; 512];
+            let n = conn.read(&mut req).unwrap_or(0);
+            let head = String::from_utf8_lossy(&req[..n]);
+            let body = if head.starts_with("GET /v1/metrics ") {
+                r#"{"cpu":0.40,"temperature_c":58.0,"vision":{"fps":36.0,"det_min_us":50,"det_avg_us":6200,"det_p50_us":6000,"det_p90_us":7000,"det_p99_us":8200,"det_max_us":9100}}"#
+            } else if head.starts_with("GET /v1/outputs ") {
+                r#"[{"pipeline":"p0","port":"detections","value":{"detections":[{"id":1},{"id":2},{"id":3}]}}]"#
+            } else {
+                r#"{"service":"helios-api","status":"ok","runtime":"no_std"}"#
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = conn.write_all(resp.as_bytes());
+        }
+    });
+
+    let fault_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let fault_addr = fault_listener.local_addr().unwrap();
+    let fault_server = std::thread::spawn(move || {
+        for _ in 0..3 {
+            let (mut conn, _) = fault_listener.accept().unwrap();
+            let mut req = [0u8; 512];
+            let n = conn.read(&mut req).unwrap_or(0);
+            let head = String::from_utf8_lossy(&req[..n]);
+            let body = if head.starts_with("GET /v1/metrics ") {
+                r#"{"cpu":0.20,"temperature_c":51.0,"vision":{"fps":0.0,"det_avg_us":0,"det_p50_us":0,"det_p90_us":0,"det_p99_us":0,"det_max_us":0}}"#
+            } else if head.starts_with("GET /v1/outputs ") {
+                r#"[{"pipeline":"p0","port":"detections","value":{"detections":[]}}]"#
+            } else {
+                r#"{"service":"helios-api","status":"degraded","runtime":"no_std","fault":"csi_timeout","fault_detail":"csi=250ms isp_int=0x10000006"}"#
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = conn.write_all(resp.as_bytes());
+        }
+    });
+
+    // Multi-board report with 1 faulted board -> exit 1 (fail-loud), writes Markdown, omits min.
+    let report_path = dir.path().join("fleet-incident.md");
+    let mut mix_out = Vec::new();
+    let rc_mix = execute(
+        &[
+            "esp".into(),
+            "ui-report".into(),
+            "--url".into(),
+            format!("http://{ok_addr}/"),
+            "--url".into(),
+            format!("http://{fault_addr}/"),
+            "--out".into(),
+            report_path.display().to_string(),
+            "--timeout-ms".into(),
+            "400".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut mix_out,
+    )
+    .await;
+    fault_server.join().unwrap();
+    assert_eq!(rc_mix, 1, "{}", String::from_utf8_lossy(&mix_out));
+    let raw_mix = String::from_utf8(mix_out).unwrap();
+    assert!(!raw_mix.contains("\"min") && !raw_mix.contains("det_min_us"));
+    let doc_mix: Value = serde_json::from_str(&raw_mix).unwrap();
+    assert_eq!(doc_mix["ok"], false);
+    assert_eq!(doc_mix["report"]["board_count"], 2);
+    assert_eq!(doc_mix["report"]["healthy_count"], 1);
+    assert_eq!(doc_mix["report"]["faulted_count"], 1);
+    let md_disk = std::fs::read_to_string(&report_path).unwrap();
+    assert!(md_disk.contains("FAULT: csi_timeout"));
+    assert!(md_disk.contains("csi=250ms isp_int=0x10000006"));
+    assert!(!md_disk.contains("| MIN |"));
+
+    // Healthy-only 1-board report -> exit 0!
+    let mut ok_out = Vec::new();
+    let rc_ok = execute(
+        &[
+            "esp".into(),
+            "ui-report".into(),
+            "--url".into(),
+            format!("http://{ok_addr}/"),
+            "--timeout-ms".into(),
+            "400".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut ok_out,
+    )
+    .await;
+    ok_server.join().unwrap();
+    assert_eq!(rc_ok, 0, "{}", String::from_utf8_lossy(&ok_out));
+    let doc_ok: Value = serde_json::from_slice(&ok_out).unwrap();
+    assert_eq!(doc_ok["ok"], true);
+    assert_eq!(doc_ok["report"]["pass"], true);
+}
