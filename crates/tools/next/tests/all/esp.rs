@@ -2243,3 +2243,246 @@ async fn esp_proof_archive_cli_is_byte_reproducible_verifies_ustar_and_refuses_t
     .await;
     assert_eq!(rc_bad, 1);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn esp_ui_proxy_serves_http_and_refuses_non_loopback_and_unallowlisted_usb() {
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, TcpStream};
+    use std::os::unix::net::UnixListener;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use atlas_espressif::{
+        FLAG_FIN, FrameDecoder, KIND_CLOSE, KIND_DATA, KIND_OPEN, KIND_PING, KIND_PONG,
+        encode_frame,
+    };
+
+    #[derive(Clone, Default)]
+    struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+    impl Write for SharedBuf {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let sock_path = dir.path().join("hmcu-sim.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+
+    // 1. Refuse non-loopback bind, traversal in --unix, and disallowed serial port (1a86:55d2).
+    let mut env_refuse = Env::new(None);
+    env_refuse.esp_ports = Some(Arc::new(FakePorts(vec![SerialPortInfo {
+        path: PathBuf::from("/dev/ttyACM0"),
+        vid: 0x1a86,
+        pid: 0x55d2,
+        serial: Some("5B7C000001".into()),
+        product: Some("USB Dual_Serial".into()),
+        usb_port: Some("1-3.2".into()),
+    }])));
+    let mut out_err = Vec::new();
+    assert_eq!(
+        execute(
+            &[
+                "esp".into(),
+                "ui-proxy".into(),
+                "--unix".into(),
+                sock_path.display().to_string(),
+                "--bind".into(),
+                "0.0.0.0:5810".into(),
+                "--json".into(),
+            ],
+            &env_refuse,
+            &mut out_err,
+        )
+        .await,
+        1
+    );
+    out_err.clear();
+    assert_eq!(
+        execute(
+            &[
+                "esp".into(),
+                "ui-proxy".into(),
+                "--unix".into(),
+                "../escape.sock".into(),
+                "--json".into(),
+            ],
+            &env_refuse,
+            &mut out_err,
+        )
+        .await,
+        1
+    );
+    out_err.clear();
+    assert_eq!(
+        execute(
+            &[
+                "esp".into(),
+                "ui-proxy".into(),
+                "--port".into(),
+                "/dev/ttyACM0".into(),
+                "--json".into(),
+            ],
+            &env_refuse,
+            &mut out_err,
+        )
+        .await,
+        1
+    );
+
+    // 2. Spawn simulated HMCU v1 device on the Unix socket.
+    let dev_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let dev_stop_clone = Arc::clone(&dev_stop);
+    let dev_thread = std::thread::spawn(move || {
+        let (mut conn, _) = listener.accept().unwrap();
+        let _ = conn.set_read_timeout(Some(Duration::from_millis(50)));
+        let mut dec = FrameDecoder::new();
+        let mut buf = [0u8; 2048];
+        let mut reqs: std::collections::HashMap<u16, Vec<u8>> = std::collections::HashMap::new();
+        while !dev_stop_clone.load(std::sync::atomic::Ordering::Relaxed) {
+            match conn.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    for &b in &buf[..n] {
+                        let Some(frame) = dec.push_byte(b) else {
+                            continue;
+                        };
+                        match frame.kind {
+                            KIND_PING => {
+                                let pong = encode_frame(KIND_PONG, 0, 0, &frame.payload).unwrap();
+                                let _ = conn.write_all(&pong);
+                            }
+                            KIND_OPEN => {
+                                reqs.insert(frame.stream_id, Vec::new());
+                            }
+                            KIND_DATA => {
+                                let entry = reqs.entry(frame.stream_id).or_default();
+                                entry.extend_from_slice(&frame.payload);
+                                if entry.windows(4).any(|w| w == b"\r\n\r\n") {
+                                    let body = "<html><body><h1>MCU UI OK</h1></body></html>";
+                                    let resp = format!(
+                                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                        body.len(),
+                                        body
+                                    );
+                                    let data = encode_frame(
+                                        KIND_DATA,
+                                        FLAG_FIN,
+                                        frame.stream_id,
+                                        resp.as_bytes(),
+                                    )
+                                    .unwrap();
+                                    let close =
+                                        encode_frame(KIND_CLOSE, 0, frame.stream_id, &[]).unwrap();
+                                    let _ = conn.write_all(&data);
+                                    let _ = conn.write_all(&close);
+                                    reqs.remove(&frame.stream_id);
+                                }
+                            }
+                            KIND_CLOSE => {
+                                reqs.remove(&frame.stream_id);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::WouldBlock
+                        || err.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    continue;
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    // 3. Launch `atlas-next esp ui-proxy --unix <sock> --bind 127.0.0.1:0 --json`.
+    let stop_notify = Arc::new(tokio::sync::Notify::new());
+    let mut env = Env::new(None);
+    env.stop = Some(Arc::clone(&stop_notify));
+    let shared_out = SharedBuf::default();
+    let shared_out_reader = shared_out.clone();
+    let sock_arg = sock_path.display().to_string();
+    let stop_for_client = Arc::clone(&stop_notify);
+
+    let client_task = async move {
+        // Wait for the JSON "ready" line to get the ephemeral loopback address.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let ready_doc: Value = loop {
+            let snapshot = String::from_utf8(shared_out_reader.0.lock().unwrap().clone()).unwrap();
+            if let Some(first_line) = snapshot.lines().next()
+                && !first_line.is_empty()
+            {
+                break serde_json::from_str(first_line).unwrap();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for ui-proxy ready line"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(ready_doc["ok"], true);
+        assert_eq!(ready_doc["event"], "ready");
+        let listen_addr = ready_doc["tunnel"]["listen_addr"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        // Perform a real HTTP GET through the loopback reverse-proxy.
+        let http_text = tokio::task::spawn_blocking(move || {
+            let mut tcp = TcpStream::connect(&listen_addr).unwrap();
+            tcp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            tcp.write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            tcp.shutdown(Shutdown::Write).unwrap();
+            let mut resp = Vec::new();
+            tcp.read_to_end(&mut resp).unwrap();
+            String::from_utf8(resp).unwrap()
+        })
+        .await
+        .unwrap();
+        assert!(http_text.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(http_text.contains("<h1>MCU UI OK</h1>"));
+
+        // Allow initial PING/PONG RTT to settle, then stop cleanly.
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        stop_for_client.notify_one();
+    };
+
+    let mut out_run = shared_out.clone();
+    let cli_args = [
+        "esp".into(),
+        "ui-proxy".into(),
+        "--unix".into(),
+        sock_arg,
+        "--bind".into(),
+        "127.0.0.1:0".into(),
+        "--json".into(),
+    ];
+    let (rc, ()) = tokio::join!(execute(&cli_args, &env, &mut out_run), client_task);
+    assert_eq!(rc, 0);
+
+    let full_out = String::from_utf8(shared_out.0.lock().unwrap().clone()).unwrap();
+    let lines: Vec<&str> = full_out.lines().collect();
+    assert_eq!(
+        lines.len(),
+        2,
+        "expected ready + stopped JSON lines: {full_out}"
+    );
+    let stopped_doc: Value = serde_json::from_str(lines[1]).unwrap();
+    assert_eq!(stopped_doc["ok"], true);
+    assert_eq!(stopped_doc["event"], "stopped");
+    assert!(stopped_doc["tunnel"]["frames_ok"].as_u64().unwrap() >= 2);
+    assert!(stopped_doc["tunnel"]["total_streams"].as_u64().unwrap() >= 1);
+    assert!(stopped_doc["tunnel"]["pongs_received"].as_u64().unwrap() >= 1);
+    assert!(stopped_doc["tunnel"]["rtt_ms"].is_number());
+
+    dev_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = dev_thread.join();
+}

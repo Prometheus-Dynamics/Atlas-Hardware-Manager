@@ -514,10 +514,11 @@ fn parse_esp(args: &[String]) -> Parsed {
         Some("proof-extract") => EspVerb::ProofExtract,
         Some("proof-summary-md") => EspVerb::ProofSummaryMd,
         Some("diagnostics") => EspVerb::Diagnostics,
+        Some("ui-proxy") => EspVerb::UiProxy,
         Some("recover") => EspVerb::Recover,
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics or recover"
+                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy or recover"
             ));
         }
     };
@@ -560,6 +561,8 @@ fn parse_esp(args: &[String]) -> Parsed {
         max_die_c: None,
         max_heap_drop_bytes: None,
         max_p99_ms: None,
+        unix_socket: None,
+        bind_addr: None,
         fail_on_pattern: Vec::new(),
         include_report: false,
         include_gaia: false,
@@ -630,17 +633,26 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--bind" => {
-                if !matches!(
+                if verb == EspVerb::UiProxy {
+                    match rest.next() {
+                        Some(v) if !v.trim().is_empty() => parsed.bind_addr = Some(v.clone()),
+                        _ => {
+                            return Parsed::Usage("--bind needs 127.0.0.1:<port> or <port>".into());
+                        }
+                    }
+                } else if matches!(
                     verb,
                     EspVerb::Verify | EspVerb::FleetFlash | EspVerb::FleetHealth
                 ) {
+                    match rest.next() {
+                        Some(spec) => parsed.bind.push(spec.clone()),
+                        None => return Parsed::Usage("--bind needs <serial>=<image>".into()),
+                    }
+                } else {
                     return Parsed::Usage(
-                        "--bind is only for esp verify, fleet-flash and fleet-health".into(),
+                        "--bind is only for esp verify, fleet-flash, fleet-health and ui-proxy"
+                            .into(),
                     );
-                }
-                match rest.next() {
-                    Some(spec) => parsed.bind.push(spec.clone()),
-                    None => return Parsed::Usage("--bind needs <serial>=<image>".into()),
                 }
             }
             "--require-sha256sums" => {
@@ -1182,6 +1194,15 @@ fn parse_esp(args: &[String]) -> Parsed {
                     _ => {
                         return Parsed::Usage("--min-fps needs a non-negative number".into());
                     }
+                }
+            }
+            "--unix" => {
+                if verb != EspVerb::UiProxy {
+                    return Parsed::Usage("--unix is only for esp ui-proxy".into());
+                }
+                match rest.next() {
+                    Some(v) if !v.trim().is_empty() => parsed.unix_socket = Some(v.clone()),
+                    _ => return Parsed::Usage("--unix needs a socket path".into()),
                 }
             }
             "--fail-on-pattern" => {

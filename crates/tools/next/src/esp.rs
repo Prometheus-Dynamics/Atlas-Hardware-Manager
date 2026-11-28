@@ -2,26 +2,27 @@
 //! binary), watch serial logs, and recover Espressif USB-serial boards.
 
 use std::io::Write;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use atlas_espressif::{
-    BenchTableFormat, CaptureConfig, CaptureOpener, DEFAULT_BAUD, DefaultCaptureOpener,
-    DiagnosticsConfig, DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions,
-    FleetMatchStatus, PROOF_REPORT_HTML_FILE, PortSelector, PortSource, ProofArchiveConfig,
-    ProofBundleConfig, ProofDiffConfig, ProofDiffFormat, ResetAfter, ResetBefore,
-    SerialImageBinding, SerialPortInfo, SoakGateConfig, SubprocessRunner, SysfsPortSource,
-    UsbFilter, WatchConfig, analyze_capture_diagnostics, archive_proof_bundle, build_bench_table,
-    build_proof_bundle, capture_serial, check_fleet_health, default_fail_patterns,
-    diff_proof_bundles, discover_ports, evaluate_soak_gate, execute_fleet_flash,
-    export_gaia_hardware_proof, extract_proof_archive, flash_bin, fleet_capture,
-    init_bindings_template, list_proof_bundles, load_bindings_file, load_manifest,
-    parse_flash_offset_hex, plan_fleet_flash, probe_board, recover_board, render_bench_table,
-    render_proof_archive_summary_md, render_proof_diff, select_port, verify_image_entry,
-    verify_manifest, verify_proof_archive, verify_proof_bundle, watch_port,
-    write_proof_bundle_report,
+    BenchTableFormat, CaptureConfig, CaptureOpener, DEFAULT_BAUD, DEFAULT_TUNNEL_PORT,
+    DefaultCaptureOpener, DiagnosticsConfig, DiagnosticsSeverity, EspError, EspflashRunner,
+    FlashOptions, FleetMatchStatus, PROOF_REPORT_HTML_FILE, PortSelector, PortSource,
+    ProofArchiveConfig, ProofBundleConfig, ProofDiffConfig, ProofDiffFormat, ResetAfter,
+    ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig, SubprocessRunner,
+    SysfsPortSource, TunnelConfig, TunnelTransport, UsbFilter, WatchConfig,
+    analyze_capture_diagnostics, archive_proof_bundle, build_bench_table, build_proof_bundle,
+    capture_serial, check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
+    evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof, extract_proof_archive,
+    flash_bin, fleet_capture, init_bindings_template, list_proof_bundles, load_bindings_file,
+    load_manifest, parse_flash_offset_hex, plan_fleet_flash, probe_board, recover_board,
+    render_bench_table, render_proof_archive_summary_md, render_proof_diff, select_port,
+    start_tunnel, validate_unix_socket_path, verify_image_entry, verify_manifest,
+    verify_proof_archive, verify_proof_bundle, watch_port, write_proof_bundle_report,
 };
 use serde_json::json;
 
@@ -53,6 +54,7 @@ pub enum EspVerb {
     ProofExtract,
     ProofSummaryMd,
     Diagnostics,
+    UiProxy,
     Recover,
 }
 
@@ -96,6 +98,8 @@ pub struct EspArgs {
     pub max_die_c: Option<String>,
     pub max_heap_drop_bytes: Option<u64>,
     pub max_p99_ms: Option<String>,
+    pub unix_socket: Option<String>,
+    pub bind_addr: Option<String>,
     pub fail_on_pattern: Vec<String>,
     pub include_report: bool,
     pub include_gaia: bool,
@@ -180,6 +184,7 @@ async fn run_inner<W: Write>(
         EspVerb::ProofExtract => run_proof_extract(args, out),
         EspVerb::ProofSummaryMd => run_proof_summary_md(args, out),
         EspVerb::Diagnostics => run_diagnostics(args, out),
+        EspVerb::UiProxy => run_ui_proxy(args, ports, &filter, env, out).await,
     }
 }
 
@@ -1699,6 +1704,150 @@ fn run_diagnostics<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspErro
         }
     }
     Ok(if ok { 0 } else { 1 })
+}
+
+fn parse_bind_addr(raw: Option<&str>) -> Result<SocketAddr, EspError> {
+    let Some(text) = raw else {
+        return Ok(SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            DEFAULT_TUNNEL_PORT,
+        ));
+    };
+    let trimmed = text.trim();
+    if let Ok(port) = trimmed.parse::<u16>() {
+        return Ok(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port));
+    }
+    let addr: SocketAddr = trimmed.parse().map_err(|_| {
+        EspError::InvalidArg(format!(
+            "invalid --bind address {trimmed:?} (expected 127.0.0.1:<port> or <port>)"
+        ))
+    })?;
+    if !addr.ip().is_loopback() {
+        return Err(EspError::InvalidArg(format!(
+            "refused non-loopback --bind address {addr}; only loopback (127.0.0.1 / ::1) is allowed"
+        )));
+    }
+    Ok(addr)
+}
+
+async fn run_ui_proxy<W: Write>(
+    args: &EspArgs,
+    ports: &dyn PortSource,
+    filter: &UsbFilter,
+    env: &Env,
+    out: &mut W,
+) -> Result<i32, EspError> {
+    let bind_addr = parse_bind_addr(args.bind_addr.as_deref())?;
+    let (id, label, transport) = if let Some(raw_unix) = args.unix_socket.as_deref() {
+        if args.port.is_some() || !args.serials.is_empty() {
+            return Err(EspError::InvalidArg(
+                "pass either --unix or --port/--serial, not both".into(),
+            ));
+        }
+        let path = validate_unix_socket_path(raw_unix)?;
+        let label = path.display().to_string();
+        (
+            "unix".to_owned(),
+            label,
+            TunnelTransport::UnixSocket { path },
+        )
+    } else {
+        let port = select_port(ports, filter, &selector_from(args)?)?;
+        let baud = args.baud.unwrap_or(DEFAULT_BAUD);
+        let id = port
+            .serial
+            .clone()
+            .unwrap_or_else(|| port.path.display().to_string());
+        let label = format!("{} @ {} baud", port.path.display(), baud);
+        (id, label, TunnelTransport::from_serial_port(&port, baud))
+    };
+
+    let config = TunnelConfig {
+        id,
+        label,
+        bind_addr,
+        ping_interval: atlas_espressif::DEFAULT_PING_INTERVAL,
+        transport,
+    };
+
+    let mut handle = start_tunnel(config)?;
+    let ready = handle.status();
+    if args.json {
+        let doc = json!({
+            "ok": true,
+            "action": "ui-proxy",
+            "event": "ready",
+            "tunnel": ready,
+        });
+        let _ = writeln!(out, "{doc}");
+    } else {
+        let _ = writeln!(
+            out,
+            "ui-proxy listening on {} -> {} (Ctrl-C to stop)",
+            ready.url, ready.label
+        );
+    }
+    let _ = out.flush();
+
+    let mut tick = tokio::time::interval(Duration::from_millis(100));
+    tick.tick().await;
+
+    if let Some(stop_notify) = env.stop.as_ref() {
+        let notified = stop_notify.notified();
+        tokio::pin!(notified);
+        loop {
+            tokio::select! {
+                () = &mut notified => break,
+                _ = tick.tick() => {
+                    if !handle.status().running {
+                        break;
+                    }
+                }
+            }
+        }
+    } else {
+        let ctrl_c = tokio::signal::ctrl_c();
+        tokio::pin!(ctrl_c);
+        loop {
+            tokio::select! {
+                _ = &mut ctrl_c => break,
+                _ = tick.tick() => {
+                    if !handle.status().running {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let final_status = handle.status();
+    handle.stop();
+    let had_error = final_status.last_error.is_some() && !final_status.running;
+
+    if args.json {
+        let doc = json!({
+            "ok": !had_error,
+            "action": "ui-proxy",
+            "event": "stopped",
+            "tunnel": final_status,
+        });
+        let _ = writeln!(out, "{doc}");
+    } else if let Some(err) = &final_status.last_error {
+        let _ = writeln!(out, "ui-proxy stopped with transport error: {err}");
+    } else {
+        let _ = writeln!(
+            out,
+            "ui-proxy stopped (frames_ok={}, crc_errors={}, tx={}B, rx={}B, streams={})",
+            final_status.frames_ok,
+            final_status.crc_errors,
+            final_status.bytes_tx,
+            final_status.bytes_rx,
+            final_status.total_streams
+        );
+    }
+    let _ = out.flush();
+
+    Ok(if had_error { 1 } else { 0 })
 }
 
 fn write_error<W: Write>(err: &EspError, as_json: bool, out: &mut W) {

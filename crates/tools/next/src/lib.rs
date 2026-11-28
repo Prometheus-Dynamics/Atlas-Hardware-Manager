@@ -121,6 +121,8 @@ pub const USAGE: &str = "usage: atlas-next slots <address> <command> [options]
   esp proof-extract --archive <bundle.tar> --out-dir <dir> [--json]
   esp proof-summary-md --archive <bundle.tar> [--out <summary.md>] [--json]
   esp diagnostics --capture-dir <dir> [--max-die-c <f>] [--max-heap-drop-bytes <n>] [--max-p99-ms <f>] [--json]
+  esp ui-proxy ([--port <tty> | --serial <mac>] [--baud <n>] [--allow-usb <vid:pid:serial>]... | --unix <socket>)
+               [--bind <127.0.0.1:port>] [--json]
   esp recover (--manifest <flash-manifest.json> [--image <name>] [--require-sha256sums] | --bin <file> --chip <chip> [--offset <hex>])
               [--port <tty> | --serial <mac>] [--baud <n>] [--before <mode>] [--after <mode>]
               [--allow-usb <vid:pid:serial>]... [--dry-run] [--json]
