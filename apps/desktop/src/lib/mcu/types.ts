@@ -1176,6 +1176,7 @@ export type EspUiExportGatesResult = {
   exposure_path: string;
   max_latency_sla_path: string;
   core_balance_path: string;
+  health_rollup_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -1952,6 +1953,89 @@ export type EspUiCoreBalanceResult = {
   ok: boolean;
   verdict: string;
   report: EspUiCoreBalanceReport;
+  markdown: string;
+};
+
+export const CANONICAL_ROLLUP_SUBSYSTEMS = [
+  "power",
+  "peers",
+  "stages",
+  "net",
+  "pacer",
+  "memory",
+  "exposure",
+  "calib",
+  "serial",
+  "vision",
+  "latency",
+  "cores",
+  "dma",
+  "boot",
+  "optics",
+  "mode",
+] as const;
+
+export type EspUiHealthRollupSource = "measured" | "derived";
+
+export type EspUiRollupVerdict = "ok" | "warn" | "degraded" | "critical";
+
+export type EspUiRollupSubsystemRow = {
+  id: number;
+  name: string;
+  verdict: EspUiRollupVerdict;
+  detail: number;
+};
+
+export type EspUiHealthRollupBoardSummary = {
+  board: string;
+  url: string;
+  reachable: boolean;
+  source: EspUiHealthRollupSource;
+  measured: boolean;
+  passed: boolean;
+  verdict: string;
+  overall: EspUiRollupVerdict;
+  health_score_permille: number;
+  active_count: number;
+  ok_count: number;
+  warn_count: number;
+  degraded_count: number;
+  critical_count: number;
+  active_subsystem_mask: number;
+  active_subsystem_mask_hex: string;
+  worst_subsystem: string;
+  worst_subsystem_tag: string;
+  subsystems: EspUiRollupSubsystemRow[];
+};
+
+export type EspUiHealthRollupReport = {
+  format: string;
+  version: number;
+  passed: boolean;
+  verdict: string;
+  total_boards: number;
+  passed_boards: number;
+  failed_boards: number;
+  measured_boards: number;
+  derived_boards: number;
+  worst_overall: EspUiRollupVerdict;
+  floor_health_score_permille: number;
+  floor_active_subsystems: number;
+  common_active_subsystem_mask: number;
+  common_active_subsystem_mask_hex: string;
+  total_ok_count: number;
+  total_warn_count: number;
+  total_degraded_count: number;
+  total_critical_count: number;
+  worst_subsystem: string;
+  worst_subsystem_tag: string;
+  boards: EspUiHealthRollupBoardSummary[];
+};
+
+export type EspUiHealthRollupResult = {
+  ok: boolean;
+  verdict: string;
+  report: EspUiHealthRollupReport;
   markdown: string;
 };
 

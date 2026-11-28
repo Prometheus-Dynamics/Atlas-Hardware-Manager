@@ -14,6 +14,7 @@
   import { clock, count } from "../ui/format";
   import { isUsbSerialMcu } from "../devices/state";
   import {
+    CANONICAL_ROLLUP_SUBSYSTEMS,
     espDeviceIdForPort,
     formatUsbId,
     type EspBenchTableReport,
@@ -72,6 +73,9 @@
     type EspUiCoreBalanceHealth,
     type EspUiCoreBalanceResult,
     type EspUiCoreBalanceSource,
+    type EspUiHealthRollupResult,
+    type EspUiHealthRollupSource,
+    type EspUiRollupVerdict,
     type EspUiStageProfilerResult,
     type EspUiStageProfilerSource,
     type EspUiSoakResult,
@@ -196,6 +200,8 @@
   let uiMaxLatencySlaResult = $state<EspUiMaxLatencySlaResult | null>(null);
   let uiCoreBalanceOpen = $state(false);
   let uiCoreBalanceResult = $state<EspUiCoreBalanceResult | null>(null);
+  let uiHealthRollupOpen = $state(false);
+  let uiHealthRollupResult = $state<EspUiHealthRollupResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -1686,6 +1692,53 @@
       feedback = {
         tone: res.ok ? (r.worst_health === "balanced" ? "ok" : "warn") : "err",
         text: `SMP Core Balance ${coreBalanceHealthLabel(r.worst_health)} (${r.verdict}): eff ${effPct}% · C0 MAX ${(r.worst_core0_max_permille / 10).toFixed(1)}% · C1 MAX ${(r.worst_core1_max_permille / 10).toFixed(1)}% · sat ${r.total_saturated_frames} · starved ${r.total_starved_peer_frames}`,
+      };
+    }
+  }
+
+  function rollupVerdictChip(verdict: EspUiRollupVerdict): string {
+    if (verdict === "ok") return "ok";
+    if (verdict === "warn") return "warn";
+    return "err";
+  }
+
+  function rollupVerdictLabel(verdict: EspUiRollupVerdict): string {
+    if (verdict === "ok") return "OK";
+    if (verdict === "warn") return "Warn";
+    if (verdict === "degraded") return "Degraded";
+    return "Critical";
+  }
+
+  function rollupScoreBarToken(verdict: EspUiRollupVerdict, scorePermille: number): string {
+    if (verdict === "critical" || verdict === "degraded" || scorePermille < 700) return "var(--err)";
+    if (verdict === "warn" || scorePermille < 950) return "var(--warn)";
+    return "var(--ok)";
+  }
+
+  function rollupSourceChip(source: EspUiHealthRollupSource): string {
+    return source === "measured" ? "info" : "neu";
+  }
+
+  async function runUiHealthRollup() {
+    const args: Record<string, unknown> = {
+      timeout_ms: 2000,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_health_rollup",
+      args,
+      "Inspected live MCU 16-subsystem health rollup",
+    )) as EspUiHealthRollupResult | undefined;
+    if (res) {
+      uiHealthRollupResult = res;
+      uiHealthRollupOpen = true;
+      const r = res.report;
+      const scorePct = (r.floor_health_score_permille / 10).toFixed(1);
+      feedback = {
+        tone: res.ok ? (r.worst_overall === "ok" ? "ok" : "warn") : "err",
+        text: `Health Rollup ${rollupVerdictLabel(r.worst_overall)} (${r.verdict}): score ${scorePct}% · active ≥${r.floor_active_subsystems}/16 (${r.common_active_subsystem_mask_hex}) · worst ${r.worst_subsystem_tag || "none"}`,
       };
     }
   }
@@ -3347,8 +3400,32 @@
             <button
               class="btn sm"
               disabled={busy}
+              onclick={runUiHealthRollup}
+              title="Inspect live MCU 16-subsystem health rollup (0xFFFF bitmask, score, ok/warn/degraded/critical counts, worst subsystem)"
+              data-esp-ui-health-rollup-btn
+            >
+              Health Rollup
+            </button>
+            {#if uiHealthRollupResult}
+              {@const hrRep = uiHealthRollupResult.report}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiHealthRollupOpen = !uiHealthRollupOpen;
+                }}
+                aria-expanded={uiHealthRollupOpen}
+                data-esp-ui-health-rollup-chip
+              >
+                <span class="chip {rollupVerdictChip(hrRep.worst_overall)} mono">
+                  Rollup {rollupVerdictLabel(hrRep.worst_overall)} · {(hrRep.floor_health_score_permille / 10).toFixed(1)}% · {hrRep.floor_active_subsystems}/16
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
+              disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, and core-balance.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, and health-rollup.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -3427,6 +3504,127 @@
               </span>
             {/if}
           </div>
+
+          {#if uiHealthRollupOpen && uiHealthRollupResult}
+            {@const hrRep = uiHealthRollupResult.report}
+            <div style="display:flex;flex-direction:column;gap:8px" data-esp-ui-health-rollup-panel>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  16-Subsystem Health Rollup ({hrRep.verdict} · {hrRep.passed_boards}/{hrRep.total_boards} PASS · {hrRep.measured_boards} measured / {hrRep.derived_boards} derived)
+                </span>
+                <span
+                  class="chip {rollupVerdictChip(hrRep.worst_overall)} mono"
+                  data-esp-ui-health-rollup-score-pill
+                >
+                  {rollupVerdictLabel(hrRep.worst_overall)} · {(hrRep.floor_health_score_permille / 10).toFixed(1)}%
+                </span>
+                <span class="chip info mono" data-esp-ui-health-rollup-mask-pill>
+                  Active ≥{hrRep.floor_active_subsystems}/16 · Common {hrRep.common_active_subsystem_mask_hex}
+                </span>
+                <span
+                  class="chip {hrRep.total_critical_count + hrRep.total_degraded_count > 0 ? 'err' : hrRep.total_warn_count > 0 ? 'warn' : 'ok'} mono"
+                  data-esp-ui-health-rollup-counts-pill
+                >
+                  OK {hrRep.total_ok_count} · Warn {hrRep.total_warn_count} · Deg {hrRep.total_degraded_count} · Crit {hrRep.total_critical_count}{#if hrRep.worst_subsystem_tag} · Worst {hrRep.worst_subsystem_tag}{/if}
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  disabled={busy}
+                  onclick={runUiHealthRollup}
+                  data-esp-ui-health-rollup-refresh-btn
+                >
+                  Refresh
+                </button>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiHealthRollupOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+
+              {#each hrRep.boards as hb (hb.board)}
+                {@const hbLabel = unifiedUiTabs.find((t) => t.key === hb.board)?.label ?? hb.board}
+                {@const scorePct = hb.health_score_permille / 10}
+                {@const subById = new Map(hb.subsystems.map((s) => [s.id, s]))}
+                <div
+                  style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--glass-strong);border:1px solid var(--glass-border)"
+                  data-esp-ui-health-rollup-board={hb.board}
+                >
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                    <span class="mono" style="font-weight:600">{hbLabel}</span>
+                    <span class="chip {rollupSourceChip(hb.source)} mono" title={`Provenance: ${hb.source}`}>
+                      {hb.source}
+                    </span>
+                    <span
+                      class="chip {rollupVerdictChip(hb.overall)} mono"
+                      data-esp-ui-health-rollup-board-overall={hb.board}
+                    >
+                      {rollupVerdictLabel(hb.overall)} · {scorePct.toFixed(1)}%
+                    </span>
+                    <span class="chip {hb.passed ? 'ok' : 'err'} mono">
+                      {hb.verdict}
+                    </span>
+                    <span class="chip info mono" data-esp-ui-health-rollup-board-mask={hb.board}>
+                      {hb.active_count}/16 ({hb.active_subsystem_mask_hex})
+                    </span>
+                    <span class="mono">
+                      OK {hb.ok_count} · Warn {hb.warn_count} · Deg {hb.degraded_count} · Crit {hb.critical_count}
+                    </span>
+                    {#if hb.worst_subsystem_tag}
+                      <span class="chip {rollupVerdictChip(hb.overall)} mono" data-esp-ui-health-rollup-board-worst={hb.board}>
+                        Worst {hb.worst_subsystem_tag}
+                      </span>
+                    {/if}
+                  </div>
+
+                  <div
+                    style="display:flex;width:100%;height:7px;border-radius:4px;overflow:hidden;background:var(--neutral-bg);border:1px solid var(--glass-border)"
+                    title={`Health score ${scorePct.toFixed(1)}% (${hb.health_score_permille}/1000)`}
+                    data-esp-ui-health-rollup-score-bar={hb.board}
+                  >
+                    <div
+                      style={`width:${clampPct(scorePct).toFixed(1)}%;height:100%;background:${rollupScoreBarToken(hb.overall, hb.health_score_permille)}`}
+                    ></div>
+                  </div>
+
+                  <div
+                    style="display:grid;grid-template-columns:repeat(auto-fill,minmax(98px,1fr));gap:4px;font-size:11px"
+                    class="mono"
+                    data-esp-ui-health-rollup-grid={hb.board}
+                  >
+                    {#each CANONICAL_ROLLUP_SUBSYSTEMS as subName, subId (subName)}
+                      {@const entry = subById.get(subId)}
+                      {#if entry}
+                        <span
+                          class="chip {rollupVerdictChip(entry.verdict)} mono"
+                          style="justify-content:space-between;width:100%"
+                          title={`#${subId} ${subName}: ${entry.verdict} (detail ${entry.detail})`}
+                          data-esp-ui-health-rollup-sub={`${hb.board}:${subName}`}
+                        >
+                          <span>{subName}</span>
+                          <span>{rollupVerdictLabel(entry.verdict)}</span>
+                        </span>
+                      {:else}
+                        <span
+                          class="chip neu mono"
+                          style="justify-content:space-between;width:100%;opacity:0.55"
+                          title={`#${subId} ${subName}: not observed on this board`}
+                          data-esp-ui-health-rollup-sub={`${hb.board}:${subName}`}
+                        >
+                          <span>{subName}</span>
+                          <span>--</span>
+                        </span>
+                      {/if}
+                    {/each}
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
 
           {#if uiCoreBalanceOpen && uiCoreBalanceResult}
             {@const cbRep = uiCoreBalanceResult.report}
