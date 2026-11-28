@@ -4649,6 +4649,9 @@ pub const THERMAL_POWER_GATE_FILE: &str = "thermal-power.json";
 /// Filename written for Gaia `mcu-nvram-health-gate` input inside `--out-dir`.
 pub const NVRAM_HEALTH_GATE_FILE: &str = "nvram-health.json";
 
+/// Filename written for Gaia `mcu-alert-gate` input inside `--out-dir`.
+pub const ALERT_GATE_FILE: &str = "alert-gate.json";
+
 /// Physical or logical MCU link transport matching Gaia's `mcu_link_health_gate`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -4997,6 +5000,37 @@ pub struct UiGateNvramHealthDoc {
     pub targets: Vec<UiGateNvramHealthTarget>,
 }
 
+/// One active alert entry in exported `alert-gate.json` (aligned with Gaia `mcu-alert-gate`
+/// and Daedalus `McuDiagnosticAlertEngine`, strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateAlertEntry {
+    pub code: String,
+    pub severity: String,
+    pub subsystem: String,
+    pub value_u32: u32,
+}
+
+/// One target entry in exported `alert-gate.json` (aligned with Gaia `mcu-alert-gate`,
+/// strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateAlertTarget {
+    pub label: String,
+    pub highest_severity: String,
+    pub alert_bitmask: u32,
+    pub fatal_count: u64,
+    pub critical_count: u64,
+    pub warning_count: u64,
+    pub healthy_for_production: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alerts: Vec<UiGateAlertEntry>,
+}
+
+/// Deterministic Gaia-ready `alert-gate.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateAlertDoc {
+    pub targets: Vec<UiGateAlertTarget>,
+}
+
 /// Configuration for [`export_ui_gates`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiGatesExportConfig {
@@ -5019,6 +5053,7 @@ pub struct UiGatesExportSummary {
     pub watchdog_path: String,
     pub thermal_power_path: String,
     pub nvram_health_path: String,
+    pub alert_gate_path: String,
     pub exported_files: Vec<String>,
     pub transport: LinkTransportKind,
     pub total: usize,
@@ -5033,6 +5068,7 @@ pub struct UiGatesExportSummary {
     pub watchdog: UiGateWatchdogDoc,
     pub thermal_power: UiGateThermalPowerDoc,
     pub nvram_health: UiGateNvramHealthDoc,
+    pub alert_gate: UiGateAlertDoc,
     pub boards: Vec<UiDoctorReport>,
 }
 
@@ -6242,6 +6278,77 @@ fn extract_nvram_health_target(label: String, raw: &RawGateEndpoints) -> UiGateN
     }
 }
 
+fn alert_code_bit(code: &str) -> u32 {
+    match code {
+        "ENDPOINT_UNREACHABLE" => 1 << 0,
+        "WDT_STARVATION" => 1 << 1,
+        "WDT_HUNG_CRITICAL" => 1 << 2,
+        "THERMAL_CRITICAL" => 1 << 3,
+        "THERMAL_HOT" => 1 << 4,
+        "THERMAL_WARM" => 1 << 5,
+        "CAMERA_FAULT" | "CAMERA_ENDPOINT_FAULT" => 1 << 6,
+        "CAMERA_DEGRADED" => 1 << 7,
+        "HEALTH_FAULT" => 1 << 8,
+        "HEALTH_DEGRADED" => 1 << 9,
+        "FRAME_BUDGET_OVERRUN" => 1 << 10,
+        "MEMORY_CRITICAL" => 1 << 11,
+        "MEMORY_LOW" => 1 << 12,
+        "NVRAM_CORRUPT" => 1 << 13,
+        "NVRAM_WDT_STARVE_HISTORY" => 1 << 14,
+        "NVRAM_THERMAL_HISTORY" => 1 << 15,
+        "NVRAM_OTA_ROLLBACK_HISTORY" => 1 << 16,
+        _ => 1 << 17,
+    }
+}
+
+fn build_alert_gate_target(
+    label: String,
+    board_alerts: &crate::ui_alerts::UiAlertsBoardSummary,
+) -> UiGateAlertTarget {
+    let mut bitmask = 0u32;
+    let mut entries = Vec::with_capacity(board_alerts.alerts.len());
+    for a in &board_alerts.alerts {
+        bitmask |= alert_code_bit(&a.code);
+        let sev = match a.severity {
+            crate::ui_alerts::UiAlertSeverity::Fatal => "fatal",
+            crate::ui_alerts::UiAlertSeverity::Critical => "critical",
+            crate::ui_alerts::UiAlertSeverity::Warning => "warning",
+            crate::ui_alerts::UiAlertSeverity::Info => "info",
+        };
+        entries.push(UiGateAlertEntry {
+            code: a.code.clone(),
+            severity: sev.to_owned(),
+            subsystem: a.subsystem.clone(),
+            value_u32: 0,
+        });
+    }
+    let fatal_count = board_alerts.fatal_count as u64;
+    let critical_count = board_alerts.critical_count as u64;
+    let warning_count = board_alerts.warning_count as u64;
+    let highest_severity = if fatal_count > 0 {
+        "fatal"
+    } else if critical_count > 0 {
+        "critical"
+    } else if warning_count > 0 {
+        "warning"
+    } else if board_alerts.info_count > 0 {
+        "info"
+    } else {
+        "none"
+    };
+    let healthy_for_production = fatal_count == 0 && critical_count == 0;
+    UiGateAlertTarget {
+        label,
+        highest_severity: highest_severity.to_owned(),
+        alert_bitmask: bitmask,
+        fatal_count,
+        critical_count,
+        warning_count,
+        healthy_for_production,
+        alerts: entries,
+    }
+}
+
 /// Runs [`run_ui_doctor`] across all target MCUs concurrently and writes deterministic,
 /// Gaia-ready `link-health.json`, `quad-stability.json`, `frame-budget.json`, `optics.json`,
 /// `clock-sync.json`, and `ota-rollout.json` into `out_dir`, strictly omitting any `min` keys.
@@ -6278,6 +6385,7 @@ pub fn export_ui_gates(
         report: UiDoctorReport,
         rtts: Vec<u64>,
         raw_ep: RawGateEndpoints,
+        alerts: crate::ui_alerts::UiAlertsBoardSummary,
     }
 
     let audited: Result<Vec<AuditedGateBoard>, EspError> = std::thread::scope(|s| {
@@ -6290,6 +6398,11 @@ pub fn export_ui_gates(
                 s.spawn(move || {
                     let report = run_ui_doctor(&u, doctor_opts)?;
                     let raw_ep = fetch_raw_gate_endpoints(&u, doctor_opts.timeout_ms);
+                    let alerts = crate::ui_alerts::fetch_ui_alerts(
+                        Some(lbl.as_str()),
+                        &u,
+                        doctor_opts.timeout_ms,
+                    )?;
                     let mut rtts = measure_link_rtt_samples_us(&u, doctor_opts.timeout_ms, 5);
                     let hdr_us = quantize_nonneg_u64(report.smoke.browser_hdr_rtt_ms, 1000.0);
                     if hdr_us > 0 {
@@ -6300,6 +6413,7 @@ pub fn export_ui_gates(
                         report,
                         rtts,
                         raw_ep,
+                        alerts,
                     })
                 })
             })
@@ -6326,6 +6440,7 @@ pub fn export_ui_gates(
     let mut watchdog_targets = Vec::with_capacity(audited.len());
     let mut thermal_targets = Vec::with_capacity(audited.len());
     let mut nvram_targets = Vec::with_capacity(audited.len());
+    let mut alert_targets = Vec::with_capacity(audited.len());
     let mut boards = Vec::with_capacity(audited.len());
 
     for AuditedGateBoard {
@@ -6333,6 +6448,7 @@ pub fn export_ui_gates(
         report,
         rtts,
         raw_ep,
+        alerts,
     } in audited
     {
         let browser_hdr_rtt_us =
@@ -6453,7 +6569,8 @@ pub fn export_ui_gates(
             &report,
             &raw_ep,
         ));
-        nvram_targets.push(extract_nvram_health_target(label, &raw_ep));
+        nvram_targets.push(extract_nvram_health_target(label.clone(), &raw_ep));
+        alert_targets.push(build_alert_gate_target(label, &alerts));
         boards.push(report);
     }
 
@@ -6483,6 +6600,9 @@ pub fn export_ui_gates(
     };
     let nvram_health = UiGateNvramHealthDoc {
         targets: nvram_targets,
+    };
+    let alert_gate = UiGateAlertDoc {
+        targets: alert_targets,
     };
 
     std::fs::create_dir_all(out_dir)
@@ -6521,6 +6641,8 @@ pub fn export_ui_gates(
         .map_err(|err| EspError::Io(format!("serializing {THERMAL_POWER_GATE_FILE}: {err}")))?;
     let nvram_json = serde_json::to_string_pretty(&nvram_health)
         .map_err(|err| EspError::Io(format!("serializing {NVRAM_HEALTH_GATE_FILE}: {err}")))?;
+    let alert_json = serde_json::to_string_pretty(&alert_gate)
+        .map_err(|err| EspError::Io(format!("serializing {ALERT_GATE_FILE}: {err}")))?;
 
     let link_path = write_safe(LINK_HEALTH_GATE_FILE, &format!("{link_json}\n"))?;
     let quad_path = write_safe(QUAD_STABILITY_GATE_FILE, &format!("{quad_json}\n"))?;
@@ -6531,6 +6653,7 @@ pub fn export_ui_gates(
     let watchdog_path = write_safe(WATCHDOG_GATE_FILE, &format!("{watchdog_json}\n"))?;
     let thermal_path = write_safe(THERMAL_POWER_GATE_FILE, &format!("{thermal_json}\n"))?;
     let nvram_path = write_safe(NVRAM_HEALTH_GATE_FILE, &format!("{nvram_json}\n"))?;
+    let alert_path = write_safe(ALERT_GATE_FILE, &format!("{alert_json}\n"))?;
 
     let total = boards.len();
     let passed = boards.iter().filter(|b| b.passed).count();
@@ -6549,6 +6672,7 @@ pub fn export_ui_gates(
         watchdog_path: watchdog_path.display().to_string(),
         thermal_power_path: thermal_path.display().to_string(),
         nvram_health_path: nvram_path.display().to_string(),
+        alert_gate_path: alert_path.display().to_string(),
         exported_files: vec![
             LINK_HEALTH_GATE_FILE.into(),
             QUAD_STABILITY_GATE_FILE.into(),
@@ -6559,6 +6683,7 @@ pub fn export_ui_gates(
             WATCHDOG_GATE_FILE.into(),
             THERMAL_POWER_GATE_FILE.into(),
             NVRAM_HEALTH_GATE_FILE.into(),
+            ALERT_GATE_FILE.into(),
         ],
         transport: cfg.transport,
         total,
@@ -6573,6 +6698,7 @@ pub fn export_ui_gates(
         watchdog,
         thermal_power,
         nvram_health,
+        alert_gate,
         boards,
     })
 }
@@ -8493,8 +8619,8 @@ mod tests {
         assert!(q0["opp_side_skew_pct"]["max"].is_number());
         assert!(q0["opp_side_skew_pct_x100"]["max_pct_x100"].is_u64());
 
-        // Verify all 9 Gaia gate files (strictly zero min).
-        assert_eq!(summary.exported_files.len(), 9);
+        // Verify all 10 Gaia gate files (strictly zero min).
+        assert_eq!(summary.exported_files.len(), 10);
         let budget_txt = std::fs::read_to_string(out_dir.join(FRAME_BUDGET_GATE_FILE)).unwrap();
         let optics_txt = std::fs::read_to_string(out_dir.join(OPTICS_GATE_FILE)).unwrap();
         let clock_txt = std::fs::read_to_string(out_dir.join(CLOCK_SYNC_GATE_FILE)).unwrap();
@@ -8502,6 +8628,7 @@ mod tests {
         let wdt_txt = std::fs::read_to_string(out_dir.join(WATCHDOG_GATE_FILE)).unwrap();
         let thermal_txt = std::fs::read_to_string(out_dir.join(THERMAL_POWER_GATE_FILE)).unwrap();
         let nvram_txt = std::fs::read_to_string(out_dir.join(NVRAM_HEALTH_GATE_FILE)).unwrap();
+        let alert_txt = std::fs::read_to_string(out_dir.join(ALERT_GATE_FILE)).unwrap();
         assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
         assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
         assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -8509,6 +8636,7 @@ mod tests {
         assert!(!wdt_txt.contains("\"min") && !wdt_txt.contains("_min"));
         assert!(!thermal_txt.contains("\"min") && !thermal_txt.contains("_min"));
         assert!(!nvram_txt.contains("\"min") && !nvram_txt.contains("_min"));
+        assert!(!alert_txt.contains("\"min") && !alert_txt.contains("_min"));
 
         let budget_doc: Value = serde_json::from_str(&budget_txt).unwrap();
         let b0 = &budget_doc["targets"][0];
@@ -8663,5 +8791,15 @@ mod tests {
         assert!(fallback_nvram.valid_records <= fallback_nvram.slot_capacity);
         assert_eq!(fallback_nvram.corrupt_discarded, 0);
         assert_eq!(fallback_nvram.boot_events, 1);
+
+        let alert_doc: Value = serde_json::from_str(&alert_txt).unwrap();
+        let a0 = &alert_doc["targets"][0];
+        assert_eq!(a0["label"], "mcu0");
+        assert_eq!(a0["highest_severity"], "none");
+        assert_eq!(a0["alert_bitmask"], 0);
+        assert_eq!(a0["fatal_count"], 0);
+        assert_eq!(a0["critical_count"], 0);
+        assert_eq!(a0["warning_count"], 0);
+        assert_eq!(a0["healthy_for_production"], true);
     }
 }
