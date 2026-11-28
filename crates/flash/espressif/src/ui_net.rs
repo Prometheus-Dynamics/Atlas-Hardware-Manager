@@ -465,6 +465,45 @@ impl DeviceSnapshotBundle {
     }
 }
 
+/// Format identifier for browser-grade live Device Web UI smoke gate reports.
+pub const DEVICE_UI_SMOKE_FORMAT: &str = "atlas.esp-ui-smoke";
+
+/// Schema version for [`DEVICE_UI_SMOKE_FORMAT`].
+pub const DEVICE_UI_SMOKE_VERSION: u32 = 1;
+
+/// Default timeout in milliseconds for each request in [`run_device_ui_smoke`].
+pub const DEFAULT_UI_SMOKE_TIMEOUT_MS: u64 = 4_000;
+
+/// Maximum bounded size for `GET /` HTML/gzip index asset during UI smoke checks.
+pub const MAX_SMOKE_INDEX_BYTES: usize = 256 * 1024;
+
+/// Result of running a browser-grade live Web UI readiness & asset smoke check against one
+/// local on-device HTTP endpoint (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeviceUiSmokeResult {
+    pub url: String,
+    pub passed: bool,
+    pub index_ok: bool,
+    pub index_bytes: usize,
+    pub index_gzip: bool,
+    pub browser_hdr_bytes: usize,
+    pub browser_hdr_rtt_ms: f64,
+    pub api_ok_count: usize,
+    pub api_total: usize,
+    pub preview_ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_jpeg_bytes: Option<usize>,
+    pub concurrent_4_ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fault: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fault_detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<String>,
+}
+
 /// Result of applying camera and/or pipeline control patches to one local on-device endpoint.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeviceControlResult {
@@ -2484,6 +2523,387 @@ pub fn write_device_snapshot_bundle(
     Ok((jpg_path, json_path))
 }
 
+fn build_browser_http_get(path: &str, host_header: &str, accept_gzip: bool) -> String {
+    let accept = if accept_gzip {
+        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8"
+    } else {
+        "application/json, text/plain;q=0.9, */*;q=0.8"
+    };
+    let encoding = if accept_gzip {
+        "gzip, deflate, br"
+    } else {
+        "identity"
+    };
+    format!(
+        "GET {path} HTTP/1.1\r\n\
+Host: {host_header}\r\n\
+User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\r\n\
+Accept: {accept}\r\n\
+Accept-Encoding: {encoding}\r\n\
+Accept-Language: en-US,en;q=0.9\r\n\
+Cache-Control: no-cache\r\n\
+Pragma: no-cache\r\n\
+Sec-Fetch-Dest: document\r\n\
+Sec-Fetch-Mode: navigate\r\n\
+Sec-Fetch-Site: none\r\n\
+Sec-Fetch-User: ?1\r\n\
+Upgrade-Insecure-Requests: 1\r\n\
+Connection: close\r\n\r\n"
+    )
+}
+
+fn http_get_raw_with_browser_headers(
+    ip: IpAddr,
+    host: &str,
+    port: u16,
+    path: &str,
+    accept_gzip: bool,
+    max_body_bytes: usize,
+    timeout: Duration,
+) -> Result<(u16, String, Vec<u8>, usize, f64), EspError> {
+    if !is_allowed_local_device_ip(ip) {
+        return Err(EspError::InvalidArg(format!("refused non-local IP {ip}")));
+    }
+    let addr = SocketAddr::new(ip, port);
+    let started = Instant::now();
+    let mut stream = TcpStream::connect_timeout(&addr, timeout)
+        .map_err(|err| EspError::Io(format!("connecting to {addr}{path}: {err}")))?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+
+    let host_header = match (ip, port) {
+        (IpAddr::V4(_), 80) => host.to_owned(),
+        (IpAddr::V4(_), p) => format!("{host}:{p}"),
+        (IpAddr::V6(_), 80) => format!("[{host}]"),
+        (IpAddr::V6(_), p) => format!("[{host}]:{p}"),
+    };
+    let wire = build_browser_http_get(path, &host_header, accept_gzip);
+    let hdr_bytes = wire.len();
+    stream
+        .write_all(wire.as_bytes())
+        .map_err(|err| EspError::Io(format!("writing browser GET {path}: {err}")))?;
+    let _ = stream.flush();
+
+    let cap = max_body_bytes.saturating_add(16 * 1024);
+    let mut raw = Vec::with_capacity(4096);
+    let mut buf = [0u8; 4096];
+    loop {
+        if raw.len() >= cap {
+            break;
+        }
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                let take = n.min(cap - raw.len());
+                raw.extend_from_slice(&buf[..take]);
+            }
+            Err(err) => {
+                return Err(EspError::Io(format!("reading browser GET {path}: {err}")));
+            }
+        }
+    }
+    let rtt_ms = (started.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+    let (code, headers, body_raw) = parse_http_response(&raw)
+        .ok_or_else(|| EspError::ParseOutput(format!("malformed HTTP response from {path}")))?;
+    let body = if is_chunked_encoding(headers) {
+        decode_chunked_body(body_raw).ok_or_else(|| {
+            EspError::ParseOutput(format!("malformed chunked HTTP body from {path}"))
+        })?
+    } else {
+        body_raw.to_vec()
+    };
+    Ok((code, headers.to_owned(), body, hdr_bytes, rtt_ms))
+}
+
+/// Runs a browser-grade live Device Web UI readiness & asset smoke check against one strictly
+/// validated local on-device HTTP endpoint:
+/// 1. `GET /` with realistic `>= 450 B` Chromium headers (catches MCU UART RX FIFO overflows
+///    and small header buffer limits; verifies gzip `1f 8b` magic or valid HTML).
+/// 2. Core `/v1/*` JSON REST APIs (`/v1/health`, `/v1/metrics`, `/v1/cameras`, `/v1/pipelines`,
+///    `/v1/outputs`) with `>= 450 B` browser headers + fail-loud `/v1/health` fault check.
+/// 3. Live `/v1/cameras/{id}/preview` JPEG `SOI` (`0xFF 0xD8`) + `EOI` (`0xFF 0xD9`) check.
+/// 4. Concurrent 4-way parallel browser-header burst (`GET /`, `/v1/health`, `/v1/cameras`,
+///    `/v1/pipelines`).
+pub fn run_device_ui_smoke(
+    base_url: &str,
+    timeout_ms: u64,
+) -> Result<DeviceUiSmokeResult, EspError> {
+    let valid = validate_direct_device_http_url(base_url)?;
+    if !(50..=30_000).contains(&timeout_ms) {
+        return Err(EspError::InvalidArg(format!(
+            "invalid smoke timeout_ms {timeout_ms} (expected 50..=30000)"
+        )));
+    }
+    let ip: IpAddr = valid
+        .host
+        .parse()
+        .map_err(|_| EspError::InvalidArg(format!("invalid host IP {:?}", valid.host)))?;
+    let timeout = Duration::from_millis(timeout_ms);
+
+    let mut failures = Vec::new();
+
+    // 1. Browser-header GET / index check (>= 450 B request headers).
+    let mut index_ok = false;
+    let mut index_bytes = 0usize;
+    let mut index_gzip = false;
+    let mut browser_hdr_bytes = 0usize;
+    let mut browser_hdr_rtt_ms = 0.0f64;
+
+    match http_get_raw_with_browser_headers(
+        ip,
+        &valid.host,
+        valid.port,
+        "/",
+        true,
+        MAX_SMOKE_INDEX_BYTES,
+        timeout,
+    ) {
+        Ok((code, headers, body, hdr_len, rtt_ms)) => {
+            browser_hdr_bytes = hdr_len;
+            browser_hdr_rtt_ms = rtt_ms;
+            index_bytes = body.len();
+            let enc = header_value_ci(&headers, "content-encoding")
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_default();
+            if !(200..=299).contains(&code) {
+                failures.push(format!("GET / returned HTTP {code}"));
+            } else if body.is_empty() {
+                failures.push("GET / returned empty body".into());
+            } else if enc.contains("gzip") {
+                index_gzip = true;
+                if body.len() >= 18 && body.starts_with(&[0x1F, 0x8B]) {
+                    index_ok = true;
+                } else {
+                    failures.push(
+                        "GET / declared Content-Encoding: gzip without valid 1f 8b gzip header"
+                            .into(),
+                    );
+                }
+            } else if enc.contains("br") {
+                if body.len() >= 8 {
+                    index_ok = true;
+                } else {
+                    failures.push("GET / declared Content-Encoding: br with truncated body".into());
+                }
+            } else {
+                let text = std::str::from_utf8(&body)
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if text.contains("<html")
+                    || text.contains("<!doctype")
+                    || text.contains("<div")
+                    || text.contains("<script")
+                {
+                    index_ok = true;
+                } else {
+                    failures.push("GET / did not return recognizable HTML document".into());
+                }
+            }
+        }
+        Err(err) => {
+            failures.push(format!("GET / (browser headers): {err}"));
+        }
+    }
+
+    // 2. Core /v1/* JSON API checks using >= 450 B browser headers.
+    const API_PATHS: [&str; 5] = [
+        "/v1/health",
+        "/v1/metrics",
+        "/v1/cameras",
+        "/v1/pipelines",
+        "/v1/outputs",
+    ];
+    let mut api_ok_count = 0usize;
+    let mut camera_id: Option<String> = None;
+    let mut fault: Option<String> = None;
+    let mut fault_detail: Option<String> = None;
+
+    for api_path in API_PATHS {
+        match http_get_raw_with_browser_headers(
+            ip,
+            &valid.host,
+            valid.port,
+            api_path,
+            false,
+            MAX_HEALTH_RESPONSE_BYTES,
+            timeout,
+        ) {
+            Ok((code, _, body, _, _)) => {
+                if !(200..=299).contains(&code) {
+                    failures.push(format!("GET {api_path} returned HTTP {code}"));
+                    continue;
+                }
+                match serde_json::from_slice::<Value>(&body) {
+                    Ok(val) => {
+                        api_ok_count += 1;
+                        if api_path == "/v1/health" {
+                            let st = val
+                                .get("status")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned);
+                            fault = val
+                                .get("fault")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned);
+                            fault_detail = val
+                                .get("fault_detail")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned);
+                            if let Some(code_str) = &fault {
+                                failures.push(format!("device reported fault: {code_str}"));
+                            } else if let Some(s) = &st
+                                && (s.eq_ignore_ascii_case("degraded")
+                                    || s.eq_ignore_ascii_case("fault")
+                                    || s.eq_ignore_ascii_case("error"))
+                            {
+                                fault = Some(s.clone());
+                                failures.push(format!("device health status is {s}"));
+                            }
+                        } else if api_path == "/v1/cameras"
+                            && let Some(arr) = val.as_array()
+                            && let Some(id) = arr
+                                .first()
+                                .and_then(|item| item.get("id"))
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            && validate_path_segment("camera_id", id).is_ok()
+                        {
+                            camera_id = Some(id.to_owned());
+                        }
+                    }
+                    Err(err) => {
+                        failures.push(format!("GET {api_path} invalid JSON: {err}"));
+                    }
+                }
+            }
+            Err(err) => {
+                failures.push(format!("GET {api_path}: {err}"));
+            }
+        }
+    }
+
+    // 3. Live /v1/cameras/{id}/preview JPEG SOI/EOI check.
+    let cid = camera_id.clone().unwrap_or_else(|| "cam0".to_owned());
+    let preview_path = format!("/v1/cameras/{cid}/preview");
+    let (preview_ok, preview_jpeg_bytes) =
+        match fetch_single_jpeg(ip, &valid.host, valid.port, &preview_path, timeout) {
+            Ok((jpeg, _)) => (true, Some(jpeg.len())),
+            Err(err) => {
+                failures.push(format!("GET {preview_path}: {err}"));
+                (false, None)
+            }
+        };
+
+    // 4. Concurrent 4-way browser-header burst check.
+    const BURST_PATHS: [(&str, bool); 4] = [
+        ("/", true),
+        ("/v1/health", false),
+        ("/v1/cameras", false),
+        ("/v1/pipelines", false),
+    ];
+    let host_str = valid.host.as_str();
+    let port_num = valid.port;
+    let burst_outcomes: Vec<Result<u16, String>> = std::thread::scope(|s| {
+        let handles: Vec<_> = BURST_PATHS
+            .iter()
+            .map(|&(p, gzip)| {
+                s.spawn(move || {
+                    http_get_raw_with_browser_headers(
+                        ip,
+                        host_str,
+                        port_num,
+                        p,
+                        gzip,
+                        MAX_SMOKE_INDEX_BYTES,
+                        timeout,
+                    )
+                    .map(|(code, _, _, _, _)| code)
+                    .map_err(|err| format!("{p}: {err}"))
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Err("burst worker panicked".into()))
+            })
+            .collect()
+    });
+    let mut burst_ok_count = 0usize;
+    for outcome in burst_outcomes {
+        match outcome {
+            Ok(code) if (200..=299).contains(&code) => burst_ok_count += 1,
+            Ok(code) => failures.push(format!("concurrent 4x burst got HTTP {code}")),
+            Err(err) => failures.push(format!("concurrent 4x burst failed ({err})")),
+        }
+    }
+    let concurrent_4_ok = burst_ok_count == BURST_PATHS.len();
+
+    let passed = failures.is_empty();
+    Ok(DeviceUiSmokeResult {
+        url: valid.normalized_url,
+        passed,
+        index_ok,
+        index_bytes,
+        index_gzip,
+        browser_hdr_bytes,
+        browser_hdr_rtt_ms,
+        api_ok_count,
+        api_total: API_PATHS.len(),
+        preview_ok,
+        preview_jpeg_bytes,
+        concurrent_4_ok,
+        camera_id: Some(cid),
+        fault,
+        fault_detail,
+        failures,
+    })
+}
+
+/// Renders a concise browser-grade UI smoke pass/fail table for one or more boards (strictly
+/// omitting `min`).
+#[must_use]
+pub fn render_fleet_smoke_table(rows: &[(String, &DeviceUiSmokeResult)]) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "| Board | Status | Index | Hdr RTT | API | Preview | 4x Burst | Fault |"
+    );
+    let _ = writeln!(out, "|---|---|---:|---:|---:|---:|---|---|");
+    for (label, s) in rows {
+        let status = if s.passed { "PASS" } else { "FAIL" };
+        let idx = if s.index_ok {
+            let enc = if s.index_gzip { " gz" } else { "" };
+            format!("{}B{enc}", s.index_bytes)
+        } else {
+            "FAIL".into()
+        };
+        let preview = match s.preview_jpeg_bytes {
+            Some(n) if s.preview_ok => format!("{n}B"),
+            _ => "FAIL".into(),
+        };
+        let burst = if s.concurrent_4_ok { "4/4" } else { "FAIL" };
+        let fault = s.fault.as_deref().unwrap_or("ok");
+        let safe_label = label.replace('|', "/");
+        let _ = writeln!(
+            out,
+            "| `{safe_label}` | {status} | {idx} | {:.1}ms | {}/{} | {preview} | {burst} | {fault} |",
+            s.browser_hdr_rtt_ms, s.api_ok_count, s.api_total
+        );
+    }
+    out
+}
+
 fn json_f64(val: &Value, key: &str) -> Option<f64> {
     let f = val.get(key)?.as_f64()?;
     if f.is_finite() { Some(f) } else { None }
@@ -3676,5 +4096,142 @@ mod tests {
         assert!(fetch_device_snapshot(&format!("http://{bad_addr}/"), Some("cam0"), 500).is_err());
         assert!(fetch_device_snapshot(&format!("http://{bad_addr}/"), Some("cam0"), 500).is_err());
         bad_srv.join().unwrap();
+    }
+
+    #[test]
+    fn run_device_ui_smoke_sends_browser_headers_verifies_gzip_api_jpeg_and_4x_burst() {
+        // 1. Fail-closed on public IP or invalid timeout.
+        assert!(run_device_ui_smoke("http://8.8.8.8/", 500).is_err());
+        assert!(run_device_ui_smoke("http://127.0.0.1:5810/", 10).is_err());
+
+        // Verify browser request header size >= 450 B (catches UART 128 B RX FIFO overflows).
+        let sample_hdr = build_browser_http_get("/", "127.0.0.1:5810", true);
+        assert!(
+            sample_hdr.len() >= 450,
+            "expected >= 450 B browser headers, got {}",
+            sample_hdr.len()
+        );
+
+        let sample_jpeg: Vec<u8> = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x02, 0x55, 0x66, 0xFF, 0xD9];
+        // Valid 20-byte gzip header + payload (magic 1f 8b).
+        let sample_gzip: Vec<u8> = vec![
+            0x1F, 0x8B, 0x08, 0x00, 0, 0, 0, 0, 0, 0x03, 0x03, 0x00, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+
+        // 2. Full passing server handling 1 index + 5 API + 1 preview + 4 concurrent burst = 11 reqs.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let max_req_len = Arc::new(Mutex::new(0usize));
+        let max_req_bg = Arc::clone(&max_req_len);
+        let srv_jpeg = sample_jpeg.clone();
+        let srv_gzip = sample_gzip.clone();
+
+        let server = thread::spawn(move || {
+            let mut workers = Vec::new();
+            for _ in 0..11 {
+                let (mut conn, _) = listener.accept().unwrap();
+                let max_ref = Arc::clone(&max_req_bg);
+                let jpg = srv_jpeg.clone();
+                let gz = srv_gzip.clone();
+                workers.push(thread::spawn(move || {
+                    let mut buf = [0u8; 2048];
+                    let n = conn.read(&mut buf).unwrap_or(0);
+                    {
+                        let mut g = max_ref.lock().unwrap();
+                        if n > *g {
+                            *g = n;
+                        }
+                    }
+                    let text = String::from_utf8_lossy(&buf[..n]);
+                    if text.starts_with("GET / ") {
+                        let mut wire = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            gz.len()
+                        )
+                        .into_bytes();
+                        wire.extend_from_slice(&gz);
+                        let _ = conn.write_all(&wire);
+                    } else if text.starts_with("GET /v1/cameras/csi0/preview ") {
+                        let mut wire = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            jpg.len()
+                        )
+                        .into_bytes();
+                        wire.extend_from_slice(&jpg);
+                        let _ = conn.write_all(&wire);
+                    } else {
+                        let body = if text.starts_with("GET /v1/cameras ") {
+                            r#"[{"id":"csi0"}]"#
+                        } else if text.starts_with("GET /v1/pipelines ") {
+                            r#"[{"id":"pipe0","enabled":true}]"#
+                        } else if text.starts_with("GET /v1/outputs ") {
+                            r#"[]"#
+                        } else if text.starts_with("GET /v1/metrics ") {
+                            r#"{"runtime":"no_std","vision":{"fps":36.0,"det_max_us":15000}}"#
+                        } else {
+                            r#"{"service":"helios-api","status":"ok","runtime":"no_std"}"#
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = conn.write_all(resp.as_bytes());
+                    }
+                }));
+            }
+            for w in workers {
+                w.join().unwrap();
+            }
+        });
+
+        let res = run_device_ui_smoke(&format!("http://{addr}/"), 1500).unwrap();
+        server.join().unwrap();
+
+        assert!(res.passed, "{res:?}");
+        assert!(res.index_ok);
+        assert!(res.index_gzip);
+        assert_eq!(res.index_bytes, sample_gzip.len());
+        assert!(res.browser_hdr_bytes >= 450);
+        assert!(*max_req_len.lock().unwrap() >= 450);
+        assert_eq!(res.api_ok_count, 5);
+        assert_eq!(res.api_total, 5);
+        assert!(res.preview_ok);
+        assert_eq!(res.preview_jpeg_bytes, Some(sample_jpeg.len()));
+        assert!(res.concurrent_4_ok);
+        assert!(res.fault.is_none());
+
+        let raw_json = serde_json::to_string(&res).unwrap();
+        assert!(!raw_json.contains("\"min") && !raw_json.contains("det_min_us"));
+        let table = render_fleet_smoke_table(&[("Board A".into(), &res)]);
+        assert!(table.contains("| PASS |"));
+        assert!(table.contains("5/5"));
+        assert!(table.contains("4/4"));
+        assert!(!table.contains("| MIN |"));
+
+        // 3. Simulated UART RX FIFO truncation failure (drops large browser headers on GET /).
+        let fifo_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let fifo_addr = fifo_listener.local_addr().unwrap();
+        let fifo_srv = thread::spawn(move || {
+            for _ in 0..11 {
+                let (mut conn, _) = fifo_listener.accept().unwrap();
+                let mut buf = [0u8; 2048];
+                let n = conn.read(&mut buf).unwrap_or(0);
+                // Simulate a board whose UART RX FIFO overflows whenever request > 200 B.
+                if n > 200 {
+                    let _ = conn.write_all(b"HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                } else {
+                    let _ = conn.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    );
+                }
+            }
+        });
+        let fail_res = run_device_ui_smoke(&format!("http://{fifo_addr}/"), 1000).unwrap();
+        fifo_srv.join().unwrap();
+        assert!(!fail_res.passed);
+        assert!(!fail_res.index_ok);
+        assert!(!fail_res.concurrent_4_ok);
+        assert!(!fail_res.failures.is_empty());
     }
 }
