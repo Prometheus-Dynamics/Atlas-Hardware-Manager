@@ -1172,6 +1172,7 @@ export type EspUiExportGatesResult = {
   fleet_peers_path: string;
   stage_profiler_path: string;
   frame_pacer_path: string;
+  memory_headroom_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -1590,6 +1591,93 @@ export type EspUiFramePacerResult = {
   ok: boolean;
   verdict: string;
   report: EspUiFramePacerReport;
+  markdown: string;
+};
+
+export type EspUiMemoryHeadroomSource = "measured" | "derived";
+
+export type EspUiMemoryHealth = "nominal" | "tight" | "critical" | "exhausted";
+
+export type EspUiMemoryUsageWindow = {
+  avg: number;
+  p50: number;
+  p90: number;
+  p99: number;
+  max: number;
+  lifetime_max: number;
+};
+
+export type EspUiMemoryHeapRegion = {
+  present: boolean;
+  total_bytes: number;
+  used_bytes: number;
+  free_bytes: number;
+  largest_free_bytes: number;
+  util_permille: number;
+  window_max_util_permille: number;
+  frag_permille: number;
+  window_max_frag_permille: number;
+  used_kb: EspUiMemoryUsageWindow;
+};
+
+export type EspUiMemoryCoreStack = {
+  core: number;
+  total_bytes: number;
+  used_bytes: number;
+  util_permille: number;
+  lifetime_peak_bytes: number;
+};
+
+export type EspUiMemoryStackSummary = {
+  util_permille: number;
+  window_max_util_permille: number;
+  cores: EspUiMemoryCoreStack[];
+  peak_bytes: EspUiMemoryUsageWindow;
+};
+
+export type EspUiMemoryHeadroomBoardSummary = {
+  board: string;
+  url: string;
+  reachable: boolean;
+  source: EspUiMemoryHeadroomSource;
+  measured: boolean;
+  passed: boolean;
+  verdict: string;
+  health: EspUiMemoryHealth;
+  samples: number;
+  oom_events: number;
+  lifetime_oom_events: number;
+  sram: EspUiMemoryHeapRegion;
+  psram: EspUiMemoryHeapRegion;
+  stack: EspUiMemoryStackSummary;
+};
+
+export type EspUiMemoryHeadroomReport = {
+  format: string;
+  version: number;
+  passed: boolean;
+  verdict: string;
+  total_boards: number;
+  passed_boards: number;
+  failed_boards: number;
+  measured_boards: number;
+  derived_boards: number;
+  psram_present_boards: number;
+  zero_psram_boards: number;
+  worst_health: EspUiMemoryHealth;
+  worst_sram_util_permille: number;
+  worst_psram_util_permille: number;
+  worst_stack_util_permille: number;
+  worst_heap_frag_permille: number;
+  total_oom_events: number;
+  total_lifetime_oom_events: number;
+  boards: EspUiMemoryHeadroomBoardSummary[];
+};
+
+export type EspUiMemoryHeadroomResult = {
+  ok: boolean;
+  verdict: string;
+  report: EspUiMemoryHeadroomReport;
   markdown: string;
 };
 

@@ -59,6 +59,9 @@
     type EspUiFramePacerResult,
     type EspUiFramePacerSource,
     type EspUiFramePacingVerdict,
+    type EspUiMemoryHeadroomResult,
+    type EspUiMemoryHeadroomSource,
+    type EspUiMemoryHealth,
     type EspUiStageProfilerResult,
     type EspUiStageProfilerSource,
     type EspUiSoakResult,
@@ -175,6 +178,8 @@
   let uiStageProfilerResult = $state<EspUiStageProfilerResult | null>(null);
   let uiFramePacerOpen = $state(false);
   let uiFramePacerResult = $state<EspUiFramePacerResult | null>(null);
+  let uiMemoryHeadroomOpen = $state(false);
+  let uiMemoryHeadroomResult = $state<EspUiMemoryHeadroomResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -1455,6 +1460,63 @@
       feedback = {
         tone: res.ok ? (r.worst_pacing_verdict === "locked" ? "ok" : "warn") : "err",
         text: `Frame Pacer ${pacingVerdictLabel(r.worst_pacing_verdict)} (${r.verdict}): ${onTimePct}% on-time · ${slips} slips (${r.total_severe_slip_frames} severe) · VSYNC ${r.total_vsync_timeout_count}`,
+      };
+    }
+  }
+
+  function memoryHealthChip(health: EspUiMemoryHealth): string {
+    if (health === "nominal") return "ok";
+    if (health === "tight" || health === "critical") return "warn";
+    return "err";
+  }
+
+  function memoryHealthLabel(health: EspUiMemoryHealth): string {
+    if (health === "nominal") return "Nominal";
+    if (health === "tight") return "Tight";
+    if (health === "critical") return "Critical";
+    return "Exhausted";
+  }
+
+  function memoryBarToken(utilPermille: number, warnAt: number, errAt: number): string {
+    if (utilPermille >= errAt) return "var(--err)";
+    if (utilPermille >= warnAt) return "var(--warn)";
+    return "var(--ok)";
+  }
+
+  function memorySourceChip(source: EspUiMemoryHeadroomSource): string {
+    return source === "measured" ? "info" : "neu";
+  }
+
+  function clampPct(pct: number): number {
+    if (pct <= 0) return 0;
+    if (pct >= 100) return 100;
+    return pct;
+  }
+
+  async function runUiMemoryHeadroom() {
+    const args: Record<string, unknown> = {
+      timeout_ms: 2000,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_memory_headroom",
+      args,
+      "Inspected live MCU SRAM/PSRAM and stack memory headroom",
+    )) as EspUiMemoryHeadroomResult | undefined;
+    if (res) {
+      uiMemoryHeadroomResult = res;
+      uiMemoryHeadroomOpen = true;
+      const r = res.report;
+      const sramPct = (r.worst_sram_util_permille / 10).toFixed(1);
+      const psramText =
+        r.psram_present_boards > 0
+          ? `PSRAM ${(r.worst_psram_util_permille / 10).toFixed(1)}%`
+          : "0-PSRAM";
+      feedback = {
+        tone: res.ok ? (r.worst_health === "nominal" ? "ok" : "warn") : "err",
+        text: `Memory Headroom ${memoryHealthLabel(r.worst_health)} (${r.verdict}): SRAM ${sramPct}% · ${psramText} · Stack ${(r.worst_stack_util_permille / 10).toFixed(1)}% · OOM ${r.total_oom_events}`,
       };
     }
   }
@@ -3020,8 +3082,32 @@
             <button
               class="btn sm"
               disabled={busy}
+              onclick={runUiMemoryHeadroom}
+              title="Inspect live MCU SRAM, optional PSRAM (or 0-PSRAM), per-core stack watermarks, fragmentation, and OOM counters (AVG / P50 / P90 / P99 / MAX)"
+              data-esp-ui-memory-headroom-btn
+            >
+              Memory Headroom
+            </button>
+            {#if uiMemoryHeadroomResult}
+              {@const mhRep = uiMemoryHeadroomResult.report}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiMemoryHeadroomOpen = !uiMemoryHeadroomOpen;
+                }}
+                aria-expanded={uiMemoryHeadroomOpen}
+                data-esp-ui-memory-headroom-chip
+              >
+                <span class="chip {memoryHealthChip(mhRep.worst_health)} mono">
+                  Mem {memoryHealthLabel(mhRep.worst_health)} · SRAM {(mhRep.worst_sram_util_permille / 10).toFixed(1)}%
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
+              disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, and frame-pacer.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, and memory-headroom.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -3100,6 +3186,154 @@
               </span>
             {/if}
           </div>
+
+          {#if uiMemoryHeadroomOpen && uiMemoryHeadroomResult}
+            {@const mhRep = uiMemoryHeadroomResult.report}
+            <div style="display:flex;flex-direction:column;gap:8px" data-esp-ui-memory-headroom-panel>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Memory Headroom ({mhRep.verdict} · {mhRep.passed_boards}/{mhRep.total_boards} PASS · {mhRep.measured_boards} measured / {mhRep.derived_boards} derived)
+                </span>
+                <span
+                  class="chip {memoryHealthChip(mhRep.worst_health)} mono"
+                  data-esp-ui-memory-health-pill
+                >
+                  {memoryHealthLabel(mhRep.worst_health)} · SRAM {(mhRep.worst_sram_util_permille / 10).toFixed(1)}%
+                </span>
+                {#if mhRep.psram_present_boards > 0}
+                  <span
+                    class="chip {mhRep.worst_psram_util_permille >= 900 ? 'err' : mhRep.worst_psram_util_permille >= 750 ? 'warn' : 'info'} mono"
+                    data-esp-ui-memory-psram-pill
+                  >
+                    PSRAM {(mhRep.worst_psram_util_permille / 10).toFixed(1)}% ({mhRep.psram_present_boards}/{mhRep.total_boards})
+                  </span>
+                {:else}
+                  <span class="chip neu mono" data-esp-ui-memory-psram-pill>
+                    0-PSRAM
+                  </span>
+                {/if}
+                <span class="chip {mhRep.worst_stack_util_permille >= 800 ? 'err' : mhRep.worst_stack_util_permille >= 650 ? 'warn' : 'neu'} mono">
+                  Stack {(mhRep.worst_stack_util_permille / 10).toFixed(1)}% · Frag {(mhRep.worst_heap_frag_permille / 10).toFixed(1)}%
+                </span>
+                <span
+                  class="chip {mhRep.total_oom_events + mhRep.total_lifetime_oom_events > 0 ? 'err' : 'ok'} mono"
+                  data-esp-ui-memory-oom-pill
+                >
+                  OOM {mhRep.total_oom_events}/{mhRep.total_lifetime_oom_events}
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  disabled={busy}
+                  onclick={runUiMemoryHeadroom}
+                  data-esp-ui-memory-refresh-btn
+                >
+                  Refresh
+                </button>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiMemoryHeadroomOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+
+              {#each mhRep.boards as mb (mb.board)}
+                {@const mbLabel = unifiedUiTabs.find((t) => t.key === mb.board)?.label ?? mb.board}
+                {@const sramPct = mb.sram.window_max_util_permille / 10}
+                {@const psramPct = mb.psram.window_max_util_permille / 10}
+                {@const stackPct = mb.stack.window_max_util_permille / 10}
+                <div
+                  style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--glass-strong);border:1px solid var(--glass-border)"
+                  data-esp-ui-memory-board={mb.board}
+                >
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                    <span class="mono" style="font-weight:600">{mbLabel}</span>
+                    <span class="chip {memorySourceChip(mb.source)} mono" title={`Provenance: ${mb.source}`}>
+                      {mb.source}
+                    </span>
+                    <span class="chip {memoryHealthChip(mb.health)} mono">
+                      {memoryHealthLabel(mb.health)}
+                    </span>
+                    <span class="chip {mb.passed ? 'ok' : 'err'} mono">
+                      {mb.verdict}
+                    </span>
+                    {#if !mb.psram.present}
+                      <span class="chip neu mono" data-esp-ui-memory-board-zero-psram={mb.board}>
+                        0-PSRAM
+                      </span>
+                    {/if}
+                    <span class="chip {mb.oom_events + mb.lifetime_oom_events > 0 ? 'err' : 'neu'} mono">
+                      OOM {mb.oom_events}/{mb.lifetime_oom_events}
+                    </span>
+                    <span class="mono">
+                      Frag SRAM {(mb.sram.window_max_frag_permille / 10).toFixed(1)}%
+                      {#if mb.psram.present}
+                        · PSRAM {(mb.psram.window_max_frag_permille / 10).toFixed(1)}%
+                      {/if}
+                    </span>
+                  </div>
+
+                  <div style="display:flex;flex-direction:column;gap:4px;font-size:11px" class="mono">
+                    <div style="display:flex;justify-content:space-between;gap:8px">
+                      <span>
+                        SRAM {sramPct.toFixed(1)}% ({Math.round(mb.sram.used_bytes / 1024)}/{Math.round(mb.sram.total_bytes / 1024)} KiB · free {Math.round(mb.sram.free_bytes / 1024)} KiB)
+                      </span>
+                      <span>
+                        P50/P90/P99/MAX {mb.sram.used_kb.p50}/{mb.sram.used_kb.p90}/{mb.sram.used_kb.p99}/{mb.sram.used_kb.max} KiB
+                      </span>
+                    </div>
+                    <div
+                      style="display:flex;width:100%;height:7px;border-radius:4px;overflow:hidden;background:var(--neutral-bg);border:1px solid var(--glass-border)"
+                      data-esp-ui-memory-sram-bar={mb.board}
+                    >
+                      <div
+                        style={`width:${clampPct(sramPct).toFixed(1)}%;height:100%;background:${memoryBarToken(mb.sram.window_max_util_permille, 750, 850)}`}
+                      ></div>
+                    </div>
+
+                    {#if mb.psram.present}
+                      <div style="display:flex;justify-content:space-between;gap:8px;margin-top:2px">
+                        <span>
+                          PSRAM {psramPct.toFixed(1)}% ({Math.round(mb.psram.used_bytes / 1024)}/{Math.round(mb.psram.total_bytes / 1024)} KiB · free {Math.round(mb.psram.free_bytes / 1024)} KiB)
+                        </span>
+                        <span>
+                          P50/P90/P99/MAX {mb.psram.used_kb.p50}/{mb.psram.used_kb.p90}/{mb.psram.used_kb.p99}/{mb.psram.used_kb.max} KiB
+                        </span>
+                      </div>
+                      <div
+                        style="display:flex;width:100%;height:7px;border-radius:4px;overflow:hidden;background:var(--neutral-bg);border:1px solid var(--glass-border)"
+                        data-esp-ui-memory-psram-bar={mb.board}
+                      >
+                        <div
+                          style={`width:${clampPct(psramPct).toFixed(1)}%;height:100%;background:${memoryBarToken(mb.psram.window_max_util_permille, 800, 900)}`}
+                        ></div>
+                      </div>
+                    {/if}
+
+                    <div style="display:flex;justify-content:space-between;gap:8px;margin-top:2px">
+                      <span>
+                        Stack {stackPct.toFixed(1)}% ({mb.stack.cores.map((c) => `c${c.core} ${(c.used_bytes / 1024).toFixed(1)}/${(c.total_bytes / 1024).toFixed(0)}K`).join(" · ")})
+                      </span>
+                      <span>
+                        Peak P99/MAX {(mb.stack.peak_bytes.p99 / 1024).toFixed(1)}/{(mb.stack.peak_bytes.max / 1024).toFixed(1)} KiB
+                      </span>
+                    </div>
+                    <div
+                      style="display:flex;width:100%;height:6px;border-radius:3px;overflow:hidden;background:var(--neutral-bg);border:1px solid var(--glass-border)"
+                      data-esp-ui-memory-stack-bar={mb.board}
+                    >
+                      <div
+                        style={`width:${clampPct(stackPct).toFixed(1)}%;height:100%;background:${memoryBarToken(mb.stack.window_max_util_permille, 700, 800)}`}
+                      ></div>
+                    </div>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
 
           {#if uiFramePacerOpen && uiFramePacerResult}
             {@const fpRep = uiFramePacerResult.report}
