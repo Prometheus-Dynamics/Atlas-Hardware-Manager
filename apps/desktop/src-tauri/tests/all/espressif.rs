@@ -4509,7 +4509,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert_eq!(res["boards"][0]["telemetry"]["loop_p50_ms"], 11.0);
     assert_eq!(res["boards"][0]["telemetry"]["loop_p99_ms"], 16.4);
     assert_eq!(res["boards"][0]["telemetry"]["loop_max_ms"], 17.6);
-    assert_eq!(res["exported_files"].as_array().unwrap().len(), 26);
+    assert_eq!(res["exported_files"].as_array().unwrap().len(), 27);
     let budget_txt = std::fs::read_to_string(out_dir.join("frame-budget.json")).unwrap();
     let optics_txt = std::fs::read_to_string(out_dir.join("optics.json")).unwrap();
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
@@ -4537,6 +4537,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     let vision_budget_txt = std::fs::read_to_string(out_dir.join("vision-budget.json")).unwrap();
     let camera_integrity_txt =
         std::fs::read_to_string(out_dir.join("camera-integrity.json")).unwrap();
+    let relay_link_txt = std::fs::read_to_string(out_dir.join("relay-link.json")).unwrap();
     assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
     assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -4561,6 +4562,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert!(!vision_compliance_txt.contains("\"min") && !vision_compliance_txt.contains("_min"));
     assert!(!vision_budget_txt.contains("\"min") && !vision_budget_txt.contains("_min"));
     assert!(!camera_integrity_txt.contains("\"min") && !camera_integrity_txt.contains("_min"));
+    assert!(!relay_link_txt.contains("\"min") && !relay_link_txt.contains("_min"));
     let budget_doc: serde_json::Value = serde_json::from_str(&budget_txt).unwrap();
     assert_eq!(budget_doc["targets"][0]["target_period_us"], 33_333);
     assert_eq!(budget_doc["targets"][0]["frames_total"], 100);
@@ -5053,6 +5055,36 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     let j_lmax = j["lifetime_max"].as_u64().unwrap();
     assert!(
         j_avg <= j_max && j_p50 <= j_p90 && j_p90 <= j_p99 && j_p99 <= j_max && j_max <= j_lmax
+    );
+
+    assert!(
+        res["relay_link_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("relay-link.json")
+    );
+    let rl_doc: serde_json::Value = serde_json::from_str(&relay_link_txt).unwrap();
+    let rl0 = &rl_doc["targets"][0];
+    assert!(rl0["target"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(rl0["verdict"], "healthy");
+    assert!(rl0["window_samples"].as_u64().unwrap() > 0);
+    assert!(rl0["stale_timeout_ms"].as_u64().unwrap() > 0);
+    assert_eq!(rl0["stale_sinks"], 0);
+    let rl_lat = &rl0["latency_us"];
+    assert_eq!(rl_lat["samples"], rl0["total_frames"]);
+    let r_avg = rl_lat["avg"].as_u64().unwrap();
+    let r_p50 = rl_lat["p50"].as_u64().unwrap();
+    let r_p90 = rl_lat["p90"].as_u64().unwrap();
+    let r_p99 = rl_lat["p99"].as_u64().unwrap();
+    let r_max = rl_lat["max"].as_u64().unwrap();
+    let r_lmax = rl_lat["lifetime_max"].as_u64().unwrap();
+    assert!(
+        r_avg <= r_max
+            && r_p50 <= r_p90
+            && r_p90 <= r_p99
+            && r_p99 <= r_max
+            && r_max <= r_lmax
+            && r_p99 <= 5_000
     );
 }
 
@@ -7859,6 +7891,159 @@ async fn esp_ui_camera_integrity_inspects_measured_derived_degraded_faulted_and_
     assert_eq!(f_res["report"]["worst_crc_err_rate_permille"], 25);
     assert_eq!(f_res["report"]["boards"][0]["frame_drop_count"], 15);
     assert_eq!(f_res["report"]["boards"][0]["crc_err_count"], 3);
+    let f_raw = serde_json::to_string(&f_res).unwrap();
+    assert!(!f_raw.contains("\"min") && !f_raw.contains("_min"));
+}
+
+#[tokio::test]
+async fn esp_ui_relay_link_inspects_measured_derived_lossy_stalled_and_rejects_public() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    // 1. Fail-closed on empty targets and public IP.
+    assert!(call(&core, "esp.ui_relay_link", json!({})).await.is_err());
+    assert!(
+        call(
+            &core,
+            "esp.ui_relay_link",
+            json!({ "urls": ["http://8.8.8.8/"] })
+        )
+        .await
+        .is_err()
+    );
+
+    let spawn_mock = |mode: &'static str| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let srv = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut conn, _)) => {
+                        let _ = conn.set_read_timeout(Some(Duration::from_millis(500)));
+                        let mut buf = [0u8; 4096];
+                        let n = conn.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let path = req
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .split_whitespace()
+                            .nth(1)
+                            .unwrap_or("/");
+                        let (status, body) = match (mode, path) {
+                            ("measured_healthy", "/v1/relay/health") => (
+                                "200 OK",
+                                r#"{"verdict":"healthy","window_samples":120,"windows_completed":3,"now_ms":6000,"stale_timeout_ms":1500,"enabled_sinks":2,"stale_sinks":0,"total_frames":120,"total_acked":120,"total_crc_errors":0,"total_drops":0,"total_bytes_sent":245760,"crc_err_rate_permille":0,"drop_rate_permille":0,"tx_throughput_kbps":819,"lifetime":{"total_frames":360,"total_acked":360,"total_crc_errors":0,"total_drops":0,"total_bytes_sent":737280,"crc_err_rate_permille":0,"drop_rate_permille":0},"latency_us":{"samples":120,"avg":950,"p50":900,"p90":1400,"p99":1850,"max":2200,"lifetime_max":2400},"sinks":[{"index":0,"tag":"udp_main","frames_sent":80,"frames_acked":80,"crc_err_count":0,"drop_count":0,"bytes_sent":163840,"crc_err_rate_permille":0,"drop_rate_permille":0,"last_seen_ms":5980,"stale":false},{"index":1,"tag":"usb_ncm","frames_sent":40,"frames_acked":40,"crc_err_count":0,"drop_count":0,"bytes_sent":81920,"crc_err_rate_permille":0,"drop_rate_permille":0,"last_seen_ms":5990,"stale":false}]}"#,
+                            ),
+                            ("derived_lossy", "/v1/metrics") => (
+                                "200 OK",
+                                r#"{"relay":{"total_frames":120,"total_acked":115,"total_crc_errors":2,"total_drops":5,"total_bytes_sent":240000,"tx_throughput_kbps":640,"latency_avg_us":2200,"latency_p50_us":2100,"latency_p90_us":3900,"latency_p99_us":6200,"latency_max_us":7100}}"#,
+                            ),
+                            ("derived_lossy", "/v1/logs") => (
+                                "200 OK",
+                                r#"{"lines":["relay_crc sink=0 err=2","relay_drop sink=0 drops=5"]}"#,
+                            ),
+                            ("measured_stalled", "/v1/relay/health") => (
+                                "200 OK",
+                                r#"{"verdict":"stalled","window_samples":120,"windows_completed":2,"now_ms":9000,"stale_timeout_ms":1500,"enabled_sinks":2,"stale_sinks":2,"total_frames":120,"total_acked":80,"total_crc_errors":18,"total_drops":40,"total_bytes_sent":163840,"crc_err_rate_permille":150,"drop_rate_permille":333,"tx_throughput_kbps":210,"lifetime":{"total_frames":240,"total_acked":200,"total_crc_errors":18,"total_drops":40,"total_bytes_sent":409600,"crc_err_rate_permille":75,"drop_rate_permille":166},"latency_us":{"samples":120,"avg":11200,"p50":9800,"p90":18400,"p99":23500,"max":26000,"lifetime_max":26000},"sinks":[{"index":0,"tag":"udp_main","frames_sent":60,"frames_acked":40,"crc_err_count":10,"drop_count":20,"bytes_sent":81920,"crc_err_rate_permille":166,"drop_rate_permille":333,"last_seen_ms":6000,"stale":true},{"index":1,"tag":"usb_ncm","frames_sent":60,"frames_acked":40,"crc_err_count":8,"drop_count":20,"bytes_sent":81920,"crc_err_rate_permille":133,"drop_rate_permille":333,"last_seen_ms":6200,"stale":true}]}"#,
+                            ),
+                            _ => ("404 Not Found", r#"{"error":"not found"}"#),
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = conn.write_all(resp.as_bytes());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, stop, srv)
+    };
+
+    // 2. Measured healthy + derived lossy via target_keys (PASS, zero min).
+    let (m_addr, m_stop, m_srv) = spawn_mock("measured_healthy");
+    let (d_addr, d_stop, d_srv) = spawn_mock("derived_lossy");
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "rl_meas", "url": format!("http://{m_addr}/"), "label": "Measured Relay" }),
+    )
+    .await
+    .unwrap();
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "rl_der", "url": format!("http://{d_addr}/"), "label": "Derived Relay" }),
+    )
+    .await
+    .unwrap();
+
+    let ok_res = call(
+        &core,
+        "esp.ui_relay_link",
+        json!({
+            "target_keys": ["direct:rl_meas", "direct:rl_der"],
+            "timeout_ms": 1500
+        }),
+    )
+    .await
+    .unwrap();
+    m_stop.store(true, Ordering::Relaxed);
+    d_stop.store(true, Ordering::Relaxed);
+    m_srv.join().unwrap();
+    d_srv.join().unwrap();
+
+    assert_eq!(ok_res["ok"], true);
+    assert_eq!(ok_res["verdict"], "PASS");
+    assert_eq!(ok_res["report"]["measured_boards"], 1);
+    assert_eq!(ok_res["report"]["derived_boards"], 1);
+    assert_eq!(ok_res["report"]["worst_verdict"], "lossy");
+    assert_eq!(ok_res["report"]["boards"][0]["source"], "measured");
+    assert_eq!(ok_res["report"]["boards"][0]["relay_verdict"], "healthy");
+    assert_eq!(ok_res["report"]["boards"][1]["source"], "derived");
+    assert_eq!(ok_res["report"]["boards"][1]["relay_verdict"], "lossy");
+    let raw = serde_json::to_string(&ok_res).unwrap();
+    assert!(!raw.contains("\"min") && !raw.contains("_min"));
+
+    // 3. Measured stalled board -> FAIL.
+    let (f_addr, f_stop, f_srv) = spawn_mock("measured_stalled");
+    let f_res = call(
+        &core,
+        "esp.ui_relay_link",
+        json!({
+            "urls": [format!("http://{f_addr}/")],
+            "timeout_ms": 1500
+        }),
+    )
+    .await
+    .unwrap();
+    f_stop.store(true, Ordering::Relaxed);
+    f_srv.join().unwrap();
+
+    assert_eq!(f_res["ok"], false);
+    assert_eq!(f_res["verdict"], "FAIL");
+    assert_eq!(f_res["report"]["worst_verdict"], "stalled");
+    assert_eq!(f_res["report"]["worst_stale_sinks"], 2);
+    assert_eq!(f_res["report"]["worst_crc_err_rate_permille"], 150);
+    assert_eq!(f_res["report"]["worst_drop_rate_permille"], 333);
     let f_raw = serde_json::to_string(&f_res).unwrap();
     assert!(!f_raw.contains("\"min") && !f_raw.contains("_min"));
 }
