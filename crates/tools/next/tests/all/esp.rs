@@ -4913,14 +4913,14 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     assert_eq!(optics_doc["targets"][0]["ae_state"], "auto");
     assert_eq!(optics_doc["targets"][0]["anti_flicker_hz"], 60);
 
-    // Also verify all 17 Gaia gate files (Gaia-schema-valid defaults, strictly zero min)
+    // Also verify all 18 Gaia gate files (Gaia-schema-valid defaults, strictly zero min)
     // and full-loop latency telemetry propagation.
     assert_eq!(doc["export"]["boards"][0]["telemetry"]["loop_p50_ms"], 11.3);
     assert_eq!(doc["export"]["boards"][0]["telemetry"]["loop_p99_ms"], 16.9);
     assert_eq!(doc["export"]["boards"][0]["telemetry"]["loop_max_ms"], 18.1);
     assert_eq!(
         doc["export"]["exported_files"].as_array().unwrap().len(),
-        17
+        18
     );
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
     let ota_txt = std::fs::read_to_string(out_dir.join("ota-rollout.json")).unwrap();
@@ -4936,6 +4936,7 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     let memory_headroom_txt =
         std::fs::read_to_string(out_dir.join("memory-headroom.json")).unwrap();
     let exposure_txt = std::fs::read_to_string(out_dir.join("exposure.json")).unwrap();
+    let sla_txt = std::fs::read_to_string(out_dir.join("max-latency-sla.json")).unwrap();
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
     assert!(!ota_txt.contains("\"min") && !ota_txt.contains("_min"));
     assert!(!wdt_txt.contains("\"min") && !wdt_txt.contains("_min"));
@@ -4949,6 +4950,7 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     assert!(!frame_pacer_txt.contains("\"min") && !frame_pacer_txt.contains("_min"));
     assert!(!memory_headroom_txt.contains("\"min") && !memory_headroom_txt.contains("_min"));
     assert!(!exposure_txt.contains("\"min") && !exposure_txt.contains("_min"));
+    assert!(!sla_txt.contains("\"min") && !sla_txt.contains("_min"));
     let clock_doc: Value = serde_json::from_str(&clock_txt).unwrap();
     assert_eq!(clock_doc["targets"][0]["lock_state"], "locked");
     assert_eq!(clock_doc["targets"][0]["residual_us"]["max_us"], 0);
@@ -5148,6 +5150,18 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
         let lmax = d["lifetime_max"].as_u64().unwrap();
         assert!(p50 <= p90 && p90 <= p99 && p99 <= max && max <= lmax);
     }
+
+    let sla_doc: Value = serde_json::from_str(&sla_txt).unwrap();
+    let s0 = &sla_doc["targets"][0];
+    assert_eq!(s0["verdict"], "compliant");
+    assert_eq!(s0["recommended_action"], "none");
+    assert_eq!(s0["loop_max_budget_us"], 40_000);
+    assert_eq!(s0["compliance_permille"], 1000);
+    assert_eq!(s0["lifetime_compliance_permille"], 1000);
+    assert!(s0["frames"].as_u64().unwrap() >= 1);
+    assert_eq!(s0["breach_frames"], 0);
+    assert_eq!(s0["loop_worst_excess_us"], 0);
+    assert!(!s0["stages"].as_array().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -6591,4 +6605,160 @@ async fn esp_ui_exposure_inspects_measured_derived_budget_limited_and_rejects_pu
             .unwrap()
             >= 1
     );
+}
+
+#[tokio::test]
+async fn esp_ui_max_latency_sla_inspects_measured_derived_breached_and_rejects_public() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let env = Env::new(None);
+
+    // 1. Public IP rejected fail-closed.
+    let mut err_out = Vec::new();
+    let rc_err = execute(
+        &[
+            "esp".into(),
+            "ui-max-latency-sla".into(),
+            "--url".into(),
+            "http://8.8.8.8/".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut err_out,
+    )
+    .await;
+    assert_ne!(rc_err, 0);
+
+    let spawn_mock = |mode: &'static str| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let srv = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut conn, _)) => {
+                        let _ = conn.set_read_timeout(Some(Duration::from_millis(500)));
+                        let mut buf = [0u8; 4096];
+                        let n = conn.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let path = req
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .split_whitespace()
+                            .nth(1)
+                            .unwrap_or("/");
+                        let (status, body) = match (mode, path) {
+                            ("measured_ok", "/v1/sla") => (
+                                "200 OK",
+                                r#"{"verdict":"compliant","action":"none","loop_max_budget_us":40000,"window_samples":120,"windows_completed":2,"compliance_permille":1000,"lifetime_compliance_permille":1000,"frames":120,"breach_frames":0,"lifetime_frames":240,"lifetime_breach_frames":0,"loop_window_max_us":18200,"loop_lifetime_max_us":19000,"loop_worst_excess_us":0,"max_breach_streak":0,"clean_streak":120,"worst_offender_idx":null,"worst_offender_stage":"","stages":[{"idx":0,"name":"det","max_budget_us":30000,"window_max_us":14500,"lifetime_max_us":15000,"breach_count":0,"lifetime_breach_count":0,"consecutive_breach_streak":0,"worst_breach_excess_us":0}]}"#,
+                            ),
+                            ("derived_tight", "/v1/metrics") => (
+                                "200 OK",
+                                r#"{"vision":{"frames_total":90,"loop_max_us":35500,"det_max_us":28000}}"#,
+                            ),
+                            ("chronic_breach", "/v1/metrics") => (
+                                "200 OK",
+                                r#"{"vision":{"frames_total":100,"loop_max_us":49000,"det_max_us":38500}}"#,
+                            ),
+                            ("chronic_breach", "/v1/logs") => (
+                                "200 OK",
+                                concat!(
+                                    "loop_spike cap_us=7000 det_us=36000 pose_us=2000 total_us=45000\n",
+                                    "loop_spike cap_us=7500 det_us=37500 pose_us=2000 total_us=47000\n",
+                                    "loop_spike cap_us=8000 det_us=38500 pose_us=2500 total_us=49000\n"
+                                ),
+                            ),
+                            _ => ("404 Not Found", r#"{"error":"not found"}"#),
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = conn.write_all(resp.as_bytes());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, stop, srv)
+    };
+
+    // 2. Clean measured + derived margin-tight fleet -> exit 0, strictly zero min.
+    let (ok_addr, ok_stop, ok_srv) = spawn_mock("measured_ok");
+    let (tight_addr, tight_stop, tight_srv) = spawn_mock("derived_tight");
+    let mut ok_out = Vec::new();
+    let rc_ok = execute(
+        &[
+            "esp".into(),
+            "ui-max-latency-sla".into(),
+            "--url".into(),
+            format!("http://{ok_addr}/"),
+            "--url".into(),
+            format!("http://{tight_addr}/"),
+            "--budget-us".into(),
+            "40000".into(),
+            "--markdown".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut ok_out,
+    )
+    .await;
+    ok_stop.store(true, Ordering::Relaxed);
+    tight_stop.store(true, Ordering::Relaxed);
+    ok_srv.join().unwrap();
+    tight_srv.join().unwrap();
+
+    assert_eq!(rc_ok, 0, "{}", String::from_utf8_lossy(&ok_out));
+    let ok_raw = String::from_utf8(ok_out).unwrap();
+    assert!(!ok_raw.contains("\"min") && !ok_raw.contains("_min"));
+    let ok_doc: Value = serde_json::from_str(&ok_raw).unwrap();
+    assert_eq!(ok_doc["ok"], true);
+    assert_eq!(ok_doc["action"], "ui-max-latency-sla");
+    assert_eq!(ok_doc["verdict"], "PASS");
+    assert_eq!(ok_doc["report"]["measured_boards"], 1);
+    assert_eq!(ok_doc["report"]["derived_boards"], 1);
+    assert_eq!(ok_doc["report"]["worst_sla_verdict"], "margin_tight");
+    assert_eq!(ok_doc["report"]["floor_compliance_permille"], 1000);
+    assert!(ok_doc["markdown"].as_str().unwrap().contains("measured"));
+    assert!(ok_doc["markdown"].as_str().unwrap().contains("derived"));
+
+    // 3. Chronic breach board -> exit 1 (`FAIL`).
+    let (cb_addr, cb_stop, cb_srv) = spawn_mock("chronic_breach");
+    let mut cb_out = Vec::new();
+    let rc_cb = execute(
+        &[
+            "esp".into(),
+            "ui-max-latency-sla".into(),
+            "--url".into(),
+            format!("http://{cb_addr}/"),
+            "--budget-us".into(),
+            "40000".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut cb_out,
+    )
+    .await;
+    cb_stop.store(true, Ordering::Relaxed);
+    cb_srv.join().unwrap();
+    assert_eq!(rc_cb, 1, "{}", String::from_utf8_lossy(&cb_out));
+    let cb_raw = String::from_utf8(cb_out).unwrap();
+    assert!(!cb_raw.contains("\"min") && !cb_raw.contains("_min"));
+    let cb_doc: Value = serde_json::from_str(&cb_raw).unwrap();
+    assert_eq!(cb_doc["ok"], false);
+    assert_eq!(cb_doc["verdict"], "FAIL");
+    assert_eq!(cb_doc["report"]["worst_sla_verdict"], "chronic_breach");
+    assert_eq!(cb_doc["report"]["boards"][0]["worst_offender_stage"], "det");
+    assert_eq!(cb_doc["report"]["total_breach_frames"], 3);
 }
