@@ -1177,6 +1177,7 @@ export type EspUiExportGatesResult = {
   max_latency_sla_path: string;
   core_balance_path: string;
   health_rollup_path: string;
+  dma_contention_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -2036,6 +2037,94 @@ export type EspUiHealthRollupResult = {
   ok: boolean;
   verdict: string;
   report: EspUiHealthRollupReport;
+  markdown: string;
+};
+
+export type EspUiDmaContentionSource = "measured" | "derived";
+
+export type EspUiDmaBusHealth = "clear" | "contended" | "saturated" | "underrun";
+
+export type EspUiDmaDistWindow = {
+  samples: number;
+  avg: number;
+  p50: number;
+  p90: number;
+  p99: number;
+  max: number;
+  lifetime_max: number;
+};
+
+export type EspUiDmaChannelEntry = {
+  idx: number;
+  name: string;
+  bytes: number;
+  window_kib: number;
+  stall_us: number;
+  window_peak_stall_us: number;
+  lifetime_peak_stall_us: number;
+  underruns: number;
+  timeouts: number;
+  lifetime_underruns: number;
+  lifetime_timeouts: number;
+};
+
+export type EspUiDmaContentionBoardSummary = {
+  board: string;
+  url: string;
+  reachable: boolean;
+  source: EspUiDmaContentionSource;
+  measured: boolean;
+  passed: boolean;
+  verdict: string;
+  health: EspUiDmaBusHealth;
+  bus_budget_kib_per_s: number;
+  window_samples: number;
+  windows_completed: number;
+  frames: number;
+  last_kib_per_s: number;
+  peak_kib_per_s: number;
+  lifetime_peak_kib_per_s: number;
+  last_util_permille: number;
+  peak_util_permille: number;
+  underruns: number;
+  timeouts: number;
+  lifetime_underruns: number;
+  lifetime_timeouts: number;
+  dominant_channel_idx?: number;
+  dominant_channel: string;
+  stall_us: EspUiDmaDistWindow;
+  bus_util_permille: EspUiDmaDistWindow;
+  channels: EspUiDmaChannelEntry[];
+};
+
+export type EspUiDmaContentionReport = {
+  format: string;
+  version: number;
+  passed: boolean;
+  verdict: string;
+  total_boards: number;
+  passed_boards: number;
+  failed_boards: number;
+  measured_boards: number;
+  derived_boards: number;
+  worst_health: EspUiDmaBusHealth;
+  worst_bus_util_p99_permille: number;
+  worst_bus_util_max_permille: number;
+  worst_stall_p99_us: number;
+  worst_stall_max_us: number;
+  worst_peak_kib_per_s: number;
+  total_frames: number;
+  total_underruns: number;
+  total_timeouts: number;
+  total_lifetime_underruns: number;
+  total_lifetime_timeouts: number;
+  boards: EspUiDmaContentionBoardSummary[];
+};
+
+export type EspUiDmaContentionResult = {
+  ok: boolean;
+  verdict: string;
+  report: EspUiDmaContentionReport;
   markdown: string;
 };
 

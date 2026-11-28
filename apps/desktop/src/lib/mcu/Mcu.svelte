@@ -76,6 +76,9 @@
     type EspUiHealthRollupResult,
     type EspUiHealthRollupSource,
     type EspUiRollupVerdict,
+    type EspUiDmaBusHealth,
+    type EspUiDmaContentionResult,
+    type EspUiDmaContentionSource,
     type EspUiStageProfilerResult,
     type EspUiStageProfilerSource,
     type EspUiSoakResult,
@@ -202,6 +205,8 @@
   let uiCoreBalanceResult = $state<EspUiCoreBalanceResult | null>(null);
   let uiHealthRollupOpen = $state(false);
   let uiHealthRollupResult = $state<EspUiHealthRollupResult | null>(null);
+  let uiDmaContentionOpen = $state(false);
+  let uiDmaContentionResult = $state<EspUiDmaContentionResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -1739,6 +1744,53 @@
       feedback = {
         tone: res.ok ? (r.worst_overall === "ok" ? "ok" : "warn") : "err",
         text: `Health Rollup ${rollupVerdictLabel(r.worst_overall)} (${r.verdict}): score ${scorePct}% · active ≥${r.floor_active_subsystems}/16 (${r.common_active_subsystem_mask_hex}) · worst ${r.worst_subsystem_tag || "none"}`,
+      };
+    }
+  }
+
+  function dmaHealthChip(health: EspUiDmaBusHealth): string {
+    if (health === "clear") return "ok";
+    if (health === "contended") return "warn";
+    return "err";
+  }
+
+  function dmaHealthLabel(health: EspUiDmaBusHealth): string {
+    if (health === "clear") return "Clear";
+    if (health === "contended") return "Contended";
+    if (health === "saturated") return "Saturated";
+    return "Underrun";
+  }
+
+  function dmaUtilBarToken(health: EspUiDmaBusHealth, utilPermille: number): string {
+    if (health === "underrun" || health === "saturated" || utilPermille >= 850) return "var(--err)";
+    if (health === "contended" || utilPermille >= 650) return "var(--warn)";
+    return "var(--ok)";
+  }
+
+  function dmaSourceChip(source: EspUiDmaContentionSource): string {
+    return source === "measured" ? "info" : "neu";
+  }
+
+  async function runUiDmaContention() {
+    const args: Record<string, unknown> = {
+      timeout_ms: 2000,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_dma_contention",
+      args,
+      "Inspected live MCU DMA bus contention & underrun summary",
+    )) as EspUiDmaContentionResult | undefined;
+    if (res) {
+      uiDmaContentionResult = res;
+      uiDmaContentionOpen = true;
+      const r = res.report;
+      const utilPct = (r.worst_bus_util_max_permille / 10).toFixed(1);
+      feedback = {
+        tone: res.ok ? (r.worst_health === "clear" ? "ok" : "warn") : "err",
+        text: `DMA Bus ${dmaHealthLabel(r.worst_health)} (${r.verdict}): stall P99 ${r.worst_stall_p99_us}µs / MAX ${r.worst_stall_max_us}µs · util ${utilPct}% · underruns ${r.total_underruns} · timeouts ${r.total_timeouts}`,
       };
     }
   }
@@ -3424,8 +3476,32 @@
             <button
               class="btn sm"
               disabled={busy}
+              onclick={runUiDmaContention}
+              title="Inspect live MCU DMA bus contention (stall AVG/P50/P90/P99/MAX, bus utilization, dominant channel, underruns and timeouts)"
+              data-esp-ui-dma-contention-btn
+            >
+              DMA Bus
+            </button>
+            {#if uiDmaContentionResult}
+              {@const dmaRep = uiDmaContentionResult.report}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiDmaContentionOpen = !uiDmaContentionOpen;
+                }}
+                aria-expanded={uiDmaContentionOpen}
+                data-esp-ui-dma-contention-chip
+              >
+                <span class="chip {dmaHealthChip(dmaRep.worst_health)} mono">
+                  DMA {dmaHealthLabel(dmaRep.worst_health)} · P99 {dmaRep.worst_stall_p99_us}µs · MAX {dmaRep.worst_stall_max_us}µs
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
+              disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, and health-rollup.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, and dma-contention.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -3504,6 +3580,117 @@
               </span>
             {/if}
           </div>
+
+          {#if uiDmaContentionOpen && uiDmaContentionResult}
+            {@const dmaRep = uiDmaContentionResult.report}
+            <div style="display:flex;flex-direction:column;gap:8px" data-esp-ui-dma-contention-panel>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  DMA Bus Contention ({dmaRep.verdict} · {dmaRep.passed_boards}/{dmaRep.total_boards} PASS · {dmaRep.measured_boards} measured / {dmaRep.derived_boards} derived)
+                </span>
+                <span
+                  class="chip {dmaHealthChip(dmaRep.worst_health)} mono"
+                  data-esp-ui-dma-contention-health-pill
+                >
+                  {dmaHealthLabel(dmaRep.worst_health)} · Stall P99 {dmaRep.worst_stall_p99_us}µs / MAX {dmaRep.worst_stall_max_us}µs
+                </span>
+                <span class="chip info mono" data-esp-ui-dma-contention-util-pill>
+                  Bus Util P99 {(dmaRep.worst_bus_util_p99_permille / 10).toFixed(1)}% / MAX {(dmaRep.worst_bus_util_max_permille / 10).toFixed(1)}%
+                </span>
+                <span
+                  class="chip {dmaRep.total_underruns + dmaRep.total_timeouts > 0 ? 'err' : 'ok'} mono"
+                  data-esp-ui-dma-contention-faults-pill
+                >
+                  Underruns {dmaRep.total_underruns} · Timeouts {dmaRep.total_timeouts}
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  disabled={busy}
+                  onclick={runUiDmaContention}
+                  data-esp-ui-dma-contention-refresh-btn
+                >
+                  Refresh
+                </button>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiDmaContentionOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+
+              {#each dmaRep.boards as db (db.board)}
+                {@const dbLabel = unifiedUiTabs.find((t) => t.key === db.board)?.label ?? db.board}
+                {@const utilPct = db.peak_util_permille / 10}
+                <div
+                  style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--glass-strong);border:1px solid var(--glass-border)"
+                  data-esp-ui-dma-contention-board={db.board}
+                >
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                    <span class="mono" style="font-weight:600">{dbLabel}</span>
+                    <span class="chip {dmaSourceChip(db.source)} mono" title={`Provenance: ${db.source}`}>
+                      {db.source}
+                    </span>
+                    <span
+                      class="chip {dmaHealthChip(db.health)} mono"
+                      data-esp-ui-dma-contention-board-health={db.board}
+                    >
+                      {dmaHealthLabel(db.health)}
+                    </span>
+                    <span class="chip {db.passed ? 'ok' : 'err'} mono">
+                      {db.verdict}
+                    </span>
+                    <span class="chip info mono" data-esp-ui-dma-contention-board-dominant={db.board}>
+                      Dom {db.dominant_channel || "none"}
+                    </span>
+                    <span class="mono" data-esp-ui-dma-contention-board-stall={db.board}>
+                      Stall AVG {db.stall_us.avg} / P50 {db.stall_us.p50} / P90 {db.stall_us.p90} / P99 {db.stall_us.p99} / MAX {db.stall_us.max}µs
+                    </span>
+                    <span class="mono">
+                      Peak {db.peak_kib_per_s}/{db.bus_budget_kib_per_s} KiB/s ({utilPct.toFixed(1)}%)
+                    </span>
+                    <span
+                      class="chip {db.underruns + db.timeouts > 0 ? 'err' : 'ok'} mono"
+                      data-esp-ui-dma-contention-board-faults={db.board}
+                    >
+                      UR {db.underruns} · TO {db.timeouts}
+                    </span>
+                  </div>
+
+                  <div
+                    style="display:flex;width:100%;height:7px;border-radius:4px;overflow:hidden;background:var(--neutral-bg);border:1px solid var(--glass-border)"
+                    title={`DMA bus utilization peak ${utilPct.toFixed(1)}% (${db.peak_util_permille}/1000, budget ${db.bus_budget_kib_per_s} KiB/s)`}
+                    data-esp-ui-dma-contention-util-bar={db.board}
+                  >
+                    <div
+                      style={`width:${clampPct(utilPct).toFixed(1)}%;height:100%;background:${dmaUtilBarToken(db.health, db.peak_util_permille)}`}
+                    ></div>
+                  </div>
+
+                  {#if db.channels.length > 0}
+                    <div
+                      style="display:flex;flex-wrap:wrap;gap:4px;font-size:11px"
+                      class="mono"
+                      data-esp-ui-dma-contention-channels={db.board}
+                    >
+                      {#each db.channels as ch (`${ch.idx}:${ch.name}`)}
+                        <span
+                          class="chip {ch.underruns + ch.timeouts > 0 ? 'err' : ch.name === db.dominant_channel ? 'warn' : 'neu'} mono"
+                          title={`#${ch.idx} ${ch.name}: ${ch.window_kib} KiB (${ch.bytes} B), stall peak ${ch.window_peak_stall_us}µs (lifetime ${ch.lifetime_peak_stall_us}µs), underruns ${ch.underruns}, timeouts ${ch.timeouts}`}
+                          data-esp-ui-dma-contention-channel={`${db.board}:${ch.name}`}
+                        >
+                          {ch.name}: {ch.window_peak_stall_us}µs · {ch.window_kib} KiB{#if ch.underruns + ch.timeouts > 0} · UR {ch.underruns}/TO {ch.timeouts}{/if}
+                        </span>
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {/if}
 
           {#if uiHealthRollupOpen && uiHealthRollupResult}
             {@const hrRep = uiHealthRollupResult.report}
