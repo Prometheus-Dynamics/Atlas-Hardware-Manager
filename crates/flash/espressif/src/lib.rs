@@ -31,6 +31,7 @@ pub mod soak;
 pub mod tunnel;
 pub mod ui_diff;
 pub mod ui_net;
+pub mod ui_soak;
 pub mod watch;
 
 pub use bench::{
@@ -172,6 +173,12 @@ pub use ui_net::{
     render_fleet_smoke_table, run_device_ui_smoke, run_ui_doctor, sample_device_bench,
     slug_for_device_url, summarize_device_bench_samples, write_device_snapshot_bundle,
     write_recorded_sequence_bundle,
+};
+pub use ui_soak::{
+    DEFAULT_UI_SOAK_DURATION_S, DEFAULT_UI_SOAK_INTERVAL_MS, DEFAULT_UI_SOAK_MAX_FAULTS,
+    DEFAULT_UI_SOAK_TIMEOUT_MS, MAX_UI_SOAK_DURATION_S, MAX_UI_SOAK_INTERVAL_MS, UI_SOAK_FORMAT,
+    UI_SOAK_VERSION, UiSoakBoardReport, UiSoakConfig, UiSoakQuantiles, UiSoakReport,
+    render_ui_soak_table, run_fleet_ui_soak, run_ui_soak,
 };
 pub use watch::{
     DEFAULT_BAUD, SerialFault, SerialFaultSummary, WatchConfig, parse_serial_fault_line,
