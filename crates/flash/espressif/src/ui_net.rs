@@ -580,6 +580,148 @@ pub struct DeviceCalibrationRead {
     pub error: Option<String>,
 }
 
+/// Format identifier for recorded multi-frame quad/pose stability audit summaries.
+pub const DEVICE_RECORD_FORMAT: &str = "atlas.esp-ui-record";
+
+/// Schema version for [`DEVICE_RECORD_FORMAT`].
+pub const DEVICE_RECORD_VERSION: u32 = 1;
+
+/// Maximum bounded frame count per [`record_device_sequence`] capture.
+pub const MAX_RECORD_FRAMES: usize = 200;
+
+/// Maximum bounded inter-frame interval in milliseconds for [`record_device_sequence`].
+pub const MAX_RECORD_INTERVAL_MS: u64 = 2_000;
+
+/// Default frame count for live quad/pose stability recording.
+pub const DEFAULT_RECORD_FRAMES: usize = 25;
+
+/// Default inter-frame interval in milliseconds for live recording.
+pub const DEFAULT_RECORD_INTERVAL_MS: u64 = 80;
+
+/// Default per-request HTTP timeout in milliseconds for live recording.
+pub const DEFAULT_RECORD_TIMEOUT_MS: u64 = 2_000;
+
+/// Bounded configuration for live multi-frame replay capture and quad/pose stability audit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecordCaptureConfig {
+    pub frames: usize,
+    pub interval_ms: u64,
+    pub timeout_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_skew_pct: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_jitter_px: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_pose_flips: Option<usize>,
+}
+
+impl Default for RecordCaptureConfig {
+    fn default() -> Self {
+        Self {
+            frames: DEFAULT_RECORD_FRAMES,
+            interval_ms: DEFAULT_RECORD_INTERVAL_MS,
+            timeout_ms: DEFAULT_RECORD_TIMEOUT_MS,
+            max_skew_pct: None,
+            max_jitter_px: None,
+            max_pose_flips: None,
+        }
+    }
+}
+
+impl RecordCaptureConfig {
+    /// Fail-closed validation: `frames` in `1..=200`, `interval_ms` in `0..=2000`, `timeout_ms`
+    /// in `50..=30000`, and finite non-negative optional ceilings.
+    pub fn validate(&self) -> Result<(), EspError> {
+        if self.frames == 0 || self.frames > MAX_RECORD_FRAMES {
+            return Err(EspError::InvalidArg(format!(
+                "invalid record frames {} (expected 1..={MAX_RECORD_FRAMES})",
+                self.frames
+            )));
+        }
+        if self.interval_ms > MAX_RECORD_INTERVAL_MS {
+            return Err(EspError::InvalidArg(format!(
+                "invalid record interval_ms {} (expected 0..={MAX_RECORD_INTERVAL_MS})",
+                self.interval_ms
+            )));
+        }
+        if !(50..=30_000).contains(&self.timeout_ms) {
+            return Err(EspError::InvalidArg(format!(
+                "invalid record timeout_ms {} (expected 50..=30000)",
+                self.timeout_ms
+            )));
+        }
+        if let Some(v) = self.max_skew_pct
+            && (!v.is_finite() || v < 0.0)
+        {
+            return Err(EspError::InvalidArg(format!(
+                "invalid max_skew_pct {v} (expected finite value >= 0.0)"
+            )));
+        }
+        if let Some(v) = self.max_jitter_px
+            && (!v.is_finite() || v < 0.0)
+        {
+            return Err(EspError::InvalidArg(format!(
+                "invalid max_jitter_px {v} (expected finite value >= 0.0)"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Per-frame corner jitter statistics (strictly reporting `AVG / P50 / P90 / P99 / MAX`, omitting `min`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CornerJitterStats {
+    pub samples: usize,
+    pub avg_px: f64,
+    pub p50_px: f64,
+    pub p90_px: f64,
+    pub p99_px: f64,
+    pub max_px: f64,
+}
+
+/// Opposite-side trapezoid asymmetry statistics in percent (strictly `AVG / P90 / MAX`, omitting `min`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OppSideSkewStats {
+    pub samples: usize,
+    pub avg_pct: f64,
+    pub p90_pct: f64,
+    pub max_pct: f64,
+}
+
+/// Deterministic quad/pose stability audit summary for one recorded sequence (omitting `min`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecordedSequenceSummary {
+    pub format: String,
+    pub version: u32,
+    pub url: String,
+    pub frames_requested: usize,
+    pub frames_ok: usize,
+    #[serde(default)]
+    pub unique_tag_ids: Vec<u32>,
+    pub total_detections: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub corner_jitter_px: Option<CornerJitterStats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opp_side_skew_pct: Option<OppSideSkewStats>,
+    pub pose_flip_count: usize,
+    pub pose_pairs_checked: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jpeg_bytes: Option<usize>,
+    pub passed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<String>,
+}
+
+/// Full recorded multi-frame bundle ready for optional on-disk export (`cameras.json`,
+/// `frames.json`, `summary.json`, `frame0.jpg`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordedSequenceBundle {
+    pub summary: RecordedSequenceSummary,
+    pub cameras: Option<Value>,
+    pub frames: Vec<Value>,
+    pub frame0_jpeg: Option<Vec<u8>>,
+}
+
 /// Result of applying camera and/or pipeline control patches to one local on-device endpoint.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeviceControlResult {
@@ -3493,6 +3635,489 @@ pub fn render_fleet_calibration_table(rows: &[(String, &DeviceCalibrationRead)])
     out
 }
 
+/// `cos(15 deg)` — threshold for a `> 30 deg` unit-quaternion jump (`|dot(q_t, q_{t-1})| < cos(15 deg)`).
+const POSE_FLIP_COS_HALF_30_DEG: f64 = 0.965_925_826_289_068_3;
+
+fn round2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+fn nearest_rank_percentile_f64(sorted: &[f64], pct: usize) -> f64 {
+    let idx = (sorted.len() * pct).div_ceil(100).saturating_sub(1);
+    sorted[idx.min(sorted.len() - 1)]
+}
+
+fn parse_quad_corners(val: &Value) -> Option<[(f64, f64); 4]> {
+    let arr = val.as_array()?;
+    if arr.len() != 4 {
+        return None;
+    }
+    let mut out = [(0.0, 0.0); 4];
+    for (i, pt) in arr.iter().enumerate() {
+        let (x, y) = if let Some(obj) = pt.as_object() {
+            (obj.get("x")?.as_f64()?, obj.get("y")?.as_f64()?)
+        } else {
+            let pair = pt.as_array()?;
+            if pair.len() < 2 {
+                return None;
+            }
+            (pair[0].as_f64()?, pair[1].as_f64()?)
+        };
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        out[i] = (x, y);
+    }
+    Some(out)
+}
+
+fn parse_unit_quat(val: &Value) -> Option<[f64; 4]> {
+    let q_val = val
+        .get("rotation")
+        .filter(|v| v.is_object() || v.is_array())
+        .or_else(|| val.get("quaternion"))
+        .or_else(|| val.get("pose").and_then(|p| p.get("rotation")))
+        .or_else(|| val.get("pose").and_then(|p| p.get("quaternion")))?;
+    let (w, x, y, z) = if let Some(obj) = q_val.as_object() {
+        (
+            obj.get("w")?.as_f64()?,
+            obj.get("x")?.as_f64()?,
+            obj.get("y")?.as_f64()?,
+            obj.get("z")?.as_f64()?,
+        )
+    } else {
+        let arr = q_val.as_array()?;
+        if arr.len() != 4 {
+            return None;
+        }
+        (
+            arr[0].as_f64()?,
+            arr[1].as_f64()?,
+            arr[2].as_f64()?,
+            arr[3].as_f64()?,
+        )
+    };
+    if !w.is_finite() || !x.is_finite() || !y.is_finite() || !z.is_finite() {
+        return None;
+    }
+    let norm = (w * w + x * x + y * y + z * z).sqrt();
+    if !norm.is_finite() || norm <= 1e-6 {
+        return None;
+    }
+    Some([w / norm, x / norm, y / norm, z / norm])
+}
+
+struct ExtractedFrameTags {
+    corners: BTreeMap<u32, [(f64, f64); 4]>,
+    quats: BTreeMap<u32, [f64; 4]>,
+    ids: Vec<u32>,
+}
+
+fn visit_det_list(dets: &[Value], out: &mut ExtractedFrameTags) {
+    for item in dets {
+        let Some(id) = item
+            .get("id")
+            .or_else(|| item.get("tag_id"))
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+        else {
+            continue;
+        };
+        out.ids.push(id);
+        if let Some(c) = item.get("corners").and_then(parse_quad_corners) {
+            out.corners.insert(id, c);
+        }
+        if let Some(q) = parse_unit_quat(item) {
+            out.quats.insert(id, q);
+        }
+    }
+}
+
+fn visit_pose_list(poses: &[Value], out: &mut ExtractedFrameTags) {
+    for item in poses {
+        let Some(id) = item
+            .get("id")
+            .or_else(|| item.get("tag_id"))
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+        else {
+            continue;
+        };
+        if let Some(q) = parse_unit_quat(item) {
+            out.quats.insert(id, q);
+        }
+    }
+}
+
+fn extract_frame_tags(frame: &Value) -> ExtractedFrameTags {
+    let mut out = ExtractedFrameTags {
+        corners: BTreeMap::new(),
+        quats: BTreeMap::new(),
+        ids: Vec::new(),
+    };
+
+    if let Some(arr) = frame.as_array() {
+        for entry in arr {
+            let port = entry.get("port").and_then(Value::as_str).unwrap_or("");
+            if let Some(dets) = entry
+                .get("value")
+                .and_then(|v| v.get("detections"))
+                .and_then(Value::as_array)
+            {
+                visit_det_list(dets, &mut out);
+            } else if port == "detections"
+                && let Some(dets) = entry.get("value").and_then(Value::as_array)
+            {
+                visit_det_list(dets, &mut out);
+            }
+            if let Some(poses) = entry
+                .get("value")
+                .and_then(|v| v.get("poses"))
+                .and_then(Value::as_array)
+            {
+                visit_pose_list(poses, &mut out);
+            } else if port == "poses"
+                && let Some(poses) = entry.get("value").and_then(Value::as_array)
+            {
+                visit_pose_list(poses, &mut out);
+            }
+        }
+    } else {
+        if let Some(dets) = frame.get("detections").and_then(Value::as_array) {
+            visit_det_list(dets, &mut out);
+        }
+        if let Some(poses) = frame.get("poses").and_then(Value::as_array) {
+            visit_pose_list(poses, &mut out);
+        }
+    }
+
+    out
+}
+
+/// Pure deterministic analyzer for a sequence of `/v1/outputs` snapshots.
+///
+/// Computes per-tag consecutive-frame corner jitter (`AVG / P50 / P90 / P99 / MAX`), opposite-side
+/// trapezoid skew asymmetry (`AVG / P90 / MAX` percent), and quaternion flip count (`> 30 deg`,
+/// `|dot(q_t, q_{t-1})| < cos(15 deg)`), strictly omitting `min`.
+#[must_use]
+pub fn analyze_recorded_sequence(
+    url: &str,
+    frames_requested: usize,
+    frames: &[Option<Value>],
+    config: &RecordCaptureConfig,
+    jpeg_bytes: Option<usize>,
+) -> RecordedSequenceSummary {
+    let mut frames_ok = 0usize;
+    let mut total_detections = 0usize;
+    let mut unique_ids = BTreeSet::new();
+    let mut jitters_px: Vec<f64> = Vec::new();
+    let mut skews_pct: Vec<f64> = Vec::new();
+    let mut pose_flip_count = 0usize;
+    let mut pose_pairs_checked = 0usize;
+
+    let mut prev_corners: BTreeMap<u32, [(f64, f64); 4]> = BTreeMap::new();
+    let mut prev_quats: BTreeMap<u32, [f64; 4]> = BTreeMap::new();
+
+    for frame_opt in frames {
+        let Some(frame) = frame_opt else {
+            prev_corners.clear();
+            prev_quats.clear();
+            continue;
+        };
+        frames_ok += 1;
+        let ExtractedFrameTags {
+            corners: cur_corners,
+            quats: cur_quats,
+            ids,
+        } = extract_frame_tags(frame);
+        total_detections = total_detections.saturating_add(ids.len());
+        for id in ids {
+            unique_ids.insert(id);
+        }
+
+        for (&id, c) in &cur_corners {
+            let dist = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1);
+            let s0 = dist(c[0], c[1]);
+            let s1 = dist(c[1], c[2]);
+            let s2 = dist(c[2], c[3]);
+            let s3 = dist(c[3], c[0]);
+            let skew_02 = if s0.max(s2) > 1e-6 {
+                ((s0 - s2).abs() / s0.max(s2)) * 100.0
+            } else {
+                0.0
+            };
+            let skew_13 = if s1.max(s3) > 1e-6 {
+                ((s1 - s3).abs() / s1.max(s3)) * 100.0
+            } else {
+                0.0
+            };
+            skews_pct.push(skew_02.max(skew_13));
+
+            if let Some(p) = prev_corners.get(&id) {
+                let mut max_disp = 0.0f64;
+                for i in 0..4 {
+                    let d = (c[i].0 - p[i].0).hypot(c[i].1 - p[i].1);
+                    if d > max_disp {
+                        max_disp = d;
+                    }
+                }
+                jitters_px.push(max_disp);
+            }
+        }
+
+        for (&id, q) in &cur_quats {
+            if let Some(p) = prev_quats.get(&id) {
+                pose_pairs_checked += 1;
+                let abs_dot = (q[0] * p[0] + q[1] * p[1] + q[2] * p[2] + q[3] * p[3]).abs();
+                if abs_dot < POSE_FLIP_COS_HALF_30_DEG {
+                    pose_flip_count += 1;
+                }
+            }
+        }
+
+        prev_corners = cur_corners;
+        prev_quats = cur_quats;
+    }
+
+    let corner_jitter_px = if jitters_px.is_empty() {
+        None
+    } else {
+        jitters_px.sort_by(f64::total_cmp);
+        let avg = jitters_px.iter().sum::<f64>() / jitters_px.len() as f64;
+        Some(CornerJitterStats {
+            samples: jitters_px.len(),
+            avg_px: round2(avg),
+            p50_px: round2(nearest_rank_percentile_f64(&jitters_px, 50)),
+            p90_px: round2(nearest_rank_percentile_f64(&jitters_px, 90)),
+            p99_px: round2(nearest_rank_percentile_f64(&jitters_px, 99)),
+            max_px: round2(*jitters_px.last().unwrap_or(&0.0)),
+        })
+    };
+
+    let opp_side_skew_pct = if skews_pct.is_empty() {
+        None
+    } else {
+        skews_pct.sort_by(f64::total_cmp);
+        let avg = skews_pct.iter().sum::<f64>() / skews_pct.len() as f64;
+        Some(OppSideSkewStats {
+            samples: skews_pct.len(),
+            avg_pct: round2(avg),
+            p90_pct: round2(nearest_rank_percentile_f64(&skews_pct, 90)),
+            max_pct: round2(*skews_pct.last().unwrap_or(&0.0)),
+        })
+    };
+
+    let mut failures = Vec::new();
+    if frames_ok == 0 {
+        failures.push("no reachable /v1/outputs frames captured".into());
+    }
+    if let (Some(ceil), Some(stats)) = (config.max_skew_pct, &opp_side_skew_pct)
+        && stats.max_pct > ceil
+    {
+        failures.push(format!(
+            "opp_side_skew_pct MAX {:.2}% exceeded ceiling {:.2}%",
+            stats.max_pct, ceil
+        ));
+    }
+    if let (Some(ceil), Some(stats)) = (config.max_jitter_px, &corner_jitter_px)
+        && stats.max_px > ceil
+    {
+        failures.push(format!(
+            "corner_jitter_px MAX {:.2}px exceeded ceiling {:.2}px",
+            stats.max_px, ceil
+        ));
+    }
+    if let Some(ceil) = config.max_pose_flips
+        && pose_flip_count > ceil
+    {
+        failures.push(format!(
+            "pose_flip_count {pose_flip_count} exceeded ceiling {ceil}"
+        ));
+    }
+
+    let passed = failures.is_empty();
+    RecordedSequenceSummary {
+        format: DEVICE_RECORD_FORMAT.into(),
+        version: DEVICE_RECORD_VERSION,
+        url: url.to_owned(),
+        frames_requested,
+        frames_ok,
+        unique_tag_ids: unique_ids.into_iter().collect(),
+        total_detections,
+        corner_jitter_px,
+        opp_side_skew_pct,
+        pose_flip_count,
+        pose_pairs_checked,
+        jpeg_bytes,
+        passed,
+        failures,
+    }
+}
+
+/// Captures `config.frames` consecutive live `/v1/outputs` snapshots + initial `/v1/cameras` +
+/// optional live JPEG frame (`/v1/cameras/{id}/preview`, bounded `<= 512 KiB`, SOI/EOI checked)
+/// from a strictly validated local on-device HTTP endpoint, and runs [`analyze_recorded_sequence`].
+pub fn record_device_sequence(
+    base_url: &str,
+    config: &RecordCaptureConfig,
+) -> Result<RecordedSequenceBundle, EspError> {
+    let valid = validate_direct_device_http_url(base_url)?;
+    config.validate()?;
+    let ip: IpAddr = valid
+        .host
+        .parse()
+        .map_err(|_| EspError::InvalidArg(format!("invalid host IP {:?}", valid.host)))?;
+    let timeout = Duration::from_millis(config.timeout_ms);
+    let interval = Duration::from_millis(config.interval_ms);
+
+    let mut camera_id = "cam0".to_owned();
+    let cameras = match http_get_json(ip, &valid.host, valid.port, "/v1/cameras", timeout) {
+        Ok((code, mut val, _)) if (200..=299).contains(&code) => {
+            strip_min_keys(&mut val);
+            if let Some(id) = val
+                .as_array()
+                .and_then(|arr| arr.first())
+                .and_then(|item| item.get("id"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && validate_path_segment("camera_id", id).is_ok()
+            {
+                camera_id = id.to_owned();
+            }
+            Some(val)
+        }
+        _ => None,
+    };
+
+    let preview_path = format!("/v1/cameras/{camera_id}/preview");
+    let frame0_jpeg = fetch_single_jpeg(ip, &valid.host, valid.port, &preview_path, timeout)
+        .ok()
+        .map(|(jpeg, _)| jpeg);
+    let jpeg_bytes = frame0_jpeg.as_ref().map(Vec::len);
+
+    let mut raw_frames: Vec<Option<Value>> = Vec::with_capacity(config.frames);
+    let mut stored_frames: Vec<Value> = Vec::with_capacity(config.frames);
+    for idx in 0..config.frames {
+        match http_get_json(ip, &valid.host, valid.port, "/v1/outputs", timeout) {
+            Ok((code, mut val, _)) if (200..=299).contains(&code) => {
+                strip_min_keys(&mut val);
+                stored_frames.push(val.clone());
+                raw_frames.push(Some(val));
+            }
+            _ => {
+                raw_frames.push(None);
+            }
+        }
+        if idx + 1 < config.frames && !interval.is_zero() {
+            std::thread::sleep(interval);
+        }
+    }
+
+    let summary = analyze_recorded_sequence(
+        &valid.normalized_url,
+        config.frames,
+        &raw_frames,
+        config,
+        jpeg_bytes,
+    );
+    Ok(RecordedSequenceBundle {
+        summary,
+        cameras,
+        frames: stored_frames,
+        frame0_jpeg,
+    })
+}
+
+/// Safely exports `cameras.json`, `frames.json`, `summary.json` (zero `min` keys), and optional
+/// `frame0.jpg` inside `out_dir`, refusing path traversal or symlinks.
+pub fn write_recorded_sequence_bundle(
+    out_dir: &std::path::Path,
+    bundle: &RecordedSequenceBundle,
+) -> Result<(), EspError> {
+    if out_dir.as_os_str().is_empty()
+        || out_dir
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(EspError::InvalidArg(format!(
+            "refusing unsafe record out_dir {}",
+            out_dir.display()
+        )));
+    }
+    std::fs::create_dir_all(out_dir)
+        .map_err(|err| EspError::Io(format!("creating {}: {err}", out_dir.display())))?;
+
+    let write_safe = |name: &str, bytes: &[u8]| -> Result<(), EspError> {
+        let path = out_dir.join(name);
+        if let Ok(meta) = std::fs::symlink_metadata(&path)
+            && meta.file_type().is_symlink()
+        {
+            return Err(EspError::InvalidArg(format!(
+                "refusing to overwrite symlink {}",
+                path.display()
+            )));
+        }
+        std::fs::write(&path, bytes)
+            .map_err(|err| EspError::Io(format!("writing {}: {err}", path.display())))
+    };
+
+    let cameras_json = serde_json::to_string_pretty(&bundle.cameras)
+        .map_err(|err| EspError::Io(format!("serializing cameras.json: {err}")))?;
+    write_safe("cameras.json", format!("{cameras_json}\n").as_bytes())?;
+
+    let frames_json = serde_json::to_string_pretty(&bundle.frames)
+        .map_err(|err| EspError::Io(format!("serializing frames.json: {err}")))?;
+    write_safe("frames.json", format!("{frames_json}\n").as_bytes())?;
+
+    let summary_json = serde_json::to_string_pretty(&bundle.summary)
+        .map_err(|err| EspError::Io(format!("serializing summary.json: {err}")))?;
+    write_safe("summary.json", format!("{summary_json}\n").as_bytes())?;
+
+    if let Some(jpeg) = &bundle.frame0_jpeg {
+        write_safe("frame0.jpg", jpeg)?;
+    }
+    Ok(())
+}
+
+/// Renders a crisp multi-board quad/pose stability audit table (strictly omitting `min`).
+#[must_use]
+pub fn render_fleet_record_table(rows: &[(String, &RecordedSequenceSummary)]) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "| Board | Status | Frames | Tags | Jitter P50 | Jitter MAX | Skew MAX% | Pose Flips |"
+    );
+    let _ = writeln!(out, "|---|---|---:|---:|---:|---:|---:|---:|");
+    for (label, s) in rows {
+        let status = if s.passed { "PASS" } else { "FAIL" };
+        let jp50 = s
+            .corner_jitter_px
+            .as_ref()
+            .map_or_else(|| "-".into(), |j| format!("{:.2}px", j.p50_px));
+        let jmax = s
+            .corner_jitter_px
+            .as_ref()
+            .map_or_else(|| "-".into(), |j| format!("{:.2}px", j.max_px));
+        let smax = s
+            .opp_side_skew_pct
+            .as_ref()
+            .map_or_else(|| "-".into(), |k| format!("{:.1}%", k.max_pct));
+        let safe_label = label.replace('|', "/");
+        let _ = writeln!(
+            out,
+            "| `{safe_label}` | {status} | {}/{} | {} | {jp50} | {jmax} | {smax} | {} |",
+            s.frames_ok,
+            s.frames_requested,
+            s.unique_tag_ids.len(),
+            s.pose_flip_count
+        );
+    }
+    out
+}
+
 fn json_f64(val: &Value, key: &str) -> Option<f64> {
     let f = val.get(key)?.as_f64()?;
     if f.is_finite() { Some(f) } else { None }
@@ -4975,6 +5600,145 @@ mod tests {
         let table = render_fleet_calibration_table(&[("Board A".into(), &read)]);
         assert!(table.contains("640x480"));
         assert!(table.contains("60.0°"));
+        assert!(!table.contains("| MIN |"));
+    }
+
+    #[test]
+    fn record_device_sequence_and_analyzer_catch_corner_jitter_trapezoid_skew_and_pose_flips() {
+        // 1. Fail-closed on public IP or invalid bounds before any socket.
+        assert!(
+            record_device_sequence("http://8.8.8.8/", &RecordCaptureConfig::default()).is_err()
+        );
+        assert!(
+            RecordCaptureConfig {
+                frames: 0,
+                ..RecordCaptureConfig::default()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            RecordCaptureConfig {
+                frames: MAX_RECORD_FRAMES + 1,
+                ..RecordCaptureConfig::default()
+            }
+            .validate()
+            .is_err()
+        );
+
+        // 2. Pure deterministic analyzer catches:
+        //    - +/- 20px corner drift (jitter MAX = 20px > 8px ceiling)
+        //    - skewed trapezoid (top side 100px vs bottom side 140px => skew 28.57% > 15% ceiling)
+        //    - 90-deg quaternion flip (cos(45 deg) = 0.707 < cos(15 deg) = 0.9659 => 1 pose flip > 0)
+        let f0 = serde_json::json!([
+            {"port":"detections","value":{"detections":[
+                {"id":5,"corners":[{"x":100.0,"y":100.0},{"x":200.0,"y":100.0},{"x":200.0,"y":200.0},{"x":100.0,"y":200.0}]}
+            ]}},
+            {"port":"poses","value":{"poses":[
+                {"id":5,"translation":{"x":0.0,"y":0.0,"z":1.0},"rotation":{"w":1.0,"x":0.0,"y":0.0,"z":0.0}}
+            ]}}
+        ]);
+        let f1 = serde_json::json!([
+            {"port":"detections","value":{"detections":[
+                {"id":5,"corners":[{"x":100.0,"y":100.0},{"x":200.0,"y":100.0},{"x":220.0,"y":200.0},{"x":80.0,"y":200.0}]}
+            ]}},
+            {"port":"poses","value":{"poses":[
+                {"id":5,"translation":{"x":0.0,"y":0.0,"z":1.0},"rotation":{"w":0.6,"x":0.8,"y":0.0,"z":0.0}}
+            ]}}
+        ]);
+        let strict_cfg = RecordCaptureConfig {
+            frames: 2,
+            interval_ms: 0,
+            timeout_ms: 500,
+            max_skew_pct: Some(15.0),
+            max_jitter_px: Some(8.0),
+            max_pose_flips: Some(0),
+        };
+        let bad_sum = analyze_recorded_sequence(
+            "http://127.0.0.1:5810/",
+            2,
+            &[Some(f0.clone()), Some(f1)],
+            &strict_cfg,
+            None,
+        );
+        assert!(!bad_sum.passed);
+        assert_eq!(bad_sum.pose_flip_count, 1);
+        assert!(bad_sum.corner_jitter_px.as_ref().unwrap().max_px >= 19.9);
+        assert!(bad_sum.opp_side_skew_pct.as_ref().unwrap().max_pct >= 28.0);
+        assert_eq!(bad_sum.failures.len(), 3);
+
+        // 3. Live loopback capture of 3 rock-solid frames + JPEG + bundle export.
+        let sample_jpeg: Vec<u8> = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x02, 0x12, 0x34, 0xFF, 0xD9];
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv_jpeg = sample_jpeg.clone();
+        let srv_frame = serde_json::to_string(&f0).unwrap();
+        let srv = thread::spawn(move || {
+            // GET /v1/cameras + GET /v1/cameras/cam0/preview + 3 * GET /v1/outputs = 5 reqs
+            for _ in 0..5 {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 1024];
+                let n = conn.read(&mut buf).unwrap_or(0);
+                let text = String::from_utf8_lossy(&buf[..n]);
+                if text.starts_with("GET /v1/cameras/cam0/preview ") {
+                    let mut wire = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        srv_jpeg.len()
+                    )
+                    .into_bytes();
+                    wire.extend_from_slice(&srv_jpeg);
+                    let _ = conn.write_all(&wire);
+                    continue;
+                }
+                let body = if text.starts_with("GET /v1/cameras ") {
+                    r#"[{"id":"cam0"}]"#
+                } else {
+                    srv_frame.as_str()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = conn.write_all(resp.as_bytes());
+            }
+        });
+
+        let ok_cfg = RecordCaptureConfig {
+            frames: 3,
+            interval_ms: 0,
+            timeout_ms: 1000,
+            max_skew_pct: Some(15.0),
+            max_jitter_px: Some(8.0),
+            max_pose_flips: Some(0),
+        };
+        let bundle = record_device_sequence(&format!("http://{addr}/"), &ok_cfg).unwrap();
+        srv.join().unwrap();
+
+        assert!(bundle.summary.passed, "{:?}", bundle.summary);
+        assert_eq!(bundle.summary.frames_ok, 3);
+        assert_eq!(bundle.summary.unique_tag_ids, vec![5]);
+        assert_eq!(bundle.summary.pose_flip_count, 0);
+        assert_eq!(
+            bundle.summary.corner_jitter_px.as_ref().unwrap().max_px,
+            0.0
+        );
+        assert_eq!(
+            bundle.summary.opp_side_skew_pct.as_ref().unwrap().max_pct,
+            0.0
+        );
+        assert_eq!(bundle.summary.jpeg_bytes, Some(sample_jpeg.len()));
+
+        let dir = tempfile::tempdir().unwrap();
+        write_recorded_sequence_bundle(dir.path(), &bundle).unwrap();
+        assert_eq!(
+            std::fs::read(dir.path().join("frame0.jpg")).unwrap(),
+            sample_jpeg
+        );
+        let summary_txt = std::fs::read_to_string(dir.path().join("summary.json")).unwrap();
+        assert!(!summary_txt.contains("\"min") && !summary_txt.contains("det_min_us"));
+        let table = render_fleet_record_table(&[("Board A".into(), &bundle.summary)]);
+        assert!(table.contains("| PASS | 3/3 |"));
         assert!(!table.contains("| MIN |"));
     }
 }
