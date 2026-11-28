@@ -2803,3 +2803,134 @@ async fn esp_ui_fleet_report_combines_http_metrics_faults_and_serial_watch_fault
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn esp_ui_fleet_control_broadcasts_to_all_attached_boards_and_supports_single_target() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    // 1. Refuse empty control payload or empty fleet fail-closed.
+    assert!(
+        call(&core, "esp.ui_fleet_control", json!({}))
+            .await
+            .is_err()
+    );
+    assert!(
+        call(&core, "esp.ui_fleet_control", json!({ "ae": false }))
+            .await
+            .is_err()
+    );
+
+    let spawn_board = |expected_reqs: usize| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_bg = Arc::clone(&seen);
+        let handle = std::thread::spawn(move || {
+            for _ in 0..expected_reqs {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut req = [0u8; 2048];
+                let n = conn.read(&mut req).unwrap_or(0);
+                let text = String::from_utf8_lossy(&req[..n]).into_owned();
+                seen_bg.lock().unwrap().push(text.clone());
+                let body = if text.starts_with("GET /v1/cameras ") {
+                    r#"[{"id":"cam0"}]"#
+                } else if text.starts_with("GET /v1/pipelines ") {
+                    r#"[{"id":"pipe0"}]"#
+                } else {
+                    r#"{"ok":true}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = conn.write_all(resp.as_bytes());
+            }
+        });
+        (addr, seen, handle)
+    };
+
+    // Board A receives 1 broadcast (4 reqs) + 1 single-target pipeline patch (2 reqs) = 6 reqs.
+    // Board B receives 1 broadcast (4 reqs).
+    let (addr_a, seen_a, srv_a) = spawn_board(6);
+    let (addr_b, seen_b, srv_b) = spawn_board(4);
+
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "b1", "url": format!("http://{addr_a}/"), "label": "Board 1" }),
+    )
+    .await
+    .unwrap();
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "b2", "url": format!("http://{addr_b}/"), "label": "Board 2" }),
+    )
+    .await
+    .unwrap();
+
+    // 2. Broadcast to ALL attached boards concurrently.
+    let all_res = call(
+        &core,
+        "esp.ui_fleet_control",
+        json!({
+            "ae": false,
+            "exposure_us": 4000,
+            "gain": 3.5,
+            "dictionary": "apriltag_36h11",
+            "tag_size_mm": 165,
+            "enabled": true,
+            "timeout_ms": 500,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(all_res["ok"], true);
+    assert_eq!(all_res["total"], 2);
+    assert_eq!(all_res["succeeded"], 2);
+    assert_eq!(all_res["failed"], 0);
+
+    // 3. Single-target patch targeting only `direct:b1` (and unknown key is refused).
+    assert!(
+        call(
+            &core,
+            "esp.ui_fleet_control",
+            json!({ "target_keys": ["direct:missing"], "enabled": false }),
+        )
+        .await
+        .is_err()
+    );
+    let one_res = call(
+        &core,
+        "esp.ui_fleet_control",
+        json!({
+            "target_keys": ["direct:b1"],
+            "enabled": false,
+            "timeout_ms": 500,
+        }),
+    )
+    .await
+    .unwrap();
+    srv_a.join().unwrap();
+    srv_b.join().unwrap();
+
+    assert_eq!(one_res["ok"], true);
+    assert_eq!(one_res["total"], 1);
+    assert_eq!(one_res["succeeded"], 1);
+
+    let log_a = seen_a.lock().unwrap().join("\n");
+    let log_b = seen_b.lock().unwrap().join("\n");
+    assert!(log_a.contains("\"exposure_time_us\":4000"));
+    assert!(log_a.contains("\"enabled\":false"));
+    assert!(log_b.contains("\"exposure_time_us\":4000"));
+    assert!(!log_b.contains("\"enabled\":false"));
+}
