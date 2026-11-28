@@ -4640,6 +4640,9 @@ pub const CLOCK_SYNC_GATE_FILE: &str = "clock-sync.json";
 /// Filename written for Gaia `mcu-ota-rollout-gate` input inside `--out-dir`.
 pub const OTA_ROLLOUT_GATE_FILE: &str = "ota-rollout.json";
 
+/// Filename written for Gaia `mcu-watchdog-gate` input inside `--out-dir`.
+pub const WATCHDOG_GATE_FILE: &str = "watchdog.json";
+
 /// Physical or logical MCU link transport matching Gaia's `mcu_link_health_gate`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -4884,6 +4887,45 @@ pub struct UiGateOtaRolloutDoc {
     pub targets: Vec<UiGateOtaRolloutTarget>,
 }
 
+/// Millisecond inter-heartbeat gap quantiles for `watchdog.json`
+/// (`AVG / P50 / P90 / P99 / MAX` only — never `min`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateWatchdogGapMs {
+    pub avg_ms: u64,
+    pub p50_ms: u64,
+    pub p90_ms: u64,
+    pub p99_ms: u64,
+    pub max_ms: u64,
+}
+
+/// One cooperative-watchdog supervised task row in `watchdog.json`
+/// (aligned with Gaia `mcu-watchdog-gate` and Daedalus `McuWatchdogSupervisor`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateWatchdogTask {
+    pub name: String,
+    pub critical: bool,
+    pub timeout_ms: u64,
+    pub heartbeat_gap_ms: UiGateWatchdogGapMs,
+    pub overdue_count: u64,
+}
+
+/// One target entry in exported `watchdog.json` (aligned with Gaia `mcu-watchdog-gate`,
+/// strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateWatchdogTarget {
+    pub label: String,
+    pub hung_critical_mask: u32,
+    pub wdt_starvation_events: u64,
+    pub soak_duration_ms: u64,
+    pub tasks: Vec<UiGateWatchdogTask>,
+}
+
+/// Deterministic Gaia-ready `watchdog.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateWatchdogDoc {
+    pub targets: Vec<UiGateWatchdogTarget>,
+}
+
 /// Configuration for [`export_ui_gates`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiGatesExportConfig {
@@ -4903,6 +4945,7 @@ pub struct UiGatesExportSummary {
     pub optics_path: String,
     pub clock_sync_path: String,
     pub ota_rollout_path: String,
+    pub watchdog_path: String,
     pub exported_files: Vec<String>,
     pub transport: LinkTransportKind,
     pub total: usize,
@@ -4914,6 +4957,7 @@ pub struct UiGatesExportSummary {
     pub optics: UiGateOpticsDoc,
     pub clock_sync: UiGateClockSyncDoc,
     pub ota_rollout: UiGateOtaRolloutDoc,
+    pub watchdog: UiGateWatchdogDoc,
     pub boards: Vec<UiDoctorReport>,
 }
 
@@ -5689,6 +5733,171 @@ fn extract_ota_rollout_target(
     }
 }
 
+fn monotonic_gap_ms(avg: u64, p50: u64, p90: u64, p99: u64, max: u64) -> UiGateWatchdogGapMs {
+    let p90 = p90.max(p50);
+    let p99 = p99.max(p90);
+    let max = max.max(p99).max(avg);
+    let avg = avg.min(max);
+    UiGateWatchdogGapMs {
+        avg_ms: avg,
+        p50_ms: p50.min(max),
+        p90_ms: p90.min(max),
+        p99_ms: p99.min(max),
+        max_ms: max,
+    }
+}
+
+fn parse_watchdog_gap_ms(val: &Value) -> Option<UiGateWatchdogGapMs> {
+    let obj = val.as_object()?;
+    let read_k = |keys: &[&str]| {
+        keys.iter().find_map(|k| {
+            obj.get(*k).and_then(|v| {
+                v.as_u64().or_else(|| {
+                    v.as_f64()
+                        .filter(|f| f.is_finite() && *f >= 0.0)
+                        .map(|f| f.round() as u64)
+                })
+            })
+        })
+    };
+    let max_v = read_k(&["max_ms", "max"])?;
+    let p50 = read_k(&["p50_ms", "p50"]).unwrap_or(max_v);
+    let avg = read_k(&["avg_ms", "avg"]).unwrap_or(p50);
+    let p90 = read_k(&["p90_ms", "p90"]).unwrap_or(p50);
+    let p99 = read_k(&["p99_ms", "p99"]).unwrap_or(p90);
+    Some(monotonic_gap_ms(avg, p50, p90, p99, max_v))
+}
+
+fn extract_watchdog_target(
+    label: String,
+    report: &UiDoctorReport,
+    link_rtt_us: UiGateRttUs,
+    raw: &RawGateEndpoints,
+) -> UiGateWatchdogTarget {
+    let blk = raw
+        .metrics
+        .as_ref()
+        .and_then(|m| m.get("watchdog"))
+        .or_else(|| raw.health.as_ref().and_then(|h| h.get("watchdog")));
+
+    let active_fault = report
+        .telemetry
+        .as_ref()
+        .and_then(|t| t.fault.as_deref())
+        .or(report.smoke.fault.as_deref())
+        .or_else(|| {
+            raw.health
+                .as_ref()
+                .and_then(|h| h.get("fault").and_then(Value::as_str))
+        });
+
+    let hung_critical_mask = blk
+        .and_then(|b| json_u64(b, "hung_critical_mask"))
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or_else(|| u32::from(active_fault.is_some()));
+
+    let wdt_starvation_events = blk
+        .and_then(|b| json_u64(b, "wdt_starvation_events"))
+        .unwrap_or(0);
+
+    let soak_duration_ms = blk
+        .and_then(|b| json_u64(b, "soak_duration_ms"))
+        .or_else(|| {
+            raw.metrics
+                .as_ref()
+                .and_then(|m| json_u64(m, "uptime_s"))
+                .map(|s| s.saturating_mul(1000))
+        })
+        .unwrap_or(60_000);
+
+    let default_gap = if let Some(t) = report.telemetry.as_ref() {
+        let to_ms = |o: Option<f64>| o.map(|v| quantize_nonneg_u64(v, 1.0));
+        if let Some(max_ms) = to_ms(t.det_max_ms) {
+            let p50 = to_ms(t.det_p50_ms).unwrap_or(max_ms);
+            let avg = to_ms(t.det_avg_ms).unwrap_or(p50);
+            let p90 = to_ms(t.det_p90_ms).unwrap_or(p50);
+            let p99 = to_ms(t.det_p99_ms).unwrap_or(p90);
+            monotonic_gap_ms(avg, p50, p90, p99, max_ms)
+        } else {
+            monotonic_gap_ms(
+                link_rtt_us.avg_us / 1000,
+                link_rtt_us.p50_us / 1000,
+                link_rtt_us.p90_us / 1000,
+                link_rtt_us.p99_us / 1000,
+                link_rtt_us.max_us / 1000,
+            )
+        }
+    } else {
+        monotonic_gap_ms(
+            link_rtt_us.avg_us / 1000,
+            link_rtt_us.p50_us / 1000,
+            link_rtt_us.p90_us / 1000,
+            link_rtt_us.p99_us / 1000,
+            link_rtt_us.max_us / 1000,
+        )
+    };
+
+    let mut seen_tasks = BTreeSet::new();
+    let mut tasks: Vec<UiGateWatchdogTask> = Vec::new();
+    if let Some(arr) = blk.and_then(|b| b.get("tasks").and_then(Value::as_array)) {
+        for item in arr {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            let Some(name) = obj
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            if !seen_tasks.insert(name.to_owned()) {
+                continue;
+            }
+            let critical = obj.get("critical").and_then(Value::as_bool).unwrap_or(true);
+            let timeout_ms = obj
+                .get("timeout_ms")
+                .and_then(Value::as_u64)
+                .filter(|&v| v >= 1)
+                .unwrap_or(500);
+            let heartbeat_gap_ms = obj
+                .get("heartbeat_gap_ms")
+                .and_then(parse_watchdog_gap_ms)
+                .unwrap_or(default_gap);
+            let overdue_count = obj
+                .get("overdue_count")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            tasks.push(UiGateWatchdogTask {
+                name: name.to_owned(),
+                critical,
+                timeout_ms,
+                heartbeat_gap_ms,
+                overdue_count,
+            });
+        }
+    }
+    if tasks.is_empty() {
+        tasks.push(UiGateWatchdogTask {
+            name: "vision".to_owned(),
+            critical: true,
+            timeout_ms: 500,
+            heartbeat_gap_ms: default_gap,
+            overdue_count: 0,
+        });
+    }
+    tasks.sort_by(|a, b| a.name.cmp(&b.name));
+
+    UiGateWatchdogTarget {
+        label,
+        hung_critical_mask,
+        wdt_starvation_events,
+        soak_duration_ms,
+        tasks,
+    }
+}
+
 /// Runs [`run_ui_doctor`] across all target MCUs concurrently and writes deterministic,
 /// Gaia-ready `link-health.json`, `quad-stability.json`, `frame-budget.json`, `optics.json`,
 /// `clock-sync.json`, and `ota-rollout.json` into `out_dir`, strictly omitting any `min` keys.
@@ -5770,6 +5979,7 @@ pub fn export_ui_gates(
     let mut optics_targets = Vec::with_capacity(audited.len());
     let mut clock_targets = Vec::with_capacity(audited.len());
     let mut ota_targets = Vec::with_capacity(audited.len());
+    let mut watchdog_targets = Vec::with_capacity(audited.len());
     let mut boards = Vec::with_capacity(audited.len());
 
     for AuditedGateBoard {
@@ -5885,7 +6095,8 @@ pub fn export_ui_gates(
             rtt_us,
             &raw_ep,
         ));
-        ota_targets.push(extract_ota_rollout_target(label, &report, &raw_ep));
+        ota_targets.push(extract_ota_rollout_target(label.clone(), &report, &raw_ep));
+        watchdog_targets.push(extract_watchdog_target(label, &report, rtt_us, &raw_ep));
         boards.push(report);
     }
 
@@ -5906,6 +6117,9 @@ pub fn export_ui_gates(
     };
     let ota_rollout = UiGateOtaRolloutDoc {
         targets: ota_targets,
+    };
+    let watchdog = UiGateWatchdogDoc {
+        targets: watchdog_targets,
     };
 
     std::fs::create_dir_all(out_dir)
@@ -5938,6 +6152,8 @@ pub fn export_ui_gates(
         .map_err(|err| EspError::Io(format!("serializing {CLOCK_SYNC_GATE_FILE}: {err}")))?;
     let ota_json = serde_json::to_string_pretty(&ota_rollout)
         .map_err(|err| EspError::Io(format!("serializing {OTA_ROLLOUT_GATE_FILE}: {err}")))?;
+    let watchdog_json = serde_json::to_string_pretty(&watchdog)
+        .map_err(|err| EspError::Io(format!("serializing {WATCHDOG_GATE_FILE}: {err}")))?;
 
     let link_path = write_safe(LINK_HEALTH_GATE_FILE, &format!("{link_json}\n"))?;
     let quad_path = write_safe(QUAD_STABILITY_GATE_FILE, &format!("{quad_json}\n"))?;
@@ -5945,6 +6161,7 @@ pub fn export_ui_gates(
     let optics_path = write_safe(OPTICS_GATE_FILE, &format!("{optics_json}\n"))?;
     let clock_path = write_safe(CLOCK_SYNC_GATE_FILE, &format!("{clock_json}\n"))?;
     let ota_path = write_safe(OTA_ROLLOUT_GATE_FILE, &format!("{ota_json}\n"))?;
+    let watchdog_path = write_safe(WATCHDOG_GATE_FILE, &format!("{watchdog_json}\n"))?;
 
     let total = boards.len();
     let passed = boards.iter().filter(|b| b.passed).count();
@@ -5960,6 +6177,7 @@ pub fn export_ui_gates(
         optics_path: optics_path.display().to_string(),
         clock_sync_path: clock_path.display().to_string(),
         ota_rollout_path: ota_path.display().to_string(),
+        watchdog_path: watchdog_path.display().to_string(),
         exported_files: vec![
             LINK_HEALTH_GATE_FILE.into(),
             QUAD_STABILITY_GATE_FILE.into(),
@@ -5967,6 +6185,7 @@ pub fn export_ui_gates(
             OPTICS_GATE_FILE.into(),
             CLOCK_SYNC_GATE_FILE.into(),
             OTA_ROLLOUT_GATE_FILE.into(),
+            WATCHDOG_GATE_FILE.into(),
         ],
         transport: cfg.transport,
         total,
@@ -5978,6 +6197,7 @@ pub fn export_ui_gates(
         optics,
         clock_sync,
         ota_rollout,
+        watchdog,
         boards,
     })
 }
@@ -7797,7 +8017,7 @@ mod tests {
                                 } else if text.starts_with("GET /v1/outputs ") {
                                     stable_frame
                                 } else if text.starts_with("GET /v1/metrics ") {
-                                    r#"{"temperature_c":42.0,"runtime":"no_std","vision":{"fps":36.5,"frames_total":120,"det_avg_us":9500,"det_p50_us":9100,"det_p90_us":12100,"det_p99_us":14200,"det_max_us":15100,"total_avg_us":13000,"total_p50_us":12500,"total_p90_us":16000,"total_p99_us":18200,"total_max_us":19500},"camera_fault":{"state":"healthy","active_faults":0},"clock_sync":{"lock_state":"locked","residual_us":{"avg":60,"p50":55,"p90":95,"p99":120,"max":160},"drift_ppm_q8":-384,"trigger_skew_max_us":180,"triggers_armed":240,"triggers_missed":0}}"#
+                                    r#"{"temperature_c":42.0,"runtime":"no_std","vision":{"fps":36.5,"frames_total":120,"det_avg_us":9500,"det_p50_us":9100,"det_p90_us":12100,"det_p99_us":14200,"det_max_us":15100,"total_avg_us":13000,"total_p50_us":12500,"total_p90_us":16000,"total_p99_us":18200,"total_max_us":19500},"camera_fault":{"state":"healthy","active_faults":0},"clock_sync":{"lock_state":"locked","residual_us":{"avg":60,"p50":55,"p90":95,"p99":120,"max":160},"drift_ppm_q8":-384,"trigger_skew_max_us":180,"triggers_armed":240,"triggers_missed":0},"watchdog":{"hung_critical_mask":0,"wdt_starvation_events":0,"soak_duration_ms":90000,"tasks":[{"name":"vision","critical":true,"timeout_ms":500,"heartbeat_gap_ms":{"avg_ms":28,"p50_ms":27,"p90_ms":31,"p99_ms":34,"max_ms":38},"overdue_count":0},{"name":"httpd","critical":false,"timeout_ms":1000,"heartbeat_gap_ms":{"avg_ms":45,"p50_ms":40,"p90_ms":55,"p99_ms":70,"max_ms":80},"overdue_count":0}]}}"#
                                 } else {
                                     r#"{"service":"helios-api","status":"ok","runtime":"no_std","ota_rollout":{"phase":"commit","slot_state":"confirmed","boot_attempt":1,"max_trial_boots":3,"uptime_ms":45000,"required_uptime_ms":30000,"healthy_ticks":30,"required_healthy_ticks":20,"rollback_reason":"none","staged_image_crc32c":"0x89ABCDEF"}}"#
                                 };
@@ -7898,16 +8118,18 @@ mod tests {
         assert!(q0["opp_side_skew_pct"]["max"].is_number());
         assert!(q0["opp_side_skew_pct_x100"]["max_pct_x100"].is_u64());
 
-        // Verify frame-budget.json, optics.json, clock-sync.json, and ota-rollout.json (all 6 files, zero min).
-        assert_eq!(summary.exported_files.len(), 6);
+        // Verify frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, and watchdog.json (all 7 files, zero min).
+        assert_eq!(summary.exported_files.len(), 7);
         let budget_txt = std::fs::read_to_string(out_dir.join(FRAME_BUDGET_GATE_FILE)).unwrap();
         let optics_txt = std::fs::read_to_string(out_dir.join(OPTICS_GATE_FILE)).unwrap();
         let clock_txt = std::fs::read_to_string(out_dir.join(CLOCK_SYNC_GATE_FILE)).unwrap();
         let ota_txt = std::fs::read_to_string(out_dir.join(OTA_ROLLOUT_GATE_FILE)).unwrap();
+        let wdt_txt = std::fs::read_to_string(out_dir.join(WATCHDOG_GATE_FILE)).unwrap();
         assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
         assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
         assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
         assert!(!ota_txt.contains("\"min") && !ota_txt.contains("_min"));
+        assert!(!wdt_txt.contains("\"min") && !wdt_txt.contains("_min"));
 
         let budget_doc: Value = serde_json::from_str(&budget_txt).unwrap();
         let b0 = &budget_doc["targets"][0];
@@ -7989,5 +8211,36 @@ mod tests {
         assert!(fallback_ota.required_healthy_ticks >= 1);
         assert_eq!(fallback_ota.rollback_reason, "none");
         assert_eq!(fallback_ota.staged_image_crc32c, "00000000");
+
+        let wdt_doc: Value = serde_json::from_str(&wdt_txt).unwrap();
+        let w0 = &wdt_doc["targets"][0];
+        assert_eq!(w0["label"], "mcu0");
+        assert_eq!(w0["hung_critical_mask"], 0);
+        assert_eq!(w0["wdt_starvation_events"], 0);
+        assert_eq!(w0["soak_duration_ms"], 90000);
+        assert_eq!(w0["tasks"].as_array().unwrap().len(), 2);
+        assert_eq!(w0["tasks"][0]["name"], "httpd");
+        assert_eq!(w0["tasks"][1]["name"], "vision");
+        assert_eq!(w0["tasks"][1]["critical"], true);
+        assert_eq!(w0["tasks"][1]["heartbeat_gap_ms"]["max_ms"], 38);
+
+        let fallback_wdt = extract_watchdog_target(
+            "mcu-default".into(),
+            &summary.boards[0],
+            UiGateRttUs {
+                avg_us: 400,
+                p50_us: 380,
+                p90_us: 500,
+                p99_us: 600,
+                max_us: 700,
+            },
+            &empty_raw,
+        );
+        assert_eq!(fallback_wdt.hung_critical_mask, 0);
+        assert_eq!(fallback_wdt.wdt_starvation_events, 0);
+        assert_eq!(fallback_wdt.soak_duration_ms, 60_000);
+        assert_eq!(fallback_wdt.tasks.len(), 1);
+        assert_eq!(fallback_wdt.tasks[0].name, "vision");
+        assert!(fallback_wdt.tasks[0].timeout_ms >= 1);
     }
 }
