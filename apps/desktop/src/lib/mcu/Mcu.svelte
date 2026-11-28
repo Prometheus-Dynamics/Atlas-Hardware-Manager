@@ -82,6 +82,8 @@
     type EspUiWorkSchedulerHealth,
     type EspUiWorkSchedulerResult,
     type EspUiWorkSchedulerSource,
+    type EspUiFleetBeaconsResult,
+    type EspUiFleetBeaconsSource,
     type EspUiStageProfilerResult,
     type EspUiStageProfilerSource,
     type EspUiSoakResult,
@@ -212,6 +214,8 @@
   let uiDmaContentionResult = $state<EspUiDmaContentionResult | null>(null);
   let uiWorkSchedulerOpen = $state(false);
   let uiWorkSchedulerResult = $state<EspUiWorkSchedulerResult | null>(null);
+  let uiFleetBeaconsOpen = $state(false);
+  let uiFleetBeaconsResult = $state<EspUiFleetBeaconsResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -1836,6 +1840,41 @@
       feedback = {
         tone: res.ok ? (r.worst_health === "balanced" ? "ok" : "warn") : "err",
         text: `Work Scheduler ${workSchedHealthLabel(r.worst_health)} (${r.verdict}): headroom P50 ≥${r.floor_headroom_p50_us}µs · defer ${r.total_deferrals} · collisions ${r.total_heavy_collisions_avoided} · overrides ${r.total_deadline_overrides}`,
+      };
+    }
+  }
+
+  const BEACON_TEMP_NA = -32768;
+
+  function fleetBeaconsSourceChip(source: EspUiFleetBeaconsSource): string {
+    return source === "measured" ? "info" : "neu";
+  }
+
+  function formatBeaconTempCx10(tempCx10: number): string {
+    if (tempCx10 === BEACON_TEMP_NA) return "n/a";
+    return `${(tempCx10 / 10).toFixed(1)}°C`;
+  }
+
+  async function runUiFleetBeacons() {
+    const args: Record<string, unknown> = {
+      timeout_ms: 2000,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_fleet_beacons",
+      args,
+      "Inspected live MCU fleet health beacons",
+    )) as EspUiFleetBeaconsResult | undefined;
+    if (res) {
+      uiFleetBeaconsResult = res;
+      uiFleetBeaconsOpen = true;
+      const r = res.report;
+      const scorePct = (r.floor_fleet_health_score_permille / 10).toFixed(1);
+      feedback = {
+        tone: res.ok ? (r.worst_overall === "ok" ? "ok" : "warn") : "err",
+        text: `Fleet Beacons ${rollupVerdictLabel(r.worst_overall)} (${r.verdict}): ${r.total_online_nodes} online · ${r.total_degraded_nodes} deg · ${r.total_critical_nodes} crit · score ${scorePct}% · loop MAX ${r.worst_loop_max_us}µs`,
       };
     }
   }
@@ -3569,8 +3608,32 @@
             <button
               class="btn sm"
               disabled={busy}
+              onclick={runUiFleetBeacons}
+              title="Inspect live MCU fleet health beacons (online/degraded/critical nodes, fleet health score, worst loop/det latency, measured vs derived provenance)"
+              data-esp-ui-fleet-beacons-btn
+            >
+              Fleet Beacons
+            </button>
+            {#if uiFleetBeaconsResult}
+              {@const fbRep = uiFleetBeaconsResult.report}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiFleetBeaconsOpen = !uiFleetBeaconsOpen;
+                }}
+                aria-expanded={uiFleetBeaconsOpen}
+                data-esp-ui-fleet-beacons-chip
+              >
+                <span class="chip {rollupVerdictChip(fbRep.worst_overall)} mono">
+                  Beacons {rollupVerdictLabel(fbRep.worst_overall)} · {fbRep.total_online_nodes} on · {(fbRep.floor_fleet_health_score_permille / 10).toFixed(1)}%
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
+              disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, and work-scheduler.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, and fleet-beacons.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -3649,6 +3712,107 @@
               </span>
             {/if}
           </div>
+
+          {#if uiFleetBeaconsOpen && uiFleetBeaconsResult}
+            {@const fbRep = uiFleetBeaconsResult.report}
+            <div style="display:flex;flex-direction:column;gap:8px" data-esp-ui-fleet-beacons-panel>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Fleet Beacons ({fbRep.verdict} · {fbRep.passed_boards}/{fbRep.total_boards} PASS · {fbRep.measured_boards} measured / {fbRep.derived_boards} derived)
+                </span>
+                <span
+                  class="chip {rollupVerdictChip(fbRep.worst_overall)} mono"
+                  data-esp-ui-fleet-beacons-score-pill
+                >
+                  {rollupVerdictLabel(fbRep.worst_overall)} · Score {(fbRep.floor_fleet_health_score_permille / 10).toFixed(1)}%
+                </span>
+                <span class="chip info mono" data-esp-ui-fleet-beacons-nodes-pill>
+                  Online {fbRep.total_online_nodes}{#if fbRep.total_stale_nodes > 0} (stale {fbRep.total_stale_nodes}){/if} · OK {fbRep.total_ok_nodes} · Warn {fbRep.total_warn_nodes} · Deg {fbRep.total_degraded_nodes} · Crit {fbRep.total_critical_nodes}
+                </span>
+                <span class="chip neu mono" data-esp-ui-fleet-beacons-latency-pill>
+                  Worst loop {fbRep.worst_loop_max_us}µs · det {fbRep.worst_det_max_us}µs · Temp MAX {formatBeaconTempCx10(fbRep.worst_temp_max_c_x10)}
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  disabled={busy}
+                  onclick={runUiFleetBeacons}
+                  data-esp-ui-fleet-beacons-refresh-btn
+                >
+                  Refresh
+                </button>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiFleetBeaconsOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+
+              {#each fbRep.boards as fb (fb.board)}
+                {@const fbLabel = unifiedUiTabs.find((t) => t.key === fb.board)?.label ?? fb.board}
+                {@const fbScorePct = fb.fleet_health_score_permille / 10}
+                <div
+                  style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--glass-strong);border:1px solid var(--glass-border)"
+                  data-esp-ui-fleet-beacons-board={fb.board}
+                >
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                    <span class="mono" style="font-weight:600">{fbLabel}</span>
+                    <span class="chip {fleetBeaconsSourceChip(fb.source)} mono" title={`Provenance: ${fb.source}`}>
+                      {fb.source}
+                    </span>
+                    <span
+                      class="chip {rollupVerdictChip(fb.worst_overall)} mono"
+                      data-esp-ui-fleet-beacons-board-verdict={fb.board}
+                    >
+                      {rollupVerdictLabel(fb.worst_overall)} · {fbScorePct.toFixed(1)}%
+                    </span>
+                    <span class="chip {fb.passed ? 'ok' : 'err'} mono">
+                      {fb.verdict}
+                    </span>
+                    <span class="chip info mono" data-esp-ui-fleet-beacons-board-counts={fb.board}>
+                      On {fb.online_nodes}{#if fb.stale_nodes > 0} / Stale {fb.stale_nodes}{/if} · Deg {fb.degraded_nodes} · Crit {fb.critical_nodes}
+                    </span>
+                    <span class="mono" data-esp-ui-fleet-beacons-board-loop={fb.board}>
+                      Loop AVG {fb.loop_max_us.avg} / P50 {fb.loop_max_us.p50} / P90 {fb.loop_max_us.p90} / P99 {fb.loop_max_us.p99} / MAX {fb.loop_max_us.max}µs · Det {fb.worst_det_max_us}µs
+                    </span>
+                    <span class="chip neu mono" data-esp-ui-fleet-beacons-board-temp={fb.board}>
+                      Temp MAX {formatBeaconTempCx10(fb.temp_c_x10.max)}
+                    </span>
+                  </div>
+
+                  <div
+                    style="height:4px;border-radius:999px;background:var(--neutral-bg);overflow:hidden"
+                    title={`Fleet health score: ${fbScorePct.toFixed(1)}%`}
+                  >
+                    <div
+                      style={`height:100%;width:${Math.max(0, Math.min(100, fbScorePct))}%;background:${rollupScoreBarToken(fb.worst_overall, fb.fleet_health_score_permille)}`}
+                    ></div>
+                  </div>
+
+                  {#if fb.nodes.length > 0}
+                    <div
+                      style="display:flex;flex-wrap:wrap;gap:4px;font-size:11px"
+                      class="mono"
+                      data-esp-ui-fleet-beacons-nodes={fb.board}
+                    >
+                      {#each fb.nodes as node (node.node_id_hash_hex)}
+                        <span
+                          class="chip {node.stale ? 'neu' : rollupVerdictChip(node.overall_verdict)} mono"
+                          title={`Node ${node.node_id_hash_hex}: ${node.stale ? "stale" : "online"} (age ${node.age_ms}ms), ${rollupVerdictLabel(node.overall_verdict)} ${(node.health_score_permille / 10).toFixed(1)}%, loop P50 ${node.loop_p50_us}/P99 ${node.loop_p99_us}/MAX ${node.loop_max_us}µs, det P50 ${node.det_p50_us}/MAX ${node.det_max_us}µs, temp ${formatBeaconTempCx10(node.temp_c_x10)}, SRAM ${(node.sram_util_permille / 10).toFixed(1)}%, mask ${node.active_subsystem_mask_hex}, gaps ${node.seq_gaps}, ooo ${node.out_of_order}`}
+                          data-esp-ui-fleet-beacons-node={`${fb.board}:${node.node_id_hash_hex}`}
+                        >
+                          {node.node_id_hash_hex}: {node.stale ? "stale" : rollupVerdictLabel(node.overall_verdict)} {(node.health_score_permille / 10).toFixed(0)}% · {node.loop_max_us}µs · {formatBeaconTempCx10(node.temp_c_x10)}
+                        </span>
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {/if}
 
           {#if uiWorkSchedulerOpen && uiWorkSchedulerResult}
             {@const wsRep = uiWorkSchedulerResult.report}

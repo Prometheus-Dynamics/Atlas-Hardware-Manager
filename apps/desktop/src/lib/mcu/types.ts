@@ -1179,6 +1179,7 @@ export type EspUiExportGatesResult = {
   health_rollup_path: string;
   dma_contention_path: string;
   work_scheduler_path: string;
+  fleet_beacons_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -2215,6 +2216,116 @@ export type EspUiWorkSchedulerResult = {
   ok: boolean;
   verdict: string;
   report: EspUiWorkSchedulerReport;
+  markdown: string;
+};
+
+export type EspUiFleetBeaconsSource = "measured" | "derived";
+
+export type EspUiFleetBeaconU64Dist = {
+  samples: number;
+  avg: number;
+  p50: number;
+  p90: number;
+  p99: number;
+  max: number;
+};
+
+export type EspUiFleetBeaconTempDist = {
+  samples: number;
+  avg: number;
+  p50: number;
+  p90: number;
+  p99: number;
+  max: number;
+};
+
+export type EspUiFleetBeaconNodeEntry = {
+  node_id_hash: number;
+  node_id_hash_hex: string;
+  stale: boolean;
+  age_ms: number;
+  seq: number;
+  beacons_received: number;
+  seq_gaps: number;
+  out_of_order: number;
+  overall_verdict: EspUiRollupVerdict;
+  health_score_permille: number;
+  active_subsystem_mask: number;
+  active_subsystem_mask_hex: string;
+  verdict_packed: number;
+  fps_x10: number;
+  det_p50_us: number;
+  det_max_us: number;
+  loop_p50_us: number;
+  loop_p99_us: number;
+  loop_max_us: number;
+  temp_c_x10: number;
+  sram_util_permille: number;
+  active_tags: number;
+};
+
+export type EspUiFleetBeaconsBoardSummary = {
+  board: string;
+  url: string;
+  reachable: boolean;
+  source: EspUiFleetBeaconsSource;
+  measured: boolean;
+  passed: boolean;
+  verdict: string;
+  online_nodes: number;
+  stale_nodes: number;
+  ok_nodes: number;
+  warn_nodes: number;
+  degraded_nodes: number;
+  critical_nodes: number;
+  worst_overall: EspUiRollupVerdict;
+  worst_node_hash: number;
+  worst_node_hash_hex: string;
+  worst_loop_max_us: number;
+  worst_det_max_us: number;
+  fleet_health_score_permille: number;
+  total_beacons_ingested: number;
+  total_seq_gaps: number;
+  total_out_of_order: number;
+  decode_errors: number;
+  stale_evictions: number;
+  loop_max_us: EspUiFleetBeaconU64Dist;
+  temp_c_x10: EspUiFleetBeaconTempDist;
+  nodes: EspUiFleetBeaconNodeEntry[];
+};
+
+export type EspUiFleetBeaconsReport = {
+  format: string;
+  version: number;
+  passed: boolean;
+  verdict: string;
+  total_boards: number;
+  passed_boards: number;
+  failed_boards: number;
+  measured_boards: number;
+  derived_boards: number;
+  worst_overall: EspUiRollupVerdict;
+  floor_online_nodes: number;
+  total_online_nodes: number;
+  total_stale_nodes: number;
+  total_ok_nodes: number;
+  total_warn_nodes: number;
+  total_degraded_nodes: number;
+  total_critical_nodes: number;
+  floor_fleet_health_score_permille: number;
+  worst_loop_max_us: number;
+  worst_det_max_us: number;
+  worst_temp_max_c_x10: number;
+  total_seq_gaps: number;
+  total_out_of_order: number;
+  total_decode_errors: number;
+  boards: EspUiFleetBeaconsBoardSummary[];
+};
+
+export type EspUiFleetBeaconsResult = {
+  ok: boolean;
+  verdict: string;
+  report: EspUiFleetBeaconsReport;
   markdown: string;
 };
 
