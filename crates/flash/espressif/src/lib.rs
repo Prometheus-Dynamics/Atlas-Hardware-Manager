@@ -44,6 +44,7 @@ pub mod ui_max_latency_sla;
 pub mod ui_media_receipt;
 pub mod ui_memory_headroom;
 pub mod ui_net;
+pub mod ui_node_executive;
 pub mod ui_power_rails;
 pub mod ui_relay_link;
 pub mod ui_soak;
@@ -280,13 +281,13 @@ pub use ui_net::{
     MAX_CALIBRATION_DIM, MAX_DISCOVER_CANDIDATES, MAX_LATENCY_SLA_GATE_FILE, MAX_RECORD_FRAMES,
     MAX_RECORD_INTERVAL_MS, MAX_SMOKE_INDEX_BYTES, MAX_SNAPSHOT_JPEG_BYTES,
     MEDIA_RECEIPT_GATE_FILE, MEMORY_HEADROOM_GATE_FILE, MIN_CALIBRATION_DIM,
-    NVRAM_HEALTH_GATE_FILE, NetInterfaceSource, OPTICS_GATE_FILE, OTA_ROLLOUT_GATE_FILE,
-    OppSideSkewStats, POWER_RAILS_GATE_FILE, PipelinePatch, QUAD_STABILITY_GATE_FILE,
-    RELAY_LINK_GATE_FILE, RecordCaptureConfig, RecordedSequenceBundle, RecordedSequenceSummary,
-    STAGE_PROFILER_GATE_FILE, SystemNetInterfaceSource, THERMAL_POWER_GATE_FILE,
-    UI_GATES_EXPORT_FORMAT, UI_GATES_EXPORT_VERSION, UiDoctorCheck, UiDoctorOptions,
-    UiDoctorReport, UiDoctorTelemetry, UiGateAlertDoc, UiGateAlertEntry, UiGateAlertTarget,
-    UiGateCalibSessionDoc, UiGateCalibSessionTarget, UiGateCameraIntegrityDoc,
+    NODE_EXECUTIVE_GATE_FILE, NVRAM_HEALTH_GATE_FILE, NetInterfaceSource, OPTICS_GATE_FILE,
+    OTA_ROLLOUT_GATE_FILE, OppSideSkewStats, POWER_RAILS_GATE_FILE, PipelinePatch,
+    QUAD_STABILITY_GATE_FILE, RELAY_LINK_GATE_FILE, RecordCaptureConfig, RecordedSequenceBundle,
+    RecordedSequenceSummary, STAGE_PROFILER_GATE_FILE, SystemNetInterfaceSource,
+    THERMAL_POWER_GATE_FILE, UI_GATES_EXPORT_FORMAT, UI_GATES_EXPORT_VERSION, UiDoctorCheck,
+    UiDoctorOptions, UiDoctorReport, UiDoctorTelemetry, UiGateAlertDoc, UiGateAlertEntry,
+    UiGateAlertTarget, UiGateCalibSessionDoc, UiGateCalibSessionTarget, UiGateCameraIntegrityDoc,
     UiGateCameraIntegrityTarget, UiGateClockSyncDoc, UiGateClockSyncTarget, UiGateCoreBalanceDoc,
     UiGateCoreBalanceTarget, UiGateDisplayHealthDoc, UiGateDisplayHealthTarget,
     UiGateDmaContentionDoc, UiGateDmaContentionTarget, UiGateExposureDoc, UiGateExposureTarget,
@@ -296,18 +297,19 @@ pub use ui_net::{
     UiGateJitterMpx, UiGateJitterPx, UiGateLinkHealthDoc, UiGateLinkHealthTarget,
     UiGateMaxLatencySlaDoc, UiGateMaxLatencySlaTarget, UiGateMediaReceiptDoc,
     UiGateMediaReceiptTarget, UiGateMemoryHeadroomDoc, UiGateMemoryHeadroomTarget,
-    UiGateNvramHealthDoc, UiGateNvramHealthTarget, UiGateOpticsAe, UiGateOpticsAwb,
-    UiGateOpticsDoc, UiGateOpticsFocus, UiGateOpticsSharpness, UiGateOpticsTarget,
-    UiGateOtaRolloutDoc, UiGateOtaRolloutTarget, UiGatePowerMw, UiGatePowerRailEntry,
-    UiGatePowerRailsDoc, UiGatePowerRailsTarget, UiGateQuadStabilityDoc, UiGateQuadStabilityTarget,
-    UiGateRelayLinkDoc, UiGateRelayLinkTarget, UiGateRttUs, UiGateSkewPct, UiGateSkewPctX100,
-    UiGateStageProfilerDoc, UiGateStageProfilerTarget, UiGateTempCx10, UiGateThermalPowerDoc,
-    UiGateThermalPowerTarget, UiGateVisionBudgetDoc, UiGateVisionBudgetTarget,
-    UiGateVisionComplianceDoc, UiGateVisionComplianceTarget, UiGateWatchdogDoc,
-    UiGateWatchdogGapMs, UiGateWatchdogTarget, UiGateWatchdogTask, UiGateWorkSchedulerDoc,
-    UiGateWorkSchedulerTarget, UiGatesExportConfig, UiGatesExportSummary, UiNetDiscoverConfig,
-    UiNetDiscoverReport, VISION_BUDGET_GATE_FILE, VISION_COMPLIANCE_GATE_FILE, WATCHDOG_GATE_FILE,
-    WORK_SCHEDULER_GATE_FILE, analyze_recorded_sequence, apply_device_control, build_fleet_report,
+    UiGateNodeExecutiveDoc, UiGateNodeExecutiveTarget, UiGateNvramHealthDoc,
+    UiGateNvramHealthTarget, UiGateOpticsAe, UiGateOpticsAwb, UiGateOpticsDoc, UiGateOpticsFocus,
+    UiGateOpticsSharpness, UiGateOpticsTarget, UiGateOtaRolloutDoc, UiGateOtaRolloutTarget,
+    UiGatePowerMw, UiGatePowerRailEntry, UiGatePowerRailsDoc, UiGatePowerRailsTarget,
+    UiGateQuadStabilityDoc, UiGateQuadStabilityTarget, UiGateRelayLinkDoc, UiGateRelayLinkTarget,
+    UiGateRttUs, UiGateSkewPct, UiGateSkewPctX100, UiGateStageProfilerDoc,
+    UiGateStageProfilerTarget, UiGateTempCx10, UiGateThermalPowerDoc, UiGateThermalPowerTarget,
+    UiGateVisionBudgetDoc, UiGateVisionBudgetTarget, UiGateVisionComplianceDoc,
+    UiGateVisionComplianceTarget, UiGateWatchdogDoc, UiGateWatchdogGapMs, UiGateWatchdogTarget,
+    UiGateWatchdogTask, UiGateWorkSchedulerDoc, UiGateWorkSchedulerTarget, UiGatesExportConfig,
+    UiGatesExportSummary, UiNetDiscoverConfig, UiNetDiscoverReport, VISION_BUDGET_GATE_FILE,
+    VISION_COMPLIANCE_GATE_FILE, WATCHDOG_GATE_FILE, WORK_SCHEDULER_GATE_FILE,
+    analyze_recorded_sequence, apply_device_control, build_fleet_report,
     candidates_from_interfaces, discover_ui_net_endpoints, encode_base64,
     encode_dmca_calibration_blob, expand_local_cidr, export_ui_gates, fetch_device_calibration,
     fetch_device_metrics, fetch_device_snapshot, format_watch_tick_line,
@@ -318,6 +320,16 @@ pub use ui_net::{
     render_fleet_smoke_table, run_device_ui_smoke, run_ui_doctor, sample_device_bench,
     slug_for_device_url, summarize_device_bench_samples, write_device_snapshot_bundle,
     write_recorded_sequence_bundle,
+};
+pub use ui_node_executive::{
+    DEFAULT_EXECUTIVE_BLOCKED_PENALTY, DEFAULT_EXECUTIVE_DEGRADED_PENALTY,
+    DEFAULT_UI_NODE_EXECUTIVE_TIMEOUT_MS, EXECUTIVE_DOMAIN_BIT_MEDIA,
+    EXECUTIVE_DOMAIN_BIT_PLATFORM, EXECUTIVE_DOMAIN_BIT_RUNTIME, EXECUTIVE_DOMAIN_BIT_VISION,
+    EXECUTIVE_DOMAIN_FULL_MASK, NODE_EXECUTIVE_DOMAIN_COUNT, UI_NODE_EXECUTIVE_FORMAT,
+    UI_NODE_EXECUTIVE_VERSION, UiNodeExecutiveBoardSummary, UiNodeExecutiveDomainEntry,
+    UiNodeExecutiveDomains, UiNodeExecutiveReport, UiNodeExecutiveSource, UiNodeExecutiveVerdict,
+    build_gaia_node_executive_payload, fetch_fleet_ui_node_executive, fetch_ui_node_executive,
+    inspect_ui_node_executive, render_ui_node_executive_markdown,
 };
 pub use ui_power_rails::{
     DEFAULT_POE_CLASS_BUDGET_MW, DEFAULT_UI_POWER_RAILS_TIMEOUT_MS, UI_POWER_RAILS_FORMAT,

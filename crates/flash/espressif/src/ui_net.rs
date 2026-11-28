@@ -4775,6 +4775,9 @@ pub const DISPLAY_HEALTH_GATE_FILE: &str = "display-health.json";
 /// Filename written for Gaia `mcu-media-receipt-gate` input inside `--out-dir`.
 pub const MEDIA_RECEIPT_GATE_FILE: &str = "media-receipt.json";
 
+/// Filename written for Gaia `mcu-node-executive-gate` input inside `--out-dir`.
+pub const NODE_EXECUTIVE_GATE_FILE: &str = "node-executive.json";
+
 /// Physical or logical MCU link transport matching Gaia's `mcu_link_health_gate`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -5685,6 +5688,29 @@ pub struct UiGateMediaReceiptDoc {
     pub targets: Vec<UiGateMediaReceiptTarget>,
 }
 
+/// One target entry inside Gaia-ready `node-executive.json` (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateNodeExecutiveTarget {
+    pub label: String,
+    pub overall: crate::ui_node_executive::UiNodeExecutiveVerdict,
+    pub worst_domain: String,
+    pub worst_sub: String,
+    pub active_domain_mask: u8,
+    pub ready_count: u8,
+    pub degraded_count: u8,
+    pub blocked_count: u8,
+    pub executive_score_permille: u16,
+    pub worst_latency_us: u32,
+    pub total_fault_events: u32,
+    pub domains: crate::ui_node_executive::UiNodeExecutiveDomains,
+}
+
+/// Deterministic Gaia-ready `node-executive.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateNodeExecutiveDoc {
+    pub targets: Vec<UiGateNodeExecutiveTarget>,
+}
+
 /// Configuration for [`export_ui_gates`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiGatesExportConfig {
@@ -5727,6 +5753,7 @@ pub struct UiGatesExportSummary {
     pub relay_link_path: String,
     pub display_health_path: String,
     pub media_receipt_path: String,
+    pub node_executive_path: String,
     pub exported_files: Vec<String>,
     pub transport: LinkTransportKind,
     pub total: usize,
@@ -5761,6 +5788,7 @@ pub struct UiGatesExportSummary {
     pub relay_link: UiGateRelayLinkDoc,
     pub display_health: UiGateDisplayHealthDoc,
     pub media_receipt: UiGateMediaReceiptDoc,
+    pub node_executive: UiGateNodeExecutiveDoc,
     pub boards: Vec<UiDoctorReport>,
 }
 
@@ -7390,6 +7418,7 @@ pub fn export_ui_gates(
         relay_link: crate::ui_relay_link::UiRelayLinkBoardSummary,
         display_health: crate::ui_display_health::UiDisplayHealthBoardSummary,
         media_receipt: crate::ui_media_receipt::UiMediaReceiptBoardSummary,
+        node_executive: crate::ui_node_executive::UiNodeExecutiveBoardSummary,
     }
 
     let audited: Result<Vec<AuditedGateBoard>, EspError> = std::thread::scope(|s| {
@@ -7500,6 +7529,11 @@ pub fn export_ui_gates(
                         &u,
                         Duration::from_millis(doctor_opts.timeout_ms),
                     )?;
+                    let node_executive = crate::ui_node_executive::fetch_ui_node_executive(
+                        lbl.as_str(),
+                        &u,
+                        Duration::from_millis(doctor_opts.timeout_ms),
+                    )?;
                     let mut rtts = measure_link_rtt_samples_us(&u, doctor_opts.timeout_ms, 5);
                     let hdr_us = quantize_nonneg_u64(report.smoke.browser_hdr_rtt_ms, 1000.0);
                     if hdr_us > 0 {
@@ -7529,6 +7563,7 @@ pub fn export_ui_gates(
                         relay_link,
                         display_health,
                         media_receipt,
+                        node_executive,
                     })
                 })
             })
@@ -7574,6 +7609,7 @@ pub fn export_ui_gates(
     let mut relay_link_targets = Vec::with_capacity(audited.len());
     let mut display_health_targets = Vec::with_capacity(audited.len());
     let mut media_receipt_targets = Vec::with_capacity(audited.len());
+    let mut node_executive_targets = Vec::with_capacity(audited.len());
     let mut boards = Vec::with_capacity(audited.len());
 
     for AuditedGateBoard {
@@ -7600,6 +7636,7 @@ pub fn export_ui_gates(
         relay_link,
         display_health,
         media_receipt,
+        node_executive,
     } in audited
     {
         let browser_hdr_rtt_us =
@@ -7986,7 +8023,7 @@ pub fn export_ui_gates(
             redraw_us: display_health.redraw_us,
         });
         media_receipt_targets.push(UiGateMediaReceiptTarget {
-            label,
+            label: label.clone(),
             overall: media_receipt.overall,
             worst_stage: media_receipt.worst_stage,
             active_stage_mask: media_receipt.active_stage_mask,
@@ -7998,6 +8035,20 @@ pub fn export_ui_gates(
             total_crc_errors: media_receipt.total_crc_errors,
             total_underruns: media_receipt.total_underruns,
             stages: media_receipt.stages,
+        });
+        node_executive_targets.push(UiGateNodeExecutiveTarget {
+            label,
+            overall: node_executive.overall,
+            worst_domain: node_executive.worst_domain,
+            worst_sub: node_executive.worst_sub,
+            active_domain_mask: node_executive.active_domain_mask,
+            ready_count: node_executive.ready_count,
+            degraded_count: node_executive.degraded_count,
+            blocked_count: node_executive.blocked_count,
+            executive_score_permille: node_executive.executive_score_permille,
+            worst_latency_us: node_executive.worst_latency_us,
+            total_fault_events: node_executive.total_fault_events,
+            domains: node_executive.domains,
         });
         boards.push(report);
     }
@@ -8092,6 +8143,9 @@ pub fn export_ui_gates(
     let media_receipt = UiGateMediaReceiptDoc {
         targets: media_receipt_targets,
     };
+    let node_executive = UiGateNodeExecutiveDoc {
+        targets: node_executive_targets,
+    };
 
     std::fs::create_dir_all(out_dir)
         .map_err(|err| EspError::Io(format!("creating {}: {err}", out_dir.display())))?;
@@ -8169,6 +8223,8 @@ pub fn export_ui_gates(
         .map_err(|err| EspError::Io(format!("serializing {DISPLAY_HEALTH_GATE_FILE}: {err}")))?;
     let media_receipt_json = serde_json::to_string_pretty(&media_receipt)
         .map_err(|err| EspError::Io(format!("serializing {MEDIA_RECEIPT_GATE_FILE}: {err}")))?;
+    let node_executive_json = serde_json::to_string_pretty(&node_executive)
+        .map_err(|err| EspError::Io(format!("serializing {NODE_EXECUTIVE_GATE_FILE}: {err}")))?;
 
     let link_path = write_safe(LINK_HEALTH_GATE_FILE, &format!("{link_json}\n"))?;
     let quad_path = write_safe(QUAD_STABILITY_GATE_FILE, &format!("{quad_json}\n"))?;
@@ -8228,6 +8284,10 @@ pub fn export_ui_gates(
     )?;
     let media_receipt_path =
         write_safe(MEDIA_RECEIPT_GATE_FILE, &format!("{media_receipt_json}\n"))?;
+    let node_executive_path = write_safe(
+        NODE_EXECUTIVE_GATE_FILE,
+        &format!("{node_executive_json}\n"),
+    )?;
 
     let total = boards.len();
     let passed = boards.iter().filter(|b| b.passed).count();
@@ -8266,6 +8326,7 @@ pub fn export_ui_gates(
         relay_link_path: relay_link_path.display().to_string(),
         display_health_path: display_health_path.display().to_string(),
         media_receipt_path: media_receipt_path.display().to_string(),
+        node_executive_path: node_executive_path.display().to_string(),
         exported_files: vec![
             LINK_HEALTH_GATE_FILE.into(),
             QUAD_STABILITY_GATE_FILE.into(),
@@ -8296,6 +8357,7 @@ pub fn export_ui_gates(
             RELAY_LINK_GATE_FILE.into(),
             DISPLAY_HEALTH_GATE_FILE.into(),
             MEDIA_RECEIPT_GATE_FILE.into(),
+            NODE_EXECUTIVE_GATE_FILE.into(),
         ],
         transport: cfg.transport,
         total,
@@ -8330,6 +8392,7 @@ pub fn export_ui_gates(
         relay_link,
         display_health,
         media_receipt,
+        node_executive,
         boards,
     })
 }
@@ -10282,8 +10345,8 @@ mod tests {
         assert!(q0["opp_side_skew_pct"]["max"].is_number());
         assert!(q0["opp_side_skew_pct_x100"]["max_pct_x100"].is_u64());
 
-        // Verify all 29 Gaia gate files (strictly zero min).
-        assert_eq!(summary.exported_files.len(), 29);
+        // Verify all 30 Gaia gate files (strictly zero min).
+        assert_eq!(summary.exported_files.len(), 30);
         let budget_txt = std::fs::read_to_string(out_dir.join(FRAME_BUDGET_GATE_FILE)).unwrap();
         let optics_txt = std::fs::read_to_string(out_dir.join(OPTICS_GATE_FILE)).unwrap();
         let clock_txt = std::fs::read_to_string(out_dir.join(CLOCK_SYNC_GATE_FILE)).unwrap();
@@ -10323,6 +10386,8 @@ mod tests {
             std::fs::read_to_string(out_dir.join(DISPLAY_HEALTH_GATE_FILE)).unwrap();
         let media_receipt_txt =
             std::fs::read_to_string(out_dir.join(MEDIA_RECEIPT_GATE_FILE)).unwrap();
+        let node_executive_txt =
+            std::fs::read_to_string(out_dir.join(NODE_EXECUTIVE_GATE_FILE)).unwrap();
         assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
         assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
         assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -10352,6 +10417,7 @@ mod tests {
         assert!(!relay_link_txt.contains("\"min") && !relay_link_txt.contains("_min"));
         assert!(!display_health_txt.contains("\"min") && !display_health_txt.contains("_min"));
         assert!(!media_receipt_txt.contains("\"min") && !media_receipt_txt.contains("_min"));
+        assert!(!node_executive_txt.contains("\"min") && !node_executive_txt.contains("_min"));
 
         let budget_doc: Value = serde_json::from_str(&budget_txt).unwrap();
         let b0 = &budget_doc["targets"][0];
@@ -10971,5 +11037,25 @@ mod tests {
             mr0["worst_total_max_us"].as_u64().unwrap()
                 >= mr0["stages"]["display"]["detail"].as_u64().unwrap()
         );
+
+        let ne_doc: Value = serde_json::from_str(&node_executive_txt).unwrap();
+        let ne0 = &ne_doc["targets"][0];
+        assert_eq!(ne0["label"], "mcu0");
+        assert_eq!(ne0["overall"], "ready");
+        assert_eq!(ne0["worst_domain"], "none");
+        assert_eq!(ne0["worst_sub"], "none");
+        assert_eq!(ne0["active_domain_mask"], 15);
+        assert_eq!(ne0["ready_count"], 4);
+        assert_eq!(ne0["degraded_count"], 0);
+        assert_eq!(ne0["blocked_count"], 0);
+        assert_eq!(ne0["executive_score_permille"], 1000);
+        assert!(ne0["worst_latency_us"].as_u64().unwrap() <= 20_000);
+        assert_eq!(ne0["total_fault_events"], 0);
+        for domain in ["vision", "media", "runtime", "platform"] {
+            assert_eq!(ne0["domains"][domain]["present"], true);
+            assert_eq!(ne0["domains"][domain]["verdict"], "ready");
+            assert_eq!(ne0["domains"][domain]["score_permille"], 1000);
+            assert_eq!(ne0["domains"][domain]["worst_sub"], "none");
+        }
     }
 }
