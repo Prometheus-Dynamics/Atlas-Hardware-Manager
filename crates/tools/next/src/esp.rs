@@ -9,19 +9,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use atlas_espressif::{
-    BenchTableFormat, CaptureConfig, CaptureOpener, DEFAULT_BAUD, DEFAULT_TUNNEL_PORT,
-    DefaultCaptureOpener, DiagnosticsConfig, DiagnosticsSeverity, EspError, EspflashRunner,
-    FlashOptions, FleetMatchStatus, PROOF_REPORT_HTML_FILE, PortSelector, PortSource,
-    ProofArchiveConfig, ProofBundleConfig, ProofDiffConfig, ProofDiffFormat, ResetAfter,
-    ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig, SubprocessRunner,
+    BenchTableFormat, CaptureConfig, CaptureOpener, DEFAULT_BAUD, DEFAULT_PROBE_TIMEOUT,
+    DEFAULT_TUNNEL_PORT, DefaultCaptureOpener, DiagnosticsConfig, DiagnosticsSeverity, EspError,
+    EspflashRunner, FlashOptions, FleetMatchStatus, PROOF_REPORT_HTML_FILE, PortSelector,
+    PortSource, ProofArchiveConfig, ProofBundleConfig, ProofDiffConfig, ProofDiffFormat,
+    ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig, SubprocessRunner,
     SysfsPortSource, TunnelConfig, TunnelTransport, UsbFilter, WatchConfig,
     analyze_capture_diagnostics, archive_proof_bundle, build_bench_table, build_proof_bundle,
     capture_serial, check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
     evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof, extract_proof_archive,
     flash_bin, fleet_capture, init_bindings_template, list_proof_bundles, load_bindings_file,
-    load_manifest, parse_flash_offset_hex, plan_fleet_flash, probe_board, recover_board,
-    render_bench_table, render_proof_archive_summary_md, render_proof_diff, select_port,
-    start_tunnel, validate_unix_socket_path, verify_image_entry, verify_manifest,
+    load_manifest, parse_flash_offset_hex, plan_fleet_flash, probe_board, probe_tunnel,
+    recover_board, render_bench_table, render_proof_archive_summary_md, render_proof_diff,
+    select_port, start_tunnel, validate_unix_socket_path, verify_image_entry, verify_manifest,
     verify_proof_archive, verify_proof_bundle, watch_port, write_proof_bundle_report,
 };
 use serde_json::json;
@@ -55,6 +55,7 @@ pub enum EspVerb {
     ProofSummaryMd,
     Diagnostics,
     UiProxy,
+    UiProbe,
     Recover,
 }
 
@@ -100,6 +101,7 @@ pub struct EspArgs {
     pub max_p99_ms: Option<String>,
     pub unix_socket: Option<String>,
     pub bind_addr: Option<String>,
+    pub timeout_ms: Option<u64>,
     pub fail_on_pattern: Vec<String>,
     pub include_report: bool,
     pub include_gaia: bool,
@@ -185,6 +187,7 @@ async fn run_inner<W: Write>(
         EspVerb::ProofSummaryMd => run_proof_summary_md(args, out),
         EspVerb::Diagnostics => run_diagnostics(args, out),
         EspVerb::UiProxy => run_ui_proxy(args, ports, &filter, env, out).await,
+        EspVerb::UiProbe => run_ui_probe(args, ports, &filter, out),
     }
 }
 
@@ -1848,6 +1851,59 @@ async fn run_ui_proxy<W: Write>(
     let _ = out.flush();
 
     Ok(if had_error { 1 } else { 0 })
+}
+
+fn run_ui_probe<W: Write>(
+    args: &EspArgs,
+    ports: &dyn PortSource,
+    filter: &UsbFilter,
+    out: &mut W,
+) -> Result<i32, EspError> {
+    let timeout = match args.timeout_ms {
+        Some(ms) => Duration::from_millis(ms.clamp(50, 5_000)),
+        None => DEFAULT_PROBE_TIMEOUT,
+    };
+    let (label, transport) = if let Some(raw_unix) = args.unix_socket.as_deref() {
+        if args.port.is_some() || !args.serials.is_empty() {
+            return Err(EspError::InvalidArg(
+                "pass either --unix or --port/--serial, not both".into(),
+            ));
+        }
+        let path = validate_unix_socket_path(raw_unix)?;
+        (
+            path.display().to_string(),
+            TunnelTransport::UnixSocket { path },
+        )
+    } else {
+        let port = select_port(ports, filter, &selector_from(args)?)?;
+        let baud = args.baud.unwrap_or(DEFAULT_BAUD);
+        (
+            format!("{} @ {} baud", port.path.display(), baud),
+            TunnelTransport::from_serial_port(&port, baud),
+        )
+    };
+
+    let result = probe_tunnel(&transport, timeout)?;
+    if args.json {
+        let doc = json!({
+            "ok": result.responsive,
+            "action": "ui-probe",
+            "label": label,
+            "transport": transport,
+            "probe": result,
+        });
+        let _ = writeln!(out, "{doc}");
+    } else if result.responsive {
+        let rtt = result
+            .rtt_ms
+            .map_or_else(|| "-".into(), |v| format!("{v:.2}ms"));
+        let _ = writeln!(out, "ui-probe: RESPONSIVE ({rtt}) -- {label}");
+    } else {
+        let why = result.detail.as_deref().unwrap_or("no HMCU PONG");
+        let _ = writeln!(out, "ui-probe: UNRESPONSIVE ({why}) -- {label}");
+    }
+    let _ = out.flush();
+    Ok(if result.responsive { 0 } else { 1 })
 }
 
 fn write_error<W: Write>(err: &EspError, as_json: bool, out: &mut W) {

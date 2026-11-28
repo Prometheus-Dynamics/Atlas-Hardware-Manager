@@ -515,10 +515,11 @@ fn parse_esp(args: &[String]) -> Parsed {
         Some("proof-summary-md") => EspVerb::ProofSummaryMd,
         Some("diagnostics") => EspVerb::Diagnostics,
         Some("ui-proxy") => EspVerb::UiProxy,
+        Some("ui-probe") => EspVerb::UiProbe,
         Some("recover") => EspVerb::Recover,
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy or recover"
+                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe or recover"
             ));
         }
     };
@@ -563,6 +564,7 @@ fn parse_esp(args: &[String]) -> Parsed {
         max_p99_ms: None,
         unix_socket: None,
         bind_addr: None,
+        timeout_ms: None,
         fail_on_pattern: Vec::new(),
         include_report: false,
         include_gaia: false,
@@ -1197,12 +1199,23 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--unix" => {
-                if verb != EspVerb::UiProxy {
-                    return Parsed::Usage("--unix is only for esp ui-proxy".into());
+                if !matches!(verb, EspVerb::UiProxy | EspVerb::UiProbe) {
+                    return Parsed::Usage(
+                        "--unix is only for esp ui-proxy and esp ui-probe".into(),
+                    );
                 }
                 match rest.next() {
                     Some(v) if !v.trim().is_empty() => parsed.unix_socket = Some(v.clone()),
                     _ => return Parsed::Usage("--unix needs a socket path".into()),
+                }
+            }
+            "--timeout-ms" => {
+                if verb != EspVerb::UiProbe {
+                    return Parsed::Usage("--timeout-ms is only for esp ui-probe".into());
+                }
+                match rest.next().and_then(|v| v.parse::<u64>().ok()) {
+                    Some(ms) if ms > 0 => parsed.timeout_ms = Some(ms),
+                    _ => return Parsed::Usage("--timeout-ms needs a positive integer (ms)".into()),
                 }
             }
             "--fail-on-pattern" => {

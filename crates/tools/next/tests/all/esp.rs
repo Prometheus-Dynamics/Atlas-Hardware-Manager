@@ -2486,3 +2486,124 @@ async fn esp_ui_proxy_serves_http_and_refuses_non_loopback_and_unallowlisted_usb
     dev_stop.store(true, std::sync::atomic::Ordering::Relaxed);
     let _ = dev_thread.join();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn esp_ui_probe_reports_rtt_timeout_and_refuses_unallowlisted_usb() {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixListener;
+    use std::time::Duration;
+
+    use atlas_espressif::{FrameDecoder, KIND_PING, KIND_PONG, encode_frame};
+
+    let dir = tempfile::tempdir().unwrap();
+    let ok_sock = dir.path().join("cli-probe-ok.sock");
+    let silent_sock = dir.path().join("cli-probe-silent.sock");
+    let ok_listener = UnixListener::bind(&ok_sock).unwrap();
+    let silent_listener = UnixListener::bind(&silent_sock).unwrap();
+
+    // 1. Disallowed 1a86:55d2 port is refused fail-closed.
+    let mut env_refuse = Env::new(None);
+    env_refuse.esp_ports = Some(Arc::new(FakePorts(vec![SerialPortInfo {
+        path: PathBuf::from("/dev/ttyACM0"),
+        vid: 0x1a86,
+        pid: 0x55d2,
+        serial: Some("5B7C000001".into()),
+        product: Some("USB Dual_Serial".into()),
+        usb_port: Some("1-3.2".into()),
+    }])));
+    let mut err_out = Vec::new();
+    assert_eq!(
+        execute(
+            &[
+                "esp".into(),
+                "ui-probe".into(),
+                "--port".into(),
+                "/dev/ttyACM0".into(),
+                "--json".into(),
+            ],
+            &env_refuse,
+            &mut err_out,
+        )
+        .await,
+        1
+    );
+
+    // 2. Responsive Unix socket -> exit 0 + rtt_ms populated.
+    let ok_thread = std::thread::spawn(move || {
+        let (mut conn, _) = ok_listener.accept().unwrap();
+        let _ = conn.set_read_timeout(Some(Duration::from_millis(50)));
+        let mut dec = FrameDecoder::new();
+        let mut buf = [0u8; 256];
+        for _ in 0..40 {
+            if let Ok(n) = conn.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                for &b in &buf[..n] {
+                    if let Some(frame) = dec.push_byte(b)
+                        && frame.kind == KIND_PING
+                    {
+                        let pong = encode_frame(KIND_PONG, 0, 0, &frame.payload).unwrap();
+                        let _ = conn.write_all(&pong);
+                        return;
+                    }
+                }
+            }
+        }
+    });
+
+    let env = Env::new(None);
+    let mut ok_out = Vec::new();
+    let rc_ok = execute(
+        &[
+            "esp".into(),
+            "ui-probe".into(),
+            "--unix".into(),
+            ok_sock.display().to_string(),
+            "--timeout-ms".into(),
+            "500".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut ok_out,
+    )
+    .await;
+    assert_eq!(rc_ok, 0, "{}", String::from_utf8_lossy(&ok_out));
+    let ok_doc: Value = serde_json::from_slice(&ok_out).unwrap();
+    assert_eq!(ok_doc["ok"], true);
+    assert_eq!(ok_doc["probe"]["responsive"], true);
+    assert!(ok_doc["probe"]["rtt_ms"].is_number());
+    ok_thread.join().unwrap();
+
+    // 3. Silent Unix socket -> exit 1 + responsive=false.
+    let silent_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let silent_stop_bg = Arc::clone(&silent_stop);
+    let silent_thread = std::thread::spawn(move || {
+        let (_conn, _) = silent_listener.accept().unwrap();
+        while !silent_stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    let mut silent_out = Vec::new();
+    let rc_silent = execute(
+        &[
+            "esp".into(),
+            "ui-probe".into(),
+            "--unix".into(),
+            silent_sock.display().to_string(),
+            "--timeout-ms".into(),
+            "80".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut silent_out,
+    )
+    .await;
+    assert_eq!(rc_silent, 1, "{}", String::from_utf8_lossy(&silent_out));
+    let silent_doc: Value = serde_json::from_slice(&silent_out).unwrap();
+    assert_eq!(silent_doc["ok"], false);
+    assert_eq!(silent_doc["probe"]["responsive"], false);
+    silent_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    silent_thread.join().unwrap();
+}
