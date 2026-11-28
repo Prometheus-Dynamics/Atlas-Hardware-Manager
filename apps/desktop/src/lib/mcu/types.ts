@@ -1007,6 +1007,97 @@ export type EspFleetVerifyResult = {
   plan: EspFleetPlan;
 };
 
+export type EspReleaseSealLeafStatus = {
+  leaf_index: number;
+  logical_name: string;
+  byte_len: number;
+  sha256: string;
+  leaf_hash_sha256: string;
+  proof_depth: number;
+  ok: boolean;
+};
+
+export type EspReleaseSealVerification = {
+  format: string;
+  version: number;
+  pass: boolean;
+  verified: boolean;
+  all_proofs_verified: boolean;
+  release_version: string;
+  git_rev: string;
+  leaf_count: number;
+  tree_depth: number;
+  total_bytes: number;
+  merkle_root_sha256: string;
+  seal_sha256: string;
+  leaves: EspReleaseSealLeafStatus[];
+};
+
+export type EspDmcaPreflightInfo = {
+  artifact: string;
+  width: number;
+  height: number;
+  fx: number;
+  fy: number;
+  cx: number;
+  cy: number;
+  hfov_deg: number;
+  crc32c: string;
+};
+
+export type EspDmbhPreflightInfo = {
+  artifact: string;
+  seq: number;
+  active_slot: string;
+  state: string;
+  boot_attempts: number;
+  max_boot_attempts: number;
+  last_reset_reason: string;
+  rollback_count: number;
+  confirmed_image_crc32c: string;
+  pending_image_crc32c: string;
+  stable_frames_required: number;
+  blob_crc32c: string;
+};
+
+export type EspGspdPreflightInfo = {
+  artifact: string;
+  wire_version: number;
+  sector_size: number;
+  total_sectors: number;
+  base_size_bytes: number;
+  target_size_bytes: number;
+  base_sha256: string;
+  target_sha256: string;
+  base_crc32c: string;
+  target_crc32c: string;
+  modified_sectors: number;
+  unchanged_sectors: number;
+  erased_sectors: number;
+  header_crc32c: string;
+  payload_crc32c: string;
+  patch_size_bytes: number;
+};
+
+export type EspReleasePreflightReport = {
+  format: string;
+  version: number;
+  pass: boolean;
+  verified: boolean;
+  seal: EspReleaseSealVerification;
+  dmca?: EspDmcaPreflightInfo;
+  dmbh?: EspDmbhPreflightInfo;
+  gspd?: EspGspdPreflightInfo;
+};
+
+export type EspReleasePreflightResult = {
+  ok: boolean;
+  format: string;
+  version: number;
+  preflight: EspReleasePreflightReport;
+  table: string;
+};
+
 export function espDeviceIdForPort(port: EspPort): string {
   const stem = port.serial && port.serial.trim().length > 0 ? port.serial.trim().toLowerCase() : port.path.toLowerCase();
   return `espressif:${stem}`;

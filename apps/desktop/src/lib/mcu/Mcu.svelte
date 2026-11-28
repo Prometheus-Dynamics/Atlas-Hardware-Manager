@@ -35,6 +35,7 @@
     type EspProofHtmlReportResult,
     type EspProofListResult,
     type EspProofVerifyResult,
+    type EspReleasePreflightResult,
     type EspDeviceMetricsSnapshot,
     type EspDirectUiTarget,
     type EspDirectUiTargetRemoveResult,
@@ -141,6 +142,11 @@
   let uiRecordOpen = $state(false);
   let uiRecordResult = $state<EspUiFleetRecordResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
+  let releaseVerifyOpen = $state(false);
+  let releaseSealPath = $state("");
+  let releaseExpectedRoot = $state("");
+  let releasePreflight = $state<EspReleasePreflightResult | null>(null);
+  let releasePreflightError = $state<string | null>(null);
 
   const espState = $derived(topic<EspTopic>("esp"));
   const invUsbSerial = $derived(inventory().devices.filter(isUsbSerialMcu));
@@ -361,6 +367,35 @@
     };
     if (bindingsPath.trim()) args.bindings_file = bindingsPath.trim();
     await runCall("esp.fleet_flash", args, "Fleet flash queued under DeviceClaim");
+  }
+
+  async function verifyReleaseSeal() {
+    const seal = releaseSealPath.trim();
+    if (!seal || busy) return;
+    busy = true;
+    feedback = null;
+    releasePreflightError = null;
+    breadcrumb("esp.release_preflight");
+    try {
+      const args: Record<string, unknown> = { seal };
+      if (releaseExpectedRoot.trim()) {
+        args.expected_root = releaseExpectedRoot.trim();
+      }
+      const res = (await call("esp.release_preflight", args)) as EspReleasePreflightResult;
+      releasePreflight = res;
+      const s = res.preflight.seal;
+      feedback = {
+        tone: res.ok ? "ok" : "err",
+        text: `Release seal PASS: ${count(s.leaf_count, "leaf", "leaves")} · root ${s.merkle_root_sha256.slice(0, 12)}…`,
+      };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      releasePreflight = null;
+      releasePreflightError = msg;
+      feedback = { tone: "err", text: msg };
+    } finally {
+      busy = false;
+    }
   }
 
   async function runFleetCapture() {
@@ -1301,7 +1336,97 @@
           <button class="btn sm pri" disabled={busy || !fleetVerify?.ready} onclick={runFleetFlash}>
             Fleet flash
           </button>
+          <button
+            class="btn sm"
+            onclick={() => {
+              releaseVerifyOpen = !releaseVerifyOpen;
+            }}
+            aria-expanded={releaseVerifyOpen}
+            title="Verify offline Gaia SHA-256 Merkle release seal + DMCA/DMBH/GSPD blobs before flashing"
+            data-esp-release-verify-toggle
+          >
+            Release Verify {releaseVerifyOpen ? "▴" : "▾"}
+          </button>
         </div>
+        {#if releaseVerifyOpen}
+          <div
+            style="display:flex;flex-direction:column;gap:6px;padding-top:6px;border-top:1px solid var(--glass-border)"
+            data-esp-release-verify-panel
+          >
+            <div style="display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) auto;gap:6px;align-items:end">
+              <label style="display:flex;flex-direction:column;gap:2px;font-size:11px">
+                <span class="muted">Gaia release-merkle-seal.json</span>
+                <input
+                  class="inp mono"
+                  type="text"
+                  bind:value={releaseSealPath}
+                  placeholder="/path/to/release-merkle-seal.json"
+                  data-esp-release-seal-path
+                />
+              </label>
+              <label style="display:flex;flex-direction:column;gap:2px;font-size:11px">
+                <span class="muted">Expected root (optional 64-hex)</span>
+                <input
+                  class="inp mono"
+                  type="text"
+                  bind:value={releaseExpectedRoot}
+                  placeholder="64-char SHA-256 Merkle root"
+                  data-esp-release-expected-root
+                />
+              </label>
+              <button
+                class="btn sm pri"
+                disabled={busy || !releaseSealPath.trim()}
+                onclick={verifyReleaseSeal}
+                data-esp-release-verify-btn
+              >
+                Verify Seal
+              </button>
+            </div>
+            {#if releasePreflight}
+              {@const pf = releasePreflight.preflight}
+              <div
+                style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:11px"
+                data-esp-release-verify-result
+              >
+                <span class="chip {pf.pass ? 'ok' : 'err'} mono">
+                  {pf.pass ? "PASS" : "FAIL"}
+                </span>
+                <span class="chip neu mono" title={`merkle_root_sha256: ${pf.seal.merkle_root_sha256}`} data-esp-release-root-pill>
+                  root {pf.seal.merkle_root_sha256.slice(0, 16)}…
+                </span>
+                <span class="chip neu mono" data-esp-release-leaves-pill>
+                  {count(pf.seal.leaf_count, "leaf", "leaves")}
+                </span>
+                {#if pf.dmca}
+                  <span class="chip ok mono" title={`CRC-32C ${pf.dmca.crc32c}`} data-esp-release-dmca-pill>
+                    DMCA {pf.dmca.width}×{pf.dmca.height} · {pf.dmca.hfov_deg.toFixed(1)}°
+                  </span>
+                {:else}
+                  <span class="chip neu mono" data-esp-release-dmca-pill>DMCA absent</span>
+                {/if}
+                {#if pf.dmbh}
+                  <span class="chip ok mono" title={`CRC-32C ${pf.dmbh.blob_crc32c}`} data-esp-release-dmbh-pill>
+                    DMBH slot {pf.dmbh.active_slot} · {pf.dmbh.state}
+                  </span>
+                {:else}
+                  <span class="chip neu mono" data-esp-release-dmbh-pill>DMBH absent</span>
+                {/if}
+                {#if pf.gspd}
+                  <span class="chip ok mono" title={`hdr ${pf.gspd.header_crc32c} / pay ${pf.gspd.payload_crc32c}`} data-esp-release-gspd-pill>
+                    GSPD {pf.gspd.total_sectors} sec ({pf.gspd.modified_sectors}M/{pf.gspd.unchanged_sectors}U/{pf.gspd.erased_sectors}E)
+                  </span>
+                {:else}
+                  <span class="chip neu mono" data-esp-release-gspd-pill>GSPD absent</span>
+                {/if}
+              </div>
+            {:else if releasePreflightError}
+              <div class="note err" data-esp-release-verify-error>
+                {releasePreflightError}
+              </div>
+            {/if}
+          </div>
+        {/if}
         {#if fleetVerify}
           <div style="display:flex;flex-direction:column;gap:2px;font-size:11px">
             {#each fleetVerify.plan.entries as entry (entry.image)}

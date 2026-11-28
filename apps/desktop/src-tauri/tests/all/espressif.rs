@@ -4029,3 +4029,146 @@ async fn esp_release_verify_bundle_verifies_valid_seal_and_rejects_tamper() {
         .is_err()
     );
 }
+
+#[tokio::test]
+async fn esp_release_preflight_validates_sealed_artifacts_and_rejects_corrupt_blobs() {
+    use atlas_espressif::{
+        CameraCalibrationPayload, build_release_merkle_seal, encode_dmbh_boot_health_blob,
+        encode_dmca_calibration_blob, encode_gspd_delta_patch,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    let bundle_dir = dir.path().join("factory-preflight");
+    std::fs::create_dir_all(&bundle_dir).unwrap();
+
+    let dmca_bytes = encode_dmca_calibration_blob(&CameraCalibrationPayload {
+        width: 640,
+        height: 480,
+        fx: 554.256,
+        fy: 554.256,
+        cx: 320.0,
+        cy: 240.0,
+    })
+    .unwrap();
+    let dmbh_bytes = encode_dmbh_boot_health_blob(
+        0,
+        "B",
+        "confirmed",
+        0,
+        3,
+        "ota_switch",
+        0,
+        0xDEAD_BEEF,
+        0,
+        150,
+    )
+    .unwrap();
+    let mut base_img = vec![0x33u8; 4096 * 2];
+    base_img[0] = 0xE9;
+    let mut target_img = base_img.clone();
+    target_img[4096] = 0x77;
+    let gspd_bytes = encode_gspd_delta_patch(&base_img, &target_img, 4096).unwrap();
+    let manifest_bytes = br#"{"format":"gaia.flash-manifest","version":1}"#;
+
+    std::fs::write(bundle_dir.join("flash-manifest.json"), manifest_bytes).unwrap();
+    std::fs::write(bundle_dir.join("calib.dmca.bin"), dmca_bytes).unwrap();
+    std::fs::write(bundle_dir.join("boot.dmbh.bin"), dmbh_bytes).unwrap();
+    std::fs::write(bundle_dir.join("ota-delta.gspd"), &gspd_bytes).unwrap();
+
+    let seal = build_release_merkle_seal(
+        "2026.1.0-factory",
+        "54a95f1f",
+        &[
+            ("flash-manifest.json", manifest_bytes.as_slice()),
+            ("calib.dmca.bin", dmca_bytes.as_slice()),
+            ("boot.dmbh.bin", dmbh_bytes.as_slice()),
+            ("ota-delta.gspd", gspd_bytes.as_slice()),
+        ],
+    )
+    .unwrap();
+    let seal_path = bundle_dir.join("release-merkle-seal.json");
+    std::fs::write(&seal_path, serde_json::to_string_pretty(&seal).unwrap()).unwrap();
+
+    // 1. Valid bundle verifies Merkle seal + DMCA + DMBH + GSPD cleanly (zero min).
+    let res = call(
+        &core,
+        "esp.release_preflight",
+        json!({
+            "seal": seal_path,
+            "expected_root": seal.merkle_root_sha256,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res["ok"], true);
+    assert_eq!(res["preflight"]["pass"], true);
+    assert_eq!(res["preflight"]["seal"]["leaf_count"], 4);
+    assert_eq!(res["preflight"]["dmca"]["width"], 640);
+    assert_eq!(res["preflight"]["dmca"]["height"], 480);
+    assert_eq!(res["preflight"]["dmbh"]["active_slot"], "B");
+    assert_eq!(res["preflight"]["dmbh"]["state"], "confirmed");
+    assert_eq!(res["preflight"]["gspd"]["total_sectors"], 2);
+    assert_eq!(res["preflight"]["gspd"]["modified_sectors"], 1);
+    let table = res["table"].as_str().unwrap();
+    assert!(table.contains("release-preflight: PASS"));
+    assert!(table.contains("| DMCA (`calib.dmca.bin`) | PASS |"));
+    assert!(table.contains("| DMBH (`boot.dmbh.bin`) | PASS |"));
+    assert!(table.contains("| GSPD (`ota-delta.gspd`) | PASS |"));
+    let raw = serde_json::to_string(&res).unwrap();
+    assert!(!raw.contains("\"min") && !raw.contains("det_min_us"));
+
+    // 2. Wrong expected_root and path traversal fail closed.
+    assert!(
+        call(
+            &core,
+            "esp.release_preflight",
+            json!({ "seal": seal_path, "expected_root": "0".repeat(64) }),
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        call(
+            &core,
+            "esp.release_preflight",
+            json!({ "seal": "../escape.json" }),
+        )
+        .await
+        .is_err()
+    );
+
+    // 3. Even when freshly re-sealed, a corrupted GSPD payload CRC-32C fails closed.
+    let bad_dir = dir.path().join("bad-gspd");
+    std::fs::create_dir_all(&bad_dir).unwrap();
+    let mut bad_gspd = gspd_bytes.clone();
+    let tail = bad_gspd.len() - 1;
+    bad_gspd[tail] ^= 0x01;
+    std::fs::write(bad_dir.join("ota-delta.gspd"), &bad_gspd).unwrap();
+    let bad_seal = build_release_merkle_seal(
+        "2026.1.0-factory",
+        "54a95f1f",
+        &[("ota-delta.gspd", bad_gspd.as_slice())],
+    )
+    .unwrap();
+    let bad_seal_path = bad_dir.join("release-merkle-seal.json");
+    std::fs::write(
+        &bad_seal_path,
+        serde_json::to_string_pretty(&bad_seal).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        call(
+            &core,
+            "esp.release_preflight",
+            json!({ "seal": bad_seal_path }),
+        )
+        .await
+        .is_err()
+    );
+}

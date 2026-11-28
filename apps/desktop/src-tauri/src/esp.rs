@@ -37,24 +37,25 @@ use atlas_espressif::{
     FlashOptions, FlashOutcome, FleetCaptureSummary, FleetFlashReport, FleetMatchStatus, FleetPlan,
     FleetReportBoard, PROOF_LIST_FORMAT, PROOF_LIST_VERSION, PROOF_REPORT_HTML_FILE, PipelinePatch,
     PortSelector, PortSource, ProofArchiveConfig, ProofBundleConfig, ProofBundleListReport,
-    ProofBundleSummary, ProofDiffConfig, ProofDiffFormat, RELEASE_SEAL_VERIFY_FORMAT,
-    RELEASE_SEAL_VERIFY_VERSION, RecordCaptureConfig, RecordedSequenceSummary, RecoverOutcome,
-    ResetAfter, ResetBefore, SerialFault, SerialImageBinding, SerialPortInfo, SoakGateConfig,
-    SoakGateReport, SoakTelemetrySummary, SubprocessRunner, SysfsPortSource,
-    SystemNetInterfaceSource, TunnelConfig, TunnelHandle, TunnelStatus, TunnelTransport,
-    UiNetDiscoverConfig, UiNetDiscoverReport, UsbFilter, analyze_capture_diagnostics,
-    apply_device_control, archive_proof_bundle, build_bench_table, build_fleet_report,
-    build_proof_bundle, capture_serial, check_fleet_health, default_fail_patterns,
-    diff_proof_bundles, discover_ports, discover_ui_net_endpoints, evaluate_soak_gate,
-    execute_fleet_flash, export_gaia_hardware_proof, extract_proof_archive,
-    fetch_device_calibration, fetch_device_metrics, fetch_device_snapshot, flash_bin,
-    fleet_capture, init_bindings_template, list_proof_bundles, load_bindings_file,
-    plan_fleet_flash, poll_device_watch_tick, probe_board, probe_tunnel, put_device_calibration,
-    record_device_sequence, recover_board, render_bench_table, render_fleet_report_markdown,
-    render_proof_diff, render_release_seal_table, run_device_ui_smoke, sample_device_bench,
-    select_port, slug_for_device_url, start_tunnel, summarize_serial_faults,
-    summarize_telemetry_lines, validate_direct_device_http_url, validate_unix_socket_path,
-    verify_manifest, verify_proof_archive, verify_proof_bundle, verify_release_merkle_seal,
+    ProofBundleSummary, ProofDiffConfig, ProofDiffFormat, RELEASE_PREFLIGHT_FORMAT,
+    RELEASE_PREFLIGHT_VERSION, RELEASE_SEAL_VERIFY_FORMAT, RELEASE_SEAL_VERIFY_VERSION,
+    RecordCaptureConfig, RecordedSequenceSummary, RecoverOutcome, ResetAfter, ResetBefore,
+    SerialFault, SerialImageBinding, SerialPortInfo, SoakGateConfig, SoakGateReport,
+    SoakTelemetrySummary, SubprocessRunner, SysfsPortSource, SystemNetInterfaceSource,
+    TunnelConfig, TunnelHandle, TunnelStatus, TunnelTransport, UiNetDiscoverConfig,
+    UiNetDiscoverReport, UsbFilter, analyze_capture_diagnostics, apply_device_control,
+    archive_proof_bundle, build_bench_table, build_fleet_report, build_proof_bundle,
+    capture_serial, check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
+    discover_ui_net_endpoints, evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof,
+    extract_proof_archive, fetch_device_calibration, fetch_device_metrics, fetch_device_snapshot,
+    flash_bin, fleet_capture, init_bindings_template, list_proof_bundles, load_bindings_file,
+    plan_fleet_flash, poll_device_watch_tick, preflight_release_bundle, probe_board, probe_tunnel,
+    put_device_calibration, record_device_sequence, recover_board, render_bench_table,
+    render_fleet_report_markdown, render_proof_diff, render_release_preflight_table,
+    render_release_seal_table, run_device_ui_smoke, sample_device_bench, select_port,
+    slug_for_device_url, start_tunnel, summarize_serial_faults, summarize_telemetry_lines,
+    validate_direct_device_http_url, validate_unix_socket_path, verify_manifest,
+    verify_proof_archive, verify_proof_bundle, verify_release_merkle_seal,
     write_device_snapshot_bundle, write_proof_bundle_report, write_recorded_sequence_bundle,
 };
 use atlas_jobs::{DeviceClaim, Event, JobKind, JobRecord, JobStatus};
@@ -1271,6 +1272,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "esp.ui_fleet_watch_tick" => ui_fleet_watch_tick(core, arguments).await,
         "esp.ui_fleet_record" => ui_fleet_record(core, arguments).await,
         "esp.release_verify_bundle" => run_release_verify_bundle(arguments).await,
+        "esp.release_preflight" => run_release_preflight(arguments).await,
         _ => Err(CallError(format!("no call named `{name}` in this build"))),
     }
 }
@@ -4665,6 +4667,53 @@ async fn run_release_verify_bundle(arguments: Value) -> CallResult {
         "format": RELEASE_SEAL_VERIFY_FORMAT,
         "version": RELEASE_SEAL_VERIFY_VERSION,
         "verification": verification,
+        "table": table,
+    }))
+}
+
+async fn run_release_preflight(arguments: Value) -> CallResult {
+    let req: ReleaseVerifyBundleArgs = args("esp.release_preflight", arguments)?;
+    if req.seal.as_os_str().is_empty()
+        || req
+            .seal
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(CallError(
+            "esp.release_preflight: invalid seal path (empty or contains `..`)".into(),
+        ));
+    }
+    if let Some(dir) = &req.bundle_dir
+        && (dir.as_os_str().is_empty()
+            || dir.components().any(|c| matches!(c, Component::ParentDir)))
+    {
+        return Err(CallError(
+            "esp.release_preflight: invalid bundle_dir path (empty or contains `..`)".into(),
+        ));
+    }
+    let bundle_dir = match req.bundle_dir {
+        Some(dir) => dir,
+        None => match req.seal.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+            _ => PathBuf::from("."),
+        },
+    };
+    let seal_path = req.seal;
+    let expected_root = req.expected_root;
+
+    let preflight = tokio::task::spawn_blocking(move || {
+        preflight_release_bundle(&seal_path, &bundle_dir, expected_root.as_deref())
+    })
+    .await
+    .map_err(|err| CallError(err.to_string()))?
+    .map_err(CallError)?;
+
+    let table = render_release_preflight_table(&preflight);
+    Ok(json!({
+        "ok": preflight.pass && preflight.verified,
+        "format": RELEASE_PREFLIGHT_FORMAT,
+        "version": RELEASE_PREFLIGHT_VERSION,
+        "preflight": preflight,
         "table": table,
     }))
 }
