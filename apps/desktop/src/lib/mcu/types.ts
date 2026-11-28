@@ -1158,6 +1158,7 @@ export type EspUiExportGatesResult = {
   nvram_health_path: string;
   alert_gate_path: string;
   calib_session_path: string;
+  power_rails_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -1355,6 +1356,82 @@ export type EspUiCalibSessionReport = {
 export type EspUiCalibSessionResult = {
   ok: boolean;
   report: EspUiCalibSessionReport;
+  markdown: string;
+};
+
+export type EspUiPowerRailHealth =
+  | "nominal"
+  | "undervolt_warn"
+  | "overcurrent"
+  | "overvolt"
+  | "brownout";
+
+export type EspUiPowerRailsSource = "measured" | "synthesized";
+
+export type EspUiPowerRailWindowMw = {
+  avg: number;
+  p50: number;
+  p90: number;
+  p99: number;
+  max: number;
+};
+
+export type EspUiPowerRailEntry = {
+  name: string;
+  critical: boolean;
+  nominal_mv: number;
+  lowest_mv: number;
+  peak_mv: number;
+  undervolt_floor_mv: number;
+  overvolt_ceiling_mv: number;
+  power_mw: EspUiPowerRailWindowMw;
+  health: EspUiPowerRailHealth;
+};
+
+export type EspUiPowerRailsBoardSummary = {
+  board: string;
+  url: string;
+  reachable: boolean;
+  source: EspUiPowerRailsSource;
+  measured: boolean;
+  passed: boolean;
+  verdict: string;
+  total_power_mw: number;
+  poe_class_budget_mw: number;
+  poe_utilization_permille: number;
+  poe_utilization_pct: number;
+  faulted_rail_mask: number;
+  brownout_imminent: boolean;
+  brownout_events: number;
+  worst_health: EspUiPowerRailHealth;
+  rail_count: number;
+  faulted_rail_count: number;
+  rails: EspUiPowerRailEntry[];
+};
+
+export type EspUiPowerRailsReport = {
+  format: string;
+  version: number;
+  passed: boolean;
+  verdict: string;
+  total_boards: number;
+  passed_boards: number;
+  failed_boards: number;
+  measured_boards: number;
+  synthesized_boards: number;
+  total_rails: number;
+  total_faulted_rails: number;
+  total_brownout_events: number;
+  worst_poe_utilization_permille: number;
+  worst_poe_utilization_pct: number;
+  worst_health: EspUiPowerRailHealth;
+  boards: EspUiPowerRailsBoardSummary[];
+};
+
+export type EspUiPowerRailsResult = {
+  ok: boolean;
+  verdict: string;
+  report: EspUiPowerRailsReport;
   markdown: string;
 };
 

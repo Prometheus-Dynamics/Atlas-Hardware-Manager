@@ -54,6 +54,8 @@
     type EspUiDoctorResult,
     type EspUiExportGatesResult,
     type EspUiMetricDelta,
+    type EspUiPowerRailHealth,
+    type EspUiPowerRailsResult,
     type EspUiSoakResult,
     type EspUiFleetRecordResult,
     type EspUiFleetReportResult,
@@ -162,6 +164,8 @@
   let uiCalibSessionOpen = $state(false);
   let uiCalibSessionCameraId = $state("");
   let uiCalibSessionResult = $state<EspUiCalibSessionResult | null>(null);
+  let uiPowerRailsOpen = $state(false);
+  let uiPowerRailsResult = $state<EspUiPowerRailsResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -1313,6 +1317,41 @@
         text: r.session_supported
           ? `Calibration (${r.camera_id}): ${r.state} · ${r.cells_covered}/${r.cells_total} cells · ${r.accepted_shots} shots (${r.progress_pct.toFixed(0)}%)`
           : `Calibration (${r.camera_id}): session endpoint unavailable (showing active intrinsics)`,
+      };
+    }
+  }
+
+  function powerHealthChip(health: EspUiPowerRailHealth): "ok" | "warn" | "err" {
+    if (health === "nominal") return "ok";
+    if (health === "undervolt_warn") return "warn";
+    return "err";
+  }
+
+  function poeMeterToken(pct: number): string {
+    if (pct >= 85) return "var(--err)";
+    if (pct >= 70) return "var(--warn)";
+    return "var(--ok)";
+  }
+
+  async function runUiPowerRails() {
+    const args: Record<string, unknown> = {
+      timeout_ms: 2000,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_power_rails",
+      args,
+      "Inspected live MCU power rails and PoE budget",
+    )) as EspUiPowerRailsResult | undefined;
+    if (res) {
+      uiPowerRailsResult = res;
+      uiPowerRailsOpen = true;
+      const r = res.report;
+      feedback = {
+        tone: res.ok ? (r.verdict === "WARN" ? "warn" : "ok") : "err",
+        text: `Power Rails ${r.verdict}: ${r.worst_poe_utilization_pct.toFixed(1)}% PoE · ${r.total_faulted_rails} faulted · ${r.total_brownout_events} brownouts`,
       };
     }
   }
@@ -2790,8 +2829,32 @@
             <button
               class="btn sm"
               disabled={busy}
+              onclick={runUiPowerRails}
+              title="Inspect live MCU power rails, PoE class budget utilization %, and brownout/fault counters"
+              data-esp-ui-power-rails-btn
+            >
+              Power Rails
+            </button>
+            {#if uiPowerRailsResult}
+              {@const prRep = uiPowerRailsResult.report}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiPowerRailsOpen = !uiPowerRailsOpen;
+                }}
+                aria-expanded={uiPowerRailsOpen}
+                data-esp-ui-power-rails-chip
+              >
+                <span class="chip {prRep.passed ? (prRep.verdict === 'WARN' ? 'warn' : 'ok') : 'err'} mono">
+                  Power {prRep.verdict} · {prRep.worst_poe_utilization_pct.toFixed(1)}% PoE
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
+              disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, and calib-session.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, and power-rails.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -2870,6 +2933,105 @@
               </span>
             {/if}
           </div>
+
+          {#if uiPowerRailsOpen && uiPowerRailsResult}
+            {@const prRep = uiPowerRailsResult.report}
+            <div style="display:flex;flex-direction:column;gap:8px" data-esp-ui-power-rails-panel>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Power Rails & PoE Budget ({prRep.verdict} · {prRep.passed_boards}/{prRep.total_boards} PASS · {prRep.measured_boards} measured / {prRep.synthesized_boards} synthesized)
+                </span>
+                <span class="chip {powerHealthChip(prRep.worst_health)} mono" data-esp-ui-power-health-pill>
+                  Health {prRep.worst_health}
+                </span>
+                <span class="chip {prRep.total_faulted_rails > 0 ? 'err' : 'ok'} mono" data-esp-ui-power-faults-pill>
+                  Faulted {prRep.total_faulted_rails}
+                </span>
+                <span class="chip {prRep.total_brownout_events > 0 ? 'err' : 'ok'} mono" data-esp-ui-power-brownouts-pill>
+                  Brownouts {prRep.total_brownout_events}
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  disabled={busy}
+                  onclick={runUiPowerRails}
+                  data-esp-ui-power-refresh-btn
+                >
+                  Refresh
+                </button>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiPowerRailsOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+
+              {#each prRep.boards as b (b.board)}
+                {@const bLabel = unifiedUiTabs.find((t) => t.key === b.board)?.label ?? b.board}
+                {@const utilWidth = Math.min(100, Math.max(0, b.poe_utilization_pct))}
+                <div
+                  style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--glass-strong);border:1px solid var(--glass-border)"
+                  data-esp-ui-power-board={b.board}
+                >
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                    <span class="mono" style="font-weight:600">{bLabel}</span>
+                    <span class="chip {b.measured ? 'info' : 'neu'} mono" title={b.measured ? "Measured directly from board power rails" : "Synthesized from board telemetry"}>
+                      {b.source}
+                    </span>
+                    <span class="chip {powerHealthChip(b.worst_health)} mono">
+                      {b.worst_health}
+                    </span>
+                    <span class="mono" data-esp-ui-power-poe-text>
+                      {b.total_power_mw} / {b.poe_class_budget_mw} mW ({b.poe_utilization_pct.toFixed(1)}% PoE)
+                    </span>
+                    <div
+                      style="width:88px;height:6px;border-radius:3px;background:var(--neutral-bg);overflow:hidden;border:1px solid var(--glass-border)"
+                      title={`PoE utilization ${b.poe_utilization_pct.toFixed(1)}%`}
+                    >
+                      <div style={`width:${utilWidth}%;height:100%;background:${poeMeterToken(b.poe_utilization_pct)}`}></div>
+                    </div>
+                    <span class="chip {b.faulted_rail_mask > 0 ? 'err' : 'neu'} mono">
+                      Mask 0x{b.faulted_rail_mask.toString(16).padStart(2, "0")}
+                    </span>
+                    <span class="chip {b.brownout_events > 0 || b.brownout_imminent ? 'err' : 'neu'} mono">
+                      BO {b.brownout_events}{b.brownout_imminent ? "!" : ""}
+                    </span>
+                  </div>
+
+                  <div class="tbl" style="font-size:11px" data-esp-ui-power-rails-table={b.board}>
+                    <div
+                      class="tr"
+                      style="grid-template-columns:minmax(0,1fr) auto auto auto auto;min-height:22px;align-items:center;font-weight:600"
+                    >
+                      <span>Rail</span>
+                      <span>Health</span>
+                      <span class="mono">Nominal</span>
+                      <span class="mono">Lowest..Peak</span>
+                      <span class="mono">Power AVG/P50/P99/MAX</span>
+                    </div>
+                    {#each b.rails as rail (rail.name)}
+                      <div
+                        class="tr"
+                        style="grid-template-columns:minmax(0,1fr) auto auto auto auto;min-height:24px;align-items:center"
+                        data-esp-ui-power-rail={`${b.board}:${rail.name}`}
+                      >
+                        <span class="mono">{rail.name}{rail.critical ? " *" : ""}</span>
+                        <span class="chip {powerHealthChip(rail.health)} mono">{rail.health}</span>
+                        <span class="mono">{rail.nominal_mv} mV</span>
+                        <span class="mono">{rail.lowest_mv}..{rail.peak_mv} mV</span>
+                        <span class="mono">
+                          {rail.power_mw.avg}/{rail.power_mw.p50}/{rail.power_mw.p99}/{rail.power_mw.max} mW
+                        </span>
+                      </div>
+                    {/each}
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
 
           {#if uiCalibSessionOpen && uiCalibSessionResult}
             {@const csRep = uiCalibSessionResult.report}
