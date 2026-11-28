@@ -2075,3 +2075,230 @@ async fn esp_ui_tunnel_rpcs_serve_http_and_enforce_safety() {
     dev_stop.store(true, Ordering::Relaxed);
     let _ = dev_thread.join();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn esp_ui_probe_and_direct_targets_enforce_safety_and_busy_guards() {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixListener;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+
+    use atlas_espressif::{FrameDecoder, KIND_PING, KIND_PONG, UsbFilter, encode_frame};
+
+    let dir = tempfile::tempdir().unwrap();
+    let ok_sock = dir.path().join("hmcu-probe-ok.sock");
+    let silent_sock = dir.path().join("hmcu-probe-silent.sock");
+    let ok_listener = UnixListener::bind(&ok_sock).unwrap();
+    let silent_listener = UnixListener::bind(&silent_sock).unwrap();
+
+    // Fake USB ports: one allowed 303a:1001 device (we will start Watch on it to prove busy guard)
+    // and one disallowed 1a86:55d2 device (must always be refused).
+    let active_watchers = Arc::new(AtomicUsize::new(0));
+    let watch_opens = Arc::new(AtomicUsize::new(0));
+    let parts = Parts {
+        esp: Some(EspBackend {
+            ports: Arc::new(FakePorts(vec![
+                SerialPortInfo {
+                    path: PathBuf::from("/dev/ttyACM2"),
+                    vid: ESPRESSIF_VID,
+                    pid: 0x1001,
+                    serial: Some("AA:BB:CC:11:22:33".into()),
+                    product: Some("USB JTAG/serial debug unit".into()),
+                    usb_port: Some("1-1".into()),
+                },
+                SerialPortInfo {
+                    path: PathBuf::from("/dev/ttyACM0"),
+                    vid: 0x1a86,
+                    pid: 0x55d2,
+                    serial: Some("5B7C000001".into()),
+                    product: Some("USB Dual_Serial".into()),
+                    usb_port: Some("1-3.2".into()),
+                },
+            ])),
+            runner: Arc::new(FakeRunner(Ok("espflash 4.7.0".into()))),
+            opener: Arc::new(TrackedOpener {
+                active: Arc::clone(&active_watchers),
+                opens: Arc::clone(&watch_opens),
+                payload: b"boot ok\n".to_vec(),
+            }),
+            filter: UsbFilter::espressif_only(),
+        }),
+        ..Parts::default()
+    };
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        parts,
+    )
+    .await;
+
+    // 1. Refuse disallowed 1a86:55d2 port and `..` unix socket traversal.
+    assert!(
+        call(
+            &core,
+            "esp.ui_tunnel_probe",
+            json!({ "port": "/dev/ttyACM0" })
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        call(
+            &core,
+            "esp.ui_tunnel_probe",
+            json!({ "unix_socket": "../escape.sock" }),
+        )
+        .await
+        .is_err()
+    );
+
+    // 2. Busy guard: start Watch on the allowed 303a device, then prove esp.ui_tunnel_probe
+    //    refuses without touching or disrupting the active watch.
+    let dev_key = "espressif:aa:bb:cc:11:22:33";
+    call(&core, "esp.watch.start", json!({ "device": dev_key }))
+        .await
+        .unwrap();
+    let _watching = wait_for_topic(&core, &esp::watch_topic(dev_key), |v| {
+        v["status"] == "watching"
+    })
+    .await;
+    let busy_err = call(&core, "esp.ui_tunnel_probe", json!({ "device": dev_key }))
+        .await
+        .unwrap_err();
+    assert!(
+        busy_err.0.contains("watched"),
+        "expected busy watch refusal, got: {}",
+        busy_err.0
+    );
+    call(&core, "esp.watch.stop", json!({ "device": dev_key }))
+        .await
+        .unwrap();
+
+    // 3. Responsive Unix socket probe (with ASCII + BTC4 noise before PONG) -> responsive=true + rtt_ms.
+    let ok_thread = std::thread::spawn(move || {
+        let (mut conn, _) = ok_listener.accept().unwrap();
+        let _ = conn.set_read_timeout(Some(Duration::from_millis(50)));
+        let mut dec = FrameDecoder::new();
+        let mut buf = [0u8; 256];
+        for _ in 0..40 {
+            if let Ok(n) = conn.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                for &b in &buf[..n] {
+                    if let Some(frame) = dec.push_byte(b)
+                        && frame.kind == KIND_PING
+                    {
+                        let _ = conn.write_all(b"I (5) log: noisy\r\n");
+                        let _ = conn.write_all(&[0xB7, 0xC4, 0x01, 0x02]);
+                        let pong = encode_frame(KIND_PONG, 0, 0, &frame.payload).unwrap();
+                        let _ = conn.write_all(&pong);
+                        return;
+                    }
+                }
+            }
+        }
+    });
+
+    let probe_ok = call(
+        &core,
+        "esp.ui_tunnel_probe",
+        json!({
+            "id": "sim-ready",
+            "unix_socket": ok_sock,
+            "timeout_ms": 500,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(probe_ok["ok"], true);
+    assert_eq!(probe_ok["responsive"], true);
+    assert!(probe_ok["rtt_ms"].is_number());
+    ok_thread.join().unwrap();
+
+    let topic_probed = wait_for_topic(&core, esp::TOPIC, |v| {
+        v["ui_probes"]["sim-ready"]["responsive"] == true
+    })
+    .await;
+    assert!(topic_probed["ui_probes"]["sim-ready"]["rtt_ms"].is_number());
+
+    // 4. Silent Unix socket probe -> responsive=false, rtt_ms=null (clean timeout).
+    let silent_stop = Arc::new(AtomicBool::new(false));
+    let silent_stop_bg = Arc::clone(&silent_stop);
+    let silent_thread = std::thread::spawn(move || {
+        let (_conn, _) = silent_listener.accept().unwrap();
+        while !silent_stop_bg.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    let probe_silent = call(
+        &core,
+        "esp.ui_tunnel_probe",
+        json!({
+            "id": "sim-silent",
+            "unix_socket": silent_sock,
+            "timeout_ms": 100,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(probe_silent["ok"], true);
+    assert_eq!(probe_silent["responsive"], false);
+    assert!(probe_silent["rtt_ms"].is_null());
+    silent_stop.store(true, Ordering::Relaxed);
+    silent_thread.join().unwrap();
+
+    // 5. Direct on-device HTTP targets: allow RFC 1918 / link-local / loopback, refuse external/https/hostnames.
+    for bad in [
+        "http://8.8.8.8/",
+        "http://example.com/",
+        "https://10.42.0.2/",
+        "javascript:alert(1)",
+        "http://user:pass@10.42.0.2/",
+        "http://10.42.0.2/../secret",
+    ] {
+        assert!(
+            call(&core, "esp.ui_target_add", json!({ "url": bad }))
+                .await
+                .is_err(),
+            "expected esp.ui_target_add refusal for {bad}"
+        );
+    }
+
+    let added_ncm = call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "url": "10.42.0.2", "label": "USB-NCM Board" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(added_ncm["ok"], true);
+    assert_eq!(added_ncm["target"]["url"], "http://10.42.0.2/");
+    let ncm_id = added_ncm["target"]["id"].as_str().unwrap().to_owned();
+
+    let added_lan = call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "url": "http://192.168.1.42:8080/" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(added_lan["target"]["url"], "http://192.168.1.42:8080/");
+
+    let listed = call(&core, "esp.ui_target_list", json!({})).await.unwrap();
+    assert_eq!(listed["targets"].as_array().unwrap().len(), 2);
+
+    let _topic_targets = wait_for_topic(&core, esp::TOPIC, |v| {
+        v["ui_targets"].as_array().is_some_and(|arr| arr.len() == 2)
+    })
+    .await;
+
+    let removed = call(&core, "esp.ui_target_remove", json!({ "id": ncm_id }))
+        .await
+        .unwrap();
+    assert_eq!(removed["ok"], true);
+    assert_eq!(removed["removed"], true);
+
+    let listed_after = call(&core, "esp.ui_target_list", json!({})).await.unwrap();
+    assert_eq!(listed_after["targets"].as_array().unwrap().len(), 1);
+}

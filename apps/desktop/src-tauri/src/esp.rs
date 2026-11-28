@@ -24,21 +24,22 @@ use async_trait::async_trait;
 use atlas_driver::DriverError;
 use atlas_espressif::{
     BenchTableFormat, BoardInfo, CaptureConfig, CaptureOpener, CaptureRecord, DEFAULT_BAUD,
-    DEFAULT_PING_INTERVAL, DefaultCaptureOpener, DiagnosticsConfig, DiagnosticsReport,
-    DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions, FlashOutcome, FleetCaptureSummary,
-    FleetFlashReport, FleetMatchStatus, FleetPlan, PROOF_LIST_FORMAT, PROOF_LIST_VERSION,
-    PROOF_REPORT_HTML_FILE, PortSelector, PortSource, ProofArchiveConfig, ProofBundleConfig,
-    ProofBundleListReport, ProofBundleSummary, ProofDiffConfig, ProofDiffFormat, RecoverOutcome,
-    ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig, SoakGateReport,
-    SoakTelemetrySummary, SubprocessRunner, SysfsPortSource, TunnelConfig, TunnelHandle,
-    TunnelStatus, TunnelTransport, UsbFilter, analyze_capture_diagnostics, archive_proof_bundle,
-    build_bench_table, build_proof_bundle, capture_serial, check_fleet_health,
-    default_fail_patterns, diff_proof_bundles, discover_ports, evaluate_soak_gate,
-    execute_fleet_flash, export_gaia_hardware_proof, extract_proof_archive, flash_bin,
-    fleet_capture, init_bindings_template, list_proof_bundles, load_bindings_file,
-    plan_fleet_flash, probe_board, recover_board, render_bench_table, render_proof_diff,
-    select_port, start_tunnel, summarize_telemetry_lines, validate_unix_socket_path,
-    verify_manifest, verify_proof_archive, verify_proof_bundle, write_proof_bundle_report,
+    DEFAULT_PING_INTERVAL, DEFAULT_PROBE_TIMEOUT, DefaultCaptureOpener, DiagnosticsConfig,
+    DiagnosticsReport, DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions, FlashOutcome,
+    FleetCaptureSummary, FleetFlashReport, FleetMatchStatus, FleetPlan, PROOF_LIST_FORMAT,
+    PROOF_LIST_VERSION, PROOF_REPORT_HTML_FILE, PortSelector, PortSource, ProofArchiveConfig,
+    ProofBundleConfig, ProofBundleListReport, ProofBundleSummary, ProofDiffConfig, ProofDiffFormat,
+    RecoverOutcome, ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig,
+    SoakGateReport, SoakTelemetrySummary, SubprocessRunner, SysfsPortSource, TunnelConfig,
+    TunnelHandle, TunnelStatus, TunnelTransport, UsbFilter, analyze_capture_diagnostics,
+    archive_proof_bundle, build_bench_table, build_proof_bundle, capture_serial,
+    check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
+    evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof, extract_proof_archive,
+    flash_bin, fleet_capture, init_bindings_template, list_proof_bundles, load_bindings_file,
+    plan_fleet_flash, probe_board, probe_tunnel, recover_board, render_bench_table,
+    render_proof_diff, select_port, start_tunnel, summarize_telemetry_lines,
+    validate_direct_device_http_url, validate_unix_socket_path, verify_manifest,
+    verify_proof_archive, verify_proof_bundle, write_proof_bundle_report,
 };
 use atlas_jobs::{DeviceClaim, Event, JobKind, JobRecord, JobStatus};
 use atlas_types::DeviceKey;
@@ -320,6 +321,31 @@ pub struct EspProofBundleStatus {
     pub updated_ms: u64,
 }
 
+/// Last non-intrusive `HMCU` v1 single-`PING` probe result, published inside topic [`TOPIC`].
+#[derive(Clone, Debug, Serialize)]
+pub struct EspUiProbeStatus {
+    pub id: String,
+    pub transport: TunnelTransport,
+    pub responsive: bool,
+    pub rtt_ms: Option<f64>,
+    pub frames_ok: u64,
+    pub crc_errors: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub updated_ms: u64,
+}
+
+/// Validated direct on-device LAN / USB-NCM / loopback HTTP Web UI target, published in [`TOPIC`].
+#[derive(Clone, Debug, Serialize)]
+pub struct EspDirectUiTarget {
+    pub id: String,
+    pub label: String,
+    pub url: String,
+    pub host: String,
+    pub port: u16,
+    pub added_ms: u64,
+}
+
 #[derive(Default)]
 struct State {
     next_op: u64,
@@ -335,6 +361,8 @@ struct State {
     ports_by_device: BTreeMap<String, String>,
     watches: BTreeMap<String, WatchSlot>,
     tunnels: BTreeMap<String, TunnelHandle>,
+    ui_probes: BTreeMap<String, EspUiProbeStatus>,
+    ui_targets: BTreeMap<String, EspDirectUiTarget>,
     dirty_watches: BTreeSet<String>,
 }
 
@@ -414,6 +442,7 @@ impl EspManager {
             })
             .collect();
         let tunnels: Vec<TunnelStatus> = state.tunnels.values().map(TunnelHandle::status).collect();
+        let ui_targets: Vec<EspDirectUiTarget> = state.ui_targets.values().cloned().collect();
         json!({
             "devices": devices,
             "fleet": state.last_fleet,
@@ -422,6 +451,8 @@ impl EspManager {
             "proof_bundle": state.last_proof_bundle,
             "diagnostics": state.last_diagnostics,
             "tunnels": tunnels,
+            "ui_probes": state.ui_probes,
+            "ui_targets": ui_targets,
         })
     }
 
@@ -1169,6 +1200,10 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "esp.ui_tunnel_start" => ui_tunnel_start(core, arguments).await,
         "esp.ui_tunnel_stop" => ui_tunnel_stop(core, arguments).await,
         "esp.ui_tunnel_list" => ui_tunnel_list(core),
+        "esp.ui_tunnel_probe" => ui_tunnel_probe(core, arguments).await,
+        "esp.ui_target_add" => ui_target_add(core, arguments),
+        "esp.ui_target_remove" => ui_target_remove(core, arguments),
+        "esp.ui_target_list" => ui_target_list(core),
         _ => Err(CallError(format!("no call named `{name}` in this build"))),
     }
 }
@@ -2769,5 +2804,238 @@ fn ui_tunnel_list(core: &Core) -> CallResult {
     Ok(json!({
         "ok": true,
         "tunnels": tunnels,
+    }))
+}
+
+#[derive(Deserialize)]
+struct UiTunnelProbeArgs {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    device: Option<String>,
+    #[serde(default)]
+    serial: Option<String>,
+    #[serde(default)]
+    port: Option<String>,
+    #[serde(default)]
+    baud: Option<u32>,
+    #[serde(default)]
+    unix_socket: Option<String>,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+}
+
+fn is_active_job_status(status: &str) -> bool {
+    matches!(status, "queued" | "running" | "retrying")
+}
+
+async fn ui_tunnel_probe(core: &Core, arguments: Value) -> CallResult {
+    let req: UiTunnelProbeArgs = args("esp.ui_tunnel_probe", arguments)?;
+    let shared = Arc::clone(&core.esp().shared);
+
+    let timeout = match req.timeout_ms {
+        Some(ms) => Duration::from_millis(ms.clamp(50, 5_000)),
+        None => DEFAULT_PROBE_TIMEOUT,
+    };
+
+    let (probe_id, transport) = if let Some(raw_unix) =
+        req.unix_socket.as_deref().filter(|s| !s.trim().is_empty())
+    {
+        if req.device.is_some() || req.serial.is_some() || req.port.is_some() {
+            return Err(CallError(
+                "pass either `unix_socket` or `device`/`serial`/`port`, not both".into(),
+            ));
+        }
+        let path = validate_unix_socket_path(raw_unix).map_err(|err| CallError(err.to_string()))?;
+        let id = req
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| path.display().to_string(), str::to_owned);
+        (id, TunnelTransport::UnixSocket { path })
+    } else {
+        let shared_resolve = Arc::clone(&shared);
+        let dev_arg = req.device.clone();
+        let ser_arg = req.serial.clone();
+        let port_arg = req.port.clone();
+        let (key, port) = tokio::task::spawn_blocking(move || {
+            resolve_approved_port(
+                &shared_resolve.backend,
+                dev_arg.as_deref(),
+                ser_arg.as_deref(),
+                port_arg.as_deref(),
+            )
+        })
+        .await
+        .map_err(|err| CallError(err.to_string()))??;
+
+        let device_id = key.to_string();
+        let port_str = port.path.display().to_string();
+        {
+            let state = lock(&shared.state);
+            if state
+                .watches
+                .get(&device_id)
+                .is_some_and(|w| matches!(w.status, "watching" | "paused"))
+            {
+                return Err(CallError(format!(
+                    "refused HMCU probe on {device_id}: serial port is currently watched; stop Watch first"
+                )));
+            }
+            if state
+                .ops_by_device
+                .get(&device_id)
+                .is_some_and(|op| is_active_job_status(op.status))
+                || state
+                    .last_fleet
+                    .as_ref()
+                    .is_some_and(|f| is_active_job_status(f.status))
+                || state
+                    .last_capture
+                    .as_ref()
+                    .is_some_and(|c| is_active_job_status(c.status))
+            {
+                return Err(CallError(format!(
+                    "refused HMCU probe on {device_id}: an Espressif operation is currently active on this port"
+                )));
+            }
+            let tunnel_busy = state.tunnels.iter().any(|(tid, h)| {
+                tid == &device_id
+                    || matches!(
+                        h.status().transport,
+                        TunnelTransport::Serial { ref path, .. }
+                            if path.display().to_string() == port_str
+                    )
+            });
+            if tunnel_busy {
+                return Err(CallError(format!(
+                    "refused HMCU probe on {device_id}: an HMCU UI tunnel is already active on this port"
+                )));
+            }
+        }
+
+        let baud = req.baud.unwrap_or(DEFAULT_BAUD);
+        let id = req
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map_or(device_id, str::to_owned);
+        (id, TunnelTransport::from_serial_port(&port, baud))
+    };
+
+    let transport_bg = transport.clone();
+    let result = tokio::task::spawn_blocking(move || probe_tunnel(&transport_bg, timeout))
+        .await
+        .map_err(|err| CallError(err.to_string()))?
+        .map_err(|err| CallError(err.to_string()))?;
+
+    let status = EspUiProbeStatus {
+        id: probe_id.clone(),
+        transport,
+        responsive: result.responsive,
+        rtt_ms: result.rtt_ms,
+        frames_ok: result.frames_ok,
+        crc_errors: result.crc_errors,
+        detail: result.detail.clone(),
+        updated_ms: now_ms(),
+    };
+    lock(&shared.state)
+        .ui_probes
+        .insert(probe_id, status.clone());
+    shared.dirty.notify_one();
+
+    Ok(json!({
+        "ok": true,
+        "responsive": result.responsive,
+        "rtt_ms": result.rtt_ms,
+        "frames_ok": result.frames_ok,
+        "crc_errors": result.crc_errors,
+        "detail": result.detail,
+        "probe": status,
+    }))
+}
+
+#[derive(Deserialize)]
+struct UiTargetAddArgs {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    label: Option<String>,
+    url: String,
+}
+
+fn ui_target_add(core: &Core, arguments: Value) -> CallResult {
+    let req: UiTargetAddArgs = args("esp.ui_target_add", arguments)?;
+    let parsed =
+        validate_direct_device_http_url(&req.url).map_err(|err| CallError(err.to_string()))?;
+    let id = req
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(
+            || format!("direct:{}:{}", parsed.host, parsed.port),
+            str::to_owned,
+        );
+    let label = req
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(
+            || {
+                if parsed.port == 80 {
+                    parsed.host.clone()
+                } else {
+                    format!("{}:{}", parsed.host, parsed.port)
+                }
+            },
+            str::to_owned,
+        );
+    let target = EspDirectUiTarget {
+        id: id.clone(),
+        label,
+        url: parsed.normalized_url,
+        host: parsed.host,
+        port: parsed.port,
+        added_ms: now_ms(),
+    };
+    let shared = &core.esp().shared;
+    lock(&shared.state).ui_targets.insert(id, target.clone());
+    shared.dirty.notify_one();
+    Ok(json!({
+        "ok": true,
+        "target": target,
+    }))
+}
+
+#[derive(Deserialize)]
+struct UiTargetRemoveArgs {
+    id: String,
+}
+
+fn ui_target_remove(core: &Core, arguments: Value) -> CallResult {
+    let req: UiTargetRemoveArgs = args("esp.ui_target_remove", arguments)?;
+    let shared = &core.esp().shared;
+    let removed = lock(&shared.state).ui_targets.remove(&req.id).is_some();
+    shared.dirty.notify_one();
+    Ok(json!({
+        "ok": true,
+        "id": req.id,
+        "removed": removed,
+    }))
+}
+
+fn ui_target_list(core: &Core) -> CallResult {
+    let targets: Vec<EspDirectUiTarget> = lock(&core.esp().shared.state)
+        .ui_targets
+        .values()
+        .cloned()
+        .collect();
+    Ok(json!({
+        "ok": true,
+        "targets": targets,
     }))
 }
