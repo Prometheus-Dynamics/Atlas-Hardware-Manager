@@ -13,34 +13,36 @@ use atlas_espressif::{
     DEFAULT_BAUD, DEFAULT_BENCH_INTERVAL_MS, DEFAULT_BENCH_SAMPLES, DEFAULT_BENCH_TIMEOUT_MS,
     DEFAULT_DOCTOR_FRAMES, DEFAULT_DOCTOR_INTERVAL_MS, DEFAULT_DOCTOR_MAX_JITTER_PX,
     DEFAULT_DOCTOR_MAX_POSE_FLIPS, DEFAULT_DOCTOR_MAX_SKEW_PCT, DEFAULT_DOCTOR_TIMEOUT_MS,
-    DEFAULT_HTTP_DISCOVER_TIMEOUT, DEFAULT_PROBE_TIMEOUT, DEFAULT_RECORD_FRAMES,
-    DEFAULT_RECORD_INTERVAL_MS, DEFAULT_RECORD_TIMEOUT_MS, DEFAULT_SNAPSHOT_TIMEOUT_MS,
-    DEFAULT_TUNNEL_PORT, DEFAULT_UI_SMOKE_TIMEOUT_MS, DEFAULT_UI_WATCH_INTERVAL_MS,
-    DEFAULT_UI_WATCH_TIMEOUT_MS, DEVICE_BENCH_FORMAT, DEVICE_BENCH_VERSION, DEVICE_RECORD_FORMAT,
-    DEVICE_RECORD_VERSION, DEVICE_SNAPSHOT_FORMAT, DEVICE_SNAPSHOT_VERSION,
-    DEVICE_UI_DOCTOR_FORMAT, DEVICE_UI_DOCTOR_VERSION, DEVICE_UI_SMOKE_FORMAT,
-    DEVICE_UI_SMOKE_VERSION, DEVICE_UI_WATCH_FORMAT, DEVICE_UI_WATCH_VERSION, DefaultCaptureOpener,
-    DeviceBenchConfig, DiagnosticsConfig, DiagnosticsSeverity, EspError, EspflashRunner,
-    FlashOptions, FleetMatchStatus, FleetReportBoard, LinkTransportKind, PROOF_REPORT_HTML_FILE,
-    PipelinePatch, PortSelector, PortSource, ProofArchiveConfig, ProofBundleConfig,
-    ProofDiffConfig, ProofDiffFormat, RELEASE_PREFLIGHT_FORMAT, RELEASE_PREFLIGHT_VERSION,
+    DEFAULT_HTTP_DISCOVER_TIMEOUT, DEFAULT_MAX_FPS_DROP_PCT, DEFAULT_MAX_LATENCY_REGRESSION_PCT,
+    DEFAULT_PROBE_TIMEOUT, DEFAULT_RECORD_FRAMES, DEFAULT_RECORD_INTERVAL_MS,
+    DEFAULT_RECORD_TIMEOUT_MS, DEFAULT_SNAPSHOT_TIMEOUT_MS, DEFAULT_TUNNEL_PORT,
+    DEFAULT_UI_SMOKE_TIMEOUT_MS, DEFAULT_UI_WATCH_INTERVAL_MS, DEFAULT_UI_WATCH_TIMEOUT_MS,
+    DEVICE_BENCH_FORMAT, DEVICE_BENCH_VERSION, DEVICE_RECORD_FORMAT, DEVICE_RECORD_VERSION,
+    DEVICE_SNAPSHOT_FORMAT, DEVICE_SNAPSHOT_VERSION, DEVICE_UI_DOCTOR_FORMAT,
+    DEVICE_UI_DOCTOR_VERSION, DEVICE_UI_SMOKE_FORMAT, DEVICE_UI_SMOKE_VERSION,
+    DEVICE_UI_WATCH_FORMAT, DEVICE_UI_WATCH_VERSION, DefaultCaptureOpener, DeviceBenchConfig,
+    DiagnosticsConfig, DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions,
+    FleetMatchStatus, FleetReportBoard, LinkTransportKind, PROOF_REPORT_HTML_FILE, PipelinePatch,
+    PortSelector, PortSource, ProofArchiveConfig, ProofBundleConfig, ProofDiffConfig,
+    ProofDiffFormat, RELEASE_PREFLIGHT_FORMAT, RELEASE_PREFLIGHT_VERSION,
     RELEASE_SEAL_VERIFY_FORMAT, RELEASE_SEAL_VERIFY_VERSION, RecordCaptureConfig, ResetAfter,
     ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig, SubprocessRunner,
-    SysfsPortSource, SystemNetInterfaceSource, TunnelConfig, TunnelTransport, UiDoctorOptions,
-    UiGatesExportConfig, UiNetDiscoverConfig, UsbFilter, WatchConfig, analyze_capture_diagnostics,
-    apply_device_control, archive_proof_bundle, build_bench_table, build_fleet_report,
-    build_proof_bundle, capture_serial, check_fleet_health, default_fail_patterns,
-    diff_proof_bundles, discover_ports, discover_ui_net_endpoints, evaluate_soak_gate,
-    execute_fleet_flash, export_gaia_hardware_proof, export_ui_gates, extract_proof_archive,
-    fetch_device_calibration, fetch_device_metrics, fetch_device_snapshot, flash_bin,
-    fleet_capture, format_watch_tick_line, init_bindings_template, list_proof_bundles,
-    load_bindings_file, load_manifest, parse_dmca_calibration_blob, parse_flash_offset_hex,
-    plan_fleet_flash, poll_device_watch_tick, preflight_release_bundle, probe_board, probe_tunnel,
-    put_device_calibration, record_device_sequence, recover_board, render_bench_table,
-    render_fleet_bench_table, render_fleet_calibration_table, render_fleet_doctor_table,
-    render_fleet_record_table, render_fleet_report_markdown, render_fleet_smoke_table,
-    render_proof_archive_summary_md, render_proof_diff, render_release_preflight_table,
-    render_release_seal_table, run_device_ui_smoke, run_ui_doctor, sample_device_bench,
+    SysfsPortSource, SystemNetInterfaceSource, TunnelConfig, TunnelTransport, UiBenchDiffConfig,
+    UiDoctorOptions, UiGatesExportConfig, UiNetDiscoverConfig, UsbFilter, WatchConfig,
+    analyze_capture_diagnostics, apply_device_control, archive_proof_bundle, build_bench_table,
+    build_fleet_report, build_proof_bundle, capture_serial, check_fleet_health,
+    compare_ui_doctor_paths, default_fail_patterns, diff_proof_bundles, discover_ports,
+    discover_ui_net_endpoints, evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof,
+    export_ui_gates, extract_proof_archive, fetch_device_calibration, fetch_device_metrics,
+    fetch_device_snapshot, flash_bin, fleet_capture, format_watch_tick_line,
+    init_bindings_template, list_proof_bundles, load_bindings_file, load_manifest,
+    parse_dmca_calibration_blob, parse_flash_offset_hex, plan_fleet_flash, poll_device_watch_tick,
+    preflight_release_bundle, probe_board, probe_tunnel, put_device_calibration,
+    record_device_sequence, recover_board, render_bench_table, render_fleet_bench_table,
+    render_fleet_calibration_table, render_fleet_doctor_table, render_fleet_record_table,
+    render_fleet_report_markdown, render_fleet_smoke_table, render_proof_archive_summary_md,
+    render_proof_diff, render_release_preflight_table, render_release_seal_table,
+    render_ui_bench_diff_table, run_device_ui_smoke, run_ui_doctor, sample_device_bench,
     select_port, slug_for_device_url, start_tunnel, validate_direct_device_http_url,
     validate_unix_socket_path, verify_image_entry, verify_manifest, verify_proof_archive,
     verify_proof_bundle, verify_release_merkle_seal, watch_port, write_device_snapshot_bundle,
@@ -90,6 +92,7 @@ pub enum EspVerb {
     UiRecord,
     UiDoctor,
     UiExportGates,
+    UiBenchDiff,
     ReleaseVerify,
     ReleasePreflight,
     Recover,
@@ -174,6 +177,7 @@ pub struct EspArgs {
     pub discover: bool,
     pub markdown: bool,
     pub transport: Option<String>,
+    pub max_latency_regression_pct: Option<String>,
     pub fail_on_pattern: Vec<String>,
     pub include_report: bool,
     pub include_gaia: bool,
@@ -272,6 +276,7 @@ async fn run_inner<W: Write>(
         EspVerb::UiRecord => run_ui_record(args, out),
         EspVerb::UiDoctor => run_ui_doctor_cmd(args, out),
         EspVerb::UiExportGates => run_ui_export_gates(args, out),
+        EspVerb::UiBenchDiff => run_ui_bench_diff(args, out),
         EspVerb::ReleaseVerify => run_release_verify(args, out),
         EspVerb::ReleasePreflight => run_release_preflight(args, out),
     }
@@ -3336,6 +3341,54 @@ fn run_ui_export_gates<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, Esp
     }
     let _ = out.flush();
     Ok(if all_passed { 0 } else { 1 })
+}
+
+fn run_ui_bench_diff<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
+    let before = args
+        .before
+        .as_deref()
+        .ok_or_else(|| EspError::InvalidArg("esp ui-bench-diff requires --before <path>".into()))?;
+    let after = args
+        .after
+        .as_deref()
+        .ok_or_else(|| EspError::InvalidArg("esp ui-bench-diff requires --after <path>".into()))?;
+
+    let max_latency_regression_pct = match args.max_latency_regression_pct.as_deref() {
+        Some(s) => s.parse::<f64>().map_err(|_| {
+            EspError::InvalidArg(format!("invalid --max-latency-regression-pct value {s:?}"))
+        })?,
+        None => DEFAULT_MAX_LATENCY_REGRESSION_PCT,
+    };
+    let max_fps_drop_pct = match args.max_fps_drop_pct.as_deref() {
+        Some(s) => s
+            .parse::<f64>()
+            .map_err(|_| EspError::InvalidArg(format!("invalid --max-fps-drop-pct value {s:?}")))?,
+        None => DEFAULT_MAX_FPS_DROP_PCT,
+    };
+    let cfg = UiBenchDiffConfig {
+        max_latency_regression_pct,
+        max_fps_drop_pct,
+        ..UiBenchDiffConfig::default()
+    };
+    cfg.validate()?;
+
+    let report = compare_ui_doctor_paths(Path::new(before), Path::new(after), &cfg)?;
+    let markdown = render_ui_bench_diff_table(&report);
+
+    if args.json {
+        let doc = json!({
+            "ok": report.passed,
+            "action": "ui-bench-diff",
+            "verdict": report.verdict,
+            "report": report,
+            "markdown": if args.markdown { Some(&markdown) } else { None },
+        });
+        let _ = writeln!(out, "{doc}");
+    } else {
+        let _ = write!(out, "{markdown}");
+    }
+    let _ = out.flush();
+    Ok(if report.passed { 0 } else { 1 })
 }
 
 fn write_error<W: Write>(err: &EspError, as_json: bool, out: &mut W) {

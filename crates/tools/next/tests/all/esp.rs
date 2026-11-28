@@ -4913,3 +4913,198 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     assert_eq!(optics_doc["targets"][0]["ae_state"], "auto");
     assert_eq!(optics_doc["targets"][0]["anti_flicker_hz"], 60);
 }
+
+#[tokio::test]
+async fn esp_ui_bench_diff_passes_speedup_and_fails_on_max_latency_or_pose_flip_regression() {
+    let env = Env::new(None);
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1. Missing --before/--after or traversal fails closed.
+    let mut missing = Vec::new();
+    assert_eq!(
+        execute(
+            &["esp".into(), "ui-bench-diff".into(), "--json".into()],
+            &env,
+            &mut missing,
+        )
+        .await,
+        1
+    );
+
+    let make_doc = |fps: f64, det_max_ms: f64, jitter_max: f64, flips: usize| {
+        serde_json::json!({
+            "ok": true,
+            "format": "atlas.esp-ui-doctor",
+            "version": 1,
+            "boards": [{
+                "format": "atlas.esp-ui-doctor",
+                "version": 1,
+                "url": "http://127.0.0.1:5810/",
+                "passed": true,
+                "checks": [
+                    { "name": "ui-smoke", "passed": true, "summary": "ok" },
+                    { "name": "ui-calib", "passed": true, "summary": "ok" },
+                    { "name": "ui-record", "passed": true, "summary": "ok" }
+                ],
+                "telemetry": {
+                    "fps": fps,
+                    "det_avg_ms": det_max_ms * 0.6,
+                    "det_p50_ms": det_max_ms * 0.55,
+                    "det_p90_ms": det_max_ms * 0.8,
+                    "det_p99_ms": det_max_ms * 0.92,
+                    "det_max_ms": det_max_ms
+                },
+                "smoke": {
+                    "url": "http://127.0.0.1:5810/",
+                    "passed": true,
+                    "index_ok": true,
+                    "index_bytes": 1024,
+                    "index_gzip": true,
+                    "browser_hdr_bytes": 520,
+                    "browser_hdr_rtt_ms": 10.5,
+                    "api_ok_count": 5,
+                    "api_total": 5,
+                    "preview_ok": true,
+                    "preview_jpeg_bytes": 4096,
+                    "concurrent_4_ok": true
+                },
+                "calibration": {
+                    "url": "http://127.0.0.1:5810/",
+                    "camera_id": "cam0",
+                    "width": 1280,
+                    "height": 960,
+                    "fx": 1177.4,
+                    "fy": 1177.4,
+                    "cx": 640.0,
+                    "cy": 480.0,
+                    "hfov_deg": 57.0,
+                    "ok": true
+                },
+                "record": {
+                    "format": "atlas.esp-ui-record",
+                    "version": 1,
+                    "url": "http://127.0.0.1:5810/",
+                    "frames_requested": 10,
+                    "frames_ok": 10,
+                    "unique_tag_ids": [1, 2],
+                    "total_detections": 20,
+                    "corner_jitter_px": {
+                        "samples": 10,
+                        "avg_px": jitter_max * 0.5,
+                        "p50_px": jitter_max * 0.45,
+                        "p90_px": jitter_max * 0.8,
+                        "p99_px": jitter_max * 0.95,
+                        "max_px": jitter_max
+                    },
+                    "opp_side_skew_pct": {
+                        "samples": 10,
+                        "avg_pct": 2.0,
+                        "p90_pct": 3.5,
+                        "max_pct": 4.0
+                    },
+                    "pose_flip_count": flips,
+                    "pose_pairs_checked": 9,
+                    "passed": true
+                }
+            }]
+        })
+    };
+
+    let before_p = dir.path().join("before.json");
+    let fast_p = dir.path().join("after-fast.json");
+    let reg_p = dir.path().join("after-reg.json");
+    std::fs::write(
+        &before_p,
+        serde_json::to_string_pretty(&make_doc(34.0, 20.0, 2.2, 0)).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        &fast_p,
+        serde_json::to_string_pretty(&make_doc(38.0, 15.5, 1.8, 0)).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        &reg_p,
+        serde_json::to_string_pretty(&make_doc(33.0, 23.0, 2.2, 1)).unwrap(),
+    )
+    .unwrap();
+
+    // 2. Clean speedup -> exit 0 in Markdown & JSON modes (strictly zero min).
+    let mut md_out = Vec::new();
+    let rc_md = execute(
+        &[
+            "esp".into(),
+            "ui-bench-diff".into(),
+            "--before".into(),
+            before_p.display().to_string(),
+            "--after".into(),
+            fast_p.display().to_string(),
+            "--markdown".into(),
+        ],
+        &env,
+        &mut md_out,
+    )
+    .await;
+    assert_eq!(rc_md, 0, "{}", String::from_utf8_lossy(&md_out));
+    let md = String::from_utf8(md_out).unwrap();
+    assert!(md.contains("ui-bench-diff: PASS"));
+    assert!(
+        md.contains("| Board | Verdict | FPS | det AVG | det P50 | det P90 | det P99 | det MAX |")
+    );
+    assert!(!md.contains("| MIN |"));
+
+    let mut json_out = Vec::new();
+    let rc_json = execute(
+        &[
+            "esp".into(),
+            "ui-bench-diff".into(),
+            "--before".into(),
+            before_p.display().to_string(),
+            "--after".into(),
+            fast_p.display().to_string(),
+            "--max-latency-regression-pct".into(),
+            "5.0".into(),
+            "--max-fps-drop-pct".into(),
+            "5.0".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut json_out,
+    )
+    .await;
+    assert_eq!(rc_json, 0, "{}", String::from_utf8_lossy(&json_out));
+    let raw = String::from_utf8(json_out).unwrap();
+    assert!(!raw.contains("\"min") && !raw.contains("_min"));
+    let doc: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(doc["ok"], true);
+    assert_eq!(doc["verdict"], "PASS");
+    assert_eq!(doc["report"]["rows"][0]["det_max_ms"]["delta"], -4.5);
+
+    // 3. Injected MAX-latency + pose-flip regression -> exit 1 (`REGRESSION`).
+    let mut reg_out = Vec::new();
+    let rc_reg = execute(
+        &[
+            "esp".into(),
+            "ui-bench-diff".into(),
+            "--before".into(),
+            before_p.display().to_string(),
+            "--after".into(),
+            reg_p.display().to_string(),
+            "--json".into(),
+        ],
+        &env,
+        &mut reg_out,
+    )
+    .await;
+    assert_eq!(rc_reg, 1, "{}", String::from_utf8_lossy(&reg_out));
+    let reg_doc: Value = serde_json::from_slice(&reg_out).unwrap();
+    assert_eq!(reg_doc["ok"], false);
+    assert_eq!(reg_doc["verdict"], "REGRESSION");
+    assert!(
+        reg_doc["report"]["regressions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str().unwrap_or("").contains("det MAX"))
+    );
+}

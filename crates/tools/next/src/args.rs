@@ -528,12 +528,13 @@ fn parse_esp(args: &[String]) -> Parsed {
         Some("ui-record") => EspVerb::UiRecord,
         Some("ui-doctor") => EspVerb::UiDoctor,
         Some("ui-export-gates") => EspVerb::UiExportGates,
+        Some("ui-bench-diff") => EspVerb::UiBenchDiff,
         Some("release-verify") => EspVerb::ReleaseVerify,
         Some("release-preflight") => EspVerb::ReleasePreflight,
         Some("recover") => EspVerb::Recover,
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench, ui-snapshot, ui-smoke, ui-watch, ui-record, ui-doctor, ui-export-gates, release-verify, release-preflight or recover"
+                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench, ui-snapshot, ui-smoke, ui-watch, ui-record, ui-doctor, ui-export-gates, ui-bench-diff, release-verify, release-preflight or recover"
             ));
         }
     };
@@ -615,6 +616,7 @@ fn parse_esp(args: &[String]) -> Parsed {
         discover: false,
         markdown: false,
         transport: None,
+        max_latency_regression_pct: None,
         fail_on_pattern: Vec::new(),
         include_report: false,
         include_gaia: false,
@@ -885,15 +887,22 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::Flash
                         | EspVerb::FleetFlash
                         | EspVerb::Recover
+                        | EspVerb::UiBenchDiff
                 ) {
                     return Parsed::Usage(
-                        "--before is only for esp info, verify, flash, fleet-flash and recover"
+                        "--before is only for esp info, verify, flash, fleet-flash, recover and ui-bench-diff"
                             .into(),
                     );
                 }
                 match rest.next() {
-                    Some(v) => parsed.before = Some(v.clone()),
-                    None => return Parsed::Usage("--before needs a reset mode".into()),
+                    Some(v) if !v.trim().is_empty() => parsed.before = Some(v.clone()),
+                    _ => {
+                        return Parsed::Usage(if verb == EspVerb::UiBenchDiff {
+                            "--before needs a JSON file or ui-export-gates directory path".into()
+                        } else {
+                            "--before needs a reset mode".into()
+                        });
+                    }
                 }
             }
             "--after" => {
@@ -904,15 +913,22 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::Flash
                         | EspVerb::FleetFlash
                         | EspVerb::Recover
+                        | EspVerb::UiBenchDiff
                 ) {
                     return Parsed::Usage(
-                        "--after is only for esp info, verify, flash, fleet-flash and recover"
+                        "--after is only for esp info, verify, flash, fleet-flash, recover and ui-bench-diff"
                             .into(),
                     );
                 }
                 match rest.next() {
-                    Some(v) => parsed.after = Some(v.clone()),
-                    None => return Parsed::Usage("--after needs a reset mode".into()),
+                    Some(v) if !v.trim().is_empty() => parsed.after = Some(v.clone()),
+                    _ => {
+                        return Parsed::Usage(if verb == EspVerb::UiBenchDiff {
+                            "--after needs a JSON file or ui-export-gates directory path".into()
+                        } else {
+                            "--after needs a reset mode".into()
+                        });
+                    }
                 }
             }
             "--lines" => {
@@ -1172,8 +1188,11 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--max-fps-drop-pct" => {
-                if verb != EspVerb::ProofDiff {
-                    return Parsed::Usage("--max-fps-drop-pct is only for esp proof-diff".into());
+                if !matches!(verb, EspVerb::ProofDiff | EspVerb::UiBenchDiff) {
+                    return Parsed::Usage(
+                        "--max-fps-drop-pct is only for esp proof-diff and esp ui-bench-diff"
+                            .into(),
+                    );
                 }
                 match rest.next() {
                     Some(v) if v.parse::<f64>().is_ok_and(|f| f.is_finite() && f >= 0.0) => {
@@ -1182,6 +1201,23 @@ fn parse_esp(args: &[String]) -> Parsed {
                     _ => {
                         return Parsed::Usage(
                             "--max-fps-drop-pct needs a non-negative number".into(),
+                        );
+                    }
+                }
+            }
+            "--max-latency-regression-pct" => {
+                if verb != EspVerb::UiBenchDiff {
+                    return Parsed::Usage(
+                        "--max-latency-regression-pct is only for esp ui-bench-diff".into(),
+                    );
+                }
+                match rest.next() {
+                    Some(v) if v.parse::<f64>().is_ok_and(|f| f.is_finite() && f >= 0.0) => {
+                        parsed.max_latency_regression_pct = Some(v.clone());
+                    }
+                    _ => {
+                        return Parsed::Usage(
+                            "--max-latency-regression-pct needs a non-negative number".into(),
                         );
                     }
                 }
@@ -1381,8 +1417,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--markdown" => {
-                if verb != EspVerb::UiDoctor {
-                    return Parsed::Usage("--markdown is only for esp ui-doctor".into());
+                if !matches!(verb, EspVerb::UiDoctor | EspVerb::UiBenchDiff) {
+                    return Parsed::Usage(
+                        "--markdown is only for esp ui-doctor and esp ui-bench-diff".into(),
+                    );
                 }
                 parsed.markdown = true;
             }

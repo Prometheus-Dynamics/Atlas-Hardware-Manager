@@ -150,6 +150,8 @@ pub const USAGE: &str = "usage: atlas-next slots <address> <command> [options]
                       [--interval-ms <ms>] [--transport ethernet|usb_ncm|wifi|usb_uart]
                       [--max-jitter-px <f>] [--max-skew-pct <f>] [--max-pose-flips <n>]
                       [--camera-id <id>] [--timeout-ms <ms>] [--json]
+  esp ui-bench-diff --before <path> --after <path> [--max-latency-regression-pct <f>]
+                    [--max-fps-drop-pct <f>] [--markdown] [--json]
   esp release-verify --seal <release-merkle-seal.json> [--bundle-dir <dir>] [--expected-root <64-hex>] [--json]
   esp release-preflight --seal <release-merkle-seal.json> [--bundle-dir <dir>] [--expected-root <64-hex>] [--json]
   esp recover (--manifest <flash-manifest.json> [--image <name>] [--require-sha256sums] | --bin <file> --chip <chip> [--offset <hex>])
