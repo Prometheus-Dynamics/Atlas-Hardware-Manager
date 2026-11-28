@@ -304,6 +304,7 @@ dependencies = [
  "atlas-driver-disk",
  "atlas-driver-rockchip",
  "atlas-files",
+ "atlas-flash-flow",
  "atlas-image",
  "atlas-inventory",
  "atlas-jobs",

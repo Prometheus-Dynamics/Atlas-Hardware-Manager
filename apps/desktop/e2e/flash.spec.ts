@@ -66,8 +66,8 @@ test("a board in its boot ROM: choose an image, send the loader, and the page sa
 });
 
 test.describe("a silent board at the app's own waits", () => {
-  // The page's "capped at" is JobTiming::default()'s cap, which the bridge's retry scale does not
-  // shorten (TODO(user) in flash.rs): at the app's own waits the page and the runs agree.
+  // The page's "capped at" is the flash flow's MAX_BACKOFF, which the bridge's retry scale does not
+  // shorten: at the app's own waits the page and the runs agree.
   test.use({ retryScale: 1 });
 
   test("a silent board: the loader is retried, stopped by hand, and runs when Retry is pressed", async ({ app, bridge }) => {

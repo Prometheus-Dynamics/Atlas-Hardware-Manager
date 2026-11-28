@@ -720,6 +720,12 @@ impl JobKind for LoaderKind {
     }
 }
 
+/// The flash flow's cap between tries ([`atlas_flash_flow::MAX_BACKOFF`]) in milliseconds: the
+/// "capped at" the flash page shows.
+fn backoff_cap_ms() -> u64 {
+    u64::try_from(atlas_flash_flow::MAX_BACKOFF.as_millis()).unwrap_or(u64::MAX)
+}
+
 impl Flashes {
     /// The flash state with the loaders and the disk writer this build has.
     #[must_use]
@@ -772,14 +778,10 @@ impl Flashes {
                 "loader": rom.loader(),
             })).collect::<Vec<_>>(),
             "can_write_disks": self.shared.writer.is_some(),
-            // The longest wait between two tries (the failure rule's cap), for the page's words.
-            // TODO(user): this is JobTiming::default()'s cap, not the cap of the Jobs that run the
-            // loader (core.rs open_jobs: atlas_files::job_timing(), divided by Options::retry_scale
-            // in the UI bridge), nor flash-flow's MAX_BACKOFF (crates/core/flash-flow/src/flow.rs,
-            // whose FIRST_BACKOFF and MAX_BACKOFF are off the app's path). All three are 5 s today
-            // and can drift apart. Proposed: read the running Jobs' timing. In the product it is
-            // the same value; only the bridge's scaled sim differs.
-            "backoff_cap_ms": u64::try_from(atlas_jobs::JobTiming::default().backoff.cap.as_millis()).unwrap_or(0),
+            // The longest wait between two tries (the failure rule's cap), for the page's words: the
+            // flash flow's own cap, read from where the flow keeps it (user ruling 2026-11-28), so
+            // the page and the flow cannot say two things.
+            "backoff_cap_ms": backoff_cap_ms(),
         })
     }
 
@@ -1269,6 +1271,19 @@ mod tests {
             address: "/dev/sim-card".into(),
             attributes: BTreeMap::from([("size-bytes".to_string(), "64000000000".to_string())]),
         }
+    }
+
+    /// The page's "capped at" is the flash flow's cap: the number in the view the page reads is
+    /// MAX_BACKOFF, so the two cannot drift apart.
+    #[test]
+    fn the_page_names_the_flash_flows_own_cap_between_tries() {
+        let view = Flashes::new(Vec::new(), None, None).view();
+        let flow_ms = u64::try_from(atlas_flash_flow::MAX_BACKOFF.as_millis()).unwrap();
+        assert_eq!(
+            view["backoff_cap_ms"].as_u64(),
+            Some(flow_ms),
+            "the flash page's \"capped at\" must be the flash flow's MAX_BACKOFF: {view}"
+        );
     }
 
     #[test]
