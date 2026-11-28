@@ -113,14 +113,15 @@ pub use tunnel::{
     validate_unix_socket_path,
 };
 pub use ui_net::{
-    CameraSettingsPatch, CandidateTarget, DEFAULT_HTTP_DISCOVER_TIMEOUT, DeviceControlResult,
-    DeviceMetricsSnapshot, DiscoveredUiEndpoint, FLEET_UI_REPORT_FORMAT, FLEET_UI_REPORT_VERSION,
-    FleetReport, FleetReportBoard, LocalNetInterface, MAX_DISCOVER_CANDIDATES, NetInterfaceSource,
-    PipelinePatch, SystemNetInterfaceSource, UiNetDiscoverConfig, UiNetDiscoverReport,
-    apply_device_control, build_fleet_report, candidates_from_interfaces,
+    CameraCalibrationPayload, CameraSettingsPatch, CandidateTarget, DEFAULT_HTTP_DISCOVER_TIMEOUT,
+    DeviceCalibrationResult, DeviceControlResult, DeviceMetricsSnapshot, DiscoveredUiEndpoint,
+    FLEET_UI_REPORT_FORMAT, FLEET_UI_REPORT_VERSION, FleetReport, FleetReportBoard,
+    LocalNetInterface, MAX_CALIBRATION_DIM, MAX_DISCOVER_CANDIDATES, MIN_CALIBRATION_DIM,
+    NetInterfaceSource, PipelinePatch, SystemNetInterfaceSource, UiNetDiscoverConfig,
+    UiNetDiscoverReport, apply_device_control, build_fleet_report, candidates_from_interfaces,
     discover_ui_net_endpoints, expand_local_cidr, fetch_device_metrics, parse_proc_net_route,
     patch_device_camera_settings, patch_device_pipeline, probe_health_endpoint,
-    render_fleet_report_markdown,
+    put_device_calibration, render_fleet_report_markdown,
 };
 pub use watch::{
     DEFAULT_BAUD, SerialFault, SerialFaultSummary, WatchConfig, parse_serial_fault_line,

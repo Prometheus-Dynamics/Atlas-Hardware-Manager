@@ -235,6 +235,72 @@ impl PipelinePatch {
     }
 }
 
+/// Minimum allowed camera calibration frame dimension in pixels.
+pub const MIN_CALIBRATION_DIM: u16 = 16;
+
+/// Maximum allowed camera calibration frame dimension / intrinsic magnitude in pixels.
+pub const MAX_CALIBRATION_DIM: u16 = 16_384;
+
+/// Pinhole camera intrinsics payload for `PUT /v1/cameras/{id}/calibration`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CameraCalibrationPayload {
+    pub width: u16,
+    pub height: u16,
+    pub fx: f64,
+    pub fy: f64,
+    pub cx: f64,
+    pub cy: f64,
+}
+
+impl CameraCalibrationPayload {
+    /// Fail-closed validation: `width`/`height` in `16..=16384` and `fx`/`fy`/`cx`/`cy` finite,
+    /// strictly positive, and `<= 16384.0`.
+    pub fn validate(&self) -> Result<(), EspError> {
+        if !(MIN_CALIBRATION_DIM..=MAX_CALIBRATION_DIM).contains(&self.width) {
+            return Err(EspError::InvalidArg(format!(
+                "invalid calibration width {} (expected {}..={})",
+                self.width, MIN_CALIBRATION_DIM, MAX_CALIBRATION_DIM
+            )));
+        }
+        if !(MIN_CALIBRATION_DIM..=MAX_CALIBRATION_DIM).contains(&self.height) {
+            return Err(EspError::InvalidArg(format!(
+                "invalid calibration height {} (expected {}..={})",
+                self.height, MIN_CALIBRATION_DIM, MAX_CALIBRATION_DIM
+            )));
+        }
+        let max_f = f64::from(MAX_CALIBRATION_DIM);
+        for (name, val) in [
+            ("fx", self.fx),
+            ("fy", self.fy),
+            ("cx", self.cx),
+            ("cy", self.cy),
+        ] {
+            if !val.is_finite() || val <= 0.0 || val > max_f {
+                return Err(EspError::InvalidArg(format!(
+                    "invalid calibration {name}={val} (expected finite value in (0.0, {max_f}])"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Result of pushing pinhole camera intrinsics via `PUT /v1/cameras/{id}/calibration`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeviceCalibrationResult {
+    pub url: String,
+    pub ok: bool,
+    pub rtt_ms: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub response: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// Result of applying camera and/or pipeline control patches to one local on-device endpoint.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeviceControlResult {
@@ -1439,6 +1505,83 @@ pub fn apply_device_control(
     })
 }
 
+/// Pushes pinhole camera intrinsics via `PUT /v1/cameras/{id}/calibration` on a strictly
+/// validated local on-device HTTP endpoint, auto-resolving the default camera ID when omitted.
+pub fn put_device_calibration(
+    base_url: &str,
+    camera_id: Option<&str>,
+    payload: &CameraCalibrationPayload,
+    timeout: Duration,
+) -> Result<DeviceCalibrationResult, EspError> {
+    let valid = validate_direct_device_http_url(base_url)?;
+    payload.validate()?;
+    let ip: IpAddr = valid
+        .host
+        .parse()
+        .map_err(|_| EspError::InvalidArg(format!("invalid host IP {:?}", valid.host)))?;
+
+    let explicit_cam_id = match camera_id {
+        Some(id) => Some(validate_path_segment("camera_id", id)?),
+        None => None,
+    };
+    let body = serde_json::to_vec(payload)
+        .map_err(|err| EspError::InvalidArg(format!("encoding camera calibration: {err}")))?;
+
+    let effective_timeout = if timeout.is_zero() {
+        DEFAULT_HTTP_DISCOVER_TIMEOUT
+    } else {
+        timeout
+    };
+
+    let cid = explicit_cam_id.unwrap_or_else(|| {
+        resolve_first_id(
+            ip,
+            &valid.host,
+            valid.port,
+            "/v1/cameras",
+            "cam0",
+            effective_timeout,
+        )
+    });
+    let path = format!("/v1/cameras/{cid}/calibration");
+
+    match http_request_json(
+        ip,
+        &valid.host,
+        valid.port,
+        "PUT",
+        &path,
+        Some(&body),
+        effective_timeout,
+    ) {
+        Ok((code, resp, rtt_ms)) => {
+            let ok = (200..=299).contains(&code);
+            Ok(DeviceCalibrationResult {
+                url: valid.normalized_url,
+                ok,
+                rtt_ms,
+                camera_id: Some(cid),
+                status: Some(code),
+                response: Some(resp),
+                error: if ok {
+                    None
+                } else {
+                    Some(format!("{path} returned HTTP {code}"))
+                },
+            })
+        }
+        Err(err) => Ok(DeviceCalibrationResult {
+            url: valid.normalized_url,
+            ok: false,
+            rtt_ms: 0.0,
+            camera_id: Some(cid),
+            status: None,
+            response: None,
+            error: Some(err.to_string()),
+        }),
+    }
+}
+
 fn json_f64(val: &Value, key: &str) -> Option<f64> {
     let f = val.get(key)?.as_f64()?;
     if f.is_finite() { Some(f) } else { None }
@@ -2231,5 +2374,151 @@ mod tests {
         assert_eq!(pipe_json["dictionary"], "apriltag_36h11");
         assert_eq!(pipe_json["tag_size_mm"], 165);
         assert_eq!(pipe_json["enabled"], true);
+    }
+
+    #[test]
+    fn put_device_calibration_validates_bounds_and_sends_exact_json() {
+        let valid = CameraCalibrationPayload {
+            width: 640,
+            height: 480,
+            fx: 552.5,
+            fy: 551.0,
+            cx: 321.5,
+            cy: 239.5,
+        };
+
+        // Fail-closed refusals before opening any socket.
+        assert!(
+            put_device_calibration("http://8.8.8.8/", None, &valid, Duration::from_millis(100))
+                .is_err()
+        );
+        assert!(
+            put_device_calibration(
+                "http://127.0.0.1:5810/",
+                Some("../bad"),
+                &valid,
+                Duration::from_millis(100)
+            )
+            .is_err()
+        );
+        for bad in [
+            CameraCalibrationPayload { width: 15, ..valid },
+            CameraCalibrationPayload {
+                width: 16_385,
+                ..valid
+            },
+            CameraCalibrationPayload { height: 0, ..valid },
+            CameraCalibrationPayload { fx: 0.0, ..valid },
+            CameraCalibrationPayload { fx: -10.0, ..valid },
+            CameraCalibrationPayload {
+                fy: f64::NAN,
+                ..valid
+            },
+            CameraCalibrationPayload {
+                cx: f64::INFINITY,
+                ..valid
+            },
+            CameraCalibrationPayload {
+                cy: 20_000.0,
+                ..valid
+            },
+        ] {
+            assert!(bad.validate().is_err(), "expected invalid payload: {bad:?}");
+            assert!(
+                put_device_calibration(
+                    "http://127.0.0.1:5810/",
+                    None,
+                    &bad,
+                    Duration::from_millis(100)
+                )
+                .is_err()
+            );
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let seen_bg = Arc::clone(&seen);
+
+        let server = thread::spawn(move || {
+            let read_full_http = |conn: &mut std::net::TcpStream| -> String {
+                let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 1024];
+                loop {
+                    if let Some(sep) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = std::str::from_utf8(&raw[..sep]).unwrap_or("");
+                        let expected_body = head
+                            .lines()
+                            .skip(1)
+                            .find_map(|line| {
+                                let (k, v) = line.split_once(':')?;
+                                k.trim()
+                                    .eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        if raw.len() >= sep + 4 + expected_body {
+                            break;
+                        }
+                    }
+                    match conn.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => raw.extend_from_slice(&chunk[..n]),
+                    }
+                }
+                String::from_utf8_lossy(&raw).into_owned()
+            };
+            // Expect: GET /v1/cameras, PUT /v1/cameras/csi0/calibration
+            for _ in 0..2 {
+                let (mut conn, _) = listener.accept().unwrap();
+                let text = read_full_http(&mut conn);
+                let req_line = text.lines().next().unwrap_or("").to_owned();
+                let body_part = text
+                    .split_once("\r\n\r\n")
+                    .map(|(_, b)| b.to_owned())
+                    .unwrap_or_default();
+                seen_bg.lock().unwrap().push((req_line.clone(), body_part));
+
+                let body = if req_line.starts_with("GET /v1/cameras ") {
+                    r#"[{"id":"csi0","name":"Camera 0"}]"#
+                } else {
+                    r#"{"calibrations":[{"width":640,"height":480,"model":"pinhole","fx":552.5,"fy":551.0,"cx":321.5,"cy":239.5}]}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = conn.write_all(resp.as_bytes());
+            }
+        });
+
+        let res = put_device_calibration(
+            &format!("http://{addr}/"),
+            None,
+            &valid,
+            Duration::from_millis(500),
+        )
+        .unwrap();
+        server.join().unwrap();
+
+        assert!(res.ok, "{res:?}");
+        assert_eq!(res.camera_id.as_deref(), Some("csi0"));
+        assert_eq!(res.status, Some(200));
+
+        let recorded = seen.lock().unwrap();
+        let put_req = recorded
+            .iter()
+            .find(|(line, _)| line.starts_with("PUT /v1/cameras/csi0/calibration "))
+            .unwrap();
+        let cal_json: Value = serde_json::from_str(&put_req.1).unwrap();
+        assert_eq!(cal_json["width"], 640);
+        assert_eq!(cal_json["height"], 480);
+        assert_eq!(cal_json["fx"], 552.5);
+        assert_eq!(cal_json["fy"], 551.0);
+        assert_eq!(cal_json["cx"], 321.5);
+        assert_eq!(cal_json["cy"], 239.5);
     }
 }
