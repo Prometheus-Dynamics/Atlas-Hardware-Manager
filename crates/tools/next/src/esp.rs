@@ -3338,6 +3338,18 @@ fn run_ui_export_gates<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, Esp
             summary.optics_path,
             summary.optics.targets.len()
         );
+        let _ = writeln!(
+            out,
+            "exported: {} ({} target(s))",
+            summary.clock_sync_path,
+            summary.clock_sync.targets.len()
+        );
+        let _ = writeln!(
+            out,
+            "exported: {} ({} target(s))",
+            summary.ota_rollout_path,
+            summary.ota_rollout.targets.len()
+        );
     }
     let _ = out.flush();
     Ok(if all_passed { 0 } else { 1 })

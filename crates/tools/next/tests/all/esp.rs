@@ -4912,6 +4912,42 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     assert_eq!(optics_doc["targets"][0]["gain_q8"], 384);
     assert_eq!(optics_doc["targets"][0]["ae_state"], "auto");
     assert_eq!(optics_doc["targets"][0]["anti_flicker_hz"], 60);
+
+    // Also verify clock-sync.json and ota-rollout.json (all 6 files, Gaia-schema-valid defaults, zero min).
+    assert_eq!(doc["export"]["exported_files"].as_array().unwrap().len(), 6);
+    let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
+    let ota_txt = std::fs::read_to_string(out_dir.join("ota-rollout.json")).unwrap();
+    assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
+    assert!(!ota_txt.contains("\"min") && !ota_txt.contains("_min"));
+    let clock_doc: Value = serde_json::from_str(&clock_txt).unwrap();
+    assert_eq!(clock_doc["targets"][0]["lock_state"], "locked");
+    assert_eq!(clock_doc["targets"][0]["residual_us"]["max_us"], 0);
+    assert!(
+        clock_doc["targets"][0]["rtt_us"]["max_us"]
+            .as_u64()
+            .unwrap()
+            >= 1
+    );
+    assert_eq!(clock_doc["targets"][0]["triggers_missed"], 0);
+    let ota_doc: Value = serde_json::from_str(&ota_txt).unwrap();
+    assert_eq!(ota_doc["targets"][0]["phase"], "commit");
+    assert_eq!(ota_doc["targets"][0]["slot_state"], "confirmed");
+    assert!(ota_doc["targets"][0]["boot_attempt"].as_u64().unwrap() >= 1);
+    assert!(ota_doc["targets"][0]["max_trial_boots"].as_u64().unwrap() >= 1);
+    assert!(
+        ota_doc["targets"][0]["required_uptime_ms"]
+            .as_u64()
+            .unwrap()
+            >= 1
+    );
+    assert!(
+        ota_doc["targets"][0]["required_healthy_ticks"]
+            .as_u64()
+            .unwrap()
+            >= 1
+    );
+    assert_eq!(ota_doc["targets"][0]["rollback_reason"], "none");
+    assert_eq!(ota_doc["targets"][0]["staged_image_crc32c"], "00000000");
 }
 
 #[tokio::test]
