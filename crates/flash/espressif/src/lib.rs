@@ -27,6 +27,7 @@ pub mod proof_ops;
 pub mod proof_report;
 pub mod runner;
 pub mod soak;
+pub mod tunnel;
 pub mod watch;
 
 pub use bench::{
@@ -100,5 +101,12 @@ pub use runner::{
 pub use soak::{
     DEFAULT_FAIL_PATTERNS, SoakBoardVerdict, SoakGateConfig, SoakGateReport, SoakTelemetrySummary,
     default_fail_patterns, evaluate_soak_gate, summarize_telemetry_lines,
+};
+pub use tunnel::{
+    DEFAULT_PING_INTERVAL, DEFAULT_TUNNEL_PORT, FLAG_FIN, FRAME_HEADER_LEN, FRAME_MAGIC,
+    FRAME_TRAILER_LEN, Frame, FrameDecoder, KIND_CLOSE, KIND_DATA, KIND_OPEN, KIND_PING, KIND_PONG,
+    MAX_FRAME_PAYLOAD, MAX_WIRE_FRAME_LEN, TunnelConfig, TunnelHandle, TunnelStatus,
+    TunnelTransport, crc16_ccitt, encode_frame, encode_frame_into, start_tunnel,
+    start_tunnel_over_streams, validate_unix_socket_path,
 };
 pub use watch::{DEFAULT_BAUD, WatchConfig, watch_port, watch_reader, watch_reader_with_timeout};

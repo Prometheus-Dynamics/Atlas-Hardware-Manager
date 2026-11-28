@@ -5,7 +5,7 @@
 //! `O_RDONLY | O_NOCTTY | O_NONBLOCK`, clears `HUPCL` in raw termios so closing does not drop
 //! modem lines, and polls with a short timeout so cancellation exits promptly.
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -130,13 +130,33 @@ pub(crate) fn open_serial_reader(
 ) -> Result<Box<dyn Read>, EspError> {
     #[cfg(target_os = "linux")]
     {
-        Ok(Box::new(linux::LinuxSerialPort::open(path, baud)?))
+        Ok(Box::new(linux::LinuxSerialPort::open_ro(path, baud)?))
     }
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (path, baud);
         Err(EspError::Unsupported(
             "direct serial log watching is implemented on Linux only".into(),
+        ))
+    }
+}
+
+/// Independent reader and writer stream pair for full-duplex serial transports.
+pub(crate) type SerialRwPair = (Box<dyn Read + Send>, Box<dyn Write + Send>);
+
+/// Opens a serial port read-write (DTR/RTS-safe) as an independent reader and writer pair for
+/// full-duplex transports such as the `HMCU` v1 USB-UART tunnel.
+pub(crate) fn open_serial_rw(path: &std::path::Path, baud: u32) -> Result<SerialRwPair, EspError> {
+    #[cfg(target_os = "linux")]
+    {
+        let (rx, tx) = linux::LinuxSerialPort::open_rw_pair(path, baud)?;
+        Ok((Box::new(rx), Box::new(tx)))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (path, baud);
+        Err(EspError::Unsupported(
+            "direct bidirectional serial I/O is implemented on Linux only".into(),
         ))
     }
 }
@@ -159,31 +179,54 @@ where
 #[cfg(target_os = "linux")]
 mod linux {
     use std::ffi::CString;
-    use std::io::{self, Read};
+    use std::io::{self, Read, Write};
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
 
     use crate::EspError;
 
     const POLL_TIMEOUT_MS: libc::c_int = 50;
+    const WRITE_POLL_TIMEOUT_MS: libc::c_int = 100;
 
     pub(super) struct LinuxSerialPort {
         fd: libc::c_int,
     }
 
     impl LinuxSerialPort {
-        pub(super) fn open(path: &Path, baud: u32) -> Result<Self, EspError> {
+        pub(super) fn open_ro(path: &Path, baud: u32) -> Result<Self, EspError> {
+            Self::open_with_flags(
+                path,
+                baud,
+                libc::O_RDONLY | libc::O_NOCTTY | libc::O_NONBLOCK,
+            )
+        }
+
+        pub(super) fn open_rw_pair(path: &Path, baud: u32) -> Result<(Self, Self), EspError> {
+            let rx = Self::open_with_flags(
+                path,
+                baud,
+                libc::O_RDWR | libc::O_NOCTTY | libc::O_NONBLOCK,
+            )?;
+            // SAFETY: `rx.fd` is a valid open file descriptor; `dup` returns an independent fd
+            // referencing the same open file description so RX and TX threads never contend.
+            let dup_fd = unsafe { libc::dup(rx.fd) };
+            if dup_fd < 0 {
+                let err = io::Error::last_os_error();
+                return Err(EspError::Io(format!(
+                    "duplicating serial fd for {}: {err}",
+                    path.display()
+                )));
+            }
+            Ok((rx, Self { fd: dup_fd }))
+        }
+
+        fn open_with_flags(path: &Path, baud: u32, flags: libc::c_int) -> Result<Self, EspError> {
             let c_path = CString::new(path.as_os_str().as_bytes()).map_err(|_| {
                 EspError::InvalidArg(format!("path contains NUL byte: {}", path.display()))
             })?;
-            // SAFETY: `c_path` is a valid NUL-terminated C string; `open` is called with standard
-            // read-only non-controlling flags so opening does not acquire a controlling tty.
-            let fd = unsafe {
-                libc::open(
-                    c_path.as_ptr(),
-                    libc::O_RDONLY | libc::O_NOCTTY | libc::O_NONBLOCK,
-                )
-            };
+            // SAFETY: `c_path` is a valid NUL-terminated C string; `open` is called with
+            // non-controlling, non-blocking flags so opening does not acquire a controlling tty.
+            let fd = unsafe { libc::open(c_path.as_ptr(), flags) };
             if fd < 0 {
                 let err = io::Error::last_os_error();
                 return Err(EspError::Io(format!("opening {}: {err}", path.display())));
@@ -196,7 +239,7 @@ mod linux {
         fn configure_raw(&self, baud: u32, path: &Path) -> Result<(), EspError> {
             let speed = baud_to_speed(baud).ok_or_else(|| {
                 EspError::InvalidArg(format!(
-                    "unsupported baud rate {baud} (use standard rates 9600..=921600)"
+                    "unsupported baud rate {baud} (use standard rates 9600..=4000000)"
                 ))
             })?;
             let mut termios = std::mem::MaybeUninit::<libc::termios>::zeroed();
@@ -213,7 +256,7 @@ mod linux {
             // SAFETY: `tio` is an initialized `libc::termios` struct.
             unsafe { libc::cfmakeraw(&mut tio) };
             // Keep receiver enabled, ignore modem status lines, and clear HUPCL so closing the
-            // read-only log stream never drops DTR and resets the running board.
+            // serial stream never drops DTR and resets the running board.
             tio.c_cflag |= libc::CREAD | libc::CLOCAL;
             tio.c_cflag &= !libc::HUPCL;
             // SAFETY: `tio` is valid and `speed` is a valid `libc::speed_t` constant.
@@ -273,7 +316,50 @@ mod linux {
         }
     }
 
-    fn baud_to_speed(baud: u32) -> Option<libc::speed_t> {
+    impl Write for LinuxSerialPort {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if buf.is_empty() {
+                return Ok(0);
+            }
+            let mut pfd = libc::pollfd {
+                fd: self.fd,
+                events: libc::POLLOUT,
+                revents: 0,
+            };
+            // SAFETY: `pfd` points to one valid `pollfd` struct with an open fd.
+            let ready = unsafe { libc::poll(&mut pfd, 1, WRITE_POLL_TIMEOUT_MS) };
+            if ready < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if ready == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "serial write poll timeout",
+                ));
+            }
+            if (pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)) != 0
+                && (pfd.revents & libc::POLLOUT) == 0
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "serial port disconnected",
+                ));
+            }
+            // SAFETY: `buf` is a valid readable byte slice and `self.fd` is open.
+            let n = unsafe { libc::write(self.fd, buf.as_ptr().cast(), buf.len()) };
+            if n < 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(n as usize)
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    pub(super) fn baud_to_speed(baud: u32) -> Option<libc::speed_t> {
         Some(match baud {
             9_600 => libc::B9600,
             19_200 => libc::B19200,
@@ -283,6 +369,12 @@ mod linux {
             230_400 => libc::B230400,
             460_800 => libc::B460800,
             921_600 => libc::B921600,
+            1_000_000 => libc::B1000000,
+            1_500_000 => libc::B1500000,
+            2_000_000 => libc::B2000000,
+            2_500_000 => libc::B2500000,
+            3_000_000 => libc::B3000000,
+            4_000_000 => libc::B4000000,
             _ => return None,
         })
     }
