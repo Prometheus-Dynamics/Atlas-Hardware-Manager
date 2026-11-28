@@ -11,30 +11,33 @@ use std::time::Duration;
 use atlas_espressif::{
     BenchTableFormat, CameraCalibrationPayload, CameraSettingsPatch, CaptureConfig, CaptureOpener,
     DEFAULT_BAUD, DEFAULT_BENCH_INTERVAL_MS, DEFAULT_BENCH_SAMPLES, DEFAULT_BENCH_TIMEOUT_MS,
-    DEFAULT_HTTP_DISCOVER_TIMEOUT, DEFAULT_PROBE_TIMEOUT, DEFAULT_SNAPSHOT_TIMEOUT_MS,
+    DEFAULT_HTTP_DISCOVER_TIMEOUT, DEFAULT_PROBE_TIMEOUT, DEFAULT_RECORD_FRAMES,
+    DEFAULT_RECORD_INTERVAL_MS, DEFAULT_RECORD_TIMEOUT_MS, DEFAULT_SNAPSHOT_TIMEOUT_MS,
     DEFAULT_TUNNEL_PORT, DEFAULT_UI_SMOKE_TIMEOUT_MS, DEFAULT_UI_WATCH_INTERVAL_MS,
-    DEFAULT_UI_WATCH_TIMEOUT_MS, DEVICE_BENCH_FORMAT, DEVICE_BENCH_VERSION, DEVICE_SNAPSHOT_FORMAT,
-    DEVICE_SNAPSHOT_VERSION, DEVICE_UI_SMOKE_FORMAT, DEVICE_UI_SMOKE_VERSION,
-    DEVICE_UI_WATCH_FORMAT, DEVICE_UI_WATCH_VERSION, DefaultCaptureOpener, DeviceBenchConfig,
-    DiagnosticsConfig, DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions,
-    FleetMatchStatus, FleetReportBoard, PROOF_REPORT_HTML_FILE, PipelinePatch, PortSelector,
-    PortSource, ProofArchiveConfig, ProofBundleConfig, ProofDiffConfig, ProofDiffFormat,
-    ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig, SubprocessRunner,
-    SysfsPortSource, SystemNetInterfaceSource, TunnelConfig, TunnelTransport, UiNetDiscoverConfig,
-    UsbFilter, WatchConfig, analyze_capture_diagnostics, apply_device_control,
-    archive_proof_bundle, build_bench_table, build_fleet_report, build_proof_bundle,
-    capture_serial, check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
-    discover_ui_net_endpoints, evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof,
-    extract_proof_archive, fetch_device_calibration, fetch_device_metrics, fetch_device_snapshot,
-    flash_bin, fleet_capture, format_watch_tick_line, init_bindings_template, list_proof_bundles,
+    DEFAULT_UI_WATCH_TIMEOUT_MS, DEVICE_BENCH_FORMAT, DEVICE_BENCH_VERSION, DEVICE_RECORD_FORMAT,
+    DEVICE_RECORD_VERSION, DEVICE_SNAPSHOT_FORMAT, DEVICE_SNAPSHOT_VERSION, DEVICE_UI_SMOKE_FORMAT,
+    DEVICE_UI_SMOKE_VERSION, DEVICE_UI_WATCH_FORMAT, DEVICE_UI_WATCH_VERSION, DefaultCaptureOpener,
+    DeviceBenchConfig, DiagnosticsConfig, DiagnosticsSeverity, EspError, EspflashRunner,
+    FlashOptions, FleetMatchStatus, FleetReportBoard, PROOF_REPORT_HTML_FILE, PipelinePatch,
+    PortSelector, PortSource, ProofArchiveConfig, ProofBundleConfig, ProofDiffConfig,
+    ProofDiffFormat, RecordCaptureConfig, ResetAfter, ResetBefore, SerialImageBinding,
+    SerialPortInfo, SoakGateConfig, SubprocessRunner, SysfsPortSource, SystemNetInterfaceSource,
+    TunnelConfig, TunnelTransport, UiNetDiscoverConfig, UsbFilter, WatchConfig,
+    analyze_capture_diagnostics, apply_device_control, archive_proof_bundle, build_bench_table,
+    build_fleet_report, build_proof_bundle, capture_serial, check_fleet_health,
+    default_fail_patterns, diff_proof_bundles, discover_ports, discover_ui_net_endpoints,
+    evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof, extract_proof_archive,
+    fetch_device_calibration, fetch_device_metrics, fetch_device_snapshot, flash_bin,
+    fleet_capture, format_watch_tick_line, init_bindings_template, list_proof_bundles,
     load_bindings_file, load_manifest, parse_dmca_calibration_blob, parse_flash_offset_hex,
     plan_fleet_flash, poll_device_watch_tick, probe_board, probe_tunnel, put_device_calibration,
-    recover_board, render_bench_table, render_fleet_bench_table, render_fleet_calibration_table,
-    render_fleet_report_markdown, render_fleet_smoke_table, render_proof_archive_summary_md,
-    render_proof_diff, run_device_ui_smoke, sample_device_bench, select_port, slug_for_device_url,
-    start_tunnel, validate_direct_device_http_url, validate_unix_socket_path, verify_image_entry,
+    record_device_sequence, recover_board, render_bench_table, render_fleet_bench_table,
+    render_fleet_calibration_table, render_fleet_record_table, render_fleet_report_markdown,
+    render_fleet_smoke_table, render_proof_archive_summary_md, render_proof_diff,
+    run_device_ui_smoke, sample_device_bench, select_port, slug_for_device_url, start_tunnel,
+    validate_direct_device_http_url, validate_unix_socket_path, verify_image_entry,
     verify_manifest, verify_proof_archive, verify_proof_bundle, watch_port,
-    write_device_snapshot_bundle, write_proof_bundle_report,
+    write_device_snapshot_bundle, write_proof_bundle_report, write_recorded_sequence_bundle,
 };
 use serde_json::json;
 
@@ -77,6 +80,7 @@ pub enum EspVerb {
     UiSnapshot,
     UiSmoke,
     UiWatch,
+    UiRecord,
     Recover,
 }
 
@@ -150,6 +154,10 @@ pub struct EspArgs {
     pub watch_ticks: Option<usize>,
     pub fail_on_fault: bool,
     pub fail_on_max: bool,
+    pub record_frames: Option<usize>,
+    pub max_skew_pct: Option<String>,
+    pub max_jitter_px: Option<String>,
+    pub max_pose_flips: Option<usize>,
     pub fail_on_pattern: Vec<String>,
     pub include_report: bool,
     pub include_gaia: bool,
@@ -245,6 +253,7 @@ async fn run_inner<W: Write>(
         EspVerb::UiSnapshot => run_ui_snapshot(args, out),
         EspVerb::UiSmoke => run_ui_smoke(args, out),
         EspVerb::UiWatch => run_ui_watch(args, env, out).await,
+        EspVerb::UiRecord => run_ui_record(args, out),
     }
 }
 
@@ -2880,6 +2889,117 @@ async fn run_ui_watch<W: Write>(args: &EspArgs, env: &Env, out: &mut W) -> Resul
 
     let failed = (args.fail_on_fault && saw_fault) || (args.fail_on_max && saw_max_breach);
     Ok(if failed { 1 } else { 0 })
+}
+
+fn run_ui_record<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
+    if args.urls.is_empty() {
+        return Err(EspError::InvalidArg(
+            "esp ui-record requires at least one --url <http://local-ip[:port]/>".into(),
+        ));
+    }
+    let parse_opt_f = |opt: Option<&str>, flag: &str| -> Result<Option<f64>, EspError> {
+        match opt {
+            Some(raw) => Ok(Some(raw.parse::<f64>().map_err(|_| {
+                EspError::InvalidArg(format!(
+                    "invalid {flag} {raw:?} (expected finite number >= 0)"
+                ))
+            })?)),
+            None => Ok(None),
+        }
+    };
+    let config = RecordCaptureConfig {
+        frames: args.record_frames.unwrap_or(DEFAULT_RECORD_FRAMES),
+        interval_ms: args.bench_interval_ms.unwrap_or(DEFAULT_RECORD_INTERVAL_MS),
+        timeout_ms: args.timeout_ms.unwrap_or(DEFAULT_RECORD_TIMEOUT_MS),
+        max_skew_pct: parse_opt_f(args.max_skew_pct.as_deref(), "--max-skew-pct")?,
+        max_jitter_px: parse_opt_f(args.max_jitter_px.as_deref(), "--max-jitter-px")?,
+        max_pose_flips: args.max_pose_flips,
+    };
+    config.validate()?;
+
+    if let Some(dir) = args.out_dir.as_deref() {
+        validate_safe_out_path(dir)?;
+    }
+
+    let mut targets: Vec<(String, String)> = Vec::with_capacity(args.urls.len());
+    let mut slug_counts: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    for raw_url in &args.urls {
+        let valid = validate_direct_device_http_url(raw_url)?;
+        let base_slug = slug_for_device_url(&valid.normalized_url);
+        let n = slug_counts.entry(base_slug.clone()).or_insert(0);
+        *n += 1;
+        let slug = if *n == 1 {
+            base_slug
+        } else {
+            format!("{base_slug}-{n}")
+        };
+        targets.push((valid.normalized_url, slug));
+    }
+
+    let multi = targets.len() > 1;
+    let out_dir_opt = args.out_dir.as_deref();
+    let captured: Result<Vec<_>, EspError> = std::thread::scope(|s| {
+        let handles: Vec<_> = targets
+            .iter()
+            .map(|(url, slug)| {
+                let cfg_ref = &config;
+                s.spawn(move || {
+                    let bundle = record_device_sequence(url, cfg_ref)?;
+                    if let Some(root) = out_dir_opt {
+                        let dest = if multi {
+                            root.join(slug)
+                        } else {
+                            root.to_path_buf()
+                        };
+                        write_recorded_sequence_bundle(&dest, &bundle)?;
+                    }
+                    Ok::<_, EspError>(bundle.summary)
+                })
+            })
+            .collect();
+        let mut out_vec = Vec::with_capacity(handles.len());
+        for h in handles {
+            let res = h
+                .join()
+                .map_err(|_| EspError::Io("ui-record worker thread panicked".into()))??;
+            out_vec.push(res);
+        }
+        Ok(out_vec)
+    });
+    let summaries = captured?;
+
+    let total = summaries.len();
+    let passed = summaries.iter().filter(|s| s.passed).count();
+    let failed = total - passed;
+    let all_passed = failed == 0 && total > 0;
+
+    if args.json {
+        let doc = json!({
+            "ok": all_passed,
+            "format": DEVICE_RECORD_FORMAT,
+            "version": DEVICE_RECORD_VERSION,
+            "action": "ui-record",
+            "config": config,
+            "out_dir": args.out_dir,
+            "total": total,
+            "passed": passed,
+            "failed": failed,
+            "boards": summaries,
+        });
+        let _ = writeln!(out, "{doc}");
+    } else {
+        let rows: Vec<(String, _)> = summaries.iter().map(|s| (s.url.clone(), s)).collect();
+        let table = render_fleet_record_table(&rows);
+        let _ = write!(out, "{table}");
+        for s in &summaries {
+            for f in &s.failures {
+                let _ = writeln!(out, "FAIL\t{}\t{f}", s.url);
+            }
+        }
+    }
+    let _ = out.flush();
+    Ok(if all_passed { 0 } else { 1 })
 }
 
 fn write_error<W: Write>(err: &EspError, as_json: bool, out: &mut W) {

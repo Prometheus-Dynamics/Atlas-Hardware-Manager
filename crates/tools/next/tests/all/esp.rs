@@ -4050,3 +4050,176 @@ async fn esp_ui_calib_read_audits_hfov_and_from_dmca_verifies_crc_before_push() 
     assert!(log.contains("PUT /v1/cameras/cam0/calibration"));
     assert!(log.contains("\"fx\":554.25"));
 }
+
+#[tokio::test]
+async fn esp_ui_record_audits_concurrent_boards_exports_bundle_and_fails_on_drift_or_flip() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let env = Env::new(None);
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1. Fail-closed on public IP or frames=0.
+    for bad in [
+        vec![
+            "esp",
+            "ui-record",
+            "--url",
+            "http://8.8.8.8/",
+            "--frames",
+            "2",
+            "--json",
+        ],
+        vec![
+            "esp",
+            "ui-record",
+            "--url",
+            "http://127.0.0.1:5810/",
+            "--frames",
+            "0",
+            "--json",
+        ],
+    ] {
+        let mut err_out = Vec::new();
+        let argv: Vec<String> = bad.into_iter().map(str::to_owned).collect();
+        assert_eq!(execute(&argv, &env, &mut err_out).await, 1);
+    }
+
+    let stable_frame = r#"[{"port":"detections","value":{"detections":[{"id":4,"corners":[{"x":100.0,"y":100.0},{"x":200.0,"y":100.0},{"x":200.0,"y":200.0},{"x":100.0,"y":200.0}]}]}},{"port":"poses","value":{"poses":[{"id":4,"translation":{"x":0.0,"y":0.0,"z":1.0},"rotation":{"w":1.0,"x":0.0,"y":0.0,"z":0.0}}]}}]"#;
+    let drifted_frame = r#"[{"port":"detections","value":{"detections":[{"id":4,"corners":[{"x":100.0,"y":100.0},{"x":200.0,"y":100.0},{"x":230.0,"y":200.0},{"x":70.0,"y":200.0}]}]}},{"port":"poses","value":{"poses":[{"id":4,"translation":{"x":0.0,"y":0.0,"z":1.0},"rotation":{"w":0.6,"x":0.8,"y":0.0,"z":0.0}}]}}]"#;
+    let sample_jpeg: Vec<u8> = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x02, 0xAB, 0xCD, 0xFF, 0xD9];
+
+    let spawn_board = |alternate_drift: bool,
+                       rounds: usize,
+                       frames_per_round: usize,
+                       jpeg: Vec<u8>| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let mut out_idx = 0usize;
+            for _ in 0..(rounds * (2 + frames_per_round)) {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 1024];
+                let n = conn.read(&mut buf).unwrap_or(0);
+                let text = String::from_utf8_lossy(&buf[..n]);
+                if text.starts_with("GET /v1/cameras/cam0/preview ") {
+                    let mut wire = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        jpeg.len()
+                    )
+                    .into_bytes();
+                    wire.extend_from_slice(&jpeg);
+                    let _ = conn.write_all(&wire);
+                    continue;
+                }
+                let body = if text.starts_with("GET /v1/cameras ") {
+                    r#"[{"id":"cam0"}]"#
+                } else {
+                    let use_drift = alternate_drift && (out_idx % 2 == 1);
+                    out_idx += 1;
+                    if use_drift {
+                        drifted_frame
+                    } else {
+                        stable_frame
+                    }
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = conn.write_all(resp.as_bytes());
+            }
+        });
+        (addr, handle)
+    };
+
+    // Board A stable (2 rounds * 3 frames); Board B drifts + flips (1 round * 3 frames).
+    let (addr_a, srv_a) = spawn_board(false, 2, 3, sample_jpeg.clone());
+    let (addr_b, srv_b) = spawn_board(true, 1, 3, sample_jpeg.clone());
+
+    let out_mix = dir.path().join("rec-mix");
+    let mut mix_buf = Vec::new();
+    let rc_mix = execute(
+        &[
+            "esp".into(),
+            "ui-record".into(),
+            "--url".into(),
+            format!("http://{addr_a}/"),
+            "--url".into(),
+            format!("http://{addr_b}/"),
+            "--frames".into(),
+            "3".into(),
+            "--interval-ms".into(),
+            "0".into(),
+            "--out-dir".into(),
+            out_mix.display().to_string(),
+            "--max-skew-pct".into(),
+            "15.0".into(),
+            "--max-jitter-px".into(),
+            "8.0".into(),
+            "--max-pose-flips".into(),
+            "0".into(),
+            "--timeout-ms".into(),
+            "1000".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut mix_buf,
+    )
+    .await;
+    srv_b.join().unwrap();
+
+    assert_eq!(rc_mix, 1, "{}", String::from_utf8_lossy(&mix_buf));
+    let raw_mix = String::from_utf8(mix_buf).unwrap();
+    assert!(!raw_mix.contains("\"min") && !raw_mix.contains("det_min_us"));
+    let doc: Value = serde_json::from_str(&raw_mix).unwrap();
+    assert_eq!(doc["ok"], false);
+    assert_eq!(doc["total"], 2);
+    assert_eq!(doc["passed"], 1);
+    assert_eq!(doc["failed"], 1);
+
+    // Passing Board A alone -> exit 0, exports summary.json + frame0.jpg, crisp table.
+    let out_ok = dir.path().join("rec-ok");
+    let mut ok_buf = Vec::new();
+    let rc_ok = execute(
+        &[
+            "esp".into(),
+            "ui-record".into(),
+            "--url".into(),
+            format!("http://{addr_a}/"),
+            "--frames".into(),
+            "3".into(),
+            "--interval-ms".into(),
+            "0".into(),
+            "--out-dir".into(),
+            out_ok.display().to_string(),
+            "--max-skew-pct".into(),
+            "15.0".into(),
+            "--max-jitter-px".into(),
+            "8.0".into(),
+            "--max-pose-flips".into(),
+            "0".into(),
+            "--timeout-ms".into(),
+            "1000".into(),
+        ],
+        &env,
+        &mut ok_buf,
+    )
+    .await;
+    srv_a.join().unwrap();
+
+    assert_eq!(rc_ok, 0, "{}", String::from_utf8_lossy(&ok_buf));
+    let table = String::from_utf8(ok_buf).unwrap();
+    assert!(table.contains(
+        "| Board | Status | Frames | Tags | Jitter P50 | Jitter MAX | Skew MAX% | Pose Flips |"
+    ));
+    assert!(table.contains("| PASS | 3/3 |"));
+    assert!(!table.contains("| MIN |"));
+    assert_eq!(
+        std::fs::read(out_ok.join("frame0.jpg")).unwrap(),
+        sample_jpeg
+    );
+    let summary_txt = std::fs::read_to_string(out_ok.join("summary.json")).unwrap();
+    assert!(!summary_txt.contains("\"min") && !summary_txt.contains("det_min_us"));
+}

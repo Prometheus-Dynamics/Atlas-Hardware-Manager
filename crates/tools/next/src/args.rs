@@ -525,10 +525,11 @@ fn parse_esp(args: &[String]) -> Parsed {
         Some("ui-snapshot") => EspVerb::UiSnapshot,
         Some("ui-smoke") => EspVerb::UiSmoke,
         Some("ui-watch") => EspVerb::UiWatch,
+        Some("ui-record") => EspVerb::UiRecord,
         Some("recover") => EspVerb::Recover,
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench, ui-snapshot, ui-smoke, ui-watch or recover"
+                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench, ui-snapshot, ui-smoke, ui-watch, ui-record or recover"
             ));
         }
     };
@@ -601,6 +602,10 @@ fn parse_esp(args: &[String]) -> Parsed {
         watch_ticks: None,
         fail_on_fault: false,
         fail_on_max: false,
+        record_frames: None,
+        max_skew_pct: None,
+        max_jitter_px: None,
+        max_pose_flips: None,
         fail_on_pattern: Vec::new(),
         include_report: false,
         include_gaia: false,
@@ -980,9 +985,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::ProofBundle
                         | EspVerb::ProofExtract
                         | EspVerb::UiSnapshot
+                        | EspVerb::UiRecord
                 ) {
                     return Parsed::Usage(
-                        "--out-dir is only for esp fleet-capture, proof-bundle, proof-extract and ui-snapshot"
+                        "--out-dir is only for esp fleet-capture, proof-bundle, proof-extract, ui-snapshot and ui-record"
                             .into(),
                     );
                 }
@@ -1263,9 +1269,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::UiSnapshot
                         | EspVerb::UiSmoke
                         | EspVerb::UiWatch
+                        | EspVerb::UiRecord
                 ) {
                     return Parsed::Usage(
-                        "--timeout-ms is only for esp ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench, ui-snapshot, ui-smoke and ui-watch"
+                        "--timeout-ms is only for esp ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench, ui-snapshot, ui-smoke, ui-watch and ui-record"
                             .into(),
                     );
                 }
@@ -1285,9 +1292,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::UiSnapshot
                         | EspVerb::UiSmoke
                         | EspVerb::UiWatch
+                        | EspVerb::UiRecord
                 ) {
                     return Parsed::Usage(
-                        "--url is only for esp ui-metrics, esp ui-report, esp ui-control, esp ui-calib, esp ui-bench, esp ui-snapshot, esp ui-smoke and esp ui-watch"
+                        "--url is only for esp ui-metrics, esp ui-report, esp ui-control, esp ui-calib, esp ui-bench, esp ui-snapshot, esp ui-smoke, esp ui-watch and esp ui-record"
                             .into(),
                     );
                 }
@@ -1306,15 +1314,61 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--interval-ms" => {
-                if !matches!(verb, EspVerb::UiBench | EspVerb::UiWatch) {
+                if !matches!(
+                    verb,
+                    EspVerb::UiBench | EspVerb::UiWatch | EspVerb::UiRecord
+                ) {
                     return Parsed::Usage(
-                        "--interval-ms is only for esp ui-bench and esp ui-watch".into(),
+                        "--interval-ms is only for esp ui-bench, esp ui-watch and esp ui-record"
+                            .into(),
                     );
                 }
                 match rest.next().and_then(|v| v.parse::<u64>().ok()) {
                     Some(ms) => parsed.bench_interval_ms = Some(ms),
                     None => {
                         return Parsed::Usage("--interval-ms needs a non-negative integer".into());
+                    }
+                }
+            }
+            "--frames" => {
+                if verb != EspVerb::UiRecord {
+                    return Parsed::Usage("--frames is only for esp ui-record".into());
+                }
+                match rest.next().and_then(|v| v.parse::<usize>().ok()) {
+                    Some(n) => parsed.record_frames = Some(n),
+                    None => return Parsed::Usage("--frames needs an integer (1..=200)".into()),
+                }
+            }
+            "--max-skew-pct" => {
+                if verb != EspVerb::UiRecord {
+                    return Parsed::Usage("--max-skew-pct is only for esp ui-record".into());
+                }
+                match rest.next() {
+                    Some(v) if !v.trim().is_empty() => parsed.max_skew_pct = Some(v.clone()),
+                    _ => return Parsed::Usage("--max-skew-pct needs a non-negative number".into()),
+                }
+            }
+            "--max-jitter-px" => {
+                if verb != EspVerb::UiRecord {
+                    return Parsed::Usage("--max-jitter-px is only for esp ui-record".into());
+                }
+                match rest.next() {
+                    Some(v) if !v.trim().is_empty() => parsed.max_jitter_px = Some(v.clone()),
+                    _ => {
+                        return Parsed::Usage("--max-jitter-px needs a non-negative number".into());
+                    }
+                }
+            }
+            "--max-pose-flips" => {
+                if verb != EspVerb::UiRecord {
+                    return Parsed::Usage("--max-pose-flips is only for esp ui-record".into());
+                }
+                match rest.next().and_then(|v| v.parse::<usize>().ok()) {
+                    Some(n) => parsed.max_pose_flips = Some(n),
+                    None => {
+                        return Parsed::Usage(
+                            "--max-pose-flips needs a non-negative integer".into(),
+                        );
                     }
                 }
             }
