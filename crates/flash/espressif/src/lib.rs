@@ -25,6 +25,7 @@ pub mod proof_archive;
 pub mod proof_diff;
 pub mod proof_ops;
 pub mod proof_report;
+pub mod release_seal;
 pub mod runner;
 pub mod soak;
 pub mod tunnel;
@@ -93,6 +94,13 @@ pub use proof_ops::{
 pub use proof_report::{
     PROOF_REPORT_HTML_FILE, ProofHtmlReportMeta, RenderedProofHtml, render_proof_bundle_html,
     write_proof_bundle_report,
+};
+pub use release_seal::{
+    MERKLE_LEAF_DOMAIN, MERKLE_NODE_DOMAIN, RELEASE_MERKLE_SEAL_FORMAT,
+    RELEASE_MERKLE_SEAL_VERSION, RELEASE_SEAL_VERIFY_FORMAT, RELEASE_SEAL_VERIFY_VERSION,
+    ReleaseMerkleLeaf, ReleaseMerkleSeal, ReleaseSealLeafStatus, ReleaseSealVerification,
+    build_release_merkle_seal, merkle_leaf_hash, merkle_node_hash, merkle_proof_depth,
+    render_release_seal_table, verify_merkle_inclusion_proof, verify_release_merkle_seal,
 };
 pub use runner::{
     BoardInfo, CommandOutput, EspflashRunner, FlashOptions, FlashOutcome, RecoverOutcome,
