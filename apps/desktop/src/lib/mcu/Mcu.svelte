@@ -41,6 +41,7 @@
     type EspDirectUiTargetResult,
     type EspDiscoveredUiEndpoint,
     type EspTopic,
+    type EspUiFleetReportResult,
     type EspUiFleetSnapshotResult,
     type EspUiNetDiscoverResult,
     type EspUiProbeAllResult,
@@ -97,6 +98,8 @@
   let directLabel = $state("");
   let selectedUiTabKey = $state("");
   let tunnelFrameNonce = $state(0);
+  let fleetReportOutPath = $state("");
+  let fleetReportResult = $state<EspUiFleetReportResult | null>(null);
 
   const espState = $derived(topic<EspTopic>("esp"));
   const invUsbSerial = $derived(inventory().devices.filter(isUsbSerialMcu));
@@ -793,6 +796,39 @@
       feedback = {
         tone: okCount > 0 ? "ok" : "warn",
         text: `Fleet telemetry updated: ${okCount}/${res.count} board(s) online`,
+      };
+    }
+  }
+
+  async function copyOrExportFleetReport(exportToFile: boolean) {
+    const args: Record<string, unknown> = { timeout_ms: 350, refresh: true };
+    if (exportToFile && fleetReportOutPath.trim()) {
+      args.out_file = fleetReportOutPath.trim();
+    }
+    const res = (await runCall(
+      "esp.ui_fleet_report",
+      args,
+      "Generated fleet incident & telemetry report",
+    )) as EspUiFleetReportResult | undefined;
+    if (res) {
+      fleetReportResult = res;
+      let copied = false;
+      if (!exportToFile && typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(res.markdown);
+          copied = true;
+        } catch {
+          // Clipboard permission may be unavailable in headless environments; preview card still shows markdown.
+        }
+      }
+      const verdict = res.report.pass ? "PASS" : `FAULTED (${res.report.faulted_count})`;
+      feedback = {
+        tone: res.report.pass ? "ok" : "warn",
+        text: exportToFile && res.out_file
+          ? `Fleet report (${verdict}) saved to ${res.out_file}`
+          : copied
+            ? `Fleet report (${verdict}) copied to clipboard`
+            : `Fleet report (${verdict}) generated below`,
       };
     }
   }
@@ -1620,6 +1656,16 @@
             Scan USB-NCM / LAN
           </button>
 
+          <button
+            class="btn sm"
+            disabled={busy}
+            onclick={() => copyOrExportFleetReport(false)}
+            title="Capture live multi-board metrics & faults as a Markdown incident report and copy to clipboard"
+            data-esp-fleet-report-copy
+          >
+            Copy Fleet Report
+          </button>
+
           {#if activeTunnel}
             <button
               class="btn sm"
@@ -1819,7 +1865,57 @@
                 </div>
               {/each}
             </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center" data-esp-fleet-report-export-bar>
+              <input
+                class="inp"
+                style="flex:1;min-width:180px"
+                type="text"
+                bind:value={fleetReportOutPath}
+                placeholder="Export fleet report path (e.g. /tmp/fleet-incident.md)"
+                title="Optional Markdown output path for esp.ui_fleet_report"
+                data-esp-fleet-report-path
+              />
+              <button
+                class="btn sm"
+                disabled={busy || !fleetReportOutPath.trim()}
+                onclick={() => copyOrExportFleetReport(true)}
+                data-esp-fleet-report-export
+              >
+                Export Report (.md)
+              </button>
+            </div>
           {/if}
+        {/if}
+
+        {#if fleetReportResult}
+          <div
+            style="display:flex;flex-direction:column;gap:6px"
+            data-esp-fleet-report-preview
+          >
+            <div style="display:flex;gap:6px;align-items:center;font-size:11px">
+              <span class="chip {fleetReportResult.report.pass ? 'ok' : 'err'}">
+                {fleetReportResult.report.pass ? "REPORT PASS" : `REPORT FAULTED (${fleetReportResult.report.faulted_count})`}
+              </span>
+              <span class="kicker">
+                {count(fleetReportResult.report.board_count, "board")}
+                {#if fleetReportResult.out_file}· saved to {fleetReportResult.out_file}{/if}
+              </span>
+              <span class="grow"></span>
+              <button
+                class="btn sm"
+                onclick={() => {
+                  fleetReportResult = null;
+                }}
+              >
+                Dismiss
+              </button>
+            </div>
+            <pre
+              class="mono"
+              style="margin:0;padding:8px;font-size:11px;max-height:180px;overflow:auto;border:1px solid var(--glass-border);border-radius:6px;background:var(--bg);white-space:pre-wrap"
+              data-esp-fleet-report-markdown
+            >{fleetReportResult.markdown}</pre>
+          </div>
         {/if}
 
         {#if activeTunnel}

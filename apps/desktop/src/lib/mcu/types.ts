@@ -683,6 +683,39 @@ export type EspUiFleetSnapshotResult = {
   metrics: Record<string, EspDeviceMetricsSnapshot>;
 };
 
+export type EspUiFleetReportBoard = {
+  key: string;
+  label: string;
+  link_kind: string;
+  url?: string;
+  tunnel?: EspUiTunnelStatus;
+  metrics?: EspDeviceMetricsSnapshot;
+  serial_faults?: {
+    count: number;
+    latest?: EspSerialFault;
+  };
+  faulted: boolean;
+  active_fault?: string;
+  active_fault_detail?: string;
+};
+
+export type EspUiFleetReport = {
+  format: string;
+  version: number;
+  board_count: number;
+  healthy_count: number;
+  faulted_count: number;
+  pass: boolean;
+  boards: EspUiFleetReportBoard[];
+};
+
+export type EspUiFleetReportResult = {
+  ok: boolean;
+  report: EspUiFleetReport;
+  markdown: string;
+  out_file?: string | null;
+};
+
 export type EspTopic = {
   devices: Record<string, EspDeviceView>;
   fleet: EspFleetStatus | null;
