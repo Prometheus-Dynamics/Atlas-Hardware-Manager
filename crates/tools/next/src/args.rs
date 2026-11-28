@@ -552,12 +552,13 @@ fn parse_esp(args: &[String]) -> Parsed {
         Some("ui-node-executive") => EspVerb::UiNodeExecutive,
         Some("ui-fleet-executive") => EspVerb::UiFleetExecutive,
         Some("ui-ops-health") => EspVerb::UiOpsHealth,
+        Some("ui-reliability") => EspVerb::UiReliability,
         Some("release-verify") => EspVerb::ReleaseVerify,
         Some("release-preflight") => EspVerb::ReleasePreflight,
         Some("recover") => EspVerb::Recover,
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench, ui-snapshot, ui-smoke, ui-watch, ui-record, ui-doctor, ui-export-gates, ui-bench-diff, ui-soak, ui-alerts, ui-calib-session, ui-power-rails, ui-stage-profiler, ui-frame-pacer, ui-memory-headroom, ui-exposure, ui-max-latency-sla, ui-core-balance, ui-health-rollup, ui-dma-contention, ui-work-scheduler, ui-fleet-beacons, ui-vision-compliance, ui-vision-budget, ui-camera-integrity, ui-relay-link, ui-display-health, ui-media-receipt, ui-node-executive, ui-fleet-executive, ui-ops-health, release-verify, release-preflight or recover"
+                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench, ui-snapshot, ui-smoke, ui-watch, ui-record, ui-doctor, ui-export-gates, ui-bench-diff, ui-soak, ui-alerts, ui-calib-session, ui-power-rails, ui-stage-profiler, ui-frame-pacer, ui-memory-headroom, ui-exposure, ui-max-latency-sla, ui-core-balance, ui-health-rollup, ui-dma-contention, ui-work-scheduler, ui-fleet-beacons, ui-vision-compliance, ui-vision-budget, ui-camera-integrity, ui-relay-link, ui-display-health, ui-media-receipt, ui-node-executive, ui-fleet-executive, ui-ops-health, ui-reliability, release-verify, release-preflight or recover"
             ));
         }
     };
@@ -1412,9 +1413,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::UiNodeExecutive
                         | EspVerb::UiFleetExecutive
                         | EspVerb::UiOpsHealth
+                        | EspVerb::UiReliability
                 ) {
                     return Parsed::Usage(
-                        "--timeout-ms is only for esp ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench, ui-snapshot, ui-smoke, ui-watch, ui-record, ui-doctor, ui-export-gates, ui-soak, ui-alerts, ui-calib-session, ui-power-rails, ui-stage-profiler, ui-frame-pacer, ui-memory-headroom, ui-exposure, ui-max-latency-sla, ui-core-balance, ui-health-rollup, ui-dma-contention, ui-work-scheduler, ui-fleet-beacons, ui-vision-compliance, ui-vision-budget, ui-camera-integrity, ui-relay-link, ui-display-health, ui-media-receipt, ui-node-executive, ui-fleet-executive and ui-ops-health"
+                        "--timeout-ms is only for esp ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench, ui-snapshot, ui-smoke, ui-watch, ui-record, ui-doctor, ui-export-gates, ui-soak, ui-alerts, ui-calib-session, ui-power-rails, ui-stage-profiler, ui-frame-pacer, ui-memory-headroom, ui-exposure, ui-max-latency-sla, ui-core-balance, ui-health-rollup, ui-dma-contention, ui-work-scheduler, ui-fleet-beacons, ui-vision-compliance, ui-vision-budget, ui-camera-integrity, ui-relay-link, ui-display-health, ui-media-receipt, ui-node-executive, ui-fleet-executive, ui-ops-health and ui-reliability"
                             .into(),
                     );
                 }
@@ -1476,9 +1478,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::UiNodeExecutive
                         | EspVerb::UiFleetExecutive
                         | EspVerb::UiOpsHealth
+                        | EspVerb::UiReliability
                 ) {
                     return Parsed::Usage(
-                        "--url is only for esp ui-metrics, esp ui-report, esp ui-control, esp ui-calib, esp ui-bench, esp ui-snapshot, esp ui-smoke, esp ui-watch, esp ui-record, esp ui-doctor, esp ui-export-gates, esp ui-soak, esp ui-alerts, esp ui-calib-session, esp ui-power-rails, esp ui-stage-profiler, esp ui-frame-pacer, esp ui-memory-headroom, esp ui-exposure, esp ui-max-latency-sla, esp ui-core-balance, esp ui-health-rollup, esp ui-dma-contention, esp ui-work-scheduler, esp ui-fleet-beacons, esp ui-vision-compliance, esp ui-vision-budget, esp ui-camera-integrity, esp ui-relay-link, esp ui-display-health, esp ui-media-receipt, esp ui-node-executive, esp ui-fleet-executive and esp ui-ops-health"
+                        "--url is only for esp ui-metrics, esp ui-report, esp ui-control, esp ui-calib, esp ui-bench, esp ui-snapshot, esp ui-smoke, esp ui-watch, esp ui-record, esp ui-doctor, esp ui-export-gates, esp ui-soak, esp ui-alerts, esp ui-calib-session, esp ui-power-rails, esp ui-stage-profiler, esp ui-frame-pacer, esp ui-memory-headroom, esp ui-exposure, esp ui-max-latency-sla, esp ui-core-balance, esp ui-health-rollup, esp ui-dma-contention, esp ui-work-scheduler, esp ui-fleet-beacons, esp ui-vision-compliance, esp ui-vision-budget, esp ui-camera-integrity, esp ui-relay-link, esp ui-display-health, esp ui-media-receipt, esp ui-node-executive, esp ui-fleet-executive, esp ui-ops-health and esp ui-reliability"
                             .into(),
                     );
                 }
@@ -1514,9 +1517,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::UiNodeExecutive
                         | EspVerb::UiFleetExecutive
                         | EspVerb::UiOpsHealth
+                        | EspVerb::UiReliability
                 ) {
                     return Parsed::Usage(
-                        "--discover is only for esp ui-doctor, esp ui-export-gates, esp ui-soak, esp ui-alerts, esp ui-power-rails, esp ui-stage-profiler, esp ui-frame-pacer, esp ui-memory-headroom, esp ui-exposure, esp ui-max-latency-sla, esp ui-core-balance, esp ui-health-rollup, esp ui-dma-contention, esp ui-work-scheduler, esp ui-fleet-beacons, esp ui-vision-compliance, esp ui-vision-budget, esp ui-camera-integrity, esp ui-relay-link, esp ui-display-health, esp ui-media-receipt, esp ui-node-executive, esp ui-fleet-executive and esp ui-ops-health"
+                        "--discover is only for esp ui-doctor, esp ui-export-gates, esp ui-soak, esp ui-alerts, esp ui-power-rails, esp ui-stage-profiler, esp ui-frame-pacer, esp ui-memory-headroom, esp ui-exposure, esp ui-max-latency-sla, esp ui-core-balance, esp ui-health-rollup, esp ui-dma-contention, esp ui-work-scheduler, esp ui-fleet-beacons, esp ui-vision-compliance, esp ui-vision-budget, esp ui-camera-integrity, esp ui-relay-link, esp ui-display-health, esp ui-media-receipt, esp ui-node-executive, esp ui-fleet-executive, esp ui-ops-health and esp ui-reliability"
                             .into(),
                     );
                 }
@@ -1563,9 +1567,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::UiNodeExecutive
                         | EspVerb::UiFleetExecutive
                         | EspVerb::UiOpsHealth
+                        | EspVerb::UiReliability
                 ) {
                     return Parsed::Usage(
-                        "--markdown is only for esp ui-doctor, esp ui-bench-diff, esp ui-soak, esp ui-alerts, esp ui-calib-session, esp ui-power-rails, esp ui-stage-profiler, esp ui-frame-pacer, esp ui-memory-headroom, esp ui-exposure, esp ui-max-latency-sla, esp ui-core-balance, esp ui-health-rollup, esp ui-dma-contention, esp ui-work-scheduler, esp ui-fleet-beacons, esp ui-vision-compliance, esp ui-vision-budget, esp ui-camera-integrity, esp ui-relay-link, esp ui-display-health, esp ui-media-receipt, esp ui-node-executive, esp ui-fleet-executive and esp ui-ops-health"
+                        "--markdown is only for esp ui-doctor, esp ui-bench-diff, esp ui-soak, esp ui-alerts, esp ui-calib-session, esp ui-power-rails, esp ui-stage-profiler, esp ui-frame-pacer, esp ui-memory-headroom, esp ui-exposure, esp ui-max-latency-sla, esp ui-core-balance, esp ui-health-rollup, esp ui-dma-contention, esp ui-work-scheduler, esp ui-fleet-beacons, esp ui-vision-compliance, esp ui-vision-budget, esp ui-camera-integrity, esp ui-relay-link, esp ui-display-health, esp ui-media-receipt, esp ui-node-executive, esp ui-fleet-executive, esp ui-ops-health and esp ui-reliability"
                             .into(),
                     );
                 }
