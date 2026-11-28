@@ -4634,6 +4634,12 @@ pub const FRAME_BUDGET_GATE_FILE: &str = "frame-budget.json";
 /// Filename written for Gaia `mcu-optics-gate` input inside `--out-dir`.
 pub const OPTICS_GATE_FILE: &str = "optics.json";
 
+/// Filename written for Gaia `mcu-clock-sync-gate` input inside `--out-dir`.
+pub const CLOCK_SYNC_GATE_FILE: &str = "clock-sync.json";
+
+/// Filename written for Gaia `mcu-ota-rollout-gate` input inside `--out-dir`.
+pub const OTA_ROLLOUT_GATE_FILE: &str = "ota-rollout.json";
+
 /// Physical or logical MCU link transport matching Gaia's `mcu_link_health_gate`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -4835,6 +4841,49 @@ pub struct UiGateOpticsDoc {
     pub targets: Vec<UiGateOpticsTarget>,
 }
 
+/// One target entry in exported `clock-sync.json` (aligned with Gaia `mcu-clock-sync-gate`,
+/// strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateClockSyncTarget {
+    pub label: String,
+    pub lock_state: String,
+    pub residual_us: UiGateRttUs,
+    pub rtt_us: UiGateRttUs,
+    pub drift_ppm_q8: i64,
+    pub trigger_skew_max_us: u64,
+    pub triggers_armed: u64,
+    pub triggers_missed: u64,
+}
+
+/// Deterministic Gaia-ready `clock-sync.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateClockSyncDoc {
+    pub targets: Vec<UiGateClockSyncTarget>,
+}
+
+/// One target entry in exported `ota-rollout.json` (aligned with Gaia `mcu-ota-rollout-gate`,
+/// strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateOtaRolloutTarget {
+    pub label: String,
+    pub phase: String,
+    pub slot_state: String,
+    pub boot_attempt: u64,
+    pub max_trial_boots: u64,
+    pub uptime_ms: u64,
+    pub required_uptime_ms: u64,
+    pub healthy_ticks: u64,
+    pub required_healthy_ticks: u64,
+    pub rollback_reason: String,
+    pub staged_image_crc32c: String,
+}
+
+/// Deterministic Gaia-ready `ota-rollout.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateOtaRolloutDoc {
+    pub targets: Vec<UiGateOtaRolloutTarget>,
+}
+
 /// Configuration for [`export_ui_gates`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiGatesExportConfig {
@@ -4852,6 +4901,8 @@ pub struct UiGatesExportSummary {
     pub quad_stability_path: String,
     pub frame_budget_path: String,
     pub optics_path: String,
+    pub clock_sync_path: String,
+    pub ota_rollout_path: String,
     pub exported_files: Vec<String>,
     pub transport: LinkTransportKind,
     pub total: usize,
@@ -4861,6 +4912,8 @@ pub struct UiGatesExportSummary {
     pub quad_stability: UiGateQuadStabilityDoc,
     pub frame_budget: UiGateFrameBudgetDoc,
     pub optics: UiGateOpticsDoc,
+    pub clock_sync: UiGateClockSyncDoc,
+    pub ota_rollout: UiGateOtaRolloutDoc,
     pub boards: Vec<UiDoctorReport>,
 }
 
@@ -5416,9 +5469,229 @@ fn extract_optics_target(label: String, raw: &RawGateEndpoints) -> UiGateOpticsT
     }
 }
 
+fn parse_us_quantiles_allow_zero(val: &Value) -> Option<UiGateRttUs> {
+    let obj = val.as_object()?;
+    let read_k = |keys: &[&str]| {
+        keys.iter().find_map(|k| {
+            obj.get(*k).and_then(|v| {
+                v.as_u64().or_else(|| {
+                    v.as_f64()
+                        .filter(|f| f.is_finite() && *f >= 0.0)
+                        .map(|f| f.round() as u64)
+                })
+            })
+        })
+    };
+    let max_v = read_k(&["max_us", "max"])?;
+    let p50 = read_k(&["p50_us", "p50"]).unwrap_or(max_v);
+    let p90 = read_k(&["p90_us", "p90"]).unwrap_or(p50).max(p50);
+    let p99 = read_k(&["p99_us", "p99"]).unwrap_or(p90).max(p90);
+    let max = max_v.max(p99);
+    let avg = read_k(&["avg_us", "avg"]).unwrap_or(p50).min(max);
+    Some(UiGateRttUs {
+        avg_us: avg,
+        p50_us: p50.min(max),
+        p90_us: p90.min(max),
+        p99_us: p99.min(max),
+        max_us: max,
+    })
+}
+
+fn extract_clock_sync_target(
+    label: String,
+    report: &UiDoctorReport,
+    link_rtt_us: UiGateRttUs,
+    raw: &RawGateEndpoints,
+) -> UiGateClockSyncTarget {
+    let blk = raw
+        .metrics
+        .as_ref()
+        .and_then(|m| m.get("clock_sync"))
+        .or_else(|| raw.health.as_ref().and_then(|h| h.get("clock_sync")));
+
+    let lock_state = blk
+        .and_then(|b| b.get("lock_state").and_then(Value::as_str))
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| matches!(s.as_str(), "unlocked" | "acquiring" | "locked" | "holdover"))
+        .unwrap_or_else(|| {
+            if report.passed {
+                "locked".to_owned()
+            } else {
+                "unlocked".to_owned()
+            }
+        });
+
+    let residual_us = blk
+        .and_then(|b| b.get("residual_us"))
+        .and_then(parse_us_quantiles_allow_zero)
+        .unwrap_or(UiGateRttUs {
+            avg_us: 0,
+            p50_us: 0,
+            p90_us: 0,
+            p99_us: 0,
+            max_us: 0,
+        });
+
+    let rtt_us = blk
+        .and_then(|b| b.get("rtt_us"))
+        .and_then(parse_us_quantiles_obj)
+        .unwrap_or(link_rtt_us);
+
+    let drift_ppm_q8 = blk
+        .and_then(|b| b.get("drift_ppm_q8").and_then(Value::as_i64))
+        .unwrap_or(0);
+
+    let trigger_skew_max_us = blk
+        .and_then(|b| json_u64(b, "trigger_skew_max_us"))
+        .unwrap_or(0);
+
+    let triggers_armed = blk.and_then(|b| json_u64(b, "triggers_armed")).unwrap_or(0);
+
+    let triggers_missed = blk
+        .and_then(|b| json_u64(b, "triggers_missed"))
+        .unwrap_or(0)
+        .min(triggers_armed);
+
+    UiGateClockSyncTarget {
+        label,
+        lock_state,
+        residual_us,
+        rtt_us,
+        drift_ppm_q8,
+        trigger_skew_max_us,
+        triggers_armed,
+        triggers_missed,
+    }
+}
+
+fn normalize_crc32c_hex(raw: Option<&Value>) -> String {
+    let Some(val) = raw else {
+        return "00000000".to_owned();
+    };
+    if let Some(u) = val.as_u64()
+        && u <= u64::from(u32::MAX)
+    {
+        return format!("{:08x}", u as u32);
+    }
+    if let Some(s) = val.as_str() {
+        let stripped = s
+            .trim()
+            .strip_prefix("0x")
+            .or_else(|| s.trim().strip_prefix("0X"))
+            .unwrap_or(s.trim());
+        if stripped.len() == 8 && stripped.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return stripped.to_ascii_lowercase();
+        }
+    }
+    "00000000".to_owned()
+}
+
+fn extract_ota_rollout_target(
+    label: String,
+    report: &UiDoctorReport,
+    raw: &RawGateEndpoints,
+) -> UiGateOtaRolloutTarget {
+    let blk = raw
+        .health
+        .as_ref()
+        .and_then(|h| h.get("ota_rollout"))
+        .or_else(|| raw.metrics.as_ref().and_then(|m| m.get("ota_rollout")));
+
+    let phase = blk
+        .and_then(|b| b.get("phase").and_then(Value::as_str))
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| matches!(s.as_str(), "canary" | "fleet" | "commit" | "abort_rollback"))
+        .unwrap_or_else(|| "commit".to_owned());
+
+    let slot_state = blk
+        .and_then(|b| b.get("slot_state").and_then(Value::as_str))
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| {
+            matches!(
+                s.as_str(),
+                "confirmed"
+                    | "trial_pending"
+                    | "trial_healthy"
+                    | "rollback_required"
+                    | "rolled_back"
+            )
+        })
+        .unwrap_or_else(|| "confirmed".to_owned());
+
+    let boot_attempt = blk
+        .and_then(|b| json_u64(b, "boot_attempt"))
+        .filter(|&v| v >= 1)
+        .unwrap_or(1);
+
+    let max_trial_boots = blk
+        .and_then(|b| json_u64(b, "max_trial_boots"))
+        .filter(|&v| v >= 1)
+        .unwrap_or(3);
+
+    let required_uptime_ms = blk
+        .and_then(|b| json_u64(b, "required_uptime_ms"))
+        .filter(|&v| v >= 1)
+        .unwrap_or(30_000);
+
+    let uptime_ms = blk
+        .and_then(|b| json_u64(b, "uptime_ms"))
+        .or_else(|| {
+            raw.metrics
+                .as_ref()
+                .and_then(|m| json_u64(m, "uptime_s"))
+                .map(|s| s.saturating_mul(1000))
+        })
+        .unwrap_or(required_uptime_ms);
+
+    let required_healthy_ticks = blk
+        .and_then(|b| json_u64(b, "required_healthy_ticks"))
+        .filter(|&v| v >= 1)
+        .unwrap_or(20);
+
+    let healthy_ticks =
+        blk.and_then(|b| json_u64(b, "healthy_ticks"))
+            .unwrap_or(if report.passed {
+                required_healthy_ticks
+            } else {
+                0
+            });
+
+    let rollback_reason = blk
+        .and_then(|b| b.get("rollback_reason").and_then(Value::as_str))
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| {
+            matches!(
+                s.as_str(),
+                "none"
+                    | "boot_loop_exhausted"
+                    | "camera_latched_fault"
+                    | "sustained_link_loss"
+                    | "sustained_unhealthy"
+                    | "trial_deadline_expired"
+            )
+        })
+        .unwrap_or_else(|| "none".to_owned());
+
+    let staged_image_crc32c = normalize_crc32c_hex(blk.and_then(|b| b.get("staged_image_crc32c")));
+
+    UiGateOtaRolloutTarget {
+        label,
+        phase,
+        slot_state,
+        boot_attempt,
+        max_trial_boots,
+        uptime_ms,
+        required_uptime_ms,
+        healthy_ticks,
+        required_healthy_ticks,
+        rollback_reason,
+        staged_image_crc32c,
+    }
+}
+
 /// Runs [`run_ui_doctor`] across all target MCUs concurrently and writes deterministic,
-/// Gaia-ready `link-health.json`, `quad-stability.json`, `frame-budget.json`, and `optics.json`
-/// into `out_dir`, strictly omitting any `min` keys.
+/// Gaia-ready `link-health.json`, `quad-stability.json`, `frame-budget.json`, `optics.json`,
+/// `clock-sync.json`, and `ota-rollout.json` into `out_dir`, strictly omitting any `min` keys.
 pub fn export_ui_gates(
     targets: &[(String, String)],
     out_dir: &Path,
@@ -5495,6 +5768,8 @@ pub fn export_ui_gates(
     let mut quad_targets = Vec::with_capacity(audited.len());
     let mut budget_targets = Vec::with_capacity(audited.len());
     let mut optics_targets = Vec::with_capacity(audited.len());
+    let mut clock_targets = Vec::with_capacity(audited.len());
+    let mut ota_targets = Vec::with_capacity(audited.len());
     let mut boards = Vec::with_capacity(audited.len());
 
     for AuditedGateBoard {
@@ -5603,7 +5878,14 @@ pub fn export_ui_gates(
         });
 
         budget_targets.push(extract_frame_budget_target(label.clone(), &report, &raw_ep));
-        optics_targets.push(extract_optics_target(label, &raw_ep));
+        optics_targets.push(extract_optics_target(label.clone(), &raw_ep));
+        clock_targets.push(extract_clock_sync_target(
+            label.clone(),
+            &report,
+            rtt_us,
+            &raw_ep,
+        ));
+        ota_targets.push(extract_ota_rollout_target(label, &report, &raw_ep));
         boards.push(report);
     }
 
@@ -5618,6 +5900,12 @@ pub fn export_ui_gates(
     };
     let optics = UiGateOpticsDoc {
         targets: optics_targets,
+    };
+    let clock_sync = UiGateClockSyncDoc {
+        targets: clock_targets,
+    };
+    let ota_rollout = UiGateOtaRolloutDoc {
+        targets: ota_targets,
     };
 
     std::fs::create_dir_all(out_dir)
@@ -5646,11 +5934,17 @@ pub fn export_ui_gates(
         .map_err(|err| EspError::Io(format!("serializing {FRAME_BUDGET_GATE_FILE}: {err}")))?;
     let optics_json = serde_json::to_string_pretty(&optics)
         .map_err(|err| EspError::Io(format!("serializing {OPTICS_GATE_FILE}: {err}")))?;
+    let clock_json = serde_json::to_string_pretty(&clock_sync)
+        .map_err(|err| EspError::Io(format!("serializing {CLOCK_SYNC_GATE_FILE}: {err}")))?;
+    let ota_json = serde_json::to_string_pretty(&ota_rollout)
+        .map_err(|err| EspError::Io(format!("serializing {OTA_ROLLOUT_GATE_FILE}: {err}")))?;
 
     let link_path = write_safe(LINK_HEALTH_GATE_FILE, &format!("{link_json}\n"))?;
     let quad_path = write_safe(QUAD_STABILITY_GATE_FILE, &format!("{quad_json}\n"))?;
     let budget_path = write_safe(FRAME_BUDGET_GATE_FILE, &format!("{budget_json}\n"))?;
     let optics_path = write_safe(OPTICS_GATE_FILE, &format!("{optics_json}\n"))?;
+    let clock_path = write_safe(CLOCK_SYNC_GATE_FILE, &format!("{clock_json}\n"))?;
+    let ota_path = write_safe(OTA_ROLLOUT_GATE_FILE, &format!("{ota_json}\n"))?;
 
     let total = boards.len();
     let passed = boards.iter().filter(|b| b.passed).count();
@@ -5664,11 +5958,15 @@ pub fn export_ui_gates(
         quad_stability_path: quad_path.display().to_string(),
         frame_budget_path: budget_path.display().to_string(),
         optics_path: optics_path.display().to_string(),
+        clock_sync_path: clock_path.display().to_string(),
+        ota_rollout_path: ota_path.display().to_string(),
         exported_files: vec![
             LINK_HEALTH_GATE_FILE.into(),
             QUAD_STABILITY_GATE_FILE.into(),
             FRAME_BUDGET_GATE_FILE.into(),
             OPTICS_GATE_FILE.into(),
+            CLOCK_SYNC_GATE_FILE.into(),
+            OTA_ROLLOUT_GATE_FILE.into(),
         ],
         transport: cfg.transport,
         total,
@@ -5678,6 +5976,8 @@ pub fn export_ui_gates(
         quad_stability,
         frame_budget,
         optics,
+        clock_sync,
+        ota_rollout,
         boards,
     })
 }
@@ -7497,9 +7797,9 @@ mod tests {
                                 } else if text.starts_with("GET /v1/outputs ") {
                                     stable_frame
                                 } else if text.starts_with("GET /v1/metrics ") {
-                                    r#"{"temperature_c":42.0,"runtime":"no_std","vision":{"fps":36.5,"frames_total":120,"det_avg_us":9500,"det_p50_us":9100,"det_p90_us":12100,"det_p99_us":14200,"det_max_us":15100,"total_avg_us":13000,"total_p50_us":12500,"total_p90_us":16000,"total_p99_us":18200,"total_max_us":19500},"camera_fault":{"state":"healthy","active_faults":0}}"#
+                                    r#"{"temperature_c":42.0,"runtime":"no_std","vision":{"fps":36.5,"frames_total":120,"det_avg_us":9500,"det_p50_us":9100,"det_p90_us":12100,"det_p99_us":14200,"det_max_us":15100,"total_avg_us":13000,"total_p50_us":12500,"total_p90_us":16000,"total_p99_us":18200,"total_max_us":19500},"camera_fault":{"state":"healthy","active_faults":0},"clock_sync":{"lock_state":"locked","residual_us":{"avg":60,"p50":55,"p90":95,"p99":120,"max":160},"drift_ppm_q8":-384,"trigger_skew_max_us":180,"triggers_armed":240,"triggers_missed":0}}"#
                                 } else {
-                                    r#"{"service":"helios-api","status":"ok","runtime":"no_std"}"#
+                                    r#"{"service":"helios-api","status":"ok","runtime":"no_std","ota_rollout":{"phase":"commit","slot_state":"confirmed","boot_attempt":1,"max_trial_boots":3,"uptime_ms":45000,"required_uptime_ms":30000,"healthy_ticks":30,"required_healthy_ticks":20,"rollback_reason":"none","staged_image_crc32c":"0x89ABCDEF"}}"#
                                 };
                                 let resp = format!(
                                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -7598,12 +7898,16 @@ mod tests {
         assert!(q0["opp_side_skew_pct"]["max"].is_number());
         assert!(q0["opp_side_skew_pct_x100"]["max_pct_x100"].is_u64());
 
-        // Verify frame-budget.json and optics.json (all 4 files, monotonic quantiles, zero min).
-        assert_eq!(summary.exported_files.len(), 4);
+        // Verify frame-budget.json, optics.json, clock-sync.json, and ota-rollout.json (all 6 files, zero min).
+        assert_eq!(summary.exported_files.len(), 6);
         let budget_txt = std::fs::read_to_string(out_dir.join(FRAME_BUDGET_GATE_FILE)).unwrap();
         let optics_txt = std::fs::read_to_string(out_dir.join(OPTICS_GATE_FILE)).unwrap();
+        let clock_txt = std::fs::read_to_string(out_dir.join(CLOCK_SYNC_GATE_FILE)).unwrap();
+        let ota_txt = std::fs::read_to_string(out_dir.join(OTA_ROLLOUT_GATE_FILE)).unwrap();
         assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
         assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
+        assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
+        assert!(!ota_txt.contains("\"min") && !ota_txt.contains("_min"));
 
         let budget_doc: Value = serde_json::from_str(&budget_txt).unwrap();
         let b0 = &budget_doc["targets"][0];
@@ -7628,5 +7932,62 @@ mod tests {
         assert_eq!(o0["focus"]["sharpness"]["max"], 1680);
         assert_eq!(o0["awb"]["settled"], true);
         assert_eq!(o0["awb"]["cct_kelvin_est"], 5400);
+
+        let clock_doc: Value = serde_json::from_str(&clock_txt).unwrap();
+        let c0 = &clock_doc["targets"][0];
+        assert_eq!(c0["label"], "mcu0");
+        assert_eq!(c0["lock_state"], "locked");
+        assert_eq!(c0["residual_us"]["max_us"], 160);
+        assert_eq!(c0["drift_ppm_q8"], -384);
+        assert_eq!(c0["trigger_skew_max_us"], 180);
+        assert_eq!(c0["triggers_armed"], 240);
+        assert_eq!(c0["triggers_missed"], 0);
+        assert!(c0["rtt_us"]["max_us"].as_u64().unwrap() >= 1);
+
+        let ota_doc: Value = serde_json::from_str(&ota_txt).unwrap();
+        let r0 = &ota_doc["targets"][0];
+        assert_eq!(r0["label"], "mcu0");
+        assert_eq!(r0["phase"], "commit");
+        assert_eq!(r0["slot_state"], "confirmed");
+        assert_eq!(r0["boot_attempt"], 1);
+        assert_eq!(r0["max_trial_boots"], 3);
+        assert_eq!(r0["uptime_ms"], 45000);
+        assert_eq!(r0["healthy_ticks"], 30);
+        assert_eq!(r0["rollback_reason"], "none");
+        assert_eq!(r0["staged_image_crc32c"], "89abcdef");
+
+        // Also verify deterministic Gaia-schema-valid defaults when clock_sync / ota_rollout are omitted.
+        let empty_raw = RawGateEndpoints {
+            metrics: None,
+            health: None,
+            cameras: None,
+        };
+        let fallback_clock = extract_clock_sync_target(
+            "mcu-default".into(),
+            &summary.boards[0],
+            UiGateRttUs {
+                avg_us: 400,
+                p50_us: 380,
+                p90_us: 500,
+                p99_us: 600,
+                max_us: 700,
+            },
+            &empty_raw,
+        );
+        assert_eq!(fallback_clock.lock_state, "locked");
+        assert_eq!(fallback_clock.residual_us.max_us, 0);
+        assert!(fallback_clock.rtt_us.max_us >= 1);
+        assert_eq!(fallback_clock.triggers_missed, 0);
+
+        let fallback_ota =
+            extract_ota_rollout_target("mcu-default".into(), &summary.boards[0], &empty_raw);
+        assert_eq!(fallback_ota.phase, "commit");
+        assert_eq!(fallback_ota.slot_state, "confirmed");
+        assert!(fallback_ota.boot_attempt >= 1);
+        assert!(fallback_ota.max_trial_boots >= 1);
+        assert!(fallback_ota.required_uptime_ms >= 1);
+        assert!(fallback_ota.required_healthy_ticks >= 1);
+        assert_eq!(fallback_ota.rollback_reason, "none");
+        assert_eq!(fallback_ota.staged_image_crc32c, "00000000");
     }
 }
