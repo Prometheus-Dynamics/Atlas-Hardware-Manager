@@ -89,6 +89,8 @@ pub struct UiCalibSolvedSummary {
     pub k3: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reprojection_rms_px: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reprojection_max_px: Option<f64>,
 }
 
 /// Guided calibration session status & active solved intrinsics report
@@ -111,9 +113,12 @@ pub struct UiCalibSessionReport {
     pub target_shots: u32,
     pub rejected_shots: u32,
     pub progress_pct: f64,
+    pub scale_mask: u8,
+    pub tilt_mask: u8,
     pub scale_diversity_ok: bool,
     pub tilt_diversity_ok: bool,
     pub ready_to_solve: bool,
+    pub converged: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub solved: Option<UiCalibSolvedSummary>,
 }
@@ -380,7 +385,29 @@ fn parse_solved_calibration(val: &Value) -> Option<UiCalibSolvedSummary> {
         ],
     )
     .or_else(|| read_f64_any(val, &["reprojection_rms_px", "reproj_rms_px", "rms_px"]))
+    .or_else(|| {
+        read_u64_any(candidate, &["reprojection_rms_mpx", "reproj_rms_mpx"])
+            .or_else(|| read_u64_any(val, &["reprojection_rms_mpx", "reproj_rms_mpx"]))
+            .map(|mpx| mpx as f64 / 1000.0)
+    })
     .filter(|&v| v >= 0.0);
+    let reprojection_max_px = read_f64_any(
+        candidate,
+        &[
+            "reprojection_max_px",
+            "reproj_max_px",
+            "max_reprojection_px",
+            "max_px",
+        ],
+    )
+    .or_else(|| read_f64_any(val, &["reprojection_max_px", "reproj_max_px"]))
+    .or_else(|| {
+        read_u64_any(candidate, &["reprojection_max_mpx", "reproj_max_mpx"])
+            .or_else(|| read_u64_any(val, &["reprojection_max_mpx", "reproj_max_mpx"]))
+            .map(|mpx| mpx as f64 / 1000.0)
+    })
+    .filter(|&v| v >= 0.0)
+    .map(|v| reprojection_rms_px.map_or(v, |rms| v.max(rms)));
 
     Some(UiCalibSolvedSummary {
         width,
@@ -395,6 +422,7 @@ fn parse_solved_calibration(val: &Value) -> Option<UiCalibSolvedSummary> {
         p2,
         k3,
         reprojection_rms_px,
+        reprojection_max_px,
     })
 }
 
@@ -532,9 +560,12 @@ pub fn fetch_or_control_calib_session(
     let mut target_shots: u32 = 0;
     let mut rejected_shots: u32 = 0;
     let mut explicit_progress: Option<f64> = None;
+    let mut scale_mask: u8 = 0;
+    let mut tilt_mask: u8 = 0;
     let mut scale_diversity_ok = false;
     let mut tilt_diversity_ok = false;
     let mut ready_to_solve = false;
+    let mut explicit_converged: Option<bool> = None;
 
     if let Some(rep) = session_rep {
         if (200..=299).contains(&rep.status) {
@@ -583,12 +614,17 @@ pub fn fetch_or_control_calib_session(
             .and_then(|n| u32::try_from(n).ok())
             .unwrap_or(0);
             explicit_progress = read_f64_any(obj, &["progress_pct", "progress"]);
-            scale_diversity_ok =
-                read_bool_any(obj, &["scale_diversity_ok", "scale_ok"]).unwrap_or(false);
-            tilt_diversity_ok =
-                read_bool_any(obj, &["tilt_diversity_ok", "tilt_ok"]).unwrap_or(false);
+            let parsed_scale_mask = read_u64_any(obj, &["scale_mask"]).map(|v| (v & 0x7) as u8);
+            let parsed_tilt_mask = read_u64_any(obj, &["tilt_mask"]).map(|v| (v & 0xF) as u8);
+            scale_diversity_ok = read_bool_any(obj, &["scale_diversity_ok", "scale_ok"])
+                .unwrap_or_else(|| parsed_scale_mask == Some(0x7));
+            tilt_diversity_ok = read_bool_any(obj, &["tilt_diversity_ok", "tilt_ok"])
+                .unwrap_or_else(|| parsed_tilt_mask == Some(0xF));
+            scale_mask = parsed_scale_mask.unwrap_or(if scale_diversity_ok { 0x7 } else { 0 });
+            tilt_mask = parsed_tilt_mask.unwrap_or(if tilt_diversity_ok { 0xF } else { 0 });
             ready_to_solve = read_bool_any(obj, &["ready_to_solve", "ready"])
                 .unwrap_or(state == "ready" || state == "solved");
+            explicit_converged = read_bool_any(obj, &["converged", "solve_converged"]);
             if solved.is_none() {
                 solved = parse_solved_calibration(&parsed);
             }
@@ -622,6 +658,14 @@ pub fn fetch_or_control_calib_session(
         0.0
     };
 
+    let converged = explicit_converged.unwrap_or_else(|| {
+        if session_supported {
+            state == "solved" || (ready_to_solve && solved.is_some())
+        } else {
+            solved.is_some()
+        }
+    });
+
     Ok(UiCalibSessionReport {
         format: UI_CALIB_SESSION_FORMAT.into(),
         version: UI_CALIB_SESSION_VERSION,
@@ -639,9 +683,12 @@ pub fn fetch_or_control_calib_session(
         target_shots,
         rejected_shots,
         progress_pct,
+        scale_mask,
+        tilt_mask,
         scale_diversity_ok,
         tilt_diversity_ok,
         ready_to_solve,
+        converged,
         solved,
     })
 }

@@ -4652,6 +4652,9 @@ pub const NVRAM_HEALTH_GATE_FILE: &str = "nvram-health.json";
 /// Filename written for Gaia `mcu-alert-gate` input inside `--out-dir`.
 pub const ALERT_GATE_FILE: &str = "alert-gate.json";
 
+/// Filename written for Gaia `mcu-calib-session-gate` input inside `--out-dir`.
+pub const CALIB_SESSION_GATE_FILE: &str = "calib-session.json";
+
 /// Physical or logical MCU link transport matching Gaia's `mcu_link_health_gate`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -5031,6 +5034,31 @@ pub struct UiGateAlertDoc {
     pub targets: Vec<UiGateAlertTarget>,
 }
 
+/// One target row in Gaia-ready `calib-session.json` (`mcu-calib-session-gate` v1, strictly
+/// omitting `min` and aligned with Daedalus `McuSensorCalibSession`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateCalibSessionTarget {
+    pub label: String,
+    pub grid_mask: u64,
+    pub cells_covered: u64,
+    pub shots_accepted: u64,
+    pub scale_mask: u8,
+    pub tilt_mask: u8,
+    pub reprojection_rms_mpx: u64,
+    pub reprojection_max_mpx: u64,
+    pub fx_x10: u64,
+    pub fy_x10: u64,
+    pub k1_x10000: i64,
+    pub k2_x10000: i64,
+    pub converged: bool,
+}
+
+/// Deterministic Gaia-ready `calib-session.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateCalibSessionDoc {
+    pub targets: Vec<UiGateCalibSessionTarget>,
+}
+
 /// Configuration for [`export_ui_gates`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiGatesExportConfig {
@@ -5054,6 +5082,7 @@ pub struct UiGatesExportSummary {
     pub thermal_power_path: String,
     pub nvram_health_path: String,
     pub alert_gate_path: String,
+    pub calib_session_path: String,
     pub exported_files: Vec<String>,
     pub transport: LinkTransportKind,
     pub total: usize,
@@ -5069,6 +5098,7 @@ pub struct UiGatesExportSummary {
     pub thermal_power: UiGateThermalPowerDoc,
     pub nvram_health: UiGateNvramHealthDoc,
     pub alert_gate: UiGateAlertDoc,
+    pub calib_session: UiGateCalibSessionDoc,
     pub boards: Vec<UiDoctorReport>,
 }
 
@@ -6349,6 +6379,76 @@ fn build_alert_gate_target(
     }
 }
 
+fn build_calib_session_gate_target(
+    label: String,
+    session: &crate::ui_calib_session::UiCalibSessionReport,
+    report: &UiDoctorReport,
+) -> UiGateCalibSessionTarget {
+    const GRID_MASK_48: u64 = (1u64 << 48) - 1;
+    let grid_mask = session.grid_mask & GRID_MASK_48;
+    let cells_covered = u64::from(grid_mask.count_ones());
+    let shots_accepted = u64::from(session.accepted_shots);
+    let scale_mask = session.scale_mask & 0x7;
+    let tilt_mask = session.tilt_mask & 0xF;
+
+    let (fx, fy, k1, k2, rms_px, max_px) = if let Some(s) = session.solved.as_ref() {
+        (
+            s.fx,
+            s.fy,
+            s.k1,
+            s.k2,
+            s.reprojection_rms_px.unwrap_or(0.0),
+            s.reprojection_max_px
+                .unwrap_or_else(|| s.reprojection_rms_px.unwrap_or(0.0)),
+        )
+    } else if let (Some(fx), Some(fy)) = (report.calibration.fx, report.calibration.fy) {
+        (fx, fy, 0.0, 0.0, 0.0, 0.0)
+    } else {
+        (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    };
+
+    // Gaia's mcu-calib-session-gate requires fx_x10 > 0, fy_x10 > 0, and rms <= max.
+    let fx_x10 = if fx.is_finite() && fx > 0.0 {
+        ((fx * 10.0).round() as u64).max(1)
+    } else {
+        1
+    };
+    let fy_x10 = if fy.is_finite() && fy > 0.0 {
+        ((fy * 10.0).round() as u64).max(1)
+    } else {
+        1
+    };
+    let k1_x10000 = if k1.is_finite() {
+        (k1 * 10_000.0).round() as i64
+    } else {
+        0
+    };
+    let k2_x10000 = if k2.is_finite() {
+        (k2 * 10_000.0).round() as i64
+    } else {
+        0
+    };
+    let reprojection_rms_mpx = quantize_nonneg_u64(rms_px, 1000.0);
+    let reprojection_max_mpx = quantize_nonneg_u64(max_px, 1000.0).max(reprojection_rms_mpx);
+    let converged = session.converged && fx > 0.0 && fy > 0.0;
+
+    UiGateCalibSessionTarget {
+        label,
+        grid_mask,
+        cells_covered,
+        shots_accepted,
+        scale_mask,
+        tilt_mask,
+        reprojection_rms_mpx,
+        reprojection_max_mpx,
+        fx_x10,
+        fy_x10,
+        k1_x10000,
+        k2_x10000,
+        converged,
+    }
+}
+
 /// Runs [`run_ui_doctor`] across all target MCUs concurrently and writes deterministic,
 /// Gaia-ready `link-health.json`, `quad-stability.json`, `frame-budget.json`, `optics.json`,
 /// `clock-sync.json`, and `ota-rollout.json` into `out_dir`, strictly omitting any `min` keys.
@@ -6386,6 +6486,7 @@ pub fn export_ui_gates(
         rtts: Vec<u64>,
         raw_ep: RawGateEndpoints,
         alerts: crate::ui_alerts::UiAlertsBoardSummary,
+        calib_session: crate::ui_calib_session::UiCalibSessionReport,
     }
 
     let audited: Result<Vec<AuditedGateBoard>, EspError> = std::thread::scope(|s| {
@@ -6403,6 +6504,12 @@ pub fn export_ui_gates(
                         &u,
                         doctor_opts.timeout_ms,
                     )?;
+                    let calib_session = crate::ui_calib_session::fetch_or_control_calib_session(
+                        &u,
+                        doctor_opts.camera_id.as_deref(),
+                        crate::ui_calib_session::UiCalibSessionAction::Status,
+                        doctor_opts.timeout_ms,
+                    )?;
                     let mut rtts = measure_link_rtt_samples_us(&u, doctor_opts.timeout_ms, 5);
                     let hdr_us = quantize_nonneg_u64(report.smoke.browser_hdr_rtt_ms, 1000.0);
                     if hdr_us > 0 {
@@ -6414,6 +6521,7 @@ pub fn export_ui_gates(
                         rtts,
                         raw_ep,
                         alerts,
+                        calib_session,
                     })
                 })
             })
@@ -6441,6 +6549,7 @@ pub fn export_ui_gates(
     let mut thermal_targets = Vec::with_capacity(audited.len());
     let mut nvram_targets = Vec::with_capacity(audited.len());
     let mut alert_targets = Vec::with_capacity(audited.len());
+    let mut calib_session_targets = Vec::with_capacity(audited.len());
     let mut boards = Vec::with_capacity(audited.len());
 
     for AuditedGateBoard {
@@ -6449,6 +6558,7 @@ pub fn export_ui_gates(
         rtts,
         raw_ep,
         alerts,
+        calib_session,
     } in audited
     {
         let browser_hdr_rtt_us =
@@ -6570,7 +6680,12 @@ pub fn export_ui_gates(
             &raw_ep,
         ));
         nvram_targets.push(extract_nvram_health_target(label.clone(), &raw_ep));
-        alert_targets.push(build_alert_gate_target(label, &alerts));
+        alert_targets.push(build_alert_gate_target(label.clone(), &alerts));
+        calib_session_targets.push(build_calib_session_gate_target(
+            label,
+            &calib_session,
+            &report,
+        ));
         boards.push(report);
     }
 
@@ -6603,6 +6718,9 @@ pub fn export_ui_gates(
     };
     let alert_gate = UiGateAlertDoc {
         targets: alert_targets,
+    };
+    let calib_session = UiGateCalibSessionDoc {
+        targets: calib_session_targets,
     };
 
     std::fs::create_dir_all(out_dir)
@@ -6643,6 +6761,8 @@ pub fn export_ui_gates(
         .map_err(|err| EspError::Io(format!("serializing {NVRAM_HEALTH_GATE_FILE}: {err}")))?;
     let alert_json = serde_json::to_string_pretty(&alert_gate)
         .map_err(|err| EspError::Io(format!("serializing {ALERT_GATE_FILE}: {err}")))?;
+    let calib_session_json = serde_json::to_string_pretty(&calib_session)
+        .map_err(|err| EspError::Io(format!("serializing {CALIB_SESSION_GATE_FILE}: {err}")))?;
 
     let link_path = write_safe(LINK_HEALTH_GATE_FILE, &format!("{link_json}\n"))?;
     let quad_path = write_safe(QUAD_STABILITY_GATE_FILE, &format!("{quad_json}\n"))?;
@@ -6654,6 +6774,8 @@ pub fn export_ui_gates(
     let thermal_path = write_safe(THERMAL_POWER_GATE_FILE, &format!("{thermal_json}\n"))?;
     let nvram_path = write_safe(NVRAM_HEALTH_GATE_FILE, &format!("{nvram_json}\n"))?;
     let alert_path = write_safe(ALERT_GATE_FILE, &format!("{alert_json}\n"))?;
+    let calib_session_path =
+        write_safe(CALIB_SESSION_GATE_FILE, &format!("{calib_session_json}\n"))?;
 
     let total = boards.len();
     let passed = boards.iter().filter(|b| b.passed).count();
@@ -6673,6 +6795,7 @@ pub fn export_ui_gates(
         thermal_power_path: thermal_path.display().to_string(),
         nvram_health_path: nvram_path.display().to_string(),
         alert_gate_path: alert_path.display().to_string(),
+        calib_session_path: calib_session_path.display().to_string(),
         exported_files: vec![
             LINK_HEALTH_GATE_FILE.into(),
             QUAD_STABILITY_GATE_FILE.into(),
@@ -6684,6 +6807,7 @@ pub fn export_ui_gates(
             THERMAL_POWER_GATE_FILE.into(),
             NVRAM_HEALTH_GATE_FILE.into(),
             ALERT_GATE_FILE.into(),
+            CALIB_SESSION_GATE_FILE.into(),
         ],
         transport: cfg.transport,
         total,
@@ -6699,6 +6823,7 @@ pub fn export_ui_gates(
         thermal_power,
         nvram_health,
         alert_gate,
+        calib_session,
         boards,
     })
 }
@@ -8509,7 +8634,9 @@ mod tests {
                                 wire.extend_from_slice(&jpg);
                                 let _ = conn.write_all(&wire);
                             } else {
-                                let body = if text.starts_with("GET /v1/cameras/cam0/calibration ") {
+                                let body = if text.starts_with("GET /v1/cameras/cam0/calibration/session ") {
+                                    r#"{"state":"solved","grid_mask":281474976710655,"accepted_shots":24,"target_shots":24,"rejected_shots":1,"scale_mask":7,"tilt_mask":15,"scale_diversity_ok":true,"tilt_diversity_ok":true,"ready_to_solve":true,"converged":true,"reprojection_rms_px":0.215,"reprojection_max_px":0.480}"#
+                                } else if text.starts_with("GET /v1/cameras/cam0/calibration ") {
                                     real_mcu_calib
                                 } else if text.starts_with("GET /v1/cameras ") {
                                     r#"[{"id":"cam0","fps_configured":30,"exposure_us":3800,"analogue_gain":1.125,"ae_enable":true,"anti_flicker_hz":60,"focus":{"sharpness":{"avg":1430,"p50":1420,"p90":1540,"p99":1610,"max":1680},"peaked":true},"awb":{"gains_q8":[332,256,308],"cct_kelvin_est":5400,"settled":true}}]"#
@@ -8619,8 +8746,8 @@ mod tests {
         assert!(q0["opp_side_skew_pct"]["max"].is_number());
         assert!(q0["opp_side_skew_pct_x100"]["max_pct_x100"].is_u64());
 
-        // Verify all 10 Gaia gate files (strictly zero min).
-        assert_eq!(summary.exported_files.len(), 10);
+        // Verify all 11 Gaia gate files (strictly zero min).
+        assert_eq!(summary.exported_files.len(), 11);
         let budget_txt = std::fs::read_to_string(out_dir.join(FRAME_BUDGET_GATE_FILE)).unwrap();
         let optics_txt = std::fs::read_to_string(out_dir.join(OPTICS_GATE_FILE)).unwrap();
         let clock_txt = std::fs::read_to_string(out_dir.join(CLOCK_SYNC_GATE_FILE)).unwrap();
@@ -8629,6 +8756,7 @@ mod tests {
         let thermal_txt = std::fs::read_to_string(out_dir.join(THERMAL_POWER_GATE_FILE)).unwrap();
         let nvram_txt = std::fs::read_to_string(out_dir.join(NVRAM_HEALTH_GATE_FILE)).unwrap();
         let alert_txt = std::fs::read_to_string(out_dir.join(ALERT_GATE_FILE)).unwrap();
+        let calib_txt = std::fs::read_to_string(out_dir.join(CALIB_SESSION_GATE_FILE)).unwrap();
         assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
         assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
         assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -8637,6 +8765,7 @@ mod tests {
         assert!(!thermal_txt.contains("\"min") && !thermal_txt.contains("_min"));
         assert!(!nvram_txt.contains("\"min") && !nvram_txt.contains("_min"));
         assert!(!alert_txt.contains("\"min") && !alert_txt.contains("_min"));
+        assert!(!calib_txt.contains("\"min") && !calib_txt.contains("_min"));
 
         let budget_doc: Value = serde_json::from_str(&budget_txt).unwrap();
         let b0 = &budget_doc["targets"][0];
@@ -8801,5 +8930,21 @@ mod tests {
         assert_eq!(a0["critical_count"], 0);
         assert_eq!(a0["warning_count"], 0);
         assert_eq!(a0["healthy_for_production"], true);
+
+        let calib_doc: Value = serde_json::from_str(&calib_txt).unwrap();
+        let cs0 = &calib_doc["targets"][0];
+        assert_eq!(cs0["label"], "mcu0");
+        assert_eq!(cs0["grid_mask"], 0x0000_FFFF_FFFF_FFFFu64);
+        assert_eq!(cs0["cells_covered"], 48);
+        assert_eq!(cs0["shots_accepted"], 24);
+        assert_eq!(cs0["scale_mask"], 7);
+        assert_eq!(cs0["tilt_mask"], 15);
+        assert!(
+            cs0["reprojection_rms_mpx"].as_u64().unwrap()
+                <= cs0["reprojection_max_mpx"].as_u64().unwrap()
+        );
+        assert!(cs0["fx_x10"].as_u64().unwrap() > 0);
+        assert!(cs0["fy_x10"].as_u64().unwrap() > 0);
+        assert_eq!(cs0["converged"], true);
     }
 }
