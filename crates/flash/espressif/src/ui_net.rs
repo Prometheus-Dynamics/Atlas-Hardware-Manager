@@ -3505,6 +3505,60 @@ pub fn fetch_device_calibration(
     camera_id: Option<&str>,
     timeout_ms: u64,
 ) -> Result<DeviceCalibrationRead, EspError> {
+    Ok(fetch_device_calibration_with_distortion(base_url, camera_id, timeout_ms)?.0)
+}
+
+fn extract_distortion_fields(val: &Value) -> (Option<Vec<f64>>, bool) {
+    let candidate = val
+        .get("calibrations")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .or_else(|| val.get("calibration"))
+        .unwrap_or(val);
+    let Some(obj) = candidate.as_object() else {
+        return (None, false);
+    };
+    if let Some(arr_val) = obj.get("distortion").or_else(|| obj.get("dist_coeffs")) {
+        let Some(arr) = arr_val.as_array() else {
+            return (None, true);
+        };
+        let mut coeffs = Vec::with_capacity(arr.len());
+        for item in arr {
+            let Some(v) = item.as_f64() else {
+                return (None, true);
+            };
+            if !v.is_finite() || v.abs() > 100.0 {
+                return (None, true);
+            }
+            coeffs.push(v);
+        }
+        return (Some(coeffs), false);
+    }
+    let keys = ["k1", "k2", "p1", "p2", "k3"];
+    let any_key = keys.iter().any(|k| obj.contains_key(*k));
+    if !any_key {
+        return (None, false);
+    }
+    let mut coeffs = Vec::with_capacity(keys.len());
+    for k in keys {
+        if let Some(item) = obj.get(k) {
+            let Some(v) = item.as_f64() else {
+                return (None, true);
+            };
+            if !v.is_finite() || v.abs() > 100.0 {
+                return (None, true);
+            }
+            coeffs.push(v);
+        }
+    }
+    (Some(coeffs), false)
+}
+
+fn fetch_device_calibration_with_distortion(
+    base_url: &str,
+    camera_id: Option<&str>,
+    timeout_ms: u64,
+) -> Result<(DeviceCalibrationRead, Option<Vec<f64>>, bool), EspError> {
     let valid = validate_direct_device_http_url(base_url)?;
     if !(50..=30_000).contains(&timeout_ms) {
         return Err(EspError::InvalidArg(format!(
@@ -3549,33 +3603,47 @@ pub fn fetch_device_calibration(
     let cal_path = format!("/v1/cameras/{cid}/calibration");
     let cal_resp = http_get_json(ip, &valid.host, valid.port, &cal_path, timeout);
 
-    let extracted = match &cal_resp {
-        Ok((code, val, _)) if (200..=299).contains(code) => extract_calibration_fields(val)
-            .or_else(|| {
-                fallback_inline
-                    .as_ref()
-                    .and_then(extract_calibration_fields)
-            }),
-        _ => fallback_inline
-            .as_ref()
-            .and_then(extract_calibration_fields),
+    let (extracted, distortion, distortion_invalid) = match &cal_resp {
+        Ok((code, val, _)) if (200..=299).contains(code) => {
+            let f = extract_calibration_fields(val);
+            if f.is_some() {
+                let (d, bad) = extract_distortion_fields(val);
+                (f, d, bad)
+            } else if let Some(inline) = fallback_inline.as_ref() {
+                let (d, bad) = extract_distortion_fields(inline);
+                (extract_calibration_fields(inline), d, bad)
+            } else {
+                (None, None, false)
+            }
+        }
+        _ => match fallback_inline.as_ref() {
+            Some(inline) => {
+                let (d, bad) = extract_distortion_fields(inline);
+                (extract_calibration_fields(inline), d, bad)
+            }
+            None => (None, None, false),
+        },
     };
 
     if let Some(fields) = extracted {
         let hfov_deg = compute_hfov_deg(fields.width, fields.fx);
-        return Ok(DeviceCalibrationRead {
-            url: valid.normalized_url,
-            camera_id: Some(cid),
-            width: fields.width,
-            height: fields.height,
-            fx: fields.fx,
-            fy: fields.fy,
-            cx: fields.cx,
-            cy: fields.cy,
-            hfov_deg,
-            ok: true,
-            error: None,
-        });
+        return Ok((
+            DeviceCalibrationRead {
+                url: valid.normalized_url,
+                camera_id: Some(cid),
+                width: fields.width,
+                height: fields.height,
+                fx: fields.fx,
+                fy: fields.fy,
+                cx: fields.cx,
+                cy: fields.cy,
+                hfov_deg,
+                ok: true,
+                error: None,
+            },
+            distortion,
+            distortion_invalid,
+        ));
     }
 
     let err_msg = match cal_resp {
@@ -3585,19 +3653,23 @@ pub fn fetch_device_calibration(
         Ok(_) => format!("{cal_path} returned no camera intrinsics"),
         Err(err) => err.to_string(),
     };
-    Ok(DeviceCalibrationRead {
-        url: valid.normalized_url,
-        camera_id: Some(cid),
-        width: None,
-        height: None,
-        fx: None,
-        fy: None,
-        cx: None,
-        cy: None,
-        hfov_deg: None,
-        ok: false,
-        error: Some(err_msg),
-    })
+    Ok((
+        DeviceCalibrationRead {
+            url: valid.normalized_url,
+            camera_id: Some(cid),
+            width: None,
+            height: None,
+            fx: None,
+            fy: None,
+            cx: None,
+            cy: None,
+            hfov_deg: None,
+            ok: false,
+            error: Some(err_msg),
+        },
+        distortion,
+        distortion_invalid,
+    ))
 }
 
 /// Renders a clean Markdown table of live fleet camera intrinsics and computed H-FoV (omitting `min`).
@@ -4114,6 +4186,399 @@ pub fn render_fleet_record_table(rows: &[(String, &RecordedSequenceSummary)]) ->
             s.unique_tag_ids.len(),
             s.pose_flip_count
         );
+    }
+    out
+}
+
+/// Format identifier for one-command MCU fleet readiness doctor reports.
+pub const DEVICE_UI_DOCTOR_FORMAT: &str = "atlas.esp-ui-doctor";
+
+/// Schema version for [`DEVICE_UI_DOCTOR_FORMAT`].
+pub const DEVICE_UI_DOCTOR_VERSION: u32 = 1;
+
+/// Default recorded frame count for `ui-doctor`'s `ui-record` stability check.
+pub const DEFAULT_DOCTOR_FRAMES: usize = 6;
+
+/// Default inter-frame interval in milliseconds for `ui-doctor`.
+pub const DEFAULT_DOCTOR_INTERVAL_MS: u64 = 50;
+
+/// Default per-request HTTP timeout in milliseconds for `ui-doctor`.
+pub const DEFAULT_DOCTOR_TIMEOUT_MS: u64 = 2_000;
+
+/// Default maximum allowed corner jitter ceiling in pixels for `ui-doctor`.
+pub const DEFAULT_DOCTOR_MAX_JITTER_PX: f64 = 12.0;
+
+/// Default maximum allowed opposite-side trapezoid skew percent for `ui-doctor`.
+pub const DEFAULT_DOCTOR_MAX_SKEW_PCT: f64 = 20.0;
+
+/// Default maximum allowed pose sign/axis flips for `ui-doctor`.
+pub const DEFAULT_DOCTOR_MAX_POSE_FLIPS: usize = 0;
+
+/// Configuration options for [`run_ui_doctor`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UiDoctorOptions {
+    pub frames: usize,
+    pub interval_ms: u64,
+    pub timeout_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_jitter_px: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_skew_pct: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_pose_flips: Option<usize>,
+}
+
+impl Default for UiDoctorOptions {
+    fn default() -> Self {
+        Self {
+            frames: DEFAULT_DOCTOR_FRAMES,
+            interval_ms: DEFAULT_DOCTOR_INTERVAL_MS,
+            timeout_ms: DEFAULT_DOCTOR_TIMEOUT_MS,
+            camera_id: None,
+            max_jitter_px: Some(DEFAULT_DOCTOR_MAX_JITTER_PX),
+            max_skew_pct: Some(DEFAULT_DOCTOR_MAX_SKEW_PCT),
+            max_pose_flips: Some(DEFAULT_DOCTOR_MAX_POSE_FLIPS),
+        }
+    }
+}
+
+impl UiDoctorOptions {
+    /// Validates doctor options fail-closed before touching any endpoint.
+    pub fn validate(&self) -> Result<(), EspError> {
+        let rec_cfg = RecordCaptureConfig {
+            frames: self.frames,
+            interval_ms: self.interval_ms,
+            timeout_ms: self.timeout_ms,
+            max_skew_pct: self.max_skew_pct,
+            max_jitter_px: self.max_jitter_px,
+            max_pose_flips: self.max_pose_flips,
+        };
+        rec_cfg.validate()?;
+        if let Some(cid) = self.camera_id.as_deref() {
+            validate_path_segment("camera_id", cid)?;
+        }
+        Ok(())
+    }
+}
+
+/// One individual readiness check result inside [`UiDoctorReport`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiDoctorCheck {
+    pub name: String,
+    pub passed: bool,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<String>,
+}
+
+/// Live vision latency & FPS summary captured during [`run_ui_doctor`] (strictly `AVG / P50 / P90 / P99 / MAX`, omitting `min`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UiDoctorTelemetry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fps: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub det_avg_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub det_p50_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub det_p90_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub det_p99_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub det_max_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temp_c: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fault: Option<String>,
+}
+
+/// Combined one-command MCU readiness health doctor report (`ui-smoke` + `ui-calib` + `ui-record`,
+/// strictly reporting `AVG / P50 / P90 / P99 / MAX` and omitting `min`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UiDoctorReport {
+    pub format: String,
+    pub version: u32,
+    pub url: String,
+    pub passed: bool,
+    pub checks: Vec<UiDoctorCheck>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<UiDoctorTelemetry>,
+    pub smoke: DeviceUiSmokeResult,
+    pub calibration: DeviceCalibrationRead,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub distortion: Option<Vec<f64>>,
+    pub record: RecordedSequenceSummary,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<String>,
+}
+
+/// Runs the full one-command MCU readiness health doctor against a strictly validated local
+/// on-device HTTP endpoint:
+/// 1. `ui-smoke`: browser-sized `>= 450 B` headers, 4-way concurrent burst, `/v1/*` API, JPEG preview.
+/// 2. `ui-calib`: active calibration readback, `fx`/`fy` sanity, aspect ratio, H-FoV, and distortion sanity.
+/// 3. `ui-record`: short multi-frame corner-jitter / trapezoid-skew / pose-flip stability audit.
+///
+/// Strictly reports `AVG / P50 / P90 / P99 / MAX` metrics and omits `min` everywhere.
+pub fn run_ui_doctor(base_url: &str, opts: &UiDoctorOptions) -> Result<UiDoctorReport, EspError> {
+    let valid = validate_direct_device_http_url(base_url)?;
+    opts.validate()?;
+
+    let timeout = Duration::from_millis(opts.timeout_ms);
+
+    // 0. Live telemetry snapshot (AVG/P50/P90/P99/MAX + FPS + fault, strictly omitting min).
+    let telemetry = fetch_device_metrics(&valid.normalized_url, timeout)
+        .ok()
+        .filter(|m| m.ok)
+        .map(|m| {
+            let us_to_ms =
+                |u: Option<u64>| u.map(|v| ((v as f64 / 1000.0) * 100.0).round() / 100.0);
+            UiDoctorTelemetry {
+                fps: m.fps,
+                det_avg_ms: us_to_ms(m.det_avg_us),
+                det_p50_ms: us_to_ms(m.det_p50_us),
+                det_p90_ms: us_to_ms(m.det_p90_us),
+                det_p99_ms: us_to_ms(m.det_p99_us),
+                det_max_ms: us_to_ms(m.det_max_us),
+                temp_c: m.temp_c,
+                runtime: m.runtime,
+                fault: m.fault,
+            }
+        });
+
+    // 1. Browser-grade ui-smoke check.
+    let smoke = run_device_ui_smoke(&valid.normalized_url, opts.timeout_ms)?;
+    let smoke_summary = format!(
+        "hdr={}B ({:.1}ms) api={}/{} prev={} burst4={}",
+        smoke.browser_hdr_bytes,
+        smoke.browser_hdr_rtt_ms,
+        smoke.api_ok_count,
+        smoke.api_total,
+        if smoke.preview_ok { "ok" } else { "fail" },
+        if smoke.concurrent_4_ok { "4/4" } else { "fail" }
+    );
+    let smoke_check = UiDoctorCheck {
+        name: "ui-smoke".into(),
+        passed: smoke.passed,
+        summary: smoke_summary,
+        reasons: smoke.failures.clone(),
+    };
+
+    // 2. Active calibration readback & sanity check (fx/fy, dimensions, H-FoV, distortion).
+    let (calibration, distortion, distortion_invalid) = fetch_device_calibration_with_distortion(
+        &valid.normalized_url,
+        opts.camera_id.as_deref(),
+        opts.timeout_ms,
+    )?;
+    let mut calib_reasons: Vec<String> = Vec::new();
+    if !calibration.ok {
+        calib_reasons.push(
+            calibration
+                .error
+                .clone()
+                .unwrap_or_else(|| "camera calibration read failed".into()),
+        );
+    } else {
+        match (calibration.fx, calibration.fy) {
+            (Some(fx), Some(fy)) => {
+                if !fx.is_finite() || fx <= 0.0 || fx > f64::from(MAX_CALIBRATION_DIM) {
+                    calib_reasons.push(format!("invalid calibration fx={fx}"));
+                }
+                if !fy.is_finite() || fy <= 0.0 || fy > f64::from(MAX_CALIBRATION_DIM) {
+                    calib_reasons.push(format!("invalid calibration fy={fy}"));
+                }
+                if fx > 0.0 && fy > 0.0 {
+                    let ratio = fx / fy;
+                    if !(0.25..=4.0).contains(&ratio) {
+                        calib_reasons.push(format!(
+                            "anisotropic focal ratio fx/fy={ratio:.2} outside 0.25..=4.0"
+                        ));
+                    }
+                }
+            }
+            (None, _) | (_, None) => {
+                calib_reasons.push("calibration missing fx and/or fy focal lengths".into());
+            }
+        }
+        if let Some(w) = calibration.width
+            && !(MIN_CALIBRATION_DIM..=MAX_CALIBRATION_DIM).contains(&w)
+        {
+            calib_reasons.push(format!("calibration width {w} outside valid range"));
+        }
+        if let Some(h) = calibration.height
+            && !(MIN_CALIBRATION_DIM..=MAX_CALIBRATION_DIM).contains(&h)
+        {
+            calib_reasons.push(format!("calibration height {h} outside valid range"));
+        }
+        if let Some(hfov) = calibration.hfov_deg
+            && !(5.0..=175.0).contains(&hfov)
+        {
+            calib_reasons.push(format!("computed H-FoV {hfov:.1}deg outside 5..=175deg"));
+        }
+        if distortion_invalid {
+            calib_reasons
+                .push("calibration distortion coefficients are non-finite or out of range".into());
+        }
+    }
+    let calib_passed = calib_reasons.is_empty();
+    let calib_summary = if calib_passed {
+        let dims = match (calibration.width, calibration.height) {
+            (Some(w), Some(h)) => format!("{w}x{h} "),
+            _ => String::new(),
+        };
+        let fx_s = calibration
+            .fx
+            .map_or_else(|| "-".into(), |v| format!("{v:.1}"));
+        let fy_s = calibration
+            .fy
+            .map_or_else(|| "-".into(), |v| format!("{v:.1}"));
+        let hfov_s = calibration
+            .hfov_deg
+            .map_or_else(String::new, |v| format!(" hfov={v:.1}deg"));
+        let dist_s = distortion
+            .as_ref()
+            .map_or_else(String::new, |d| format!(" dist={}", d.len()));
+        format!("{dims}fx={fx_s} fy={fy_s}{hfov_s}{dist_s}")
+    } else {
+        calib_reasons[0].clone()
+    };
+    let calib_check = UiDoctorCheck {
+        name: "ui-calib".into(),
+        passed: calib_passed,
+        summary: calib_summary,
+        reasons: calib_reasons,
+    };
+
+    // 3. Multi-frame quad jitter / trapezoid skew / pose flip stability check.
+    let rec_cfg = RecordCaptureConfig {
+        frames: opts.frames,
+        interval_ms: opts.interval_ms,
+        timeout_ms: opts.timeout_ms,
+        max_skew_pct: opts.max_skew_pct,
+        max_jitter_px: opts.max_jitter_px,
+        max_pose_flips: opts.max_pose_flips,
+    };
+    let record = record_device_sequence(&valid.normalized_url, &rec_cfg)?.summary;
+    let jmax_s = record
+        .corner_jitter_px
+        .as_ref()
+        .map_or_else(|| "-".into(), |j| format!("{:.2}px", j.max_px));
+    let smax_s = record
+        .opp_side_skew_pct
+        .as_ref()
+        .map_or_else(|| "-".into(), |k| format!("{:.1}%", k.max_pct));
+    let record_summary = format!(
+        "frames={}/{} tags={} jitter_max={jmax_s} skew_max={smax_s} flips={}",
+        record.frames_ok,
+        record.frames_requested,
+        record.unique_tag_ids.len(),
+        record.pose_flip_count
+    );
+    let record_check = UiDoctorCheck {
+        name: "ui-record".into(),
+        passed: record.passed,
+        summary: record_summary,
+        reasons: record.failures.clone(),
+    };
+
+    let checks = vec![smoke_check, calib_check, record_check];
+    let mut failures: Vec<String> = Vec::new();
+    for c in &checks {
+        if !c.passed {
+            if c.reasons.is_empty() {
+                failures.push(format!("{}: failed", c.name));
+            } else {
+                for r in &c.reasons {
+                    failures.push(format!("{}: {r}", c.name));
+                }
+            }
+        }
+    }
+    if let Some(fault) = telemetry.as_ref().and_then(|t| t.fault.as_deref()) {
+        failures.push(format!("telemetry: active device fault `{fault}`"));
+    }
+
+    let passed = failures.is_empty();
+    Ok(UiDoctorReport {
+        format: DEVICE_UI_DOCTOR_FORMAT.into(),
+        version: DEVICE_UI_DOCTOR_VERSION,
+        url: valid.normalized_url,
+        passed,
+        checks,
+        telemetry,
+        smoke,
+        calibration,
+        distortion,
+        record,
+        failures,
+    })
+}
+
+/// Renders a crisp multi-board MCU fleet readiness doctor Markdown table (strictly omitting `min`).
+#[must_use]
+pub fn render_fleet_doctor_table(rows: &[(String, &UiDoctorReport)]) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "| Board | Verdict | Smoke | Calib | Record | FPS | P50 / P99 / MAX | Jitter MAX | Skew MAX% | Flips |"
+    );
+    let _ = writeln!(out, "|---|---|---|---|---|---:|---|---:|---:|---:|");
+    for (label, rep) in rows {
+        let verdict = if rep.passed { "PASS" } else { "FAIL" };
+        let check_badge = |name: &str| {
+            rep.checks
+                .iter()
+                .find(|c| c.name == name)
+                .map_or("SKIP", |c| if c.passed { "PASS" } else { "FAIL" })
+        };
+        let fps = rep
+            .telemetry
+            .as_ref()
+            .and_then(|t| t.fps)
+            .map_or_else(|| "-".into(), |v| format!("{v:.1}"));
+        let lat = match rep.telemetry.as_ref() {
+            Some(t)
+                if t.det_p50_ms.is_some() || t.det_p99_ms.is_some() || t.det_max_ms.is_some() =>
+            {
+                let f = |o: Option<f64>| o.map_or_else(|| "-".into(), |v| format!("{v:.1}ms"));
+                format!(
+                    "{} / {} / {}",
+                    f(t.det_p50_ms),
+                    f(t.det_p99_ms),
+                    f(t.det_max_ms)
+                )
+            }
+            _ => "-".into(),
+        };
+        let jmax = rep
+            .record
+            .corner_jitter_px
+            .as_ref()
+            .map_or_else(|| "-".into(), |j| format!("{:.2}px", j.max_px));
+        let smax = rep
+            .record
+            .opp_side_skew_pct
+            .as_ref()
+            .map_or_else(|| "-".into(), |k| format!("{:.1}%", k.max_pct));
+        let safe_label = label.replace('|', "/");
+        let _ = writeln!(
+            out,
+            "| `{safe_label}` | {verdict} | {} | {} | {} | {fps} | {lat} | {jmax} | {smax} | {} |",
+            check_badge("ui-smoke"),
+            check_badge("ui-calib"),
+            check_badge("ui-record"),
+            rep.record.pose_flip_count
+        );
+    }
+    for (label, rep) in rows {
+        for reason in &rep.failures {
+            let _ = writeln!(out, "- FAIL `{label}`: {reason}");
+        }
     }
     out
 }
@@ -5740,5 +6205,134 @@ mod tests {
         let table = render_fleet_record_table(&[("Board A".into(), &bundle.summary)]);
         assert!(table.contains("| PASS | 3/3 |"));
         assert!(!table.contains("| MIN |"));
+    }
+
+    #[test]
+    fn ui_doctor_audits_smoke_calib_record_and_fails_loud_on_broken_board() {
+        // 1. Reject public IP fail-closed before touching sockets.
+        assert!(run_ui_doctor("http://8.8.8.8/", &UiDoctorOptions::default()).is_err());
+
+        let sample_jpeg: Vec<u8> = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x02, 0xAA, 0xBB, 0xFF, 0xD9];
+        let stable_frame = r#"[{"port":"detections","value":{"detections":[{"id":9,"corners":[{"x":100.0,"y":100.0},{"x":200.0,"y":100.0},{"x":200.0,"y":200.0},{"x":100.0,"y":200.0}]}]}},{"port":"poses","value":{"poses":[{"id":9,"translation":{"x":0.0,"y":0.0,"z":1.0},"rotation":{"w":1.0,"x":0.0,"y":0.0,"z":0.0}}]}}]"#;
+
+        let spawn_doctor_board = |bad_calib: bool, jpeg: Vec<u8>| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let stop_bg = std::sync::Arc::clone(&stop);
+            listener.set_nonblocking(true).unwrap();
+            let handle = std::thread::spawn(move || {
+                let mut workers = Vec::new();
+                while !stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((mut conn, _)) => {
+                            let jpg = jpeg.clone();
+                            workers.push(std::thread::spawn(move || {
+                                let _ = conn.set_nonblocking(false);
+                                let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
+                                let mut buf = [0u8; 2048];
+                                let n = conn.read(&mut buf).unwrap_or(0);
+                                let text = String::from_utf8_lossy(&buf[..n]);
+                                if text.starts_with("GET / ") {
+                                    let html = "<!doctype html><html><body><div id='app'></div></body></html>";
+                                    let resp = format!(
+                                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                        html.len(),
+                                        html
+                                    );
+                                    let _ = conn.write_all(resp.as_bytes());
+                                } else if text.starts_with("GET /v1/cameras/cam0/preview ") {
+                                    let mut wire = format!(
+                                        "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                        jpg.len()
+                                    )
+                                    .into_bytes();
+                                    wire.extend_from_slice(&jpg);
+                                    let _ = conn.write_all(&wire);
+                                } else {
+                                    let body = if text.starts_with("GET /v1/cameras/cam0/calibration ") {
+                                        if bad_calib {
+                                            r#"{"width":640,"height":480,"fx":554.3,"fy":554.3,"distortion":["bad"]}"#
+                                        } else {
+                                            r#"{"width":640,"height":480,"fx":554.3,"fy":554.3,"cx":320.0,"cy":240.0,"k1":-0.12,"k2":0.03,"p1":0.0,"p2":0.0,"k3":0.0}"#
+                                        }
+                                    } else if text.starts_with("GET /v1/cameras ") {
+                                        r#"[{"id":"cam0"}]"#
+                                    } else if text.starts_with("GET /v1/pipelines ") {
+                                        r#"[{"id":"pipe0","enabled":true}]"#
+                                    } else if text.starts_with("GET /v1/outputs ") {
+                                        stable_frame
+                                    } else if text.starts_with("GET /v1/metrics ") {
+                                        r#"{"temperature_c":41.5,"runtime":"no_std","vision":{"fps":38.0,"det_avg_us":9200,"det_p50_us":8900,"det_p90_us":12000,"det_p99_us":13800,"det_max_us":14900}}"#
+                                    } else {
+                                        r#"{"service":"helios-api","status":"ok","runtime":"no_std"}"#
+                                    };
+                                    let resp = format!(
+                                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                        body.len(),
+                                        body
+                                    );
+                                    let _ = conn.write_all(resp.as_bytes());
+                                }
+                            }));
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+                for w in workers {
+                    let _ = w.join();
+                }
+            });
+            (addr, stop, handle)
+        };
+
+        let opts = UiDoctorOptions {
+            frames: 3,
+            interval_ms: 0,
+            timeout_ms: 1500,
+            camera_id: None,
+            max_jitter_px: Some(8.0),
+            max_skew_pct: Some(15.0),
+            max_pose_flips: Some(0),
+        };
+
+        // 2. Healthy board passes all 3 checks cleanly (zero min).
+        let (addr_ok, stop_ok, srv_ok) = spawn_doctor_board(false, sample_jpeg.clone());
+        let rep_ok = run_ui_doctor(&format!("http://{addr_ok}/"), &opts).unwrap();
+        stop_ok.store(true, std::sync::atomic::Ordering::Relaxed);
+        srv_ok.join().unwrap();
+
+        assert!(rep_ok.passed, "{:?}", rep_ok.failures);
+        assert_eq!(rep_ok.checks.len(), 3);
+        assert!(rep_ok.checks.iter().all(|c| c.passed));
+        assert_eq!(rep_ok.distortion.as_ref().unwrap().len(), 5);
+        let tel = rep_ok.telemetry.as_ref().unwrap();
+        assert_eq!(tel.fps, Some(38.0));
+        assert_eq!(tel.det_max_ms, Some(14.9));
+        let raw_ok = serde_json::to_string(&rep_ok).unwrap();
+        assert!(!raw_ok.contains("\"min") && !raw_ok.contains("det_min_us"));
+        let table = render_fleet_doctor_table(&[("Board A".into(), &rep_ok)]);
+        assert!(table.contains("| `Board A` | PASS | PASS | PASS | PASS |"));
+        assert!(!table.contains("| MIN |"));
+
+        // 3. Board with broken distortion fails ui-calib loudly while smoke & record still report.
+        let (addr_bad, stop_bad, srv_bad) = spawn_doctor_board(true, sample_jpeg);
+        let rep_bad = run_ui_doctor(&format!("http://{addr_bad}/"), &opts).unwrap();
+        stop_bad.store(true, std::sync::atomic::Ordering::Relaxed);
+        srv_bad.join().unwrap();
+
+        assert!(!rep_bad.passed);
+        assert!(rep_bad.checks[0].passed); // ui-smoke
+        assert!(!rep_bad.checks[1].passed); // ui-calib
+        assert!(rep_bad.checks[2].passed); // ui-record
+        assert!(
+            rep_bad
+                .failures
+                .iter()
+                .any(|f| f.contains("ui-calib") && f.contains("distortion"))
+        );
     }
 }
