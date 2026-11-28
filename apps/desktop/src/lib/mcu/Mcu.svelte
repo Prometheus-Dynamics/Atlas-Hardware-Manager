@@ -35,8 +35,13 @@
     type EspProofHtmlReportResult,
     type EspProofListResult,
     type EspProofVerifyResult,
+    type EspDirectUiTarget,
+    type EspDirectUiTargetRemoveResult,
+    type EspDirectUiTargetResult,
     type EspTopic,
+    type EspUiProbeResult,
     type EspUiTunnelStartResult,
+    type EspUiTunnelStatus,
     type EspUiTunnelStopResult,
     type EspWatchSnapshot,
   } from "./types";
@@ -79,11 +84,13 @@
   let archiveVerifyResult = $state<EspProofArchiveVerifyResult | null>(null);
   let archiveExtractResult = $state<EspProofArchiveExtractResult | null>(null);
 
-  let tunnelTransport = $state<"serial" | "unix">("serial");
+  let tunnelTransport = $state<"serial" | "unix" | "direct">("serial");
   let tunnelBaud = $state("115200");
   let tunnelUnixSocket = $state("");
   let tunnelBindPort = $state("");
-  let selectedTunnelId = $state("");
+  let directUrl = $state("");
+  let directLabel = $state("");
+  let selectedUiTabKey = $state("");
   let tunnelFrameNonce = $state(0);
 
   const espState = $derived(topic<EspTopic>("esp"));
@@ -136,12 +143,47 @@
   const proofBundle = $derived(espState?.proof_bundle ?? null);
   const diagnostics = $derived(espState?.diagnostics ?? null);
   const tunnels = $derived(espState?.tunnels ?? []);
-  const activeTunnel = $derived(
-    tunnels.find((t) => t.id === selectedTunnelId) ??
-      tunnels.find((t) => t.id === selectedId) ??
-      tunnels[0] ??
+  const uiProbes = $derived(espState?.ui_probes ?? {});
+  const uiTargets = $derived(espState?.ui_targets ?? []);
+  const selectedProbe = $derived(selectedId ? uiProbes[selectedId] ?? null : null);
+
+  type UnifiedUiTab =
+    | { key: string; kind: "tunnel"; id: string; label: string; url: string; tunnel: EspUiTunnelStatus }
+    | { key: string; kind: "direct"; id: string; label: string; url: string; target: EspDirectUiTarget };
+
+  const unifiedUiTabs = $derived.by<UnifiedUiTab[]>(() => {
+    const tabs: UnifiedUiTab[] = [];
+    for (const t of tunnels) {
+      tabs.push({
+        key: `tunnel:${t.id}`,
+        kind: "tunnel",
+        id: t.id,
+        label: t.id,
+        url: t.url,
+        tunnel: t,
+      });
+    }
+    for (const d of uiTargets) {
+      tabs.push({
+        key: `direct:${d.id}`,
+        kind: "direct",
+        id: d.id,
+        label: d.label,
+        url: d.url,
+        target: d,
+      });
+    }
+    return tabs;
+  });
+
+  const activeUiTab = $derived(
+    unifiedUiTabs.find((tab) => tab.key === selectedUiTabKey) ??
+      unifiedUiTabs.find((tab) => tab.kind === "tunnel" && tab.id === selectedId) ??
+      unifiedUiTabs[0] ??
       null,
   );
+  const activeTunnel = $derived(activeUiTab?.kind === "tunnel" ? activeUiTab.tunnel : null);
+  const activeDirectTarget = $derived(activeUiTab?.kind === "direct" ? activeUiTab.target : null);
   const diagIssueCount = $derived(diagnostics ? diagnostics.warn_count + diagnostics.fail_count : 0);
   const soakPassedBoards = $derived(soakGate ? soakGate.boards.filter((b) => b.pass).length : 0);
   const effectiveCaptureDir = $derived(captureDir.trim() || captureStatus?.out_dir || "");
@@ -565,6 +607,42 @@
     return `${b.name} (${state} · ${b.device_count}d${fps})`;
   };
 
+  async function probeUiTunnel() {
+    const args: Record<string, unknown> = { timeout_ms: 300 };
+    if (tunnelTransport === "unix") {
+      if (!tunnelUnixSocket.trim()) return;
+      args.unix_socket = tunnelUnixSocket.trim();
+    } else if (tunnelTransport === "serial") {
+      if (!selectedId) return;
+      args.device = selectedId;
+      const baudVal = Number.parseInt(tunnelBaud.trim(), 10);
+      if (Number.isFinite(baudVal) && baudVal > 0) {
+        args.baud = baudVal;
+      }
+    } else {
+      return;
+    }
+    const res = (await runCall(
+      "esp.ui_tunnel_probe",
+      args,
+      "HMCU probe finished",
+    )) as EspUiProbeResult | undefined;
+    if (res) {
+      if (res.responsive) {
+        const rttText = res.rtt_ms !== null ? `${res.rtt_ms.toFixed(1)} ms` : "ok";
+        feedback = {
+          tone: "ok",
+          text: `HMCU v1 responsive (${rttText}) — ready to open Device Web UI`,
+        };
+      } else {
+        feedback = {
+          tone: "warn",
+          text: res.detail ? `HMCU probe: ${res.detail}` : "No HMCU v1 PONG reply",
+        };
+      }
+    }
+  }
+
   async function startUiTunnel() {
     const args: Record<string, unknown> = {};
     if (tunnelTransport === "unix") {
@@ -588,7 +666,7 @@
       "Device Web UI tunnel started",
     )) as EspUiTunnelStartResult | undefined;
     if (res?.tunnel) {
-      selectedTunnelId = res.tunnel.id;
+      selectedUiTabKey = `tunnel:${res.tunnel.id}`;
       tunnelFrameNonce += 1;
       feedback = {
         tone: "ok",
@@ -604,8 +682,43 @@
       { id: tunnelId },
       `Stopped UI tunnel ${tunnelId}`,
     )) as EspUiTunnelStopResult | undefined;
-    if (res && selectedTunnelId === tunnelId) {
-      selectedTunnelId = "";
+    if (res && selectedUiTabKey === `tunnel:${tunnelId}`) {
+      selectedUiTabKey = "";
+    }
+  }
+
+  async function addDirectUiTarget() {
+    if (!directUrl.trim()) return;
+    const args: Record<string, unknown> = { url: directUrl.trim() };
+    if (directLabel.trim()) {
+      args.label = directLabel.trim();
+    }
+    const res = (await runCall(
+      "esp.ui_target_add",
+      args,
+      "Direct on-device HTTP UI attached",
+    )) as EspDirectUiTargetResult | undefined;
+    if (res?.target) {
+      selectedUiTabKey = `direct:${res.target.id}`;
+      tunnelFrameNonce += 1;
+      directUrl = "";
+      directLabel = "";
+      feedback = {
+        tone: "ok",
+        text: `Attached direct on-device UI at ${res.target.url}`,
+      };
+    }
+  }
+
+  async function removeDirectUiTarget(targetId: string) {
+    if (!targetId) return;
+    const res = (await runCall(
+      "esp.ui_target_remove",
+      { id: targetId },
+      `Detached direct UI ${targetId}`,
+    )) as EspDirectUiTargetRemoveResult | undefined;
+    if (res && selectedUiTabKey === `direct:${targetId}`) {
+      selectedUiTabKey = "";
     }
   }
 
@@ -621,8 +734,8 @@
 >
   {#snippet chips()}
     <span class="chip neu" data-esp-ports-count>{count(deviceEntries.length, "port")}</span>
-    {#if tunnels.length > 0}
-      <span class="chip ok" data-esp-tunnels-count>{count(tunnels.length, "UI tunnel")}</span>
+    {#if unifiedUiTabs.length > 0}
+      <span class="chip ok" data-esp-tunnels-count>{count(unifiedUiTabs.length, "Device UI")}</span>
     {/if}
     {#if health}
       <span class="chip {health.espflash_ok ? 'ok' : 'warn'}" data-esp-health>
@@ -677,6 +790,8 @@
             {#each deviceEntries as entry (entry.id)}
               {@const watchSummary = espState?.devices[entry.id]?.watch}
               {@const hBoard = health?.boards.find((b) => b.port === entry.port)}
+              {@const uiProbe = uiProbes[entry.id]}
+              {@const liveTunnel = tunnels.find((t) => t.id === entry.id && t.running)}
               <div
                 class="tr link"
                 class:sel={entry.id === selectedId}
@@ -692,6 +807,17 @@
                   <div class="faint ell" style="font-size:11px">{entry.usbId} · {entry.product}</div>
                 </div>
                 <div style="display:flex;gap:4px;align-items:center">
+                  {#if liveTunnel}
+                    <span class="chip ok" data-esp-port-ui-live>UI</span>
+                  {:else if uiProbe?.responsive}
+                    <span
+                      class="chip ok"
+                      title={uiProbe.rtt_ms !== null ? `HMCU v1 responsive (${uiProbe.rtt_ms.toFixed(1)} ms)` : "HMCU v1 responsive"}
+                      data-esp-port-hmcu-ready
+                    >
+                      HMCU{uiProbe.rtt_ms !== null ? ` ${uiProbe.rtt_ms.toFixed(0)}ms` : ""}
+                    </span>
+                  {/if}
                   {#if hBoard}
                     <span class="chip {hBoard.readable && hBoard.writable ? 'ok' : 'warn'}">
                       {hBoard.readable ? "r" : "-"}{hBoard.writable ? "w" : "-"}
@@ -1224,36 +1350,42 @@
 
     <section class="panel" data-panel="esp-ui-tunnel">
       <div class="ph">
-        <h2>Device Web UI (USB-UART Tunnel)</h2>
+        <h2>Device Web UI (HMCU USB-UART &amp; Direct IP)</h2>
         <span class="grow"></span>
         {#if activeTunnel}
           <span class="chip {activeTunnel.running ? 'ok' : 'warn'}" data-esp-tunnel-state>
-            {activeTunnel.running ? "ONLINE" : "STOPPED"}
+            {activeTunnel.running ? "HMCU ONLINE" : "STOPPED"}
           </span>
           <span class="chip neu mono" data-esp-tunnel-rtt>
             RTT {activeTunnel.rtt_ms !== null ? `${activeTunnel.rtt_ms.toFixed(1)}ms` : "—"}
           </span>
-          <span class="kicker">{count(tunnels.length, "tunnel")}</span>
+          <span class="kicker">{count(unifiedUiTabs.length, "board UI")}</span>
+        {:else if activeDirectTarget}
+          <span class="chip info" data-esp-direct-state>DIRECT HTTP</span>
+          <span class="chip neu mono">{activeDirectTarget.host}:{activeDirectTarget.port}</span>
+          <span class="kicker">{count(unifiedUiTabs.length, "board UI")}</span>
         {:else}
-          <span class="kicker">HMCU v1 loopback proxy · 127.0.0.1 only</span>
+          <span class="kicker">HMCU v1 loopback proxy + RFC1918/link-local HTTP</span>
         {/if}
       </div>
       <div class="pb" style="display:flex;flex-direction:column;gap:8px">
         <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center" data-esp-tunnel-controls>
           <select
             class="inp"
-            style="width:124px"
+            style="width:154px"
             bind:value={tunnelTransport}
-            title="Tunnel transport"
+            title="Device Web UI transport"
             data-esp-tunnel-transport
           >
-            <option value="serial">USB-Serial</option>
-            <option value="unix">Unix Socket</option>
+            <option value="serial">USB-Serial (HMCU)</option>
+            <option value="unix">Unix Socket (HMCU)</option>
+            <option value="direct">Direct LAN / USB-NCM</option>
           </select>
+
           {#if tunnelTransport === "serial"}
             <input
               class="inp"
-              style="width:104px"
+              style="width:98px"
               type="text"
               bind:value={tunnelBaud}
               placeholder="115200"
@@ -1263,7 +1395,38 @@
             <span class="kicker mono">
               {selectedEntry ? `${selectedEntry.port} (${selectedEntry.usbId})` : "Select a USB-serial MCU"}
             </span>
-          {:else}
+            {#if selectedProbe?.responsive}
+              <span class="chip ok mono" data-esp-selected-hmcu-ready>
+                HMCU ready{selectedProbe.rtt_ms !== null ? ` · ${selectedProbe.rtt_ms.toFixed(1)}ms` : ""}
+              </span>
+            {/if}
+            <input
+              class="inp"
+              style="width:82px"
+              type="text"
+              bind:value={tunnelBindPort}
+              placeholder="port (auto)"
+              title="Optional local loopback port (blank = ephemeral)"
+              data-esp-tunnel-port
+            />
+            <button
+              class="btn sm"
+              disabled={busy || !selectedId}
+              onclick={probeUiTunnel}
+              title="Send one non-intrusive HMCU PING (300 ms timeout) on an idle port"
+              data-esp-tunnel-probe
+            >
+              Probe HMCU
+            </button>
+            <button
+              class="btn sm pri"
+              disabled={busy || !selectedId}
+              onclick={startUiTunnel}
+              data-esp-tunnel-start
+            >
+              {selectedProbe?.responsive ? "Open Device Web UI" : "Start UI Tunnel"}
+            </button>
+          {:else if tunnelTransport === "unix"}
             <input
               class="inp"
               style="flex:1;min-width:180px"
@@ -1273,24 +1436,60 @@
               title="Unix domain socket path for HMCU v1 tunnel"
               data-esp-tunnel-unix
             />
+            <input
+              class="inp"
+              style="width:82px"
+              type="text"
+              bind:value={tunnelBindPort}
+              placeholder="port (auto)"
+              title="Optional local loopback port (blank = ephemeral)"
+              data-esp-tunnel-port
+            />
+            <button
+              class="btn sm"
+              disabled={busy || !tunnelUnixSocket.trim()}
+              onclick={probeUiTunnel}
+              data-esp-tunnel-probe
+            >
+              Probe HMCU
+            </button>
+            <button
+              class="btn sm pri"
+              disabled={busy || !tunnelUnixSocket.trim()}
+              onclick={startUiTunnel}
+              data-esp-tunnel-start
+            >
+              Start UI Tunnel
+            </button>
+          {:else}
+            <input
+              class="inp"
+              style="flex:1;min-width:180px"
+              type="text"
+              bind:value={directUrl}
+              placeholder="http://10.42.0.2/ or 192.168.1.50:8080"
+              title="On-device RFC 1918 / link-local / loopback HTTP endpoint"
+              data-esp-direct-url
+            />
+            <input
+              class="inp"
+              style="width:132px"
+              type="text"
+              bind:value={directLabel}
+              placeholder="Label (optional)"
+              title="Optional tab label for this board"
+              data-esp-direct-label
+            />
+            <button
+              class="btn sm pri"
+              disabled={busy || !directUrl.trim()}
+              onclick={addDirectUiTarget}
+              data-esp-direct-add
+            >
+              Attach Device UI
+            </button>
           {/if}
-          <input
-            class="inp"
-            style="width:86px"
-            type="text"
-            bind:value={tunnelBindPort}
-            placeholder="port (auto)"
-            title="Optional local loopback port (blank = ephemeral)"
-            data-esp-tunnel-port
-          />
-          <button
-            class="btn sm pri"
-            disabled={busy || (tunnelTransport === "serial" ? !selectedId : !tunnelUnixSocket.trim())}
-            onclick={startUiTunnel}
-            data-esp-tunnel-start
-          >
-            Start UI Tunnel
-          </button>
+
           {#if activeTunnel}
             <button
               class="btn sm"
@@ -1300,6 +1499,17 @@
             >
               Stop
             </button>
+          {:else if activeDirectTarget}
+            <button
+              class="btn sm"
+              disabled={busy}
+              onclick={() => removeDirectUiTarget(activeDirectTarget.id)}
+              data-esp-direct-remove
+            >
+              Detach
+            </button>
+          {/if}
+          {#if activeUiTab}
             <button
               class="btn sm"
               onclick={reloadTunnelFrame}
@@ -1309,7 +1519,7 @@
             </button>
             <a
               class="btn sm"
-              href={activeTunnel.url}
+              href={activeUiTab.url}
               target="_blank"
               rel="noopener noreferrer"
               data-esp-tunnel-open
@@ -1319,16 +1529,17 @@
           {/if}
         </div>
 
-        {#if tunnels.length > 1}
+        {#if unifiedUiTabs.length > 0}
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center" data-esp-tunnel-tabs>
-            {#each tunnels as t (t.id)}
+            {#each unifiedUiTabs as tab (tab.key)}
               <button
-                class="btn sm {activeTunnel?.id === t.id ? 'pri' : ''}"
+                class="btn sm {activeUiTab?.key === tab.key ? 'pri' : ''}"
                 onclick={() => {
-                  selectedTunnelId = t.id;
+                  selectedUiTabKey = tab.key;
                 }}
+                data-esp-ui-tab={tab.key}
               >
-                {t.id} ({t.listen_addr})
+                [{tab.kind === "tunnel" ? "HMCU" : "IP"}] {tab.label}
               </button>
             {/each}
           </div>
@@ -1366,9 +1577,28 @@
               ></iframe>
             {/key}
           {/if}
+        {:else if activeDirectTarget}
+          <div
+            style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:11px"
+            data-esp-direct-stats
+          >
+            <span class="mono">{activeDirectTarget.url}</span>
+            <span class="kicker">·</span>
+            <span>{activeDirectTarget.label}</span>
+            <span class="kicker">·</span>
+            <span class="mono">direct local IP</span>
+          </div>
+          {#key `${activeDirectTarget.id}:${activeDirectTarget.url}:${tunnelFrameNonce}`}
+            <iframe
+              src={activeDirectTarget.url}
+              title={`Device Web UI (${activeDirectTarget.label})`}
+              style="width:100%;height:540px;border:1px solid var(--glass-border);border-radius:6px;background:var(--bg)"
+              data-esp-direct-iframe
+            ></iframe>
+          {/key}
         {:else}
           <div class="faint" style="font-size:11px">
-            Start a USB-UART or Unix-socket HMCU v1 tunnel to open the device's on-chip Web UI directly inside Atlas or in a browser tab without Wi-Fi or extra cables.
+            Probe or start an HMCU v1 USB-UART/Unix tunnel, or attach a direct on-device LAN / USB-NCM IP endpoint (RFC 1918 / link-local) to open multiple boards' own hosted Web UIs in one-click tabs.
           </div>
         {/if}
       </div>

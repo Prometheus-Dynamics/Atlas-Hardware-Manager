@@ -567,6 +567,47 @@ export type EspUiTunnelListResult = {
   tunnels: EspUiTunnelStatus[];
 };
 
+export type EspUiProbeStatus = {
+  id: string;
+  transport: EspUiTunnelTransport;
+  responsive: boolean;
+  rtt_ms: number | null;
+  frames_ok: number;
+  crc_errors: number;
+  detail?: string;
+  updated_ms: number;
+};
+
+export type EspUiProbeResult = {
+  ok: boolean;
+  responsive: boolean;
+  rtt_ms: number | null;
+  frames_ok: number;
+  crc_errors: number;
+  detail?: string;
+  probe: EspUiProbeStatus;
+};
+
+export type EspDirectUiTarget = {
+  id: string;
+  label: string;
+  url: string;
+  host: string;
+  port: number;
+  added_ms: number;
+};
+
+export type EspDirectUiTargetResult = {
+  ok: boolean;
+  target: EspDirectUiTarget;
+};
+
+export type EspDirectUiTargetRemoveResult = {
+  ok: boolean;
+  id: string;
+  removed: boolean;
+};
+
 export type EspTopic = {
   devices: Record<string, EspDeviceView>;
   fleet: EspFleetStatus | null;
@@ -575,6 +616,8 @@ export type EspTopic = {
   proof_bundle: EspProofBundleStatus | null;
   diagnostics: EspDiagnosticsReport | null;
   tunnels?: EspUiTunnelStatus[];
+  ui_probes?: Record<string, EspUiProbeStatus>;
+  ui_targets?: EspDirectUiTarget[];
 };
 
 export type EspFleetPlanEntry = {
