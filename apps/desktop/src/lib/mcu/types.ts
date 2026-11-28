@@ -1156,6 +1156,7 @@ export type EspUiExportGatesResult = {
   watchdog_path: string;
   thermal_power_path: string;
   nvram_health_path: string;
+  alert_gate_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -1305,6 +1306,50 @@ export type EspUiAlertsResult = {
   ok: boolean;
   verdict: string;
   report: EspUiAlertsReport;
+  markdown: string;
+};
+
+export type EspUiCalibSolvedSummary = {
+  width: number;
+  height: number;
+  fx: number;
+  fy: number;
+  cx: number;
+  cy: number;
+  k1: number;
+  k2: number;
+  p1: number;
+  p2: number;
+  k3: number;
+  reprojection_rms_px?: number;
+};
+
+export type EspUiCalibSessionReport = {
+  format: string;
+  version: number;
+  url: string;
+  camera_id: string;
+  action: "status" | "start" | "reset";
+  session_supported: boolean;
+  state: string;
+  grid_cols: number;
+  grid_rows: number;
+  grid_mask: number;
+  cells_covered: number;
+  cells_total: number;
+  accepted_shots: number;
+  target_shots: number;
+  rejected_shots: number;
+  progress_pct: number;
+  scale_diversity_ok: boolean;
+  tilt_diversity_ok: boolean;
+  ready_to_solve: boolean;
+  solved?: EspUiCalibSolvedSummary;
+};
+
+export type EspUiCalibSessionResult = {
+  ok: boolean;
+  report: EspUiCalibSessionReport;
   markdown: string;
 };
 

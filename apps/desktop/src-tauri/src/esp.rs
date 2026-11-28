@@ -31,43 +31,44 @@ use atlas_espressif::{
     DEFAULT_MAX_JITTER_REGRESSION_PCT, DEFAULT_MAX_JITTER_REGRESSION_PX,
     DEFAULT_MAX_LATENCY_REGRESSION_PCT, DEFAULT_PING_INTERVAL, DEFAULT_PROBE_TIMEOUT,
     DEFAULT_RECORD_FRAMES, DEFAULT_RECORD_INTERVAL_MS, DEFAULT_RECORD_TIMEOUT_MS,
-    DEFAULT_SNAPSHOT_TIMEOUT_MS, DEFAULT_UI_ALERTS_TIMEOUT_MS, DEFAULT_UI_SMOKE_TIMEOUT_MS,
-    DEFAULT_UI_SOAK_DURATION_S, DEFAULT_UI_SOAK_INTERVAL_MS, DEFAULT_UI_SOAK_MAX_FAULTS,
-    DEFAULT_UI_SOAK_TIMEOUT_MS, DEFAULT_UI_WATCH_TIMEOUT_MS, DEVICE_BENCH_FORMAT,
-    DEVICE_BENCH_VERSION, DEVICE_RECORD_FORMAT, DEVICE_RECORD_VERSION, DEVICE_SNAPSHOT_FORMAT,
-    DEVICE_SNAPSHOT_VERSION, DEVICE_UI_DOCTOR_FORMAT, DEVICE_UI_DOCTOR_VERSION,
-    DEVICE_UI_SMOKE_FORMAT, DEVICE_UI_SMOKE_VERSION, DEVICE_UI_WATCH_FORMAT,
-    DEVICE_UI_WATCH_VERSION, DefaultCaptureOpener, DeviceBenchConfig, DeviceBenchSummary,
-    DeviceCalibrationRead, DeviceCalibrationResult, DeviceControlResult, DeviceMetricsSnapshot,
-    DeviceUiSmokeResult, DeviceWatchTick, DiagnosticsConfig, DiagnosticsReport,
-    DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions, FlashOutcome, FleetCaptureSummary,
-    FleetFlashReport, FleetMatchStatus, FleetPlan, FleetReportBoard, LinkTransportKind,
-    PROOF_LIST_FORMAT, PROOF_LIST_VERSION, PROOF_REPORT_HTML_FILE, PipelinePatch, PortSelector,
-    PortSource, ProofArchiveConfig, ProofBundleConfig, ProofBundleListReport, ProofBundleSummary,
-    ProofDiffConfig, ProofDiffFormat, RELEASE_PREFLIGHT_FORMAT, RELEASE_PREFLIGHT_VERSION,
-    RELEASE_SEAL_VERIFY_FORMAT, RELEASE_SEAL_VERIFY_VERSION, RecordCaptureConfig,
-    RecordedSequenceSummary, RecoverOutcome, ResetAfter, ResetBefore, SerialFault,
-    SerialImageBinding, SerialPortInfo, SoakGateConfig, SoakGateReport, SoakTelemetrySummary,
-    SubprocessRunner, SysfsPortSource, SystemNetInterfaceSource, TunnelConfig, TunnelHandle,
-    TunnelStatus, TunnelTransport, UiBenchDiffConfig, UiDoctorOptions, UiDoctorReport,
-    UiGatesExportConfig, UiNetDiscoverConfig, UiNetDiscoverReport, UiSoakConfig, UsbFilter,
-    analyze_capture_diagnostics, apply_device_control, archive_proof_bundle, build_bench_table,
-    build_fleet_report, build_proof_bundle, capture_serial, check_fleet_health,
-    compare_ui_doctor_paths, compare_ui_doctor_reports, default_fail_patterns, diff_proof_bundles,
-    discover_ports, discover_ui_net_endpoints, evaluate_soak_gate, execute_fleet_flash,
-    export_gaia_hardware_proof, export_ui_gates, extract_proof_archive, fetch_device_calibration,
-    fetch_device_metrics, fetch_device_snapshot, fetch_fleet_ui_alerts, flash_bin, fleet_capture,
-    init_bindings_template, list_proof_bundles, load_bindings_file, plan_fleet_flash,
-    poll_device_watch_tick, preflight_release_bundle, probe_board, probe_tunnel,
+    DEFAULT_SNAPSHOT_TIMEOUT_MS, DEFAULT_UI_ALERTS_TIMEOUT_MS, DEFAULT_UI_CALIB_SESSION_TIMEOUT_MS,
+    DEFAULT_UI_SMOKE_TIMEOUT_MS, DEFAULT_UI_SOAK_DURATION_S, DEFAULT_UI_SOAK_INTERVAL_MS,
+    DEFAULT_UI_SOAK_MAX_FAULTS, DEFAULT_UI_SOAK_TIMEOUT_MS, DEFAULT_UI_WATCH_TIMEOUT_MS,
+    DEVICE_BENCH_FORMAT, DEVICE_BENCH_VERSION, DEVICE_RECORD_FORMAT, DEVICE_RECORD_VERSION,
+    DEVICE_SNAPSHOT_FORMAT, DEVICE_SNAPSHOT_VERSION, DEVICE_UI_DOCTOR_FORMAT,
+    DEVICE_UI_DOCTOR_VERSION, DEVICE_UI_SMOKE_FORMAT, DEVICE_UI_SMOKE_VERSION,
+    DEVICE_UI_WATCH_FORMAT, DEVICE_UI_WATCH_VERSION, DefaultCaptureOpener, DeviceBenchConfig,
+    DeviceBenchSummary, DeviceCalibrationRead, DeviceCalibrationResult, DeviceControlResult,
+    DeviceMetricsSnapshot, DeviceUiSmokeResult, DeviceWatchTick, DiagnosticsConfig,
+    DiagnosticsReport, DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions, FlashOutcome,
+    FleetCaptureSummary, FleetFlashReport, FleetMatchStatus, FleetPlan, FleetReportBoard,
+    LinkTransportKind, PROOF_LIST_FORMAT, PROOF_LIST_VERSION, PROOF_REPORT_HTML_FILE,
+    PipelinePatch, PortSelector, PortSource, ProofArchiveConfig, ProofBundleConfig,
+    ProofBundleListReport, ProofBundleSummary, ProofDiffConfig, ProofDiffFormat,
+    RELEASE_PREFLIGHT_FORMAT, RELEASE_PREFLIGHT_VERSION, RELEASE_SEAL_VERIFY_FORMAT,
+    RELEASE_SEAL_VERIFY_VERSION, RecordCaptureConfig, RecordedSequenceSummary, RecoverOutcome,
+    ResetAfter, ResetBefore, SerialFault, SerialImageBinding, SerialPortInfo, SoakGateConfig,
+    SoakGateReport, SoakTelemetrySummary, SubprocessRunner, SysfsPortSource,
+    SystemNetInterfaceSource, TunnelConfig, TunnelHandle, TunnelStatus, TunnelTransport,
+    UiBenchDiffConfig, UiCalibSessionAction, UiDoctorOptions, UiDoctorReport, UiGatesExportConfig,
+    UiNetDiscoverConfig, UiNetDiscoverReport, UiSoakConfig, UsbFilter, analyze_capture_diagnostics,
+    apply_device_control, archive_proof_bundle, build_bench_table, build_fleet_report,
+    build_proof_bundle, capture_serial, check_fleet_health, compare_ui_doctor_paths,
+    compare_ui_doctor_reports, default_fail_patterns, diff_proof_bundles, discover_ports,
+    discover_ui_net_endpoints, evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof,
+    export_ui_gates, extract_proof_archive, fetch_device_calibration, fetch_device_metrics,
+    fetch_device_snapshot, fetch_fleet_ui_alerts, fetch_or_control_calib_session, flash_bin,
+    fleet_capture, init_bindings_template, list_proof_bundles, load_bindings_file,
+    plan_fleet_flash, poll_device_watch_tick, preflight_release_bundle, probe_board, probe_tunnel,
     put_device_calibration, record_device_sequence, recover_board, render_bench_table,
     render_fleet_doctor_table, render_fleet_report_markdown, render_proof_diff,
     render_release_preflight_table, render_release_seal_table, render_ui_alerts_table,
-    render_ui_bench_diff_table, render_ui_soak_table, run_device_ui_smoke, run_fleet_ui_soak,
-    run_ui_doctor, sample_device_bench, select_port, slug_for_device_url, start_tunnel,
-    summarize_serial_faults, summarize_telemetry_lines, validate_direct_device_http_url,
-    validate_unix_socket_path, verify_manifest, verify_proof_archive, verify_proof_bundle,
-    verify_release_merkle_seal, write_device_snapshot_bundle, write_proof_bundle_report,
-    write_recorded_sequence_bundle,
+    render_ui_bench_diff_table, render_ui_calib_session_markdown, render_ui_soak_table,
+    run_device_ui_smoke, run_fleet_ui_soak, run_ui_doctor, sample_device_bench, select_port,
+    slug_for_device_url, start_tunnel, summarize_serial_faults, summarize_telemetry_lines,
+    validate_direct_device_http_url, validate_unix_socket_path, verify_manifest,
+    verify_proof_archive, verify_proof_bundle, verify_release_merkle_seal,
+    write_device_snapshot_bundle, write_proof_bundle_report, write_recorded_sequence_bundle,
 };
 use atlas_jobs::{DeviceClaim, Event, JobKind, JobRecord, JobStatus};
 use atlas_types::DeviceKey;
@@ -1287,6 +1288,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "esp.ui_bench_diff" => ui_bench_diff(arguments).await,
         "esp.ui_soak" => ui_soak(core, arguments).await,
         "esp.ui_alerts" => ui_alerts(core, arguments).await,
+        "esp.ui_calib_session" => ui_calib_session(core, arguments).await,
         "esp.release_verify_bundle" => run_release_verify_bundle(arguments).await,
         "esp.release_preflight" => run_release_preflight(arguments).await,
         _ => Err(CallError(format!("no call named `{name}` in this build"))),
@@ -5039,6 +5041,7 @@ async fn ui_export_gates(core: &Core, arguments: Value) -> CallResult {
         "watchdog_path": summary.watchdog_path,
         "thermal_power_path": summary.thermal_power_path,
         "nvram_health_path": summary.nvram_health_path,
+        "alert_gate_path": summary.alert_gate_path,
         "exported_files": summary.exported_files,
         "transport": summary.transport,
         "total": summary.total,
@@ -5053,6 +5056,7 @@ async fn ui_export_gates(core: &Core, arguments: Value) -> CallResult {
         "watchdog": summary.watchdog,
         "thermal_power": summary.thermal_power,
         "nvram_health": summary.nvram_health,
+        "alert_gate": summary.alert_gate,
         "boards": summary.boards,
     }))
 }
@@ -5347,6 +5351,86 @@ async fn ui_alerts(core: &Core, arguments: Value) -> CallResult {
     Ok(json!({
         "ok": report.passed,
         "verdict": report.verdict,
+        "report": report,
+        "markdown": markdown,
+    }))
+}
+
+#[derive(Deserialize)]
+struct UiCalibSessionArgs {
+    #[serde(default)]
+    target_key: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    camera_id: Option<String>,
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+}
+
+async fn ui_calib_session(core: &Core, arguments: Value) -> CallResult {
+    let req: UiCalibSessionArgs = args("esp.ui_calib_session", arguments)?;
+    let timeout_ms = req
+        .timeout_ms
+        .unwrap_or(DEFAULT_UI_CALIB_SESSION_TIMEOUT_MS);
+    if !(50..=30_000).contains(&timeout_ms) {
+        return Err(CallError(format!(
+            "esp.ui_calib_session: invalid timeout_ms {timeout_ms} (expected 50..=30000)"
+        )));
+    }
+    let action = match req.action.as_deref() {
+        Some(raw) => UiCalibSessionAction::parse(raw).map_err(|err| CallError(err.to_string()))?,
+        None => UiCalibSessionAction::Status,
+    };
+
+    let url = if let Some(raw_url) = req.url.as_deref() {
+        validate_direct_device_http_url(raw_url)
+            .map_err(|err| CallError(err.to_string()))?
+            .normalized_url
+    } else if let Some(key) = req.target_key.as_deref() {
+        let shared = Arc::clone(&core.esp().shared);
+        let state = lock(&shared.state);
+        if let Some(id) = key.strip_prefix("tunnel:") {
+            let handle = state.tunnels.get(id).ok_or_else(|| {
+                CallError(format!("unknown or inactive Device UI target key {key:?}"))
+            })?;
+            let st = handle.status();
+            if !st.running {
+                return Err(CallError(format!(
+                    "Device UI tunnel target {key:?} is not running"
+                )));
+            }
+            st.url
+        } else if let Some(id) = key.strip_prefix("direct:") {
+            state
+                .ui_targets
+                .get(id)
+                .map(|t| t.url.clone())
+                .ok_or_else(|| CallError(format!("unknown Device UI target key {key:?}")))?
+        } else {
+            return Err(CallError(format!(
+                "esp.ui_calib_session: unknown target_key {key:?} (expected tunnel:<id> or direct:<id>)"
+            )));
+        }
+    } else {
+        return Err(CallError(
+            "esp.ui_calib_session requires url or target_key".into(),
+        ));
+    };
+
+    let camera_id = req.camera_id;
+    let report = tokio::task::spawn_blocking(move || -> Result<_, CallError> {
+        fetch_or_control_calib_session(&url, camera_id.as_deref(), action, timeout_ms)
+            .map_err(|err| CallError(err.to_string()))
+    })
+    .await
+    .map_err(|err| CallError(err.to_string()))??;
+
+    let markdown = render_ui_calib_session_markdown(&report);
+    Ok(json!({
+        "ok": true,
         "report": report,
         "markdown": markdown,
     }))

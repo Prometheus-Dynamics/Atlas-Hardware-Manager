@@ -4506,7 +4506,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert_eq!(quad_doc["targets"][0]["frames_ok"], 3);
     assert_eq!(quad_doc["targets"][0]["pose_flip_count"], 0);
 
-    assert_eq!(res["exported_files"].as_array().unwrap().len(), 9);
+    assert_eq!(res["exported_files"].as_array().unwrap().len(), 10);
     let budget_txt = std::fs::read_to_string(out_dir.join("frame-budget.json")).unwrap();
     let optics_txt = std::fs::read_to_string(out_dir.join("optics.json")).unwrap();
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
@@ -4514,6 +4514,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     let wdt_txt = std::fs::read_to_string(out_dir.join("watchdog.json")).unwrap();
     let thermal_txt = std::fs::read_to_string(out_dir.join("thermal-power.json")).unwrap();
     let nvram_txt = std::fs::read_to_string(out_dir.join("nvram-health.json")).unwrap();
+    let alert_txt = std::fs::read_to_string(out_dir.join("alert-gate.json")).unwrap();
     assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
     assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -4521,6 +4522,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert!(!wdt_txt.contains("\"min") && !wdt_txt.contains("_min"));
     assert!(!thermal_txt.contains("\"min") && !thermal_txt.contains("_min"));
     assert!(!nvram_txt.contains("\"min") && !nvram_txt.contains("_min"));
+    assert!(!alert_txt.contains("\"min") && !alert_txt.contains("_min"));
     let budget_doc: serde_json::Value = serde_json::from_str(&budget_txt).unwrap();
     assert_eq!(budget_doc["targets"][0]["target_period_us"], 33_333);
     assert_eq!(budget_doc["targets"][0]["frames_total"], 100);
@@ -4593,6 +4595,19 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
             <= nvram_doc["targets"][0]["slot_capacity"].as_u64().unwrap()
     );
     assert_eq!(nvram_doc["targets"][0]["corrupt_discarded"], 0);
+
+    assert!(
+        res["alert_gate_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("alert-gate.json")
+    );
+    let alert_doc: serde_json::Value = serde_json::from_str(&alert_txt).unwrap();
+    assert_eq!(alert_doc["targets"][0]["highest_severity"], "none");
+    assert_eq!(alert_doc["targets"][0]["alert_bitmask"], 0);
+    assert_eq!(alert_doc["targets"][0]["fatal_count"], 0);
+    assert_eq!(alert_doc["targets"][0]["critical_count"], 0);
+    assert_eq!(alert_doc["targets"][0]["healthy_for_production"], true);
 }
 
 #[tokio::test]
@@ -5092,4 +5107,174 @@ async fn esp_ui_alerts_prioritizes_severities_and_passes_clean_boards() {
     assert_eq!(bad_res["verdict"], "FAIL");
     assert_eq!(bad_res["report"]["alerts"][0]["severity"], "fatal");
     assert!(bad_res["report"]["critical_count"].as_u64().unwrap() >= 2);
+}
+
+#[tokio::test]
+async fn esp_ui_calib_session_returns_8x6_grid_and_handles_fallback() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    // 1. Fail-closed on missing url/target_key, invalid action, and public IP.
+    assert!(
+        call(&core, "esp.ui_calib_session", json!({}))
+            .await
+            .is_err()
+    );
+    assert!(
+        call(
+            &core,
+            "esp.ui_calib_session",
+            json!({ "url": "http://127.0.0.1:9/", "action": "bogus" })
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        call(
+            &core,
+            "esp.ui_calib_session",
+            json!({ "url": "http://8.8.8.8/" })
+        )
+        .await
+        .is_err()
+    );
+
+    let spawn_mock = |support_session: bool| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let srv = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut conn, _)) => {
+                        let _ = conn.set_read_timeout(Some(Duration::from_millis(500)));
+                        let mut buf = [0u8; 4096];
+                        let n = conn.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let mut parts = req.lines().next().unwrap_or("").split_whitespace();
+                        let method = parts.next().unwrap_or("GET");
+                        let path = parts.next().unwrap_or("/");
+                        let (status, body) = match (method, path) {
+                            ("GET", "/v1/cameras") => {
+                                ("200 OK", r#"[{"id":"cam0","width":1280,"height":720}]"#)
+                            }
+                            ("GET", "/v1/cameras/cam0/calibration") => (
+                                "200 OK",
+                                r#"{"camera_id":"cam0","width":1280,"height":720,"fx":915.0,"fy":916.0,"cx":640.0,"cy":360.0,"distortion":{"k1":-0.17,"k2":0.03,"p1":0.0,"p2":0.0,"k3":0.0},"reprojection_rms_px":0.21}"#,
+                            ),
+                            ("GET", "/v1/cameras/cam0/calibration/session") if support_session => (
+                                "200 OK",
+                                r#"{"state":"collecting","grid_mask":255,"accepted_shots":10,"target_shots":20,"rejected_shots":1,"scale_diversity_ok":true,"tilt_diversity_ok":true,"ready_to_solve":false}"#,
+                            ),
+                            ("POST", "/v1/cameras/cam0/calibration/session") if support_session => {
+                                (
+                                    "200 OK",
+                                    r#"{"state":"collecting","grid_mask":15,"accepted_shots":2,"target_shots":20,"rejected_shots":0,"scale_diversity_ok":false,"tilt_diversity_ok":false,"ready_to_solve":false}"#,
+                                )
+                            }
+                            ("POST", "/v1/cameras/cam0/calibration/session/reset")
+                                if support_session =>
+                            {
+                                (
+                                    "200 OK",
+                                    r#"{"state":"idle","grid_mask":0,"accepted_shots":0,"target_shots":20,"rejected_shots":0,"scale_diversity_ok":false,"tilt_diversity_ok":false,"ready_to_solve":false}"#,
+                                )
+                            }
+                            _ => ("404 Not Found", r#"{"error":"not found"}"#),
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = conn.write_all(resp.as_bytes());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, stop, srv)
+    };
+
+    // 2. Live session status / start / reset via direct target_key (strictly zero min).
+    let (addr, stop, srv) = spawn_mock(true);
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "cam_board", "url": format!("http://{addr}/"), "label": "Board" }),
+    )
+    .await
+    .unwrap();
+    let st = call(
+        &core,
+        "esp.ui_calib_session",
+        json!({ "target_key": "direct:cam_board", "action": "status", "timeout_ms": 1500 }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(st["ok"], true);
+    assert_eq!(st["report"]["session_supported"], true);
+    assert_eq!(st["report"]["cells_covered"], 8);
+    assert_eq!(st["report"]["cells_total"], 48);
+    assert_eq!(st["report"]["solved"]["fx"], 915.0);
+    assert!(
+        st["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("Spatial Coverage Grid (8x6):")
+    );
+    let raw = serde_json::to_string(&st).unwrap();
+    assert!(!raw.contains("\"min") && !raw.contains("_min"));
+
+    let started = call(
+        &core,
+        "esp.ui_calib_session",
+        json!({ "target_key": "direct:cam_board", "camera_id": "cam0", "action": "start" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(started["report"]["cells_covered"], 4);
+
+    let reset = call(
+        &core,
+        "esp.ui_calib_session",
+        json!({ "target_key": "direct:cam_board", "action": "reset" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reset["report"]["state"], "idle");
+    assert_eq!(reset["report"]["grid_mask"], 0);
+
+    stop.store(true, Ordering::Relaxed);
+    srv.join().unwrap();
+
+    // 3. Fallback when firmware lacks /calibration/session (404).
+    let (fb_addr, fb_stop, fb_srv) = spawn_mock(false);
+    let fb = call(
+        &core,
+        "esp.ui_calib_session",
+        json!({ "url": format!("http://{fb_addr}/"), "timeout_ms": 1500 }),
+    )
+    .await
+    .unwrap();
+    fb_stop.store(true, Ordering::Relaxed);
+    fb_srv.join().unwrap();
+    assert_eq!(fb["ok"], true);
+    assert_eq!(fb["report"]["session_supported"], false);
+    assert_eq!(fb["report"]["state"], "unsupported");
+    assert_eq!(fb["report"]["solved"]["fx"], 915.0);
 }
