@@ -43,6 +43,7 @@ pub mod ui_net;
 pub mod ui_power_rails;
 pub mod ui_soak;
 pub mod ui_stage_profiler;
+pub mod ui_work_scheduler;
 pub mod watch;
 
 pub use bench::{
@@ -248,18 +249,19 @@ pub use ui_net::{
     UiGateQuadStabilityDoc, UiGateQuadStabilityTarget, UiGateRttUs, UiGateSkewPct,
     UiGateSkewPctX100, UiGateStageProfilerDoc, UiGateStageProfilerTarget, UiGateTempCx10,
     UiGateThermalPowerDoc, UiGateThermalPowerTarget, UiGateWatchdogDoc, UiGateWatchdogGapMs,
-    UiGateWatchdogTarget, UiGateWatchdogTask, UiGatesExportConfig, UiGatesExportSummary,
-    UiNetDiscoverConfig, UiNetDiscoverReport, WATCHDOG_GATE_FILE, analyze_recorded_sequence,
-    apply_device_control, build_fleet_report, candidates_from_interfaces,
-    discover_ui_net_endpoints, encode_base64, encode_dmca_calibration_blob, expand_local_cidr,
-    export_ui_gates, fetch_device_calibration, fetch_device_metrics, fetch_device_snapshot,
-    format_watch_tick_line, parse_dmca_calibration_blob, parse_proc_net_route,
-    patch_device_camera_settings, patch_device_pipeline, poll_device_watch_tick,
-    probe_health_endpoint, put_device_calibration, record_device_sequence,
-    render_fleet_bench_table, render_fleet_calibration_table, render_fleet_doctor_table,
-    render_fleet_record_table, render_fleet_report_markdown, render_fleet_smoke_table,
-    run_device_ui_smoke, run_ui_doctor, sample_device_bench, slug_for_device_url,
-    summarize_device_bench_samples, write_device_snapshot_bundle, write_recorded_sequence_bundle,
+    UiGateWatchdogTarget, UiGateWatchdogTask, UiGateWorkSchedulerDoc, UiGateWorkSchedulerTarget,
+    UiGatesExportConfig, UiGatesExportSummary, UiNetDiscoverConfig, UiNetDiscoverReport,
+    WATCHDOG_GATE_FILE, WORK_SCHEDULER_GATE_FILE, analyze_recorded_sequence, apply_device_control,
+    build_fleet_report, candidates_from_interfaces, discover_ui_net_endpoints, encode_base64,
+    encode_dmca_calibration_blob, expand_local_cidr, export_ui_gates, fetch_device_calibration,
+    fetch_device_metrics, fetch_device_snapshot, format_watch_tick_line,
+    parse_dmca_calibration_blob, parse_proc_net_route, patch_device_camera_settings,
+    patch_device_pipeline, poll_device_watch_tick, probe_health_endpoint, put_device_calibration,
+    record_device_sequence, render_fleet_bench_table, render_fleet_calibration_table,
+    render_fleet_doctor_table, render_fleet_record_table, render_fleet_report_markdown,
+    render_fleet_smoke_table, run_device_ui_smoke, run_ui_doctor, sample_device_bench,
+    slug_for_device_url, summarize_device_bench_samples, write_device_snapshot_bundle,
+    write_recorded_sequence_bundle,
 };
 pub use ui_power_rails::{
     DEFAULT_POE_CLASS_BUDGET_MW, DEFAULT_UI_POWER_RAILS_TIMEOUT_MS, UI_POWER_RAILS_FORMAT,
@@ -279,6 +281,13 @@ pub use ui_stage_profiler::{
     UiStageProfilerBoardSummary, UiStageProfilerReport, UiStageProfilerSource, UiStageWindowUs,
     UiWorstFrameProfile, UiWorstFrameStageSample, fetch_fleet_ui_stage_profiler,
     fetch_ui_stage_profiler, parse_loop_spike_line, render_ui_stage_profiler_table,
+};
+pub use ui_work_scheduler::{
+    DEFAULT_UI_WORK_SCHEDULER_TIMEOUT_MS, DEFAULT_WORK_SCHEDULER_HEAVY_THRESHOLD_US,
+    ParsedWorkSchedulerLogs, UI_WORK_SCHEDULER_FORMAT, UI_WORK_SCHEDULER_VERSION, UiWorkDistWindow,
+    UiWorkJobEntry, UiWorkSchedulerBoardSummary, UiWorkSchedulerHealth, UiWorkSchedulerReport,
+    UiWorkSchedulerSource, classify_work_scheduler_health, fetch_fleet_ui_work_scheduler,
+    fetch_ui_work_scheduler, parse_work_scheduler_logs, render_ui_work_scheduler_table,
 };
 pub use watch::{
     DEFAULT_BAUD, SerialFault, SerialFaultSummary, WatchConfig, parse_serial_fault_line,

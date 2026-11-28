@@ -4751,6 +4751,9 @@ pub const HEALTH_ROLLUP_GATE_FILE: &str = "health-rollup.json";
 /// Filename written for Gaia `mcu-dma-contention-gate` input inside `--out-dir`.
 pub const DMA_CONTENTION_GATE_FILE: &str = "dma-contention.json";
 
+/// Filename written for Gaia `mcu-work-scheduler-gate` input inside `--out-dir`.
+pub const WORK_SCHEDULER_GATE_FILE: &str = "work-scheduler.json";
+
 /// Physical or logical MCU link transport matching Gaia's `mcu_link_health_gate`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -5441,6 +5444,35 @@ pub struct UiGateDmaContentionDoc {
     pub targets: Vec<UiGateDmaContentionTarget>,
 }
 
+/// One target row for Gaia `gaia.report.mcu-work-scheduler-gate` (`work-scheduler.json`, strictly
+/// omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateWorkSchedulerTarget {
+    pub label: String,
+    pub health: crate::ui_work_scheduler::UiWorkSchedulerHealth,
+    pub job_count: u64,
+    pub frames_planned: u64,
+    pub windows_completed: u64,
+    pub last_grant_mask: u64,
+    pub last_remaining_headroom_us: u64,
+    pub total_grants: u64,
+    pub total_deferrals: u64,
+    pub total_deadline_overrides: u64,
+    pub heavy_collisions_avoided: u64,
+    pub window_deferrals: u64,
+    pub window_deadline_overrides: u64,
+    pub headroom_us: crate::ui_work_scheduler::UiWorkDistWindow,
+    pub defer_age_frames: crate::ui_work_scheduler::UiWorkDistWindow,
+    pub worst_job_ewma_cost_us: u64,
+    pub jobs: Vec<crate::ui_work_scheduler::UiWorkJobEntry>,
+}
+
+/// Deterministic Gaia-ready `work-scheduler.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateWorkSchedulerDoc {
+    pub targets: Vec<UiGateWorkSchedulerTarget>,
+}
+
 /// Configuration for [`export_ui_gates`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiGatesExportConfig {
@@ -5475,6 +5507,7 @@ pub struct UiGatesExportSummary {
     pub core_balance_path: String,
     pub health_rollup_path: String,
     pub dma_contention_path: String,
+    pub work_scheduler_path: String,
     pub exported_files: Vec<String>,
     pub transport: LinkTransportKind,
     pub total: usize,
@@ -5501,6 +5534,7 @@ pub struct UiGatesExportSummary {
     pub core_balance: UiGateCoreBalanceDoc,
     pub health_rollup: UiGateHealthRollupDoc,
     pub dma_contention: UiGateDmaContentionDoc,
+    pub work_scheduler: UiGateWorkSchedulerDoc,
     pub boards: Vec<UiDoctorReport>,
 }
 
@@ -7122,6 +7156,7 @@ pub fn export_ui_gates(
         core_balance: crate::ui_core_balance::UiCoreBalanceBoardSummary,
         health_rollup: crate::ui_health_rollup::UiHealthRollupBoardSummary,
         dma_contention: crate::ui_dma_contention::UiDmaContentionBoardSummary,
+        work_scheduler: crate::ui_work_scheduler::UiWorkSchedulerBoardSummary,
     }
 
     let audited: Result<Vec<AuditedGateBoard>, EspError> = std::thread::scope(|s| {
@@ -7191,6 +7226,11 @@ pub fn export_ui_gates(
                         Some(lbl.as_str()),
                         Duration::from_millis(doctor_opts.timeout_ms),
                     )?;
+                    let work_scheduler = crate::ui_work_scheduler::fetch_ui_work_scheduler(
+                        lbl.as_str(),
+                        &u,
+                        Duration::from_millis(doctor_opts.timeout_ms),
+                    )?;
                     let mut rtts = measure_link_rtt_samples_us(&u, doctor_opts.timeout_ms, 5);
                     let hdr_us = quantize_nonneg_u64(report.smoke.browser_hdr_rtt_ms, 1000.0);
                     if hdr_us > 0 {
@@ -7212,6 +7252,7 @@ pub fn export_ui_gates(
                         core_balance,
                         health_rollup,
                         dma_contention,
+                        work_scheduler,
                     })
                 })
             })
@@ -7249,6 +7290,7 @@ pub fn export_ui_gates(
     let mut core_balance_targets = Vec::with_capacity(audited.len());
     let mut health_rollup_targets = Vec::with_capacity(audited.len());
     let mut dma_contention_targets = Vec::with_capacity(audited.len());
+    let mut work_scheduler_targets = Vec::with_capacity(audited.len());
     let mut boards = Vec::with_capacity(audited.len());
 
     for AuditedGateBoard {
@@ -7267,6 +7309,7 @@ pub fn export_ui_gates(
         core_balance,
         health_rollup,
         dma_contention,
+        work_scheduler,
     } in audited
     {
         let browser_hdr_rtt_us =
@@ -7499,7 +7542,7 @@ pub fn export_ui_gates(
             subsystems: health_rollup.subsystems,
         });
         dma_contention_targets.push(UiGateDmaContentionTarget {
-            label,
+            label: label.clone(),
             health: dma_contention.health,
             bus_budget_kib_per_s: dma_contention.bus_budget_kib_per_s,
             window_samples: dma_contention.window_samples,
@@ -7519,6 +7562,25 @@ pub fn export_ui_gates(
             stall_us: dma_contention.stall_us,
             bus_util_permille: dma_contention.bus_util_permille,
             channels: dma_contention.channels,
+        });
+        work_scheduler_targets.push(UiGateWorkSchedulerTarget {
+            label,
+            health: work_scheduler.health,
+            job_count: work_scheduler.job_count,
+            frames_planned: work_scheduler.frames_planned,
+            windows_completed: work_scheduler.windows_completed,
+            last_grant_mask: work_scheduler.last_grant_mask,
+            last_remaining_headroom_us: work_scheduler.last_remaining_headroom_us,
+            total_grants: work_scheduler.total_grants,
+            total_deferrals: work_scheduler.total_deferrals,
+            total_deadline_overrides: work_scheduler.total_deadline_overrides,
+            heavy_collisions_avoided: work_scheduler.heavy_collisions_avoided,
+            window_deferrals: work_scheduler.window_deferrals,
+            window_deadline_overrides: work_scheduler.window_deadline_overrides,
+            headroom_us: work_scheduler.headroom_us,
+            defer_age_frames: work_scheduler.defer_age_frames,
+            worst_job_ewma_cost_us: work_scheduler.worst_job_ewma_cost_us,
+            jobs: work_scheduler.jobs,
         });
         boards.push(report);
     }
@@ -7589,6 +7651,9 @@ pub fn export_ui_gates(
     let dma_contention = UiGateDmaContentionDoc {
         targets: dma_contention_targets,
     };
+    let work_scheduler = UiGateWorkSchedulerDoc {
+        targets: work_scheduler_targets,
+    };
 
     std::fs::create_dir_all(out_dir)
         .map_err(|err| EspError::Io(format!("creating {}: {err}", out_dir.display())))?;
@@ -7650,6 +7715,8 @@ pub fn export_ui_gates(
         .map_err(|err| EspError::Io(format!("serializing {HEALTH_ROLLUP_GATE_FILE}: {err}")))?;
     let dma_contention_json = serde_json::to_string_pretty(&dma_contention)
         .map_err(|err| EspError::Io(format!("serializing {DMA_CONTENTION_GATE_FILE}: {err}")))?;
+    let work_scheduler_json = serde_json::to_string_pretty(&work_scheduler)
+        .map_err(|err| EspError::Io(format!("serializing {WORK_SCHEDULER_GATE_FILE}: {err}")))?;
 
     let link_path = write_safe(LINK_HEALTH_GATE_FILE, &format!("{link_json}\n"))?;
     let quad_path = write_safe(QUAD_STABILITY_GATE_FILE, &format!("{quad_json}\n"))?;
@@ -7686,6 +7753,10 @@ pub fn export_ui_gates(
         DMA_CONTENTION_GATE_FILE,
         &format!("{dma_contention_json}\n"),
     )?;
+    let work_scheduler_path = write_safe(
+        WORK_SCHEDULER_GATE_FILE,
+        &format!("{work_scheduler_json}\n"),
+    )?;
 
     let total = boards.len();
     let passed = boards.iter().filter(|b| b.passed).count();
@@ -7716,6 +7787,7 @@ pub fn export_ui_gates(
         core_balance_path: core_balance_path.display().to_string(),
         health_rollup_path: health_rollup_path.display().to_string(),
         dma_contention_path: dma_contention_path.display().to_string(),
+        work_scheduler_path: work_scheduler_path.display().to_string(),
         exported_files: vec![
             LINK_HEALTH_GATE_FILE.into(),
             QUAD_STABILITY_GATE_FILE.into(),
@@ -7738,6 +7810,7 @@ pub fn export_ui_gates(
             CORE_BALANCE_GATE_FILE.into(),
             HEALTH_ROLLUP_GATE_FILE.into(),
             DMA_CONTENTION_GATE_FILE.into(),
+            WORK_SCHEDULER_GATE_FILE.into(),
         ],
         transport: cfg.transport,
         total,
@@ -7764,6 +7837,7 @@ pub fn export_ui_gates(
         core_balance,
         health_rollup,
         dma_contention,
+        work_scheduler,
         boards,
     })
 }
@@ -9716,8 +9790,8 @@ mod tests {
         assert!(q0["opp_side_skew_pct"]["max"].is_number());
         assert!(q0["opp_side_skew_pct_x100"]["max_pct_x100"].is_u64());
 
-        // Verify all 21 Gaia gate files (strictly zero min).
-        assert_eq!(summary.exported_files.len(), 21);
+        // Verify all 22 Gaia gate files (strictly zero min).
+        assert_eq!(summary.exported_files.len(), 22);
         let budget_txt = std::fs::read_to_string(out_dir.join(FRAME_BUDGET_GATE_FILE)).unwrap();
         let optics_txt = std::fs::read_to_string(out_dir.join(OPTICS_GATE_FILE)).unwrap();
         let clock_txt = std::fs::read_to_string(out_dir.join(CLOCK_SYNC_GATE_FILE)).unwrap();
@@ -9742,6 +9816,8 @@ mod tests {
             std::fs::read_to_string(out_dir.join(HEALTH_ROLLUP_GATE_FILE)).unwrap();
         let dma_contention_txt =
             std::fs::read_to_string(out_dir.join(DMA_CONTENTION_GATE_FILE)).unwrap();
+        let work_scheduler_txt =
+            std::fs::read_to_string(out_dir.join(WORK_SCHEDULER_GATE_FILE)).unwrap();
         assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
         assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
         assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -9761,6 +9837,7 @@ mod tests {
         assert!(!core_balance_txt.contains("\"min") && !core_balance_txt.contains("_min"));
         assert!(!health_rollup_txt.contains("\"min") && !health_rollup_txt.contains("_min"));
         assert!(!dma_contention_txt.contains("\"min") && !dma_contention_txt.contains("_min"));
+        assert!(!work_scheduler_txt.contains("\"min") && !work_scheduler_txt.contains("_min"));
 
         let budget_doc: Value = serde_json::from_str(&budget_txt).unwrap();
         let b0 = &budget_doc["targets"][0];
@@ -10183,5 +10260,29 @@ mod tests {
             assert!(avg <= max && p50 <= p90 && p90 <= p99 && p99 <= max && max <= lmax);
         }
         assert!(dma0["bus_util_permille"]["lifetime_max"].as_u64().unwrap() <= 1000);
+
+        let ws_doc: Value = serde_json::from_str(&work_scheduler_txt).unwrap();
+        let ws0 = &ws_doc["targets"][0];
+        assert_eq!(ws0["label"], "mcu0");
+        assert!(matches!(
+            ws0["health"].as_str(),
+            Some("balanced" | "deferred")
+        ));
+        let ws_frames = ws0["frames_planned"].as_u64().unwrap();
+        assert!(ws_frames >= 1);
+        assert_eq!(ws0["total_deadline_overrides"], 0);
+        let ws_jobs = ws0["jobs"].as_array().unwrap();
+        assert!(!ws_jobs.is_empty());
+        assert_eq!(ws0["job_count"].as_u64().unwrap(), ws_jobs.len() as u64);
+        let hr = &ws0["headroom_us"];
+        let hr_samples = hr["samples"].as_u64().unwrap();
+        assert!(hr_samples >= 1 && hr_samples <= ws_frames);
+        let avg = hr["avg"].as_u64().unwrap();
+        let p50 = hr["p50"].as_u64().unwrap();
+        let p90 = hr["p90"].as_u64().unwrap();
+        let p99 = hr["p99"].as_u64().unwrap();
+        let max = hr["max"].as_u64().unwrap();
+        let lmax = hr["lifetime_max"].as_u64().unwrap();
+        assert!(avg <= max && p50 <= p90 && p90 <= p99 && p99 <= max && max <= lmax);
     }
 }
