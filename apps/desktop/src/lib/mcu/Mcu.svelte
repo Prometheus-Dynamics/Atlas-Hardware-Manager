@@ -38,7 +38,10 @@
     type EspDirectUiTarget,
     type EspDirectUiTargetRemoveResult,
     type EspDirectUiTargetResult,
+    type EspDiscoveredUiEndpoint,
     type EspTopic,
+    type EspUiNetDiscoverResult,
+    type EspUiProbeAllResult,
     type EspUiProbeResult,
     type EspUiTunnelStartResult,
     type EspUiTunnelStatus,
@@ -145,6 +148,7 @@
   const tunnels = $derived(espState?.tunnels ?? []);
   const uiProbes = $derived(espState?.ui_probes ?? {});
   const uiTargets = $derived(espState?.ui_targets ?? []);
+  const uiNetDiscover = $derived(espState?.ui_net_discover ?? null);
   const selectedProbe = $derived(selectedId ? uiProbes[selectedId] ?? null : null);
 
   type UnifiedUiTab =
@@ -719,6 +723,58 @@
     )) as EspDirectUiTargetRemoveResult | undefined;
     if (res && selectedUiTabKey === `direct:${targetId}`) {
       selectedUiTabKey = "";
+    }
+  }
+
+  async function probeAllIdlePorts() {
+    const args: Record<string, unknown> = { timeout_ms: 300 };
+    const baudVal = Number.parseInt(tunnelBaud.trim(), 10);
+    if (Number.isFinite(baudVal) && baudVal > 0) {
+      args.baud = baudVal;
+    }
+    const res = (await runCall(
+      "esp.ui_tunnel_probe_all",
+      args,
+      "Probed idle USB-serial ports",
+    )) as EspUiProbeAllResult | undefined;
+    if (res) {
+      const busyNote = res.skipped_busy > 0 ? ` (${res.skipped_busy} busy skipped)` : "";
+      feedback = {
+        tone: res.responsive_count > 0 ? "ok" : "warn",
+        text: `HMCU probe: ${res.responsive_count}/${res.probed} idle port(s) responsive${busyNote}`,
+      };
+    }
+  }
+
+  async function scanUsbNcmLan() {
+    const res = (await runCall(
+      "esp.ui_net_discover",
+      { scan_host_interfaces: true, timeout_ms: 250 },
+      "USB-NCM / LAN scan finished",
+    )) as EspUiNetDiscoverResult | undefined;
+    if (res) {
+      feedback = {
+        tone: res.report.endpoints.length > 0 ? "ok" : "warn",
+        text: `Discovered ${count(res.report.endpoints.length, "on-device UI")} (${res.report.candidates_probed} probed across ${res.report.interfaces_scanned} host iface(s))`,
+      };
+    }
+  }
+
+  async function attachDiscoveredEndpoint(ep: EspDiscoveredUiEndpoint) {
+    const labelParts = [ep.service ?? ep.host];
+    if (ep.interface) labelParts.push(ep.interface);
+    const res = (await runCall(
+      "esp.ui_target_add",
+      { url: ep.url, label: labelParts.join(" · ") },
+      `Attached ${ep.url}`,
+    )) as EspDirectUiTargetResult | undefined;
+    if (res?.target) {
+      selectedUiTabKey = `direct:${res.target.id}`;
+      tunnelFrameNonce += 1;
+      feedback = {
+        tone: "ok",
+        text: `Attached discovered Device UI at ${res.target.url}`,
+      };
     }
   }
 
@@ -1419,6 +1475,15 @@
               Probe HMCU
             </button>
             <button
+              class="btn sm"
+              disabled={busy || deviceEntries.length === 0}
+              onclick={probeAllIdlePorts}
+              title="Non-intrusively probe every idle allowlisted USB-serial port (skips watched/active ports)"
+              data-esp-tunnel-probe-all
+            >
+              Probe All Idle Ports
+            </button>
+            <button
               class="btn sm pri"
               disabled={busy || !selectedId}
               onclick={startUiTunnel}
@@ -1490,6 +1555,16 @@
             </button>
           {/if}
 
+          <button
+            class="btn sm"
+            disabled={busy}
+            onclick={scanUsbNcmLan}
+            title="Read-only scan of USB-NCM / local interfaces via GET /v1/health (zero sudo)"
+            data-esp-net-discover-btn
+          >
+            Scan USB-NCM / LAN
+          </button>
+
           {#if activeTunnel}
             <button
               class="btn sm"
@@ -1528,6 +1603,52 @@
             </a>
           {/if}
         </div>
+
+        {#if uiNetDiscover}
+          <div style="display:flex;flex-direction:column;gap:4px" data-esp-net-discover-results>
+            <div style="display:flex;gap:6px;align-items:center;font-size:11px">
+              <span class="kicker">
+                USB-NCM / LAN scan: {count(uiNetDiscover.endpoints.length, "endpoint")} found
+                ({uiNetDiscover.candidates_probed} probed · {uiNetDiscover.interfaces_scanned} iface)
+              </span>
+            </div>
+            {#if uiNetDiscover.endpoints.length > 0}
+              <div class="tbl" style="font-size:11px">
+                {#each uiNetDiscover.endpoints as ep (ep.url)}
+                  <div
+                    class="tr"
+                    style="grid-template-columns:auto minmax(0,1fr) auto auto auto;min-height:28px;align-items:center"
+                    data-esp-discovered-endpoint={ep.url}
+                  >
+                    <div>
+                      <span class="chip {ep.is_mcu_runtime ? 'ok' : 'info'}">
+                        {ep.is_mcu_runtime ? "MCU" : "HOST"}
+                      </span>
+                    </div>
+                    <div class="ell mono">
+                      <b>{ep.service ?? ep.host}</b>
+                      {#if ep.version}<span class="faint"> v{ep.version}</span>{/if}
+                      {#if ep.runtime}<span class="faint"> · {ep.runtime}</span>{/if}
+                      <span class="faint"> · {ep.url}</span>
+                    </div>
+                    <div class="mono faint">{ep.source}</div>
+                    <div class="mono">{ep.rtt_ms.toFixed(1)}ms</div>
+                    <div>
+                      <button
+                        class="btn sm pri"
+                        disabled={busy}
+                        onclick={() => attachDiscoveredEndpoint(ep)}
+                        data-esp-discovered-attach={ep.url}
+                      >
+                        Attach
+                      </button>
+                    </div>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </div>
+        {/if}
 
         {#if unifiedUiTabs.length > 0}
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center" data-esp-tunnel-tabs>

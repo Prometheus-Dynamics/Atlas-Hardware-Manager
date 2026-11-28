@@ -608,6 +608,40 @@ export type EspDirectUiTargetRemoveResult = {
   removed: boolean;
 };
 
+export type EspDiscoveredUiEndpoint = {
+  url: string;
+  host: string;
+  port: number;
+  source: string;
+  interface?: string | null;
+  driver?: string | null;
+  rtt_ms: number;
+  http_status: number;
+  service?: string | null;
+  version?: string | null;
+  runtime?: string | null;
+  is_mcu_runtime: boolean;
+};
+
+export type EspUiNetDiscoverReport = {
+  interfaces_scanned: number;
+  candidates_probed: number;
+  endpoints: EspDiscoveredUiEndpoint[];
+};
+
+export type EspUiNetDiscoverResult = {
+  ok: boolean;
+  report: EspUiNetDiscoverReport;
+};
+
+export type EspUiProbeAllResult = {
+  ok: boolean;
+  probed: number;
+  responsive_count: number;
+  skipped_busy: number;
+  results: EspUiProbeStatus[];
+};
+
 export type EspTopic = {
   devices: Record<string, EspDeviceView>;
   fleet: EspFleetStatus | null;
@@ -618,6 +652,7 @@ export type EspTopic = {
   tunnels?: EspUiTunnelStatus[];
   ui_probes?: Record<string, EspUiProbeStatus>;
   ui_targets?: EspDirectUiTarget[];
+  ui_net_discover?: EspUiNetDiscoverReport | null;
 };
 
 export type EspFleetPlanEntry = {
