@@ -4913,14 +4913,14 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     assert_eq!(optics_doc["targets"][0]["ae_state"], "auto");
     assert_eq!(optics_doc["targets"][0]["anti_flicker_hz"], 60);
 
-    // Also verify all 15 Gaia gate files (Gaia-schema-valid defaults, strictly zero min)
+    // Also verify all 16 Gaia gate files (Gaia-schema-valid defaults, strictly zero min)
     // and full-loop latency telemetry propagation.
     assert_eq!(doc["export"]["boards"][0]["telemetry"]["loop_p50_ms"], 11.3);
     assert_eq!(doc["export"]["boards"][0]["telemetry"]["loop_p99_ms"], 16.9);
     assert_eq!(doc["export"]["boards"][0]["telemetry"]["loop_max_ms"], 18.1);
     assert_eq!(
         doc["export"]["exported_files"].as_array().unwrap().len(),
-        15
+        16
     );
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
     let ota_txt = std::fs::read_to_string(out_dir.join("ota-rollout.json")).unwrap();
@@ -4933,6 +4933,8 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     let fleet_peers_txt = std::fs::read_to_string(out_dir.join("fleet-peers.json")).unwrap();
     let stage_profiler_txt = std::fs::read_to_string(out_dir.join("stage-profiler.json")).unwrap();
     let frame_pacer_txt = std::fs::read_to_string(out_dir.join("frame-pacer.json")).unwrap();
+    let memory_headroom_txt =
+        std::fs::read_to_string(out_dir.join("memory-headroom.json")).unwrap();
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
     assert!(!ota_txt.contains("\"min") && !ota_txt.contains("_min"));
     assert!(!wdt_txt.contains("\"min") && !wdt_txt.contains("_min"));
@@ -4944,6 +4946,7 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     assert!(!fleet_peers_txt.contains("\"min") && !fleet_peers_txt.contains("_min"));
     assert!(!stage_profiler_txt.contains("\"min") && !stage_profiler_txt.contains("_min"));
     assert!(!frame_pacer_txt.contains("\"min") && !frame_pacer_txt.contains("_min"));
+    assert!(!memory_headroom_txt.contains("\"min") && !memory_headroom_txt.contains("_min"));
     let clock_doc: Value = serde_json::from_str(&clock_txt).unwrap();
     assert_eq!(clock_doc["targets"][0]["lock_state"], "locked");
     assert_eq!(clock_doc["targets"][0]["residual_us"]["max_us"], 0);
@@ -5106,6 +5109,22 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
         let lmax = s["lifetime_max_us"].as_u64().unwrap();
         assert!(p50 <= p90 && p90 <= p99 && p99 <= max && max <= lmax);
     }
+
+    let memory_headroom_doc: Value = serde_json::from_str(&memory_headroom_txt).unwrap();
+    let mh0 = &memory_headroom_doc["targets"][0];
+    assert_eq!(mh0["health"], "nominal");
+    assert!(mh0["samples"].as_u64().unwrap() >= 1);
+    assert_eq!(mh0["oom_events"], 0);
+    assert_eq!(mh0["lifetime_oom_events"], 0);
+    assert_eq!(mh0["sram"]["present"], true);
+    let sram_total = mh0["sram"]["total_bytes"].as_u64().unwrap();
+    let sram_used = mh0["sram"]["used_bytes"].as_u64().unwrap();
+    let sram_free = mh0["sram"]["free_bytes"].as_u64().unwrap();
+    assert!(sram_total > 0);
+    assert_eq!(sram_used + sram_free, sram_total);
+    assert_eq!(mh0["psram"]["present"], false);
+    assert_eq!(mh0["psram"]["total_bytes"], 0);
+    assert!(!mh0["stack"]["cores"].as_array().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -6238,4 +6257,152 @@ async fn esp_ui_frame_pacer_inspects_measured_derived_and_slipping_and_rejects_p
             .unwrap()
             >= 1
     );
+}
+
+#[tokio::test]
+async fn esp_ui_memory_headroom_inspects_measured_derived_zero_psram_and_oom_and_rejects_public() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let env = Env::new(None);
+
+    // 1. Public IP rejected fail-closed.
+    let mut err_out = Vec::new();
+    let rc_err = execute(
+        &[
+            "esp".into(),
+            "ui-memory-headroom".into(),
+            "--url".into(),
+            "http://8.8.8.8/".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut err_out,
+    )
+    .await;
+    assert_ne!(rc_err, 0);
+
+    let spawn_mock = |mode: &'static str| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let srv = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut conn, _)) => {
+                        let _ = conn.set_read_timeout(Some(Duration::from_millis(500)));
+                        let mut buf = [0u8; 4096];
+                        let n = conn.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let path = req
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .split_whitespace()
+                            .nth(1)
+                            .unwrap_or("/");
+                        let (status, body) = match (mode, path) {
+                            ("measured_psram", "/v1/memory") => (
+                                "200 OK",
+                                r#"{"health":"nominal","samples":120,"oom_events":0,"lifetime_oom_events":0,"sram":{"present":true,"total_bytes":524288,"used_bytes":262144,"free_bytes":262144,"largest_free_bytes":229376,"util_permille":500,"window_max_util_permille":540,"frag_permille":125,"window_max_frag_permille":150,"used_kb":{"avg":240,"p50":238,"p90":256,"p99":264,"max":272,"lifetime_max":280}},"psram":{"present":true,"total_bytes":8388608,"used_bytes":2097152,"free_bytes":6291456,"largest_free_bytes":5767168,"util_permille":250,"window_max_util_permille":270,"frag_permille":83,"window_max_frag_permille":100,"used_kb":{"avg":1980,"p50":1960,"p90":2048,"p99":2100,"max":2160,"lifetime_max":2240}},"stack":{"util_permille":375,"window_max_util_permille":400,"cores":[{"core":0,"total_bytes":32768,"used_bytes":12288,"util_permille":375,"lifetime_peak_bytes":13312}],"peak_bytes":{"avg":11264,"p50":11000,"p90":12000,"p99":12288,"max":12800,"lifetime_max":13312}}}"#,
+                            ),
+                            ("derived_zero_psram", "/v1/metrics") => (
+                                "200 OK",
+                                r#"{"memory_total_bytes":327680,"memory_available_bytes":196608,"vision":{"frames_total":80}}"#,
+                            ),
+                            ("derived_zero_psram", "/v1/device") => {
+                                ("200 OK", r#"{"psram_present":false,"cpu_cores":1}"#)
+                            }
+                            ("exhausted_oom", "/v1/memory") => (
+                                "200 OK",
+                                r#"{"health":"exhausted","samples":64,"oom_events":2,"lifetime_oom_events":3,"sram":{"present":true,"total_bytes":524288,"used_bytes":516096,"free_bytes":8192,"largest_free_bytes":2048,"util_permille":984,"window_max_util_permille":990,"frag_permille":750,"window_max_frag_permille":780,"used_kb":{"avg":490,"p50":492,"p90":500,"p99":504,"max":508,"lifetime_max":510}},"psram":{"present":false,"total_bytes":0,"used_bytes":0,"free_bytes":0,"largest_free_bytes":0,"util_permille":0,"window_max_util_permille":0,"frag_permille":0,"window_max_frag_permille":0,"used_kb":{"avg":0,"p50":0,"p90":0,"p99":0,"max":0,"lifetime_max":0}},"stack":{"util_permille":875,"window_max_util_permille":900,"cores":[{"core":0,"total_bytes":32768,"used_bytes":28672,"util_permille":875,"lifetime_peak_bytes":29696}],"peak_bytes":{"avg":26000,"p50":26500,"p90":28000,"p99":28672,"max":29000,"lifetime_max":29696}}}"#,
+                            ),
+                            _ => ("404 Not Found", r#"{"error":"not found"}"#),
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = conn.write_all(resp.as_bytes());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, stop, srv)
+    };
+
+    // 2. Clean measured PSRAM + derived 0-PSRAM fleet -> exit 0, strictly zero min.
+    let (ok_addr, ok_stop, ok_srv) = spawn_mock("measured_psram");
+    let (zp_addr, zp_stop, zp_srv) = spawn_mock("derived_zero_psram");
+    let mut ok_out = Vec::new();
+    let rc_ok = execute(
+        &[
+            "esp".into(),
+            "ui-memory-headroom".into(),
+            "--url".into(),
+            format!("http://{ok_addr}/"),
+            "--url".into(),
+            format!("http://{zp_addr}/"),
+            "--markdown".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut ok_out,
+    )
+    .await;
+    ok_stop.store(true, Ordering::Relaxed);
+    zp_stop.store(true, Ordering::Relaxed);
+    ok_srv.join().unwrap();
+    zp_srv.join().unwrap();
+
+    assert_eq!(rc_ok, 0, "{}", String::from_utf8_lossy(&ok_out));
+    let ok_raw = String::from_utf8(ok_out).unwrap();
+    assert!(!ok_raw.contains("\"min") && !ok_raw.contains("_min"));
+    let ok_doc: Value = serde_json::from_str(&ok_raw).unwrap();
+    assert_eq!(ok_doc["ok"], true);
+    assert_eq!(ok_doc["action"], "ui-memory-headroom");
+    assert_eq!(ok_doc["verdict"], "PASS");
+    assert_eq!(ok_doc["report"]["measured_boards"], 1);
+    assert_eq!(ok_doc["report"]["derived_boards"], 1);
+    assert_eq!(ok_doc["report"]["psram_present_boards"], 1);
+    assert_eq!(ok_doc["report"]["zero_psram_boards"], 1);
+    assert_eq!(ok_doc["report"]["worst_health"], "nominal");
+    assert!(ok_doc["markdown"].as_str().unwrap().contains("0-PSRAM"));
+    assert!(ok_doc["markdown"].as_str().unwrap().contains("measured"));
+    assert!(ok_doc["markdown"].as_str().unwrap().contains("derived"));
+
+    // 3. Exhausted OOM board -> exit 1 (`FAIL`).
+    let (ex_addr, ex_stop, ex_srv) = spawn_mock("exhausted_oom");
+    let mut ex_out = Vec::new();
+    let rc_ex = execute(
+        &[
+            "esp".into(),
+            "ui-memory-headroom".into(),
+            "--url".into(),
+            format!("http://{ex_addr}/"),
+            "--json".into(),
+        ],
+        &env,
+        &mut ex_out,
+    )
+    .await;
+    ex_stop.store(true, Ordering::Relaxed);
+    ex_srv.join().unwrap();
+    assert_eq!(rc_ex, 1, "{}", String::from_utf8_lossy(&ex_out));
+    let ex_raw = String::from_utf8(ex_out).unwrap();
+    assert!(!ex_raw.contains("\"min") && !ex_raw.contains("_min"));
+    let ex_doc: Value = serde_json::from_str(&ex_raw).unwrap();
+    assert_eq!(ex_doc["ok"], false);
+    assert_eq!(ex_doc["verdict"], "FAIL");
+    assert_eq!(ex_doc["report"]["worst_health"], "exhausted");
+    assert_eq!(ex_doc["report"]["total_oom_events"], 2);
 }
