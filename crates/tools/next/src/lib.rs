@@ -126,6 +126,7 @@ pub const USAGE: &str = "usage: atlas-next slots <address> <command> [options]
   esp ui-probe ([--port <tty> | --serial <mac>] [--baud <n>] [--allow-usb <vid:pid:serial>]... | --unix <socket>)
                [--timeout-ms <ms>] [--json]
   esp ui-discover [--ip <addr>]... [--cidr <net/prefix>]... [--no-host-scan] [--timeout-ms <ms>] [--json]
+  esp ui-metrics --url <http://local-ip[:port]/> [--timeout-ms <ms>] [--json]
   esp recover (--manifest <flash-manifest.json> [--image <name>] [--require-sha256sums] | --bin <file> --chip <chip> [--offset <hex>])
               [--port <tty> | --serial <mac>] [--baud <n>] [--before <mode>] [--after <mode>]
               [--allow-usb <vid:pid:serial>]... [--dry-run] [--json]

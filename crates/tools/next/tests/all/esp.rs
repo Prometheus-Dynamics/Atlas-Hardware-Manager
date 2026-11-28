@@ -2694,3 +2694,85 @@ async fn esp_ui_discover_probes_local_health_and_refuses_public_targets() {
     assert_eq!(doc["report"]["endpoints"][0]["runtime"], "no_std-mcu");
     assert_eq!(doc["report"]["endpoints"][0]["is_mcu_runtime"], true);
 }
+
+#[tokio::test]
+async fn esp_ui_metrics_fetches_loopback_metrics_omits_min_and_refuses_public() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let env = Env::new(None);
+
+    // 1. Refuse public IP fail-closed.
+    let mut bad_out = Vec::new();
+    assert_eq!(
+        execute(
+            &[
+                "esp".into(),
+                "ui-metrics".into(),
+                "--url".into(),
+                "http://8.8.8.8/".into(),
+                "--json".into(),
+            ],
+            &env,
+            &mut bad_out,
+        )
+        .await,
+        1
+    );
+
+    // 2. Fetch live loopback /v1/metrics + /v1/outputs + /v1/health.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        for _ in 0..3 {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut req = [0u8; 512];
+            let n = conn.read(&mut req).unwrap_or(0);
+            let head = String::from_utf8_lossy(&req[..n]);
+            let body = if head.starts_with("GET /v1/metrics ") {
+                r#"{"cpu":0.38,"temperature_c":57.5,"vision":{"fps":36.0,"det_min_us":50,"det_avg_us":6200,"det_p50_us":6000,"det_p90_us":7000,"det_p99_us":8200,"det_max_us":9100}}"#
+            } else if head.starts_with("GET /v1/outputs ") {
+                r#"[{"pipeline":"p0","port":"detections","value":{"detections":[{"id":3},{"id":5}]}}]"#
+            } else {
+                r#"{"service":"helios-api","status":"ok","runtime":"no_std"}"#
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = conn.write_all(resp.as_bytes());
+        }
+    });
+
+    let mut ok_out = Vec::new();
+    let rc = execute(
+        &[
+            "esp".into(),
+            "ui-metrics".into(),
+            "--url".into(),
+            format!("http://{addr}/"),
+            "--timeout-ms".into(),
+            "400".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut ok_out,
+    )
+    .await;
+    server.join().unwrap();
+    assert_eq!(rc, 0, "{}", String::from_utf8_lossy(&ok_out));
+    let raw = String::from_utf8(ok_out).unwrap();
+    assert!(
+        !raw.contains("\"min") && !raw.contains("det_min_us"),
+        "{raw}"
+    );
+    let doc: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(doc["ok"], true);
+    assert_eq!(doc["metrics"]["fps"], 36.0);
+    assert_eq!(doc["metrics"]["det_avg_us"], 6200);
+    assert_eq!(doc["metrics"]["tags_detected"], 2);
+    assert_eq!(doc["metrics"]["temp_c"], 57.5);
+    assert_eq!(doc["metrics"]["runtime"], "no_std");
+    assert_eq!(doc["metrics"]["is_mcu_runtime"], true);
+}

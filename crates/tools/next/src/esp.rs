@@ -19,12 +19,12 @@ use atlas_espressif::{
     archive_proof_bundle, build_bench_table, build_proof_bundle, capture_serial,
     check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
     discover_ui_net_endpoints, evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof,
-    extract_proof_archive, flash_bin, fleet_capture, init_bindings_template, list_proof_bundles,
-    load_bindings_file, load_manifest, parse_flash_offset_hex, plan_fleet_flash, probe_board,
-    probe_tunnel, recover_board, render_bench_table, render_proof_archive_summary_md,
-    render_proof_diff, select_port, start_tunnel, validate_unix_socket_path, verify_image_entry,
-    verify_manifest, verify_proof_archive, verify_proof_bundle, watch_port,
-    write_proof_bundle_report,
+    extract_proof_archive, fetch_device_metrics, flash_bin, fleet_capture, init_bindings_template,
+    list_proof_bundles, load_bindings_file, load_manifest, parse_flash_offset_hex,
+    plan_fleet_flash, probe_board, probe_tunnel, recover_board, render_bench_table,
+    render_proof_archive_summary_md, render_proof_diff, select_port, start_tunnel,
+    validate_unix_socket_path, verify_image_entry, verify_manifest, verify_proof_archive,
+    verify_proof_bundle, watch_port, write_proof_bundle_report,
 };
 use serde_json::json;
 
@@ -59,6 +59,7 @@ pub enum EspVerb {
     UiProxy,
     UiProbe,
     UiDiscover,
+    UiMetrics,
     Recover,
 }
 
@@ -108,6 +109,7 @@ pub struct EspArgs {
     pub ips: Vec<String>,
     pub cidrs: Vec<String>,
     pub no_host_scan: bool,
+    pub url: Option<String>,
     pub fail_on_pattern: Vec<String>,
     pub include_report: bool,
     pub include_gaia: bool,
@@ -195,6 +197,7 @@ async fn run_inner<W: Write>(
         EspVerb::UiProxy => run_ui_proxy(args, ports, &filter, env, out).await,
         EspVerb::UiProbe => run_ui_probe(args, ports, &filter, out),
         EspVerb::UiDiscover => run_ui_discover(args, out),
+        EspVerb::UiMetrics => run_ui_metrics(args, out),
     }
 }
 
@@ -1953,6 +1956,59 @@ fn run_ui_discover<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspErro
             ep.url, svc, ver, rt, ep.rtt_ms, ep.source
         );
     }
+    let _ = out.flush();
+    Ok(0)
+}
+
+fn run_ui_metrics<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
+    let url = args.url.as_deref().ok_or_else(|| {
+        EspError::InvalidArg("esp ui-metrics requires --url <http://local-ip[:port]/>".into())
+    })?;
+    let timeout = match args.timeout_ms {
+        Some(ms) => Duration::from_millis(ms.clamp(50, 5_000)),
+        None => DEFAULT_HTTP_DISCOVER_TIMEOUT,
+    };
+    let snap = fetch_device_metrics(url, timeout)?;
+    if args.json {
+        let doc = json!({
+            "ok": snap.ok,
+            "action": "ui-metrics",
+            "metrics": snap,
+        });
+        let _ = writeln!(out, "{doc}");
+        let _ = out.flush();
+        return Ok(if snap.ok { 0 } else { 1 });
+    }
+    if !snap.ok {
+        let _ = writeln!(
+            out,
+            "ui-metrics: FAIL -- {} ({})",
+            snap.url,
+            snap.error.as_deref().unwrap_or("unreachable")
+        );
+        let _ = out.flush();
+        return Ok(1);
+    }
+    let fmt_us =
+        |v: Option<u64>| v.map_or_else(|| "-".into(), |u| format!("{:.2}ms", u as f64 / 1000.0));
+    let _ = writeln!(
+        out,
+        "ui-metrics: {} ({})  FPS={}  AVG={}  P50={}  P90={}  P99={}  MAX={}  tags={}  CPU={}  temp={}",
+        snap.url,
+        snap.runtime.as_deref().unwrap_or("-"),
+        snap.fps.map_or_else(|| "-".into(), |v| format!("{v:.1}")),
+        fmt_us(snap.det_avg_us),
+        fmt_us(snap.det_p50_us),
+        fmt_us(snap.det_p90_us),
+        fmt_us(snap.det_p99_us),
+        fmt_us(snap.det_max_us),
+        snap.tags_detected
+            .map_or_else(|| "-".into(), |v| v.to_string()),
+        snap.cpu_percent
+            .map_or_else(|| "-".into(), |v| format!("{v:.1}%")),
+        snap.temp_c
+            .map_or_else(|| "-".into(), |v| format!("{v:.1}C")),
+    );
     let _ = out.flush();
     Ok(0)
 }

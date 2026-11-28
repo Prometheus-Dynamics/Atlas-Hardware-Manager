@@ -517,10 +517,11 @@ fn parse_esp(args: &[String]) -> Parsed {
         Some("ui-proxy") => EspVerb::UiProxy,
         Some("ui-probe") => EspVerb::UiProbe,
         Some("ui-discover") => EspVerb::UiDiscover,
+        Some("ui-metrics") => EspVerb::UiMetrics,
         Some("recover") => EspVerb::Recover,
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe, ui-discover or recover"
+                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe, ui-discover, ui-metrics or recover"
             ));
         }
     };
@@ -569,6 +570,7 @@ fn parse_esp(args: &[String]) -> Parsed {
         ips: Vec::new(),
         cidrs: Vec::new(),
         no_host_scan: false,
+        url: None,
         fail_on_pattern: Vec::new(),
         include_report: false,
         include_gaia: false,
@@ -1214,14 +1216,26 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--timeout-ms" => {
-                if !matches!(verb, EspVerb::UiProbe | EspVerb::UiDiscover) {
+                if !matches!(
+                    verb,
+                    EspVerb::UiProbe | EspVerb::UiDiscover | EspVerb::UiMetrics
+                ) {
                     return Parsed::Usage(
-                        "--timeout-ms is only for esp ui-probe and esp ui-discover".into(),
+                        "--timeout-ms is only for esp ui-probe, ui-discover and ui-metrics".into(),
                     );
                 }
                 match rest.next().and_then(|v| v.parse::<u64>().ok()) {
                     Some(ms) if ms > 0 => parsed.timeout_ms = Some(ms),
                     _ => return Parsed::Usage("--timeout-ms needs a positive integer (ms)".into()),
+                }
+            }
+            "--url" => {
+                if verb != EspVerb::UiMetrics {
+                    return Parsed::Usage("--url is only for esp ui-metrics".into());
+                }
+                match rest.next() {
+                    Some(v) if !v.trim().is_empty() => parsed.url = Some(v.clone()),
+                    _ => return Parsed::Usage("--url needs http://<local-ip>[:port]/".into()),
                 }
             }
             "--ip" => {
