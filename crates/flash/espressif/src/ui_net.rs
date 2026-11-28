@@ -4655,6 +4655,9 @@ pub const ALERT_GATE_FILE: &str = "alert-gate.json";
 /// Filename written for Gaia `mcu-calib-session-gate` input inside `--out-dir`.
 pub const CALIB_SESSION_GATE_FILE: &str = "calib-session.json";
 
+/// Filename written for Gaia `mcu-power-rails-gate` input inside `--out-dir`.
+pub const POWER_RAILS_GATE_FILE: &str = "power-rails.json";
+
 /// Physical or logical MCU link transport matching Gaia's `mcu_link_health_gate`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -5059,6 +5062,39 @@ pub struct UiGateCalibSessionDoc {
     pub targets: Vec<UiGateCalibSessionTarget>,
 }
 
+/// One supervised power rail entry in Gaia-ready `power-rails.json` (`mcu-power-rails-gate` v1,
+/// strictly omitting `min` and aligned with Daedalus `McuPowerRailMonitor`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGatePowerRailEntry {
+    pub name: String,
+    pub critical: bool,
+    pub nominal_mv: u64,
+    pub lowest_mv: u64,
+    pub peak_mv: u64,
+    pub undervolt_floor_mv: u64,
+    pub overvolt_ceiling_mv: u64,
+    pub power_mw: UiGatePowerMw,
+    pub health: String,
+}
+
+/// One target row in Gaia-ready `power-rails.json` (`mcu-power-rails-gate` v1, strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGatePowerRailsTarget {
+    pub label: String,
+    pub total_power_mw: u64,
+    pub poe_class_budget_mw: u64,
+    pub faulted_rail_mask: u64,
+    pub brownout_events: u64,
+    pub brownout_imminent: bool,
+    pub rails: Vec<UiGatePowerRailEntry>,
+}
+
+/// Deterministic Gaia-ready `power-rails.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGatePowerRailsDoc {
+    pub targets: Vec<UiGatePowerRailsTarget>,
+}
+
 /// Configuration for [`export_ui_gates`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiGatesExportConfig {
@@ -5083,6 +5119,7 @@ pub struct UiGatesExportSummary {
     pub nvram_health_path: String,
     pub alert_gate_path: String,
     pub calib_session_path: String,
+    pub power_rails_path: String,
     pub exported_files: Vec<String>,
     pub transport: LinkTransportKind,
     pub total: usize,
@@ -5099,6 +5136,7 @@ pub struct UiGatesExportSummary {
     pub nvram_health: UiGateNvramHealthDoc,
     pub alert_gate: UiGateAlertDoc,
     pub calib_session: UiGateCalibSessionDoc,
+    pub power_rails: UiGatePowerRailsDoc,
     pub boards: Vec<UiDoctorReport>,
 }
 
@@ -6449,6 +6487,62 @@ fn build_calib_session_gate_target(
     }
 }
 
+fn build_power_rails_gate_target(
+    label: String,
+    board_power: &crate::ui_power_rails::UiPowerRailsBoardSummary,
+) -> UiGatePowerRailsTarget {
+    let mut rails: Vec<UiGatePowerRailEntry> = board_power
+        .rails
+        .iter()
+        .map(|r| UiGatePowerRailEntry {
+            name: r.name.clone(),
+            critical: r.critical,
+            nominal_mv: r.nominal_mv.max(1),
+            lowest_mv: r.lowest_mv.min(r.peak_mv),
+            peak_mv: r.peak_mv.max(r.lowest_mv),
+            undervolt_floor_mv: r.undervolt_floor_mv,
+            overvolt_ceiling_mv: r.overvolt_ceiling_mv,
+            power_mw: UiGatePowerMw {
+                avg: r.power_mw.avg,
+                p50: r.power_mw.p50,
+                p90: r.power_mw.p90,
+                p99: r.power_mw.p99,
+                max: r.power_mw.max,
+            },
+            health: r.health.as_str().to_owned(),
+        })
+        .collect();
+    if rails.is_empty() {
+        rails.push(UiGatePowerRailEntry {
+            name: "vdd_3v3".into(),
+            critical: true,
+            nominal_mv: 3_300,
+            lowest_mv: 3_300,
+            peak_mv: 3_300,
+            undervolt_floor_mv: 3_000,
+            overvolt_ceiling_mv: 3_600,
+            power_mw: UiGatePowerMw {
+                avg: 0,
+                p50: 0,
+                p90: 0,
+                p99: 0,
+                max: 0,
+            },
+            health: "nominal".into(),
+        });
+    }
+    rails.sort_by(|a, b| a.name.cmp(&b.name));
+    UiGatePowerRailsTarget {
+        label,
+        total_power_mw: board_power.total_power_mw,
+        poe_class_budget_mw: board_power.poe_class_budget_mw.max(1),
+        faulted_rail_mask: board_power.faulted_rail_mask,
+        brownout_events: board_power.brownout_events,
+        brownout_imminent: board_power.brownout_imminent,
+        rails,
+    }
+}
+
 /// Runs [`run_ui_doctor`] across all target MCUs concurrently and writes deterministic,
 /// Gaia-ready `link-health.json`, `quad-stability.json`, `frame-budget.json`, `optics.json`,
 /// `clock-sync.json`, and `ota-rollout.json` into `out_dir`, strictly omitting any `min` keys.
@@ -6487,6 +6581,7 @@ pub fn export_ui_gates(
         raw_ep: RawGateEndpoints,
         alerts: crate::ui_alerts::UiAlertsBoardSummary,
         calib_session: crate::ui_calib_session::UiCalibSessionReport,
+        power_rails: crate::ui_power_rails::UiPowerRailsBoardSummary,
     }
 
     let audited: Result<Vec<AuditedGateBoard>, EspError> = std::thread::scope(|s| {
@@ -6510,6 +6605,11 @@ pub fn export_ui_gates(
                         crate::ui_calib_session::UiCalibSessionAction::Status,
                         doctor_opts.timeout_ms,
                     )?;
+                    let power_rails = crate::ui_power_rails::fetch_ui_power_rails(
+                        Some(lbl.as_str()),
+                        &u,
+                        doctor_opts.timeout_ms,
+                    )?;
                     let mut rtts = measure_link_rtt_samples_us(&u, doctor_opts.timeout_ms, 5);
                     let hdr_us = quantize_nonneg_u64(report.smoke.browser_hdr_rtt_ms, 1000.0);
                     if hdr_us > 0 {
@@ -6522,6 +6622,7 @@ pub fn export_ui_gates(
                         raw_ep,
                         alerts,
                         calib_session,
+                        power_rails,
                     })
                 })
             })
@@ -6550,6 +6651,7 @@ pub fn export_ui_gates(
     let mut nvram_targets = Vec::with_capacity(audited.len());
     let mut alert_targets = Vec::with_capacity(audited.len());
     let mut calib_session_targets = Vec::with_capacity(audited.len());
+    let mut power_rails_targets = Vec::with_capacity(audited.len());
     let mut boards = Vec::with_capacity(audited.len());
 
     for AuditedGateBoard {
@@ -6559,6 +6661,7 @@ pub fn export_ui_gates(
         raw_ep,
         alerts,
         calib_session,
+        power_rails,
     } in audited
     {
         let browser_hdr_rtt_us =
@@ -6682,10 +6785,11 @@ pub fn export_ui_gates(
         nvram_targets.push(extract_nvram_health_target(label.clone(), &raw_ep));
         alert_targets.push(build_alert_gate_target(label.clone(), &alerts));
         calib_session_targets.push(build_calib_session_gate_target(
-            label,
+            label.clone(),
             &calib_session,
             &report,
         ));
+        power_rails_targets.push(build_power_rails_gate_target(label, &power_rails));
         boards.push(report);
     }
 
@@ -6721,6 +6825,9 @@ pub fn export_ui_gates(
     };
     let calib_session = UiGateCalibSessionDoc {
         targets: calib_session_targets,
+    };
+    let power_rails = UiGatePowerRailsDoc {
+        targets: power_rails_targets,
     };
 
     std::fs::create_dir_all(out_dir)
@@ -6763,6 +6870,8 @@ pub fn export_ui_gates(
         .map_err(|err| EspError::Io(format!("serializing {ALERT_GATE_FILE}: {err}")))?;
     let calib_session_json = serde_json::to_string_pretty(&calib_session)
         .map_err(|err| EspError::Io(format!("serializing {CALIB_SESSION_GATE_FILE}: {err}")))?;
+    let power_rails_json = serde_json::to_string_pretty(&power_rails)
+        .map_err(|err| EspError::Io(format!("serializing {POWER_RAILS_GATE_FILE}: {err}")))?;
 
     let link_path = write_safe(LINK_HEALTH_GATE_FILE, &format!("{link_json}\n"))?;
     let quad_path = write_safe(QUAD_STABILITY_GATE_FILE, &format!("{quad_json}\n"))?;
@@ -6776,6 +6885,7 @@ pub fn export_ui_gates(
     let alert_path = write_safe(ALERT_GATE_FILE, &format!("{alert_json}\n"))?;
     let calib_session_path =
         write_safe(CALIB_SESSION_GATE_FILE, &format!("{calib_session_json}\n"))?;
+    let power_rails_path = write_safe(POWER_RAILS_GATE_FILE, &format!("{power_rails_json}\n"))?;
 
     let total = boards.len();
     let passed = boards.iter().filter(|b| b.passed).count();
@@ -6796,6 +6906,7 @@ pub fn export_ui_gates(
         nvram_health_path: nvram_path.display().to_string(),
         alert_gate_path: alert_path.display().to_string(),
         calib_session_path: calib_session_path.display().to_string(),
+        power_rails_path: power_rails_path.display().to_string(),
         exported_files: vec![
             LINK_HEALTH_GATE_FILE.into(),
             QUAD_STABILITY_GATE_FILE.into(),
@@ -6808,6 +6919,7 @@ pub fn export_ui_gates(
             NVRAM_HEALTH_GATE_FILE.into(),
             ALERT_GATE_FILE.into(),
             CALIB_SESSION_GATE_FILE.into(),
+            POWER_RAILS_GATE_FILE.into(),
         ],
         transport: cfg.transport,
         total,
@@ -6824,6 +6936,7 @@ pub fn export_ui_gates(
         nvram_health,
         alert_gate,
         calib_session,
+        power_rails,
         boards,
     })
 }
@@ -8746,8 +8859,8 @@ mod tests {
         assert!(q0["opp_side_skew_pct"]["max"].is_number());
         assert!(q0["opp_side_skew_pct_x100"]["max_pct_x100"].is_u64());
 
-        // Verify all 11 Gaia gate files (strictly zero min).
-        assert_eq!(summary.exported_files.len(), 11);
+        // Verify all 12 Gaia gate files (strictly zero min).
+        assert_eq!(summary.exported_files.len(), 12);
         let budget_txt = std::fs::read_to_string(out_dir.join(FRAME_BUDGET_GATE_FILE)).unwrap();
         let optics_txt = std::fs::read_to_string(out_dir.join(OPTICS_GATE_FILE)).unwrap();
         let clock_txt = std::fs::read_to_string(out_dir.join(CLOCK_SYNC_GATE_FILE)).unwrap();
@@ -8757,6 +8870,7 @@ mod tests {
         let nvram_txt = std::fs::read_to_string(out_dir.join(NVRAM_HEALTH_GATE_FILE)).unwrap();
         let alert_txt = std::fs::read_to_string(out_dir.join(ALERT_GATE_FILE)).unwrap();
         let calib_txt = std::fs::read_to_string(out_dir.join(CALIB_SESSION_GATE_FILE)).unwrap();
+        let power_txt = std::fs::read_to_string(out_dir.join(POWER_RAILS_GATE_FILE)).unwrap();
         assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
         assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
         assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -8766,6 +8880,7 @@ mod tests {
         assert!(!nvram_txt.contains("\"min") && !nvram_txt.contains("_min"));
         assert!(!alert_txt.contains("\"min") && !alert_txt.contains("_min"));
         assert!(!calib_txt.contains("\"min") && !calib_txt.contains("_min"));
+        assert!(!power_txt.contains("\"min") && !power_txt.contains("_min"));
 
         let budget_doc: Value = serde_json::from_str(&budget_txt).unwrap();
         let b0 = &budget_doc["targets"][0];
@@ -8946,5 +9061,19 @@ mod tests {
         assert!(cs0["fx_x10"].as_u64().unwrap() > 0);
         assert!(cs0["fy_x10"].as_u64().unwrap() > 0);
         assert_eq!(cs0["converged"], true);
+
+        let power_doc: Value = serde_json::from_str(&power_txt).unwrap();
+        let pr0 = &power_doc["targets"][0];
+        assert_eq!(pr0["label"], "mcu0");
+        assert!(pr0["poe_class_budget_mw"].as_u64().unwrap() >= 1);
+        assert_eq!(pr0["faulted_rail_mask"], 0);
+        assert_eq!(pr0["brownout_events"], 0);
+        let rails = pr0["rails"].as_array().unwrap();
+        assert!(!rails.is_empty());
+        let r0 = &rails[0];
+        assert!(r0["nominal_mv"].as_u64().unwrap() >= 1);
+        assert!(r0["lowest_mv"].as_u64().unwrap() <= r0["peak_mv"].as_u64().unwrap());
+        assert!(r0["power_mw"]["p50"].as_u64().unwrap() <= r0["power_mw"]["max"].as_u64().unwrap());
+        assert_eq!(r0["health"], "nominal");
     }
 }

@@ -33,6 +33,7 @@ pub mod ui_alerts;
 pub mod ui_calib_session;
 pub mod ui_diff;
 pub mod ui_net;
+pub mod ui_power_rails;
 pub mod ui_soak;
 pub mod watch;
 
@@ -165,21 +166,22 @@ pub use ui_net::{
     MAX_BENCH_INTERVAL_MS, MAX_BENCH_SAMPLES, MAX_CALIBRATION_DIM, MAX_DISCOVER_CANDIDATES,
     MAX_RECORD_FRAMES, MAX_RECORD_INTERVAL_MS, MAX_SMOKE_INDEX_BYTES, MAX_SNAPSHOT_JPEG_BYTES,
     MIN_CALIBRATION_DIM, NVRAM_HEALTH_GATE_FILE, NetInterfaceSource, OPTICS_GATE_FILE,
-    OTA_ROLLOUT_GATE_FILE, OppSideSkewStats, PipelinePatch, QUAD_STABILITY_GATE_FILE,
-    RecordCaptureConfig, RecordedSequenceBundle, RecordedSequenceSummary, SystemNetInterfaceSource,
-    THERMAL_POWER_GATE_FILE, UI_GATES_EXPORT_FORMAT, UI_GATES_EXPORT_VERSION, UiDoctorCheck,
-    UiDoctorOptions, UiDoctorReport, UiDoctorTelemetry, UiGateAlertDoc, UiGateAlertEntry,
-    UiGateAlertTarget, UiGateCalibSessionDoc, UiGateCalibSessionTarget, UiGateClockSyncDoc,
-    UiGateClockSyncTarget, UiGateFrameBudgetDoc, UiGateFrameBudgetTarget, UiGateJitterMpx,
-    UiGateJitterPx, UiGateLinkHealthDoc, UiGateLinkHealthTarget, UiGateNvramHealthDoc,
-    UiGateNvramHealthTarget, UiGateOpticsAe, UiGateOpticsAwb, UiGateOpticsDoc, UiGateOpticsFocus,
-    UiGateOpticsSharpness, UiGateOpticsTarget, UiGateOtaRolloutDoc, UiGateOtaRolloutTarget,
-    UiGatePowerMw, UiGateQuadStabilityDoc, UiGateQuadStabilityTarget, UiGateRttUs, UiGateSkewPct,
-    UiGateSkewPctX100, UiGateTempCx10, UiGateThermalPowerDoc, UiGateThermalPowerTarget,
-    UiGateWatchdogDoc, UiGateWatchdogGapMs, UiGateWatchdogTarget, UiGateWatchdogTask,
-    UiGatesExportConfig, UiGatesExportSummary, UiNetDiscoverConfig, UiNetDiscoverReport,
-    WATCHDOG_GATE_FILE, analyze_recorded_sequence, apply_device_control, build_fleet_report,
-    candidates_from_interfaces, discover_ui_net_endpoints, encode_base64,
+    OTA_ROLLOUT_GATE_FILE, OppSideSkewStats, POWER_RAILS_GATE_FILE, PipelinePatch,
+    QUAD_STABILITY_GATE_FILE, RecordCaptureConfig, RecordedSequenceBundle, RecordedSequenceSummary,
+    SystemNetInterfaceSource, THERMAL_POWER_GATE_FILE, UI_GATES_EXPORT_FORMAT,
+    UI_GATES_EXPORT_VERSION, UiDoctorCheck, UiDoctorOptions, UiDoctorReport, UiDoctorTelemetry,
+    UiGateAlertDoc, UiGateAlertEntry, UiGateAlertTarget, UiGateCalibSessionDoc,
+    UiGateCalibSessionTarget, UiGateClockSyncDoc, UiGateClockSyncTarget, UiGateFrameBudgetDoc,
+    UiGateFrameBudgetTarget, UiGateJitterMpx, UiGateJitterPx, UiGateLinkHealthDoc,
+    UiGateLinkHealthTarget, UiGateNvramHealthDoc, UiGateNvramHealthTarget, UiGateOpticsAe,
+    UiGateOpticsAwb, UiGateOpticsDoc, UiGateOpticsFocus, UiGateOpticsSharpness, UiGateOpticsTarget,
+    UiGateOtaRolloutDoc, UiGateOtaRolloutTarget, UiGatePowerMw, UiGatePowerRailEntry,
+    UiGatePowerRailsDoc, UiGatePowerRailsTarget, UiGateQuadStabilityDoc, UiGateQuadStabilityTarget,
+    UiGateRttUs, UiGateSkewPct, UiGateSkewPctX100, UiGateTempCx10, UiGateThermalPowerDoc,
+    UiGateThermalPowerTarget, UiGateWatchdogDoc, UiGateWatchdogGapMs, UiGateWatchdogTarget,
+    UiGateWatchdogTask, UiGatesExportConfig, UiGatesExportSummary, UiNetDiscoverConfig,
+    UiNetDiscoverReport, WATCHDOG_GATE_FILE, analyze_recorded_sequence, apply_device_control,
+    build_fleet_report, candidates_from_interfaces, discover_ui_net_endpoints, encode_base64,
     encode_dmca_calibration_blob, expand_local_cidr, export_ui_gates, fetch_device_calibration,
     fetch_device_metrics, fetch_device_snapshot, format_watch_tick_line,
     parse_dmca_calibration_blob, parse_proc_net_route, patch_device_camera_settings,
@@ -189,6 +191,12 @@ pub use ui_net::{
     render_fleet_smoke_table, run_device_ui_smoke, run_ui_doctor, sample_device_bench,
     slug_for_device_url, summarize_device_bench_samples, write_device_snapshot_bundle,
     write_recorded_sequence_bundle,
+};
+pub use ui_power_rails::{
+    DEFAULT_POE_CLASS_BUDGET_MW, DEFAULT_UI_POWER_RAILS_TIMEOUT_MS, UI_POWER_RAILS_FORMAT,
+    UI_POWER_RAILS_VERSION, UiPowerRailEntry, UiPowerRailHealth, UiPowerRailWindowMw,
+    UiPowerRailsBoardSummary, UiPowerRailsReport, UiPowerRailsSource, fetch_fleet_ui_power_rails,
+    fetch_ui_power_rails, render_ui_power_rails_table,
 };
 pub use ui_soak::{
     DEFAULT_UI_SOAK_DURATION_S, DEFAULT_UI_SOAK_INTERVAL_MS, DEFAULT_UI_SOAK_MAX_FAULTS,
