@@ -4172,3 +4172,183 @@ async fn esp_release_preflight_validates_sealed_artifacts_and_rejects_corrupt_bl
         .is_err()
     );
 }
+
+#[tokio::test]
+async fn esp_ui_doctor_audits_attached_boards_and_reports_per_check_failures() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    // 1. Fail-closed on empty fleet or public URL.
+    assert!(call(&core, "esp.ui_doctor", json!({})).await.is_err());
+    assert!(
+        call(
+            &core,
+            "esp.ui_doctor",
+            json!({ "urls": ["http://8.8.8.8/"] }),
+        )
+        .await
+        .is_err()
+    );
+
+    let sample_jpeg: Vec<u8> = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x02, 0x55, 0x66, 0xFF, 0xD9];
+    let stable_frame = r#"[{"port":"detections","value":{"detections":[{"id":3,"corners":[{"x":100.0,"y":100.0},{"x":200.0,"y":100.0},{"x":200.0,"y":200.0},{"x":100.0,"y":200.0}]}]}},{"port":"poses","value":{"poses":[{"id":3,"translation":{"x":0.0,"y":0.0,"z":1.0},"rotation":{"w":1.0,"x":0.0,"y":0.0,"z":0.0}}]}}]"#;
+
+    let spawn_board = |missing_calib: bool, jpeg: Vec<u8>| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            let mut workers = Vec::new();
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut conn, _)) => {
+                        let jpg = jpeg.clone();
+                        workers.push(std::thread::spawn(move || {
+                            let _ = conn.set_nonblocking(false);
+                            let _ = conn.set_read_timeout(Some(Duration::from_secs(2)));
+                            let mut buf = [0u8; 2048];
+                            let n = conn.read(&mut buf).unwrap_or(0);
+                            let text = String::from_utf8_lossy(&buf[..n]);
+                            if text.starts_with("GET / ") {
+                                let html = "<!doctype html><html><body><div id='app'></div></body></html>";
+                                let resp = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    html.len(),
+                                    html
+                                );
+                                let _ = conn.write_all(resp.as_bytes());
+                            } else if text.starts_with("GET /v1/cameras/cam0/preview ") {
+                                let mut wire = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    jpg.len()
+                                )
+                                .into_bytes();
+                                wire.extend_from_slice(&jpg);
+                                let _ = conn.write_all(&wire);
+                            } else if text.starts_with("GET /v1/cameras/cam0/calibration ") {
+                                if missing_calib {
+                                    let _ = conn.write_all(
+                                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                                    );
+                                } else {
+                                    let body = r#"{"width":640,"height":480,"fx":554.3,"fy":554.3,"cx":320.0,"cy":240.0,"k1":-0.05,"k2":0.01}"#;
+                                    let resp = format!(
+                                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                        body.len(),
+                                        body
+                                    );
+                                    let _ = conn.write_all(resp.as_bytes());
+                                }
+                            } else {
+                                let body = if text.starts_with("GET /v1/cameras ") {
+                                    r#"[{"id":"cam0"}]"#
+                                } else if text.starts_with("GET /v1/pipelines ") {
+                                    r#"[{"id":"pipe0","enabled":true}]"#
+                                } else if text.starts_with("GET /v1/outputs ") {
+                                    stable_frame
+                                } else if text.starts_with("GET /v1/metrics ") {
+                                    r#"{"temperature_c":41.0,"runtime":"no_std","vision":{"fps":38.0,"det_avg_us":8900,"det_p50_us":8600,"det_p90_us":11500,"det_p99_us":13200,"det_max_us":14300}}"#
+                                } else {
+                                    r#"{"service":"helios-api","status":"ok","runtime":"no_std"}"#
+                                };
+                                let resp = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                    body.len(),
+                                    body
+                                );
+                                let _ = conn.write_all(resp.as_bytes());
+                            }
+                        }));
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+            for w in workers {
+                let _ = w.join();
+            }
+        });
+        (addr, stop, handle)
+    };
+
+    let (addr_a, stop_a, srv_a) = spawn_board(false, sample_jpeg.clone());
+    let (addr_b, stop_b, srv_b) = spawn_board(true, sample_jpeg);
+
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "b1", "url": format!("http://{addr_a}/"), "label": "Board 1" }),
+    )
+    .await
+    .unwrap();
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "b2", "url": format!("http://{addr_b}/"), "label": "Board 2" }),
+    )
+    .await
+    .unwrap();
+
+    // 2. Fleet doctor catches uncalibrated Board 2 while Board 1 passes (zero min).
+    let res = call(
+        &core,
+        "esp.ui_doctor",
+        json!({ "frames": 3, "interval_ms": 0, "timeout_ms": 1500 }),
+    )
+    .await
+    .unwrap();
+    stop_b.store(true, Ordering::Relaxed);
+    srv_b.join().unwrap();
+
+    assert_eq!(res["ok"], false);
+    assert_eq!(res["total"], 2);
+    assert_eq!(res["passed"], 1);
+    assert_eq!(res["failed"], 1);
+    assert_eq!(res["results"]["direct:b1"]["passed"], true);
+    assert_eq!(res["results"]["direct:b2"]["passed"], false);
+    assert!(
+        res["results"]["direct:b2"]["failures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str().unwrap_or("").contains("ui-calib"))
+    );
+    let raw = serde_json::to_string(&res).unwrap();
+    assert!(!raw.contains("\"min") && !raw.contains("det_min_us"));
+
+    // 3. Single-target doctor on healthy Board 1 passes cleanly.
+    let ok_res = call(
+        &core,
+        "esp.ui_doctor",
+        json!({
+            "target_keys": ["direct:b1"],
+            "frames": 3,
+            "interval_ms": 0,
+            "timeout_ms": 1500,
+        }),
+    )
+    .await
+    .unwrap();
+    stop_a.store(true, Ordering::Relaxed);
+    srv_a.join().unwrap();
+
+    assert_eq!(ok_res["ok"], true);
+    assert_eq!(ok_res["passed"], 1);
+    let md = ok_res["markdown"].as_str().unwrap();
+    assert!(md.contains("| `direct:b1` | PASS | PASS | PASS | PASS |"));
+    assert!(!md.contains("| MIN |"));
+}

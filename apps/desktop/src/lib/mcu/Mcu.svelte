@@ -47,6 +47,7 @@
     type EspUiFleetCalibrationResult,
     type EspUiFleetCaptureSnapshotResult,
     type EspUiFleetControlResult,
+    type EspUiDoctorResult,
     type EspUiFleetRecordResult,
     type EspUiFleetReportResult,
     type EspUiFleetSmokeResult,
@@ -141,6 +142,8 @@
   let uiSmokeResult = $state<EspUiFleetSmokeResult | null>(null);
   let uiRecordOpen = $state(false);
   let uiRecordResult = $state<EspUiFleetRecordResult | null>(null);
+  let uiDoctorOpen = $state(false);
+  let uiDoctorResult = $state<EspUiDoctorResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
   let releaseSealPath = $state("");
@@ -1127,6 +1130,33 @@
       feedback = {
         tone: res.ok ? "ok" : "warn",
         text: `Quad Audit ${res.ok ? "PASS" : "FAIL"}: ${res.passed}/${res.total} board(s) within jitter/skew/flip limits`,
+      };
+    }
+  }
+
+  async function runUiFleetDoctor() {
+    const args: Record<string, unknown> = {
+      frames: 6,
+      interval_ms: 50,
+      timeout_ms: 2500,
+      max_jitter_px: 12.0,
+      max_skew_pct: 20.0,
+      max_pose_flips: 0,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_doctor",
+      args,
+      "MCU fleet readiness doctor finished",
+    )) as EspUiDoctorResult | undefined;
+    if (res) {
+      uiDoctorResult = res;
+      uiDoctorOpen = true;
+      feedback = {
+        tone: res.ok ? "ok" : "warn",
+        text: `Doctor ${res.ok ? "PASS" : "FAIL"}: ${res.passed}/${res.total} board(s) passed smoke + calib + stability`,
       };
     }
   }
@@ -2456,6 +2486,29 @@
             >
               Quad Audit
             </button>
+            <button
+              class="btn sm pri"
+              disabled={busy}
+              onclick={runUiFleetDoctor}
+              title="Run one-command MCU readiness health doctor (ui-smoke + ui-calib + ui-record stability)"
+              data-esp-ui-doctor-btn
+            >
+              Run Doctor
+            </button>
+            {#if uiDoctorResult}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiDoctorOpen = !uiDoctorOpen;
+                }}
+                aria-expanded={uiDoctorOpen}
+                data-esp-ui-doctor-chip
+              >
+                <span class="chip {uiDoctorResult.ok ? 'ok' : 'err'} mono">
+                  Doctor {uiDoctorResult.passed}/{uiDoctorResult.total} {uiDoctorResult.ok ? "PASS" : "FAIL"}
+                </span>
+              </button>
+            {/if}
             {#if uiSnapResult}
               <button
                 class="btn sm"
@@ -2507,6 +2560,87 @@
               </span>
             {/if}
           </div>
+
+          {#if uiDoctorOpen && uiDoctorResult}
+            <div style="display:flex;flex-direction:column;gap:6px" data-esp-ui-doctor-panel>
+              <div style="display:flex;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  MCU Fleet Readiness Doctor ({uiDoctorResult.passed}/{uiDoctorResult.total})
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiDoctorOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+              <div class="tbl" style="font-size:11px" data-esp-ui-doctor-table>
+                <div
+                  class="tr"
+                  style="grid-template-columns:minmax(0,1fr) auto auto auto auto auto auto auto auto;min-height:24px;align-items:center;font-weight:600"
+                >
+                  <span>Board</span>
+                  <span>Verdict</span>
+                  <span>Smoke</span>
+                  <span>Calib</span>
+                  <span>Record</span>
+                  <span class="mono">FPS</span>
+                  <span class="mono">P50/P99/MAX</span>
+                  <span class="mono">Jitter MAX</span>
+                  <span class="mono">Flips</span>
+                </div>
+                {#each Object.entries(uiDoctorResult.results) as [dKey, dRep] (dKey)}
+                  {@const tabLabel = unifiedUiTabs.find((t) => t.key === dKey)?.label ?? dKey}
+                  {@const cSmoke = dRep.checks.find((c) => c.name === "ui-smoke")}
+                  {@const cCalib = dRep.checks.find((c) => c.name === "ui-calib")}
+                  {@const cRecord = dRep.checks.find((c) => c.name === "ui-record")}
+                  <div
+                    class="tr"
+                    style="grid-template-columns:minmax(0,1fr) auto auto auto auto auto auto auto auto;min-height:26px;align-items:center"
+                    data-esp-ui-doctor-row={dKey}
+                  >
+                    <span class="mono" style="overflow:hidden;text-overflow:ellipsis">{tabLabel}</span>
+                    <span class="chip {dRep.passed ? 'ok' : 'err'} mono">
+                      {dRep.passed ? "PASS" : "FAIL"}
+                    </span>
+                    <span class="chip {cSmoke?.passed ? 'ok' : 'err'} mono" title={cSmoke?.summary ?? ""}>
+                      {cSmoke?.passed ? "PASS" : "FAIL"}
+                    </span>
+                    <span class="chip {cCalib?.passed ? 'ok' : 'err'} mono" title={cCalib?.summary ?? ""}>
+                      {cCalib?.passed ? "PASS" : "FAIL"}
+                    </span>
+                    <span class="chip {cRecord?.passed ? 'ok' : 'err'} mono" title={cRecord?.summary ?? ""}>
+                      {cRecord?.passed ? "PASS" : "FAIL"}
+                    </span>
+                    <span class="mono">
+                      {dRep.telemetry?.fps !== undefined ? dRep.telemetry.fps.toFixed(1) : "·"}
+                    </span>
+                    <span class="mono">
+                      {#if dRep.telemetry?.det_p50_ms !== undefined || dRep.telemetry?.det_p99_ms !== undefined || dRep.telemetry?.det_max_ms !== undefined}
+                        {dRep.telemetry?.det_p50_ms !== undefined ? dRep.telemetry.det_p50_ms.toFixed(1) : "·"}/{dRep.telemetry?.det_p99_ms !== undefined ? dRep.telemetry.det_p99_ms.toFixed(1) : "·"}/{dRep.telemetry?.det_max_ms !== undefined ? dRep.telemetry.det_max_ms.toFixed(1) : "·"}ms
+                      {:else}
+                        ·
+                      {/if}
+                    </span>
+                    <span class="mono">
+                      {dRep.record.corner_jitter_px ? `${dRep.record.corner_jitter_px.max_px.toFixed(1)}px` : "·"}
+                    </span>
+                    <span class="chip {dRep.record.pose_flip_count > 0 ? 'err' : 'neu'} mono">
+                      {dRep.record.pose_flip_count}
+                    </span>
+                  </div>
+                  {#if dRep.failures && dRep.failures.length > 0}
+                    <div class="note err" style="margin:2px 0 4px" data-esp-ui-doctor-fail={dKey}>
+                      <b>{tabLabel}:</b> {dRep.failures.join(" · ")}
+                    </div>
+                  {/if}
+                {/each}
+              </div>
+            </div>
+          {/if}
 
           {#if uiRecordOpen && uiRecordResult}
             <div style="display:flex;flex-direction:column;gap:6px" data-esp-ui-record-panel>

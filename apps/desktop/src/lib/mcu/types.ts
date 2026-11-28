@@ -1098,6 +1098,50 @@ export type EspReleasePreflightResult = {
   table: string;
 };
 
+export type EspUiDoctorCheck = {
+  name: string;
+  passed: boolean;
+  summary: string;
+  reasons?: string[];
+};
+
+export type EspUiDoctorTelemetry = {
+  fps?: number;
+  det_avg_ms?: number;
+  det_p50_ms?: number;
+  det_p90_ms?: number;
+  det_p99_ms?: number;
+  det_max_ms?: number;
+  temp_c?: number;
+  runtime?: string;
+  fault?: string;
+};
+
+export type EspUiDoctorReport = {
+  format: string;
+  version: number;
+  url: string;
+  passed: boolean;
+  checks: EspUiDoctorCheck[];
+  telemetry?: EspUiDoctorTelemetry;
+  smoke: EspDeviceUiSmokeResult;
+  calibration: EspDeviceCalibrationRead;
+  distortion?: number[];
+  record: EspRecordedSequenceSummary;
+  failures?: string[];
+};
+
+export type EspUiDoctorResult = {
+  ok: boolean;
+  format: string;
+  version: number;
+  total: number;
+  passed: number;
+  failed: number;
+  results: Record<string, EspUiDoctorReport>;
+  markdown: string;
+};
+
 export function espDeviceIdForPort(port: EspPort): string {
   const stem = port.serial && port.serial.trim().length > 0 ? port.serial.trim().toLowerCase() : port.path.toLowerCase();
   return `espressif:${stem}`;

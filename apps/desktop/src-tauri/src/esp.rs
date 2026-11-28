@@ -25,11 +25,14 @@ use atlas_driver::DriverError;
 use atlas_espressif::{
     BenchTableFormat, BoardInfo, CameraCalibrationPayload, CameraSettingsPatch, CaptureConfig,
     CaptureOpener, CaptureRecord, DEFAULT_BAUD, DEFAULT_BENCH_INTERVAL_MS, DEFAULT_BENCH_SAMPLES,
-    DEFAULT_BENCH_TIMEOUT_MS, DEFAULT_HTTP_DISCOVER_TIMEOUT, DEFAULT_PING_INTERVAL,
+    DEFAULT_BENCH_TIMEOUT_MS, DEFAULT_DOCTOR_FRAMES, DEFAULT_DOCTOR_INTERVAL_MS,
+    DEFAULT_DOCTOR_MAX_JITTER_PX, DEFAULT_DOCTOR_MAX_POSE_FLIPS, DEFAULT_DOCTOR_MAX_SKEW_PCT,
+    DEFAULT_DOCTOR_TIMEOUT_MS, DEFAULT_HTTP_DISCOVER_TIMEOUT, DEFAULT_PING_INTERVAL,
     DEFAULT_PROBE_TIMEOUT, DEFAULT_RECORD_FRAMES, DEFAULT_RECORD_INTERVAL_MS,
     DEFAULT_RECORD_TIMEOUT_MS, DEFAULT_SNAPSHOT_TIMEOUT_MS, DEFAULT_UI_SMOKE_TIMEOUT_MS,
     DEFAULT_UI_WATCH_TIMEOUT_MS, DEVICE_BENCH_FORMAT, DEVICE_BENCH_VERSION, DEVICE_RECORD_FORMAT,
-    DEVICE_RECORD_VERSION, DEVICE_SNAPSHOT_FORMAT, DEVICE_SNAPSHOT_VERSION, DEVICE_UI_SMOKE_FORMAT,
+    DEVICE_RECORD_VERSION, DEVICE_SNAPSHOT_FORMAT, DEVICE_SNAPSHOT_VERSION,
+    DEVICE_UI_DOCTOR_FORMAT, DEVICE_UI_DOCTOR_VERSION, DEVICE_UI_SMOKE_FORMAT,
     DEVICE_UI_SMOKE_VERSION, DEVICE_UI_WATCH_FORMAT, DEVICE_UI_WATCH_VERSION, DefaultCaptureOpener,
     DeviceBenchConfig, DeviceBenchSummary, DeviceCalibrationRead, DeviceCalibrationResult,
     DeviceControlResult, DeviceMetricsSnapshot, DeviceUiSmokeResult, DeviceWatchTick,
@@ -42,20 +45,21 @@ use atlas_espressif::{
     RecordCaptureConfig, RecordedSequenceSummary, RecoverOutcome, ResetAfter, ResetBefore,
     SerialFault, SerialImageBinding, SerialPortInfo, SoakGateConfig, SoakGateReport,
     SoakTelemetrySummary, SubprocessRunner, SysfsPortSource, SystemNetInterfaceSource,
-    TunnelConfig, TunnelHandle, TunnelStatus, TunnelTransport, UiNetDiscoverConfig,
-    UiNetDiscoverReport, UsbFilter, analyze_capture_diagnostics, apply_device_control,
-    archive_proof_bundle, build_bench_table, build_fleet_report, build_proof_bundle,
-    capture_serial, check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
-    discover_ui_net_endpoints, evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof,
-    extract_proof_archive, fetch_device_calibration, fetch_device_metrics, fetch_device_snapshot,
-    flash_bin, fleet_capture, init_bindings_template, list_proof_bundles, load_bindings_file,
+    TunnelConfig, TunnelHandle, TunnelStatus, TunnelTransport, UiDoctorOptions, UiDoctorReport,
+    UiNetDiscoverConfig, UiNetDiscoverReport, UsbFilter, analyze_capture_diagnostics,
+    apply_device_control, archive_proof_bundle, build_bench_table, build_fleet_report,
+    build_proof_bundle, capture_serial, check_fleet_health, default_fail_patterns,
+    diff_proof_bundles, discover_ports, discover_ui_net_endpoints, evaluate_soak_gate,
+    execute_fleet_flash, export_gaia_hardware_proof, extract_proof_archive,
+    fetch_device_calibration, fetch_device_metrics, fetch_device_snapshot, flash_bin,
+    fleet_capture, init_bindings_template, list_proof_bundles, load_bindings_file,
     plan_fleet_flash, poll_device_watch_tick, preflight_release_bundle, probe_board, probe_tunnel,
     put_device_calibration, record_device_sequence, recover_board, render_bench_table,
-    render_fleet_report_markdown, render_proof_diff, render_release_preflight_table,
-    render_release_seal_table, run_device_ui_smoke, sample_device_bench, select_port,
-    slug_for_device_url, start_tunnel, summarize_serial_faults, summarize_telemetry_lines,
-    validate_direct_device_http_url, validate_unix_socket_path, verify_manifest,
-    verify_proof_archive, verify_proof_bundle, verify_release_merkle_seal,
+    render_fleet_doctor_table, render_fleet_report_markdown, render_proof_diff,
+    render_release_preflight_table, render_release_seal_table, run_device_ui_smoke, run_ui_doctor,
+    sample_device_bench, select_port, slug_for_device_url, start_tunnel, summarize_serial_faults,
+    summarize_telemetry_lines, validate_direct_device_http_url, validate_unix_socket_path,
+    verify_manifest, verify_proof_archive, verify_proof_bundle, verify_release_merkle_seal,
     write_device_snapshot_bundle, write_proof_bundle_report, write_recorded_sequence_bundle,
 };
 use atlas_jobs::{DeviceClaim, Event, JobKind, JobRecord, JobStatus};
@@ -1271,6 +1275,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "esp.ui_fleet_smoke" => ui_fleet_smoke(core, arguments).await,
         "esp.ui_fleet_watch_tick" => ui_fleet_watch_tick(core, arguments).await,
         "esp.ui_fleet_record" => ui_fleet_record(core, arguments).await,
+        "esp.ui_doctor" => ui_doctor(core, arguments).await,
         "esp.release_verify_bundle" => run_release_verify_bundle(arguments).await,
         "esp.release_preflight" => run_release_preflight(arguments).await,
         _ => Err(CallError(format!("no call named `{name}` in this build"))),
@@ -4715,5 +4720,158 @@ async fn run_release_preflight(arguments: Value) -> CallResult {
         "version": RELEASE_PREFLIGHT_VERSION,
         "preflight": preflight,
         "table": table,
+    }))
+}
+
+#[derive(Deserialize)]
+struct UiDoctorArgs {
+    #[serde(default)]
+    target_keys: Vec<String>,
+    #[serde(default)]
+    urls: Vec<String>,
+    #[serde(default)]
+    discover: bool,
+    #[serde(default)]
+    frames: Option<usize>,
+    #[serde(default)]
+    interval_ms: Option<u64>,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+    #[serde(default)]
+    camera_id: Option<String>,
+    #[serde(default)]
+    max_jitter_px: Option<f64>,
+    #[serde(default)]
+    max_skew_pct: Option<f64>,
+    #[serde(default)]
+    max_pose_flips: Option<usize>,
+}
+
+async fn ui_doctor(core: &Core, arguments: Value) -> CallResult {
+    let req: UiDoctorArgs = args("esp.ui_doctor", arguments)?;
+    let opts = UiDoctorOptions {
+        frames: req.frames.unwrap_or(DEFAULT_DOCTOR_FRAMES),
+        interval_ms: req.interval_ms.unwrap_or(DEFAULT_DOCTOR_INTERVAL_MS),
+        timeout_ms: req.timeout_ms.unwrap_or(DEFAULT_DOCTOR_TIMEOUT_MS),
+        camera_id: req.camera_id,
+        max_jitter_px: Some(req.max_jitter_px.unwrap_or(DEFAULT_DOCTOR_MAX_JITTER_PX)),
+        max_skew_pct: Some(req.max_skew_pct.unwrap_or(DEFAULT_DOCTOR_MAX_SKEW_PCT)),
+        max_pose_flips: Some(req.max_pose_flips.unwrap_or(DEFAULT_DOCTOR_MAX_POSE_FLIPS)),
+    };
+    opts.validate().map_err(|err| CallError(err.to_string()))?;
+
+    let shared = Arc::clone(&core.esp().shared);
+    let available: BTreeMap<String, String> = {
+        let state = lock(&shared.state);
+        let mut map = BTreeMap::new();
+        for (id, handle) in &state.tunnels {
+            let st = handle.status();
+            if st.running {
+                map.insert(format!("tunnel:{id}"), st.url);
+            }
+        }
+        for (id, target) in &state.ui_targets {
+            map.insert(format!("direct:{id}"), target.url.clone());
+        }
+        map
+    };
+
+    let mut selected: Vec<(String, String)> = Vec::new();
+    let mut seen_urls: BTreeSet<String> = BTreeSet::new();
+
+    if !req.target_keys.is_empty() {
+        let mut seen_keys = BTreeSet::new();
+        for key in &req.target_keys {
+            if !seen_keys.insert(key.clone()) {
+                continue;
+            }
+            let url = available.get(key).cloned().ok_or_else(|| {
+                CallError(format!("unknown or inactive Device UI target key {key:?}"))
+            })?;
+            seen_urls.insert(url.clone());
+            selected.push((key.clone(), url));
+        }
+    } else if req.urls.is_empty() && !req.discover {
+        for (key, url) in available {
+            if seen_urls.insert(url.clone()) {
+                selected.push((key, url));
+            }
+        }
+    }
+
+    for raw_url in &req.urls {
+        let valid =
+            validate_direct_device_http_url(raw_url).map_err(|err| CallError(err.to_string()))?;
+        if seen_urls.insert(valid.normalized_url.clone()) {
+            selected.push((valid.normalized_url.clone(), valid.normalized_url));
+        }
+    }
+
+    let discover_flag = req.discover;
+    let opts_bg = opts.clone();
+    let (results, markdown): (BTreeMap<String, UiDoctorReport>, String) =
+        tokio::task::spawn_blocking(move || -> Result<_, CallError> {
+            let mut targets = selected;
+            if discover_flag {
+                let disc_cfg = UiNetDiscoverConfig {
+                    timeout: Duration::from_millis(
+                        opts_bg
+                            .timeout_ms
+                            .min(DEFAULT_HTTP_DISCOVER_TIMEOUT.as_millis() as u64),
+                    ),
+                    ..UiNetDiscoverConfig::default()
+                };
+                let disc = discover_ui_net_endpoints(&SystemNetInterfaceSource, &disc_cfg)
+                    .map_err(|err| CallError(err.to_string()))?;
+                for ep in disc.endpoints {
+                    if seen_urls.insert(ep.url.clone()) {
+                        targets.push((ep.url.clone(), ep.url));
+                    }
+                }
+            }
+            if targets.is_empty() {
+                return Err(CallError(
+                    "no active Device UI targets or discovered endpoints for ui-doctor".into(),
+                ));
+            }
+
+            let mut handles = Vec::with_capacity(targets.len());
+            for (key, url) in targets {
+                let o = opts_bg.clone();
+                handles.push(std::thread::spawn(move || {
+                    let res = run_ui_doctor(&url, &o);
+                    (key, url, res)
+                }));
+            }
+            let mut map = BTreeMap::new();
+            for h in handles {
+                let (key, url, res) = h
+                    .join()
+                    .map_err(|_| CallError("ui-doctor worker thread panicked".into()))?;
+                let report = res.map_err(|err| CallError(format!("{url}: {err}")))?;
+                map.insert(key, report);
+            }
+            let rows: Vec<(String, &UiDoctorReport)> =
+                map.iter().map(|(k, r)| (k.clone(), r)).collect();
+            let md = render_fleet_doctor_table(&rows);
+            Ok((map, md))
+        })
+        .await
+        .map_err(|err| CallError(err.to_string()))??;
+
+    let total = results.len();
+    let passed = results.values().filter(|r| r.passed).count();
+    let failed = total - passed;
+
+    Ok(json!({
+        "ok": failed == 0 && total > 0,
+        "format": DEVICE_UI_DOCTOR_FORMAT,
+        "version": DEVICE_UI_DOCTOR_VERSION,
+        "options": opts,
+        "total": total,
+        "passed": passed,
+        "failed": failed,
+        "results": results,
+        "markdown": markdown,
     }))
 }
