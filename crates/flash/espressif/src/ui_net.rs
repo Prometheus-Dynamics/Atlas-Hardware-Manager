@@ -126,6 +126,16 @@ pub struct DeviceMetricsSnapshot {
     pub det_p99_us: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub det_max_us: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_avg_us: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_p50_us: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_p90_us: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_p99_us: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_max_us: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cpu_percent: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1431,6 +1441,11 @@ pub fn fetch_device_metrics(
                 det_p90_us: None,
                 det_p99_us: None,
                 det_max_us: None,
+                loop_avg_us: None,
+                loop_p50_us: None,
+                loop_p90_us: None,
+                loop_p99_us: None,
+                loop_max_us: None,
                 cpu_percent: None,
                 temp_c: None,
                 tags_detected: None,
@@ -1456,6 +1471,11 @@ pub fn fetch_device_metrics(
             det_p90_us: None,
             det_p99_us: None,
             det_max_us: None,
+            loop_avg_us: None,
+            loop_p50_us: None,
+            loop_p90_us: None,
+            loop_p99_us: None,
+            loop_max_us: None,
             cpu_percent: None,
             temp_c: None,
             tags_detected: None,
@@ -1481,6 +1501,16 @@ pub fn fetch_device_metrics(
         json_u64(vision, "det_p99_us").or_else(|| json_u64(&metrics_json, "det_p99_us"));
     let det_max_us =
         json_u64(vision, "det_max_us").or_else(|| json_u64(&metrics_json, "det_max_us"));
+    let loop_avg_us =
+        json_u64(vision, "loop_avg_us").or_else(|| json_u64(&metrics_json, "loop_avg_us"));
+    let loop_p50_us =
+        json_u64(vision, "loop_p50_us").or_else(|| json_u64(&metrics_json, "loop_p50_us"));
+    let loop_p90_us =
+        json_u64(vision, "loop_p90_us").or_else(|| json_u64(&metrics_json, "loop_p90_us"));
+    let loop_p99_us =
+        json_u64(vision, "loop_p99_us").or_else(|| json_u64(&metrics_json, "loop_p99_us"));
+    let loop_max_us =
+        json_u64(vision, "loop_max_us").or_else(|| json_u64(&metrics_json, "loop_max_us"));
 
     let cpu_percent = extract_cpu_percent(&metrics_json);
     let temp_c =
@@ -1570,6 +1600,11 @@ pub fn fetch_device_metrics(
         det_p90_us,
         det_p99_us,
         det_max_us,
+        loop_avg_us,
+        loop_p50_us,
+        loop_p90_us,
+        loop_p99_us,
+        loop_max_us,
         cpu_percent,
         temp_c,
         tags_detected,
@@ -4321,6 +4356,16 @@ pub struct UiDoctorTelemetry {
     pub det_p99_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub det_max_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_avg_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_p50_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_p90_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_p99_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_max_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temp_c: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -4376,6 +4421,11 @@ pub fn run_ui_doctor(base_url: &str, opts: &UiDoctorOptions) -> Result<UiDoctorR
                 det_p90_ms: us_to_ms(m.det_p90_us),
                 det_p99_ms: us_to_ms(m.det_p99_us),
                 det_max_ms: us_to_ms(m.det_max_us),
+                loop_avg_ms: us_to_ms(m.loop_avg_us),
+                loop_p50_ms: us_to_ms(m.loop_p50_us),
+                loop_p90_ms: us_to_ms(m.loop_p90_us),
+                loop_p99_ms: us_to_ms(m.loop_p99_us),
+                loop_max_ms: us_to_ms(m.loop_max_us),
                 temp_c: m.temp_c,
                 runtime: m.runtime,
                 fault: m.fault,
@@ -4558,9 +4608,9 @@ pub fn render_fleet_doctor_table(rows: &[(String, &UiDoctorReport)]) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "| Board | Verdict | Smoke | Calib | Record | FPS | P50 / P99 / MAX | Jitter MAX | Skew MAX% | Flips |"
+        "| Board | Verdict | Smoke | Calib | Record | FPS | Det P50 / P99 / MAX | Loop P50 / P99 / MAX | Jitter MAX | Skew MAX% | Flips |"
     );
-    let _ = writeln!(out, "|---|---|---|---|---|---:|---|---:|---:|---:|");
+    let _ = writeln!(out, "|---|---|---|---|---|---:|---|---|---:|---:|---:|");
     for (label, rep) in rows {
         let verdict = if rep.passed { "PASS" } else { "FAIL" };
         let check_badge = |name: &str| {
@@ -4588,6 +4638,22 @@ pub fn render_fleet_doctor_table(rows: &[(String, &UiDoctorReport)]) -> String {
             }
             _ => "-".into(),
         };
+        let loop_lat = match rep.telemetry.as_ref() {
+            Some(t)
+                if t.loop_p50_ms.is_some()
+                    || t.loop_p99_ms.is_some()
+                    || t.loop_max_ms.is_some() =>
+            {
+                let f = |o: Option<f64>| o.map_or_else(|| "-".into(), |v| format!("{v:.1}ms"));
+                format!(
+                    "{} / {} / {}",
+                    f(t.loop_p50_ms),
+                    f(t.loop_p99_ms),
+                    f(t.loop_max_ms)
+                )
+            }
+            _ => "-".into(),
+        };
         let jmax = rep
             .record
             .corner_jitter_px
@@ -4601,7 +4667,7 @@ pub fn render_fleet_doctor_table(rows: &[(String, &UiDoctorReport)]) -> String {
         let safe_label = label.replace('|', "/");
         let _ = writeln!(
             out,
-            "| `{safe_label}` | {verdict} | {} | {} | {} | {fps} | {lat} | {jmax} | {smax} | {} |",
+            "| `{safe_label}` | {verdict} | {} | {} | {} | {fps} | {lat} | {loop_lat} | {jmax} | {smax} | {} |",
             check_badge("ui-smoke"),
             check_badge("ui-calib"),
             check_badge("ui-record"),
@@ -5419,17 +5485,23 @@ fn extract_frame_budget_target(
         })
         .or_else(|| {
             let v = vision?;
-            let max_u = json_u64(v, "total_max_us").or_else(|| json_u64(v, "frame_max_us"))?;
+            let max_u = json_u64(v, "total_max_us")
+                .or_else(|| json_u64(v, "loop_max_us"))
+                .or_else(|| json_u64(v, "frame_max_us"))?;
             let p50 = json_u64(v, "total_p50_us")
+                .or_else(|| json_u64(v, "loop_p50_us"))
                 .or_else(|| json_u64(v, "frame_p50_us"))
                 .unwrap_or(max_u);
             let avg = json_u64(v, "total_avg_us")
+                .or_else(|| json_u64(v, "loop_avg_us"))
                 .or_else(|| json_u64(v, "frame_avg_us"))
                 .unwrap_or(p50);
             let p90 = json_u64(v, "total_p90_us")
+                .or_else(|| json_u64(v, "loop_p90_us"))
                 .or_else(|| json_u64(v, "frame_p90_us"))
                 .unwrap_or(p50);
             let p99 = json_u64(v, "total_p99_us")
+                .or_else(|| json_u64(v, "loop_p99_us"))
                 .or_else(|| json_u64(v, "frame_p99_us"))
                 .unwrap_or(p90);
             Some(monotonic_us(avg, p50, p90, p99, max_u))
@@ -7510,6 +7582,11 @@ mod tests {
                     det_p90_us: Some(0),
                     det_p99_us: Some(0),
                     det_max_us: Some(0),
+                    loop_avg_us: None,
+                    loop_p50_us: None,
+                    loop_p90_us: None,
+                    loop_p99_us: None,
+                    loop_max_us: None,
                     cpu_percent: Some(22.0),
                     temp_c: Some(54.0),
                     tags_detected: Some(0),
@@ -7542,6 +7619,11 @@ mod tests {
                     det_p90_us: Some(7100),
                     det_p99_us: Some(8500),
                     det_max_us: Some(9200),
+                    loop_avg_us: None,
+                    loop_p50_us: None,
+                    loop_p90_us: None,
+                    loop_p99_us: None,
+                    loop_max_us: None,
                     cpu_percent: Some(42.0),
                     temp_c: Some(59.0),
                     tags_detected: Some(5),
@@ -7989,6 +8071,11 @@ mod tests {
                 det_p90_us: Some(15_000),
                 det_p99_us: Some(20_000),
                 det_max_us: Some(25_000),
+                loop_avg_us: None,
+                loop_p50_us: None,
+                loop_p90_us: None,
+                loop_p99_us: None,
+                loop_max_us: None,
                 cpu_percent: None,
                 temp_c: None,
                 tags_detected: None,
@@ -8024,6 +8111,11 @@ mod tests {
                 det_p90_us: Some(9_000),
                 det_p99_us: Some(10_000),
                 det_max_us: Some(11_000),
+                loop_avg_us: None,
+                loop_p50_us: None,
+                loop_p90_us: None,
+                loop_p99_us: None,
+                loop_max_us: None,
                 cpu_percent: None,
                 temp_c: None,
                 tags_detected: None,
@@ -8758,7 +8850,7 @@ mod tests {
                                 } else if text.starts_with("GET /v1/outputs ") {
                                     stable_frame
                                 } else if text.starts_with("GET /v1/metrics ") {
-                                    r#"{"temperature_c":42.0,"runtime":"no_std","vision":{"fps":36.5,"frames_total":120,"det_avg_us":9500,"det_p50_us":9100,"det_p90_us":12100,"det_p99_us":14200,"det_max_us":15100,"total_avg_us":13000,"total_p50_us":12500,"total_p90_us":16000,"total_p99_us":18200,"total_max_us":19500},"camera_fault":{"state":"healthy","active_faults":0},"clock_sync":{"lock_state":"locked","residual_us":{"avg":60,"p50":55,"p90":95,"p99":120,"max":160},"drift_ppm_q8":-384,"trigger_skew_max_us":180,"triggers_armed":240,"triggers_missed":0},"watchdog":{"hung_critical_mask":0,"wdt_starvation_events":0,"soak_duration_ms":90000,"tasks":[{"name":"vision","critical":true,"timeout_ms":500,"heartbeat_gap_ms":{"avg_ms":28,"p50_ms":27,"p90_ms":31,"p99_ms":34,"max_ms":38},"overdue_count":0},{"name":"httpd","critical":false,"timeout_ms":1000,"heartbeat_gap_ms":{"avg_ms":45,"p50_ms":40,"p90_ms":55,"p99_ms":70,"max_ms":80},"overdue_count":0}]},"thermal_power":{"zone":"nominal","temp_c_x10":{"avg":420,"p50":418,"p90":430,"p99":440,"max":445},"power_mw":{"avg":1850,"p50":1820,"p90":1950,"p99":2050,"max":2100},"ambient_c_x10":245,"time_in_throttle_ms":0,"soak_duration_ms":90000,"critical_entries":0}}"#
+                                    r#"{"temperature_c":42.0,"runtime":"no_std","vision":{"fps":36.5,"frames_total":120,"det_avg_us":9500,"det_p50_us":9100,"det_p90_us":12100,"det_p99_us":14200,"det_max_us":15100,"loop_avg_us":12600,"loop_p50_us":12200,"loop_p90_us":15400,"loop_p99_us":17800,"loop_max_us":19100,"total_avg_us":13000,"total_p50_us":12500,"total_p90_us":16000,"total_p99_us":18200,"total_max_us":19500},"camera_fault":{"state":"healthy","active_faults":0},"clock_sync":{"lock_state":"locked","residual_us":{"avg":60,"p50":55,"p90":95,"p99":120,"max":160},"drift_ppm_q8":-384,"trigger_skew_max_us":180,"triggers_armed":240,"triggers_missed":0},"watchdog":{"hung_critical_mask":0,"wdt_starvation_events":0,"soak_duration_ms":90000,"tasks":[{"name":"vision","critical":true,"timeout_ms":500,"heartbeat_gap_ms":{"avg_ms":28,"p50_ms":27,"p90_ms":31,"p99_ms":34,"max_ms":38},"overdue_count":0},{"name":"httpd","critical":false,"timeout_ms":1000,"heartbeat_gap_ms":{"avg_ms":45,"p50_ms":40,"p90_ms":55,"p99_ms":70,"max_ms":80},"overdue_count":0}]},"thermal_power":{"zone":"nominal","temp_c_x10":{"avg":420,"p50":418,"p90":430,"p99":440,"max":445},"power_mw":{"avg":1850,"p50":1820,"p90":1950,"p99":2050,"max":2100},"ambient_c_x10":245,"time_in_throttle_ms":0,"soak_duration_ms":90000,"critical_entries":0}}"#
                                 } else {
                                     r#"{"service":"helios-api","status":"ok","runtime":"no_std","ota_rollout":{"phase":"commit","slot_state":"confirmed","boot_attempt":1,"max_trial_boots":3,"uptime_ms":45000,"required_uptime_ms":30000,"healthy_ticks":30,"required_healthy_ticks":20,"rollback_reason":"none","staged_image_crc32c":"0x89ABCDEF"},"nvram_ring":{"slot_capacity":32,"valid_records":3,"corrupt_discarded":0,"wraps":0,"events":[{"kind":"boot"},{"kind":"ota_confirm"},{"kind":"calib_saved"}]}}"#
                                 };
@@ -8821,6 +8913,16 @@ mod tests {
         assert_eq!(summary.failed, 0);
         assert!(summary.boards[0].passed, "{:?}", summary.boards[0].failures);
         assert_eq!(summary.boards[0].distortion.as_ref().unwrap().len(), 8);
+        let telem = summary.boards[0].telemetry.as_ref().unwrap();
+        assert_eq!(telem.det_max_ms, Some(15.1));
+        assert_eq!(telem.loop_p50_ms, Some(12.2));
+        assert_eq!(telem.loop_p99_ms, Some(17.8));
+        assert_eq!(telem.loop_max_ms, Some(19.1));
+        let doctor_md = render_fleet_doctor_table(&[("mcu0".to_string(), &summary.boards[0])]);
+        assert!(doctor_md.contains("Det P50 / P99 / MAX"));
+        assert!(doctor_md.contains("Loop P50 / P99 / MAX"));
+        assert!(doctor_md.contains("12.2ms / 17.8ms / 19.1ms"));
+        assert!(!doctor_md.contains("MIN"));
 
         let link_txt = std::fs::read_to_string(out_dir.join(LINK_HEALTH_GATE_FILE)).unwrap();
         let quad_txt = std::fs::read_to_string(out_dir.join(QUAD_STABILITY_GATE_FILE)).unwrap();

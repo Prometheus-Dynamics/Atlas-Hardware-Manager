@@ -2,9 +2,10 @@
 //! and `ui-export-gates` directories (`atlas-next esp ui-bench-diff` / `esp.ui_bench_diff`).
 //!
 //! Computes exact absolute and percentage deltas across `FPS`, `det AVG / P50 / P90 / P99 / MAX`,
-//! `Jitter P50 / MAX`, `Skew MAX%`, `Pose Flips`, and `Browser Hdr RTT` while strictly omitting
-//! `min` everywhere and failing closed on path traversal, symlinks, malformed JSON, forbidden
-//! `min` keys, or metric regressions past configured ceilings.
+//! `loop AVG / P50 / P90 / P99 / MAX`, `Jitter P50 / MAX`, `Skew MAX%`, `Pose Flips`, and
+//! `Browser Hdr RTT` while strictly omitting `min` everywhere and failing closed on path
+//! traversal, symlinks, malformed JSON, forbidden `min` keys, or metric regressions past
+//! configured ceilings.
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path};
@@ -114,6 +115,16 @@ pub struct UiBenchDiffRow {
     pub det_p99_ms: Option<UiMetricDelta>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub det_max_ms: Option<UiMetricDelta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_avg_ms: Option<UiMetricDelta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_p50_ms: Option<UiMetricDelta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_p90_ms: Option<UiMetricDelta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_p99_ms: Option<UiMetricDelta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_max_ms: Option<UiMetricDelta>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jitter_p50_px: Option<UiMetricDelta>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -154,6 +165,11 @@ struct BoardBenchSample {
     det_p90_ms: Option<f64>,
     det_p99_ms: Option<f64>,
     det_max_ms: Option<f64>,
+    loop_avg_ms: Option<f64>,
+    loop_p50_ms: Option<f64>,
+    loop_p90_ms: Option<f64>,
+    loop_p99_ms: Option<f64>,
+    loop_max_ms: Option<f64>,
     jitter_p50_px: Option<f64>,
     jitter_max_px: Option<f64>,
     skew_max_pct: Option<f64>,
@@ -254,6 +270,11 @@ fn sample_from_doctor_report(
         det_p90_ms: rep.telemetry.as_ref().and_then(|t| t.det_p90_ms),
         det_p99_ms: rep.telemetry.as_ref().and_then(|t| t.det_p99_ms),
         det_max_ms: rep.telemetry.as_ref().and_then(|t| t.det_max_ms),
+        loop_avg_ms: rep.telemetry.as_ref().and_then(|t| t.loop_avg_ms),
+        loop_p50_ms: rep.telemetry.as_ref().and_then(|t| t.loop_p50_ms),
+        loop_p90_ms: rep.telemetry.as_ref().and_then(|t| t.loop_p90_ms),
+        loop_p99_ms: rep.telemetry.as_ref().and_then(|t| t.loop_p99_ms),
+        loop_max_ms: rep.telemetry.as_ref().and_then(|t| t.loop_max_ms),
         jitter_p50_px: rep.record.corner_jitter_px.as_ref().map(|j| j.p50_px),
         jitter_max_px: rep.record.corner_jitter_px.as_ref().map(|j| j.max_px),
         skew_max_pct: rep.record.opp_side_skew_pct.as_ref().map(|k| k.max_pct),
@@ -375,6 +396,11 @@ fn ensure_board_sample<'a>(
             det_p90_ms: None,
             det_p99_ms: None,
             det_max_ms: None,
+            loop_avg_ms: None,
+            loop_p50_ms: None,
+            loop_p90_ms: None,
+            loop_p99_ms: None,
+            loop_max_ms: None,
             jitter_p50_px: None,
             jitter_max_px: None,
             skew_max_pct: None,
@@ -462,6 +488,18 @@ fn load_samples_from_gates_dir(dir: &Path, side: &str) -> Result<Vec<BoardBenchS
                     entry.det_p90_ms = us_ms("p90_us");
                     entry.det_p99_ms = us_ms("p99_us");
                     entry.det_max_ms = us_ms("max_us");
+                }
+                if let Some(tot) = item.get("total_us") {
+                    let us_ms = |k: &str| {
+                        tot.get(k)
+                            .and_then(Value::as_u64)
+                            .map(|v| (v as f64) / 1000.0)
+                    };
+                    entry.loop_avg_ms = us_ms("avg_us");
+                    entry.loop_p50_ms = us_ms("p50_us");
+                    entry.loop_p90_ms = us_ms("p90_us");
+                    entry.loop_p99_ms = us_ms("p99_us");
+                    entry.loop_max_ms = us_ms("max_us");
                 }
                 if let Some(period_us) = item.get("target_period_us").and_then(Value::as_u64)
                     && period_us > 0
@@ -553,6 +591,11 @@ fn compare_samples(
                 det_p90_ms: None,
                 det_p99_ms: None,
                 det_max_ms: None,
+                loop_avg_ms: None,
+                loop_p50_ms: None,
+                loop_p90_ms: None,
+                loop_p99_ms: None,
+                loop_max_ms: None,
                 jitter_p50_px: None,
                 jitter_max_px: None,
                 skew_max_pct: None,
@@ -569,6 +612,11 @@ fn compare_samples(
         let det_p90_ms = metric_delta(b.det_p90_ms, a.det_p90_ms);
         let det_p99_ms = metric_delta(b.det_p99_ms, a.det_p99_ms);
         let det_max_ms = metric_delta(b.det_max_ms, a.det_max_ms);
+        let loop_avg_ms = metric_delta(b.loop_avg_ms, a.loop_avg_ms);
+        let loop_p50_ms = metric_delta(b.loop_p50_ms, a.loop_p50_ms);
+        let loop_p90_ms = metric_delta(b.loop_p90_ms, a.loop_p90_ms);
+        let loop_p99_ms = metric_delta(b.loop_p99_ms, a.loop_p99_ms);
+        let loop_max_ms = metric_delta(b.loop_max_ms, a.loop_max_ms);
         let jitter_p50_px = metric_delta(b.jitter_p50_px, a.jitter_p50_px);
         let jitter_max_px = metric_delta(b.jitter_max_px, a.jitter_max_px);
         let skew_max_pct = metric_delta(b.skew_max_pct, a.skew_max_pct);
@@ -593,6 +641,22 @@ fn compare_samples(
                 row_regs.push(format!(
                     "det MAX regressed from {:.2}ms to {:.2}ms (+{:.2}% > {:.2}% ceiling)",
                     d.before, d.after, pct_increase, cfg.max_latency_regression_pct
+                ));
+            }
+        }
+
+        if let Some(l) = &loop_max_ms {
+            let pct_increase = if l.before > 0.0 {
+                ((l.after - l.before) / l.before) * 100.0
+            } else if l.after > 0.0 {
+                f64::INFINITY
+            } else {
+                0.0
+            };
+            if pct_increase > cfg.max_latency_regression_pct {
+                row_regs.push(format!(
+                    "loop MAX regressed from {:.2}ms to {:.2}ms (+{:.2}% > {:.2}% ceiling)",
+                    l.before, l.after, pct_increase, cfg.max_latency_regression_pct
                 ));
             }
         }
@@ -649,6 +713,11 @@ fn compare_samples(
             det_p90_ms,
             det_p99_ms,
             det_max_ms,
+            loop_avg_ms,
+            loop_p50_ms,
+            loop_p90_ms,
+            loop_p99_ms,
+            loop_max_ms,
             jitter_p50_px,
             jitter_max_px,
             skew_max_pct,
@@ -740,9 +809,12 @@ pub fn render_ui_bench_diff_table(report: &UiBenchDiffReport) -> String {
     );
     let _ = writeln!(
         out,
-        "| Board | Verdict | FPS | det AVG | det P50 | det P90 | det P99 | det MAX | Jitter MAX | Skew MAX% | Flips | Hdr RTT |"
+        "| Board | Verdict | FPS | det AVG | det P50 | det P90 | det P99 | det MAX | loop P50 | loop P99 | loop MAX | Jitter MAX | Skew MAX% | Flips | Hdr RTT |"
     );
-    let _ = writeln!(out, "|---|---|---|---|---|---|---|---|---|---|---:|---|");
+    let _ = writeln!(
+        out,
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---:|---|"
+    );
     for row in &report.rows {
         let flips = match &row.pose_flips {
             Some(f) => {
@@ -754,7 +826,7 @@ pub fn render_ui_bench_diff_table(report: &UiBenchDiffReport) -> String {
         let safe_board = row.board.replace('|', "/");
         let _ = writeln!(
             out,
-            "| `{safe_board}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {flips} | {} |",
+            "| `{safe_board}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {flips} | {} |",
             row.verdict,
             fmt_d(&row.fps, ""),
             fmt_d(&row.det_avg_ms, "ms"),
@@ -762,6 +834,9 @@ pub fn render_ui_bench_diff_table(report: &UiBenchDiffReport) -> String {
             fmt_d(&row.det_p90_ms, "ms"),
             fmt_d(&row.det_p99_ms, "ms"),
             fmt_d(&row.det_max_ms, "ms"),
+            fmt_d(&row.loop_p50_ms, "ms"),
+            fmt_d(&row.loop_p99_ms, "ms"),
+            fmt_d(&row.loop_max_ms, "ms"),
             fmt_d(&row.jitter_max_px, "px"),
             fmt_d(&row.skew_max_pct, "%"),
             fmt_d(&row.browser_hdr_rtt_ms, "ms"),
@@ -807,7 +882,12 @@ mod tests {
                     "det_p50_ms": det_max_ms * 0.58,
                     "det_p90_ms": det_max_ms * 0.8,
                     "det_p99_ms": det_max_ms * 0.92,
-                    "det_max_ms": det_max_ms
+                    "det_max_ms": det_max_ms,
+                    "loop_avg_ms": det_max_ms * 0.85,
+                    "loop_p50_ms": det_max_ms * 0.82,
+                    "loop_p90_ms": det_max_ms * 1.05,
+                    "loop_p99_ms": det_max_ms * 1.18,
+                    "loop_max_ms": det_max_ms * 1.25
                 },
                 "smoke": {
                     "url": url,
@@ -878,12 +958,27 @@ mod tests {
         let row = &pass_rep.rows[0];
         assert_eq!(row.det_max_ms.as_ref().unwrap().delta, -5.0);
         assert_eq!(row.det_max_ms.as_ref().unwrap().delta_pct, Some(-25.0));
+        assert_eq!(row.loop_max_ms.as_ref().unwrap().delta, -6.25);
+        assert_eq!(row.loop_max_ms.as_ref().unwrap().delta_pct, Some(-25.0));
         assert_eq!(row.fps.as_ref().unwrap().delta, 6.0);
         let raw_json = serde_json::to_string(&pass_rep).unwrap();
         assert!(!raw_json.contains("\"min") && !raw_json.contains("_min"));
         let md = render_ui_bench_diff_table(&pass_rep);
         assert!(md.contains("ui-bench-diff: PASS"));
+        assert!(md.contains("loop P50") && md.contains("loop P99") && md.contains("loop MAX"));
         assert!(!md.contains("| MIN |"));
+
+        // 2b. Full-loop latency regression alone fails even when det MAX is unchanged.
+        let mut loop_only_reg = before.clone();
+        loop_only_reg["boards"][0]["telemetry"]["loop_max_ms"] = json!(30.0);
+        let loop_reg_rep = compare_ui_doctor_reports(&before, &loop_only_reg, &cfg).unwrap();
+        assert!(!loop_reg_rep.passed);
+        assert!(
+            loop_reg_rep
+                .regressions
+                .iter()
+                .any(|r| r.contains("loop MAX"))
+        );
 
         // 2. Regressed candidate (det MAX +15%, FPS -12.5%, Jitter MAX +1.6px, Pose Flips 0->2).
         let after_reg = sample_doctor_doc("http://127.0.0.1:5810/", 28.0, 23.0, 4.0, 8.0, 2, 14.0);
@@ -901,10 +996,13 @@ mod tests {
         assert!(reg_rep.regressions.iter().any(|r| r.contains("pose flips")));
         assert!(reg_rep.regressions.iter().any(|r| r.contains("Jitter MAX")));
 
-        // 3. Reject forbidden `min` keys fail-closed.
+        // 3. Reject forbidden `min` keys fail-closed (both det_min and loop_min).
         let mut bad_min = before.clone();
         bad_min["boards"][0]["telemetry"]["det_min_ms"] = json!(1.0);
         assert!(compare_ui_doctor_reports(&bad_min, &after_fast, &cfg).is_err());
+        let mut bad_loop_min = before.clone();
+        bad_loop_min["boards"][0]["telemetry"]["loop_min_ms"] = json!(1.0);
+        assert!(compare_ui_doctor_reports(&bad_loop_min, &after_fast, &cfg).is_err());
 
         // 4. Comparing two ui-export-gates directories works & detects MAX regression.
         let dir = tempfile::tempdir().unwrap();
@@ -974,6 +1072,7 @@ mod tests {
         let dir_pass = compare_ui_doctor_paths(&g_before, &g_after, &cfg).unwrap();
         assert!(dir_pass.passed);
         assert_eq!(dir_pass.rows[0].det_max_ms.as_ref().unwrap().delta, -4.0);
+        assert_eq!(dir_pass.rows[0].loop_max_ms.as_ref().unwrap().delta, -4.0);
 
         write_gates(&g_after, 24_000, 1);
         let dir_reg = compare_ui_doctor_paths(&g_before, &g_after, &cfg).unwrap();

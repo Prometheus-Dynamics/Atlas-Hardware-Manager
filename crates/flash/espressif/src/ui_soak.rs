@@ -142,6 +142,8 @@ pub struct UiSoakBoardReport {
     pub fps: Option<UiSoakQuantiles>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub det_ms: Option<UiSoakQuantiles>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_ms: Option<UiSoakQuantiles>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temp_c: Option<UiSoakQuantiles>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -406,6 +408,11 @@ pub fn run_ui_soak(
     let mut det_avg_samples: Vec<f64> = Vec::new();
     let mut det_p99_peak: Option<f64> = None;
     let mut det_max_peak: Option<f64> = None;
+    let mut loop_avg_samples: Vec<f64> = Vec::new();
+    let mut loop_p50_samples: Vec<f64> = Vec::new();
+    let mut loop_p90_peak: Option<f64> = None;
+    let mut loop_p99_peak: Option<f64> = None;
+    let mut loop_max_peak: Option<f64> = None;
     let mut temp_samples: Vec<f64> = Vec::new();
     let mut mem_start_kb: Option<u64> = None;
     let mut mem_end_kb: Option<u64> = None;
@@ -490,6 +497,57 @@ pub fn run_ui_soak(
                 && max_ms >= 0.0
             {
                 det_max_peak = Some(det_max_peak.map_or(max_ms, |prev| prev.max(max_ms)));
+            }
+
+            let loop_avg_ms = read_f64(vision, "loop_avg_us")
+                .or_else(|| read_f64(m, "loop_avg_us"))
+                .map(|u| u / 1000.0)
+                .or_else(|| read_f64(vision, "loop_avg_ms"))
+                .or_else(|| read_f64(m, "loop_avg_ms"))
+                .or_else(|| read_f64(vision, "loop_p50_us").map(|u| u / 1000.0))
+                .or_else(|| read_f64(m, "loop_p50_us").map(|u| u / 1000.0))
+                .or_else(|| read_f64(vision, "loop_max_us").map(|u| u / 1000.0))
+                .or_else(|| read_f64(m, "loop_max_us").map(|u| u / 1000.0));
+            if let Some(v) = loop_avg_ms
+                && v >= 0.0
+            {
+                loop_avg_samples.push(v);
+            }
+            if let Some(p50_ms) = read_f64(vision, "loop_p50_us")
+                .or_else(|| read_f64(m, "loop_p50_us"))
+                .map(|u| u / 1000.0)
+                .or_else(|| read_f64(vision, "loop_p50_ms"))
+                .or_else(|| read_f64(m, "loop_p50_ms"))
+                && p50_ms >= 0.0
+            {
+                loop_p50_samples.push(p50_ms);
+            }
+            if let Some(p90_ms) = read_f64(vision, "loop_p90_us")
+                .or_else(|| read_f64(m, "loop_p90_us"))
+                .map(|u| u / 1000.0)
+                .or_else(|| read_f64(vision, "loop_p90_ms"))
+                .or_else(|| read_f64(m, "loop_p90_ms"))
+                && p90_ms >= 0.0
+            {
+                loop_p90_peak = Some(loop_p90_peak.map_or(p90_ms, |prev| prev.max(p90_ms)));
+            }
+            if let Some(p99_ms) = read_f64(vision, "loop_p99_us")
+                .or_else(|| read_f64(m, "loop_p99_us"))
+                .map(|u| u / 1000.0)
+                .or_else(|| read_f64(vision, "loop_p99_ms"))
+                .or_else(|| read_f64(m, "loop_p99_ms"))
+                && p99_ms >= 0.0
+            {
+                loop_p99_peak = Some(loop_p99_peak.map_or(p99_ms, |prev| prev.max(p99_ms)));
+            }
+            if let Some(max_ms) = read_f64(vision, "loop_max_us")
+                .or_else(|| read_f64(m, "loop_max_us"))
+                .map(|u| u / 1000.0)
+                .or_else(|| read_f64(vision, "loop_max_ms"))
+                .or_else(|| read_f64(m, "loop_max_ms"))
+                && max_ms >= 0.0
+            {
+                loop_max_peak = Some(loop_max_peak.map_or(max_ms, |prev| prev.max(max_ms)));
             }
 
             if let Some(temp) = extract_temp_c(m, health_val.as_ref()) {
@@ -583,6 +641,24 @@ pub fn run_ui_soak(
         q.max = q.max.max(q.p99).max(q.avg);
         q
     });
+    let loop_ms = summarize_quantiles(&loop_avg_samples).map(|mut q| {
+        if let Some(p50_q) = summarize_quantiles(&loop_p50_samples) {
+            q.p50 = round2(p50_q.p50);
+        }
+        if let Some(p90) = loop_p90_peak {
+            q.p90 = round2(q.p90.max(p90));
+        }
+        if let Some(p99) = loop_p99_peak {
+            q.p99 = round2(q.p99.max(p99));
+        }
+        if let Some(mx) = loop_max_peak {
+            q.max = round2(q.max.max(mx));
+        }
+        q.p90 = q.p90.max(q.p50);
+        q.p99 = q.p99.max(q.p90);
+        q.max = q.max.max(q.p99).max(q.avg);
+        q
+    });
 
     let mem_drop_kb = match (mem_start_kb, mem_floor_kb) {
         (Some(start), Some(floor)) => Some(start.saturating_sub(floor)),
@@ -643,6 +719,7 @@ pub fn run_ui_soak(
         elapsed_ms,
         fps,
         det_ms,
+        loop_ms,
         temp_c,
         mem_start_kb,
         mem_end_kb,
@@ -722,11 +799,11 @@ pub fn render_ui_soak_table(report: &UiSoakReport) -> String {
     );
     let _ = writeln!(
         out,
-        "| Board | Verdict | Samples | FPS AVG | det AVG | det P50 | det P90 | det P99 | det MAX | Temp MAX | Mem Drop | Faults |"
+        "| Board | Verdict | Samples | FPS AVG | det AVG | det P50 | det P90 | det P99 | det MAX | loop P50/P99/MAX | Temp MAX | Mem Drop | Faults |"
     );
     let _ = writeln!(
         out,
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|"
     );
     let fmt_opt = |v: Option<f64>, unit: &str, d: usize| {
         v.map_or_else(|| "-".into(), |x| format!("{x:.d$}{unit}"))
@@ -735,9 +812,13 @@ pub fn render_ui_soak_table(report: &UiSoakReport) -> String {
         let mem_s = b
             .mem_drop_kb
             .map_or_else(|| "-".into(), |kb| format!("{kb}KB"));
+        let loop_s = b.loop_ms.map_or_else(
+            || "-".into(),
+            |l| format!("{:.2}/{:.2}/{:.2}ms", l.p50, l.p99, l.max),
+        );
         let _ = writeln!(
             out,
-            "| {} | {} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {}/{} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             b.label,
             b.verdict,
             b.samples_ok,
@@ -748,6 +829,7 @@ pub fn render_ui_soak_table(report: &UiSoakReport) -> String {
             fmt_opt(b.det_ms.map(|d| d.p90), "ms", 2),
             fmt_opt(b.det_ms.map(|d| d.p99), "ms", 2),
             fmt_opt(b.det_ms.map(|d| d.max), "ms", 2),
+            loop_s,
             fmt_opt(b.temp_c.map(|t| t.max), "C", 1),
             mem_s,
             b.fault_ticks,
@@ -842,7 +924,7 @@ mod tests {
         // 2. Healthy board soak -> PASS with strictly zero min keys.
         let (ok_addr, ok_stop, ok_srv) = spawn_soak_server(|path, _t| {
             if path == "/v1/metrics" {
-                r#"{"temperature_c":46.5,"memory":{"free_sram_bytes":262144,"free_psram_bytes":16777216},"vision":{"fps":38.2,"det_avg_us":11200,"det_p50_us":10800,"det_p90_us":13000,"det_p99_us":14500,"det_max_us":16000},"camera_fault":{"state":"healthy","active_faults":0}}"#.into()
+                r#"{"temperature_c":46.5,"memory":{"free_sram_bytes":262144,"free_psram_bytes":16777216},"vision":{"fps":38.2,"det_avg_us":11200,"det_p50_us":10800,"det_p90_us":13000,"det_p99_us":14500,"det_max_us":16000,"loop_avg_us":15200,"loop_p50_us":14800,"loop_p90_us":17400,"loop_p99_us":19200,"loop_max_us":21000},"camera_fault":{"state":"healthy","active_faults":0}}"#.into()
             } else {
                 r#"{"status":"ok"}"#.into()
             }
@@ -868,10 +950,14 @@ mod tests {
         assert_eq!(pass_rep.boards[0].fault_ticks, 0);
         assert_eq!(pass_rep.boards[0].mem_drop_kb, Some(0));
         assert_eq!(pass_rep.boards[0].det_ms.unwrap().max, 16.0);
+        let loop_q = pass_rep.boards[0].loop_ms.unwrap();
+        assert_eq!(loop_q.max, 21.0);
+        assert!(loop_q.p50 <= loop_q.p90 && loop_q.p90 <= loop_q.p99 && loop_q.p99 <= loop_q.max);
         let raw_json = serde_json::to_string(&pass_rep).unwrap();
         assert!(!raw_json.contains("\"min") && !raw_json.contains("_min"));
         let md = render_ui_soak_table(&pass_rep);
         assert!(md.contains("ui-soak: PASS"));
+        assert!(md.contains("loop P50/P99/MAX"));
         assert!(!md.contains("| MIN |"));
 
         // 3. Injected thermal spike + SRAM/PSRAM leak + det MAX breach + fault tick -> FAIL.
