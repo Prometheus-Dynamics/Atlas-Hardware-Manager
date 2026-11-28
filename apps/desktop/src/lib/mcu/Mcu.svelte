@@ -117,6 +117,9 @@
     type EspUiOpsHealthResult,
     type EspUiOpsHealthSource,
     type EspUiOpsHealthVerdict,
+    type EspUiReliabilityResult,
+    type EspUiReliabilitySource,
+    type EspUiReliabilityVerdict,
     type EspUiStageProfilerResult,
     type EspUiStageProfilerSource,
     type EspUiSoakResult,
@@ -267,6 +270,8 @@
   let uiFleetExecutiveResult = $state<EspUiFleetExecutiveResult | null>(null);
   let uiOpsHealthOpen = $state(false);
   let uiOpsHealthResult = $state<EspUiOpsHealthResult | null>(null);
+  let uiReliabilityOpen = $state(false);
+  let uiReliabilityResult = $state<EspUiReliabilityResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -2350,6 +2355,47 @@
     }
   }
 
+  function reliabilityVerdictChip(verdict: EspUiReliabilityVerdict): string {
+    if (verdict === "healthy") return "ok";
+    if (verdict === "degraded") return "warn";
+    return "err";
+  }
+
+  function reliabilityVerdictLabel(verdict: EspUiReliabilityVerdict): string {
+    if (verdict === "healthy") return "Healthy";
+    if (verdict === "degraded") return "Degraded";
+    return "Faulted";
+  }
+
+  function reliabilitySourceChip(source: EspUiReliabilitySource): string {
+    return source === "measured" ? "info" : "neu";
+  }
+
+  async function runUiReliability() {
+    const args: Record<string, unknown> = {
+      timeout_ms: 2000,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_reliability",
+      args,
+      "Inspected live MCU 3-monitor persistence & reliability receipt",
+    )) as EspUiReliabilityResult | undefined;
+    if (res) {
+      uiReliabilityResult = res;
+      uiReliabilityOpen = true;
+      const r = res.report;
+      const scorePct = (r.floor_reliability_score_permille / 10).toFixed(1);
+      const wearPct = (r.worst_wear_permille / 10).toFixed(1);
+      feedback = {
+        tone: res.ok ? (r.worst_overall === "healthy" ? "ok" : "warn") : "err",
+        text: `Reliability ${reliabilityVerdictLabel(r.worst_overall)}: ${scorePct}% · ${r.floor_active_monitors}/3 active · H ${r.total_healthy_monitors}/D ${r.total_degraded_monitors}/F ${r.total_faulted_monitors} · wear ${wearPct}% · rollbacks ${r.total_rollbacks} · resets ${r.total_unexpected_resets}`,
+      };
+    }
+  }
+
   async function exportUiGaiaGates() {
     const args: Record<string, unknown> = {
       frames: 6,
@@ -4319,8 +4365,32 @@
             <button
               class="btn sm"
               disabled={busy}
+              onclick={runUiReliability}
+              title="Inspect live MCU 3-monitor persistence & reliability receipt (storage, ota, watchdog; Healthy/Degraded/Faulted verdict, reliability score %, wear %, rollbacks, unexpected resets, measured vs derived provenance)"
+              data-esp-ui-reliability-btn
+            >
+              Reliability
+            </button>
+            {#if uiReliabilityResult}
+              {@const relRep = uiReliabilityResult.report}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiReliabilityOpen = !uiReliabilityOpen;
+                }}
+                aria-expanded={uiReliabilityOpen}
+                data-esp-ui-reliability-chip
+              >
+                <span class="chip {reliabilityVerdictChip(relRep.worst_overall)} mono">
+                  Rel {reliabilityVerdictLabel(relRep.worst_overall)} · {(relRep.floor_reliability_score_permille / 10).toFixed(1)}% · {relRep.floor_active_monitors}/3 · H {relRep.total_healthy_monitors}/D {relRep.total_degraded_monitors}/F {relRep.total_faulted_monitors}
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
+              disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, vision-compliance.json, vision-budget.json, camera-integrity.json, relay-link.json, display-health.json, media-receipt.json, node-executive.json, fleet-executive.json, and ops-health.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, vision-compliance.json, vision-budget.json, camera-integrity.json, relay-link.json, display-health.json, media-receipt.json, node-executive.json, fleet-executive.json, ops-health.json, and reliability.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -4399,6 +4469,104 @@
               </span>
             {/if}
           </div>
+
+          {#if uiReliabilityOpen && uiReliabilityResult}
+            {@const relRep = uiReliabilityResult.report}
+            {@const relMeasured = relRep.boards.filter((b) => b.source === "measured").length}
+            {@const relDerived = relRep.boards.length - relMeasured}
+            <div style="display:flex;flex-direction:column;gap:8px" data-esp-ui-reliability-panel>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Reliability ({relRep.ok ? "PASS" : "FAIL"} · {relRep.passing_boards}/{relRep.board_count} PASS · {relMeasured} measured / {relDerived} derived)
+                </span>
+                <span
+                  class="chip {reliabilityVerdictChip(relRep.worst_overall)} mono"
+                  data-esp-ui-reliability-verdict-pill
+                >
+                  {reliabilityVerdictLabel(relRep.worst_overall)} · {(relRep.floor_reliability_score_permille / 10).toFixed(1)}%
+                </span>
+                <span class="chip info mono" data-esp-ui-reliability-counts-pill>
+                  {relRep.floor_active_monitors}/3 active · H {relRep.total_healthy_monitors} / D {relRep.total_degraded_monitors} / F {relRep.total_faulted_monitors}
+                </span>
+                <span
+                  class="chip {relRep.worst_wear_permille > 800 || relRep.total_rollbacks > 0 || relRep.total_unexpected_resets > 0 ? 'err' : 'ok'} mono"
+                  data-esp-ui-reliability-faults-pill
+                >
+                  Wear {(relRep.worst_wear_permille / 10).toFixed(1)}% · Rollbacks {relRep.total_rollbacks} · Resets {relRep.total_unexpected_resets} · Worst {relRep.worst_monitor}
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  disabled={busy}
+                  onclick={runUiReliability}
+                  data-esp-ui-reliability-refresh-btn
+                >
+                  Refresh
+                </button>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiReliabilityOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+
+              {#each relRep.boards as b (b.url)}
+                {@const bLabel = unifiedUiTabs.find((t) => t.url === b.url)?.label ?? b.target}
+                <div
+                  style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--glass-strong);border:1px solid var(--glass-border)"
+                  data-esp-ui-reliability-board={b.target}
+                >
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                    <span class="mono" style="font-weight:600">{bLabel}</span>
+                    <span
+                      class="chip {reliabilitySourceChip(b.source)} mono"
+                      title={`Provenance: ${b.source}`}
+                      data-esp-ui-reliability-board-source={b.target}
+                    >
+                      {b.source}
+                    </span>
+                    <span
+                      class="chip {reliabilityVerdictChip(b.overall)} mono"
+                      data-esp-ui-reliability-board-verdict={b.target}
+                    >
+                      {reliabilityVerdictLabel(b.overall)} · {(b.reliability_score_permille / 10).toFixed(1)}%
+                    </span>
+                    <span class="chip {b.ok ? 'ok' : 'err'} mono">
+                      {b.ok ? "PASS" : "FAIL"}
+                    </span>
+                    <span class="chip info mono" data-esp-ui-reliability-board-counts={b.target}>
+                      {b.active_monitor_count}/3 · H {b.healthy_count} / D {b.degraded_count} / F {b.faulted_count}
+                    </span>
+                    <span
+                      class="chip {b.max_wear_permille > 800 || b.total_rollbacks > 0 || b.total_unexpected_resets > 0 ? 'err' : 'ok'} mono"
+                      data-esp-ui-reliability-board-faults={b.target}
+                    >
+                      Wear {(b.max_wear_permille / 10).toFixed(1)}% · Rollbacks {b.total_rollbacks} · Resets {b.total_unexpected_resets} · Worst {b.worst_monitor}
+                    </span>
+                  </div>
+                  {#if b.monitors.length > 0}
+                    <div
+                      style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px"
+                      data-esp-ui-reliability-board-monitors={b.target}
+                    >
+                      {#each b.monitors as m (m.name)}
+                        <span
+                          class="chip {m.present ? reliabilityVerdictChip(m.verdict) : 'neu'} mono"
+                          title={`${m.name}: ${m.present ? reliabilityVerdictLabel(m.verdict) : "absent"} (detail ${m.detail})`}
+                          data-esp-ui-reliability-monitor={`${b.target}:${m.name}`}
+                        >
+                          {m.name} · {m.present ? reliabilityVerdictLabel(m.verdict) : "Absent"}{m.detail > 0 ? ` (${m.detail})` : ""}
+                        </span>
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {/if}
 
           {#if uiOpsHealthOpen && uiOpsHealthResult}
             {@const ohRep = uiOpsHealthResult.report}

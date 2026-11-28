@@ -1189,6 +1189,7 @@ export type EspUiExportGatesResult = {
   node_executive_path: string;
   fleet_executive_path: string;
   ops_health_path: string;
+  reliability_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -3083,6 +3084,69 @@ export type EspUiOpsHealthResult = {
   ok: boolean;
   verdict: EspUiOpsHealthVerdict;
   report: EspUiOpsHealthReport;
+  markdown: string;
+};
+
+export type EspUiReliabilitySource = "measured" | "derived";
+
+export type EspUiReliabilityVerdict = "healthy" | "degraded" | "faulted";
+
+export type EspUiReliabilityMonitorEntry = {
+  name: string;
+  present: boolean;
+  verdict: EspUiReliabilityVerdict;
+  detail: number;
+};
+
+export type EspUiReliabilityBoardSummary = {
+  url: string;
+  target: string;
+  source: EspUiReliabilitySource;
+  ok: boolean;
+  overall: EspUiReliabilityVerdict;
+  worst_monitor: string;
+  active_monitor_mask: number;
+  active_monitor_count: number;
+  healthy_count: number;
+  degraded_count: number;
+  faulted_count: number;
+  reliability_score_permille: number;
+  max_wear_permille: number;
+  total_rollbacks: number;
+  total_unexpected_resets: number;
+  monitors: EspUiReliabilityMonitorEntry[];
+  note: string | null;
+  issues: string[];
+};
+
+export type EspUiReliabilityReport = {
+  format: string;
+  version: number;
+  ok: boolean;
+  board_count: number;
+  passing_boards: number;
+  failing_boards: number;
+  worst_overall: EspUiReliabilityVerdict;
+  worst_monitor: string;
+  floor_reliability_score_permille: number;
+  floor_active_monitors: number;
+  common_active_monitor_mask: number;
+  total_active_monitors: number;
+  total_healthy_monitors: number;
+  total_degraded_monitors: number;
+  total_faulted_monitors: number;
+  worst_degraded_count: number;
+  worst_faulted_count: number;
+  worst_wear_permille: number;
+  total_rollbacks: number;
+  total_unexpected_resets: number;
+  boards: EspUiReliabilityBoardSummary[];
+};
+
+export type EspUiReliabilityResult = {
+  ok: boolean;
+  verdict: EspUiReliabilityVerdict;
+  report: EspUiReliabilityReport;
   markdown: string;
 };
 
