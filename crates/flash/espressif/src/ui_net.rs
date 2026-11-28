@@ -4727,6 +4727,9 @@ pub const POWER_RAILS_GATE_FILE: &str = "power-rails.json";
 /// Filename written for Gaia `mcu-fleet-peers-gate` input inside `--out-dir`.
 pub const FLEET_PEERS_GATE_FILE: &str = "fleet-peers.json";
 
+/// Filename written for Gaia `mcu-stage-profiler-gate` input inside `--out-dir`.
+pub const STAGE_PROFILER_GATE_FILE: &str = "stage-profiler.json";
+
 /// Physical or logical MCU link transport matching Gaia's `mcu_link_health_gate`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -5211,6 +5214,24 @@ pub struct UiGateFleetPeersDoc {
     pub targets: Vec<UiGateFleetPeersTarget>,
 }
 
+/// One target row in Gaia-ready `stage-profiler.json` (`mcu-stage-profiler-gate` v1, aligned with
+/// Daedalus `McuPipelineStageProfiler`, strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateStageProfilerTarget {
+    pub label: String,
+    pub total: crate::ui_stage_profiler::UiStageWindowUs,
+    pub spike_threshold_us: u64,
+    pub spike_count: u64,
+    pub stages: Vec<crate::ui_stage_profiler::UiStageProfileEntry>,
+    pub worst_frame: crate::ui_stage_profiler::UiWorstFrameProfile,
+}
+
+/// Deterministic Gaia-ready `stage-profiler.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateStageProfilerDoc {
+    pub targets: Vec<UiGateStageProfilerTarget>,
+}
+
 /// Configuration for [`export_ui_gates`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiGatesExportConfig {
@@ -5237,6 +5258,7 @@ pub struct UiGatesExportSummary {
     pub calib_session_path: String,
     pub power_rails_path: String,
     pub fleet_peers_path: String,
+    pub stage_profiler_path: String,
     pub exported_files: Vec<String>,
     pub transport: LinkTransportKind,
     pub total: usize,
@@ -5255,6 +5277,7 @@ pub struct UiGatesExportSummary {
     pub calib_session: UiGateCalibSessionDoc,
     pub power_rails: UiGatePowerRailsDoc,
     pub fleet_peers: UiGateFleetPeersDoc,
+    pub stage_profiler: UiGateStageProfilerDoc,
     pub boards: Vec<UiDoctorReport>,
 }
 
@@ -6829,8 +6852,8 @@ fn build_fleet_peers_gate_doc(
 /// Runs [`run_ui_doctor`] across all target MCUs concurrently and writes deterministic,
 /// Gaia-ready `link-health.json`, `quad-stability.json`, `frame-budget.json`, `optics.json`,
 /// `clock-sync.json`, `ota-rollout.json`, `watchdog.json`, `thermal-power.json`,
-/// `nvram-health.json`, `alert-gate.json`, `calib-session.json`, `power-rails.json`, and
-/// `fleet-peers.json` into `out_dir`, strictly omitting any `min` keys.
+/// `nvram-health.json`, `alert-gate.json`, `calib-session.json`, `power-rails.json`,
+/// `fleet-peers.json`, and `stage-profiler.json` into `out_dir`, strictly omitting any `min` keys.
 pub fn export_ui_gates(
     targets: &[(String, String)],
     out_dir: &Path,
@@ -6867,6 +6890,7 @@ pub fn export_ui_gates(
         alerts: crate::ui_alerts::UiAlertsBoardSummary,
         calib_session: crate::ui_calib_session::UiCalibSessionReport,
         power_rails: crate::ui_power_rails::UiPowerRailsBoardSummary,
+        stage_profiler: crate::ui_stage_profiler::UiStageProfilerBoardSummary,
     }
 
     let audited: Result<Vec<AuditedGateBoard>, EspError> = std::thread::scope(|s| {
@@ -6895,6 +6919,11 @@ pub fn export_ui_gates(
                         &u,
                         doctor_opts.timeout_ms,
                     )?;
+                    let stage_profiler = crate::ui_stage_profiler::fetch_ui_stage_profiler(
+                        Some(lbl.as_str()),
+                        &u,
+                        doctor_opts.timeout_ms,
+                    )?;
                     let mut rtts = measure_link_rtt_samples_us(&u, doctor_opts.timeout_ms, 5);
                     let hdr_us = quantize_nonneg_u64(report.smoke.browser_hdr_rtt_ms, 1000.0);
                     if hdr_us > 0 {
@@ -6908,6 +6937,7 @@ pub fn export_ui_gates(
                         alerts,
                         calib_session,
                         power_rails,
+                        stage_profiler,
                     })
                 })
             })
@@ -6937,6 +6967,7 @@ pub fn export_ui_gates(
     let mut alert_targets = Vec::with_capacity(audited.len());
     let mut calib_session_targets = Vec::with_capacity(audited.len());
     let mut power_rails_targets = Vec::with_capacity(audited.len());
+    let mut stage_profiler_targets = Vec::with_capacity(audited.len());
     let mut boards = Vec::with_capacity(audited.len());
 
     for AuditedGateBoard {
@@ -6947,6 +6978,7 @@ pub fn export_ui_gates(
         alerts,
         calib_session,
         power_rails,
+        stage_profiler,
     } in audited
     {
         let browser_hdr_rtt_us =
@@ -7074,7 +7106,15 @@ pub fn export_ui_gates(
             &calib_session,
             &report,
         ));
-        power_rails_targets.push(build_power_rails_gate_target(label, &power_rails));
+        power_rails_targets.push(build_power_rails_gate_target(label.clone(), &power_rails));
+        stage_profiler_targets.push(UiGateStageProfilerTarget {
+            label,
+            total: stage_profiler.total,
+            spike_threshold_us: stage_profiler.spike_threshold_us,
+            spike_count: stage_profiler.spike_count,
+            stages: stage_profiler.stages,
+            worst_frame: stage_profiler.worst_frame,
+        });
         boards.push(report);
     }
 
@@ -7120,6 +7160,9 @@ pub fn export_ui_gates(
         &thermal_power.targets,
         &boards,
     );
+    let stage_profiler = UiGateStageProfilerDoc {
+        targets: stage_profiler_targets,
+    };
 
     std::fs::create_dir_all(out_dir)
         .map_err(|err| EspError::Io(format!("creating {}: {err}", out_dir.display())))?;
@@ -7165,6 +7208,8 @@ pub fn export_ui_gates(
         .map_err(|err| EspError::Io(format!("serializing {POWER_RAILS_GATE_FILE}: {err}")))?;
     let fleet_peers_json = serde_json::to_string_pretty(&fleet_peers)
         .map_err(|err| EspError::Io(format!("serializing {FLEET_PEERS_GATE_FILE}: {err}")))?;
+    let stage_profiler_json = serde_json::to_string_pretty(&stage_profiler)
+        .map_err(|err| EspError::Io(format!("serializing {STAGE_PROFILER_GATE_FILE}: {err}")))?;
 
     let link_path = write_safe(LINK_HEALTH_GATE_FILE, &format!("{link_json}\n"))?;
     let quad_path = write_safe(QUAD_STABILITY_GATE_FILE, &format!("{quad_json}\n"))?;
@@ -7180,6 +7225,10 @@ pub fn export_ui_gates(
         write_safe(CALIB_SESSION_GATE_FILE, &format!("{calib_session_json}\n"))?;
     let power_rails_path = write_safe(POWER_RAILS_GATE_FILE, &format!("{power_rails_json}\n"))?;
     let fleet_peers_path = write_safe(FLEET_PEERS_GATE_FILE, &format!("{fleet_peers_json}\n"))?;
+    let stage_profiler_path = write_safe(
+        STAGE_PROFILER_GATE_FILE,
+        &format!("{stage_profiler_json}\n"),
+    )?;
 
     let total = boards.len();
     let passed = boards.iter().filter(|b| b.passed).count();
@@ -7202,6 +7251,7 @@ pub fn export_ui_gates(
         calib_session_path: calib_session_path.display().to_string(),
         power_rails_path: power_rails_path.display().to_string(),
         fleet_peers_path: fleet_peers_path.display().to_string(),
+        stage_profiler_path: stage_profiler_path.display().to_string(),
         exported_files: vec![
             LINK_HEALTH_GATE_FILE.into(),
             QUAD_STABILITY_GATE_FILE.into(),
@@ -7216,6 +7266,7 @@ pub fn export_ui_gates(
             CALIB_SESSION_GATE_FILE.into(),
             POWER_RAILS_GATE_FILE.into(),
             FLEET_PEERS_GATE_FILE.into(),
+            STAGE_PROFILER_GATE_FILE.into(),
         ],
         transport: cfg.transport,
         total,
@@ -7234,6 +7285,7 @@ pub fn export_ui_gates(
         calib_session,
         power_rails,
         fleet_peers,
+        stage_profiler,
         boards,
     })
 }
@@ -9186,8 +9238,8 @@ mod tests {
         assert!(q0["opp_side_skew_pct"]["max"].is_number());
         assert!(q0["opp_side_skew_pct_x100"]["max_pct_x100"].is_u64());
 
-        // Verify all 13 Gaia gate files (strictly zero min).
-        assert_eq!(summary.exported_files.len(), 13);
+        // Verify all 14 Gaia gate files (strictly zero min).
+        assert_eq!(summary.exported_files.len(), 14);
         let budget_txt = std::fs::read_to_string(out_dir.join(FRAME_BUDGET_GATE_FILE)).unwrap();
         let optics_txt = std::fs::read_to_string(out_dir.join(OPTICS_GATE_FILE)).unwrap();
         let clock_txt = std::fs::read_to_string(out_dir.join(CLOCK_SYNC_GATE_FILE)).unwrap();
@@ -9199,6 +9251,8 @@ mod tests {
         let calib_txt = std::fs::read_to_string(out_dir.join(CALIB_SESSION_GATE_FILE)).unwrap();
         let power_txt = std::fs::read_to_string(out_dir.join(POWER_RAILS_GATE_FILE)).unwrap();
         let fleet_peers_txt = std::fs::read_to_string(out_dir.join(FLEET_PEERS_GATE_FILE)).unwrap();
+        let stage_profiler_txt =
+            std::fs::read_to_string(out_dir.join(STAGE_PROFILER_GATE_FILE)).unwrap();
         assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
         assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
         assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -9210,6 +9264,7 @@ mod tests {
         assert!(!calib_txt.contains("\"min") && !calib_txt.contains("_min"));
         assert!(!power_txt.contains("\"min") && !power_txt.contains("_min"));
         assert!(!fleet_peers_txt.contains("\"min") && !fleet_peers_txt.contains("_min"));
+        assert!(!stage_profiler_txt.contains("\"min") && !stage_profiler_txt.contains("_min"));
 
         let budget_doc: Value = serde_json::from_str(&budget_txt).unwrap();
         let b0 = &budget_doc["targets"][0];
@@ -9438,5 +9493,31 @@ mod tests {
         assert_eq!(peers[0]["highest_severity"], "none");
         assert_eq!(peers[0]["fps_x10"], 365);
         assert_eq!(peers[0]["stale"], false);
+
+        let stage_profiler_doc: Value = serde_json::from_str(&stage_profiler_txt).unwrap();
+        let sp0 = &stage_profiler_doc["targets"][0];
+        assert_eq!(sp0["label"], "mcu0");
+        assert!(
+            sp0["total"]["p50_us"].as_u64().unwrap() <= sp0["total"]["p90_us"].as_u64().unwrap()
+        );
+        assert!(
+            sp0["total"]["p90_us"].as_u64().unwrap() <= sp0["total"]["p99_us"].as_u64().unwrap()
+        );
+        assert!(
+            sp0["total"]["p99_us"].as_u64().unwrap() <= sp0["total"]["max_us"].as_u64().unwrap()
+        );
+        assert!(
+            sp0["total"]["max_us"].as_u64().unwrap()
+                <= sp0["total"]["lifetime_max_us"].as_u64().unwrap()
+        );
+        assert_eq!(sp0["spike_count"], 0);
+        let st_arr = sp0["stages"].as_array().unwrap();
+        assert!(!st_arr.is_empty());
+        let wf = &sp0["worst_frame"];
+        assert!(wf["total_us"].as_u64().unwrap() <= sp0["total"]["max_us"].as_u64().unwrap());
+        assert_eq!(wf["stage_us"].as_array().unwrap().len(), st_arr.len());
+        assert_eq!(wf["dominant_stage"], "det");
+        assert!(wf["dominant_share_permille"].as_u64().unwrap() <= 1000);
+        assert_eq!(wf["unaccounted_us"], 0);
     }
 }

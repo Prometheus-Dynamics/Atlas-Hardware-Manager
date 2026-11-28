@@ -35,6 +35,7 @@ pub mod ui_diff;
 pub mod ui_net;
 pub mod ui_power_rails;
 pub mod ui_soak;
+pub mod ui_stage_profiler;
 pub mod watch;
 
 pub use bench::{
@@ -168,17 +169,18 @@ pub use ui_net::{
     MIN_CALIBRATION_DIM, NVRAM_HEALTH_GATE_FILE, NetInterfaceSource, OPTICS_GATE_FILE,
     OTA_ROLLOUT_GATE_FILE, OppSideSkewStats, POWER_RAILS_GATE_FILE, PipelinePatch,
     QUAD_STABILITY_GATE_FILE, RecordCaptureConfig, RecordedSequenceBundle, RecordedSequenceSummary,
-    SystemNetInterfaceSource, THERMAL_POWER_GATE_FILE, UI_GATES_EXPORT_FORMAT,
-    UI_GATES_EXPORT_VERSION, UiDoctorCheck, UiDoctorOptions, UiDoctorReport, UiDoctorTelemetry,
-    UiGateAlertDoc, UiGateAlertEntry, UiGateAlertTarget, UiGateCalibSessionDoc,
-    UiGateCalibSessionTarget, UiGateClockSyncDoc, UiGateClockSyncTarget, UiGateFleetPeerEntry,
-    UiGateFleetPeersDoc, UiGateFleetPeersTarget, UiGateFleetRttUs, UiGateFrameBudgetDoc,
-    UiGateFrameBudgetTarget, UiGateJitterMpx, UiGateJitterPx, UiGateLinkHealthDoc,
-    UiGateLinkHealthTarget, UiGateNvramHealthDoc, UiGateNvramHealthTarget, UiGateOpticsAe,
-    UiGateOpticsAwb, UiGateOpticsDoc, UiGateOpticsFocus, UiGateOpticsSharpness, UiGateOpticsTarget,
-    UiGateOtaRolloutDoc, UiGateOtaRolloutTarget, UiGatePowerMw, UiGatePowerRailEntry,
-    UiGatePowerRailsDoc, UiGatePowerRailsTarget, UiGateQuadStabilityDoc, UiGateQuadStabilityTarget,
-    UiGateRttUs, UiGateSkewPct, UiGateSkewPctX100, UiGateTempCx10, UiGateThermalPowerDoc,
+    STAGE_PROFILER_GATE_FILE, SystemNetInterfaceSource, THERMAL_POWER_GATE_FILE,
+    UI_GATES_EXPORT_FORMAT, UI_GATES_EXPORT_VERSION, UiDoctorCheck, UiDoctorOptions,
+    UiDoctorReport, UiDoctorTelemetry, UiGateAlertDoc, UiGateAlertEntry, UiGateAlertTarget,
+    UiGateCalibSessionDoc, UiGateCalibSessionTarget, UiGateClockSyncDoc, UiGateClockSyncTarget,
+    UiGateFleetPeerEntry, UiGateFleetPeersDoc, UiGateFleetPeersTarget, UiGateFleetRttUs,
+    UiGateFrameBudgetDoc, UiGateFrameBudgetTarget, UiGateJitterMpx, UiGateJitterPx,
+    UiGateLinkHealthDoc, UiGateLinkHealthTarget, UiGateNvramHealthDoc, UiGateNvramHealthTarget,
+    UiGateOpticsAe, UiGateOpticsAwb, UiGateOpticsDoc, UiGateOpticsFocus, UiGateOpticsSharpness,
+    UiGateOpticsTarget, UiGateOtaRolloutDoc, UiGateOtaRolloutTarget, UiGatePowerMw,
+    UiGatePowerRailEntry, UiGatePowerRailsDoc, UiGatePowerRailsTarget, UiGateQuadStabilityDoc,
+    UiGateQuadStabilityTarget, UiGateRttUs, UiGateSkewPct, UiGateSkewPctX100,
+    UiGateStageProfilerDoc, UiGateStageProfilerTarget, UiGateTempCx10, UiGateThermalPowerDoc,
     UiGateThermalPowerTarget, UiGateWatchdogDoc, UiGateWatchdogGapMs, UiGateWatchdogTarget,
     UiGateWatchdogTask, UiGatesExportConfig, UiGatesExportSummary, UiNetDiscoverConfig,
     UiNetDiscoverReport, WATCHDOG_GATE_FILE, analyze_recorded_sequence, apply_device_control,
@@ -204,6 +206,13 @@ pub use ui_soak::{
     DEFAULT_UI_SOAK_TIMEOUT_MS, MAX_UI_SOAK_DURATION_S, MAX_UI_SOAK_INTERVAL_MS, UI_SOAK_FORMAT,
     UI_SOAK_VERSION, UiSoakBoardReport, UiSoakConfig, UiSoakQuantiles, UiSoakReport,
     render_ui_soak_table, run_fleet_ui_soak, run_ui_soak,
+};
+pub use ui_stage_profiler::{
+    DEFAULT_STAGE_SPIKE_THRESHOLD_US, DEFAULT_UI_STAGE_PROFILER_TIMEOUT_MS, ParsedLoopSpike,
+    UI_STAGE_PROFILER_FORMAT, UI_STAGE_PROFILER_VERSION, UiStageProfileEntry,
+    UiStageProfilerBoardSummary, UiStageProfilerReport, UiStageProfilerSource, UiStageWindowUs,
+    UiWorstFrameProfile, UiWorstFrameStageSample, fetch_fleet_ui_stage_profiler,
+    fetch_ui_stage_profiler, parse_loop_spike_line, render_ui_stage_profiler_table,
 };
 pub use watch::{
     DEFAULT_BAUD, SerialFault, SerialFaultSummary, WatchConfig, parse_serial_fault_line,
