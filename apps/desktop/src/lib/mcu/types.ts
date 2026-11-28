@@ -1190,6 +1190,7 @@ export type EspUiExportGatesResult = {
   fleet_executive_path: string;
   ops_health_path: string;
   reliability_path: string;
+  peripherals_health_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -3147,6 +3148,69 @@ export type EspUiReliabilityResult = {
   ok: boolean;
   verdict: EspUiReliabilityVerdict;
   report: EspUiReliabilityReport;
+  markdown: string;
+};
+
+export type EspUiPeripheralsHealthSource = "measured" | "derived";
+
+export type EspUiPeripheralsHealthVerdict = "nominal" | "degraded" | "faulted";
+
+export type EspUiPeripheralsMonitorEntry = {
+  name: string;
+  present: boolean;
+  verdict: EspUiPeripheralsHealthVerdict;
+  detail: number;
+};
+
+export type EspUiPeripheralsHealthBoardSummary = {
+  url: string;
+  target: string;
+  source: EspUiPeripheralsHealthSource;
+  ok: boolean;
+  overall: EspUiPeripheralsHealthVerdict;
+  worst_monitor: string;
+  active_monitor_mask: number;
+  active_monitor_count: number;
+  nominal_count: number;
+  degraded_count: number;
+  faulted_count: number;
+  peripherals_score_permille: number;
+  motion_blur_risk_permille: number;
+  total_i2c_errors: number;
+  worst_touch_p99_us: number;
+  monitors: EspUiPeripheralsMonitorEntry[];
+  note: string | null;
+  issues: string[];
+};
+
+export type EspUiPeripheralsHealthReport = {
+  format: string;
+  version: number;
+  ok: boolean;
+  board_count: number;
+  passing_boards: number;
+  failing_boards: number;
+  worst_overall: EspUiPeripheralsHealthVerdict;
+  worst_monitor: string;
+  floor_peripherals_score_permille: number;
+  floor_active_monitors: number;
+  common_active_monitor_mask: number;
+  total_active_monitors: number;
+  total_nominal_monitors: number;
+  total_degraded_monitors: number;
+  total_faulted_monitors: number;
+  worst_degraded_count: number;
+  worst_faulted_count: number;
+  worst_motion_blur_risk_permille: number;
+  total_i2c_errors: number;
+  worst_touch_p99_us: number;
+  boards: EspUiPeripheralsHealthBoardSummary[];
+};
+
+export type EspUiPeripheralsHealthResult = {
+  ok: boolean;
+  verdict: EspUiPeripheralsHealthVerdict;
+  report: EspUiPeripheralsHealthReport;
   markdown: string;
 };
 

@@ -120,6 +120,9 @@
     type EspUiReliabilityResult,
     type EspUiReliabilitySource,
     type EspUiReliabilityVerdict,
+    type EspUiPeripheralsHealthResult,
+    type EspUiPeripheralsHealthSource,
+    type EspUiPeripheralsHealthVerdict,
     type EspUiStageProfilerResult,
     type EspUiStageProfilerSource,
     type EspUiSoakResult,
@@ -272,6 +275,8 @@
   let uiOpsHealthResult = $state<EspUiOpsHealthResult | null>(null);
   let uiReliabilityOpen = $state(false);
   let uiReliabilityResult = $state<EspUiReliabilityResult | null>(null);
+  let uiPeripheralsHealthOpen = $state(false);
+  let uiPeripheralsHealthResult = $state<EspUiPeripheralsHealthResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -2396,6 +2401,48 @@
     }
   }
 
+  function peripheralsHealthVerdictChip(verdict: EspUiPeripheralsHealthVerdict): string {
+    if (verdict === "nominal") return "ok";
+    if (verdict === "degraded") return "warn";
+    return "err";
+  }
+
+  function peripheralsHealthVerdictLabel(verdict: EspUiPeripheralsHealthVerdict): string {
+    if (verdict === "nominal") return "Nominal";
+    if (verdict === "degraded") return "Degraded";
+    return "Faulted";
+  }
+
+  function peripheralsHealthSourceChip(source: EspUiPeripheralsHealthSource): string {
+    return source === "measured" ? "info" : "neu";
+  }
+
+  async function runUiPeripheralsHealth() {
+    const args: Record<string, unknown> = {
+      timeout_ms: 2000,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_peripherals_health",
+      args,
+      "Inspected live MCU 3-monitor peripherals health receipt",
+    )) as EspUiPeripheralsHealthResult | undefined;
+    if (res) {
+      uiPeripheralsHealthResult = res;
+      uiPeripheralsHealthOpen = true;
+      const r = res.report;
+      const scorePct = (r.floor_peripherals_score_permille / 10).toFixed(1);
+      const blurPct = (r.worst_motion_blur_risk_permille / 10).toFixed(1);
+      const touchMs = (r.worst_touch_p99_us / 1000).toFixed(1);
+      feedback = {
+        tone: res.ok ? (r.worst_overall === "nominal" ? "ok" : "warn") : "err",
+        text: `Peripherals ${peripheralsHealthVerdictLabel(r.worst_overall)}: ${scorePct}% · ${r.floor_active_monitors}/3 active · N ${r.total_nominal_monitors}/D ${r.total_degraded_monitors}/F ${r.total_faulted_monitors} · blur ${blurPct}% · touch ${touchMs}ms · I2C err ${r.total_i2c_errors}`,
+      };
+    }
+  }
+
   async function exportUiGaiaGates() {
     const args: Record<string, unknown> = {
       frames: 6,
@@ -4389,8 +4436,32 @@
             <button
               class="btn sm"
               disabled={busy}
+              onclick={runUiPeripheralsHealth}
+              title="Inspect live MCU 3-monitor peripherals health receipt (imu, touch, i2c; Nominal/Degraded/Faulted verdict, peripherals score %, blur risk %, touch p99 ms, I2C errors, measured vs derived provenance)"
+              data-esp-ui-peripherals-health-btn
+            >
+              Peripherals
+            </button>
+            {#if uiPeripheralsHealthResult}
+              {@const phRep = uiPeripheralsHealthResult.report}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiPeripheralsHealthOpen = !uiPeripheralsHealthOpen;
+                }}
+                aria-expanded={uiPeripheralsHealthOpen}
+                data-esp-ui-peripherals-health-chip
+              >
+                <span class="chip {peripheralsHealthVerdictChip(phRep.worst_overall)} mono">
+                  Periph {peripheralsHealthVerdictLabel(phRep.worst_overall)} · {(phRep.floor_peripherals_score_permille / 10).toFixed(1)}% · {phRep.floor_active_monitors}/3 · N {phRep.total_nominal_monitors}/D {phRep.total_degraded_monitors}/F {phRep.total_faulted_monitors}
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
+              disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, vision-compliance.json, vision-budget.json, camera-integrity.json, relay-link.json, display-health.json, media-receipt.json, node-executive.json, fleet-executive.json, ops-health.json, and reliability.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, vision-compliance.json, vision-budget.json, camera-integrity.json, relay-link.json, display-health.json, media-receipt.json, node-executive.json, fleet-executive.json, ops-health.json, reliability.json, and peripherals-health.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -4469,6 +4540,104 @@
               </span>
             {/if}
           </div>
+
+          {#if uiPeripheralsHealthOpen && uiPeripheralsHealthResult}
+            {@const phRep = uiPeripheralsHealthResult.report}
+            {@const phMeasured = phRep.boards.filter((b) => b.source === "measured").length}
+            {@const phDerived = phRep.boards.length - phMeasured}
+            <div style="display:flex;flex-direction:column;gap:8px" data-esp-ui-peripherals-health-panel>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Peripherals ({phRep.ok ? "PASS" : "FAIL"} · {phRep.passing_boards}/{phRep.board_count} PASS · {phMeasured} measured / {phDerived} derived)
+                </span>
+                <span
+                  class="chip {peripheralsHealthVerdictChip(phRep.worst_overall)} mono"
+                  data-esp-ui-peripherals-health-verdict-pill
+                >
+                  {peripheralsHealthVerdictLabel(phRep.worst_overall)} · {(phRep.floor_peripherals_score_permille / 10).toFixed(1)}%
+                </span>
+                <span class="chip info mono" data-esp-ui-peripherals-health-counts-pill>
+                  {phRep.floor_active_monitors}/3 active · N {phRep.total_nominal_monitors} / D {phRep.total_degraded_monitors} / F {phRep.total_faulted_monitors}
+                </span>
+                <span
+                  class="chip {phRep.worst_motion_blur_risk_permille > 250 || phRep.total_i2c_errors > 0 || phRep.worst_touch_p99_us > 15000 ? 'err' : 'ok'} mono"
+                  data-esp-ui-peripherals-health-faults-pill
+                >
+                  Blur {(phRep.worst_motion_blur_risk_permille / 10).toFixed(1)}% · Touch {(phRep.worst_touch_p99_us / 1000).toFixed(1)}ms · I2C err {phRep.total_i2c_errors} · Worst {phRep.worst_monitor}
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  disabled={busy}
+                  onclick={runUiPeripheralsHealth}
+                  data-esp-ui-peripherals-health-refresh-btn
+                >
+                  Refresh
+                </button>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiPeripheralsHealthOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+
+              {#each phRep.boards as b (b.url)}
+                {@const bLabel = unifiedUiTabs.find((t) => t.url === b.url)?.label ?? b.target}
+                <div
+                  style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--glass-strong);border:1px solid var(--glass-border)"
+                  data-esp-ui-peripherals-health-board={b.target}
+                >
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                    <span class="mono" style="font-weight:600">{bLabel}</span>
+                    <span
+                      class="chip {peripheralsHealthSourceChip(b.source)} mono"
+                      title={`Provenance: ${b.source}`}
+                      data-esp-ui-peripherals-health-board-source={b.target}
+                    >
+                      {b.source}
+                    </span>
+                    <span
+                      class="chip {peripheralsHealthVerdictChip(b.overall)} mono"
+                      data-esp-ui-peripherals-health-board-verdict={b.target}
+                    >
+                      {peripheralsHealthVerdictLabel(b.overall)} · {(b.peripherals_score_permille / 10).toFixed(1)}%
+                    </span>
+                    <span class="chip {b.ok ? 'ok' : 'err'} mono">
+                      {b.ok ? "PASS" : "FAIL"}
+                    </span>
+                    <span class="chip info mono" data-esp-ui-peripherals-health-board-counts={b.target}>
+                      {b.active_monitor_count}/3 · N {b.nominal_count} / D {b.degraded_count} / F {b.faulted_count}
+                    </span>
+                    <span
+                      class="chip {b.motion_blur_risk_permille > 250 || b.total_i2c_errors > 0 || b.worst_touch_p99_us > 15000 ? 'err' : 'ok'} mono"
+                      data-esp-ui-peripherals-health-board-faults={b.target}
+                    >
+                      Blur {(b.motion_blur_risk_permille / 10).toFixed(1)}% · Touch {(b.worst_touch_p99_us / 1000).toFixed(1)}ms · I2C err {b.total_i2c_errors} · Worst {b.worst_monitor}
+                    </span>
+                  </div>
+                  {#if b.monitors.length > 0}
+                    <div
+                      style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px"
+                      data-esp-ui-peripherals-health-board-monitors={b.target}
+                    >
+                      {#each b.monitors as m (m.name)}
+                        <span
+                          class="chip {m.present ? peripheralsHealthVerdictChip(m.verdict) : 'neu'} mono"
+                          title={`${m.name}: ${m.present ? peripheralsHealthVerdictLabel(m.verdict) : "absent"} (detail ${m.detail})`}
+                          data-esp-ui-peripherals-health-monitor={`${b.target}:${m.name}`}
+                        >
+                          {m.name} · {m.present ? peripheralsHealthVerdictLabel(m.verdict) : "Absent"}{m.detail > 0 ? ` (${m.detail})` : ""}
+                        </span>
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {/if}
 
           {#if uiReliabilityOpen && uiReliabilityResult}
             {@const relRep = uiReliabilityResult.report}
