@@ -44,6 +44,7 @@ pub mod ui_net;
 pub mod ui_power_rails;
 pub mod ui_soak;
 pub mod ui_stage_profiler;
+pub mod ui_vision_budget;
 pub mod ui_vision_compliance;
 pub mod ui_work_scheduler;
 pub mod watch;
@@ -258,10 +259,11 @@ pub use ui_net::{
     UiGatePowerMw, UiGatePowerRailEntry, UiGatePowerRailsDoc, UiGatePowerRailsTarget,
     UiGateQuadStabilityDoc, UiGateQuadStabilityTarget, UiGateRttUs, UiGateSkewPct,
     UiGateSkewPctX100, UiGateStageProfilerDoc, UiGateStageProfilerTarget, UiGateTempCx10,
-    UiGateThermalPowerDoc, UiGateThermalPowerTarget, UiGateVisionComplianceDoc,
-    UiGateVisionComplianceTarget, UiGateWatchdogDoc, UiGateWatchdogGapMs, UiGateWatchdogTarget,
-    UiGateWatchdogTask, UiGateWorkSchedulerDoc, UiGateWorkSchedulerTarget, UiGatesExportConfig,
-    UiGatesExportSummary, UiNetDiscoverConfig, UiNetDiscoverReport, VISION_COMPLIANCE_GATE_FILE,
+    UiGateThermalPowerDoc, UiGateThermalPowerTarget, UiGateVisionBudgetDoc,
+    UiGateVisionBudgetTarget, UiGateVisionComplianceDoc, UiGateVisionComplianceTarget,
+    UiGateWatchdogDoc, UiGateWatchdogGapMs, UiGateWatchdogTarget, UiGateWatchdogTask,
+    UiGateWorkSchedulerDoc, UiGateWorkSchedulerTarget, UiGatesExportConfig, UiGatesExportSummary,
+    UiNetDiscoverConfig, UiNetDiscoverReport, VISION_BUDGET_GATE_FILE, VISION_COMPLIANCE_GATE_FILE,
     WATCHDOG_GATE_FILE, WORK_SCHEDULER_GATE_FILE, analyze_recorded_sequence, apply_device_control,
     build_fleet_report, candidates_from_interfaces, discover_ui_net_endpoints, encode_base64,
     encode_dmca_calibration_blob, expand_local_cidr, export_ui_gates, fetch_device_calibration,
@@ -292,6 +294,16 @@ pub use ui_stage_profiler::{
     UiStageProfilerBoardSummary, UiStageProfilerReport, UiStageProfilerSource, UiStageWindowUs,
     UiWorstFrameProfile, UiWorstFrameStageSample, fetch_fleet_ui_stage_profiler,
     fetch_ui_stage_profiler, parse_loop_spike_line, render_ui_stage_profiler_table,
+};
+pub use ui_vision_budget::{
+    CANONICAL_VISION_BUDGET_STAGES, DEFAULT_UI_VISION_BUDGET_TIMEOUT_MS,
+    DEFAULT_VISION_BUDGET_WINDOW_SAMPLES, DEFAULT_VISION_OVERRUN_RATE_PERMILLE,
+    DEFAULT_VISION_TARGET_PERIOD_US, DEFAULT_VISION_TIGHT_UTIL_PERMILLE, UI_VISION_BUDGET_FORMAT,
+    UI_VISION_BUDGET_VERSION, UiVisionBudgetBoardSummary, UiVisionBudgetCounters,
+    UiVisionBudgetDistWindow, UiVisionBudgetLastFrame, UiVisionBudgetReport, UiVisionBudgetSource,
+    UiVisionBudgetStage, UiVisionBudgetStages, UiVisionBudgetVerdict, VISION_BUDGET_STAGE_COUNT,
+    fetch_fleet_ui_vision_budget, fetch_ui_vision_budget, fmt_vision_budget_permille_pct,
+    permille_clamped_u64, render_ui_vision_budget_table, util_permille_u64,
 };
 pub use ui_vision_compliance::{
     CANONICAL_VISION_CHECK_NAMES, DEFAULT_COMPLIANCE_FAIL_PENALTY, DEFAULT_COMPLIANCE_WARN_PENALTY,

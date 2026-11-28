@@ -4760,6 +4760,9 @@ pub const FLEET_BEACONS_GATE_FILE: &str = "fleet-beacons.json";
 /// Filename written for Gaia `mcu-vision-compliance-gate` input inside `--out-dir`.
 pub const VISION_COMPLIANCE_GATE_FILE: &str = "vision-compliance.json";
 
+/// Filename written for Gaia `mcu-vision-budget-gate` input inside `--out-dir`.
+pub const VISION_BUDGET_GATE_FILE: &str = "vision-budget.json";
+
 /// Physical or logical MCU link transport matching Gaia's `mcu_link_health_gate`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -5534,6 +5537,31 @@ pub struct UiGateVisionComplianceDoc {
     pub targets: Vec<UiGateVisionComplianceTarget>,
 }
 
+/// One target entry inside Gaia-ready `vision-budget.json` (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateVisionBudgetTarget {
+    pub label: String,
+    pub verdict: crate::ui_vision_budget::UiVisionBudgetVerdict,
+    pub dominant_stage: crate::ui_vision_budget::UiVisionBudgetStage,
+    pub target_period_us: u64,
+    pub window_samples: u64,
+    pub windows_completed: u64,
+    pub overrun_frames: u64,
+    pub overrun_rate_permille: u64,
+    pub last: crate::ui_vision_budget::UiVisionBudgetLastFrame,
+    pub window: crate::ui_vision_budget::UiVisionBudgetCounters,
+    pub lifetime: crate::ui_vision_budget::UiVisionBudgetCounters,
+    pub total_us: crate::ui_vision_budget::UiVisionBudgetDistWindow,
+    pub headroom_us: crate::ui_vision_budget::UiVisionBudgetDistWindow,
+    pub stages: crate::ui_vision_budget::UiVisionBudgetStages,
+}
+
+/// Deterministic Gaia-ready `vision-budget.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateVisionBudgetDoc {
+    pub targets: Vec<UiGateVisionBudgetTarget>,
+}
+
 /// Configuration for [`export_ui_gates`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiGatesExportConfig {
@@ -5571,6 +5599,7 @@ pub struct UiGatesExportSummary {
     pub work_scheduler_path: String,
     pub fleet_beacons_path: String,
     pub vision_compliance_path: String,
+    pub vision_budget_path: String,
     pub exported_files: Vec<String>,
     pub transport: LinkTransportKind,
     pub total: usize,
@@ -5600,6 +5629,7 @@ pub struct UiGatesExportSummary {
     pub work_scheduler: UiGateWorkSchedulerDoc,
     pub fleet_beacons: UiGateFleetBeaconsDoc,
     pub vision_compliance: UiGateVisionComplianceDoc,
+    pub vision_budget: UiGateVisionBudgetDoc,
     pub boards: Vec<UiDoctorReport>,
 }
 
@@ -7224,6 +7254,7 @@ pub fn export_ui_gates(
         work_scheduler: crate::ui_work_scheduler::UiWorkSchedulerBoardSummary,
         fleet_beacons: crate::ui_fleet_beacons::UiFleetBeaconsBoardSummary,
         vision_compliance: crate::ui_vision_compliance::UiVisionComplianceBoardSummary,
+        vision_budget: crate::ui_vision_budget::UiVisionBudgetBoardSummary,
     }
 
     let audited: Result<Vec<AuditedGateBoard>, EspError> = std::thread::scope(|s| {
@@ -7309,6 +7340,11 @@ pub fn export_ui_gates(
                             &u,
                             Duration::from_millis(doctor_opts.timeout_ms),
                         )?;
+                    let vision_budget = crate::ui_vision_budget::fetch_ui_vision_budget(
+                        lbl.as_str(),
+                        &u,
+                        Duration::from_millis(doctor_opts.timeout_ms),
+                    )?;
                     let mut rtts = measure_link_rtt_samples_us(&u, doctor_opts.timeout_ms, 5);
                     let hdr_us = quantize_nonneg_u64(report.smoke.browser_hdr_rtt_ms, 1000.0);
                     if hdr_us > 0 {
@@ -7333,6 +7369,7 @@ pub fn export_ui_gates(
                         work_scheduler,
                         fleet_beacons,
                         vision_compliance,
+                        vision_budget,
                     })
                 })
             })
@@ -7373,6 +7410,7 @@ pub fn export_ui_gates(
     let mut work_scheduler_targets = Vec::with_capacity(audited.len());
     let mut fleet_beacons_targets = Vec::with_capacity(audited.len());
     let mut vision_compliance_targets = Vec::with_capacity(audited.len());
+    let mut vision_budget_targets = Vec::with_capacity(audited.len());
     let mut boards = Vec::with_capacity(audited.len());
 
     for AuditedGateBoard {
@@ -7394,6 +7432,7 @@ pub fn export_ui_gates(
         work_scheduler,
         fleet_beacons,
         vision_compliance,
+        vision_budget,
     } in audited
     {
         let browser_hdr_rtt_us =
@@ -7690,7 +7729,7 @@ pub fn export_ui_gates(
             nodes: fleet_beacons.nodes,
         });
         vision_compliance_targets.push(UiGateVisionComplianceTarget {
-            label,
+            label: label.clone(),
             overall: vision_compliance.overall,
             vision_score_permille: vision_compliance.vision_score_permille,
             active_count: vision_compliance.active_count,
@@ -7701,6 +7740,22 @@ pub fn export_ui_gates(
             active_check_mask_hex: vision_compliance.active_check_mask_hex,
             worst_check: vision_compliance.worst_check,
             checks: vision_compliance.checks,
+        });
+        vision_budget_targets.push(UiGateVisionBudgetTarget {
+            label,
+            verdict: vision_budget.budget_verdict,
+            dominant_stage: vision_budget.dominant_stage,
+            target_period_us: vision_budget.target_period_us,
+            window_samples: vision_budget.window_samples,
+            windows_completed: vision_budget.windows_completed,
+            overrun_frames: vision_budget.overrun_frames,
+            overrun_rate_permille: vision_budget.overrun_rate_permille,
+            last: vision_budget.last,
+            window: vision_budget.window,
+            lifetime: vision_budget.lifetime,
+            total_us: vision_budget.total_us,
+            headroom_us: vision_budget.headroom_us,
+            stages: vision_budget.stages,
         });
         boards.push(report);
     }
@@ -7780,6 +7835,9 @@ pub fn export_ui_gates(
     let vision_compliance = UiGateVisionComplianceDoc {
         targets: vision_compliance_targets,
     };
+    let vision_budget = UiGateVisionBudgetDoc {
+        targets: vision_budget_targets,
+    };
 
     std::fs::create_dir_all(out_dir)
         .map_err(|err| EspError::Io(format!("creating {}: {err}", out_dir.display())))?;
@@ -7847,6 +7905,8 @@ pub fn export_ui_gates(
         .map_err(|err| EspError::Io(format!("serializing {FLEET_BEACONS_GATE_FILE}: {err}")))?;
     let vision_compliance_json = serde_json::to_string_pretty(&vision_compliance)
         .map_err(|err| EspError::Io(format!("serializing {VISION_COMPLIANCE_GATE_FILE}: {err}")))?;
+    let vision_budget_json = serde_json::to_string_pretty(&vision_budget)
+        .map_err(|err| EspError::Io(format!("serializing {VISION_BUDGET_GATE_FILE}: {err}")))?;
 
     let link_path = write_safe(LINK_HEALTH_GATE_FILE, &format!("{link_json}\n"))?;
     let quad_path = write_safe(QUAD_STABILITY_GATE_FILE, &format!("{quad_json}\n"))?;
@@ -7893,6 +7953,8 @@ pub fn export_ui_gates(
         VISION_COMPLIANCE_GATE_FILE,
         &format!("{vision_compliance_json}\n"),
     )?;
+    let vision_budget_path =
+        write_safe(VISION_BUDGET_GATE_FILE, &format!("{vision_budget_json}\n"))?;
 
     let total = boards.len();
     let passed = boards.iter().filter(|b| b.passed).count();
@@ -7926,6 +7988,7 @@ pub fn export_ui_gates(
         work_scheduler_path: work_scheduler_path.display().to_string(),
         fleet_beacons_path: fleet_beacons_path.display().to_string(),
         vision_compliance_path: vision_compliance_path.display().to_string(),
+        vision_budget_path: vision_budget_path.display().to_string(),
         exported_files: vec![
             LINK_HEALTH_GATE_FILE.into(),
             QUAD_STABILITY_GATE_FILE.into(),
@@ -7951,6 +8014,7 @@ pub fn export_ui_gates(
             WORK_SCHEDULER_GATE_FILE.into(),
             FLEET_BEACONS_GATE_FILE.into(),
             VISION_COMPLIANCE_GATE_FILE.into(),
+            VISION_BUDGET_GATE_FILE.into(),
         ],
         transport: cfg.transport,
         total,
@@ -7980,6 +8044,7 @@ pub fn export_ui_gates(
         work_scheduler,
         fleet_beacons,
         vision_compliance,
+        vision_budget,
         boards,
     })
 }
@@ -9932,8 +9997,8 @@ mod tests {
         assert!(q0["opp_side_skew_pct"]["max"].is_number());
         assert!(q0["opp_side_skew_pct_x100"]["max_pct_x100"].is_u64());
 
-        // Verify all 24 Gaia gate files (strictly zero min).
-        assert_eq!(summary.exported_files.len(), 24);
+        // Verify all 25 Gaia gate files (strictly zero min).
+        assert_eq!(summary.exported_files.len(), 25);
         let budget_txt = std::fs::read_to_string(out_dir.join(FRAME_BUDGET_GATE_FILE)).unwrap();
         let optics_txt = std::fs::read_to_string(out_dir.join(OPTICS_GATE_FILE)).unwrap();
         let clock_txt = std::fs::read_to_string(out_dir.join(CLOCK_SYNC_GATE_FILE)).unwrap();
@@ -9964,6 +10029,8 @@ mod tests {
             std::fs::read_to_string(out_dir.join(FLEET_BEACONS_GATE_FILE)).unwrap();
         let vision_compliance_txt =
             std::fs::read_to_string(out_dir.join(VISION_COMPLIANCE_GATE_FILE)).unwrap();
+        let vision_budget_txt =
+            std::fs::read_to_string(out_dir.join(VISION_BUDGET_GATE_FILE)).unwrap();
         assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
         assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
         assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -9988,6 +10055,7 @@ mod tests {
         assert!(
             !vision_compliance_txt.contains("\"min") && !vision_compliance_txt.contains("_min")
         );
+        assert!(!vision_budget_txt.contains("\"min") && !vision_budget_txt.contains("_min"));
 
         let budget_doc: Value = serde_json::from_str(&budget_txt).unwrap();
         let b0 = &budget_doc["targets"][0];
@@ -10465,5 +10533,33 @@ mod tests {
         assert_eq!(vc0["vision_score_permille"], 1000);
         assert_eq!(vc0["worst_check"], "");
         assert_eq!(vc0["checks"].as_array().unwrap().len(), 6);
+
+        let vb_doc: Value = serde_json::from_str(&vision_budget_txt).unwrap();
+        let vb0 = &vb_doc["targets"][0];
+        assert_eq!(vb0["label"], "mcu0");
+        assert!(vb0["target_period_us"].as_u64().unwrap() > 0);
+        assert!(vb0["window_samples"].as_u64().unwrap() > 0);
+        assert_eq!(
+            vb0["total_us"]["samples"].as_u64().unwrap(),
+            vb0["window"]["frames"].as_u64().unwrap()
+        );
+        assert_eq!(
+            vb0["headroom_us"]["samples"].as_u64().unwrap(),
+            vb0["window"]["frames"].as_u64().unwrap()
+        );
+        for st in ["detect", "pose", "overlay", "encode", "comms"] {
+            let s = &vb0["stages"][st];
+            assert_eq!(
+                s["samples"].as_u64().unwrap(),
+                vb0["window"]["frames"].as_u64().unwrap()
+            );
+            let avg = s["avg"].as_u64().unwrap();
+            let p50 = s["p50"].as_u64().unwrap();
+            let p90 = s["p90"].as_u64().unwrap();
+            let p99 = s["p99"].as_u64().unwrap();
+            let max = s["max"].as_u64().unwrap();
+            let lmax = s["lifetime_max"].as_u64().unwrap();
+            assert!(avg <= max && p50 <= p90 && p90 <= p99 && p99 <= max && max <= lmax);
+        }
     }
 }
