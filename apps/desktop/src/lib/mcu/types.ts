@@ -1181,6 +1181,7 @@ export type EspUiExportGatesResult = {
   work_scheduler_path: string;
   fleet_beacons_path: string;
   vision_compliance_path: string;
+  vision_budget_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -2387,6 +2388,111 @@ export type EspUiVisionComplianceResult = {
   ok: boolean;
   verdict: string;
   report: EspUiVisionComplianceReport;
+  markdown: string;
+};
+
+export type EspUiVisionBudgetSource = "measured" | "derived";
+
+export type EspUiVisionBudgetStage = "detect" | "pose" | "overlay" | "encode" | "comms";
+
+export type EspUiVisionBudgetVerdict = "on_budget" | "tight" | "overrun";
+
+export type EspUiVisionBudgetDistWindow = {
+  samples: number;
+  avg: number;
+  p50: number;
+  p90: number;
+  p99: number;
+  max: number;
+  lifetime_max: number;
+};
+
+export type EspUiVisionBudgetCounters = {
+  frames: number;
+  overrun_frames: number;
+  overrun_rate_permille: number;
+  max_overrun_us: number;
+};
+
+export type EspUiVisionBudgetLastFrame = {
+  detect_us: number;
+  pose_us: number;
+  overlay_us: number;
+  encode_us: number;
+  comms_us: number;
+  total_us: number;
+  headroom_us: number;
+  overrun_us: number;
+  utilization_permille: number;
+  headroom_signed_us: number;
+  overrun: boolean;
+  dominant_stage: EspUiVisionBudgetStage;
+};
+
+export type EspUiVisionBudgetStages = {
+  detect: EspUiVisionBudgetDistWindow;
+  pose: EspUiVisionBudgetDistWindow;
+  overlay: EspUiVisionBudgetDistWindow;
+  encode: EspUiVisionBudgetDistWindow;
+  comms: EspUiVisionBudgetDistWindow;
+};
+
+export type EspUiVisionBudgetBoardSummary = {
+  board: string;
+  url: string;
+  reachable: boolean;
+  source: EspUiVisionBudgetSource;
+  measured: boolean;
+  passed: boolean;
+  verdict: string;
+  budget_verdict: EspUiVisionBudgetVerdict;
+  dominant_stage: EspUiVisionBudgetStage;
+  target_period_us: number;
+  window_samples: number;
+  windows_completed: number;
+  overrun_frames: number;
+  overrun_rate_permille: number;
+  loop_utilization_permille: number;
+  avg_utilization_permille: number;
+  max_utilization_permille: number;
+  last: EspUiVisionBudgetLastFrame;
+  window: EspUiVisionBudgetCounters;
+  lifetime: EspUiVisionBudgetCounters;
+  total_us: EspUiVisionBudgetDistWindow;
+  headroom_us: EspUiVisionBudgetDistWindow;
+  stages: EspUiVisionBudgetStages;
+  spike_log_lines_parsed: number;
+};
+
+export type EspUiVisionBudgetReport = {
+  format: string;
+  version: number;
+  passed: boolean;
+  verdict: string;
+  total_boards: number;
+  passed_boards: number;
+  failed_boards: number;
+  measured_boards: number;
+  derived_boards: number;
+  worst_verdict: EspUiVisionBudgetVerdict;
+  dominant_stage: EspUiVisionBudgetStage;
+  worst_overrun_rate_permille: number;
+  total_overrun_frames: number;
+  total_window_frames: number;
+  total_lifetime_frames: number;
+  total_lifetime_overrun_frames: number;
+  worst_loop_utilization_permille: number;
+  worst_total_p99_us: number;
+  worst_total_max_us: number;
+  worst_total_lifetime_max_us: number;
+  worst_max_overrun_us: number;
+  boards: EspUiVisionBudgetBoardSummary[];
+};
+
+export type EspUiVisionBudgetResult = {
+  ok: boolean;
+  verdict: string;
+  report: EspUiVisionBudgetReport;
   markdown: string;
 };
 

@@ -87,6 +87,11 @@
     type EspUiVisionComplianceResult,
     type EspUiVisionComplianceSource,
     type EspUiVisionComplianceVerdict,
+    type EspUiVisionBudgetDistWindow,
+    type EspUiVisionBudgetResult,
+    type EspUiVisionBudgetSource,
+    type EspUiVisionBudgetStage,
+    type EspUiVisionBudgetVerdict,
     type EspUiStageProfilerResult,
     type EspUiStageProfilerSource,
     type EspUiSoakResult,
@@ -221,6 +226,8 @@
   let uiFleetBeaconsResult = $state<EspUiFleetBeaconsResult | null>(null);
   let uiVisionComplianceOpen = $state(false);
   let uiVisionComplianceResult = $state<EspUiVisionComplianceResult | null>(null);
+  let uiVisionBudgetOpen = $state(false);
+  let uiVisionBudgetResult = $state<EspUiVisionBudgetResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -1926,6 +1933,68 @@
       feedback = {
         tone: res.ok ? (r.worst_overall === "pass" ? "ok" : "warn") : "err",
         text: `Vision Compliance ${visionComplianceVerdictLabel(r.worst_overall)} (${r.verdict}): score ${scorePct}% · mask ${r.common_active_mask_hex} · P/W/F ${r.total_pass_count}/${r.total_warn_count}/${r.total_fail_count}${r.worst_check ? ` · worst ${r.worst_check}` : ""}`,
+      };
+    }
+  }
+
+  function visionBudgetVerdictChip(verdict: EspUiVisionBudgetVerdict): string {
+    if (verdict === "on_budget") return "ok";
+    if (verdict === "tight") return "warn";
+    return "err";
+  }
+
+  function visionBudgetVerdictLabel(verdict: EspUiVisionBudgetVerdict): string {
+    if (verdict === "on_budget") return "OnBudget";
+    if (verdict === "tight") return "Tight";
+    return "Overrun";
+  }
+
+  function visionBudgetBarToken(verdict: EspUiVisionBudgetVerdict): string {
+    if (verdict === "on_budget") return "var(--ok)";
+    if (verdict === "tight") return "var(--warn)";
+    return "var(--err)";
+  }
+
+  function visionBudgetSourceChip(source: EspUiVisionBudgetSource): string {
+    return source === "measured" ? "info" : "neu";
+  }
+
+  function visionBudgetStageEntries(stages: {
+    detect: EspUiVisionBudgetDistWindow;
+    pose: EspUiVisionBudgetDistWindow;
+    overlay: EspUiVisionBudgetDistWindow;
+    encode: EspUiVisionBudgetDistWindow;
+    comms: EspUiVisionBudgetDistWindow;
+  }): Array<{ name: EspUiVisionBudgetStage; dist: EspUiVisionBudgetDistWindow }> {
+    return [
+      { name: "detect", dist: stages.detect },
+      { name: "pose", dist: stages.pose },
+      { name: "overlay", dist: stages.overlay },
+      { name: "encode", dist: stages.encode },
+      { name: "comms", dist: stages.comms },
+    ];
+  }
+
+  async function runUiVisionBudget() {
+    const args: Record<string, unknown> = {
+      timeout_ms: 2000,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_vision_budget",
+      args,
+      "Inspected live MCU 5-stage vision pipeline budget",
+    )) as EspUiVisionBudgetResult | undefined;
+    if (res) {
+      uiVisionBudgetResult = res;
+      uiVisionBudgetOpen = true;
+      const r = res.report;
+      const utilPct = (r.worst_loop_utilization_permille / 10).toFixed(1);
+      feedback = {
+        tone: res.ok ? (r.worst_verdict === "on_budget" ? "ok" : "warn") : "err",
+        text: `Vision Budget ${visionBudgetVerdictLabel(r.worst_verdict)} (${r.verdict}): P99 util ${utilPct}% · dom ${r.dominant_stage} · total P99/MAX ${r.worst_total_p99_us}/${r.worst_total_max_us}µs · overruns ${r.total_overrun_frames}/${r.total_window_frames}`,
       };
     }
   }
@@ -3707,8 +3776,32 @@
             <button
               class="btn sm"
               disabled={busy}
+              onclick={runUiVisionBudget}
+              title="Inspect live MCU 5-stage vision pipeline budget (detect, pose, overlay, encode, comms; AVG/P50/P90/P99/MAX, utilization, dominant stage, measured vs derived provenance)"
+              data-esp-ui-vision-budget-btn
+            >
+              Vision Budget
+            </button>
+            {#if uiVisionBudgetResult}
+              {@const vbRep = uiVisionBudgetResult.report}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiVisionBudgetOpen = !uiVisionBudgetOpen;
+                }}
+                aria-expanded={uiVisionBudgetOpen}
+                data-esp-ui-vision-budget-chip
+              >
+                <span class="chip {visionBudgetVerdictChip(vbRep.worst_verdict)} mono">
+                  Budget {visionBudgetVerdictLabel(vbRep.worst_verdict)} · {(vbRep.worst_loop_utilization_permille / 10).toFixed(1)}% · {vbRep.dominant_stage}
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
+              disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, and vision-compliance.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, vision-compliance.json, and vision-budget.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -3787,6 +3880,111 @@
               </span>
             {/if}
           </div>
+
+          {#if uiVisionBudgetOpen && uiVisionBudgetResult}
+            {@const vbRep = uiVisionBudgetResult.report}
+            <div style="display:flex;flex-direction:column;gap:8px" data-esp-ui-vision-budget-panel>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Vision Budget ({vbRep.verdict} · {vbRep.passed_boards}/{vbRep.total_boards} PASS · {vbRep.measured_boards} measured / {vbRep.derived_boards} derived)
+                </span>
+                <span
+                  class="chip {visionBudgetVerdictChip(vbRep.worst_verdict)} mono"
+                  data-esp-ui-vision-budget-verdict-pill
+                >
+                  {visionBudgetVerdictLabel(vbRep.worst_verdict)} · {(vbRep.worst_loop_utilization_permille / 10).toFixed(1)}%
+                </span>
+                <span class="chip info mono" data-esp-ui-vision-budget-dominant-pill>
+                  Dominant: {vbRep.dominant_stage} · Overruns {vbRep.total_overrun_frames}/{vbRep.total_window_frames} ({(vbRep.worst_overrun_rate_permille / 10).toFixed(1)}%)
+                </span>
+                <span class="chip neu mono" data-esp-ui-vision-budget-total-pill>
+                  Total P99/MAX/LMAX {vbRep.worst_total_p99_us}/{vbRep.worst_total_max_us}/{vbRep.worst_total_lifetime_max_us}µs
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  disabled={busy}
+                  onclick={runUiVisionBudget}
+                  data-esp-ui-vision-budget-refresh-btn
+                >
+                  Refresh
+                </button>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiVisionBudgetOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+
+              {#each vbRep.boards as b (b.board)}
+                {@const bLabel = unifiedUiTabs.find((t) => t.key === b.board)?.label ?? b.board}
+                {@const bUtilPct = b.loop_utilization_permille / 10}
+                {@const bBarPct = bUtilPct > 100 ? 100 : bUtilPct < 0 ? 0 : bUtilPct}
+                <div
+                  style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--glass-strong);border:1px solid var(--glass-border)"
+                  data-esp-ui-vision-budget-board={b.board}
+                >
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                    <span class="mono" style="font-weight:600">{bLabel}</span>
+                    <span
+                      class="chip {visionBudgetSourceChip(b.source)} mono"
+                      title={`Provenance: ${b.source}`}
+                      data-esp-ui-vision-budget-board-source={b.board}
+                    >
+                      {b.source}
+                    </span>
+                    <span
+                      class="chip {visionBudgetVerdictChip(b.budget_verdict)} mono"
+                      data-esp-ui-vision-budget-board-verdict={b.board}
+                    >
+                      {visionBudgetVerdictLabel(b.budget_verdict)} · {bUtilPct.toFixed(1)}%
+                    </span>
+                    <span class="chip {b.passed ? 'ok' : 'err'} mono">
+                      {b.verdict}
+                    </span>
+                    <span class="chip info mono" data-esp-ui-vision-budget-board-dominant={b.board}>
+                      dom {b.dominant_stage} · target {b.target_period_us}µs
+                    </span>
+                    <span class="chip neu mono" data-esp-ui-vision-budget-board-total={b.board}>
+                      total AVG/P50/P90/P99/MAX {b.total_us.avg}/{b.total_us.p50}/{b.total_us.p90}/{b.total_us.p99}/{b.total_us.max}µs (LMAX {b.total_us.lifetime_max}µs)
+                    </span>
+                    <span class="chip {b.overrun_frames > 0 ? 'warn' : 'neu'} mono">
+                      overruns {b.overrun_frames}/{b.window.frames} ({(b.overrun_rate_permille / 10).toFixed(1)}%)
+                    </span>
+                  </div>
+
+                  <div
+                    style="height:4px;border-radius:999px;background:var(--neutral-bg);overflow:hidden"
+                    title={`P99 loop utilization: ${bUtilPct.toFixed(1)}% (target ${b.target_period_us}µs)`}
+                    data-esp-ui-vision-budget-board-bar={b.board}
+                  >
+                    <div
+                      style={`height:100%;width:${bBarPct}%;background:${visionBudgetBarToken(b.budget_verdict)}`}
+                    ></div>
+                  </div>
+
+                  <div
+                    style="display:flex;flex-wrap:wrap;gap:4px;font-size:11px"
+                    class="mono"
+                    data-esp-ui-vision-budget-stages={b.board}
+                  >
+                    {#each visionBudgetStageEntries(b.stages) as st (st.name)}
+                      <span
+                        class="chip {st.name === b.dominant_stage ? 'info' : 'neu'} mono"
+                        title={`${st.name}: AVG ${st.dist.avg}µs · P50 ${st.dist.p50}µs · P90 ${st.dist.p90}µs · P99 ${st.dist.p99}µs · MAX ${st.dist.max}µs · LMAX ${st.dist.lifetime_max}µs`}
+                        data-esp-ui-vision-budget-stage={`${b.board}:${st.name}`}
+                      >
+                        {st.name} · avg {st.dist.avg} / p99 {st.dist.p99} / max {st.dist.max}µs
+                      </span>
+                    {/each}
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
 
           {#if uiVisionComplianceOpen && uiVisionComplianceResult}
             {@const vcRep = uiVisionComplianceResult.report}
