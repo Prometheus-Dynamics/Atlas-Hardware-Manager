@@ -4913,18 +4913,23 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     assert_eq!(optics_doc["targets"][0]["ae_state"], "auto");
     assert_eq!(optics_doc["targets"][0]["anti_flicker_hz"], 60);
 
-    // Also verify all 9 Gaia gate files (Gaia-schema-valid defaults, strictly zero min).
-    assert_eq!(doc["export"]["exported_files"].as_array().unwrap().len(), 9);
+    // Also verify all 10 Gaia gate files (Gaia-schema-valid defaults, strictly zero min).
+    assert_eq!(
+        doc["export"]["exported_files"].as_array().unwrap().len(),
+        10
+    );
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
     let ota_txt = std::fs::read_to_string(out_dir.join("ota-rollout.json")).unwrap();
     let wdt_txt = std::fs::read_to_string(out_dir.join("watchdog.json")).unwrap();
     let thermal_txt = std::fs::read_to_string(out_dir.join("thermal-power.json")).unwrap();
     let nvram_txt = std::fs::read_to_string(out_dir.join("nvram-health.json")).unwrap();
+    let alert_txt = std::fs::read_to_string(out_dir.join("alert-gate.json")).unwrap();
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
     assert!(!ota_txt.contains("\"min") && !ota_txt.contains("_min"));
     assert!(!wdt_txt.contains("\"min") && !wdt_txt.contains("_min"));
     assert!(!thermal_txt.contains("\"min") && !thermal_txt.contains("_min"));
     assert!(!nvram_txt.contains("\"min") && !nvram_txt.contains("_min"));
+    assert!(!alert_txt.contains("\"min") && !alert_txt.contains("_min"));
     let clock_doc: Value = serde_json::from_str(&clock_txt).unwrap();
     assert_eq!(clock_doc["targets"][0]["lock_state"], "locked");
     assert_eq!(clock_doc["targets"][0]["residual_us"]["max_us"], 0);
@@ -4992,6 +4997,13 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
             <= nvram_doc["targets"][0]["slot_capacity"].as_u64().unwrap()
     );
     assert_eq!(nvram_doc["targets"][0]["corrupt_discarded"], 0);
+
+    let alert_doc: Value = serde_json::from_str(&alert_txt).unwrap();
+    assert_eq!(alert_doc["targets"][0]["highest_severity"], "none");
+    assert_eq!(alert_doc["targets"][0]["alert_bitmask"], 0);
+    assert_eq!(alert_doc["targets"][0]["fatal_count"], 0);
+    assert_eq!(alert_doc["targets"][0]["critical_count"], 0);
+    assert_eq!(alert_doc["targets"][0]["healthy_for_production"], true);
 }
 
 #[tokio::test]
@@ -5487,4 +5499,197 @@ async fn esp_ui_alerts_exits_zero_when_clean_and_nonzero_on_fatal_or_critical() 
     assert_eq!(bad_doc["verdict"], "FAIL");
     assert_eq!(bad_doc["report"]["alerts"][0]["severity"], "fatal");
     assert!(bad_doc["markdown"].as_str().unwrap().contains("| FATAL |"));
+}
+
+#[tokio::test]
+async fn esp_ui_calib_session_controls_session_renders_8x6_grid_and_handles_fallback() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let env = Env::new(None);
+
+    // 1. Missing --url fails closed.
+    let mut err_out = Vec::new();
+    let rc_err = execute(
+        &["esp".into(), "ui-calib-session".into(), "--json".into()],
+        &env,
+        &mut err_out,
+    )
+    .await;
+    assert_ne!(rc_err, 0);
+
+    let spawn_mock = |support_session: bool| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let srv = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut conn, _)) => {
+                        let _ = conn.set_read_timeout(Some(Duration::from_millis(500)));
+                        let mut buf = [0u8; 4096];
+                        let n = conn.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let mut parts = req.lines().next().unwrap_or("").split_whitespace();
+                        let method = parts.next().unwrap_or("GET");
+                        let path = parts.next().unwrap_or("/");
+                        let (status, body) = match (method, path) {
+                            ("GET", "/v1/cameras") => {
+                                ("200 OK", r#"[{"id":"cam0","width":1280,"height":720}]"#)
+                            }
+                            ("GET", "/v1/cameras/cam0/calibration") => (
+                                "200 OK",
+                                r#"{"camera_id":"cam0","width":1280,"height":720,"fx":910.0,"fy":911.0,"cx":640.0,"cy":360.0,"distortion":{"k1":-0.18,"k2":0.04,"p1":0.0,"p2":0.0,"k3":0.0},"reprojection_rms_px":0.22}"#,
+                            ),
+                            ("GET", "/v1/cameras/cam0/calibration/session") if support_session => (
+                                "200 OK",
+                                r#"{"state":"collecting","grid_mask":255,"accepted_shots":6,"target_shots":20,"rejected_shots":1,"scale_diversity_ok":true,"tilt_diversity_ok":false,"ready_to_solve":false}"#,
+                            ),
+                            ("POST", "/v1/cameras/cam0/calibration/session") if support_session => {
+                                (
+                                    "200 OK",
+                                    r#"{"state":"collecting","grid_mask":15,"accepted_shots":2,"target_shots":20,"rejected_shots":0,"scale_diversity_ok":false,"tilt_diversity_ok":false,"ready_to_solve":false}"#,
+                                )
+                            }
+                            ("POST", "/v1/cameras/cam0/calibration/session/reset")
+                                if support_session =>
+                            {
+                                (
+                                    "200 OK",
+                                    r#"{"state":"idle","grid_mask":0,"accepted_shots":0,"target_shots":20,"rejected_shots":0,"scale_diversity_ok":false,"tilt_diversity_ok":false,"ready_to_solve":false}"#,
+                                )
+                            }
+                            _ => ("404 Not Found", r#"{"error":"not found"}"#),
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = conn.write_all(resp.as_bytes());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, stop, srv)
+    };
+
+    // 2. Live session status + start + reset + 8x6 markdown grid (zero min).
+    let (addr, stop, srv) = spawn_mock(true);
+    let url = format!("http://{addr}/");
+
+    let mut out = Vec::new();
+    let rc = execute(
+        &[
+            "esp".into(),
+            "ui-calib-session".into(),
+            "--url".into(),
+            url.clone(),
+            "--action".into(),
+            "status".into(),
+            "--markdown".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut out,
+    )
+    .await;
+    assert_eq!(rc, 0, "{}", String::from_utf8_lossy(&out));
+    let raw = String::from_utf8(out).unwrap();
+    assert!(!raw.contains("\"min") && !raw.contains("_min"));
+    let doc: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(doc["ok"], true);
+    assert_eq!(doc["action"], "ui-calib-session");
+    assert_eq!(doc["report"]["session_supported"], true);
+    assert_eq!(doc["report"]["cells_covered"], 8);
+    assert_eq!(doc["report"]["cells_total"], 48);
+    assert_eq!(doc["report"]["scale_diversity_ok"], true);
+    assert_eq!(doc["report"]["tilt_diversity_ok"], false);
+    assert!(
+        doc["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("Spatial Coverage Grid (8x6):")
+    );
+    assert!(
+        doc["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("r0 # # # # # # # #")
+    );
+
+    let mut start_out = Vec::new();
+    let rc_start = execute(
+        &[
+            "esp".into(),
+            "ui-calib-session".into(),
+            "--url".into(),
+            url.clone(),
+            "--camera-id".into(),
+            "cam0".into(),
+            "--action".into(),
+            "start".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut start_out,
+    )
+    .await;
+    assert_eq!(rc_start, 0, "{}", String::from_utf8_lossy(&start_out));
+    let start_doc: Value = serde_json::from_slice(&start_out).unwrap();
+    assert_eq!(start_doc["report"]["cells_covered"], 4);
+
+    let mut reset_out = Vec::new();
+    let rc_reset = execute(
+        &[
+            "esp".into(),
+            "ui-calib-session".into(),
+            "--url".into(),
+            url,
+            "--action".into(),
+            "reset".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut reset_out,
+    )
+    .await;
+    assert_eq!(rc_reset, 0, "{}", String::from_utf8_lossy(&reset_out));
+    let reset_doc: Value = serde_json::from_slice(&reset_out).unwrap();
+    assert_eq!(reset_doc["report"]["state"], "idle");
+    assert_eq!(reset_doc["report"]["grid_mask"], 0);
+
+    stop.store(true, Ordering::Relaxed);
+    srv.join().unwrap();
+
+    // 3. Fallback board (session 404, calibration 200).
+    let (fb_addr, fb_stop, fb_srv) = spawn_mock(false);
+    let mut fb_out = Vec::new();
+    let rc_fb = execute(
+        &[
+            "esp".into(),
+            "ui-calib-session".into(),
+            "--url".into(),
+            format!("http://{fb_addr}/"),
+            "--json".into(),
+        ],
+        &env,
+        &mut fb_out,
+    )
+    .await;
+    fb_stop.store(true, Ordering::Relaxed);
+    fb_srv.join().unwrap();
+    assert_eq!(rc_fb, 0, "{}", String::from_utf8_lossy(&fb_out));
+    let fb_doc: Value = serde_json::from_slice(&fb_out).unwrap();
+    assert_eq!(fb_doc["report"]["session_supported"], false);
+    assert_eq!(fb_doc["report"]["state"], "unsupported");
+    assert_eq!(fb_doc["report"]["solved"]["fx"], 910.0);
 }
