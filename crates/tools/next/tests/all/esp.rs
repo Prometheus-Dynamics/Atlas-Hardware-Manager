@@ -4920,7 +4920,7 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     assert_eq!(doc["export"]["boards"][0]["telemetry"]["loop_max_ms"], 18.1);
     assert_eq!(
         doc["export"]["exported_files"].as_array().unwrap().len(),
-        31
+        32
     );
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
     let ota_txt = std::fs::read_to_string(out_dir.join("ota-rollout.json")).unwrap();
@@ -4953,6 +4953,7 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     let node_executive_txt = std::fs::read_to_string(out_dir.join("node-executive.json")).unwrap();
     let fleet_executive_txt =
         std::fs::read_to_string(out_dir.join("fleet-executive.json")).unwrap();
+    let ops_health_txt = std::fs::read_to_string(out_dir.join("ops-health.json")).unwrap();
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
     assert!(!ota_txt.contains("\"min") && !ota_txt.contains("_min"));
     assert!(!wdt_txt.contains("\"min") && !wdt_txt.contains("_min"));
@@ -4980,6 +4981,7 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     assert!(!media_receipt_txt.contains("\"min") && !media_receipt_txt.contains("_min"));
     assert!(!node_executive_txt.contains("\"min") && !node_executive_txt.contains("_min"));
     assert!(!fleet_executive_txt.contains("\"min") && !fleet_executive_txt.contains("_min"));
+    assert!(!ops_health_txt.contains("\"min") && !ops_health_txt.contains("_min"));
     let clock_doc: Value = serde_json::from_str(&clock_txt).unwrap();
     assert_eq!(clock_doc["targets"][0]["lock_state"], "locked");
     assert_eq!(clock_doc["targets"][0]["residual_us"]["max_us"], 0);
@@ -5479,6 +5481,30 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
             && fe_max <= fe_lmax
     );
     assert_eq!(fe0["nodes"].as_array().unwrap().len(), 1);
+
+    let oh_doc: Value = serde_json::from_str(&ops_health_txt).unwrap();
+    let oh0 = &oh_doc["targets"][0];
+    assert!(oh0["label"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(oh0["overall"], "ready");
+    assert_eq!(oh0["worst_monitor"], "none");
+    assert_eq!(oh0["active_monitor_mask"], 15);
+    assert_eq!(oh0["ready_count"], 4);
+    assert_eq!(oh0["degraded_count"], 0);
+    assert_eq!(oh0["critical_count"], 0);
+    assert_eq!(oh0["ops_score_permille"], 1000);
+    assert_eq!(oh0["max_throttle_level"], 0);
+    assert_eq!(oh0["total_brownouts"], 0);
+    assert_eq!(oh0["total_net_conflicts"], 0);
+    let oh_monitors = oh0["monitors"].as_array().unwrap();
+    assert_eq!(oh_monitors.len(), 4);
+    for (idx, expected_name) in ["calib", "timesync", "netstack", "pwrtherm"]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(oh_monitors[idx]["name"], *expected_name);
+        assert_eq!(oh_monitors[idx]["present"], true);
+        assert_eq!(oh_monitors[idx]["verdict"], "ready");
+    }
 }
 
 #[tokio::test]
@@ -9125,4 +9151,191 @@ async fn esp_ui_fleet_executive_inspects_measured_derived_degraded_blocked_and_r
     assert_eq!(f_doc["report"]["floor_fleet_score_permille"], 725);
     assert_eq!(f_doc["report"]["worst_latency_us"], 24_600);
     assert_eq!(f_doc["report"]["total_fault_events"], 5);
+}
+
+#[tokio::test]
+async fn esp_ui_ops_health_inspects_measured_derived_degraded_critical_and_rejects_public() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let env = Env::new(None);
+
+    // 1. Public IP must be rejected fail-closed.
+    let mut pub_out = Vec::new();
+    let rc_pub = execute(
+        &[
+            "esp".into(),
+            "ui-ops-health".into(),
+            "--url".into(),
+            "http://8.8.8.8/".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut pub_out,
+    )
+    .await;
+    assert_ne!(rc_pub, 0);
+    let pub_doc: Value = serde_json::from_slice(&pub_out).unwrap();
+    assert_eq!(pub_doc["ok"], false);
+
+    let spawn_mock = |mode: &'static str| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut s, _)) => {
+                        let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
+                        let mut buf = [0u8; 4096];
+                        let n = s.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let path = req
+                            .lines()
+                            .next()
+                            .and_then(|l| l.split_whitespace().nth(1))
+                            .unwrap_or("/");
+                        let (status, body) = match (mode, path) {
+                            ("measured_ready", "/v1/ops/health") => (
+                                200,
+                                r#"{"overall":"ready","worst_monitor":"none","active_monitor_mask":15,"ready_count":4,"degraded_count":0,"critical_count":0,"ops_score_permille":1000,"max_throttle_level":0,"total_brownouts":0,"total_net_conflicts":0,"monitors":[{"name":"calib","present":true,"verdict":"ready","detail":42},{"name":"timesync","present":true,"verdict":"ready","detail":18},{"name":"netstack","present":true,"verdict":"ready","detail":0},{"name":"pwrtherm","present":true,"verdict":"ready","detail":0}]}"#,
+                            ),
+                            ("derived_ready", "/v1/ops/health") => {
+                                (404, r#"{"error":"not_found"}"#)
+                            }
+                            ("derived_ready", "/v1/metrics") => (
+                                200,
+                                r#"{"fps":45.0,"temp_c":46.0,"clock_sync":{"lock_state":"locked","residual_us":{"max_us":80}},"netstack":{"conflicts":0},"calib":{"reprojection_rms_mpx":120,"converged":true}}"#,
+                            ),
+                            ("derived_ready", "/v1/health") => (200, r#"{"status":"ok"}"#),
+                            ("derived_ready", "/v1/logs") => (200, r#"{"lines":[]}"#),
+                            ("measured_degraded", "/v1/ops/health") => (
+                                200,
+                                r#"{"overall":"degraded","worst_monitor":"netstack","active_monitor_mask":15,"ready_count":3,"degraded_count":1,"critical_count":0,"ops_score_permille":800,"max_throttle_level":0,"total_brownouts":0,"total_net_conflicts":2,"monitors":[{"name":"calib","present":true,"verdict":"ready","detail":42},{"name":"timesync","present":true,"verdict":"ready","detail":18},{"name":"netstack","present":true,"verdict":"degraded","detail":2},{"name":"pwrtherm","present":true,"verdict":"ready","detail":0}]}"#,
+                            ),
+                            ("measured_critical", "/v1/ops/health") => (
+                                200,
+                                r#"{"overall":"critical","worst_monitor":"pwrtherm","active_monitor_mask":15,"ready_count":3,"degraded_count":0,"critical_count":1,"ops_score_permille":550,"max_throttle_level":3,"total_brownouts":2,"total_net_conflicts":0,"monitors":[{"name":"calib","present":true,"verdict":"ready","detail":42},{"name":"timesync","present":true,"verdict":"ready","detail":18},{"name":"netstack","present":true,"verdict":"ready","detail":0},{"name":"pwrtherm","present":true,"verdict":"critical","detail":3}]}"#,
+                            ),
+                            _ => (404, r#"{"error":"not_found"}"#),
+                        };
+                        let reason = if status == 200 { "OK" } else { "Not Found" };
+                        let resp = format!(
+                            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = s.write_all(resp.as_bytes());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, stop, handle)
+    };
+
+    // 2. Measured ready + derived ready -> exit 0, strictly zero min.
+    let (m_addr, m_stop, m_srv) = spawn_mock("measured_ready");
+    let (d_addr, d_stop, d_srv) = spawn_mock("derived_ready");
+    let mut ok_out = Vec::new();
+    let rc_ok = execute(
+        &[
+            "esp".into(),
+            "ui-ops-health".into(),
+            "--url".into(),
+            format!("http://{m_addr}/"),
+            "--url".into(),
+            format!("http://{d_addr}/"),
+            "--markdown".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut ok_out,
+    )
+    .await;
+    m_stop.store(true, Ordering::Relaxed);
+    d_stop.store(true, Ordering::Relaxed);
+    m_srv.join().unwrap();
+    d_srv.join().unwrap();
+
+    assert_eq!(rc_ok, 0, "{}", String::from_utf8_lossy(&ok_out));
+    let ok_raw = String::from_utf8(ok_out).unwrap();
+    assert!(!ok_raw.contains("\"min") && !ok_raw.contains("_min"));
+    let ok_doc: Value = serde_json::from_str(&ok_raw).unwrap();
+    assert_eq!(ok_doc["ok"], true);
+    assert_eq!(ok_doc["action"], "ui-ops-health");
+    assert_eq!(ok_doc["verdict"], "ready");
+    assert_eq!(ok_doc["report"]["board_count"], 2);
+    assert_eq!(ok_doc["report"]["passing_boards"], 2);
+    assert_eq!(ok_doc["report"]["total_active_monitors"], 8);
+    assert_eq!(ok_doc["report"]["total_ready_monitors"], 8);
+    assert_eq!(ok_doc["report"]["boards"][0]["source"], "measured");
+    assert_eq!(ok_doc["report"]["boards"][1]["source"], "derived");
+    assert!(
+        ok_doc["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("MCU 4-Monitor Operations Health")
+    );
+
+    // 3. Measured degraded -> exit 1, strictly zero min.
+    let (deg_addr, deg_stop, deg_srv) = spawn_mock("measured_degraded");
+    let mut deg_out = Vec::new();
+    let rc_deg = execute(
+        &[
+            "esp".into(),
+            "ui-ops-health".into(),
+            "--url".into(),
+            format!("http://{deg_addr}/"),
+            "--json".into(),
+        ],
+        &env,
+        &mut deg_out,
+    )
+    .await;
+    deg_stop.store(true, Ordering::Relaxed);
+    deg_srv.join().unwrap();
+    assert_eq!(rc_deg, 1, "{}", String::from_utf8_lossy(&deg_out));
+    let deg_raw = String::from_utf8(deg_out).unwrap();
+    assert!(!deg_raw.contains("\"min") && !deg_raw.contains("_min"));
+    let deg_doc: Value = serde_json::from_str(&deg_raw).unwrap();
+    assert_eq!(deg_doc["ok"], false);
+    assert_eq!(deg_doc["verdict"], "degraded");
+    assert_eq!(deg_doc["report"]["worst_monitor"], "netstack");
+    assert_eq!(deg_doc["report"]["total_net_conflicts"], 2);
+
+    // 4. Measured critical -> exit 1, strictly zero min.
+    let (f_addr, f_stop, f_srv) = spawn_mock("measured_critical");
+    let mut f_out = Vec::new();
+    let rc_f = execute(
+        &[
+            "esp".into(),
+            "ui-ops-health".into(),
+            "--url".into(),
+            format!("http://{f_addr}/"),
+            "--json".into(),
+        ],
+        &env,
+        &mut f_out,
+    )
+    .await;
+    f_stop.store(true, Ordering::Relaxed);
+    f_srv.join().unwrap();
+    assert_eq!(rc_f, 1, "{}", String::from_utf8_lossy(&f_out));
+    let f_raw = String::from_utf8(f_out).unwrap();
+    assert!(!f_raw.contains("\"min") && !f_raw.contains("_min"));
+    let f_doc: Value = serde_json::from_str(&f_raw).unwrap();
+    assert_eq!(f_doc["ok"], false);
+    assert_eq!(f_doc["verdict"], "critical");
+    assert_eq!(f_doc["report"]["worst_monitor"], "pwrtherm");
+    assert_eq!(f_doc["report"]["floor_ops_score_permille"], 550);
+    assert_eq!(f_doc["report"]["worst_throttle_level"], 3);
+    assert_eq!(f_doc["report"]["total_brownouts"], 2);
 }
