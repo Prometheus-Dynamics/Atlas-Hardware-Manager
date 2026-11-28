@@ -19,7 +19,7 @@
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -62,6 +62,9 @@ pub const DEFAULT_TUNNEL_PORT: u16 = 5810;
 
 /// Default interval between keepalive `PING` frames.
 pub const DEFAULT_PING_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Default timeout for a single-`PING` non-intrusive `HMCU` v1 probe.
+pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_millis(300);
 
 const TX_QUEUE_CAPACITY: usize = 512;
 const MAX_PENDING_PINGS: usize = 16;
@@ -550,6 +553,243 @@ pub fn start_tunnel(config: TunnelConfig) -> Result<TunnelHandle, EspError> {
     };
 
     start_tunnel_over_streams(reader, writer, config)
+}
+
+/// Result of a single-`PING` non-intrusive `HMCU` v1 transport probe.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TunnelProbeResult {
+    pub responsive: bool,
+    pub rtt_ms: Option<f64>,
+    pub frames_ok: u64,
+    pub crc_errors: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Non-intrusively sends a single `HMCU` v1 `PING` over an allowlisted serial port or Unix domain
+/// socket and waits up to `timeout` for the matching `PONG` echo (ignoring interleaved ASCII logs
+/// and binary `BTC4` noise).
+pub fn probe_tunnel(
+    transport: &TunnelTransport,
+    timeout: Duration,
+) -> Result<TunnelProbeResult, EspError> {
+    let (reader, writer): SerialRwPair = match transport {
+        TunnelTransport::Serial { path, baud, .. } => open_serial_rw(path, *baud)?,
+        TunnelTransport::UnixSocket { path } => open_unix_rw(path)?,
+    };
+    probe_tunnel_over_streams(reader, writer, timeout)
+}
+
+/// Non-intrusively probes an `HMCU` v1 peer over arbitrary `Read` and `Write` streams.
+pub fn probe_tunnel_over_streams<R, W>(
+    mut reader: R,
+    mut writer: W,
+    timeout: Duration,
+) -> Result<TunnelProbeResult, EspError>
+where
+    R: Read,
+    W: Write,
+{
+    let effective_timeout = if timeout.is_zero() {
+        DEFAULT_PROBE_TIMEOUT
+    } else {
+        timeout
+    };
+    let nonce: u64 = 0x484D_4355_0000_0001;
+    let nonce_bytes = nonce.to_le_bytes();
+    let ping = encode_frame(KIND_PING, 0, 0, &nonce_bytes)?;
+
+    let stop = AtomicBool::new(false);
+    let sent_at = Instant::now();
+    write_all_retrying(&mut writer, &ping, &stop)
+        .map_err(|err| EspError::Io(format!("sending HMCU probe ping: {err}")))?;
+
+    let deadline = sent_at + effective_timeout;
+    let mut decoder = FrameDecoder::new();
+    let mut buf = [0u8; 1024];
+
+    while Instant::now() < deadline {
+        match reader.read(&mut buf) {
+            Ok(0) => {
+                return Ok(TunnelProbeResult {
+                    responsive: false,
+                    rtt_ms: None,
+                    frames_ok: decoder.frames_ok,
+                    crc_errors: decoder.crc_errors,
+                    detail: Some("transport closed before HMCU PONG".into()),
+                });
+            }
+            Ok(n) => {
+                for &byte in &buf[..n] {
+                    if let Some(frame) = decoder.push_byte(byte)
+                        && frame.kind == KIND_PONG
+                        && frame.stream_id == 0
+                        && frame.payload == nonce_bytes
+                    {
+                        let rtt_ms =
+                            (sent_at.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+                        return Ok(TunnelProbeResult {
+                            responsive: true,
+                            rtt_ms: Some(rtt_ms),
+                            frames_ok: decoder.frames_ok,
+                            crc_errors: decoder.crc_errors,
+                            detail: None,
+                        });
+                    }
+                }
+            }
+            Err(err)
+                if err.kind() == io::ErrorKind::WouldBlock
+                    || err.kind() == io::ErrorKind::TimedOut
+                    || err.kind() == io::ErrorKind::Interrupted =>
+            {
+                continue;
+            }
+            Err(err) => {
+                return Err(EspError::Io(format!("reading HMCU probe response: {err}")));
+            }
+        }
+    }
+
+    Ok(TunnelProbeResult {
+        responsive: false,
+        rtt_ms: None,
+        frames_ok: decoder.frames_ok,
+        crc_errors: decoder.crc_errors,
+        detail: Some(format!(
+            "no HMCU PONG within {} ms",
+            effective_timeout.as_millis()
+        )),
+    })
+}
+
+/// Validated, normalized direct on-device LAN / USB-NCM / loopback HTTP endpoint.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirectDeviceUrl {
+    pub normalized_url: String,
+    pub host: String,
+    pub port: u16,
+}
+
+/// Returns `true` iff `ip` is an RFC 1918 private, link-local, unique-local, or loopback address
+/// permitted for direct on-device LAN / USB-NCM Web UI embedding.
+#[must_use]
+pub fn is_allowed_local_device_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_private() || v4.is_link_local() || v4.is_loopback(),
+        IpAddr::V6(v6) => {
+            let first = v6.segments()[0];
+            let is_link_local = (first & 0xffc0) == 0xfe80;
+            let is_ula = (first & 0xfe00) == 0xfc00;
+            v6.is_loopback() || is_link_local || is_ula
+        }
+    }
+}
+
+/// Validates and normalizes a direct on-device HTTP URL (`http://<rfc1918-or-link-local-ip>[:port]/`),
+/// strictly refusing external/public IPs, arbitrary hostnames, non-HTTP schemes (`https:`, `file:`,
+/// `javascript:`, etc.), embedded credentials, query/fragment injection, and `..` path traversal.
+pub fn validate_direct_device_http_url(raw: &str) -> Result<DirectDeviceUrl, EspError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(EspError::InvalidArg("device HTTP URL is empty".into()));
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '?' | '#' | '\\' | '@'))
+    {
+        return Err(EspError::InvalidArg(format!(
+            "refused device URL {trimmed:?}: contains disallowed characters"
+        )));
+    }
+
+    let rest = if let Some(idx) = trimmed.find("://") {
+        let scheme = &trimmed[..idx];
+        if !scheme.eq_ignore_ascii_case("http") {
+            return Err(EspError::InvalidArg(format!(
+                "refused scheme {scheme:?}; only plain http:// on-device LAN/USB-NCM endpoints are allowed"
+            )));
+        }
+        &trimmed[idx + 3..]
+    } else {
+        trimmed
+    };
+
+    let (authority, path) = match rest.find('/') {
+        Some(slash) => (&rest[..slash], &rest[slash..]),
+        None => (rest, "/"),
+    };
+    if authority.is_empty() {
+        return Err(EspError::InvalidArg("device HTTP URL missing host".into()));
+    }
+    if path.split('/').any(|seg| seg == "..") {
+        return Err(EspError::InvalidArg(format!(
+            "refused device URL path traversal: {path:?}"
+        )));
+    }
+
+    let (ip, port): (IpAddr, u16) = if let Some(after_open) = authority.strip_prefix('[') {
+        let close = after_open
+            .find(']')
+            .ok_or_else(|| EspError::InvalidArg(format!("malformed IPv6 host in {authority:?}")))?;
+        let ipv6_str = &after_open[..close];
+        let ipv6: Ipv6Addr = ipv6_str.parse().map_err(|_| {
+            EspError::InvalidArg(format!(
+                "refused host {ipv6_str:?}; only literal RFC1918/link-local/loopback IP addresses are allowed"
+            ))
+        })?;
+        let remainder = &after_open[close + 1..];
+        let port = if remainder.is_empty() {
+            80
+        } else if let Some(p_str) = remainder.strip_prefix(':') {
+            parse_nonzero_port(p_str)?
+        } else {
+            return Err(EspError::InvalidArg(format!(
+                "malformed port suffix in {authority:?}"
+            )));
+        };
+        (IpAddr::V6(ipv6), port)
+    } else {
+        let (host_str, port) = match authority.rsplit_once(':') {
+            Some((h, p)) => (h, parse_nonzero_port(p)?),
+            None => (authority, 80),
+        };
+        let ipv4: Ipv4Addr = host_str.parse().map_err(|_| {
+            EspError::InvalidArg(format!(
+                "refused host {host_str:?}; only literal RFC1918/link-local/loopback IP addresses are allowed"
+            ))
+        })?;
+        (IpAddr::V4(ipv4), port)
+    };
+
+    if !is_allowed_local_device_ip(ip) {
+        return Err(EspError::InvalidArg(format!(
+            "refused non-local IP address {ip}; only RFC 1918 (10/8, 172.16/12, 192.168/16), link-local (169.254/16, fe80::/10), ULA (fc00::/7), or loopback are allowed"
+        )));
+    }
+
+    let host = ip.to_string();
+    let normalized_url = match (ip, port) {
+        (IpAddr::V4(_), 80) => format!("http://{host}{path}"),
+        (IpAddr::V4(_), p) => format!("http://{host}:{p}{path}"),
+        (IpAddr::V6(_), 80) => format!("http://[{host}]{path}"),
+        (IpAddr::V6(_), p) => format!("http://[{host}]:{p}{path}"),
+    };
+
+    Ok(DirectDeviceUrl {
+        normalized_url,
+        host,
+        port,
+    })
+}
+
+fn parse_nonzero_port(raw: &str) -> Result<u16, EspError> {
+    match raw.parse::<u16>() {
+        Ok(p) if p > 0 => Ok(p),
+        _ => Err(EspError::InvalidArg(format!(
+            "invalid HTTP port {raw:?} (expected 1..=65535)"
+        ))),
+    }
 }
 
 /// Starts an `HMCU` v1 reverse-proxy tunnel over arbitrary `Read + Send` and `Write + Send`
@@ -1285,5 +1525,111 @@ mod tests {
         handle.stop();
         dev_stop.store(true, Ordering::Relaxed);
         let _ = dev_thread.join();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_tunnel_detects_responsive_peer_across_noise_and_times_out_when_silent() {
+        use std::os::unix::net::UnixStream;
+
+        // 1. Responsive peer with interleaved ASCII log + BTC4 noise before PONG.
+        let (host_a, mut dev_a) = UnixStream::pair().unwrap();
+        host_a
+            .set_read_timeout(Some(Duration::from_millis(30)))
+            .unwrap();
+        dev_a
+            .set_read_timeout(Some(Duration::from_millis(30)))
+            .unwrap();
+        let host_a_w = host_a.try_clone().unwrap();
+
+        let responder = thread::spawn(move || {
+            let mut dec = FrameDecoder::new();
+            let mut buf = [0u8; 256];
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                if let Ok(n) = dev_a.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    for &b in &buf[..n] {
+                        if let Some(frame) = dec.push_byte(b)
+                            && frame.kind == KIND_PING
+                        {
+                            let _ = dev_a.write_all(b"I (10) boot: ready\r\n");
+                            let _ = dev_a.write_all(&[0xB7, 0xC4, 0x00, 0x04, 0xAA]);
+                            let pong = encode_frame(KIND_PONG, 0, 0, &frame.payload).unwrap();
+                            let _ = dev_a.write_all(&pong);
+                            return;
+                        }
+                    }
+                }
+            }
+        });
+
+        let ok = probe_tunnel_over_streams(host_a, host_a_w, Duration::from_millis(500)).unwrap();
+        assert!(ok.responsive);
+        assert!(ok.rtt_ms.is_some());
+        assert_eq!(ok.frames_ok, 1);
+        responder.join().unwrap();
+
+        // 2. Silent peer -> clean timeout, responsive == false.
+        let (host_b, _dev_b) = UnixStream::pair().unwrap();
+        host_b
+            .set_read_timeout(Some(Duration::from_millis(25)))
+            .unwrap();
+        let host_b_w = host_b.try_clone().unwrap();
+        let timed_out =
+            probe_tunnel_over_streams(host_b, host_b_w, Duration::from_millis(80)).unwrap();
+        assert!(!timed_out.responsive);
+        assert!(timed_out.rtt_ms.is_none());
+        assert!(timed_out.detail.is_some());
+    }
+
+    #[test]
+    fn direct_device_http_url_allows_only_rfc1918_link_local_ula_and_loopback() {
+        let a = validate_direct_device_http_url("10.42.0.2").unwrap();
+        assert_eq!(a.normalized_url, "http://10.42.0.2/");
+        assert_eq!(a.host, "10.42.0.2");
+        assert_eq!(a.port, 80);
+
+        let b = validate_direct_device_http_url("http://192.168.1.50:8080/status").unwrap();
+        assert_eq!(b.normalized_url, "http://192.168.1.50:8080/status");
+        assert_eq!(b.port, 8080);
+
+        let c = validate_direct_device_http_url("http://172.16.4.9/").unwrap();
+        assert_eq!(c.normalized_url, "http://172.16.4.9/");
+
+        let d = validate_direct_device_http_url("169.254.12.34:80").unwrap();
+        assert_eq!(d.normalized_url, "http://169.254.12.34/");
+
+        let e = validate_direct_device_http_url("http://127.0.0.1:5810/").unwrap();
+        assert_eq!(e.normalized_url, "http://127.0.0.1:5810/");
+
+        let f = validate_direct_device_http_url("http://[fe80::1]:8080/").unwrap();
+        assert_eq!(f.normalized_url, "http://[fe80::1]:8080/");
+
+        let g = validate_direct_device_http_url("http://[fd00::42]/").unwrap();
+        assert_eq!(g.normalized_url, "http://[fd00::42]/");
+
+        for bad in [
+            "",
+            "https://10.42.0.2/",
+            "http://8.8.8.8/",
+            "http://1.1.1.1:80/",
+            "http://example.com/",
+            "http://0.0.0.0/",
+            "http://224.0.0.1/",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "http://user:pass@10.42.0.2/",
+            "http://10.42.0.2/../secret",
+            "http://10.42.0.2/?q=1",
+            "http://10.42.0.2:0/",
+        ] {
+            assert!(
+                validate_direct_device_http_url(bad).is_err(),
+                "expected refusal for {bad:?}"
+            );
+        }
     }
 }
