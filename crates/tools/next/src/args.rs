@@ -519,10 +519,11 @@ fn parse_esp(args: &[String]) -> Parsed {
         Some("ui-discover") => EspVerb::UiDiscover,
         Some("ui-metrics") => EspVerb::UiMetrics,
         Some("ui-report") => EspVerb::UiReport,
+        Some("ui-control") => EspVerb::UiControl,
         Some("recover") => EspVerb::Recover,
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe, ui-discover, ui-metrics, ui-report or recover"
+                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe, ui-discover, ui-metrics, ui-report, ui-control or recover"
             ));
         }
     };
@@ -572,6 +573,15 @@ fn parse_esp(args: &[String]) -> Parsed {
         cidrs: Vec::new(),
         no_host_scan: false,
         urls: Vec::new(),
+        camera_id: None,
+        pipeline_id: None,
+        ae: None,
+        exposure_us: None,
+        gain: None,
+        target_fps: None,
+        dictionary: None,
+        tag_size_mm: None,
+        pipeline_enabled: None,
         fail_on_pattern: Vec::new(),
         include_report: false,
         include_gaia: false,
@@ -1220,10 +1230,14 @@ fn parse_esp(args: &[String]) -> Parsed {
             "--timeout-ms" => {
                 if !matches!(
                     verb,
-                    EspVerb::UiProbe | EspVerb::UiDiscover | EspVerb::UiMetrics | EspVerb::UiReport
+                    EspVerb::UiProbe
+                        | EspVerb::UiDiscover
+                        | EspVerb::UiMetrics
+                        | EspVerb::UiReport
+                        | EspVerb::UiControl
                 ) {
                     return Parsed::Usage(
-                        "--timeout-ms is only for esp ui-probe, ui-discover, ui-metrics and ui-report"
+                        "--timeout-ms is only for esp ui-probe, ui-discover, ui-metrics, ui-report and ui-control"
                             .into(),
                     );
                 }
@@ -1233,14 +1247,108 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--url" => {
-                if !matches!(verb, EspVerb::UiMetrics | EspVerb::UiReport) {
+                if !matches!(
+                    verb,
+                    EspVerb::UiMetrics | EspVerb::UiReport | EspVerb::UiControl
+                ) {
                     return Parsed::Usage(
-                        "--url is only for esp ui-metrics and esp ui-report".into(),
+                        "--url is only for esp ui-metrics, esp ui-report and esp ui-control".into(),
                     );
                 }
                 match rest.next() {
                     Some(v) if !v.trim().is_empty() => parsed.urls.push(v.clone()),
                     _ => return Parsed::Usage("--url needs http://<local-ip>[:port]/".into()),
+                }
+            }
+            "--camera" => {
+                if verb != EspVerb::UiControl {
+                    return Parsed::Usage("--camera is only for esp ui-control".into());
+                }
+                match rest.next() {
+                    Some(v) if !v.trim().is_empty() => parsed.camera_id = Some(v.clone()),
+                    _ => return Parsed::Usage("--camera needs a camera id".into()),
+                }
+            }
+            "--pipeline" => {
+                if verb != EspVerb::UiControl {
+                    return Parsed::Usage("--pipeline is only for esp ui-control".into());
+                }
+                match rest.next() {
+                    Some(v) if !v.trim().is_empty() => parsed.pipeline_id = Some(v.clone()),
+                    _ => return Parsed::Usage("--pipeline needs a pipeline id".into()),
+                }
+            }
+            "--ae" => {
+                if verb != EspVerb::UiControl {
+                    return Parsed::Usage("--ae is only for esp ui-control".into());
+                }
+                match rest.next().map(String::as_str) {
+                    Some("true" | "1" | "on") => parsed.ae = Some(true),
+                    Some("false" | "0" | "off") => parsed.ae = Some(false),
+                    _ => return Parsed::Usage("--ae needs true or false".into()),
+                }
+            }
+            "--exposure-us" => {
+                if verb != EspVerb::UiControl {
+                    return Parsed::Usage("--exposure-us is only for esp ui-control".into());
+                }
+                match rest.next().and_then(|v| v.parse::<u32>().ok()) {
+                    Some(us) => parsed.exposure_us = Some(us),
+                    None => {
+                        return Parsed::Usage(
+                            "--exposure-us needs an integer (microseconds)".into(),
+                        );
+                    }
+                }
+            }
+            "--gain" => {
+                if verb != EspVerb::UiControl {
+                    return Parsed::Usage("--gain is only for esp ui-control".into());
+                }
+                match rest.next() {
+                    Some(v) if v.parse::<f64>().is_ok_and(|f| f.is_finite() && f >= 0.0) => {
+                        parsed.gain = Some(v.clone());
+                    }
+                    _ => return Parsed::Usage("--gain needs a non-negative number".into()),
+                }
+            }
+            "--fps" => {
+                if verb != EspVerb::UiControl {
+                    return Parsed::Usage("--fps is only for esp ui-control".into());
+                }
+                match rest.next().and_then(|v| v.parse::<u16>().ok()) {
+                    Some(fps) if fps > 0 => parsed.target_fps = Some(fps),
+                    _ => return Parsed::Usage("--fps needs a positive integer".into()),
+                }
+            }
+            "--dictionary" => {
+                if verb != EspVerb::UiControl {
+                    return Parsed::Usage("--dictionary is only for esp ui-control".into());
+                }
+                match rest.next() {
+                    Some(v) if !v.trim().is_empty() => parsed.dictionary = Some(v.clone()),
+                    _ => return Parsed::Usage("--dictionary needs a dictionary name".into()),
+                }
+            }
+            "--tag-size-mm" => {
+                if verb != EspVerb::UiControl {
+                    return Parsed::Usage("--tag-size-mm is only for esp ui-control".into());
+                }
+                match rest.next().and_then(|v| v.parse::<u16>().ok()) {
+                    Some(mm) if mm > 0 => parsed.tag_size_mm = Some(mm),
+                    _ => {
+                        return Parsed::Usage("--tag-size-mm needs a positive integer (mm)".into());
+                    }
+                }
+            }
+            "--enabled" => {
+                if verb != EspVerb::UiControl {
+                    return Parsed::Usage("--enabled is only for esp ui-control".into());
+                }
+                match rest.next().map(String::as_str) {
+                    Some("true" | "1" | "on") => parsed.pipeline_enabled = Some(true),
+                    Some("false" | "0" | "off") => parsed.pipeline_enabled = Some(false),
+                    _ => return Parsed::Usage("--enabled needs true or false".into()),
                 }
             }
             "--ip" => {

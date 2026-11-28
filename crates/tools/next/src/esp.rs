@@ -9,23 +9,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use atlas_espressif::{
-    BenchTableFormat, CaptureConfig, CaptureOpener, DEFAULT_BAUD, DEFAULT_HTTP_DISCOVER_TIMEOUT,
-    DEFAULT_PROBE_TIMEOUT, DEFAULT_TUNNEL_PORT, DefaultCaptureOpener, DiagnosticsConfig,
-    DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions, FleetMatchStatus,
-    FleetReportBoard, PROOF_REPORT_HTML_FILE, PortSelector, PortSource, ProofArchiveConfig,
-    ProofBundleConfig, ProofDiffConfig, ProofDiffFormat, ResetAfter, ResetBefore,
-    SerialImageBinding, SerialPortInfo, SoakGateConfig, SubprocessRunner, SysfsPortSource,
-    SystemNetInterfaceSource, TunnelConfig, TunnelTransport, UiNetDiscoverConfig, UsbFilter,
-    WatchConfig, analyze_capture_diagnostics, archive_proof_bundle, build_bench_table,
-    build_fleet_report, build_proof_bundle, capture_serial, check_fleet_health,
-    default_fail_patterns, diff_proof_bundles, discover_ports, discover_ui_net_endpoints,
-    evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof, extract_proof_archive,
-    fetch_device_metrics, flash_bin, fleet_capture, init_bindings_template, list_proof_bundles,
-    load_bindings_file, load_manifest, parse_flash_offset_hex, plan_fleet_flash, probe_board,
-    probe_tunnel, recover_board, render_bench_table, render_fleet_report_markdown,
-    render_proof_archive_summary_md, render_proof_diff, select_port, start_tunnel,
-    validate_unix_socket_path, verify_image_entry, verify_manifest, verify_proof_archive,
-    verify_proof_bundle, watch_port, write_proof_bundle_report,
+    BenchTableFormat, CameraSettingsPatch, CaptureConfig, CaptureOpener, DEFAULT_BAUD,
+    DEFAULT_HTTP_DISCOVER_TIMEOUT, DEFAULT_PROBE_TIMEOUT, DEFAULT_TUNNEL_PORT,
+    DefaultCaptureOpener, DiagnosticsConfig, DiagnosticsSeverity, EspError, EspflashRunner,
+    FlashOptions, FleetMatchStatus, FleetReportBoard, PROOF_REPORT_HTML_FILE, PipelinePatch,
+    PortSelector, PortSource, ProofArchiveConfig, ProofBundleConfig, ProofDiffConfig,
+    ProofDiffFormat, ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig,
+    SubprocessRunner, SysfsPortSource, SystemNetInterfaceSource, TunnelConfig, TunnelTransport,
+    UiNetDiscoverConfig, UsbFilter, WatchConfig, analyze_capture_diagnostics, apply_device_control,
+    archive_proof_bundle, build_bench_table, build_fleet_report, build_proof_bundle,
+    capture_serial, check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
+    discover_ui_net_endpoints, evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof,
+    extract_proof_archive, fetch_device_metrics, flash_bin, fleet_capture, init_bindings_template,
+    list_proof_bundles, load_bindings_file, load_manifest, parse_flash_offset_hex,
+    plan_fleet_flash, probe_board, probe_tunnel, recover_board, render_bench_table,
+    render_fleet_report_markdown, render_proof_archive_summary_md, render_proof_diff, select_port,
+    start_tunnel, validate_unix_socket_path, verify_image_entry, verify_manifest,
+    verify_proof_archive, verify_proof_bundle, watch_port, write_proof_bundle_report,
 };
 use serde_json::json;
 
@@ -62,6 +62,7 @@ pub enum EspVerb {
     UiDiscover,
     UiMetrics,
     UiReport,
+    UiControl,
     Recover,
 }
 
@@ -112,6 +113,15 @@ pub struct EspArgs {
     pub cidrs: Vec<String>,
     pub no_host_scan: bool,
     pub urls: Vec<String>,
+    pub camera_id: Option<String>,
+    pub pipeline_id: Option<String>,
+    pub ae: Option<bool>,
+    pub exposure_us: Option<u32>,
+    pub gain: Option<String>,
+    pub target_fps: Option<u16>,
+    pub dictionary: Option<String>,
+    pub tag_size_mm: Option<u16>,
+    pub pipeline_enabled: Option<bool>,
     pub fail_on_pattern: Vec<String>,
     pub include_report: bool,
     pub include_gaia: bool,
@@ -201,6 +211,7 @@ async fn run_inner<W: Write>(
         EspVerb::UiDiscover => run_ui_discover(args, out),
         EspVerb::UiMetrics => run_ui_metrics(args, out),
         EspVerb::UiReport => run_ui_report(args, out),
+        EspVerb::UiControl => run_ui_control(args, out),
     }
 }
 
@@ -2136,6 +2147,93 @@ fn run_ui_report<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError>
     }
     let _ = out.flush();
     Ok(if report.pass { 0 } else { 1 })
+}
+
+fn run_ui_control<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
+    if args.urls.is_empty() {
+        return Err(EspError::InvalidArg(
+            "esp ui-control requires at least one --url <http://local-ip[:port]/>".into(),
+        ));
+    }
+    let gain = match args.gain.as_deref() {
+        Some(raw) => Some(raw.parse::<f64>().map_err(|_| {
+            EspError::InvalidArg(format!(
+                "invalid --gain {raw:?} (expected finite number >= 0)"
+            ))
+        })?),
+        None => None,
+    };
+    let cam_patch = CameraSettingsPatch {
+        ae_enable: args.ae,
+        exposure_us: args.exposure_us,
+        gain,
+        frame_rate: args.target_fps,
+    };
+    let pipe_patch = PipelinePatch {
+        dictionary: args.dictionary.clone(),
+        tag_size_mm: args.tag_size_mm,
+        enabled: args.pipeline_enabled,
+    };
+    if cam_patch.is_empty() && pipe_patch.is_empty() {
+        return Err(EspError::InvalidArg(
+            "esp ui-control requires at least one control flag (--ae, --exposure-us, --gain, --fps, --dictionary, --tag-size-mm, --enabled)"
+                .into(),
+        ));
+    }
+
+    let timeout = match args.timeout_ms {
+        Some(ms) => Duration::from_millis(ms.clamp(50, 5_000)),
+        None => DEFAULT_HTTP_DISCOVER_TIMEOUT,
+    };
+
+    let mut results = Vec::with_capacity(args.urls.len());
+    for raw_url in &args.urls {
+        let res = apply_device_control(
+            raw_url,
+            args.camera_id.as_deref(),
+            (!cam_patch.is_empty()).then_some(&cam_patch),
+            args.pipeline_id.as_deref(),
+            (!pipe_patch.is_empty()).then_some(&pipe_patch),
+            timeout,
+        )?;
+        results.push(res);
+    }
+
+    let total = results.len();
+    let succeeded = results.iter().filter(|r| r.ok).count();
+    let failed = total - succeeded;
+    let all_ok = failed == 0;
+
+    if args.json {
+        let doc = json!({
+            "ok": all_ok,
+            "action": "ui-control",
+            "total": total,
+            "succeeded": succeeded,
+            "failed": failed,
+            "results": results,
+        });
+        let _ = writeln!(out, "{doc}");
+    } else {
+        let _ = writeln!(
+            out,
+            "ui-control: {succeeded}/{total} board(s) updated ({failed} failed)"
+        );
+        for r in &results {
+            let verdict = if r.ok { "OK" } else { "FAIL" };
+            let err_note = r
+                .error
+                .as_deref()
+                .map_or_else(String::new, |e| format!(" -- {e}"));
+            let _ = writeln!(
+                out,
+                "  {verdict}\t{}\tcam={:?}({:?})\tpipe={:?}({:?})\t{:.1}ms{err_note}",
+                r.url, r.camera_id, r.camera_status, r.pipeline_id, r.pipeline_status, r.rtt_ms
+            );
+        }
+    }
+    let _ = out.flush();
+    Ok(if all_ok { 0 } else { 1 })
 }
 
 fn write_error<W: Write>(err: &EspError, as_json: bool, out: &mut W) {

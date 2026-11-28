@@ -2995,3 +2995,113 @@ async fn esp_ui_report_exports_healthy_and_faulted_multi_board_report_omitting_m
     assert_eq!(doc_ok["ok"], true);
     assert_eq!(doc_ok["report"]["pass"], true);
 }
+
+#[tokio::test]
+async fn esp_ui_control_broadcasts_camera_and_pipeline_patches_and_refuses_public() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let env = Env::new(None);
+
+    // 1. Refuse public IP fail-closed.
+    let mut bad_out = Vec::new();
+    assert_eq!(
+        execute(
+            &[
+                "esp".into(),
+                "ui-control".into(),
+                "--url".into(),
+                "http://8.8.8.8/".into(),
+                "--ae".into(),
+                "false".into(),
+                "--json".into(),
+            ],
+            &env,
+            &mut bad_out,
+        )
+        .await,
+        1
+    );
+
+    // 2. Broadcast camera + pipeline patch to 2 loopback boards.
+    let spawn_board = || {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_bg = Arc::clone(&seen);
+        let handle = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut req = [0u8; 2048];
+                let n = conn.read(&mut req).unwrap_or(0);
+                let text = String::from_utf8_lossy(&req[..n]).into_owned();
+                seen_bg.lock().unwrap().push(text.clone());
+                let body = if text.starts_with("GET /v1/cameras ") {
+                    r#"[{"id":"cam0"}]"#
+                } else if text.starts_with("GET /v1/pipelines ") {
+                    r#"[{"id":"pipe0"}]"#
+                } else {
+                    r#"{"ok":true}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = conn.write_all(resp.as_bytes());
+            }
+        });
+        (addr, seen, handle)
+    };
+
+    let (addr_a, seen_a, srv_a) = spawn_board();
+    let (addr_b, seen_b, srv_b) = spawn_board();
+
+    let mut ok_out = Vec::new();
+    let rc = execute(
+        &[
+            "esp".into(),
+            "ui-control".into(),
+            "--url".into(),
+            format!("http://{addr_a}/"),
+            "--url".into(),
+            format!("http://{addr_b}/"),
+            "--ae".into(),
+            "false".into(),
+            "--exposure-us".into(),
+            "3500".into(),
+            "--gain".into(),
+            "2.5".into(),
+            "--dictionary".into(),
+            "apriltag_16h5".into(),
+            "--tag-size-mm".into(),
+            "150".into(),
+            "--enabled".into(),
+            "true".into(),
+            "--timeout-ms".into(),
+            "500".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut ok_out,
+    )
+    .await;
+    srv_a.join().unwrap();
+    srv_b.join().unwrap();
+
+    assert_eq!(rc, 0, "{}", String::from_utf8_lossy(&ok_out));
+    let doc: Value = serde_json::from_slice(&ok_out).unwrap();
+    assert_eq!(doc["ok"], true);
+    assert_eq!(doc["total"], 2);
+    assert_eq!(doc["succeeded"], 2);
+    assert_eq!(doc["failed"], 0);
+
+    for seen in [seen_a, seen_b] {
+        let log = seen.lock().unwrap().join("\n");
+        assert!(log.contains("PATCH /v1/cameras/cam0/settings"));
+        assert!(log.contains("\"exposure_time_us\":3500"));
+        assert!(log.contains("PATCH /v1/pipelines/pipe0"));
+        assert!(log.contains("\"dictionary\":\"apriltag_16h5\""));
+        assert!(log.contains("\"tag_size_mm\":150"));
+    }
+}
