@@ -30,18 +30,19 @@ use atlas_espressif::{
     FleetFlashReport, FleetMatchStatus, FleetPlan, PROOF_LIST_FORMAT, PROOF_LIST_VERSION,
     PROOF_REPORT_HTML_FILE, PortSelector, PortSource, ProofArchiveConfig, ProofBundleConfig,
     ProofBundleListReport, ProofBundleSummary, ProofDiffConfig, ProofDiffFormat, RecoverOutcome,
-    ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig, SoakGateReport,
-    SoakTelemetrySummary, SubprocessRunner, SysfsPortSource, SystemNetInterfaceSource,
-    TunnelConfig, TunnelHandle, TunnelStatus, TunnelTransport, UiNetDiscoverConfig,
-    UiNetDiscoverReport, UsbFilter, analyze_capture_diagnostics, archive_proof_bundle,
-    build_bench_table, build_proof_bundle, capture_serial, check_fleet_health,
-    default_fail_patterns, diff_proof_bundles, discover_ports, discover_ui_net_endpoints,
-    evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof, extract_proof_archive,
-    fetch_device_metrics, flash_bin, fleet_capture, init_bindings_template, list_proof_bundles,
-    load_bindings_file, plan_fleet_flash, probe_board, probe_tunnel, recover_board,
-    render_bench_table, render_proof_diff, select_port, start_tunnel, summarize_telemetry_lines,
-    validate_direct_device_http_url, validate_unix_socket_path, verify_manifest,
-    verify_proof_archive, verify_proof_bundle, write_proof_bundle_report,
+    ResetAfter, ResetBefore, SerialFault, SerialImageBinding, SerialPortInfo, SoakGateConfig,
+    SoakGateReport, SoakTelemetrySummary, SubprocessRunner, SysfsPortSource,
+    SystemNetInterfaceSource, TunnelConfig, TunnelHandle, TunnelStatus, TunnelTransport,
+    UiNetDiscoverConfig, UiNetDiscoverReport, UsbFilter, analyze_capture_diagnostics,
+    archive_proof_bundle, build_bench_table, build_proof_bundle, capture_serial,
+    check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
+    discover_ui_net_endpoints, evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof,
+    extract_proof_archive, fetch_device_metrics, flash_bin, fleet_capture, init_bindings_template,
+    list_proof_bundles, load_bindings_file, plan_fleet_flash, probe_board, probe_tunnel,
+    recover_board, render_bench_table, render_proof_diff, select_port, start_tunnel,
+    summarize_serial_faults, summarize_telemetry_lines, validate_direct_device_http_url,
+    validate_unix_socket_path, verify_manifest, verify_proof_archive, verify_proof_bundle,
+    write_proof_bundle_report,
 };
 use atlas_jobs::{DeviceClaim, Event, JobKind, JobRecord, JobStatus};
 use atlas_types::DeviceKey;
@@ -258,6 +259,9 @@ struct EspWatchSummary {
     paused_by_claim: bool,
     lines: usize,
     reconnects: u32,
+    fault_count: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latest_fault: Option<SerialFault>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -292,6 +296,7 @@ impl WatchSlot {
         let lines: Vec<&CaptureRecord> = self.lines.iter().skip(skip).collect();
         let telemetry: Option<SoakTelemetrySummary> =
             summarize_telemetry_lines(self.lines.iter().map(|r| r.line.as_str()));
+        let faults = summarize_serial_faults(self.lines.iter().map(|r| r.line.as_str()));
         json!({
             "device": self.device,
             "port": self.port,
@@ -300,16 +305,21 @@ impl WatchSlot {
             "reconnects": self.reconnects,
             "lines": lines,
             "telemetry": telemetry,
+            "fault_count": faults.count,
+            "latest_fault": faults.latest,
             "error": self.error,
         })
     }
 
     fn summary(&self) -> EspWatchSummary {
+        let faults = summarize_serial_faults(self.lines.iter().map(|r| r.line.as_str()));
         EspWatchSummary {
             status: self.status,
             paused_by_claim: self.paused_by_claim,
             lines: self.lines.len(),
             reconnects: self.reconnects,
+            fault_count: faults.count,
+            latest_fault: faults.latest,
         }
     }
 }

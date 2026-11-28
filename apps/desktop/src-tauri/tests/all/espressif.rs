@@ -2543,3 +2543,114 @@ async fn esp_ui_fleet_snapshot_polls_attached_targets_and_publishes_ui_metrics()
     .unwrap();
     let _topic_pruned = wait_for_topic(&core, esp::TOPIC, |v| v["ui_metrics"][key].is_null()).await;
 }
+
+#[tokio::test]
+async fn esp_surfaces_http_health_faults_and_serial_watch_fault_lines() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    use atlas_espressif::UsbFilter;
+
+    let dir = tempfile::tempdir().unwrap();
+    let active_watchers = Arc::new(AtomicUsize::new(0));
+    let watch_opens = Arc::new(AtomicUsize::new(0));
+    let parts = Parts {
+        esp: Some(EspBackend {
+            ports: Arc::new(FakePorts(vec![SerialPortInfo {
+                path: PathBuf::from("/dev/ttyACM2"),
+                vid: ESPRESSIF_VID,
+                pid: 0x1001,
+                serial: Some("AA:BB:CC:99:88:77".into()),
+                product: Some("USB JTAG/serial debug unit".into()),
+                usb_port: Some("1-1".into()),
+            }])),
+            runner: Arc::new(FakeRunner(Ok("espflash 4.7.0".into()))),
+            opener: Arc::new(TrackedOpener {
+                active: Arc::clone(&active_watchers),
+                opens: Arc::clone(&watch_opens),
+                payload: b"I (10) boot: ok\nFAULT: blank_frame luma_avg=0\n".to_vec(),
+            }),
+            filter: UsbFilter::espressif_only(),
+        }),
+        ..Parts::default()
+    };
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        parts,
+    )
+    .await;
+
+    // 1. Degraded `/v1/health` with `fault` + `fault_detail` surfaces through `esp.ui_fleet_snapshot`
+    //    and topic `esp`.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        for _ in 0..3 {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut req = [0u8; 512];
+            let n = conn.read(&mut req).unwrap_or(0);
+            let head = String::from_utf8_lossy(&req[..n]);
+            let body = if head.starts_with("GET /v1/metrics ") {
+                r#"{"cpu":0.22,"temperature_c":54.0,"vision":{"fps":0.0,"det_avg_us":0,"det_p50_us":0,"det_p90_us":0,"det_p99_us":0,"det_max_us":0}}"#
+            } else if head.starts_with("GET /v1/outputs ") {
+                r#"[{"pipeline":"p0","port":"detections","value":{"detections":[]}}]"#
+            } else {
+                r#"{"service":"helios-api","status":"degraded","version":"0.2.0","runtime":"no_std","fault":"csi_timeout","fault_detail":"csi=250ms isp_int=0x10000006"}"#
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = conn.write_all(resp.as_bytes());
+        }
+    });
+
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "fault-board", "url": format!("http://{addr}/") }),
+    )
+    .await
+    .unwrap();
+    let snap = call(&core, "esp.ui_fleet_snapshot", json!({ "timeout_ms": 500 }))
+        .await
+        .unwrap();
+    server.join().unwrap();
+
+    let m = &snap["metrics"]["direct:fault-board"];
+    assert_eq!(m["ok"], true);
+    assert_eq!(m["health_status"], "degraded");
+    assert_eq!(m["fault"], "csi_timeout");
+    assert_eq!(m["fault_detail"], "csi=250ms isp_int=0x10000006");
+
+    let _topic_fault = wait_for_topic(&core, esp::TOPIC, |v| {
+        v["ui_metrics"]["direct:fault-board"]["fault"] == "csi_timeout"
+    })
+    .await;
+
+    // 2. Serial watch parses `FAULT: blank_frame luma_avg=0` into both `esp-watch:<dev>` and `esp`.
+    let dev_key = "espressif:aa:bb:cc:99:88:77";
+    call(&core, "esp.watch.start", json!({ "device": dev_key }))
+        .await
+        .unwrap();
+    let watch_snap = wait_for_topic(&core, &esp::watch_topic(dev_key), |v| {
+        v["fault_count"] == 1 && v["latest_fault"]["code"] == "blank_frame"
+    })
+    .await;
+    assert_eq!(watch_snap["latest_fault"]["detail"], "luma_avg=0");
+
+    let esp_watch_fault = wait_for_topic(&core, esp::TOPIC, |v| {
+        v["devices"][dev_key]["watch"]["fault_count"] == 1
+            && v["devices"][dev_key]["watch"]["latest_fault"]["code"] == "blank_frame"
+    })
+    .await;
+    assert_eq!(
+        esp_watch_fault["devices"][dev_key]["watch"]["latest_fault"]["detail"],
+        "luma_avg=0"
+    );
+
+    call(&core, "esp.watch.stop", json!({ "device": dev_key }))
+        .await
+        .unwrap();
+}
