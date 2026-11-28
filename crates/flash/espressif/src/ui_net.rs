@@ -504,6 +504,47 @@ pub struct DeviceUiSmokeResult {
     pub failures: Vec<String>,
 }
 
+/// Format identifier for real-time multi-board watch ticks.
+pub const DEVICE_UI_WATCH_FORMAT: &str = "atlas.esp-ui-watch";
+
+/// Schema version for [`DEVICE_UI_WATCH_FORMAT`].
+pub const DEVICE_UI_WATCH_VERSION: u32 = 1;
+
+/// Default polling interval in milliseconds for `esp ui-watch`.
+pub const DEFAULT_UI_WATCH_INTERVAL_MS: u64 = 500;
+
+/// Default per-request HTTP timeout in milliseconds for `esp ui-watch`.
+pub const DEFAULT_UI_WATCH_TIMEOUT_MS: u64 = 1_500;
+
+/// Single live watch tick polled from one local on-device HTTP endpoint (`/v1/metrics`,
+/// `/v1/outputs`, `/v1/health`), strictly omitting `min`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeviceWatchTick {
+    pub url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fps: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub det_p50_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub det_max_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tags_detected: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tag_ids: Vec<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temp_c: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fault: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fault_detail: Option<String>,
+    pub max_breached: bool,
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// Result of applying camera and/or pipeline control patches to one local on-device endpoint.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeviceControlResult {
@@ -2904,6 +2945,218 @@ pub fn render_fleet_smoke_table(rows: &[(String, &DeviceUiSmokeResult)]) -> Stri
     out
 }
 
+fn extract_tag_ids(val: &Value) -> Vec<u32> {
+    let mut ids = Vec::new();
+    let mut collect_from = |dets: &[Value]| {
+        for item in dets {
+            if let Some(id) = item
+                .get("id")
+                .or_else(|| item.get("tag_id"))
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+            {
+                ids.push(id);
+            }
+        }
+    };
+    if let Some(arr) = val.as_array() {
+        for entry in arr {
+            let is_det = entry.get("port").and_then(Value::as_str) == Some("detections");
+            if let Some(dets) = entry
+                .get("value")
+                .and_then(|v| v.get("detections"))
+                .and_then(Value::as_array)
+            {
+                collect_from(dets);
+            } else if is_det && let Some(dets) = entry.get("value").and_then(Value::as_array) {
+                collect_from(dets);
+            }
+        }
+    } else if let Some(dets) = val.get("detections").and_then(Value::as_array) {
+        collect_from(dets);
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+/// Polls one live watch tick (`/v1/metrics`, `/v1/outputs`, `/v1/health`) from a strictly
+/// validated local on-device HTTP endpoint, flagging worst-case `MAX` ceiling breaches and
+/// fail-loud device faults (strictly omitting `min`).
+pub fn poll_device_watch_tick(
+    base_url: &str,
+    timeout_ms: u64,
+    max_frame_ms: Option<f64>,
+) -> Result<DeviceWatchTick, EspError> {
+    let valid = validate_direct_device_http_url(base_url)?;
+    if !(50..=30_000).contains(&timeout_ms) {
+        return Err(EspError::InvalidArg(format!(
+            "invalid watch timeout_ms {timeout_ms} (expected 50..=30000)"
+        )));
+    }
+    if let Some(ceil) = max_frame_ms
+        && (!ceil.is_finite() || ceil <= 0.0)
+    {
+        return Err(EspError::InvalidArg(format!(
+            "invalid max_frame_ms {ceil} (expected finite value > 0.0)"
+        )));
+    }
+    let ip: IpAddr = valid
+        .host
+        .parse()
+        .map_err(|_| EspError::InvalidArg(format!("invalid host IP {:?}", valid.host)))?;
+    let timeout = Duration::from_millis(timeout_ms);
+
+    let mut ok = true;
+    let mut error: Option<String> = None;
+    let mut fps: Option<f64> = None;
+    let mut det_p50_ms: Option<f64> = None;
+    let mut det_max_ms: Option<f64> = None;
+    let mut temp_c: Option<f64> = None;
+    let mut device: Option<String> = None;
+
+    match http_get_json(ip, &valid.host, valid.port, "/v1/metrics", timeout) {
+        Ok((code, metrics_json, _)) if (200..=299).contains(&code) => {
+            let vision = metrics_json.get("vision").unwrap_or(&metrics_json);
+            fps = json_f64(vision, "fps")
+                .or_else(|| json_f64(&metrics_json, "fps"))
+                .map(|v| (v * 10.0).round() / 10.0);
+            det_p50_ms = json_u64(vision, "det_p50_us")
+                .or_else(|| json_u64(&metrics_json, "det_p50_us"))
+                .map(us_to_ms_3);
+            det_max_ms = json_u64(vision, "det_max_us")
+                .or_else(|| json_u64(&metrics_json, "det_max_us"))
+                .map(us_to_ms_3);
+            temp_c = json_f64(&metrics_json, "temperature_c")
+                .or_else(|| json_f64(&metrics_json, "temp_c"))
+                .map(|v| (v * 10.0).round() / 10.0);
+        }
+        Ok((code, _, _)) => {
+            ok = false;
+            error = Some(format!("/v1/metrics returned HTTP {code}"));
+        }
+        Err(err) => {
+            ok = false;
+            error = Some(err.to_string());
+        }
+    }
+
+    let mut tags_detected: Option<u32> = None;
+    let mut tag_ids = Vec::new();
+    if let Ok((code, outputs_val, _)) =
+        http_get_json(ip, &valid.host, valid.port, "/v1/outputs", timeout)
+        && (200..=299).contains(&code)
+    {
+        tags_detected = extract_tags_detected(&outputs_val);
+        tag_ids = extract_tag_ids(&outputs_val);
+        if tags_detected.is_none() && !tag_ids.is_empty() {
+            tags_detected = Some(tag_ids.len() as u32);
+        }
+    }
+
+    let mut fault: Option<String> = None;
+    let mut fault_detail: Option<String> = None;
+    if let Ok((code, health_val, _)) =
+        http_get_json(ip, &valid.host, valid.port, "/v1/health", timeout)
+        && (200..=299).contains(&code)
+    {
+        device = health_val
+            .get("node_id")
+            .or_else(|| health_val.get("device"))
+            .or_else(|| health_val.get("service"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let status = health_val
+            .get("status")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        fault = health_val
+            .get("fault")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        fault_detail = health_val
+            .get("fault_detail")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        if fault.is_none()
+            && let Some(st) = status
+            && (st.eq_ignore_ascii_case("degraded")
+                || st.eq_ignore_ascii_case("fault")
+                || st.eq_ignore_ascii_case("error"))
+        {
+            fault = Some(st.to_owned());
+        }
+    }
+
+    let max_breached = max_frame_ms.is_some_and(|ceil| det_max_ms.is_some_and(|mx| mx > ceil));
+
+    Ok(DeviceWatchTick {
+        url: valid.normalized_url,
+        device,
+        fps,
+        det_p50_ms,
+        det_max_ms,
+        tags_detected,
+        tag_ids,
+        temp_c,
+        fault,
+        fault_detail,
+        max_breached,
+        ok,
+        error,
+    })
+}
+
+/// Formats a compact single-line human-readable ticker for [`DeviceWatchTick`] showing
+/// `[OK]`, `[MAX!]`, or `[FAULT]` (strictly omitting `min`).
+#[must_use]
+pub fn format_watch_tick_line(tick: &DeviceWatchTick) -> String {
+    let badge = if tick.fault.is_some() || !tick.ok {
+        "[FAULT]"
+    } else if tick.max_breached {
+        "[MAX!]"
+    } else {
+        "[OK]"
+    };
+    let target = tick.device.as_deref().unwrap_or(&tick.url);
+    let fps = tick.fps.map_or_else(|| "-".into(), |v| format!("{v:.1}"));
+    let p50 = tick
+        .det_p50_ms
+        .map_or_else(|| "-".into(), |v| format!("{v:.1}ms"));
+    let max = tick
+        .det_max_ms
+        .map_or_else(|| "-".into(), |v| format!("{v:.1}ms"));
+    let tags = match tick.tags_detected {
+        Some(n) if !tick.tag_ids.is_empty() => {
+            let list: Vec<String> = tick.tag_ids.iter().map(u32::to_string).collect();
+            format!("{n}[{}]", list.join(","))
+        }
+        Some(n) => n.to_string(),
+        None => "-".into(),
+    };
+    let temp = tick
+        .temp_c
+        .map_or_else(|| "-".into(), |v| format!("{v:.1}C"));
+    let mut line =
+        format!("{badge} {target} fps={fps} p50={p50} max={max} tags={tags} temp={temp}");
+    if let Some(code) = &tick.fault {
+        line.push_str(&format!(" fault={code}"));
+        if let Some(detail) = &tick.fault_detail {
+            line.push_str(&format!("({detail})"));
+        }
+    } else if let Some(err) = &tick.error {
+        line.push_str(&format!(" err={err}"));
+    }
+    line
+}
+
 fn json_f64(val: &Value, key: &str) -> Option<f64> {
     let f = val.get(key)?.as_f64()?;
     if f.is_finite() { Some(f) } else { None }
@@ -4233,5 +4486,71 @@ mod tests {
         assert!(!fail_res.index_ok);
         assert!(!fail_res.concurrent_4_ok);
         assert!(!fail_res.failures.is_empty());
+    }
+
+    #[test]
+    fn poll_device_watch_tick_extracts_tag_ids_flags_max_breach_and_faults() {
+        // 1. Fail-closed on public IP or invalid ceiling/timeout before any socket.
+        assert!(poll_device_watch_tick("http://8.8.8.8/", 500, Some(33.3)).is_err());
+        assert!(poll_device_watch_tick("http://127.0.0.1:5810/", 10, None).is_err());
+        assert!(poll_device_watch_tick("http://127.0.0.1:5810/", 500, Some(0.0)).is_err());
+
+        // 2. Live loopback server serving 2 ticks: tick 1 breaches MAX ceiling, tick 2 faults.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = thread::spawn(move || {
+            for round in 0..2 {
+                for _ in 0..3 {
+                    let (mut conn, _) = listener.accept().unwrap();
+                    let mut buf = [0u8; 1024];
+                    let n = conn.read(&mut buf).unwrap_or(0);
+                    let text = String::from_utf8_lossy(&buf[..n]);
+                    let body = if text.starts_with("GET /v1/metrics ") {
+                        if round == 0 {
+                            r#"{"temperature_c":43.2,"vision":{"fps":28.5,"det_p50_us":12000,"det_max_us":38500}}"#
+                        } else {
+                            r#"{"temperature_c":44.0,"vision":{"fps":36.0,"det_p50_us":9000,"det_max_us":14000}}"#
+                        }
+                    } else if text.starts_with("GET /v1/outputs ") {
+                        r#"[{"port":"detections","value":{"detections":[{"id":12},{"id":4},{"id":12}]}}]"#
+                    } else if round == 0 {
+                        r#"{"node_id":"cam-node-a","status":"ok","runtime":"no_std"}"#
+                    } else {
+                        r#"{"node_id":"cam-node-a","status":"degraded","fault":"csi_timeout","fault_detail":"csi=250ms"}"#
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = conn.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let t1 = poll_device_watch_tick(&format!("http://{addr}/"), 1000, Some(33.3)).unwrap();
+        let t2 = poll_device_watch_tick(&format!("http://{addr}/"), 1000, Some(33.3)).unwrap();
+        srv.join().unwrap();
+
+        assert!(t1.ok);
+        assert!(t1.max_breached);
+        assert_eq!(t1.device.as_deref(), Some("cam-node-a"));
+        assert_eq!(t1.det_max_ms, Some(38.5));
+        assert_eq!(t1.tags_detected, Some(3));
+        assert_eq!(t1.tag_ids, vec![4, 12]);
+        let line1 = format_watch_tick_line(&t1);
+        assert!(line1.starts_with("[MAX!] cam-node-a "), "{line1}");
+        assert!(line1.contains("tags=3[4,12]"), "{line1}");
+        assert!(!line1.to_ascii_lowercase().contains("min"));
+
+        assert!(t2.ok);
+        assert!(!t2.max_breached);
+        assert_eq!(t2.fault.as_deref(), Some("csi_timeout"));
+        let line2 = format_watch_tick_line(&t2);
+        assert!(line2.starts_with("[FAULT] cam-node-a "), "{line2}");
+        assert!(line2.contains("fault=csi_timeout(csi=250ms)"), "{line2}");
+
+        let json_raw = serde_json::to_string(&t1).unwrap();
+        assert!(!json_raw.contains("\"min") && !json_raw.contains("det_min_us"));
     }
 }
