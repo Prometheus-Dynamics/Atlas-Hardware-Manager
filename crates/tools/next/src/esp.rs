@@ -25,15 +25,16 @@ use atlas_espressif::{
     archive_proof_bundle, build_bench_table, build_fleet_report, build_proof_bundle,
     capture_serial, check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
     discover_ui_net_endpoints, evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof,
-    extract_proof_archive, fetch_device_metrics, fetch_device_snapshot, flash_bin, fleet_capture,
-    format_watch_tick_line, init_bindings_template, list_proof_bundles, load_bindings_file,
-    load_manifest, parse_flash_offset_hex, plan_fleet_flash, poll_device_watch_tick, probe_board,
-    probe_tunnel, put_device_calibration, recover_board, render_bench_table,
-    render_fleet_bench_table, render_fleet_report_markdown, render_fleet_smoke_table,
-    render_proof_archive_summary_md, render_proof_diff, run_device_ui_smoke, sample_device_bench,
-    select_port, slug_for_device_url, start_tunnel, validate_direct_device_http_url,
-    validate_unix_socket_path, verify_image_entry, verify_manifest, verify_proof_archive,
-    verify_proof_bundle, watch_port, write_device_snapshot_bundle, write_proof_bundle_report,
+    extract_proof_archive, fetch_device_calibration, fetch_device_metrics, fetch_device_snapshot,
+    flash_bin, fleet_capture, format_watch_tick_line, init_bindings_template, list_proof_bundles,
+    load_bindings_file, load_manifest, parse_dmca_calibration_blob, parse_flash_offset_hex,
+    plan_fleet_flash, poll_device_watch_tick, probe_board, probe_tunnel, put_device_calibration,
+    recover_board, render_bench_table, render_fleet_bench_table, render_fleet_calibration_table,
+    render_fleet_report_markdown, render_fleet_smoke_table, render_proof_archive_summary_md,
+    render_proof_diff, run_device_ui_smoke, sample_device_bench, select_port, slug_for_device_url,
+    start_tunnel, validate_direct_device_http_url, validate_unix_socket_path, verify_image_entry,
+    verify_manifest, verify_proof_archive, verify_proof_bundle, watch_port,
+    write_device_snapshot_bundle, write_proof_bundle_report,
 };
 use serde_json::json;
 
@@ -141,6 +142,8 @@ pub struct EspArgs {
     pub calib_fy: Option<String>,
     pub calib_cx: Option<String>,
     pub calib_cy: Option<String>,
+    pub calib_read: bool,
+    pub calib_from_dmca: Option<PathBuf>,
     pub bench_samples: Option<usize>,
     pub bench_interval_ms: Option<u64>,
     pub bench_max_ms: Option<String>,
@@ -2272,33 +2275,118 @@ fn run_ui_calib<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> 
             "esp ui-calib requires at least one --url <http://local-ip[:port]/>".into(),
         ));
     }
-    let width = args.calib_width.ok_or_else(|| {
-        EspError::InvalidArg("esp ui-calib requires --width <px> (16..=16384)".into())
-    })?;
-    let height = args.calib_height.ok_or_else(|| {
-        EspError::InvalidArg("esp ui-calib requires --height <px> (16..=16384)".into())
-    })?;
-    let parse_f = |opt: Option<&str>, flag: &str| -> Result<f64, EspError> {
-        let raw = opt
-            .ok_or_else(|| EspError::InvalidArg(format!("esp ui-calib requires {flag} <value>")))?;
-        raw.parse::<f64>().map_err(|_| {
-            EspError::InvalidArg(format!("invalid {flag} {raw:?} (expected finite number)"))
-        })
-    };
-    let payload = CameraCalibrationPayload {
-        width,
-        height,
-        fx: parse_f(args.calib_fx.as_deref(), "--fx")?,
-        fy: parse_f(args.calib_fy.as_deref(), "--fy")?,
-        cx: parse_f(args.calib_cx.as_deref(), "--cx")?,
-        cy: parse_f(args.calib_cy.as_deref(), "--cy")?,
-    };
-    payload.validate()?;
-
-    // Validate every URL fail-closed before touching any socket.
     for raw_url in &args.urls {
         validate_direct_device_http_url(raw_url)?;
     }
+
+    if args.calib_read {
+        if args.calib_from_dmca.is_some()
+            || args.calib_width.is_some()
+            || args.calib_height.is_some()
+            || args.calib_fx.is_some()
+            || args.calib_fy.is_some()
+            || args.calib_cx.is_some()
+            || args.calib_cy.is_some()
+        {
+            return Err(EspError::InvalidArg(
+                "esp ui-calib --read cannot be combined with --from-dmca or manual intrinsics flags"
+                    .into(),
+            ));
+        }
+        let timeout_ms = args.timeout_ms.unwrap_or(1_500).clamp(50, 30_000);
+        let camera_id = args.camera_id.as_deref();
+        let reads: Result<Vec<_>, EspError> = std::thread::scope(|s| {
+            let handles: Vec<_> = args
+                .urls
+                .iter()
+                .map(|url| s.spawn(move || fetch_device_calibration(url, camera_id, timeout_ms)))
+                .collect();
+            let mut out_vec = Vec::with_capacity(handles.len());
+            for h in handles {
+                let res = h
+                    .join()
+                    .map_err(|_| EspError::Io("calibration read worker panicked".into()))??;
+                out_vec.push(res);
+            }
+            Ok(out_vec)
+        });
+        let reads = reads?;
+        let total = reads.len();
+        let succeeded = reads.iter().filter(|r| r.ok).count();
+        let failed = total - succeeded;
+        let all_ok = failed == 0 && total > 0;
+        if args.json {
+            let doc = json!({
+                "ok": all_ok,
+                "action": "ui-calib-read",
+                "total": total,
+                "succeeded": succeeded,
+                "failed": failed,
+                "boards": reads,
+            });
+            let _ = writeln!(out, "{doc}");
+        } else {
+            let rows: Vec<(String, _)> = reads.iter().map(|r| (r.url.clone(), r)).collect();
+            let table = render_fleet_calibration_table(&rows);
+            let _ = write!(out, "{table}");
+            for r in &reads {
+                if let Some(err) = &r.error {
+                    let _ = writeln!(out, "FAIL\t{}\t{err}", r.url);
+                }
+            }
+        }
+        let _ = out.flush();
+        return Ok(if all_ok { 0 } else { 1 });
+    }
+
+    let payload = if let Some(dmca_path) = &args.calib_from_dmca {
+        if dmca_path.as_os_str().is_empty()
+            || dmca_path
+                .components()
+                .any(|c| matches!(c, Component::ParentDir))
+        {
+            return Err(EspError::InvalidArg(format!(
+                "refusing unsafe --from-dmca path {}",
+                dmca_path.display()
+            )));
+        }
+        let meta = std::fs::symlink_metadata(dmca_path)
+            .map_err(|err| EspError::Io(format!("stat {}: {err}", dmca_path.display())))?;
+        if meta.file_type().is_symlink() {
+            return Err(EspError::InvalidArg(format!(
+                "refusing symlink --from-dmca {}",
+                dmca_path.display()
+            )));
+        }
+        let bytes = std::fs::read(dmca_path)
+            .map_err(|err| EspError::Io(format!("reading {}: {err}", dmca_path.display())))?;
+        parse_dmca_calibration_blob(&bytes).map_err(EspError::ParseOutput)?
+    } else {
+        let width = args.calib_width.ok_or_else(|| {
+            EspError::InvalidArg("esp ui-calib requires --width <px> (16..=16384)".into())
+        })?;
+        let height = args.calib_height.ok_or_else(|| {
+            EspError::InvalidArg("esp ui-calib requires --height <px> (16..=16384)".into())
+        })?;
+        let parse_f = |opt: Option<&str>, flag: &str| -> Result<f64, EspError> {
+            let raw = opt.ok_or_else(|| {
+                EspError::InvalidArg(format!("esp ui-calib requires {flag} <value>"))
+            })?;
+            raw.parse::<f64>().map_err(|_| {
+                EspError::InvalidArg(format!("invalid {flag} {raw:?} (expected finite number)"))
+            })
+        };
+        let p = CameraCalibrationPayload {
+            width,
+            height,
+            fx: parse_f(args.calib_fx.as_deref(), "--fx")?,
+            fy: parse_f(args.calib_fy.as_deref(), "--fy")?,
+            cx: parse_f(args.calib_cx.as_deref(), "--cx")?,
+            cy: parse_f(args.calib_cy.as_deref(), "--cy")?,
+        };
+        p.validate()?;
+        p
+    };
 
     let timeout = match args.timeout_ms {
         Some(ms) => Duration::from_millis(ms.clamp(50, 5_000)),

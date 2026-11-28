@@ -131,8 +131,8 @@ pub const USAGE: &str = "usage: atlas-next slots <address> <command> [options]
   esp ui-control --url <http://local-ip[:port]/> [--url ...] [--camera <id>] [--pipeline <id>]
                  [--ae true|false] [--exposure-us <n>] [--gain <f>] [--fps <n>]
                  [--dictionary <name>] [--tag-size-mm <n>] [--enabled true|false] [--timeout-ms <ms>] [--json]
-  esp ui-calib --url <http://local-ip[:port]/> [--url ...] --width <px> --height <px>
-               --fx <f> --fy <f> --cx <f> --cy <f> [--camera-id <id>] [--timeout-ms <ms>] [--json]
+  esp ui-calib --url <http://local-ip[:port]/> [--url ...] (--read | --from-dmca <calib.dmca.bin> | --width <px> --height <px> --fx <f> --fy <f> --cx <f> --cy <f>)
+               [--camera-id <id>] [--timeout-ms <ms>] [--json]
   esp ui-bench --url <http://local-ip[:port]/> [--url ...] [--samples <n>] [--interval-ms <ms>]
                [--max-ms <f>] [--timeout-ms <ms>] [--out <bench.json>] [--json]
   esp ui-snapshot --url <http://local-ip[:port]/> [--url ...] --out-dir <dir>

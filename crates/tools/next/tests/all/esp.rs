@@ -3874,3 +3874,179 @@ async fn esp_ui_watch_streams_ndjson_lines_and_honors_fail_on_max_and_fail_on_fa
     assert!(text.contains("tags=2[2,7]"));
     assert!(!text.to_ascii_lowercase().contains("min"));
 }
+
+#[tokio::test]
+async fn esp_ui_calib_read_audits_hfov_and_from_dmca_verifies_crc_before_push() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let env = Env::new(None);
+    let dir = tempfile::tempdir().unwrap();
+
+    let orig = atlas_espressif::CameraCalibrationPayload {
+        width: 640,
+        height: 480,
+        fx: 554.25,
+        fy: 554.0,
+        cx: 320.0,
+        cy: 240.0,
+    };
+    let good_blob = atlas_espressif::encode_dmca_calibration_blob(&orig).unwrap();
+    let good_path = dir.path().join("calib.dmca.bin");
+    std::fs::write(&good_path, good_blob).unwrap();
+
+    let mut bad_blob = good_blob;
+    bad_blob[127] ^= 0xFF;
+    let bad_path = dir.path().join("corrupt.dmca.bin");
+    std::fs::write(&bad_path, bad_blob).unwrap();
+
+    // 1. Corrupt DMCA CRC fails closed before opening any socket.
+    let mut bad_out = Vec::new();
+    assert_eq!(
+        execute(
+            &[
+                "esp".into(),
+                "ui-calib".into(),
+                "--url".into(),
+                "http://127.0.0.1:5810/".into(),
+                "--from-dmca".into(),
+                bad_path.display().to_string(),
+                "--json".into(),
+            ],
+            &env,
+            &mut bad_out,
+        )
+        .await,
+        1
+    );
+
+    // 2. Live loopback board handling:
+    //    - 2 reqs for --from-dmca push (GET /v1/cameras + PUT /v1/cameras/cam0/calibration)
+    //    - 2 reqs for --read JSON (GET /v1/cameras + GET /v1/cameras/cam0/calibration)
+    //    - 2 reqs for --read table (GET /v1/cameras + GET /v1/cameras/cam0/calibration)
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_bg = Arc::clone(&seen);
+    let srv = std::thread::spawn(move || {
+        let read_full_http = |conn: &mut std::net::TcpStream| -> String {
+            let _ = conn.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 1024];
+            loop {
+                if let Some(sep) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = std::str::from_utf8(&raw[..sep]).unwrap_or("");
+                    let expected_body = head
+                        .lines()
+                        .skip(1)
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.trim()
+                                .eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    if raw.len() >= sep + 4 + expected_body {
+                        break;
+                    }
+                }
+                match conn.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => raw.extend_from_slice(&chunk[..n]),
+                }
+            }
+            String::from_utf8_lossy(&raw).into_owned()
+        };
+        for _ in 0..6 {
+            let (mut conn, _) = listener.accept().unwrap();
+            let text = read_full_http(&mut conn);
+            seen_bg.lock().unwrap().push(text.clone());
+            let body = if text.starts_with("GET /v1/cameras ") {
+                r#"[{"id":"cam0"}]"#
+            } else {
+                r#"{"calibrations":[{"width":640,"height":480,"fx":554.25,"fy":554.0,"cx":320.0,"cy":240.0}]}"#
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = conn.write_all(resp.as_bytes());
+        }
+    });
+
+    let mut push_out = Vec::new();
+    let rc_push = execute(
+        &[
+            "esp".into(),
+            "ui-calib".into(),
+            "--url".into(),
+            format!("http://{addr}/"),
+            "--from-dmca".into(),
+            good_path.display().to_string(),
+            "--timeout-ms".into(),
+            "1000".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut push_out,
+    )
+    .await;
+    assert_eq!(rc_push, 0, "{}", String::from_utf8_lossy(&push_out));
+    let push_doc: Value = serde_json::from_slice(&push_out).unwrap();
+    assert_eq!(push_doc["ok"], true);
+    assert_eq!(push_doc["succeeded"], 1);
+
+    let mut read_json_out = Vec::new();
+    let rc_rj = execute(
+        &[
+            "esp".into(),
+            "ui-calib".into(),
+            "--url".into(),
+            format!("http://{addr}/"),
+            "--read".into(),
+            "--timeout-ms".into(),
+            "1000".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut read_json_out,
+    )
+    .await;
+    assert_eq!(rc_rj, 0, "{}", String::from_utf8_lossy(&read_json_out));
+    let rj_str = String::from_utf8(read_json_out).unwrap();
+    assert!(!rj_str.contains("\"min") && !rj_str.contains("det_min_us"));
+    let rj_doc: Value = serde_json::from_str(&rj_str).unwrap();
+    assert_eq!(rj_doc["ok"], true);
+    assert_eq!(rj_doc["boards"][0]["width"], 640);
+    assert_eq!(rj_doc["boards"][0]["fx"], 554.25);
+
+    let mut read_tbl_out = Vec::new();
+    let rc_rt = execute(
+        &[
+            "esp".into(),
+            "ui-calib".into(),
+            "--url".into(),
+            format!("http://{addr}/"),
+            "--read".into(),
+            "--timeout-ms".into(),
+            "1000".into(),
+        ],
+        &env,
+        &mut read_tbl_out,
+    )
+    .await;
+    srv.join().unwrap();
+
+    assert_eq!(rc_rt, 0, "{}", String::from_utf8_lossy(&read_tbl_out));
+    let tbl = String::from_utf8(read_tbl_out).unwrap();
+    assert!(tbl.contains("| Board | Status | Camera | Res | fx | fy | cx | cy | H-FoV |"));
+    assert!(tbl.contains("640x480"));
+    assert!(tbl.contains("60.0°"));
+    assert!(!tbl.contains("| MIN |"));
+
+    let log = seen.lock().unwrap().join("\n");
+    assert!(log.contains("PUT /v1/cameras/cam0/calibration"));
+    assert!(log.contains("\"fx\":554.25"));
+}

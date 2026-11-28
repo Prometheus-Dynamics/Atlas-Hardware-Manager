@@ -593,6 +593,8 @@ fn parse_esp(args: &[String]) -> Parsed {
         calib_fy: None,
         calib_cx: None,
         calib_cy: None,
+        calib_read: false,
+        calib_from_dmca: None,
         bench_samples: None,
         bench_interval_ms: None,
         bench_max_ms: None,
@@ -1419,6 +1421,27 @@ fn parse_esp(args: &[String]) -> Parsed {
                 match rest.next() {
                     Some(v) if !v.trim().is_empty() => parsed.calib_cy = Some(v.clone()),
                     _ => return Parsed::Usage("--cy needs a positive number".into()),
+                }
+            }
+            "--read" => {
+                if verb != EspVerb::UiCalib {
+                    return Parsed::Usage("--read is only for esp ui-calib".into());
+                }
+                parsed.calib_read = true;
+            }
+            "--from-dmca" => {
+                if verb != EspVerb::UiCalib {
+                    return Parsed::Usage("--from-dmca is only for esp ui-calib".into());
+                }
+                match rest.next() {
+                    Some(p) if !p.trim().is_empty() => {
+                        parsed.calib_from_dmca = Some(PathBuf::from(p))
+                    }
+                    _ => {
+                        return Parsed::Usage(
+                            "--from-dmca needs a 128-byte DMCA calibration file".into(),
+                        );
+                    }
                 }
             }
             "--pipeline" => {
