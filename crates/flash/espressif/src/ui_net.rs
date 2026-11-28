@@ -4783,6 +4783,8 @@ pub const FLEET_EXECUTIVE_GATE_FILE: &str = "fleet-executive.json";
 pub const OPS_HEALTH_GATE_FILE: &str = "ops-health.json";
 /// Filename for Gaia `gaia.report.mcu-reliability-gate` input.
 pub const RELIABILITY_GATE_FILE: &str = "reliability.json";
+/// Filename for Gaia `gaia.report.mcu-peripherals-health-gate` input.
+pub const PERIPHERALS_HEALTH_GATE_FILE: &str = "peripherals-health.json";
 
 /// Physical or logical MCU link transport matching Gaia's `mcu_link_health_gate`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -5793,6 +5795,29 @@ pub struct UiGateReliabilityDoc {
     pub targets: Vec<UiGateReliabilityTarget>,
 }
 
+/// One target entry inside Gaia-ready `peripherals-health.json` (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGatePeripheralsHealthTarget {
+    pub label: String,
+    pub overall: crate::ui_peripherals_health::UiPeripheralsHealthVerdict,
+    pub worst_monitor: String,
+    pub active_monitor_mask: u8,
+    pub nominal_count: u8,
+    pub degraded_count: u8,
+    pub faulted_count: u8,
+    pub peripherals_score_permille: u16,
+    pub motion_blur_risk_permille: u16,
+    pub total_i2c_errors: u32,
+    pub worst_touch_p99_us: u32,
+    pub monitors: Vec<crate::ui_peripherals_health::UiPeripheralsMonitorEntry>,
+}
+
+/// Deterministic Gaia-ready `peripherals-health.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGatePeripheralsHealthDoc {
+    pub targets: Vec<UiGatePeripheralsHealthTarget>,
+}
+
 /// Configuration for [`export_ui_gates`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiGatesExportConfig {
@@ -5839,6 +5864,7 @@ pub struct UiGatesExportSummary {
     pub fleet_executive_path: String,
     pub ops_health_path: String,
     pub reliability_path: String,
+    pub peripherals_health_path: String,
     pub exported_files: Vec<String>,
     pub transport: LinkTransportKind,
     pub total: usize,
@@ -5877,6 +5903,7 @@ pub struct UiGatesExportSummary {
     pub fleet_executive: UiGateFleetExecutiveDoc,
     pub ops_health: UiGateOpsHealthDoc,
     pub reliability: UiGateReliabilityDoc,
+    pub peripherals_health: UiGatePeripheralsHealthDoc,
     pub boards: Vec<UiDoctorReport>,
 }
 
@@ -7510,6 +7537,7 @@ pub fn export_ui_gates(
         fleet_executive: crate::ui_fleet_executive::UiFleetExecutiveBoardSummary,
         ops_health: crate::ui_ops_health::UiOpsHealthBoardSummary,
         reliability: crate::ui_reliability::UiReliabilityBoardSummary,
+        peripherals_health: crate::ui_peripherals_health::UiPeripheralsHealthBoardSummary,
     }
 
     let audited: Result<Vec<AuditedGateBoard>, EspError> = std::thread::scope(|s| {
@@ -7640,6 +7668,12 @@ pub fn export_ui_gates(
                         &u,
                         Duration::from_millis(doctor_opts.timeout_ms),
                     )?;
+                    let peripherals_health =
+                        crate::ui_peripherals_health::fetch_ui_peripherals_health(
+                            lbl.as_str(),
+                            &u,
+                            Duration::from_millis(doctor_opts.timeout_ms),
+                        )?;
                     let mut rtts = measure_link_rtt_samples_us(&u, doctor_opts.timeout_ms, 5);
                     let hdr_us = quantize_nonneg_u64(report.smoke.browser_hdr_rtt_ms, 1000.0);
                     if hdr_us > 0 {
@@ -7673,6 +7707,7 @@ pub fn export_ui_gates(
                         fleet_executive,
                         ops_health,
                         reliability,
+                        peripherals_health,
                     })
                 })
             })
@@ -7722,6 +7757,7 @@ pub fn export_ui_gates(
     let mut fleet_executive_targets = Vec::with_capacity(audited.len());
     let mut ops_health_targets = Vec::with_capacity(audited.len());
     let mut reliability_targets = Vec::with_capacity(audited.len());
+    let mut peripherals_health_targets = Vec::with_capacity(audited.len());
     let mut boards = Vec::with_capacity(audited.len());
 
     for AuditedGateBoard {
@@ -7752,6 +7788,7 @@ pub fn export_ui_gates(
         fleet_executive,
         ops_health,
         reliability,
+        peripherals_health,
     } in audited
     {
         let browser_hdr_rtt_us =
@@ -8201,7 +8238,7 @@ pub fn export_ui_gates(
             monitors: ops_health.monitors,
         });
         reliability_targets.push(UiGateReliabilityTarget {
-            label,
+            label: label.clone(),
             overall: reliability.overall,
             worst_monitor: reliability.worst_monitor,
             active_monitor_mask: reliability.active_monitor_mask,
@@ -8213,6 +8250,20 @@ pub fn export_ui_gates(
             total_rollbacks: reliability.total_rollbacks,
             total_unexpected_resets: reliability.total_unexpected_resets,
             monitors: reliability.monitors,
+        });
+        peripherals_health_targets.push(UiGatePeripheralsHealthTarget {
+            label,
+            overall: peripherals_health.overall,
+            worst_monitor: peripherals_health.worst_monitor,
+            active_monitor_mask: peripherals_health.active_monitor_mask,
+            nominal_count: peripherals_health.nominal_count,
+            degraded_count: peripherals_health.degraded_count,
+            faulted_count: peripherals_health.faulted_count,
+            peripherals_score_permille: peripherals_health.peripherals_score_permille,
+            motion_blur_risk_permille: peripherals_health.motion_blur_risk_permille,
+            total_i2c_errors: peripherals_health.total_i2c_errors,
+            worst_touch_p99_us: peripherals_health.worst_touch_p99_us,
+            monitors: peripherals_health.monitors,
         });
         boards.push(report);
     }
@@ -8319,6 +8370,9 @@ pub fn export_ui_gates(
     let reliability = UiGateReliabilityDoc {
         targets: reliability_targets,
     };
+    let peripherals_health = UiGatePeripheralsHealthDoc {
+        targets: peripherals_health_targets,
+    };
 
     std::fs::create_dir_all(out_dir)
         .map_err(|err| EspError::Io(format!("creating {}: {err}", out_dir.display())))?;
@@ -8404,6 +8458,10 @@ pub fn export_ui_gates(
         .map_err(|err| EspError::Io(format!("serializing {OPS_HEALTH_GATE_FILE}: {err}")))?;
     let reliability_json = serde_json::to_string_pretty(&reliability)
         .map_err(|err| EspError::Io(format!("serializing {RELIABILITY_GATE_FILE}: {err}")))?;
+    let peripherals_health_json =
+        serde_json::to_string_pretty(&peripherals_health).map_err(|err| {
+            EspError::Io(format!("serializing {PERIPHERALS_HEALTH_GATE_FILE}: {err}"))
+        })?;
 
     let link_path = write_safe(LINK_HEALTH_GATE_FILE, &format!("{link_json}\n"))?;
     let quad_path = write_safe(QUAD_STABILITY_GATE_FILE, &format!("{quad_json}\n"))?;
@@ -8473,6 +8531,10 @@ pub fn export_ui_gates(
     )?;
     let ops_health_path = write_safe(OPS_HEALTH_GATE_FILE, &format!("{ops_health_json}\n"))?;
     let reliability_path = write_safe(RELIABILITY_GATE_FILE, &format!("{reliability_json}\n"))?;
+    let peripherals_health_path = write_safe(
+        PERIPHERALS_HEALTH_GATE_FILE,
+        &format!("{peripherals_health_json}\n"),
+    )?;
 
     let total = boards.len();
     let passed = boards.iter().filter(|b| b.passed).count();
@@ -8515,6 +8577,7 @@ pub fn export_ui_gates(
         fleet_executive_path: fleet_executive_path.display().to_string(),
         ops_health_path: ops_health_path.display().to_string(),
         reliability_path: reliability_path.display().to_string(),
+        peripherals_health_path: peripherals_health_path.display().to_string(),
         exported_files: vec![
             LINK_HEALTH_GATE_FILE.into(),
             QUAD_STABILITY_GATE_FILE.into(),
@@ -8549,6 +8612,7 @@ pub fn export_ui_gates(
             FLEET_EXECUTIVE_GATE_FILE.into(),
             OPS_HEALTH_GATE_FILE.into(),
             RELIABILITY_GATE_FILE.into(),
+            PERIPHERALS_HEALTH_GATE_FILE.into(),
         ],
         transport: cfg.transport,
         total,
@@ -8587,6 +8651,7 @@ pub fn export_ui_gates(
         fleet_executive,
         ops_health,
         reliability,
+        peripherals_health,
         boards,
     })
 }
@@ -10539,8 +10604,8 @@ mod tests {
         assert!(q0["opp_side_skew_pct"]["max"].is_number());
         assert!(q0["opp_side_skew_pct_x100"]["max_pct_x100"].is_u64());
 
-        // Verify all 33 Gaia gate files (strictly zero min).
-        assert_eq!(summary.exported_files.len(), 33);
+        // Verify all 34 Gaia gate files (strictly zero min).
+        assert_eq!(summary.exported_files.len(), 34);
         let budget_txt = std::fs::read_to_string(out_dir.join(FRAME_BUDGET_GATE_FILE)).unwrap();
         let optics_txt = std::fs::read_to_string(out_dir.join(OPTICS_GATE_FILE)).unwrap();
         let clock_txt = std::fs::read_to_string(out_dir.join(CLOCK_SYNC_GATE_FILE)).unwrap();
@@ -10586,6 +10651,8 @@ mod tests {
             std::fs::read_to_string(out_dir.join(FLEET_EXECUTIVE_GATE_FILE)).unwrap();
         let ops_health_txt = std::fs::read_to_string(out_dir.join(OPS_HEALTH_GATE_FILE)).unwrap();
         let reliability_txt = std::fs::read_to_string(out_dir.join(RELIABILITY_GATE_FILE)).unwrap();
+        let peripherals_health_txt =
+            std::fs::read_to_string(out_dir.join(PERIPHERALS_HEALTH_GATE_FILE)).unwrap();
         assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
         assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
         assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -10619,6 +10686,9 @@ mod tests {
         assert!(!fleet_executive_txt.contains("\"min") && !fleet_executive_txt.contains("_min"));
         assert!(!ops_health_txt.contains("\"min") && !ops_health_txt.contains("_min"));
         assert!(!reliability_txt.contains("\"min") && !reliability_txt.contains("_min"));
+        assert!(
+            !peripherals_health_txt.contains("\"min") && !peripherals_health_txt.contains("_min")
+        );
 
         let budget_doc: Value = serde_json::from_str(&budget_txt).unwrap();
         let b0 = &budget_doc["targets"][0];
@@ -11336,6 +11406,27 @@ mod tests {
             assert_eq!(rel_monitors[idx]["name"], *expected_name);
             assert_eq!(rel_monitors[idx]["present"], true);
             assert_eq!(rel_monitors[idx]["verdict"], "healthy");
+        }
+
+        let ph_doc: Value = serde_json::from_str(&peripherals_health_txt).unwrap();
+        let ph0 = &ph_doc["targets"][0];
+        assert_eq!(ph0["label"], "mcu0");
+        assert_eq!(ph0["overall"], "nominal");
+        assert_eq!(ph0["worst_monitor"], "none");
+        assert_eq!(ph0["active_monitor_mask"], 7);
+        assert_eq!(ph0["nominal_count"], 3);
+        assert_eq!(ph0["degraded_count"], 0);
+        assert_eq!(ph0["faulted_count"], 0);
+        assert_eq!(ph0["peripherals_score_permille"], 1000);
+        assert_eq!(ph0["total_i2c_errors"], 0);
+        let ph_monitors = ph0["monitors"].as_array().unwrap();
+        assert_eq!(ph_monitors.len(), 3);
+        assert_eq!(ph_monitors[0]["detail"], ph0["motion_blur_risk_permille"]);
+        assert_eq!(ph_monitors[1]["detail"], ph0["worst_touch_p99_us"]);
+        for (idx, expected_name) in ["imu", "touch", "i2c"].iter().enumerate() {
+            assert_eq!(ph_monitors[idx]["name"], *expected_name);
+            assert_eq!(ph_monitors[idx]["present"], true);
+            assert_eq!(ph_monitors[idx]["verdict"], "nominal");
         }
     }
 }
