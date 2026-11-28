@@ -164,6 +164,7 @@ pub const USAGE: &str = "usage: atlas-next slots <address> <command> [options]
   esp ui-memory-headroom ([--url <http://local-ip[:port]/>]... | --discover) [--timeout-ms <ms>] [--markdown] [--json]
   esp ui-exposure ([--url <http://local-ip[:port]/>]... | --discover) [--timeout-ms <ms>] [--markdown] [--json]
   esp ui-max-latency-sla ([--url <http://local-ip[:port]/>]... | --discover) [--budget-us <us>] [--timeout-ms <ms>] [--markdown] [--json]
+  esp ui-core-balance ([--url <http://local-ip[:port]/>]... | --discover) [--timeout-ms <ms>] [--markdown] [--json]
   esp release-verify --seal <release-merkle-seal.json> [--bundle-dir <dir>] [--expected-root <64-hex>] [--json]
   esp release-preflight --seal <release-merkle-seal.json> [--bundle-dir <dir>] [--expected-root <64-hex>] [--json]
   esp recover (--manifest <flash-manifest.json> [--image <name>] [--require-sha256sums] | --bin <file> --chip <chip> [--offset <hex>])

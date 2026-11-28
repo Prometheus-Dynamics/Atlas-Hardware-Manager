@@ -4913,14 +4913,14 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     assert_eq!(optics_doc["targets"][0]["ae_state"], "auto");
     assert_eq!(optics_doc["targets"][0]["anti_flicker_hz"], 60);
 
-    // Also verify all 18 Gaia gate files (Gaia-schema-valid defaults, strictly zero min)
+    // Also verify all 19 Gaia gate files (Gaia-schema-valid defaults, strictly zero min)
     // and full-loop latency telemetry propagation.
     assert_eq!(doc["export"]["boards"][0]["telemetry"]["loop_p50_ms"], 11.3);
     assert_eq!(doc["export"]["boards"][0]["telemetry"]["loop_p99_ms"], 16.9);
     assert_eq!(doc["export"]["boards"][0]["telemetry"]["loop_max_ms"], 18.1);
     assert_eq!(
         doc["export"]["exported_files"].as_array().unwrap().len(),
-        18
+        19
     );
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
     let ota_txt = std::fs::read_to_string(out_dir.join("ota-rollout.json")).unwrap();
@@ -4937,6 +4937,7 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
         std::fs::read_to_string(out_dir.join("memory-headroom.json")).unwrap();
     let exposure_txt = std::fs::read_to_string(out_dir.join("exposure.json")).unwrap();
     let sla_txt = std::fs::read_to_string(out_dir.join("max-latency-sla.json")).unwrap();
+    let core_balance_txt = std::fs::read_to_string(out_dir.join("core-balance.json")).unwrap();
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
     assert!(!ota_txt.contains("\"min") && !ota_txt.contains("_min"));
     assert!(!wdt_txt.contains("\"min") && !wdt_txt.contains("_min"));
@@ -4951,6 +4952,7 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     assert!(!memory_headroom_txt.contains("\"min") && !memory_headroom_txt.contains("_min"));
     assert!(!exposure_txt.contains("\"min") && !exposure_txt.contains("_min"));
     assert!(!sla_txt.contains("\"min") && !sla_txt.contains("_min"));
+    assert!(!core_balance_txt.contains("\"min") && !core_balance_txt.contains("_min"));
     let clock_doc: Value = serde_json::from_str(&clock_txt).unwrap();
     assert_eq!(clock_doc["targets"][0]["lock_state"], "locked");
     assert_eq!(clock_doc["targets"][0]["residual_us"]["max_us"], 0);
@@ -5162,6 +5164,27 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     assert_eq!(s0["breach_frames"], 0);
     assert_eq!(s0["loop_worst_excess_us"], 0);
     assert!(!s0["stages"].as_array().unwrap().is_empty());
+
+    let cb_doc: Value = serde_json::from_str(&core_balance_txt).unwrap();
+    let cb0 = &cb_doc["targets"][0];
+    assert_eq!(cb0["health"], "balanced");
+    assert_eq!(cb0["parallel_efficiency_permille"], 1000);
+    let cb_frames = cb0["window"]["frames"].as_u64().unwrap();
+    assert!(cb_frames >= 1);
+    assert_eq!(cb0["window"]["saturated_core0_frames"], 0);
+    assert_eq!(cb0["window"]["saturated_core1_frames"], 0);
+    assert_eq!(cb0["window"]["starved_peer_frames"], 0);
+    assert_eq!(cb0["window"]["skewed_frames"], 0);
+    for key in ["core0_permille", "core1_permille", "imbalance_permille"] {
+        let d = &cb0[key];
+        assert_eq!(d["samples"].as_u64().unwrap(), cb_frames);
+        let p50 = d["p50"].as_u64().unwrap();
+        let p90 = d["p90"].as_u64().unwrap();
+        let p99 = d["p99"].as_u64().unwrap();
+        let max = d["max"].as_u64().unwrap();
+        let lmax = d["lifetime_max"].as_u64().unwrap();
+        assert!(p50 <= p90 && p90 <= p99 && p99 <= max && max <= lmax && lmax <= 1000);
+    }
 }
 
 #[tokio::test]
@@ -6761,4 +6784,148 @@ async fn esp_ui_max_latency_sla_inspects_measured_derived_breached_and_rejects_p
     assert_eq!(cb_doc["report"]["worst_sla_verdict"], "chronic_breach");
     assert_eq!(cb_doc["report"]["boards"][0]["worst_offender_stage"], "det");
     assert_eq!(cb_doc["report"]["total_breach_frames"], 3);
+}
+
+#[tokio::test]
+async fn esp_ui_core_balance_inspects_measured_single_core_starved_and_rejects_public() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let env = Env::new(None);
+
+    // 1. Public IP rejected fail-closed.
+    let mut err_out = Vec::new();
+    let rc_err = execute(
+        &[
+            "esp".into(),
+            "ui-core-balance".into(),
+            "--url".into(),
+            "http://8.8.8.8/".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut err_out,
+    )
+    .await;
+    assert_ne!(rc_err, 0);
+
+    let spawn_mock = |mode: &'static str| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let srv = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut conn, _)) => {
+                        let _ = conn.set_read_timeout(Some(Duration::from_millis(500)));
+                        let mut buf = [0u8; 4096];
+                        let n = conn.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let path = req
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .split_whitespace()
+                            .nth(1)
+                            .unwrap_or("/");
+                        let (status, body) = match (mode, path) {
+                            ("measured_balanced", "/v1/cores") => (
+                                "200 OK",
+                                r#"{"health":"balanced","window_samples":120,"windows_completed":2,"parallel_efficiency_permille":955,"lifetime_parallel_efficiency_permille":950,"last_core0_permille":510,"last_core1_permille":470,"last_imbalance_permille":78,"last_parallel_efficiency_permille":960,"window":{"frames":120,"saturated_core0_frames":0,"saturated_core1_frames":0,"starved_peer_frames":0,"skewed_frames":0},"lifetime":{"frames":240,"saturated_core0_frames":0,"saturated_core1_frames":0,"starved_peer_frames":0,"skewed_frames":0},"core0_permille":{"samples":120,"avg":505,"p50":510,"p90":530,"p99":550,"max":570,"lifetime_max":590},"core1_permille":{"samples":120,"avg":465,"p50":470,"p90":495,"p99":515,"max":530,"lifetime_max":550},"imbalance_permille":{"samples":120,"avg":75,"p50":78,"p90":95,"p99":110,"max":120,"lifetime_max":130}}"#,
+                            ),
+                            ("derived_single", "/v1/metrics") => (
+                                "200 OK",
+                                r#"{"cpu_cores":[45.0],"vision":{"frames_total":90}}"#,
+                            ),
+                            ("derived_starved", "/v1/metrics") => (
+                                "200 OK",
+                                r#"{"cpu_cores":[84.0,16.0],"vision":{"frames_total":100}}"#,
+                            ),
+                            _ => ("404 Not Found", r#"{"error":"not found"}"#),
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = conn.write_all(resp.as_bytes());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, stop, srv)
+    };
+
+    // 2. Measured balanced + derived single-core fleet -> exit 0, strictly zero min.
+    let (ok_addr, ok_stop, ok_srv) = spawn_mock("measured_balanced");
+    let (s_addr, s_stop, s_srv) = spawn_mock("derived_single");
+    let mut ok_out = Vec::new();
+    let rc_ok = execute(
+        &[
+            "esp".into(),
+            "ui-core-balance".into(),
+            "--url".into(),
+            format!("http://{ok_addr}/"),
+            "--url".into(),
+            format!("http://{s_addr}/"),
+            "--markdown".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut ok_out,
+    )
+    .await;
+    ok_stop.store(true, Ordering::Relaxed);
+    s_stop.store(true, Ordering::Relaxed);
+    ok_srv.join().unwrap();
+    s_srv.join().unwrap();
+
+    assert_eq!(rc_ok, 0, "{}", String::from_utf8_lossy(&ok_out));
+    let ok_raw = String::from_utf8(ok_out).unwrap();
+    assert!(!ok_raw.contains("\"min") && !ok_raw.contains("_min"));
+    let ok_doc: Value = serde_json::from_str(&ok_raw).unwrap();
+    assert_eq!(ok_doc["ok"], true);
+    assert_eq!(ok_doc["action"], "ui-core-balance");
+    assert_eq!(ok_doc["verdict"], "PASS");
+    assert_eq!(ok_doc["report"]["measured_boards"], 1);
+    assert_eq!(ok_doc["report"]["derived_boards"], 1);
+    assert_eq!(ok_doc["report"]["dual_core_boards"], 1);
+    assert_eq!(ok_doc["report"]["single_core_boards"], 1);
+    assert_eq!(ok_doc["report"]["worst_health"], "balanced");
+    assert!(ok_doc["markdown"].as_str().unwrap().contains("measured"));
+    assert!(ok_doc["markdown"].as_str().unwrap().contains("derived"));
+
+    // 3. Starved peer board -> exit 1 (`FAIL`).
+    let (st_addr, st_stop, st_srv) = spawn_mock("derived_starved");
+    let mut st_out = Vec::new();
+    let rc_st = execute(
+        &[
+            "esp".into(),
+            "ui-core-balance".into(),
+            "--url".into(),
+            format!("http://{st_addr}/"),
+            "--json".into(),
+        ],
+        &env,
+        &mut st_out,
+    )
+    .await;
+    st_stop.store(true, Ordering::Relaxed);
+    st_srv.join().unwrap();
+    assert_eq!(rc_st, 1, "{}", String::from_utf8_lossy(&st_out));
+    let st_raw = String::from_utf8(st_out).unwrap();
+    assert!(!st_raw.contains("\"min") && !st_raw.contains("_min"));
+    let st_doc: Value = serde_json::from_str(&st_raw).unwrap();
+    assert_eq!(st_doc["ok"], false);
+    assert_eq!(st_doc["verdict"], "FAIL");
+    assert_eq!(st_doc["report"]["worst_health"], "starved");
+    assert_eq!(st_doc["report"]["total_starved_peer_frames"], 100);
 }
