@@ -4722,7 +4722,7 @@ async fn esp_ui_doctor_runs_combined_readiness_audit_and_fails_loud_on_broken_bo
     assert_eq!(rc_md, 0, "{}", String::from_utf8_lossy(&md_out));
     let md = String::from_utf8(md_out).unwrap();
     assert!(md.contains(
-        "| Board | Verdict | Smoke | Calib | Record | FPS | P50 / P99 / MAX | Jitter MAX | Skew MAX% | Flips |"
+        "| Board | Verdict | Smoke | Calib | Record | FPS | Det P50 / P99 / MAX | Loop P50 / P99 / MAX | Jitter MAX | Skew MAX% | Flips |"
     ));
     assert!(md.contains("| PASS | PASS | PASS | PASS |"));
     assert!(!md.contains("| MIN |"));
