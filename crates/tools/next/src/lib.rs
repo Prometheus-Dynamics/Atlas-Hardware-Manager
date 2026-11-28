@@ -138,6 +138,8 @@ pub const USAGE: &str = "usage: atlas-next slots <address> <command> [options]
   esp ui-snapshot --url <http://local-ip[:port]/> [--url ...] --out-dir <dir>
                   [--camera-id <id>] [--timeout-ms <ms>] [--json]
   esp ui-smoke --url <http://local-ip[:port]/> [--url ...] [--timeout-ms <ms>] [--json]
+  esp ui-watch --url <http://local-ip[:port]/> [--url ...] [--interval-ms <ms>] [--ticks <n>]
+               [--max-ms <f>] [--fail-on-fault] [--fail-on-max] [--timeout-ms <ms>] [--json]
   esp recover (--manifest <flash-manifest.json> [--image <name>] [--require-sha256sums] | --bin <file> --chip <chip> [--offset <hex>])
               [--port <tty> | --serial <mac>] [--baud <n>] [--before <mode>] [--after <mode>]
               [--allow-usb <vid:pid:serial>]... [--dry-run] [--json]
@@ -250,6 +252,7 @@ pub fn is_trial(args: &[String]) -> bool {
                 | esp::EspVerb::Capture
                 | esp::EspVerb::FleetCapture
                 | esp::EspVerb::FleetFlash
+                | esp::EspVerb::UiWatch
         ),
         _ => false,
     }

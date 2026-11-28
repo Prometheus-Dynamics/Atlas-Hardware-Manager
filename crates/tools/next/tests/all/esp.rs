@@ -3742,3 +3742,135 @@ async fn esp_ui_smoke_verifies_concurrent_boards_and_fails_on_fifo_truncation_or
     assert!(table.contains("4/4"));
     assert!(!table.contains("| MIN |"));
 }
+
+#[tokio::test]
+async fn esp_ui_watch_streams_ndjson_lines_and_honors_fail_on_max_and_fail_on_fault() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let env = Env::new(None);
+
+    // 1. Fail-closed on public IP.
+    let mut bad_out = Vec::new();
+    assert_eq!(
+        execute(
+            &[
+                "esp".into(),
+                "ui-watch".into(),
+                "--url".into(),
+                "http://8.8.8.8/".into(),
+                "--ticks".into(),
+                "1".into(),
+                "--json".into(),
+            ],
+            &env,
+            &mut bad_out,
+        )
+        .await,
+        1
+    );
+
+    let spawn_board = |det_max_us: u64, faulted: bool, ticks: usize| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            for _ in 0..(ticks * 3) {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 1024];
+                let n = conn.read(&mut buf).unwrap_or(0);
+                let text = String::from_utf8_lossy(&buf[..n]);
+                let body = if text.starts_with("GET /v1/metrics ") {
+                    format!(
+                        r#"{{"temperature_c":42.0,"vision":{{"fps":36.0,"det_p50_us":9000,"det_max_us":{det_max_us}}}}}"#
+                    )
+                } else if text.starts_with("GET /v1/outputs ") {
+                    r#"[{"port":"detections","value":{"detections":[{"id":2},{"id":7}]}}]"#.into()
+                } else if faulted {
+                    r#"{"node_id":"node-b","status":"degraded","fault":"csi_timeout"}"#.into()
+                } else {
+                    r#"{"node_id":"node-a","status":"ok"}"#.into()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = conn.write_all(resp.as_bytes());
+            }
+        });
+        (addr, handle)
+    };
+
+    // Board A (15ms MAX, healthy): 2 ticks NDJSON + 2 ticks human = 4 ticks.
+    // Board B (40ms MAX, faulted): 2 ticks NDJSON.
+    let (addr_a, srv_a) = spawn_board(15_000, false, 4);
+    let (addr_b, srv_b) = spawn_board(40_000, true, 2);
+
+    // 2. NDJSON multi-board watch with --fail-on-max --fail-on-fault -> exit 1!
+    let mut ndjson_out = Vec::new();
+    let rc_fail = execute(
+        &[
+            "esp".into(),
+            "ui-watch".into(),
+            "--url".into(),
+            format!("http://{addr_a}/"),
+            "--url".into(),
+            format!("http://{addr_b}/"),
+            "--interval-ms".into(),
+            "0".into(),
+            "--ticks".into(),
+            "2".into(),
+            "--max-ms".into(),
+            "33.3".into(),
+            "--fail-on-max".into(),
+            "--fail-on-fault".into(),
+            "--timeout-ms".into(),
+            "1000".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut ndjson_out,
+    )
+    .await;
+    srv_b.join().unwrap();
+
+    assert_eq!(rc_fail, 1, "{}", String::from_utf8_lossy(&ndjson_out));
+    let raw = String::from_utf8(ndjson_out).unwrap();
+    assert!(!raw.contains("\"min") && !raw.contains("det_min_us"));
+    let lines: Vec<&str> = raw.lines().collect();
+    assert_eq!(lines.len(), 4, "2 ticks * 2 boards = 4 NDJSON lines: {raw}");
+    let first: Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(first["tick"], 1);
+    assert_eq!(first["board"]["tag_ids"], serde_json::json!([2, 7]));
+
+    // 3. Human ticker on healthy Board A with --fail-on-max --fail-on-fault -> exit 0!
+    let mut ok_out = Vec::new();
+    let rc_ok = execute(
+        &[
+            "esp".into(),
+            "ui-watch".into(),
+            "--url".into(),
+            format!("http://{addr_a}/"),
+            "--interval-ms".into(),
+            "0".into(),
+            "--ticks".into(),
+            "2".into(),
+            "--max-ms".into(),
+            "33.3".into(),
+            "--fail-on-max".into(),
+            "--fail-on-fault".into(),
+            "--timeout-ms".into(),
+            "1000".into(),
+        ],
+        &env,
+        &mut ok_out,
+    )
+    .await;
+    srv_a.join().unwrap();
+
+    assert_eq!(rc_ok, 0, "{}", String::from_utf8_lossy(&ok_out));
+    let text = String::from_utf8(ok_out).unwrap();
+    assert!(text.contains("tick=1 [OK] node-a"));
+    assert!(text.contains("tags=2[2,7]"));
+    assert!(!text.to_ascii_lowercase().contains("min"));
+}

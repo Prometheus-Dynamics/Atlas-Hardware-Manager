@@ -12,27 +12,28 @@ use atlas_espressif::{
     BenchTableFormat, CameraCalibrationPayload, CameraSettingsPatch, CaptureConfig, CaptureOpener,
     DEFAULT_BAUD, DEFAULT_BENCH_INTERVAL_MS, DEFAULT_BENCH_SAMPLES, DEFAULT_BENCH_TIMEOUT_MS,
     DEFAULT_HTTP_DISCOVER_TIMEOUT, DEFAULT_PROBE_TIMEOUT, DEFAULT_SNAPSHOT_TIMEOUT_MS,
-    DEFAULT_TUNNEL_PORT, DEFAULT_UI_SMOKE_TIMEOUT_MS, DEVICE_BENCH_FORMAT, DEVICE_BENCH_VERSION,
-    DEVICE_SNAPSHOT_FORMAT, DEVICE_SNAPSHOT_VERSION, DEVICE_UI_SMOKE_FORMAT,
-    DEVICE_UI_SMOKE_VERSION, DefaultCaptureOpener, DeviceBenchConfig, DiagnosticsConfig,
-    DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions, FleetMatchStatus,
-    FleetReportBoard, PROOF_REPORT_HTML_FILE, PipelinePatch, PortSelector, PortSource,
-    ProofArchiveConfig, ProofBundleConfig, ProofDiffConfig, ProofDiffFormat, ResetAfter,
-    ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig, SubprocessRunner,
+    DEFAULT_TUNNEL_PORT, DEFAULT_UI_SMOKE_TIMEOUT_MS, DEFAULT_UI_WATCH_INTERVAL_MS,
+    DEFAULT_UI_WATCH_TIMEOUT_MS, DEVICE_BENCH_FORMAT, DEVICE_BENCH_VERSION, DEVICE_SNAPSHOT_FORMAT,
+    DEVICE_SNAPSHOT_VERSION, DEVICE_UI_SMOKE_FORMAT, DEVICE_UI_SMOKE_VERSION,
+    DEVICE_UI_WATCH_FORMAT, DEVICE_UI_WATCH_VERSION, DefaultCaptureOpener, DeviceBenchConfig,
+    DiagnosticsConfig, DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions,
+    FleetMatchStatus, FleetReportBoard, PROOF_REPORT_HTML_FILE, PipelinePatch, PortSelector,
+    PortSource, ProofArchiveConfig, ProofBundleConfig, ProofDiffConfig, ProofDiffFormat,
+    ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig, SubprocessRunner,
     SysfsPortSource, SystemNetInterfaceSource, TunnelConfig, TunnelTransport, UiNetDiscoverConfig,
     UsbFilter, WatchConfig, analyze_capture_diagnostics, apply_device_control,
     archive_proof_bundle, build_bench_table, build_fleet_report, build_proof_bundle,
     capture_serial, check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
     discover_ui_net_endpoints, evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof,
     extract_proof_archive, fetch_device_metrics, fetch_device_snapshot, flash_bin, fleet_capture,
-    init_bindings_template, list_proof_bundles, load_bindings_file, load_manifest,
-    parse_flash_offset_hex, plan_fleet_flash, probe_board, probe_tunnel, put_device_calibration,
-    recover_board, render_bench_table, render_fleet_bench_table, render_fleet_report_markdown,
-    render_fleet_smoke_table, render_proof_archive_summary_md, render_proof_diff,
-    run_device_ui_smoke, sample_device_bench, select_port, slug_for_device_url, start_tunnel,
-    validate_direct_device_http_url, validate_unix_socket_path, verify_image_entry,
-    verify_manifest, verify_proof_archive, verify_proof_bundle, watch_port,
-    write_device_snapshot_bundle, write_proof_bundle_report,
+    format_watch_tick_line, init_bindings_template, list_proof_bundles, load_bindings_file,
+    load_manifest, parse_flash_offset_hex, plan_fleet_flash, poll_device_watch_tick, probe_board,
+    probe_tunnel, put_device_calibration, recover_board, render_bench_table,
+    render_fleet_bench_table, render_fleet_report_markdown, render_fleet_smoke_table,
+    render_proof_archive_summary_md, render_proof_diff, run_device_ui_smoke, sample_device_bench,
+    select_port, slug_for_device_url, start_tunnel, validate_direct_device_http_url,
+    validate_unix_socket_path, verify_image_entry, verify_manifest, verify_proof_archive,
+    verify_proof_bundle, watch_port, write_device_snapshot_bundle, write_proof_bundle_report,
 };
 use serde_json::json;
 
@@ -74,6 +75,7 @@ pub enum EspVerb {
     UiBench,
     UiSnapshot,
     UiSmoke,
+    UiWatch,
     Recover,
 }
 
@@ -142,6 +144,9 @@ pub struct EspArgs {
     pub bench_samples: Option<usize>,
     pub bench_interval_ms: Option<u64>,
     pub bench_max_ms: Option<String>,
+    pub watch_ticks: Option<usize>,
+    pub fail_on_fault: bool,
+    pub fail_on_max: bool,
     pub fail_on_pattern: Vec<String>,
     pub include_report: bool,
     pub include_gaia: bool,
@@ -236,6 +241,7 @@ async fn run_inner<W: Write>(
         EspVerb::UiBench => run_ui_bench(args, out),
         EspVerb::UiSnapshot => run_ui_snapshot(args, out),
         EspVerb::UiSmoke => run_ui_smoke(args, out),
+        EspVerb::UiWatch => run_ui_watch(args, env, out).await,
     }
 }
 
@@ -2673,6 +2679,119 @@ fn run_ui_smoke<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> 
     }
     let _ = out.flush();
     Ok(if all_passed { 0 } else { 1 })
+}
+
+async fn run_ui_watch<W: Write>(args: &EspArgs, env: &Env, out: &mut W) -> Result<i32, EspError> {
+    if args.urls.is_empty() {
+        return Err(EspError::InvalidArg(
+            "esp ui-watch requires at least one --url <http://local-ip[:port]/>".into(),
+        ));
+    }
+    let interval_ms = args
+        .bench_interval_ms
+        .unwrap_or(DEFAULT_UI_WATCH_INTERVAL_MS);
+    if interval_ms > 60_000 {
+        return Err(EspError::InvalidArg(format!(
+            "invalid --interval-ms {interval_ms} (expected 0..=60000)"
+        )));
+    }
+    let timeout_ms = args.timeout_ms.unwrap_or(DEFAULT_UI_WATCH_TIMEOUT_MS);
+    if !(50..=30_000).contains(&timeout_ms) {
+        return Err(EspError::InvalidArg(format!(
+            "invalid --timeout-ms {timeout_ms} (expected 50..=30000)"
+        )));
+    }
+    let max_frame_ms = match args.bench_max_ms.as_deref() {
+        Some(raw) => {
+            let v = raw.parse::<f64>().map_err(|_| {
+                EspError::InvalidArg(format!(
+                    "invalid --max-ms {raw:?} (expected finite number > 0)"
+                ))
+            })?;
+            if !v.is_finite() || v <= 0.0 {
+                return Err(EspError::InvalidArg(format!(
+                    "invalid --max-ms {v} (expected finite number > 0)"
+                )));
+            }
+            Some(v)
+        }
+        None => None,
+    };
+
+    // Validate every URL upfront before polling any board.
+    let mut normalized_urls = Vec::with_capacity(args.urls.len());
+    for raw_url in &args.urls {
+        normalized_urls.push(validate_direct_device_http_url(raw_url)?.normalized_url);
+    }
+
+    let max_ticks = args.watch_ticks.unwrap_or(0);
+    let mut tick_idx = 0usize;
+    let mut saw_fault = false;
+    let mut saw_max_breach = false;
+
+    loop {
+        tick_idx += 1;
+        let urls_batch = normalized_urls.clone();
+        let batch = tokio::task::spawn_blocking(move || {
+            std::thread::scope(|s| {
+                let handles: Vec<_> = urls_batch
+                    .iter()
+                    .map(|url| {
+                        s.spawn(move || poll_device_watch_tick(url, timeout_ms, max_frame_ms))
+                    })
+                    .collect();
+                let mut results = Vec::with_capacity(handles.len());
+                for h in handles {
+                    if let Ok(Ok(tick)) = h.join() {
+                        results.push(tick);
+                    }
+                }
+                results
+            })
+        })
+        .await
+        .map_err(|err| EspError::Io(format!("ui-watch worker join: {err}")))?;
+
+        for t in &batch {
+            if !t.ok || t.fault.is_some() {
+                saw_fault = true;
+            }
+            if t.max_breached {
+                saw_max_breach = true;
+            }
+            if args.json {
+                let doc = json!({
+                    "format": DEVICE_UI_WATCH_FORMAT,
+                    "version": DEVICE_UI_WATCH_VERSION,
+                    "tick": tick_idx,
+                    "max_frame_ms": max_frame_ms,
+                    "board": t,
+                });
+                let _ = writeln!(out, "{doc}");
+            } else {
+                let _ = writeln!(out, "tick={tick_idx} {}", format_watch_tick_line(t));
+            }
+        }
+        let _ = out.flush();
+
+        if max_ticks > 0 && tick_idx >= max_ticks {
+            break;
+        }
+        if interval_ms > 0 {
+            let sleep_dur = Duration::from_millis(interval_ms);
+            if let Some(stop) = &env.stop {
+                tokio::select! {
+                    () = stop.notified() => break,
+                    () = tokio::time::sleep(sleep_dur) => {}
+                }
+            } else {
+                tokio::time::sleep(sleep_dur).await;
+            }
+        }
+    }
+
+    let failed = (args.fail_on_fault && saw_fault) || (args.fail_on_max && saw_max_breach);
+    Ok(if failed { 1 } else { 0 })
 }
 
 fn write_error<W: Write>(err: &EspError, as_json: bool, out: &mut W) {

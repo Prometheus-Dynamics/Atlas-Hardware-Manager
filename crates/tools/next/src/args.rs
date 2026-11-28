@@ -524,10 +524,11 @@ fn parse_esp(args: &[String]) -> Parsed {
         Some("ui-bench") => EspVerb::UiBench,
         Some("ui-snapshot") => EspVerb::UiSnapshot,
         Some("ui-smoke") => EspVerb::UiSmoke,
+        Some("ui-watch") => EspVerb::UiWatch,
         Some("recover") => EspVerb::Recover,
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench, ui-snapshot, ui-smoke or recover"
+                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench, ui-snapshot, ui-smoke, ui-watch or recover"
             ));
         }
     };
@@ -595,6 +596,9 @@ fn parse_esp(args: &[String]) -> Parsed {
         bench_samples: None,
         bench_interval_ms: None,
         bench_max_ms: None,
+        watch_ticks: None,
+        fail_on_fault: false,
+        fail_on_max: false,
         fail_on_pattern: Vec::new(),
         include_report: false,
         include_gaia: false,
@@ -1256,9 +1260,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::UiBench
                         | EspVerb::UiSnapshot
                         | EspVerb::UiSmoke
+                        | EspVerb::UiWatch
                 ) {
                     return Parsed::Usage(
-                        "--timeout-ms is only for esp ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench, ui-snapshot and ui-smoke"
+                        "--timeout-ms is only for esp ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench, ui-snapshot, ui-smoke and ui-watch"
                             .into(),
                     );
                 }
@@ -1277,9 +1282,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::UiBench
                         | EspVerb::UiSnapshot
                         | EspVerb::UiSmoke
+                        | EspVerb::UiWatch
                 ) {
                     return Parsed::Usage(
-                        "--url is only for esp ui-metrics, esp ui-report, esp ui-control, esp ui-calib, esp ui-bench, esp ui-snapshot and esp ui-smoke"
+                        "--url is only for esp ui-metrics, esp ui-report, esp ui-control, esp ui-calib, esp ui-bench, esp ui-snapshot, esp ui-smoke and esp ui-watch"
                             .into(),
                     );
                 }
@@ -1298,19 +1304,23 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--interval-ms" => {
-                if verb != EspVerb::UiBench {
-                    return Parsed::Usage("--interval-ms is only for esp ui-bench".into());
+                if !matches!(verb, EspVerb::UiBench | EspVerb::UiWatch) {
+                    return Parsed::Usage(
+                        "--interval-ms is only for esp ui-bench and esp ui-watch".into(),
+                    );
                 }
                 match rest.next().and_then(|v| v.parse::<u64>().ok()) {
                     Some(ms) => parsed.bench_interval_ms = Some(ms),
                     None => {
-                        return Parsed::Usage("--interval-ms needs an integer (0..=5000)".into());
+                        return Parsed::Usage("--interval-ms needs a non-negative integer".into());
                     }
                 }
             }
             "--max-ms" => {
-                if verb != EspVerb::UiBench {
-                    return Parsed::Usage("--max-ms is only for esp ui-bench".into());
+                if !matches!(verb, EspVerb::UiBench | EspVerb::UiWatch) {
+                    return Parsed::Usage(
+                        "--max-ms is only for esp ui-bench and esp ui-watch".into(),
+                    );
                 }
                 match rest.next() {
                     Some(v) if !v.trim().is_empty() => parsed.bench_max_ms = Some(v.clone()),
@@ -1320,6 +1330,27 @@ fn parse_esp(args: &[String]) -> Parsed {
                         );
                     }
                 }
+            }
+            "--ticks" => {
+                if verb != EspVerb::UiWatch {
+                    return Parsed::Usage("--ticks is only for esp ui-watch".into());
+                }
+                match rest.next().and_then(|v| v.parse::<usize>().ok()) {
+                    Some(n) => parsed.watch_ticks = Some(n),
+                    None => return Parsed::Usage("--ticks needs a non-negative integer".into()),
+                }
+            }
+            "--fail-on-fault" => {
+                if verb != EspVerb::UiWatch {
+                    return Parsed::Usage("--fail-on-fault is only for esp ui-watch".into());
+                }
+                parsed.fail_on_fault = true;
+            }
+            "--fail-on-max" => {
+                if verb != EspVerb::UiWatch {
+                    return Parsed::Usage("--fail-on-max is only for esp ui-watch".into());
+                }
+                parsed.fail_on_max = true;
             }
             "--camera" | "--camera-id" => {
                 if !matches!(
