@@ -25,18 +25,19 @@ use atlas_driver::DriverError;
 use atlas_espressif::{
     BenchTableFormat, BoardInfo, CaptureConfig, CaptureOpener, CaptureRecord, DEFAULT_BAUD,
     DEFAULT_HTTP_DISCOVER_TIMEOUT, DEFAULT_PING_INTERVAL, DEFAULT_PROBE_TIMEOUT,
-    DefaultCaptureOpener, DiagnosticsConfig, DiagnosticsReport, DiagnosticsSeverity, EspError,
-    EspflashRunner, FlashOptions, FlashOutcome, FleetCaptureSummary, FleetFlashReport,
-    FleetMatchStatus, FleetPlan, PROOF_LIST_FORMAT, PROOF_LIST_VERSION, PROOF_REPORT_HTML_FILE,
-    PortSelector, PortSource, ProofArchiveConfig, ProofBundleConfig, ProofBundleListReport,
-    ProofBundleSummary, ProofDiffConfig, ProofDiffFormat, RecoverOutcome, ResetAfter, ResetBefore,
-    SerialImageBinding, SerialPortInfo, SoakGateConfig, SoakGateReport, SoakTelemetrySummary,
-    SubprocessRunner, SysfsPortSource, SystemNetInterfaceSource, TunnelConfig, TunnelHandle,
-    TunnelStatus, TunnelTransport, UiNetDiscoverConfig, UiNetDiscoverReport, UsbFilter,
-    analyze_capture_diagnostics, archive_proof_bundle, build_bench_table, build_proof_bundle,
-    capture_serial, check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
-    discover_ui_net_endpoints, evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof,
-    extract_proof_archive, flash_bin, fleet_capture, init_bindings_template, list_proof_bundles,
+    DefaultCaptureOpener, DeviceMetricsSnapshot, DiagnosticsConfig, DiagnosticsReport,
+    DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions, FlashOutcome, FleetCaptureSummary,
+    FleetFlashReport, FleetMatchStatus, FleetPlan, PROOF_LIST_FORMAT, PROOF_LIST_VERSION,
+    PROOF_REPORT_HTML_FILE, PortSelector, PortSource, ProofArchiveConfig, ProofBundleConfig,
+    ProofBundleListReport, ProofBundleSummary, ProofDiffConfig, ProofDiffFormat, RecoverOutcome,
+    ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig, SoakGateReport,
+    SoakTelemetrySummary, SubprocessRunner, SysfsPortSource, SystemNetInterfaceSource,
+    TunnelConfig, TunnelHandle, TunnelStatus, TunnelTransport, UiNetDiscoverConfig,
+    UiNetDiscoverReport, UsbFilter, analyze_capture_diagnostics, archive_proof_bundle,
+    build_bench_table, build_proof_bundle, capture_serial, check_fleet_health,
+    default_fail_patterns, diff_proof_bundles, discover_ports, discover_ui_net_endpoints,
+    evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof, extract_proof_archive,
+    fetch_device_metrics, flash_bin, fleet_capture, init_bindings_template, list_proof_bundles,
     load_bindings_file, plan_fleet_flash, probe_board, probe_tunnel, recover_board,
     render_bench_table, render_proof_diff, select_port, start_tunnel, summarize_telemetry_lines,
     validate_direct_device_http_url, validate_unix_socket_path, verify_manifest,
@@ -364,6 +365,7 @@ struct State {
     tunnels: BTreeMap<String, TunnelHandle>,
     ui_probes: BTreeMap<String, EspUiProbeStatus>,
     ui_targets: BTreeMap<String, EspDirectUiTarget>,
+    ui_metrics: BTreeMap<String, DeviceMetricsSnapshot>,
     last_ui_net_discover: Option<UiNetDiscoverReport>,
     dirty_watches: BTreeSet<String>,
 }
@@ -455,6 +457,7 @@ impl EspManager {
             "tunnels": tunnels,
             "ui_probes": state.ui_probes,
             "ui_targets": ui_targets,
+            "ui_metrics": state.ui_metrics,
             "ui_net_discover": state.last_ui_net_discover,
         })
     }
@@ -538,6 +541,9 @@ impl EspManager {
         let mut events = core.events().subscribe();
         let mut tunnel_tick = tokio::time::interval(Duration::from_secs(1));
         tunnel_tick.tick().await;
+        let mut metrics_tick = tokio::time::interval(Duration::from_secs(2));
+        metrics_tick.tick().await;
+        let metrics_in_flight = Arc::new(AtomicBool::new(false));
         loop {
             tokio::select! {
                 () = self.shared.dirty.notified() => {
@@ -546,6 +552,28 @@ impl EspManager {
                 _ = tunnel_tick.tick() => {
                     if !lock(&self.shared.state).tunnels.is_empty() {
                         core.publish(TOPIC, self.overview());
+                    }
+                }
+                _ = metrics_tick.tick() => {
+                    let has_attached = {
+                        let st = lock(&self.shared.state);
+                        !st.tunnels.is_empty() || !st.ui_targets.is_empty()
+                    };
+                    if has_attached
+                        && metrics_in_flight
+                            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+                            .is_ok()
+                    {
+                        let shared_bg = Arc::clone(&self.shared);
+                        let flag_bg = Arc::clone(&metrics_in_flight);
+                        tokio::spawn(async move {
+                            let _ = refresh_ui_fleet_metrics(
+                                shared_bg,
+                                Duration::from_millis(350),
+                            )
+                            .await;
+                            flag_bg.store(false, Ordering::Release);
+                        });
                     }
                 }
                 event = events.recv() => match event {
@@ -1209,6 +1237,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "esp.ui_target_remove" => ui_target_remove(core, arguments),
         "esp.ui_target_list" => ui_target_list(core),
         "esp.ui_net_discover" => ui_net_discover(core, arguments).await,
+        "esp.ui_fleet_snapshot" => ui_fleet_snapshot(core, arguments).await,
         _ => Err(CallError(format!("no call named `{name}` in this build"))),
     }
 }
@@ -2778,7 +2807,11 @@ struct UiTunnelStopArgs {
 async fn ui_tunnel_stop(core: &Core, arguments: Value) -> CallResult {
     let req: UiTunnelStopArgs = args("esp.ui_tunnel_stop", arguments)?;
     let shared = Arc::clone(&core.esp().shared);
-    let removed = lock(&shared.state).tunnels.remove(&req.id);
+    let removed = {
+        let mut state = lock(&shared.state);
+        state.ui_metrics.remove(&format!("tunnel:{}", req.id));
+        state.tunnels.remove(&req.id)
+    };
     let (stopped, final_status) = if let Some(mut handle) = removed {
         let status = tokio::task::spawn_blocking(move || {
             let st = handle.status();
@@ -3024,7 +3057,11 @@ struct UiTargetRemoveArgs {
 fn ui_target_remove(core: &Core, arguments: Value) -> CallResult {
     let req: UiTargetRemoveArgs = args("esp.ui_target_remove", arguments)?;
     let shared = &core.esp().shared;
-    let removed = lock(&shared.state).ui_targets.remove(&req.id).is_some();
+    let removed = {
+        let mut state = lock(&shared.state);
+        state.ui_metrics.remove(&format!("direct:{}", req.id));
+        state.ui_targets.remove(&req.id).is_some()
+    };
     shared.dirty.notify_one();
     Ok(json!({
         "ok": true,
@@ -3205,4 +3242,104 @@ async fn ui_net_discover(core: &Core, arguments: Value) -> CallResult {
         "ok": true,
         "report": report,
     }))
+}
+
+#[derive(Deserialize)]
+struct UiFleetSnapshotArgs {
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+}
+
+async fn ui_fleet_snapshot(core: &Core, arguments: Value) -> CallResult {
+    let req: UiFleetSnapshotArgs = args("esp.ui_fleet_snapshot", arguments)?;
+    let timeout = match req.timeout_ms {
+        Some(ms) => Duration::from_millis(ms.clamp(50, 5_000)),
+        None => Duration::from_millis(350),
+    };
+    let shared = Arc::clone(&core.esp().shared);
+    let metrics = refresh_ui_fleet_metrics(shared, timeout).await?;
+    Ok(json!({
+        "ok": true,
+        "count": metrics.len(),
+        "metrics": metrics,
+    }))
+}
+
+async fn refresh_ui_fleet_metrics(
+    shared: Arc<Shared>,
+    timeout: Duration,
+) -> Result<BTreeMap<String, DeviceMetricsSnapshot>, CallError> {
+    let targets: Vec<(String, String)> = {
+        let state = lock(&shared.state);
+        let mut list = Vec::new();
+        for (id, handle) in &state.tunnels {
+            let st = handle.status();
+            if st.running {
+                list.push((format!("tunnel:{id}"), st.url));
+            }
+        }
+        for (id, target) in &state.ui_targets {
+            list.push((format!("direct:{id}"), target.url.clone()));
+        }
+        list
+    };
+
+    let fetched: Vec<(String, DeviceMetricsSnapshot)> = tokio::task::spawn_blocking(move || {
+        let mut handles = Vec::with_capacity(targets.len());
+        for (key, url) in targets {
+            handles.push(std::thread::spawn(move || {
+                let snap = match fetch_device_metrics(&url, timeout) {
+                    Ok(s) => s,
+                    Err(err) => DeviceMetricsSnapshot {
+                        url,
+                        ok: false,
+                        rtt_ms: 0.0,
+                        fps: None,
+                        det_avg_us: None,
+                        det_p50_us: None,
+                        det_p90_us: None,
+                        det_p99_us: None,
+                        det_max_us: None,
+                        cpu_percent: None,
+                        temp_c: None,
+                        tags_detected: None,
+                        uptime_s: None,
+                        runtime: None,
+                        is_mcu_runtime: false,
+                        error: Some(err.to_string()),
+                    },
+                };
+                (key, snap)
+            }));
+        }
+        let mut out = Vec::with_capacity(handles.len());
+        for h in handles {
+            if let Ok(pair) = h.join() {
+                out.push(pair);
+            }
+        }
+        out
+    })
+    .await
+    .map_err(|err| CallError(err.to_string()))?;
+
+    let snapshot_map: BTreeMap<String, DeviceMetricsSnapshot> = {
+        let mut state = lock(&shared.state);
+        let mut next = BTreeMap::new();
+        for (key, snap) in fetched {
+            let still_exists = key
+                .strip_prefix("tunnel:")
+                .is_some_and(|id| state.tunnels.contains_key(id))
+                || key
+                    .strip_prefix("direct:")
+                    .is_some_and(|id| state.ui_targets.contains_key(id));
+            if still_exists {
+                next.insert(key, snap);
+            }
+        }
+        state.ui_metrics = next.clone();
+        next
+    };
+    shared.dirty.notify_one();
+    Ok(snapshot_map)
 }

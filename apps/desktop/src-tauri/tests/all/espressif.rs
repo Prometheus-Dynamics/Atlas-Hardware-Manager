@@ -2454,3 +2454,92 @@ async fn esp_ui_net_discover_and_probe_all_idle_enforce_safety() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn esp_ui_fleet_snapshot_polls_attached_targets_and_publishes_ui_metrics() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        for _ in 0..3 {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut req = [0u8; 512];
+            let n = conn.read(&mut req).unwrap_or(0);
+            let head = String::from_utf8_lossy(&req[..n]);
+            let body = if head.starts_with("GET /v1/metrics ") {
+                r#"{"cpu":0.44,"temperature_c":59.0,"vision":{"fps":36.0,"det_min_us":80,"det_avg_us":6200,"det_p50_us":6000,"det_p90_us":7100,"det_p99_us":8500,"det_max_us":9200}}"#
+            } else if head.starts_with("GET /v1/outputs ") {
+                r#"[{"pipeline":"p0","port":"detections","value":{"detections":[{"id":1},{"id":2},{"id":3},{"id":4},{"id":5}]}}]"#
+            } else {
+                r#"{"service":"helios-api","status":"ok","runtime":"no_std"}"#
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = conn.write_all(resp.as_bytes());
+        }
+    });
+
+    let added = call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "sim-board-1", "url": format!("http://{addr}/"), "label": "Sim Board" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(added["ok"], true);
+
+    let snap = call(&core, "esp.ui_fleet_snapshot", json!({ "timeout_ms": 500 }))
+        .await
+        .unwrap();
+    server.join().unwrap();
+
+    assert_eq!(snap["ok"], true);
+    assert_eq!(snap["count"], 1);
+    let key = "direct:sim-board-1";
+    let m = &snap["metrics"][key];
+    assert_eq!(m["ok"], true);
+    assert_eq!(m["fps"], 36.0);
+    assert_eq!(m["det_avg_us"], 6200);
+    assert_eq!(m["det_p50_us"], 6000);
+    assert_eq!(m["det_p90_us"], 7100);
+    assert_eq!(m["det_p99_us"], 8500);
+    assert_eq!(m["det_max_us"], 9200);
+    assert_eq!(m["cpu_percent"], 44.0);
+    assert_eq!(m["temp_c"], 59.0);
+    assert_eq!(m["tags_detected"], 5);
+    assert_eq!(m["runtime"], "no_std");
+    assert_eq!(m["is_mcu_runtime"], true);
+    let raw = serde_json::to_string(&snap).unwrap();
+    assert!(
+        !raw.contains("det_min_us") && !raw.contains("\"min"),
+        "{raw}"
+    );
+
+    let topic_snap = wait_for_topic(&core, esp::TOPIC, |v| {
+        v["ui_metrics"][key]["fps"] == 36.0 && v["ui_metrics"][key]["tags_detected"] == 5
+    })
+    .await;
+    assert_eq!(topic_snap["ui_metrics"][key]["temp_c"], 59.0);
+
+    // Removing the target prunes its cached metrics cleanly.
+    call(
+        &core,
+        "esp.ui_target_remove",
+        json!({ "id": "sim-board-1" }),
+    )
+    .await
+    .unwrap();
+    let _topic_pruned = wait_for_topic(&core, esp::TOPIC, |v| v["ui_metrics"][key].is_null()).await;
+}
