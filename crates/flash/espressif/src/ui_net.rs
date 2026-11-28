@@ -4754,6 +4754,9 @@ pub const DMA_CONTENTION_GATE_FILE: &str = "dma-contention.json";
 /// Filename written for Gaia `mcu-work-scheduler-gate` input inside `--out-dir`.
 pub const WORK_SCHEDULER_GATE_FILE: &str = "work-scheduler.json";
 
+/// Filename written for Gaia `mcu-fleet-beacons-gate` input inside `--out-dir`.
+pub const FLEET_BEACONS_GATE_FILE: &str = "fleet-beacons.json";
+
 /// Physical or logical MCU link transport matching Gaia's `mcu_link_health_gate`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -5473,6 +5476,39 @@ pub struct UiGateWorkSchedulerDoc {
     pub targets: Vec<UiGateWorkSchedulerTarget>,
 }
 
+/// One target row for Gaia `gaia.report.mcu-fleet-beacons-gate` (`fleet-beacons.json`, strictly
+/// omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateFleetBeaconsTarget {
+    pub label: String,
+    pub online_nodes: u64,
+    pub stale_nodes: u64,
+    pub ok_nodes: u64,
+    pub warn_nodes: u64,
+    pub degraded_nodes: u64,
+    pub critical_nodes: u64,
+    pub worst_overall: crate::ui_health_rollup::UiRollupVerdict,
+    pub worst_node_hash: u32,
+    pub worst_node_hash_hex: String,
+    pub worst_loop_max_us: u64,
+    pub worst_det_max_us: u64,
+    pub fleet_health_score_permille: u64,
+    pub total_beacons_ingested: u64,
+    pub total_seq_gaps: u64,
+    pub total_out_of_order: u64,
+    pub decode_errors: u64,
+    pub stale_evictions: u64,
+    pub loop_max_us: crate::ui_fleet_beacons::UiFleetBeaconU64Dist,
+    pub temp_c_x10: crate::ui_fleet_beacons::UiFleetBeaconTempDist,
+    pub nodes: Vec<crate::ui_fleet_beacons::UiFleetBeaconNodeEntry>,
+}
+
+/// Deterministic Gaia-ready `fleet-beacons.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateFleetBeaconsDoc {
+    pub targets: Vec<UiGateFleetBeaconsTarget>,
+}
+
 /// Configuration for [`export_ui_gates`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiGatesExportConfig {
@@ -5508,6 +5544,7 @@ pub struct UiGatesExportSummary {
     pub health_rollup_path: String,
     pub dma_contention_path: String,
     pub work_scheduler_path: String,
+    pub fleet_beacons_path: String,
     pub exported_files: Vec<String>,
     pub transport: LinkTransportKind,
     pub total: usize,
@@ -5535,6 +5572,7 @@ pub struct UiGatesExportSummary {
     pub health_rollup: UiGateHealthRollupDoc,
     pub dma_contention: UiGateDmaContentionDoc,
     pub work_scheduler: UiGateWorkSchedulerDoc,
+    pub fleet_beacons: UiGateFleetBeaconsDoc,
     pub boards: Vec<UiDoctorReport>,
 }
 
@@ -7157,6 +7195,7 @@ pub fn export_ui_gates(
         health_rollup: crate::ui_health_rollup::UiHealthRollupBoardSummary,
         dma_contention: crate::ui_dma_contention::UiDmaContentionBoardSummary,
         work_scheduler: crate::ui_work_scheduler::UiWorkSchedulerBoardSummary,
+        fleet_beacons: crate::ui_fleet_beacons::UiFleetBeaconsBoardSummary,
     }
 
     let audited: Result<Vec<AuditedGateBoard>, EspError> = std::thread::scope(|s| {
@@ -7231,6 +7270,11 @@ pub fn export_ui_gates(
                         &u,
                         Duration::from_millis(doctor_opts.timeout_ms),
                     )?;
+                    let fleet_beacons = crate::ui_fleet_beacons::fetch_ui_fleet_beacons(
+                        lbl.as_str(),
+                        &u,
+                        Duration::from_millis(doctor_opts.timeout_ms),
+                    )?;
                     let mut rtts = measure_link_rtt_samples_us(&u, doctor_opts.timeout_ms, 5);
                     let hdr_us = quantize_nonneg_u64(report.smoke.browser_hdr_rtt_ms, 1000.0);
                     if hdr_us > 0 {
@@ -7253,6 +7297,7 @@ pub fn export_ui_gates(
                         health_rollup,
                         dma_contention,
                         work_scheduler,
+                        fleet_beacons,
                     })
                 })
             })
@@ -7291,6 +7336,7 @@ pub fn export_ui_gates(
     let mut health_rollup_targets = Vec::with_capacity(audited.len());
     let mut dma_contention_targets = Vec::with_capacity(audited.len());
     let mut work_scheduler_targets = Vec::with_capacity(audited.len());
+    let mut fleet_beacons_targets = Vec::with_capacity(audited.len());
     let mut boards = Vec::with_capacity(audited.len());
 
     for AuditedGateBoard {
@@ -7310,6 +7356,7 @@ pub fn export_ui_gates(
         health_rollup,
         dma_contention,
         work_scheduler,
+        fleet_beacons,
     } in audited
     {
         let browser_hdr_rtt_us =
@@ -7564,7 +7611,7 @@ pub fn export_ui_gates(
             channels: dma_contention.channels,
         });
         work_scheduler_targets.push(UiGateWorkSchedulerTarget {
-            label,
+            label: label.clone(),
             health: work_scheduler.health,
             job_count: work_scheduler.job_count,
             frames_planned: work_scheduler.frames_planned,
@@ -7581,6 +7628,29 @@ pub fn export_ui_gates(
             defer_age_frames: work_scheduler.defer_age_frames,
             worst_job_ewma_cost_us: work_scheduler.worst_job_ewma_cost_us,
             jobs: work_scheduler.jobs,
+        });
+        fleet_beacons_targets.push(UiGateFleetBeaconsTarget {
+            label,
+            online_nodes: fleet_beacons.online_nodes,
+            stale_nodes: fleet_beacons.stale_nodes,
+            ok_nodes: fleet_beacons.ok_nodes,
+            warn_nodes: fleet_beacons.warn_nodes,
+            degraded_nodes: fleet_beacons.degraded_nodes,
+            critical_nodes: fleet_beacons.critical_nodes,
+            worst_overall: fleet_beacons.worst_overall,
+            worst_node_hash: fleet_beacons.worst_node_hash,
+            worst_node_hash_hex: fleet_beacons.worst_node_hash_hex,
+            worst_loop_max_us: fleet_beacons.worst_loop_max_us,
+            worst_det_max_us: fleet_beacons.worst_det_max_us,
+            fleet_health_score_permille: fleet_beacons.fleet_health_score_permille,
+            total_beacons_ingested: fleet_beacons.total_beacons_ingested,
+            total_seq_gaps: fleet_beacons.total_seq_gaps,
+            total_out_of_order: fleet_beacons.total_out_of_order,
+            decode_errors: fleet_beacons.decode_errors,
+            stale_evictions: fleet_beacons.stale_evictions,
+            loop_max_us: fleet_beacons.loop_max_us,
+            temp_c_x10: fleet_beacons.temp_c_x10,
+            nodes: fleet_beacons.nodes,
         });
         boards.push(report);
     }
@@ -7654,6 +7724,9 @@ pub fn export_ui_gates(
     let work_scheduler = UiGateWorkSchedulerDoc {
         targets: work_scheduler_targets,
     };
+    let fleet_beacons = UiGateFleetBeaconsDoc {
+        targets: fleet_beacons_targets,
+    };
 
     std::fs::create_dir_all(out_dir)
         .map_err(|err| EspError::Io(format!("creating {}: {err}", out_dir.display())))?;
@@ -7717,6 +7790,8 @@ pub fn export_ui_gates(
         .map_err(|err| EspError::Io(format!("serializing {DMA_CONTENTION_GATE_FILE}: {err}")))?;
     let work_scheduler_json = serde_json::to_string_pretty(&work_scheduler)
         .map_err(|err| EspError::Io(format!("serializing {WORK_SCHEDULER_GATE_FILE}: {err}")))?;
+    let fleet_beacons_json = serde_json::to_string_pretty(&fleet_beacons)
+        .map_err(|err| EspError::Io(format!("serializing {FLEET_BEACONS_GATE_FILE}: {err}")))?;
 
     let link_path = write_safe(LINK_HEALTH_GATE_FILE, &format!("{link_json}\n"))?;
     let quad_path = write_safe(QUAD_STABILITY_GATE_FILE, &format!("{quad_json}\n"))?;
@@ -7757,6 +7832,8 @@ pub fn export_ui_gates(
         WORK_SCHEDULER_GATE_FILE,
         &format!("{work_scheduler_json}\n"),
     )?;
+    let fleet_beacons_path =
+        write_safe(FLEET_BEACONS_GATE_FILE, &format!("{fleet_beacons_json}\n"))?;
 
     let total = boards.len();
     let passed = boards.iter().filter(|b| b.passed).count();
@@ -7788,6 +7865,7 @@ pub fn export_ui_gates(
         health_rollup_path: health_rollup_path.display().to_string(),
         dma_contention_path: dma_contention_path.display().to_string(),
         work_scheduler_path: work_scheduler_path.display().to_string(),
+        fleet_beacons_path: fleet_beacons_path.display().to_string(),
         exported_files: vec![
             LINK_HEALTH_GATE_FILE.into(),
             QUAD_STABILITY_GATE_FILE.into(),
@@ -7811,6 +7889,7 @@ pub fn export_ui_gates(
             HEALTH_ROLLUP_GATE_FILE.into(),
             DMA_CONTENTION_GATE_FILE.into(),
             WORK_SCHEDULER_GATE_FILE.into(),
+            FLEET_BEACONS_GATE_FILE.into(),
         ],
         transport: cfg.transport,
         total,
@@ -7838,6 +7917,7 @@ pub fn export_ui_gates(
         health_rollup,
         dma_contention,
         work_scheduler,
+        fleet_beacons,
         boards,
     })
 }
@@ -9790,8 +9870,8 @@ mod tests {
         assert!(q0["opp_side_skew_pct"]["max"].is_number());
         assert!(q0["opp_side_skew_pct_x100"]["max_pct_x100"].is_u64());
 
-        // Verify all 22 Gaia gate files (strictly zero min).
-        assert_eq!(summary.exported_files.len(), 22);
+        // Verify all 23 Gaia gate files (strictly zero min).
+        assert_eq!(summary.exported_files.len(), 23);
         let budget_txt = std::fs::read_to_string(out_dir.join(FRAME_BUDGET_GATE_FILE)).unwrap();
         let optics_txt = std::fs::read_to_string(out_dir.join(OPTICS_GATE_FILE)).unwrap();
         let clock_txt = std::fs::read_to_string(out_dir.join(CLOCK_SYNC_GATE_FILE)).unwrap();
@@ -9818,6 +9898,8 @@ mod tests {
             std::fs::read_to_string(out_dir.join(DMA_CONTENTION_GATE_FILE)).unwrap();
         let work_scheduler_txt =
             std::fs::read_to_string(out_dir.join(WORK_SCHEDULER_GATE_FILE)).unwrap();
+        let fleet_beacons_txt =
+            std::fs::read_to_string(out_dir.join(FLEET_BEACONS_GATE_FILE)).unwrap();
         assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
         assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
         assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -9838,6 +9920,7 @@ mod tests {
         assert!(!health_rollup_txt.contains("\"min") && !health_rollup_txt.contains("_min"));
         assert!(!dma_contention_txt.contains("\"min") && !dma_contention_txt.contains("_min"));
         assert!(!work_scheduler_txt.contains("\"min") && !work_scheduler_txt.contains("_min"));
+        assert!(!fleet_beacons_txt.contains("\"min") && !fleet_beacons_txt.contains("_min"));
 
         let budget_doc: Value = serde_json::from_str(&budget_txt).unwrap();
         let b0 = &budget_doc["targets"][0];
@@ -10284,5 +10367,22 @@ mod tests {
         let max = hr["max"].as_u64().unwrap();
         let lmax = hr["lifetime_max"].as_u64().unwrap();
         assert!(avg <= max && p50 <= p90 && p90 <= p99 && p99 <= max && max <= lmax);
+
+        let fb_doc: Value = serde_json::from_str(&fleet_beacons_txt).unwrap();
+        let fb0 = &fb_doc["targets"][0];
+        assert_eq!(fb0["label"], "mcu0");
+        assert_eq!(fb0["online_nodes"], 1);
+        assert_eq!(fb0["stale_nodes"], 0);
+        assert_eq!(fb0["critical_nodes"], 0);
+        assert_eq!(fb0["worst_overall"], "ok");
+        assert!(fb0["fleet_health_score_permille"].as_u64().unwrap() <= 1000);
+        assert_eq!(fb0["loop_max_us"]["samples"], 1);
+        let l_avg = fb0["loop_max_us"]["avg"].as_u64().unwrap();
+        let l_p50 = fb0["loop_max_us"]["p50"].as_u64().unwrap();
+        let l_p90 = fb0["loop_max_us"]["p90"].as_u64().unwrap();
+        let l_p99 = fb0["loop_max_us"]["p99"].as_u64().unwrap();
+        let l_max = fb0["loop_max_us"]["max"].as_u64().unwrap();
+        assert!(l_avg <= l_max && l_p50 <= l_p90 && l_p90 <= l_p99 && l_p99 <= l_max);
+        assert_eq!(fb0["nodes"].as_array().unwrap().len(), 1);
     }
 }
