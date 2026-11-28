@@ -4646,6 +4646,9 @@ pub const WATCHDOG_GATE_FILE: &str = "watchdog.json";
 /// Filename written for Gaia `mcu-thermal-power-gate` input inside `--out-dir`.
 pub const THERMAL_POWER_GATE_FILE: &str = "thermal-power.json";
 
+/// Filename written for Gaia `mcu-nvram-health-gate` input inside `--out-dir`.
+pub const NVRAM_HEALTH_GATE_FILE: &str = "nvram-health.json";
+
 /// Physical or logical MCU link transport matching Gaia's `mcu_link_health_gate`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -4971,6 +4974,29 @@ pub struct UiGateThermalPowerDoc {
     pub targets: Vec<UiGateThermalPowerTarget>,
 }
 
+/// One target entry in exported `nvram-health.json` (aligned with Gaia `mcu-nvram-health-gate`
+/// and Daedalus `McuNvramRingLog`, strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateNvramHealthTarget {
+    pub label: String,
+    pub slot_capacity: u64,
+    pub valid_records: u64,
+    pub corrupt_discarded: u64,
+    pub wraps: u64,
+    pub boot_events: u64,
+    pub wdt_starve_events: u64,
+    pub camera_fault_events: u64,
+    pub thermal_critical_events: u64,
+    pub ota_rollback_events: u64,
+    pub link_failover_events: u64,
+}
+
+/// Deterministic Gaia-ready `nvram-health.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateNvramHealthDoc {
+    pub targets: Vec<UiGateNvramHealthTarget>,
+}
+
 /// Configuration for [`export_ui_gates`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiGatesExportConfig {
@@ -4992,6 +5018,7 @@ pub struct UiGatesExportSummary {
     pub ota_rollout_path: String,
     pub watchdog_path: String,
     pub thermal_power_path: String,
+    pub nvram_health_path: String,
     pub exported_files: Vec<String>,
     pub transport: LinkTransportKind,
     pub total: usize,
@@ -5005,6 +5032,7 @@ pub struct UiGatesExportSummary {
     pub ota_rollout: UiGateOtaRolloutDoc,
     pub watchdog: UiGateWatchdogDoc,
     pub thermal_power: UiGateThermalPowerDoc,
+    pub nvram_health: UiGateNvramHealthDoc,
     pub boards: Vec<UiDoctorReport>,
 }
 
@@ -6124,6 +6152,96 @@ fn extract_thermal_power_target(
     }
 }
 
+fn extract_nvram_health_target(label: String, raw: &RawGateEndpoints) -> UiGateNvramHealthTarget {
+    let blk = raw
+        .health
+        .as_ref()
+        .and_then(|h| h.get("nvram_ring").or_else(|| h.get("nvram")))
+        .or_else(|| {
+            raw.metrics
+                .as_ref()
+                .and_then(|m| m.get("nvram_ring").or_else(|| m.get("nvram")))
+        });
+
+    let mut ev_boot = 0u64;
+    let mut ev_wdt = 0u64;
+    let mut ev_cam = 0u64;
+    let mut ev_therm = 0u64;
+    let mut ev_ota = 0u64;
+    let mut ev_link = 0u64;
+    let mut has_events = false;
+    let mut events_len = 0u64;
+    if let Some(arr) = blk.and_then(|b| b.get("events").and_then(Value::as_array)) {
+        has_events = true;
+        events_len = arr.len() as u64;
+        for item in arr {
+            if let Some(kind) = item
+                .get("kind")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+            {
+                match kind.as_str() {
+                    "boot" => ev_boot = ev_boot.saturating_add(1),
+                    "wdt_starve" => ev_wdt = ev_wdt.saturating_add(1),
+                    "camera_fault" => ev_cam = ev_cam.saturating_add(1),
+                    "thermal_critical" => ev_therm = ev_therm.saturating_add(1),
+                    "ota_rollback" => ev_ota = ev_ota.saturating_add(1),
+                    "link_failover" => ev_link = ev_link.saturating_add(1),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let slot_capacity = blk
+        .and_then(|b| json_u64(b, "slot_capacity").or_else(|| json_u64(b, "capacity")))
+        .filter(|&v| v >= 1)
+        .unwrap_or(64);
+
+    let valid_records = blk
+        .and_then(|b| json_u64(b, "valid_records").or_else(|| json_u64(b, "records")))
+        .unwrap_or(if has_events { events_len } else { 1 })
+        .min(slot_capacity);
+
+    let corrupt_discarded = blk
+        .and_then(|b| json_u64(b, "corrupt_discarded"))
+        .unwrap_or(0);
+    let wraps = blk.and_then(|b| json_u64(b, "wraps")).unwrap_or(0);
+
+    let boot_events = blk
+        .and_then(|b| json_u64(b, "boot_events"))
+        .unwrap_or(if has_events { ev_boot } else { 1 });
+    let wdt_starve_events = blk
+        .and_then(|b| json_u64(b, "wdt_starve_events"))
+        .unwrap_or(if has_events { ev_wdt } else { 0 });
+    let camera_fault_events = blk
+        .and_then(|b| json_u64(b, "camera_fault_events"))
+        .unwrap_or(if has_events { ev_cam } else { 0 });
+    let thermal_critical_events = blk
+        .and_then(|b| json_u64(b, "thermal_critical_events"))
+        .unwrap_or(if has_events { ev_therm } else { 0 });
+    let ota_rollback_events = blk
+        .and_then(|b| json_u64(b, "ota_rollback_events"))
+        .unwrap_or(if has_events { ev_ota } else { 0 });
+    let link_failover_events = blk
+        .and_then(|b| json_u64(b, "link_failover_events"))
+        .unwrap_or(if has_events { ev_link } else { 0 });
+
+    UiGateNvramHealthTarget {
+        label,
+        slot_capacity,
+        valid_records,
+        corrupt_discarded,
+        wraps,
+        boot_events,
+        wdt_starve_events,
+        camera_fault_events,
+        thermal_critical_events,
+        ota_rollback_events,
+        link_failover_events,
+    }
+}
+
 /// Runs [`run_ui_doctor`] across all target MCUs concurrently and writes deterministic,
 /// Gaia-ready `link-health.json`, `quad-stability.json`, `frame-budget.json`, `optics.json`,
 /// `clock-sync.json`, and `ota-rollout.json` into `out_dir`, strictly omitting any `min` keys.
@@ -6207,6 +6325,7 @@ pub fn export_ui_gates(
     let mut ota_targets = Vec::with_capacity(audited.len());
     let mut watchdog_targets = Vec::with_capacity(audited.len());
     let mut thermal_targets = Vec::with_capacity(audited.len());
+    let mut nvram_targets = Vec::with_capacity(audited.len());
     let mut boards = Vec::with_capacity(audited.len());
 
     for AuditedGateBoard {
@@ -6329,7 +6448,12 @@ pub fn export_ui_gates(
             rtt_us,
             &raw_ep,
         ));
-        thermal_targets.push(extract_thermal_power_target(label, &report, &raw_ep));
+        thermal_targets.push(extract_thermal_power_target(
+            label.clone(),
+            &report,
+            &raw_ep,
+        ));
+        nvram_targets.push(extract_nvram_health_target(label, &raw_ep));
         boards.push(report);
     }
 
@@ -6356,6 +6480,9 @@ pub fn export_ui_gates(
     };
     let thermal_power = UiGateThermalPowerDoc {
         targets: thermal_targets,
+    };
+    let nvram_health = UiGateNvramHealthDoc {
+        targets: nvram_targets,
     };
 
     std::fs::create_dir_all(out_dir)
@@ -6392,6 +6519,8 @@ pub fn export_ui_gates(
         .map_err(|err| EspError::Io(format!("serializing {WATCHDOG_GATE_FILE}: {err}")))?;
     let thermal_json = serde_json::to_string_pretty(&thermal_power)
         .map_err(|err| EspError::Io(format!("serializing {THERMAL_POWER_GATE_FILE}: {err}")))?;
+    let nvram_json = serde_json::to_string_pretty(&nvram_health)
+        .map_err(|err| EspError::Io(format!("serializing {NVRAM_HEALTH_GATE_FILE}: {err}")))?;
 
     let link_path = write_safe(LINK_HEALTH_GATE_FILE, &format!("{link_json}\n"))?;
     let quad_path = write_safe(QUAD_STABILITY_GATE_FILE, &format!("{quad_json}\n"))?;
@@ -6401,6 +6530,7 @@ pub fn export_ui_gates(
     let ota_path = write_safe(OTA_ROLLOUT_GATE_FILE, &format!("{ota_json}\n"))?;
     let watchdog_path = write_safe(WATCHDOG_GATE_FILE, &format!("{watchdog_json}\n"))?;
     let thermal_path = write_safe(THERMAL_POWER_GATE_FILE, &format!("{thermal_json}\n"))?;
+    let nvram_path = write_safe(NVRAM_HEALTH_GATE_FILE, &format!("{nvram_json}\n"))?;
 
     let total = boards.len();
     let passed = boards.iter().filter(|b| b.passed).count();
@@ -6418,6 +6548,7 @@ pub fn export_ui_gates(
         ota_rollout_path: ota_path.display().to_string(),
         watchdog_path: watchdog_path.display().to_string(),
         thermal_power_path: thermal_path.display().to_string(),
+        nvram_health_path: nvram_path.display().to_string(),
         exported_files: vec![
             LINK_HEALTH_GATE_FILE.into(),
             QUAD_STABILITY_GATE_FILE.into(),
@@ -6427,6 +6558,7 @@ pub fn export_ui_gates(
             OTA_ROLLOUT_GATE_FILE.into(),
             WATCHDOG_GATE_FILE.into(),
             THERMAL_POWER_GATE_FILE.into(),
+            NVRAM_HEALTH_GATE_FILE.into(),
         ],
         transport: cfg.transport,
         total,
@@ -6440,6 +6572,7 @@ pub fn export_ui_gates(
         ota_rollout,
         watchdog,
         thermal_power,
+        nvram_health,
         boards,
     })
 }
@@ -8261,7 +8394,7 @@ mod tests {
                                 } else if text.starts_with("GET /v1/metrics ") {
                                     r#"{"temperature_c":42.0,"runtime":"no_std","vision":{"fps":36.5,"frames_total":120,"det_avg_us":9500,"det_p50_us":9100,"det_p90_us":12100,"det_p99_us":14200,"det_max_us":15100,"total_avg_us":13000,"total_p50_us":12500,"total_p90_us":16000,"total_p99_us":18200,"total_max_us":19500},"camera_fault":{"state":"healthy","active_faults":0},"clock_sync":{"lock_state":"locked","residual_us":{"avg":60,"p50":55,"p90":95,"p99":120,"max":160},"drift_ppm_q8":-384,"trigger_skew_max_us":180,"triggers_armed":240,"triggers_missed":0},"watchdog":{"hung_critical_mask":0,"wdt_starvation_events":0,"soak_duration_ms":90000,"tasks":[{"name":"vision","critical":true,"timeout_ms":500,"heartbeat_gap_ms":{"avg_ms":28,"p50_ms":27,"p90_ms":31,"p99_ms":34,"max_ms":38},"overdue_count":0},{"name":"httpd","critical":false,"timeout_ms":1000,"heartbeat_gap_ms":{"avg_ms":45,"p50_ms":40,"p90_ms":55,"p99_ms":70,"max_ms":80},"overdue_count":0}]},"thermal_power":{"zone":"nominal","temp_c_x10":{"avg":420,"p50":418,"p90":430,"p99":440,"max":445},"power_mw":{"avg":1850,"p50":1820,"p90":1950,"p99":2050,"max":2100},"ambient_c_x10":245,"time_in_throttle_ms":0,"soak_duration_ms":90000,"critical_entries":0}}"#
                                 } else {
-                                    r#"{"service":"helios-api","status":"ok","runtime":"no_std","ota_rollout":{"phase":"commit","slot_state":"confirmed","boot_attempt":1,"max_trial_boots":3,"uptime_ms":45000,"required_uptime_ms":30000,"healthy_ticks":30,"required_healthy_ticks":20,"rollback_reason":"none","staged_image_crc32c":"0x89ABCDEF"}}"#
+                                    r#"{"service":"helios-api","status":"ok","runtime":"no_std","ota_rollout":{"phase":"commit","slot_state":"confirmed","boot_attempt":1,"max_trial_boots":3,"uptime_ms":45000,"required_uptime_ms":30000,"healthy_ticks":30,"required_healthy_ticks":20,"rollback_reason":"none","staged_image_crc32c":"0x89ABCDEF"},"nvram_ring":{"slot_capacity":32,"valid_records":3,"corrupt_discarded":0,"wraps":0,"events":[{"kind":"boot"},{"kind":"ota_confirm"},{"kind":"calib_saved"}]}}"#
                                 };
                                 let resp = format!(
                                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -8360,20 +8493,22 @@ mod tests {
         assert!(q0["opp_side_skew_pct"]["max"].is_number());
         assert!(q0["opp_side_skew_pct_x100"]["max_pct_x100"].is_u64());
 
-        // Verify frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, and thermal-power.json (all 8 files, zero min).
-        assert_eq!(summary.exported_files.len(), 8);
+        // Verify all 9 Gaia gate files (strictly zero min).
+        assert_eq!(summary.exported_files.len(), 9);
         let budget_txt = std::fs::read_to_string(out_dir.join(FRAME_BUDGET_GATE_FILE)).unwrap();
         let optics_txt = std::fs::read_to_string(out_dir.join(OPTICS_GATE_FILE)).unwrap();
         let clock_txt = std::fs::read_to_string(out_dir.join(CLOCK_SYNC_GATE_FILE)).unwrap();
         let ota_txt = std::fs::read_to_string(out_dir.join(OTA_ROLLOUT_GATE_FILE)).unwrap();
         let wdt_txt = std::fs::read_to_string(out_dir.join(WATCHDOG_GATE_FILE)).unwrap();
         let thermal_txt = std::fs::read_to_string(out_dir.join(THERMAL_POWER_GATE_FILE)).unwrap();
+        let nvram_txt = std::fs::read_to_string(out_dir.join(NVRAM_HEALTH_GATE_FILE)).unwrap();
         assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
         assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
         assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
         assert!(!ota_txt.contains("\"min") && !ota_txt.contains("_min"));
         assert!(!wdt_txt.contains("\"min") && !wdt_txt.contains("_min"));
         assert!(!thermal_txt.contains("\"min") && !thermal_txt.contains("_min"));
+        assert!(!nvram_txt.contains("\"min") && !nvram_txt.contains("_min"));
 
         let budget_doc: Value = serde_json::from_str(&budget_txt).unwrap();
         let b0 = &budget_doc["targets"][0];
@@ -8507,5 +8642,26 @@ mod tests {
         assert_eq!(fallback_th.time_in_throttle_ms, 0);
         assert_eq!(fallback_th.soak_duration_ms, 60_000);
         assert_eq!(fallback_th.critical_entries, 0);
+
+        let nvram_doc: Value = serde_json::from_str(&nvram_txt).unwrap();
+        let n0 = &nvram_doc["targets"][0];
+        assert_eq!(n0["label"], "mcu0");
+        assert_eq!(n0["slot_capacity"], 32);
+        assert_eq!(n0["valid_records"], 3);
+        assert_eq!(n0["corrupt_discarded"], 0);
+        assert_eq!(n0["wraps"], 0);
+        assert_eq!(n0["boot_events"], 1);
+        assert_eq!(n0["wdt_starve_events"], 0);
+        assert_eq!(n0["camera_fault_events"], 0);
+        assert_eq!(n0["thermal_critical_events"], 0);
+        assert_eq!(n0["ota_rollback_events"], 0);
+        assert_eq!(n0["link_failover_events"], 0);
+
+        let fallback_nvram = extract_nvram_health_target("mcu-default".into(), &empty_raw);
+        assert_eq!(fallback_nvram.slot_capacity, 64);
+        assert_eq!(fallback_nvram.valid_records, 1);
+        assert!(fallback_nvram.valid_records <= fallback_nvram.slot_capacity);
+        assert_eq!(fallback_nvram.corrupt_discarded, 0);
+        assert_eq!(fallback_nvram.boot_events, 1);
     }
 }
