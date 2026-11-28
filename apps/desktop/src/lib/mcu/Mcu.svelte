@@ -92,6 +92,9 @@
     type EspUiVisionBudgetSource,
     type EspUiVisionBudgetStage,
     type EspUiVisionBudgetVerdict,
+    type EspUiCameraIntegrityResult,
+    type EspUiCameraIntegritySource,
+    type EspUiCameraIntegrityVerdict,
     type EspUiStageProfilerResult,
     type EspUiStageProfilerSource,
     type EspUiSoakResult,
@@ -228,6 +231,8 @@
   let uiVisionComplianceResult = $state<EspUiVisionComplianceResult | null>(null);
   let uiVisionBudgetOpen = $state(false);
   let uiVisionBudgetResult = $state<EspUiVisionBudgetResult | null>(null);
+  let uiCameraIntegrityOpen = $state(false);
+  let uiCameraIntegrityResult = $state<EspUiCameraIntegrityResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -1995,6 +2000,47 @@
       feedback = {
         tone: res.ok ? (r.worst_verdict === "on_budget" ? "ok" : "warn") : "err",
         text: `Vision Budget ${visionBudgetVerdictLabel(r.worst_verdict)} (${r.verdict}): P99 util ${utilPct}% · dom ${r.dominant_stage} · total P99/MAX ${r.worst_total_p99_us}/${r.worst_total_max_us}µs · overruns ${r.total_overrun_frames}/${r.total_window_frames}`,
+      };
+    }
+  }
+
+  function cameraIntegrityVerdictChip(verdict: EspUiCameraIntegrityVerdict): string {
+    if (verdict === "clean") return "ok";
+    if (verdict === "degraded") return "warn";
+    return "err";
+  }
+
+  function cameraIntegrityVerdictLabel(verdict: EspUiCameraIntegrityVerdict): string {
+    if (verdict === "clean") return "Clean";
+    if (verdict === "degraded") return "Degraded";
+    return "Faulted";
+  }
+
+  function cameraIntegritySourceChip(source: EspUiCameraIntegritySource): string {
+    return source === "measured" ? "info" : "neu";
+  }
+
+  async function runUiCameraIntegrity() {
+    const args: Record<string, unknown> = {
+      timeout_ms: 2000,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_camera_integrity",
+      args,
+      "Inspected live MCU camera capture & relay frame integrity",
+    )) as EspUiCameraIntegrityResult | undefined;
+    if (res) {
+      uiCameraIntegrityResult = res;
+      uiCameraIntegrityOpen = true;
+      const r = res.report;
+      const dropPct = (r.worst_drop_rate_permille / 10).toFixed(1);
+      const crcPct = (r.worst_crc_err_rate_permille / 10).toFixed(1);
+      feedback = {
+        tone: res.ok ? (r.worst_verdict === "clean" ? "ok" : "warn") : "err",
+        text: `Camera Integrity ${cameraIntegrityVerdictLabel(r.worst_verdict)} (${r.verdict}): drop ${dropPct}% · CRC ${crcPct}% · SOF ${r.worst_sof_skip_count} / DMA ${r.worst_dma_underrun_count} / Stale ${r.worst_stale_frame_count} · jitter P99/MAX ${r.worst_jitter_p99_us}/${r.worst_jitter_max_us}µs`,
       };
     }
   }
@@ -3800,8 +3846,32 @@
             <button
               class="btn sm"
               disabled={busy}
+              onclick={runUiCameraIntegrity}
+              title="Inspect live MCU camera capture & relay frame integrity (drop/CRC rates, SOF skip / DMA underrun / stale frame counters, clean streak, inter-frame jitter AVG/P50/P90/P99/MAX, measured vs derived provenance)"
+              data-esp-ui-camera-integrity-btn
+            >
+              Camera Integrity
+            </button>
+            {#if uiCameraIntegrityResult}
+              {@const ciRep = uiCameraIntegrityResult.report}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiCameraIntegrityOpen = !uiCameraIntegrityOpen;
+                }}
+                aria-expanded={uiCameraIntegrityOpen}
+                data-esp-ui-camera-integrity-chip
+              >
+                <span class="chip {cameraIntegrityVerdictChip(ciRep.worst_verdict)} mono">
+                  Integrity {cameraIntegrityVerdictLabel(ciRep.worst_verdict)} · drop {(ciRep.worst_drop_rate_permille / 10).toFixed(1)}% · crc {(ciRep.worst_crc_err_rate_permille / 10).toFixed(1)}% · P99 {ciRep.worst_jitter_p99_us}µs
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
+              disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, vision-compliance.json, and vision-budget.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, vision-compliance.json, vision-budget.json, and camera-integrity.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -3880,6 +3950,104 @@
               </span>
             {/if}
           </div>
+
+          {#if uiCameraIntegrityOpen && uiCameraIntegrityResult}
+            {@const ciRep = uiCameraIntegrityResult.report}
+            <div style="display:flex;flex-direction:column;gap:8px" data-esp-ui-camera-integrity-panel>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Camera Integrity ({ciRep.verdict} · {ciRep.passed_boards}/{ciRep.total_boards} PASS · {ciRep.measured_boards} measured / {ciRep.derived_boards} derived)
+                </span>
+                <span
+                  class="chip {cameraIntegrityVerdictChip(ciRep.worst_verdict)} mono"
+                  data-esp-ui-camera-integrity-verdict-pill
+                >
+                  {cameraIntegrityVerdictLabel(ciRep.worst_verdict)}
+                </span>
+                <span
+                  class="chip {ciRep.worst_drop_rate_permille > 0 || ciRep.worst_crc_err_rate_permille > 0 ? 'warn' : 'ok'} mono"
+                  data-esp-ui-camera-integrity-rates-pill
+                >
+                  Drop {(ciRep.worst_drop_rate_permille / 10).toFixed(1)}% · CRC {(ciRep.worst_crc_err_rate_permille / 10).toFixed(1)}%
+                </span>
+                <span
+                  class="chip {ciRep.worst_sof_skip_count > 0 || ciRep.worst_dma_underrun_count > 0 || ciRep.worst_stale_frame_count > 0 ? 'warn' : 'neu'} mono"
+                  data-esp-ui-camera-integrity-anomalies-pill
+                >
+                  SOF {ciRep.worst_sof_skip_count} · DMA {ciRep.worst_dma_underrun_count} · Stale {ciRep.worst_stale_frame_count}
+                </span>
+                <span class="chip neu mono" data-esp-ui-camera-integrity-jitter-pill>
+                  Jitter P99/MAX/LMAX {ciRep.worst_jitter_p99_us}/{ciRep.worst_jitter_max_us}/{ciRep.worst_jitter_lifetime_max_us}µs
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  disabled={busy}
+                  onclick={runUiCameraIntegrity}
+                  data-esp-ui-camera-integrity-refresh-btn
+                >
+                  Refresh
+                </button>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiCameraIntegrityOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+
+              {#each ciRep.boards as b (b.board)}
+                {@const bLabel = unifiedUiTabs.find((t) => t.key === b.board)?.label ?? b.board}
+                <div
+                  style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--glass-strong);border:1px solid var(--glass-border)"
+                  data-esp-ui-camera-integrity-board={b.board}
+                >
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                    <span class="mono" style="font-weight:600">{bLabel}</span>
+                    <span
+                      class="chip {cameraIntegritySourceChip(b.source)} mono"
+                      title={`Provenance: ${b.source}`}
+                      data-esp-ui-camera-integrity-board-source={b.board}
+                    >
+                      {b.source}
+                    </span>
+                    <span
+                      class="chip {cameraIntegrityVerdictChip(b.integrity_verdict)} mono"
+                      data-esp-ui-camera-integrity-board-verdict={b.board}
+                    >
+                      {cameraIntegrityVerdictLabel(b.integrity_verdict)}
+                    </span>
+                    <span class="chip {b.passed ? 'ok' : 'err'} mono">
+                      {b.verdict}
+                    </span>
+                    <span
+                      class="chip {b.drop_rate_permille > 0 || b.crc_err_rate_permille > 0 ? 'warn' : 'ok'} mono"
+                      data-esp-ui-camera-integrity-board-rates={b.board}
+                    >
+                      drop {b.frame_drop_count}/{b.total_frames} ({(b.drop_rate_permille / 10).toFixed(1)}%) · crc {b.crc_err_count} ({(b.crc_err_rate_permille / 10).toFixed(1)}%)
+                    </span>
+                    <span class="chip {b.sof_skip_count > 0 ? 'warn' : 'neu'} mono">
+                      SOF {b.sof_skip_count}
+                    </span>
+                    <span class="chip {b.dma_underrun_count > 0 ? 'err' : 'neu'} mono">
+                      DMA {b.dma_underrun_count}
+                    </span>
+                    <span class="chip {b.stale_frame_count > 0 ? 'warn' : 'neu'} mono">
+                      Stale {b.stale_frame_count}
+                    </span>
+                    <span class="chip info mono" data-esp-ui-camera-integrity-board-streak={b.board}>
+                      streak {b.clean_streak} (best {b.max_clean_streak})
+                    </span>
+                    <span class="chip neu mono" data-esp-ui-camera-integrity-board-jitter={b.board}>
+                      jitter AVG/P50/P90/P99/MAX {b.jitter_us.avg}/{b.jitter_us.p50}/{b.jitter_us.p90}/{b.jitter_us.p99}/{b.jitter_us.max}µs (LMAX {b.jitter_us.lifetime_max}µs)
+                    </span>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
 
           {#if uiVisionBudgetOpen && uiVisionBudgetResult}
             {@const vbRep = uiVisionBudgetResult.report}

@@ -1182,6 +1182,7 @@ export type EspUiExportGatesResult = {
   fleet_beacons_path: string;
   vision_compliance_path: string;
   vision_budget_path: string;
+  camera_integrity_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -2493,6 +2494,102 @@ export type EspUiVisionBudgetResult = {
   ok: boolean;
   verdict: string;
   report: EspUiVisionBudgetReport;
+  markdown: string;
+};
+
+export type EspUiCameraIntegritySource = "measured" | "derived";
+
+export type EspUiCameraIntegrityVerdict = "clean" | "degraded" | "faulted";
+
+export type EspUiCameraJitterDist = {
+  samples: number;
+  avg: number;
+  p50: number;
+  p90: number;
+  p99: number;
+  max: number;
+  lifetime_max: number;
+};
+
+export type EspUiCameraIntegrityCounts = {
+  total_frames: number;
+  sof_skip_count: number;
+  frame_drop_count: number;
+  crc_err_count: number;
+  dma_underrun_count: number;
+  stale_frame_count: number;
+  drop_rate_permille: number;
+  crc_err_rate_permille: number;
+};
+
+export type EspUiCameraIntegrityLastFrame = {
+  period_us: number;
+  jitter_us: number;
+  clean: boolean;
+  sof_skip: boolean;
+  frame_drop: boolean;
+  crc_err: boolean;
+  dma_underrun: boolean;
+  stale_frame: boolean;
+};
+
+export type EspUiCameraIntegrityBoardSummary = {
+  board: string;
+  url: string;
+  reachable: boolean;
+  source: EspUiCameraIntegritySource;
+  measured: boolean;
+  passed: boolean;
+  verdict: string;
+  integrity_verdict: EspUiCameraIntegrityVerdict;
+  target_period_us: number;
+  window_samples: number;
+  windows_completed: number;
+  total_frames: number;
+  sof_skip_count: number;
+  frame_drop_count: number;
+  crc_err_count: number;
+  dma_underrun_count: number;
+  stale_frame_count: number;
+  drop_rate_permille: number;
+  crc_err_rate_permille: number;
+  clean_streak: number;
+  max_clean_streak: number;
+  last: EspUiCameraIntegrityLastFrame;
+  window: EspUiCameraIntegrityCounts;
+  lifetime: EspUiCameraIntegrityCounts;
+  jitter_us: EspUiCameraJitterDist;
+  log_anomalies_parsed: number;
+};
+
+export type EspUiCameraIntegrityReport = {
+  format: string;
+  version: number;
+  passed: boolean;
+  verdict: string;
+  total_boards: number;
+  passed_boards: number;
+  failed_boards: number;
+  measured_boards: number;
+  derived_boards: number;
+  worst_verdict: EspUiCameraIntegrityVerdict;
+  worst_drop_rate_permille: number;
+  worst_crc_err_rate_permille: number;
+  worst_sof_skip_count: number;
+  worst_dma_underrun_count: number;
+  worst_stale_frame_count: number;
+  worst_jitter_p99_us: number;
+  worst_jitter_max_us: number;
+  worst_jitter_lifetime_max_us: number;
+  total_window_frames: number;
+  total_lifetime_frames: number;
+  boards: EspUiCameraIntegrityBoardSummary[];
+};
+
+export type EspUiCameraIntegrityResult = {
+  ok: boolean;
+  verdict: string;
+  report: EspUiCameraIntegrityReport;
   markdown: string;
 };
 
