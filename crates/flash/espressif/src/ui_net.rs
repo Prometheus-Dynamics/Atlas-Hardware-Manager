@@ -4781,6 +4781,8 @@ pub const NODE_EXECUTIVE_GATE_FILE: &str = "node-executive.json";
 pub const FLEET_EXECUTIVE_GATE_FILE: &str = "fleet-executive.json";
 /// Filename for Gaia `gaia.report.mcu-ops-health-gate` input.
 pub const OPS_HEALTH_GATE_FILE: &str = "ops-health.json";
+/// Filename for Gaia `gaia.report.mcu-reliability-gate` input.
+pub const RELIABILITY_GATE_FILE: &str = "reliability.json";
 
 /// Physical or logical MCU link transport matching Gaia's `mcu_link_health_gate`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -5768,6 +5770,29 @@ pub struct UiGateOpsHealthDoc {
     pub targets: Vec<UiGateOpsHealthTarget>,
 }
 
+/// One target entry inside Gaia-ready `reliability.json` (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateReliabilityTarget {
+    pub label: String,
+    pub overall: crate::ui_reliability::UiReliabilityVerdict,
+    pub worst_monitor: String,
+    pub active_monitor_mask: u8,
+    pub healthy_count: u8,
+    pub degraded_count: u8,
+    pub faulted_count: u8,
+    pub reliability_score_permille: u16,
+    pub max_wear_permille: u16,
+    pub total_rollbacks: u32,
+    pub total_unexpected_resets: u32,
+    pub monitors: Vec<crate::ui_reliability::UiReliabilityMonitorEntry>,
+}
+
+/// Deterministic Gaia-ready `reliability.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateReliabilityDoc {
+    pub targets: Vec<UiGateReliabilityTarget>,
+}
+
 /// Configuration for [`export_ui_gates`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiGatesExportConfig {
@@ -5813,6 +5838,7 @@ pub struct UiGatesExportSummary {
     pub node_executive_path: String,
     pub fleet_executive_path: String,
     pub ops_health_path: String,
+    pub reliability_path: String,
     pub exported_files: Vec<String>,
     pub transport: LinkTransportKind,
     pub total: usize,
@@ -5850,6 +5876,7 @@ pub struct UiGatesExportSummary {
     pub node_executive: UiGateNodeExecutiveDoc,
     pub fleet_executive: UiGateFleetExecutiveDoc,
     pub ops_health: UiGateOpsHealthDoc,
+    pub reliability: UiGateReliabilityDoc,
     pub boards: Vec<UiDoctorReport>,
 }
 
@@ -7482,6 +7509,7 @@ pub fn export_ui_gates(
         node_executive: crate::ui_node_executive::UiNodeExecutiveBoardSummary,
         fleet_executive: crate::ui_fleet_executive::UiFleetExecutiveBoardSummary,
         ops_health: crate::ui_ops_health::UiOpsHealthBoardSummary,
+        reliability: crate::ui_reliability::UiReliabilityBoardSummary,
     }
 
     let audited: Result<Vec<AuditedGateBoard>, EspError> = std::thread::scope(|s| {
@@ -7607,6 +7635,11 @@ pub fn export_ui_gates(
                         &u,
                         Duration::from_millis(doctor_opts.timeout_ms),
                     )?;
+                    let reliability = crate::ui_reliability::fetch_ui_reliability(
+                        lbl.as_str(),
+                        &u,
+                        Duration::from_millis(doctor_opts.timeout_ms),
+                    )?;
                     let mut rtts = measure_link_rtt_samples_us(&u, doctor_opts.timeout_ms, 5);
                     let hdr_us = quantize_nonneg_u64(report.smoke.browser_hdr_rtt_ms, 1000.0);
                     if hdr_us > 0 {
@@ -7639,6 +7672,7 @@ pub fn export_ui_gates(
                         node_executive,
                         fleet_executive,
                         ops_health,
+                        reliability,
                     })
                 })
             })
@@ -7687,6 +7721,7 @@ pub fn export_ui_gates(
     let mut node_executive_targets = Vec::with_capacity(audited.len());
     let mut fleet_executive_targets = Vec::with_capacity(audited.len());
     let mut ops_health_targets = Vec::with_capacity(audited.len());
+    let mut reliability_targets = Vec::with_capacity(audited.len());
     let mut boards = Vec::with_capacity(audited.len());
 
     for AuditedGateBoard {
@@ -7716,6 +7751,7 @@ pub fn export_ui_gates(
         node_executive,
         fleet_executive,
         ops_health,
+        reliability,
     } in audited
     {
         let browser_hdr_rtt_us =
@@ -8151,7 +8187,7 @@ pub fn export_ui_gates(
             nodes: fleet_executive.nodes,
         });
         ops_health_targets.push(UiGateOpsHealthTarget {
-            label,
+            label: label.clone(),
             overall: ops_health.overall,
             worst_monitor: ops_health.worst_monitor,
             active_monitor_mask: ops_health.active_monitor_mask,
@@ -8163,6 +8199,20 @@ pub fn export_ui_gates(
             total_brownouts: ops_health.total_brownouts,
             total_net_conflicts: ops_health.total_net_conflicts,
             monitors: ops_health.monitors,
+        });
+        reliability_targets.push(UiGateReliabilityTarget {
+            label,
+            overall: reliability.overall,
+            worst_monitor: reliability.worst_monitor,
+            active_monitor_mask: reliability.active_monitor_mask,
+            healthy_count: reliability.healthy_count,
+            degraded_count: reliability.degraded_count,
+            faulted_count: reliability.faulted_count,
+            reliability_score_permille: reliability.reliability_score_permille,
+            max_wear_permille: reliability.max_wear_permille,
+            total_rollbacks: reliability.total_rollbacks,
+            total_unexpected_resets: reliability.total_unexpected_resets,
+            monitors: reliability.monitors,
         });
         boards.push(report);
     }
@@ -8266,6 +8316,9 @@ pub fn export_ui_gates(
     let ops_health = UiGateOpsHealthDoc {
         targets: ops_health_targets,
     };
+    let reliability = UiGateReliabilityDoc {
+        targets: reliability_targets,
+    };
 
     std::fs::create_dir_all(out_dir)
         .map_err(|err| EspError::Io(format!("creating {}: {err}", out_dir.display())))?;
@@ -8349,6 +8402,8 @@ pub fn export_ui_gates(
         .map_err(|err| EspError::Io(format!("serializing {FLEET_EXECUTIVE_GATE_FILE}: {err}")))?;
     let ops_health_json = serde_json::to_string_pretty(&ops_health)
         .map_err(|err| EspError::Io(format!("serializing {OPS_HEALTH_GATE_FILE}: {err}")))?;
+    let reliability_json = serde_json::to_string_pretty(&reliability)
+        .map_err(|err| EspError::Io(format!("serializing {RELIABILITY_GATE_FILE}: {err}")))?;
 
     let link_path = write_safe(LINK_HEALTH_GATE_FILE, &format!("{link_json}\n"))?;
     let quad_path = write_safe(QUAD_STABILITY_GATE_FILE, &format!("{quad_json}\n"))?;
@@ -8417,6 +8472,7 @@ pub fn export_ui_gates(
         &format!("{fleet_executive_json}\n"),
     )?;
     let ops_health_path = write_safe(OPS_HEALTH_GATE_FILE, &format!("{ops_health_json}\n"))?;
+    let reliability_path = write_safe(RELIABILITY_GATE_FILE, &format!("{reliability_json}\n"))?;
 
     let total = boards.len();
     let passed = boards.iter().filter(|b| b.passed).count();
@@ -8458,6 +8514,7 @@ pub fn export_ui_gates(
         node_executive_path: node_executive_path.display().to_string(),
         fleet_executive_path: fleet_executive_path.display().to_string(),
         ops_health_path: ops_health_path.display().to_string(),
+        reliability_path: reliability_path.display().to_string(),
         exported_files: vec![
             LINK_HEALTH_GATE_FILE.into(),
             QUAD_STABILITY_GATE_FILE.into(),
@@ -8491,6 +8548,7 @@ pub fn export_ui_gates(
             NODE_EXECUTIVE_GATE_FILE.into(),
             FLEET_EXECUTIVE_GATE_FILE.into(),
             OPS_HEALTH_GATE_FILE.into(),
+            RELIABILITY_GATE_FILE.into(),
         ],
         transport: cfg.transport,
         total,
@@ -8528,6 +8586,7 @@ pub fn export_ui_gates(
         node_executive,
         fleet_executive,
         ops_health,
+        reliability,
         boards,
     })
 }
@@ -10480,8 +10539,8 @@ mod tests {
         assert!(q0["opp_side_skew_pct"]["max"].is_number());
         assert!(q0["opp_side_skew_pct_x100"]["max_pct_x100"].is_u64());
 
-        // Verify all 32 Gaia gate files (strictly zero min).
-        assert_eq!(summary.exported_files.len(), 32);
+        // Verify all 33 Gaia gate files (strictly zero min).
+        assert_eq!(summary.exported_files.len(), 33);
         let budget_txt = std::fs::read_to_string(out_dir.join(FRAME_BUDGET_GATE_FILE)).unwrap();
         let optics_txt = std::fs::read_to_string(out_dir.join(OPTICS_GATE_FILE)).unwrap();
         let clock_txt = std::fs::read_to_string(out_dir.join(CLOCK_SYNC_GATE_FILE)).unwrap();
@@ -10526,6 +10585,7 @@ mod tests {
         let fleet_executive_txt =
             std::fs::read_to_string(out_dir.join(FLEET_EXECUTIVE_GATE_FILE)).unwrap();
         let ops_health_txt = std::fs::read_to_string(out_dir.join(OPS_HEALTH_GATE_FILE)).unwrap();
+        let reliability_txt = std::fs::read_to_string(out_dir.join(RELIABILITY_GATE_FILE)).unwrap();
         assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
         assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
         assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -10558,6 +10618,7 @@ mod tests {
         assert!(!node_executive_txt.contains("\"min") && !node_executive_txt.contains("_min"));
         assert!(!fleet_executive_txt.contains("\"min") && !fleet_executive_txt.contains("_min"));
         assert!(!ops_health_txt.contains("\"min") && !ops_health_txt.contains("_min"));
+        assert!(!reliability_txt.contains("\"min") && !reliability_txt.contains("_min"));
 
         let budget_doc: Value = serde_json::from_str(&budget_txt).unwrap();
         let b0 = &budget_doc["targets"][0];
@@ -11254,6 +11315,27 @@ mod tests {
             assert_eq!(oh_monitors[idx]["name"], *expected_name);
             assert_eq!(oh_monitors[idx]["present"], true);
             assert_eq!(oh_monitors[idx]["verdict"], "ready");
+        }
+
+        let rel_doc: Value = serde_json::from_str(&reliability_txt).unwrap();
+        let rel0 = &rel_doc["targets"][0];
+        assert_eq!(rel0["label"], "mcu0");
+        assert_eq!(rel0["overall"], "healthy");
+        assert_eq!(rel0["worst_monitor"], "none");
+        assert_eq!(rel0["active_monitor_mask"], 7);
+        assert_eq!(rel0["healthy_count"], 3);
+        assert_eq!(rel0["degraded_count"], 0);
+        assert_eq!(rel0["faulted_count"], 0);
+        assert_eq!(rel0["reliability_score_permille"], 1000);
+        assert_eq!(rel0["total_rollbacks"], 0);
+        assert_eq!(rel0["total_unexpected_resets"], 0);
+        let rel_monitors = rel0["monitors"].as_array().unwrap();
+        assert_eq!(rel_monitors.len(), 3);
+        assert_eq!(rel_monitors[0]["detail"], rel0["max_wear_permille"]);
+        for (idx, expected_name) in ["storage", "ota", "watchdog"].iter().enumerate() {
+            assert_eq!(rel_monitors[idx]["name"], *expected_name);
+            assert_eq!(rel_monitors[idx]["present"], true);
+            assert_eq!(rel_monitors[idx]["verdict"], "healthy");
         }
     }
 }

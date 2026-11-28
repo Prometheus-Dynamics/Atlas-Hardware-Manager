@@ -49,6 +49,7 @@ pub mod ui_node_executive;
 pub mod ui_ops_health;
 pub mod ui_power_rails;
 pub mod ui_relay_link;
+pub mod ui_reliability;
 pub mod ui_soak;
 pub mod ui_stage_profiler;
 pub mod ui_vision_budget;
@@ -294,8 +295,8 @@ pub use ui_net::{
     MEDIA_RECEIPT_GATE_FILE, MEMORY_HEADROOM_GATE_FILE, MIN_CALIBRATION_DIM,
     NODE_EXECUTIVE_GATE_FILE, NVRAM_HEALTH_GATE_FILE, NetInterfaceSource, OPS_HEALTH_GATE_FILE,
     OPTICS_GATE_FILE, OTA_ROLLOUT_GATE_FILE, OppSideSkewStats, POWER_RAILS_GATE_FILE,
-    PipelinePatch, QUAD_STABILITY_GATE_FILE, RELAY_LINK_GATE_FILE, RecordCaptureConfig,
-    RecordedSequenceBundle, RecordedSequenceSummary, STAGE_PROFILER_GATE_FILE,
+    PipelinePatch, QUAD_STABILITY_GATE_FILE, RELAY_LINK_GATE_FILE, RELIABILITY_GATE_FILE,
+    RecordCaptureConfig, RecordedSequenceBundle, RecordedSequenceSummary, STAGE_PROFILER_GATE_FILE,
     SystemNetInterfaceSource, THERMAL_POWER_GATE_FILE, UI_GATES_EXPORT_FORMAT,
     UI_GATES_EXPORT_VERSION, UiDoctorCheck, UiDoctorOptions, UiDoctorReport, UiDoctorTelemetry,
     UiGateAlertDoc, UiGateAlertEntry, UiGateAlertTarget, UiGateCalibSessionDoc,
@@ -314,15 +315,16 @@ pub use ui_net::{
     UiGateOpticsAe, UiGateOpticsAwb, UiGateOpticsDoc, UiGateOpticsFocus, UiGateOpticsSharpness,
     UiGateOpticsTarget, UiGateOtaRolloutDoc, UiGateOtaRolloutTarget, UiGatePowerMw,
     UiGatePowerRailEntry, UiGatePowerRailsDoc, UiGatePowerRailsTarget, UiGateQuadStabilityDoc,
-    UiGateQuadStabilityTarget, UiGateRelayLinkDoc, UiGateRelayLinkTarget, UiGateRttUs,
-    UiGateSkewPct, UiGateSkewPctX100, UiGateStageProfilerDoc, UiGateStageProfilerTarget,
-    UiGateTempCx10, UiGateThermalPowerDoc, UiGateThermalPowerTarget, UiGateVisionBudgetDoc,
-    UiGateVisionBudgetTarget, UiGateVisionComplianceDoc, UiGateVisionComplianceTarget,
-    UiGateWatchdogDoc, UiGateWatchdogGapMs, UiGateWatchdogTarget, UiGateWatchdogTask,
-    UiGateWorkSchedulerDoc, UiGateWorkSchedulerTarget, UiGatesExportConfig, UiGatesExportSummary,
-    UiNetDiscoverConfig, UiNetDiscoverReport, VISION_BUDGET_GATE_FILE, VISION_COMPLIANCE_GATE_FILE,
-    WATCHDOG_GATE_FILE, WORK_SCHEDULER_GATE_FILE, analyze_recorded_sequence, apply_device_control,
-    build_fleet_report, candidates_from_interfaces, discover_ui_net_endpoints, encode_base64,
+    UiGateQuadStabilityTarget, UiGateRelayLinkDoc, UiGateRelayLinkTarget, UiGateReliabilityDoc,
+    UiGateReliabilityTarget, UiGateRttUs, UiGateSkewPct, UiGateSkewPctX100, UiGateStageProfilerDoc,
+    UiGateStageProfilerTarget, UiGateTempCx10, UiGateThermalPowerDoc, UiGateThermalPowerTarget,
+    UiGateVisionBudgetDoc, UiGateVisionBudgetTarget, UiGateVisionComplianceDoc,
+    UiGateVisionComplianceTarget, UiGateWatchdogDoc, UiGateWatchdogGapMs, UiGateWatchdogTarget,
+    UiGateWatchdogTask, UiGateWorkSchedulerDoc, UiGateWorkSchedulerTarget, UiGatesExportConfig,
+    UiGatesExportSummary, UiNetDiscoverConfig, UiNetDiscoverReport, VISION_BUDGET_GATE_FILE,
+    VISION_COMPLIANCE_GATE_FILE, WATCHDOG_GATE_FILE, WORK_SCHEDULER_GATE_FILE,
+    analyze_recorded_sequence, apply_device_control, build_fleet_report,
+    candidates_from_interfaces, discover_ui_net_endpoints, encode_base64,
     encode_dmca_calibration_blob, expand_local_cidr, export_ui_gates, fetch_device_calibration,
     fetch_device_metrics, fetch_device_snapshot, format_watch_tick_line,
     parse_dmca_calibration_blob, parse_proc_net_route, patch_device_camera_settings,
@@ -368,6 +370,16 @@ pub use ui_relay_link::{
     UiRelayLinkSource, UiRelayLinkVerdict, fetch_fleet_ui_relay_link, fetch_ui_relay_link,
     fmt_relay_link_permille_pct, relay_elapsed_ms_since, relay_permille_u32,
     relay_throughput_kbps_u32, render_ui_relay_link_table,
+};
+pub use ui_reliability::{
+    DEFAULT_RELIABILITY_DEGRADED_PENALTY, DEFAULT_RELIABILITY_FAULTED_PENALTY,
+    DEFAULT_RELIABILITY_MAX_WEAR_PERMILLE, DEFAULT_RELIABILITY_REQUIRED_ACTIVE_MONITORS,
+    DEFAULT_RELIABILITY_REQUIRED_SCORE_PERMILLE, DEFAULT_UI_RELIABILITY_TIMEOUT_MS,
+    RELIABILITY_FULL_MASK, RELIABILITY_MONITOR_COUNT, RELIABILITY_MONITOR_NAMES,
+    UI_RELIABILITY_FORMAT, UI_RELIABILITY_VERSION, UiReliabilityBoardSummary,
+    UiReliabilityMonitorEntry, UiReliabilityReport, UiReliabilitySource, UiReliabilityVerdict,
+    fetch_fleet_ui_reliability, fetch_ui_reliability, render_ui_reliability_markdown,
+    summarize_reliability_report,
 };
 pub use ui_soak::{
     DEFAULT_UI_SOAK_DURATION_S, DEFAULT_UI_SOAK_INTERVAL_MS, DEFAULT_UI_SOAK_MAX_FAULTS,
