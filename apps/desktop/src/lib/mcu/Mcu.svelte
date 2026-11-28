@@ -42,6 +42,7 @@
     type EspDiscoveredUiEndpoint,
     type EspTopic,
     type EspUiFleetBenchResult,
+    type EspUiFleetCalibrationReadResult,
     type EspUiFleetCalibrationResult,
     type EspUiFleetCaptureSnapshotResult,
     type EspUiFleetControlResult,
@@ -122,6 +123,7 @@
   let calibFy = $state("550.0");
   let calibCx = $state("320.0");
   let calibCy = $state("240.0");
+  let calibHfovDeg = $state<number | null>(null);
   let calibResult = $state<EspUiFleetCalibrationResult | null>(null);
 
   let uiBenchOpen = $state(false);
@@ -948,6 +950,36 @@
       feedback = {
         tone: res.ok ? "ok" : "warn",
         text: `Calibration pushed: ${res.succeeded}/${res.total} board(s) updated${res.failed > 0 ? ` (${res.failed} failed)` : ""}`,
+      };
+    }
+  }
+
+  async function readActiveCalibration() {
+    const target = activeUiTab ?? unifiedUiTabs[0];
+    if (!target) return;
+    const res = (await runCall(
+      "esp.ui_fleet_calibration_read",
+      { target_keys: [target.key], timeout_ms: 1500 },
+      `Read live camera calibration from ${target.label}`,
+    )) as EspUiFleetCalibrationReadResult | undefined;
+    const entry = res?.results[target.key];
+    if (entry?.ok) {
+      if (entry.width !== undefined) calibWidth = String(entry.width);
+      if (entry.height !== undefined) calibHeight = String(entry.height);
+      if (entry.fx !== undefined) calibFx = entry.fx.toFixed(1);
+      if (entry.fy !== undefined) calibFy = entry.fy.toFixed(1);
+      if (entry.cx !== undefined) calibCx = entry.cx.toFixed(1);
+      if (entry.cy !== undefined) calibCy = entry.cy.toFixed(1);
+      calibHfovDeg = entry.hfov_deg ?? null;
+      const hfovNote = entry.hfov_deg !== undefined ? ` · H-FoV ${entry.hfov_deg.toFixed(1)}°` : "";
+      feedback = {
+        tone: "ok",
+        text: `Loaded calibration from ${target.label} (${calibWidth}x${calibHeight}${hfovNote})`,
+      };
+    } else if (res) {
+      feedback = {
+        tone: "warn",
+        text: entry?.error ?? `Could not read calibration from ${target.label}`,
       };
     }
   }
@@ -2562,6 +2594,15 @@
                 data-esp-calib-cy
               />
               <button
+                class="btn sm"
+                disabled={busy || unifiedUiTabs.length === 0}
+                onclick={readActiveCalibration}
+                title="Read live camera intrinsics & computed H-FoV from the active board"
+                data-esp-calib-read
+              >
+                Read Calib
+              </button>
+              <button
                 class="btn sm pri"
                 disabled={busy || !parsedCalibration}
                 onclick={pushFleetCalibration}
@@ -2569,6 +2610,11 @@
               >
                 Push Calibration
               </button>
+              {#if calibHfovDeg !== null}
+                <span class="chip neu mono" data-esp-calib-hfov>
+                  H-FoV {calibHfovDeg.toFixed(1)}°
+                </span>
+              {/if}
               {#if calibResult}
                 <span class="chip {calibResult.ok ? 'ok' : 'warn'} mono" data-esp-calib-status>
                   {calibResult.succeeded}/{calibResult.total} calibrated
