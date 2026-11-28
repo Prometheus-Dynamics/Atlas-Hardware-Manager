@@ -4509,7 +4509,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert_eq!(res["boards"][0]["telemetry"]["loop_p50_ms"], 11.0);
     assert_eq!(res["boards"][0]["telemetry"]["loop_p99_ms"], 16.4);
     assert_eq!(res["boards"][0]["telemetry"]["loop_max_ms"], 17.6);
-    assert_eq!(res["exported_files"].as_array().unwrap().len(), 27);
+    assert_eq!(res["exported_files"].as_array().unwrap().len(), 28);
     let budget_txt = std::fs::read_to_string(out_dir.join("frame-budget.json")).unwrap();
     let optics_txt = std::fs::read_to_string(out_dir.join("optics.json")).unwrap();
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
@@ -4538,6 +4538,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     let camera_integrity_txt =
         std::fs::read_to_string(out_dir.join("camera-integrity.json")).unwrap();
     let relay_link_txt = std::fs::read_to_string(out_dir.join("relay-link.json")).unwrap();
+    let display_health_txt = std::fs::read_to_string(out_dir.join("display-health.json")).unwrap();
     assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
     assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -4563,6 +4564,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert!(!vision_budget_txt.contains("\"min") && !vision_budget_txt.contains("_min"));
     assert!(!camera_integrity_txt.contains("\"min") && !camera_integrity_txt.contains("_min"));
     assert!(!relay_link_txt.contains("\"min") && !relay_link_txt.contains("_min"));
+    assert!(!display_health_txt.contains("\"min") && !display_health_txt.contains("_min"));
     let budget_doc: serde_json::Value = serde_json::from_str(&budget_txt).unwrap();
     assert_eq!(budget_doc["targets"][0]["target_period_us"], 33_333);
     assert_eq!(budget_doc["targets"][0]["frames_total"], 100);
@@ -5086,6 +5088,42 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
             && r_max <= r_lmax
             && r_p99 <= 5_000
     );
+
+    assert!(
+        res["display_health_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("display-health.json")
+    );
+    let dh_doc: serde_json::Value = serde_json::from_str(&display_health_txt).unwrap();
+    let dh0 = &dh_doc["targets"][0];
+    assert!(dh0["label"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(dh0["verdict"], "smooth");
+    assert!(dh0["target_period_us"].as_u64().unwrap() >= 1);
+    assert!(dh0["fb_pixels"].as_u64().unwrap() >= 1);
+    assert!(dh0["window_samples"].as_u64().unwrap() >= 1);
+    assert_eq!(dh0["underrun_count"], 0);
+    assert_eq!(dh0["vsync_timeout_count"], 0);
+    assert!(dh0["refresh_fps_x10"].as_u64().unwrap() >= 450);
+    let dh_events = dh0["window"]["events"].as_u64().unwrap();
+    for (dist_key, ceiling) in [("vsync_wait_us", 5_000u64), ("redraw_us", 14_000u64)] {
+        let d = &dh0[dist_key];
+        assert_eq!(d["samples"].as_u64().unwrap(), dh_events);
+        let d_avg = d["avg"].as_u64().unwrap();
+        let d_p50 = d["p50"].as_u64().unwrap();
+        let d_p90 = d["p90"].as_u64().unwrap();
+        let d_p99 = d["p99"].as_u64().unwrap();
+        let d_max = d["max"].as_u64().unwrap();
+        let d_lmax = d["lifetime_max"].as_u64().unwrap();
+        assert!(
+            d_avg <= d_max
+                && d_p50 <= d_p90
+                && d_p90 <= d_p99
+                && d_p99 <= d_max
+                && d_max <= d_lmax
+                && d_p99 <= ceiling
+        );
+    }
 }
 
 #[tokio::test]
@@ -8044,6 +8082,156 @@ async fn esp_ui_relay_link_inspects_measured_derived_lossy_stalled_and_rejects_p
     assert_eq!(f_res["report"]["worst_stale_sinks"], 2);
     assert_eq!(f_res["report"]["worst_crc_err_rate_permille"], 150);
     assert_eq!(f_res["report"]["worst_drop_rate_permille"], 333);
+    let f_raw = serde_json::to_string(&f_res).unwrap();
+    assert!(!f_raw.contains("\"min") && !f_raw.contains("_min"));
+}
+
+#[tokio::test]
+async fn esp_ui_display_health_inspects_measured_derived_tearing_underrun_and_rejects_public() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    // 1. Fail-closed on empty targets and public IP.
+    assert!(
+        call(&core, "esp.ui_display_health", json!({}))
+            .await
+            .is_err()
+    );
+    let err = call(
+        &core,
+        "esp.ui_display_health",
+        json!({ "urls": ["http://8.8.8.8/"] }),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.0.contains("refused non-local"), "unexpected: {}", err.0);
+
+    let spawn_mock = |mode: &'static str| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let srv = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut conn, _)) => {
+                        let _ = conn.set_nonblocking(false);
+                        let _ = conn.set_read_timeout(Some(Duration::from_millis(250)));
+                        let mut buf = [0u8; 2048];
+                        let n = conn.read(&mut buf).unwrap_or(0);
+                        let first = std::str::from_utf8(&buf[..n])
+                            .unwrap_or("")
+                            .lines()
+                            .next()
+                            .unwrap_or("");
+                        let path = first.split_whitespace().nth(1).unwrap_or("/");
+                        let (status, body) = match (mode, path) {
+                            ("measured_smooth", "/v1/display/health") => (
+                                "200 OK",
+                                r#"{"label":"disp-a","verdict":"smooth","target_period_us":16667,"fb_pixels":384000,"window_samples":120,"windows_completed":2,"frames_committed":120,"underrun_count":0,"vsync_timeout_count":0,"skipped_commits":0,"refresh_fps_x10":600,"dirty_area_permille":240,"last":{"vsync_wait_us":1100,"redraw_us":6100,"dirty_area_permille":240,"committed":true,"underrun":false,"vsync_timeout":false,"skipped":false},"window":{"events":120,"frames_committed":120,"underrun_count":0,"vsync_timeout_count":0,"skipped_commits":0,"dirty_area_permille":240},"lifetime":{"events":240,"frames_committed":240,"underrun_count":0,"vsync_timeout_count":0,"skipped_commits":0,"dirty_area_permille":250},"vsync_wait_us":{"samples":120,"avg":1150,"p50":1100,"p90":1600,"p99":2200,"max":2600,"lifetime_max":2900},"redraw_us":{"samples":120,"avg":6200,"p50":6000,"p90":7600,"p99":9200,"max":10100,"lifetime_max":10900}}"#,
+                            ),
+                            ("derived_smooth", "/v1/metrics") => (
+                                "200 OK",
+                                r#"{"device":"disp-b","vision":{"loop_avg_ms":10.5,"loop_p99_ms":14.2}}"#,
+                            ),
+                            ("derived_smooth", "/v1/logs") => {
+                                ("200 OK", r#"{"lines":["INFO display commit smooth"]}"#)
+                            }
+                            ("measured_underrun", "/v1/display/health") => (
+                                "200 OK",
+                                r#"{"label":"disp-bad","verdict":"underrun","target_period_us":16667,"fb_pixels":384000,"window_samples":120,"windows_completed":1,"frames_committed":100,"underrun_count":3,"vsync_timeout_count":2,"skipped_commits":20,"refresh_fps_x10":380,"dirty_area_permille":800,"last":{"vsync_wait_us":6200,"redraw_us":18400,"dirty_area_permille":800,"committed":false,"underrun":true,"vsync_timeout":true,"skipped":true},"window":{"events":120,"frames_committed":100,"underrun_count":3,"vsync_timeout_count":2,"skipped_commits":20,"dirty_area_permille":800},"lifetime":{"events":120,"frames_committed":100,"underrun_count":3,"vsync_timeout_count":2,"skipped_commits":20,"dirty_area_permille":800},"vsync_wait_us":{"samples":120,"avg":3800,"p50":3500,"p90":5400,"p99":6800,"max":7200,"lifetime_max":7200},"redraw_us":{"samples":120,"avg":14200,"p50":13800,"p90":16900,"p99":18400,"max":19100,"lifetime_max":19100}}"#,
+                            ),
+                            _ => ("404 Not Found", r#"{"error":"not found"}"#),
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = conn.write_all(resp.as_bytes());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, stop, srv)
+    };
+
+    // 2. Measured smooth + derived smooth via target_keys (PASS, zero min).
+    let (m_addr, m_stop, m_srv) = spawn_mock("measured_smooth");
+    let (d_addr, d_stop, d_srv) = spawn_mock("derived_smooth");
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "dh_meas", "url": format!("http://{m_addr}/"), "label": "Measured Display" }),
+    )
+    .await
+    .unwrap();
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "dh_der", "url": format!("http://{d_addr}/"), "label": "Derived Display" }),
+    )
+    .await
+    .unwrap();
+
+    let ok_res = call(
+        &core,
+        "esp.ui_display_health",
+        json!({
+            "target_keys": ["direct:dh_meas", "direct:dh_der"],
+            "timeout_ms": 1500
+        }),
+    )
+    .await
+    .unwrap();
+    m_stop.store(true, Ordering::Relaxed);
+    d_stop.store(true, Ordering::Relaxed);
+    m_srv.join().unwrap();
+    d_srv.join().unwrap();
+
+    assert_eq!(ok_res["ok"], true);
+    assert_eq!(ok_res["verdict"], "smooth");
+    assert_eq!(ok_res["report"]["board_count"], 2);
+    assert_eq!(ok_res["report"]["passing_boards"], 2);
+    assert_eq!(ok_res["report"]["boards"][0]["source"], "measured");
+    assert_eq!(ok_res["report"]["boards"][1]["source"], "derived");
+    let raw = serde_json::to_string(&ok_res).unwrap();
+    assert!(!raw.contains("\"min") && !raw.contains("_min"));
+
+    // 3. Measured underrun board -> FAIL.
+    let (f_addr, f_stop, f_srv) = spawn_mock("measured_underrun");
+    let f_res = call(
+        &core,
+        "esp.ui_display_health",
+        json!({
+            "urls": [format!("http://{f_addr}/")],
+            "timeout_ms": 1500
+        }),
+    )
+    .await
+    .unwrap();
+    f_stop.store(true, Ordering::Relaxed);
+    f_srv.join().unwrap();
+
+    assert_eq!(f_res["ok"], false);
+    assert_eq!(f_res["verdict"], "underrun");
+    assert_eq!(f_res["report"]["worst_underrun_count"], 3);
+    assert_eq!(f_res["report"]["worst_vsync_timeout_count"], 2);
+    assert_eq!(f_res["report"]["worst_redraw_p99_us"], 18_400);
     let f_raw = serde_json::to_string(&f_res).unwrap();
     assert!(!f_raw.contains("\"min") && !f_raw.contains("_min"));
 }
