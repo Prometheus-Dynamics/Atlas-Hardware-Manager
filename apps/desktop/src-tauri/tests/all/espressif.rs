@@ -3279,3 +3279,161 @@ async fn esp_ui_fleet_bench_samples_boards_concurrently_and_enforces_max_ceiling
     assert_eq!(one_res["results"]["direct:b1"]["floor_fps"], 62.5);
     assert_eq!(one_res["results"]["direct:b1"]["spike_ratio"], 2.0);
 }
+
+#[tokio::test]
+async fn esp_ui_fleet_capture_snapshot_returns_data_urls_and_exports_bundles() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    // 1. Fail-closed on empty fleet or traversal out_dir.
+    assert!(
+        call(&core, "esp.ui_fleet_capture_snapshot", json!({}))
+            .await
+            .is_err()
+    );
+    assert!(
+        call(
+            &core,
+            "esp.ui_fleet_capture_snapshot",
+            json!({ "out_dir": "../escape" })
+        )
+        .await
+        .is_err()
+    );
+
+    let sample_jpeg: Vec<u8> = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x02, 0x42, 0x43, 0xFF, 0xD9];
+
+    let spawn_board = |multipart: bool, faulted: bool, rounds: usize, jpeg: Vec<u8>| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            for _ in 0..(rounds * 7) {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut req = [0u8; 1024];
+                let n = conn.read(&mut req).unwrap_or(0);
+                let text = String::from_utf8_lossy(&req[..n]);
+                if text.starts_with("GET /v1/cameras/cam0/preview ") {
+                    let mut wire = Vec::new();
+                    if multipart {
+                        wire.extend_from_slice(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\n\r\n",
+                        );
+                        wire.extend_from_slice(
+                            format!(
+                                "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+                                jpeg.len()
+                            )
+                            .as_bytes(),
+                        );
+                        wire.extend_from_slice(&jpeg);
+                        wire.extend_from_slice(b"\r\n");
+                    } else {
+                        wire.extend_from_slice(
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                jpeg.len()
+                            )
+                            .as_bytes(),
+                        );
+                        wire.extend_from_slice(&jpeg);
+                    }
+                    let _ = conn.write_all(&wire);
+                    continue;
+                }
+                let body = if text.starts_with("GET /v1/cameras ") {
+                    r#"[{"id":"cam0"}]"#
+                } else if text.starts_with("GET /v1/metrics ") {
+                    r#"{"runtime":"no_std","vision":{"fps":36.0,"det_avg_us":8000,"det_p50_us":9000,"det_p90_us":11000,"det_p99_us":13000,"det_max_us":16000}}"#
+                } else if text.starts_with("GET /v1/outputs ") {
+                    r#"[{"port":"detections","value":{"detections":[{"id":1},{"id":2}]}}]"#
+                } else if faulted {
+                    r#"{"service":"helios-api","status":"degraded","runtime":"no_std","fault":"csi_timeout","fault_detail":"csi=250ms"}"#
+                } else {
+                    r#"{"service":"helios-api","status":"ok","runtime":"no_std"}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = conn.write_all(resp.as_bytes());
+            }
+        });
+        (addr, handle)
+    };
+
+    let (addr_a, srv_a) = spawn_board(true, false, 2, sample_jpeg.clone());
+    let (addr_b, srv_b) = spawn_board(false, true, 1, sample_jpeg.clone());
+
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "b1", "url": format!("http://{addr_a}/"), "label": "Board 1" }),
+    )
+    .await
+    .unwrap();
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "b2", "url": format!("http://{addr_b}/"), "label": "Board 2" }),
+    )
+    .await
+    .unwrap();
+
+    let out_dir = dir.path().join("fleet-snaps");
+    let fleet_res = call(
+        &core,
+        "esp.ui_fleet_capture_snapshot",
+        json!({
+            "timeout_ms": 1000,
+            "out_dir": out_dir,
+        }),
+    )
+    .await
+    .unwrap();
+    srv_b.join().unwrap();
+
+    assert_eq!(fleet_res["ok"], true);
+    assert_eq!(fleet_res["total"], 2);
+    assert_eq!(fleet_res["succeeded"], 2);
+    assert!(
+        fleet_res["results"]["direct:b1"]["jpeg_data_url"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/jpeg;base64,")
+    );
+    assert_eq!(fleet_res["results"]["direct:b1"]["tags_detected"], 2);
+    assert_eq!(fleet_res["results"]["direct:b1"]["det_max_ms"], 16.0);
+    assert_eq!(fleet_res["results"]["direct:b2"]["fault"], "csi_timeout");
+
+    let jpg_a = fleet_res["results"]["direct:b1"]["jpg_path"]
+        .as_str()
+        .unwrap();
+    assert_eq!(std::fs::read(jpg_a).unwrap(), sample_jpeg);
+    let raw = serde_json::to_string(&fleet_res).unwrap();
+    assert!(!raw.contains("\"min") && !raw.contains("det_min_us"));
+
+    // Single-target capture without disk export.
+    let one_res = call(
+        &core,
+        "esp.ui_fleet_capture_snapshot",
+        json!({
+            "target_keys": ["direct:b1"],
+            "timeout_ms": 1000,
+        }),
+    )
+    .await
+    .unwrap();
+    srv_a.join().unwrap();
+
+    assert_eq!(one_res["ok"], true);
+    assert_eq!(one_res["total"], 1);
+    assert!(one_res["results"]["direct:b1"]["jpg_path"].is_null());
+}

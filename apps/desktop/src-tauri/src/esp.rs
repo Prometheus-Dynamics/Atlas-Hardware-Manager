@@ -26,27 +26,29 @@ use atlas_espressif::{
     BenchTableFormat, BoardInfo, CameraCalibrationPayload, CameraSettingsPatch, CaptureConfig,
     CaptureOpener, CaptureRecord, DEFAULT_BAUD, DEFAULT_BENCH_INTERVAL_MS, DEFAULT_BENCH_SAMPLES,
     DEFAULT_BENCH_TIMEOUT_MS, DEFAULT_HTTP_DISCOVER_TIMEOUT, DEFAULT_PING_INTERVAL,
-    DEFAULT_PROBE_TIMEOUT, DEVICE_BENCH_FORMAT, DEVICE_BENCH_VERSION, DefaultCaptureOpener,
-    DeviceBenchConfig, DeviceBenchSummary, DeviceCalibrationResult, DeviceControlResult,
-    DeviceMetricsSnapshot, DiagnosticsConfig, DiagnosticsReport, DiagnosticsSeverity, EspError,
-    EspflashRunner, FlashOptions, FlashOutcome, FleetCaptureSummary, FleetFlashReport,
-    FleetMatchStatus, FleetPlan, FleetReportBoard, PROOF_LIST_FORMAT, PROOF_LIST_VERSION,
-    PROOF_REPORT_HTML_FILE, PipelinePatch, PortSelector, PortSource, ProofArchiveConfig,
-    ProofBundleConfig, ProofBundleListReport, ProofBundleSummary, ProofDiffConfig, ProofDiffFormat,
-    RecoverOutcome, ResetAfter, ResetBefore, SerialFault, SerialImageBinding, SerialPortInfo,
-    SoakGateConfig, SoakGateReport, SoakTelemetrySummary, SubprocessRunner, SysfsPortSource,
-    SystemNetInterfaceSource, TunnelConfig, TunnelHandle, TunnelStatus, TunnelTransport,
-    UiNetDiscoverConfig, UiNetDiscoverReport, UsbFilter, analyze_capture_diagnostics,
-    apply_device_control, archive_proof_bundle, build_bench_table, build_fleet_report,
-    build_proof_bundle, capture_serial, check_fleet_health, default_fail_patterns,
-    diff_proof_bundles, discover_ports, discover_ui_net_endpoints, evaluate_soak_gate,
-    execute_fleet_flash, export_gaia_hardware_proof, extract_proof_archive, fetch_device_metrics,
-    flash_bin, fleet_capture, init_bindings_template, list_proof_bundles, load_bindings_file,
-    plan_fleet_flash, probe_board, probe_tunnel, put_device_calibration, recover_board,
-    render_bench_table, render_fleet_report_markdown, render_proof_diff, sample_device_bench,
-    select_port, start_tunnel, summarize_serial_faults, summarize_telemetry_lines,
+    DEFAULT_PROBE_TIMEOUT, DEFAULT_SNAPSHOT_TIMEOUT_MS, DEVICE_BENCH_FORMAT, DEVICE_BENCH_VERSION,
+    DEVICE_SNAPSHOT_FORMAT, DEVICE_SNAPSHOT_VERSION, DefaultCaptureOpener, DeviceBenchConfig,
+    DeviceBenchSummary, DeviceCalibrationResult, DeviceControlResult, DeviceMetricsSnapshot,
+    DiagnosticsConfig, DiagnosticsReport, DiagnosticsSeverity, EspError, EspflashRunner,
+    FlashOptions, FlashOutcome, FleetCaptureSummary, FleetFlashReport, FleetMatchStatus, FleetPlan,
+    FleetReportBoard, PROOF_LIST_FORMAT, PROOF_LIST_VERSION, PROOF_REPORT_HTML_FILE, PipelinePatch,
+    PortSelector, PortSource, ProofArchiveConfig, ProofBundleConfig, ProofBundleListReport,
+    ProofBundleSummary, ProofDiffConfig, ProofDiffFormat, RecoverOutcome, ResetAfter, ResetBefore,
+    SerialFault, SerialImageBinding, SerialPortInfo, SoakGateConfig, SoakGateReport,
+    SoakTelemetrySummary, SubprocessRunner, SysfsPortSource, SystemNetInterfaceSource,
+    TunnelConfig, TunnelHandle, TunnelStatus, TunnelTransport, UiNetDiscoverConfig,
+    UiNetDiscoverReport, UsbFilter, analyze_capture_diagnostics, apply_device_control,
+    archive_proof_bundle, build_bench_table, build_fleet_report, build_proof_bundle,
+    capture_serial, check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
+    discover_ui_net_endpoints, evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof,
+    extract_proof_archive, fetch_device_metrics, fetch_device_snapshot, flash_bin, fleet_capture,
+    init_bindings_template, list_proof_bundles, load_bindings_file, plan_fleet_flash, probe_board,
+    probe_tunnel, put_device_calibration, recover_board, render_bench_table,
+    render_fleet_report_markdown, render_proof_diff, sample_device_bench, select_port,
+    slug_for_device_url, start_tunnel, summarize_serial_faults, summarize_telemetry_lines,
     validate_direct_device_http_url, validate_unix_socket_path, verify_manifest,
-    verify_proof_archive, verify_proof_bundle, write_proof_bundle_report,
+    verify_proof_archive, verify_proof_bundle, write_device_snapshot_bundle,
+    write_proof_bundle_report,
 };
 use atlas_jobs::{DeviceClaim, Event, JobKind, JobRecord, JobStatus};
 use atlas_types::DeviceKey;
@@ -1256,6 +1258,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "esp.ui_fleet_control" => ui_fleet_control(core, arguments).await,
         "esp.ui_fleet_calibration" => ui_fleet_calibration(core, arguments).await,
         "esp.ui_fleet_bench" => ui_fleet_bench(core, arguments).await,
+        "esp.ui_fleet_capture_snapshot" => ui_fleet_capture_snapshot(core, arguments).await,
         _ => Err(CallError(format!("no call named `{name}` in this build"))),
     }
 }
@@ -3927,6 +3930,159 @@ async fn ui_fleet_bench(core: &Core, arguments: Value) -> CallResult {
         "total": total,
         "passed": passed,
         "failed": failed,
+        "results": results,
+    }))
+}
+
+#[derive(Deserialize)]
+struct UiFleetCaptureSnapshotArgs {
+    #[serde(default)]
+    target_keys: Vec<String>,
+    #[serde(default)]
+    camera_id: Option<String>,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+    #[serde(default)]
+    out_dir: Option<PathBuf>,
+}
+
+async fn ui_fleet_capture_snapshot(core: &Core, arguments: Value) -> CallResult {
+    let req: UiFleetCaptureSnapshotArgs = args("esp.ui_fleet_capture_snapshot", arguments)?;
+    let timeout_ms = req.timeout_ms.unwrap_or(DEFAULT_SNAPSHOT_TIMEOUT_MS);
+    if !(50..=30_000).contains(&timeout_ms) {
+        return Err(CallError(format!(
+            "invalid timeout_ms {timeout_ms} (expected 50..=30000)"
+        )));
+    }
+    if let Some(dir) = &req.out_dir {
+        validate_safe_capture_out_dir(dir)?;
+    }
+
+    let shared = Arc::clone(&core.esp().shared);
+    let available: BTreeMap<String, String> = {
+        let state = lock(&shared.state);
+        let mut map = BTreeMap::new();
+        for (id, handle) in &state.tunnels {
+            let st = handle.status();
+            if st.running {
+                map.insert(format!("tunnel:{id}"), st.url);
+            }
+        }
+        for (id, target) in &state.ui_targets {
+            map.insert(format!("direct:{id}"), target.url.clone());
+        }
+        map
+    };
+
+    let selected: Vec<(String, String)> = if req.target_keys.is_empty() {
+        available.into_iter().collect()
+    } else {
+        let mut out = Vec::with_capacity(req.target_keys.len());
+        let mut seen = BTreeSet::new();
+        for key in &req.target_keys {
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            let url = available.get(key).cloned().ok_or_else(|| {
+                CallError(format!("unknown or inactive Device UI target key {key:?}"))
+            })?;
+            out.push((key.clone(), url));
+        }
+        out
+    };
+
+    if selected.is_empty() {
+        return Err(CallError(
+            "no active HMCU tunnels or direct IP targets attached for snapshot capture".into(),
+        ));
+    }
+
+    let camera_id = req.camera_id;
+    let out_dir_bg = req.out_dir.clone();
+    let results: BTreeMap<String, Value> = tokio::task::spawn_blocking(move || {
+        let mut handles = Vec::with_capacity(selected.len());
+        for (key, url) in selected {
+            let cid = camera_id.clone();
+            let out_dir_opt = out_dir_bg.clone();
+            handles.push(std::thread::spawn(move || {
+                let res = fetch_device_snapshot(&url, cid.as_deref(), timeout_ms).and_then(
+                    |bundle| {
+                        let exported = match &out_dir_opt {
+                            Some(dir) => {
+                                let slug = slug_for_device_url(&key);
+                                Some(write_device_snapshot_bundle(dir, &slug, &bundle)?)
+                            }
+                            None => None,
+                        };
+                        Ok((bundle, exported))
+                    },
+                );
+                (key, url, res)
+            }));
+        }
+        let mut map = BTreeMap::new();
+        for h in handles {
+            if let Ok((key, url, res)) = h.join() {
+                match res {
+                    Ok((bundle, exported)) => {
+                        let (jpg_path, json_path) = match exported {
+                            Some((j, m)) => (Some(j), Some(m)),
+                            None => (None, None),
+                        };
+                        let data_url = bundle.jpeg_data_url();
+                        map.insert(
+                            key,
+                            json!({
+                                "url": bundle.url,
+                                "ok": true,
+                                "camera_id": bundle.camera_id,
+                                "jpeg_bytes": bundle.jpeg_bytes,
+                                "jpeg_sha256": bundle.jpeg_sha256,
+                                "jpeg_data_url": data_url,
+                                "rtt_ms": bundle.rtt_ms,
+                                "tags_detected": bundle.metrics.tags_detected,
+                                "fps": bundle.metrics.fps,
+                                "det_max_ms": bundle.metrics.det_max_us.map(|u| ((u as f64 / 1000.0) * 100.0).round() / 100.0),
+                                "fault": bundle.metrics.fault,
+                                "fault_detail": bundle.metrics.fault_detail,
+                                "jpg_path": jpg_path,
+                                "json_path": json_path,
+                            }),
+                        );
+                    }
+                    Err(err) => {
+                        map.insert(
+                            key,
+                            json!({
+                                "url": url,
+                                "ok": false,
+                                "error": err.to_string(),
+                            }),
+                        );
+                    }
+                }
+            }
+        }
+        map
+    })
+    .await
+    .map_err(|err| CallError(err.to_string()))?;
+
+    let total = results.len();
+    let succeeded = results
+        .values()
+        .filter(|v| v["ok"].as_bool() == Some(true))
+        .count();
+    let failed = total - succeeded;
+
+    Ok(json!({
+        "ok": failed == 0,
+        "format": DEVICE_SNAPSHOT_FORMAT,
+        "version": DEVICE_SNAPSHOT_VERSION,
+        "total": total,
+        "succeeded": succeeded,
+        "failed": failed,
+        "out_dir": req.out_dir,
         "results": results,
     }))
 }
