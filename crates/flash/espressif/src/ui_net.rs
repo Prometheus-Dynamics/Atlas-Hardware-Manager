@@ -4733,6 +4733,9 @@ pub const STAGE_PROFILER_GATE_FILE: &str = "stage-profiler.json";
 /// Filename written for Gaia `mcu-frame-pacer-gate` input inside `--out-dir`.
 pub const FRAME_PACER_GATE_FILE: &str = "frame-pacer.json";
 
+/// Filename written for Gaia `mcu-memory-headroom-gate` input inside `--out-dir`.
+pub const MEMORY_HEADROOM_GATE_FILE: &str = "memory-headroom.json";
+
 /// Physical or logical MCU link transport matching Gaia's `mcu_link_health_gate`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -5262,6 +5265,26 @@ pub struct UiGateFramePacerDoc {
     pub targets: Vec<UiGateFramePacerTarget>,
 }
 
+/// One target row in Gaia-ready `memory-headroom.json` (`mcu-memory-headroom-gate` v1, aligned
+/// with Daedalus `McuMemoryHeadroomMonitor`, strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateMemoryHeadroomTarget {
+    pub label: String,
+    pub health: crate::ui_memory_headroom::UiMemoryHealth,
+    pub samples: u64,
+    pub oom_events: u64,
+    pub lifetime_oom_events: u64,
+    pub sram: crate::ui_memory_headroom::UiMemoryHeapRegion,
+    pub psram: crate::ui_memory_headroom::UiMemoryHeapRegion,
+    pub stack: crate::ui_memory_headroom::UiMemoryStackSummary,
+}
+
+/// Deterministic Gaia-ready `memory-headroom.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateMemoryHeadroomDoc {
+    pub targets: Vec<UiGateMemoryHeadroomTarget>,
+}
+
 /// Configuration for [`export_ui_gates`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiGatesExportConfig {
@@ -5290,6 +5313,7 @@ pub struct UiGatesExportSummary {
     pub fleet_peers_path: String,
     pub stage_profiler_path: String,
     pub frame_pacer_path: String,
+    pub memory_headroom_path: String,
     pub exported_files: Vec<String>,
     pub transport: LinkTransportKind,
     pub total: usize,
@@ -5310,6 +5334,7 @@ pub struct UiGatesExportSummary {
     pub fleet_peers: UiGateFleetPeersDoc,
     pub stage_profiler: UiGateStageProfilerDoc,
     pub frame_pacer: UiGateFramePacerDoc,
+    pub memory_headroom: UiGateMemoryHeadroomDoc,
     pub boards: Vec<UiDoctorReport>,
 }
 
@@ -6925,6 +6950,7 @@ pub fn export_ui_gates(
         power_rails: crate::ui_power_rails::UiPowerRailsBoardSummary,
         stage_profiler: crate::ui_stage_profiler::UiStageProfilerBoardSummary,
         frame_pacer: crate::ui_frame_pacer::UiFramePacerBoardSummary,
+        memory_headroom: crate::ui_memory_headroom::UiMemoryHeadroomBoardSummary,
     }
 
     let audited: Result<Vec<AuditedGateBoard>, EspError> = std::thread::scope(|s| {
@@ -6963,6 +6989,11 @@ pub fn export_ui_gates(
                         &u,
                         doctor_opts.timeout_ms,
                     )?;
+                    let memory_headroom = crate::ui_memory_headroom::fetch_ui_memory_headroom(
+                        lbl.as_str(),
+                        &u,
+                        doctor_opts.timeout_ms,
+                    )?;
                     let mut rtts = measure_link_rtt_samples_us(&u, doctor_opts.timeout_ms, 5);
                     let hdr_us = quantize_nonneg_u64(report.smoke.browser_hdr_rtt_ms, 1000.0);
                     if hdr_us > 0 {
@@ -6978,6 +7009,7 @@ pub fn export_ui_gates(
                         power_rails,
                         stage_profiler,
                         frame_pacer,
+                        memory_headroom,
                     })
                 })
             })
@@ -7009,6 +7041,7 @@ pub fn export_ui_gates(
     let mut power_rails_targets = Vec::with_capacity(audited.len());
     let mut stage_profiler_targets = Vec::with_capacity(audited.len());
     let mut frame_pacer_targets = Vec::with_capacity(audited.len());
+    let mut memory_headroom_targets = Vec::with_capacity(audited.len());
     let mut boards = Vec::with_capacity(audited.len());
 
     for AuditedGateBoard {
@@ -7021,6 +7054,7 @@ pub fn export_ui_gates(
         power_rails,
         stage_profiler,
         frame_pacer,
+        memory_headroom,
     } in audited
     {
         let browser_hdr_rtt_us =
@@ -7158,7 +7192,7 @@ pub fn export_ui_gates(
             worst_frame: stage_profiler.worst_frame,
         });
         frame_pacer_targets.push(UiGateFramePacerTarget {
-            label,
+            label: label.clone(),
             nominal_period_us: frame_pacer.nominal_period_us,
             frames: frame_pacer.frames,
             on_time_frames: frame_pacer.on_time_frames,
@@ -7173,6 +7207,16 @@ pub fn export_ui_gates(
             frame_period_us: frame_pacer.frame_period_us,
             capture_wait_us: frame_pacer.capture_wait_us,
             display_vsync_us: frame_pacer.display_vsync_us,
+        });
+        memory_headroom_targets.push(UiGateMemoryHeadroomTarget {
+            label,
+            health: memory_headroom.health,
+            samples: memory_headroom.samples,
+            oom_events: memory_headroom.oom_events,
+            lifetime_oom_events: memory_headroom.lifetime_oom_events,
+            sram: memory_headroom.sram,
+            psram: memory_headroom.psram,
+            stack: memory_headroom.stack,
         });
         boards.push(report);
     }
@@ -7225,6 +7269,9 @@ pub fn export_ui_gates(
     let frame_pacer = UiGateFramePacerDoc {
         targets: frame_pacer_targets,
     };
+    let memory_headroom = UiGateMemoryHeadroomDoc {
+        targets: memory_headroom_targets,
+    };
 
     std::fs::create_dir_all(out_dir)
         .map_err(|err| EspError::Io(format!("creating {}: {err}", out_dir.display())))?;
@@ -7274,6 +7321,8 @@ pub fn export_ui_gates(
         .map_err(|err| EspError::Io(format!("serializing {STAGE_PROFILER_GATE_FILE}: {err}")))?;
     let frame_pacer_json = serde_json::to_string_pretty(&frame_pacer)
         .map_err(|err| EspError::Io(format!("serializing {FRAME_PACER_GATE_FILE}: {err}")))?;
+    let memory_headroom_json = serde_json::to_string_pretty(&memory_headroom)
+        .map_err(|err| EspError::Io(format!("serializing {MEMORY_HEADROOM_GATE_FILE}: {err}")))?;
 
     let link_path = write_safe(LINK_HEALTH_GATE_FILE, &format!("{link_json}\n"))?;
     let quad_path = write_safe(QUAD_STABILITY_GATE_FILE, &format!("{quad_json}\n"))?;
@@ -7294,6 +7343,10 @@ pub fn export_ui_gates(
         &format!("{stage_profiler_json}\n"),
     )?;
     let frame_pacer_path = write_safe(FRAME_PACER_GATE_FILE, &format!("{frame_pacer_json}\n"))?;
+    let memory_headroom_path = write_safe(
+        MEMORY_HEADROOM_GATE_FILE,
+        &format!("{memory_headroom_json}\n"),
+    )?;
 
     let total = boards.len();
     let passed = boards.iter().filter(|b| b.passed).count();
@@ -7318,6 +7371,7 @@ pub fn export_ui_gates(
         fleet_peers_path: fleet_peers_path.display().to_string(),
         stage_profiler_path: stage_profiler_path.display().to_string(),
         frame_pacer_path: frame_pacer_path.display().to_string(),
+        memory_headroom_path: memory_headroom_path.display().to_string(),
         exported_files: vec![
             LINK_HEALTH_GATE_FILE.into(),
             QUAD_STABILITY_GATE_FILE.into(),
@@ -7334,6 +7388,7 @@ pub fn export_ui_gates(
             FLEET_PEERS_GATE_FILE.into(),
             STAGE_PROFILER_GATE_FILE.into(),
             FRAME_PACER_GATE_FILE.into(),
+            MEMORY_HEADROOM_GATE_FILE.into(),
         ],
         transport: cfg.transport,
         total,
@@ -7354,6 +7409,7 @@ pub fn export_ui_gates(
         fleet_peers,
         stage_profiler,
         frame_pacer,
+        memory_headroom,
         boards,
     })
 }
@@ -9306,8 +9362,8 @@ mod tests {
         assert!(q0["opp_side_skew_pct"]["max"].is_number());
         assert!(q0["opp_side_skew_pct_x100"]["max_pct_x100"].is_u64());
 
-        // Verify all 15 Gaia gate files (strictly zero min).
-        assert_eq!(summary.exported_files.len(), 15);
+        // Verify all 16 Gaia gate files (strictly zero min).
+        assert_eq!(summary.exported_files.len(), 16);
         let budget_txt = std::fs::read_to_string(out_dir.join(FRAME_BUDGET_GATE_FILE)).unwrap();
         let optics_txt = std::fs::read_to_string(out_dir.join(OPTICS_GATE_FILE)).unwrap();
         let clock_txt = std::fs::read_to_string(out_dir.join(CLOCK_SYNC_GATE_FILE)).unwrap();
@@ -9322,6 +9378,8 @@ mod tests {
         let stage_profiler_txt =
             std::fs::read_to_string(out_dir.join(STAGE_PROFILER_GATE_FILE)).unwrap();
         let frame_pacer_txt = std::fs::read_to_string(out_dir.join(FRAME_PACER_GATE_FILE)).unwrap();
+        let memory_headroom_txt =
+            std::fs::read_to_string(out_dir.join(MEMORY_HEADROOM_GATE_FILE)).unwrap();
         assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
         assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
         assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -9335,6 +9393,7 @@ mod tests {
         assert!(!fleet_peers_txt.contains("\"min") && !fleet_peers_txt.contains("_min"));
         assert!(!stage_profiler_txt.contains("\"min") && !stage_profiler_txt.contains("_min"));
         assert!(!frame_pacer_txt.contains("\"min") && !frame_pacer_txt.contains("_min"));
+        assert!(!memory_headroom_txt.contains("\"min") && !memory_headroom_txt.contains("_min"));
 
         let budget_doc: Value = serde_json::from_str(&budget_txt).unwrap();
         let b0 = &budget_doc["targets"][0];
@@ -9610,6 +9669,32 @@ mod tests {
         assert!(
             p0["display_vsync_us"]["p50_us"].as_u64().unwrap()
                 <= p0["display_vsync_us"]["max_us"].as_u64().unwrap()
+        );
+
+        let memory_headroom_doc: Value = serde_json::from_str(&memory_headroom_txt).unwrap();
+        let mh0 = &memory_headroom_doc["targets"][0];
+        assert_eq!(mh0["label"], "mcu0");
+        assert_eq!(mh0["health"], "nominal");
+        assert!(mh0["samples"].as_u64().unwrap() >= 1);
+        assert_eq!(mh0["oom_events"], 0);
+        assert_eq!(mh0["lifetime_oom_events"], 0);
+        assert_eq!(mh0["sram"]["present"], true);
+        let sram_total = mh0["sram"]["total_bytes"].as_u64().unwrap();
+        let sram_used = mh0["sram"]["used_bytes"].as_u64().unwrap();
+        let sram_free = mh0["sram"]["free_bytes"].as_u64().unwrap();
+        assert!(sram_total > 0);
+        assert_eq!(sram_used + sram_free, sram_total);
+        assert!(mh0["sram"]["largest_free_bytes"].as_u64().unwrap() <= sram_free);
+        assert!(
+            mh0["sram"]["used_kb"]["p50"].as_u64().unwrap()
+                <= mh0["sram"]["used_kb"]["max"].as_u64().unwrap()
+        );
+        assert_eq!(mh0["psram"]["present"], false);
+        assert_eq!(mh0["psram"]["total_bytes"], 0);
+        assert!(!mh0["stack"]["cores"].as_array().unwrap().is_empty());
+        assert!(
+            mh0["stack"]["peak_bytes"]["p50"].as_u64().unwrap()
+                <= mh0["stack"]["peak_bytes"]["max"].as_u64().unwrap()
         );
     }
 }
