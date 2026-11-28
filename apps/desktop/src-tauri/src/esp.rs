@@ -4879,7 +4879,8 @@ async fn ui_doctor(core: &Core, arguments: Value) -> CallResult {
 
 #[derive(Deserialize)]
 struct UiExportGatesArgs {
-    out_dir: PathBuf,
+    #[serde(default)]
+    out_dir: Option<PathBuf>,
     #[serde(default)]
     target_keys: Vec<String>,
     #[serde(default)]
@@ -4906,7 +4907,22 @@ struct UiExportGatesArgs {
 
 async fn ui_export_gates(core: &Core, arguments: Value) -> CallResult {
     let req: UiExportGatesArgs = args("esp.ui_export_gates", arguments)?;
-    validate_safe_capture_out_dir(&req.out_dir)?;
+    let out_dir = match req.out_dir {
+        Some(dir) => {
+            validate_safe_capture_out_dir(&dir)?;
+            dir
+        }
+        None => core
+            .dirs()
+            .map(|d| {
+                d.state
+                    .join("esp-gaia-gates")
+                    .join(format!("gates-{}", now_ms()))
+            })
+            .ok_or_else(|| {
+                CallError("esp.ui_export_gates: out_dir is required when state dir is unset".into())
+            })?,
+    };
     let transport = match req.transport.as_deref() {
         Some(raw) => LinkTransportKind::parse(raw).map_err(|err| CallError(err.to_string()))?,
         None => LinkTransportKind::Ethernet,
@@ -4973,7 +4989,6 @@ async fn ui_export_gates(core: &Core, arguments: Value) -> CallResult {
     }
 
     let discover_flag = req.discover;
-    let out_dir = req.out_dir;
     let cfg = UiGatesExportConfig { transport, doctor };
     let summary = tokio::task::spawn_blocking(move || -> Result<_, CallError> {
         let mut targets = selected;
@@ -5007,12 +5022,17 @@ async fn ui_export_gates(core: &Core, arguments: Value) -> CallResult {
         "out_dir": summary.out_dir,
         "link_health_path": summary.link_health_path,
         "quad_stability_path": summary.quad_stability_path,
+        "frame_budget_path": summary.frame_budget_path,
+        "optics_path": summary.optics_path,
+        "exported_files": summary.exported_files,
         "transport": summary.transport,
         "total": summary.total,
         "passed": summary.passed,
         "failed": summary.failed,
         "link_health": summary.link_health,
         "quad_stability": summary.quad_stability,
+        "frame_budget": summary.frame_budget,
+        "optics": summary.optics,
         "boards": summary.boards,
     }))
 }

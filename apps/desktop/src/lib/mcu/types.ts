@@ -1142,6 +1142,22 @@ export type EspUiDoctorResult = {
   markdown: string;
 };
 
+export type EspUiExportGatesResult = {
+  ok: boolean;
+  format: string;
+  version: number;
+  out_dir: string;
+  link_health_path: string;
+  quad_stability_path: string;
+  frame_budget_path: string;
+  optics_path: string;
+  exported_files: string[];
+  transport: string;
+  total: number;
+  passed: number;
+  failed: number;
+};
+
 export function espDeviceIdForPort(port: EspPort): string {
   const stem = port.serial && port.serial.trim().length > 0 ? port.serial.trim().toLowerCase() : port.path.toLowerCase();
   return `espressif:${stem}`;

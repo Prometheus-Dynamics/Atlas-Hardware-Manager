@@ -4433,13 +4433,13 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
                             let body = if text.starts_with("GET /v1/cameras/cam0/calibration ") {
                                 real_calib
                             } else if text.starts_with("GET /v1/cameras ") {
-                                r#"[{"id":"cam0"}]"#
+                                r#"[{"id":"cam0","fps_configured":30,"exposure_us":3600,"analogue_gain":1.25,"ae_enable":true,"anti_flicker_hz":60}]"#
                             } else if text.starts_with("GET /v1/pipelines ") {
                                 r#"[{"id":"pipe0","enabled":true}]"#
                             } else if text.starts_with("GET /v1/outputs ") {
                                 stable_frame
                             } else if text.starts_with("GET /v1/metrics ") {
-                                r#"{"temperature_c":41.0,"runtime":"no_std","vision":{"fps":38.0,"det_avg_us":8900,"det_p50_us":8600,"det_p90_us":11500,"det_p99_us":13200,"det_max_us":14300}}"#
+                                r#"{"temperature_c":41.0,"runtime":"no_std","vision":{"fps":38.0,"frames_total":100,"det_avg_us":8900,"det_p50_us":8600,"det_p90_us":11500,"det_p99_us":13200,"det_max_us":14300,"total_avg_us":11800,"total_p50_us":11200,"total_p90_us":14500,"total_p99_us":16900,"total_max_us":18000},"camera_fault":{"state":"healthy","active_faults":0}}"#
                             } else {
                                 r#"{"service":"helios-api","status":"ok","runtime":"no_std"}"#
                             };
@@ -4505,4 +4505,18 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     let quad_doc: serde_json::Value = serde_json::from_str(&quad_txt).unwrap();
     assert_eq!(quad_doc["targets"][0]["frames_ok"], 3);
     assert_eq!(quad_doc["targets"][0]["pose_flip_count"], 0);
+
+    assert_eq!(res["exported_files"].as_array().unwrap().len(), 4);
+    let budget_txt = std::fs::read_to_string(out_dir.join("frame-budget.json")).unwrap();
+    let optics_txt = std::fs::read_to_string(out_dir.join("optics.json")).unwrap();
+    assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
+    assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
+    let budget_doc: serde_json::Value = serde_json::from_str(&budget_txt).unwrap();
+    assert_eq!(budget_doc["targets"][0]["target_period_us"], 33_333);
+    assert_eq!(budget_doc["targets"][0]["frames_total"], 100);
+    assert_eq!(budget_doc["targets"][0]["camera_fault_state"], "healthy");
+    let optics_doc: serde_json::Value = serde_json::from_str(&optics_txt).unwrap();
+    assert_eq!(optics_doc["targets"][0]["exposure_us"], 3600);
+    assert_eq!(optics_doc["targets"][0]["gain_q8"], 320);
+    assert_eq!(optics_doc["targets"][0]["anti_flicker_hz"], 60);
 }

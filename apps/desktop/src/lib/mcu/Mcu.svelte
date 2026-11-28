@@ -48,6 +48,7 @@
     type EspUiFleetCaptureSnapshotResult,
     type EspUiFleetControlResult,
     type EspUiDoctorResult,
+    type EspUiExportGatesResult,
     type EspUiFleetRecordResult,
     type EspUiFleetReportResult,
     type EspUiFleetSmokeResult,
@@ -144,6 +145,7 @@
   let uiRecordResult = $state<EspUiFleetRecordResult | null>(null);
   let uiDoctorOpen = $state(false);
   let uiDoctorResult = $state<EspUiDoctorResult | null>(null);
+  let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
   let releaseSealPath = $state("");
@@ -1157,6 +1159,30 @@
       feedback = {
         tone: res.ok ? "ok" : "warn",
         text: `Doctor ${res.ok ? "PASS" : "FAIL"}: ${res.passed}/${res.total} board(s) passed smoke + calib + stability`,
+      };
+    }
+  }
+
+  async function exportUiGaiaGates() {
+    const args: Record<string, unknown> = {
+      frames: 6,
+      interval_ms: 50,
+      timeout_ms: 2500,
+      transport: "ethernet",
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_export_gates",
+      args,
+      "Exported Gaia gate JSON bundle",
+    )) as EspUiExportGatesResult | undefined;
+    if (res) {
+      uiExportGatesResult = res;
+      feedback = {
+        tone: res.ok ? "ok" : "warn",
+        text: `Exported ${count(res.exported_files.length, "file")} (${res.passed}/${res.total} PASS) → ${res.out_dir}`,
       };
     }
   }
@@ -2495,6 +2521,24 @@
             >
               Run Doctor
             </button>
+            <button
+              class="btn sm"
+              disabled={busy}
+              onclick={exportUiGaiaGates}
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, and optics.json"
+              data-esp-ui-export-gates-btn
+            >
+              Export Gaia Gates
+            </button>
+            {#if uiExportGatesResult}
+              <span
+                class="chip {uiExportGatesResult.ok ? 'ok' : 'warn'} mono"
+                title={`${uiExportGatesResult.exported_files.join(", ")} in ${uiExportGatesResult.out_dir}`}
+                data-esp-ui-export-gates-pill
+              >
+                Gates {count(uiExportGatesResult.exported_files.length, "file")} → {uiExportGatesResult.out_dir}
+              </span>
+            {/if}
             {#if uiDoctorResult}
               <button
                 class="btn sm"
