@@ -41,6 +41,7 @@ pub mod ui_fleet_beacons;
 pub mod ui_frame_pacer;
 pub mod ui_health_rollup;
 pub mod ui_max_latency_sla;
+pub mod ui_media_receipt;
 pub mod ui_memory_headroom;
 pub mod ui_net;
 pub mod ui_power_rails;
@@ -240,6 +241,15 @@ pub use ui_max_latency_sla::{
     UiLatencySlaVerdict, UiMaxLatencySlaBoardSummary, UiMaxLatencySlaReport, UiMaxLatencySlaSource,
     fetch_fleet_ui_max_latency_sla, fetch_ui_max_latency_sla, render_ui_max_latency_sla_table,
 };
+pub use ui_media_receipt::{
+    DEFAULT_MEDIA_CRITICAL_PENALTY, DEFAULT_MEDIA_DEGRADED_PENALTY,
+    DEFAULT_UI_MEDIA_RECEIPT_TIMEOUT_MS, MEDIA_PIPELINE_STAGE_COUNT, MEDIA_STAGE_BIT_CAMERA,
+    MEDIA_STAGE_BIT_DISPLAY, MEDIA_STAGE_BIT_RELAY, MEDIA_STAGE_BIT_VISION, MEDIA_STAGE_FULL_MASK,
+    UI_MEDIA_RECEIPT_FORMAT, UI_MEDIA_RECEIPT_VERSION, UiMediaReceiptBoardSummary,
+    UiMediaReceiptReport, UiMediaReceiptSource, UiMediaReceiptVerdict, UiMediaStageEntry,
+    UiMediaStages, build_gaia_media_receipt_payload, fetch_fleet_ui_media_receipt,
+    fetch_ui_media_receipt, inspect_ui_media_receipt, render_ui_media_receipt_markdown,
+};
 pub use ui_memory_headroom::{
     DEFAULT_UI_MEMORY_HEADROOM_TIMEOUT_MS, UI_MEMORY_HEADROOM_FORMAT, UI_MEMORY_HEADROOM_VERSION,
     UiMemoryCoreStack, UiMemoryHeadroomBoardSummary, UiMemoryHeadroomReport,
@@ -269,22 +279,23 @@ pub use ui_net::{
     LinkTransportKind, LocalNetInterface, MAX_BENCH_INTERVAL_MS, MAX_BENCH_SAMPLES,
     MAX_CALIBRATION_DIM, MAX_DISCOVER_CANDIDATES, MAX_LATENCY_SLA_GATE_FILE, MAX_RECORD_FRAMES,
     MAX_RECORD_INTERVAL_MS, MAX_SMOKE_INDEX_BYTES, MAX_SNAPSHOT_JPEG_BYTES,
-    MEMORY_HEADROOM_GATE_FILE, MIN_CALIBRATION_DIM, NVRAM_HEALTH_GATE_FILE, NetInterfaceSource,
-    OPTICS_GATE_FILE, OTA_ROLLOUT_GATE_FILE, OppSideSkewStats, POWER_RAILS_GATE_FILE,
-    PipelinePatch, QUAD_STABILITY_GATE_FILE, RELAY_LINK_GATE_FILE, RecordCaptureConfig,
-    RecordedSequenceBundle, RecordedSequenceSummary, STAGE_PROFILER_GATE_FILE,
-    SystemNetInterfaceSource, THERMAL_POWER_GATE_FILE, UI_GATES_EXPORT_FORMAT,
-    UI_GATES_EXPORT_VERSION, UiDoctorCheck, UiDoctorOptions, UiDoctorReport, UiDoctorTelemetry,
-    UiGateAlertDoc, UiGateAlertEntry, UiGateAlertTarget, UiGateCalibSessionDoc,
-    UiGateCalibSessionTarget, UiGateCameraIntegrityDoc, UiGateCameraIntegrityTarget,
-    UiGateClockSyncDoc, UiGateClockSyncTarget, UiGateCoreBalanceDoc, UiGateCoreBalanceTarget,
-    UiGateDisplayHealthDoc, UiGateDisplayHealthTarget, UiGateDmaContentionDoc,
-    UiGateDmaContentionTarget, UiGateExposureDoc, UiGateExposureTarget, UiGateFleetBeaconsDoc,
-    UiGateFleetBeaconsTarget, UiGateFleetPeerEntry, UiGateFleetPeersDoc, UiGateFleetPeersTarget,
-    UiGateFleetRttUs, UiGateFrameBudgetDoc, UiGateFrameBudgetTarget, UiGateFramePacerDoc,
-    UiGateFramePacerTarget, UiGateHealthRollupDoc, UiGateHealthRollupTarget, UiGateJitterMpx,
-    UiGateJitterPx, UiGateLinkHealthDoc, UiGateLinkHealthTarget, UiGateMaxLatencySlaDoc,
-    UiGateMaxLatencySlaTarget, UiGateMemoryHeadroomDoc, UiGateMemoryHeadroomTarget,
+    MEDIA_RECEIPT_GATE_FILE, MEMORY_HEADROOM_GATE_FILE, MIN_CALIBRATION_DIM,
+    NVRAM_HEALTH_GATE_FILE, NetInterfaceSource, OPTICS_GATE_FILE, OTA_ROLLOUT_GATE_FILE,
+    OppSideSkewStats, POWER_RAILS_GATE_FILE, PipelinePatch, QUAD_STABILITY_GATE_FILE,
+    RELAY_LINK_GATE_FILE, RecordCaptureConfig, RecordedSequenceBundle, RecordedSequenceSummary,
+    STAGE_PROFILER_GATE_FILE, SystemNetInterfaceSource, THERMAL_POWER_GATE_FILE,
+    UI_GATES_EXPORT_FORMAT, UI_GATES_EXPORT_VERSION, UiDoctorCheck, UiDoctorOptions,
+    UiDoctorReport, UiDoctorTelemetry, UiGateAlertDoc, UiGateAlertEntry, UiGateAlertTarget,
+    UiGateCalibSessionDoc, UiGateCalibSessionTarget, UiGateCameraIntegrityDoc,
+    UiGateCameraIntegrityTarget, UiGateClockSyncDoc, UiGateClockSyncTarget, UiGateCoreBalanceDoc,
+    UiGateCoreBalanceTarget, UiGateDisplayHealthDoc, UiGateDisplayHealthTarget,
+    UiGateDmaContentionDoc, UiGateDmaContentionTarget, UiGateExposureDoc, UiGateExposureTarget,
+    UiGateFleetBeaconsDoc, UiGateFleetBeaconsTarget, UiGateFleetPeerEntry, UiGateFleetPeersDoc,
+    UiGateFleetPeersTarget, UiGateFleetRttUs, UiGateFrameBudgetDoc, UiGateFrameBudgetTarget,
+    UiGateFramePacerDoc, UiGateFramePacerTarget, UiGateHealthRollupDoc, UiGateHealthRollupTarget,
+    UiGateJitterMpx, UiGateJitterPx, UiGateLinkHealthDoc, UiGateLinkHealthTarget,
+    UiGateMaxLatencySlaDoc, UiGateMaxLatencySlaTarget, UiGateMediaReceiptDoc,
+    UiGateMediaReceiptTarget, UiGateMemoryHeadroomDoc, UiGateMemoryHeadroomTarget,
     UiGateNvramHealthDoc, UiGateNvramHealthTarget, UiGateOpticsAe, UiGateOpticsAwb,
     UiGateOpticsDoc, UiGateOpticsFocus, UiGateOpticsSharpness, UiGateOpticsTarget,
     UiGateOtaRolloutDoc, UiGateOtaRolloutTarget, UiGatePowerMw, UiGatePowerRailEntry,
