@@ -28,6 +28,7 @@ pub mod proof_report;
 pub mod runner;
 pub mod soak;
 pub mod tunnel;
+pub mod ui_net;
 pub mod watch;
 
 pub use bench::{
@@ -110,5 +111,11 @@ pub use tunnel::{
     encode_frame_into, is_allowed_local_device_ip, probe_tunnel, probe_tunnel_over_streams,
     start_tunnel, start_tunnel_over_streams, validate_direct_device_http_url,
     validate_unix_socket_path,
+};
+pub use ui_net::{
+    CandidateTarget, DEFAULT_HTTP_DISCOVER_TIMEOUT, DiscoveredUiEndpoint, LocalNetInterface,
+    MAX_DISCOVER_CANDIDATES, NetInterfaceSource, SystemNetInterfaceSource, UiNetDiscoverConfig,
+    UiNetDiscoverReport, candidates_from_interfaces, discover_ui_net_endpoints, expand_local_cidr,
+    parse_proc_net_route, probe_health_endpoint,
 };
 pub use watch::{DEFAULT_BAUD, WatchConfig, watch_port, watch_reader, watch_reader_with_timeout};
