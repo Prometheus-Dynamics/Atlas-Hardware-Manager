@@ -24,20 +24,21 @@ use async_trait::async_trait;
 use atlas_driver::DriverError;
 use atlas_espressif::{
     BenchTableFormat, BoardInfo, CaptureConfig, CaptureOpener, CaptureRecord, DEFAULT_BAUD,
-    DefaultCaptureOpener, DiagnosticsConfig, DiagnosticsReport, DiagnosticsSeverity, EspError,
-    EspflashRunner, FlashOptions, FlashOutcome, FleetCaptureSummary, FleetFlashReport,
-    FleetMatchStatus, FleetPlan, PROOF_LIST_FORMAT, PROOF_LIST_VERSION, PROOF_REPORT_HTML_FILE,
-    PortSelector, PortSource, ProofArchiveConfig, ProofBundleConfig, ProofBundleListReport,
-    ProofBundleSummary, ProofDiffConfig, ProofDiffFormat, RecoverOutcome, ResetAfter, ResetBefore,
-    SerialImageBinding, SerialPortInfo, SoakGateConfig, SoakGateReport, SoakTelemetrySummary,
-    SubprocessRunner, SysfsPortSource, UsbFilter, analyze_capture_diagnostics,
-    archive_proof_bundle, build_bench_table, build_proof_bundle, capture_serial,
-    check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
-    evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof, extract_proof_archive,
-    flash_bin, fleet_capture, init_bindings_template, list_proof_bundles, load_bindings_file,
+    DEFAULT_PING_INTERVAL, DefaultCaptureOpener, DiagnosticsConfig, DiagnosticsReport,
+    DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions, FlashOutcome, FleetCaptureSummary,
+    FleetFlashReport, FleetMatchStatus, FleetPlan, PROOF_LIST_FORMAT, PROOF_LIST_VERSION,
+    PROOF_REPORT_HTML_FILE, PortSelector, PortSource, ProofArchiveConfig, ProofBundleConfig,
+    ProofBundleListReport, ProofBundleSummary, ProofDiffConfig, ProofDiffFormat, RecoverOutcome,
+    ResetAfter, ResetBefore, SerialImageBinding, SerialPortInfo, SoakGateConfig, SoakGateReport,
+    SoakTelemetrySummary, SubprocessRunner, SysfsPortSource, TunnelConfig, TunnelHandle,
+    TunnelStatus, TunnelTransport, UsbFilter, analyze_capture_diagnostics, archive_proof_bundle,
+    build_bench_table, build_proof_bundle, capture_serial, check_fleet_health,
+    default_fail_patterns, diff_proof_bundles, discover_ports, evaluate_soak_gate,
+    execute_fleet_flash, export_gaia_hardware_proof, extract_proof_archive, flash_bin,
+    fleet_capture, init_bindings_template, list_proof_bundles, load_bindings_file,
     plan_fleet_flash, probe_board, recover_board, render_bench_table, render_proof_diff,
-    select_port, summarize_telemetry_lines, verify_manifest, verify_proof_archive,
-    verify_proof_bundle, write_proof_bundle_report,
+    select_port, start_tunnel, summarize_telemetry_lines, validate_unix_socket_path,
+    verify_manifest, verify_proof_archive, verify_proof_bundle, write_proof_bundle_report,
 };
 use atlas_jobs::{DeviceClaim, Event, JobKind, JobRecord, JobStatus};
 use atlas_types::DeviceKey;
@@ -322,6 +323,7 @@ pub struct EspProofBundleStatus {
 #[derive(Default)]
 struct State {
     next_op: u64,
+    next_tunnel: u64,
     pending: BTreeMap<String, OpSpec>,
     ops_by_device: BTreeMap<String, EspOpStatus>,
     last_fleet: Option<EspFleetStatus>,
@@ -332,6 +334,7 @@ struct State {
     capture_stop: Option<Arc<AtomicBool>>,
     ports_by_device: BTreeMap<String, String>,
     watches: BTreeMap<String, WatchSlot>,
+    tunnels: BTreeMap<String, TunnelHandle>,
     dirty_watches: BTreeSet<String>,
 }
 
@@ -410,6 +413,7 @@ impl EspManager {
                 (dev.clone(), view)
             })
             .collect();
+        let tunnels: Vec<TunnelStatus> = state.tunnels.values().map(TunnelHandle::status).collect();
         json!({
             "devices": devices,
             "fleet": state.last_fleet,
@@ -417,6 +421,7 @@ impl EspManager {
             "soak_gate": state.last_soak_gate,
             "proof_bundle": state.last_proof_bundle,
             "diagnostics": state.last_diagnostics,
+            "tunnels": tunnels,
         })
     }
 
@@ -481,22 +486,33 @@ impl EspManager {
         struct StopWatchesOnDrop(Arc<Shared>);
         impl Drop for StopWatchesOnDrop {
             fn drop(&mut self) {
-                let state = lock(&self.0.state);
+                let mut state = lock(&self.0.state);
                 for slot in state.watches.values() {
                     slot.stop.store(true, Ordering::Relaxed);
                 }
                 if let Some(stop) = &state.capture_stop {
                     stop.store(true, Ordering::Relaxed);
                 }
+                let drained: Vec<TunnelHandle> =
+                    std::mem::take(&mut state.tunnels).into_values().collect();
+                drop(state);
+                drop(drained);
             }
         }
         let _guard = StopWatchesOnDrop(Arc::clone(&self.shared));
         core.publish(TOPIC, self.overview());
         let mut events = core.events().subscribe();
+        let mut tunnel_tick = tokio::time::interval(Duration::from_secs(1));
+        tunnel_tick.tick().await;
         loop {
             tokio::select! {
                 () = self.shared.dirty.notified() => {
                     self.publish_dirty(&core);
+                }
+                _ = tunnel_tick.tick() => {
+                    if !lock(&self.shared.state).tunnels.is_empty() {
+                        core.publish(TOPIC, self.overview());
+                    }
                 }
                 event = events.recv() => match event {
                     Ok(Event::Job { job }) if job.kind == KIND => {
@@ -596,13 +612,48 @@ impl JobKind for EspOpKind {
         let is_fleet = matches!(spec, OpSpec::FleetFlash { .. });
         let is_capture = matches!(spec, OpSpec::FleetCapture { .. });
 
-        // Pause every active serial watch across all claimed devices so serial FDs are completely
-        // closed before espflash or fleet_capture opens any port under this DeviceClaim.
+        // Pause every active serial watch across all claimed devices and stop any serial UI
+        // tunnel bound to a claimed port so serial FDs are closed before espflash opens them.
         let mut paused_watches = Vec::new();
         for dev in &devices {
             if pause_watch_for_claim(&self.0, dev).await {
                 paused_watches.push(dev.clone());
             }
+        }
+        let stopped_tunnels: Vec<TunnelHandle> = {
+            let mut state = lock(&self.0.state);
+            let claimed_ports: BTreeSet<String> = devices
+                .iter()
+                .filter_map(|d| state.ports_by_device.get(d).cloned())
+                .collect();
+            let to_remove: Vec<String> = state
+                .tunnels
+                .iter()
+                .filter(|(id, h)| {
+                    if devices.iter().any(|d| d == *id) {
+                        return true;
+                    }
+                    matches!(
+                        h.status().transport,
+                        TunnelTransport::Serial { ref path, .. }
+                            if claimed_ports.contains(&path.display().to_string())
+                    )
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            to_remove
+                .into_iter()
+                .filter_map(|id| state.tunnels.remove(&id))
+                .collect()
+        };
+        if !stopped_tunnels.is_empty() {
+            let _ = tokio::task::spawn_blocking(move || {
+                for mut h in stopped_tunnels {
+                    h.stop();
+                }
+            })
+            .await;
+            self.0.dirty.notify_one();
         }
 
         let capture_stop = Arc::new(AtomicBool::new(false));
@@ -1115,6 +1166,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "esp.watch.start" => watch_start(core, arguments).await,
         "esp.watch.stop" => watch_stop(core, arguments).await,
         "esp.watch.tail" => watch_tail(core, arguments),
+        "esp.ui_tunnel_start" => ui_tunnel_start(core, arguments).await,
+        "esp.ui_tunnel_stop" => ui_tunnel_stop(core, arguments).await,
+        "esp.ui_tunnel_list" => ui_tunnel_list(core),
         _ => Err(CallError(format!("no call named `{name}` in this build"))),
     }
 }
@@ -2539,5 +2593,181 @@ async fn run_proof_extract(arguments: Value) -> CallResult {
     Ok(json!({
         "ok": extracted.pass,
         "extraction": extracted,
+    }))
+}
+
+#[derive(Deserialize)]
+struct UiTunnelStartArgs {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    device: Option<String>,
+    #[serde(default)]
+    serial: Option<String>,
+    #[serde(default)]
+    port: Option<String>,
+    #[serde(default)]
+    baud: Option<u32>,
+    #[serde(default)]
+    unix_socket: Option<String>,
+    #[serde(default)]
+    bind_port: Option<u16>,
+}
+
+async fn ui_tunnel_start(core: &Core, arguments: Value) -> CallResult {
+    let req: UiTunnelStartArgs = args("esp.ui_tunnel_start", arguments)?;
+    let shared = Arc::clone(&core.esp().shared);
+
+    let (id, label, transport, stop_watch_device, serial_path_key) = if let Some(raw_unix) =
+        req.unix_socket.as_deref().filter(|s| !s.trim().is_empty())
+    {
+        if req.device.is_some() || req.serial.is_some() || req.port.is_some() {
+            return Err(CallError(
+                "pass either `unix_socket` or `device`/`serial`/`port`, not both".into(),
+            ));
+        }
+        let path = validate_unix_socket_path(raw_unix).map_err(|err| CallError(err.to_string()))?;
+        let id = match req.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(custom) => custom.to_owned(),
+            None => {
+                let mut state = lock(&shared.state);
+                state.next_tunnel = state.next_tunnel.saturating_add(1);
+                format!("unix-{}", state.next_tunnel)
+            }
+        };
+        let label = path.display().to_string();
+        (id, label, TunnelTransport::UnixSocket { path }, None, None)
+    } else {
+        let shared_resolve = Arc::clone(&shared);
+        let dev_arg = req.device.clone();
+        let ser_arg = req.serial.clone();
+        let port_arg = req.port.clone();
+        let (key, port) = tokio::task::spawn_blocking(move || {
+            resolve_approved_port(
+                &shared_resolve.backend,
+                dev_arg.as_deref(),
+                ser_arg.as_deref(),
+                port_arg.as_deref(),
+            )
+        })
+        .await
+        .map_err(|err| CallError(err.to_string()))??;
+
+        let device_id = key.to_string();
+        let baud = req.baud.unwrap_or(DEFAULT_BAUD);
+        let id = req
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| device_id.clone(), str::to_owned);
+        let label = format!("{} @ {} baud", port.path.display(), baud);
+        let path_key = port.path.display().to_string();
+        (
+            id,
+            label,
+            TunnelTransport::from_serial_port(&port, baud),
+            Some(device_id),
+            Some(path_key),
+        )
+    };
+
+    // If opening a real USB-serial port, pause/stop any active serial watch on that device first
+    // so the tunnel has clean, exclusive access to the tty without resetting the MCU.
+    if let Some(dev) = stop_watch_device.as_deref() {
+        let _ = pause_watch_for_claim(&shared, dev).await;
+    }
+
+    // Stop any previous tunnel with the same ID or same serial port path cleanly before binding.
+    let replaced: Vec<TunnelHandle> = {
+        let mut state = lock(&shared.state);
+        let mut keys = Vec::new();
+        if state.tunnels.contains_key(&id) {
+            keys.push(id.clone());
+        }
+        if let Some(ref pkey) = serial_path_key {
+            for (tid, h) in &state.tunnels {
+                if tid != &id
+                    && matches!(
+                        h.status().transport,
+                        TunnelTransport::Serial { ref path, .. }
+                            if path.display().to_string() == *pkey
+                    )
+                {
+                    keys.push(tid.clone());
+                }
+            }
+        }
+        keys.into_iter()
+            .filter_map(|k| state.tunnels.remove(&k))
+            .collect()
+    };
+    if !replaced.is_empty() {
+        let _ = tokio::task::spawn_blocking(move || {
+            for mut h in replaced {
+                h.stop();
+            }
+        })
+        .await;
+    }
+
+    let bind_port = req.bind_port.unwrap_or(0);
+    let mut config = TunnelConfig::loopback(id.clone(), label, bind_port, transport);
+    config.ping_interval = DEFAULT_PING_INTERVAL;
+
+    let handle = tokio::task::spawn_blocking(move || start_tunnel(config))
+        .await
+        .map_err(|err| CallError(err.to_string()))?
+        .map_err(|err| CallError(err.to_string()))?;
+
+    let status = handle.status();
+    lock(&shared.state).tunnels.insert(id, handle);
+    shared.dirty.notify_one();
+
+    Ok(json!({
+        "ok": true,
+        "tunnel": status,
+    }))
+}
+
+#[derive(Deserialize)]
+struct UiTunnelStopArgs {
+    id: String,
+}
+
+async fn ui_tunnel_stop(core: &Core, arguments: Value) -> CallResult {
+    let req: UiTunnelStopArgs = args("esp.ui_tunnel_stop", arguments)?;
+    let shared = Arc::clone(&core.esp().shared);
+    let removed = lock(&shared.state).tunnels.remove(&req.id);
+    let (stopped, final_status) = if let Some(mut handle) = removed {
+        let status = tokio::task::spawn_blocking(move || {
+            let st = handle.status();
+            handle.stop();
+            st
+        })
+        .await
+        .map_err(|err| CallError(err.to_string()))?;
+        (true, Some(status))
+    } else {
+        (false, None)
+    };
+    shared.dirty.notify_one();
+    Ok(json!({
+        "ok": true,
+        "id": req.id,
+        "stopped": stopped,
+        "tunnel": final_status,
+    }))
+}
+
+fn ui_tunnel_list(core: &Core) -> CallResult {
+    let tunnels: Vec<TunnelStatus> = lock(&core.esp().shared.state)
+        .tunnels
+        .values()
+        .map(TunnelHandle::status)
+        .collect();
+    Ok(json!({
+        "ok": true,
+        "tunnels": tunnels,
     }))
 }

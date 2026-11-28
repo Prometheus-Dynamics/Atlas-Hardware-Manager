@@ -1853,3 +1853,225 @@ async fn sim_mcu_full_rpc_flow_ports_health_probe_watch_fleet_capture_and_soak_g
         .unwrap();
     assert_eq!(active_watchers.load(Ordering::SeqCst), 0);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn esp_ui_tunnel_rpcs_serve_http_and_enforce_safety() {
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, TcpStream};
+    use std::os::unix::net::UnixListener;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    use atlas_espressif::{
+        DefaultCaptureOpener, FLAG_FIN, FrameDecoder, KIND_CLOSE, KIND_DATA, KIND_OPEN, KIND_PING,
+        KIND_PONG, UsbFilter, encode_frame,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let sock_path = dir.path().join("mcu-ui-rpc.sock");
+    let listener = UnixListener::bind(&sock_path).unwrap();
+
+    // Backend has a disallowed 1a86:55d2 device to verify strict UsbFilter refusal.
+    let parts = Parts {
+        esp: Some(EspBackend {
+            ports: Arc::new(FakePorts(vec![SerialPortInfo {
+                path: PathBuf::from("/dev/ttyACM0"),
+                vid: 0x1a86,
+                pid: 0x55d2,
+                serial: Some("5B7C000001".into()),
+                product: Some("USB Dual_Serial".into()),
+                usb_port: Some("1-3.2".into()),
+            }])),
+            runner: Arc::new(FakeRunner(Ok("espflash 4.7.0".into()))),
+            opener: Arc::new(DefaultCaptureOpener),
+            filter: UsbFilter::espressif_only(),
+        }),
+        ..Parts::default()
+    };
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        parts,
+    )
+    .await;
+
+    // 1. Refuse disallowed 1a86:55d2 serial port and `..` traversal unix socket path fail-closed.
+    assert!(
+        call(
+            &core,
+            "esp.ui_tunnel_start",
+            json!({ "port": "/dev/ttyACM0" })
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        call(
+            &core,
+            "esp.ui_tunnel_start",
+            json!({ "unix_socket": "../escape.sock" }),
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        call(
+            &core,
+            "esp.ui_tunnel_start",
+            json!({ "unix_socket": sock_path, "port": "/dev/ttyACM0" }),
+        )
+        .await
+        .is_err()
+    );
+
+    // 2. Spawn simulated HMCU v1 device on the Unix socket.
+    let dev_stop = Arc::new(AtomicBool::new(false));
+    let dev_stop_clone = Arc::clone(&dev_stop);
+    let dev_thread = std::thread::spawn(move || {
+        let (mut conn, _) = listener.accept().unwrap();
+        let _ = conn.set_read_timeout(Some(Duration::from_millis(50)));
+        let mut dec = FrameDecoder::new();
+        let mut buf = [0u8; 2048];
+        let mut reqs: std::collections::HashMap<u16, Vec<u8>> = std::collections::HashMap::new();
+        while !dev_stop_clone.load(Ordering::Relaxed) {
+            match conn.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    for &b in &buf[..n] {
+                        let Some(frame) = dec.push_byte(b) else {
+                            continue;
+                        };
+                        match frame.kind {
+                            KIND_PING => {
+                                let pong = encode_frame(KIND_PONG, 0, 0, &frame.payload).unwrap();
+                                let _ = conn.write_all(&pong);
+                            }
+                            KIND_OPEN => {
+                                reqs.insert(frame.stream_id, Vec::new());
+                            }
+                            KIND_DATA => {
+                                let entry = reqs.entry(frame.stream_id).or_default();
+                                entry.extend_from_slice(&frame.payload);
+                                if entry.windows(4).any(|w| w == b"\r\n\r\n") {
+                                    let body = "<html><body>Atlas Embedded UI OK</body></html>";
+                                    let resp = format!(
+                                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                        body.len(),
+                                        body
+                                    );
+                                    let data = encode_frame(
+                                        KIND_DATA,
+                                        FLAG_FIN,
+                                        frame.stream_id,
+                                        resp.as_bytes(),
+                                    )
+                                    .unwrap();
+                                    let close =
+                                        encode_frame(KIND_CLOSE, 0, frame.stream_id, &[]).unwrap();
+                                    let _ = conn.write_all(&data);
+                                    let _ = conn.write_all(&close);
+                                    reqs.remove(&frame.stream_id);
+                                }
+                            }
+                            KIND_CLOSE => {
+                                reqs.remove(&frame.stream_id);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::WouldBlock
+                        || err.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    continue;
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    // 3. Start UI tunnel via RPC -> published inside topic `esp` (`tunnels`).
+    let started = call(
+        &core,
+        "esp.ui_tunnel_start",
+        json!({
+            "id": "sim-ui",
+            "unix_socket": format!("unix://{}", sock_path.display()),
+            "bind_port": 0,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(started["ok"], true);
+    assert_eq!(started["tunnel"]["id"], "sim-ui");
+    assert_eq!(started["tunnel"]["running"], true);
+    let listen_addr = started["tunnel"]["listen_addr"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(listen_addr.starts_with("127.0.0.1:"));
+
+    let topic_live = wait_for_topic(&core, esp::TOPIC, |v| {
+        v["tunnels"].as_array().is_some_and(|arr| {
+            arr.iter()
+                .any(|t| t["id"] == "sim-ui" && t["running"] == true)
+        })
+    })
+    .await;
+    assert_eq!(topic_live["tunnels"].as_array().unwrap().len(), 1);
+
+    // 4. Perform real HTTP GET over the tunnel's loopback URL.
+    let addr_req = listen_addr.clone();
+    let resp_text = tokio::task::spawn_blocking(move || {
+        let mut tcp = TcpStream::connect(&addr_req).unwrap();
+        tcp.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        tcp.write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        tcp.shutdown(Shutdown::Write).unwrap();
+        let mut resp = Vec::new();
+        tcp.read_to_end(&mut resp).unwrap();
+        String::from_utf8(resp).unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(resp_text.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert!(resp_text.contains("Atlas Embedded UI OK"));
+
+    // 5. Verify `esp.ui_tunnel_list` reports live frames_ok, total_streams, and RTT from PING/PONG.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let list_doc = loop {
+        let doc = call(&core, "esp.ui_tunnel_list", json!({})).await.unwrap();
+        let t = &doc["tunnels"][0];
+        if t["pongs_received"].as_u64().unwrap_or(0) >= 1 && t["rtt_ms"].is_number() {
+            break doc;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for tunnel RTT: {doc}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    assert_eq!(list_doc["ok"], true);
+    assert!(list_doc["tunnels"][0]["frames_ok"].as_u64().unwrap() >= 2);
+    assert!(list_doc["tunnels"][0]["total_streams"].as_u64().unwrap() >= 1);
+    assert!(list_doc["tunnels"][0]["bytes_rx"].as_u64().unwrap() > 0);
+
+    // 6. Stop tunnel via RPC -> removed from `esp.ui_tunnel_list` and topic `esp`.
+    let stopped = call(&core, "esp.ui_tunnel_stop", json!({ "id": "sim-ui" }))
+        .await
+        .unwrap();
+    assert_eq!(stopped["ok"], true);
+    assert_eq!(stopped["stopped"], true);
+
+    let list_after = call(&core, "esp.ui_tunnel_list", json!({})).await.unwrap();
+    assert_eq!(list_after["tunnels"].as_array().unwrap().len(), 0);
+
+    let _topic_cleared = wait_for_topic(&core, esp::TOPIC, |v| {
+        v["tunnels"].as_array().is_some_and(Vec::is_empty)
+    })
+    .await;
+
+    dev_stop.store(true, Ordering::Relaxed);
+    let _ = dev_thread.join();
+}
