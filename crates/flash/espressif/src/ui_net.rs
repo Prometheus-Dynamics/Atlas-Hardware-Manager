@@ -545,6 +545,41 @@ pub struct DeviceWatchTick {
     pub error: Option<String>,
 }
 
+/// Fixed byte length of a `DMCA` v1 binary camera calibration blob (`124 B` payload + `4 B` CRC-32C).
+pub const DMCA_CALIB_BLOB_LEN: usize = 128;
+
+/// 4-byte magic prefix for `DMCA` v1 camera calibration blobs.
+pub const DMCA_CALIB_BLOB_MAGIC: [u8; 4] = *b"DMCA";
+
+/// Supported schema version for `DMCA` camera calibration blobs.
+pub const DMCA_CALIB_BLOB_VERSION: u16 = 1;
+
+/// Live camera intrinsics readback from one local on-device HTTP endpoint (`/v1/cameras/{id}/calibration`
+/// or `/v1/cameras`), strictly omitting `min`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DeviceCalibrationRead {
+    pub url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub camera_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fx: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fy: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cx: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cy: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hfov_deg: Option<f64>,
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// Result of applying camera and/or pipeline control patches to one local on-device endpoint.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeviceControlResult {
@@ -3157,6 +3192,307 @@ pub fn format_watch_tick_line(tick: &DeviceWatchTick) -> String {
     line
 }
 
+/// Parses, Castagnoli CRC-32C verifies, and fail-closed validates a `128 B` little-endian
+/// `DMCA` v1 binary camera calibration blob (matching `daedalus` / `gaia` byte-for-byte).
+pub fn parse_dmca_calibration_blob(bytes: &[u8]) -> Result<CameraCalibrationPayload, String> {
+    const PAYLOAD_LEN: usize = DMCA_CALIB_BLOB_LEN - 4;
+    if bytes.len() != DMCA_CALIB_BLOB_LEN {
+        return Err(format!(
+            "invalid DMCA calibration blob length {} (expected {DMCA_CALIB_BLOB_LEN} bytes)",
+            bytes.len()
+        ));
+    }
+    if bytes.iter().all(|&b| b == 0xFF) || bytes.iter().all(|&b| b == 0x00) {
+        return Err("DMCA calibration blob is erased (all 0xFF or 0x00)".into());
+    }
+    let expected_crc = crate::manifest::crc32c(&bytes[..PAYLOAD_LEN]);
+    let actual_crc = u32::from_le_bytes([bytes[124], bytes[125], bytes[126], bytes[127]]);
+    if expected_crc != actual_crc {
+        return Err(format!(
+            "DMCA calibration blob CRC-32C mismatch: expected 0x{expected_crc:08x}, got 0x{actual_crc:08x}"
+        ));
+    }
+    if bytes[0..4] != DMCA_CALIB_BLOB_MAGIC {
+        return Err(format!(
+            "invalid DMCA calibration magic {:?} (expected {:?})",
+            &bytes[0..4],
+            DMCA_CALIB_BLOB_MAGIC
+        ));
+    }
+    let version = u16::from_le_bytes([bytes[4], bytes[5]]);
+    if version != DMCA_CALIB_BLOB_VERSION {
+        return Err(format!(
+            "unsupported DMCA calibration version {version} (expected {DMCA_CALIB_BLOB_VERSION})"
+        ));
+    }
+    let source = bytes[6];
+    if source > 3 {
+        return Err(format!(
+            "invalid DMCA calibration source code {source} (expected 0..=3)"
+        ));
+    }
+
+    let width = u16::from_le_bytes([bytes[12], bytes[13]]);
+    let height = u16::from_le_bytes([bytes[14], bytes[15]]);
+    let fx = f64::from(f32::from_le_bytes([
+        bytes[16], bytes[17], bytes[18], bytes[19],
+    ]));
+    let fy = f64::from(f32::from_le_bytes([
+        bytes[20], bytes[21], bytes[22], bytes[23],
+    ]));
+    let cx = f64::from(f32::from_le_bytes([
+        bytes[24], bytes[25], bytes[26], bytes[27],
+    ]));
+    let cy = f64::from(f32::from_le_bytes([
+        bytes[28], bytes[29], bytes[30], bytes[31],
+    ]));
+
+    let payload = CameraCalibrationPayload {
+        width,
+        height,
+        fx,
+        fy,
+        cx,
+        cy,
+    };
+    payload.validate().map_err(|err| err.to_string())?;
+    if cx > f64::from(width) || cy > f64::from(height) {
+        return Err(format!(
+            "DMCA principal point ({cx:.1}, {cy:.1}) out of bounds for {width}x{height}"
+        ));
+    }
+    Ok(payload)
+}
+
+/// Encodes a validated [`CameraCalibrationPayload`] into a deterministic `128 B` little-endian
+/// `DMCA` v1 binary calibration blob with trailing Castagnoli CRC-32C.
+pub fn encode_dmca_calibration_blob(
+    payload: &CameraCalibrationPayload,
+) -> Result<[u8; DMCA_CALIB_BLOB_LEN], EspError> {
+    payload.validate()?;
+    let mut out = [0u8; DMCA_CALIB_BLOB_LEN];
+    out[0..4].copy_from_slice(&DMCA_CALIB_BLOB_MAGIC);
+    out[4..6].copy_from_slice(&DMCA_CALIB_BLOB_VERSION.to_le_bytes());
+    out[6] = 1; // ManualPut
+    out[7] = 0; // flags
+    out[8..12].copy_from_slice(&1u32.to_le_bytes()); // seq
+    out[12..14].copy_from_slice(&payload.width.to_le_bytes());
+    out[14..16].copy_from_slice(&payload.height.to_le_bytes());
+    out[16..20].copy_from_slice(&(payload.fx as f32).to_le_bytes());
+    out[20..24].copy_from_slice(&(payload.fy as f32).to_le_bytes());
+    out[24..28].copy_from_slice(&(payload.cx as f32).to_le_bytes());
+    out[28..32].copy_from_slice(&(payload.cy as f32).to_le_bytes());
+    // Identity Q15 quaternion (0, 0, 0, 32767) at offsets 68..76.
+    out[74..76].copy_from_slice(&i16::MAX.to_le_bytes());
+    let crc = crate::manifest::crc32c(&out[..124]);
+    out[124..128].copy_from_slice(&crc.to_le_bytes());
+    Ok(out)
+}
+
+struct ParsedCalibrationFields {
+    width: Option<u16>,
+    height: Option<u16>,
+    fx: Option<f64>,
+    fy: Option<f64>,
+    cx: Option<f64>,
+    cy: Option<f64>,
+}
+
+fn extract_calibration_fields(val: &Value) -> Option<ParsedCalibrationFields> {
+    let candidate = val
+        .get("calibrations")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .or_else(|| val.get("calibration"))
+        .unwrap_or(val);
+    let obj = candidate.as_object()?;
+    let width = obj
+        .get("width")
+        .and_then(Value::as_u64)
+        .and_then(|v| u16::try_from(v).ok());
+    let height = obj
+        .get("height")
+        .and_then(Value::as_u64)
+        .and_then(|v| u16::try_from(v).ok());
+    let fx = obj
+        .get("fx")
+        .or_else(|| obj.get("auto_fx"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0);
+    let fy = obj
+        .get("fy")
+        .or_else(|| obj.get("auto_fy"))
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0);
+    let cx = obj
+        .get("cx")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0);
+    let cy = obj
+        .get("cy")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && *v > 0.0);
+    if fx.is_none() && fy.is_none() && width.is_none() && height.is_none() {
+        return None;
+    }
+    Some(ParsedCalibrationFields {
+        width,
+        height,
+        fx,
+        fy,
+        cx,
+        cy,
+    })
+}
+
+fn compute_hfov_deg(width: Option<u16>, fx: Option<f64>) -> Option<f64> {
+    let (w, f) = (width?, fx?);
+    if w == 0 || !f.is_finite() || f <= 0.0 {
+        return None;
+    }
+    let rad = 2.0 * (f64::from(w) / (2.0 * f)).atan();
+    let deg = rad.to_degrees();
+    deg.is_finite().then(|| (deg * 100.0).round() / 100.0)
+}
+
+/// Fetches live pinhole camera intrinsics from `/v1/cameras/{id}/calibration` (falling back to
+/// inline `/v1/cameras` metadata) on a strictly validated local on-device HTTP endpoint, computing
+/// horizontal field-of-view (`hfov_deg`). Strictly omits `min`.
+pub fn fetch_device_calibration(
+    base_url: &str,
+    camera_id: Option<&str>,
+    timeout_ms: u64,
+) -> Result<DeviceCalibrationRead, EspError> {
+    let valid = validate_direct_device_http_url(base_url)?;
+    if !(50..=30_000).contains(&timeout_ms) {
+        return Err(EspError::InvalidArg(format!(
+            "invalid calibration read timeout_ms {timeout_ms} (expected 50..=30000)"
+        )));
+    }
+    let ip: IpAddr = valid
+        .host
+        .parse()
+        .map_err(|_| EspError::InvalidArg(format!("invalid host IP {:?}", valid.host)))?;
+    let explicit_cam_id = match camera_id {
+        Some(id) => Some(validate_path_segment("camera_id", id)?),
+        None => None,
+    };
+    let timeout = Duration::from_millis(timeout_ms);
+
+    let mut fallback_inline: Option<Value> = None;
+    let cid = match explicit_cam_id {
+        Some(id) => id,
+        None => {
+            let mut resolved = "cam0".to_owned();
+            if let Ok((code, val, _)) =
+                http_get_json(ip, &valid.host, valid.port, "/v1/cameras", timeout)
+                && (200..=299).contains(&code)
+                && let Some(first) = val.as_array().and_then(|arr| arr.first())
+            {
+                if let Some(id) = first
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    && validate_path_segment("camera_id", id).is_ok()
+                {
+                    resolved = id.to_owned();
+                }
+                fallback_inline = Some(first.clone());
+            }
+            resolved
+        }
+    };
+
+    let cal_path = format!("/v1/cameras/{cid}/calibration");
+    let cal_resp = http_get_json(ip, &valid.host, valid.port, &cal_path, timeout);
+
+    let extracted = match &cal_resp {
+        Ok((code, val, _)) if (200..=299).contains(code) => extract_calibration_fields(val)
+            .or_else(|| {
+                fallback_inline
+                    .as_ref()
+                    .and_then(extract_calibration_fields)
+            }),
+        _ => fallback_inline
+            .as_ref()
+            .and_then(extract_calibration_fields),
+    };
+
+    if let Some(fields) = extracted {
+        let hfov_deg = compute_hfov_deg(fields.width, fields.fx);
+        return Ok(DeviceCalibrationRead {
+            url: valid.normalized_url,
+            camera_id: Some(cid),
+            width: fields.width,
+            height: fields.height,
+            fx: fields.fx,
+            fy: fields.fy,
+            cx: fields.cx,
+            cy: fields.cy,
+            hfov_deg,
+            ok: true,
+            error: None,
+        });
+    }
+
+    let err_msg = match cal_resp {
+        Ok((code, _, _)) if !(200..=299).contains(&code) => {
+            format!("{cal_path} returned HTTP {code}")
+        }
+        Ok(_) => format!("{cal_path} returned no camera intrinsics"),
+        Err(err) => err.to_string(),
+    };
+    Ok(DeviceCalibrationRead {
+        url: valid.normalized_url,
+        camera_id: Some(cid),
+        width: None,
+        height: None,
+        fx: None,
+        fy: None,
+        cx: None,
+        cy: None,
+        hfov_deg: None,
+        ok: false,
+        error: Some(err_msg),
+    })
+}
+
+/// Renders a clean Markdown table of live fleet camera intrinsics and computed H-FoV (omitting `min`).
+#[must_use]
+pub fn render_fleet_calibration_table(rows: &[(String, &DeviceCalibrationRead)]) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "| Board | Status | Camera | Res | fx | fy | cx | cy | H-FoV |"
+    );
+    let _ = writeln!(out, "|---|---|---|---|---:|---:|---:|---:|---:|");
+    let fmt_f = |v: Option<f64>| v.map_or_else(|| "-".into(), |x| format!("{x:.1}"));
+    for (label, r) in rows {
+        let status = if r.ok { "OK" } else { "FAIL" };
+        let cam = r.camera_id.as_deref().unwrap_or("-");
+        let res = match (r.width, r.height) {
+            (Some(w), Some(h)) => format!("{w}x{h}"),
+            _ => "-".into(),
+        };
+        let hfov = r
+            .hfov_deg
+            .map_or_else(|| "-".into(), |d| format!("{d:.1}°"));
+        let safe_label = label.replace('|', "/");
+        let _ = writeln!(
+            out,
+            "| `{safe_label}` | {status} | {cam} | {res} | {} | {} | {} | {} | {hfov} |",
+            fmt_f(r.fx),
+            fmt_f(r.fy),
+            fmt_f(r.cx),
+            fmt_f(r.cy),
+        );
+    }
+    out
+}
+
 fn json_f64(val: &Value, key: &str) -> Option<f64> {
     let f = val.get(key)?.as_f64()?;
     if f.is_finite() { Some(f) } else { None }
@@ -4552,5 +4888,93 @@ mod tests {
 
         let json_raw = serde_json::to_string(&t1).unwrap();
         assert!(!json_raw.contains("\"min") && !json_raw.contains("det_min_us"));
+    }
+
+    #[test]
+    fn dmca_v1_blob_parse_verifies_crc32c_and_fetch_device_calibration_computes_hfov() {
+        let orig = CameraCalibrationPayload {
+            width: 640,
+            height: 480,
+            fx: 554.25,
+            fy: 554.0,
+            cx: 320.0,
+            cy: 240.0,
+        };
+        let blob = encode_dmca_calibration_blob(&orig).unwrap();
+        assert_eq!(blob.len(), DMCA_CALIB_BLOB_LEN);
+        assert_eq!(&blob[0..4], b"DMCA");
+
+        let parsed = parse_dmca_calibration_blob(&blob).unwrap();
+        assert_eq!(parsed.width, 640);
+        assert_eq!(parsed.height, 480);
+        assert!((parsed.fx - 554.25).abs() < 1e-3);
+        assert!((parsed.fy - 554.0).abs() < 1e-3);
+        assert!((parsed.cx - 320.0).abs() < 1e-3);
+        assert!((parsed.cy - 240.0).abs() < 1e-3);
+
+        // Fail-closed on corrupt CRC, bad magic, wrong version, wrong length, erased slot.
+        let mut bad_crc = blob;
+        bad_crc[127] ^= 0x01;
+        assert!(parse_dmca_calibration_blob(&bad_crc).is_err());
+
+        let mut bad_magic = blob;
+        bad_magic[0] = b'X';
+        let bad_magic_crc = crate::manifest::crc32c(&bad_magic[..124]).to_le_bytes();
+        bad_magic[124..128].copy_from_slice(&bad_magic_crc);
+        assert!(parse_dmca_calibration_blob(&bad_magic).is_err());
+
+        let mut bad_ver = blob;
+        bad_ver[4..6].copy_from_slice(&2u16.to_le_bytes());
+        let bad_ver_crc = crate::manifest::crc32c(&bad_ver[..124]).to_le_bytes();
+        bad_ver[124..128].copy_from_slice(&bad_ver_crc);
+        assert!(parse_dmca_calibration_blob(&bad_ver).is_err());
+
+        assert!(parse_dmca_calibration_blob(&blob[..127]).is_err());
+        assert!(parse_dmca_calibration_blob(&[0xFFu8; 128]).is_err());
+
+        // Fail-closed on public IP before socket open.
+        assert!(fetch_device_calibration("http://8.8.8.8/", None, 500).is_err());
+
+        // Live loopback readback of /v1/cameras + /v1/cameras/csi0/calibration.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 1024];
+                let n = conn.read(&mut buf).unwrap_or(0);
+                let text = String::from_utf8_lossy(&buf[..n]);
+                let body = if text.starts_with("GET /v1/cameras ") {
+                    r#"[{"id":"csi0"}]"#
+                } else {
+                    r#"{"calibrations":[{"width":640,"height":480,"model":"pinhole","fx":554.3,"fy":554.3,"cx":320.0,"cy":240.0}]}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = conn.write_all(resp.as_bytes());
+            }
+        });
+
+        let read = fetch_device_calibration(&format!("http://{addr}/"), None, 1000).unwrap();
+        srv.join().unwrap();
+
+        assert!(read.ok, "{read:?}");
+        assert_eq!(read.camera_id.as_deref(), Some("csi0"));
+        assert_eq!(read.width, Some(640));
+        assert_eq!(read.height, Some(480));
+        assert_eq!(read.fx, Some(554.3));
+        // 2 * atan(320 / 554.3) ~= 60.0 deg!
+        let hfov = read.hfov_deg.unwrap();
+        assert!((hfov - 60.0).abs() < 0.2, "unexpected hfov={hfov}");
+
+        let raw_json = serde_json::to_string(&read).unwrap();
+        assert!(!raw_json.contains("\"min") && !raw_json.contains("det_min_us"));
+        let table = render_fleet_calibration_table(&[("Board A".into(), &read)]);
+        assert!(table.contains("640x480"));
+        assert!(table.contains("60.0°"));
+        assert!(!table.contains("| MIN |"));
     }
 }
