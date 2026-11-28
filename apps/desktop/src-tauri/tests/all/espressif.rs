@@ -3437,3 +3437,135 @@ async fn esp_ui_fleet_capture_snapshot_returns_data_urls_and_exports_bundles() {
     assert_eq!(one_res["total"], 1);
     assert!(one_res["results"]["direct:b1"]["jpg_path"].is_null());
 }
+
+#[tokio::test]
+async fn esp_ui_fleet_smoke_checks_boards_concurrently_and_catches_header_truncation() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    // 1. Fail-closed on empty fleet or invalid timeout.
+    assert!(call(&core, "esp.ui_fleet_smoke", json!({})).await.is_err());
+    assert!(
+        call(&core, "esp.ui_fleet_smoke", json!({ "timeout_ms": 10 }))
+            .await
+            .is_err()
+    );
+
+    let sample_jpeg: Vec<u8> = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x02, 0x99, 0xAA, 0xFF, 0xD9];
+
+    let spawn_board = |reject_large_headers: bool, rounds: usize, jpeg: Vec<u8>| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let mut workers = Vec::new();
+            for _ in 0..(rounds * 11) {
+                let (mut conn, _) = listener.accept().unwrap();
+                let jpg = jpeg.clone();
+                workers.push(std::thread::spawn(move || {
+                    let mut buf = [0u8; 2048];
+                    let n = conn.read(&mut buf).unwrap_or(0);
+                    if reject_large_headers && n > 200 {
+                        let _ = conn.write_all(
+                            b"HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                        return;
+                    }
+                    let text = String::from_utf8_lossy(&buf[..n]);
+                    if text.starts_with("GET / ") {
+                        let html = "<!doctype html><html><body><div id='app'></div></body></html>";
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            html.len(),
+                            html
+                        );
+                        let _ = conn.write_all(resp.as_bytes());
+                    } else if text.starts_with("GET /v1/cameras/cam0/preview ") {
+                        let mut wire = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            jpg.len()
+                        )
+                        .into_bytes();
+                        wire.extend_from_slice(&jpg);
+                        let _ = conn.write_all(&wire);
+                    } else {
+                        let body = if text.starts_with("GET /v1/cameras ") {
+                            r#"[{"id":"cam0"}]"#
+                        } else if text.starts_with("GET /v1/pipelines ") {
+                            r#"[{"id":"pipe0","enabled":true}]"#
+                        } else if text.starts_with("GET /v1/outputs ") {
+                            r#"[]"#
+                        } else if text.starts_with("GET /v1/metrics ") {
+                            r#"{"runtime":"no_std","vision":{"fps":36.0,"det_max_us":15000}}"#
+                        } else {
+                            r#"{"service":"helios-api","status":"ok","runtime":"no_std"}"#
+                        };
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = conn.write_all(resp.as_bytes());
+                    }
+                }));
+            }
+            for w in workers {
+                w.join().unwrap();
+            }
+        });
+        (addr, handle)
+    };
+
+    let (addr_a, srv_a) = spawn_board(false, 2, sample_jpeg.clone());
+    let (addr_b, srv_b) = spawn_board(true, 1, sample_jpeg);
+
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "b1", "url": format!("http://{addr_a}/"), "label": "Board 1" }),
+    )
+    .await
+    .unwrap();
+    call(
+        &core,
+        "esp.ui_target_add",
+        json!({ "id": "b2", "url": format!("http://{addr_b}/"), "label": "Board 2" }),
+    )
+    .await
+    .unwrap();
+
+    // 2. Fleet smoke catches Board B header overflow while Board A passes.
+    let fleet_res = call(&core, "esp.ui_fleet_smoke", json!({ "timeout_ms": 1500 }))
+        .await
+        .unwrap();
+    srv_b.join().unwrap();
+
+    assert_eq!(fleet_res["ok"], false);
+    assert_eq!(fleet_res["total"], 2);
+    assert_eq!(fleet_res["passed"], 1);
+    assert_eq!(fleet_res["failed"], 1);
+    assert_eq!(fleet_res["results"]["direct:b1"]["passed"], true);
+    assert_eq!(fleet_res["results"]["direct:b1"]["concurrent_4_ok"], true);
+    assert_eq!(fleet_res["results"]["direct:b2"]["passed"], false);
+
+    let raw = serde_json::to_string(&fleet_res).unwrap();
+    assert!(!raw.contains("\"min") && !raw.contains("det_min_us"));
+
+    // 3. Single-target smoke on Board A passes cleanly.
+    let one_res = call(
+        &core,
+        "esp.ui_fleet_smoke",
+        json!({ "target_keys": ["direct:b1"], "timeout_ms": 1500 }),
+    )
+    .await
+    .unwrap();
+    srv_a.join().unwrap();
+    assert_eq!(one_res["ok"], true);
+    assert_eq!(one_res["passed"], 1);
+}
