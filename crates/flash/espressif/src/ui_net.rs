@@ -4748,6 +4748,9 @@ pub const CORE_BALANCE_GATE_FILE: &str = "core-balance.json";
 /// Filename written for Gaia `mcu-health-rollup-gate` input inside `--out-dir`.
 pub const HEALTH_ROLLUP_GATE_FILE: &str = "health-rollup.json";
 
+/// Filename written for Gaia `mcu-dma-contention-gate` input inside `--out-dir`.
+pub const DMA_CONTENTION_GATE_FILE: &str = "dma-contention.json";
+
 /// Physical or logical MCU link transport matching Gaia's `mcu_link_health_gate`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -5405,6 +5408,39 @@ pub struct UiGateHealthRollupDoc {
     pub targets: Vec<UiGateHealthRollupTarget>,
 }
 
+/// One target row for Gaia `gaia.report.mcu-dma-contention-gate` (`dma-contention.json`, strictly
+/// omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateDmaContentionTarget {
+    pub label: String,
+    pub health: crate::ui_dma_contention::UiDmaBusHealth,
+    pub bus_budget_kib_per_s: u64,
+    pub window_samples: u64,
+    pub windows_completed: u64,
+    pub frames: u64,
+    pub last_kib_per_s: u64,
+    pub peak_kib_per_s: u64,
+    pub lifetime_peak_kib_per_s: u64,
+    pub last_util_permille: u64,
+    pub peak_util_permille: u64,
+    pub underruns: u64,
+    pub timeouts: u64,
+    pub lifetime_underruns: u64,
+    pub lifetime_timeouts: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dominant_channel_idx: Option<u64>,
+    pub dominant_channel: String,
+    pub stall_us: crate::ui_dma_contention::UiDmaDistWindow,
+    pub bus_util_permille: crate::ui_dma_contention::UiDmaDistWindow,
+    pub channels: Vec<crate::ui_dma_contention::UiDmaChannelEntry>,
+}
+
+/// Deterministic Gaia-ready `dma-contention.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateDmaContentionDoc {
+    pub targets: Vec<UiGateDmaContentionTarget>,
+}
+
 /// Configuration for [`export_ui_gates`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiGatesExportConfig {
@@ -5438,6 +5474,7 @@ pub struct UiGatesExportSummary {
     pub max_latency_sla_path: String,
     pub core_balance_path: String,
     pub health_rollup_path: String,
+    pub dma_contention_path: String,
     pub exported_files: Vec<String>,
     pub transport: LinkTransportKind,
     pub total: usize,
@@ -5463,6 +5500,7 @@ pub struct UiGatesExportSummary {
     pub max_latency_sla: UiGateMaxLatencySlaDoc,
     pub core_balance: UiGateCoreBalanceDoc,
     pub health_rollup: UiGateHealthRollupDoc,
+    pub dma_contention: UiGateDmaContentionDoc,
     pub boards: Vec<UiDoctorReport>,
 }
 
@@ -7083,6 +7121,7 @@ pub fn export_ui_gates(
         max_latency_sla: crate::ui_max_latency_sla::UiMaxLatencySlaBoardSummary,
         core_balance: crate::ui_core_balance::UiCoreBalanceBoardSummary,
         health_rollup: crate::ui_health_rollup::UiHealthRollupBoardSummary,
+        dma_contention: crate::ui_dma_contention::UiDmaContentionBoardSummary,
     }
 
     let audited: Result<Vec<AuditedGateBoard>, EspError> = std::thread::scope(|s| {
@@ -7147,6 +7186,11 @@ pub fn export_ui_gates(
                         Some(lbl.as_str()),
                         Duration::from_millis(doctor_opts.timeout_ms),
                     )?;
+                    let dma_contention = crate::ui_dma_contention::fetch_ui_dma_contention(
+                        &u,
+                        Some(lbl.as_str()),
+                        Duration::from_millis(doctor_opts.timeout_ms),
+                    )?;
                     let mut rtts = measure_link_rtt_samples_us(&u, doctor_opts.timeout_ms, 5);
                     let hdr_us = quantize_nonneg_u64(report.smoke.browser_hdr_rtt_ms, 1000.0);
                     if hdr_us > 0 {
@@ -7167,6 +7211,7 @@ pub fn export_ui_gates(
                         max_latency_sla,
                         core_balance,
                         health_rollup,
+                        dma_contention,
                     })
                 })
             })
@@ -7203,6 +7248,7 @@ pub fn export_ui_gates(
     let mut max_latency_sla_targets = Vec::with_capacity(audited.len());
     let mut core_balance_targets = Vec::with_capacity(audited.len());
     let mut health_rollup_targets = Vec::with_capacity(audited.len());
+    let mut dma_contention_targets = Vec::with_capacity(audited.len());
     let mut boards = Vec::with_capacity(audited.len());
 
     for AuditedGateBoard {
@@ -7220,6 +7266,7 @@ pub fn export_ui_gates(
         max_latency_sla,
         core_balance,
         health_rollup,
+        dma_contention,
     } in audited
     {
         let browser_hdr_rtt_us =
@@ -7437,7 +7484,7 @@ pub fn export_ui_gates(
             imbalance_permille: core_balance.imbalance_permille,
         });
         health_rollup_targets.push(UiGateHealthRollupTarget {
-            label,
+            label: label.clone(),
             overall: health_rollup.overall,
             health_score_permille: health_rollup.health_score_permille,
             active_count: health_rollup.active_count,
@@ -7450,6 +7497,28 @@ pub fn export_ui_gates(
             worst_subsystem: health_rollup.worst_subsystem,
             worst_subsystem_tag: health_rollup.worst_subsystem_tag,
             subsystems: health_rollup.subsystems,
+        });
+        dma_contention_targets.push(UiGateDmaContentionTarget {
+            label,
+            health: dma_contention.health,
+            bus_budget_kib_per_s: dma_contention.bus_budget_kib_per_s,
+            window_samples: dma_contention.window_samples,
+            windows_completed: dma_contention.windows_completed,
+            frames: dma_contention.frames,
+            last_kib_per_s: dma_contention.last_kib_per_s,
+            peak_kib_per_s: dma_contention.peak_kib_per_s,
+            lifetime_peak_kib_per_s: dma_contention.lifetime_peak_kib_per_s,
+            last_util_permille: dma_contention.last_util_permille,
+            peak_util_permille: dma_contention.peak_util_permille,
+            underruns: dma_contention.underruns,
+            timeouts: dma_contention.timeouts,
+            lifetime_underruns: dma_contention.lifetime_underruns,
+            lifetime_timeouts: dma_contention.lifetime_timeouts,
+            dominant_channel_idx: dma_contention.dominant_channel_idx,
+            dominant_channel: dma_contention.dominant_channel,
+            stall_us: dma_contention.stall_us,
+            bus_util_permille: dma_contention.bus_util_permille,
+            channels: dma_contention.channels,
         });
         boards.push(report);
     }
@@ -7517,6 +7586,9 @@ pub fn export_ui_gates(
     let health_rollup = UiGateHealthRollupDoc {
         targets: health_rollup_targets,
     };
+    let dma_contention = UiGateDmaContentionDoc {
+        targets: dma_contention_targets,
+    };
 
     std::fs::create_dir_all(out_dir)
         .map_err(|err| EspError::Io(format!("creating {}: {err}", out_dir.display())))?;
@@ -7576,6 +7648,8 @@ pub fn export_ui_gates(
         .map_err(|err| EspError::Io(format!("serializing {CORE_BALANCE_GATE_FILE}: {err}")))?;
     let health_rollup_json = serde_json::to_string_pretty(&health_rollup)
         .map_err(|err| EspError::Io(format!("serializing {HEALTH_ROLLUP_GATE_FILE}: {err}")))?;
+    let dma_contention_json = serde_json::to_string_pretty(&dma_contention)
+        .map_err(|err| EspError::Io(format!("serializing {DMA_CONTENTION_GATE_FILE}: {err}")))?;
 
     let link_path = write_safe(LINK_HEALTH_GATE_FILE, &format!("{link_json}\n"))?;
     let quad_path = write_safe(QUAD_STABILITY_GATE_FILE, &format!("{quad_json}\n"))?;
@@ -7608,6 +7682,10 @@ pub fn export_ui_gates(
     let core_balance_path = write_safe(CORE_BALANCE_GATE_FILE, &format!("{core_balance_json}\n"))?;
     let health_rollup_path =
         write_safe(HEALTH_ROLLUP_GATE_FILE, &format!("{health_rollup_json}\n"))?;
+    let dma_contention_path = write_safe(
+        DMA_CONTENTION_GATE_FILE,
+        &format!("{dma_contention_json}\n"),
+    )?;
 
     let total = boards.len();
     let passed = boards.iter().filter(|b| b.passed).count();
@@ -7637,6 +7715,7 @@ pub fn export_ui_gates(
         max_latency_sla_path: max_latency_sla_path.display().to_string(),
         core_balance_path: core_balance_path.display().to_string(),
         health_rollup_path: health_rollup_path.display().to_string(),
+        dma_contention_path: dma_contention_path.display().to_string(),
         exported_files: vec![
             LINK_HEALTH_GATE_FILE.into(),
             QUAD_STABILITY_GATE_FILE.into(),
@@ -7658,6 +7737,7 @@ pub fn export_ui_gates(
             MAX_LATENCY_SLA_GATE_FILE.into(),
             CORE_BALANCE_GATE_FILE.into(),
             HEALTH_ROLLUP_GATE_FILE.into(),
+            DMA_CONTENTION_GATE_FILE.into(),
         ],
         transport: cfg.transport,
         total,
@@ -7683,6 +7763,7 @@ pub fn export_ui_gates(
         max_latency_sla,
         core_balance,
         health_rollup,
+        dma_contention,
         boards,
     })
 }
@@ -9635,8 +9716,8 @@ mod tests {
         assert!(q0["opp_side_skew_pct"]["max"].is_number());
         assert!(q0["opp_side_skew_pct_x100"]["max_pct_x100"].is_u64());
 
-        // Verify all 20 Gaia gate files (strictly zero min).
-        assert_eq!(summary.exported_files.len(), 20);
+        // Verify all 21 Gaia gate files (strictly zero min).
+        assert_eq!(summary.exported_files.len(), 21);
         let budget_txt = std::fs::read_to_string(out_dir.join(FRAME_BUDGET_GATE_FILE)).unwrap();
         let optics_txt = std::fs::read_to_string(out_dir.join(OPTICS_GATE_FILE)).unwrap();
         let clock_txt = std::fs::read_to_string(out_dir.join(CLOCK_SYNC_GATE_FILE)).unwrap();
@@ -9659,6 +9740,8 @@ mod tests {
             std::fs::read_to_string(out_dir.join(CORE_BALANCE_GATE_FILE)).unwrap();
         let health_rollup_txt =
             std::fs::read_to_string(out_dir.join(HEALTH_ROLLUP_GATE_FILE)).unwrap();
+        let dma_contention_txt =
+            std::fs::read_to_string(out_dir.join(DMA_CONTENTION_GATE_FILE)).unwrap();
         assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
         assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
         assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -9677,6 +9760,7 @@ mod tests {
         assert!(!sla_txt.contains("\"min") && !sla_txt.contains("_min"));
         assert!(!core_balance_txt.contains("\"min") && !core_balance_txt.contains("_min"));
         assert!(!health_rollup_txt.contains("\"min") && !health_rollup_txt.contains("_min"));
+        assert!(!dma_contention_txt.contains("\"min") && !dma_contention_txt.contains("_min"));
 
         let budget_doc: Value = serde_json::from_str(&budget_txt).unwrap();
         let b0 = &budget_doc["targets"][0];
@@ -10076,5 +10160,28 @@ mod tests {
             hr0["subsystems"].as_array().unwrap().len() as u64,
             hr_active
         );
+
+        let dma_doc: Value = serde_json::from_str(&dma_contention_txt).unwrap();
+        let dma0 = &dma_doc["targets"][0];
+        assert_eq!(dma0["label"], "mcu0");
+        assert_eq!(dma0["health"], "clear");
+        let dma_frames = dma0["frames"].as_u64().unwrap();
+        assert!(dma_frames >= 1);
+        assert!(dma0["bus_budget_kib_per_s"].as_u64().unwrap() >= 1);
+        assert_eq!(dma0["underruns"], 0);
+        assert_eq!(dma0["timeouts"], 0);
+        assert!(!dma0["channels"].as_array().unwrap().is_empty());
+        for key in ["stall_us", "bus_util_permille"] {
+            let d = &dma0[key];
+            assert_eq!(d["samples"].as_u64().unwrap(), dma_frames);
+            let avg = d["avg"].as_u64().unwrap();
+            let p50 = d["p50"].as_u64().unwrap();
+            let p90 = d["p90"].as_u64().unwrap();
+            let p99 = d["p99"].as_u64().unwrap();
+            let max = d["max"].as_u64().unwrap();
+            let lmax = d["lifetime_max"].as_u64().unwrap();
+            assert!(avg <= max && p50 <= p90 && p90 <= p99 && p99 <= max && max <= lmax);
+        }
+        assert!(dma0["bus_util_permille"]["lifetime_max"].as_u64().unwrap() <= 1000);
     }
 }
