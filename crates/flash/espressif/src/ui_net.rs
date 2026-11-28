@@ -4628,6 +4628,12 @@ pub const LINK_HEALTH_GATE_FILE: &str = "link-health.json";
 /// Filename written for Gaia `mcu_quad_stability_gate` input inside `--out-dir`.
 pub const QUAD_STABILITY_GATE_FILE: &str = "quad-stability.json";
 
+/// Filename written for Gaia `mcu-frame-budget-gate` input inside `--out-dir`.
+pub const FRAME_BUDGET_GATE_FILE: &str = "frame-budget.json";
+
+/// Filename written for Gaia `mcu-optics-gate` input inside `--out-dir`.
+pub const OPTICS_GATE_FILE: &str = "optics.json";
+
 /// Physical or logical MCU link transport matching Gaia's `mcu_link_health_gate`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -4753,6 +4759,82 @@ pub struct UiGateQuadStabilityDoc {
     pub targets: Vec<UiGateQuadStabilityTarget>,
 }
 
+/// One target entry in exported `frame-budget.json` (aligned with Gaia `mcu-frame-budget-gate` &
+/// Daedalus `McuFrameBudgetGovernor`/`McuCameraFaultDetector`, strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateFrameBudgetTarget {
+    pub label: String,
+    pub target_period_us: u64,
+    pub detect_us: UiGateRttUs,
+    pub total_us: UiGateRttUs,
+    pub frames_total: u64,
+    pub deadline_overruns: u64,
+    pub camera_fault_state: String,
+    pub active_fault_mask: u32,
+}
+
+/// Deterministic Gaia-ready `frame-budget.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateFrameBudgetDoc {
+    pub targets: Vec<UiGateFrameBudgetTarget>,
+}
+
+/// Nested AE telemetry block matching Gaia `mcu_optics_gate` (`ae`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateOpticsAe {
+    pub exposure_us: u64,
+    pub gain_q8: u16,
+    pub anti_flicker_hz: u16,
+    pub motion_blur_capped: bool,
+    pub clipped_highlight_permille: u64,
+}
+
+/// Focus sharpness quantiles in x100 units (`AVG / P50 / P90 / P99 / MAX`, omitting `min`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateOpticsSharpness {
+    pub avg: u64,
+    pub p50: u64,
+    pub p90: u64,
+    pub p99: u64,
+    pub max: u64,
+}
+
+/// Optional focus/sharpness block matching Gaia `mcu_optics_gate` (`focus`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateOpticsFocus {
+    pub sharpness: UiGateOpticsSharpness,
+    pub peaked: bool,
+}
+
+/// Optional AWB telemetry block matching Gaia `mcu_optics_gate` (`awb`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateOpticsAwb {
+    pub gains_q8: [u16; 3],
+    pub cct_kelvin_est: u16,
+    pub settled: bool,
+}
+
+/// One target entry in exported `optics.json` (aligned with Gaia `mcu-optics-gate`, omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateOpticsTarget {
+    pub label: String,
+    pub exposure_us: u64,
+    pub gain_q8: u16,
+    pub ae_state: String,
+    pub anti_flicker_hz: u16,
+    pub ae: UiGateOpticsAe,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub focus: Option<UiGateOpticsFocus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub awb: Option<UiGateOpticsAwb>,
+}
+
+/// Deterministic Gaia-ready `optics.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateOpticsDoc {
+    pub targets: Vec<UiGateOpticsTarget>,
+}
+
 /// Configuration for [`export_ui_gates`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiGatesExportConfig {
@@ -4768,12 +4850,17 @@ pub struct UiGatesExportSummary {
     pub out_dir: String,
     pub link_health_path: String,
     pub quad_stability_path: String,
+    pub frame_budget_path: String,
+    pub optics_path: String,
+    pub exported_files: Vec<String>,
     pub transport: LinkTransportKind,
     pub total: usize,
     pub passed: usize,
     pub failed: usize,
     pub link_health: UiGateLinkHealthDoc,
     pub quad_stability: UiGateQuadStabilityDoc,
+    pub frame_budget: UiGateFrameBudgetDoc,
+    pub optics: UiGateOpticsDoc,
     pub boards: Vec<UiDoctorReport>,
 }
 
@@ -4901,9 +4988,437 @@ fn validate_export_out_dir(out_dir: &Path) -> Result<(), EspError> {
     Ok(())
 }
 
+struct RawGateEndpoints {
+    metrics: Option<Value>,
+    health: Option<Value>,
+    cameras: Option<Value>,
+}
+
+fn fetch_raw_gate_endpoints(base_url: &str, timeout_ms: u64) -> RawGateEndpoints {
+    let Ok(valid) = validate_direct_device_http_url(base_url) else {
+        return RawGateEndpoints {
+            metrics: None,
+            health: None,
+            cameras: None,
+        };
+    };
+    let Ok(ip) = valid.host.parse::<IpAddr>() else {
+        return RawGateEndpoints {
+            metrics: None,
+            health: None,
+            cameras: None,
+        };
+    };
+    let timeout = Duration::from_millis(timeout_ms);
+    let get_ok = |path: &str| {
+        http_get_json(ip, &valid.host, valid.port, path, timeout)
+            .ok()
+            .and_then(|(code, val, _)| (200..=299).contains(&code).then_some(val))
+    };
+    RawGateEndpoints {
+        metrics: get_ok("/v1/metrics"),
+        health: get_ok("/v1/health"),
+        cameras: get_ok("/v1/cameras"),
+    }
+}
+
+fn monotonic_us(avg: u64, p50: u64, p90: u64, p99: u64, max: u64) -> UiGateRttUs {
+    let p50 = p50.max(1);
+    let p90 = p90.max(p50);
+    let p99 = p99.max(p90);
+    let max = max.max(p99).max(avg).max(1);
+    let avg = avg.max(1).min(max);
+    UiGateRttUs {
+        avg_us: avg,
+        p50_us: p50.min(max),
+        p90_us: p90.min(max),
+        p99_us: p99.min(max),
+        max_us: max,
+    }
+}
+
+fn parse_us_quantiles_obj(val: &Value) -> Option<UiGateRttUs> {
+    let obj = val.as_object()?;
+    let read_k = |keys: &[&str]| {
+        keys.iter().find_map(|k| {
+            obj.get(*k).and_then(|v| {
+                v.as_u64().or_else(|| {
+                    v.as_f64()
+                        .filter(|f| f.is_finite() && *f >= 0.0)
+                        .map(|f| f.round() as u64)
+                })
+            })
+        })
+    };
+    let max_v = read_k(&["max_us", "max"])?;
+    let p50 = read_k(&["p50_us", "p50"]).unwrap_or(max_v);
+    let avg = read_k(&["avg_us", "avg"]).unwrap_or(p50);
+    let p90 = read_k(&["p90_us", "p90"]).unwrap_or(p50);
+    let p99 = read_k(&["p99_us", "p99"]).unwrap_or(p90);
+    Some(monotonic_us(avg, p50, p90, p99, max_v))
+}
+
+fn extract_frame_budget_target(
+    label: String,
+    report: &UiDoctorReport,
+    raw: &RawGateEndpoints,
+) -> UiGateFrameBudgetTarget {
+    let metrics = raw.metrics.as_ref();
+    let health = raw.health.as_ref();
+    let cam0 = raw
+        .cameras
+        .as_ref()
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first());
+    let vision = metrics.and_then(|m| m.get("vision"));
+    let budget = metrics.and_then(|m| m.get("frame_budget").or_else(|| m.get("budget")));
+
+    let fps_configured = cam0
+        .and_then(|c| {
+            c.get("fps_configured")
+                .or_else(|| c.get("frame_rate"))
+                .or_else(|| c.get("target_fps"))
+                .or_else(|| {
+                    c.get("settings")
+                        .and_then(|s| s.get("fps_configured").or_else(|| s.get("frame_rate")))
+                })
+                .and_then(Value::as_f64)
+        })
+        .or_else(|| {
+            vision.and_then(|v| {
+                v.get("fps_configured")
+                    .or_else(|| v.get("target_fps"))
+                    .and_then(Value::as_f64)
+            })
+        })
+        .or_else(|| metrics.and_then(|m| m.get("fps_configured").and_then(Value::as_f64)))
+        .or_else(|| report.telemetry.as_ref().and_then(|t| t.fps))
+        .filter(|f| f.is_finite() && *f > 0.0);
+
+    let target_period_us = budget
+        .and_then(|b| b.get("target_period_us").and_then(Value::as_u64))
+        .filter(|&v| v > 0)
+        .unwrap_or_else(|| {
+            fps_configured
+                .map(|fps| ((1_000_000.0 / fps).round() as u64).max(1))
+                .unwrap_or(33_333)
+        });
+
+    let detect_us = budget
+        .and_then(|b| b.get("detect_us"))
+        .and_then(parse_us_quantiles_obj)
+        .or_else(|| {
+            metrics
+                .and_then(|m| m.get("detect_us"))
+                .and_then(parse_us_quantiles_obj)
+        })
+        .or_else(|| {
+            let v = vision?;
+            let max_u = json_u64(v, "det_max_us")?;
+            let p50 = json_u64(v, "det_p50_us").unwrap_or(max_u);
+            let avg = json_u64(v, "det_avg_us").unwrap_or(p50);
+            let p90 = json_u64(v, "det_p90_us").unwrap_or(p50);
+            let p99 = json_u64(v, "det_p99_us").unwrap_or(p90);
+            Some(monotonic_us(avg, p50, p90, p99, max_u))
+        })
+        .or_else(|| {
+            let t = report.telemetry.as_ref()?;
+            let to_us = |o: Option<f64>| o.map(|ms| quantize_nonneg_u64(ms, 1000.0));
+            let max_u = to_us(t.det_max_ms)?;
+            let p50 = to_us(t.det_p50_ms).unwrap_or(max_u);
+            let avg = to_us(t.det_avg_ms).unwrap_or(p50);
+            let p90 = to_us(t.det_p90_ms).unwrap_or(p50);
+            let p99 = to_us(t.det_p99_ms).unwrap_or(p90);
+            Some(monotonic_us(avg, p50, p90, p99, max_u))
+        })
+        .unwrap_or_else(|| monotonic_us(1, 1, 1, 1, 1));
+
+    let raw_total_us = budget
+        .and_then(|b| b.get("total_us"))
+        .and_then(parse_us_quantiles_obj)
+        .or_else(|| {
+            metrics
+                .and_then(|m| m.get("total_us"))
+                .and_then(parse_us_quantiles_obj)
+        })
+        .or_else(|| {
+            let v = vision?;
+            let max_u = json_u64(v, "total_max_us").or_else(|| json_u64(v, "frame_max_us"))?;
+            let p50 = json_u64(v, "total_p50_us")
+                .or_else(|| json_u64(v, "frame_p50_us"))
+                .unwrap_or(max_u);
+            let avg = json_u64(v, "total_avg_us")
+                .or_else(|| json_u64(v, "frame_avg_us"))
+                .unwrap_or(p50);
+            let p90 = json_u64(v, "total_p90_us")
+                .or_else(|| json_u64(v, "frame_p90_us"))
+                .unwrap_or(p50);
+            let p99 = json_u64(v, "total_p99_us")
+                .or_else(|| json_u64(v, "frame_p99_us"))
+                .unwrap_or(p90);
+            Some(monotonic_us(avg, p50, p90, p99, max_u))
+        })
+        .unwrap_or(detect_us);
+
+    let total_us = monotonic_us(
+        raw_total_us.avg_us.max(detect_us.avg_us),
+        raw_total_us.p50_us.max(detect_us.p50_us),
+        raw_total_us.p90_us.max(detect_us.p90_us),
+        raw_total_us.p99_us.max(detect_us.p99_us),
+        raw_total_us.max_us.max(detect_us.max_us),
+    );
+
+    let frames_total = vision
+        .and_then(|v| json_u64(v, "frames_total").or_else(|| json_u64(v, "frames")))
+        .or_else(|| budget.and_then(|b| json_u64(b, "frames_recorded")))
+        .or_else(|| metrics.and_then(|m| json_u64(m, "frames_total")))
+        .unwrap_or(report.record.frames_ok as u64);
+
+    let deadline_overruns = budget
+        .and_then(|b| json_u64(b, "deadline_overruns"))
+        .or_else(|| vision.and_then(|v| json_u64(v, "deadline_overruns")))
+        .or_else(|| metrics.and_then(|m| json_u64(m, "deadline_overruns")))
+        .unwrap_or_else(|| u64::from(total_us.max_us > target_period_us));
+
+    let cam_fault_obj =
+        metrics.and_then(|m| m.get("camera_fault").or_else(|| m.get("fault_detector")));
+
+    let active_fault = report
+        .telemetry
+        .as_ref()
+        .and_then(|t| t.fault.as_deref())
+        .or(report.smoke.fault.as_deref())
+        .or_else(|| health.and_then(|h| h.get("fault").and_then(Value::as_str)));
+
+    let raw_fault_state = cam_fault_obj
+        .and_then(|f| f.get("state").and_then(Value::as_str))
+        .or_else(|| {
+            health.and_then(|h| {
+                h.get("camera_fault_state")
+                    .or_else(|| h.get("status"))
+                    .and_then(Value::as_str)
+            })
+        });
+
+    let camera_fault_state = match raw_fault_state
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("healthy" | "ok") if active_fault.is_none() => "healthy".to_owned(),
+        Some("degraded") => "degraded".to_owned(),
+        Some("recovering") => "recovering".to_owned(),
+        Some("faulted" | "fault" | "error") => "faulted".to_owned(),
+        _ if active_fault.is_some() => "faulted".to_owned(),
+        _ => "healthy".to_owned(),
+    };
+
+    let active_fault_mask = cam_fault_obj
+        .and_then(|f| {
+            f.get("active_faults")
+                .or_else(|| f.get("active_fault_mask"))
+                .and_then(Value::as_u64)
+        })
+        .or_else(|| health.and_then(|h| h.get("active_fault_mask").and_then(Value::as_u64)))
+        .or_else(|| metrics.and_then(|m| m.get("active_fault_mask").and_then(Value::as_u64)))
+        .and_then(|v| u32::try_from(v).ok())
+        .unwrap_or_else(|| u32::from(camera_fault_state != "healthy"));
+
+    UiGateFrameBudgetTarget {
+        label,
+        target_period_us,
+        detect_us,
+        total_us,
+        frames_total,
+        deadline_overruns,
+        camera_fault_state,
+        active_fault_mask,
+    }
+}
+
+fn parse_optics_focus(val: &Value) -> Option<UiGateOpticsFocus> {
+    let focus_obj = val.get("focus").and_then(Value::as_object);
+    let sharp_val = focus_obj
+        .and_then(|f| f.get("sharpness").or_else(|| f.get("sharpness_x100")))
+        .or_else(|| val.get("sharpness").or_else(|| val.get("sharpness_x100")));
+    let sharp_obj = sharp_val.and_then(Value::as_object)?;
+    let read_k = |keys: &[&str]| {
+        keys.iter().find_map(|k| {
+            sharp_obj.get(*k).and_then(|v| {
+                v.as_u64().or_else(|| {
+                    v.as_f64()
+                        .filter(|f| f.is_finite() && *f >= 0.0)
+                        .map(|f| f.round() as u64)
+                })
+            })
+        })
+    };
+    let max_v = read_k(&["max", "max_x100"])?;
+    if max_v == 0 {
+        return None;
+    }
+    let p50 = read_k(&["p50", "p50_x100"]).unwrap_or(max_v).max(1);
+    let p90 = read_k(&["p90", "p90_x100"]).unwrap_or(p50).max(p50);
+    let p99 = read_k(&["p99", "p99_x100"]).unwrap_or(p90).max(p90);
+    let max = max_v.max(p99);
+    let avg = read_k(&["avg", "avg_x100"]).unwrap_or(p50).min(max);
+    let peaked = focus_obj
+        .and_then(|f| f.get("peaked").and_then(Value::as_bool))
+        .unwrap_or(true);
+    Some(UiGateOpticsFocus {
+        sharpness: UiGateOpticsSharpness {
+            avg,
+            p50: p50.min(max),
+            p90: p90.min(max),
+            p99: p99.min(max),
+            max,
+        },
+        peaked,
+    })
+}
+
+fn parse_optics_awb(val: &Value) -> Option<UiGateOpticsAwb> {
+    let awb_obj = val.get("awb").and_then(Value::as_object)?;
+    let arr = awb_obj.get("gains_q8").and_then(Value::as_array)?;
+    if arr.len() != 3 {
+        return None;
+    }
+    let mut gains_q8 = [0u16; 3];
+    for (i, item) in arr.iter().enumerate() {
+        let v = item.as_u64()?;
+        if v == 0 || v > 4096 {
+            return None;
+        }
+        gains_q8[i] = u16::try_from(v).ok()?;
+    }
+    let cct = awb_obj
+        .get("cct_kelvin_est")
+        .and_then(Value::as_u64)
+        .and_then(|v| u16::try_from(v).ok())
+        .filter(|&k| (1_500..=15_000).contains(&k))
+        .unwrap_or(5_500);
+    let settled = awb_obj
+        .get("settled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    Some(UiGateOpticsAwb {
+        gains_q8,
+        cct_kelvin_est: cct,
+        settled,
+    })
+}
+
+fn extract_optics_target(label: String, raw: &RawGateEndpoints) -> UiGateOpticsTarget {
+    let cam0 = raw
+        .cameras
+        .as_ref()
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first());
+    let settings = cam0.and_then(|c| c.get("settings"));
+    let ae_obj = cam0
+        .and_then(|c| c.get("ae"))
+        .or_else(|| raw.metrics.as_ref().and_then(|m| m.get("ae")));
+
+    let lookup_u64 = |key: &str| {
+        ae_obj
+            .and_then(|v| json_u64(v, key))
+            .or_else(|| settings.and_then(|v| json_u64(v, key)))
+            .or_else(|| cam0.and_then(|v| json_u64(v, key)))
+            .or_else(|| raw.metrics.as_ref().and_then(|v| json_u64(v, key)))
+    };
+    let lookup_f64 = |key: &str| {
+        ae_obj
+            .and_then(|v| json_f64(v, key))
+            .or_else(|| settings.and_then(|v| json_f64(v, key)))
+            .or_else(|| cam0.and_then(|v| json_f64(v, key)))
+            .or_else(|| raw.metrics.as_ref().and_then(|v| json_f64(v, key)))
+    };
+
+    let exposure_us = lookup_u64("exposure_us")
+        .filter(|&v| v > 0)
+        .unwrap_or(4_000);
+
+    let gain_q8 = lookup_u64("gain_q8")
+        .or_else(|| {
+            lookup_f64("analogue_gain")
+                .or_else(|| lookup_f64("gain"))
+                .filter(|g| g.is_finite() && *g > 0.0)
+                .map(|g| (g * 256.0).round() as u64)
+        })
+        .unwrap_or(256)
+        .clamp(1, 4096) as u16;
+
+    let ae_state = ae_obj
+        .and_then(|v| {
+            v.get("ae_state")
+                .or_else(|| v.get("state"))
+                .and_then(Value::as_str)
+        })
+        .or_else(|| cam0.and_then(|c| c.get("ae_state").and_then(Value::as_str)))
+        .or_else(|| settings.and_then(|s| s.get("ae_state").and_then(Value::as_str)))
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            let ae_en = settings
+                .and_then(|s| {
+                    s.get("ae_enable")
+                        .or_else(|| s.get("auto_exposure"))
+                        .and_then(Value::as_bool)
+                })
+                .or_else(|| {
+                    cam0.and_then(|c| {
+                        c.get("ae_enable")
+                            .or_else(|| c.get("auto_exposure"))
+                            .and_then(Value::as_bool)
+                    })
+                });
+            match ae_en {
+                Some(false) => "manual".to_owned(),
+                _ => "auto".to_owned(),
+            }
+        });
+
+    let anti_flicker_hz = lookup_u64("anti_flicker_hz")
+        .and_then(|v| u16::try_from(v).ok())
+        .filter(|hz| matches!(hz, 0 | 50 | 60))
+        .unwrap_or(60);
+
+    let motion_blur_capped = ae_obj
+        .and_then(|v| v.get("motion_blur_capped").and_then(Value::as_bool))
+        .or_else(|| cam0.and_then(|c| c.get("motion_blur_capped").and_then(Value::as_bool)))
+        .unwrap_or(exposure_us <= 8_333);
+
+    let clipped_highlight_permille = lookup_u64("clipped_highlight_permille")
+        .unwrap_or(0)
+        .min(1000);
+
+    let focus = cam0
+        .and_then(parse_optics_focus)
+        .or_else(|| raw.metrics.as_ref().and_then(parse_optics_focus));
+    let awb = cam0
+        .and_then(parse_optics_awb)
+        .or_else(|| raw.metrics.as_ref().and_then(parse_optics_awb));
+
+    UiGateOpticsTarget {
+        label,
+        exposure_us,
+        gain_q8,
+        ae_state,
+        anti_flicker_hz,
+        ae: UiGateOpticsAe {
+            exposure_us,
+            gain_q8,
+            anti_flicker_hz,
+            motion_blur_capped,
+            clipped_highlight_permille,
+        },
+        focus,
+        awb,
+    }
+}
+
 /// Runs [`run_ui_doctor`] across all target MCUs concurrently and writes deterministic,
-/// Gaia-ready `link-health.json` (for `mcu_link_health_gate`) and `quad-stability.json`
-/// (for `mcu_quad_stability_gate`) into `out_dir`, strictly omitting any `min` keys.
+/// Gaia-ready `link-health.json`, `quad-stability.json`, `frame-budget.json`, and `optics.json`
+/// into `out_dir`, strictly omitting any `min` keys.
 pub fn export_ui_gates(
     targets: &[(String, String)],
     out_dir: &Path,
@@ -4932,43 +5447,63 @@ pub fn export_ui_gates(
         prepared.push((label, valid.normalized_url));
     }
 
-    let audited: Result<Vec<(String, UiDoctorReport, Vec<u64>)>, EspError> =
-        std::thread::scope(|s| {
-            let handles: Vec<_> = prepared
-                .iter()
-                .map(|(label, url)| {
-                    let doctor_opts = &cfg.doctor;
-                    let lbl = label.clone();
-                    let u = url.clone();
-                    s.spawn(move || {
-                        let report = run_ui_doctor(&u, doctor_opts)?;
-                        let mut rtts = measure_link_rtt_samples_us(&u, doctor_opts.timeout_ms, 5);
-                        let hdr_us = quantize_nonneg_u64(report.smoke.browser_hdr_rtt_ms, 1000.0);
-                        if hdr_us > 0 {
-                            rtts.push(hdr_us);
-                        }
-                        Ok::<_, EspError>((lbl, report, rtts))
+    struct AuditedGateBoard {
+        label: String,
+        report: UiDoctorReport,
+        rtts: Vec<u64>,
+        raw_ep: RawGateEndpoints,
+    }
+
+    let audited: Result<Vec<AuditedGateBoard>, EspError> = std::thread::scope(|s| {
+        let handles: Vec<_> = prepared
+            .iter()
+            .map(|(label, url)| {
+                let doctor_opts = &cfg.doctor;
+                let lbl = label.clone();
+                let u = url.clone();
+                s.spawn(move || {
+                    let report = run_ui_doctor(&u, doctor_opts)?;
+                    let raw_ep = fetch_raw_gate_endpoints(&u, doctor_opts.timeout_ms);
+                    let mut rtts = measure_link_rtt_samples_us(&u, doctor_opts.timeout_ms, 5);
+                    let hdr_us = quantize_nonneg_u64(report.smoke.browser_hdr_rtt_ms, 1000.0);
+                    if hdr_us > 0 {
+                        rtts.push(hdr_us);
+                    }
+                    Ok::<_, EspError>(AuditedGateBoard {
+                        label: lbl,
+                        report,
+                        rtts,
+                        raw_ep,
                     })
                 })
-                .collect();
-            let mut results = Vec::with_capacity(handles.len());
-            for h in handles {
-                let item = h
-                    .join()
-                    .map_err(|_| EspError::Io("ui-export-gates worker thread panicked".into()))??;
-                results.push(item);
-            }
-            Ok(results)
-        });
+            })
+            .collect();
+        let mut results = Vec::with_capacity(handles.len());
+        for h in handles {
+            let item = h
+                .join()
+                .map_err(|_| EspError::Io("ui-export-gates worker thread panicked".into()))??;
+            results.push(item);
+        }
+        Ok(results)
+    });
     let mut audited = audited?;
     // Deterministic canonical ordering by clean target label.
-    audited.sort_by(|a, b| a.0.cmp(&b.0));
+    audited.sort_by(|a, b| a.label.cmp(&b.label));
 
     let mut link_targets = Vec::with_capacity(audited.len());
     let mut quad_targets = Vec::with_capacity(audited.len());
+    let mut budget_targets = Vec::with_capacity(audited.len());
+    let mut optics_targets = Vec::with_capacity(audited.len());
     let mut boards = Vec::with_capacity(audited.len());
 
-    for (label, report, rtts) in audited {
+    for AuditedGateBoard {
+        label,
+        report,
+        rtts,
+        raw_ep,
+    } in audited
+    {
         let browser_hdr_rtt_us =
             quantize_nonneg_u64(report.smoke.browser_hdr_rtt_ms, 1000.0).max(1);
         let rtt_us = summarize_rtt_samples_us(rtts, browser_hdr_rtt_us);
@@ -5035,7 +5570,7 @@ pub fn export_ui_gates(
             .map_or(0, |limit| u64::from(s_max > limit));
 
         quad_targets.push(UiGateQuadStabilityTarget {
-            label,
+            label: label.clone(),
             frames_ok: report.record.frames_ok as u64,
             tags_observed: report.record.unique_tag_ids.len() as u64,
             corner_jitter_px: UiGateJitterPx {
@@ -5067,6 +5602,8 @@ pub fn export_ui_gates(
             skew_rejects,
         });
 
+        budget_targets.push(extract_frame_budget_target(label.clone(), &report, &raw_ep));
+        optics_targets.push(extract_optics_target(label, &raw_ep));
         boards.push(report);
     }
 
@@ -5075,6 +5612,12 @@ pub fn export_ui_gates(
     };
     let quad_stability = UiGateQuadStabilityDoc {
         targets: quad_targets,
+    };
+    let frame_budget = UiGateFrameBudgetDoc {
+        targets: budget_targets,
+    };
+    let optics = UiGateOpticsDoc {
+        targets: optics_targets,
     };
 
     std::fs::create_dir_all(out_dir)
@@ -5099,9 +5642,15 @@ pub fn export_ui_gates(
         .map_err(|err| EspError::Io(format!("serializing {LINK_HEALTH_GATE_FILE}: {err}")))?;
     let quad_json = serde_json::to_string_pretty(&quad_stability)
         .map_err(|err| EspError::Io(format!("serializing {QUAD_STABILITY_GATE_FILE}: {err}")))?;
+    let budget_json = serde_json::to_string_pretty(&frame_budget)
+        .map_err(|err| EspError::Io(format!("serializing {FRAME_BUDGET_GATE_FILE}: {err}")))?;
+    let optics_json = serde_json::to_string_pretty(&optics)
+        .map_err(|err| EspError::Io(format!("serializing {OPTICS_GATE_FILE}: {err}")))?;
 
     let link_path = write_safe(LINK_HEALTH_GATE_FILE, &format!("{link_json}\n"))?;
     let quad_path = write_safe(QUAD_STABILITY_GATE_FILE, &format!("{quad_json}\n"))?;
+    let budget_path = write_safe(FRAME_BUDGET_GATE_FILE, &format!("{budget_json}\n"))?;
+    let optics_path = write_safe(OPTICS_GATE_FILE, &format!("{optics_json}\n"))?;
 
     let total = boards.len();
     let passed = boards.iter().filter(|b| b.passed).count();
@@ -5113,12 +5662,22 @@ pub fn export_ui_gates(
         out_dir: out_dir.display().to_string(),
         link_health_path: link_path.display().to_string(),
         quad_stability_path: quad_path.display().to_string(),
+        frame_budget_path: budget_path.display().to_string(),
+        optics_path: optics_path.display().to_string(),
+        exported_files: vec![
+            LINK_HEALTH_GATE_FILE.into(),
+            QUAD_STABILITY_GATE_FILE.into(),
+            FRAME_BUDGET_GATE_FILE.into(),
+            OPTICS_GATE_FILE.into(),
+        ],
         transport: cfg.transport,
         total,
         passed,
         failed,
         link_health,
         quad_stability,
+        frame_budget,
+        optics,
         boards,
     })
 }
@@ -6932,13 +7491,13 @@ mod tests {
                                 let body = if text.starts_with("GET /v1/cameras/cam0/calibration ") {
                                     real_mcu_calib
                                 } else if text.starts_with("GET /v1/cameras ") {
-                                    r#"[{"id":"cam0"}]"#
+                                    r#"[{"id":"cam0","fps_configured":30,"exposure_us":3800,"analogue_gain":1.125,"ae_enable":true,"anti_flicker_hz":60,"focus":{"sharpness":{"avg":1430,"p50":1420,"p90":1540,"p99":1610,"max":1680},"peaked":true},"awb":{"gains_q8":[332,256,308],"cct_kelvin_est":5400,"settled":true}}]"#
                                 } else if text.starts_with("GET /v1/pipelines ") {
                                     r#"[{"id":"pipe0","enabled":true}]"#
                                 } else if text.starts_with("GET /v1/outputs ") {
                                     stable_frame
                                 } else if text.starts_with("GET /v1/metrics ") {
-                                    r#"{"temperature_c":42.0,"runtime":"no_std","vision":{"fps":36.5,"det_avg_us":9500,"det_p50_us":9100,"det_p90_us":12100,"det_p99_us":14200,"det_max_us":15100}}"#
+                                    r#"{"temperature_c":42.0,"runtime":"no_std","vision":{"fps":36.5,"frames_total":120,"det_avg_us":9500,"det_p50_us":9100,"det_p90_us":12100,"det_p99_us":14200,"det_max_us":15100,"total_avg_us":13000,"total_p50_us":12500,"total_p90_us":16000,"total_p99_us":18200,"total_max_us":19500},"camera_fault":{"state":"healthy","active_faults":0}}"#
                                 } else {
                                     r#"{"service":"helios-api","status":"ok","runtime":"no_std"}"#
                                 };
@@ -7038,5 +7597,36 @@ mod tests {
         assert!(q0["corner_jitter_mpx"]["max_mpx"].is_u64());
         assert!(q0["opp_side_skew_pct"]["max"].is_number());
         assert!(q0["opp_side_skew_pct_x100"]["max_pct_x100"].is_u64());
+
+        // Verify frame-budget.json and optics.json (all 4 files, monotonic quantiles, zero min).
+        assert_eq!(summary.exported_files.len(), 4);
+        let budget_txt = std::fs::read_to_string(out_dir.join(FRAME_BUDGET_GATE_FILE)).unwrap();
+        let optics_txt = std::fs::read_to_string(out_dir.join(OPTICS_GATE_FILE)).unwrap();
+        assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
+        assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
+
+        let budget_doc: Value = serde_json::from_str(&budget_txt).unwrap();
+        let b0 = &budget_doc["targets"][0];
+        assert_eq!(b0["label"], "mcu0");
+        assert_eq!(b0["target_period_us"], 33_333);
+        assert_eq!(b0["detect_us"]["max_us"], 15_100);
+        assert_eq!(b0["total_us"]["max_us"], 19_500);
+        assert_eq!(b0["frames_total"], 120);
+        assert_eq!(b0["deadline_overruns"], 0);
+        assert_eq!(b0["camera_fault_state"], "healthy");
+        assert_eq!(b0["active_fault_mask"], 0);
+
+        let optics_doc: Value = serde_json::from_str(&optics_txt).unwrap();
+        let o0 = &optics_doc["targets"][0];
+        assert_eq!(o0["label"], "mcu0");
+        assert_eq!(o0["exposure_us"], 3800);
+        assert_eq!(o0["gain_q8"], 288);
+        assert_eq!(o0["ae_state"], "auto");
+        assert_eq!(o0["anti_flicker_hz"], 60);
+        assert_eq!(o0["ae"]["gain_q8"], 288);
+        assert_eq!(o0["focus"]["peaked"], true);
+        assert_eq!(o0["focus"]["sharpness"]["max"], 1680);
+        assert_eq!(o0["awb"]["settled"], true);
+        assert_eq!(o0["awb"]["cct_kelvin_est"], 5400);
     }
 }
