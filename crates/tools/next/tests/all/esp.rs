@@ -3454,3 +3454,142 @@ async fn esp_ui_bench_samples_concurrently_enforces_max_ms_ceiling_and_writes_js
     assert!(table.contains("2.00x"));
     assert!(!table.contains("| MIN |"));
 }
+
+#[tokio::test]
+async fn esp_ui_snapshot_captures_mjpeg_and_jpeg_bundles_concurrently_and_refuses_public() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let env = Env::new(None);
+    let dir = tempfile::tempdir().unwrap();
+    let out_dir = dir.path().join("snaps");
+
+    // 1. Fail-closed on public IP or unsafe out-dir traversal.
+    for bad_args in [
+        vec![
+            "esp",
+            "ui-snapshot",
+            "--url",
+            "http://8.8.8.8/",
+            "--out-dir",
+            "/tmp/nope",
+            "--json",
+        ],
+        vec![
+            "esp",
+            "ui-snapshot",
+            "--url",
+            "http://127.0.0.1:5810/",
+            "--out-dir",
+            "../escape",
+            "--json",
+        ],
+    ] {
+        let mut err_out = Vec::new();
+        let argv: Vec<String> = bad_args.into_iter().map(str::to_owned).collect();
+        assert_eq!(execute(&argv, &env, &mut err_out).await, 1);
+    }
+
+    let sample_jpeg: Vec<u8> = vec![0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x02, 0x11, 0x22, 0xFF, 0xD9];
+
+    let spawn_board = |multipart: bool, jpeg: Vec<u8>| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            for _ in 0..7 {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut req = [0u8; 1024];
+                let n = conn.read(&mut req).unwrap_or(0);
+                let text = String::from_utf8_lossy(&req[..n]);
+                if text.starts_with("GET /v1/cameras/cam0/preview ") {
+                    let mut wire = Vec::new();
+                    if multipart {
+                        wire.extend_from_slice(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\n\r\n",
+                        );
+                        wire.extend_from_slice(
+                            format!(
+                                "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+                                jpeg.len()
+                            )
+                            .as_bytes(),
+                        );
+                        wire.extend_from_slice(&jpeg);
+                        wire.extend_from_slice(b"\r\n");
+                    } else {
+                        wire.extend_from_slice(
+                            format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                jpeg.len()
+                            )
+                            .as_bytes(),
+                        );
+                        wire.extend_from_slice(&jpeg);
+                    }
+                    let _ = conn.write_all(&wire);
+                    continue;
+                }
+                let body = if text.starts_with("GET /v1/cameras ") {
+                    r#"[{"id":"cam0"}]"#
+                } else if text.starts_with("GET /v1/metrics ") {
+                    r#"{"runtime":"no_std","vision":{"fps":36.0,"det_avg_us":8000,"det_p50_us":9000,"det_p90_us":11000,"det_p99_us":13000,"det_max_us":16000}}"#
+                } else if text.starts_with("GET /v1/outputs ") {
+                    r#"[{"port":"detections","value":{"detections":[{"id":1},{"id":2}]}}]"#
+                } else {
+                    r#"{"service":"helios-api","status":"ok","runtime":"no_std"}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = conn.write_all(resp.as_bytes());
+            }
+        });
+        (addr, handle)
+    };
+
+    let (addr_a, srv_a) = spawn_board(true, sample_jpeg.clone());
+    let (addr_b, srv_b) = spawn_board(false, sample_jpeg.clone());
+
+    let mut ok_out = Vec::new();
+    let rc = execute(
+        &[
+            "esp".into(),
+            "ui-snapshot".into(),
+            "--url".into(),
+            format!("http://{addr_a}/"),
+            "--url".into(),
+            format!("http://{addr_b}/"),
+            "--out-dir".into(),
+            out_dir.display().to_string(),
+            "--timeout-ms".into(),
+            "1000".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut ok_out,
+    )
+    .await;
+    srv_a.join().unwrap();
+    srv_b.join().unwrap();
+
+    assert_eq!(rc, 0, "{}", String::from_utf8_lossy(&ok_out));
+    let raw = String::from_utf8(ok_out).unwrap();
+    assert!(!raw.contains("\"min") && !raw.contains("det_min_us"));
+    let doc: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(doc["ok"], true);
+    assert_eq!(doc["total"], 2);
+    assert_eq!(doc["succeeded"], 2);
+    for snap in doc["snapshots"].as_array().unwrap() {
+        assert_eq!(snap["ok"], true);
+        assert_eq!(snap["jpeg_bytes"], sample_jpeg.len() as u64);
+        assert_eq!(snap["tags_detected"], 2);
+        let jpg_path = snap["jpg_path"].as_str().unwrap();
+        let json_path = snap["json_path"].as_str().unwrap();
+        assert_eq!(std::fs::read(jpg_path).unwrap(), sample_jpeg);
+        let meta = std::fs::read_to_string(json_path).unwrap();
+        assert!(!meta.contains("\"min") && !meta.contains("det_min_us"));
+        assert!(meta.contains("atlas.esp-ui-snapshot"));
+    }
+}

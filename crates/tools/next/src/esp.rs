@@ -11,8 +11,9 @@ use std::time::Duration;
 use atlas_espressif::{
     BenchTableFormat, CameraCalibrationPayload, CameraSettingsPatch, CaptureConfig, CaptureOpener,
     DEFAULT_BAUD, DEFAULT_BENCH_INTERVAL_MS, DEFAULT_BENCH_SAMPLES, DEFAULT_BENCH_TIMEOUT_MS,
-    DEFAULT_HTTP_DISCOVER_TIMEOUT, DEFAULT_PROBE_TIMEOUT, DEFAULT_TUNNEL_PORT, DEVICE_BENCH_FORMAT,
-    DEVICE_BENCH_VERSION, DefaultCaptureOpener, DeviceBenchConfig, DiagnosticsConfig,
+    DEFAULT_HTTP_DISCOVER_TIMEOUT, DEFAULT_PROBE_TIMEOUT, DEFAULT_SNAPSHOT_TIMEOUT_MS,
+    DEFAULT_TUNNEL_PORT, DEVICE_BENCH_FORMAT, DEVICE_BENCH_VERSION, DEVICE_SNAPSHOT_FORMAT,
+    DEVICE_SNAPSHOT_VERSION, DefaultCaptureOpener, DeviceBenchConfig, DiagnosticsConfig,
     DiagnosticsSeverity, EspError, EspflashRunner, FlashOptions, FleetMatchStatus,
     FleetReportBoard, PROOF_REPORT_HTML_FILE, PipelinePatch, PortSelector, PortSource,
     ProofArchiveConfig, ProofBundleConfig, ProofDiffConfig, ProofDiffFormat, ResetAfter,
@@ -22,14 +23,14 @@ use atlas_espressif::{
     archive_proof_bundle, build_bench_table, build_fleet_report, build_proof_bundle,
     capture_serial, check_fleet_health, default_fail_patterns, diff_proof_bundles, discover_ports,
     discover_ui_net_endpoints, evaluate_soak_gate, execute_fleet_flash, export_gaia_hardware_proof,
-    extract_proof_archive, fetch_device_metrics, flash_bin, fleet_capture, init_bindings_template,
-    list_proof_bundles, load_bindings_file, load_manifest, parse_flash_offset_hex,
-    plan_fleet_flash, probe_board, probe_tunnel, put_device_calibration, recover_board,
-    render_bench_table, render_fleet_bench_table, render_fleet_report_markdown,
+    extract_proof_archive, fetch_device_metrics, fetch_device_snapshot, flash_bin, fleet_capture,
+    init_bindings_template, list_proof_bundles, load_bindings_file, load_manifest,
+    parse_flash_offset_hex, plan_fleet_flash, probe_board, probe_tunnel, put_device_calibration,
+    recover_board, render_bench_table, render_fleet_bench_table, render_fleet_report_markdown,
     render_proof_archive_summary_md, render_proof_diff, sample_device_bench, select_port,
-    start_tunnel, validate_direct_device_http_url, validate_unix_socket_path, verify_image_entry,
-    verify_manifest, verify_proof_archive, verify_proof_bundle, watch_port,
-    write_proof_bundle_report,
+    slug_for_device_url, start_tunnel, validate_direct_device_http_url, validate_unix_socket_path,
+    verify_image_entry, verify_manifest, verify_proof_archive, verify_proof_bundle, watch_port,
+    write_device_snapshot_bundle, write_proof_bundle_report,
 };
 use serde_json::json;
 
@@ -69,6 +70,7 @@ pub enum EspVerb {
     UiControl,
     UiCalib,
     UiBench,
+    UiSnapshot,
     Recover,
 }
 
@@ -229,6 +231,7 @@ async fn run_inner<W: Write>(
         EspVerb::UiControl => run_ui_control(args, out),
         EspVerb::UiCalib => run_ui_calib(args, out),
         EspVerb::UiBench => run_ui_bench(args, out),
+        EspVerb::UiSnapshot => run_ui_snapshot(args, out),
     }
 }
 
@@ -2458,6 +2461,150 @@ fn validate_safe_out_path(path: &Path) -> Result<(), EspError> {
         )));
     }
     Ok(())
+}
+
+fn run_ui_snapshot<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
+    if args.urls.is_empty() {
+        return Err(EspError::InvalidArg(
+            "esp ui-snapshot requires at least one --url <http://local-ip[:port]/>".into(),
+        ));
+    }
+    let out_dir = args
+        .out_dir
+        .as_deref()
+        .ok_or_else(|| EspError::InvalidArg("esp ui-snapshot requires --out-dir <dir>".into()))?;
+    validate_safe_out_path(out_dir)?;
+
+    let timeout_ms = args.timeout_ms.unwrap_or(DEFAULT_SNAPSHOT_TIMEOUT_MS);
+    if !(50..=30_000).contains(&timeout_ms) {
+        return Err(EspError::InvalidArg(format!(
+            "invalid --timeout-ms {timeout_ms} (expected 50..=30000)"
+        )));
+    }
+
+    let mut targets: Vec<(String, String)> = Vec::with_capacity(args.urls.len());
+    let mut slug_counts: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    for raw_url in &args.urls {
+        let valid = validate_direct_device_http_url(raw_url)?;
+        let base_slug = slug_for_device_url(&valid.normalized_url);
+        let n = slug_counts.entry(base_slug.clone()).or_insert(0);
+        *n += 1;
+        let slug = if *n == 1 {
+            base_slug
+        } else {
+            format!("{base_slug}-{n}")
+        };
+        targets.push((valid.normalized_url, slug));
+    }
+
+    let camera_id = args.camera_id.as_deref();
+    let captured: Vec<_> = std::thread::scope(|s| {
+        let handles: Vec<_> = targets
+            .iter()
+            .map(|(url, slug)| {
+                s.spawn(move || {
+                    let res =
+                        fetch_device_snapshot(url, camera_id, timeout_ms).and_then(|bundle| {
+                            let (jpg_path, json_path) =
+                                write_device_snapshot_bundle(out_dir, slug, &bundle)?;
+                            Ok((bundle, jpg_path, json_path))
+                        });
+                    (url.clone(), slug.clone(), res)
+                })
+            })
+            .collect();
+        let mut out_vec = Vec::with_capacity(handles.len());
+        for h in handles {
+            if let Ok(item) = h.join() {
+                out_vec.push(item);
+            }
+        }
+        out_vec
+    });
+
+    let mut entries = Vec::with_capacity(captured.len());
+    let mut succeeded = 0usize;
+    let mut failed = 0usize;
+
+    for (url, slug, res) in captured {
+        match res {
+            Ok((bundle, jpg_path, json_path)) => {
+                succeeded += 1;
+                entries.push(json!({
+                    "url": url,
+                    "slug": slug,
+                    "ok": true,
+                    "camera_id": bundle.camera_id,
+                    "jpeg_bytes": bundle.jpeg_bytes,
+                    "jpeg_sha256": bundle.jpeg_sha256,
+                    "rtt_ms": bundle.rtt_ms,
+                    "tags_detected": bundle.metrics.tags_detected,
+                    "fps": bundle.metrics.fps,
+                    "det_max_ms": bundle.metrics.det_max_us.map(|u| ((u as f64 / 1000.0) * 100.0).round() / 100.0),
+                    "fault": bundle.metrics.fault,
+                    "fault_detail": bundle.metrics.fault_detail,
+                    "jpg_path": jpg_path,
+                    "json_path": json_path,
+                }));
+            }
+            Err(err) => {
+                failed += 1;
+                entries.push(json!({
+                    "url": url,
+                    "slug": slug,
+                    "ok": false,
+                    "error": err.to_string(),
+                }));
+            }
+        }
+    }
+
+    let total = succeeded + failed;
+    let all_ok = failed == 0 && total > 0;
+    if args.json {
+        let doc = json!({
+            "ok": all_ok,
+            "format": DEVICE_SNAPSHOT_FORMAT,
+            "version": DEVICE_SNAPSHOT_VERSION,
+            "action": "ui-snapshot",
+            "out_dir": out_dir,
+            "total": total,
+            "succeeded": succeeded,
+            "failed": failed,
+            "snapshots": entries,
+        });
+        let _ = writeln!(out, "{doc}");
+    } else {
+        let _ = writeln!(
+            out,
+            "ui-snapshot: {succeeded}/{total} board(s) captured -> {}",
+            out_dir.display()
+        );
+        for e in &entries {
+            let url = e["url"].as_str().unwrap_or("-");
+            if e["ok"].as_bool() == Some(true) {
+                let bytes = e["jpeg_bytes"].as_u64().unwrap_or(0);
+                let tags = e["tags_detected"]
+                    .as_u64()
+                    .map_or_else(|| "-".into(), |t| t.to_string());
+                let fps = e["fps"]
+                    .as_f64()
+                    .map_or_else(|| "-".into(), |f| format!("{f:.1}"));
+                let fault = e["fault"].as_str().unwrap_or("ok");
+                let jpg = e["jpg_path"].as_str().unwrap_or("-");
+                let _ = writeln!(
+                    out,
+                    "  OK\t{url}\tbytes={bytes}\ttags={tags}\tfps={fps}\tfault={fault}\t{jpg}"
+                );
+            } else {
+                let err = e["error"].as_str().unwrap_or("error");
+                let _ = writeln!(out, "  FAIL\t{url}\t{err}");
+            }
+        }
+    }
+    let _ = out.flush();
+    Ok(if all_ok { 0 } else { 1 })
 }
 
 fn write_error<W: Write>(err: &EspError, as_json: bool, out: &mut W) {

@@ -522,10 +522,11 @@ fn parse_esp(args: &[String]) -> Parsed {
         Some("ui-control") => EspVerb::UiControl,
         Some("ui-calib") => EspVerb::UiCalib,
         Some("ui-bench") => EspVerb::UiBench,
+        Some("ui-snapshot") => EspVerb::UiSnapshot,
         Some("recover") => EspVerb::Recover,
         Some(other) => {
             return Parsed::Usage(format!(
-                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench or recover"
+                "unknown esp subcommand {other:?}; use ls, info, verify, flash, fleet-flash, watch, capture, fleet-capture, fleet-health, soak-gate, bench-table, bindings-init, proof-bundle, proof-verify, proof-diff, proof-list, proof-export-gaia, proof-report, proof-archive, proof-archive-verify, proof-extract, proof-summary-md, diagnostics, ui-proxy, ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench, ui-snapshot or recover"
             ));
         }
     };
@@ -968,10 +969,13 @@ fn parse_esp(args: &[String]) -> Parsed {
             "--out-dir" => {
                 if !matches!(
                     verb,
-                    EspVerb::FleetCapture | EspVerb::ProofBundle | EspVerb::ProofExtract
+                    EspVerb::FleetCapture
+                        | EspVerb::ProofBundle
+                        | EspVerb::ProofExtract
+                        | EspVerb::UiSnapshot
                 ) {
                     return Parsed::Usage(
-                        "--out-dir is only for esp fleet-capture, proof-bundle and proof-extract"
+                        "--out-dir is only for esp fleet-capture, proof-bundle, proof-extract and ui-snapshot"
                             .into(),
                     );
                 }
@@ -1249,9 +1253,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::UiControl
                         | EspVerb::UiCalib
                         | EspVerb::UiBench
+                        | EspVerb::UiSnapshot
                 ) {
                     return Parsed::Usage(
-                        "--timeout-ms is only for esp ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib and ui-bench"
+                        "--timeout-ms is only for esp ui-probe, ui-discover, ui-metrics, ui-report, ui-control, ui-calib, ui-bench and ui-snapshot"
                             .into(),
                     );
                 }
@@ -1268,9 +1273,10 @@ fn parse_esp(args: &[String]) -> Parsed {
                         | EspVerb::UiControl
                         | EspVerb::UiCalib
                         | EspVerb::UiBench
+                        | EspVerb::UiSnapshot
                 ) {
                     return Parsed::Usage(
-                        "--url is only for esp ui-metrics, esp ui-report, esp ui-control, esp ui-calib and esp ui-bench"
+                        "--url is only for esp ui-metrics, esp ui-report, esp ui-control, esp ui-calib, esp ui-bench and esp ui-snapshot"
                             .into(),
                     );
                 }
@@ -1313,9 +1319,13 @@ fn parse_esp(args: &[String]) -> Parsed {
                 }
             }
             "--camera" | "--camera-id" => {
-                if !matches!(verb, EspVerb::UiControl | EspVerb::UiCalib) {
+                if !matches!(
+                    verb,
+                    EspVerb::UiControl | EspVerb::UiCalib | EspVerb::UiSnapshot
+                ) {
                     return Parsed::Usage(
-                        "--camera / --camera-id is only for esp ui-control and esp ui-calib".into(),
+                        "--camera / --camera-id is only for esp ui-control, esp ui-calib and esp ui-snapshot"
+                            .into(),
                     );
                 }
                 match rest.next() {
