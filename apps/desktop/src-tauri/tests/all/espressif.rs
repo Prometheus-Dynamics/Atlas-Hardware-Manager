@@ -3913,3 +3913,119 @@ async fn esp_ui_fleet_record_audits_quad_jitter_skew_and_pose_flips_concurrently
     assert!(out_dir.join("summary.json").is_file());
     assert!(out_dir.join("frame0.jpg").is_file());
 }
+
+#[tokio::test]
+async fn esp_release_verify_bundle_verifies_valid_seal_and_rejects_tamper() {
+    use atlas_espressif::build_release_merkle_seal;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    let bundle_dir = dir.path().join("factory-release");
+    std::fs::create_dir_all(bundle_dir.join("firmware")).unwrap();
+
+    let manifest_bytes = br#"{"format":"gaia.flash-manifest","version":1}"#;
+    let image_bytes = [0xE9u8, 0x03, 0x00, 0x20, 0x11, 0x22, 0x33, 0x44];
+    let report_bytes =
+        br#"{"vision":{"fps":38.5,"det_p50_us":8400,"det_p99_us":12900,"det_max_us":14100}}"#;
+
+    let manifest_path = bundle_dir.join("flash-manifest.json");
+    let image_path = bundle_dir.join("firmware/mcu-slot.bin");
+    let report_path = bundle_dir.join("bench-report.json");
+    std::fs::write(&manifest_path, manifest_bytes).unwrap();
+    std::fs::write(&image_path, image_bytes).unwrap();
+    std::fs::write(&report_path, report_bytes).unwrap();
+
+    let seal = build_release_merkle_seal(
+        "2026.1.0-factory",
+        "2e3e9e6a",
+        &[
+            ("flash-manifest.json", manifest_bytes.as_slice()),
+            ("firmware/mcu-slot.bin", image_bytes.as_slice()),
+            ("bench-report.json", report_bytes.as_slice()),
+        ],
+    )
+    .unwrap();
+    let seal_path = bundle_dir.join("release-merkle-seal.json");
+    std::fs::write(&seal_path, serde_json::to_string_pretty(&seal).unwrap()).unwrap();
+
+    // 1. Valid bundle verifies cleanly with expected_root and zero min keys.
+    let res = call(
+        &core,
+        "esp.release_verify_bundle",
+        json!({
+            "seal": seal_path,
+            "expected_root": seal.merkle_root_sha256,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res["ok"], true);
+    assert_eq!(res["verification"]["verified"], true);
+    assert_eq!(res["verification"]["all_proofs_verified"], true);
+    assert_eq!(res["verification"]["leaf_count"], 3);
+    assert_eq!(
+        res["verification"]["merkle_root_sha256"],
+        seal.merkle_root_sha256
+    );
+    let table = res["table"].as_str().unwrap();
+    assert!(table.contains("release-verify: PASS"));
+    assert!(table.contains("firmware/mcu-slot.bin"));
+    let raw = serde_json::to_string(&res).unwrap();
+    assert!(!raw.contains("\"min") && !raw.contains("det_min_us"));
+
+    // 2. Wrong expected_root fails closed.
+    assert!(
+        call(
+            &core,
+            "esp.release_verify_bundle",
+            json!({
+                "seal": seal_path,
+                "expected_root": "a".repeat(64),
+            }),
+        )
+        .await
+        .is_err()
+    );
+
+    // 3. Path traversal in seal or bundle_dir fails closed.
+    assert!(
+        call(
+            &core,
+            "esp.release_verify_bundle",
+            json!({ "seal": "../escape-seal.json" }),
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        call(
+            &core,
+            "esp.release_verify_bundle",
+            json!({ "seal": seal_path, "bundle_dir": "../escape-dir" }),
+        )
+        .await
+        .is_err()
+    );
+
+    // 4. 1-bit flip in firmware image fails closed.
+    let mut tampered = std::fs::read(&image_path).unwrap();
+    tampered[2] ^= 0x01;
+    std::fs::write(&image_path, &tampered).unwrap();
+    assert!(
+        call(
+            &core,
+            "esp.release_verify_bundle",
+            json!({
+                "seal": seal_path,
+                "bundle_dir": bundle_dir,
+            }),
+        )
+        .await
+        .is_err()
+    );
+}
