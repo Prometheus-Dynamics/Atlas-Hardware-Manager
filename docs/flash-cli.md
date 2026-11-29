@@ -45,6 +45,26 @@ atlas flash --backup-data <new dir> --board <serial | by-id> [--path /data/<dir>
 - The tests (crates/tools/cli/tests/flash.rs) prove that nothing is written: the disk node is read-only (0400), and
   the disk's sha256 is the same before and after the copy.
 
+## Read a running board's state (read-only)
+
+```
+atlas console --board <serial> slots|watchdog|uptime
+```
+
+This asks the shell on the board's USB gadget serial console (ACM) one fixed question and prints the answer and its
+exit status. The questions are `lemnos slots info`, lemnosd's lines from this boot's journal that name the watchdog or
+its feed, and `uptime`. Nothing else can be typed, so the command never writes or changes anything on the board.
+- The port is the ACM tty of the one USB device whose serial ends with `--board`, and never this host's own console.
+- The host side of the port is set to raw first. A tty's default echo would send the board's output back into its
+  shell as input.
+- If the console asks for a login, Atlas stops after the first Enter and types nothing else. It never logs in.
+- The shell's answer is framed by markers the shell works out itself (`$((40+2))`), so the echo of the typed line is
+  never taken for an answer.
+
+It exists for the first eMMC boot of a new image (coordinator ruling, 2026-11-29): the PC has no network to the
+board's gadget, and the slot report and the watchdog feed must still be shown. The code is
+`crates/tools/cli/src/board_console.rs`.
+
 ## Access
 
 The rule gives the logged-in user (`uaccess`) these:

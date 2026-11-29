@@ -5,6 +5,7 @@
 //! systems the crate is empty and the program says so.
 #![cfg(target_os = "linux")]
 
+pub mod board_console;
 pub mod console;
 pub mod flash;
 pub mod flasher;

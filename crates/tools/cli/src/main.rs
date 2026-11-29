@@ -19,6 +19,8 @@ mod linux {
   atlas flasher read   --board <serial> --offset <bytes> --length <bytes> --out <new file>
   atlas flasher write  --board <serial> --image <raw .img>     write, then verify against the image's sha256
   atlas flasher reboot --board <serial> --into emmc|usb-boot
+  atlas console --board <serial> slots|watchdog|uptime       read a running board's state on its gadget's serial
+                                                            console (read-only: these three queries only)
 options:
   --board        the board's boot ROM serial (it is in USB boot), or its storage gadget: the serial, or the
                  /dev/disk/by-id/ link or name of the gadget's disk. Never /dev/sdX.
@@ -158,10 +160,61 @@ options:
         .to_string()
     }
 
+    /// `atlas console --board <serial> <query>`: one read-only query on the board's gadget console.
+    fn console_main(args: &[String]) -> ExitCode {
+        use atlas_cli::board_console::{Query, find_tty, read_tty};
+
+        let (mut board, mut query) = (None, None);
+        let mut it = args.iter();
+        while let Some(arg) = it.next() {
+            match arg.as_str() {
+                "--board" => board = it.next().cloned(),
+                name => match Query::parse(name) {
+                    Some(found) if query.is_none() => query = Some(found),
+                    _ => {
+                        eprintln!(
+                            "atlas: console reads slots, watchdog or uptime, once (got {name:?})\n{USAGE}"
+                        );
+                        return ExitCode::from(2);
+                    }
+                },
+            }
+        }
+        let (Some(board), Some(query)) = (board, query) else {
+            eprintln!(
+                "atlas: console needs --board <serial> and one of slots, watchdog, uptime\n{USAGE}"
+            );
+            return ExitCode::from(2);
+        };
+        let host = Host::system();
+        let result = find_tty(&host.sys, &board).and_then(|tty| {
+            println!("console: {tty}, {:?}", query.command());
+            read_tty(&host.dev.join(&tty), query)
+        });
+        match result {
+            Ok((text, status)) => {
+                println!("{text}");
+                println!("console: exit status {status}");
+                if status == 0 {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                }
+            }
+            Err(message) => {
+                eprintln!("atlas: {message}");
+                ExitCode::FAILURE
+            }
+        }
+    }
+
     pub fn main() -> ExitCode {
         let args: Vec<String> = std::env::args().skip(1).collect();
         if args.first().map(String::as_str) == Some("flasher") {
             return flasher_main(&args[1..]);
+        }
+        if args.first().map(String::as_str) == Some("console") {
+            return console_main(&args[1..]);
         }
         let Args { options, json } = match parse(&args) {
             Ok(args) => args,
