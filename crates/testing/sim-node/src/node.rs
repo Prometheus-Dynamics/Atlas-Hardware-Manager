@@ -734,6 +734,9 @@ struct Run {
     answer_lost: bool,
     /// When lemnosd ends the run `TIMED_OUT` ([`Behaviour::Starved`]); it makes no progress before.
     starved_until: Option<std::time::Instant>,
+    /// A late answer instead: at `starved_until` the run succeeds with these bytes (a describe the
+    /// script delayed, [`Script::push_describe`](crate::script::Script::push_describe)).
+    late_output: Option<Vec<u8>>,
 }
 
 /// The slot install in progress: the bundle file it works on, and how far it has got.
@@ -1071,9 +1074,22 @@ impl Node {
                     }
                     None => Err("no such device".to_owned()),
                 };
-                match answer {
-                    Ok(text) => self.finish(call, Outcome::Succeeded, text.as_bytes(), ""),
-                    Err(reason) => self.finish(call, Outcome::Rejected, &[], &reason),
+                let late = lock(&self.shared.script).take_describe();
+                match (answer, late) {
+                    (Ok(text), Some(after)) => self.active.push(Run {
+                        call,
+                        name: name.to_string(),
+                        args,
+                        caller: caller.to_string(),
+                        left: 1,
+                        total: 1,
+                        stalled: false,
+                        answer_lost: false,
+                        starved_until: Some(std::time::Instant::now() + after),
+                        late_output: Some(text.into_bytes()),
+                    }),
+                    (Ok(text), None) => self.finish(call, Outcome::Succeeded, text.as_bytes(), ""),
+                    (Err(reason), _) => self.finish(call, Outcome::Rejected, &[], &reason),
                 }
                 return;
             }
@@ -1096,6 +1112,7 @@ impl Node {
                     stalled: true,
                     answer_lost: false,
                     starved_until: None,
+                    late_output: None,
                 });
             }
             Behaviour::Starved(after) => {
@@ -1109,6 +1126,7 @@ impl Node {
                     stalled: false,
                     answer_lost: false,
                     starved_until: Some(std::time::Instant::now() + after),
+                    late_output: None,
                 });
             }
             Behaviour::RestartDaemon => {
@@ -1136,6 +1154,7 @@ impl Node {
                     stalled: false,
                     answer_lost: behaviour == Behaviour::AnswerLost,
                     starved_until: None,
+                    late_output: None,
                 });
             }
         }
@@ -1429,16 +1448,19 @@ impl Node {
         let mut starved = Vec::new();
         self.active.retain(|run| match run.starved_until {
             Some(until) if now_instant >= until => {
-                starved.push(run.call);
+                starved.push((run.call, run.late_output.clone()));
                 false
             }
             _ => true,
         });
-        for call in starved {
-            self.finish_status(
-                call,
-                &Status::new(code::TIMED_OUT, crate::script::STARVED_WORDS),
-            );
+        for (call, late) in starved {
+            match late {
+                Some(output) => self.finish(call, Outcome::Succeeded, &output, ""),
+                None => self.finish_status(
+                    call,
+                    &Status::new(code::TIMED_OUT, crate::script::STARVED_WORDS),
+                ),
+            }
         }
         let mut done = Vec::new();
         for (index, run) in self.active.iter_mut().enumerate() {

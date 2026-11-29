@@ -188,7 +188,8 @@ async fn a_shell_whose_session_lapses_while_it_is_open_ends_as_a_lapse_not_as_a_
     let sessions = sessions()
         .with_lease(Lease {
             period: Duration::from_secs(60),
-            renew: Duration::from_secs(3600),
+            renew: atlas_session::Renew::Every(Duration::from_secs(3600)),
+            renew_wait: atlas_session::RENEW_WAIT,
             in_force: true,
             keep_renewing: true,
         })

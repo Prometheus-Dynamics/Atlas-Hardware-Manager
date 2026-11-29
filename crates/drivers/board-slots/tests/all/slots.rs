@@ -236,7 +236,8 @@ async fn a_lapsed_hold_is_no_answer_and_the_run_is_followed_again_when_it_answer
         "install-lapse",
         Some(atlas_session::Lease {
             period: Duration::from_secs(60),
-            renew: Duration::from_secs(3600),
+            renew: atlas_session::Renew::Every(Duration::from_secs(3600)),
+            renew_wait: atlas_session::RENEW_WAIT,
             in_force: true,
             keep_renewing: true,
         }),

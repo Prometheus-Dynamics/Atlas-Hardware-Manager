@@ -67,7 +67,10 @@ pub mod words;
 pub use backoff::Backoff;
 pub use busy::BusyWait;
 pub use failure::{Failure, FailureKind};
-pub use lease::{Clock, Hold, LEASE, LEASE_RENEW, Lease, RENEW_WAIT, RenewalEvent, Renewals};
+pub use lease::{
+    Clock, Hold, LEASE, LEASE_RENEW, Lease, RENEW_FLOOR, RENEW_WAIT, RENEWALS_BEFORE_LAPSE, Renew,
+    RenewalEvent, Renewals, renew_cadence,
+};
 pub use long::{
     AnswerBound, Cancel, MAX_LONG_OPERATIONS, Outcome, STEP_WAIT, Step, StepError, SteppedTransfer,
 };

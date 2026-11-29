@@ -181,7 +181,8 @@ mod tests {
         let sessions = Sessions::new(Arc::new(NoPause))
             .with_lease(Lease {
                 period: Duration::from_secs(60),
-                renew: Duration::from_secs(10),
+                renew: atlas_session::Renew::Every(Duration::from_secs(10)),
+                renew_wait: atlas_session::RENEW_WAIT,
                 in_force: true,
                 keep_renewing,
             })

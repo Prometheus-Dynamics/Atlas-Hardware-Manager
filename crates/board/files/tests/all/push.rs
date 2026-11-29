@@ -678,7 +678,8 @@ async fn a_push_silent_past_the_lease_is_sent_again_from_zero_and_says_why() {
     let sessions = Sessions::new(Arc::new(ShortPause))
         .with_lease(Lease {
             period: Duration::from_secs(60),
-            renew: Duration::from_secs(3600),
+            renew: atlas_session::Renew::Every(Duration::from_secs(3600)),
+            renew_wait: atlas_session::RENEW_WAIT,
             in_force: true,
             keep_renewing: true,
         })

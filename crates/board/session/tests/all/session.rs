@@ -525,7 +525,7 @@ async fn a_call_that_is_not_answered_in_the_call_wait_is_gone_and_the_session_su
 }
 
 #[tokio::test]
-async fn a_queued_call_whose_caller_gave_up_is_not_started_later() {
+async fn a_queued_call_whose_caller_dropped_it_is_not_started_later() {
     let dir = scratch("stale");
     let node = start(&dir, None);
     let wait = Duration::from_millis(300);
@@ -534,7 +534,8 @@ async fn a_queued_call_whose_caller_gave_up_is_not_started_later() {
     connected(&handle).await;
 
     // The first call holds the monitor until released; the second queues behind it and its
-    // caller gives up.
+    // caller gives up. A queued call's own wait does not run while it is queued (it counts from when
+    // the monitor sends it), so the caller gives up by dropping the call: a timeout of its own.
     let (release, held) = std::sync::mpsc::channel::<()>();
     let (started, is_started) = tokio::sync::oneshot::channel::<()>();
     let mut started = Some(started);
@@ -556,18 +557,20 @@ async fn a_queued_call_whose_caller_gave_up_is_not_started_later() {
     is_started.await.expect("the blocking call starts");
     let ran = Arc::new(AtomicBool::new(false));
     let flag = ran.clone();
-    let queued = handle
-        .with_client(move |_| -> Result<(), orion::Error> {
+    let queued = tokio::time::timeout(
+        wait,
+        handle.with_client(move |_| -> Result<(), orion::Error> {
             flag.store(true, Ordering::SeqCst);
             Ok(())
-        })
-        .await;
-    assert!(matches!(queued, Err(SessionError::Gone(_))), "{queued:?}");
-    let _ = blocker.await;
+        }),
+    )
+    .await;
+    assert!(queued.is_err(), "the caller gave up: {queued:?}");
 
     // Released: the monitor reaches the abandoned call and must not run it. A call after it
     // answers, which shows the queue has moved on.
     release.send(()).unwrap();
+    let _ = blocker.await;
     let after = handle
         .with_client(|_| -> Result<&'static str, orion::Error> { Ok("answered") })
         .await;
@@ -576,6 +579,95 @@ async fn a_queued_call_whose_caller_gave_up_is_not_started_later() {
         !ran.load(Ordering::SeqCst),
         "the abandoned call was not run"
     );
+}
+
+/// A call queued behind the session's own work keeps its whole wait for when it is sent: the wait is
+/// for the board's answer, not for Atlas's queue (coordinator's ruling 2026-11-29).
+#[tokio::test]
+async fn a_call_queued_behind_other_work_is_timed_from_when_it_is_sent() {
+    let dir = scratch("queued");
+    let node = start(&dir, None);
+    let wait = Duration::from_millis(300);
+    let sessions = Sessions::with_call_wait(Arc::new(NoPause), wait);
+    let handle = sessions.handle(&address(node.network().port())).unwrap();
+    connected(&handle).await;
+
+    // The first call holds the monitor for longer than the call wait; the second queues behind it.
+    let (started, is_started) = tokio::sync::oneshot::channel::<()>();
+    let mut started = Some(started);
+    let blocker = {
+        let handle = handle.clone();
+        tokio::spawn(async move {
+            handle
+                .with_client(move |_| -> Result<(), orion::Error> {
+                    if let Some(started) = started.take() {
+                        let _ = started.send(());
+                    }
+                    std::thread::sleep(Duration::from_secs(1));
+                    Ok(())
+                })
+                .await
+        })
+    };
+    is_started.await.expect("the blocking call starts");
+    let queued = handle
+        .with_client(|_| -> Result<&'static str, orion::Error> { Ok("answered") })
+        .await;
+    assert_eq!(
+        queued.as_deref(),
+        Ok("answered"),
+        "queued 1 s behind another call, it still had its wait"
+    );
+    let _ = blocker.await;
+}
+
+/// A call that runs out of its wait after it was sent says how long it was queued first, and behind
+/// what, apart from the wait itself.
+#[tokio::test]
+async fn a_call_that_runs_out_of_time_after_a_queue_says_what_it_was_queued_behind() {
+    let dir = scratch("behind");
+    let node = start(&dir, None);
+    let wait = Duration::from_millis(300);
+    let sessions = Sessions::with_call_wait(Arc::new(NoPause), wait);
+    let handle = sessions.handle(&address(node.network().port())).unwrap();
+    connected(&handle).await;
+
+    let (started, is_started) = tokio::sync::oneshot::channel::<()>();
+    let mut started = Some(started);
+    let blocker = {
+        let handle = handle.clone();
+        tokio::spawn(async move {
+            handle
+                .with_client(move |_| -> Result<(), orion::Error> {
+                    if let Some(started) = started.take() {
+                        let _ = started.send(());
+                    }
+                    std::thread::sleep(Duration::from_millis(1500));
+                    Ok(())
+                })
+                .await
+        })
+    };
+    is_started.await.expect("the blocking call starts");
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let answer = handle
+        .with_client(move |_| -> Result<(), orion::Error> {
+            let _ = held.recv();
+            Ok(())
+        })
+        .await;
+    let _ = release.send(());
+    match &answer {
+        Err(SessionError::Gone(reason)) => {
+            assert!(reason.contains("did not answer in time"), "{reason}");
+            assert!(
+                reason.contains("queued") && reason.contains("behind another call"),
+                "the queue is said apart: {reason}"
+            );
+        }
+        other => panic!("the call ran out of its wait: {other:?}"),
+    }
+    let _ = blocker.await;
 }
 
 #[tokio::test]

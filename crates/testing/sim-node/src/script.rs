@@ -57,6 +57,7 @@ pub enum LinkFault {
 pub struct Script {
     actions: BTreeMap<String, VecDeque<Behaviour>>,
     links: VecDeque<LinkFault>,
+    describes: VecDeque<Duration>,
 }
 
 impl Script {
@@ -80,6 +81,17 @@ impl Script {
             .get_mut(action)
             .and_then(VecDeque::pop_front)
             .unwrap_or(Behaviour::Answer)
+    }
+
+    /// Delays the next `describe` through a device's bridge (a lease renewal is one) by `after`: it is
+    /// answered as usual, that much later, as a starved board answers it.
+    pub fn push_describe(&mut self, after: Duration) {
+        self.describes.push_back(after);
+    }
+
+    /// Takes the delay of the next `describe`, if one is scripted.
+    pub fn take_describe(&mut self) -> Option<Duration> {
+        self.describes.pop_front()
     }
 
     /// Queues a fault for the next connection through the link.
