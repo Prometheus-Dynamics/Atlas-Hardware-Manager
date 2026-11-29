@@ -520,6 +520,7 @@ name = "atlas-flash-flow"
 version = "2026.1.0-dev"
 dependencies = [
  "async-trait",
+ "atlas-types",
  "serde",
  "serde_json",
  "tokio",

@@ -9,6 +9,7 @@ mod device;
 mod facts;
 mod ids;
 mod link;
+mod retry;
 pub mod socket;
 
 pub use capability::{CapabilityKind, CapabilitySet, Offers, Reading};
@@ -16,3 +17,4 @@ pub use device::{DeviceState, Identity, LemnosState};
 pub use facts::{FACT_MAX_BYTES, LEMNOS_FACTS};
 pub use ids::{DeviceKey, Family, KeyError, LinkId, NoBoardIdentity, Serial};
 pub use link::{Candidate, Link, LinkKind};
+pub use retry::RETRY_CAP;

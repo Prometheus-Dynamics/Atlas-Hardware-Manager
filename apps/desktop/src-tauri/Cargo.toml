@@ -46,8 +46,6 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 atlas-driver = { path = "../../../crates/core/driver" }
 atlas-files = { path = "../../../crates/board/files" }
-# MAX_BACKOFF: the flash flow's cap between tries, the one the flash page names.
-atlas-flash-flow = { path = "../../../crates/core/flash-flow" }
 atlas-inventory = { path = "../../../crates/core/inventory" }
 atlas-jobs = { path = "../../../crates/core/jobs" }
 atlas-release = { path = "../../../crates/core/release" }
@@ -92,6 +90,8 @@ sha2 = { version = "0.11", optional = true }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
+# The one-cap test holds the runs' cap to the flash flow's MAX_BACKOFF.
+atlas-flash-flow = { path = "../../../crates/core/flash-flow" }
 tempfile = "3"
 
 [lints]

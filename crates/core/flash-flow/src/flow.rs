@@ -14,8 +14,9 @@ use crate::view::{FlowEndView, FlowView, LogLine, StepKey, StepState, StepView};
 
 /// The first wait after a failure; it doubles up to [`MAX_BACKOFF`].
 pub const FIRST_BACKOFF: Duration = Duration::from_secs(1);
-/// The longest wait between tries (AGENTS.md: capped at 5 to 10 s).
-pub const MAX_BACKOFF: Duration = Duration::from_secs(5);
+/// The longest wait between tries (AGENTS.md: capped at 5 to 10 s): the one cap,
+/// [`atlas_types::RETRY_CAP`], which the jobs' default backoff is too.
+pub const MAX_BACKOFF: Duration = atlas_types::RETRY_CAP;
 /// Log lines kept in the view.
 pub const LOG_LINES: usize = 200;
 

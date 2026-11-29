@@ -643,6 +643,9 @@ struct Shared {
     writer: Option<Arc<dyn DiskWriter>>,
     recent_file: Option<PathBuf>,
     scratch: PathBuf,
+    /// The cap on the wait between the runs' tries, for the page's words: the jobs' cap as the core
+    /// runs them (the one cap, scaled like the runs in a test build).
+    backoff_cap: Duration,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -720,19 +723,15 @@ impl JobKind for LoaderKind {
     }
 }
 
-/// The flash flow's cap between tries ([`atlas_flash_flow::MAX_BACKOFF`]) in milliseconds: the
-/// "capped at" the flash page shows.
-fn backoff_cap_ms() -> u64 {
-    u64::try_from(atlas_flash_flow::MAX_BACKOFF.as_millis()).unwrap_or(u64::MAX)
-}
-
 impl Flashes {
-    /// The flash state with the loaders and the disk writer this build has.
+    /// The flash state with the loaders and the disk writer this build has. `backoff_cap` is the
+    /// cap on the wait between the runs' tries, as the core runs the jobs ([`crate::core::run_timing`]).
     #[must_use]
     pub fn new(
         roms: Vec<Arc<dyn BootRom>>,
         writer: Option<Arc<dyn DiskWriter>>,
         data_dir: Option<&Path>,
+        backoff_cap: Duration,
     ) -> Self {
         let recent_file = data_dir.map(|dir| dir.join("flash-recent.json"));
         let recent = recent_file
@@ -755,6 +754,7 @@ impl Flashes {
                 writer,
                 recent_file,
                 scratch,
+                backoff_cap,
             }),
         }
     }
@@ -779,9 +779,9 @@ impl Flashes {
             })).collect::<Vec<_>>(),
             "can_write_disks": self.shared.writer.is_some(),
             // The longest wait between two tries (the failure rule's cap), for the page's words: the
-            // flash flow's own cap, read from where the flow keeps it (user ruling 2026-11-28), so
-            // the page and the flow cannot say two things.
-            "backoff_cap_ms": backoff_cap_ms(),
+            // cap the runs wait by, the one cap (atlas_types::RETRY_CAP, the flash flow's MAX_BACKOFF),
+            // scaled as the runs are (user rulings 2026-11-28).
+            "backoff_cap_ms": u64::try_from(self.shared.backoff_cap.as_millis()).unwrap_or(u64::MAX),
         })
     }
 
@@ -1273,17 +1273,30 @@ mod tests {
         }
     }
 
-    /// The page's "capped at" is the flash flow's cap: the number in the view the page reads is
-    /// MAX_BACKOFF, so the two cannot drift apart.
+    /// One cap: the runs' (the jobs' timing as the core runs them), the flash flow's MAX_BACKOFF and
+    /// the page's "capped at" are one value, 5 s in the product, and a test build's scale divides
+    /// them alike.
     #[test]
-    fn the_page_names_the_flash_flows_own_cap_between_tries() {
-        let view = Flashes::new(Vec::new(), None, None).view();
-        let flow_ms = u64::try_from(atlas_flash_flow::MAX_BACKOFF.as_millis()).unwrap();
+    fn the_runs_the_flash_flow_and_the_page_share_one_cap_between_tries() {
         assert_eq!(
-            view["backoff_cap_ms"].as_u64(),
-            Some(flow_ms),
-            "the flash page's \"capped at\" must be the flash flow's MAX_BACKOFF: {view}"
+            atlas_flash_flow::MAX_BACKOFF,
+            Duration::from_secs(5),
+            "the product's cap stays 5 s"
         );
+        for scale in [1, 50] {
+            let runs = crate::core::run_timing(scale).backoff.cap;
+            assert_eq!(
+                runs,
+                atlas_flash_flow::MAX_BACKOFF / scale,
+                "the jobs' cap at scale {scale} must be the flash flow's MAX_BACKOFF scaled alike"
+            );
+            let view = Flashes::new(Vec::new(), None, None, runs).view();
+            assert_eq!(
+                view["backoff_cap_ms"].as_u64(),
+                Some(u64::try_from(runs.as_millis()).unwrap()),
+                "the flash page's \"capped at\" at scale {scale} must be the runs' cap: {view}"
+            );
+        }
     }
 
     #[test]

@@ -219,8 +219,7 @@ impl Core {
             scene,
             retry_scale,
         } = options;
-        let mut timing = atlas_files::job_timing();
-        timing.backoff = scaled(timing.backoff, retry_scale);
+        let timing = run_timing(retry_scale);
         let log = dirs
             .as_ref()
             .and_then(|dirs| Logger::open(dirs.logs(), atlas_log::Config::default()).ok())
@@ -305,6 +304,7 @@ impl Core {
             roms,
             disk_writer,
             dirs.as_ref().map(|dirs| dirs.data.as_path()),
+            timing.backoff.cap,
         );
         job_kinds.push(flashes.kind());
         let app_update = crate::update::Updates::new(
@@ -792,6 +792,15 @@ impl Core {
 
 /// Opens the job list. A list that cannot be read is put aside (nothing in it is lost) and the
 /// app opens with an empty one.
+/// The jobs' timing as the core runs them: the board files' bounds with the backoff divided by
+/// `retry_scale` ([`Options::retry_scale`]). Its cap is the one cap ([`atlas_types::RETRY_CAP`]), scaled.
+#[must_use]
+pub fn run_timing(retry_scale: u32) -> JobTiming {
+    let mut timing = atlas_files::job_timing();
+    timing.backoff = scaled(timing.backoff, retry_scale);
+    timing
+}
+
 /// `backoff` with its first wait and its cap divided by `scale` (see [`Options::retry_scale`]).
 #[must_use]
 pub fn scaled(backoff: Backoff, scale: u32) -> Backoff {
