@@ -94,6 +94,7 @@ if [[ $devices -eq 1 ]]; then
   for py in check-lemnos-gadget check-usb-ifname check-lemnos0-address check-wired-ethernet check-console-gate check-orion-link check-board-ids; do
     [[ -f scripts/$py.py ]] && devices_lane+=("python3 scripts/$py.py")
   done
+  [[ -f scripts/product-view.py ]] && devices_lane+=("python3 -I scripts/product-view.py --self-test")
 fi
 # The board names at the pin (docs/pin-move-checklist.md, step 15): a whole-tree read, cheap, run for any change.
 devices_lane+=("scripts/check-board-names.sh")

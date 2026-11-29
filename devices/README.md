@@ -87,6 +87,12 @@ is `deny_unknown_fields`, so a misspelled key is refused, not ignored. The examp
   below), `[components]` (name = path to a component.toml), `[[images]]` with `name`, `board` (path
   to a board.toml), `components` (names), `os` (see below), `data` (names), `recipe`, `budget`, and
   `[images.settings]` for the recipe's own settings.
+  A product may instead set `extends = "../<base>/product.toml"` and write only what it adds (Gaia's
+  `docs/extends.md`): names in `[components]` and `[sources]`, and an `[[images]]` entry named like a base
+  image whose lists are appended and whose `[images.settings]` keys replace the base's. Board, recipe and OS
+  stay the base's, and nothing removes a base component. `products/raze-bench` extends `products/raze-base`
+  (the clean base an app extends, its `IMPORT.md`) with the two bench components and its own `product` and
+  `id`. The checks read an extending product whole, through `scripts/product-view.py`.
 
 ## The product form (Gaia F8 and sd-image, at the pin)
 

@@ -34,6 +34,17 @@ def load(path):
         return tomllib.load(handle)
 
 
+def load_product(path):
+    """A product file whole: one that extends another (Gaia's `extends`) is merged as Gaia merges it
+    (scripts/product-view.py), its paths relative to its own directory."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "product_view", os.path.join(os.path.dirname(os.path.abspath(__file__)), "product-view.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.load(path)
+
+
 def installs(component_dir):
     path = os.path.join(component_dir, "component.toml")
     return load(path).get("install", []) if os.path.isfile(path) else []
@@ -75,7 +86,7 @@ def check(root):
         product_file = os.path.join(product_dir, "product.toml")
         if not os.path.isfile(product_file):
             continue
-        product = load(product_file)
+        product = load_product(product_file)
         rel = os.path.relpath(product_file, root)
         components = product.get("components", {})
         family_lines = {}

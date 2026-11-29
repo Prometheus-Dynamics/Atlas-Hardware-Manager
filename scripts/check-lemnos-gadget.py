@@ -43,6 +43,17 @@ def load(path):
         return tomllib.load(handle)
 
 
+def load_product(path):
+    """A product file whole: one that extends another (Gaia's `extends`) is merged as Gaia merges it
+    (scripts/product-view.py), its paths relative to its own directory."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "product_view", os.path.join(os.path.dirname(os.path.abspath(__file__)), "product-view.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.load(path)
+
+
 def board_file(board_dir, name=DESCRIPTION):
     """The board's Lemnos board file `name`, through its [descriptions] (the family it extends is the fallback)."""
     board = load(os.path.join(board_dir, "board.toml"))
@@ -152,7 +163,7 @@ def configfs_problems(product_dir, product, image, label):
 
 def check_product(product_file):
     product_dir = os.path.dirname(product_file)
-    product = load(product_file)
+    product = load_product(product_file)
     problems = []
     for image in product.get("images", []):
         board_dir = os.path.dirname(os.path.normpath(os.path.join(product_dir, image["board"])))

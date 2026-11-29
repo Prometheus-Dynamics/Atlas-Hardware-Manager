@@ -65,13 +65,23 @@ done
 [[ -n $pname ]] || die "usage: scripts/build-product.sh <product> [--plan] [--bench-key FILE.pub] [--until STEP] [--jobs N] [--out DIR] [--build-mode clean|dev-reuse] [--medium MEDIUM]"
 product=$repo/devices/products/$pname/product.toml
 [[ -f $product ]] || die "no product $pname (have: $(ls "$repo/devices/products" | tr '\n' ' '))"
+# Gaia builds $product and merges what it extends itself. The checks here read the product whole: for a product that
+# extends another (Gaia's `extends`), $whole is its merged file in a view of devices/ (scripts/product-view.py), with
+# the base's os/ and script-commands beside it where its own directory has none.
+whole=$product view_dir=""
+if grep -q '^extends = ' "$product"; then
+  view_dir=$(mktemp -d)
+  trap 'rm -rf "$view_dir"' EXIT
+  python3 -I "$repo/scripts/product-view.py" "$repo/devices" "$view_dir/devices" || die "$pname could not be read whole (above)"
+  whole=$view_dir/devices/products/$pname/product.toml
+fi
 case $build_mode in
   clean | dev-reuse) ;;
   *) die "--build-mode is clean or dev-reuse, not $build_mode" ;;
 esac
 if [[ -n $medium ]]; then
   # Each image's board's [flash] medium (a board may extend a family that states it). Gaia gives @medium@ from it.
-  boards_media=$(python3 -I - "$product" <<'PY'
+  boards_media=$(python3 -I - "$whole" <<'PY'
 import os, sys, tomllib
 product = sys.argv[1]
 with open(product, "rb") as f:
@@ -122,7 +132,7 @@ fi
 if grep -rqs 'input = "pc-key"' "$(dirname "$product")"; then
   [[ -n $pckey ]] || die "$pname installs the PC's key: give --pc-key FILE.pub"
   pcdir=$(mktemp -d)
-  trap 'rm -rf "$pcdir"' EXIT
+  trap 'rm -rf "$pcdir" ${view_dir:+"$view_dir"}' EXIT
   "$repo/scripts/pc-key-strip.sh" "$pckey" "$pcdir/pc-key.pub" || die "--pc-key $pckey refused (see above)"
   args+=(--input "pc-key=$pcdir/pc-key.pub")
 elif [[ -n $pckey ]]; then
@@ -176,12 +186,12 @@ echo "build-product: built products/$pname ($((SECONDS - start)) s)"
 # Whether its units' system call filters are enforced (scripts/check-slot-seccomp.sh): systemd linked with libseccomp
 # and the kernel's CONFIG_SECCOMP and CONFIG_SECCOMP_FILTER, read from the kernel the build made (a Buildroot step's
 # `kernel` output: its one Image.gz or Image).
-stripped=$(dirname "$product")/os/setid-stripped
+stripped=$(dirname "$whole")/os/setid-stripped
 if [[ -z $until_step ]]; then
-  found=$(python3 -I - "$product" "$(dirname "$GAIA_STORE")/runs" "$GAIA_STORE" <<'PY'
+  found=$(python3 -I - "$product" "$(dirname "$GAIA_STORE")/runs" "$GAIA_STORE" "$whole" <<'PY'
 import glob, json, os, sys, tomllib
-product, runs, store = sys.argv[1:]
-with open(product, "rb") as f: images = [i.get("name") for i in tomllib.load(f).get("images", [])]
+product, runs, store, whole = sys.argv[1:]
+with open(whole, "rb") as f: images = [i.get("name") for i in tomllib.load(f).get("images", [])]
 recs = []
 for f in glob.glob(os.path.join(runs, "*.json")):
     try: r = json.load(open(f))
@@ -208,9 +218,9 @@ PY
   if [[ -n $found ]]; then
     { read -r erofs; read -r setid; read -r image; read -r kernel; } <<<"$found"
     "$repo/scripts/check-slot-mounts.sh" "$erofs" || die "FAILED products/$pname: the slot root lacks a mount point (above)"
-    "$repo/scripts/check-slot-users.sh" "$erofs" "$product" || die "FAILED products/$pname: the slot root's users, ids or enable links are not what its units and declarations need (above)"
+    "$repo/scripts/check-slot-users.sh" "$erofs" "$whole" || die "FAILED products/$pname: the slot root's users, ids or enable links are not what its units and declarations need (above)"
     if [[ -f $stripped ]]; then
-      "$repo/scripts/check-slot-setid.sh" "$erofs" "$setid" "$product" "$image" "$stripped" \
+      "$repo/scripts/check-slot-setid.sh" "$erofs" "$setid" "$whole" "$image" "$stripped" \
         || die "FAILED products/$pname: the slot root's set-id bits differ from keep_setid and $stripped (above)"
     fi
     "$repo/scripts/check-slot-seccomp.sh" "$erofs" "$kernel" \
@@ -221,7 +231,7 @@ fi
 # The commands the product's shipped scripts call (scripts/check-script-commands.py, the product's script-commands
 # list) are in the root this build made: the EROFS root where there is one (the scripts' own bytes too), else the one
 # tree Buildroot made that holds BusyBox (the OS before the components are placed: commands only).
-if [[ -z $until_step && -f $(dirname "$product")/script-commands ]]; then
+if [[ -z $until_step && -f $(dirname "$whole")/script-commands ]]; then
   if [[ -n ${erofs:-} ]]; then
     sc_tmp=$(mktemp -d)
     fsck.erofs --extract="$sc_tmp/root" "$erofs" >"$sc_tmp/fsck.log" 2>&1 \

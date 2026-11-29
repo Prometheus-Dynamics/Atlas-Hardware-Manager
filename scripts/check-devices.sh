@@ -79,7 +79,7 @@ devices_result_key() {
     echo "devices-result v1"
     (cd "$repo" && find devices -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
     (cd "$repo" && sha256sum scripts/check-devices.sh scripts/check-watchdog-owner.sh scripts/version-rule.sh \
-      scripts/pc-key-strip.sh scripts/plan-erofs-images.py scripts/patch-rail-state.py Cargo.toml Cargo.lock)
+      scripts/pc-key-strip.sh scripts/plan-erofs-images.py scripts/patch-rail-state.py scripts/product-view.py Cargo.toml Cargo.lock)
     (cd "$repo" && for f in rust-toolchain rust-toolchain.toml; do [[ -f $f ]] && sha256sum "$f"; done; true)
     sha256sum "$gaia_bin"
     (cd "${gaia_bin%/bin/gaia}/src" && find recipes -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
@@ -928,6 +928,12 @@ erofs_rule() {  # <devices dir> <plans dir>: plans hold <product dir name>.json
 # (every EROFS_FS_ZIP line is taken out first). The product with compression = "lz4" passes; the same kernel with the
 # default (lzma, from the recipe; L2d) is refused by name. Then a family with no product is held to zstd (a refusal).
 # Uses the gaia binary and the tool arguments the run set up.
+# A scratch copy is read through its own product view, as the real run reads the tree (raze-bench whole).
+scratch_view() {  # <scratch devices dir> -> the path of a fresh view of it
+  rm -rf "${1:?}.view"
+  python3 -I "$repo/scripts/product-view.py" "$1" "$1.view" >&2 || return 1
+  echo "$1.view"
+}
 erofs_rule_self_test() {
   local tmp rc=0 pa pb pc out prod lockcopy
   tmp=$(mktemp -d); pa=$(mktemp -d); pb=$(mktemp -d); pc=$(mktemp -d)
@@ -956,22 +962,23 @@ erofs_rule_self_test() {
   if ! "$gaia" plan "$prod" --lock "$lockcopy" --recipes "$recipes" "${tool_args[@]}" ${sargs[@]+"${sargs[@]}"} --json >"$pb/raze-base.json" 2>"$errs"; then
     cat "$errs" >&2; echo "check-devices: self-test: the default scratch product did not plan" >&2; rc=1
   fi
-  if out=$(erofs_rule "$tmp/devices" "$pa") && [[ $out == *"image raze-base compresses its slot with lz4"* ]]; then
+  if out=$(erofs_rule "$(scratch_view "$tmp/devices")" "$pa") && [[ $out == *"image raze-base compresses its slot with lz4"* ]]; then
     :
   else
     echo "check-devices: self-test: the lz4 product was refused, or its plan's lz4 was not read: $out" >&2; rc=1
   fi
-  if out=$(erofs_rule "$tmp/devices" "$pb"); then
+  if out=$(erofs_rule "$(scratch_view "$tmp/devices")" "$pb"); then
     echo "check-devices: self-test: the recipe's default (lzma) was not refused on a kernel with no EROFS_FS_ZIP_LZMA" >&2; rc=1
   elif [[ $out != *"image raze-base compresses with lzma, so CONFIG_EROFS_FS_ZIP_LZMA must be =y"* ]]; then
     echo "check-devices: self-test: the lzma refusal does not name the plan's value and the symbol: $out" >&2; rc=1
   fi
   # Every product of bcm2712 goes (raze-base, and the flasher, whose initramfs-boot makes no slot), so the family has none.
-  local fp
-  for fp in "$tmp"/devices/products/*/product.toml; do
-    [[ $(product_family "$fp") == bcm2712 ]] && rm -rf "$(dirname "$fp")"
+  local fp sv
+  sv=$(scratch_view "$tmp/devices")
+  for fp in "$sv"/products/*/product.toml; do
+    [[ $(product_family "$fp") == bcm2712 ]] && rm -rf "$tmp/devices/products/$(basename "$(dirname "$fp")")"
   done
-  if out=$(erofs_rule "$tmp/devices" "$pc") || [[ $out != *"FAIL families/bcm2712: CONFIG_EROFS_FS_ZIP_ZSTD is not =y"* ]]; then
+  if out=$(erofs_rule "$(scratch_view "$tmp/devices")" "$pc") || [[ $out != *"FAIL families/bcm2712: CONFIG_EROFS_FS_ZIP_ZSTD is not =y"* ]]; then
     echo "check-devices: self-test: a family with no product was not held to zstd by name: $out" >&2; rc=1
   fi
   rm -rf "$tmp" "$pa" "$pb" "$pc"
@@ -1889,6 +1896,13 @@ root=$(cd "$root" && pwd)
 cd "$root"
 regen="scripts/check-devices.sh --write-locks"
 [[ $root_given -eq 0 ]] || regen="$regen --root $root"
+# The rules read products through a view in which an extending product's file is the merged product (Gaia's
+# `extends`, docs/extends.md; scripts/product-view.py): a rule reads products/raze-bench whole, as Gaia builds it, and
+# finds the base's os/ beside it. gaia itself (lock, plan, validate) reads the real tree and merges it itself.
+view_dir=$(mktemp -d)
+trap 'rm -rf "$view_dir"' EXIT
+view=$view_dir/devices
+python3 -I "$repo/scripts/product-view.py" "$root" "$view" || die "the product view of $root could not be made (above)"
 fail=0
 bad() { echo "check-devices: FAIL $*" >&2; fail=1; }
 # A rule prints its findings and returns 1 with them. A rule that returns non-zero with NOTHING printed did not run
@@ -1930,7 +1944,7 @@ echo "check-devices: checking $nf families, $nb boards, $nc components, $np prod
 # component that nothing names would never be checked. Every one must be named (unnamed_descriptions).
 errs=$(mktemp)
 outs=$(mktemp)
-unnamed=$(unnamed_descriptions "$root")
+unnamed=$(unnamed_descriptions "$view")
 unbuilt=""
 if [ -n "$unnamed" ]; then
   if [ "$verb" = validate ]; then
@@ -1940,10 +1954,10 @@ if [ -n "$unnamed" ]; then
   fi
 fi
 # The slot root chain is enforced on every run (see slot_chain_check above).
-slot_chain_check "$root" || fail=1
+slot_chain_check "$view" || fail=1
 # The boot firmware rule (PR B32): a board's Gaia [boot] firmware agrees with its Lemnos board file's record.
 firmware_status=0
-firmware_msg=$(firmware_rule "$root") || firmware_status=$?
+firmware_msg=$(firmware_rule "$view") || firmware_status=$?
 rule_ran firmware_rule "$firmware_status" "$firmware_msg"
 while IFS= read -r line; do
   case $line in
@@ -1953,7 +1967,7 @@ while IFS= read -r line; do
 done <<<"$firmware_msg"
 # The slot id rule: a slot-boot image's id is derived from its version by the one rule (slot_id_for).
 slotid_status=0
-slotid_msg=$(slot_id_rule "$root") || slotid_status=$?
+slotid_msg=$(slot_id_rule "$view") || slotid_status=$?
 rule_ran slot_id_rule "$slotid_status" "$slotid_msg"
 while IFS= read -r line; do
   case $line in
@@ -1963,7 +1977,7 @@ while IFS= read -r line; do
 done <<<"$slotid_msg"
 # The boot partition rule: a slot-boot image's boot_size is its board's boot partition.
 bootsize_status=0
-bootsize_msg=$(boot_size_rule "$root") || bootsize_status=$?
+bootsize_msg=$(boot_size_rule "$view") || bootsize_status=$?
 rule_ran boot_size_rule "$bootsize_status" "$bootsize_msg"
 while IFS= read -r line; do
   case $line in
@@ -1973,7 +1987,7 @@ while IFS= read -r line; do
 done <<<"$bootsize_msg"
 # The bring-up rule (PR B31): every bring-up product carries the watchdog and LED signs (tree-wide).
 bringup_status=0
-bringup_msg=$(bringup_rule "$root") || bringup_status=$?
+bringup_msg=$(bringup_rule "$view") || bringup_status=$?
 rule_ran bringup_rule "$bringup_status" "$bringup_msg"
 while IFS= read -r line; do
   case $line in
@@ -1986,7 +2000,7 @@ done <<<"$bringup_msg"
 # The watchdog owner rule (PR WDOG-OWNER): every slot product has exactly one watchdog owner (a Lemnos hw-watchdog keepalive
 # or systemd's RuntimeWatchdogSec, never both or neither). The built trees come from ATLAS_BUILT_TREES ("NAME=DIR ...").
 watchdog_status=0
-watchdog_msg=$(watchdog_owner_rule "$root" ${ATLAS_BUILT_TREES:-} -- ${ATLAS_BUILT_BOOTLOADERS:-}) || watchdog_status=$?
+watchdog_msg=$(watchdog_owner_rule "$view" ${ATLAS_BUILT_TREES:-} -- ${ATLAS_BUILT_BOOTLOADERS:-}) || watchdog_status=$?
 rule_ran watchdog_owner_rule "$watchdog_status" "$watchdog_msg"
 while IFS= read -r line; do
   case $line in
@@ -2058,7 +2072,7 @@ locks=$(mktemp -d)
 plans=$(mktemp -d)
 bench_dir=""
 lock_tries="1 2 3"
-trap 'rm -rf "$locks" "$plans" "$errs" "$outs" ${stand_in_dir:+"$stand_in_dir"} ${bench_dir:+"$bench_dir"}' EXIT
+trap 'rm -rf "$view_dir" "$locks" "$plans" "$errs" "$outs" ${stand_in_dir:+"$stand_in_dir"} ${bench_dir:+"$bench_dir"}' EXIT
 
 # Writes the lock $2 for product $1 (the network for what it lacks). Retries a host that is down or
 # limiting requests; any other error ends it at once. Returns 0 when the lock was written.
@@ -2136,8 +2150,8 @@ for product in $(find products -mindepth 2 -maxdepth 2 -name product.toml 2>/dev
     bad "$product: Lemnos is locked to more than one rev in this product, $lemnos_msg: every Lemnos component of a product must be locked to one rev"
   fi
   # The Lemnos board file rule: a product that carries lemnosd names its board's Lemnos board file (PR B26).
-  if grep -q '/lemnosd/component\.toml"' "$product"; then
-    if ! lemnos_board_msg=$(lemnos_board_rule "$product"); then
+  if grep -q '/lemnosd/component\.toml"' "$view/$product"; then
+    if ! lemnos_board_msg=$(lemnos_board_rule "$view/$product"); then
       bad "$product: $lemnos_board_msg"
     fi
   fi
@@ -2155,7 +2169,7 @@ for product in $(find products -mindepth 2 -maxdepth 2 -name product.toml 2>/dev
     plan_args+=(--input "pc-key=$pckey_dir/pc-key.pub")
   fi
   # A slot-boot image's version and slot are Gaia --settings, from the rule's TEST value (CHECK_VERSION, not a release).
-  mapfile -t slot_args < <(slot_settings_args "$product" "$CHECK_VERSION")
+  mapfile -t slot_args < <(slot_settings_args "$view/$product" "$CHECK_VERSION")
   if [[ ${#slot_args[@]} -gt 0 ]]; then plan_args+=("${slot_args[@]}"); fi
   pjson=$plans/$(basename "$pdir").json
   if "$gaia" plan "$product" --lock "$committed" --recipes "$recipes" "${tool_args[@]}" ${plan_args[@]+"${plan_args[@]}"} --json >"$pjson" 2>"$outs"; then
@@ -2169,7 +2183,7 @@ done
 
 # The slot root rule (PR B32): each product's erofs compression, from its own plan, against the kernel it builds.
 erofs_status=0
-erofs_msg=$(erofs_rule "$root" "$plans") || erofs_status=$?
+erofs_msg=$(erofs_rule "$view" "$plans") || erofs_status=$?
 rule_ran erofs_rule "$erofs_status" "$erofs_msg"
 while IFS= read -r line; do
   case $line in
@@ -2180,7 +2194,7 @@ while IFS= read -r line; do
 done <<<"$erofs_msg"
 
 # The pad-table provenance rule (PR PADS): a family that applies a pad table is built only from its boards' own sourced, stated tables.
-if ! pads_out=$(pads_rule "$root"); then
+if ! pads_out=$(pads_rule "$view"); then
   while IFS= read -r line; do [[ -n $line ]] && bad "${line#FAIL }"; done <<<"$pads_out"
 fi
 
@@ -2334,7 +2348,7 @@ fan_owner_self_test() {
   fan_owner_rule "$tmp/devices" >/dev/null || rc=1
   rm -rf "$tmp"; return $rc
 }
-if ! fan_out=$(fan_owner_rule "$root"); then
+if ! fan_out=$(fan_owner_rule "$view"); then
   while IFS= read -r line; do [[ -n $line ]] && bad "${line#FAIL }"; done <<<"$fan_out"
 fi
 
@@ -2375,7 +2389,7 @@ named_toolchain_self_test() {
   [[ $out == *'products/raze-base: image raze-base'* ]] || rc=1
   rm -rf "$tmp"; return $rc
 }
-if ! nt_out=$(named_toolchain_rule "$root"); then
+if ! nt_out=$(named_toolchain_rule "$view"); then
   while IFS= read -r line; do [[ -n $line ]] && bad "${line#FAIL }"; done <<<"$nt_out"
 fi
 
@@ -2434,7 +2448,7 @@ post_build_self_test() {
   [[ $out == *'BR2_ROOTFS_POST_FAKEROOT_SCRIPT names @here@/no-such-script.sh, which is not a file'* ]] || rc=1
   rm -rf "$tmp"; return $rc
 }
-if ! pb_out=$(post_build_rule "$root"); then
+if ! pb_out=$(post_build_rule "$view"); then
   while IFS= read -r line; do [[ -n $line ]] && bad "${line#FAIL }"; done <<<"$pb_out"
 fi
 
@@ -2520,7 +2534,7 @@ fixed_ids_self_test() {
   [[ $out == *"group appdata (declared, gid 906) is no user's own group and is not in the table"* ]] || rc=1
   rm -rf "$tmp"; return $rc
 }
-if ! fi_out=$(fixed_ids_rule "$root"); then
+if ! fi_out=$(fixed_ids_rule "$view"); then
   while IFS= read -r line; do [[ -n $line ]] && bad "${line#FAIL }"; done <<<"$fi_out"
 fi
 
@@ -2558,20 +2572,20 @@ generate_verify_self_test() {
   [[ $out == *'raze-lemnos-board/component.toml: [generate.data] verify does not name --socs'* ]] || rc=1
   rm -rf "$tmp"; return $rc
 }
-if ! gv_out=$(generate_verify_rule "$root"); then
+if ! gv_out=$(generate_verify_rule "$view"); then
   while IFS= read -r line; do [[ -n $line ]] && bad "${line#FAIL }"; done <<<"$gv_out"
 fi
 
 # The slot-disk data size rule (Z2): a GPT slot product's data partition holds keep slots and the reserve.
-if ! ds_out=$(data_size_rule "$root"); then
+if ! ds_out=$(data_size_rule "$view"); then
   while IFS= read -r line; do [[ -n $line ]] && bad "${line#FAIL }"; done <<<"$ds_out"
 fi
 # The open-timeout condition (Z2): the rk35xx kernel fragments build the watchdog in and set the open timeout.
-if ! ot_out=$(open_timeout_rule "$root"); then
+if ! ot_out=$(open_timeout_rule "$view"); then
   while IFS= read -r line; do [[ -n $line ]] && bad "${line#FAIL }"; done <<<"$ot_out"
 fi
 # The RK35xx U-Boot environment rule (Z2): every rk35xx slot image's U-Boot config is the hard-rule one.
-if ! rk_env_out=$(rk_env_rule "$root"); then
+if ! rk_env_out=$(rk_env_rule "$view"); then
   while IFS= read -r line; do [[ -n $line ]] && bad "${line#FAIL }"; done <<<"$rk_env_out"
 fi
 
@@ -2579,7 +2593,7 @@ fi
 # so they run for the default tree only. They are here, in the device checker, because that is where the Lemnos
 # rev of the image is held (the products' gaia.lock) and this checker already runs in the gate.
 if [[ $root_given -eq 0 ]]; then
-  if ! cargo_msg=$(lemnos_cargo_pin_rule "$repo/Cargo.toml" "$root"); then
+  if ! cargo_msg=$(lemnos_cargo_pin_rule "$repo/Cargo.toml" "$view"); then
     bad "Lemnos pin: ${cargo_msg//$'\n'/; }"
   fi
   dup_msg=$(lemnos_duplicate_crates "$repo/Cargo.lock")

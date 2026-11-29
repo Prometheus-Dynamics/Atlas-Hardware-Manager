@@ -40,17 +40,29 @@ atlas_version() {  # <repo dir> -> the Atlas dev version of its HEAD (prints it;
   printf '%s-dev.%s+%s\n' "$release" "$count" "$commit"
 }
 
+# The product whole: a product that extends another (Gaia's `extends`, docs/extends.md) writes only what it adds, so its
+# recipe, image and settings are read from the merged product (scripts/product-view.py), as Gaia builds it.
+version_rule_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+product_whole() {  # <product.toml> -> the merged product's text
+  if grep -q '^extends = ' "$1"; then
+    python3 -I "$version_rule_dir/product-view.py" --merged "$1"
+  else
+    cat "$1"
+  fi
+}
+
 slot_product() {  # <product.toml> -> the product name its [images.settings] gives (the slot's product)
-  awk '/^\[images\.settings\]/ { on = 1; next } /^\[/ { on = 0 } on && /^product = "/ { split($0, a, "\""); print a[2]; exit }' "$1"
+  product_whole "$1" | awk '/^\[images\.settings\]/ { on = 1; next } /^\[/ { on = 0 } on && /^product = "/ { split($0, a, "\""); print a[2]; exit }'
 }
 
 # The --setting arguments a slot-boot product's image takes from the rule, one token per line (read with mapfile):
 # --setting IMAGE.version=VERSION, --setting IMAGE.slot=SLOT. A product with no slot-boot or slot-disk recipe (both
 # declare version and slot) gets none.
 slot_settings_args() {  # <product.toml> <version> -> one token per line
-  local product=$1 version=$2 image pname slot
-  grep -qE '^recipe = "slot-(boot|disk)"' "$product" || return 0
-  image=$(awk '/^\[\[images\]\]/ { on = 1; next } /^\[/ { on = 0 } on && $1 == "name" { gsub(/"/, "", $3); print $3; exit }' "$product")
+  local product=$1 version=$2 image pname slot whole
+  whole=$(product_whole "$product") || { echo "version-rule: $product could not be read whole (above)" >&2; return 1; }
+  grep -qE '^recipe = "slot-(boot|disk)"' <<<"$whole" || return 0
+  image=$(awk '/^\[\[images\]\]/ { on = 1; next } /^\[/ { on = 0 } on && $1 == "name" { gsub(/"/, "", $3); print $3; exit }' <<<"$whole")
   pname=$(slot_product "$product")
   [[ -n $image && -n $pname ]] || { echo "version-rule: $product names no image or no settings product" >&2; return 1; }
   slot=$(slot_id_for "$pname" "$version")

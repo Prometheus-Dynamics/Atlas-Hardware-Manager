@@ -41,7 +41,9 @@ The move's PR names each step's result.
       2026-11-23 a gate failed on two UI tests that timed out while `check-devices.sh` ran beside it, and passed
       alone. A red gate is explained by its cause before it is run again; the host's load average at its start and
       end goes in the report.
-11. **Images.** Build each product the move touches with the pinned Gaia, signed. Record the version, slot name
+11. **Images.** Build each product the move touches with the pinned Gaia, signed. The bench board runs
+    `raze-bench` (raze-base plus the two bench components, by Gaia's `extends`; slot `raze-bench-<version>`), so a
+    move that touches raze-base builds raze-bench for the board and raze-base to show the clean base still builds. Record the version, slot name
     and the sizes of the image (`.flash`) and of the slot inside it (`.slot`), before and after. The sizes of every
     output are in the build's printed listing and in `<out>/<product>.outputs.txt`; `--out` copies the one OS image only.
 12. **Board profile.** Run the move's bar in Gaia's board profile (`scripts/qemu-rpi-slots.sh --profile board`)

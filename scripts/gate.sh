@@ -281,6 +281,8 @@ static_checks() {
   [ -f scripts/check-orion-link.py ] && s+=("orion usb link: one name on both sides|python3 scripts/check-orion-link.py")
   # The board id: one string per board (directory, Gaia name, Lemnos [board] id, bring-up family line). PR B24.
   [ -f scripts/check-board-ids.py ] && s+=("board ids agree|python3 scripts/check-board-ids.py")
+  # An extending product (Gaia's `extends`) is read whole by every check above: the merge proves itself.
+  [ -f scripts/product-view.py ] && s+=("product view merges as Gaia does|python3 -I scripts/product-view.py --self-test")
   # What must build on Windows and macOS (PR G9): the Orion-bound list against the graph.
   [ -x scripts/check-portable.sh ] && s+=("portable crates classification|scripts/check-portable.sh --classify")
   # SHIPPED-PATHS: the release and installer builds remap CARGO_HOME out of the programs; a probe built from two homes

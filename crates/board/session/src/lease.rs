@@ -65,6 +65,13 @@ pub const RENEW_FLOOR: Duration = Duration::from_secs(1);
 /// sooner than [`RENEW_FLOOR`]. The period is the board's (LEASE, Lemnos f84a02fc
 /// service/orion/src/config.rs:224, or the one its describe gives); the wait is lemnosd's bound on a call
 /// and the margin ([`RENEW_WAIT`], from Lemnos f84a02fc docs/daemon.md:768).
+///
+/// For the board's 60 s lease and the 18 s wait this is 60 - 54 - 2 = 4 s: a renewal every 4 s of
+/// silence. That is the derived consequence, accepted as such (coordinator, 2026-11-29), not a slip
+/// from the 20 s it once was. With 20 s back, a renewal due at 20 s that ran out of time twice
+/// (20 + 18 + 18 = 56 s) would leave the third 4 s of an 18 s wait before the lease lapsed, which is
+/// what `two_slow_renewals_in_a_row_keep_the_lease` refuses. To renew less often, shorten the wait or
+/// lengthen the lease; never set the cadence by hand.
 #[must_use]
 pub const fn renew_cadence(period: Duration, wait: Duration) -> Duration {
     let cadence = period

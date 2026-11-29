@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       product:
-        description: "Build this product for real (a directory under devices/products, e.g. raze-base). Empty: run the gate."
+        description: "Build this product for real (a directory under devices/products, e.g. raze-bench for the bench board, raze-base for the clean base). Empty: run the gate."
         required: false
         default: ""
       bench_key:
