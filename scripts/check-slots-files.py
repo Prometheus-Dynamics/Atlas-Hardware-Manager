@@ -30,8 +30,8 @@ ENVFILE = "/etc/lemnos/lemnos-orion.env"
 UNIT = "/usr/lib/systemd/system/lemnos-orion.service"
 BOARD = "/etc/lemnos/board.toml"
 # The drivers that take files through the bridge: system-slots (`install_file`, from <data>/slots/.incoming:
-# board: Lemnos f84a02fc packaging/systemd/lemnos-orion.env.example:23) and system-flash (the first-flash stream,
-# docs/slots.md:3309). None other has an accept or a file method at the pin.
+# board: Lemnos cef3018e packaging/systemd/lemnos-orion.env.example:23) and system-flash (the first-flash stream,
+# docs/slots.md:3318). None other has an accept or a file method at the pin.
 TAKES_FILES = ("system-slots", "system-flash")
 
 

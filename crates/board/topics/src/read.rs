@@ -209,7 +209,7 @@ impl Live {
             }
             // The topics are subscribed before the description is asked for, so a change made
             // during the ask is seen by the next read.
-            // LOCK: Lemnos f84a02fc publishes the per-device generation topic (`lemnos.<device>.description`, field
+            // LOCK: Lemnos cef3018e publishes the per-device generation topic (`lemnos.<device>.description`, field
             // `generation`: publish.rs:208 and :250), and it is followed here. The device-set topic (`lemnos.devices`) is not
             // subscribed: the resource list is read on every snapshot, so an appearing or leaving
             // device is seen there, and its description is asked once when it first shows.
