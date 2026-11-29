@@ -132,6 +132,16 @@ sign_pubkey_env = "ATLAS_BENCH_PUBKEY_FILE"
 lib = "libgpiodcxx"
 reason = "libgpiod2.mk builds the C++ binding whenever the toolchain has C++; nothing in the image links it"
 
+# The D-Bus user and group (dbus), which os/post-fakeroot.sh removes from etc/passwd, etc/shadow, etc/group and etc/gshadow
+# (its step 2b). The users table still declares them, so Gaia's check (the OS's users table against the root, in
+# os-buildroot check.rs, unchanged since 6f98adbc) fails the build unless they are declared removed. The failed build's
+# root is not kept, so the absence is shown by the trim's own checks, which run on the same tree before the image stage:
+# every path with dbus in its name is removed and none may remain (no dbus-daemon, dbus-broker, dbus.socket, dbus.service
+# or /usr/share/dbus-1), no ELF may need libdbus-1, and the build reached the image stage, so they passed.
+[[images.removed_accounts]]
+name = "dbus"
+reason = "no D-Bus system bus on the board (lemnosd and systemd run without it)"
+
 # /etc/lemnos/lemnos-orion.env, assembled: Lemnos's own example first (the bridge's user and groups), then the lines
 # the generator writes from the board file (the USB link and the file-taking devices). rule_key 0 compares whole lines:
 # a setting given twice fails the build.
