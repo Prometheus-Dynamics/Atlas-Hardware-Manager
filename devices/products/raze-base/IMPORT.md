@@ -5,23 +5,46 @@ read-only slot it all boots from. An app image (PhotonVision, HeliOS) is raze-ba
 its unit, its user and its packages. This file is the contract an app product builds on (coordinator's ruling
 2026-11-29).
 
-## How a product takes raze-base today
+## How a product takes raze-base
 
-Gaia next has no way yet for one product to extend another (the coordinator has asked Gaia for a product `extends`;
-when it lands, an app product names raze-base and adds only its own part, and Atlas carries a checked example). Until
-then, every path in a product.toml is relative to that file, so:
+An app product **extends** raze-base (Gaia `docs/extends.md`) and writes only what it adds. The checked example is
+[products/raze-app-example](../raze-app-example/product.toml): check-devices plans it, and plans the same product written
+out whole ([merged-by-hand.toml](../raze-app-example/merged-by-hand.toml)), and requires the two plans to be identical.
 
 - Pin Atlas next at a fixed relative path in the app's repository (a git submodule, for example `atlas/`).
-- The app's product.toml names the Raze board and raze-base's components through that path:
-  `board = "../../atlas/devices/boards/raze/board.toml"`,
-  `lemnosd = "../../atlas/devices/components/lemnosd/component.toml"`, and so on.
-- It takes raze-base's `[components]`, its image's `components`, `initramfs`, `os` (with `os/raze.fragment`),
-  `recipe = "slot-disk"` and its `[images.settings]` from [product.toml](product.toml) at the pinned commit, and adds
-  its own. Its own `product` and `id` settings name the app image; everything else stays as raze-base has it.
-- Leave out the bench components: `bench-comm-root` (the comm core as root) and `bench-trial-deadman` (the bench's
-  way back to dev 993). `raze-orion-ssh` is the way in over SSH (Orion's own server; logins go through Orion's trust
-  store) and is the app image's choice. A shipped app image is signed with a released key, not the bench key
-  (`sign_key_id`, and the board's `[security]` keys list, `raze-lemnos-board`'s `slot-keys`).
+- The app's product.toml:
+
+  ```toml
+  version = 1
+  extends = "../../atlas/devices/products/raze-base/product.toml"
+  name = "photonvision"
+  description = "..."
+
+  [components]
+  photonvision = "components/photonvision/component.toml"
+
+  [[images]]
+  name = "raze-base"              # the base image's name: this entry adds to it
+  components = ["photonvision"]
+  os = { fragments = ["os/app.fragment"] }   # optional: appended after raze-base's
+
+  [images.settings]
+  product = "photonvision"
+  id = "photonvision"
+  ```
+
+- Gaia merges it: raze-base's paths stay relative to raze-base's file; `[components]` and `[sources]` add names (a name
+  raze-base has already is an error); the image entry appends its lists; a settings key replaces raze-base's. The board,
+  the recipe and the OS provider and source are raze-base's. `gaia lock` records raze-base as `extends.raze-base`.
+- Nothing that extends a product can take a component out. raze-base is the clean base: the bench components
+  (`bench-comm-root`, the comm core as root, and `bench-trial-deadman`, the bench's way back) are in
+  [products/raze-bench](../raze-bench/product.toml), which extends raze-base as an app does. `raze-orion-ssh` (the way
+  in over SSH: Orion's own server, logins through Orion's trust store) is in raze-base.
+- The image keeps raze-base's name, so build settings are `--setting raze-base.<key>=`. Set your own `product` and `id`.
+- A shipped app image is signed with a released key, not the bench key: set `sign_key_id` (and the board's `[security]`
+  keys list, `raze-lemnos-board`'s `slot-keys`, must carry that key).
+- Copy raze-base's [os/data-owners](os/data-owners) and [script-commands](script-commands) into your product and add your
+  lines; the checks read the product's own copy when it has one, raze-base's otherwise.
 
 ## What the app adds
 
@@ -61,6 +84,5 @@ three file roots are raze-base's product lines (`raze-base-files`: `30-raze-ways
 An app that wants another file root adds a drop-in on `orion-node.service` with
 `Environment="ORION_FILES_ROOT_<NAME>=<directory> rw|ro"`, and makes the directory itself.
 
-**Its packages** in its own OS fragment beside raze-base's: `os = { provider = "buildroot", source = "buildroot",
-fragments = ["../../atlas/devices/products/raze-base/os/raze.fragment", "os/app.fragment"] }` (for example the JRE
-for PhotonVision). raze-base's fragment is the board's; the app's adds to it.
+**Its packages** in its own OS fragment: `os = { fragments = ["os/app.fragment"] }` on its image entry (for example the
+JRE for PhotonVision). It is appended after raze-base's `os/raze.fragment`, which is the board's; the app's adds to it.

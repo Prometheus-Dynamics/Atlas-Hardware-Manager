@@ -2106,6 +2106,22 @@ bench_key_pub() {
   fi
   echo "$bench_dir/key.pub"
 }
+hand_rule() {  # <product dir> <lock> <the product's plan.json> [plan args...]
+  local d=$1 lk=$2 pj=$3 hj
+  shift 3
+  grep -qE '^extends = ' "$d/product.toml" || { bad "$d/merged-by-hand.toml: $d/product.toml extends nothing, so there is no merge to hold it to"; return; }
+  hj=$plans/hand.$(basename "$d").json
+  if ! "$gaia" plan "$d/merged-by-hand.toml" --lock "$lk" --recipes "$recipes" "${tool_args[@]}" "$@" --json >"$hj" 2>"$outs"; then
+    bad "$d/merged-by-hand.toml: gaia plan failed:"
+    sed 's/^/  /' "$outs" >&2
+  elif ! cmp -s "$pj" "$hj"; then
+    bad "$d/merged-by-hand.toml: its plan differs from $d/product.toml's (Gaia's extends merge): the hand merge is out of date, or the merge is not what it says"
+    { diff <(python3 -I -m json.tool "$pj") <(python3 -I -m json.tool "$hj") || true; } | head -40 | sed 's/^/  /' >&2
+  else
+    echo "check-devices: ok $d: its plan equals merged-by-hand.toml's (the same lock)"
+  fi
+  rm -f "$hj"
+}
 for product in $(find products -mindepth 2 -maxdepth 2 -name product.toml 2>/dev/null | sort); do
   pdir=$(dirname "$product")
   committed=$pdir/gaia.lock
@@ -2174,6 +2190,12 @@ for product in $(find products -mindepth 2 -maxdepth 2 -name product.toml 2>/dev
   pjson=$plans/$(basename "$pdir").json
   if "$gaia" plan "$product" --lock "$committed" --recipes "$recipes" "${tool_args[@]}" ${plan_args[@]+"${plan_args[@]}"} --json >"$pjson" 2>"$outs"; then
     echo "check-devices: ok $product: planned, not built (gaia plan; this repo holds no build record)"
+    # The hand-merge rule (raze-app-example, 2026-11-29): an extending product with merged-by-hand.toml beside it (the
+    # same product written out whole) is planned a second time from that file, with the same lock and arguments, and
+    # the two plans must be identical: what Gaia's `extends` merges is what an author writes out by hand.
+    if [[ -f $pdir/merged-by-hand.toml ]]; then
+      hand_rule "$pdir" "$committed" "$pjson" ${plan_args[@]+"${plan_args[@]}"}
+    fi
   else
     rm -f "$pjson"
     bad "$product: gaia plan failed:"
@@ -2517,20 +2539,21 @@ PY
 }
 fixed_ids_self_test() {
   local tmp rc=0 out
+  # The rule runs on a view (an extending product merged with its base), as the real check runs it on $view.
   tmp=$(mktemp -d); cp -a "$root" "$tmp/devices"
-  fixed_ids_rule "$tmp/devices" >/dev/null || { rm -rf "$tmp"; return 1; }
+  fixed_ids_rule "$(scratch_view "$tmp/devices")" >/dev/null || { rm -rf "$tmp"; return 1; }
   sed -i 's/^uid = 900$/uid = 905/' "$tmp/devices/components/lemnos/component.toml"
-  out=$(fixed_ids_rule "$tmp/devices") && rc=1
+  out=$(fixed_ids_rule "$(scratch_view "$tmp/devices")") && rc=1
   [[ $out == *'lemnos is 900 lemnos 900 in the table, 905 lemnos 900 in the declarations'* ]] || rc=1
   sed -i '/^uid = 905$/d' "$tmp/devices/components/lemnos/component.toml"
-  out=$(fixed_ids_rule "$tmp/devices") && rc=1
+  out=$(fixed_ids_rule "$(scratch_view "$tmp/devices")") && rc=1
   [[ $out == *'user lemnos has no fixed uid'* ]] || rc=1
   # A group that is no user's own: declared at another gid than its table line, then not in the table at all.
   sed -i 's/^gid = 904$/gid = 906/' "$tmp/devices/components/raze-base-files/component.toml"
-  out=$(fixed_ids_rule "$tmp/devices") && rc=1
+  out=$(fixed_ids_rule "$(scratch_view "$tmp/devices")") && rc=1
   [[ $out == *'group appdata is 904 in the table, 906 in the declarations'* ]] || rc=1
   sed -i '/^- .* appdata /d' "$tmp/devices/products/raze-base/os/data-owners"
-  out=$(fixed_ids_rule "$tmp/devices") && rc=1
+  out=$(fixed_ids_rule "$(scratch_view "$tmp/devices")") && rc=1
   [[ $out == *"group appdata (declared, gid 906) is no user's own group and is not in the table"* ]] || rc=1
   rm -rf "$tmp"; return $rc
 }

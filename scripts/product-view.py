@@ -217,22 +217,38 @@ def build_view(dev, out):
         bases = []
         if os.path.isfile(pfile):
             prod, bases = merged(pfile)
-        for entry in sorted(os.listdir(src)):
-            if entry == "product.toml" and bases:
-                continue
-            _link(os.path.join(src, entry), os.path.join(dst, entry))
+        # The product's own entries first, then each base's: a name both have is the product's, except a directory
+        # both have (an app's os/ beside the base's), which is merged the same way one level down.
+        dirs = [src] + [os.path.dirname(b) for b in bases]
+        _merge_into(dst, dirs, top=bool(bases))
         if not bases:
             continue
         note = (f"The merged view of products/{name}/product.toml and the products it extends "
                 f"({', '.join(os.path.relpath(b, dev) for b in bases)}), written by scripts/product-view.py.")
         with open(os.path.join(dst, "product.toml"), "w") as f:
             f.write(to_toml(prod, note))
-        for base in bases:
-            bdir = os.path.dirname(base)
-            for entry in sorted(os.listdir(bdir)):
-                if entry in ("product.toml", "gaia.lock") or os.path.lexists(os.path.join(dst, entry)):
-                    continue
-                _link(os.path.join(bdir, entry), os.path.join(dst, entry))
+
+
+def _merge_into(dst, dirs, top):
+    """Links into `dst` each name in `dirs`, the first directory's first. A name that is a directory in the first
+    directory holding it and in a later one is made a directory and merged in turn. At the top of an extending
+    product its own product.toml is left out (the merged file is written instead) and a base's gaia.lock never
+    comes in: the lock is the product's own."""
+    names = sorted({n for d in dirs for n in os.listdir(d)})
+    for n in names:
+        if top and n == "product.toml":
+            continue
+        have = [os.path.join(d, n) for d in dirs if os.path.lexists(os.path.join(d, n))]
+        if top and n == "gaia.lock":
+            have = have[:1] if os.path.lexists(os.path.join(dirs[0], n)) else []
+        if not have:
+            continue
+        subdirs = [h for h in have if os.path.isdir(h) and not os.path.islink(h)]
+        if os.path.isdir(have[0]) and len(subdirs) > 1:
+            os.makedirs(os.path.join(dst, n))
+            _merge_into(os.path.join(dst, n), subdirs, top=False)
+        else:
+            _link(have[0], os.path.join(dst, n))
 
 
 def self_test():
@@ -278,6 +294,9 @@ os = { fragments = ["os/app.fragment"] }
 product = "app"
 id = "app"
 """)
+        w("dev/products/base/os/busybox.config", "CONFIG_SLEEP=y\n")
+        w("dev/products/app/os/data-owners", "own\n")
+        w("dev/products/app/os/app.fragment", "")
         prod, bases = merged(os.path.join(t, "dev/products/app/product.toml"))
         want = {
             "version": 1, "name": "app",
@@ -300,10 +319,15 @@ id = "app"
         with open(vf, "rb") as f:
             assert tomllib.load(f) == want, "the view's file does not read back as the merged product"
         assert os.path.islink(os.path.join(t, "view/products/base/product.toml")), "a base product is not its own file"
-        assert os.path.isfile(os.path.join(t, "view/products/app/os/data-owners")), "the base's os/ is not linked in"
+        with open(os.path.join(t, "view/products/app/os/data-owners")) as f:
+            assert f.read() == "own\n", "the product's own os/data-owners is not the one in its view"
+        assert os.path.isfile(os.path.join(t, "view/products/app/os/busybox.config")), "the base's os/ files are not merged in"
+        assert os.path.isfile(os.path.join(t, "view/products/app/os/app.fragment")), "the product's own os/ files are lost"
+        assert not os.path.lexists(os.path.join(t, "view/products/app/gaia.lock")), "a base's lock came into the view"
         assert os.path.isfile(os.path.join(t, "view/products/app/../../boards/b/board.toml")), "the board path does not resolve"
         app = os.path.join(t, "dev/products/app")
-        assert entry(app, "os/data-owners") == os.path.join(t, "dev/products/base/os/data-owners"), "entry() misses the base's file"
+        assert entry(app, "os/data-owners") == os.path.join(t, "dev/products/app/os/data-owners"), "entry() takes the base's over the product's own"
+        assert entry(app, "os/busybox.config") == os.path.join(t, "dev/products/base/os/busybox.config"), "entry() misses the base's file"
         assert entry(app, "script-commands") is None, "entry() finds a file nobody has"
         assert load(os.path.join(app, "product.toml")) == want, "load() is not the merged product"
         for bad, said in [

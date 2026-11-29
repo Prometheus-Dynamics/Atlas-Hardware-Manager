@@ -1,6 +1,11 @@
 # The Gaia `next` commit the descriptions in devices/ are checked with, read by
 # scripts/check-devices.sh. This is Atlas's pin, written by hand. It is not Gaia's
 # lock: each product's own gaia.lock is written by `gaia lock`.
+# Moved to 0b482580 (raze-app-example, 2026-11-29, the coordinator's rev): Gaia next with build roots from a Dockerfile
+# (f8eaae7c, docs/dockerfile-images.md), make builds with env, declared outputs and a locked-network prefetch (31268fa4,
+# a000b885, docs/make-builds.md) and git sources from a commit in a repository on this machine (0b482580,
+# docs/git-sources.md); the rest is its own CI and docs (5b1f0957, 56ef84fb, 0fcd4f85). Atlas uses none of them yet:
+# the move is for products/raze-app-example, checked on the rev the coordinator named. Before: 3eeea43c.
 # Moved to 3eeea43c (the raze-bench split, 2026-11-29, the coordinator's rev): Gaia next with product `extends`
 # (3eeea43c, Gaia docs/extends.md): a product names another and writes only what it adds, merged by Gaia and recorded in
 # its lock as `extends.<base>`. raze-base becomes the clean base an app extends, and products/raze-bench extends it with
@@ -75,4 +80,4 @@
 # disk), config-dir #151, slot-disk-blobs #152 (the first flash carries the bootloader areas).
 version = 1
 url = "https://github.com/Prometheus-Dynamics/Gaia-Image-Builder.git"
-commit = "3eeea43ca5a928717298f79cda4616e1fe9465e2"
+commit = "0b4825802ac0928a5b5941241f6d4b7f445b3925"

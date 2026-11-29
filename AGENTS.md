@@ -31,12 +31,12 @@ reference, and nothing here changes it. Read [`docs/design.md`](docs/design.md) 
 
 ## The dependency lines (read from each repo's `next` and this tree, 2026-11-29)
 
-- **Gaia.** Atlas pins Gaia `3eeea43c` (`devices/gaia.lock`): product `extends` (Gaia
+- **Gaia.** Atlas pins Gaia `0b482580` (`devices/gaia.lock`): product `extends` (Gaia
   `docs/extends.md`). A product names another and writes only what it adds; Gaia merges them and
   locks the base as `extends.<name>`. Nothing that extends a product can remove a base component.
-  Gaia `next` has since added build roots from a Dockerfile (`f8eaae7c`, `docs/dockerfile-images.md`)
-  and make builds with `env`, declared `outputs` and a locked-network `[prefetch]` (`31268fa4`,
-  `docs/make-builds.md`). Atlas uses neither yet; they arrive with a pin move.
+  `products/raze-app-example` is the checked app on `raze-base`. The pin also carries build roots from
+  a Dockerfile (`f8eaae7c`), make builds with a locked-network `[prefetch]` (`31268fa4`) and git
+  sources from a local commit (`0b482580`); Atlas uses none of them yet.
 - **Lemnos.** Atlas pins Lemnos `f84a02fc` (workspace `Cargo.toml`, the components' locks). Lemnos
   `next` is at `535e5fae` and later; moving to it is a pin move, done by
   [`docs/pin-move-checklist.md`](docs/pin-move-checklist.md).
