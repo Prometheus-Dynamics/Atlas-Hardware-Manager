@@ -194,3 +194,31 @@ pub fn mounts(host: &Host, disk: &GadgetDisk) -> Vec<String> {
     points.dedup();
     points
 }
+
+/// The hubs between the computer and the USB device at `location` (sysfs's `<bus>-<port>.<port>…`), one per tier,
+/// as `<location> <vid>:<pid>`: a board lost behind a deep chain is told apart from one that never came back.
+#[must_use]
+pub fn hub_chain(host: &Host, location: &str) -> String {
+    let Some((bus, ports)) = location.split_once('-') else {
+        return format!("port {location}");
+    };
+    let ports: Vec<&str> = ports.split('.').collect();
+    let mut hubs = Vec::new();
+    for tier in 1..ports.len() {
+        let hub = format!("{bus}-{}", ports[..tier].join("."));
+        let dir = host.sys.join("bus/usb/devices").join(&hub);
+        let id = |name: &str| {
+            fs::read_to_string(dir.join(name))
+                .map_or_else(|_| "?".to_string(), |text| text.trim().to_string())
+        };
+        hubs.push(format!("{hub} {}:{}", id("idVendor"), id("idProduct")));
+    }
+    match hubs.len() {
+        0 => format!("port {location}, on the computer's own port"),
+        count => format!(
+            "port {location}, behind {count} hub{}: {}",
+            if count == 1 { "" } else { "s" },
+            hubs.join(", ")
+        ),
+    }
+}

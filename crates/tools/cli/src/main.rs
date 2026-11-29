@@ -282,7 +282,7 @@ options:
         let result: Result<(), String> = runtime.block_on(async {
             let bus = atlas_usb::NusbBus::new();
             let ids = Ids::embedded();
-            if flasher::boot_rom(&bus, &ids, &board, &boot_set, &mut say).await? {
+            if flasher::boot_rom(&Host::system(), &bus, &ids, &board, &boot_set, &mut say).await? {
                 say(format!(
                     "boot: served; waiting up to {} s for the flasher",
                     timeout.as_secs()

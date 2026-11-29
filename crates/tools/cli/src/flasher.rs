@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 
 use crate::flash::{self, Backup, Part};
 use crate::ids::Ids;
-use crate::sysfs::GadgetDisk;
+use crate::sysfs::{self, GadgetDisk, Host};
 
 /// Bytes per read request: large enough to keep the link busy, small enough that progress is seen.
 const READ_CHUNK: u64 = 64 << 20;
@@ -32,6 +32,7 @@ fn hex(bytes: &[u8]) -> String {
 /// Boots the board's boot ROM (serial `board`) with the flasher's boot set, when it is in its boot ROM. Returns
 /// whether it booted one.
 pub async fn boot_rom(
+    host: &Host,
     bus: &dyn UsbBus,
     ids: &Ids,
     board: &str,
@@ -80,8 +81,7 @@ pub async fn boot_rom(
             &on_event,
             &|| false,
         )
-        .await
-        .map_err(|error| format!("the USB boot did not finish: {error}"))?;
+        .await;
         let sent: Vec<String> = events
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -91,9 +91,14 @@ pub async fn boot_rom(
         for line in sent {
             say(format!("boot: round {round}: {line}"));
         }
-        say(format!("boot: round {round}: {outcome:?}"));
+        match &outcome {
+            Ok(outcome) => say(format!("boot: round {round}: {outcome:?}")),
+            Err(error) => say(format!("boot: round {round}: stopped: {error}")),
+        }
         if files_sent {
-            return Ok(true);
+            return outcome
+                .map(|_| true)
+                .map_err(|error| format!("the USB boot did not finish: {error}"));
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
         let devices = bus.devices().await.map_err(|error| error.to_string())?;
@@ -104,8 +109,19 @@ pub async fn boot_rom(
                     want.ends_with(&serial) || serial.ends_with(&want)
                 })
         }) else {
-            return Ok(true);
+            // The ROM left the port: it booted what it was sent, or (after an error) it is gone.
+            return outcome.map(|_| true).map_err(|error| {
+                format!(
+                    "the USB boot did not finish, and the boot ROM left the bus ({}): {error}",
+                    sysfs::hub_chain(host, &location)
+                )
+            });
         };
+        if round == 3
+            && let Err(error) = outcome
+        {
+            return Err(format!("the USB boot did not finish: {error}"));
+        }
         say(format!(
             "boot: round {round} sent no file and the boot ROM is still on USB {}: serving it again",
             again.location
