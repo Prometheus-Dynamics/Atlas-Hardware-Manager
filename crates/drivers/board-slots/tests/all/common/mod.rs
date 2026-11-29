@@ -116,7 +116,7 @@ impl Relay {
     }
 }
 
-/// The session waits at most 2 s for a short call's answer (`DIRECT_WAIT`), and a later answer
+/// The session waits at most `DIRECT_WAIT` (18 s) for a short call's answer, and a later answer
 /// comes back as `NotFinished` with the run asked to stop. Under load that happens to a call that
 /// is correct and only slow, so the tests make the call again: for a call that is safe to repeat
 /// (`list`, `set_default`, `set_starred`, `set_keep`). Every answer other than `NotFinished` is

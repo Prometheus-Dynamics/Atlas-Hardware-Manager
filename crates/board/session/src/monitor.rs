@@ -59,9 +59,28 @@ pub const PROGRAM: &str = "atlas";
 const POLL: Duration = Duration::from_millis(100);
 /// How long one connect and its hello may take.
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
-/// How long a call waits for its answer by default, before the caller is told the node did not
-/// answer. A [`Sessions`](crate::Sessions) may be built with another wait.
-pub const CALL_WAIT: Duration = Duration::from_secs(5);
+/// lemnosd's deadline on one call to a device when the board file sets no `call_deadline_ms` (no board
+/// file under devices/ sets one). lemnosd is the authority on a call that runs too long: it ends it
+/// `TIMED_OUT` with its own words, which is what a person should read, not Atlas giving up first.
+// board: Lemnos f84a02fc docs/daemon.md:768 (`TIMED_OUT`: "2 s, or the board file's `call_deadline_ms`, not counting time it waited for a CPU, up to 8 times that")
+pub const LEMNOS_CALL_DEADLINE: Duration = Duration::from_secs(2);
+/// How many deadlines of wall time lemnosd lets a call that waited for a CPU run before it says `TIMED_OUT`
+/// however long it waited (the same line of the bounds table).
+pub const LEMNOS_STARVED_DEADLINES: u32 = 8;
+/// The longest lemnosd takes to end one call with its own answer: 8 times its deadline, 16 s.
+pub const LEMNOS_CALL_BOUND: Duration =
+    LEMNOS_CALL_DEADLINE.saturating_mul(LEMNOS_STARVED_DEADLINES);
+/// What Atlas adds to a bound of the board's before it gives up itself: the trip to the board and Orion's
+/// relay of the answer, so the board's own answer arrives first.
+pub const ANSWER_MARGIN: Duration = Duration::from_secs(2);
+/// How long a run on the board's bridge (a short action, a lease renewal) waits for its end: lemnosd's bound
+/// on the call and the margin, 18 s.
+pub const BRIDGE_RUN_WAIT: Duration = LEMNOS_CALL_BOUND.saturating_add(ANSWER_MARGIN);
+/// How long a call waits for its answer by default, before the caller is told lemnosd is not answering:
+/// the bridge run's wait and the margin again (20 s), so a run's own end, or its own wait running out, is
+/// what the caller hears first. Past it the node and lemnosd are not answering at all (a socket gone, no
+/// bytes): Atlas's hard ceiling. A [`Sessions`](crate::Sessions) may be built with another wait.
+pub const CALL_WAIT: Duration = BRIDGE_RUN_WAIT.saturating_add(ANSWER_MARGIN);
 
 /// What a node is doing, as its monitor last saw it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -669,8 +688,10 @@ impl Handle {
                 "the session ended before it answered".into(),
             )),
             Err(_) => Err(SessionError::Gone(format!(
-                "the node did not answer in time (the call waited {}, its own wait)",
-                crate::words::duration(self.call_wait)
+                "lemnosd is not answering: the node did not answer in time (the call waited {}; lemnosd \
+                 answers any call within {} with its own words)",
+                crate::words::duration(self.call_wait),
+                crate::words::duration(LEMNOS_CALL_BOUND)
             ))),
         }
     }

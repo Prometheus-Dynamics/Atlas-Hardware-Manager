@@ -732,6 +732,8 @@ struct Run {
     stalled: bool,
     /// The run takes effect, and its answer is lost ([`Behaviour::AnswerLost`]).
     answer_lost: bool,
+    /// When lemnosd ends the run `TIMED_OUT` ([`Behaviour::Starved`]); it makes no progress before.
+    starved_until: Option<std::time::Instant>,
 }
 
 /// The slot install in progress: the bundle file it works on, and how far it has got.
@@ -1093,6 +1095,20 @@ impl Node {
                     total: 1,
                     stalled: true,
                     answer_lost: false,
+                    starved_until: None,
+                });
+            }
+            Behaviour::Starved(after) => {
+                self.active.push(Run {
+                    call,
+                    name: name.to_string(),
+                    args,
+                    caller: caller.to_string(),
+                    left: 1,
+                    total: 1,
+                    stalled: false,
+                    answer_lost: false,
+                    starved_until: Some(std::time::Instant::now() + after),
                 });
             }
             Behaviour::RestartDaemon => {
@@ -1119,6 +1135,7 @@ impl Node {
                     total,
                     stalled: false,
                     answer_lost: behaviour == Behaviour::AnswerLost,
+                    starved_until: None,
                 });
             }
         }
@@ -1407,9 +1424,25 @@ impl Node {
             self.complete_install();
         }
 
+        // A starved run is ended by lemnosd once its time has passed, with nothing done.
+        let now_instant = std::time::Instant::now();
+        let mut starved = Vec::new();
+        self.active.retain(|run| match run.starved_until {
+            Some(until) if now_instant >= until => {
+                starved.push(run.call);
+                false
+            }
+            _ => true,
+        });
+        for call in starved {
+            self.finish_status(
+                call,
+                &Status::new(code::TIMED_OUT, crate::script::STARVED_WORDS),
+            );
+        }
         let mut done = Vec::new();
         for (index, run) in self.active.iter_mut().enumerate() {
-            if run.stalled {
+            if run.stalled || run.starved_until.is_some() {
                 continue;
             }
             run.left = run.left.saturating_sub(1);
@@ -1477,6 +1510,8 @@ fn ending_for(code_value: i32) -> (Outcome, u32) {
     match code_value {
         0 => (Outcome::Succeeded, 0),
         code::CANCELLED => (Outcome::Cancelled, code::CANCELLED.unsigned_abs()),
+        // board: Lemnos f84a02fc service/orion/src/calls.rs:295 (`TIMED_OUT` is `TimedOut`, code 110)
+        code::TIMED_OUT => (Outcome::TimedOut, code::TIMED_OUT.unsigned_abs()),
         refused if REFUSED.contains(&refused) => (Outcome::Rejected, refused.unsigned_abs()),
         _ => (Outcome::Failed, 0),
     }

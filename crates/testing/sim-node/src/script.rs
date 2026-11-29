@@ -22,6 +22,10 @@ pub enum Behaviour {
     Slow(u32),
     /// Starts, then never makes progress or finishes until it is cancelled.
     Stall,
+    /// A starved board: the call makes no progress, and lemnosd ends it `TIMED_OUT` (code 110, with its
+    /// words) once this much time has passed, as lemnosd does with a call it judges over its bound (up
+    /// to 8 times its deadline when the call waited for a CPU; Lemnos f84a02fc docs/daemon.md:768).
+    Starved(Duration),
     /// The service restarts as this run starts: every running job is lost (`-4`), and this
     /// run is answered as lost too. Nothing resumes.
     RestartDaemon,
@@ -35,6 +39,9 @@ pub enum Behaviour {
 /// Node logic's words for a run whose program went away (Orion 8d8c0a80
 /// crates/node/action-list/src/lib.rs:735).
 pub const PROVIDER_GONE: &str = "the program that runs it went away";
+
+/// The words a [`Behaviour::Starved`] run ends with: lemnosd's, for a call it ended at its bound.
+pub const STARVED_WORDS: &str = "TIMED_OUT: the call ran past its deadline (not counting time it waited for a CPU, up to 8 times that)";
 
 /// What happens to one connection through the node's link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -51,8 +51,10 @@ pub const LEASE_IN_FORCE: bool = true;
 pub const LEASE_RENEW: Duration = Duration::from_secs(20);
 
 /// How long a renewal waits for the bridge's answer. A refusal answers at once, which is the
-/// normal case. A bridge that stays silent is cut here, so one renewal never holds the session.
-pub const RENEW_WAIT: Duration = Duration::from_secs(2);
+/// normal case. The renewal is the bridge's `describe`, one lemnosd call under its call deadline, so
+/// it waits lemnosd's bound on a call and Atlas's margin ([`crate::BRIDGE_RUN_WAIT`], 18 s): a starved
+/// board's `TIMED_OUT` comes back as the board said it. A bridge that stays silent past it is cut here.
+pub const RENEW_WAIT: Duration = crate::monitor::BRIDGE_RUN_WAIT;
 
 /// The prefix of the resources a node's bridge lists its devices under.
 // board: Lemnos f84a02fc service/orion/src/lib.rs:52 (RESOURCE_PREFIX)

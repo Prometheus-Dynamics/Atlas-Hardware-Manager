@@ -20,6 +20,8 @@ pub mod code {
     pub const ENOSPC: i32 = -28;
     /// `NOT_SUPPORTED` (-95): a slot built for another board.
     pub const NOT_SUPPORTED: i32 = -95;
+    /// `TIMED_OUT` (-110): a call lemnosd ended at its bound (Lemnos f84a02fc engine/abi/src/status.rs:31).
+    pub const TIMED_OUT: i32 = -110;
     pub const CANCELLED: i32 = -125;
     /// `BUFFER_TOO_SMALL` (-4098): a reply over the bridge's bound.
     pub const BUFFER_TOO_SMALL: i32 = -4098;

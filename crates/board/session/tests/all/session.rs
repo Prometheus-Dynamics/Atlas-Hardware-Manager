@@ -491,7 +491,7 @@ async fn a_call_that_is_not_answered_in_the_call_wait_is_gone_and_the_session_su
     connected(&handle).await;
 
     // The call blocks the monitor's thread until the test releases it, so the caller's wait runs
-    // out first. The wait is the configured one, not the five-second default.
+    // out first. The wait is the configured one, not the default (`CALL_WAIT`, 20 s).
     let (release, held) = std::sync::mpsc::channel::<()>();
     let began = Instant::now();
     let answer = handle
@@ -511,7 +511,7 @@ async fn a_call_that_is_not_answered_in_the_call_wait_is_gone_and_the_session_su
     );
     assert!(
         waited < Duration::from_secs(4),
-        "and not the five-second default: {waited:?}"
+        "and not the default call wait: {waited:?}"
     );
 
     // A timed-out call does not end the session: the node is still connected once released.

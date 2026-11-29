@@ -785,6 +785,48 @@ async fn a_short_action_that_runs_past_its_wait_is_asked_to_stop() {
 }
 
 #[tokio::test]
+async fn a_starved_board_that_ends_a_call_timed_out_is_heard_in_its_own_words() {
+    // lemnosd judges a starved call for up to 8 times its deadline (16 s at the 2 s default) and
+    // ends it TIMED_OUT itself. This board takes 6 s to do so: Atlas waits for its words, with the
+    // production waits (the rig's sessions are `Sessions::new`), and does not say "no answer" first.
+    let rig = Rig::start("starved", &lemnos_kind()).await;
+    let catalog = rig.catalog().await;
+    let pin = named(&catalog, TYPED);
+    let starved = Duration::from_secs(6);
+    rig.node
+        .script()
+        .push_action(TYPED, Behaviour::Starved(starved));
+    let began = Instant::now();
+    let answer = rig.board.run(pin, &words(TYPED_WORDS)).await.unwrap_err();
+    let waited = began.elapsed();
+    match &answer {
+        ActionError::Failed(failure) => {
+            assert_eq!(failure.code(), Some(110), "lemnosd's TIMED_OUT: {answer:?}");
+            assert!(
+                failure
+                    .text()
+                    .contains(atlas_sim_node::script::STARVED_WORDS),
+                "the board's own words: {answer:?}"
+            );
+        }
+        other => panic!("the board's TIMED_OUT, not Atlas's own wait: {other:?}"),
+    }
+    assert!(
+        waited >= starved,
+        "the answer is the board's, at its time: {waited:?}"
+    );
+    assert!(
+        !rig.node
+            .model()
+            .slots
+            .entries
+            .iter()
+            .any(|slot| slot.pinned),
+        "a call lemnosd ended TIMED_OUT did nothing"
+    );
+}
+
+#[tokio::test]
 async fn a_start_with_no_connection_sends_nothing() {
     let noconn_dir = scratch("noconn");
     let node = start(&noconn_dir.join("node"), &lemnos_kind());
