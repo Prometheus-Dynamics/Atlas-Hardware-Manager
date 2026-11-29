@@ -1,0 +1,11 @@
+# Installed by Atlas Hardware Manager: `atlas flash` (docs/flash-cli.md) flashes a board in its USB boot ROM as the
+# logged-in user, with no root and no sudo. uaccess gives the seat's user the device for as long as it is plugged in.
+# The ids are the catalog's (devices/usb-ids.json); crates/tools/cli/tests holds this file to them.
+#
+# The boot ROMs Atlas boots (state "download"): the USB boot of the Raspberry Pi SoCs.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0a5c", ATTR{idProduct}=="2712", MODE="0660", TAG+="uaccess"
+# The storage gadget a boot ROM becomes (state "storage"): its whole disk, for the write and the read-back; and its
+# serial console, for the restart into the new image. Its partitions are not the user's, and nothing mounts them.
+SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ATTRS{idVendor}=="0a5c", ATTRS{idProduct}=="0104", TAG+="uaccess"
+SUBSYSTEM=="block", ATTRS{idVendor}=="0a5c", ATTRS{idProduct}=="0104", ENV{UDISKS_IGNORE}="1", ENV{UDISKS_AUTO}="0"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0a5c", ATTRS{idProduct}=="0104", TAG+="uaccess"

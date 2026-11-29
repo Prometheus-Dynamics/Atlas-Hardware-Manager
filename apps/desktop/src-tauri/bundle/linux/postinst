@@ -1,0 +1,8 @@
+#!/bin/sh
+# After Atlas is installed or upgraded: udev reads its rule (61-atlas-flash.rules) and applies it to what is plugged
+# in now, so a board already in USB boot needs no replug. Never fails the install: without udev there is nothing to do.
+if command -v udevadm >/dev/null 2>&1; then
+  udevadm control --reload-rules >/dev/null 2>&1 || true
+  udevadm trigger --action=add --subsystem-match=usb --subsystem-match=block --subsystem-match=tty >/dev/null 2>&1 || true
+fi
+exit 0

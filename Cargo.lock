@@ -402,6 +402,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-cli"
+version = "2026.1.0-dev"
+dependencies = [
+ "atlas-catalog",
+ "atlas-disk",
+ "atlas-rpiboot",
+ "atlas-usb",
+ "nix",
+ "serde_json",
+ "sha2 0.11.1",
+ "tokio",
+]
+
+[[package]]
 name = "atlas-disk"
 version = "2026.1.0-dev"
 dependencies = [

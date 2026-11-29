@@ -6,14 +6,15 @@
 #
 #   Linux    .deb       scripts/deb-fast.sh --release (one layout for the fast and the release
 #                       package, and a version dpkg orders correctly)
-#            .rpm       Tauri's bundler
+#            .rpm       scripts/rpm-fast.sh --release (the .deb's layout, scripts/linux-files.sh)
 #            .AppImage  Tauri's bundler; it fetches the AppImage tools from GitHub on first use
 #                       (tauri-apps/binary-releases) into ~/.cache/tauri
 #   Windows  setup .exe (NSIS, installed for the machine: the disk writer needs elevation)
 #                       NOT RUN on this branch: written from Tauri's configuration, untested
 #   macOS    .dmg       NOT RUN on this branch: written from Tauri's configuration, untested
 #
-# Every package holds atlas-app and, beside it, atlas-helper (the disk writer). None holds the UI
+# Every package holds atlas-app and, beside it, atlas-helper (the disk writer); the .deb and the .rpm
+# also hold the `atlas` command line, its udev rule and the storage gadget's boot files. None holds the UI
 # bridge or the simulated devices: they need the `sim` feature, which is not built here, and the
 # script checks the program for it. The bundle settings are apps/desktop/src-tauri/
 # tauri.bundle.conf.json (and tauri.windows-bundle.conf.json), kept apart from tauri.conf.json so a
@@ -27,7 +28,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$root"
-case ${1:-} in -h|--help) sed -n '2,25p' "$0"; exit 0 ;; esac
+case ${1:-} in -h|--help) sed -n '2,26p' "$0"; exit 0 ;; esac
 
 # shellcheck source=scripts/version-rule.sh
 source scripts/version-rule.sh
@@ -57,12 +58,16 @@ done
 size() { wc -c < "$1" | awk '{ printf "%.1f MB", $1 / 1e6 }'; }
 made=()
 
-# The .deb: the same script as the fast one, with the release profile. It builds both programs.
+# The .deb and the .rpm: the same scripts as the fast ones, with the release profile. Each builds the programs (the
+# second finds them built).
 tauri_kinds=()
 for kind in "${wanted[@]}"; do
   if [ "$kind" = deb ]; then
     scripts/deb-fast.sh --release
     made+=("$(ls -t "${DEB_OUT:-$target/deb}"/*.deb | head -n 1)")
+  elif [ "$kind" = rpm ]; then
+    scripts/rpm-fast.sh --release
+    made+=("$(ls -t "${RPM_OUT:-$target/rpm}"/*.rpm | head -n 1)")
   else
     tauri_kinds+=("$kind")
   fi
@@ -78,7 +83,7 @@ if [ ${#tauri_kinds[@]} -gt 0 ]; then
 
   configs=(--config src-tauri/tauri.bundle.conf.json)
   [[ $triple == *windows* ]] && configs+=(--config src-tauri/tauri.windows-bundle.conf.json)
-  # The version the packages carry. Tauri's rpm bundler writes a dev version's `-` as `~` itself.
+  # The version the packages carry.
   configs+=(--config "{\"version\":\"$ATLAS_VERSION\"}")
   echo "==> bundle: ${tauri_kinds[*]} (Tauri's bundler)"
   bundles=$(IFS=,; echo "${tauri_kinds[*]}")
@@ -87,7 +92,7 @@ if [ ${#tauri_kinds[@]} -gt 0 ]; then
     echo "bundle: atlas-app was built with the simulated devices (feature sim): do not ship these" >&2
     exit 1
   fi
-  while IFS= read -r file; do made+=("$file"); done < <(find "$target/release/bundle" -newer "$app/src-tauri/binaries/atlas-helper-$triple$exe" -type f \( -name '*.rpm' -o -name '*.AppImage' -o -name '*-setup.exe' -o -name '*.dmg' \))
+  while IFS= read -r file; do made+=("$file"); done < <(find "$target/release/bundle" -newer "$app/src-tauri/binaries/atlas-helper-$triple$exe" -type f \( -name '*.AppImage' -o -name '*-setup.exe' -o -name '*.dmg' \))
 fi
 
 [ ${#made[@]} -gt 0 ] || { echo "bundle: no installer was made" >&2; exit 1; }
