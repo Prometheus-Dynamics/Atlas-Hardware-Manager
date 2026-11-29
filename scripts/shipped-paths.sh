@@ -3,7 +3,11 @@
 # with. A dependency's panic locations name its source file, and cargo unpacks the sources under CARGO_HOME, so
 # a release atlas-app named the builder's ~/.cargo, the user name in it. The release and installer builds
 # (scripts/deb-fast.sh, scripts/bundle.sh) remap that prefix to /cargo, as Gaia's rust builder does for the board's
-# programs (its build-rust node: --remap-path-prefix=<build>/cargo-home=/cargo).
+# programs (its build-rust node: --remap-path-prefix=<build>/cargo-home=/cargo). The toolchain's library sources
+# too: where rustup installed rust-src, some of the standard library's locations came out as
+# ~/.rustup/toolchains/<toolchain>/lib/rustlib/src/rust/library/... (54 in the release .deb of 0455df97, beside 79
+# in the /rustc/<commit> form); they are remapped to that /rustc/<commit> form, the one the rest already have.
+# scripts/scan-host-paths.sh reads a whole package for any host path.
 #
 #   source scripts/shipped-paths.sh; shipped_paths_env
 #                         exports CARGO_ENCODED_RUSTFLAGS: the flags cargo would have used (CARGO_ENCODED_RUSTFLAGS,
@@ -26,18 +30,28 @@ shipped_paths_home() {  # the CARGO_HOME cargo uses, as cargo gives it to rustc
   printf '%s\n' "$home"
 }
 
+# The remaps, one per line: CARGO_HOME to /cargo, the toolchain's library sources to /rustc/<commit>.
+shipped_paths_remaps() {
+  local sysroot commit
+  printf '%s\n' "--remap-path-prefix=$(shipped_paths_home)=/cargo"
+  sysroot=$(rustc --print sysroot) && commit=$(rustc -vV | sed -n 's/^commit-hash: //p') \
+    && [ -n "$sysroot" ] && [ -n "$commit" ] \
+    || { echo "shipped-paths: rustc gave no sysroot or commit" >&2; return 1; }
+  printf '%s\n' "--remap-path-prefix=$sysroot/lib/rustlib/src/rust=/rustc/$commit"
+}
+
 shipped_paths_env() {
-  local remap flags host var
-  remap="--remap-path-prefix=$(shipped_paths_home)=/cargo"
+  local remaps flags host var
+  mapfile -t remaps < <(shipped_paths_remaps) && [ "${#remaps[@]}" = 2 ] || return 1
   if [ -n "${CARGO_ENCODED_RUSTFLAGS:-}" ]; then
-    flags=$CARGO_ENCODED_RUSTFLAGS$'\x1f'$remap
+    flags=$CARGO_ENCODED_RUSTFLAGS$'\x1f'$(IFS=$'\x1f'; printf '%s' "${remaps[*]}")
   else
     host=$(rustc -vV | sed -n 's/^host: //p')
     var=CARGO_TARGET_$(printf '%s' "$host" | tr 'a-z.-' 'A-Z__')_RUSTFLAGS
     # The space-separated form cargo reads from RUSTFLAGS, one flag per field here.
     local fields=()
     read -r -a fields <<< "${RUSTFLAGS:-${!var:-}}"
-    fields+=("$remap")
+    fields+=("${remaps[@]}")
     flags=$(IFS=$'\x1f'; printf '%s' "${fields[*]}")
   fi
   unset RUSTFLAGS
@@ -100,7 +114,7 @@ strip = true
   # The flags the builds get: the caller's kept, the remap added.
   local got want
   got=$(RUSTFLAGS='-C link-arg=-fuse-ld=mold' CARGO_ENCODED_RUSTFLAGS='' bash -c '. "$1"; unset CARGO_ENCODED_RUSTFLAGS; shipped_paths_env; printf %s "$CARGO_ENCODED_RUSTFLAGS|${RUSTFLAGS-unset}"' shipped-paths-env "${BASH_SOURCE[0]}")
-  want="-C"$'\x1f'"link-arg=-fuse-ld=mold"$'\x1f'"--remap-path-prefix=$home=/cargo|unset"
+  want="-C"$'\x1f'"link-arg=-fuse-ld=mold"$'\x1f'"--remap-path-prefix=$home=/cargo"$'\x1f'"--remap-path-prefix=$(rustc --print sysroot)/lib/rustlib/src/rust=/rustc/$(rustc -vV | sed -n 's/^commit-hash: //p')|unset"
   [ "$got" = "$want" ] || { echo "shipped-paths: shipped_paths_env gave '${got//$'\x1f'/ }', not '${want//$'\x1f'/ }'" >&2; rc=1; }
   local path
   for path in "$home" "$dir/home-b"; do

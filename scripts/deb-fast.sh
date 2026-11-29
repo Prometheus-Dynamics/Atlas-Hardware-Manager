@@ -119,6 +119,8 @@ done
 if grep -q 'ui-bridge' <<<"$listing"; then
   echo "deb-fast: the UI bridge is in $deb" >&2; exit 1
 fi
+# No path of this computer in any program the package carries (SHIPPED-PATHS): a package that holds one is removed.
+scripts/scan-host-paths.sh "$deb" || { rm -f -- "$deb"; echo "deb-fast: $deb held a host path: not made" >&2; exit 1; }
 size() { stat -c %s "$1" | awk '{ printf "%.1f MB", $1 / 1e6 }'; }
 echo "deb-fast: $deb"
 echo "deb-fast: version $deb_version, $(size "$deb") packed, $(awk -v k="$installed_kb" 'BEGIN { printf "%.1f MB", k / 1024 }') installed (atlas-app $(size "$target/release/atlas-app"), atlas-helper $(size "$target/release/atlas-helper")), $((SECONDS - start)) s"

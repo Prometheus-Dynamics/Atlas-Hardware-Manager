@@ -23,6 +23,11 @@ on:
         description: "A bring-up product's bench login key: one PUBLIC key line (ssh-ed25519 AAAA...). It goes into the image and shows in this run's log."
         required: false
         default: ""
+      deb:
+        description: "Build the release .deb and scan every program in it for host paths (SHIPPED-PATHS), and nothing else."
+        type: boolean
+        required: false
+        default: false
 
 # Gaia places a step's work directory on the disk or in /dev/shm. Its automatic choice reads the disk quota on /dev/shm,
 # and the runner mounts /dev/shm with usrquota but has no `quota` tool, so every step that needed a new work directory
@@ -33,12 +38,12 @@ env:
   GAIA_WORK_DIR: disk
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.product }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.product }}-${{ inputs.deb }}
   cancel-in-progress: true
 
 jobs:
   gate:
-    if: github.event_name != 'workflow_dispatch' || inputs.product == ''
+    if: github.event_name != 'workflow_dispatch' || (inputs.product == '' && !inputs.deb)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -172,11 +177,33 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The release .deb, by hand only (a release build: debs are never per push): scripts/deb-fast.sh --release, which
+  # reads every program in the package for host paths (scripts/scan-host-paths.sh) and makes no package that holds
+  # one (SHIPPED-PATHS). The package is kept as the run's artifact.
+  deb:
+    if: github.event_name == 'workflow_dispatch' && inputs.deb && inputs.product == ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/rust-pin
+      # The gate's app packages (WebKitGTK and its kin) and bun at the lockfile's version.
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev
+      - run: DEB_OUT="$RUNNER_TEMP/deb" ./scripts/deb-fast.sh --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb-${{ github.sha }}
+          path: ${{ runner.temp }}/deb
+          if-no-files-found: error
+          retention-days: 14
+
   # What must build on Windows and macOS (PR G9). Each job builds every portable crate natively
   # for its own OS: lib, bins and tests, compiled and not run. The Orion-bound crates are skipped
   # and printed, with the Orion crate that binds them (scripts/orion-bound.txt).
   portable:
-    if: github.event_name != 'workflow_dispatch' || inputs.product == ''
+    if: github.event_name != 'workflow_dispatch' || (inputs.product == '' && !inputs.deb)
     strategy:
       fail-fast: false
       matrix:
