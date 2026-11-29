@@ -12,12 +12,14 @@ path = "src/main.rs"
 
 [dependencies]
 atlas-catalog = { path = "../../core/catalog" }
+atlas-flasher-client = { path = "../../flash/flasher-client" }
+atlas-flasher-proto = { path = "../../flash/flasher-proto" }
 atlas-disk = { path = "../../flash/disk" }
 atlas-rpiboot = { path = "../../flash/rpiboot" }
 atlas-usb = { path = "../../flash/usb" }
 serde_json = "1"
 sha2 = "0.11"
-tokio = { version = "1", features = ["macros", "rt", "time"] }
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", "fs"] }
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31", default-features = false, features = ["fs"] }

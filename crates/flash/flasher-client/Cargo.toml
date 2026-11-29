@@ -1,0 +1,24 @@
+[package]
+name = "atlas-flasher-client"
+description = "Atlas's side of the USB-boot flasher (docs/flasher.md): finds a board's flasher and reads, writes, verifies and reboots its eMMC through it, with progress."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+async-trait = "0.1"
+atlas-flasher-proto = { path = "../flasher-proto" }
+nusb = { version = "=0.2.7", features = ["tokio"] }
+serde_json = "1"
+sha2 = "0.11"
+thiserror = "2"
+tokio = { version = "1", features = ["io-util", "rt", "sync", "time", "macros"] }
+
+[dev-dependencies]
+atlas-flasher = { path = "../flasher" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "fs"] }
+tempfile = "3"
+
+[lints]
+workspace = true

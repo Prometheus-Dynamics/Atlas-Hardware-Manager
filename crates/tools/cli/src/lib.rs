@@ -7,5 +7,6 @@
 
 pub mod console;
 pub mod flash;
+pub mod flasher;
 pub mod ids;
 pub mod sysfs;

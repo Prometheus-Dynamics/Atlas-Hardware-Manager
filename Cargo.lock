@@ -407,6 +407,8 @@ version = "2026.1.0-dev"
 dependencies = [
  "atlas-catalog",
  "atlas-disk",
+ "atlas-flasher-client",
+ "atlas-flasher-proto",
  "atlas-rpiboot",
  "atlas-usb",
  "nix",
@@ -543,6 +545,40 @@ dependencies = [
 [[package]]
 name = "atlas-flash-outcome"
 version = "2026.1.0-dev"
+
+[[package]]
+name = "atlas-flasher"
+version = "2026.1.0-dev"
+dependencies = [
+ "atlas-flasher-proto",
+ "nix",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+]
+
+[[package]]
+name = "atlas-flasher-client"
+version = "2026.1.0-dev"
+dependencies = [
+ "async-trait",
+ "atlas-flasher",
+ "atlas-flasher-proto",
+ "nusb",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "atlas-flasher-proto"
+version = "2026.1.0-dev"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "atlas-helper"
