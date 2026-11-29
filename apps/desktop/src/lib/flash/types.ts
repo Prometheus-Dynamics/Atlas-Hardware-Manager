@@ -21,6 +21,8 @@ export type FlashRun = {
   error: string;
   retry_in_ms: number;
   retry_at_ms: number;
+  /** When Retry now last cut a wait between tries short (the next try started from the press). */
+  cut_short_ms: number | null;
   started_ms: number;
   ended_ms: number | null;
   loaded: { words: string; facts: [string, string][] } | null;

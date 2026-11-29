@@ -141,7 +141,15 @@ test("a failing flash says its last error and where its support bundle is, in fu
   await app.getByRole("button", { name: "Cancel" }).click();
 });
 
-type FlashRun = { status: string; retry_in_ms: number; retry_at_ms: number; ended_ms: number | null };
+type FlashRun = {
+  status: string;
+  attempt: number;
+  retry_in_ms: number;
+  retry_at_ms: number;
+  cut_short_ms: number | null;
+  ended_ms: number | null;
+  log: { text: string }[];
+};
 const flashRun = async (bridge: Bridge) => ((await bridge.call("snapshot")) as { topics: { flash: { run: FlashRun } } }).topics.flash.run;
 
 test.describe("with the app's own waits between tries", () => {
@@ -156,16 +164,24 @@ test.describe("with the app's own waits between tries", () => {
     const failure = app.locator('[data-panel="failure"]');
     // Far enough in for the wait between tries to be seconds long (the fourth try's is 2 s).
     await expect(failure.locator("dl")).toContainText(/([4-9]|\d{2,}) so far/, { timeout: 15_000 });
-    let waiting: FlashRun | undefined;
-    await expect.poll(async () => {
-      waiting = await flashRun(bridge);
-      return waiting.status === "retrying" && waiting.retry_at_ms - Date.now() > 1000;
-    }).toBe(true);
+    // The press lands inside a wait with more than 3 s of it left (the fifth try's is 4 s, the cap 5 s), so it cannot
+    // reach the job after a timer already started the try: the assertion below is on the cause, this only spares it.
+    await expect
+      .poll(async () => {
+        const run = await flashRun(bridge);
+        return run.status === "retrying" && run.retry_at_ms - Date.now() > 3000;
+      }, { timeout: 30_000 })
+      .toBe(true);
     await bridge.call("sim.rom", { fresh: true });
     await failure.getByRole("button", { name: "Retry now" }).click();
     await expect(step(app, "loader")).toHaveAttribute("data-state", "done");
-    // The press started the try, not the end of the wait: the run ended before its wait was over.
-    expect((await flashRun(bridge)).ended_ms).toBeLessThan(waiting!.retry_at_ms);
+    // The press started the try, not the end of the wait: the jobs core took Retry now while the job
+    // waited (the cause, recorded at the press), not a timer that ran out. No wall-clock end is compared.
+    const ran = await flashRun(bridge);
+    expect(ran.cut_short_ms, "Retry now did not cut the wait short").not.toBeNull();
+    expect(ran.log.map((line) => line.text)).toContainEqual(
+      expect.stringMatching(/^loader: Retry now: attempt \d+ starts now, \d+ ms before its wait was over$/),
+    );
     // A run that ended can be sent again.
     await expect(app.getByRole("button", { name: "Send loader again" })).toBeVisible();
   });

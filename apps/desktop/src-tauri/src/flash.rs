@@ -573,6 +573,9 @@ struct Run {
     error: String,
     retry_in_ms: u64,
     retry_at_ms: u64,
+    /// When Retry now last cut a wait between tries short: the jobs core took the press while the
+    /// job waited, so the next try started from the press, not from the end of the wait.
+    cut_short_ms: Option<u64>,
     started_ms: u64,
     ended_ms: Option<u64>,
     loaded: Option<Loaded>,
@@ -1048,6 +1051,7 @@ async fn start(core: &Core, id: &str) -> CallResult {
         error: String::new(),
         retry_in_ms: 0,
         retry_at_ms: 0,
+        cut_short_ms: None,
         started_ms: now_ms(),
         ended_ms: None,
         loaded: None,
@@ -1212,7 +1216,29 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             start(core, &id).await
         }
         // Retry now: the wait before the next try is cut short, or a stopped run goes on.
-        "flash.retry" => Ok(Value::Bool(core.jobs().resume(run_job(core)?))),
+        "flash.retry" => {
+            let job = run_job(core)?;
+            let resumed = core.jobs().resume(job);
+            if resumed {
+                let mut state = lock(&flashes.shared.state);
+                if let Some(run) = state
+                    .run
+                    .as_mut()
+                    .filter(|run| run.job == job.0 && run.status == "retrying")
+                {
+                    let now = now_ms();
+                    run.cut_short_ms = Some(now);
+                    let left = run.retry_at_ms.saturating_sub(now);
+                    run.say(&format!(
+                        "loader: Retry now: attempt {} starts now, {left} ms before its wait was over",
+                        run.attempt + 1
+                    ));
+                }
+                drop(state);
+                flashes.shared.dirty.notify_one();
+            }
+            Ok(Value::Bool(resumed))
+        }
         // The manual off: nothing is tried again until Retry.
         "flash.stop" => Ok(Value::Bool(core.jobs().pause(run_job(core)?))),
         "flash.cancel" => Ok(Value::Bool(core.jobs().cancel(run_job(core)?))),
