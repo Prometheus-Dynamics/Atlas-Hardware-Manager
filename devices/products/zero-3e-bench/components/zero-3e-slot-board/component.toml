@@ -55,10 +55,11 @@ fit = ["boot-partition", "--layout-of", "@description@", "--socs", "@source@/soc
 args = ["boot-partition", "--layout-of", "@description@", "--socs", "@source@/socs", "--slot", "@slot@", "--payload", "@payload@", "--size", "@size@", "--out", "@out@"]
 verify = ["boot-partition", "--layout-of", "@description@", "--socs", "@source@/socs", "--verify", "@out@"]
 
-# The slot bundle, signed by the key the environment names (the BENCH key: a test credential, milestone 2 only).
+# The slot bundle, written unsigned and signed by Gaia on the host with the key the environment names (the BENCH key: a
+# test credential, milestone 2 only; Gaia 0c4b1e93, docs/signing.md).
 [generate.bundle]
 args = ["bundle", "--layout-of", "@description@", "--socs", "@source@/socs", "--slot", "@slot@", "--payload", "@payload@", "--rootfs", "@rootfs@", "--verity-table", "@verity-table@", "--product", "@product@", "--version", "@version@", "--payload-out", "@payload-out@", "--out", "@out@"]
-key_args = ["--key-file", "@key@", "--expect-key-id", "@key-id@"]
+signature = "lemnos-slot-bundle"
 verify = ["bundle", "--layout-of", "@description@", "--socs", "@source@/socs", "--verify", "@out@"]
 verify_key_args = ["--pubkey", "@pubkey@"]
 

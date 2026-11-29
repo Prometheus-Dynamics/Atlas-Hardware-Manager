@@ -415,7 +415,7 @@ take it through the `usb-gadget-network` component's Gaia source, which is pinne
 At `b8585a0` (PR L2d; read against it, not re-read item by item):
 - A slot-making product (`sd-image` or `slot-boot`) must put `BR2_PACKAGE_HOST_EROFS_UTILS=y` and `BR2_PACKAGE_HOST_CRYPTSETUP=y` in its OS fragment: Gaia refuses it by name without them. Every such fragment has them.
 - The slot recipes default `compression` to `lzma`. The sd-image products' families carry `CONFIG_EROFS_FS_ZIP_LZMA=y` and its stream count (the rule in `check-devices.sh` holds it).
-- `slot-boot` with `sign_key_env` set needs `sign_key_id` set; a `[generate.bundle]` needs `key_args`.
+- `slot-boot` with `sign_key_env` set needs `sign_key_id` set; a `[generate.bundle]` names its `signature` (`lemnos-slot-bundle`): Gaia signs on the host, and refuses `key_args` and `@key@` (Gaia docs/signing.md).
 - The Raze's `slot-boot` plans and config-resolves; nothing is built here (the device check does not build).
 
 These were read at Gaia `3f6e561` (PR B32). The lock has moved since; they were not re-run at `c0d084f` (PR G12), so they stand until re-checked. Read at `3f6e561`: PR B32, where every product was planned at the pin; PR B27 checked them at `7177d72`, PR B26 at `e1cc295`; the items were checked at `7db227f` and carried to

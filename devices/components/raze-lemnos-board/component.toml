@@ -77,12 +77,14 @@ args = ["boot-partition", "--layout-of", "@description@", "--socs", "@source@/so
 verify = ["boot-partition", "--layout-of", "@description@", "--socs", "@source@/socs", "--verify", "@out@"]
 
 # The slot bundle: the same tool writes it from the payload, the root image and its verity table (`@rootfs@`,
-# `@verity-table@`), signed by the key the environment names (`sign_key_env`, `sign_key_id`), and gives the payload back
-# as it bundled it (`@payload-out@`: the boot partition is written from THAT payload). Flags checked at Lemnos next fe8beb7c with
+# `@verity-table@`), unsigned, and gives the payload back as it bundled it (`@payload-out@`: the boot partition is
+# written from THAT payload). Gaia signs it on the host with the key the environment names (`sign_key_env`,
+# `sign_key_id`): `signature = "lemnos-slot-bundle"` is lemnos-ctl's own slot.sig, and no key enters the sandbox (Gaia
+# 0c4b1e93, docs/signing.md). Flags checked at Lemnos next fe8beb7c with
 # `lemnos-ctl bundle --help` (docs/prs/L2d.md, "bundle, flag by flag").
 [generate.bundle]
 args = ["bundle", "--layout-of", "@description@", "--socs", "@source@/socs", "--slot", "@slot@", "--payload", "@payload@", "--firmware", "@firmware@", "--rootfs", "@rootfs@", "--verity-table", "@verity-table@", "--product", "@product@", "--version", "@version@", "--build", "@build@", "--medium", "@medium@", "--payload-out", "@payload-out@", "--out", "@out@"]
-key_args = ["--key-file", "@key@", "--expect-key-id", "@key-id@"]
+signature = "lemnos-slot-bundle"
 verify = ["bundle", "--layout-of", "@description@", "--socs", "@source@/socs", "--verify", "@out@"]
 verify_key_args = ["--pubkey", "@pubkey@"]
 

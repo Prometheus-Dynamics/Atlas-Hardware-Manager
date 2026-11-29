@@ -31,7 +31,9 @@ reference, and nothing here changes it. Read [`docs/design.md`](docs/design.md) 
 
 ## The dependency lines (read from each repo's `next` and this tree, 2026-11-29)
 
-- **Gaia.** Atlas pins Gaia `0b482580` (`devices/gaia.lock`): product `extends` (Gaia
+- **Gaia.** Atlas pins Gaia `0c4b1e93` (`devices/gaia.lock`): slot bundles signed on the host
+  (Gaia `docs/signing.md`; a `[generate.bundle]` names `signature = "lemnos-slot-bundle"`, never
+  `key_args`, so no key enters a sandbox), and product `extends` (Gaia
   `docs/extends.md`). A product names another and writes only what it adds; Gaia merges them and
   locks the base as `extends.<name>`. Nothing that extends a product can remove a base component.
   `products/raze-app-example` is the checked app on `raze-base`. The pin also carries build roots from
