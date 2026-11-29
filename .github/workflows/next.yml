@@ -184,7 +184,11 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.deb && inputs.product == ''
     runs-on: ubuntu-latest
     steps:
+      # The whole history: the package's version counts the commits (scripts/version-rule.sh, dev.<count>), and the
+      # default one-commit checkout made every package dev.1 (run 46216946163: 2026.1.0~dev.1+267b1ad9).
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - uses: ./.github/actions/rust-pin
       # The gate's app packages (WebKitGTK and its kin) and bun at the lockfile's version.
       - uses: oven-sh/setup-bun@v2
