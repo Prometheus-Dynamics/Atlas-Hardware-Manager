@@ -8,7 +8,7 @@ description = "the bcm2712 flasher's lemnosd (Lemnos da86d0b3, service profile)"
 
 [sources.src]
 git = "https://github.com/Prometheus-Dynamics/Lemnos"
-ref = "da86d0b38903853cdd40093da1ab1618ac4b5e55"  # Lemnos next, FLASH-ANSWERS
+ref = "cef3018eb27c3f26b3e3dc1021efcdcdff7085a7"  # Lemnos cef3018e (START-WITHIN-WATCHDOG), pin move 18, coordinator; before: da86d0b3
 
 # The Rust release the build uses (Gaia 08e71181): rustc, cargo and each target's std, the official files pinned by the
 # lock. The build machine's rustup is never read. Every board here is aarch64 (static musl).

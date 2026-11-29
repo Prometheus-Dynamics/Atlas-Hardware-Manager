@@ -13,7 +13,7 @@ description = "Lemnos for the bcm2712 flasher's BusyBox init: the restart helper
 
 [sources.src]
 git = "https://github.com/Prometheus-Dynamics/Lemnos"
-ref = "da86d0b38903853cdd40093da1ab1618ac4b5e55"  # Lemnos next, FLASH-ANSWERS: the flasher's one Lemnos rev
+ref = "cef3018eb27c3f26b3e3dc1021efcdcdff7085a7"  # Lemnos cef3018e (START-WITHIN-WATCHDOG), pin move 18, coordinator; before: da86d0b3
 
 [[install]]
 from = { source = "src", path = "packaging/init/S49lemnos-restart" }
