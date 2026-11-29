@@ -185,6 +185,7 @@ fn connected(core: &Core, target: &Target) -> Result<Handle, CallError> {
 
 /// The open board's session's last calls, as `sim.session_calls` gives them to a test that failed:
 /// each call's queue time and what it was behind, its answer time, and its busy retries, in ms.
+#[cfg(feature = "sim")]
 pub(crate) fn recent_calls(core: &Core, id: &str) -> CallResult {
     let handle = connected(core, &target(core, id)?)?;
     let ms = |d: std::time::Duration| u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
