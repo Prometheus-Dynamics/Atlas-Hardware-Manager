@@ -33,7 +33,8 @@ use orion_wire::Decode;
 use crate::describe::{Asked, Refresh, fetch, is_due};
 use crate::description::DescriptionState;
 use crate::device::{
-    RESOURCE_KIND, RESOURCE_PREFIX, RawDevice, RawField, RawTopic, TopicLive, generation_of,
+    LIVE_FIELD, RESOURCE_KIND, RESOURCE_PREFIX, RawDevice, RawField, RawTopic, TopicLive,
+    generation_of,
 };
 use crate::logs::{LOG_CAPACITY, LOG_TOPIC};
 use crate::value::{Scalar, decode};
@@ -208,8 +209,8 @@ impl Live {
             }
             // The topics are subscribed before the description is asked for, so a change made
             // during the ask is seen by the next read.
-            // LOCK: Lemnos 98fbe0c2 publishes the per-device generation topic (`lemnos.<device>.description`, field
-            // `generation`: publish.rs:200 and :242), and it is followed here. The device-set topic (`lemnos.devices`) is not
+            // LOCK: Lemnos f84a02fc publishes the per-device generation topic (`lemnos.<device>.description`, field
+            // `generation`: publish.rs:208 and :250), and it is followed here. The device-set topic (`lemnos.devices`) is not
             // subscribed: the resource list is read on every snapshot, so an appearing or leaving
             // device is seen there, and its description is asked once when it first shows.
             let description = self.description_of(
@@ -443,8 +444,15 @@ fn read_topic(name: &str, subscriber: &mut Subscriber) -> RawTopic {
 }
 
 /// Whether a topic read has had a sample: it is not waiting for its publisher, and a field has a value.
+/// A values topic whose `live` field is false holds only placeholders (READINGS-AGREE): no sample yet.
 fn has_sample(topic: &RawTopic) -> bool {
-    topic.live != TopicLive::Waiting && topic.fields.iter().any(|field| field.value.is_some())
+    let not_live = topic
+        .fields
+        .iter()
+        .any(|field| field.name == LIVE_FIELD && field.value == Some(Scalar::Switch(false)));
+    topic.live != TopicLive::Waiting
+        && !not_live
+        && topic.fields.iter().any(|field| field.value.is_some())
 }
 
 /// The log lines the subscriber has not returned yet, at most one ring's worth per read.
@@ -465,4 +473,56 @@ fn read_logs(subscriber: &mut Subscriber) -> (Vec<(u64, String)>, u64) {
         }
     }
     (lines, missed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn topic(live: TopicLive, fields: &[(&str, Option<Scalar>)]) -> RawTopic {
+        RawTopic {
+            name: "values".into(),
+            live,
+            fields: fields
+                .iter()
+                .map(|(name, value)| RawField {
+                    name: (*name).into(),
+                    value: value.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_values_topic_holding_placeholders_has_no_sample_yet() {
+        let reading = Some(Scalar::Number(0.0));
+        let placeholders = topic(
+            TopicLive::Live,
+            &[
+                ("temp", reading.clone()),
+                (LIVE_FIELD, Some(Scalar::Switch(false))),
+            ],
+        );
+        assert!(
+            !has_sample(&placeholders),
+            "a topic that is not live holds no reading yet"
+        );
+        let real = topic(
+            TopicLive::Live,
+            &[
+                ("temp", reading.clone()),
+                (LIVE_FIELD, Some(Scalar::Switch(true))),
+            ],
+        );
+        assert!(has_sample(&real));
+        let without_flag = topic(TopicLive::Live, &[("temp", reading.clone())]);
+        assert!(
+            has_sample(&without_flag),
+            "a topic without the flag reads as before"
+        );
+        assert!(!has_sample(&topic(
+            TopicLive::Waiting,
+            &[("temp", reading)]
+        )));
+    }
 }

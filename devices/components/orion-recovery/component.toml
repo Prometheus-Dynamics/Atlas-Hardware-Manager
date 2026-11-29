@@ -9,7 +9,7 @@ description = "Orion recovery: orion-recovery-bin (binary orion-recovery), the c
 
 [sources.src]
 git = "https://github.com/Prometheus-Dynamics/Orion.git"
-ref = "d361b592009dae9533dbfcdb7378d66588bb655a"  # Orion d361b592 (next: I140 shm-fdpass at Lemnos 98fbe0c2, the image's own Lemnos; I138 a program that dies inside a frame is seen gone and the comm core goes on; I104 a lease is taken only after its holder was quiet; I132 a board away keeps its port; I109 to I137 and I139 gate work; on ae6eb669), coordinator 2026-11-27, pin move 16; before: ae6eb669
+ref = "8d8c0a800b8dc885db860866c63df90c159d539b"  # Orion 8d8c0a80 (next: I145 its shm crates at Lemnos f84a02fc, the image's own Lemnos; I143 shipped binaries hold no Cargo home path; I141 CI builds with the pinned toolchain only; I142 gate work; on d361b592), coordinator 2026-11-29, pin move 17; before: d361b592
 
 # The Rust release the build uses (Gaia 08e71181): rustc, cargo and each target's std, the official files pinned by the
 # lock. The build machine's rustup is never read. Every board here is aarch64 (static musl).

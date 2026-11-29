@@ -7,7 +7,7 @@ description = "the Lemnos restart helper, lemnos-restart (service profile)"
 
 [sources.src]
 git = "https://github.com/Prometheus-Dynamics/Lemnos"
-ref = "98fbe0c2fdf5ee79db03e7ae25155ace4f82a79e"  # Lemnos 98fbe0c2 (next: shm-fdpass, a frame cut short by a hang-up is ShortRead, not WouldBlock; GADGET-KEEP, the USB gadget and the Orion lend kept across a restart of lemnosd; lemnosd writes each error line whole; SPIN-SWEEP, every wait bounded by the clock; on 214c0ca7), coordinator 2026-11-27, pin move 16; before: 214c0ca7
+ref = "f84a02fc3a65927b785ec08cde3d36c49018fb2c"  # Lemnos f84a02fc (next: READINGS-AGREE, a values topic says `live` and holds placeholders when not live, an optional number carries `<item>.present`; boot history gains a fell-back reason and a utc-unknown flag; PSTORE-READ, the crash log reads pstore as root before the drop; FRAME-POST; GIVEN-UP-LANE, work on a lane given up is refused at once; CALL-DEADLINE-RUNNABLE; the held link's comm session is pumped while the hold waits; on 98fbe0c2), coordinator 2026-11-29, pin move 17; before: 98fbe0c2
 
 # The Rust release the build uses (Gaia 08e71181): rustc, cargo and each target's std, the official files pinned by the
 # lock. The build machine's rustup is never read. Every board here is aarch64 (static musl).
