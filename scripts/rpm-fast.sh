@@ -13,7 +13,8 @@
 #
 # The package links against THIS computer's WebKitGTK and glibc: it installs on the same distribution family and
 # release as it was built on (or newer). The version is the workspace rule's (scripts/version-rule.sh); a dev
-# version's first `-` becomes `~`, so it sorts below its release, as Tauri's rpm bundler wrote it.
+# version <release>-dev.<count>+<commit> is packaged as Version <release>, Release 0.dev.<count>+<commit>, below
+# its release (checked with rpm's own ordering before the build).
 #
 # Output: RPM_OUT (default <target>/rpm). Needs: cargo, bun, rpmbuild.
 set -euo pipefail
@@ -34,7 +35,20 @@ command -v rpmbuild >/dev/null || { echo "rpm-fast: needs rpmbuild (the rpm-buil
 # shellcheck source=scripts/version-rule.sh
 source scripts/version-rule.sh
 version=${ATLAS_VERSION:-$(atlas_version "$root")} || exit 1
-rpm_version=${version/-/\~}
+# rpm orders Version, then Release. A release is <release>-1; a dev build keeps the release as its Version and puts
+# its dev part in Release as 0.<dev part>, so it sorts below that release and above older dev builds, and in the
+# same place as the dev rpms Tauri's bundler made before (2026.1.0-0.dev.576+fdcb87da is one).
+case $version in
+  *-*) rpm_version=${version%%-*} rpm_release=0.${version#*-} ;;
+  *) rpm_version=$version rpm_release=1 ;;
+esac
+evr=$rpm_version-$rpm_release
+order() { rpm --eval "%{lua: print(rpm.vercmp(\"$1\", \"$2\"))}"; }
+# Checked before anything is built: a dev package below its release, above a dev package of a lower count.
+if [ "$rpm_release" != 1 ]; then
+  [ "$(order "$evr" "$rpm_version-1")" = -1 ] || { echo "rpm-fast: $evr does not sort below the release $rpm_version-1" >&2; exit 1; }
+  [ "$(order "$evr" "$rpm_version-0.dev.0")" = 1 ] || { echo "rpm-fast: $evr does not sort above $rpm_version-0.dev.0" >&2; exit 1; }
+fi
 arch=$(uname -m)
 
 target=${CARGO_TARGET_DIR:-$root/target}
@@ -65,7 +79,7 @@ cat > "$stage/atlas-hardware-manager.spec" <<SPEC
 %global __strip /bin/true
 Name: atlas-hardware-manager
 Version: $rpm_version
-Release: 1
+Release: $rpm_release
 Summary: Find, flash, update and watch your boards
 License: MIT
 URL: https://github.com/Prometheus-Dynamics/Atlas-Hardware-Manager
@@ -107,5 +121,5 @@ rpm -qp --scripts "$rpm" | grep -q 'udevadm control --reload-rules' || { echo "r
 size() { stat -c %s "$1" | awk '{ printf "%.1f MB", $1 / 1e6 }'; }
 echo "rpm-fast: $rpm"
 echo "rpm-fast: sha256 $(sha256sum "$rpm" | cut -d' ' -f1)"
-echo "rpm-fast: version $rpm_version, $(size "$rpm") packed, $(awk -v k="$installed_kb" 'BEGIN { printf "%.1f MB", k / 1024 }') installed (atlas-app $(size "$target/release/atlas-app"), atlas-helper $(size "$target/release/atlas-helper"), atlas $(size "$target/release/atlas"), usbboot $(du -sk "$pkg/usr/lib/atlas-hardware-manager/usbboot" | awk '{ printf "%.1f MB", $1 / 1024 }')), $((SECONDS - start)) s"
+echo "rpm-fast: version $evr, $(size "$rpm") packed, $(awk -v k="$installed_kb" 'BEGIN { printf "%.1f MB", k / 1024 }') installed (atlas-app $(size "$target/release/atlas-app"), atlas-helper $(size "$target/release/atlas-helper"), atlas $(size "$target/release/atlas"), usbboot $(du -sk "$pkg/usr/lib/atlas-hardware-manager/usbboot" | awk '{ printf "%.1f MB", $1 / 1024 }')), $((SECONDS - start)) s"
 echo "rpm-fast: install with: sudo dnf install $rpm"

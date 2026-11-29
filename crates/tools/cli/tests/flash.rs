@@ -5,6 +5,7 @@
 //! FLASH-NO-ROOT's fail-before: the node as the stock system leaves it to this user (root:disk 0660, which a user
 //! outside `disk` cannot open; a file this user may only read stands in for it) refuses the write, names the udev
 //! rule, and writes nothing. With the access the rule gives, the same run writes, reads back and matches.
+#![cfg(target_os = "linux")]
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

@@ -22,7 +22,8 @@
 #
 # ATLAS_VERSION (set from the tag for a release) is the version the app reports and its installers
 # carry; without it they carry <release>-dev.<commit count>+<commit> (scripts/version-rule.sh). The
-# .deb and the .rpm carry a dev version as <release>~dev.<count>+<commit>, below its release.
+# .deb carries a dev version as <release>~dev.<count>+<commit> and the .rpm as <release>-0.dev.<count>+<commit>,
+# each below its release.
 #
 # Each installer's size is printed (lean rule). Nothing is uploaded or published by this script.
 set -euo pipefail
