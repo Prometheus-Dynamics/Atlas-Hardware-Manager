@@ -54,8 +54,8 @@ reference, and nothing here changes it. Read [`docs/design.md`](docs/design.md) 
   `IMPORT.md`). `products/raze-bench` extends it with `bench-comm-root` and `bench-trial-deadman`,
   and has its own `product` and `id`, so its slot is `raze-bench-<version>`. The bench board runs
   raze-bench. The checks read an extending product merged, through `scripts/product-view.py`. Landed
-  on `next` at `5636aed7`; CI on the landing head `85bd7dcc` is red (a UI slots test) and being fixed,
-  so treat the split as pending until `next` is green.
+  on `next` (`5636aed7`, landing head `85bd7dcc`); CI red under investigation (a UI slots test,
+  `docs/flakes.md` slots-set-default-ci).
 
 ## Workers and the landing gate
 

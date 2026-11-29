@@ -482,6 +482,25 @@ pub struct Monitor {
 /// The sessions connected in this process, numbered as they connect (see [`Handle::session`]).
 static SESSIONS: AtomicU64 = AtomicU64::new(0);
 
+/// How one of the session's calls went, kept so a slow call can be explained afterwards: how
+/// long it was queued behind the session's own work and what that was, how long the node took to
+/// answer once it was sent, and how many times a busy refusal sent it again (see
+/// [`Handle::recent_calls`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallTiming {
+    /// How long it waited in the session's queue before it was sent.
+    pub queued: Duration,
+    /// What it was queued behind, when it was queued at all.
+    pub behind: Option<&'static str>,
+    /// How long after it was sent the answer came; `None` when none came in the call's wait.
+    pub answered: Option<Duration>,
+    /// How many times it was sent again after the board refused it as busy.
+    pub busy_retries: u32,
+}
+
+/// How many calls [`Handle::recent_calls`] keeps.
+pub const RECENT_CALLS: usize = 16;
+
 /// What the rest of Atlas holds of a monitor: the node's address and presence, and the way to
 /// run calls on its live session. Cheap to clone.
 #[derive(Clone, Debug)]
@@ -500,6 +519,8 @@ pub struct Handle {
     busy_bound: Duration,
     /// What became of the session's offer of this computer's time (see [`crate::time`]).
     time: watch::Receiver<TimeOffer>,
+    /// The last [`RECENT_CALLS`] calls' timings, the newest last.
+    recent: Arc<std::sync::Mutex<VecDeque<CallTiming>>>,
 }
 
 impl Handle {
@@ -644,6 +665,7 @@ impl Handle {
         let mut backoff = Backoff::default();
         let mut waiting: Option<Waiting> = None;
         let mut stops = self.busy.stops();
+        let mut retries = 0;
         loop {
             self.ready()?;
             let (reply, answer) = oneshot::channel();
@@ -661,8 +683,17 @@ impl Handle {
                 handoff,
             });
             self.queue(job)?;
-            match self.answer(handed, answer).await? {
+            let mut timing = CallTiming {
+                queued: Duration::ZERO,
+                behind: None,
+                answered: None,
+                busy_retries: retries,
+            };
+            let answered = self.answer(handed, answer, &mut timing).await;
+            self.record_call(timing);
+            match answered? {
                 Err(SessionError::Failed(failure)) if failure.kind() == FailureKind::Busy => {
+                    retries = retries.saturating_add(1);
                     let wait =
                         waiting.get_or_insert_with(|| Waiting::begin(&self.busy, self.busy_bound));
                     let delay = backoff.next_delay();
@@ -745,7 +776,38 @@ impl Handle {
             handoff,
         });
         self.queue(job)?;
-        self.answer(handed, answer).await?
+        let mut timing = CallTiming {
+            queued: Duration::ZERO,
+            behind: None,
+            answered: None,
+            busy_retries: 0,
+        };
+        let answered = self.answer(handed, answer, &mut timing).await;
+        self.record_call(timing);
+        answered?
+    }
+
+    /// The last [`RECENT_CALLS`] calls' timings, the oldest first: what to read when a call was
+    /// slow, to tell a queue behind the session's own work from a slow board.
+    #[must_use]
+    pub fn recent_calls(&self) -> Vec<CallTiming> {
+        self.recent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    fn record_call(&self, timing: CallTiming) {
+        let mut recent = self
+            .recent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if recent.len() == RECENT_CALLS {
+            recent.pop_front();
+        }
+        recent.push_back(timing);
     }
 
     /// Whether a call may be queued now: the node must be connected under its pinned key.
@@ -772,6 +834,7 @@ impl Handle {
         &self,
         handed: oneshot::Receiver<Handed>,
         answer: oneshot::Receiver<T>,
+        timing: &mut CallTiming,
     ) -> Result<T, SessionError> {
         const ENDED: &str = "the session ended before it answered";
         let mut answer = answer;
@@ -785,8 +848,16 @@ impl Handle {
             }
             handed = handed => handed.ok(),
         };
+        if let Some(handed) = &handed {
+            timing.queued = handed.queued;
+            timing.behind = handed.behind;
+        }
+        let sent = Instant::now();
         match tokio::time::timeout(self.call_wait, answer).await {
-            Ok(Ok(answered)) => Ok(answered),
+            Ok(Ok(answered)) => {
+                timing.answered = Some(sent.elapsed());
+                Ok(answered)
+            }
             Ok(Err(_)) => Err(SessionError::Gone(ENDED.into())),
             Err(_) => {
                 let queued = handed
@@ -957,6 +1028,7 @@ impl Monitor {
                 busy: Arc::new(Waits::new()),
                 busy_bound: busy::BOUND,
                 time,
+                recent: Arc::new(std::sync::Mutex::new(VecDeque::with_capacity(RECENT_CALLS))),
             },
             orders,
             stop,

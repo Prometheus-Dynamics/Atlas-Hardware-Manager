@@ -1113,6 +1113,16 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             .map_err(CallError)?;
             Ok(Value::String(path.display().to_string()))
         }
+        // The open board's session's last calls (queue and answer times, busy retries), for a test
+        // that failed to say why it waited.
+        "sim.session_calls" => {
+            #[derive(Deserialize)]
+            struct Of {
+                id: String,
+            }
+            let Of { id } = args(name, arguments)?;
+            crate::board::recent_calls(core, &id)
+        }
         // The simulated board in its boot ROM: `silent` makes its next transfers go unanswered
         // (each try then fails and is tried again); `fresh` plugs in a board that answers.
         "sim.rom" => {

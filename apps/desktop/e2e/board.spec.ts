@@ -2,7 +2,8 @@
 // behind the real board driver. A test reaches past the page only to change the simulated world
 // (`sim.*`): a log line the board writes, the board's clock, a file the person will choose.
 import type { Page } from "@playwright/test";
-import { DEMO, SIZES, demoSettled, expect, expectNoOverflow, test } from "./bridge";
+import { readFileSync } from "node:fs";
+import { type Bridge, DEMO, SIZES, demoSettled, expect, expectNoOverflow, test } from "./bridge";
 
 const BOARD = DEMO.running;
 
@@ -142,7 +143,45 @@ test("a refusal is on the page in the board's own words, in full: in the log pan
   await expect(app.locator('[data-panel="dock"] .lines [data-result]')).toHaveCount(2);
 });
 
-test("slots: what each row offers, pin and unpin, and set default", async ({ app }) => {
+/** What a failed slots test saw, so a red run explains itself from its own output: each slot row's
+ *  chips and buttons on the page, the session's last calls (queued behind what, answered when, busy
+ *  retries) and the bridge's slot calls with their times from the server's side. */
+async function slotsSeen(app: Page, bridge: Bridge, requestLog: string): Promise<string> {
+  const rows = await app.locator("[data-slot]").evaluateAll((els) =>
+    els.map((el) => {
+      const texts = (sel: string) => [...el.querySelectorAll(sel)].map((e) => (e.textContent ?? "").trim());
+      return `${el.getAttribute("data-slot")}: chips ${JSON.stringify(texts(".chip"))} buttons ${JSON.stringify(texts("button"))}`;
+    }),
+  );
+  let calls = "";
+  try {
+    calls = JSON.stringify(await bridge.call("sim.session_calls", { id: BOARD.id }));
+  } catch (error) {
+    calls = `not read: ${String(error)}`;
+  }
+  let slotCalls = "";
+  try {
+    slotCalls = readFileSync(requestLog, "utf8")
+      .split("\n")
+      .filter((line) => / call board\.slots\./.test(line))
+      .join("\n");
+  } catch (error) {
+    slotCalls = `not read: ${String(error)}`;
+  }
+  return `slot rows:\n${rows.join("\n")}\nsession's last calls: ${calls}\nbridge slot calls:\n${slotCalls}`;
+}
+
+test("slots: what each row offers, pin and unpin, and set default", async ({ app, bridge }, testInfo) => {
+  try {
+    await slotsSteps(app);
+  } catch (error) {
+    const seen = await slotsSeen(app, bridge, testInfo.outputPath("bridge-requests.log")).catch((e) => `not read: ${String(e)}`);
+    if (error instanceof Error) error.message += `\n\n${seen}`;
+    throw error;
+  }
+});
+
+async function slotsSteps(app: Page) {
   await openBoard(app);
   await expect(app.locator('[data-panel="slots"] .ph .chip')).toHaveText("4 kept");
   // The running default offers no Remove, no Trial and no Set default.
@@ -166,7 +205,7 @@ test("slots: what each row offers, pin and unpin, and set default", async ({ app
   // The device list's Default column now has the board's default version.
   await app.locator("aside.side").getByText("All devices").click();
   await expect(app.locator(".tr.dev", { hasText: BOARD.name }).locator("> div").nth(3)).toHaveText("2026.10.20");
-});
+}
 
 test("removing a slot confirms in place, at the same height, and Cancel changes nothing", async ({ app }) => {
   await openBoard(app);

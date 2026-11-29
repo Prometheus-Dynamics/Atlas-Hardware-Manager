@@ -75,8 +75,9 @@ pub use long::{
     AnswerBound, Cancel, MAX_LONG_OPERATIONS, Outcome, STEP_WAIT, Step, StepError, SteppedTransfer,
 };
 pub use monitor::{
-    ANSWER_MARGIN, BRIDGE_RUN_WAIT, CALL_WAIT, Handle, LEMNOS_CALL_BOUND, LEMNOS_CALL_DEADLINE,
-    LEMNOS_STARVED_DEADLINES, Monitor, PROGRAM, Pause, Presence, RealPause, SessionError,
+    ANSWER_MARGIN, BRIDGE_RUN_WAIT, CALL_WAIT, CallTiming, Handle, LEMNOS_CALL_BOUND,
+    LEMNOS_CALL_DEADLINE, LEMNOS_STARVED_DEADLINES, Monitor, PROGRAM, Pause, Presence,
+    RECENT_CALLS, RealPause, SessionError,
 };
 pub use seed::{Seed, check_address};
 pub use sessions::Sessions;

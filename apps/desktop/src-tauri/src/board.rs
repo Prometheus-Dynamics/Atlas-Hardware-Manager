@@ -183,6 +183,27 @@ fn connected(core: &Core, target: &Target) -> Result<Handle, CallError> {
         .ok_or_else(|| CallError("this board is not reached through Orion now".to_owned()))
 }
 
+/// The open board's session's last calls, as `sim.session_calls` gives them to a test that failed:
+/// each call's queue time and what it was behind, its answer time, and its busy retries, in ms.
+pub(crate) fn recent_calls(core: &Core, id: &str) -> CallResult {
+    let handle = connected(core, &target(core, id)?)?;
+    let ms = |d: std::time::Duration| u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
+    Ok(Value::Array(
+        handle
+            .recent_calls()
+            .into_iter()
+            .map(|call| {
+                json!({
+                    "queued_ms": ms(call.queued),
+                    "behind": call.behind,
+                    "answered_ms": call.answered.map(ms),
+                    "busy_retries": call.busy_retries,
+                })
+            })
+            .collect(),
+    ))
+}
+
 fn slots_of(handle: Handle, target: &Target) -> BoardSlots {
     BoardSlots::for_capabilities(handle, target.family.clone(), &target.capabilities)
 }

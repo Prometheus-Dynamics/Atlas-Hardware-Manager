@@ -115,6 +115,16 @@ jobs:
           ATLAS_SCRATCH_ROOT: ${{ runner.temp }}
           # A fresh runner builds once: incremental data would only cost time and cache room (gate.sh leaves it to cargo).
           CARGO_INCREMENTAL: "0"
+      # A red click test explains itself from its own run: each failed test's directory (the bridge's request log, the
+      # app's log, Playwright's error context and screenshot; a passing test keeps none). Run 46254449623 failed one
+      # test that no local run repeated, and the runner kept nothing to read.
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: ui-gate-failures-${{ github.sha }}
+          path: target/lane-ui/ui-gate
+          if-no-files-found: ignore
+          retention-days: 14
       - uses: actions/cache/save@v4
         if: always() && steps.kernel-cache.outputs.cache-hit != 'true'
         with:
