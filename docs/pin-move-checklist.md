@@ -49,6 +49,27 @@ The move's PR names each step's result.
 12. **Board profile.** Run the move's bar in Gaia's board profile (`scripts/qemu-rpi-slots.sh --profile board`)
     at the pinned Gaia. Reach Orion the way the board is reached (the USB gadget through `--usb-host` and
     `--usb-host-forward`). Report each line of the bar with the log lines that show it.
+    The recipe below is from pin move 18 (2026-11-29). `G` is the pinned Gaia's checkout, `~/.cache/atlas/gaia/<commit>/src`.
+    Run each step through `scripts/area.sh run`.
+    - **Virt kernel.** It needs the image's version and slot as `--setting`s. Without them Gaia refuses the build with
+      "an argument names @slot@, and the image raze-base sets no `slot` in its settings". Take both values from
+      `scripts/build-product.sh raze-bench --plan`:
+
+          $G/scripts/qemu-virt-kernel.sh devices products/raze-bench/product.toml boards/raze/board.toml <vk> \
+            --recipes $G/recipes --tool python=/usr/bin/python3 \
+            --setting raze-base.version=<version> --setting raze-base.slot=<raze-bench slot>
+
+    - **Stock host.** Build it with `$G/scripts/stock-host.sh --busybox <busybox> <dir>`. The busybox must be static
+      and must include `ash`. With a busybox that lacks `ash`, the stock host's init panics ("Attempted to kill init").
+      This defect is with Gaia.
+    - **Run.** Boot the built disk (`raze-base.disk` from the raze-bench build's outputs, not `.flash`):
+
+          $G/scripts/qemu-rpi-slots.sh --profile board --kernel <vk>/Image --state <state> --watchdog-scale 459 \
+            --usb-host <stock host> --usb-host-forward 19200:9200 --net netns --fresh <raze-base.disk>
+
+    - **Watchdog timing.** The serial log does not timestamp systemd's lines. Read lemnosd's start and first feed from
+      the run's own journal instead: `debugfs -c -R "rdump /journal <dir>"` on the copied data partition, then
+      `journalctl --file <system.journal> -o short-monotonic`.
 13. **Board.** Send the run sheet to the coordinator and wait for its approval before any board contact. Flash
     through atlas-stage and the RAM bed. Hold the board lock (`flock -w /run/lock/raze-gpu.lock`).
 
