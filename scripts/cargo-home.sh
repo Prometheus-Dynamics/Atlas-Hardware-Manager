@@ -53,9 +53,11 @@ lane_homes() {
     [ "$(cat "$dst/.fetch-key" 2>/dev/null)" = "$key" ] && continue
     mkdir -p "$dst/registry"
     rm -f -- "$dst/.fetch-key"
-    cp -a --reflink=auto "$home/registry/cache" "$home/registry/index" "$dst/registry/" \
-      && cp -a --reflink=auto "$home/config.toml" "$dst/" \
-      && { [ ! -d "$home/git" ] || cp -a --reflink=auto "$home/git" "$dst/"; } \
+    # --remove-destination: a lane copied for an earlier fetch holds git's read-only files (objects, commit-graphs,
+    # mode 0444), which cp cannot open for writing; each is removed and copied anew (2026-11-29, the Gaia pin's new key).
+    cp -a --reflink=auto --remove-destination "$home/registry/cache" "$home/registry/index" "$dst/registry/" \
+      && cp -a --reflink=auto --remove-destination "$home/config.toml" "$dst/" \
+      && { [ ! -d "$home/git" ] || cp -a --reflink=auto --remove-destination "$home/git" "$dst/"; } \
       || { echo "cargo-home: the $lane lane's home could not be made ($dst)" >&2; return 1; }
     echo "$key" > "$dst/.fetch-key"
     echo "cargo home: the $lane lane's home now holds fetch $key ($dst)"
