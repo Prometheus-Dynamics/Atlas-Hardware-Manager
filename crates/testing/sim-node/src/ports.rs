@@ -247,10 +247,13 @@ mod tests {
             reserve(port).is_none(),
             "the lock of a handed-out port is held"
         );
-        let other = (CANDIDATES.0..=CANDIDATES.1)
-            .find(|p| !HANDED_OUT.lock().unwrap().as_ref().unwrap().contains_key(p))
-            .expect("a candidate not handed out");
-        let held = reserve(other).expect("a free lock");
+        // The locks are shared by every process of the user (other test processes, other gates),
+        // so a candidate this process has not handed out may still be held elsewhere: take the
+        // first whose lock this process gets.
+        let (other, held) = (CANDIDATES.0..=CANDIDATES.1)
+            .filter(|p| !HANDED_OUT.lock().unwrap().as_ref().unwrap().contains_key(p))
+            .find_map(|p| reserve(p).map(|file| (p, file)))
+            .expect("a candidate whose lock is free");
         assert!(
             reserve(other).is_none(),
             "a held lock refuses a second holder"
