@@ -26,8 +26,9 @@ options:
   --board        the board's boot ROM serial (it is in USB boot), or its storage gadget: the serial, or the
                  /dev/disk/by-id/ link or name of the gadget's disk. Never /dev/sdX.
   --sha256       the SHA-256 of the decoded image; the read-back must equal it
-  --boot-files   a folder of the storage gadget's boot files (default: ATLAS_USBBOOT_DIR, else Raspberry Pi's
-                 pinned set, fetched on the first flash into ~/.cache/atlas/usbboot and checked by SHA-256)
+  --boot-files   a folder of the storage gadget's boot files: the three pinned files as downloaded (boot.img,
+                 config.txt, bootfiles.bin; checked by SHA-256) or an unpacked set (default: ATLAS_USBBOOT_DIR,
+                 else Raspberry Pi's pinned set, fetched on the first flash into ~/.cache/atlas/usbboot)
   --path         with --backup-data: what to copy (default /data: all of it)
   --data-label   with --backup-data: the data filesystem's ext4 label (default lemnos-data)
   --data-part    with --backup-data: the data partition's number, in place of the label

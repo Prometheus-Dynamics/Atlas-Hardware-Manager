@@ -142,7 +142,7 @@ fn quiet() -> impl FnMut(String) {
 async fn the_first_use_fetches_the_set_and_later_uses_read_the_cache() {
     let Set { server, pins } = set();
     let cache = temp("first");
-    let files = usbboot::open_set(&cache, &pins, &server, &mut quiet())
+    let files = usbboot::open_set(&cache, &pins, Some(&server), &mut quiet())
         .await
         .unwrap();
     assert_eq!(server.asked(), 3, "the first use fetches the three files");
@@ -168,7 +168,7 @@ async fn the_first_use_fetches_the_set_and_later_uses_read_the_cache() {
     }
 
     let offline = Server::default();
-    let again = usbboot::open_set(&cache, &pins, &offline, &mut quiet())
+    let again = usbboot::open_set(&cache, &pins, Some(&offline), &mut quiet())
         .await
         .unwrap();
     assert_eq!(offline.asked(), 0, "a whole cache needs no network");
@@ -187,7 +187,7 @@ async fn a_fetched_file_without_its_pinned_sha256_is_refused_and_not_kept() {
         .files
         .insert(url.clone(), (200, b"someone else's ramdisk".to_vec()));
     let cache = temp("badsha");
-    let error = usbboot::open_set(&cache, &pins, &server, &mut quiet())
+    let error = usbboot::open_set(&cache, &pins, Some(&server), &mut quiet())
         .await
         .expect_err("a file that is not the pinned one is refused");
     assert!(
@@ -207,12 +207,12 @@ async fn a_fetched_file_without_its_pinned_sha256_is_refused_and_not_kept() {
 async fn a_cached_file_that_changed_is_fetched_again() {
     let Set { server, pins } = set();
     let cache = temp("tamper");
-    usbboot::open_set(&cache, &pins, &server, &mut quiet())
+    usbboot::open_set(&cache, &pins, Some(&server), &mut quiet())
         .await
         .unwrap();
     fs::write(cache.join("bootfiles.bin"), b"not the pinned tar").unwrap();
     let mut said = Vec::new();
-    let files = usbboot::open_set(&cache, &pins, &server, &mut |line| said.push(line))
+    let files = usbboot::open_set(&cache, &pins, Some(&server), &mut |line| said.push(line))
         .await
         .unwrap();
     assert_eq!(server.asked(), 4, "only the changed file is fetched again");
@@ -241,13 +241,65 @@ async fn no_network_on_first_use_says_how_to_go_on() {
         format!("{BASE}/{COMMIT}/mass-storage-gadget64/boot.img"),
         (404, b"Not Found".to_vec()),
     );
-    let error = usbboot::open_set(&cache, &pins, &server, &mut quiet())
+    let error = usbboot::open_set(&cache, &pins, Some(&server), &mut quiet())
         .await
         .expect_err("nothing to serve");
     assert!(error.contains("the server answered 404"), "{error}");
-    assert!(error.contains("--boot-files"), "{error}");
+    // What is missing and both ways on: connect once, or a folder of the three files, each with its URL and pin.
+    assert!(error.contains("boot.img could not be fetched"), "{error}");
+    assert!(
+        error.contains("connect this computer to the internet once"),
+        "{error}"
+    );
+    assert!(error.contains("--boot-files <folder>"), "{error}");
+    assert!(error.contains("ATLAS_USBBOOT_DIR=<folder>"), "{error}");
+    for pin in &pins {
+        let line = format!(
+            "{}  {BASE}/{COMMIT}/{}  sha256 {}",
+            pin.name, pin.path, pin.sha256
+        );
+        assert!(error.contains(&line), "{line} in {error}");
+    }
     assert!(!cache.join("boot.img").exists());
     let _ = fs::remove_dir_all(&cache);
+}
+
+#[tokio::test]
+async fn a_folder_of_the_three_downloaded_files_needs_no_network() {
+    let Set { server, pins } = set();
+    let folder = temp("folder");
+    fs::create_dir_all(&folder).unwrap();
+    for pin in &pins {
+        let url = format!("{BASE}/{COMMIT}/{}", pin.path);
+        fs::write(folder.join(pin.name), &server.files[&url].1).unwrap();
+    }
+    let files = usbboot::open_set(&folder, &pins, None, &mut quiet())
+        .await
+        .unwrap();
+    assert_eq!(
+        files.second_stage(Chip::Bcm2712).unwrap(),
+        b"second stage 2712"
+    );
+
+    fs::write(folder.join("config.txt"), b"boot_ramdisk=0\n").unwrap();
+    let error = usbboot::open_set(&folder, &pins, None, &mut quiet())
+        .await
+        .expect_err("a changed file in the folder is refused");
+    assert!(
+        error.contains("config.txt does not have its pinned SHA-256"),
+        "{error}"
+    );
+    fs::remove_file(folder.join("boot.img")).unwrap();
+    let error = usbboot::open_set(&folder, &pins, None, &mut quiet())
+        .await
+        .expect_err("a missing file in the folder is refused");
+    assert!(error.contains("boot.img is missing"), "{error}");
+    assert!(error.contains("--boot-files <folder>"), "{error}");
+    assert!(
+        !folder.join("boot.img").exists(),
+        "nothing is fetched or written"
+    );
+    let _ = fs::remove_dir_all(&folder);
 }
 
 #[test]
@@ -302,7 +354,7 @@ async fn the_real_pinned_set_fetches_and_boots_a_2712() {
     let cache = temp("real");
     let fetcher = usbboot::Https;
     let mut said = Vec::new();
-    let files = usbboot::open_set(&cache, &usbboot::FILES, &fetcher, &mut |line| {
+    let files = usbboot::open_set(&cache, &usbboot::FILES, Some(&fetcher), &mut |line| {
         said.push(line)
     })
     .await

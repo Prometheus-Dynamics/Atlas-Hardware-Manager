@@ -15,8 +15,10 @@ atlas flash --image <file.img | file.img.xz> --board <serial | /dev/disk/by-id/â
    Raspberry Pi's usbboot at one commit, each pinned by sha256 (`crates/tools/cli/src/usbboot.rs`). The package
    does not carry them: the first flash fetches them into `~/.cache/atlas/usbboot/<commit>`, and later flashes
    read them from there. Every use checks each file's sha256 again; a cached file that changed is fetched again.
-   With no network on the first flash, `--boot-files <folder>` (or `ATLAS_USBBOOT_DIR`) gives a folder laid out
-   the same way. `atlas` then waits for the gadget's disk.
+   With no network on the first flash, the error lists the three files with their URLs and sha256. Download them
+   on another computer into one folder and pass it with `--boot-files <folder>` (or `ATLAS_USBBOOT_DIR`); each file
+   is checked against its pin and nothing is fetched. A folder already laid out the way atlas-rpiboot reads it
+   (`2712/bootcode5.bin`, `boot.img`, `config.txt`) is taken as it is. `atlas` then waits for the gadget's disk.
 3. `--board` gives the boot ROM's serial, or the gadget's longer serial, or its by-id link. The disk is taken only
    when it meets all of these:
    - it is on the boot ROM's USB port;

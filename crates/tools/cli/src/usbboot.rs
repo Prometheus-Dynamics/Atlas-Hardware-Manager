@@ -4,7 +4,11 @@
 //! The package does not carry them (29 MiB of the 30 are Raspberry Pi's boot.img). The first `atlas flash` that boots
 //! a boot ROM fetches them into the user's cache, each checked against its pinned SHA-256, and every later run reads
 //! them from there, checked again. A file that does not have its pinned SHA-256 is never used: a cached one is
-//! fetched again, a fetched one is an error. `--boot-files <folder>` (or `ATLAS_USBBOOT_DIR`) skips all of this.
+//! fetched again, a fetched one is an error.
+//!
+//! `--boot-files <folder>` (or `ATLAS_USBBOOT_DIR`) fetches nothing. The folder holds either the three pinned files as
+//! downloaded (`boot.img`, `config.txt`, `bootfiles.bin`; each checked against its pin, for a computer with no
+//! network), or the files already laid out the way atlas-rpiboot reads them (`2712/bootcode5.bin`, …).
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -98,8 +102,11 @@ impl Source {
         say: &mut dyn FnMut(String),
     ) -> Result<BootFiles, String> {
         match self {
+            Self::Folder(folder) if folder.join("bootfiles.bin").is_file() => {
+                open_set(folder, &FILES, None, say).await
+            }
             Self::Folder(folder) => BootFiles::open(folder).map_err(|error| error.to_string()),
-            Self::Pinned { cache } => open_set(cache, &FILES, fetch, say).await,
+            Self::Pinned { cache } => open_set(cache, &FILES, Some(fetch), say).await,
         }
     }
 }
@@ -152,11 +159,12 @@ impl Body for Whole {
 }
 
 /// The boot files of `set` (named `boot.img`, `config.txt` and `bootfiles.bin`, as [`FILES`]), each from `cache`
-/// when it has its pinned SHA-256 there, else fetched from `<BASE>/<COMMIT>/<path>` and cached.
+/// when it has its pinned SHA-256 there, else fetched from `<BASE>/<COMMIT>/<path>` and cached. With no `fetch`
+/// (a `--boot-files` folder), a file missing or changed there is an error.
 pub async fn open_set(
     cache: &Path,
     set: &[Pinned],
-    fetch: &dyn Fetch,
+    fetch: Option<&dyn Fetch>,
     say: &mut dyn FnMut(String),
 ) -> Result<BootFiles, String> {
     let mut contents = BTreeMap::new();
@@ -165,13 +173,26 @@ pub async fn open_set(
         let bytes = match std::fs::read(&path) {
             Ok(bytes) if hex(&Sha256::digest(&bytes)) == file.sha256 => bytes,
             cached => {
+                let Some(fetch) = fetch else {
+                    let state = if cached.is_ok() {
+                        "does not have its pinned SHA-256"
+                    } else {
+                        "is missing"
+                    };
+                    return Err(format!(
+                        "the storage gadget's {} {state} in {}. {}",
+                        file.name,
+                        cache.display(),
+                        how_to_get(set)
+                    ));
+                };
                 if cached.is_ok() {
                     say(format!(
                         "boot files: the cached {} does not have its pinned SHA-256; fetching it again",
                         path.display()
                     ));
                 }
-                download(cache, file, fetch, say).await?
+                download(cache, set, file, fetch, say).await?
             }
         };
         contents.insert(file.name, bytes);
@@ -192,6 +213,7 @@ pub async fn open_set(
 /// Fetches `file` into `cache` (through `<name>.part`, renamed once its SHA-256 is the pinned one) and returns it.
 async fn download(
     cache: &Path,
+    set: &[Pinned],
     file: Pinned,
     fetch: &dyn Fetch,
     say: &mut dyn FnMut(String),
@@ -199,9 +221,9 @@ async fn download(
     let url = format!("{BASE}/{COMMIT}/{}", file.path);
     let failed = |why: String| {
         format!(
-            "the storage gadget's {} could not be fetched from {url}: {why}. It is fetched once, on the first flash; \
-             connect this computer to the internet and run again, or pass --boot-files <folder>",
-            file.name
+            "the storage gadget's {} could not be fetched from {url}: {why}. {}",
+            file.name,
+            how_to_get(set)
         )
     };
     say(format!("boot files: fetching {url}"));
@@ -241,6 +263,22 @@ async fn download(
         ));
     }
     Ok(bytes)
+}
+
+/// What to do when the files cannot be fetched: both ways, with each file's URL and SHA-256.
+fn how_to_get(set: &[Pinned]) -> String {
+    let mut text = String::from(
+        "The storage gadget's boot files are fetched once, on the first flash, and kept in ~/.cache/atlas/usbboot. \
+         Either connect this computer to the internet once and run again, or download these files on another \
+         computer, put them in one folder, and pass it with --boot-files <folder> (or ATLAS_USBBOOT_DIR=<folder>):",
+    );
+    for file in set {
+        text.push_str(&format!(
+            "\n  {}  {BASE}/{COMMIT}/{}  sha256 {}",
+            file.name, file.path, file.sha256
+        ));
+    }
+    text
 }
 
 /// The second stages in `bootfiles.bin`: regular files at `<4 digits>/<name>` only (folders skipped). Anything else
