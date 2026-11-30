@@ -34,6 +34,12 @@ atlas flash --image <file.img | file.img.xz> --board <serial | /dev/disk/by-id/â
    the image against the hash you name.
 6. Unless `--no-restart`, the gadget restarts through its serial console, and the board boots from its eMMC.
 
+These steps are the flash flow's (`crates/core/flash-flow`), the one engine the app's Flash page runs too: the boot is
+its loader, the gadget's disk its flasher, the write and read-back its write, and the restart its first boot. The
+storage-gadget seams are `crates/flash/gadget-flash`; this computer's part of them (sysfs, the udev rule's access,
+rpiboot, the console) is `LinuxGadgets` in `crates/tools/cli/src/flash.rs`. Where the page waits and tries again,
+`atlas flash` stops at the first failure and prints it, as it always has. It does not watch the board's first boot.
+
 ## Copy the data partition off (read-only)
 
 ```

@@ -408,8 +408,10 @@ dependencies = [
  "async-trait",
  "atlas-catalog",
  "atlas-disk",
+ "atlas-flash-flow",
  "atlas-flasher-client",
  "atlas-flasher-proto",
+ "atlas-gadget-flash",
  "atlas-release",
  "atlas-rpiboot",
  "atlas-usb",
@@ -582,6 +584,17 @@ version = "2026.1.0-dev"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "atlas-gadget-flash"
+version = "2026.1.0-dev"
+dependencies = [
+ "async-trait",
+ "atlas-disk",
+ "atlas-flash-flow",
+ "sha2 0.11.1",
+ "tokio",
 ]
 
 [[package]]

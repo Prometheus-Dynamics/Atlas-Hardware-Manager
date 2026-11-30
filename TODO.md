@@ -17,14 +17,28 @@ a98a2cf6. `[~]` marks an obsolete row.
 
 In order, as the coordinator approved them on 2026-11-30. Each lands on next by itself, through the local gate.
 
-- [ ] **FLASH-PAGE-STEPS**: the Flash page's steps 4-6 (Flasher image running, Writing, First boot) still say "not in
-  this build" (Flash.svelte:95, :301-305). Wire them to the flash flow on next (`atlas flasher` protocol 2, 0b22b58d;
-  the eMMC write with no root, 178c42c0), so a flash runs from the page end to end in the emulator. **Not started.**
+- [ ] **FLASH-PAGE-STEPS** (ruling A, 2026-11-30: one engine, the flash flow, on the storage-gadget path `atlas flash`
+  proved on Raze #1). Stage 1: `crates/flash/gadget-flash` (the flow's seams over a host), and `atlas flash` through
+  the flow with its lines and tests as before. **Partly**: stage 1 on `pr/flash-steps`. Stage 2: the app runs the
+  same flow; the Flash page's steps 4-6 (Flash.svelte:95, :301-305) read its view; the click test covers the six steps,
+  a read-back mismatch (Retry writes again), a board that never comes back, and a Rockchip board refused at step 4.
 - [ ] **B45**: check-devices runs lemnos-ctl validate on every board file. **Not started.**
 - [ ] **D6F's atlas-files fix**, rewritten on next: a lapse after the whole file was acknowledged is not a restart.
   **Not started.**
 - [ ] **The eMMC write on Raze #2 through the flasher**: Raze #2 is parked. The protocol-2 flasher wrote and read back
   Raze #1's eMMC with no hands on 2026-11-29; Raze #1 is on hold (USB, see `atlas doctor usb`). **Waits** for a board.
+- [ ] **Board checks owed** (each one run when the boards are back):
+  - `atlas flash` through the flash flow, on a Raze: one image written, read back and restarted (FLASH-PAGE-STEPS
+    stage 1 moved it onto the flow; its fake-host tests show the same lines and outcome as before).
+- [ ] **Converge or retire, not decided** (coordinator 2026-11-30; each waits for its own ruling):
+  - `atlas flasher` (protocol 2, `crates/flash/flasher*`, docs/flasher.md): a flasher that runs on the board over a
+    vendor USB interface. What it is for today: health (eMMC life time), a read of any range, the data backup, the
+    write and `reboot --into emmc|usb-boot`, all in one boot with no button after the first; proven on Raze #1
+    2026-11-29. The frozen Raze #1 routine (target/flasher-pv1494) uses it.
+  - D6 Lemnos first flash (`crates/board/first-flash`: `system.flash/1` over the Orion bridge on a flasher node). What
+    it is for today: the flash flow's write against a board's own Lemnos, proven in Gaia's board QEMU profile
+    (`examples/emulated_flash.rs`); its handover is unproven on a board, and the simulated Orion core cannot stand in
+    for it (it always says `state = running` and commits files with no words).
 - [ ] **Board page rulings (2026-11-23):** the log time and Last boots came with Confirm / Roll back. Open: the
   readings lead with temperature, power and current, then Lemnos SYSTEM-STATS once it lands; camera fps later from
   Styx. The fallback row stays, recorded as a difference from the mock-up; the flash file's name is on its row, with

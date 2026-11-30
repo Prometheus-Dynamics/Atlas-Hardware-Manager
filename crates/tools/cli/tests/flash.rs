@@ -602,3 +602,142 @@ fn the_rule_names_exactly_the_catalogs_boot_roms_and_storage_gadgets() {
         );
     }
 }
+
+// ----- `atlas flash` through the flash flow (ruling A, 2026-11-30) ----------------------------------------------------
+
+/// The flow's run on `fake`, as `atlas flash` makes it: its printed lines and its result.
+async fn through_flow(
+    fake: &Fake,
+    opts: &Options,
+) -> (Vec<String>, Result<flash::Outcome, String>) {
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let said = std::sync::Arc::clone(&lines);
+    // A run that waits for a person instead of ending (a failure that did not end it) fails here, not hangs.
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        flash::flash_through_flow(
+            &fake.host,
+            std::sync::Arc::new(atlas_usb::sim::SimBus::new()),
+            &ids(),
+            opts,
+            std::sync::Arc::new(move |line: String| said.lock().unwrap().push(line)),
+        ),
+    )
+    .await
+    .expect("atlas flash ends by itself");
+    let lines = lines.lock().unwrap().clone();
+    (lines, result)
+}
+
+/// A line with its timings taken out ("in 0 s", "after 1 s"), so two runs compare.
+fn untimed(line: &str) -> String {
+    let mut out = String::new();
+    let mut digits = false;
+    for c in line.chars() {
+        if c.is_ascii_digit() {
+            if !digits {
+                out.push('#');
+            }
+            digits = true;
+        } else {
+            digits = false;
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn through_the_flow_atlas_flash_prints_the_same_lines_and_reports_the_same_outcome_as_before()
+{
+    let (before_fake, flow_fake) = (fake("before-flow"), fake("through-flow"));
+    let (img, data) = image(&before_fake.root, (3 << 20) + 512);
+    let mut opts = options(Some(img), None);
+    opts.sha256 = Some(sha256(&data));
+
+    let mut before = Vec::new();
+    let disk = flash::gadget(
+        &before_fake.host,
+        &atlas_usb::sim::SimBus::new(),
+        &ids(),
+        &opts,
+        &mut |line| before.push(line),
+    )
+    .await
+    .unwrap();
+    let outcome_before = flash::write(&before_fake.host, &ids(), &disk, &opts, &mut |line| {
+        before.push(line)
+    })
+    .unwrap();
+
+    let (lines, outcome) = through_flow(&flow_fake, &opts).await;
+    let outcome = outcome.unwrap();
+
+    // Both runs write the one image (in the first fake's folder) to their own fake's disk.
+    let strip = |lines: &[String]| -> Vec<String> {
+        lines
+            .iter()
+            .map(|line| {
+                let line = line
+                    .replace(&before_fake.root.display().to_string(), "<root>")
+                    .replace(&flow_fake.root.display().to_string(), "<root>");
+                untimed(&line)
+            })
+            .collect()
+    };
+    assert_eq!(
+        strip(&lines),
+        strip(&before),
+        "the same lines, in the same order"
+    );
+    assert_eq!(outcome.bytes, outcome_before.bytes);
+    assert_eq!(outcome.sha256, outcome_before.sha256);
+    assert_eq!(outcome.read_back_sha256, outcome_before.read_back_sha256);
+    assert_eq!(outcome.port, outcome_before.port);
+    assert_eq!(outcome.gadget_serial, outcome_before.gadget_serial);
+    assert_eq!(outcome.restarted, None, "--no-restart");
+    let written = fs::read(flow_fake.host.dev.join("sde")).unwrap();
+    assert_eq!(&written[..data.len()], &data[..]);
+}
+
+#[tokio::test]
+async fn through_the_flow_the_first_failure_ends_atlas_flash_in_its_own_words_and_nothing_is_tried_again()
+ {
+    let fake = fake("flow-no-access");
+    let (img, _) = image(&fake.root, 1 << 20);
+    mode(&fake.host.dev.join("sde"), 0o400);
+    let (lines, result) = through_flow(&fake, &options(Some(img.clone()), None)).await;
+    let error = result.unwrap_err();
+    assert!(error.contains("no permission to open"), "{error}");
+    assert!(error.contains("61-atlas-flash.rules"), "{error}");
+    assert!(
+        lines
+            .iter()
+            .all(|line| !line.starts_with("try ") && !line.starts_with("write: done")),
+        "{lines:?}"
+    );
+    mode(&fake.host.dev.join("sde"), 0o600);
+    assert!(
+        fs::read(fake.host.dev.join("sde"))
+            .unwrap()
+            .iter()
+            .all(|b| *b == 0)
+    );
+
+    let fake = self::fake("flow-wrong-sha");
+    let mut opts = options(Some(image(&fake.root, 1 << 20).0), None);
+    opts.sha256 = Some("00".repeat(32));
+    let (_, result) = through_flow(&fake, &opts).await;
+    assert!(result.unwrap_err().contains("not the image named"));
+}
+
+#[tokio::test]
+async fn through_the_flow_no_board_is_the_same_error_and_the_doctor_still_follows_it() {
+    let fake = fake("flow-no-board");
+    let mut opts = options(Some(image(&fake.root, 4096).0), None);
+    opts.board = "deadbeef".into();
+    let (_, result) = through_flow(&fake, &opts).await;
+    let error = result.unwrap_err();
+    assert!(error.starts_with("no board deadbeef: "), "{error}");
+    assert!(atlas_cli::doctor::board_not_seen(&error));
+}

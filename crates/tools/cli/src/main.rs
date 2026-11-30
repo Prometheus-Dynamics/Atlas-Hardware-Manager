@@ -250,10 +250,22 @@ options:
         let mut say = |line: String| println!("{line}");
         let result = runtime.block_on(async {
             let bus = atlas_usb::NusbBus::new();
-            let disk = flash::gadget(&host, &bus, &ids, &options, &mut say).await?;
             match &options.backup {
-                Some(backup) => flash::backup(&disk, backup, &mut say),
-                None => flash::write(&host, &ids, &disk, &options, &mut say),
+                Some(backup) => {
+                    let disk = flash::gadget(&host, &bus, &ids, &options, &mut say).await?;
+                    flash::backup(&disk, backup, &mut say)
+                }
+                // The write goes through the flash flow, the one engine the app's page runs too.
+                None => {
+                    flash::flash_through_flow(
+                        &host,
+                        std::sync::Arc::new(bus),
+                        &ids,
+                        &options,
+                        std::sync::Arc::new(|line: String| println!("{line}")),
+                    )
+                    .await
+                }
             }
         });
         match result {

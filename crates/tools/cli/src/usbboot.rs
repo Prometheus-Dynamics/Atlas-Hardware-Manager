@@ -99,7 +99,7 @@ impl Source {
     pub async fn open(
         &self,
         fetch: &dyn Fetch,
-        say: &mut dyn FnMut(String),
+        say: &mut (dyn FnMut(String) + Send),
     ) -> Result<BootFiles, String> {
         match self {
             Self::Folder(folder) if folder.join("bootfiles.bin").is_file() => {
@@ -165,7 +165,7 @@ pub async fn open_set(
     cache: &Path,
     set: &[Pinned],
     fetch: Option<&dyn Fetch>,
-    say: &mut dyn FnMut(String),
+    say: &mut (dyn FnMut(String) + Send),
 ) -> Result<BootFiles, String> {
     let mut contents = BTreeMap::new();
     for &file in set {
@@ -216,7 +216,7 @@ async fn download(
     set: &[Pinned],
     file: Pinned,
     fetch: &dyn Fetch,
-    say: &mut dyn FnMut(String),
+    say: &mut (dyn FnMut(String) + Send),
 ) -> Result<Vec<u8>, String> {
     let url = format!("{BASE}/{COMMIT}/{}", file.path);
     let failed = |why: String| {

@@ -1,0 +1,20 @@
+[package]
+name = "atlas-gadget-flash"
+description = "The storage-gadget way of flashing a board, as the flash flow's seams: the boot ROM boots the board's storage gadget, its disk is found on the boot ROM's port, written and read back whole through atlas-disk, and the board restarts into its new image. The computer it runs on comes in through one host seam; the CLI's is Linux's, the app's simulated world has its own."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+atlas-disk = { path = "../disk" }
+atlas-flash-flow = { path = "../../core/flash-flow" }
+async-trait = "0.1"
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+
+[dev-dependencies]
+sha2 = "0.11"
+tokio = { version = "1", features = ["macros", "rt", "sync", "time", "test-util"] }
+
+[lints]
+workspace = true
