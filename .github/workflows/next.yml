@@ -60,14 +60,30 @@ jobs:
       - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
         with:
           tool: nextest@0.9.148
-      # scripts/check-devices.sh builds Gaia at the commit devices/gaia.lock names
-      # and keeps it here; the key moves only when the lock does.
-      - uses: actions/cache@v4
+      # scripts/check-devices.sh builds Gaia at the commit devices/gaia.lock names, and lemnos-ctl at the Lemnos commit
+      # the products' locks name (PR B45), and keeps each here; a key moves only when its locks do.
+      - id: gaia-cache
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cache/atlas/gaia
           key: gaia-${{ runner.os }}-${{ hashFiles('devices/gaia.lock') }}
-      # It builds lemnos-ctl at the Lemnos commit the products' locks name (PR B45) and keeps it here.
-      - uses: actions/cache@v4
+      - id: lemnos-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/atlas/lemnos
+          key: lemnos-${{ runner.os }}-${{ hashFiles('devices/products/*/gaia.lock') }}
+      # Both are built here, before the gate's lanes (as scripts/cargo-home.sh does locally), and saved at once. Built
+      # inside the devices lane they ran beside the UI lane's click tests and starved them (run 46513956742,
+      # 2026-11-30: three board-page tests past their 8 s), and a gate that failed never saved them, so the next run
+      # built them again.
+      - run: ./scripts/check-devices.sh --lemnos-only
+      - if: steps.gaia-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/atlas/gaia
+          key: gaia-${{ runner.os }}-${{ hashFiles('devices/gaia.lock') }}
+      - if: steps.lemnos-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
         with:
           path: ~/.cache/atlas/lemnos
           key: lemnos-${{ runner.os }}-${{ hashFiles('devices/products/*/gaia.lock') }}
