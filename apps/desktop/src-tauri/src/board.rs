@@ -34,7 +34,7 @@ use atlas_types::{CapabilityKind, CapabilitySet, DeviceKey, LinkId, Reading as G
 use orion::Address;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 
 use crate::call::{CallError, CallResult, args};
 use crate::core::{Core, now_ms};
@@ -80,10 +80,26 @@ struct Following {
     file: String,
 }
 
+/// How far one board's reader has got. A read numbered after a moment began after it (see
+/// [`read_after`]).
+#[derive(Clone, Copy, Debug, Default)]
+struct Reads {
+    /// The read it is on.
+    started: u64,
+    /// The last read it published.
+    published: u64,
+    /// The last read that read the slots while the board answered (or found it has none to read).
+    slots: u64,
+    /// Whether the last published read holds the board's answer: no Orion reach to read, or the
+    /// board found and answering, with its readings' first samples in.
+    answered: bool,
+}
+
 /// One open board.
 struct Open {
     asked: Instant,
     dirty: Arc<Notify>,
+    reads: Arc<watch::Sender<Reads>>,
     said: Option<Said>,
     install: Option<Following>,
 }
@@ -489,6 +505,7 @@ fn open(core: &Core, id: &str) -> Result<(), CallError> {
             Open {
                 asked: Instant::now(),
                 dirty: Arc::new(Notify::new()),
+                reads: Arc::new(watch::Sender::new(Reads::default())),
                 said: None,
                 install: None,
             },
@@ -510,7 +527,7 @@ async fn read(core: Core, first: Target) {
     loop {
         // Set by a read whose topics' first samples are on their way: the next read comes soon.
         let mut soon = false;
-        let (dirty, said, following) = {
+        let (dirty, reads, said, following) = {
             let mut open = lock(&core.boards().open);
             let Some(entry) = open.get(&id) else { break };
             if entry.asked.elapsed() > KEEP_FOR {
@@ -519,20 +536,34 @@ async fn read(core: Core, first: Target) {
             }
             (
                 Arc::clone(&entry.dirty),
+                Arc::clone(&entry.reads),
                 entry.said.clone(),
                 entry.install.clone(),
             )
+        };
+        let number = {
+            let mut number = 0;
+            reads.send_modify(|reads| {
+                reads.started += 1;
+                number = reads.started;
+            });
+            number
         };
         // The record may have moved to another link or address since the page opened.
         let Ok(target) = target(&core, &id) else {
             break;
         };
         let handle = handle(&core, &target);
+        // No reach through Orion: there is nothing more to read than this.
+        let no_reach = handle.is_none();
+        let mut answered = no_reach;
+        let mut slots_read = no_reach;
         let mut view = json!({
             "id": id,
             "reach": if handle.is_some() { "orion" } else { "none" },
             "said": said.map(|said| json!({ "what": said.what, "ok": said.ok, "words": said.words, "at_ms": said.at_ms })),
             "read_ms": now_ms(),
+            "read": number,
         });
         if let Some(handle) = handle {
             let found = matches!(handle.presence(), Presence::Found(_));
@@ -599,7 +630,9 @@ async fn read(core: Core, first: Target) {
 
             // Slots: every other read, and at once after a call that changed them.
             let board_slots = slots_of(handle.clone(), &target);
+            answered = found && live && !soon;
             if found && (tick.is_multiple_of(2) || slots.is_null()) {
+                slots_read = live;
                 slots = match target.capabilities.reading(CapabilityKind::Slots) {
                     Granted::NotGranted => json!({ "state": "none" }),
                     Granted::NotReported => json!({ "state": "not-reported" }),
@@ -645,6 +678,13 @@ async fn read(core: Core, first: Target) {
             }
         }
         core.publish(&topic, view);
+        reads.send_modify(|reads| {
+            reads.published = number;
+            reads.answered = answered;
+            if slots_read {
+                reads.slots = number;
+            }
+        });
         // A soon read is not a tick: the slots' every-other-read pace stays at READ_EVERY's.
         if !soon {
             tick += 1;
@@ -655,6 +695,35 @@ async fn read(core: Core, first: Target) {
         }
     }
     core.retire(&topic);
+}
+
+/// Reads the open board `id` again, the slots too, and answers the number of the first read that
+/// holds the board's answer once it is published (the view's `read`): a read that began after this
+/// call, with the board answering (or not reached through Orion at all) and its slots read since. The click tests wait for it
+/// (the UI bridge's `/ready`), so a test asks what the page shows only once the app has read the
+/// board after the test's change, however slow the computer is.
+///
+/// # Errors
+/// When the board is not open, or stops being read before the read is published.
+pub async fn read_after(core: &Core, id: &str) -> Result<u64, CallError> {
+    let (dirty, mut reads) = {
+        let open = lock(&core.boards().open);
+        let entry = open
+            .get(id)
+            .ok_or_else(|| CallError(format!("the board {id} is not open")))?;
+        (Arc::clone(&entry.dirty), entry.reads.subscribe())
+    };
+    // A read already under way began before now: the one after it is the first that counts. The
+    // board may be restarting or the app reconnecting: the wait lasts until a read holds the board's
+    // answer, with its slots read since.
+    let after = reads.borrow().started;
+    dirty.notify_one();
+    let published = reads
+        .wait_for(|reads| reads.published > after && reads.slots > after && reads.answered)
+        .await
+        .map_err(|_| CallError(format!("the board {id} stopped being read")))?
+        .published;
+    Ok(published)
 }
 
 /// Notes what a call said and wakes the board's reader, so the page shows it at once.

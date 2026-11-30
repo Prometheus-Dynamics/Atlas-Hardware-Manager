@@ -37,11 +37,19 @@ In order, as the coordinator approved them on 2026-11-30. Each lands on next by 
   **Not started.**
 - [ ] **The eMMC write on Raze #2 through the flasher**: Raze #2 is parked. The protocol-2 flasher wrote and read back
   Raze #1's eMMC with no hands on 2026-11-29; Raze #1 is on hold (USB, see `atlas doctor usb`). **Waits** for a board.
-- [ ] **The UI lane's click waits are wall time** (coordinator 2026-11-30, after run 46513956742): three board-page
-  tests ran past their 8 s waits while the devices lane compiled Gaia and lemnos-ctl beside them (5707db6c moved those
-  builds before the lanes). Either the waits key off the app being ready (the bridge saying the simulated board
-  answered) instead of a fixed time, or the lanes are isolated enough (CPU shares, or the UI lane alone on its cores)
-  that a neighbour's compile cannot starve them. **Not started.**
+- [x] **The UI lane's click waits are wall time** (coordinator 2026-11-30, after run 46513956742): the board page's
+  waits key off the app being ready. The bridge's `POST /ready` waits for the page's call to be answered, the open board
+  to be read again, answering (connection live, slots read since, first readings in, or a log line held), and the
+  page to hold that read. `acted` and `simNode` in the specs wait on it, and an `expect`'s 8 s is left for drawing.
+  The test timeout (120 s) only ends a hang. Confirm and Roll back are off while a call runs, as the other slot buttons
+  were (the page drops a click made while a call runs). Diagnostic `scripts/ui-starve.sh` (not a measurement): at CPUs 30-31 beside an uncached
+  `cargo build -j 16`, the old tests failed 20 of 90, the new passed 90 of 90 twice, and the new specs with `/ready`
+  answering at once (the plant) failed 11.
+- [ ] **The flash and settings pages' waits are still wall time**: in the same diagnostic the flash page's waits (a
+  flow's steps, its retry timers) and one settings wait failed with the old tests, and three flash tests failed in the
+  plant run, which leaves those pages' waits as they were. They pass at the same CPUs with the new board waits, which
+  says nothing of them. A flow step's readiness (the flow's own state, as `flowStep` reads it) would key them the same
+  way.
 - [ ] **Board checks owed** (each one run when the boards are back):
   - `atlas flash` through the flash flow, on a Raze: one image written, read back and restarted (FLASH-PAGE-STEPS
     stage 1 moved it onto the flow; its fake-host tests show the same lines and outcome as before).

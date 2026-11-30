@@ -1048,6 +1048,17 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             .map_err(CallError)?;
             Ok(Value::String(path.display().to_string()))
         }
+        // Reads an open board again and answers once that read is published: its topic and the
+        // read's number (`board::read_after`). The UI bridge's `/ready` waits on it.
+        "sim.board_read" => {
+            #[derive(Deserialize)]
+            struct Board {
+                id: String,
+            }
+            let Board { id } = args(name, arguments)?;
+            let read = crate::board::read_after(core, &id).await?;
+            Ok(serde_json::json!({ "topic": crate::board::topic(&id), "read": read }))
+        }
         // The simulated node's test hooks: each changes the board's state at once.
         "sim.node" => {
             #[derive(Deserialize)]

@@ -19,6 +19,13 @@ export type Bridge = {
   /** Asks the core directly, as the test harness (not as a click). Used only to change the
    *  simulated world: unplug a board, bring it back. */
   call(name: string, args?: unknown): Promise<unknown>;
+  /** Waits until the app is ready for the test to look (the bridge's `POST /ready`): the page's
+   *  `answered.call` on `answered.id` answered `answered.count` times, and the open board `board`
+   *  read again after that, answering, with the page holding that read (with `log`, a read whose
+   *  log lines hold a line with those words). No time of its own: it waits as long
+   *  as the app takes, and the test's timeout is the only bound. Answers every call's count so far,
+   *  by `name` or `name id`. */
+  ready(ask?: { answered?: { call: string; id?: string; count: number }; board?: string; log?: string }): Promise<Record<string, number>>;
   stop(): Promise<void>;
 };
 
@@ -61,6 +68,17 @@ export async function startBridge(dataDir: string, scene: Scene = "demo", reques
       ).json();
       if (reply.error !== undefined) throw new Error(reply.error);
       return reply.ok;
+    },
+    async ready(ask) {
+      const reply = await (
+        await fetch(`${url}/ready`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: url },
+          body: JSON.stringify(ask ?? {}),
+        })
+      ).json();
+      if (reply.error !== undefined) throw new Error(reply.error);
+      return reply.ok.answered;
     },
     stop: () =>
       new Promise<void>((done) => {
@@ -180,6 +198,16 @@ export async function demoSettled(page: Page) {
   for (const record of Object.values(DEMO)) {
     if (record !== DEMO.radio) await expect(side.getByText(record.name, { exact: true })).toBeVisible();
   }
+}
+
+/** Does what `act` does to the board `id` (a click that makes the page's call `call` on it), then
+ *  waits until the app is ready: that call answered, the board read again after it, and the page
+ *  holding the read. What the page shows next is then asked with the usual wait, which covers only
+ *  the page drawing it: a slow computer makes this wait longer, not the test fail. */
+export async function acted(bridge: Bridge, call: string, id: string, act: () => Promise<void>) {
+  const before = (await bridge.ready())[`${call} ${id}`] ?? 0;
+  await act();
+  await bridge.ready({ answered: { call, id, count: before + 1 }, board: id });
 }
 
 /** Holds the page's first snapshot back until the returned function is called: the app as it is

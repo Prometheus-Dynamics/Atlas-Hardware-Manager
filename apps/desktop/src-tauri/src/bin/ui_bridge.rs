@@ -9,6 +9,13 @@
 //! - `POST /call` with `{"name": .., "args": ..}` answers `{"ok": ..}` or `{"error": ".."}`.
 //! - `GET /updates?after=N` answers the updates after number N, waiting up to twenty seconds for
 //!   one. `{"resync": true}` means N is older than what is kept: read `snapshot` again.
+//! - `POST /ready` with `{"answered": {"call": .., "id": .., "count": N}, "board": ID}` (both
+//!   optional) answers `{"ok": {"answered": {..}}}` once the app is ready for a test to look: the
+//!   page's calls named `call` (on the device `id`) answered N times, and the open board `ID` read
+//!   again after that, answering, with the page holding that read (with `"log": WORDS`, a read whose
+//!   log lines hold a line with those words). It waits as long as that takes: the click
+//!   tests' waits key off the app, not off a time (a test's own timeout is the only bound). `answered`
+//!   is every call's count so far, by name and device (`board.open simulated:..`).
 //!
 //! With `--retry-scale N` every wait between tries (a job's backoff, the update feed's) is N
 //! times shorter, doubling to a cap N times lower: the click tests see a whole retry sequence
@@ -27,7 +34,7 @@
 //! It listens on 127.0.0.1 only, and answers a call only to a page it served itself (the
 //! `Origin` header), so another site open in the same browser cannot drive it.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::convert::Infallible;
 use std::fs::File;
 use std::io::Write;
@@ -54,18 +61,27 @@ const MAX_CALL: usize = 4 << 20;
 
 #[derive(Default)]
 struct Feed {
-    state: Mutex<(u64, VecDeque<(u64, Update)>)>,
+    state: Mutex<FeedState>,
     changed: Condvar,
+}
+
+#[derive(Default)]
+struct FeedState {
+    /// The number of the last update.
+    last: u64,
+    kept: VecDeque<(u64, Update)>,
+    /// The highest number a page asked for updates after: the page holds every update up to it.
+    held: u64,
 }
 
 impl Feed {
     fn push(&self, update: Update) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.0 += 1;
-        let number = state.0;
-        state.1.push_back((number, update));
-        while state.1.len() > KEPT {
-            state.1.pop_front();
+        state.last += 1;
+        let number = state.last;
+        state.kept.push_back((number, update));
+        while state.kept.len() > KEPT {
+            state.kept.pop_front();
         }
         self.changed.notify_all();
     }
@@ -73,8 +89,12 @@ impl Feed {
     fn after(&self, after: u64) -> Value {
         let deadline = Instant::now() + POLL_WAIT;
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if after > state.held && after <= state.last {
+            state.held = after;
+            self.changed.notify_all();
+        }
         loop {
-            let (last, kept) = &*state;
+            let FeedState { last, kept, .. } = &*state;
             let oldest = kept.front().map_or(*last + 1, |(number, _)| *number);
             if after > *last || after + 1 < oldest {
                 return json!({ "resync": true, "last": last });
@@ -100,7 +120,40 @@ impl Feed {
     }
 
     fn last(&self) -> u64 {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).0
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).last
+    }
+
+    /// Waits until the page holds an update of `topic` whose `read` is `read` or later and, with
+    /// `log`, whose log lines hold a line with those words.
+    fn wait_held(&self, topic: &str, read: u64, log: Option<&str>) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        // The update's number, once it is in the feed (a later read of the topic will do as well).
+        let mut number = None;
+        loop {
+            if number.is_none() {
+                number = state
+                    .kept
+                    .iter()
+                    .find(|(_, update)| {
+                        update.topic == topic
+                            && update.data.get("read").and_then(Value::as_u64) >= Some(read)
+                            && log.is_none_or(|words| {
+                                update.data["logs"].as_array().is_some_and(|lines| {
+                                    lines.iter().any(|line| {
+                                        line["text"]
+                                            .as_str()
+                                            .is_some_and(|text| text.contains(words))
+                                    })
+                                })
+                            })
+                    })
+                    .map(|(number, _)| *number);
+            }
+            if number.is_some_and(|number| state.held >= number) {
+                return;
+            }
+            state = self.changed.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
     }
 }
 
@@ -253,6 +306,8 @@ fn main() {
         dist: args.dist.clone(),
         origin,
         log,
+        answered: Mutex::default(),
+        answered_changed: Condvar::new(),
     });
     runtime.block_on(accept(listener, shared));
 }
@@ -265,6 +320,64 @@ struct Shared {
     dist: PathBuf,
     origin: String,
     log: Option<Arc<RequestLog>>,
+    /// How many times each call was answered, by name and device (see [`answered_key`]).
+    answered: Mutex<BTreeMap<String, u64>>,
+    answered_changed: Condvar,
+}
+
+/// A call's name, and the device it names (its `id`) after a space when it names one.
+fn answered_key(name: &str, id: Option<&str>) -> String {
+    match id {
+        Some(id) => format!("{name} {id}"),
+        None => name.to_owned(),
+    }
+}
+
+/// What `POST /ready` waits for (see the module's words).
+#[derive(serde::Deserialize)]
+struct Ready {
+    answered: Option<Answered>,
+    board: Option<String>,
+    log: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct Answered {
+    call: String,
+    id: Option<String>,
+    count: u64,
+}
+
+/// Waits until the app is ready as `ready` asks (see the module's words).
+fn wait_ready(ready: &Ready, shared: &Shared) -> Result<Value, String> {
+    if let Some(answered) = &ready.answered {
+        let key = answered_key(&answered.call, answered.id.as_deref());
+        let mut counts = shared.answered.lock().unwrap_or_else(|e| e.into_inner());
+        while counts.get(&key).copied().unwrap_or(0) < answered.count {
+            counts = shared
+                .answered_changed
+                .wait(counts)
+                .unwrap_or_else(|e| e.into_inner());
+        }
+    }
+    if let Some(board) = &ready.board {
+        let read = shared
+            .handle
+            .block_on(atlas_app::call::call(
+                &shared.core,
+                "sim.board_read",
+                json!({ "id": board }),
+            ))
+            .map_err(|error| error.0)?;
+        let topic = read["topic"].as_str().unwrap_or_default();
+        shared.feed.wait_held(
+            topic,
+            read["read"].as_u64().unwrap_or(u64::MAX),
+            ready.log.as_deref(),
+        );
+    }
+    let counts = shared.answered.lock().unwrap_or_else(|e| e.into_inner());
+    Ok(json!({ "answered": *counts }))
 }
 
 /// Takes connections for as long as the bridge runs: each one is its own task.
@@ -413,6 +526,7 @@ fn serve(
                 .unwrap_or_default()
                 .to_owned();
             let arguments = asked.get("args").cloned().unwrap_or(Value::Null);
+            let key = answered_key(&name, arguments.get("id").and_then(Value::as_str));
             let mut answer =
                 match shared
                     .handle
@@ -425,7 +539,39 @@ fn serve(
                 // The page follows updates from the number its snapshot was taken at.
                 answer["last"] = json!(shared.feed.last());
             }
+            *shared
+                .answered
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(key)
+                .or_default() += 1;
+            shared.answered_changed.notify_all();
             (json_reply(200, &answer), Some(name))
+        }
+        (&Method::POST, "/ready") => {
+            if from != Some(shared.origin.as_str()) {
+                return (
+                    json_reply(
+                        403,
+                        &json!({ "error": "calls are answered only to the page this bridge serves" }),
+                    ),
+                    None,
+                );
+            }
+            let ready = body
+                .as_deref()
+                .and_then(|body| serde_json::from_slice::<Ready>(body).ok());
+            let Some(ready) = ready else {
+                return (
+                    json_reply(400, &json!({ "error": "the ready ask could not be read" })),
+                    None,
+                );
+            };
+            let answer = match wait_ready(&ready, shared) {
+                Ok(value) => json!({ "ok": value }),
+                Err(error) => json!({ "error": error }),
+            };
+            (json_reply(200, &answer), None)
         }
         (&Method::GET, "/updates") => {
             let after = query
