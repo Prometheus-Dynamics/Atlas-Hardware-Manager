@@ -696,6 +696,14 @@ async fn through_the_flow_atlas_flash_prints_the_same_lines_and_reports_the_same
     assert_eq!(outcome.port, outcome_before.port);
     assert_eq!(outcome.gadget_serial, outcome_before.gadget_serial);
     assert_eq!(outcome.restarted, None, "--no-restart");
+    // The person acts on this line, so its words are pinned here, not only compared between the two paths.
+    assert_eq!(
+        lines.last().map(String::as_str),
+        Some(
+            "restart: not asked (--no-restart); power the board off and on without its boot button"
+        ),
+        "{lines:#?}"
+    );
     let written = fs::read(flow_fake.host.dev.join("sde")).unwrap();
     assert_eq!(&written[..data.len()], &data[..]);
 }

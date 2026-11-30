@@ -421,7 +421,8 @@ const ROM: &str = "rockchip-maskrom:usb-1-3";
 const CARD: &str = "removable-disk:SIM-CARD-1";
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_loader_is_retried_while_the_board_is_silent_stops_by_hand_and_runs_when_told() {
+async fn the_loader_is_retried_while_the_board_is_silent_stops_by_hand_runs_when_told_and_step_4_is_refused()
+ {
     let dir = tempfile::tempdir().unwrap();
     let core = Core::open(options(dir.path())).await;
     until(&core, |core| {
@@ -449,33 +450,57 @@ async fn the_loader_is_retried_while_the_board_is_silent_stops_by_hand_and_runs_
     ask(&core, "sim.rom", json!({ "silent": 200 })).await;
     ask(&core, "flash.start", json!({ "id": ROM })).await;
     until(&core, |core| {
-        flash(core)["run"]["status"] == "retrying"
-            && flash(core)["run"]["attempt"].as_u64() >= Some(2)
+        let loader = step(core, "loader");
+        loader["state"] == "retrying" && loader["attempt"].as_u64() >= Some(2)
     })
     .await;
-    assert!(flash(&core)["run"]["error"].as_str().unwrap().len() > 3);
+    assert!(step(&core, "loader")["error"].as_str().unwrap().len() > 3);
 
     // The manual off holds; nothing is tried while it is stopped.
     ask(&core, "flash.stop", Value::Null).await;
-    until(&core, |core| flash(core)["run"]["status"] == "stopped").await;
-    let attempts = flash(&core)["run"]["attempt"].clone();
+    until(&core, |core| step(core, "loader")["state"] == "stopped").await;
+    let attempts = step(&core, "loader")["attempt"].clone();
 
     // A board that answers is plugged in, and Retry runs the loader now.
     ask(&core, "sim.rom", json!({ "fresh": true })).await;
-    assert_eq!(flash(&core)["run"]["attempt"], attempts);
+    assert_eq!(step(&core, "loader")["attempt"], attempts);
     assert_eq!(ask(&core, "flash.retry", Value::Null).await, true);
-    until(&core, |core| flash(core)["run"]["status"] == "loaded").await;
+    until(&core, |core| step(core, "loader")["state"] == "done").await;
     let run = flash(&core)["run"].clone();
+    let loaded = &run["flow"]["loaded"];
     assert!(
-        run["loaded"]["words"]
-            .as_str()
-            .unwrap()
-            .contains("loader mode"),
+        loaded["words"].as_str().unwrap().contains("loader mode"),
         "{run}"
     );
-    assert_eq!(run["loaded"]["facts"][0], json!(["Chip", "3588"]));
-    until(&core, |core| flash(core)["recent"][0]["result"] == "loaded").await;
+    assert_eq!(loaded["facts"][0], json!(["Chip", "3588"]));
+    assert_eq!(run["retried"], true, "{run}");
+
+    // This build has no storage gadget for the family: step 4 is refused in words and waits.
+    until(&core, |core| step(core, "flasher")["state"] == "refused").await;
+    assert!(
+        step(&core, "flasher")["error"]
+            .as_str()
+            .unwrap()
+            .contains("no storage gadget or flasher image")
+    );
+    assert_eq!(flash(&core)["run"]["status"], "running");
+
+    // Cancel ends it: the step it waited at says so, and it is remembered as cancelled.
+    assert_eq!(ask(&core, "flash.cancel", Value::Null).await, true);
+    until(&core, |core| {
+        flash(core)["recent"][0]["result"] == "cancelled"
+    })
+    .await;
+    assert_eq!(step(&core, "flasher")["state"], "cancelled");
     assert_eq!(flash(&core)["recent"][0]["retried"], true);
+}
+
+/// One step of the running flash's flow.
+fn step(core: &Core, key: &str) -> Value {
+    flash(core)["run"]["flow"]["steps"]
+        .as_array()
+        .and_then(|steps| steps.iter().find(|step| step["key"] == key).cloned())
+        .unwrap_or_default()
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -29,6 +29,8 @@ sim = [
     "dep:atlas-mock",
     "dep:atlas-sim-node",
     "dep:atlas-driver-rockchip",
+    "dep:atlas-rpi",
+    "dep:atlas-rpiboot",
     "dep:hyper",
     "dep:hyper-util",
     "dep:http-body-util",
@@ -65,6 +67,8 @@ orion = { workspace = true }
 async-trait = "0.1"
 atlas-disk = { path = "../../../crates/flash/disk" }
 atlas-image = { path = "../../../crates/flash/image" }
+atlas-flash-flow = { path = "../../../crates/core/flash-flow" }
+atlas-gadget-flash = { path = "../../../crates/flash/gadget-flash" }
 atlas-rockchip = { path = "../../../crates/flash/rockchip" }
 atlas-usb = { path = "../../../crates/flash/usb" }
 tauri-plugin-dialog = "2"
@@ -75,6 +79,8 @@ tauri-plugin-opener = "2"
 atlas-mock = { path = "../../../crates/drivers/mock", optional = true }
 atlas-sim-node = { path = "../../../crates/testing/sim-node", optional = true }
 atlas-driver-rockchip = { path = "../../../crates/drivers/rockchip", optional = true }
+atlas-rpi = { path = "../../../crates/drivers/rpi", optional = true }
+atlas-rpiboot = { path = "../../../crates/flash/rpiboot", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [] }
@@ -90,8 +96,6 @@ sha2 = { version = "0.11", optional = true }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
-# The one-cap test holds the runs' cap to the flash flow's MAX_BACKOFF.
-atlas-flash-flow = { path = "../../../crates/core/flash-flow" }
 tempfile = "3"
 
 [lints]

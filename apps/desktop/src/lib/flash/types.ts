@@ -1,4 +1,4 @@
-// The `flash` topic (apps/desktop/src-tauri/src/flash.rs): the chosen image, the loader run, the
+// The `flash` topic (apps/desktop/src-tauri/src/flash.rs): the chosen image, the board's flash, the
 // disk write, and what was flashed here before.
 
 export type FlashImage =
@@ -8,7 +8,36 @@ export type FlashImage =
 
 export type FlashLine = { at_ms: number; level: "info" | "warn" | "err"; text: string };
 
-export type RunStatus = "queued" | "running" | "retrying" | "stopped" | "loaded" | "failed" | "cancelled" | "interrupted" | "unknown";
+export type RunStatus = "queued" | "running" | "booted" | "refused" | "failed" | "cancelled" | "interrupted" | "unknown";
+
+/** The flow's six steps, in order (crates/core/flash-flow, `StepKey`). */
+export type StepKey = "image" | "board" | "loader" | "flasher" | "write" | "boot";
+
+export type WriteProgress = { phase: "receiving" | "writing" | "verifying"; done: number; total: number };
+
+/** Where one step of the flow is (`StepState`). Retry times count from the flow's start. */
+export type StepState =
+  | { state: "pending" }
+  | { state: "running"; attempt: number; detail: string; progress?: WriteProgress }
+  | { state: "retrying"; attempt: number; error: string; retry_in_ms: number; retry_at_ms: number }
+  | { state: "refused"; attempt: number; error: string }
+  | { state: "stopped"; attempt: number; error: string }
+  | { state: "done"; detail: string }
+  | { state: "cancelled" };
+
+export type FlowStep = { key: StepKey } & StepState;
+
+/** The flow's whole view (`FlowView`); its times count from `FlashRun.flow_started_ms`. */
+export type FlowView = {
+  target: { key: string; board: string; family: string; port: string };
+  image: { file: string; board: string; slot: string; raw_size: number; sha256: string };
+  boot_rom: string;
+  steps: FlowStep[];
+  loaded?: { words: string; facts: [string, string][] };
+  written?: { written: number; verified: number; signature: string };
+  log: { at_ms: number; step: StepKey; text: string }[];
+  end?: { end: "booted"; slot: string; words: string } | { end: "refused"; step: StepKey; words: string } | { end: "cancelled"; step: StepKey };
+};
 
 export type FlashRun = {
   job: number;
@@ -17,15 +46,16 @@ export type FlashRun = {
   family: string;
   port: string;
   status: RunStatus;
-  attempt: number;
   error: string;
-  retry_in_ms: number;
-  retry_at_ms: number;
+  started_ms: number;
+  /** When the flow started, wall clock: the flow's own times count from here. */
+  flow_started_ms: number;
   /** When Retry now last cut a wait between tries short (the next try started from the press). */
   cut_short_ms: number | null;
-  started_ms: number;
   ended_ms: number | null;
-  loaded: { words: string; facts: [string, string][] } | null;
+  retried: boolean;
+  flow: FlowView | null;
+  /** The lines the app adds beside the flow's. */
   log: FlashLine[];
 };
 
@@ -46,7 +76,8 @@ export type DiskRun = {
   started_ms: number;
 };
 
-export type Rom = { family: string; label: string; loader: string };
+/** A family this build can flash: what its loader sends, and what writes the image (`null`: nothing in this build). */
+export type Rom = { family: string; label: string; loader: string; flasher: string | null };
 
 export type FlashView = {
   image: FlashImage | null;
@@ -70,12 +101,16 @@ export function signatureWords(image: FlashImage | null, security: boolean): str
 /** How a finished flash is named under "Recent flashes here". */
 export function recentWord(recent: Recent): { tone: "ok" | "warn" | "err" | "off"; word: string } {
   switch (recent.result) {
+    case "booted":
+      return recent.retried ? { tone: "warn", word: "retried" } : { tone: "ok", word: "flashed" };
     case "loaded":
       return recent.retried ? { tone: "err", word: "retried" } : { tone: "ok", word: "loader ran" };
     case "written":
       return { tone: "ok", word: "written" };
     case "cancelled":
       return { tone: "off", word: "cancelled" };
+    case "refused":
+      return { tone: "err", word: "refused" };
     default:
       return { tone: "err", word: "failed" };
   }

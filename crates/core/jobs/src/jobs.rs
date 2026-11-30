@@ -70,6 +70,14 @@ pub trait JobKind: Send + Sync {
         false
     }
 
+    /// Whether a step is held to the jobs' step limit ([`JobTiming::step_timeout`]). Default `true`. A kind
+    /// answers `false` only for a step that bounds each of its own tries and waits for the person in between
+    /// (a flash flow that never gives up on its own): the limit would end it while it waits for a press, or
+    /// start it again from the top. Such a step still ends when the job is cancelled.
+    fn limited(&self, _step: &str) -> bool {
+        true
+    }
+
     /// Runs one step against the devices the job claimed. It is dropped at any
     /// await point when the job is cancelled, so it must be cancel-safe.
     async fn run_step(&self, claim: &DeviceClaim, step: &str) -> Result<(), DriverError>;
@@ -621,12 +629,17 @@ async fn run_job(inner: Arc<Inner>, id: JobId, mut command: watch::Receiver<Comm
         let step = job.steps[job.completed].clone();
         let claim = job.claim.clone();
         let writes = kind.writes(&step);
+        let limit = if kind.limited(&step) {
+            inner.timing.step_timeout
+        } else {
+            Duration::MAX
+        };
         inner.status(id, JobStatus::Running).await;
 
         let outcome = tokio::select! {
             biased;
             () = cancelled(&mut command) => None,
-            result = guarded(inner.timing.step_timeout, async move {
+            result = guarded(limit, async move {
                 kind.run_step(&claim, &step).await
             }) => Some(result),
         };

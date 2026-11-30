@@ -17,11 +17,18 @@ a98a2cf6. `[~]` marks an obsolete row.
 
 In order, as the coordinator approved them on 2026-11-30. Each lands on next by itself, through the local gate.
 
-- [ ] **FLASH-PAGE-STEPS** (ruling A, 2026-11-30: one engine, the flash flow, on the storage-gadget path `atlas flash`
-  proved on Raze #1). Stage 1: `crates/flash/gadget-flash` (the flow's seams over a host), and `atlas flash` through
-  the flow with its lines and tests as before. **Partly**: stage 1 on `pr/flash-steps`. Stage 2: the app runs the
-  same flow; the Flash page's steps 4-6 (Flash.svelte:95, :301-305) read its view; the click test covers the six steps,
-  a read-back mismatch (Retry writes again), a board that never comes back, and a Rockchip board refused at step 4.
+- [x] **FLASH-PAGE-STEPS** (ruling A, 2026-11-30: one engine, the flash flow, on the storage-gadget path `atlas flash`
+  proved on Raze #1). Stage 1 (42c32744): `crates/flash/gadget-flash` (the flow's seams over a host), and `atlas flash`
+  through the flow with its lines and tests as before. Stage 2: the app's flash job runs the same flow (kind
+  `flash-flow`, one step the job limit does not cut: `JobKind::limited`); the Flash page's six steps are the flow's;
+  the simulated gadget board (`apps/desktop/src-tauri/src/sim/gadget.rs`: the real `atlas-rpi` driver, the real gadget
+  seams and disk write over a simulated board) is flashed end to end in the click tests, with a read-back mismatch
+  (Retry writes again), a board that never comes back (First boot keeps trying, in seconds), and a Rockchip board
+  refused at step 4.
+- [ ] **The app flashes a real gadget board**: the app's product build has no boot ROM at all (only the simulated
+  world has one). Next: the Raspberry Pi boot ROM driver in the product's registry, and `atlas flash`'s Linux host
+  (`LinuxGadgets`, crates/tools/cli/src/flash.rs) moved where the app can use it as its `GadgetRom` host. **Not
+  started**; needs a ruling on order against B45.
 - [ ] **B45**: check-devices runs lemnos-ctl validate on every board file. **Not started.**
 - [ ] **D6F's atlas-files fix**, rewritten on next: a lapse after the whole file was acknowledged is not a restart.
   **Not started.**
@@ -29,7 +36,8 @@ In order, as the coordinator approved them on 2026-11-30. Each lands on next by 
   Raze #1's eMMC with no hands on 2026-11-29; Raze #1 is on hold (USB, see `atlas doctor usb`). **Waits** for a board.
 - [ ] **Board checks owed** (each one run when the boards are back):
   - `atlas flash` through the flash flow, on a Raze: one image written, read back and restarted (FLASH-PAGE-STEPS
-    stage 1 moved it onto the flow; its fake-host tests show the same lines and outcome as before).
+    stage 1 moved it onto the flow; its fake-host tests show the same lines and outcome as before). The app's page
+    flashes only the simulated board until the item above lands.
 - [ ] **Converge or retire, not decided** (coordinator 2026-11-30; each waits for its own ruling):
   - `atlas flasher` (protocol 2, `crates/flash/flasher*`, docs/flasher.md): a flasher that runs on the board over a
     vendor USB interface. What it is for today: health (eMMC life time), a read of any range, the data backup, the

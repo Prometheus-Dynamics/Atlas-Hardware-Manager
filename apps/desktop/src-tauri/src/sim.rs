@@ -44,6 +44,7 @@ use serde_json::Value;
 
 pub mod bench;
 pub mod feed;
+pub mod gadget;
 
 use crate::call::{CallError, CallResult, args};
 use crate::core::{Core, Parts};
@@ -229,6 +230,21 @@ impl RawDisk for SimCard {
     }
 }
 
+/// Where a simulated disk keeps its bytes: the card in the card's file, any other disk (the stick,
+/// a storage gadget) in a file of its own beside it.
+fn backing_of(disks: &SimDisks, disk: &Disk) -> Option<PathBuf> {
+    let file = disks
+        .backing
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()?;
+    if disk.name == card().name {
+        Some(file)
+    } else {
+        Some(file.with_file_name(format!("sim-{}.bin", disk.name)))
+    }
+}
+
 /// The simulated disks as a platform for `atlas-disk`'s write: the real pipeline (the fresh
 /// listing, the checks, the segments, the read-back, the reattach after a drop) on a file.
 #[derive(Debug)]
@@ -257,15 +273,9 @@ impl Platform for SimPlatform {
         if !self.0.present(disk) {
             return Err(DiskError::NotFound(disk.path.display().to_string()));
         }
-        let backing = self
-            .0
-            .backing
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-            .ok_or_else(|| {
-                DiskError::NotFound("the simulated card has nowhere to keep its bytes".into())
-            })?;
+        let backing = backing_of(&self.0, disk).ok_or_else(|| {
+            DiskError::NotFound("the simulated card has nowhere to keep its bytes".into())
+        })?;
         if let Some(dir) = backing.parent() {
             std::fs::create_dir_all(dir).map_err(|error| disk_io(&backing, &error))?;
         }
@@ -462,6 +472,7 @@ struct Inner {
     fleet: MockFleet,
     rom: Arc<SimRom>,
     disks: Arc<SimDisks>,
+    gadgets: Arc<gadget::SimGadgets>,
     net: Arc<SimNet>,
     node: Option<Node>,
     /// The key of the simulated node's board, as the board driver reports it.
@@ -619,6 +630,20 @@ impl World {
             },
         )));
 
+        // The board that flashes the storage-gadget way: the real boot ROM driver and the real
+        // gadget seams of the flash flow, over a simulated board whose gadget is one of the
+        // simulated disks. It is plugged in only when a test asks (`sim.gadget`).
+        let gadgets = gadget::SimGadgets::new(disks.clone());
+        parts.registry.register(Arc::new(gadgets.driver()));
+        parts.roms.push(Arc::new(crate::flash::GadgetRom::new(
+            gadgets.clone(),
+            "the storage gadget's boot files, over the Raspberry Pi USB boot protocol".into(),
+            "the storage gadget: the image is written to the board's disk over USB and read back whole".into(),
+            // Short enough for a board that never comes back to be seen trying again.
+            std::time::Duration::from_secs(2),
+            std::time::Duration::from_millis(50),
+        )));
+
         // The robot drivers on a made-up robot network.
         let net = Arc::new(SimNet {
             controller_up: AtomicBool::new(demo),
@@ -676,6 +701,7 @@ impl World {
                 fleet,
                 rom,
                 disks,
+                gadgets,
                 net,
                 node,
                 node_id,
@@ -1145,6 +1171,33 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 for _ in 0..count {
                     board.inject(Fault::Timeout);
                 }
+            }
+            Ok(Value::Null)
+        }
+        // The board that flashes the storage-gadget way: `plug` plugs it in in its boot ROM (or
+        // takes it out), `spoil` makes that many read-backs come out wrong, `stays_down` keeps it
+        // from coming back after its restart.
+        "sim.gadget" => {
+            #[derive(Deserialize)]
+            struct Board {
+                plug: Option<bool>,
+                spoil: Option<u32>,
+                stays_down: Option<bool>,
+            }
+            let Board {
+                plug,
+                spoil,
+                stays_down,
+            } = args(name, arguments)?;
+            let gadgets = &world.inner.gadgets;
+            if let Some(plugged) = plug {
+                gadgets.plug(plugged);
+            }
+            if let Some(count) = spoil {
+                gadgets.spoil(count);
+            }
+            if let Some(down) = stays_down {
+                gadgets.stay_down(down);
             }
             Ok(Value::Null)
         }
