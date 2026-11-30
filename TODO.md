@@ -13,55 +13,40 @@ Totals: 65 done, 13 partly, 14 not started, 2 obsolete (94 items: the 88 of 2026
 B42-B46 and D19). Every row that was not done was checked again on 2026-11-23 against its brief and origin/next
 a98a2cf6. `[~]` marks an obsolete row.
 
-## Now (2026-11-23)
+## Now (2026-11-30)
 
-In order. Each item lands on next by itself, through the local gate.
+In order, as the coordinator approved them on 2026-11-30. Each lands on next by itself, through the local gate.
 
-- [ ] **update-try fix** (`pr/update-try-flake`): update.spec.ts checks for any try past the first instead of "(try 2)".
-  The hunt caught it, and its cause is named in docs/flakes.md (update-try-2). Proof first: a planted page stall must
-  fail the old check 3 of 3 and pass the new one 3 of 3. **Written**; the proof waits for the hunt.
-- [ ] **The hunt** for flash.spec.ts:131 ("setting up app": page.goto's load never fired; docs/flakes.md,
-  flash-goto-load). The whole click suite runs round after round, with traces and the bridge's request log, until it
-  fails again. Run 1 caught only update-try-2 (round 9 of 9). Run 2 is under way. **Open**: confirm-rollback cannot
-  land until this cause is named.
-- [ ] **Pin move 15** (`pr/pin15`): Lemnos 214c0ca7, Orion ae6eb669 (I102: its shm crates on the same Lemnos), Gaia
-  376a4b56. Also in it: the hostname is the node name; usb-boot finds the boot partition by the LEMNOS-BOOT label, and
-  an image built before the label by its GPT name, saying so in one line. A pre-label MBR image stays refused, as it
-  always was (coordinator's ruling). After the pin: first-boot-check on the emulator, with files-fact, files-push and
-  files-fetch on roots/<name>/<path>. **Edits done, unbuilt**; checks, the gate (run alone), the image and the
-  emulator run come after the hunt.
-- [ ] **D6 refresh**, one change after pin 15:
-  - the flasher moves to Lemnos 214c0ca7 (one Lemnos rev; FLASH-BRIDGE-PUMP comes with it);
-  - stack-D6F's atlas-files fix, rewritten on next: a lapse after the whole file was acknowledged is not a restart;
-  - D6.md takes the user's ruling that flasher security is out of scope, in place of its security section;
-  - the Flash page's steps 4-6 (Flasher image running, Writing, First boot), which still say "not in this build",
-    are wired to the flash flow on next, so a flash runs from the page end to end in the emulator.
+- [ ] **FLASH-PAGE-STEPS**: the Flash page's steps 4-6 (Flasher image running, Writing, First boot) still say "not in
+  this build" (Flash.svelte:95, :301-305). Wire them to the flash flow on next (`atlas flasher` protocol 2, 0b22b58d;
+  the eMMC write with no root, 178c42c0), so a flash runs from the page end to end in the emulator. **Not started.**
+- [ ] **B45**: check-devices runs lemnos-ctl validate on every board file. **Not started.**
+- [ ] **D6F's atlas-files fix**, rewritten on next: a lapse after the whole file was acknowledged is not a restart.
   **Not started.**
-- [ ] **The eMMC write on Raze #2 through the flasher** (user: yes, with the way back as written). It needs a run sheet
-  once the D6 refresh is on next; the coordinator approves its steps. **Not started.**
-- [ ] **Confirm / Roll back** (`pr/confirm-rollback`, dd0c7932, local, not pushed): Confirm and Roll back on a running
-  trial; Last boots from Lemnos boots(); log times from the board's orion.time offset, or time since the board started
-  with "Board clock not set". **Written, gated once**: it lands once the hunt names its red; its Orion citations move
-  after pin 15.
-- [ ] **Board page rulings (2026-11-23):**
-  - the log time is as above;
-  - Last boots comes from boots(), and the simulator serves it;
-  - the fallback row stays as it is, recorded as a difference from the mock-up;
-  - the flash file's name is on its row, with its folder on a faint second line and no tooltip;
-  - readings lead with temperature, power and current, then Lemnos SYSTEM-STATS once it lands; camera fps comes later
-    from Styx.
-  **Partly**: the log time and Last boots are in confirm-rollback; the readings order waits for SYSTEM-STATS.
+- [ ] **The eMMC write on Raze #2 through the flasher**: Raze #2 is parked. The protocol-2 flasher wrote and read back
+  Raze #1's eMMC with no hands on 2026-11-29; Raze #1 is on hold (USB, see `atlas doctor usb`). **Waits** for a board.
+- [ ] **Board page rulings (2026-11-23):** the log time and Last boots came with Confirm / Roll back. Open: the
+  readings lead with temperature, power and current, then Lemnos SYSTEM-STATS once it lands; camera fps later from
+  Styx. The fallback row stays, recorded as a difference from the mock-up; the flash file's name is on its row, with
+  its folder on a faint second line and no tooltip.
 - [ ] **Terminal**: the Board page's Terminal tab still says "The terminal is not in this build". It needs a production
   carrier in atlas-access (C8), then the terminal widget. **Not started.**
 - [ ] **B14 (mock-up row)**: the row being written is titled from the image's own version ("Slot 5 · 2026.11.14"),
   not the file's name, until the board gives an id. **Not started.**
 - [ ] **Bus kind (mock-up F21)**: the Flash page's disk Bus column comes from the disk's own bus ("card reader ·
   removable", "USB 3 · removable"), not the link's label. **Not started.**
-- [ ] **RAZE-DEV-PRODUCT**: a dev variant of raze-base that never ships. It is unsigned, and the slots device has
-  `signature = "not-required"`, so `--until raze-base::bundle` runs without the bench seed. The shipped raze-base is
-  unchanged. Both pieces exist at the pins: Gaia's slot-disk takes an empty `sign_key_env`, and Lemnos 214c0ca7 takes
-  `signature = "not-required"`. Open: giving the variant that board-file line without copying the board. **Not
-  started**; after pin 15.
+- [ ] **RAZE-DEV-PRODUCT**: a dev variant of raze-base that never ships, unsigned, its slots device with
+  `signature = "not-required"`, so `--until raze-base::bundle` runs without the bench seed. **Not started.**
+
+Done since the 2026-11-23 list:
+- update-try fix: 53c35b4c (docs/flakes.md update-try-2, closed).
+- The hunt for flash.spec.ts:131: named and closed (flash-goto-load); the UI bridge serves on hyper, a1af7efe.
+- Pin moves 15-18 and the Lemnos moves since: 6546e96c (15), 8f1b4794 (16), cd893ab8 (17), 0ccba79c (18, Lemnos
+  cef3018e), 7e9d6b9e (Lemnos dd0bc420), 357df9d5 (Lemnos b5201d60).
+- D6 on the board side: the protocol-2 flasher 0b22b58d, FLASHER-BOOT-RETRY ff7ee7ed, the boot ROM wait 314e9491,
+  the eMMC write with no root 178c42c0, the gadget's boot files fetched on first use 69826367 and fd34214d.
+- Confirm / Roll back: ed5b2b4b (rebased from dd0c7932).
+- `atlas doctor usb`: 029c77a2.
 
 ## A. Foundation
 
@@ -172,7 +157,7 @@ Mockups first, then a faster, cleaner app on the new core.
 - [x] [F1](docs/prs/F1.md) Design language and mockups (wave 1; needs nothing). **Done** on next: 288c070e (docs/mockups/, docs/design-language.md). The mock-up differences still open are under "Now" (checked 2026-11-23 against origin/next a98a2cf6).
 - [x] [F2](docs/prs/F2.md) The app shell (wave 3; needs A2, A3, A5). **Done** on next: 31a0fb42 (the app shell; scripts/ui-gate.sh checks that every command is async) (checked 2026-11-23 against origin/next a98a2cf6).
 - [x] [F3](docs/prs/F3.md) Device list and discovery (wave 4; needs F1, F2, C1, A6). **Done** on next: 6754d638, c966c9ba (apps/desktop/src/lib/devices, e2e devices.spec.ts) (checked 2026-11-23 against origin/next a98a2cf6).
-- [ ] [F4](docs/prs/F4.md) The board page (wave 6; needs F3, C2, C3, C5, C7, C8). **Partly**: the page is on next (pr/F-app, f986c421). Missing: the terminal (needs a production carrier in atlas-access), Files and backup (C7), the camera preview, Confirm/Roll back (pr/confirm-rollback, unlanded) (checked 2026-11-23 against origin/next a98a2cf6).
+- [ ] [F4](docs/prs/F4.md) The board page (wave 6; needs F3, C2, C3, C5, C7, C8). **Partly**: the page is on next (pr/F-app, f986c421). Missing: the terminal (needs a production carrier in atlas-access), Files and backup (C7), the camera preview (checked 2026-11-23 against origin/next a98a2cf6). Confirm/Roll back landed as ed5b2b4b (2026-11-30).
 - [ ] [F5](docs/prs/F5.md) The flash flow (wave 7; needs F3, D6, D7). **Partly**: the page is on next (pr/F-app, f986c421), as far as the loader. Missing: steps 4-6 ("not in this build", Flash.svelte:95, :301-305), which come with the D6 refresh (checked 2026-11-23 against origin/next a98a2cf6).
 - [ ] [F6](docs/prs/F6.md) Robot and SystemCore pages (wave 6; needs F3, E1, E2, E4). **Partly**: the pages are on next. Missing: the install offer is read-only ("Orion and Lemnos not in this build", Systemcore.svelte:132); it needs E2 and E4 (checked 2026-11-23 against origin/next a98a2cf6).
 - [x] [F7](docs/prs/F7.md) Settings, keys and security (wave 4; needs F2, A7). **Done** on next: c04e4249 (trusted keys, the security switch, keep-last-N, the support bundle, settings.spec.ts) (checked 2026-11-23 against origin/next a98a2cf6).
