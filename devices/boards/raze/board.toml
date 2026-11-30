@@ -72,40 +72,48 @@ type = "0x0c"
 size = "82837504"
 
 # p2, the data partition: Linux (0x83), the slots and the slot state. The LAST partition. Its size is an explicit
-# initial size (D1 ruling, 2026-11-14), not the content's: the installed first slot and the ext4 overhead, rounded UP
-# to 1 MiB. 39,845,888 B = 38 MiB. There is NO room for a second slot here, on purpose: the grow covers it, and the
-# live-install reserve (reserve_mb, lemnos-board.toml) is the rule for updates. Lemnos's offline writer checks only that
-# the first slot fits (no reserve), and Lemnos grows p2 to the disk's end at the first start, before any update can
-# happen (Lemnos M36b, its boot-side commits). If that grow fails, installs are refused with words.
-# Arithmetic (each term from its source; blocks are 4,096 B, the mke2fs block):
-#   installed slot, 34,578,432 B:
-#     slots/<id>.erofs      27,058,176  the bundle's rootfs.erofs, verity appended (slot.json image.size; the 6,606 blocks exact)
-#     slots/<id>.json           4,096  slot.json 967 B (its bundle entry), one block
-#     slots/<id>.boot           4,096  the boot list: 483 B of `<sha256>  <path>` lines for the six boot files (sizes of the bundle)
-#     slots/bootfiles/*     7,471,104  each boot file by content, rounded up: kernel8.img 6,773,269 -> 6,774,784;
-#                                      initramfs.cpio 599,304 -> 602,112; board.dtb 79,751 -> 81,920; cmdline.txt 335 -> 4,096;
-#                                      overlays/lemnos-board.dtbo 1,823 -> 4,096; slot.json 967 -> 4,096 (tar tvf of the bundle)
-#     board/slots/*            24,576  six state files (state.env, state.json, X.meta, seq, fallbacks, resolved.env), one block each (upper bound)
-#     directories              16,384  slots, slots/bootfiles, board, board/slots, one block each
-#   root directory              4,096  (the filesystem's /)
-#   ext4 overhead, measured (Gaia e9684c5 gaia.fs.ext4 options on a 38 MiB file, mke2fs 1.47.3, dumpe2fs; 37 MiB is refused):
-#     lost+found             16,384  4 blocks (debugfs stat)
-#     journal             4,194,304  Gaia's journal: clamp(size/64, 4..128 MiB) = 4 MiB (1,024 blocks)
-#     inode table            28,672  112 inodes (paths*2+64 = 102, Gaia; the group rounds to 112): 7 blocks
-#     superblock, GDT, 4 reserved GDT, 2 bitmaps (one group)   32,768  8 blocks
-#     reserved blocks             0  -m 0 (Gaia)
-#     residual               135,168  33 blocks, not itemised (directory and extent blocks; the same 33 as the 71 MiB run)
-#   total needed: 34,578,432 + 4,096 + 16,384 + 4,194,304 + 28,672 + 32,768 + 135,168 = 38,989,824 B
-#   the smallest size mke2fs accepts with those options is 38 MiB; it leaves 209 free blocks (856,064 B).
-# Recompute from the M2 build's lzma root when that exists: the slot here is f8e7a2c6's, before B40's lzma settings
-# (B40 measured an 18,178,048 B root, against 26,841,088 here; the verity tree is 217,088 B on top of either).
+# initial size (D1 ruling, 2026-11-14), not the content's: the largest first slot any product installs on this board
+# (the PV 2027 slot, coordinator ruling 2026-11-30) and the ext4 overhead, rounded UP to 1 MiB, plus a margin.
+# 177,209,344 B = 169 MiB = the 161 MiB minimum + 8 MiB, so a few MB of PV growth does not break the next build. The
+# smaller slots (raze-base, raze-app-example) fit with more room. There is NO room for a second slot here, on purpose:
+# the grow covers it, and the live-install reserve (reserve_mb, lemnos-board.toml) is the rule for updates. Lemnos's
+# offline writer checks only that the first slot fits (no reserve), and Lemnos grows p2 to the disk's end at the first
+# start, before any update can happen (Lemnos M36b, its boot-side commits). If that grow fails, installs are refused
+# with words.
+# Arithmetic (each term from its source; blocks are 4,096 B, the mke2fs block). The slot: photonvision-pv2027-styx
+# 2026.1.0-dev.1483-bdd7fa38, the tree `lemnos-ctl data-partition` wrote for it (Gaia 0c4b1e93's raze-base::data step,
+# rerun with a larger --data-size: the same 22 files, 163,347,802 B, the number its refusal at 39,845,888 named):
+#   installed slot, 163,409,920 B:
+#     slots/<id>.erofs     155,574,272  the bundle's rootfs.erofs, verity appended (slot.json image.size; 37,982 blocks exact)
+#     slots/<id>.json            4,096  slot.json 1,604 B, one block
+#     slots/<id>.sig             4,096  the signature 108 B, one block
+#     slots/<id>.boot            4,096  the boot list: 1,020 B of `<sha256>  <path>` lines for the twelve boot files
+#     slots/bootfiles/*      7,798,784  each boot file by content, rounded up: kernel8.img 6,912,556 -> 6,914,048;
+#                                       initramfs.cpio 759,856 -> 761,856; board.dtb 79,751 -> 81,920; overlay_map.dtb
+#                                       6,331 -> 8,192; eight more under 4 KiB (cmdline.txt, slot.json, overlays/README, five overlays),
+#                                       4,096 each (tar tvf of the bundle)
+#     board/slots/*             24,576  six state files (state.env, state.json, <id>.meta, seq, fallbacks, resolved.env), one block each
+#   directories                 16,384  slots, slots/bootfiles, board, board/slots, one block each
+#   root directory               4,096  (the filesystem's /)
+#   ext4 overhead, measured (Gaia 0c4b1e93 gaia.fs.ext4 options: -b 4096 -I 256 -m 0 -N 116, -J size=4, on a 161 MiB
+#   file, mke2fs 1.47.3, dumpe2fs; 160 MiB is refused). At this size the filesystem has two block groups:
+#     lost+found                16,384  4 blocks
+#     journal                4,194,304  Gaia's journal: clamp(size/64, 4..128 MiB) = 4 MiB (1,024 blocks; 4 MiB up to a 256 MiB p2)
+#     inode table               32,768  128 inodes (paths*2+64 = 116, Gaia; two groups of 64): 8 blocks
+#     superblock, GDT, 20 reserved GDT, in both groups; 2 bitmaps per group   196,608  48 blocks
+#     reserved blocks                0  -m 0 (Gaia)
+#     residual                 135,168  33 blocks, not itemised (directory and extent blocks; the same 33 as the 38 and 71 MiB runs)
+#   total needed: 163,409,920 + 16,384 + 4,096 + 16,384 + 4,194,304 + 32,768 + 196,608 + 135,168 = 168,005,632 B
+#   the smallest size mke2fs accepts with those options is 161 MiB (168,820,736 B); it leaves 199 free blocks (815,104 B).
+#   At 169 MiB it leaves 2,245 free blocks (9,195,520 B), and lemnos-ctl data-partition writes the same tree.
+# Recompute when a larger slot is installed first on this board (Gaia refuses with the bytes it needs, as here).
 # The one place for this number: Gaia (498873cf) takes the size from this partition. The [generate.data] run's @data-size@
 # and the ext4 are both this size; product.toml has no data_size, and check-devices has no rule for it.
 [[partitions]]
 name = "data"
 role = "data"
 type = "0x83"
-size = "39845888"
+size = "177209344"
 
 # Written over USB boot: the boot ROM takes the family's bootfiles and Atlas's loader writes the eMMC.
 [flash]

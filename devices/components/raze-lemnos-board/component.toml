@@ -94,7 +94,7 @@ verify_key_args = ["--pubkey", "@pubkey@"]
 #   @boot-image@  the boot step's image (the bay that holds the bundle's slot).
 #   @keys@        `keys = "files/slot-keys"` below: the bench key's public line, the trust list the image ships.
 #   @time@        "@time@ is Gaia's fixed build date, 1970-01-01T00:00:00Z (epoch 0), the same for every build."
-#   @data-size@   the size of the board's partition named by data_name ("data"): boards/raze/board.toml [[partitions]] size, 39,845,888.
+#   @data-size@   the size of the board's partition named by data_name ("data"): boards/raze/board.toml [[partitions]] size, 177,209,344.
 #                 Gaia makes the ext4 at that size too, so this run and the filesystem cannot differ (wire.rs data_size). The number
 #                 lives in board.toml only; product.toml has no data_size at 498873cf.
 # --layout-of and --socs are named as [generate.bundle] names them. --switch off is the default and is left out.
