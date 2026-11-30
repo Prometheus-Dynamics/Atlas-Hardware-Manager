@@ -106,6 +106,7 @@ id = "raze-app-example"
 board_id = "raze"
 data_label = "lemnos-data"
 data_inode_ratio = 16384
+data_inode_ratio_for = "full-group"
 data_features = "meta_bg,^resize_inode"
 data_journal_size = 4
 boot_size = 82837504

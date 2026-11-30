@@ -1,6 +1,11 @@
 # The Gaia `next` commit the descriptions in devices/ are checked with, read by
 # scripts/check-devices.sh. This is Atlas's pin, written by hand. It is not Gaia's
 # lock: each product's own gaia.lock is written by `gaia lock`.
+# Moved to bd3cdd7e (GROW-RATIO, 2026-11-30, the coordinator's rev): Gaia next with `data_inode_ratio_for = "full-group"`
+# (bd3cdd7e: each group a full group's inodes at the ratio, so a data filesystem grown on the device keeps one inode per
+# data_inode_ratio bytes), which raze-base now sets, and F9 (989600c1): every Buildroot download locked by digest with its
+# places, so each product with a Buildroot image carries `<image>.os.downloads` in its gaia.lock and its builds fetch
+# nothing unlocked. Before: 25545e8a.
 # Moved to 25545e8a (DATA-FIT, 2026-11-30, the coordinator's rev): Gaia next sizing a data partition from its contents
 # (`size = "fit"`, `margin`, `max`; docs/data-partition.md), which the Raze's p2 now uses, and one `gaia lock` at a time
 # with no build reading the lock meanwhile (b4985293). Before: efaf0f88.
@@ -95,4 +100,4 @@
 # disk), config-dir #151, slot-disk-blobs #152 (the first flash carries the bootloader areas).
 version = 1
 url = "https://github.com/Prometheus-Dynamics/Gaia-Image-Builder.git"
-commit = "25545e8aec2262d12f4e3985e9b0a6890ad01213"
+commit = "bd3cdd7ef341eeab946fa124a83a11e95a842591"

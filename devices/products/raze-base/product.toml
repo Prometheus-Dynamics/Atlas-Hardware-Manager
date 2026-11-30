@@ -69,6 +69,9 @@ recipe = "slot-disk"
 #              data_label. Reason (Lemnos P2-GROW, coordinator 2026-11-30): inodes per group are fixed at mkfs, so with Gaia's
 #              defaults (-N from the tree) /data grown to the eMMC's end had 7,424 inodes; the ratio gives it one per 16 KiB, and
 #              meta_bg lets the first-start online grow add groups without reserved GDT blocks. Gaia's fit measures with these.
+#  data_inode_ratio_for = "full-group"  (Gaia bd3cdd7e, coordinator 2026-11-30): mke2fs fixes inodes per group at mkfs, so a
+#              small fitted p2 (one partial group) gave every grown group its few inodes: 274,688 on the eMMC instead of
+#              ~949k. full-group gives each group 8,192 (a full group at 16 KiB), so /data keeps one inode per 16 KiB grown.
 #  The data partition's size is NOT a setting here: slot-disk takes it from boards/raze/board.toml (the partition named data_name).
 #  The boot and data partition names are the defaults ("boot", "data"), which match boards/raze/board.toml.
 # The slot-boot settings (recipes/slot-boot.toml at the gating rev; each names what it sets).
@@ -120,6 +123,7 @@ id = "raze-base"
 board_id = "raze"
 data_label = "lemnos-data"
 data_inode_ratio = 16384
+data_inode_ratio_for = "full-group"
 data_features = "meta_bg,^resize_inode"
 data_journal_size = 4
 boot_size = 82837504
