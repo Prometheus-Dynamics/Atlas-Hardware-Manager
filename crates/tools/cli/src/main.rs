@@ -10,6 +10,7 @@ mod linux {
     use atlas_cli::flash::{self, Backup, Options, Outcome};
     use atlas_cli::ids::Ids;
     use atlas_cli::sysfs::Host;
+    use atlas_cli::usbboot::Source;
 
     const USAGE: &str = "usage:
   atlas flash --image <file.img[.xz]> --board <serial | by-id> [--sha256 <hex>] [--no-restart] [--json]
@@ -25,8 +26,8 @@ options:
   --board        the board's boot ROM serial (it is in USB boot), or its storage gadget: the serial, or the
                  /dev/disk/by-id/ link or name of the gadget's disk. Never /dev/sdX.
   --sha256       the SHA-256 of the decoded image; the read-back must equal it
-  --boot-files   the storage gadget's boot files (default: ATLAS_USBBOOT_DIR, else
-                 /usr/lib/atlas-hardware-manager/usbboot/mass-storage-gadget64)
+  --boot-files   a folder of the storage gadget's boot files (default: ATLAS_USBBOOT_DIR, else Raspberry Pi's
+                 pinned set, fetched on the first flash into ~/.cache/atlas/usbboot and checked by SHA-256)
   --path         with --backup-data: what to copy (default /data: all of it)
   --data-label   with --backup-data: the data filesystem's ext4 label (default lemnos-data)
   --data-part    with --backup-data: the data partition's number, in place of the label
@@ -36,9 +37,6 @@ options:
                  ATLAS_FLASHER_DIR, else /usr/lib/atlas-hardware-manager/usbboot/flasher)";
 
     const DEFAULT_FLASHER: &str = "/usr/lib/atlas-hardware-manager/usbboot/flasher";
-
-    const DEFAULT_BOOT_FILES: &str =
-        "/usr/lib/atlas-hardware-manager/usbboot/mass-storage-gadget64";
 
     #[derive(Debug)]
     struct Args {
@@ -132,9 +130,12 @@ options:
                 image,
                 board,
                 sha256,
-                boot_files: boot_files
+                boot_files: match boot_files
                     .or_else(|| std::env::var_os("ATLAS_USBBOOT_DIR").map(PathBuf::from))
-                    .unwrap_or_else(|| PathBuf::from(DEFAULT_BOOT_FILES)),
+                {
+                    Some(folder) => Source::Folder(folder),
+                    None => Source::pinned_in_user_cache()?,
+                },
                 restart,
                 backup,
                 gadget_timeout: Duration::from_secs(timeout.unwrap_or(90)),

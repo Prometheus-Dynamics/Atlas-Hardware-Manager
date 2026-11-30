@@ -11,9 +11,12 @@ atlas flash --image <file.img | file.img.xz> --board <serial | /dev/disk/by-id/â
 ```
 
 1. The user holds the board's boot button and plugs it in, so it shows as a USB boot ROM.
-2. `atlas` boots the ROM into the storage gadget, Raspberry Pi's `mass-storage-gadget64`, from
-   `/usr/lib/atlas-hardware-manager/usbboot/mass-storage-gadget64`, pinned by commit and sha256 in
-   `scripts/usbboot-files.sh`. It then waits for the gadget's disk.
+2. `atlas` boots the ROM into the storage gadget, Raspberry Pi's `mass-storage-gadget64`. Its files come from
+   Raspberry Pi's usbboot at one commit, each pinned by sha256 (`crates/tools/cli/src/usbboot.rs`). The package
+   does not carry them: the first flash fetches them into `~/.cache/atlas/usbboot/<commit>`, and later flashes
+   read them from there. Every use checks each file's sha256 again; a cached file that changed is fetched again.
+   With no network on the first flash, `--boot-files <folder>` (or `ATLAS_USBBOOT_DIR`) gives a folder laid out
+   the same way. `atlas` then waits for the gadget's disk.
 3. `--board` gives the boot ROM's serial, or the gadget's longer serial, or its by-id link. The disk is taken only
    when it meets all of these:
    - it is on the boot ROM's USB port;

@@ -9,10 +9,10 @@
 #   /usr/bin/atlas-app, /usr/bin/atlas-helper (the disk writer, run through pkexec)
 #   /usr/bin/atlas                                         the command line (crates/tools/cli, `atlas flash`)
 #   /usr/lib/udev/rules.d/61-atlas-flash.rules             the logged-in user's access to a board in USB boot
-#   /usr/lib/atlas-hardware-manager/usbboot/mass-storage-gadget64/
-#                                                          the storage gadget's boot files (scripts/usbboot-files.sh)
 #   /usr/lib/atlas-hardware-manager/install-kind           "deb" or "rpm", which the app's own update reads
 #   the menu entry and the icons
+# Not carried: the storage gadget's boot files (Raspberry Pi's, 30 MiB). `atlas flash` fetches them on first use,
+# pinned by commit and SHA-256 (crates/tools/cli/src/usbboot.rs).
 # The post-install script (udev reloads the rule and applies it to what is plugged in) is
 # apps/desktop/src-tauri/bundle/linux/postinst, for both.
 
@@ -54,8 +54,6 @@ linux_files_stage() {
   install -D -m 0755 "$target/release/atlas" "$pkg/usr/bin/atlas"
   install -D -m 0644 "$linux/install-kind-$kind" "$pkg/usr/lib/atlas-hardware-manager/install-kind"
   install -D -m 0644 "$linux/61-atlas-flash.rules" "$pkg/usr/lib/udev/rules.d/61-atlas-flash.rules"
-  mkdir -p "$pkg/usr/lib/atlas-hardware-manager/usbboot"
-  "$root/scripts/usbboot-files.sh" "$pkg/usr/lib/atlas-hardware-manager/usbboot/mass-storage-gadget64" >&2
   install -D -m 0644 "$linux/atlas-hardware-manager.desktop" "$pkg/usr/share/applications/atlas-hardware-manager.desktop"
   install -D -m 0644 "$root/apps/desktop/src-tauri/icons/32x32.png" "$pkg/usr/share/icons/hicolor/32x32/apps/atlas-app.png"
   install -D -m 0644 "$root/apps/desktop/src-tauri/icons/128x128.png" "$pkg/usr/share/icons/hicolor/128x128/apps/atlas-app.png"
@@ -64,5 +62,4 @@ linux_files_stage() {
 
 # What every package must hold, as package paths (the caller lists its package and checks each).
 linux_files_wanted=(/usr/bin/atlas-app /usr/bin/atlas-helper /usr/bin/atlas /usr/lib/udev/rules.d/61-atlas-flash.rules
-  /usr/lib/atlas-hardware-manager/usbboot/mass-storage-gadget64/2712/bootcode5.bin
   /usr/lib/atlas-hardware-manager/install-kind /usr/share/applications/atlas-hardware-manager.desktop)

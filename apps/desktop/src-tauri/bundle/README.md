@@ -14,8 +14,9 @@ What a package carries besides the two programs.
 - `linux/postinst`: the .deb's postinst and the .rpm's `%post`: udev reloads its rules and applies
   them to what is plugged in. It never fails the install.
 
-Both Linux packages are laid out by `scripts/linux-files.sh`, which also stages `/usr/bin/atlas`
-and the storage gadget's boot files (`scripts/usbboot-files.sh`, pinned by commit and sha256).
+Both Linux packages are laid out by `scripts/linux-files.sh`, which also stages `/usr/bin/atlas`.
+The storage gadget's boot files are not carried: they are Raspberry Pi's (30 MiB), and `atlas flash`
+fetches them on first use, pinned by commit and sha256 (`crates/tools/cli/src/usbboot.rs`).
 
 Not carried from `dev`, each for its reason: dev's udev rules as they were (their gadget disk rule
 gave no access to the logged-in user; the new rule above replaces them), the `atlas` command

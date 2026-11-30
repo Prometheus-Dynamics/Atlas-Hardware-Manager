@@ -26,12 +26,13 @@ use atlas_disk::{
     Disk, DiskError, DiskSource, Guard, Platform, Proof, RawDisk, ResumePolicy, WriteOptions,
     WriteProgress, WriteRequest,
 };
-use atlas_rpiboot::{BootEvent, BootFiles, BootSettings, boot_device};
+use atlas_rpiboot::{BootEvent, BootSettings, boot_device};
 use atlas_usb::{DeviceSummary, UsbBus, UsbError, UsbId};
 use sha2::{Digest, Sha256};
 
 use crate::ids::Ids;
 use crate::sysfs::{self, GadgetDisk, Host};
+use crate::usbboot::Source;
 
 /// What the access failure says, wherever it is met: the one fix.
 pub const ACCESS_FIX: &str = "Atlas's udev rule (/usr/lib/udev/rules.d/61-atlas-flash.rules) gives the logged-in user \
@@ -47,8 +48,9 @@ pub struct Options {
     pub board: String,
     /// The SHA-256 of the decoded image, which the read-back must equal.
     pub sha256: Option<String>,
-    /// The storage gadget's boot files (a folder with `2712/bootcode5.bin`, `boot.img`, `config.txt`).
-    pub boot_files: PathBuf,
+    /// The storage gadget's boot files: a folder with `2712/bootcode5.bin`, `boot.img` and `config.txt`, or the
+    /// pinned set fetched on first use (crate::usbboot).
+    pub boot_files: Source,
     /// Restart the board into its new image after the write.
     pub restart: bool,
     /// The read-only mode: copy `path` (inside the data filesystem) to `dest`.
@@ -173,9 +175,9 @@ pub async fn gadget(
                 "board: {} boot ROM on USB {} (serial {serial}): booting the storage gadget from {}",
                 chip.label(),
                 device.location,
-                options.boot_files.display()
+                options.boot_files.describe()
             ));
-            let files = BootFiles::open(&options.boot_files).map_err(|error| error.to_string())?;
+            let files = options.boot_files.open(&crate::usbboot::Https, say).await?;
             let events = std::sync::Mutex::new(Vec::<String>::new());
             let on_event = |event: BootEvent| {
                 if let BootEvent::FileSent { name, bytes } = &event {

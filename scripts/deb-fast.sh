@@ -99,5 +99,5 @@ fi
 scripts/scan-host-paths.sh "$deb" || { rm -f -- "$deb"; echo "deb-fast: $deb held a host path: not made" >&2; exit 1; }
 size() { stat -c %s "$1" | awk '{ printf "%.1f MB", $1 / 1e6 }'; }
 echo "deb-fast: $deb"
-echo "deb-fast: version $deb_version, $(size "$deb") packed, $(awk -v k="$installed_kb" 'BEGIN { printf "%.1f MB", k / 1024 }') installed (atlas-app $(size "$target/release/atlas-app"), atlas-helper $(size "$target/release/atlas-helper"), atlas $(size "$target/release/atlas"), usbboot $(du -sk "$pkg/usr/lib/atlas-hardware-manager/usbboot" | awk '{ printf "%.1f MB", $1 / 1024 }')), $((SECONDS - start)) s"
+echo "deb-fast: version $deb_version, $(size "$deb") packed, $(awk -v k="$installed_kb" 'BEGIN { printf "%.1f MB", k / 1024 }') installed (atlas-app $(size "$target/release/atlas-app"), atlas-helper $(size "$target/release/atlas-helper"), atlas $(size "$target/release/atlas")), $((SECONDS - start)) s"
 echo "deb-fast: install with: sudo apt install $deb"

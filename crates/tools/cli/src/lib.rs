@@ -11,3 +11,4 @@ pub mod flash;
 pub mod flasher;
 pub mod ids;
 pub mod sysfs;
+pub mod usbboot;

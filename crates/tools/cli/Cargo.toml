@@ -11,15 +11,20 @@ name = "atlas"
 path = "src/main.rs"
 
 [dependencies]
+async-trait = "0.1"
 atlas-catalog = { path = "../../core/catalog" }
 atlas-flasher-client = { path = "../../flash/flasher-client" }
 atlas-flasher-proto = { path = "../../flash/flasher-proto" }
+atlas-release = { path = "../../core/release" }
 atlas-disk = { path = "../../flash/disk" }
 atlas-rpiboot = { path = "../../flash/rpiboot" }
 atlas-usb = { path = "../../flash/usb" }
 serde_json = "1"
 sha2 = "0.11"
+tar = { version = "0.4", default-features = false }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", "fs"] }
+# The boot files' fetch (src/usbboot.rs): rustls with ring and built-in roots; no gzip, no platform verifier.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 # The boot tests run on paused time (2 s waits between rounds are skipped, not slept).

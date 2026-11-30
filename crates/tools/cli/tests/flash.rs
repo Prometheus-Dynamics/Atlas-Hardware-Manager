@@ -94,7 +94,7 @@ fn options(image: Option<PathBuf>, backup: Option<Backup>) -> Options {
         image,
         board: ROM_SERIAL.into(),
         sha256: None,
-        boot_files: PathBuf::from("/nonexistent"),
+        boot_files: atlas_cli::usbboot::Source::Folder(PathBuf::from("/nonexistent")),
         restart: false,
         backup,
         gadget_timeout: std::time::Duration::from_secs(1),

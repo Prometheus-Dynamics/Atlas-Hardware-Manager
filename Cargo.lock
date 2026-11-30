@@ -405,16 +405,20 @@ dependencies = [
 name = "atlas-cli"
 version = "2026.1.0-dev"
 dependencies = [
+ "async-trait",
  "atlas-catalog",
  "atlas-disk",
  "atlas-flasher-client",
  "atlas-flasher-proto",
+ "atlas-release",
  "atlas-rpiboot",
  "atlas-usb",
  "nix",
  "serde_json",
  "sha2 0.11.1",
+ "tar",
  "tokio",
+ "ureq",
 ]
 
 [[package]]

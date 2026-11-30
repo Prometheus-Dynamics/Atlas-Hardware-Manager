@@ -97,8 +97,7 @@ $(cat apps/desktop/src-tauri/bundle/linux/postinst)
 
 %files
 $owned
-/usr/lib/atlas-hardware-manager/usbboot
-$(grep -v '^/usr/lib/atlas-hardware-manager/usbboot/' <<<"$files")
+$files
 SPEC
 
 mkdir -p "$out"
@@ -121,5 +120,5 @@ rpm -qp --scripts "$rpm" | grep -q 'udevadm control --reload-rules' || { echo "r
 size() { stat -c %s "$1" | awk '{ printf "%.1f MB", $1 / 1e6 }'; }
 echo "rpm-fast: $rpm"
 echo "rpm-fast: sha256 $(sha256sum "$rpm" | cut -d' ' -f1)"
-echo "rpm-fast: version $evr, $(size "$rpm") packed, $(awk -v k="$installed_kb" 'BEGIN { printf "%.1f MB", k / 1024 }') installed (atlas-app $(size "$target/release/atlas-app"), atlas-helper $(size "$target/release/atlas-helper"), atlas $(size "$target/release/atlas"), usbboot $(du -sk "$pkg/usr/lib/atlas-hardware-manager/usbboot" | awk '{ printf "%.1f MB", $1 / 1024 }')), $((SECONDS - start)) s"
+echo "rpm-fast: version $evr, $(size "$rpm") packed, $(awk -v k="$installed_kb" 'BEGIN { printf "%.1f MB", k / 1024 }') installed (atlas-app $(size "$target/release/atlas-app"), atlas-helper $(size "$target/release/atlas-helper"), atlas $(size "$target/release/atlas")), $((SECONDS - start)) s"
 echo "rpm-fast: install with: sudo dnf install $rpm"
