@@ -70,6 +70,39 @@ It exists for the first eMMC boot of a new image (coordinator ruling, 2026-11-29
 board's gadget, and the slot report and the watchdog feed must still be shown. The code is
 `crates/tools/cli/src/board_console.rs`.
 
+## When the board does not show up
+
+```
+atlas doctor usb [--watch <seconds>]
+```
+
+A board in its boot ROM that never appears on USB leaves little trace: sysfs shows its port as `not attached`,
+and the kernel's own view ("new high-speed USB device number 78" with no "New USB device found" after it) was
+only in dmesg. `atlas doctor usb` reads what this user can read without root:
+
+- sysfs (`/sys/bus/usb`): every controller (PCI address, id, driver, buses) and every port of its root hub and
+  hubs, with `state`, `connect_type` and `over_current_count`, and the device on each. For `--watch` seconds
+  (default 3) it samples the ports every 100 ms. A port that a device keeps trying (into `default` or
+  `addressed` and back, never `configured`) or that drops from `configured` to `not attached` is named.
+- the kernel log of the last 10 minutes: `journalctl -k`, else `/dev/kmsg`. When neither is readable it says
+  so and why. Per port it counts the tries the kernel saw that never reached the device's descriptor, and its
+  errors (descriptor read, address, enumerate, cannot enable, over-current), after the port's last good
+  enumeration. A controller that died is named too.
+
+For each port it flags, it says what it saw and what to do: another port (on another controller when there is
+one), a data cable, a power cycle with the cable in, how many hubs are in the way, which controller the port is
+on and what else that controller carries, and that recovering the controller (unbind and bind it again from
+its driver, an administrator's action, or a reboot) disconnects all of those. It never prints a command to run
+as root.
+
+`atlas flash` and `atlas flasher` print the same report after they fail because the board was not on USB at
+all ("no board …", "no flasher for board … within …").
+
+The tests read a USB tree recorded from a PC (`crates/tools/cli/tests/fixtures/usb`, recorded with
+`scripts/record-usb-sysfs.py`, which leaves serial numbers out) and that PC's real kernel log. The cases are a
+healthy log, a boot ROM the kernel saw twice and never read (2026-11-30), descriptor-read errors (2026-11-29),
+and the same errors cleared by a later good enumeration.
+
 ## Access
 
 The rule gives the logged-in user (`uaccess`) these:

@@ -1,0 +1,281 @@
+l bus/usb/devices/1-5 ../../../devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-5
+l bus/usb/devices/1-6 ../../../devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-6
+l bus/usb/devices/1-7 ../../../devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-7
+l bus/usb/devices/3-4 ../../../devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4
+l bus/usb/devices/3-4.1 ../../../devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.1
+l bus/usb/devices/3-4.2 ../../../devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2
+l bus/usb/devices/3-4.2.3 ../../../devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/3-4.2.3
+l bus/usb/devices/3-4.3 ../../../devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.3
+l bus/usb/devices/3-4.4 ../../../devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.4
+l bus/usb/devices/4-4 ../../../devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4
+l bus/usb/devices/4-4.2 ../../../devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4.2
+l bus/usb/devices/usb1 ../../../devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1
+l bus/usb/devices/usb2 ../../../devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb2
+l bus/usb/devices/usb3 ../../../devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3
+l bus/usb/devices/usb4 ../../../devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/class 0x0c0330
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/device 0x43ee
+l devices/pci0000:00/0000:00:01.2/0000:02:00.0/driver ../../../../bus/pci/drivers/xhci_hcd
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/vendor 0x1022
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/busnum 1
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/devnum 1
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/idProduct 0002
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/idVendor 1d6b
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/manufacturer Linux 7.3.4-202.nobara.fc44.x86_64 xhci-hcd
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/maxchild 10
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/product xHCI Host Controller
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/speed 480
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/version 2.00
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port1/connect_type hotplug
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port1/over_current_count 0
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port1/state not attached
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port10/connect_type hotplug
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port10/over_current_count 0
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port10/state not attached
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port2/connect_type hotplug
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port2/over_current_count 0
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port2/state not attached
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port3/connect_type hotplug
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port3/over_current_count 0
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port3/state not attached
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port4/connect_type hotplug
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port4/over_current_count 0
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port4/state not attached
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port5/connect_type hardwired
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port5/over_current_count 0
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port5/state configured
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port6/connect_type hardwired
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port6/over_current_count 0
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port6/state configured
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port7/connect_type not used
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port7/over_current_count 0
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port7/state suspended
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port8/connect_type hardwired
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port8/over_current_count 0
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port8/state not attached
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port9/connect_type hotplug
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port9/over_current_count 0
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-0:1.0/usb1-port9/state not attached
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-5/busnum 1
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-5/devnum 2
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-5/idProduct e0e2
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-5/idVendor 0489
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-5/manufacturer MediaTek Inc.
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-5/maxchild 0
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-5/product Wireless_Device
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-5/speed 480
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-5/version 2.10
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-6/busnum 1
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-6/devnum 3
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-6/idProduct 1939
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-6/idVendor 0b05
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-6/manufacturer AsusTek Computer Inc.
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-6/maxchild 0
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-6/product AURA LED Controller
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-6/speed 12
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-6/version 2.00
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-7/busnum 1
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-7/devnum 4
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-7/idProduct 0608
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-7/idVendor 05e3
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-7/maxchild 4
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-7/product USB2.0 Hub
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-7/speed 480
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-7/version 2.00
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-7/1-7:1.0/1-7-port1/connect_type hotplug
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-7/1-7:1.0/1-7-port1/over_current_count 0
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-7/1-7:1.0/1-7-port1/state not attached
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-7/1-7:1.0/1-7-port2/connect_type hotplug
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-7/1-7:1.0/1-7-port2/over_current_count 0
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-7/1-7:1.0/1-7-port2/state not attached
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-7/1-7:1.0/1-7-port3/connect_type hotplug
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-7/1-7:1.0/1-7-port3/over_current_count 0
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-7/1-7:1.0/1-7-port3/state not attached
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-7/1-7:1.0/1-7-port4/connect_type hotplug
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-7/1-7:1.0/1-7-port4/over_current_count 0
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb1/1-7/1-7:1.0/1-7-port4/state not attached
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb2/busnum 2
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb2/devnum 1
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb2/idProduct 0003
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb2/idVendor 1d6b
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb2/manufacturer Linux 7.3.4-202.nobara.fc44.x86_64 xhci-hcd
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb2/maxchild 4
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb2/product xHCI Host Controller
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb2/speed 10000
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb2/version 3.10
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb2/2-0:1.0/usb2-port1/connect_type hotplug
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb2/2-0:1.0/usb2-port1/over_current_count 0
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb2/2-0:1.0/usb2-port1/state not attached
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb2/2-0:1.0/usb2-port2/connect_type hotplug
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb2/2-0:1.0/usb2-port2/over_current_count 0
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb2/2-0:1.0/usb2-port2/state not attached
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb2/2-0:1.0/usb2-port3/connect_type hotplug
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb2/2-0:1.0/usb2-port3/over_current_count 0
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb2/2-0:1.0/usb2-port3/state not attached
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb2/2-0:1.0/usb2-port4/connect_type hotplug
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb2/2-0:1.0/usb2-port4/over_current_count 0
+f devices/pci0000:00/0000:00:01.2/0000:02:00.0/usb2/2-0:1.0/usb2-port4/state not attached
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/class 0x0c0330
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/device 0x149c
+l devices/pci0000:00/0000:00:08.1/0000:0c:00.3/driver ../../../../bus/pci/drivers/xhci_hcd
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/vendor 0x1022
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/busnum 3
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/devnum 1
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/idProduct 0002
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/idVendor 1d6b
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/manufacturer Linux 7.3.4-202.nobara.fc44.x86_64 xhci-hcd
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/maxchild 4
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/product xHCI Host Controller
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/speed 480
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/version 2.00
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-0:1.0/usb3-port1/connect_type hotplug
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-0:1.0/usb3-port1/over_current_count 0
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-0:1.0/usb3-port1/state not attached
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-0:1.0/usb3-port2/connect_type hotplug
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-0:1.0/usb3-port2/over_current_count 0
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-0:1.0/usb3-port2/state not attached
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-0:1.0/usb3-port3/connect_type hotplug
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-0:1.0/usb3-port3/over_current_count 0
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-0:1.0/usb3-port3/state not attached
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-0:1.0/usb3-port4/connect_type hotplug
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-0:1.0/usb3-port4/over_current_count 0
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-0:1.0/usb3-port4/state configured
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/busnum 3
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/devnum 121
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/idProduct 0610
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/idVendor 05e3
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/manufacturer GenesysLogic
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/maxchild 4
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/product USB2.1 Hub
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/speed 480
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/version 2.10
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.1/busnum 3
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.1/devnum 122
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.1/idProduct 652f
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.1/idVendor 0c45
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.1/manufacturer SONiX
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.1/maxchild 0
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.1/product USB DEVICE
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.1/speed 12
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.1/version 2.00
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/busnum 3
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/devnum 123
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/idProduct 0610
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/idVendor 05e3
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/manufacturer GenesysLogic
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/maxchild 4
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/product USB2.1 Hub
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/speed 480
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/version 2.10
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/3-4.2.3/busnum 3
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/3-4.2.3/devnum 126
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/3-4.2.3/idProduct a010
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/3-4.2.3/idVendor 3142
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/3-4.2.3/maxchild 0
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/3-4.2.3/product fifine Microphone
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/3-4.2.3/speed 12
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/3-4.2.3/version 1.10
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/3-4.2:1.0/3-4.2-port1/connect_type unknown
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/3-4.2:1.0/3-4.2-port1/over_current_count 0
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/3-4.2:1.0/3-4.2-port1/state not attached
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/3-4.2:1.0/3-4.2-port2/connect_type unknown
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/3-4.2:1.0/3-4.2-port2/over_current_count 0
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/3-4.2:1.0/3-4.2-port2/state not attached
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/3-4.2:1.0/3-4.2-port3/connect_type unknown
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/3-4.2:1.0/3-4.2-port3/over_current_count 0
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/3-4.2:1.0/3-4.2-port3/state configured
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/3-4.2:1.0/3-4.2-port4/connect_type unknown
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/3-4.2:1.0/3-4.2-port4/over_current_count 0
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.2/3-4.2:1.0/3-4.2-port4/state not attached
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.3/busnum 3
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.3/devnum 124
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.3/idProduct 161f
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.3/idVendor 0c76
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.3/maxchild 0
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.3/product USB PnP Audio Device
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.3/speed 12
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.3/version 1.10
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.4/busnum 3
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.4/devnum 127
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.4/idProduct c548
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.4/idVendor 046d
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.4/manufacturer Logitech
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.4/maxchild 0
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.4/product USB Receiver
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.4/speed 12
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4.4/version 2.00
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4:1.0/3-4-port1/connect_type unknown
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4:1.0/3-4-port1/over_current_count 0
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4:1.0/3-4-port1/state configured
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4:1.0/3-4-port2/connect_type unknown
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4:1.0/3-4-port2/over_current_count 0
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4:1.0/3-4-port2/state configured
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4:1.0/3-4-port3/connect_type unknown
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4:1.0/3-4-port3/over_current_count 0
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4:1.0/3-4-port3/state configured
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4:1.0/3-4-port4/connect_type unknown
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4:1.0/3-4-port4/over_current_count 0
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb3/3-4/3-4:1.0/3-4-port4/state configured
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/busnum 4
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/devnum 1
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/idProduct 0003
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/idVendor 1d6b
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/manufacturer Linux 7.3.4-202.nobara.fc44.x86_64 xhci-hcd
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/maxchild 4
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/product xHCI Host Controller
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/speed 10000
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/version 3.10
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-0:1.0/usb4-port1/connect_type hotplug
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-0:1.0/usb4-port1/over_current_count 0
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-0:1.0/usb4-port1/state not attached
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-0:1.0/usb4-port2/connect_type hotplug
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-0:1.0/usb4-port2/over_current_count 0
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-0:1.0/usb4-port2/state not attached
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-0:1.0/usb4-port3/connect_type hotplug
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-0:1.0/usb4-port3/over_current_count 0
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-0:1.0/usb4-port3/state not attached
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-0:1.0/usb4-port4/connect_type hotplug
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-0:1.0/usb4-port4/over_current_count 0
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-0:1.0/usb4-port4/state suspended
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/busnum 4
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/devnum 37
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/idProduct 0626
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/idVendor 05e3
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/manufacturer GenesysLogic
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/maxchild 4
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/product USB3.1 Hub
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/speed 5000
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/version 3.20
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4.2/busnum 4
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4.2/devnum 38
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4.2/idProduct 0626
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4.2/idVendor 05e3
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4.2/manufacturer GenesysLogic
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4.2/maxchild 4
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4.2/product USB3.1 Hub
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4.2/speed 5000
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4.2/version 3.20
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4.2/4-4.2:1.0/4-4.2-port1/connect_type unknown
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4.2/4-4.2:1.0/4-4.2-port1/over_current_count 0
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4.2/4-4.2:1.0/4-4.2-port1/state not attached
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4.2/4-4.2:1.0/4-4.2-port2/connect_type unknown
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4.2/4-4.2:1.0/4-4.2-port2/over_current_count 0
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4.2/4-4.2:1.0/4-4.2-port2/state not attached
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4.2/4-4.2:1.0/4-4.2-port3/connect_type unknown
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4.2/4-4.2:1.0/4-4.2-port3/over_current_count 0
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4.2/4-4.2:1.0/4-4.2-port3/state not attached
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4.2/4-4.2:1.0/4-4.2-port4/connect_type unknown
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4.2/4-4.2:1.0/4-4.2-port4/over_current_count 0
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4.2/4-4.2:1.0/4-4.2-port4/state not attached
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4:1.0/4-4-port1/connect_type unknown
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4:1.0/4-4-port1/over_current_count 0
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4:1.0/4-4-port1/state not attached
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4:1.0/4-4-port2/connect_type unknown
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4:1.0/4-4-port2/over_current_count 0
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4:1.0/4-4-port2/state suspended
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4:1.0/4-4-port3/connect_type unknown
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4:1.0/4-4-port3/over_current_count 0
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4:1.0/4-4-port3/state not attached
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4:1.0/4-4-port4/connect_type unknown
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4:1.0/4-4-port4/over_current_count 0
+f devices/pci0000:00/0000:00:08.1/0000:0c:00.3/usb4/4-4/4-4:1.0/4-4-port4/state not attached

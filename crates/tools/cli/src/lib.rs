@@ -7,6 +7,7 @@
 
 pub mod board_console;
 pub mod console;
+pub mod doctor;
 pub mod flash;
 pub mod flasher;
 pub mod ids;

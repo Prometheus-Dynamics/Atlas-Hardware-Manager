@@ -7,6 +7,7 @@ mod linux {
     use std::process::ExitCode;
     use std::time::Duration;
 
+    use atlas_cli::doctor;
     use atlas_cli::flash::{self, Backup, Options, Outcome};
     use atlas_cli::ids::Ids;
     use atlas_cli::sysfs::Host;
@@ -20,6 +21,8 @@ mod linux {
   atlas flasher read   --board <serial> --offset <bytes> --length <bytes> --out <new file>
   atlas flasher write  --board <serial> --image <raw .img>     write, then verify against the image's sha256
   atlas flasher reboot --board <serial> --into emmc|usb-boot
+  atlas doctor usb [--watch <seconds>]                      why a board does not show on USB: each port's state, the
+                                                            kernel's view where this user can read it, and what to do
   atlas console --board <serial> slots|watchdog|uptime       read a running board's state on its gadget's serial
                                                             console (read-only: these three queries only)
 options:
@@ -218,6 +221,9 @@ options:
         if args.first().map(String::as_str) == Some("console") {
             return console_main(&args[1..]);
         }
+        if args.first().map(String::as_str) == Some("doctor") {
+            return doctor_main(&args[1..]);
+        }
         let Args { options, json } = match parse(&args) {
             Ok(args) => args,
             Err(message) => {
@@ -259,6 +265,9 @@ options:
             }
             Err(message) => {
                 eprintln!("atlas: {message}");
+                if doctor::board_not_seen(&message) {
+                    eprintln!("{}", doctor_text(&runtime, DOCTOR_WATCH));
+                }
                 if json {
                     println!("{}", json_line(false, &Outcome::default(), Some(&message)));
                 }
@@ -411,9 +420,58 @@ options:
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("atlas: {message}");
+                if doctor::board_not_seen(&message) {
+                    eprintln!("{}", doctor_text(&runtime, DOCTOR_WATCH));
+                }
                 ExitCode::FAILURE
             }
         }
+    }
+
+    /// How long a failed `atlas flash` / `atlas flasher` watches the ports before it reports.
+    const DOCTOR_WATCH: Duration = Duration::from_secs(3);
+
+    /// The USB report: the ports watched for `watch`, and the kernel log of the last 10 minutes.
+    fn doctor_text(runtime: &tokio::runtime::Runtime, watch: Duration) -> String {
+        let samples = runtime.block_on(doctor::watch(
+            &Host::system(),
+            watch,
+            Duration::from_millis(100),
+        ));
+        doctor::report(&samples, &doctor::kernel_log(10))
+    }
+
+    /// `atlas doctor usb [--watch <seconds>]`.
+    fn doctor_main(args: &[String]) -> ExitCode {
+        let mut watch = DOCTOR_WATCH;
+        let mut it = args.iter();
+        if it.next().map(String::as_str) != Some("usb") {
+            eprintln!(
+                "atlas: the doctor knows one thing: atlas doctor usb [--watch <seconds>]\n{USAGE}"
+            );
+            return ExitCode::from(2);
+        }
+        while let Some(arg) = it.next() {
+            match (arg.as_str(), it.next().map(|v| v.parse::<u64>())) {
+                ("--watch", Some(Ok(seconds))) => watch = Duration::from_secs(seconds),
+                _ => {
+                    eprintln!("atlas: atlas doctor usb takes only --watch <seconds>\n{USAGE}");
+                    return ExitCode::from(2);
+                }
+            }
+        }
+        let runtime = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                eprintln!("atlas: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
+        println!("{}", doctor_text(&runtime, watch));
+        ExitCode::SUCCESS
     }
 }
 
