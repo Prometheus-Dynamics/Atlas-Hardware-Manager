@@ -7,7 +7,7 @@ less its own `Cargo.lock` and `Cargo.toml.orig` (the workspace's lock is the one
 `Cargo.lock` in the tree).
 
 **Why.** A board's data partition is made `-O meta_bg,^resize_inode` (Lemnos's image-builder contract, Lemnos
-dd0bc420 docs/slots.md:2228-2232), so its first start can grow it online. Atlas reads the slot out of that
+b5201d60 docs/slots.md:2245-2249), so its first start can grow it online. Atlas reads the slot out of that
 partition (`crates/flash/image`), and 1.0.0, the latest release, refused the filesystem ("unsupported features:
 META_BLOCK_GROUPS").
 
