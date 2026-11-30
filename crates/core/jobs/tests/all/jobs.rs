@@ -987,3 +987,59 @@ async fn a_step_its_kind_does_not_limit_outlives_the_step_limit_and_runs_once() 
     assert_eq!(calls.lock().unwrap().len(), 1);
     jobs.shutdown();
 }
+
+/// A job is announced queued before anything it does: a follower that takes the events in order
+/// never sees "queued" after "running" (2026-11-30: the runner's first change could be sent before
+/// the queued one, and the app's flash page was left at "queued").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_jobs_queued_record_is_sent_before_any_change_it_makes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("jobs.json");
+    let events = Events::new(4096);
+    let mut rx = events.subscribe();
+    let ran = log();
+    let jobs = open(
+        &path,
+        vec![Kind::arc("quick", false, None, 0, &ran)],
+        &events,
+    )
+    .await;
+    const JOBS: usize = 60;
+    let mut ids = Vec::new();
+    for n in 0..JOBS {
+        let device = DeviceKey::parse(&format!("sample-soc:{n:08x}")).unwrap();
+        ids.push(
+            jobs.submit("quick", DeviceClaim::writes([device]), steps(&["a"]))
+                .await
+                .unwrap(),
+        );
+    }
+    let mut seen: std::collections::BTreeMap<JobId, Vec<JobStatus>> = Default::default();
+    time::timeout(Duration::from_secs(30), async {
+        while ids.iter().any(|id| {
+            !seen
+                .get(id)
+                .is_some_and(|statuses| statuses.contains(&JobStatus::Done))
+        }) {
+            match rx.recv().await {
+                Ok(Event::Job { job }) => seen.entry(job.id).or_default().push(job.status),
+                Ok(_) => {}
+                Err(error) => panic!("the events were not all read: {error}"),
+            }
+        }
+    })
+    .await
+    .expect("every job ends");
+    for (id, statuses) in &seen {
+        assert_eq!(
+            statuses.first(),
+            Some(&JobStatus::Queued),
+            "{id:?}: {statuses:?}"
+        );
+        assert!(
+            !statuses[1..].contains(&JobStatus::Queued),
+            "{id:?} was sent queued after a change it made: {statuses:?}"
+        );
+    }
+    jobs.shutdown();
+}

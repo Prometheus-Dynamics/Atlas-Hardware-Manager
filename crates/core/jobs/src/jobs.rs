@@ -245,6 +245,11 @@ impl Inner {
 
     async fn save(&self) {
         let _turn = self.save_turn.lock().await;
+        self.save_in_turn().await;
+    }
+
+    /// Saves; the caller holds the save turn.
+    async fn save_in_turn(&self) {
         let bytes = {
             let state = self.state();
             serde_json::to_vec_pretty(&Saved {
@@ -434,6 +439,11 @@ impl Jobs {
                 }
             }
         }
+        // The job is announced queued before anything it does: its runner starts at once and
+        // announces each change after a save, so the turn is taken before it starts and kept until
+        // the queued record is out (2026-11-30: a runner's "running" overtook it, and a follower
+        // that took the events in order was left at "queued").
+        let turn = self.inner.save_turn.lock().await;
         let record = {
             let mut state = self.inner.state();
             let id = JobId(state.last_id + 1);
@@ -455,7 +465,9 @@ impl Jobs {
             record
         };
         let id = record.id;
-        self.inner.announce(record).await;
+        self.inner.save_in_turn().await;
+        self.inner.events.emit(Event::Job { job: record });
+        drop(turn);
         Ok(id)
     }
 
