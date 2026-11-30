@@ -7,7 +7,7 @@ description = "the Lemnos restart helper, lemnos-restart (service profile)"
 
 [sources.src]
 git = "https://github.com/Prometheus-Dynamics/Lemnos"
-ref = "cef3018eb27c3f26b3e3dc1021efcdcdff7085a7"  # Lemnos cef3018e (START-WITHIN-WATCHDOG), pin move 18, coordinator; before: f84a02fc
+ref = "dd0bc420cb4c3a17e285fe9f2e21476754c25756"  # Lemnos dd0bc420 (LEMNOS-REV-EMBED, CONSOLE-MONO-STAMP), after PV 2026-11-30, coordinator; before: dd0bc420
 
 # The Rust release the build uses (Gaia 08e71181): rustc, cargo and each target's std, the official files pinned by the
 # lock. The build machine's rustup is never read. Every board here is aarch64 (static musl).

@@ -3424,12 +3424,12 @@ dependencies = [
 [[package]]
 name = "lemnos-abi"
 version = "2.0.1-dev"
-source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=cef3018eb27c3f26b3e3dc1021efcdcdff7085a7#cef3018eb27c3f26b3e3dc1021efcdcdff7085a7"
+source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=dd0bc420cb4c3a17e285fe9f2e21476754c25756#dd0bc420cb4c3a17e285fe9f2e21476754c25756"
 
 [[package]]
 name = "lemnos-contract-system-flash"
 version = "2.0.1-dev"
-source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=cef3018eb27c3f26b3e3dc1021efcdcdff7085a7#cef3018eb27c3f26b3e3dc1021efcdcdff7085a7"
+source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=dd0bc420cb4c3a17e285fe9f2e21476754c25756#dd0bc420cb4c3a17e285fe9f2e21476754c25756"
 dependencies = [
  "lemnos-core",
 ]
@@ -3437,7 +3437,7 @@ dependencies = [
 [[package]]
 name = "lemnos-contract-system-reboot"
 version = "2.0.1-dev"
-source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=cef3018eb27c3f26b3e3dc1021efcdcdff7085a7#cef3018eb27c3f26b3e3dc1021efcdcdff7085a7"
+source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=dd0bc420cb4c3a17e285fe9f2e21476754c25756#dd0bc420cb4c3a17e285fe9f2e21476754c25756"
 dependencies = [
  "lemnos-core",
 ]
@@ -3445,7 +3445,7 @@ dependencies = [
 [[package]]
 name = "lemnos-contract-system-slots"
 version = "2.0.1-dev"
-source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=cef3018eb27c3f26b3e3dc1021efcdcdff7085a7#cef3018eb27c3f26b3e3dc1021efcdcdff7085a7"
+source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=dd0bc420cb4c3a17e285fe9f2e21476754c25756#dd0bc420cb4c3a17e285fe9f2e21476754c25756"
 dependencies = [
  "lemnos-core",
 ]
@@ -3453,7 +3453,7 @@ dependencies = [
 [[package]]
 name = "lemnos-core"
 version = "2.0.1-dev"
-source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=cef3018eb27c3f26b3e3dc1021efcdcdff7085a7#cef3018eb27c3f26b3e3dc1021efcdcdff7085a7"
+source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=dd0bc420cb4c3a17e285fe9f2e21476754c25756#dd0bc420cb4c3a17e285fe9f2e21476754c25756"
 dependencies = [
  "lemnos-abi",
  "lemnos-hal",
@@ -3463,7 +3463,7 @@ dependencies = [
 [[package]]
 name = "lemnos-hal"
 version = "2.0.1-dev"
-source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=cef3018eb27c3f26b3e3dc1021efcdcdff7085a7#cef3018eb27c3f26b3e3dc1021efcdcdff7085a7"
+source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=dd0bc420cb4c3a17e285fe9f2e21476754c25756#dd0bc420cb4c3a17e285fe9f2e21476754c25756"
 dependencies = [
  "embedded-hal",
  "embedded-hal-async",
@@ -3472,7 +3472,7 @@ dependencies = [
 [[package]]
 name = "lemnos-macros"
 version = "2.0.1-dev"
-source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=cef3018eb27c3f26b3e3dc1021efcdcdff7085a7#cef3018eb27c3f26b3e3dc1021efcdcdff7085a7"
+source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=dd0bc420cb4c3a17e285fe9f2e21476754c25756#dd0bc420cb4c3a17e285fe9f2e21476754c25756"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3482,7 +3482,7 @@ dependencies = [
 [[package]]
 name = "lemnos-slot-store"
 version = "2.0.1-dev"
-source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=cef3018eb27c3f26b3e3dc1021efcdcdff7085a7#cef3018eb27c3f26b3e3dc1021efcdcdff7085a7"
+source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=dd0bc420cb4c3a17e285fe9f2e21476754c25756#dd0bc420cb4c3a17e285fe9f2e21476754c25756"
 dependencies = [
  "sha2 0.10.9",
 ]
