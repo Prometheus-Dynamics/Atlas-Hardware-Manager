@@ -1,6 +1,9 @@
 # The Gaia `next` commit the descriptions in devices/ are checked with, read by
 # scripts/check-devices.sh. This is Atlas's pin, written by hand. It is not Gaia's
 # lock: each product's own gaia.lock is written by `gaia lock`.
+# Moved to 25545e8a (DATA-FIT, 2026-11-30, the coordinator's rev): Gaia next sizing a data partition from its contents
+# (`size = "fit"`, `margin`, `max`; docs/data-partition.md), which the Raze's p2 now uses, and one `gaia lock` at a time
+# with no build reading the lock meanwhile (b4985293). Before: efaf0f88.
 # Moved to efaf0f88 (the queue after PV, 2026-11-30, the coordinator's rev): Gaia next with the stock host's busybox
 # pinned (BusyBox 1.35.0 x86_64-linux-musl, by SHA-256) and checked for every applet its init runs, here and in
 # qemu-rpi-slots.sh --usb-host, before anything boots (efaf0f88): the "Attempted to kill init" of pin move 18 came from a
@@ -92,4 +95,4 @@
 # disk), config-dir #151, slot-disk-blobs #152 (the first flash carries the bootloader areas).
 version = 1
 url = "https://github.com/Prometheus-Dynamics/Gaia-Image-Builder.git"
-commit = "efaf0f88b6b2aed4918fda2c27b6a276518ce026"
+commit = "25545e8aec2262d12f4e3985e9b0a6890ad01213"

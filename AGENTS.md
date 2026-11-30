@@ -31,7 +31,8 @@ reference, and nothing here changes it. Read [`docs/design.md`](docs/design.md) 
 
 ## The dependency lines (read from each repo's `next` and this tree, 2026-11-29)
 
-- **Gaia.** Atlas pins Gaia `efaf0f88` (`devices/gaia.lock`): the stock host's busybox pinned and checked
+- **Gaia.** Atlas pins Gaia `25545e8a` (`devices/gaia.lock`): data partitions fitted to their contents
+  (`size = "fit"`, 25545e8a), the stock host's busybox pinned and checked
   (efaf0f88), builds seeing each git source's locked commit (a64ee69b), slot bundles signed on the host
   (Gaia `docs/signing.md`; a `[generate.bundle]` names `signature = "lemnos-slot-bundle"`, never
   `key_args`, so no key enters a sandbox), and product `extends` (Gaia

@@ -4,7 +4,7 @@ version = 1
 [source."extends.raze-base"]
 kind = "product"
 path = "../raze-base/product.toml"
-digest = "sha256:410ae6b1e2d8a4661bee02333f2a8e1c8d469a398bf44966ce893d22adcac546"
+digest = "sha256:4ddf45ab56b7e30bf1413a5298c6c27bff745cbfe41b9d32205c7115da87eff3"
 
 [source."lemnos-ctl.root"]
 kind = "image"

@@ -71,49 +71,31 @@ role = "boot"
 type = "0x0c"
 size = "82837504"
 
-# p2, the data partition: Linux (0x83), the slots and the slot state. The LAST partition. Its size is an explicit
-# initial size (D1 ruling, 2026-11-14), not the content's: the largest first slot any product installs on this board
-# (the PV 2027 slot, coordinator ruling 2026-11-30) and the ext4 overhead, rounded UP to 1 MiB, plus a margin.
-# 177,209,344 B = 169 MiB = the 161 MiB minimum + 8 MiB, so a few MB of PV growth does not break the next build. The
-# smaller slots (raze-base, raze-app-example) fit with more room. There is NO room for a second slot here, on purpose:
-# the grow covers it, and the live-install reserve (reserve_mb, lemnos-board.toml) is the rule for updates. Lemnos's
-# offline writer checks only that the first slot fits (no reserve), and Lemnos grows p2 to the disk's end at the first
-# start, before any update can happen (Lemnos M36b, its boot-side commits). If that grow fails, installs are refused
-# with words.
-# Arithmetic (each term from its source; blocks are 4,096 B, the mke2fs block). The slot: photonvision-pv2027-styx
-# 2026.1.0-dev.1483-bdd7fa38, the tree `lemnos-ctl data-partition` wrote for it (Gaia 0c4b1e93's raze-base::data step,
-# rerun with a larger --data-size: the same 22 files, 163,347,802 B, the number its refusal at 39,845,888 named):
-#   installed slot, 163,409,920 B:
-#     slots/<id>.erofs     155,574,272  the bundle's rootfs.erofs, verity appended (slot.json image.size; 37,982 blocks exact)
-#     slots/<id>.json            4,096  slot.json 1,604 B, one block
-#     slots/<id>.sig             4,096  the signature 108 B, one block
-#     slots/<id>.boot            4,096  the boot list: 1,020 B of `<sha256>  <path>` lines for the twelve boot files
-#     slots/bootfiles/*      7,798,784  each boot file by content, rounded up: kernel8.img 6,912,556 -> 6,914,048;
-#                                       initramfs.cpio 759,856 -> 761,856; board.dtb 79,751 -> 81,920; overlay_map.dtb
-#                                       6,331 -> 8,192; eight more under 4 KiB (cmdline.txt, slot.json, overlays/README, five overlays),
-#                                       4,096 each (tar tvf of the bundle)
-#     board/slots/*             24,576  six state files (state.env, state.json, <id>.meta, seq, fallbacks, resolved.env), one block each
-#   directories                 16,384  slots, slots/bootfiles, board, board/slots, one block each
-#   root directory               4,096  (the filesystem's /)
-#   ext4 overhead, measured (Gaia 0c4b1e93 gaia.fs.ext4 options: -b 4096 -I 256 -m 0 -N 116, -J size=4, on a 161 MiB
-#   file, mke2fs 1.47.3, dumpe2fs; 160 MiB is refused). At this size the filesystem has two block groups:
-#     lost+found                16,384  4 blocks
-#     journal                4,194,304  Gaia's journal: clamp(size/64, 4..128 MiB) = 4 MiB (1,024 blocks; 4 MiB up to a 256 MiB p2)
-#     inode table               32,768  128 inodes (paths*2+64 = 116, Gaia; two groups of 64): 8 blocks
-#     superblock, GDT, 20 reserved GDT, in both groups; 2 bitmaps per group   196,608  48 blocks
-#     reserved blocks                0  -m 0 (Gaia)
-#     residual                 135,168  33 blocks, not itemised (directory and extent blocks; the same 33 as the 38 and 71 MiB runs)
-#   total needed: 163,409,920 + 16,384 + 4,096 + 16,384 + 4,194,304 + 32,768 + 196,608 + 135,168 = 168,005,632 B
-#   the smallest size mke2fs accepts with those options is 161 MiB (168,820,736 B); it leaves 199 free blocks (815,104 B).
-#   At 169 MiB it leaves 2,245 free blocks (9,195,520 B), and lemnos-ctl data-partition writes the same tree.
-# Recompute when a larger slot is installed first on this board (Gaia refuses with the bytes it needs, as here).
-# The one place for this number: Gaia (498873cf) takes the size from this partition. The [generate.data] run's @data-size@
-# and the ext4 are both this size; product.toml has no data_size, and check-devices has no rule for it.
+# p2, the data partition: Linux (0x83), the slots and the slot state. The LAST partition. Its size is fitted to each
+# product's tree (Gaia 25545e8a DATA-FIT, Gaia docs/data-partition.md; coordinator ruling 2026-11-30): the smallest ext4,
+# in whole MiB, that holds the first slot and its records with the product's data shape (Lemnos's contract, -i 16384
+# -O meta_bg,^resize_inode -J size=4: products/raze-base/product.toml), plus `margin`. So each product's image carries its
+# own p2 and this board carries no product's number. Measured 2026-11-30 in that shape, margin included: raze-base 37 MiB,
+# the PV 2027 tree 171 MiB (163 fitted). There is NO room for a second slot here, on purpose: Lemnos grows p2 to the
+# disk's end at the first start, before any update can happen (Lemnos M36b), and the live-install reserve (reserve_mb,
+# lemnos-board.toml) is the rule for updates. If that grow fails, installs are refused with words.
+# margin = 8M: room for a few MB of slot growth between building a product and its next measured fit (the 8 MiB the
+# fixed PV size carried). Lemnos's offline writer checks only that the first slot fits (no reserve).
+# max = 12782M: raze-lemnos-board's data run names @data-size@, which is `max`, so Gaia requires it. It is the most a first
+# slot may fill and still leave reserve_mb after the first-start grow: the eMMC's 14,910 MiB ([disk] size), less the
+# 80 MiB before p2 (1 MiB `first` + p1's 79 MiB), less reserve_mb's 2,048 MiB = 12,782 MiB. A tree past it fails the
+# build with both numbers, instead of making an image whose first live install would be refused for room.
+# History: the hand-worked fixed sizes, 38 MiB for D1's slot and 169 MiB for the PV 2027 slot, are in
+# docs/prs/D1-slot-disk.md and in git history (8e935b4f).
+# The one place for these settings: Gaia takes the partition from here; product.toml has no data size, and check-devices has
+# no rule for it.
 [[partitions]]
 name = "data"
 role = "data"
 type = "0x83"
-size = "177209344"
+size = "fit"
+margin = "8M"
+max = "12782M"
 
 # Written over USB boot: the boot ROM takes the family's bootfiles and Atlas's loader writes the eMMC.
 [flash]

@@ -63,6 +63,12 @@ recipe = "slot-disk"
 #              devices/boards/raze/lemnos-board.toml, "raze".
 #  data_label  the data filesystem's label; Lemnos's slot-init finds the data partition by it. "lemnos-data" is the coordinator's
 #              value for this draft, not yet checked against Lemnos's source (M36 is not at the pin).
+#  data_inode_ratio, data_features, data_journal_size  the data filesystem's shape, Lemnos's image-builder contract (Lemnos
+#              dd0bc420 docs/slots.md:2228-2232): one inode per 16 KiB (-i 16384), meta_bg with resize_inode off
+#              (-O meta_bg,^resize_inode) and a 4 MiB journal (-J size=4); Gaia already gives -b 4096 -I 256 -m 0 and the label is
+#              data_label. Reason (Lemnos P2-GROW, coordinator 2026-11-30): inodes per group are fixed at mkfs, so with Gaia's
+#              defaults (-N from the tree) /data grown to the eMMC's end had 7,424 inodes; the ratio gives it one per 16 KiB, and
+#              meta_bg lets the first-start online grow add groups without reserved GDT blocks. Gaia's fit measures with these.
 #  The data partition's size is NOT a setting here: slot-disk takes it from boards/raze/board.toml (the partition named data_name).
 #  The boot and data partition names are the defaults ("boot", "data"), which match boards/raze/board.toml.
 # The slot-boot settings (recipes/slot-boot.toml at the gating rev; each names what it sets).
@@ -113,6 +119,9 @@ product = "raze-base"
 id = "raze-base"
 board_id = "raze"
 data_label = "lemnos-data"
+data_inode_ratio = 16384
+data_features = "meta_bg,^resize_inode"
+data_journal_size = 4
 boot_size = 82837504
 compression = "lzma"
 level = 6

@@ -2,6 +2,8 @@
 # Every directory directly inside a crates/<folder>/ is a crate. Adding a crate
 # never edits this file. The desktop app's Rust side is "apps/*/src-tauri" (F2).
 members = ["crates/*/*", "apps/*/src-tauri"]
+# vendor/: third-party crates carried with a patch (each one's README says what and why); not Atlas's crates.
+exclude = ["vendor/*"]
 resolver = "3"
 
 [workspace.package]
@@ -60,3 +62,9 @@ strip = true
 # scripts/version.sh); a tagged release sets ATLAS_VERSION. Read by the version rule only.
 [workspace.metadata.atlas]
 release = "2026.1.0"
+
+# ext4-view 1.0.0 (the latest release) refuses META_BLOCK_GROUPS, and the Raze's data partition is meta_bg (Lemnos's
+# image-builder contract, -O meta_bg,^resize_inode). vendor/ext4-view is 1.0.0 with meta_bg descriptor reading added;
+# vendor/ext4-view/README.md says what changed. Drop this when a release reads meta_bg.
+[patch.crates-io]
+ext4-view = { path = "vendor/ext4-view" }

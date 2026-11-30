@@ -33,8 +33,9 @@ Not set, on purpose:
 
 ## The data partition's size: one place, `board.toml`
 
-**Superseded 2026-11-30:** p2 is now **177,209,344 B = 169 MiB**, sized for the PV 2027 slot (161 MiB measured minimum + 8 MiB
-margin; the arithmetic is in `devices/boards/raze/board.toml`). The 38 MiB figures below are D1's, kept as the record of that PR.
+**Superseded 2026-11-30:** p2 was 177,209,344 B = 169 MiB for the PV 2027 slot (161 MiB measured minimum + 8 MiB margin,
+8e935b4f), and is now fitted per product by Gaia 25545e8a (`size = "fit"`, margin 8M, max 12782M; `devices/boards/raze/board.toml`).
+The 38 MiB figures below are D1's, kept as the record of that PR.
 
 p2 has an explicit size, **39,845,888 B = 38 MiB** (`devices/boards/raze/board.toml`, `[[partitions]]` role `data`). It is the installed
 first slot and the ext4 overhead, rounded up to 1 MiB. No room for a second slot, on purpose: the first start grows p2 to the disk's end,
