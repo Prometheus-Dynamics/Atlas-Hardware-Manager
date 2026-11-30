@@ -10,11 +10,17 @@
 #                                          fail
 #   scripts/check-devices.sh --gaia-only   build the pinned gaia when its build is missing, print its path
 #                                          (scripts/cargo-home.sh, before the gate's lanes: online)
+#   scripts/check-devices.sh --lemnos-only build the products' Lemnos's lemnos-ctl when its build is missing,
+#                                          print its path (the same, for every board's Lemnos file)
 #
 # The Gaia commit is read from devices/gaia.lock. The gaia binary is $GAIA_BIN when set, else a build
 # from that commit cached under ${ATLAS_GAIA_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/atlas/gaia}/<commit>/.
 # Either way it must say, in `gaia --version`, that it was built from that commit (`gaia <version>
 # (<commit>)`); a binary that says another commit, says none, or says `-dirty` is refused.
+# Every board's Lemnos file (devices/boards/*/lemnos-board.toml) is checked by `lemnos-ctl validate --no-live --socs`
+# of the products' one Lemnos rev (their gaia.locks), built the same way under
+# ${ATLAS_LEMNOS_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/atlas/lemnos}/<commit>/ or given as $LEMNOS_CTL_BIN, and held to
+# that commit by `lemnos-ctl --version` (PR B45). A `.pending.toml` board file is checked too; its refusal is a note.
 # The recipes come from the same Gaia checkout. Every family, board, component and product file is
 # validated (products against the checkout's recipes/, so a bogus recipe name fails), and every
 # product is planned.
@@ -49,11 +55,50 @@ while [[ $# -gt 0 ]]; do
     --root) [[ $# -ge 2 ]] || die "--root needs a directory"; root=$2; root_given=1; shift 2 ;;
     --self-test) mode=self-test; shift ;;
     --gaia-only) mode=gaia-only; shift ;;
+    --lemnos-only) mode=lemnos-only; shift ;;
     --write-locks) write_locks=1; shift ;;
-    -h|--help) sed -n '2,17p' "$self"; exit 0 ;;
+    -h|--help) sed -n '2,23p' "$self"; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
+
+# (The one-rev rule's two helpers, described with that rule below; defined here because the kept result's key reads
+# the products' Lemnos rev.)
+lemnos_one_rev_exempt() {
+  case $1 in
+    products/flasher-bcm2712/product.toml) echo "flasher-lemnos-way-back.src" ;;
+  esac
+}
+lemnos_revs() {
+  awk -v exempt="${2:-}" '
+    /^\[/ { lem = 0; name = $0; sub(/^\[source\."/, "", name); sub(/"\]$/, "", name); skip = (exempt != "" && name == exempt); next }
+    /^url = .*Prometheus-Dynamics\/Lemnos/ { lem = !skip; next }
+    /^commit = / && lem { c = $0; sub(/^commit = "/, "", c); sub(/"$/, "", c); print c }
+  ' "$1" | sort -u
+}
+
+# ---- the Lemnos pin of the board files (PR B45) ----------------------------------------------------------------------
+# The products' one Lemnos rev: every Lemnos source of every product's gaia.lock under devices/ (the one-rev rule's
+# exemption left out, as that rule leaves it). Prints it; prints the revs and returns 1 when the products lock more than
+# one; prints nothing when none locks Lemnos.
+products_lemnos_rev() {
+  local revs l
+  revs=$(for l in "$repo"/devices/products/*/gaia.lock; do
+    [[ -f $l ]] || continue
+    lemnos_revs "$l" "$(lemnos_one_rev_exempt "products/$(basename "$(dirname "$l")")/product.toml")"
+  done | sort -u)
+  if [[ $(grep -c . <<<"$revs") -gt 1 ]]; then tr '\n' ' ' <<<"$revs"; return 1; fi
+  printf '%s' "$revs"
+}
+lemnos_cache() { echo "${ATLAS_LEMNOS_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/atlas/lemnos}"; }
+# The cached lemnos-ctl of the products' rev, when it is built; returns 1 otherwise.
+lemnos_ctl_path() {
+  local rev d
+  rev=$(products_lemnos_rev) && [[ -n $rev ]] || return 1
+  d=$(lemnos_cache)/$rev
+  [[ -x $d/bin/lemnos-ctl && -f $d/bin/.built-from && $(cat "$d/bin/.built-from") == "$rev" && -d $d/src/socs ]] || return 1
+  echo "$d/bin/lemnos-ctl"
+}
 
 # ---- the kept result -------------------------------------------------------------------------------------------------
 # The default run (devices/, the check and its self-check) is deterministic in its inputs, so a run that passed is kept,
@@ -65,12 +110,13 @@ done
 #   - every host program the check or gaia runs or looks for, each by its resolved path and content, or as absent
 #     (veritysetup's absence changes a note), python's version, and the Rust toolchain gaia asks for from devices/;
 #   - the environment variables the check reads.
-# A change to any of them misses the key and runs the check. A run with GAIA_BIN, ATLAS_BUILT_TREES or
+#   - the lemnos-ctl binary (by content) and the SoC maps of its checkout (by path and content);
+# A change to any of them misses the key and runs the check. A run with GAIA_BIN, LEMNOS_CTL_BIN, ATLAS_BUILT_TREES or
 # ATLAS_BUILT_BOOTLOADERS set (another binary or built trees to read) is never kept or answered from a kept result, nor
 # is --root, --self-test or --write-locks. ATLAS_DEVICES_RESULT_CACHE=0 runs the check anyway. A kept run prints its
 # output as one stream (stdout); the exit status is the check's own.
 devices_result_key() {
-  local lock commit gaia_bin t path
+  local lock commit gaia_bin t path ctl
   lock=$repo/devices/gaia.lock
   commit=$(sed -n 's/^commit = "\(.*\)"$/\1/p' "$lock" 2>/dev/null) || return 1
   gaia_bin=${ATLAS_GAIA_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/atlas/gaia}/$commit/bin/gaia
@@ -83,6 +129,12 @@ devices_result_key() {
     (cd "$repo" && for f in rust-toolchain rust-toolchain.toml; do [[ -f $f ]] && sha256sum "$f"; done; true)
     sha256sum "$gaia_bin"
     (cd "${gaia_bin%/bin/gaia}/src" && find recipes -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
+    if ctl=$(lemnos_ctl_path); then
+      sha256sum "$ctl"
+      (cd "${ctl%/bin/lemnos-ctl}/src" && find socs -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
+    elif [[ -n $(products_lemnos_rev || echo several) ]]; then
+      return 1
+    fi
     for t in bash awk grep sed find sort realpath dirname basename head tail tr cut rm mktemp cat cp mkdir ls wc cmp \
       chmod mv xargs env ssh-keygen python3 git curl bwrap veritysetup mkfs.erofs mke2fs debugfs make patch taskset \
       tar xz zstd gzip cpio fakeroot mtools mcopy sgdisk gdisk mkfs.vfat dtc; do
@@ -91,11 +143,11 @@ devices_result_key() {
     python3 -VV
     (cd "$repo/devices" && rustc -vV 2>&1 || echo "rustc absent")
     getconf GNU_LIBC_VERSION 2>/dev/null || true
-    env | grep -E '^(ATLAS_[A-Z_]*|GAIA_[A-Z_]*|CHECK_[A-Z_]*|LC_[A-Z]*|LANG|RUSTUP_TOOLCHAIN|TZ)=' | LC_ALL=C sort
+    env | grep -E '^(ATLAS_[A-Z_]*|GAIA_[A-Z_]*|LEMNOS_[A-Z_]*|CHECK_[A-Z_]*|LC_[A-Z]*|LANG|RUSTUP_TOOLCHAIN|TZ)=' | LC_ALL=C sort
   } | sha256sum | cut -c1-32
 }
 if [[ $mode == check && $root_given -eq 0 && $write_locks -eq 0 && ${ATLAS_DEVICES_RESULT_CACHE:-1} != 0 \
-      && -z ${ATLAS_DEVICES_INNER:-} && -z ${GAIA_BIN:-} && -z ${ATLAS_BUILT_TREES:-} && -z ${ATLAS_BUILT_BOOTLOADERS:-} ]]; then
+      && -z ${ATLAS_DEVICES_INNER:-} && -z ${GAIA_BIN:-} && -z ${LEMNOS_CTL_BIN:-} && -z ${ATLAS_BUILT_TREES:-} && -z ${ATLAS_BUILT_BOOTLOADERS:-} ]]; then
   results=${XDG_CACHE_HOME:-$HOME/.cache}/atlas/devices-results
   if key=$(devices_result_key) && [[ -n $key ]]; then
     if [[ -f $results/$key ]]; then
@@ -137,19 +189,8 @@ broken_failed_as_it_must() {
 # flasher's own Lemnos (da86d0b3), and it runs before lemnosd exists, talking to the firmware alone. DEBT: this goes when
 # the flasher moves to one newer Lemnos after its flasher faults are fixed (pr/stack-D6F); see
 # devices/components/flasher-lemnos-way-back/component.toml. $2, when given, is the one source name exempted.
-lemnos_one_rev_exempt() {
-  case $1 in
-    products/flasher-bcm2712/product.toml) echo "flasher-lemnos-way-back.src" ;;
-  esac
-}
-lemnos_revs() {
-  awk -v exempt="${2:-}" '
-    /^\[/ { lem = 0; name = $0; sub(/^\[source\."/, "", name); sub(/"\]$/, "", name); skip = (exempt != "" && name == exempt); next }
-    /^url = .*Prometheus-Dynamics\/Lemnos/ { lem = !skip; next }
-    /^commit = / && lem { c = $0; sub(/^commit = "/, "", c); sub(/"$/, "", c); print c }
-  ' "$1" | sort -u
-}
-
+# (lemnos_one_rev_exempt and lemnos_revs are defined near the top, before the kept result.)
+#
 # Prints "REV1 and REV2" (plus a count of any more) and returns 1 when the lock pins two or more Lemnos revs.
 lemnos_two_revs() {
   local revs=() r
@@ -1627,6 +1668,42 @@ unnamed_self_test() {
   return $rc
 }
 
+# Proves the Lemnos board file check (PR B45): the Raze's board file with one bus the SoC has not is refused, in
+# Lemnos's words, naming the device and the bus; the committed file passes.
+lemnos_validate_self_test() {
+  local tmp out rc=0
+  tmp=$(mktemp -d)
+  lemnos_validate "$repo/devices/boards/raze/lemnos-board.toml" >/dev/null \
+    || { echo "check-devices: self-test: the committed Raze Lemnos board file was refused" >&2; rc=1; }
+  sed 's/^bus = "i2c-1"$/bus = "i2c-97"/' "$repo/devices/boards/raze/lemnos-board.toml" >"$tmp/lemnos-board.toml"
+  if cmp -s "$repo/devices/boards/raze/lemnos-board.toml" "$tmp/lemnos-board.toml"; then
+    echo "check-devices: self-test: the Raze board file has no device on i2c-1 to break any more" >&2; rc=1
+  elif out=$(lemnos_validate "$tmp/lemnos-board.toml"); then
+    echo "check-devices: self-test: a Lemnos board file naming a bus the SoC has not was not refused" >&2; rc=1
+  elif [[ $out != *'i2c-97'*'has no I2C bus'* ]]; then
+    echo "check-devices: self-test: the refusal is not in Lemnos's words about the bus: $out" >&2; rc=1
+  fi
+  # The whole checker, on a copy of the good fixture holding that file: committed, it fails naming the file in
+  # Lemnos's words; pending, it passes with a note.
+  local root=$tmp/root
+  cp -r "$repo/devices/tests/fixtures/good" "$root"
+  cp "$tmp/lemnos-board.toml" "$root/boards/example-board/lemnos-board.toml"
+  if out=$("$self" --root "$root" 2>&1); then
+    echo "check-devices: self-test: a board's committed Lemnos file that Lemnos refuses passed the checker" >&2; rc=1
+  elif [[ $out != *'boards/example-board/lemnos-board.toml: lemnos-ctl validate'*'has no I2C bus i2c-97'* ]]; then
+    echo "check-devices: self-test: the checker failed a bad Lemnos file without naming it in Lemnos's words: $out" >&2; rc=1
+  fi
+  mv "$root/boards/example-board/lemnos-board.toml" "$root/boards/example-board/lemnos-board.pending.toml"
+  if ! out=$("$self" --root "$root" 2>&1); then
+    echo "check-devices: self-test: a pending Lemnos file that Lemnos refuses failed the checker: $out" >&2; rc=1
+  elif [[ $out != *'NOTE boards/example-board/lemnos-board.pending.toml (pending) is refused'*'has no I2C bus i2c-97'* ]]; then
+    echo "check-devices: self-test: a pending Lemnos file that Lemnos refuses gave no note in Lemnos's words: $out" >&2; rc=1
+  fi
+  rm -rf "$tmp"
+  [[ $rc -eq 0 ]] && echo "check-devices: self-test: lemnos-ctl validate passes the Raze's board file and refuses it with a bus its SoC has not; the checker fails that file committed and notes it pending"
+  return $rc
+}
+
 fixtures=$repo/devices/tests/fixtures
 
 if [[ $mode == self-test ]]; then
@@ -1721,6 +1798,55 @@ if [[ $gaia_built != "$gaia_commit" ]]; then
   die "$gaia was built from '$gaia_built', but devices/gaia.lock pins $gaia_commit: a stale binary. Rebuild Gaia at $gaia_commit, or unset GAIA_BIN."
 fi
 recipes=$dir/src/recipes
+
+# ---- the Lemnos pin of the board files (PR B45) ------------------------------
+# The products' one Lemnos rev gives the lemnos-ctl every board's Lemnos file is validated with: cloned and built like
+# Gaia above, or $LEMNOS_CTL_BIN, and either way held to that rev by its `lemnos-ctl <version> (<commit>)` line. Its
+# checkout's socs/ is the SoC map `--socs` names, so a board file is checked against the same map the image is built with.
+lemnos_rev=""
+lemnos_ctl=""
+lemnos_socs=""
+if ! lemnos_rev=$(products_lemnos_rev); then
+  die "the products lock more than one Lemnos rev ($lemnos_rev), so no one lemnos-ctl can validate the board files; move them to one"
+fi
+if [[ -n $lemnos_rev ]]; then
+  [[ $lemnos_rev =~ ^[0-9a-f]{40}$ ]] || die "the products' Lemnos rev '$lemnos_rev' is not a full 40-digit hex commit"
+  lemnos_dir=$(lemnos_cache)/$lemnos_rev
+  if [[ ! ( -f $lemnos_dir/src/.built-from && $(cat "$lemnos_dir/src/.built-from") == "$lemnos_rev" ) ]]; then
+    work=$lemnos_dir.partial
+    rm -rf "${work:?}"; mkdir -p "$work"
+    echo "lemnos: cloning https://github.com/Prometheus-Dynamics/Lemnos" >&2
+    git clone -q --no-checkout https://github.com/Prometheus-Dynamics/Lemnos "$work/src" \
+      || die "cannot clone Lemnos (no network?) for the board files' lemnos-ctl"
+    git -C "$work/src" checkout -q --detach "$lemnos_rev" || die "commit $lemnos_rev is not in Lemnos"
+    echo "$lemnos_rev" > "$work/src/.built-from"
+    mkdir -p "$lemnos_dir"
+    rm -rf "${lemnos_dir:?}/src"; mv "$work/src" "$lemnos_dir/src"; rm -rf "${work:?}"
+  fi
+  if [[ -n ${LEMNOS_CTL_BIN:-} ]]; then
+    lemnos_ctl=$LEMNOS_CTL_BIN
+    [[ -x $lemnos_ctl ]] || die "LEMNOS_CTL_BIN=$lemnos_ctl is not an executable"
+  elif ! lemnos_ctl=$(lemnos_ctl_path); then
+    command -v cargo >/dev/null || die "cargo is needed to build lemnos-ctl"
+    echo "lemnos: building lemnos-ctl at $lemnos_rev" >&2
+    (cd "$lemnos_dir/src" && CARGO_TARGET_DIR="$lemnos_dir/target" cargo build --locked --release -p lemnos-ctl --bin lemnos-ctl) >&2 \
+      || die "building lemnos-ctl at $lemnos_rev failed"
+    mkdir -p "$lemnos_dir/bin"
+    cp "$lemnos_dir/target/release/lemnos-ctl" "$lemnos_dir/bin/lemnos-ctl"
+    rm -rf "${lemnos_dir:?}/target"
+    echo "$lemnos_rev" > "$lemnos_dir/bin/.built-from"
+    lemnos_ctl=$lemnos_dir/bin/lemnos-ctl
+  fi
+  lemnos_socs=$lemnos_dir/src/socs
+  lemnos_line=$("$lemnos_ctl" --version 2>&1 | head -1 || true)
+  if [[ ! $lemnos_line =~ ^lemnos-ctl\ [^\ ]+\ \(([^\)]*)\)$ ]]; then
+    die "$lemnos_ctl does not print its commit ('$lemnos_line'), so it cannot be checked against the products' Lemnos $lemnos_rev"
+  fi
+  if [[ ${BASH_REMATCH[1]} != "$lemnos_rev" ]]; then
+    die "$lemnos_ctl was built from '${BASH_REMATCH[1]}', but the products lock Lemnos $lemnos_rev: rebuild it at that commit, or unset LEMNOS_CTL_BIN"
+  fi
+fi
+if [[ $mode == lemnos-only ]]; then echo "$lemnos_ctl"; exit 0; fi
 
 # python3 is the tool the python component builder names; gaia plan needs it given.
 python3_path=$(command -v python3) || die "python3 is needed (the python builder's tool)"
@@ -2038,6 +2164,30 @@ if [[ $verb == validate ]]; then
   for f in $(find components -mindepth 2 -maxdepth 2 -name component.toml 2>/dev/null | sort); do
     validate_file component "$f"
   done
+fi
+
+# Every board's Lemnos file, by the products' own Lemnos (PR B45): `lemnos-ctl validate --no-live --socs` checks it as
+# lemnosd's start would (each device's settings, each resource against the SoC map, the [boot] keys), with no daemon. A
+# refusal names the file and is in Lemnos's words. A `.pending.toml` file (not installed yet) is checked too, and its
+# refusal is a note.
+lemnos_validate() {  # <board file> -> Lemnos's words on stdout, its status
+  "$lemnos_ctl" validate --no-live --socs "$lemnos_socs" "$1" 2>&1
+}
+if [[ -n $lemnos_ctl ]]; then
+  lemnos_passed=0
+  for f in $(find boards -mindepth 2 -maxdepth 2 \( -name lemnos-board.toml -o -name 'lemnos-board*.pending.toml' \) 2>/dev/null | sort); do
+    if words=$(lemnos_validate "$f"); then
+      lemnos_passed=$((lemnos_passed + 1))
+    elif [[ $f == *.pending.toml ]]; then
+      echo "check-devices: NOTE $f (pending) is refused by lemnos-ctl validate (Lemnos ${lemnos_rev:0:8}): $(head -c 600 <<<"$words" | tr '\n' ' ' | tr -s ' ')"
+    else
+      bad "$f: lemnos-ctl validate (Lemnos ${lemnos_rev:0:8}) refused it:"
+      sed 's/^/  /' <<<"$words" >&2
+    fi
+  done
+  echo "check-devices: lemnos-ctl validate (Lemnos ${lemnos_rev:0:8}): $lemnos_passed board files pass"
+elif [[ -n $(find boards -mindepth 2 -maxdepth 2 -name 'lemnos-board*.toml' 2>/dev/null) ]]; then
+  bad "board files for lemnosd are here, but no product locks Lemnos, so no lemnos-ctl can validate them"
 fi
 
 # Nothing unique per unit is in an image. Orion's identity, its trust file and its SSH host key, node
@@ -2680,6 +2830,24 @@ if [[ $root_given -eq 0 ]]; then
     done
     rm -rf "$fake" "$vout"
   }
+  # The same gate for lemnos-ctl: a binary that prints another commit, or none, is refused naming the products' rev.
+  lemnos_version_gate_self_test() {
+    local fake vout fb rc
+    fake=$(mktemp -d)
+    vout=$(mktemp)
+    printf '#!/bin/sh\necho "lemnos-ctl 2.0.1-dev (1111111111111111111111111111111111111111)"\n' > "$fake/ctl-other"
+    printf '#!/bin/sh\necho "lemnos-ctl 2.0.1-dev"\n' > "$fake/ctl-none"
+    printf '#!/bin/sh\necho "lemnos-ctl 2.0.1-dev (%s-dirty)"\n' "$lemnos_rev" > "$fake/ctl-dirty"
+    chmod +x "$fake/ctl-other" "$fake/ctl-none" "$fake/ctl-dirty"
+    for fb in ctl-other ctl-none ctl-dirty; do
+      rc=0
+      LEMNOS_CTL_BIN="$fake/$fb" "$self" --root "$fixtures/good" >"$vout" 2>&1 || rc=$?
+      if [[ $rc -eq 0 ]] || ! grep -q "$lemnos_rev" "$vout"; then
+        cat "$vout" >&2; rm -rf "$fake" "$vout"; echo "check-devices: self-check: a $fb lemnos-ctl was not refused naming the products' Lemnos rev" >&2; return 1
+      fi
+    done
+    rm -rf "$fake" "$vout"
+  }
   for good in good good-f8 good-rust good-sd-image; do
     st "self-check: the $good fixture no longer passes" fixture_passes "$good"
   done
@@ -2709,6 +2877,8 @@ if [[ $root_given -eq 0 ]]; then
   st "self-check: check-slot-users.sh no longer refuses a slot root missing a unit's user or an enable link" "$repo/scripts/check-slot-users.sh" --self-test
   st "self-check: the watchdog owner rule no longer refuses a product with two owners, none, or a build that disagrees with its inputs" wd_self_test_quiet
   st "self-check: a binary from another commit, or one that prints none, was not refused naming the pinned commit" version_gate_self_test
+  [[ -z $lemnos_ctl ]] || st "self-check: lemnos-ctl validate no longer refuses a board file naming a bus its SoC has not, or the checker no longer fails it (committed) or notes it (pending)" lemnos_validate_self_test
+  [[ -z $lemnos_ctl ]] || st "self-check: a lemnos-ctl from another commit, a dirty one, or one that prints none, was not refused naming the products' Lemnos rev" lemnos_version_gate_self_test
   st_rcs=()
   for i in "${!st_pids[@]}"; do
     rc=0; wait "${st_pids[$i]}" || rc=$?

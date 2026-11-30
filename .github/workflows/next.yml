@@ -66,6 +66,11 @@ jobs:
         with:
           path: ~/.cache/atlas/gaia
           key: gaia-${{ runner.os }}-${{ hashFiles('devices/gaia.lock') }}
+      # It builds lemnos-ctl at the Lemnos commit the products' locks name (PR B45) and keeps it here.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/atlas/lemnos
+          key: lemnos-${{ runner.os }}-${{ hashFiles('devices/products/*/gaia.lock') }}
       # scripts/check-kernel-fragments.sh resolves each board's kernel configuration from its pinned tree (fetched
       # once per pin and cached here: the key moves only when a kernel pin moves). flex and bison are the kernel's
       # host tools for configuration (no cross compiler is needed to resolve a config).
@@ -156,6 +161,11 @@ jobs:
         with:
           path: ~/.cache/atlas/gaia
           key: gaia-${{ runner.os }}-${{ hashFiles('devices/gaia.lock') }}
+      # It builds lemnos-ctl at the Lemnos commit the products' locks name (PR B45) and keeps it here.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/atlas/lemnos
+          key: lemnos-${{ runner.os }}-${{ hashFiles('devices/products/*/gaia.lock') }}
       # Buildroot's host needs, the kernel's, and the tools the image recipes name.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential flex bison bc cpio rsync unzip file wget libssl-dev libelf-dev cryptsetup-bin erofs-utils e2fsprogs dosfstools mtools gdisk xz-utils bubblewrap
       # The source store the gate keeps (kernel sources per family): restored, never saved from here, so a build's

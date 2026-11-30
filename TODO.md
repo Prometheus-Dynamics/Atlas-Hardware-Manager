@@ -29,7 +29,7 @@ In order, as the coordinator approved them on 2026-11-30. Each lands on next by 
   world has one). Next: the Raspberry Pi boot ROM driver in the product's registry, and `atlas flash`'s Linux host
   (`LinuxGadgets`, crates/tools/cli/src/flash.rs) moved where the app can use it as its `GadgetRom` host. **Not
   started**; needs a ruling on order against B45.
-- [ ] **B45**: check-devices runs lemnos-ctl validate on every board file. **Not started.**
+- [x] **B45**: check-devices runs lemnos-ctl validate on every board file. **Done** on pr/flash-steps (see below).
 - [ ] **D6F's atlas-files fix**, rewritten on next: a lapse after the whole file was acknowledged is not a restart.
   **Not started.**
 - [ ] **The eMMC write on Raze #2 through the flasher**: Raze #2 is parked. The protocol-2 flasher wrote and read back
@@ -118,7 +118,7 @@ Every board as Gaia `next` data in `devices/`. Starts first; the Raze and the ZE
 - [ ] [B42](docs/prs/B42.md) The board answers for its hostname by mDNS on lemnos0 (needs B24, B41). **Partly**: Orion mDNS on lemnos0 and end0 is on next (df6153f7, 30-raze-ways-in.conf). Missing: the hostname-from-node-name step (in pr/pin15), the check-devices refusal for mDNS without a responder, and the board proof (checked 2026-11-23 against origin/next a98a2cf6).
 - [ ] [B43](docs/prs/B43.md) check-devices checks the board's DHCP server against the lemnos0 scheme (needs B24). **Partly**: scripts/check-lemnos0-address.py exists (a8d1ad7c), but nothing calls it, and it has no pool or lease_seconds check (checked 2026-11-23 against origin/next a98a2cf6).
 - [ ] [B44](docs/prs/B44.md) Every product's console follows the security switch: off is an open root console, on requires a login and never an empty password (needs B13; rewritten 2026-11-23 by the coordinator's ruling). **Partly**: raze-base's getty gate and scripts/check-console-gate.py are on next. The check covers raze-base-files only, not every product.
-- [ ] [B45](docs/prs/B45.md) check-devices runs lemnos-ctl validate on every board file (needs B20, B18). **Not started**
+- [x] [B45](docs/prs/B45.md) check-devices runs lemnos-ctl validate on every board file (needs B20, B18). **Done** (2026-11-30): scripts/check-devices.sh builds lemnos-ctl at the products' Lemnos commit and validates every board file; Raze and ZERO 3E pass. The ROCK 4D and ROCK 5C `.pending.toml` files are refused (every entry is commented out, so Lemnos finds no `format`): notes, owned by those boards' bring-up when the files go live.
 - [x] [B46](docs/prs/B46.md) build-product.sh --build-mode and --medium (needs B22). **Done** on next: 999790a9 (scripts/build-product.sh --build-mode clean|dev-reuse and --medium) (checked 2026-11-23 against origin/next a98a2cf6).
 
 ## C. One board driver
