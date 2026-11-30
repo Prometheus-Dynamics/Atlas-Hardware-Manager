@@ -29,6 +29,11 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// How long a boot ROM that left the bus after a round may take to come back before it is called gone.
+const ROM_RETURN_WAIT: Duration = Duration::from_secs(20);
+/// How often the bus is listed while waiting for it.
+const ROM_RETURN_POLL: Duration = Duration::from_millis(500);
+
 /// Boots the board's boot ROM (serial `board`) with the flasher's boot set, when it is in its boot ROM. Returns
 /// whether it booted one.
 pub async fn boot_rom(
@@ -100,15 +105,35 @@ pub async fn boot_rom(
                 .map(|_| true)
                 .map_err(|error| format!("the USB boot did not finish: {error}"));
         }
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        let devices = bus.devices().await.map_err(|error| error.to_string())?;
-        let Some(again) = devices.iter().find(|again| {
-            ids.rom_for(again.vendor, again.product).is_some()
-                && again.serial.as_deref().is_some_and(|serial| {
-                    let serial = serial.to_ascii_lowercase();
-                    want.ends_with(&serial) || serial.ends_with(&want)
-                })
-        }) else {
+        // A board whose second stage died comes back to its boot ROM by itself: a CM5 did 8.5 s after the
+        // disconnect (logs/flasher/r2-status4.log and the kernel's timeline, 2026-11-29). Wait for the same serial on
+        // any port, up to ROM_RETURN_WAIT, before calling the ROM gone.
+        let started = tokio::time::Instant::now();
+        let mut told = false;
+        let again = loop {
+            tokio::time::sleep(ROM_RETURN_POLL).await;
+            let devices = bus.devices().await.map_err(|error| error.to_string())?;
+            if let Some(again) = devices.into_iter().find(|again| {
+                ids.rom_for(again.vendor, again.product).is_some()
+                    && again.serial.as_deref().is_some_and(|serial| {
+                        let serial = serial.to_ascii_lowercase();
+                        want.ends_with(&serial) || serial.ends_with(&want)
+                    })
+            }) {
+                break Some(again);
+            }
+            if started.elapsed() >= ROM_RETURN_WAIT {
+                break None;
+            }
+            if !told {
+                told = true;
+                say(format!(
+                    "boot: round {round}: the boot ROM left USB {location}; waiting up to {} s for it to come back",
+                    ROM_RETURN_WAIT.as_secs()
+                ));
+            }
+        };
+        let Some(again) = again else {
             // The ROM left the port: it booted what it was sent, or (after an error) it is gone.
             return outcome.map(|_| true).map_err(|error| {
                 format!(

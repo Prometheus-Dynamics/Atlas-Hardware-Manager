@@ -16,8 +16,10 @@ Every command does the same first steps:
 1. If the board's boot ROM is on USB, `atlas` serves it the boot set and logs every file the ROM asks for. A round
    can end with the ROM resetting between its two stages before it asks for anything, or with an error opening the
    second stage while the ROM is still on its port (both seen on Raze #1 and #2 on 2026-11-29). `atlas` then serves
-   the second stage again, for up to 3 rounds, and logs each round's events and outcome. If the ROM has left the bus
-   after an error, the error names the port and the hub chain (`vid:pid` at each tier).
+   the second stage again, for up to 3 rounds, and logs each round's events and outcome. A board whose second stage
+   died comes back to its boot ROM by itself (Raze #2 did, 8.5 s after the reset, on 2026-11-29), so `atlas` waits up
+   to 20 s for the same serial on any port and serves it again. If the ROM stays away, the error names the port and
+   the hub chain (`vid:pid` at each tier).
 2. `atlas` waits for the flasher (`1d6b:0104` with a vendor interface named `atlas-flasher`) and sends `hello`. A
    board whose serial does not end with `--board` is refused.
 3. It prints `info`: the eMMC's size, name, manufacturer, `life_time` and `pre_eol_info`.

@@ -164,6 +164,51 @@ async fn a_rom_gone_after_an_error_is_named_with_its_hub_chain() {
     );
 }
 
+/// logs/flasher/r2-status4.log and the kernel's timeline (2026-11-29, Raze #2 on 1-4.4.4.1): the second stage was
+/// sent and the ROM reset (15:59:05.04), the next device never enumerated, and the board was back in its boot ROM,
+/// same serial and port, at 15:59:13.52, 8.5 s later. Atlas had already said "left the bus" at 15:59:08. Now it waits
+/// for the same serial, serves the returned ROM again, and the boot finishes.
+#[tokio::test(start_paused = true)]
+async fn a_rom_that_comes_back_within_20_s_is_served_again() {
+    let root = dir("back");
+    let (set, host) = (boot_set(&root), host(&root));
+    let bus = SimBus::new();
+    bus.attach(rom());
+    bus.script(PORT, second_stage_then_reset());
+    let ids = Ids::embedded();
+    let mut log = Vec::new();
+    let mut say = |line| log.push(line);
+    let (booted, ()) = tokio::join!(
+        boot_rom(&host, &bus, &ids, ROM_SERIAL, &set, &mut say),
+        async {
+            // The second stage comes up and its open fails, then it drops off the bus (device 61 never finished).
+            tokio::time::sleep(Duration::from_millis(1300)).await;
+            bus.attach(rom());
+            bus.set_serial_index(PORT, 4);
+            bus.fail_opens(PORT, 1, refused());
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            bus.detach(PORT);
+            // 8.5 s after the reset: the boot ROM again, serial index 3.
+            tokio::time::sleep(Duration::from_millis(6700)).await;
+            bus.attach(rom());
+            bus.script(PORT, second_stage_then_reset());
+            // This time the second stage comes up and serves.
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            bus.attach(rom());
+            bus.set_serial_index(PORT, 4);
+            bus.script(PORT, file_server());
+        }
+    );
+    drop(say);
+    let log = log.join("\n");
+    assert_eq!(booted, Ok(true), "{log}");
+    assert!(
+        log.contains("waiting up to 20 s for it to come back"),
+        "{log}"
+    );
+    assert!(log.contains("FileServerDone"), "{log}");
+}
+
 #[test]
 fn the_hub_chain_names_every_tier() {
     let root = dir("chain");

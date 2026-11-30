@@ -29,8 +29,9 @@
 //! are followed to `boot-end`.
 //!
 //! `--serve-dir <dir>` (BAY-EXACT only) serves from this PC instead of an agent: it writes the checked
-//! set into a new directory (boot.img, the outer config.txt, and the flasher folder's whole second
-//! stage under `2712/`, never an EEPROM file) with `SHA256SUMS`, and prints the `rpiboot -v -d`
+//! set into a new directory (boot.img, the outer config.txt, the flasher folder's whole second stage
+//! under `2712/` and `bootcode5.bin` again at the top, where rpiboot checks for it; never an EEPROM
+//! file) with `SHA256SUMS`, and prints the `rpiboot -v -d`
 //! command, whose log names the stage it loaded and each file the Pi asked for.
 
 mod fat;
@@ -479,6 +480,17 @@ pub fn make_plan(opts: &UsbBootOptions) -> Result<Plan, Vec<String>> {
         ]
     };
     if opts.serve_dir.is_some() {
+        // rpiboot (f905f2f5, 2025-10-22) looks for bootcode*.bin at the top of `-d` before it opens any device, and
+        // refused the 2712/-only set ("No 'bootcode' files found", logs/flasher/r2-rpiboot1.log, 2026-11-29). It then
+        // loads a BCM2712's stage from 2712/ (r2-rpiboot2.log), so the top copy is the same bytes.
+        if let Some((_, bytes)) = stage_files.iter().find(|(name, _)| name == SECOND_STAGE) {
+            files.push(Served {
+                path: SECOND_STAGE.to_string(),
+                sha256: sha256_hex(bytes),
+                bytes: bytes.clone(),
+                role: "second stage, the top copy rpiboot checks for".to_string(),
+            });
+        }
         for (name, bytes) in stage_files {
             files.push(Served {
                 path: format!("{STAGE_DIR}/{name}"),
