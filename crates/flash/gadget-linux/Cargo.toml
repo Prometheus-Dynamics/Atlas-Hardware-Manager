@@ -1,0 +1,29 @@
+[package]
+name = "atlas-gadget-linux"
+description = "The storage-gadget flash's host on Linux, shared by `atlas flash` and the app: the boot ROM booted with Raspberry Pi's pinned storage gadget boot files, the gadget's disk found in sysfs and written and read back as the logged-in user, and the board restarted through the gadget's console."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+async-trait = "0.1"
+atlas-catalog = { path = "../../core/catalog" }
+atlas-disk = { path = "../disk" }
+atlas-flash-flow = { path = "../../core/flash-flow" }
+atlas-gadget-flash = { path = "../gadget-flash" }
+atlas-release = { path = "../../core/release" }
+atlas-rpiboot = { path = "../rpiboot" }
+atlas-usb = { path = "../usb" }
+sha2 = "0.11"
+tar = { version = "0.4", default-features = false }
+tokio = { version = "1", features = ["rt", "rt-multi-thread"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "time"] }
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", default-features = false, features = ["fs", "term"] }
+
+[lints]
+workspace = true

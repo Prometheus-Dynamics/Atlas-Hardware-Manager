@@ -126,6 +126,8 @@ pub struct Parts {
     pub disk_writer: Option<Arc<dyn crate::flash::DiskWriter>>,
     /// The network the app's own updates are read through. `None` is the real one.
     pub fetch: Option<Arc<dyn atlas_release::Fetch>>,
+    /// The boards the scan identifies, for a boot ROM whose host watches the first boot.
+    pub seen_boards: Arc<crate::flash::SeenBoards>,
 }
 
 impl std::fmt::Debug for Parts {
@@ -293,6 +295,7 @@ impl Core {
             roms,
             disk_writer,
             fetch,
+            seen_boards,
         } = parts;
         // A real disk is written by the privileged helper, when it is beside the app.
         let disk_writer = disk_writer.or_else(|| {
@@ -305,6 +308,7 @@ impl Core {
             disk_writer,
             dirs.as_ref().map(|dirs| dirs.data.as_path()),
             timing.backoff,
+            seen_boards,
         );
         job_kinds.push(flashes.kind());
         let app_update = crate::update::Updates::new(

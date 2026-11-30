@@ -13,32 +13,30 @@
 //! found by its ext4 label, and one directory copied out with e2fsprogs' `debugfs -c` (read-only, catastrophic mode:
 //! no journal replay, nothing written), each file with its SHA-256. Nothing is ever opened for writing.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use atlas_disk::{Disk, DiskError, DiskSource, Guard, Platform, Proof, RawDisk};
 use atlas_flash_flow::{
-    Control, Flow, FlowEnd, FlowView, ImagePlan, Loaded, Say, StepError, StepState, Stream, Target,
+    Control, Flow, FlowEnd, FlowView, ImagePlan, StepError, StepState, Stream, Target,
 };
-use atlas_gadget_flash::{Gadget, GadgetFlash, GadgetHost, Medium};
-use atlas_rpiboot::{BootEvent, BootSettings, boot_device};
-use atlas_usb::{DeviceSummary, UsbBus, UsbError, UsbId};
+use atlas_gadget_flash::GadgetFlash;
+use atlas_gadget_linux::host::{
+    BootError, Config, LinuxGadgets, as_gadget, boot_rom, open_node, usb_message,
+};
+use atlas_usb::{DeviceSummary, UsbBus, UsbId};
 use sha2::{Digest, Sha256};
 
 use crate::ids::Ids;
 use crate::sysfs::{self, GadgetDisk, Host};
 use crate::usbboot::Source;
 
-/// What the access failure says, wherever it is met: the one fix.
-pub const ACCESS_FIX: &str = "Atlas's udev rule (/usr/lib/udev/rules.d/61-atlas-flash.rules) gives the logged-in user \
-     the board's boot ROM and its storage gadget's disk; install or reinstall the Atlas package, then plug the board in \
-     again";
+pub use atlas_gadget_linux::host::{ACCESS_FIX, read_back};
 
 /// How the command was asked.
 #[derive(Clone, Debug)]
@@ -147,78 +145,6 @@ async fn find(host: &Host, bus: &dyn UsbBus, ids: &Ids, board: &str) -> Result<F
     ))
 }
 
-fn usb_message(error: UsbError) -> String {
-    match error {
-        UsbError::Access { message, .. } => format!("{message}: {ACCESS_FIX}"),
-        other => other.to_string(),
-    }
-}
-
-/// Why a boot ROM was not booted: its boot files could not be had (that waits for the person), or the USB boot did
-/// not finish (that can change by itself).
-enum BootError {
-    Files(String),
-    Usb(String),
-}
-
-/// Boots the board's boot ROM `device` with the storage gadget's boot files: the files opened (fetched on first use),
-/// then Atlas's rpiboot, each file it sent said.
-async fn boot_rom(
-    bus: &dyn UsbBus,
-    device: &DeviceSummary,
-    usb: UsbId,
-    chip: atlas_rpiboot::Chip,
-    options: &Options,
-    say: &mut (dyn FnMut(String) + Send),
-) -> Result<(), BootError> {
-    let serial = device.serial.clone().unwrap_or_default();
-    say(format!(
-        "board: {} boot ROM on USB {} (serial {serial}): booting the storage gadget from {}",
-        chip.label(),
-        device.location,
-        options.boot_files.describe()
-    ));
-    let files = options
-        .boot_files
-        .open(&crate::usbboot::Https, say)
-        .await
-        .map_err(BootError::Files)?;
-    let events = std::sync::Mutex::new(Vec::<String>::new());
-    let on_event = |event: BootEvent| {
-        if let BootEvent::FileSent { name, bytes } = &event {
-            events
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(format!("sent {name} ({bytes} B)"));
-        }
-    };
-    boot_device(
-        bus,
-        &device.location,
-        usb,
-        chip,
-        &files,
-        &BootSettings::default(),
-        &on_event,
-        &|| false,
-    )
-    .await
-    .map_err(|error| {
-        BootError::Usb(match error {
-            atlas_rpiboot::RpiBootError::Usb(usb) => usb_message(usb),
-            other => format!("the USB boot did not finish: {other}"),
-        })
-    })?;
-    for line in events
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .drain(..)
-    {
-        say(format!("boot: {line}"));
-    }
-    Ok(())
-}
-
 /// Steps 1 and 2: the board's storage gadget disk, booting the boot ROM first when the board is in it.
 pub async fn gadget(
     host: &Host,
@@ -237,11 +163,11 @@ pub async fn gadget(
         }
         Found::Rom { device, usb, chip } => {
             let serial = device.serial.clone().unwrap_or_default();
-            boot_rom(bus, &device, usb, chip, options, say)
+            let rom = (device, usb, chip);
+            boot_rom(bus, &rom, &options.boot_files, &crate::https::Https, say)
                 .await
-                .map_err(|error| match error {
-                    BootError::Files(words) | BootError::Usb(words) => words,
-                })?;
+                .map_err(BootError::words)?;
+            let device = rom.0;
             say(format!(
                 "boot: done; waiting up to {} s for the storage gadget on USB {}",
                 options.gadget_timeout.as_secs(),
@@ -276,130 +202,19 @@ pub async fn gadget(
     }
 }
 
-/// Opens the gadget's node with `write` rights or read-only, naming the one fix when this user may not.
-fn open_node(disk: &GadgetDisk, write: bool) -> Result<File, String> {
-    let mut options = OpenOptions::new();
-    options.read(true).write(write);
-    if write {
-        options.custom_flags(nix::libc::O_EXCL);
-    }
-    options.open(&disk.node).map_err(|error| {
-        if error.kind() == io::ErrorKind::PermissionDenied {
-            format!(
-                "no permission to open {} {} as this user: {ACCESS_FIX}",
-                disk.node.display(),
-                if write { "for writing" } else { "for reading" }
-            )
-        } else {
-            format!("{}: {error}", disk.node.display())
-        }
-    })
-}
-
-/// The gadget's disk as the shared disk pipeline sees it.
-struct GadgetPlatform {
-    host: Host,
-    disk: GadgetDisk,
-}
-
-impl GadgetPlatform {
-    fn as_disk(&self) -> Result<Disk, DiskError> {
-        let now = sysfs::read_disk(&self.host, &self.disk.name)
-            .filter(|now| now.port == self.disk.port && now.serial == self.disk.serial)
-            .ok_or_else(|| DiskError::NotFound(self.disk.node.display().to_string()))?;
-        Ok(Disk {
-            path: now.node.clone(),
-            name: now.name.clone(),
-            size_bytes: now.size_bytes,
-            vendor: None,
-            model: None,
-            serial: Some(now.serial.clone()),
-            removable: now.removable,
-            usb: true,
-            usb_port: Some(now.port.clone()),
-            system: false,
-            mount_points: sysfs::mounts(&self.host, &now),
-        })
-    }
-}
-
-impl DiskSource for GadgetPlatform {
-    fn disks(&self) -> Result<Vec<Disk>, DiskError> {
-        Ok(vec![self.as_disk()?])
-    }
-}
-
-impl Platform for GadgetPlatform {
-    fn name(&self) -> &'static str {
-        "Linux (storage gadget)"
-    }
-
-    fn proof(&self) -> Proof {
-        atlas_disk::LINUX_PROOF
-    }
-
-    fn prepare(&self, disk: &Disk) -> Result<Guard, DiskError> {
-        // Unmounting needs root. The udev rule keeps udisks off the gadget, so nothing mounts it by itself; a mount
-        // someone made is theirs to take off.
-        if !disk.mount_points.is_empty() {
-            return Err(DiskError::Busy(
-                disk.name.clone(),
-                format!(
-                    "mounted at {}; unmount it first (nothing was written)",
-                    disk.mount_points.join(", ")
-                ),
-            ));
-        }
-        Ok(Box::new(()))
-    }
-
-    fn open(&self, disk: &Disk) -> Result<Box<dyn RawDisk>, DiskError> {
-        open_node(&self.disk, true)
-            .map(|file| Box::new(file) as Box<dyn RawDisk>)
-            .map_err(|message| DiskError::Busy(disk.name.clone(), message))
-    }
-
-    fn finish(&self, disk: &Disk, mut raw: Box<dyn RawDisk>) -> Result<(), DiskError> {
-        raw.sync()
-            .map_err(|error| DiskError::Finish(format!("{}: {error}", disk.path.display())))
-    }
-}
-
-/// The SHA-256 of the first `len` bytes of the node, read from the medium (the cached pages dropped first).
-pub fn read_back(disk: &GadgetDisk, len: u64) -> Result<String, String> {
-    let file = open_node(disk, false)?;
-    let _ = nix::fcntl::posix_fadvise(
-        &file,
-        0,
-        0,
-        nix::fcntl::PosixFadviseAdvice::POSIX_FADV_DONTNEED,
-    );
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0u8; 4 << 20];
-    let mut done = 0u64;
-    while done < len {
-        let want = usize::try_from((len - done).min(buffer.len() as u64)).unwrap_or(buffer.len());
-        file.read_exact_at(&mut buffer[..want], done)
-            .map_err(|error| format!("reading {} back at {done}: {error}", disk.node.display()))?;
-        hasher.update(&buffer[..want]);
-        done += want as u64;
-    }
-    Ok(hex(&hasher.finalize()))
-}
-
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// The gadget as the flow's seams carry it.
-fn as_gadget(disk: &GadgetDisk) -> Gadget {
-    Gadget {
-        name: disk.name.clone(),
-        node: disk.node.clone(),
-        port: disk.port.clone(),
-        serial: disk.serial.clone(),
-        size_bytes: disk.size_bytes,
-        removable: disk.removable,
+/// The shared host's settings for this command.
+fn config(options: &Options) -> Config {
+    Config {
+        family: FAMILY.to_owned(),
+        label: LABEL.to_owned(),
+        boot_files: options.boot_files.clone(),
+        fetch: Arc::new(crate::https::Https),
+        restart: options.restart,
+        first_boot: None,
     }
 }
 
@@ -421,8 +236,8 @@ pub fn write(
         .image
         .as_deref()
         .ok_or("no image: give --image <file>")?;
-    let gadgets = LinuxGadgets::new(host.clone(), ids.clone(), options.clone(), None);
-    gadgets.know(disk.clone());
+    let gadgets = LinuxGadgets::new(host.clone(), ids.clone(), config(options), None);
+    gadgets.found_gadget(disk.clone());
     let say = std::cell::RefCell::new(say);
     let written = atlas_gadget_flash::write_gadget(
         &gadgets,
@@ -454,197 +269,6 @@ pub fn write(
 const FAMILY: &str = "usb-boot";
 const LABEL: &str = "USB boot ROM";
 
-/// What a run learnt, for its outcome.
-#[derive(Debug, Default)]
-struct Learnt {
-    /// Gadget disks seen, by name.
-    disks: Vec<GadgetDisk>,
-    /// The ROM to boot, when the board was in it.
-    rom: Option<(DeviceSummary, UsbId, atlas_rpiboot::Chip)>,
-    written: Option<atlas_gadget_flash::Written>,
-    restarted: Option<String>,
-    restart_asked: bool,
-}
-
-/// This Linux computer as the gadget flash's host: sysfs for the gadget, Atlas's rpiboot for the boot, the udev
-/// rule's access for the write, and the gadget's console for the restart.
-pub struct LinuxGadgets {
-    host: Host,
-    ids: Ids,
-    options: Options,
-    bus: Option<Arc<dyn UsbBus>>,
-    learnt: std::sync::Mutex<Learnt>,
-}
-
-impl std::fmt::Debug for LinuxGadgets {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("LinuxGadgets")
-            .field("board", &self.options.board)
-            .finish_non_exhaustive()
-    }
-}
-
-impl LinuxGadgets {
-    #[must_use]
-    pub fn new(host: Host, ids: Ids, options: Options, bus: Option<Arc<dyn UsbBus>>) -> Self {
-        Self {
-            host,
-            ids,
-            options,
-            bus,
-            learnt: std::sync::Mutex::new(Learnt::default()),
-        }
-    }
-
-    fn learnt(&self) -> std::sync::MutexGuard<'_, Learnt> {
-        self.learnt
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    fn know(&self, disk: GadgetDisk) {
-        let mut learnt = self.learnt();
-        learnt.disks.retain(|known| known.name != disk.name);
-        learnt.disks.push(disk);
-    }
-
-    fn disk(&self, gadget: &Gadget) -> Result<GadgetDisk, StepError> {
-        self.learnt()
-            .disks
-            .iter()
-            .find(|disk| disk.name == gadget.name)
-            .cloned()
-            .ok_or_else(|| StepError::Again(format!("{} is not known here any more", gadget.name)))
-    }
-
-    /// The restart, or the words for not asking it (`--no-restart`).
-    fn restart_now(
-        &self,
-        disk: &GadgetDisk,
-        say: &mut dyn FnMut(String),
-    ) -> Result<Option<String>, String> {
-        if self.options.restart {
-            let done = crate::console::restart_gadget(&self.host, &self.ids.gadgets, &disk.name)?;
-            say(format!(
-                "restart: typed sync and reboot -f into {done}; the board is starting its new image"
-            ));
-            Ok(Some(done))
-        } else {
-            say(
-                "restart: not asked (--no-restart); power the board off and on without its boot button"
-                    .into(),
-            );
-            Ok(None)
-        }
-    }
-}
-
-#[async_trait::async_trait]
-impl GadgetHost for LinuxGadgets {
-    fn family(&self) -> &str {
-        FAMILY
-    }
-
-    fn label(&self) -> &str {
-        LABEL
-    }
-
-    async fn boot(&self, target: &Target, say: &Say<'_>) -> Result<Option<Loaded>, StepError> {
-        let Some((device, usb, chip)) = self.learnt().rom.clone() else {
-            return Ok(None);
-        };
-        let bus = self
-            .bus
-            .as_ref()
-            .ok_or_else(|| StepError::Refused("no USB bus to boot the board on".into()))?;
-        let serial = device.serial.clone().unwrap_or_default();
-        boot_rom(
-            bus.as_ref(),
-            &device,
-            usb,
-            chip,
-            &self.options,
-            &mut |line| say(line),
-        )
-        .await
-        .map_err(|error| match error {
-            BootError::Files(words) => StepError::Refused(words),
-            BootError::Usb(words) => StepError::Again(words),
-        })?;
-        Ok(Some(Loaded {
-            words: format!(
-                "{} took the storage gadget's boot files on USB {}",
-                chip.label(),
-                target.port
-            ),
-            facts: vec![("Serial".to_owned(), serial)],
-        }))
-    }
-
-    async fn gadget(&self, target: &Target) -> Result<Option<Gadget>, StepError> {
-        let (rom, known) = {
-            let learnt = self.learnt();
-            (learnt.rom.is_some(), learnt.disks.first().cloned())
-        };
-        if !rom {
-            return Ok(known.map(|disk| as_gadget(&disk)));
-        }
-        let serial = target.key.split_once(':').map_or("", |(_, serial)| serial);
-        let found = sysfs::for_board(&self.host, &self.ids.gadgets, Some(&target.port), serial)
-            .map_err(StepError::Again)?;
-        Ok(found.map(|disk| {
-            let gadget = as_gadget(&disk);
-            self.know(disk);
-            gadget
-        }))
-    }
-
-    fn medium(&self, gadget: &Gadget) -> Result<Medium, StepError> {
-        let disk = self.disk(gadget)?;
-        // The access, checked before anything else: the message names the fix.
-        drop(open_node(&disk, true).map_err(StepError::Refused)?);
-        let platform = Arc::new(GadgetPlatform {
-            host: self.host.clone(),
-            disk,
-        });
-        let chosen = platform
-            .as_disk()
-            .map_err(|error| StepError::Again(error.to_string()))?;
-        Ok(Medium {
-            platform,
-            disk: chosen,
-            acknowledgement: atlas_disk::host_acknowledgement(),
-        })
-    }
-
-    fn read_back(&self, gadget: &Gadget, len: u64) -> Result<String, String> {
-        read_back(&self.disk(gadget).map_err(words)?, len)
-    }
-
-    async fn restart(&self, gadget: &Gadget, say: &Say<'_>) -> Result<(), StepError> {
-        let disk = self.disk(gadget)?;
-        let mut lines = Vec::new();
-        let done = self.restart_now(&disk, &mut |line| lines.push(line));
-        for line in lines {
-            say(line);
-        }
-        let done = done.map_err(StepError::Refused)?;
-        let mut learnt = self.learnt();
-        learnt.restart_asked = true;
-        learnt.restarted = done;
-        Ok(())
-    }
-
-    /// `atlas flash` ends once the restart is asked for: it does not watch the board's first boot.
-    async fn running(&self, _target: &Target, _slot: &str) -> Result<Option<String>, StepError> {
-        Ok(Some("atlas flash does not watch the first boot".to_owned()))
-    }
-
-    fn wrote(&self, _gadget: &Gadget, written: &atlas_gadget_flash::Written) {
-        self.learnt().written = Some(written.clone());
-    }
-}
-
 /// Whether a flow log line is the flow's own note of a failed try: `atlas flash` stops at the first failure and says
 /// it once, as it always has, so these are not printed.
 fn is_try_note(text: &str) -> bool {
@@ -671,13 +295,13 @@ pub async fn flash_through_flow(
     let gadgets = Arc::new(LinuxGadgets::new(
         host.clone(),
         ids.clone(),
-        options.clone(),
+        config(options),
         Some(Arc::clone(&bus)),
     ));
     let (serial, port) = match find(host, bus.as_ref(), ids, &options.board).await? {
         Found::Gadget(disk) => {
             let found = (disk.serial.clone(), disk.port.clone());
-            gadgets.know(disk);
+            gadgets.found_gadget(disk);
             found
         }
         Found::Rom { device, usb, chip } => {
@@ -685,7 +309,7 @@ pub async fn flash_through_flow(
                 device.serial.clone().unwrap_or_default(),
                 device.location.clone(),
             );
-            gadgets.learnt().rom = Some((device, usb, chip));
+            gadgets.found_rom((device, usb, chip));
             found
         }
     };

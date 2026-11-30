@@ -12,8 +12,8 @@ atlas flash --image <file.img | file.img.xz> --board <serial | /dev/disk/by-id/â
 
 1. The user holds the board's boot button and plugs it in, so it shows as a USB boot ROM.
 2. `atlas` boots the ROM into the storage gadget, Raspberry Pi's `mass-storage-gadget64`. Its files come from
-   Raspberry Pi's usbboot at one commit, each pinned by sha256 (`crates/tools/cli/src/usbboot.rs`). The package
-   does not carry them: the first flash fetches them into `~/.cache/atlas/usbboot/<commit>`, and later flashes
+   Raspberry Pi's usbboot at one commit, each pinned by sha256 (`crates/flash/gadget-linux/src/usbboot.rs`). The
+   package does not carry them: the first flash (here or in the app) fetches them into `~/.cache/atlas/usbboot/<commit>`, and later flashes
    read them from there. Every use checks each file's sha256 again; a cached file that changed is fetched again.
    With no network on the first flash, the error lists the three files with their URLs and sha256. Download them
    on another computer into one folder and pass it with `--boot-files <folder>` (or `ATLAS_USBBOOT_DIR`); each file
@@ -37,8 +37,10 @@ atlas flash --image <file.img | file.img.xz> --board <serial | /dev/disk/by-id/â
 These steps are the flash flow's (`crates/core/flash-flow`), the one engine the app's Flash page runs too: the boot is
 its loader, the gadget's disk its flasher, the write and read-back its write, and the restart its first boot. The
 storage-gadget seams are `crates/flash/gadget-flash`; this computer's part of them (sysfs, the udev rule's access,
-rpiboot, the console) is `LinuxGadgets` in `crates/tools/cli/src/flash.rs`. Where the page waits and tries again,
-`atlas flash` stops at the first failure and prints it, as it always has. It does not watch the board's first boot.
+rpiboot, the console) is `LinuxGadgets` in `crates/flash/gadget-linux`, which the app's Flash page uses too, for a
+Raspberry Pi boot ROM it finds on USB. Where the page waits and tries again, `atlas flash` stops at the first failure
+and prints it, as it always has. It does not watch the board's first boot; the page does (the scan seeing the board
+run the slot written).
 
 ## Copy the data partition off (read-only)
 

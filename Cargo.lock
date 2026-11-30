@@ -306,6 +306,7 @@ dependencies = [
  "atlas-files",
  "atlas-flash-flow",
  "atlas-gadget-flash",
+ "atlas-gadget-linux",
  "atlas-image",
  "atlas-inventory",
  "atlas-jobs",
@@ -415,6 +416,7 @@ dependencies = [
  "atlas-flasher-client",
  "atlas-flasher-proto",
  "atlas-gadget-flash",
+ "atlas-gadget-linux",
  "atlas-release",
  "atlas-rpiboot",
  "atlas-usb",
@@ -597,6 +599,24 @@ dependencies = [
  "atlas-disk",
  "atlas-flash-flow",
  "sha2 0.11.1",
+ "tokio",
+]
+
+[[package]]
+name = "atlas-gadget-linux"
+version = "2026.1.0-dev"
+dependencies = [
+ "async-trait",
+ "atlas-catalog",
+ "atlas-disk",
+ "atlas-flash-flow",
+ "atlas-gadget-flash",
+ "atlas-release",
+ "atlas-rpiboot",
+ "atlas-usb",
+ "nix",
+ "sha2 0.11.1",
+ "tar",
  "tokio",
 ]
 

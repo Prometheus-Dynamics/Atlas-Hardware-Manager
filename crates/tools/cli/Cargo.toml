@@ -19,6 +19,7 @@ atlas-release = { path = "../../core/release" }
 atlas-disk = { path = "../../flash/disk" }
 atlas-flash-flow = { path = "../../core/flash-flow" }
 atlas-gadget-flash = { path = "../../flash/gadget-flash" }
+atlas-gadget-linux = { path = "../../flash/gadget-linux" }
 atlas-rpiboot = { path = "../../flash/rpiboot" }
 atlas-usb = { path = "../../flash/usb" }
 serde_json = "1"

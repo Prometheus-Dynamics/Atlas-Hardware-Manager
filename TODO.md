@@ -25,19 +25,30 @@ In order, as the coordinator approved them on 2026-11-30. Each lands on next by 
   seams and disk write over a simulated board) is flashed end to end in the click tests, with a read-back mismatch
   (Retry writes again), a board that never comes back (First boot keeps trying, in seconds), and a Rockchip board
   refused at step 4.
-- [ ] **The app flashes a real gadget board**: the app's product build has no boot ROM at all (only the simulated
-  world has one). Next: the Raspberry Pi boot ROM driver in the product's registry, and `atlas flash`'s Linux host
-  (`LinuxGadgets`, crates/tools/cli/src/flash.rs) moved where the app can use it as its `GadgetRom` host. **Not
-  started**; needs a ruling on order against B45.
+- [x] **The app flashes a real gadget board** (after B45, coordinator 2026-11-30): `atlas flash`'s Linux host moved
+  to `crates/flash/gadget-linux` (the CLI re-exports it; its tests unchanged). On Linux the product app registers the
+  Raspberry Pi boot ROM driver on a USB boot link and a `GadgetRom` over that host: it boots the target's boot ROM (or
+  uses its gadget already up), writes and reads back as the logged-in user, restarts through the console, and counts
+  the first boot when the scan identifies a board whose serial ends with the boot ROM's, running the slot, after the
+  restart (`SeenBoards`). Proof so far: fake-sysfs host tests (a full flow; a sighting from before the restart does
+  not end it) and unit tests. On a board: under Board checks owed.
 - [x] **B45**: check-devices runs lemnos-ctl validate on every board file. **Done** on pr/flash-steps (see below).
 - [ ] **D6F's atlas-files fix**, rewritten on next: a lapse after the whole file was acknowledged is not a restart.
   **Not started.**
 - [ ] **The eMMC write on Raze #2 through the flasher**: Raze #2 is parked. The protocol-2 flasher wrote and read back
   Raze #1's eMMC with no hands on 2026-11-29; Raze #1 is on hold (USB, see `atlas doctor usb`). **Waits** for a board.
+- [ ] **The UI lane's click waits are wall time** (coordinator 2026-11-30, after run 46513956742): three board-page
+  tests ran past their 8 s waits while the devices lane compiled Gaia and lemnos-ctl beside them (5707db6c moved those
+  builds before the lanes). Either the waits key off the app being ready (the bridge saying the simulated board
+  answered) instead of a fixed time, or the lanes are isolated enough (CPU shares, or the UI lane alone on its cores)
+  that a neighbour's compile cannot starve them. **Not started.**
 - [ ] **Board checks owed** (each one run when the boards are back):
   - `atlas flash` through the flash flow, on a Raze: one image written, read back and restarted (FLASH-PAGE-STEPS
-    stage 1 moved it onto the flow; its fake-host tests show the same lines and outcome as before). The app's page
-    flashes only the simulated board until the item above lands.
+    stage 1 moved it onto the flow; its fake-host tests show the same lines and outcome as before).
+  - The app's Flash page on a Raspberry Pi gadget board (a Raze): found on USB in its boot ROM, flashed, restarted, and
+    booted once the scan sees it run the slot. Unproven on a board: that the boot ROM's USB serial is the tail of the
+    serial the running board reports (the first boot's match), the console restart from the app, and the boot files'
+    first fetch from the app (reqwest). Waits for the user's USB fix.
 - [ ] **Converge or retire, not decided** (coordinator 2026-11-30; each waits for its own ruling):
   - `atlas flasher` (protocol 2, `crates/flash/flasher*`, docs/flasher.md): a flasher that runs on the board over a
     vendor USB interface. What it is for today: health (eMMC life time), a read of any range, the data backup, the

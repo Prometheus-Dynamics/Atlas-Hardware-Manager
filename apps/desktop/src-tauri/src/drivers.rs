@@ -14,10 +14,18 @@
 //!   yet, so there is nothing to find a running board by; an address that is not an Orion address
 //!   is left out and said in the log.
 //!
-//! What is not wired, and why: the boot ROM drivers (USB boot, maskrom, burn, FEL). Each is
-//! built from the USB ids it serves, and the embedded catalog lists a board's USB ids without
-//! saying which loader family serves each one. That mapping is data the catalog has to carry;
-//! writing vendor numbers here would put chip knowledge in the app. They join when it does.
+//! - On Linux, Raspberry Pi boot ROMs ([`atlas_rpi::RpiDriver`]) on one `UsbBoot` link, with the
+//!   boot ROM ids `atlas flash` uses (the catalog's `download` ids of the Broadcom SoCs,
+//!   [`atlas_gadget_linux::ids`]). A board found there is flashed the storage-gadget way, by the
+//!   host `atlas flash` runs on ([`atlas_gadget_linux::host::LinuxGadgets`]): its boot files are
+//!   fetched once into the user's cache, its disk is written as the logged-in user (Atlas's udev
+//!   rule), its console restarts it, and its first boot is the scan seeing it run the slot
+//!   ([`crate::flash::SeenBoards`]).
+//!
+//! What is not wired, and why: the other boot ROM drivers (maskrom, burn, FEL). Each is built
+//! from the USB ids it serves, and the embedded catalog lists a board's USB ids without saying
+//! which loader family serves each one. That mapping is data the catalog has to carry; writing
+//! vendor numbers here would put chip knowledge in the app. They join when it does.
 //!
 //! This mode has never been run by the item that wrote it (it would look at the bench's own
 //! disks and network): it is compiled, and [`TeamList`] and the address list are unit-tested.
@@ -38,6 +46,8 @@ use crate::core::Parts;
 pub const NETWORK_LINK: &str = "network";
 /// The one removable-disk link of the real mode.
 pub const DISK_LINK: &str = "disks";
+/// The one USB boot link of the real mode.
+pub const USB_BOOT_LINK: &str = "usb-boot";
 
 /// The team numbers the robot drivers look for. The core keeps it equal to the teams of the
 /// inventory's robots; the drivers read it on every round.
@@ -114,13 +124,149 @@ pub fn real(teams: &TeamList) -> (Parts, Vec<String>) {
         sessions.clone(),
     )));
     parts.sessions = Some(sessions);
-    (parts, refused)
+    let mut unused = refused;
+    #[cfg(target_os = "linux")]
+    if let Err(reason) = gadget_boards(&mut parts) {
+        unused.push(reason);
+    }
+    (parts, unused)
+}
+
+/// The Raspberry Pi boot ROMs on USB, flashed the storage-gadget way by `atlas flash`'s host.
+///
+/// # Errors
+///
+/// Why they are left out: no cache for the boot files, or no HTTP client to fetch them.
+#[cfg(target_os = "linux")]
+fn gadget_boards(parts: &mut Parts) -> Result<(), String> {
+    use atlas_gadget_linux::host::{Config, LinuxGadgets};
+    use atlas_gadget_linux::ids::Ids;
+    use atlas_gadget_linux::sysfs::Host;
+    use atlas_gadget_linux::usbboot::Source;
+
+    let left_out = |why: String| format!("Raspberry Pi USB boot: {why}");
+    let boot_files = Source::pinned_in_user_cache().map_err(left_out)?;
+    let fetch = atlas_release::HttpFetcher::new().map_err(left_out)?;
+    let catalog = atlas_catalog::embedded();
+    let ids = Ids::from_catalog(catalog);
+    let boot_roms = ids
+        .roms
+        .iter()
+        .map(|&(vendor, product, chip)| atlas_rpi::BootRom {
+            usb: atlas_usb::UsbId { vendor, product },
+            chip,
+            model: rom_model(catalog, vendor, product, chip),
+        })
+        .collect();
+    let bus: Arc<dyn atlas_usb::UsbBus> = Arc::new(atlas_usb::NusbBus::new());
+    parts.links.push(Link {
+        id: LinkId::new(USB_BOOT_LINK),
+        kind: LinkKind::UsbBoot,
+        label: "USB".into(),
+    });
+    parts.registry.register(Arc::new(atlas_rpi::RpiDriver::new(
+        Arc::clone(&bus),
+        atlas_rpi::RpiConfig {
+            boot_roms,
+            settings: atlas_rpiboot::BootSettings::default(),
+            // The files a flash sends are the storage gadget's, which the host fetches on first
+            // use; the driver's own boot (into a flasher image) is not used.
+            flasher: Some(Arc::new(atlas_rpiboot::BootFiles::in_memory(Vec::<(
+                String,
+                Vec<u8>,
+            )>::new(
+            )))),
+        },
+    )));
+    let host = LinuxGadgets::new(
+        Host::system(),
+        ids,
+        Config {
+            family: atlas_rpi::FAMILY.to_owned(),
+            label: "Raspberry Pi USB boot".to_owned(),
+            boot_files,
+            fetch: Arc::new(fetch),
+            restart: true,
+            first_boot: Some(Arc::clone(&parts.seen_boards) as _),
+        },
+        Some(bus),
+    );
+    parts.roms.push(Arc::new(crate::flash::GadgetRom::new(
+        Arc::new(host),
+        "the storage gadget's boot files (Raspberry Pi usbboot, fetched once and checked), over the Raspberry Pi USB boot protocol".into(),
+        "the storage gadget: the image is written to the board's disk over USB and read back whole".into(),
+        atlas_gadget_flash::GADGET_WAIT,
+        std::time::Duration::from_millis(500),
+    )));
+    Ok(())
+}
+
+/// What a boot ROM is shown as: the one catalog board with its id, or its SoC's boot ROM when
+/// several boards share it.
+#[cfg(target_os = "linux")]
+fn rom_model(
+    catalog: &atlas_catalog::Catalog,
+    vendor: u16,
+    product: u16,
+    chip: atlas_rpiboot::Chip,
+) -> String {
+    let boards: Vec<&str> = catalog
+        .boards
+        .iter()
+        .filter(|board| {
+            board.usb.iter().any(|usb| {
+                usb.state == atlas_catalog::UsbState::Download
+                    && usb.vid == vendor
+                    && usb.pid == Some(product)
+            })
+        })
+        .map(|board| board.display_name.as_str())
+        .collect();
+    match boards.as_slice() {
+        [one] => (*one).to_owned(),
+        _ => format!("{} board", chip.label()),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use atlas_inventory::Robot;
+
+    /// The product build flashes a Raspberry Pi board the storage-gadget way: its boot ROM driver
+    /// looks on a USB boot link, and the flash flow has its boot ROM, which writes the image.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_real_mode_has_the_raspberry_pi_boot_rom_and_its_gadget_flash() {
+        let (parts, unused) = real(&TeamList::default());
+        assert!(unused.is_empty(), "{unused:?}");
+        let family = atlas_types::Family::new(atlas_rpi::FAMILY);
+        assert!(
+            parts
+                .registry
+                .resolve(&family, &LinkKind::UsbBoot)
+                .is_some()
+        );
+        assert!(
+            parts
+                .links
+                .iter()
+                .any(|link| link.id == LinkId::new(USB_BOOT_LINK) && link.kind == LinkKind::UsbBoot)
+        );
+        let rom = parts
+            .roms
+            .iter()
+            .find(|rom| rom.family() == atlas_rpi::FAMILY)
+            .expect("a boot ROM for the Raspberry Pi family");
+        assert!(rom.flasher().is_some(), "its flash writes the image");
+        // Every Broadcom boot ROM the catalog names is recognised.
+        let catalog = atlas_catalog::embedded();
+        assert!(
+            !atlas_gadget_linux::ids::Ids::from_catalog(catalog)
+                .roms
+                .is_empty()
+        );
+    }
 
     #[test]
     fn the_team_list_is_the_numbered_teams_of_the_inventorys_robots() {

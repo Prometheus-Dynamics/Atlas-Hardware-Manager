@@ -1,8 +1,8 @@
 //! The storage gadget's boot files: Raspberry Pi's `mass-storage-gadget64` (its `boot.img` and `config.txt`) and the
 //! second stage it boots through (`firmware/bootfiles.bin`), from Raspberry Pi's usbboot at one pinned commit.
 //!
-//! The package does not carry them (29 MiB of the 30 are Raspberry Pi's boot.img). The first `atlas flash` that boots
-//! a boot ROM fetches them into the user's cache, each checked against its pinned SHA-256, and every later run reads
+//! The package does not carry them (29 MiB of the 30 are Raspberry Pi's boot.img). The first flash (`atlas flash` or the app) that
+//! boots a boot ROM fetches them into the user's cache, each checked against its pinned SHA-256, and every later run reads
 //! them from there, checked again. A file that does not have its pinned SHA-256 is never used: a cached one is
 //! fetched again, a fetched one is an error.
 //!
@@ -10,15 +10,12 @@
 //! downloaded (`boot.img`, `config.txt`, `bootfiles.bin`; each checked against its pin, for a computer with no
 //! network), or the files already laid out the way atlas-rpiboot reads them (`2712/bootcode5.bin`, …).
 
+use atlas_release::Fetch;
+use atlas_rpiboot::BootFiles;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
-
-use async_trait::async_trait;
-use atlas_release::{Body, Fetch, Reply};
-use atlas_rpiboot::BootFiles;
-use sha2::{Digest, Sha256};
 
 /// Raspberry Pi's usbboot commit the files come from: the set that booted a CM5's eMMC into the gadget on the bench
 /// on 2026-11-29 (the same three files, by SHA-256, as that run's).
@@ -28,7 +25,7 @@ pub const COMMIT: &str = "49e9068f7150490825a7d9f72de348ae3c4dbe6d";
 pub const BASE: &str = "https://raw.githubusercontent.com/raspberrypi/usbboot";
 
 /// No file of the set is near this; a server sending more is refused before the disk fills.
-const MAX_BYTES: u64 = 64 << 20;
+pub const MAX_BYTES: u64 = 64 << 20;
 
 /// One pinned file: its path in usbboot, the name it is cached and served under, its SHA-256.
 #[derive(Clone, Copy, Debug)]
@@ -108,53 +105,6 @@ impl Source {
             Self::Folder(folder) => BootFiles::open(folder).map_err(|error| error.to_string()),
             Self::Pinned { cache } => open_set(cache, &FILES, Some(fetch), say).await,
         }
-    }
-}
-
-/// The network for the boot files: ureq over rustls (ring, Mozilla's roots built in), run off the async runtime.
-/// Lighter in the `atlas` binary than the app's reqwest fetcher, and the files are small enough to read whole.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Https;
-
-#[async_trait]
-impl Fetch for Https {
-    async fn get(&self, url: &str, _offset: u64) -> Result<Reply, String> {
-        let url = url.to_string();
-        tokio::task::spawn_blocking(move || {
-            let config = ureq::Agent::config_builder()
-                .http_status_as_error(false)
-                .timeout_connect(Some(Duration::from_secs(15)))
-                .timeout_global(Some(Duration::from_secs(300)))
-                .user_agent(concat!("atlas/", env!("CARGO_PKG_VERSION")))
-                .build();
-            let mut response = ureq::Agent::new_with_config(config)
-                .get(&url)
-                .call()
-                .map_err(|error| error.to_string())?;
-            let status = response.status().as_u16();
-            let bytes = response
-                .body_mut()
-                .with_config()
-                .limit(MAX_BYTES + 1)
-                .read_to_vec()
-                .map_err(|error| error.to_string())?;
-            Ok(Reply {
-                status,
-                body: Box::new(Whole(Some(bytes))),
-            })
-        })
-        .await
-        .map_err(|error| error.to_string())?
-    }
-}
-
-/// A body already read whole.
-struct Whole(Option<Vec<u8>>);
-
-#[async_trait]
-impl Body for Whole {
-    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, String> {
-        Ok(self.0.take())
     }
 }
 

@@ -6,10 +6,16 @@
 #![cfg(target_os = "linux")]
 
 pub mod board_console;
-pub mod console;
 pub mod doctor;
 pub mod flash;
 pub mod flasher;
-pub mod ids;
-pub mod sysfs;
-pub mod usbboot;
+pub mod https;
+
+// The storage gadget's Linux host is shared with the app (atlas-gadget-linux); its modules keep their paths here.
+pub use atlas_gadget_linux::{console, ids, sysfs};
+
+/// The storage gadget's boot files, with the network the `atlas` binary fetches them over.
+pub mod usbboot {
+    pub use crate::https::Https;
+    pub use atlas_gadget_linux::usbboot::*;
+}

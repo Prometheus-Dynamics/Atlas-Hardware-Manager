@@ -12,7 +12,7 @@
 #   /usr/lib/atlas-hardware-manager/install-kind           "deb" or "rpm", which the app's own update reads
 #   the menu entry and the icons
 # Not carried: the storage gadget's boot files (Raspberry Pi's, 30 MiB). `atlas flash` fetches them on first use,
-# pinned by commit and SHA-256 (crates/tools/cli/src/usbboot.rs).
+# pinned by commit and SHA-256 (crates/flash/gadget-linux/src/usbboot.rs); so does the app's Flash page.
 # The post-install script (udev reloads the rule and applies it to what is plugged in) is
 # apps/desktop/src-tauri/bundle/linux/postinst, for both.
 

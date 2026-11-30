@@ -29,8 +29,6 @@ sim = [
     "dep:atlas-mock",
     "dep:atlas-sim-node",
     "dep:atlas-driver-rockchip",
-    "dep:atlas-rpi",
-    "dep:atlas-rpiboot",
     "dep:hyper",
     "dep:hyper-util",
     "dep:http-body-util",
@@ -69,6 +67,10 @@ atlas-disk = { path = "../../../crates/flash/disk" }
 atlas-image = { path = "../../../crates/flash/image" }
 atlas-flash-flow = { path = "../../../crates/core/flash-flow" }
 atlas-gadget-flash = { path = "../../../crates/flash/gadget-flash" }
+# The Raspberry Pi boot ROM driver, and (on Linux) the storage-gadget flash's host shared with `atlas flash`.
+atlas-gadget-linux = { path = "../../../crates/flash/gadget-linux" }
+atlas-rpi = { path = "../../../crates/drivers/rpi" }
+atlas-rpiboot = { path = "../../../crates/flash/rpiboot" }
 atlas-rockchip = { path = "../../../crates/flash/rockchip" }
 atlas-usb = { path = "../../../crates/flash/usb" }
 tauri-plugin-dialog = "2"
@@ -79,8 +81,6 @@ tauri-plugin-opener = "2"
 atlas-mock = { path = "../../../crates/drivers/mock", optional = true }
 atlas-sim-node = { path = "../../../crates/testing/sim-node", optional = true }
 atlas-driver-rockchip = { path = "../../../crates/drivers/rockchip", optional = true }
-atlas-rpi = { path = "../../../crates/drivers/rpi", optional = true }
-atlas-rpiboot = { path = "../../../crates/flash/rpiboot", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [] }

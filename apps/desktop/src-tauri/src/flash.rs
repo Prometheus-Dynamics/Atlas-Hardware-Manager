@@ -828,6 +828,59 @@ struct Shared {
     /// The first wait and the cap between a flow's tries: the jobs' as the core runs them (the one
     /// cap, scaled like the runs in a test build). The page says the cap.
     backoff: Backoff,
+    /// The boards the scan identified, for a gadget host that watches the first boot.
+    seen: Arc<SeenBoards>,
+}
+
+/// The boards the scan identified, each one's latest sighting: how a flashed board's first boot is
+/// seen (it answers on a link, as a board running its slot, after its restart).
+#[derive(Debug, Default)]
+pub struct SeenBoards {
+    boards: Mutex<std::collections::BTreeMap<DeviceKey, (Identity, std::time::Instant)>>,
+}
+
+impl SeenBoards {
+    /// Notes a board the scan identified, now.
+    pub fn saw(&self, identity: &Identity) {
+        if matches!(identity.key, DeviceKey::Board { .. }) {
+            lock(&self.boards).insert(
+                identity.key.clone(),
+                (identity.clone(), std::time::Instant::now()),
+            );
+        }
+    }
+
+    /// The words for the page when a board whose serial ends with `serial` (a boot ROM's serial is
+    /// the tail of the board's) was identified running `slot` at or after `since`.
+    #[must_use]
+    pub fn running(&self, serial: &str, slot: &str, since: std::time::Instant) -> Option<String> {
+        let serial = serial.to_ascii_lowercase();
+        if serial.is_empty() {
+            return None;
+        }
+        lock(&self.boards).values().find_map(|(identity, at)| {
+            let DeviceKey::Board { serial: board, .. } = &identity.key else {
+                return None;
+            };
+            (*at >= since
+                && board.as_str().to_ascii_lowercase().ends_with(&serial)
+                && identity.versions.get("slot").map(String::as_str) == Some(slot))
+            .then(|| {
+                format!(
+                    "{} answers on {} running {slot}",
+                    identity.key, identity.address
+                )
+            })
+        })
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl atlas_gadget_linux::host::FirstBoot for SeenBoards {
+    fn running(&self, target: &Target, slot: &str, since: std::time::Instant) -> Option<String> {
+        let serial = target.key.split_once(':').map_or("", |(_, serial)| serial);
+        SeenBoards::running(self, serial, slot, since)
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -961,6 +1014,7 @@ impl Flashes {
         writer: Option<Arc<dyn DiskWriter>>,
         data_dir: Option<&Path>,
         backoff: Backoff,
+        seen: Arc<SeenBoards>,
     ) -> Self {
         let recent_file = data_dir.map(|dir| dir.join("flash-recent.json"));
         let recent = recent_file
@@ -984,6 +1038,7 @@ impl Flashes {
                 recent_file,
                 scratch,
                 backoff,
+                seen,
             }),
         }
     }
@@ -1101,6 +1156,10 @@ impl Flashes {
                 () = self.shared.dirty.notified() => {}
                 event = events.recv() => match event {
                     Ok(Event::Job { job }) if job.kind == KIND => self.job_changed(&job),
+                    Ok(Event::Identified { identity, .. }) => {
+                        self.shared.seen.saw(&identity);
+                        continue;
+                    }
                     Ok(_) => continue,
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         let job = lock(&self.shared.state).run.as_ref().map(|run| JobId(run.job));
@@ -1601,6 +1660,7 @@ mod tests {
                 None,
                 None,
                 crate::core::run_timing(scale).backoff,
+                Arc::default(),
             )
             .view();
             assert_eq!(
@@ -1686,5 +1746,50 @@ mod tests {
             })
         );
         assert_eq!(usb_id("nope"), None);
+    }
+
+    fn board(serial: &str, slot: Option<&str>) -> Identity {
+        Identity {
+            key: DeviceKey::board("test-family", serial).unwrap(),
+            model: None,
+            state: DeviceState::Running,
+            lemnos: atlas_types::LemnosState::Absent,
+            versions: slot
+                .map(|slot| BTreeMap::from([("slot".to_string(), slot.to_string())]))
+                .unwrap_or_default(),
+            name: None,
+            link: atlas_types::LinkId::new("network"),
+            address: "orion+tcp://10.0.0.2:9200".into(),
+            attributes: BTreeMap::new(),
+        }
+    }
+
+    /// The first boot of a flashed board: the scan identified a board whose serial ends with the
+    /// boot ROM's, running the slot written, after the restart. Anything else is not it.
+    #[test]
+    fn a_first_boot_is_the_boot_roms_board_seen_running_the_slot_after_its_restart() {
+        let seen = SeenBoards::default();
+        let before = std::time::Instant::now();
+        // Seen running the slot before the restart: not this boot.
+        seen.saw(&board("00000000da0d98773b10f9c1", Some("slot-a")));
+        std::thread::sleep(Duration::from_millis(5));
+        let restart = std::time::Instant::now();
+        assert_eq!(seen.running("3b10f9c1", "slot-a", restart), None);
+        assert!(seen.running("3b10f9c1", "slot-a", before).is_some());
+        // After it: another slot, another board, and a node with no hardware facts are not it.
+        seen.saw(&board("00000000da0d98773b10f9c1", Some("slot-b")));
+        seen.saw(&board("1111111111111111", Some("slot-a")));
+        let mut node = board("ffffffff3b10f9c1", Some("slot-a"));
+        node.key = DeviceKey::node("ab:cd").unwrap();
+        seen.saw(&node);
+        assert_eq!(seen.running("3b10f9c1", "slot-a", restart), None);
+        assert_eq!(seen.running("", "slot-b", restart), None);
+        // The board answers running the slot written, its serial in any case.
+        seen.saw(&board("00000000DA0D98773B10F9C1", Some("slot-a")));
+        let words = seen.running("3B10F9C1", "slot-a", restart).unwrap();
+        assert!(
+            words.contains("running slot-a") && words.contains("10.0.0.2"),
+            "{words}"
+        );
     }
 }
