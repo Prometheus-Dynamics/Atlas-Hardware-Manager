@@ -15,7 +15,7 @@ description = "the bcm2712 flasher's lemnos-way-back (Lemnos a6251ecf, service p
 
 [sources.src]
 git = "https://github.com/Prometheus-Dynamics/Lemnos"
-ref = "b5201d602185633184982d1799bcd8d472bf205a"  # Lemnos b5201d60 (LEMNOS-REV-EMBED, CONSOLE-MONO-STAMP), after PV 2026-11-30, coordinator; before: b5201d60
+ref = "8df307378c053e25ffdf8ca2f7b6c252a64d2895"  # Lemnos 8df30737 (VALIDATE-HARDWARE: lemnos-ctl validate refuses an unknown [[hardware]] controller and a device bus no entry declares), coordinator 2026-11-30; before: b5201d60
 
 # The Rust release the build uses (Gaia 08e71181): rustc, cargo and each target's std, the official files pinned by the
 # lock. The build machine's rustup is never read. Every board here is aarch64 (static musl).

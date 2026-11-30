@@ -1683,6 +1683,21 @@ lemnos_validate_self_test() {
   elif [[ $out != *'i2c-97'*'has no I2C bus'* ]]; then
     echo "check-devices: self-test: the refusal is not in Lemnos's words about the bus: $out" >&2; rc=1
   fi
+  # The [[hardware]] entries too (Lemnos 8df30737, VALIDATE-HARDWARE): a controller the SoC has not, and an entry
+  # renamed away from the bus its devices still name, are each refused in Lemnos's words.
+  local case want
+  for case in 's/^controller = "i2c1"$/controller = "i2c97"/|[[hardware]] controller "i2c97" is not in the bcm2712-rp1 map' \
+              's/^name = "i2c-1"$/name = "i2c-97"/|no [[hardware]] entry is named "i2c-1"'; do
+    want=${case#*|}
+    sed "${case%%|*}" "$repo/devices/boards/raze/lemnos-board.toml" >"$tmp/hardware.toml"
+    if cmp -s "$repo/devices/boards/raze/lemnos-board.toml" "$tmp/hardware.toml"; then
+      echo "check-devices: self-test: the Raze board file has nothing for '${case%%|*}' to break any more" >&2; rc=1
+    elif out=$(lemnos_validate "$tmp/hardware.toml"); then
+      echo "check-devices: self-test: a Lemnos board file broken by '${case%%|*}' was not refused" >&2; rc=1
+    elif [[ $out != *"$want"* ]]; then
+      echo "check-devices: self-test: the refusal of '${case%%|*}' is not in Lemnos's words ('$want'): $out" >&2; rc=1
+    fi
+  done
   # The whole checker, on a copy of the good fixture holding that file: committed, it fails naming the file in
   # Lemnos's words; pending, it passes with a note.
   local root=$tmp/root
@@ -1700,7 +1715,7 @@ lemnos_validate_self_test() {
     echo "check-devices: self-test: a pending Lemnos file that Lemnos refuses gave no note in Lemnos's words: $out" >&2; rc=1
   fi
   rm -rf "$tmp"
-  [[ $rc -eq 0 ]] && echo "check-devices: self-test: lemnos-ctl validate passes the Raze's board file and refuses it with a bus its SoC has not; the checker fails that file committed and notes it pending"
+  [[ $rc -eq 0 ]] && echo "check-devices: self-test: lemnos-ctl validate passes the Raze's board file and refuses it with a bus its SoC has not, a [[hardware]] controller its SoC has not, or a bus no [[hardware]] entry declares; the checker fails that file committed and notes it pending"
   return $rc
 }
 
@@ -1812,6 +1827,12 @@ fi
 if [[ -n $lemnos_rev ]]; then
   [[ $lemnos_rev =~ ^[0-9a-f]{40}$ ]] || die "the products' Lemnos rev '$lemnos_rev' is not a full 40-digit hex commit"
   lemnos_dir=$(lemnos_cache)/$lemnos_rev
+  # One clone and one build per rev at a time: the self-checks run this script beside itself, and two runs sharing the
+  # .partial directory removed each other's clone (pin move to Lemnos 8df30737, 2026-11-30). A second run waits here,
+  # then finds the build done.
+  mkdir -p "$(lemnos_cache)"
+  exec {lemnos_lock_fd}>"$lemnos_dir.lock"
+  flock "$lemnos_lock_fd"
   if [[ ! ( -f $lemnos_dir/src/.built-from && $(cat "$lemnos_dir/src/.built-from") == "$lemnos_rev" ) ]]; then
     work=$lemnos_dir.partial
     rm -rf "${work:?}"; mkdir -p "$work"
@@ -1837,6 +1858,7 @@ if [[ -n $lemnos_rev ]]; then
     echo "$lemnos_rev" > "$lemnos_dir/bin/.built-from"
     lemnos_ctl=$lemnos_dir/bin/lemnos-ctl
   fi
+  exec {lemnos_lock_fd}>&-
   lemnos_socs=$lemnos_dir/src/socs
   lemnos_line=$("$lemnos_ctl" --version 2>&1 | head -1 || true)
   if [[ ! $lemnos_line =~ ^lemnos-ctl\ [^\ ]+\ \(([^\)]*)\)$ ]]; then
@@ -2831,6 +2853,46 @@ if [[ $root_given -eq 0 ]]; then
     rm -rf "$fake" "$vout"
   }
   # The same gate for lemnos-ctl: a binary that prints another commit, or none, is refused naming the products' rev.
+  # Two runs that build one rev at once (the self-checks run this script beside itself) clone it once and build it
+  # once, and both get the binary: the flock around the clone and the build. Run with a git and a cargo that stand in
+  # (a clone and a build that take a second, writing what the real ones would), in a cache of its own.
+  lemnos_lock_self_test() {
+    local fake cache git_bin ra rb clones builds
+    fake=$(mktemp -d)
+    cache=$(mktemp -d)
+    git_bin=$(command -v git)
+    cat >"$fake/git" <<STANDIN
+#!/bin/bash
+# A Lemnos clone and checkout that take a while; anything else is the real git's.
+if [[ \$1 == clone && \$* == *Prometheus-Dynamics/Lemnos* ]]; then
+  echo clone >>"$cache/count"; dest=\${@: -1}; mkdir -p "\$dest/.git"; sleep 1; exit 0
+fi
+if [[ \$1 == -C && \$3 == checkout ]]; then [[ -d \$2/.git ]] || exit 1; mkdir -p "\$2/socs"; sleep 1; exit 0; fi
+exec "$git_bin" "\$@"
+STANDIN
+    cat >"$fake/cargo" <<STANDIN
+#!/bin/bash
+# A lemnos-ctl build: the binary prints the commit it is in the cache under.
+echo build >>"$cache/count"; sleep 1
+mkdir -p "\$CARGO_TARGET_DIR/release"
+rev=\$(basename "\$(dirname "\$CARGO_TARGET_DIR")")
+printf '#!/bin/sh\necho "lemnos-ctl 0.0.0 (%s)"\n' "\$rev" >"\$CARGO_TARGET_DIR/release/lemnos-ctl"
+chmod +x "\$CARGO_TARGET_DIR/release/lemnos-ctl"
+STANDIN
+    chmod +x "$fake/git" "$fake/cargo"
+    PATH="$fake:$PATH" ATLAS_LEMNOS_CACHE=$cache "$self" --lemnos-only >"$fake/a" 2>&1 & ra=$!
+    PATH="$fake:$PATH" ATLAS_LEMNOS_CACHE=$cache "$self" --lemnos-only >"$fake/b" 2>&1 & rb=$!
+    wait "$ra"; ra=$?
+    wait "$rb"; rb=$?
+    clones=$(grep -c clone "$cache/count" 2>/dev/null)
+    builds=$(grep -c build "$cache/count" 2>/dev/null)
+    if [[ $ra -ne 0 || $rb -ne 0 || $clones != 1 || $builds != 1 ]]; then
+      cat "$fake/a" "$fake/b" >&2
+      echo "check-devices: self-check: two runs building one Lemnos rev: rc $ra and $rb, $clones clones, $builds builds" >&2
+      rm -rf "${fake:?}" "${cache:?}"; return 1
+    fi
+    rm -rf "${fake:?}" "${cache:?}"
+  }
   lemnos_version_gate_self_test() {
     local fake vout fb rc
     fake=$(mktemp -d)
@@ -2877,7 +2939,8 @@ if [[ $root_given -eq 0 ]]; then
   st "self-check: check-slot-users.sh no longer refuses a slot root missing a unit's user or an enable link" "$repo/scripts/check-slot-users.sh" --self-test
   st "self-check: the watchdog owner rule no longer refuses a product with two owners, none, or a build that disagrees with its inputs" wd_self_test_quiet
   st "self-check: a binary from another commit, or one that prints none, was not refused naming the pinned commit" version_gate_self_test
-  [[ -z $lemnos_ctl ]] || st "self-check: lemnos-ctl validate no longer refuses a board file naming a bus its SoC has not, or the checker no longer fails it (committed) or notes it (pending)" lemnos_validate_self_test
+  [[ -z $lemnos_ctl ]] || st "self-check: lemnos-ctl validate no longer refuses a board file naming a bus its SoC has not, a [[hardware]] controller its SoC has not or a bus no [[hardware]] entry declares, or the checker no longer fails it (committed) or notes it (pending)" lemnos_validate_self_test
+  [[ -z $lemnos_ctl ]] || st "self-check: two runs building one Lemnos rev at once removed each other's clone, or built it twice" lemnos_lock_self_test
   [[ -z $lemnos_ctl ]] || st "self-check: a lemnos-ctl from another commit, a dirty one, or one that prints none, was not refused naming the products' Lemnos rev" lemnos_version_gate_self_test
   st_rcs=()
   for i in "${!st_pids[@]}"; do

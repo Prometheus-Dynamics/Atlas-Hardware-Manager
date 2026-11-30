@@ -13,7 +13,7 @@ description = "Lemnos for the bcm2712 flasher's BusyBox init: the restart helper
 
 [sources.src]
 git = "https://github.com/Prometheus-Dynamics/Lemnos"
-ref = "b5201d602185633184982d1799bcd8d472bf205a"  # Lemnos b5201d60 (LEMNOS-REV-EMBED, CONSOLE-MONO-STAMP), after PV 2026-11-30, coordinator; before: b5201d60
+ref = "8df307378c053e25ffdf8ca2f7b6c252a64d2895"  # Lemnos 8df30737 (VALIDATE-HARDWARE: lemnos-ctl validate refuses an unknown [[hardware]] controller and a device bus no entry declares), coordinator 2026-11-30; before: b5201d60
 
 [[install]]
 from = { source = "src", path = "packaging/init/S49lemnos-restart" }
