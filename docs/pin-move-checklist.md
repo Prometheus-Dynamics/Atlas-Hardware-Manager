@@ -59,9 +59,10 @@ The move's PR names each step's result.
             --recipes $G/recipes --tool python=/usr/bin/python3 \
             --setting raze-base.version=<version> --setting raze-base.slot=<raze-bench slot>
 
-    - **Stock host.** Build it with `$G/scripts/stock-host.sh --busybox <busybox> <dir>`. The busybox must be static
-      and must include `ash`. With a busybox that lacks `ash`, the stock host's init panics ("Attempted to kill init").
-      This defect is with Gaia.
+    - **Stock host.** Build it with `$G/scripts/qemu-stock-host.sh <dir>`, with no `--busybox`: Gaia's pinned busybox
+      (1.35.0 x86_64-linux-musl, checked by SHA-256) is fetched once and used. A busybox without an applet the init
+      runs (`ash` among them) is refused by name before anything is built. The init panic of pin move 18 ("Attempted
+      to kill init", from our own busybox without `ash`) is fixed in Gaia efaf0f88.
     - **Run.** Boot the built disk (`raze-base.disk` from the raze-bench build's outputs, not `.flash`):
 
           $G/scripts/qemu-rpi-slots.sh --profile board --kernel <vk>/Image --state <state> --watchdog-scale 459 \

@@ -1,6 +1,11 @@
 # The Gaia `next` commit the descriptions in devices/ are checked with, read by
 # scripts/check-devices.sh. This is Atlas's pin, written by hand. It is not Gaia's
 # lock: each product's own gaia.lock is written by `gaia lock`.
+# Moved to efaf0f88 (the queue after PV, 2026-11-30, the coordinator's rev): Gaia next with the stock host's busybox
+# pinned (BusyBox 1.35.0 x86_64-linux-musl, by SHA-256) and checked for every applet its init runs, here and in
+# qemu-rpi-slots.sh --usb-host, before anything boots (efaf0f88): the "Attempted to kill init" of pin move 18 came from a
+# busybox without `ash`, which is now refused by name. Also builds seeing each git source's locked commit as
+# GAIA_SOURCE_REV_<NAME> (a64ee69b, docs/git-sources.md). Before: 0c4b1e93.
 # Moved to 0c4b1e93 (RAZE-BASE-SIGN-HOST, 2026-11-29, the coordinator's rev): Gaia next signing slot bundles on the host
 # (0c4b1e93, docs/signing.md): the tool writes the bundle unsigned, Gaia signs it with the key `sign_key_env` names and
 # checks it against `sign_key_id`, and refuses `key_args` and `@key@`, so no key enters a sandbox. raze-lemnos-board and
@@ -87,4 +92,4 @@
 # disk), config-dir #151, slot-disk-blobs #152 (the first flash carries the bootloader areas).
 version = 1
 url = "https://github.com/Prometheus-Dynamics/Gaia-Image-Builder.git"
-commit = "0c4b1e93cd320c9e49e1893d2a6ccf6bd35fc5f8"
+commit = "efaf0f88b6b2aed4918fda2c27b6a276518ce026"
