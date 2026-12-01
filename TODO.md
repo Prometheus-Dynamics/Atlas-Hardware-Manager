@@ -50,6 +50,9 @@ In order, as the coordinator approved them on 2026-11-30. Each lands on next by 
   plant run, which leaves those pages' waits as they were. They pass at the same CPUs with the new board waits, which
   says nothing of them. A flow step's readiness (the flow's own state, as `flowStep` reads it) would key them the same
   way.
+  The same diagnostic also hits the app's own deadlines, which no test wait can key: once an install failed with "the
+  board did not confirm that system.slots.install_file started … timed out", and a trial was not running when Roll
+  back was asked. With 2 CPUs those runs come and go (90 of 90 passed in 4 of 5 runs).
 - [ ] **Board checks owed** (each one run when the boards are back):
   - `atlas flash` through the flash flow, on a Raze: one image written, read back and restarted (FLASH-PAGE-STEPS
     stage 1 moved it onto the flow; its fake-host tests show the same lines and outcome as before).

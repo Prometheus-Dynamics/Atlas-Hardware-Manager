@@ -289,6 +289,10 @@ test("an install is a job with progress, and ends as a new slot", async ({ app, 
   await expect(app.locator('[data-panel="slots"] .ph .chip')).toHaveText("5 kept");
   await expect(row.locator(".chip")).toHaveText(/Writing|Installing|Waiting for the board/);
   await bridge.call("sim.node", { hold_installs: false });
+  // The install runs on as a job: the app is ready once it has ended, however it ended, and the
+  // board was read again after (a failed install shows its words below, not a missing row).
+  await bridge.ready({ board: BOARD.id, install_ended: true });
+  await bridge.ready({ board: BOARD.id });
   await expect(slot(app, "slot-5").locator(".l1 b")).toHaveText("Slot 5 · 2026.11.14");
   // The board keeps its last three and what is pinned, default or running: the oldest plain
   // slot went when the new one landed. The board did that, not Atlas.

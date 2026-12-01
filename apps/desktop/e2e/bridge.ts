@@ -22,10 +22,10 @@ export type Bridge = {
   /** Waits until the app is ready for the test to look (the bridge's `POST /ready`): the page's
    *  `answered.call` on `answered.id` answered `answered.count` times, and the open board `board`
    *  read again after that, answering, with the page holding that read (with `log`, a read whose
-   *  log lines hold a line with those words). No time of its own: it waits as long
+   *  log lines hold a line with those words; with `install_ended`, a read whose install has ended, as it ended). No time of its own: it waits as long
    *  as the app takes, and the test's timeout is the only bound. Answers every call's count so far,
    *  by `name` or `name id`. */
-  ready(ask?: { answered?: { call: string; id?: string; count: number }; board?: string; log?: string }): Promise<Record<string, number>>;
+  ready(ask?: { answered?: { call: string; id?: string; count: number }; board?: string; log?: string; install_ended?: boolean }): Promise<Record<string, number>>;
   stop(): Promise<void>;
 };
 

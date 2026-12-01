@@ -13,7 +13,8 @@
 //!   optional) answers `{"ok": {"answered": {..}}}` once the app is ready for a test to look: the
 //!   page's calls named `call` (on the device `id`) answered N times, and the open board `ID` read
 //!   again after that, answering, with the page holding that read (with `"log": WORDS`, a read whose
-//!   log lines hold a line with those words). It waits as long as that takes: the click
+//!   log lines hold a line with those words; with `"install_ended": true`, a
+//!   read whose install has ended, as it ended, or that has none). It waits as long as that takes: the click
 //!   tests' waits key off the app, not off a time (a test's own timeout is the only bound). `answered`
 //!   is every call's count so far, by name and device (`board.open simulated:..`).
 //!
@@ -124,8 +125,9 @@ impl Feed {
     }
 
     /// Waits until the page holds an update of `topic` whose `read` is `read` or later and, with
-    /// `log`, whose log lines hold a line with those words.
-    fn wait_held(&self, topic: &str, read: u64, log: Option<&str>) {
+    /// `log`, whose log lines hold a line with those words, and with `install_ended`, whose install
+    /// has ended (or there is none).
+    fn wait_held(&self, topic: &str, read: u64, log: Option<&str>, install_ended: bool) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         // The update's number, once it is in the feed (a later read of the topic will do as well).
         let mut number = None;
@@ -146,6 +148,9 @@ impl Feed {
                                     })
                                 })
                             })
+                            && (!install_ended
+                                || update.data["install"].is_null()
+                                || update.data["install"]["final"] == Value::Bool(true))
                     })
                     .map(|(number, _)| *number);
             }
@@ -339,6 +344,8 @@ struct Ready {
     answered: Option<Answered>,
     board: Option<String>,
     log: Option<String>,
+    #[serde(default)]
+    install_ended: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -374,6 +381,7 @@ fn wait_ready(ready: &Ready, shared: &Shared) -> Result<Value, String> {
             topic,
             read["read"].as_u64().unwrap_or(u64::MAX),
             ready.log.as_deref(),
+            ready.install_ended,
         );
     }
     let counts = shared.answered.lock().unwrap_or_else(|e| e.into_inner());
