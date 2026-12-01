@@ -240,7 +240,19 @@ def check_journal(rep, board):
 def check_kernel(rep, board):
     _rc, out = run(board, "journalctl -b -k --no-pager -o cat")
     bad = [l for l in out.splitlines() if KERNEL_BAD.search(l)]
-    rep.add("kernel", not bad, [f"kernel: {l[:200]}" for l in bad] or ["no power, thermal, storage, USB, OOM or verity error"])
+    lines = [f"kernel: {l[:200]}" for l in bad] or ["no power, thermal, storage, USB, OOM or verity error"]
+    # The firmware's under-voltage alarm (raspberrypi-hwmon, hwmon name rpi_volt): without it the search above cannot
+    # see an under-voltage at all, so its absence is RED on a board whose firmware has it.
+    _rc, hw = run(board, 'for h in /sys/class/hwmon/hwmon*; do [ "$(cat $h/name)" = rpi_volt ] && echo "alarm $(cat $h/in0_lcrit_alarm)"; done; '
+                         'grep -qs raspberrypi,bcm2835-firmware /sys/firmware/devicetree/base/soc*/firmware/compatible && echo rpi-firmware')
+    if "alarm " in hw:
+        alarm = re.search(r"alarm (\d)", hw)[1]
+        lines.append(f"under-voltage alarm (rpi_volt in0_lcrit_alarm, sticky): {alarm}")
+        bad.append("x") if alarm != "0" else None
+    elif "rpi-firmware" in hw:
+        bad.append("x")
+        lines.append("no under-voltage readout: the kernel has no raspberrypi-hwmon (owner Atlas kernel config)")
+    rep.add("kernel", not bad, lines)
 
 
 def check_data(rep, board, app_user="photonvision", app_dir="/data/app/photonvision"):
