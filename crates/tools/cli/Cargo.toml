@@ -20,6 +20,7 @@ atlas-disk = { path = "../../flash/disk" }
 atlas-flash-flow = { path = "../../core/flash-flow" }
 atlas-gadget-flash = { path = "../../flash/gadget-flash" }
 atlas-gadget-linux = { path = "../../flash/gadget-linux" }
+atlas-next = { path = "../next" }
 atlas-rpiboot = { path = "../../flash/rpiboot" }
 atlas-usb = { path = "../../flash/usb" }
 serde_json = "1"
@@ -34,6 +35,7 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 # the real daemon session over socket pairs (net), and the table walk blocks in place (rt-multi-thread).
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "net", "test-util"] }
 atlas-flasher = { path = "../../flash/flasher" }
+atlas-sim-node = { path = "../../testing/sim-node" }
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31", default-features = false, features = ["fs", "term"] }

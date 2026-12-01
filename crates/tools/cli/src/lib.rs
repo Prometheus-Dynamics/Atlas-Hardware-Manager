@@ -10,6 +10,8 @@ pub mod doctor;
 pub mod flash;
 pub mod flasher;
 pub mod https;
+pub mod ls;
+pub mod slots;
 
 // The storage gadget's Linux host is shared with the app (atlas-gadget-linux); its modules keep their paths here.
 pub use atlas_gadget_linux::{console, ids, sysfs};

@@ -10,11 +10,26 @@ mod linux {
     use atlas_cli::doctor;
     use atlas_cli::flash::{self, Backup, Options, Outcome};
     use atlas_cli::ids::Ids;
+    use atlas_cli::ls;
+    use atlas_cli::slots;
     use atlas_cli::sysfs::Host;
     use atlas_cli::usbboot::Source;
 
     const USAGE: &str = "usage:
-  atlas flash --image <file.img[.xz]> --board <serial | by-id> [--sha256 <hex>] [--no-restart] [--json]
+  atlas ls [--json]                                          every board in USB boot or running its storage gadget
+                                                            on this computer, in plain words (gateway boards: sc-e)
+  atlas flash --image <file.img[.xz]> [--device <serial | by-id>] [--sha256 <hex>] [--no-restart] [--json]
+                                                            with no --device: the one board in USB boot flashes; with
+                                                            several, name one with --device
+  atlas doctor [usb] [--watch <seconds>]                    why a board does not show: each port, and what to do
+  atlas slots <device> list|install <file>|trial <slot>|confirm <slot>|remove <slot>|rollback
+                                                            a board's slots, through atlas-next's commands (one core)
+  atlas last-boot <device> [--json]                          why the board's last boot ended
+  atlas rollback <device> [--json]                           restart a running trial the board has not confirmed: it
+                                                            comes back in the default slot
+  <device> for slots, last-boot and rollback is the board's Orion address (orion+tcp://host:port); a board behind a
+  gateway is named by its gateway path when sc-e lands.
+  atlas flash --backup-data <new dir> --board <serial | by-id> [--path /data/<dir>] [--data-label <label> | --data-part <n>] [--json]
   atlas flash --backup-data <new dir> --board <serial | by-id> [--path /data/<dir>] [--data-label <label> | --data-part <n>] [--json]
   atlas flasher status --board <serial> [--boot-set <dir>]   boot into the flasher if needed; hello, info, partitions
   atlas flasher backup --board <serial> --dest <new dir> [--data-label <label> | --data-part <n>] [--whole-disk]
@@ -25,9 +40,13 @@ mod linux {
                                                             kernel's view where this user can read it, and what to do
   atlas console --board <serial> slots|watchdog|uptime       read a running board's state on its gadget's serial
                                                             console (read-only: these three queries only)
+exit status (ls, flash, doctor): 0 done; 1 the flash or the listing failed; 2 usage; 3 no single board to flash
+             (none in USB boot, several with no --device, or the --device is not one of them).
+exit status (slots, last-boot, rollback): atlas-next's: 0 done; 1 refused or failed; 2 usage; 3 the pin rule
+             refused the board; 4 the outcome is unknown after a reconnect.
 options:
   --board        the board's boot ROM serial (it is in USB boot), or its storage gadget: the serial, or the
-                 /dev/disk/by-id/ link or name of the gadget's disk. Never /dev/sdX.
+                 /dev/disk/by-id/ link or name of the gadget's disk. Never /dev/sdX. --device is the same.
   --sha256       the SHA-256 of the decoded image; the read-back must equal it
   --boot-files   a folder of the storage gadget's boot files: the three pinned files as downloaded (boot.img,
                  config.txt, bootfiles.bin; checked by SHA-256) or an unpacked set (default: ATLAS_USBBOOT_DIR,
@@ -69,7 +88,7 @@ options:
             };
             match arg.as_str() {
                 "--image" => image = Some(PathBuf::from(value()?)),
-                "--board" => board = Some(value()?),
+                "--board" | "--device" => board = Some(value()?),
                 "--sha256" => sha256 = Some(value()?),
                 "--boot-files" => boot_files = Some(PathBuf::from(value()?)),
                 "--backup-data" => dest = Some(PathBuf::from(value()?)),
@@ -95,7 +114,12 @@ options:
                 other => return Err(format!("unknown option {other:?}")),
             }
         }
-        let board = board.ok_or("--board is needed")?;
+        // With --image and no board named, the one board in USB boot is picked (see `main`): an empty board says so.
+        let board = match board {
+            Some(board) => board,
+            None if dest.is_some() => return Err("--backup-data needs --board <serial>".into()),
+            None => String::new(),
+        };
         if board.starts_with("/dev/sd")
             || board.starts_with("/dev/mmcblk")
             || board.starts_with("/dev/nvme")
@@ -167,6 +191,100 @@ options:
         .to_string()
     }
 
+    /// `atlas ls [--json]`: every board this computer sees in USB boot or running its gadget.
+    fn ls_main(args: &[String]) -> ExitCode {
+        let json = match args {
+            [] => false,
+            [flag] if flag == "--json" => true,
+            _ => {
+                eprintln!("atlas: atlas ls takes only --json\n{USAGE}");
+                return ExitCode::from(2);
+            }
+        };
+        let runtime = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                eprintln!("atlas: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let host = Host::system();
+        let ids = Ids::embedded();
+        let bus = atlas_usb::NusbBus::new();
+        match runtime.block_on(ls::discover(&host, &bus, &ids)) {
+            Ok(rows) => {
+                if json {
+                    println!("{}", ls::json(&rows));
+                } else {
+                    println!("{}", ls::text(&rows));
+                }
+                ExitCode::SUCCESS
+            }
+            Err(message) => {
+                eprintln!("atlas: {message}");
+                ExitCode::FAILURE
+            }
+        }
+    }
+
+    /// `atlas slots <device> ...`, `atlas last-boot <device>`, `atlas rollback <device>`: atlas-next's commands, with
+    /// the same state, identity and pin rule.
+    fn slots_main(args: &[String]) -> ExitCode {
+        use atlas_next::{Env, default_state_dir, identity::default_path, is_trial};
+        use std::sync::Arc;
+        use tokio::sync::Notify;
+
+        let verb = args[0].as_str();
+        let rest: Vec<String> = args[1..].to_vec();
+        let mut env = Env::new(default_state_dir(
+            std::env::var_os("XDG_DATA_HOME"),
+            std::env::var_os("HOME"),
+        ));
+        env.identity_default = default_path(
+            std::env::var_os("XDG_CONFIG_HOME"),
+            std::env::var_os("HOME"),
+            std::env::var_os("APPDATA"),
+        );
+        let runtime = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                eprintln!("atlas: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
+        // Ctrl-C stops the following of a trial and only a trial, as atlas-next's own command does.
+        let line = slots::next_args(verb, &rest).unwrap_or_default();
+        let trial = is_trial(&line);
+        let code = runtime.block_on(async {
+            if trial {
+                let stop = Arc::new(Notify::new());
+                env.stop = Some(Arc::clone(&stop));
+                tokio::spawn(async move {
+                    let mut first = true;
+                    while tokio::signal::ctrl_c().await.is_ok() {
+                        if !first {
+                            std::process::exit(130);
+                        }
+                        first = false;
+                        stop.notify_one();
+                    }
+                });
+            }
+            let stdout = std::io::stdout();
+            let mut out = stdout.lock();
+            let code = slots::run(verb, &rest, &env, &mut out).await;
+            let _ = std::io::Write::flush(&mut out);
+            code
+        });
+        ExitCode::from(u8::try_from(code).unwrap_or(1))
+    }
+
     /// `atlas console --board <serial> <query>`: one read-only query on the board's gadget console.
     fn console_main(args: &[String]) -> ExitCode {
         use atlas_cli::board_console::{Query, find_tty, read_tty};
@@ -226,6 +344,15 @@ options:
         if args.first().map(String::as_str) == Some("doctor") {
             return doctor_main(&args[1..]);
         }
+        if args.first().map(String::as_str) == Some("ls") {
+            return ls_main(&args[1..]);
+        }
+        if matches!(
+            args.first().map(String::as_str),
+            Some("slots" | "last-boot" | "rollback")
+        ) {
+            return slots_main(&args);
+        }
         let Args { options, json } = match parse(&args) {
             Ok(args) => args,
             Err(message) => {
@@ -249,6 +376,38 @@ options:
                 return ExitCode::FAILURE;
             }
         };
+        let mut options = options;
+        if options.backup.is_none() {
+            // Which board: the one named, or the one board in USB boot. Several with none named, or none, refuse here
+            // before a byte is sent (exit 3).
+            let bus = atlas_usb::NusbBus::new();
+            let named = options.board.clone();
+            let picked: Result<String, (i32, String)> = runtime.block_on(async {
+                if flash::is_by_id(&named) {
+                    return Ok(named.clone());
+                }
+                let rows = ls::discover(&host, &bus, &ids)
+                    .await
+                    .map_err(|why| (1, why))?;
+                ls::pick(&rows, (!named.is_empty()).then_some(named.as_str()))
+                    .map_err(|why| (3, why.to_string()))
+            });
+            match picked {
+                Ok(board) => {
+                    if options.board.is_empty() {
+                        println!("board: {board} is the one board in USB boot; flashing it");
+                    }
+                    options.board = board;
+                }
+                Err((code, message)) => {
+                    eprintln!("atlas: {message}");
+                    if json {
+                        println!("{}", json_line(false, &Outcome::default(), Some(&message)));
+                    }
+                    return ExitCode::from(u8::try_from(code).unwrap_or(1));
+                }
+            }
+        }
         let mut say = |line: String| println!("{line}");
         let result = runtime.block_on(async {
             let bus = atlas_usb::NusbBus::new();
@@ -466,21 +625,19 @@ options:
         doctor::report(&samples, &doctor::kernel_log(10))
     }
 
-    /// `atlas doctor usb [--watch <seconds>]`.
+    /// `atlas doctor [usb] [--watch <seconds>]`: the USB report (the word `usb` is optional).
     fn doctor_main(args: &[String]) -> ExitCode {
         let mut watch = DOCTOR_WATCH;
+        let args = match args.first().map(String::as_str) {
+            Some("usb") => &args[1..],
+            _ => args,
+        };
         let mut it = args.iter();
-        if it.next().map(String::as_str) != Some("usb") {
-            eprintln!(
-                "atlas: the doctor knows one thing: atlas doctor usb [--watch <seconds>]\n{USAGE}"
-            );
-            return ExitCode::from(2);
-        }
         while let Some(arg) = it.next() {
             match (arg.as_str(), it.next().map(|v| v.parse::<u64>())) {
                 ("--watch", Some(Ok(seconds))) => watch = Duration::from_secs(seconds),
                 _ => {
-                    eprintln!("atlas: atlas doctor usb takes only --watch <seconds>\n{USAGE}");
+                    eprintln!("atlas: atlas doctor takes only [usb] [--watch <seconds>]\n{USAGE}");
                     return ExitCode::from(2);
                 }
             }

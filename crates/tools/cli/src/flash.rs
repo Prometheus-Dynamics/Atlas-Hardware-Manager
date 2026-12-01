@@ -91,7 +91,8 @@ enum Found {
     Gadget(GadgetDisk),
 }
 
-fn is_by_id(board: &str) -> bool {
+/// Whether `--board` names a storage gadget by its `/dev/disk/by-id/` link or name, not by its serial.
+pub fn is_by_id(board: &str) -> bool {
     board.contains('/') || board.starts_with("usb-")
 }
 
