@@ -52,7 +52,10 @@ product_whole() {  # <product.toml> -> the merged product's text
 }
 
 slot_product() {  # <product.toml> -> the product name its [images.settings] gives (the slot's product)
-  product_whole "$1" | awk '/^\[images\.settings\]/ { on = 1; next } /^\[/ { on = 0 } on && /^product = "/ { split($0, a, "\""); print a[2]; exit }'
+  # awk reads to the end (no `exit`): an early exit closed the pipe while product_whole's cat still wrote (a pipe is cut
+  # to one page once a user holds many, so a 14 KB product takes several writes), cat died of SIGPIPE ("write error:
+  # Broken pipe"), and under pipefail the slot settings were lost (gate 3575377c, 2026-12-01, under load).
+  product_whole "$1" | awk '/^\[images\.settings\]/ { on = 1; next } /^\[/ { on = 0 } on && !found && /^product = "/ { split($0, a, "\""); found = a[2] } END { if (found != "") print found }'
 }
 
 # The --setting arguments a slot-boot product's image takes from the rule, one token per line (read with mapfile):
