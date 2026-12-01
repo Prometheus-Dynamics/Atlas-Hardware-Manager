@@ -85,6 +85,12 @@ from = { file = "files/orion-comm-state.conf" }
 to = "/etc/systemd/system/orion-comm.service.d/10-board-state.conf"
 mode = "0644"
 
+# The same two directories as tmpfiles lines (files/00-orion-state.conf says why).
+[[install]]
+from = { file = "files/00-orion-state.conf" }
+to = "/usr/lib/tmpfiles.d/00-orion-state.conf"
+mode = "0644"
+
 # The comm core's TCP way in on the board's USB address: the environment file the address program writes (ORION_PEER_LISTEN),
 # read with EnvironmentFile=- and ordered After=/Wants= lemnos0-address.service (not Requires: a failed address program must not stop the comm core).
 [[install]]
