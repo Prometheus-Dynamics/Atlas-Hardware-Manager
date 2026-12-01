@@ -55,7 +55,10 @@ In order, as the coordinator approved them on 2026-11-30. Each lands on next by 
   status and phase). Every flash-spec wait after a click or a change to the simulated world uses it. Three waits stay
   on the clock on purpose: "the seconds since the restart grow" (a time is what it checks), Retry now's poll for a wait
   with more than 3 s left, and First boot's failure panel (on the page only in the short gap between tries, which no
-  state of the app holds; a full gate went red with it keyed off `ready`). Settings needed none: its failure was the old
+  state of the app holds: it is read whole in one look while it is there; CI on 79e76cbf went red with each check
+  waiting for its own gap). A run that ends is waited for by its status too (`booted` comes after the boot step's
+  done); a refused step waits for the person, so its run does not end and its wait is the step alone. Diagnostic:
+  the flash spec five times over at 2 CPUs, 85 of 85. Settings needed none: its failure was the old
   30 s test timeout, which the 120 s hang guard replaced. Diagnostic (2 CPUs, uncached neighbour): the full suite
   passed every flash test (89 of 90; the one failure is the next row), and with `ready` ignoring `flash` (the plant) a
   flash test failed.

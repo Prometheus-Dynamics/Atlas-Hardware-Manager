@@ -49,6 +49,8 @@ type FlashRun = {
   log: { text: string }[];
 };
 const flashRun = async (bridge: Bridge) => ((await bridge.call("snapshot")) as { topics: { flash: { run: FlashRun } } }).topics.flash.run;
+/** A run's statuses once it has ended, however it ended. */
+const ENDED = ["booted", "failed", "refused", "cancelled", "interrupted", "unknown"];
 const flowStep = async (bridge: Bridge, key: string) => (await flashRun(bridge)).flow?.steps.find((s) => s.key === key);
 
 test("a Rockchip board: the image is chosen, the loader runs, and the flash is refused at step 4 in words", async ({ app, bridge }) => {
@@ -112,7 +114,7 @@ test("a gadget board: booted, written, read back whole, restarted, and its first
   await openGadget(app, bridge);
   await expect(app.locator("[data-flasher]")).toContainText("the storage gadget");
   await flashButton(app).click();
-  await bridge.ready({ flash: { step: "boot" } });
+  await bridge.ready({ flash: { step: "boot", status: ENDED } });
   await expect(step(app, "boot")).toHaveAttribute("data-state", "done");
   for (const key of ["image", "board", "loader", "flasher", "write", "boot"]) await expect(step(app, key)).toHaveAttribute("data-state", "done");
   await expect(step(app, "write").locator(".sd")).toContainText("read back and checked");
@@ -148,7 +150,7 @@ test("a read-back that does not match is shown on the write step, and Retry writ
   expect(writes(await flashRun(bridge))).toBe(1);
 
   await failure.getByRole("button", { name: "Retry", exact: true }).click();
-  await bridge.ready({ flash: { step: "boot" } });
+  await bridge.ready({ flash: { step: "boot", status: ENDED } });
   await expect(step(app, "boot")).toHaveAttribute("data-state", "done");
   await expect(step(app, "write")).toHaveAttribute("data-state", "done");
   // The retry wrote the whole image again, and its read-back matched.
@@ -161,28 +163,52 @@ test("a read-back that does not match is shown on the write step, and Retry writ
 test("a board that never comes back after its restart: First boot keeps trying and says how long", async ({ app, bridge }) => {
   await openGadget(app, bridge, { stays_down: true });
   await flashButton(app).click();
-  const failure = app.locator('[data-panel="failure"]');
   await bridge.ready({ flash: { step: "boot", states: ["retrying"] } });
   // The failure panel is on the page between tries only: each try waits the whole boot wait for the slot, and the
-  // gap after it is short, so no state of the app holds the panel there. Its waits are the clock, on purpose.
-  await expect(failure).toHaveAttribute("data-failed-step", "boot", { timeout: 20_000 });
-  await expect(failure).toHaveAttribute("data-status", "retrying");
-  await expect(failure.locator(".ph h2")).toHaveText("First boot failed");
-  await expect(step(app, "write")).toHaveAttribute("data-state", "done");
-  await expect(step(app, "boot")).toHaveAttribute("data-state", "fail");
-  await expect(failure.locator("[data-last-error]")).toHaveText(/^the board has not come back running alpha: \d+ s since its restart$/);
-  await expect(failure.locator('[data-note="failure"]')).toContainText("The image is written and was read back whole");
-  await expect(failure.locator("dl")).toContainText("never gives up on its own");
+  // gap after it is short, so no state of the app holds the panel there. It is read whole in one look while it is
+  // there (one gap is enough for every check), and that look waits on the clock, on purpose.
+  const panel = () =>
+    app.evaluate(() => {
+      const failure = document.querySelector('[data-panel="failure"]');
+      if (!failure) return null;
+      const text = (selector: string) => failure.querySelector(selector)?.textContent?.trim() ?? null;
+      const state = (key: string) => document.querySelector(`[data-step="${key}"]`)?.getAttribute("data-state") ?? null;
+      return {
+        step: failure.getAttribute("data-failed-step"),
+        status: failure.getAttribute("data-status"),
+        title: text(".ph h2"),
+        error: text("[data-last-error]"),
+        note: text('[data-note="failure"]'),
+        dl: text("dl"),
+        write: state("write"),
+        boot: state("boot"),
+      };
+    });
+  type Panel = Awaited<ReturnType<typeof panel>>;
+  const look = async (until: (seen: NonNullable<Panel>) => boolean, timeout: number) => {
+    let seen: Panel = null;
+    await expect.poll(async () => ((seen = await panel()) !== null && until(seen)), { timeout, intervals: [50] }).toBe(true);
+    return seen as unknown as NonNullable<Panel>;
+  };
+  const seen = await look(() => true, 20_000);
+  expect(seen.step).toBe("boot");
+  expect(seen.status).toBe("retrying");
+  expect(seen.title).toBe("First boot failed");
+  expect(seen.write).toBe("done");
+  expect(seen.boot).toBe("fail");
+  expect(seen.error).toMatch(/^the board has not come back running alpha: \d+ s since its restart$/);
+  expect(seen.note).toContain("The image is written and was read back whole");
+  expect(seen.dl).toContain("never gives up on its own");
   // It keeps trying, and the time it says grows: seconds since the restart, so this one waits on the clock.
   const said = async () => Number(/(\d+) s since/.exec((await flowStep(bridge, "boot"))?.error ?? "")?.[1] ?? -1);
   const first = await said();
   await expect.poll(said, { timeout: 15_000 }).toBeGreaterThan(first);
   await bridge.ready({ flash: { step: "boot", attempt: 2 } });
-  await expect(failure.locator("dl")).toContainText(/[2-9] so far|\d{2,} so far/, { timeout: 15_000 });
+  await look((seen) => /[2-9] so far|\d{2,} so far/.test(seen.dl ?? ""), 15_000);
 
   // The board comes back: the next look sees it.
   await bridge.call("sim.gadget", { stays_down: false });
-  await bridge.ready({ flash: { step: "boot", states: ["done"] } });
+  await bridge.ready({ flash: { step: "boot", states: ["done"], status: ENDED } });
   await expect(step(app, "boot")).toHaveAttribute("data-state", "done");
   await expect(app.locator('[data-flash-chip="booted"]')).toHaveText("runs alpha");
 });
@@ -216,8 +242,11 @@ test.describe("a silent board at the app's own waits", () => {
     // The manual off, without moving the panel.
     // The panel is on the page between tries, not during one: its box is read while it is there.
     // The wait in progress is the longest a run still retrying would go without a try.
-    const waiting = (await flowStep(bridge, "loader"))?.retry_in_ms ?? 0;
-    expect(waiting, "a wait between tries is in progress or just ended").toBeGreaterThan(0);
+    // Read while a wait is in progress: between two waits the loader is trying (running, no wait).
+    let waiting = 0;
+    await expect
+      .poll(async () => (waiting = (await flowStep(bridge, "loader"))?.retry_in_ms ?? 0), { message: "a wait between tries is in progress" })
+      .toBeGreaterThan(0);
     let before: Awaited<ReturnType<typeof failure.boundingBox>> = null;
     await expect.poll(async () => (before = await failure.boundingBox())).not.toBeNull();
     await failure.getByRole("button", { name: "Stop retrying" }).click();
