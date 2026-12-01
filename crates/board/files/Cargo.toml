@@ -19,7 +19,7 @@ tokio = { version = "1", features = ["sync", "time"] }
 atlas-sim-node = { path = "../../testing/sim-node" }
 # The per-call test runs an action on the test board while a push is held.
 orion = { workspace = true, features = ["actions", "files"] }
-orion-test-board = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "68964adafecae8371263cfe371c4ad2e7d67810b" }
+orion-test-board = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "b1f3f9e2cf528c0e13213e1b32c9f2ca4b702099" }
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 
