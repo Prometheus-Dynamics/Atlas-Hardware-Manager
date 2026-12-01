@@ -77,6 +77,7 @@ fn attributes_for(disk: &Disk) -> BTreeMap<String, String> {
     let mut attributes = BTreeMap::from([
         ("size-bytes".to_string(), disk.size_bytes.to_string()),
         ("device".to_string(), disk.path.display().to_string()),
+        ("bus".to_string(), disk.bus_label()),
     ]);
     if let Some(port) = &disk.usb_port {
         attributes.insert("usb-port".into(), port.clone());

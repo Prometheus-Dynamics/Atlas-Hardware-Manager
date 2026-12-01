@@ -49,6 +49,7 @@ fn card(name: &str, serial: Option<&str>) -> Disk {
         removable: true,
         usb: true,
         usb_port: Some("1-4.2".into()),
+        bus: None,
         system: false,
         mount_points: Vec::new(),
     }
@@ -196,4 +197,26 @@ fn a_registry_routes_a_local_disk_link_to_the_disk_driver() {
     // The registry's driver finds the card from a local-disk link.
     let candidates = block_on(routed[0].discover(&link())).unwrap();
     assert_eq!(candidates.len(), 1);
+}
+
+#[test]
+fn the_bus_attribute_is_the_disks_own_bus_not_the_link() {
+    let mut reader = card("sdz", Some("A1"));
+    reader.bus = Some("card reader".into());
+    let mut stick = card("sdy", Some("B2"));
+    stick.bus = Some("USB 3".into());
+    let mut unknown = card("sdx", Some("C3"));
+    unknown.bus = None;
+    let driver = driver(vec![reader, stick, unknown]);
+
+    let candidates = block_on(driver.discover(&link())).unwrap();
+    let bus = |index: usize| {
+        let identity = block_on(driver.identify(&candidates[index])).unwrap();
+        identity.attributes.get("bus").cloned()
+    };
+
+    assert_eq!(bus(0).as_deref(), Some("card reader"));
+    assert_eq!(bus(1).as_deref(), Some("USB 3"));
+    // No word from the host: the USB flag decides, never the link's label.
+    assert_eq!(bus(2).as_deref(), Some("USB"));
 }

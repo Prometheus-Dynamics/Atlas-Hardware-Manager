@@ -154,6 +154,7 @@ fn list_macos() -> Result<Vec<Disk>, DiskError> {
             removable: flag(&props, "RemovableMedia"),
             usb: text(&props, "BusProtocol").as_deref() == Some("USB"),
             usb_port: None,
+            bus: None,
             system,
             mount_points,
             name,

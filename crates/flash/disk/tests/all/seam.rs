@@ -221,6 +221,7 @@ fn card(size: u64) -> Disk {
         removable: true,
         usb: true,
         usb_port: Some("1-4".into()),
+        bus: None,
         system: false,
         mount_points: Vec::new(),
     }

@@ -346,6 +346,7 @@ fn list_physical() -> Result<Vec<Disk>, DiskError> {
             removable: desc.RemovableMedia,
             usb: desc.BusType == BusTypeUsb,
             usb_port: None,
+            bus: None,
             system,
             mount_points,
         });

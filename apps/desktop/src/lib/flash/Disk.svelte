@@ -6,7 +6,7 @@
   import Icon from "../ui/Icon.svelte";
   import Skel from "../ui/Skel.svelte";
   import { call } from "../api/client";
-  import { app, breadcrumb, inventory, scan, topic } from "../stores/app.svelte";
+  import { app, breadcrumb, inventory, topic } from "../stores/app.svelte";
   import { go } from "../stores/route.svelte";
   import { size } from "../ui/format";
   import { kindOf, nameOf } from "../devices/state";
@@ -20,13 +20,9 @@
   const disks = $derived(inventory().devices.filter((d) => d.presence === "online" && d.identity.state === "removable-disk"));
   const chosen = $derived(disks.find((d) => d.id === id) ?? (id === "" && disks.length === 1 ? disks[0] : undefined));
   const dev = (d: (typeof disks)[number]) => kindOf(d) || d.identity.address;
-  /** The disk's own bus: its USB port when it has one (a stick is not a card reader), else the
-   *  link that found it. */
-  const bus = (d: (typeof disks)[number]) => {
-    const port = d.identity.attributes["usb-port"];
-    const on = port ? `USB ${port}` : (scan()?.links.find((l) => l.id === d.identity.link)?.label ?? "disk");
-    return `${on} · removable`;
-  };
+  /** The disk's own bus, as the OS says it (the driver's `bus` attribute): "card reader", "USB 3".
+   *  Never the link's label. */
+  const bus = (d: (typeof disks)[number]) => `${d.identity.attributes["bus"] ?? "unknown bus"} · removable`;
   const writing = $derived(write?.status === "writing");
   /** The folder a chosen file is in, said beside its name. */
   const folder = (path: string) => path.replace(/[\\/][^\\/]*$/, "") || "/";

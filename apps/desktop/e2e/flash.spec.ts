@@ -433,6 +433,8 @@ async function openDisk(page: Page) {
 test("a card: the erase is confirmed in place, then written and read back", async ({ app, bridge }) => {
   await openDisk(app);
   await expect(app.locator("header.top .chip.info")).toHaveText("sdb selected");
+  // The Bus column is the disk's own bus as the OS says it: a built-in reader, not the link's label.
+  await expect(app.locator(`[data-disk="${DEMO.disk.id}"] > div`).nth(3)).toHaveText("card reader · removable");
   const foot = app.locator("[data-foot]");
   await expect(foot).toContainText("Choose a first-flash image to write.");
   await chooseImage(app, bridge);
@@ -465,6 +467,8 @@ test("with two disks the person chooses which, and the question names the chosen
   await expect(app.locator("[data-disk]")).toHaveCount(2);
   const stick = app.locator("[data-disk]", { hasText: "USB stick 16 GB" });
   await expect(stick).not.toHaveClass(/sel/);
+  // A USB stick says the USB version its port runs at, not the link's label.
+  await expect(stick.locator("> div").nth(3)).toHaveText("USB 3 · removable");
   await stick.click();
   await expect(stick).toHaveClass(/sel/);
   await expect(app.locator("header.top .chip.info")).toHaveText("sdc selected");

@@ -431,6 +431,7 @@ fn card() -> Disk {
         removable: true,
         usb: true,
         usb_port: Some("1-5".into()),
+        bus: Some("card reader".into()),
         system: false,
         mount_points: Vec::new(),
     }
@@ -1271,6 +1272,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                         model: Some("USB stick".into()),
                         serial: Some("SIM-STICK-1".into()),
                         usb_port: Some("2-1".into()),
+                        bus: Some("USB 3".into()),
                         ..card()
                     });
                 }

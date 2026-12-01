@@ -171,6 +171,7 @@ impl GadgetPlatform {
             removable: now.removable,
             usb: true,
             usb_port: Some(now.port.clone()),
+            bus: None,
             system: false,
             mount_points: sysfs::mounts(&self.host, &now),
         })

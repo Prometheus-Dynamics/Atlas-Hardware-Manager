@@ -166,6 +166,7 @@ impl GadgetHost for SimGadgets {
                 removable: true,
                 usb: true,
                 usb_port: Some(PORT.into()),
+                bus: None,
                 system: false,
                 mount_points: Vec::new(),
             });

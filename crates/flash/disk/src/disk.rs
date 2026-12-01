@@ -34,12 +34,29 @@ pub struct Disk {
     /// the same device after it comes back under another name.
     #[serde(default)]
     pub usb_port: Option<String>,
+    /// The bus the kernel says the disk is on, as people name it: `card reader` for a
+    /// built-in reader, `USB 3` for a USB disk by its link speed. `None` where the host does
+    /// not say (see [`Disk::bus_label`]).
+    #[serde(default)]
+    pub bus: Option<String>,
     /// Holds the running system, a boot partition, or swap.
     pub system: bool,
     pub mount_points: Vec<String>,
 }
 
 impl Disk {
+    /// The bus for people: the kernel's own word when it gave one, else `USB` for a USB disk,
+    /// else `unknown bus`.
+    pub fn bus_label(&self) -> String {
+        self.bus.clone().unwrap_or_else(|| {
+            if self.usb {
+                "USB".to_string()
+            } else {
+                "unknown bus".to_string()
+            }
+        })
+    }
+
     /// `vendor model`, or the name when neither is known.
     pub fn description(&self) -> String {
         let text = [self.vendor.as_deref(), self.model.as_deref()]
@@ -232,6 +249,7 @@ mod tests {
             removable: true,
             usb: true,
             usb_port: Some("1-4.2".into()),
+            bus: None,
             system: false,
             mount_points: vec!["/run/media/user/CARD".into()],
         }

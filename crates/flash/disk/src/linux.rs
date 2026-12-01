@@ -123,6 +123,44 @@ fn usb_port(resolved: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The bus a disk is on, as the kernel's own tree says: a built-in card reader (its host is an
+/// `mmc_host`), or the USB speed of the port it hangs off. `None` when the tree says neither.
+fn bus_of(resolved: &Path, usb_port: Option<&str>, usb: bool) -> Option<String> {
+    if resolved
+        .components()
+        .any(|part| part.as_os_str() == "mmc_host")
+    {
+        return Some("card reader".to_string());
+    }
+    if !usb {
+        return None;
+    }
+    let speed = usb_port.and_then(|port| usb_speed(resolved, port));
+    Some(
+        match speed.as_deref() {
+            Some("1.5" | "12") => "USB 1",
+            Some("480") => "USB 2",
+            Some("5000" | "10000" | "20000") => "USB 3",
+            Some("40000") => "USB 4",
+            _ => "USB",
+        }
+        .to_string(),
+    )
+}
+
+/// The link speed in Mb/s that the USB device at `port` in `resolved` reports: the `speed`
+/// file in its own sysfs directory, which is the path up to and including the port's component.
+fn usb_speed(resolved: &Path, port: &str) -> Option<String> {
+    let mut device = PathBuf::new();
+    for part in resolved.components() {
+        device.push(part);
+        if part.as_os_str() == port {
+            return read_trimmed(&device.join("speed"));
+        }
+    }
+    None
+}
+
 /// Every whole disk on this computer, read from sysfs and mountinfo. Marks
 /// the disks that hold the running system. Reads only; nothing is opened for
 /// writing.
@@ -150,6 +188,7 @@ pub fn list_disks() -> Result<Vec<Disk>, DiskError> {
                 .is_some_and(|text| text.starts_with("usb"))
         });
         let usb_port = usb.then(|| usb_port(&resolved)).flatten();
+        let bus = bus_of(&resolved, usb_port.as_deref(), usb);
 
         let parts = partitions(&sys, &name);
         let mut nodes = vec![format!("/dev/{name}")];
@@ -181,6 +220,7 @@ pub fn list_disks() -> Result<Vec<Disk>, DiskError> {
             removable: read_trimmed(&sys.join("removable")).as_deref() == Some("1"),
             usb,
             usb_port,
+            bus,
             system,
             mount_points,
             name,
@@ -285,6 +325,62 @@ mod tests {
             usb_port(Path::new("/sys/devices/virtual/block/zram0")),
             None
         );
+    }
+
+    /// A scratch tree under the temp dir, never the real /sys. Removed by the caller.
+    fn fixture(name: &str) -> PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("atlas-disk-bus-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn a_built_in_card_reader_is_the_card_reader_bus() {
+        let root = fixture("reader");
+        let block = root.join("devices/platform/soc/mmc_host/mmc0/mmc0:e624/block/mmcblk0");
+        fs::create_dir_all(&block).unwrap();
+
+        assert_eq!(bus_of(&block, None, false).as_deref(), Some("card reader"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_usb_disk_is_the_usb_version_its_port_runs_at() {
+        let root = fixture("usb");
+        let port = root.join("devices/pci/usb1/1-4/1-4.2");
+        let block = port.join("1-4.2:1.0/host6/target6:0:0/6:0:0:0/block/sdc");
+        fs::create_dir_all(&block).unwrap();
+
+        fs::write(port.join("speed"), "5000\n").unwrap();
+        assert_eq!(
+            bus_of(&block, Some("1-4.2"), true).as_deref(),
+            Some("USB 3")
+        );
+        fs::write(port.join("speed"), "480\n").unwrap();
+        assert_eq!(
+            bus_of(&block, Some("1-4.2"), true).as_deref(),
+            Some("USB 2")
+        );
+        fs::write(port.join("speed"), "12\n").unwrap();
+        assert_eq!(
+            bus_of(&block, Some("1-4.2"), true).as_deref(),
+            Some("USB 1")
+        );
+        fs::remove_file(port.join("speed")).unwrap();
+        assert_eq!(bus_of(&block, Some("1-4.2"), true).as_deref(), Some("USB"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_disk_the_tree_does_not_place_has_no_bus_word() {
+        let root = fixture("none");
+        let block = root.join("devices/virtual/block/sdq");
+        fs::create_dir_all(&block).unwrap();
+
+        assert_eq!(bus_of(&block, None, false), None);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
