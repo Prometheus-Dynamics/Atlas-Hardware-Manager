@@ -438,7 +438,7 @@
               <div class="slot tall {install.final ? '' : 'write'}" data-install={install.stage}>
                 <div style="min-width:0">
                   <div class="l1">
-                    <b class="ell">{install.file}</b>
+                    <b class="ell">{install.title}</b>
                     <span class="chip {install.stage === 'failed' ? 'err' : install.final ? 'neu' : 'acc'}">
                       {#if !install.final}<span class="dot acc"></span>{:else if install.stage === "failed"}<span class="dot err"></span>{/if}{STAGE[install.stage]}
                     </span>

@@ -97,6 +97,8 @@ export type Install = {
   /** Set while the install waits out a busy board: the line to show in place of the stage's own. */
   busy?: string;
   final: boolean;
+  /** The row's title: the image's own version, or "New slot" until the check has read it. */
+  title: string;
   file: string;
   sent: number | null;
   total: number | null;

@@ -1208,6 +1208,18 @@ impl SlotInstalls {
         self.kind.with_run(&nonce, |run| run.stage.clone())
     }
 
+    /// The image's own version, read from its bundle's manifest by the check (step 2). `None`
+    /// before the check has read it, and for a job that is not an install.
+    #[must_use]
+    pub fn version(&self, job: JobId) -> Option<String> {
+        let nonce = self.nonce_of(job)?;
+        self.kind.with_run(&nonce, |run| {
+            run.identity
+                .as_ref()
+                .map(|identity| identity.version.clone())
+        })
+    }
+
     /// The typed refusal the install ended with: its kind, Orion's code when it has one, and the
     /// words (see [`Failure`]). `None` while the install runs, when it ended some other way, and
     /// for a refusal whose words were not a refusal of the call (a board's own answer carries

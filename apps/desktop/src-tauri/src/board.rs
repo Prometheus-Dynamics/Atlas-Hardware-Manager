@@ -436,6 +436,12 @@ fn slots_json(list: &SlotList) -> Value {
     })
 }
 
+/// The title of an install's row: the image's own version, never its file name (the file is
+/// the image's name, not the slot's). Until the image's version is read, the row says what it is.
+fn install_title(version: Option<&str>) -> String {
+    version.map_or_else(|| "New slot".to_string(), str::to_string)
+}
+
 fn stage_json(stage: &Stage, file: &str) -> Value {
     let (word, percent, detail, done): (&str, Option<f64>, String, bool) = match stage {
         Stage::Preparing => (
@@ -674,6 +680,8 @@ async fn read(core: Core, first: Target) {
                 && let Some(stage) = installs.stage(following.job)
             {
                 view["install"] = stage_json(&stage, &following.file);
+                view["install"]["title"] =
+                    json!(install_title(installs.version(following.job).as_deref()));
                 // An install that is waiting out a busy board says so in its own line, in the chip's
                 // words: one story on the page, not "starting" beside a chip that says busy.
                 if let Some(busy) = view.get("busy").cloned()
@@ -1072,6 +1080,12 @@ pub(crate) fn wake_readers(core: &Core) {
 mod tests {
     use crate::paths::Dirs;
     use crate::{Core, Mode, Options};
+
+    #[test]
+    fn an_install_row_is_titled_by_the_images_version() {
+        assert_eq!(super::install_title(Some("2026.11.14")), "2026.11.14");
+        assert_eq!(super::install_title(None), "New slot");
+    }
 
     /// The board page's slot installs run with the jobs' timing, whose step bound lets a push run
     /// to the board's commit ceiling. The engine's default (600 s) ended an install the board was

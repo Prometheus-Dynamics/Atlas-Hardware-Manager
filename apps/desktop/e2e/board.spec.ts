@@ -279,7 +279,7 @@ test("an install is a job with progress, and ends as a new slot", async ({ app, 
   const place = await install.boundingBox();
   await clickCall(bridge, "board.slots.install", install);
   const row = app.locator("[data-install]");
-  await expect(row.locator(".l1 b")).toHaveText("demo-os-2026.11.14.img");
+  await expect(row.locator(".l1 b")).toHaveText("2026.11.14");
   await expect(row).toHaveClass(/write/);
   await expect(row.locator(".bar")).toBeVisible();
   // While it runs there is one install at a time: the button stays where it is and cannot be pressed.
