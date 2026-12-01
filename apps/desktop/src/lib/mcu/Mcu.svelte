@@ -123,6 +123,9 @@
     type EspUiPeripheralsHealthResult,
     type EspUiPeripheralsHealthSource,
     type EspUiPeripheralsHealthVerdict,
+    type EspUiFullNodeHealthResult,
+    type EspUiFullNodeHealthSource,
+    type EspUiFullNodeHealthVerdict,
     type EspUiStageProfilerResult,
     type EspUiStageProfilerSource,
     type EspUiSoakResult,
@@ -277,6 +280,8 @@
   let uiReliabilityResult = $state<EspUiReliabilityResult | null>(null);
   let uiPeripheralsHealthOpen = $state(false);
   let uiPeripheralsHealthResult = $state<EspUiPeripheralsHealthResult | null>(null);
+  let uiFullNodeHealthOpen = $state(false);
+  let uiFullNodeHealthResult = $state<EspUiFullNodeHealthResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -2443,6 +2448,47 @@
     }
   }
 
+  function fullNodeHealthVerdictChip(verdict: EspUiFullNodeHealthVerdict): string {
+    if (verdict === "nominal") return "ok";
+    if (verdict === "degraded") return "warn";
+    return "err";
+  }
+
+  function fullNodeHealthVerdictLabel(verdict: EspUiFullNodeHealthVerdict): string {
+    if (verdict === "nominal") return "Nominal";
+    if (verdict === "degraded") return "Degraded";
+    return "Faulted";
+  }
+
+  function fullNodeHealthSourceChip(source: EspUiFullNodeHealthSource): string {
+    return source === "measured" ? "info" : "neu";
+  }
+
+  async function runUiFullNodeHealth() {
+    const args: Record<string, unknown> = {
+      timeout_ms: 2000,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_full_node_health",
+      args,
+      "Inspected live MCU 7-domain full-node health crown receipt",
+    )) as EspUiFullNodeHealthResult | undefined;
+    if (res) {
+      uiFullNodeHealthResult = res;
+      uiFullNodeHealthOpen = true;
+      const r = res.report;
+      const scorePct = (r.floor_full_score_permille / 10).toFixed(1);
+      const domFloorPct = (r.floor_domain_score_permille / 10).toFixed(1);
+      feedback = {
+        tone: res.ok ? (r.worst_overall === "nominal" ? "ok" : "warn") : "err",
+        text: `Full Node ${fullNodeHealthVerdictLabel(r.worst_overall)}: ${scorePct}% (dom ${domFloorPct}%) · ${r.floor_active_domains}/7 active · N ${r.total_nominal_domains}/D ${r.total_degraded_domains}/F ${r.total_faulted_domains} · faults ${r.total_faults} · worst ${r.worst_domain}`,
+      };
+    }
+  }
+
   async function exportUiGaiaGates() {
     const args: Record<string, unknown> = {
       frames: 6,
@@ -4460,8 +4506,32 @@
             <button
               class="btn sm"
               disabled={busy}
+              onclick={runUiFullNodeHealth}
+              title="Inspect live MCU 7-domain full-node health crown receipt (vision, media, runtime, platform, ops, reliability, peripherals; Nominal/Degraded/Faulted verdict, full score %, domain floor %, faults, measured vs derived provenance)"
+              data-esp-ui-full-node-health-btn
+            >
+              Full Node
+            </button>
+            {#if uiFullNodeHealthResult}
+              {@const fnRep = uiFullNodeHealthResult.report}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiFullNodeHealthOpen = !uiFullNodeHealthOpen;
+                }}
+                aria-expanded={uiFullNodeHealthOpen}
+                data-esp-ui-full-node-health-chip
+              >
+                <span class="chip {fullNodeHealthVerdictChip(fnRep.worst_overall)} mono">
+                  Full {fullNodeHealthVerdictLabel(fnRep.worst_overall)} · {(fnRep.floor_full_score_permille / 10).toFixed(1)}% · {fnRep.floor_active_domains}/7 · N {fnRep.total_nominal_domains}/D {fnRep.total_degraded_domains}/F {fnRep.total_faulted_domains}
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
+              disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, vision-compliance.json, vision-budget.json, camera-integrity.json, relay-link.json, display-health.json, media-receipt.json, node-executive.json, fleet-executive.json, ops-health.json, reliability.json, and peripherals-health.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, vision-compliance.json, vision-budget.json, camera-integrity.json, relay-link.json, display-health.json, media-receipt.json, node-executive.json, fleet-executive.json, ops-health.json, reliability.json, peripherals-health.json, and full-node-health.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -4540,6 +4610,104 @@
               </span>
             {/if}
           </div>
+
+          {#if uiFullNodeHealthOpen && uiFullNodeHealthResult}
+            {@const fnRep = uiFullNodeHealthResult.report}
+            {@const fnMeasured = fnRep.boards.filter((b) => b.source === "measured").length}
+            {@const fnDerived = fnRep.boards.length - fnMeasured}
+            <div style="display:flex;flex-direction:column;gap:8px" data-esp-ui-full-node-health-panel>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Full Node ({fnRep.ok ? "PASS" : "FAIL"} · {fnRep.passing_boards}/{fnRep.board_count} PASS · {fnMeasured} measured / {fnDerived} derived)
+                </span>
+                <span
+                  class="chip {fullNodeHealthVerdictChip(fnRep.worst_overall)} mono"
+                  data-esp-ui-full-node-health-verdict-pill
+                >
+                  {fullNodeHealthVerdictLabel(fnRep.worst_overall)} · {(fnRep.floor_full_score_permille / 10).toFixed(1)}%
+                </span>
+                <span class="chip info mono" data-esp-ui-full-node-health-counts-pill>
+                  {fnRep.floor_active_domains}/7 active · N {fnRep.total_nominal_domains} / D {fnRep.total_degraded_domains} / F {fnRep.total_faulted_domains}
+                </span>
+                <span
+                  class="chip {fnRep.total_faults > 0 || fnRep.floor_domain_score_permille < 800 ? 'err' : 'ok'} mono"
+                  data-esp-ui-full-node-health-faults-pill
+                >
+                  Dom floor {(fnRep.floor_domain_score_permille / 10).toFixed(1)}% · Faults {fnRep.total_faults} · Worst {fnRep.worst_domain}
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  disabled={busy}
+                  onclick={runUiFullNodeHealth}
+                  data-esp-ui-full-node-health-refresh-btn
+                >
+                  Refresh
+                </button>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiFullNodeHealthOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+
+              {#each fnRep.boards as b (b.url)}
+                {@const bLabel = unifiedUiTabs.find((t) => t.url === b.url)?.label ?? b.target}
+                <div
+                  style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--glass-strong);border:1px solid var(--glass-border)"
+                  data-esp-ui-full-node-health-board={b.target}
+                >
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                    <span class="mono" style="font-weight:600">{bLabel}</span>
+                    <span
+                      class="chip {fullNodeHealthSourceChip(b.source)} mono"
+                      title={`Provenance: ${b.source}`}
+                      data-esp-ui-full-node-health-board-source={b.target}
+                    >
+                      {b.source}
+                    </span>
+                    <span
+                      class="chip {fullNodeHealthVerdictChip(b.overall)} mono"
+                      data-esp-ui-full-node-health-board-verdict={b.target}
+                    >
+                      {fullNodeHealthVerdictLabel(b.overall)} · {(b.full_score_permille / 10).toFixed(1)}%
+                    </span>
+                    <span class="chip {b.ok ? 'ok' : 'err'} mono">
+                      {b.ok ? "PASS" : "FAIL"}
+                    </span>
+                    <span class="chip info mono" data-esp-ui-full-node-health-board-counts={b.target}>
+                      {b.active_domain_count}/7 · N {b.nominal_count} / D {b.degraded_count} / F {b.faulted_count}
+                    </span>
+                    <span
+                      class="chip {b.total_faults > 0 || b.floor_domain_score_permille < 800 ? 'err' : 'ok'} mono"
+                      data-esp-ui-full-node-health-board-faults={b.target}
+                    >
+                      Dom floor {(b.floor_domain_score_permille / 10).toFixed(1)}% · Faults {b.total_faults} · Worst {b.worst_domain}
+                    </span>
+                  </div>
+                  {#if b.domains.length > 0}
+                    <div
+                      style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px"
+                      data-esp-ui-full-node-health-board-domains={b.target}
+                    >
+                      {#each b.domains as d (d.name)}
+                        <span
+                          class="chip {d.present ? fullNodeHealthVerdictChip(d.verdict) : 'neu'} mono"
+                          title={`${d.name}: ${d.present ? fullNodeHealthVerdictLabel(d.verdict) : "absent"} (${(d.score_permille / 10).toFixed(1)}%)`}
+                          data-esp-ui-full-node-health-domain={`${b.target}:${d.name}`}
+                        >
+                          {d.name} · {d.present ? `${fullNodeHealthVerdictLabel(d.verdict)} ${(d.score_permille / 10).toFixed(1)}%` : "Absent"}
+                        </span>
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {/if}
 
           {#if uiPeripheralsHealthOpen && uiPeripheralsHealthResult}
             {@const phRep = uiPeripheralsHealthResult.report}

@@ -1191,6 +1191,7 @@ export type EspUiExportGatesResult = {
   ops_health_path: string;
   reliability_path: string;
   peripherals_health_path: string;
+  full_node_health_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -3211,6 +3212,68 @@ export type EspUiPeripheralsHealthResult = {
   ok: boolean;
   verdict: EspUiPeripheralsHealthVerdict;
   report: EspUiPeripheralsHealthReport;
+  markdown: string;
+};
+
+export type EspUiFullNodeHealthSource = "measured" | "derived";
+
+export type EspUiFullNodeHealthVerdict = "nominal" | "degraded" | "faulted";
+
+export type EspUiFullNodeDomainEntry = {
+  name: string;
+  present: boolean;
+  verdict: EspUiFullNodeHealthVerdict;
+  score_permille: number;
+};
+
+export type EspUiFullNodeHealthBoardSummary = {
+  url: string;
+  target: string;
+  source: EspUiFullNodeHealthSource;
+  ok: boolean;
+  overall: EspUiFullNodeHealthVerdict;
+  worst_domain: string;
+  active_domain_mask: number;
+  active_domain_count: number;
+  nominal_count: number;
+  degraded_count: number;
+  faulted_count: number;
+  full_score_permille: number;
+  floor_domain_score_permille: number;
+  total_faults: number;
+  domains: EspUiFullNodeDomainEntry[];
+  note: string | null;
+  issues: string[];
+};
+
+export type EspUiFullNodeHealthReport = {
+  format: string;
+  version: number;
+  ok: boolean;
+  board_count: number;
+  passing_boards: number;
+  failing_boards: number;
+  worst_overall: EspUiFullNodeHealthVerdict;
+  worst_domain: string;
+  floor_full_score_permille: number;
+  floor_domain_score_permille: number;
+  floor_active_domains: number;
+  common_active_domain_mask: number;
+  total_active_domains: number;
+  total_nominal_domains: number;
+  total_degraded_domains: number;
+  total_faulted_domains: number;
+  worst_degraded_count: number;
+  worst_faulted_count: number;
+  total_faults: number;
+  worst_board_faults: number;
+  boards: EspUiFullNodeHealthBoardSummary[];
+};
+
+export type EspUiFullNodeHealthResult = {
+  ok: boolean;
+  verdict: EspUiFullNodeHealthVerdict;
+  report: EspUiFullNodeHealthReport;
   markdown: string;
 };
 
