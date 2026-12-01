@@ -23,9 +23,10 @@ Items:
               photonvision.local:5800. GREEN needs only the board's own name; photonvision.local is evidence until
               Orion serves the PV alias (ruled 2026-12-01), then it must resolve to the only PV board.
   supply      the board's input supply as its power monitor reads it (the board file's ina2xx device, through the
-              image's lemnos-ctl): the median of 5 idle readings must be at least SUPPLY_MIN_IDLE_V; then (unless
-              --no-load) one busy core for 10 s, stopped by PID, gives the sag per amp. The firmware's under-voltage
-              bit missed a Raze #1 supply that sagged to 3.83 V at 0.70 A and reset the board (2026-12-01).
+              image's lemnos-ctl), with the watts: the median of 5 idle readings, and (unless --no-load) the lowest of 6
+              with SUPPLY_LOAD_CORES busy cores (stopped by PID) while the camera streams (the app's frame counter
+              over --app), must each be at least SUPPLY_MIN_V (5.0 V, user ruling 2026-12-01). The firmware's
+              under-voltage bit missed a Raze #1 supply that sagged to 3.83 V at 0.70 A and reset the board.
   app         the application answers on --app (HTTP 200).
   nt          (--nt-python) an NT4 server on this PC: the app connects to it and publishes /photonvision/version.
               The app's ntServerAddress is pointed at this PC for the check and put back after.
@@ -47,6 +48,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 import zipfile
@@ -64,7 +66,7 @@ KNOWN = [
     (r"dwc2 .*dwc2_check_params: Invalid parameter g_np_tx_fifo_size", "kernel dt (bcm2712 family)", "harmless",
      "dwc2 clamps the FIFO size itself; watch with the gadget stall (raze-usb-gadget-stall)"),
     (r"brcm-pcie .*: link down", "kernel (CM5 IO board)", "harmless", "no PCIe device fitted"),
-    (r"slot-init: |watchdog armed: \d+ s .*slot-init feeds it|the boot disk \S+ is listed after \d+ ms|waiting up to \d+ s for the boot disk",
+    (r"slot-init: |watchdog armed: \d+ s .*slot-init feeds it|the boot disk \S+ (is listed|showed up) after \d+ ms|waiting up to \d+ s for the boot disk",
      "Lemnos slot-init", "harmless",
      "slot-init logs its boot steps and the watchdog it arms at notice/warning"),
     (r"lemnos: loading out-of-tree module taints kernel", "Lemnos module", "harmless", "the lemnos module is out of tree by design"),
@@ -361,9 +363,13 @@ def check_mdns(rep, board, board_host):
     rep.add("mdns", ok, lines)
 
 
-# The idle floor (coordinator 2026-12-01: start at 4.6 V, near the Pi firmware's ~4.63 V under-voltage line). Raze #1
-# read 4.35 V idle, 4.05 V at one core and reset at two (3.83 V, 0.70 A): about 1.27 ohm behind a ~4.72 V source.
-SUPPLY_MIN_IDLE_V = 4.6
+# The supply floor (user ruling 2026-12-01): 5.0 V at the board's input monitor, idle and under load. A Raze runs
+# from 5 V and up (USB included) and cuts out once its input falls below about 4.x V: Raze #1 on a weak USB feed read
+# 4.35 V idle and ~4.3 V under load, its 5 V buck dropped out and the CM5 browned out under 2+ cores (the old 4.6 V idle
+# floor let that pass).
+SUPPLY_MIN_V = 5.0
+# The load the floor must hold under: busy cores while the camera streams.
+SUPPLY_LOAD_CORES = 2
 
 
 def power_monitor(board):
@@ -395,7 +401,7 @@ def median(xs):
     return xs[len(xs) // 2] if xs else None
 
 
-def check_supply(rep, board, load=True):
+def check_supply(rep, board, load=True, app=None):
     dev = power_monitor(board)
     if dev is None:
         rep.add("supply", True, ["no ina2xx power monitor in lemnosd's list: nothing to read (not a fault of this board)"])
@@ -405,34 +411,65 @@ def check_supply(rep, board, load=True):
         rep.add("supply", False, [f"{dev}: no reading from lemnos-ctl read {dev} (owner Lemnos ina2xx)"])
         return
     v0, a0 = median([v for v, _ in idle]), median([a for _, a in idle])
-    ok = v0 >= SUPPLY_MIN_IDLE_V
-    lines = [f"{dev} idle: {v0:.3f} V at {a0:.3f} A (median of {len(idle)}; floor {SUPPLY_MIN_IDLE_V} V)"
-             + ("" if ok else ": the supply is too weak; a full CPU load can reset the board")]
-    if load:
-        _rc, out = run(board, f"sh -c 'while :; do :; done' & p=$!; sleep 4; "
-                              f"i=0; while [ $i -lt 4 ]; do lemnos-ctl read {dev}; echo --; i=$((i+1)); sleep 1; done; kill $p")
-        loaded = []
-        cur = {}
-        for line in out.splitlines():
-            m = re.match(r"(bus_voltage|current) = (-?[0-9.]+)", line.strip())
-            if m:
-                cur[m[1]] = float(m[2])
-            elif line.strip() == "--" and "bus_voltage" in cur:
-                loaded.append((cur["bus_voltage"], abs(cur.get("current", 0.0))))
-                cur = {}
-        if loaded:
-            v1, a1 = median([v for v, _ in loaded]), median([a for _, a in loaded])
-            sag = (v0 - v1) / (a1 - a0) if a1 - a0 > 0.02 else None
-            lines.append(f"{dev} one busy core: {v1:.3f} V at {a1:.3f} A"
-                         + (f"; sag {sag:.2f} V per A (about {v0 + sag * a0:.2f} V open-circuit)" if sag is not None else ""))
-            if v1 < SUPPLY_MIN_IDLE_V - 0.25:
-                ok = False
-                lines.append(f"under one core the supply falls below {SUPPLY_MIN_IDLE_V - 0.25:.2f} V")
-        else:
-            ok = False
-            lines.append(f"{dev}: no reading under load")
-    else:
+    ok = v0 >= SUPPLY_MIN_V
+    lines = [f"{dev} idle: {v0:.3f} V at {a0:.3f} A = {v0 * a0:.2f} W (median of {len(idle)}; floor {SUPPLY_MIN_V} V)"
+             + ("" if ok else f": BELOW the floor by {SUPPLY_MIN_V - v0:.2f} V, the board can brown out under load")]
+    if not load:
         lines.append("load part skipped (--no-load)")
+        rep.add("supply", ok, lines)
+        return
+    # The load: SUPPLY_LOAD_CORES busy loops on the board (stopped by PID) while the camera streams, which the app's
+    # own frame counter shows (read over its websocket during the same seconds).
+    fps = {}
+    watcher = None
+    if app:
+        host, port = re.match(r"https?://([^:/]+)(?::(\d+))?", app).groups()
+
+        def watch():
+            try:
+                for m in pv_ws().read(host, int(port or 80), 12.0):
+                    r = m.get("updatePipelineResult") if isinstance(m, dict) else None
+                    for cam, d in (r.items() if isinstance(r, dict) else ()):
+                        if isinstance(d, dict) and isinstance(d.get("fps"), (int, float)):
+                            fps.setdefault(cam, []).append(d["fps"])
+            except OSError as e:
+                fps["error"] = str(e)
+        watcher = threading.Thread(target=watch)
+        watcher.start()
+    loops = " ".join(["sh -c 'while :; do :; done' & p=\"$p $!\";"] * SUPPLY_LOAD_CORES)
+    _rc, out = run(board, f"p=; {loops} sleep 4; i=0; while [ $i -lt 6 ]; do lemnos-ctl read {dev}; echo --; "
+                          f"i=$((i+1)); sleep 1; done; kill $p")
+    if watcher:
+        watcher.join()
+    loaded, cur = [], {}
+    for line in out.splitlines():
+        m = re.match(r"(bus_voltage|current) = (-?[0-9.]+)", line.strip())
+        if m:
+            cur[m[1]] = float(m[2])
+        elif line.strip() == "--" and "bus_voltage" in cur:
+            loaded.append((cur["bus_voltage"], abs(cur.get("current", 0.0))))
+            cur = {}
+    # The median and the lowest: the app derives fps from frame intervals, so one burst after a stall reads in the
+    # thousands and the max says nothing.
+    streaming = {k: v for k, v in fps.items() if k != "error" and median(v) > 0}
+    if app is None:
+        camera = "camera not checked (no --app)"
+    elif streaming:
+        camera = "camera streaming " + ", ".join(f"median {median(v):.0f} fps (lowest {min(v):.0f})" for v in streaming.values())
+    else:
+        ok = False
+        camera = "camera NOT streaming during the load" + (f" ({fps['error']})" if "error" in fps else "") + \
+                 ": the floor is not proven under the ruled load"
+    if not loaded:
+        rep.add("supply", False, lines + [f"{dev}: no reading under load"])
+        return
+    v1, a1 = min(v for v, _ in loaded), median([a for _, a in loaded])
+    sag = (v0 - v1) / (a1 - a0) if a1 - a0 > 0.02 else None
+    held = v1 >= SUPPLY_MIN_V
+    ok &= held
+    lines.append(f"{dev} {SUPPLY_LOAD_CORES} busy cores, {camera}: lowest {v1:.3f} V at {a1:.3f} A = {v1 * a1:.2f} W"
+                 + (f"; sag {sag:.2f} V per A" if sag is not None else "")
+                 + ("" if held else f": BELOW the floor by {SUPPLY_MIN_V - v1:.2f} V"))
     rep.add("supply", ok, lines)
 
 
@@ -486,7 +523,7 @@ def check_nt(rep, app, nt_python, board_host):
     original = app_network_config(app)
     server = subprocess.Popen(
         [nt_python, "-I", "-u", "-c", NT_SERVER, "90"], stdout=subprocess.PIPE, text=True)
-    lines, ok, version = [], False, None
+    lines, ok, version, flips = [], False, None, set()
     try:
         set_app_network_config(app, original | {"ntServerAddress": pc})
         for line in server.stdout:
@@ -495,8 +532,22 @@ def check_nt(rep, app, nt_python, board_host):
                 ok = True
                 lines.append(f"the app connected to this PC's NT4 server ({pc}:5810) and published /photonvision/version = {line[8:]}")
                 version = line[8:]
-                break
-        if not ok:
+            elif line == "NOCAMERA":
+                ok = False
+                lines.append("PC -> app: no /photonvision/<camera>/driverMode topic (no camera in the app)")
+            elif line.startswith(("SET ", "RESTORE ")):
+                kind, cam, want, res = line.split(" ", 3)
+                good = res.startswith("ok")
+                flips.add(kind)
+                ok &= good
+                lines.append(f"PC -> app: {cam}/driverModeRequest = {want} " +
+                             (f"{'set' if kind == 'SET' else 'put back'}, the app's driverMode followed in {res[3:]}"
+                              if good else "-> the app's driverMode did NOT follow within 15 s"))
+        if version is not None and flips != {"SET", "RESTORE"} and not any("no /photonvision/<camera>" in x for x in lines):
+            ok = False
+            lines.append("PC -> app: the driver-mode flip did not finish within 90 s")
+        if version is None:
+            ok = False
             lines.append(f"no /photonvision/version from the app on this PC's NT4 server ({pc}:5810) within 90 s")
     finally:
         server.terminate()
@@ -514,6 +565,8 @@ NT_SERVER = r"""
 import sys, time, ntcore
 inst = ntcore.NetworkTableInstance.getDefault()
 inst.startServer(persist_filename="")
+# A subscription to everything, so the camera tables' topics are announced to this server.
+everything = ntcore.MultiSubscriber(inst, ["/"])
 end = time.time() + int(sys.argv[1])
 while time.time() < end:
     v = inst.getEntry("/photonvision/version").getValue()
@@ -521,6 +574,35 @@ while time.time() < end:
         print("VERSION", v.value(), flush=True)
         break
     time.sleep(0.5)
+else:
+    sys.exit(0)
+# PC -> app: driver mode flipped on the first camera's table through driverModeRequest, the app's
+# driverMode must follow; then put back the same way.
+cams = []
+while time.time() < end and not cams:
+    cams = sorted(t.getName()[: -len("/driverMode")] for t in inst.getTopics("/photonvision/")
+                  if t.getName().endswith("/driverMode"))
+    time.sleep(0.5)
+if not cams:
+    print("NOCAMERA", flush=True)
+    sys.exit(0)
+cam = cams[0]
+state = inst.getBooleanTopic(cam + "/driverMode").subscribe(False)
+req = inst.getBooleanTopic(cam + "/driverModeRequest").publish()
+time.sleep(1.0)
+orig = state.get()
+def flip(want, label):
+    req.set(want)
+    inst.flush()
+    t = time.time()
+    while time.time() - t < 15:
+        if state.get() == want:
+            print(label, cam, want, "ok %.1fs" % (time.time() - t), flush=True)
+            return
+        time.sleep(0.1)
+    print(label, cam, want, "TIMEOUT", flush=True)
+flip(not orig, "SET")
+flip(orig, "RESTORE")
 """
 
 
@@ -627,7 +709,7 @@ def main():
     check_kernel(rep, a.board)
     check_data(rep, a.board)
     check_mdns(rep, a.board, host)
-    check_supply(rep, a.board, load=not a.no_load)
+    check_supply(rep, a.board, load=not a.no_load, app=a.app)
     if a.app:
         check_app(rep, a.app)
         check_app_info(rep, a.board, a.app, a.camera)

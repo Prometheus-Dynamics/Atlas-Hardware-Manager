@@ -341,11 +341,12 @@ config = { address = 0x10 }
 id = "power"
 driver = "ina2xx"
 bus = "i2c-1"
-# bus_warn_below_v: the supply floor (coordinator 2026-12-01, provisional). Raze #1 read 4.35 V idle, 4.05 V at one busy
-# core, and reset at two (3.83 V) and at four, with the firmware's under-voltage bit at 0 throughout: this monitor
-# sees a weak supply the firmware misses. Which rail the chip sits on is UNVERIFIED (no schematic), so the floor may
-# move once it is known. Today it sets the bus_voltage item's warning limit; health follows it with Lemnos INA-BUS-HEALTH.
-config = { chip = "ina238", address = 0x40, shunt_ohms = 0.010, max_current_a = 2.0, bus_warn_below_v = 4.6 }
+# bus_warn_below_v: the supply floor, 5.0 V at this monitor (user ruling 2026-12-01). A Raze runs from 5 V and up,
+# USB-fed included, and cuts out once its input falls below about 4.x V: Raze #1 on a weak USB feed read 4.35 V idle
+# and ~4.3 V under load, its 5 V buck dropped out and the CM5 browned out under 2+ cores, with the firmware's
+# under-voltage bit at 0 throughout (the old 4.6 V floor let that pass). It sets the bus_voltage item's warning limit;
+# health follows it with Lemnos INA-BUS-HEALTH. The board check holds the same floor idle and under load.
+config = { chip = "ina238", address = 0x40, shunt_ohms = 0.010, max_current_a = 2.0, bus_warn_below_v = 5.0 }
 
 # Orientation fused from the IMU and the magnetometer: mahony, kp 1.0, ki 0.05, 100 Hz (dev's fusion settings).
 [[devices]]
