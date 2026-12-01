@@ -93,6 +93,9 @@ struct Reads {
     /// Whether the last published read holds the board's answer: no Orion reach to read, or the
     /// board found and answering, with its readings' first samples in.
     answered: bool,
+    /// Whether the last slots read found a trial's restart still to come: the board says
+    /// `rebooting` (a trial was asked and is not resolved) and is not running the trial yet.
+    restarting: bool,
 }
 
 /// One open board.
@@ -558,6 +561,7 @@ async fn read(core: Core, first: Target) {
         let no_reach = handle.is_none();
         let mut answered = no_reach;
         let mut slots_read = no_reach;
+        let mut restarting = false;
         let mut view = json!({
             "id": id,
             "reach": if handle.is_some() { "orion" } else { "none" },
@@ -638,6 +642,13 @@ async fn read(core: Core, first: Target) {
                     Granted::NotReported => json!({ "state": "not-reported" }),
                     Granted::Granted => match board_slots.list().await {
                         Ok(list) => {
+                            // Lemnos says `rebooting` from the trial call until the trial is
+                            // confirmed or falls back: while the board still runs another slot, the
+                            // trial's restart has not happened yet. board: Lemnos 8df30737
+                            // drivers/system-slots/src/lib.rs:2651 (set), resolve.rs:415,435,447 (left).
+                            restarting = list.state == "rebooting"
+                                && !list.trial_slot.is_empty()
+                                && list.running != list.trial_slot;
                             if let Some(default) = list.get(&list.default) {
                                 let changed = lock(&core.boards().defaults)
                                     .insert(id.clone(), default.version.clone())
@@ -683,6 +694,7 @@ async fn read(core: Core, first: Target) {
             reads.answered = answered;
             if slots_read {
                 reads.slots = number;
+                reads.restarting = restarting;
             }
         });
         // A soon read is not a tick: the slots' every-other-read pace stays at READ_EVERY's.
@@ -699,7 +711,9 @@ async fn read(core: Core, first: Target) {
 
 /// Reads the open board `id` again, the slots too, and answers the number of the first read that
 /// holds the board's answer once it is published (the view's `read`): a read that began after this
-/// call, with the board answering (or not reached through Orion at all) and its slots read since. The click tests wait for it
+/// call, with the board answering (or not reached through Orion at all) and its slots read since,
+/// and no trial's restart still to come (a board that said `rebooting` has restarted into the trial,
+/// or it fell back). The click tests wait for it
 /// (the UI bridge's `/ready`), so a test asks what the page shows only once the app has read the
 /// board after the test's change, however slow the computer is.
 ///
@@ -719,7 +733,9 @@ pub async fn read_after(core: &Core, id: &str) -> Result<u64, CallError> {
     let after = reads.borrow().started;
     dirty.notify_one();
     let published = reads
-        .wait_for(|reads| reads.published > after && reads.slots > after && reads.answered)
+        .wait_for(|reads| {
+            reads.published > after && reads.slots > after && reads.answered && !reads.restarting
+        })
         .await
         .map_err(|_| CallError(format!("the board {id} stopped being read")))?
         .published;

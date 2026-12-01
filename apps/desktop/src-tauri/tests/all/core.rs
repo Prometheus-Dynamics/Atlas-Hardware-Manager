@@ -382,6 +382,74 @@ async fn an_open_board_is_read_through_its_session_and_a_closed_one_is_not() {
     until(&core, |core| board(core, &id) == Value::Null).await;
 }
 
+/// A board says `rebooting` from a trial call until the trial is confirmed or falls back (Lemnos
+/// 8df30737). The read the click tests wait for (`sim.board_read`) waits for the trial's restart,
+/// and only for it: a trial that runs unconfirmed is read at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_waits_for_a_trials_restart_and_not_for_its_confirm() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(options(dir.path())).await;
+    let id = core.sim().unwrap().node_id().to_owned();
+    until(&core, |core| {
+        presence(core, &id).as_deref() == Some("online")
+    })
+    .await;
+    ask(&core, "board.open", json!({ "id": id })).await;
+    until(&core, |core| board(core, &id)["slots"]["state"] == "ok").await;
+
+    // The trial's first boot does not reach the daemon: the board runs its default again, the
+    // trial pending and its restart still to come.
+    ask(&core, "sim.node", json!({ "boots_without_daemon": 1 })).await;
+    ask(
+        &core,
+        "board.slots.trial",
+        json!({ "id": id, "slot": "slot-3" }),
+    )
+    .await;
+    let waiting = |core: &Core| {
+        let list = board(core, &id)["slots"]["list"].clone();
+        list["state"] == "rebooting" && list["running"] == "slot-4"
+    };
+    until(&core, waiting).await;
+    let read = tokio::spawn({
+        let (core, id) = (core.clone(), id.clone());
+        async move { atlas_app::call::call(&core, "sim.board_read", json!({ "id": id })).await }
+    });
+    // The board is read again and again meanwhile; none of those reads answers the wait.
+    let seen = board(&core, &id)["read"].as_u64().unwrap();
+    until(&core, |core| {
+        board(core, &id)["read"].as_u64().unwrap() >= seen + 4
+    })
+    .await;
+    assert!(waiting(&core), "{}", board(&core, &id));
+    assert!(
+        !read.is_finished(),
+        "a read answered before the trial's restart: {:?}",
+        board(&core, &id)["slots"]
+    );
+
+    // The restart boots the trial. It runs unconfirmed, the board still `rebooting`, and the
+    // wait ends.
+    ask(
+        &core,
+        "board.action",
+        json!({ "id": id, "action": "system.reboot.reboot" }),
+    )
+    .await;
+    let answer = tokio::time::timeout(Duration::from_secs(20), read)
+        .await
+        .expect("the read waits on an unconfirmed trial")
+        .unwrap()
+        .unwrap();
+    assert!(answer["read"].as_u64().unwrap() > seen, "{answer}");
+    let list = board(&core, &id)["slots"]["list"].clone();
+    assert_eq!(list["running"], "slot-3", "{list}");
+    assert_eq!(
+        list["state"], "rebooting",
+        "the trial is still unconfirmed: {list}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_that_is_not_an_orion_node_has_nothing_to_read_and_refuses_board_calls() {
     let dir = tempfile::tempdir().unwrap();

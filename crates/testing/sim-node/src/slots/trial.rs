@@ -147,7 +147,10 @@ impl Slots {
     /// boot reached the daemon.
     pub fn power_cut(&mut self) {
         self.active = self.default.clone();
-        self.state = State::Idle;
+        // A pending trial keeps `rebooting`, as lemnosd keeps it until the trial is resolved.
+        if self.trial.is_none() {
+            self.state = State::Idle;
+        }
         if let Some(trial) = self.trial.as_mut() {
             trial.record.reached = false;
         }
@@ -196,7 +199,12 @@ impl Slots {
     // The pin resolves a trial on its own rules and writes `resolved` and `record_error` (board: Lemnos 8df30737 drivers/system-slots/src/trial.rs:594-615, and resolve.rs).
     pub fn reboot(&mut self) {
         self.restarted();
-        self.state = State::Idle;
+        // lemnosd says `rebooting` from the trial call until the trial is confirmed or falls back,
+        // whatever slot runs meanwhile (board: Lemnos 8df30737 drivers/system-slots/src/lib.rs:2651,
+        // resolve.rs:51-127 leaves it, resolve.rs:415,435,447 end it): a pending trial keeps it.
+        if self.trial.is_none() {
+            self.state = State::Idle;
+        }
         match self.trial.as_ref() {
             Some(trial) if trial.record.reached => {
                 let id = trial.id.clone();
@@ -364,7 +372,6 @@ impl Slots {
             self.fall_back(&id, &reason, By::Auto);
         } else {
             self.active = self.default.clone();
-            self.state = State::Idle;
             self.event(format!("trial boot of {id} did not reach the daemon"));
         }
     }
