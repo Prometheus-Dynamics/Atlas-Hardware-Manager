@@ -41,11 +41,11 @@ reference, and nothing here changes it. Read [`docs/design.md`](docs/design.md) 
   `products/raze-app-example` is the checked app on `raze-base`. The pin also carries build roots from
   a Dockerfile (`f8eaae7c`), make builds with a locked-network `[prefetch]` (`31268fa4`) and git
   sources from a local commit (`0b482580`); Atlas uses none of them yet.
-- **Lemnos.** Atlas pins Lemnos `8df30737` (workspace `Cargo.toml`, the components' locks). Moving
+- **Lemnos.** Atlas pins Lemnos `07d6f06b` (workspace `Cargo.toml`, the components' locks). Moving
   to a later `next` is a pin move, done by [`docs/pin-move-checklist.md`](docs/pin-move-checklist.md).
 - **Orion.** Atlas pins Orion `8d8c0a80` (workspace `Cargo.toml`).
 - **Waits are derived, never typed.** `crates/board/session/src/monitor.rs`: a Lemnos call's bound
-  is 8 times its 2 s deadline, so 16 s (Lemnos `docs/daemon.md:816` at `8df30737`). The bridge waits
+  is 8 times its 2 s deadline, so 16 s (Lemnos `docs/daemon.md:816` at `07d6f06b`). The bridge waits
   that plus a 2 s margin (`BRIDGE_RUN_WAIT`, 18 s), and a call waits 2 s more (`CALL_WAIT`, 20 s).
   A call's wait starts when it is handed to lemnosd. Time queued behind Atlas's own work is reported
   apart ("queued N behind ...").
