@@ -1,0 +1,12 @@
+# Runs one command on a board through Orion's shell service (the pinned Orion, feature "shell") and prints what it
+# says, ending with "[exit N]". A bench tool for scripts/board-check/board-check.py; not part of the workspace.
+[package]
+name = "orion-run"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+orion = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "8d8c0a800b8dc885db860866c63df90c159d539b", features = ["shell"] }
+
+[workspace]
