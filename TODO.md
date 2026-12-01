@@ -45,14 +45,21 @@ In order, as the coordinator approved them on 2026-11-30. Each lands on next by 
   were (the page drops a click made while a call runs). Diagnostic `scripts/ui-starve.sh` (not a measurement): at CPUs 30-31 beside an uncached
   `cargo build -j 16`, the old tests failed 20 of 90, the new passed 90 of 90 twice, and the new specs with `/ready`
   answering at once (the plant) failed 11.
-- [ ] **The flash and settings pages' waits are still wall time**: in the same diagnostic the flash page's waits (a
-  flow's steps, its retry timers) and one settings wait failed with the old tests, and three flash tests failed in the
-  plant run, which leaves those pages' waits as they were. They pass at the same CPUs with the new board waits, which
-  says nothing of them. A flow step's readiness (the flow's own state, as `flowStep` reads it) would key them the same
-  way.
-  The same diagnostic also hits the app's own deadlines, which no test wait can key: once an install failed with "the
-  board did not confirm that system.slots.install_file started … timed out", and a trial was not running when Roll
-  back was asked. With 2 CPUs those runs come and go (90 of 90 passed in 4 of 5 runs).
+- [x] **The flash and settings pages' waits are still wall time**: the flash page's waits key off the app too.
+  `POST /ready` takes `"flash": {step, states, attempt, status, disk, phase}` and waits for the page to hold a flash
+  view in that state (a step at rest, or in the states given, after so many tries; the run's status; the disk write's
+  status and phase). Every flash-spec wait after a click or a change to the simulated world uses it. Three waits stay
+  on the clock on purpose: "the seconds since the restart grow" (a time is what it checks), Retry now's poll for a wait
+  with more than 3 s left, and First boot's failure panel (on the page only in the short gap between tries, which no
+  state of the app holds; a full gate went red with it keyed off `ready`). Settings needed none: its failure was the old
+  30 s test timeout, which the 120 s hang guard replaced. Diagnostic (2 CPUs, uncached neighbour): the full suite
+  passed every flash test (89 of 90; the one failure is the next row), and with `ready` ignoring `flash` (the plant) a
+  flash test failed.
+- [ ] **A trial's restart is not waited for on the board page**: after Trial, `/ready` can take a read made while the
+  board still says `rebooting` (the sim's trial answers, then restarts), so under starvation the page still shows the
+  old running slot past the 8 s drawing bound (ui-starve 2026-11-30, board.spec "a trial on an unhealthy board falls
+  back"). The slots status's `state` (`rebooting`) is not read by the app today; keying ready on it, or on the
+  board's boot record gaining the trial's entry, would close it. **Not started.**
 - [ ] **The app's fixed deadlines on the board path** (coordinator 2026-11-30, from the ui-starve diagnostic): on a
   starved computer the app's own deadlines fired. Once an install failed with "the board did not confirm that
   system.slots.install_file started … timed out", and once a trial was not running when Roll back was asked. On a

@@ -13,6 +13,11 @@ const BRIDGE = process.env.ATLAS_UI_BRIDGE ?? "";
 const READY = process.env.ATLAS_UI_BRIDGE_READY ?? "";
 const DIST = resolve(import.meta.dirname, "../dist");
 
+/** A flash-page state for `Bridge.ready`: the run's step `step` in one of `states` (by default any
+ *  state it rests in: not pending or running) with at least `attempt` tries, the run's status in
+ *  `status`, the disk write's status in `disk` and its phase in `phase`. Each that is given must hold. */
+export type FlashReady = { step?: string; states?: string[]; attempt?: number; status?: string[]; disk?: string[]; phase?: string[] };
+
 export type Bridge = {
   url: string;
   dataDir: string;
@@ -24,8 +29,9 @@ export type Bridge = {
    *  read again after that, answering, with the page holding that read (with `log`, a read whose
    *  log lines hold a line with those words; with `install_ended`, a read whose install has ended, as it ended). No time of its own: it waits as long
    *  as the app takes, and the test's timeout is the only bound. Answers every call's count so far,
-   *  by `name` or `name id`. */
-  ready(ask?: { answered?: { call: string; id?: string; count: number }; board?: string; log?: string; install_ended?: boolean }): Promise<Record<string, number>>;
+   *  by `name` or `name id`. With `flash`, it waits instead for the flash page holding a view in that
+   *  state (see `FlashReady`). */
+  ready(ask?: { answered?: { call: string; id?: string; count: number }; board?: string; log?: string; install_ended?: boolean; flash?: FlashReady }): Promise<Record<string, number>>;
   stop(): Promise<void>;
 };
 

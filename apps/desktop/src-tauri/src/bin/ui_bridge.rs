@@ -14,7 +14,8 @@
 //!   page's calls named `call` (on the device `id`) answered N times, and the open board `ID` read
 //!   again after that, answering, with the page holding that read (with `"log": WORDS`, a read whose
 //!   log lines hold a line with those words; with `"install_ended": true`, a
-//!   read whose install has ended, as it ended, or that has none). It waits as long as that takes: the click
+//!   read whose install has ended, as it ended, or that has none). With
+//!   `"flash": {..}` it waits for the flash page's state instead (see `FlashReady`). It waits as long as that takes: the click
 //!   tests' waits key off the app, not off a time (a test's own timeout is the only bound). `answered`
 //!   is every call's count so far, by name and device (`board.open simulated:..`).
 //!
@@ -124,34 +125,21 @@ impl Feed {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).last
     }
 
-    /// Waits until the page holds an update of `topic` whose `read` is `read` or later and, with
-    /// `log`, whose log lines hold a line with those words, and with `install_ended`, whose install
-    /// has ended (or there is none).
-    fn wait_held(&self, topic: &str, read: u64, log: Option<&str>, install_ended: bool) {
+    /// Waits until the page holds an update of `topic` that `ready` accepts: the topic's newest
+    /// update is looked at each time the feed changes, so an older state never answers for the
+    /// present one.
+    fn wait_held(&self, topic: &str, ready: impl Fn(&Value) -> bool) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        // The update's number, once it is in the feed (a later read of the topic will do as well).
+        // The accepted update's number, once there is one.
         let mut number = None;
         loop {
             if number.is_none() {
                 number = state
                     .kept
                     .iter()
-                    .find(|(_, update)| {
-                        update.topic == topic
-                            && update.data.get("read").and_then(Value::as_u64) >= Some(read)
-                            && log.is_none_or(|words| {
-                                update.data["logs"].as_array().is_some_and(|lines| {
-                                    lines.iter().any(|line| {
-                                        line["text"]
-                                            .as_str()
-                                            .is_some_and(|text| text.contains(words))
-                                    })
-                                })
-                            })
-                            && (!install_ended
-                                || update.data["install"].is_null()
-                                || update.data["install"]["final"] == Value::Bool(true))
-                    })
+                    .rev()
+                    .find(|(_, update)| update.topic == topic)
+                    .filter(|(_, update)| ready(&update.data))
                     .map(|(number, _)| *number);
             }
             if number.is_some_and(|number| state.held >= number) {
@@ -346,6 +334,59 @@ struct Ready {
     log: Option<String>,
     #[serde(default)]
     install_ended: bool,
+    flash: Option<FlashReady>,
+}
+
+/// What a `/ready` waits for on the flash page: the run's step `step` in one of `states` (by
+/// default any state it rests in: not pending or running) with at least `attempt` tries, the run's
+/// status in `status`, and the disk write's status in `disk` and its phase in `phase`. Each that is
+/// given must hold.
+#[derive(serde::Deserialize)]
+struct FlashReady {
+    step: Option<String>,
+    states: Option<Vec<String>>,
+    attempt: Option<u64>,
+    status: Option<Vec<String>>,
+    disk: Option<Vec<String>>,
+    phase: Option<Vec<String>>,
+}
+
+impl FlashReady {
+    fn accepts(&self, view: &Value) -> bool {
+        let among = |value: &Value, words: &[String]| {
+            value
+                .as_str()
+                .is_some_and(|value| words.iter().any(|word| word == value))
+        };
+        let step_ok = self.step.as_deref().is_none_or(|key| {
+            let steps = view["run"]["flow"]["steps"].as_array();
+            let Some(step) = steps.and_then(|steps| steps.iter().find(|step| step["key"] == key))
+            else {
+                return false;
+            };
+            let state_ok = match &self.states {
+                Some(states) => among(&step["state"], states),
+                None => !matches!(step["state"].as_str(), Some("pending" | "running") | None),
+            };
+            state_ok
+                && self
+                    .attempt
+                    .is_none_or(|at_least| step["attempt"].as_u64() >= Some(at_least))
+        });
+        step_ok
+            && self
+                .status
+                .as_deref()
+                .is_none_or(|words| among(&view["run"]["status"], words))
+            && self
+                .disk
+                .as_deref()
+                .is_none_or(|words| among(&view["disk"]["status"], words))
+            && self
+                .phase
+                .as_deref()
+                .is_none_or(|words| among(&view["disk"]["phase"], words))
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -377,12 +418,27 @@ fn wait_ready(ready: &Ready, shared: &Shared) -> Result<Value, String> {
             ))
             .map_err(|error| error.0)?;
         let topic = read["topic"].as_str().unwrap_or_default();
-        shared.feed.wait_held(
-            topic,
-            read["read"].as_u64().unwrap_or(u64::MAX),
-            ready.log.as_deref(),
-            ready.install_ended,
-        );
+        let number = read["read"].as_u64().unwrap_or(u64::MAX);
+        shared.feed.wait_held(topic, |view| {
+            view.get("read").and_then(Value::as_u64) >= Some(number)
+                && ready.log.as_deref().is_none_or(|words| {
+                    view["logs"].as_array().is_some_and(|lines| {
+                        lines.iter().any(|line| {
+                            line["text"]
+                                .as_str()
+                                .is_some_and(|text| text.contains(words))
+                        })
+                    })
+                })
+                && (!ready.install_ended
+                    || view["install"].is_null()
+                    || view["install"]["final"] == Value::Bool(true))
+        });
+    }
+    if let Some(flash) = &ready.flash {
+        shared
+            .feed
+            .wait_held(atlas_app::flash::TOPIC, |view| flash.accepts(view));
     }
     let counts = shared.answered.lock().unwrap_or_else(|e| e.into_inner());
     Ok(json!({ "answered": *counts }))

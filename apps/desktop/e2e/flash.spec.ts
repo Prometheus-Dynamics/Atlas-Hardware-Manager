@@ -77,6 +77,7 @@ test("a Rockchip board: the image is chosen, the loader runs, and the flash is r
   await expect(step(app, "loader").locator(".sd")).toHaveText("ready to send");
 
   await flashButton(app).click();
+  await bridge.ready({ flash: { step: "flasher" } });
   await expect(step(app, "loader")).toHaveAttribute("data-state", "done");
   await expect(step(app, "loader").locator(".sd")).toContainText("the board answers in loader mode");
   // Step 4 is refused in words and waits for the person; nothing after it is drawn as done.
@@ -98,6 +99,7 @@ test("a Rockchip board: the image is chosen, the loader runs, and the flash is r
   await expect(app.locator('[data-panel="log"]')).toContainText("the usbplug answers");
 
   await app.getByRole("button", { name: "Cancel" }).click();
+  await bridge.ready({ flash: { status: ["cancelled"] } });
   await expect(failure).toHaveCount(0);
   await expect(step(app, "flasher").locator(".sd")).toHaveText("cancelled here");
   await expect(app.locator('[data-panel="recent"] .tr').first()).toContainText(DEMO.bootRom.name);
@@ -110,7 +112,8 @@ test("a gadget board: booted, written, read back whole, restarted, and its first
   await openGadget(app, bridge);
   await expect(app.locator("[data-flasher]")).toContainText("the storage gadget");
   await flashButton(app).click();
-  await expect(step(app, "boot")).toHaveAttribute("data-state", "done", { timeout: 20_000 });
+  await bridge.ready({ flash: { step: "boot" } });
+  await expect(step(app, "boot")).toHaveAttribute("data-state", "done");
   for (const key of ["image", "board", "loader", "flasher", "write", "boot"]) await expect(step(app, key)).toHaveAttribute("data-state", "done");
   await expect(step(app, "write").locator(".sd")).toContainText("read back and checked");
   await expect(step(app, "boot").locator(".sd")).toHaveText("the board answers running alpha");
@@ -130,7 +133,8 @@ test("a read-back that does not match is shown on the write step, and Retry writ
   await openGadget(app, bridge, { spoil: 1 });
   await flashButton(app).click();
   const failure = app.locator('[data-panel="failure"]');
-  await expect(failure).toHaveAttribute("data-failed-step", "write", { timeout: 20_000 });
+  await bridge.ready({ flash: { step: "write" } });
+  await expect(failure).toHaveAttribute("data-failed-step", "write");
   await expect(failure).toHaveAttribute("data-status", "refused");
   await expect(failure.locator(".ph h2")).toHaveText("Write refused");
   await expect(step(app, "write")).toHaveAttribute("data-state", "fail");
@@ -144,7 +148,8 @@ test("a read-back that does not match is shown on the write step, and Retry writ
   expect(writes(await flashRun(bridge))).toBe(1);
 
   await failure.getByRole("button", { name: "Retry", exact: true }).click();
-  await expect(step(app, "boot")).toHaveAttribute("data-state", "done", { timeout: 20_000 });
+  await bridge.ready({ flash: { step: "boot" } });
+  await expect(step(app, "boot")).toHaveAttribute("data-state", "done");
   await expect(step(app, "write")).toHaveAttribute("data-state", "done");
   // The retry wrote the whole image again, and its read-back matched.
   const run = await flashRun(bridge);
@@ -157,6 +162,9 @@ test("a board that never comes back after its restart: First boot keeps trying a
   await openGadget(app, bridge, { stays_down: true });
   await flashButton(app).click();
   const failure = app.locator('[data-panel="failure"]');
+  await bridge.ready({ flash: { step: "boot", states: ["retrying"] } });
+  // The failure panel is on the page between tries only: each try waits the whole boot wait for the slot, and the
+  // gap after it is short, so no state of the app holds the panel there. Its waits are the clock, on purpose.
   await expect(failure).toHaveAttribute("data-failed-step", "boot", { timeout: 20_000 });
   await expect(failure).toHaveAttribute("data-status", "retrying");
   await expect(failure.locator(".ph h2")).toHaveText("First boot failed");
@@ -165,15 +173,17 @@ test("a board that never comes back after its restart: First boot keeps trying a
   await expect(failure.locator("[data-last-error]")).toHaveText(/^the board has not come back running alpha: \d+ s since its restart$/);
   await expect(failure.locator('[data-note="failure"]')).toContainText("The image is written and was read back whole");
   await expect(failure.locator("dl")).toContainText("never gives up on its own");
-  // It keeps trying, and the time it says grows.
+  // It keeps trying, and the time it says grows: seconds since the restart, so this one waits on the clock.
   const said = async () => Number(/(\d+) s since/.exec((await flowStep(bridge, "boot"))?.error ?? "")?.[1] ?? -1);
   const first = await said();
   await expect.poll(said, { timeout: 15_000 }).toBeGreaterThan(first);
+  await bridge.ready({ flash: { step: "boot", attempt: 2 } });
   await expect(failure.locator("dl")).toContainText(/[2-9] so far|\d{2,} so far/, { timeout: 15_000 });
 
   // The board comes back: the next look sees it.
   await bridge.call("sim.gadget", { stays_down: false });
-  await expect(step(app, "boot")).toHaveAttribute("data-state", "done", { timeout: 20_000 });
+  await bridge.ready({ flash: { step: "boot", states: ["done"] } });
+  await expect(step(app, "boot")).toHaveAttribute("data-state", "done");
   await expect(app.locator('[data-flash-chip="booted"]')).toHaveText("runs alpha");
 });
 
@@ -187,6 +197,7 @@ test.describe("a silent board at the app's own waits", () => {
     await chooseImage(app, bridge);
     await bridge.call("sim.rom", { silent: 400 });
     await flashButton(app).click();
+    await bridge.ready({ flash: { step: "loader" } });
 
     const failure = app.locator('[data-panel="failure"]');
     await expect(failure).toHaveAttribute("data-status", "retrying");
@@ -198,7 +209,8 @@ test.describe("a silent board at the app's own waits", () => {
     await expect(failure.locator("dl")).toContainText(`capped at ${capMs(1) / 1000} s between tries`);
     await expect(failure.locator('[data-note="failure"]')).toContainText("Nothing was written");
     // It tries again by itself.
-    await expect(failure.locator("dl")).toContainText(/[3-9] so far/, { timeout: 15_000 });
+    await bridge.ready({ flash: { step: "loader", attempt: 3 } });
+    await expect(failure.locator("dl")).toContainText(/[3-9] so far/);
     await expect(app.locator('[data-panel="log"] .ln .lv-err').first()).toBeVisible();
 
     // The manual off, without moving the panel.
@@ -209,6 +221,7 @@ test.describe("a silent board at the app's own waits", () => {
     let before: Awaited<ReturnType<typeof failure.boundingBox>> = null;
     await expect.poll(async () => (before = await failure.boundingBox())).not.toBeNull();
     await failure.getByRole("button", { name: "Stop retrying" }).click();
+    await bridge.ready({ flash: { step: "loader", states: ["stopped"] } });
     await expect(failure).toHaveAttribute("data-status", "stopped");
     await expect(failure.locator(".ph .chip")).toHaveText("Stopped");
     // Stopped is its own state: its title, its note and its hint say so, and nothing says "failed".
@@ -227,6 +240,7 @@ test.describe("a silent board at the app's own waits", () => {
     // A board that answers is plugged in; Retry runs the loader at once, and the flash goes on to step 4.
     await bridge.call("sim.rom", { fresh: true });
     await failure.getByRole("button", { name: "Retry", exact: true }).click();
+    await bridge.ready({ flash: { step: "flasher" } });
     await expect(step(app, "loader")).toHaveAttribute("data-state", "done");
     await expect(failure).toHaveAttribute("data-failed-step", "flasher");
     expect((await flashRun(bridge)).retried).toBe(true);
@@ -238,6 +252,7 @@ test("a failing flash says its last error and where its support bundle is, in fu
   await chooseImage(app, bridge);
   await bridge.call("sim.rom", { silent: 400 });
   await flashButton(app).click();
+  await bridge.ready({ flash: { step: "loader" } });
   const failure = app.locator('[data-panel="failure"]');
   await expect(failure.locator(".ph .chip.err")).toHaveText("Retrying");
   const error = failure.locator("[data-last-error]");
@@ -264,7 +279,8 @@ test.describe("with the app's own waits between tries", () => {
     await flashButton(app).click();
     const failure = app.locator('[data-panel="failure"]');
     // Far enough in for the wait between tries to be seconds long (the fourth try's is 2 s).
-    await expect(failure.locator("dl")).toContainText(/([4-9]|\d{2,}) so far/, { timeout: 15_000 });
+    await bridge.ready({ flash: { step: "loader", attempt: 4 } });
+    await expect(failure.locator("dl")).toContainText(/([4-9]|\d{2,}) so far/);
     // The press lands inside a wait with more than 3 s of it left (the fifth try's is 4 s, the cap 5 s), so it cannot
     // reach the flow after a timer already started the try: the assertion below is on the cause, this only spares it.
     await expect
@@ -276,6 +292,7 @@ test.describe("with the app's own waits between tries", () => {
       .toBe(true);
     await bridge.call("sim.rom", { fresh: true });
     await failure.getByRole("button", { name: "Retry now" }).click();
+    await bridge.ready({ flash: { step: "loader", states: ["done"] } });
     await expect(step(app, "loader")).toHaveAttribute("data-state", "done");
     // The press started the try, not the end of the wait: the flow took Retry now while the step waited (the
     // cause, recorded at the press), not a timer that ran out. No wall-clock end is compared.
@@ -286,6 +303,7 @@ test.describe("with the app's own waits between tries", () => {
     );
     // A flash that ended can be started again.
     await app.getByRole("button", { name: "Cancel" }).click();
+    await bridge.ready({ flash: { status: ["cancelled"] } });
     await expect(app.getByRole("button", { name: "Flash again" })).toBeVisible();
   });
 });
@@ -295,9 +313,11 @@ test("Cancel ends a flash that is failing", async ({ app, bridge }) => {
   await chooseImage(app, bridge);
   await bridge.call("sim.rom", { silent: 400 });
   await flashButton(app).click();
+  await bridge.ready({ flash: { step: "loader" } });
   const failure = app.locator('[data-panel="failure"]');
   await expect(failure).toHaveAttribute("data-status", "retrying");
   await app.getByRole("button", { name: "Cancel" }).click();
+  await bridge.ready({ flash: { status: ["cancelled"] } });
   await expect(failure).toHaveCount(0);
   await expect(step(app, "loader").locator(".sd")).toHaveText("cancelled here");
   await expect(step(app, "flasher").locator(".sd")).toHaveText("not started");
@@ -389,6 +409,7 @@ test("a card: the erase is confirmed in place, then written and read back", asyn
 
   await foot.getByRole("button", { name: "Erase and write…" }).click();
   await foot.getByRole("button", { name: "Erase and write", exact: true }).click();
+  await bridge.ready({ flash: { disk: ["done", "failed", "cancelled"] } });
   await expect(foot).toHaveAttribute("data-foot", "done");
   await expect(foot.locator(".note.ok")).toContainText("1.6 MB written and read back");
   expect(await foot.boundingBox()).toEqual(before);
@@ -430,10 +451,12 @@ test("a card pulled while it is written is waited for, and a write can be cancel
 
   await bridge.call("sim.disk", { wait_held: true }); // pulled mid-write, not before the card was opened
   await bridge.call("sim.set_online", { id: DEMO.disk.id, online: false });
-  await expect(foot).toContainText("went away", { timeout: 15_000 });
+  await bridge.ready({ flash: { disk: ["writing"], phase: ["dropped", "reattaching"] } });
+  await expect(foot).toContainText("went away");
   await bridge.call("sim.disk", { hold: false });
   await bridge.call("sim.set_online", { id: DEMO.disk.id, online: true });
-  await expect(foot).toHaveAttribute("data-foot", "done", { timeout: 15_000 });
+  await bridge.ready({ flash: { disk: ["done", "failed", "cancelled"] } });
+  await expect(foot).toHaveAttribute("data-foot", "done");
   await foot.getByRole("button", { name: "Done" }).click();
 
   // Cancelled part way: the card is said to need a new write.
@@ -444,6 +467,7 @@ test("a card pulled while it is written is waited for, and a write can be cancel
   await expect(foot).toHaveAttribute("data-foot", "writing");
   await foot.getByRole("button", { name: "Cancel" }).click();
   await bridge.call("sim.disk", { hold: false });
+  await bridge.ready({ flash: { disk: ["done", "failed", "cancelled"] } });
   await expect(foot).toHaveAttribute("data-foot", "cancelled");
   await expect(foot.locator(".note.err")).toContainText("partly written and needs a new write");
 });
@@ -456,6 +480,7 @@ for (const size of SIZES) {
     await chooseImage(app, bridge);
     await bridge.call("sim.rom", { silent: 400 });
     await flashButton(app).click();
+    await bridge.ready({ flash: { step: "loader" } });
     await expect(app.locator('[data-panel="failure"]')).toBeVisible();
     await expect(app.locator('[data-panel="log"] .ln').nth(2)).toBeVisible();
     await expectNoOverflow(app);
@@ -464,10 +489,12 @@ for (const size of SIZES) {
     // its buttons goes away before a click can land. Stopped, nothing runs until Retry is pressed.
     const failure = app.locator('[data-panel="failure"]');
     await failure.getByRole("button", { name: "Stop retrying" }).click();
+    await bridge.ready({ flash: { step: "loader", states: ["stopped"] } });
     await expect(failure).toHaveAttribute("data-status", "stopped");
     await expectNoOverflow(app);
     await bridge.call("sim.rom", { fresh: true });
     await failure.getByRole("button", { name: "Retry", exact: true }).click();
+    await bridge.ready({ flash: { step: "flasher" } });
     await expect(app.locator('[data-panel="failure"]')).toHaveAttribute("data-failed-step", "flasher");
     await expectNoOverflow(app);
     await app.locator("aside.side").getByText(DEMO.disk.name, { exact: true }).click();
