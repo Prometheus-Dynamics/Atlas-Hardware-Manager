@@ -145,8 +145,9 @@ pub struct Link {
     stopping: AtomicBool,
     /// 0: each frame in one write.
     in_write: AtomicUsize,
+    /// The writer's `pthread_t`, as an integer: on musl it is a pointer, which is not `Send`.
     #[cfg(target_os = "linux")]
-    writer: Mutex<Option<nix::sys::pthread::Pthread>>,
+    writer: Mutex<Option<usize>>,
 }
 
 impl Link {
@@ -184,6 +185,7 @@ impl Link {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(writer) = writer {
+            let writer = writer as nix::sys::pthread::Pthread;
             let _ = nix::sys::pthread::pthread_kill(writer, nix::sys::signal::Signal::SIGUSR1);
         }
     }
@@ -206,7 +208,7 @@ impl Link {
             .writer
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) =
-            Some(nix::sys::pthread::pthread_self());
+            Some(nix::sys::pthread::pthread_self() as usize);
     }
 
     #[cfg(not(target_os = "linux"))]
