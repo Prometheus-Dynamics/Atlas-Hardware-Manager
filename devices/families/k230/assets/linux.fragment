@@ -4,11 +4,9 @@ CONFIG_EROFS_FS_ZIP=y
 CONFIG_EROFS_FS_ZIP_ZSTD=y
 # OPEN (B7): the K230 SoC's own options (ARCH_CANAAN, the K230 clock, reset, pinctrl and USB PHY drivers) are absent from
 # mainline Linux 7.3.3 at this pin, so they are not set here: each was inert (check-kernel-fragments refuses a line its
-# tree does not have). The K230 kernel source is the open question (the board's dts names a vendor fork, ruyisdk); the lines
-# return with it. Until then this family's kernel has no K230 platform and cannot boot a K230D.
-# TODO (open, B7; lead ruling: the family stays data-only, no kernel source pinned): choose the K230 kernel source. Candidate
-# (b): pin the ruyisdk kernel fork at a named commit (the board dts is written for it). Needs a coordinator ruling before any
-# rev is pinned: no rev is pinned until the coordinator sends one.
+# tree does not have). The lines return once a K230 kernel source is chosen (see the TODO below). Until then this family's kernel has no K230 platform and cannot boot a K230D.
+# TODO (open, B7): no vendor kernel source is pinned. Coordinator ruling: the family stays data-only until a K230 image
+# is actually built; the kernel source is chosen then.
 # Mainline's riscv defconfig cut down for the K230D's 128 MB: U-Boot loads
 # the kernel at 2 MiB and the dtb at 34 MiB, so Image must stay under 32 MiB.
 # CONFIG_ARCH_MICROCHIP is not set
