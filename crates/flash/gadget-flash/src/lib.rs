@@ -445,6 +445,7 @@ impl<H: GadgetHost> FirstFlash for GadgetWrite<H> {
                 written: written.bytes,
                 verified: written.bytes,
                 signature: format!("sha256 {}", written.read_back),
+                elapsed_ms: 0,
             })
         });
         loop {

@@ -83,6 +83,9 @@ pub struct WriteReport {
     pub verified: u64,
     /// What the board said about the image's signature, in its words.
     pub signature: String,
+    /// Milliseconds the write took, from the first byte sent to the board's answer. The flow measures it around
+    /// the write, whichever way the write is made.
+    pub elapsed_ms: u64,
 }
 
 /// Why a step stopped this time.

@@ -297,11 +297,13 @@ impl Flow {
         );
 
         // 5. The write, verified by the board. A failed write starts again from the manifest.
-        let Ok(report) = self.write(first_flash.as_ref(), image, control).await else {
+        let started = Instant::now();
+        let Ok(mut report) = self.write(first_flash.as_ref(), image, control).await else {
             return self.end(FlowEnd::Cancelled {
                 step: StepKey::Write,
             });
         };
+        report.elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let detail = format!(
             "{} bytes written, {} read back and checked · {}",
             report.written, report.verified, report.signature
@@ -362,7 +364,7 @@ impl Flow {
                 StepKey::Write,
                 StepState::Running {
                     attempt,
-                    detail: format!("{:?}", progress.phase).to_lowercase(),
+                    detail: progress.phase.words().to_owned(),
                     progress: Some(progress),
                 },
             );

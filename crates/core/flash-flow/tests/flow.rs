@@ -149,6 +149,7 @@ fn report() -> Result<WriteReport, StepError> {
         written: 123_731_968,
         verified: 123_731_968,
         signature: "verified".into(),
+        elapsed_ms: 0,
     })
 }
 

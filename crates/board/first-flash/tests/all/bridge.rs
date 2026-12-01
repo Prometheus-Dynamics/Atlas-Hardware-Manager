@@ -5,7 +5,10 @@ use std::sync::Mutex;
 
 use async_trait::async_trait;
 use atlas_files::PushSource;
-use atlas_first_flash::{BridgeFlash, Bytes, CallError, FlasherBoard, VERIFY};
+use atlas_first_flash::{
+    BridgeFlash, Bytes, CallError, FLASH_STATES, FlasherBoard, INDICATOR_SET, INDICATOR_STATES,
+    VERIFY,
+};
 use atlas_flash_flow::{FirstFlash, ImagePlan, StepError, Stream, WritePhase, WriteProgress};
 
 const RAW: u64 = 8_388_608;
@@ -28,6 +31,38 @@ struct Board {
     committed: String,
     verify: Result<Vec<u8>, CallError>,
     reboot: Result<Vec<u8>, CallError>,
+    /// What `indicator.states` answers: the states the ring lists, or `None` for a board with no ring.
+    ring: Option<String>,
+    /// Whether the image's stream push fails, after `after` bytes.
+    stream_fails_after: Option<u64>,
+}
+
+/// The states the pinned Lemnos `indicator/1` lists: the six it had before the flash states.
+const OLD_RING: &str = "idle,receiving,writing,verifying,done,failed";
+
+/// Every state the flash shows, as a board that has them lists them.
+fn full_ring() -> String {
+    FLASH_STATES.join(",")
+}
+
+/// The calls that are not the ring's, in order: what the write itself did.
+fn without_ring(seen: &[Seen]) -> Vec<Seen> {
+    seen.iter()
+        .filter(|seen| !matches!(seen, Seen::Call { name, .. } if name.starts_with("indicator.")))
+        .cloned()
+        .collect()
+}
+
+/// The ring's `set` calls as (state, per-mille or 65535), in order.
+fn ring_sets(seen: &[Seen]) -> Vec<(String, u16)> {
+    seen.iter()
+        .filter_map(|seen| match seen {
+            Seen::Call { name, words, .. } if name == INDICATOR_SET => {
+                Some((words[0].clone(), words[1].parse().unwrap()))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 impl Board {
@@ -37,6 +72,8 @@ impl Board {
             committed: committed.to_owned(),
             verify: Ok(format!("raw_bytes={RAW}").into_bytes()),
             reboot: Ok(Vec::new()),
+            ring: Some(OLD_RING.to_owned()),
+            stream_fails_after: None,
         }
     }
 
@@ -56,6 +93,13 @@ impl FlasherBoard for Board {
         let mut bytes = Vec::new();
         source.read_to_end(&mut bytes).unwrap();
         let size = bytes.len() as u64;
+        if let Some(after) = self
+            .stream_fails_after
+            .filter(|_| !destination.ends_with(".json"))
+        {
+            progress(after, size);
+            return Err(StepError::Again("the session ended".into()));
+        }
         progress(size / 2, size);
         progress(size, size);
         let manifest = destination.ends_with(".json");
@@ -82,6 +126,15 @@ impl FlasherBoard for Board {
             words: words.iter().map(|w| (*w).to_owned()).collect(),
             job,
         });
+        if name == INDICATOR_STATES {
+            return match &self.ring {
+                Some(listed) => Ok(listed.clone().into_bytes()),
+                None => Err(CallError::Refused("NOT_SUPPORTED".into())),
+            };
+        }
+        if name == INDICATOR_SET {
+            return Ok(Vec::new());
+        }
         if name == VERIFY {
             progress(RAW, RAW);
             self.verify.clone()
@@ -130,7 +183,7 @@ async fn the_manifest_then_the_image_then_verify_and_the_answer_is_the_board_s_f
     assert_eq!(report.verified, RAW);
     assert_eq!(report.signature, "not checked: unsigned");
 
-    let seen = flash.board().seen();
+    let seen = without_ring(&flash.board().seen());
     let Seen::Push { destination, bytes } = &seen[0] else {
         panic!("{seen:?}")
     };
@@ -176,7 +229,7 @@ async fn an_answer_without_the_fields_is_refused_not_read_from_prose() {
     let (report, _) = write(&flash, &image(&dir)).await;
     assert!(matches!(report, Err(StepError::Refused(_))), "{report:?}");
     assert_eq!(
-        flash.board().seen().len(),
+        without_ring(&flash.board().seen()).len(),
         2,
         "no verify after an answer Atlas cannot read"
     );
@@ -240,4 +293,103 @@ async fn a_restart_that_takes_the_session_is_the_restart() {
             }]
         );
     }
+}
+
+#[tokio::test]
+async fn the_ring_shows_each_state_in_order_when_the_board_lists_them_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut board = Board::answering("raw_bytes=8388608 outcome=0");
+    board.ring = Some(full_ring());
+    let flash = BridgeFlash::new(board);
+    let (report, _) = write(&flash, &image(&dir)).await;
+    report.expect("the write is done");
+
+    let seen = flash.board().seen();
+    assert_eq!(
+        seen.first(),
+        Some(&Seen::Call {
+            name: INDICATOR_STATES.into(),
+            words: vec![],
+            job: false
+        }),
+        "the states are asked once, first"
+    );
+    assert_eq!(
+        seen.iter()
+            .filter(|seen| matches!(seen, Seen::Call { name, .. } if name == INDICATOR_STATES))
+            .count(),
+        1
+    );
+    let sets = ring_sets(&seen);
+    assert_eq!(sets.first(), Some(&("connected".to_owned(), 0xFFFF)));
+    assert_eq!(sets.last(), Some(&("done".to_owned(), 0xFFFF)));
+    assert!(
+        sets.iter()
+            .all(|(state, _)| FLASH_STATES.contains(&state.as_str())),
+        "every state is a flash state: {sets:?}"
+    );
+    assert!(sets.iter().all(|(state, _)| state != "link_lost"));
+    let writing: Vec<u16> = sets
+        .iter()
+        .filter(|(state, _)| state == "writing")
+        .map(|(_, p)| *p)
+        .collect();
+    assert!(writing.last().is_some_and(|p| *p == 1000), "{sets:?}");
+    assert!(writing.windows(2).all(|w| w[0] <= w[1]), "{writing:?}");
+    assert!(sets.iter().any(|(state, _)| state == "verifying"));
+}
+
+#[tokio::test]
+async fn the_ring_is_off_when_the_board_lacks_the_flash_states() {
+    let dir = tempfile::tempdir().unwrap();
+    let flash = BridgeFlash::new(Board::answering("raw_bytes=8388608 outcome=0"));
+    let (report, _) = write(&flash, &image(&dir)).await;
+    report.expect("the write still runs");
+    assert!(ring_sets(&flash.board().seen()).is_empty());
+}
+
+#[tokio::test]
+async fn a_board_with_no_ring_runs_the_write_without_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut board = Board::answering("raw_bytes=8388608 outcome=0");
+    board.ring = None;
+    let flash = BridgeFlash::new(board);
+    let (report, _) = write(&flash, &image(&dir)).await;
+    report.expect("the write still runs");
+    assert!(ring_sets(&flash.board().seen()).is_empty());
+}
+
+#[tokio::test]
+async fn a_read_back_that_does_not_match_shows_verify_mismatch_on_the_ring() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut board = Board::answering("raw_bytes=8388608 outcome=0");
+    board.ring = Some(full_ring());
+    board.verify = Ok(b"raw_bytes=4096".to_vec());
+    let flash = BridgeFlash::new(board);
+    let (report, _) = write(&flash, &image(&dir)).await;
+    let Err(error) = report else {
+        panic!("a short read-back is not a write")
+    };
+    assert!(matches!(error, StepError::Refused(_)));
+    let sets = ring_sets(&flash.board().seen());
+    assert_eq!(sets.last(), Some(&("verify_mismatch".to_owned(), 0xFFFF)));
+}
+
+#[tokio::test]
+async fn a_stream_that_breaks_names_its_phase_and_the_bytes_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut board = Board::answering("raw_bytes=8388608 outcome=0");
+    board.ring = Some(full_ring());
+    board.stream_fails_after = Some(6);
+    let flash = BridgeFlash::new(board);
+    let (report, _) = write(&flash, &image(&dir)).await;
+    let Err(StepError::Again(words)) = report else {
+        panic!("a broken stream is tried again")
+    };
+    assert!(
+        words.starts_with("streaming the image (after 6 of 19 bytes): "),
+        "{words}"
+    );
+    let sets = ring_sets(&flash.board().seen());
+    assert_eq!(sets.last(), Some(&("write_failed".to_owned(), 0xFFFF)));
 }
