@@ -16,7 +16,7 @@
 //! Each listing is a new appearance, so the generation moves. Their topics stay declared, as they
 //! do on a real bridge.
 //!
-//! // The status and the generation are provider topics (`Describing::topic`). At Orion 8d8c0a80 that call
+//! // The status and the generation are provider topics (`Describing::topic`). At Orion 4b61ed28 that call
 //! // declares every topic with `on_subscribe: FromNow` and takes no argument for it
 //! // (`crates/client/provider/src/lib.rs:124`, and :130-136 refuses `Latest` there), so a late subscriber gets
 //! // nothing until the next write. They are written on every tick until the provider can declare `Latest`;
@@ -941,7 +941,7 @@ impl Devices {
             if let Some(values) = listed.values.as_mut() {
                 let _ = values.publish(FieldId(count), now, &[1]);
             }
-            // Provider topics declare `FromNow` at Orion 8d8c0a80 (provider lib.rs:124); see the module note.
+            // Provider topics declare `FromNow` at Orion 4b61ed28 (provider lib.rs:124); see the module note.
             // The status and the generation are written on every tick until they can declare Latest.
             // Every declared field, `pushes` too: a reader that subscribes after the first write waits for each one.
             if let (Some(status), Some(values)) = (&mut listed.status, status_values(spec)) {

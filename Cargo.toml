@@ -16,8 +16,8 @@ homepage = "https://github.com/Prometheus-Dynamics/Atlas-Hardware-Manager"
 
 [workspace.dependencies]
 # Locked by commit. Moving a lock is its own PR.
-# Orion 8d8c0a80 (next: I145 its shm crates at Lemnos f84a02fc, the image's own Lemnos; I143 shipped binaries hold no Cargo home path; I141 CI builds with the pinned toolchain only; I142 gate work; on d361b592), coordinator 2026-11-29, pin move 17; before: d361b592
-orion = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "8d8c0a800b8dc885db860866c63df90c159d539b", default-features = false }
+# Orion 4b61ed28 (coordinator 2026-12-01, CI 46610352875 green: I163 names and services the image declares, /etc/orion/mdns.d, for photonvision.local; its shm crates at Lemnos 07d6f06b, the same Lemnos as Atlas's); before: 8d8c0a80
+orion = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "4b61ed28661719bb5ce7ba628352a8758e42f5af", default-features = false }
 # Lemnos's slot-bundle format: the signing record, the signed message, the manifest's bytes and the bundle rules.
 # Its rev is the image's Lemnos pin (devices/); scripts/check-devices.sh holds the two equal. Moving it is its own PR.
 lemnos-slot-store = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "07d6f06bf156adb03b8ecbd5066d97bf7ab2bb26", default-features = false }

@@ -1,10 +1,11 @@
 # Orion's board image: package orion-bin (binary orion), run as Orion's packaging runs it (C52, in the pin since
 # 19be7e04): orion comm as orion-comm (uid 902, group orion, CAP_SYS_TIME and CAP_NET_BIND_SERVICE only), orion node as
 # orion, and the login helper (orion-login.socket, root, socket-activated), the one process that becomes another user. Board-neutral. Built from Orion at
-# 8d8c0a800b8dc885db860866c63df90c159d539b (Orion next: I145, its shm crates pinned at Lemnos f84a02fc, the image's own Lemnos; on d361b592; pin move 17). The
+# 4b61ed28661719bb5ce7ba628352a8758e42f5af (Orion next: I163 the image's declared names and services; its shm crates at
+# Lemnos 07d6f06b, the image's own Lemnos; on 8d8c0a80). The
 # workspace pins the same rev (Cargo.toml), so the board's Orion and the PC's speak one ring layout.
 # The shm exception of pin moves 2-9 is closed (pin move 10): Orion's shm crates and the rest of the image are on one
-# Lemnos rev, f84a02fc (pin move 17; 98fbe0c2 at pin move 16).
+# Lemnos rev, 07d6f06b (Atlas 4d14f24c; f84a02fc at pin move 17, 98fbe0c2 at pin move 16).
 #
 # Built by Gaia at its pin (3f6e561) for aarch64: bin/orion 5,072,904 bytes, static and stripped (Orion
 # 455a956e, profile service; the Orion's second build was byte-identical). Its cc and env need zig: the
@@ -20,7 +21,7 @@ description = "Orion: the orion binary as the board's comm core and node logic (
 
 [sources.src]
 git = "https://github.com/Prometheus-Dynamics/Orion.git"
-ref = "8d8c0a800b8dc885db860866c63df90c159d539b"  # Orion 8d8c0a80 (next: I145 its shm crates at Lemnos f84a02fc, the image's own Lemnos; I143 shipped binaries hold no Cargo home path; I141 CI builds with the pinned toolchain only; I142 gate work; on d361b592), coordinator 2026-11-29, pin move 17; before: d361b592
+ref = "4b61ed28661719bb5ce7ba628352a8758e42f5af"  # Orion 4b61ed28 (coordinator 2026-12-01, CI 46610352875 green: I163 names and services the image declares, /etc/orion/mdns.d, for photonvision.local; its shm crates at Lemnos 07d6f06b, the same Lemnos as Atlas's); before: 8d8c0a80
 
 # The Rust release the build uses (Gaia 08e71181): rustc, cargo and each target's std, the official files pinned by the
 # lock. The build machine's rustup is never read. Every board here is aarch64 (static musl).

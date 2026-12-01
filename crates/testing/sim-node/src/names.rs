@@ -209,7 +209,7 @@ pub const HARDWARE: &str = "hardware";
 /// Log lines as they are written.
 pub const LOGS: &str = "logs";
 /// The board's clock state, as Orion's time sync publishes it.
-// board: Orion 8d8c0a80 crates/comm/time/src/lib.rs:55 (`TIME_TOPIC`)
+// board: Orion 4b61ed28 crates/comm/time/src/lib.rs:55 (`TIME_TOPIC`)
 pub const CLOCK: &str = "orion.time";
 
 #[cfg(test)]

@@ -20,8 +20,10 @@ Items:
   mdns        this PC resolves the board's runtime name (<kernel hostname>.local) to the board's address over mDNS
               (avahi), the board's mDNS answerer is named (the owner of UDP 5353 there), every service it advertises
               is listed, and what photonvision.local resolves to (or that it does not) is stated: FRC users type
-              photonvision.local:5800. GREEN needs only the board's own name; photonvision.local is evidence until
-              Orion serves the PV alias (ruled 2026-12-01), then it must resolve to the only PV board.
+              photonvision.local:5800. On a PV slot whose Orion (read from the Atlas commit in the slot name) carries the
+              declared names (I163), the image must declare `alias photonvision` in /etc/orion/mdns.d and the board
+              must hold it; held by another board that Orion names, it is a warning naming that board (IP, MAC). An
+              older Orion: evidence only. An Orion the check cannot place: RED.
   supply      the board's input supply as its power monitor reads it (the board file's ina2xx device, through the
               image's lemnos-ctl), with the watts: the median of 5 idle readings, and (unless --no-load) the lowest of 6
               with SUPPLY_LOAD_CORES busy cores (stopped by PID) while the camera streams (the app's frame counter
@@ -299,6 +301,14 @@ def check_data(rep, board, app_user="photonvision", app_dir="/data/app/photonvis
 # product and served by orion comm (an Orion row); on a conflict between PV boards the alias is not claimed. Until
 # that lands it is evidence here; then it is GREEN/RED: it must resolve to the board when it is the only PV board.
 MDNS_APP_NAME = "photonvision.local"
+# The first Orion that announces the names an image declares (/etc/orion/mdns.d): I163, coordinator 2026-12-01. Before it
+# the PV alias is evidence only; from it, a PV image must declare it and the board must hold it (or another PV board on
+# the segment does: a warning that names it, as two PV boards on one field network is a real setup).
+MDNS_DECLARED_ORION = "4b61ed28661719bb5ce7ba628352a8758e42f5af"
+MDNS_DECLARED_DIR = "/etc/orion/mdns.d"
+# Orion's own checkout, to tell whether the image's Orion rev contains I163 (its orion/version says only the crate
+# version, the same before and after).
+ORION_GIT = os.environ.get("ORION_GIT", "/run/media/sozo/bd1d96d9-fa81-4fac-b25e-193cfcac2dcb/Github/Orion")
 
 
 def avahi(args, timeout=12):
@@ -350,17 +360,71 @@ def check_mdns(rep, board, board_host):
                        if len(f) > 8 and f[0] == "=" and f[6] == fqdn})
     if rc is not None:
         lines.append(f"services {fqdn} advertises: {', '.join(f'{t} port {p}' for t, p in services) or 'none'}")
+    ok &= check_app_alias(board, board_host, lines)
+    rep.add("mdns", ok, lines)
+
+
+def image_orion(board):
+    """(slot, the Atlas commit the slot was built from, the Orion rev that commit pins, whether that rev carries I163)
+    from the slot name in the board's cmdline (<product>-<version>-<atlas commit>). Unknowns are None."""
+    _rc, out = run(board, "cat /proc/cmdline")
+    m = re.search(r"\bos\.slot=(\S+)", out)
+    slot = m[1] if m else None
+    c = re.search(r"-([0-9a-f]{8,40})$", slot or "")
+    commit = c[1] if c else None
+    rev = has = None
+    if commit:
+        p = subprocess.run(["git", "-C", HERE, "show", f"{commit}:Cargo.toml"], capture_output=True, text=True)
+        r = re.search(r'^orion = \{[^\n]*rev = "([0-9a-f]{40})"', p.stdout, re.M) if p.returncode == 0 else None
+        rev = r[1] if r else None
+    if rev:
+        p = subprocess.run(["git", "-C", ORION_GIT, "merge-base", "--is-ancestor", MDNS_DECLARED_ORION, rev],
+                           capture_output=True)
+        has = {0: True, 1: False}.get(p.returncode)
+    return slot, commit, rev, has
+
+
+def check_app_alias(board, board_host, lines):
+    """The PV alias (MDNS_APP_NAME) by the rule of 2026-12-01; returns whether it passes."""
+    slot, commit, rev, has = image_orion(board)
+    if slot is None or not slot.startswith("photonvision-"):
+        lines.append(f"{MDNS_APP_NAME}: not checked, the slot ({slot}) is not a PV product")
+        return True
     rc, out = avahi(["avahi-resolve", "-4", "-n", MDNS_APP_NAME])
     app_at = out.split()[1] if rc == 0 and len(out.split()) >= 2 else None
-    if rc is None:
-        pass
-    elif app_at is None:
-        lines.append(f"{MDNS_APP_NAME} does not resolve on this network (nothing advertises it)")
-    elif app_at == board_host:
-        lines.append(f"{MDNS_APP_NAME} resolves to this board ({app_at})")
-    else:
-        lines.append(f"{MDNS_APP_NAME} resolves to {app_at}, another host, not this board")
-    rep.add("mdns", ok, lines)
+    said = (out if rc is None else f"resolves to {app_at}" + (" (this board)" if app_at == board_host else "")
+            if app_at else "does not resolve on this network")
+    if has is None:
+        lines.append(f"{MDNS_APP_NAME}: the image's Orion is unknown (slot {slot}, Atlas commit {commit}, Orion rev "
+                     f"{rev}: not found in this checkout or {ORION_GIT}), so whether it must hold the name is unknown; "
+                     f"it {said}")
+        return False
+    if not has:
+        lines.append(f"{MDNS_APP_NAME}: evidence only, the image's Orion {rev[:8]} (Atlas {commit[:8]}) predates the "
+                     f"declared names ({MDNS_DECLARED_ORION[:8]}); it {said}")
+        return True
+    short = MDNS_APP_NAME.split(".")[0]
+    _rc, out = run(board, f"grep -lx 'alias {short}' {MDNS_DECLARED_DIR}/*.conf 2>/dev/null; "
+                          f"ls -ld {MDNS_DECLARED_DIR} 2>&1")
+    declared = [l for l in out.splitlines() if l.startswith(MDNS_DECLARED_DIR + "/")]
+    if not declared:
+        lines.append(f"{MDNS_APP_NAME}: the image (Orion {rev[:8]}) declares no `alias {short}` in "
+                     f"{MDNS_DECLARED_DIR} (owner Gaia, the PV recipe's photonvision-mdns): "
+                     + (out.strip().splitlines()[-1] if out.strip() else "nothing there"))
+        return False
+    _rc, log = run(board, f"journalctl -b -u orion-comm --no-pager -o cat | grep -F '{MDNS_APP_NAME}' | tail -n 3")
+    if app_at == board_host:
+        lines.append(f"{MDNS_APP_NAME} declared ({', '.join(declared)}) and held: it resolves to this board ({app_at})")
+        return True
+    if app_at and "answered by another board" in log:
+        mac = subprocess.run(["ip", "neigh", "show", app_at], capture_output=True, text=True).stdout.split()
+        mac = mac[mac.index("lladdr") + 1] if "lladdr" in mac else "MAC unknown"
+        lines.append(f"WARNING {MDNS_APP_NAME} declared but held by another board, {app_at} ({mac}); this board "
+                     f"answers at its own name (above). Orion: {log.strip().splitlines()[-1]}")
+        return True
+    lines.append(f"{MDNS_APP_NAME} declared ({', '.join(declared)}) but NOT held by this board: it {said}"
+                 + (f"; Orion: {log.strip().splitlines()[-1]}" if log.strip() else "; Orion's log says nothing of it"))
+    return False
 
 
 # The supply floor (user ruling 2026-12-01): 5.0 V at the board's input monitor, idle and under load. A Raze runs

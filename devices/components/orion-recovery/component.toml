@@ -9,7 +9,7 @@ description = "Orion recovery: orion-recovery-bin (binary orion-recovery), the c
 
 [sources.src]
 git = "https://github.com/Prometheus-Dynamics/Orion.git"
-ref = "8d8c0a800b8dc885db860866c63df90c159d539b"  # Orion 8d8c0a80 (next: I145 its shm crates at Lemnos f84a02fc, the image's own Lemnos; I143 shipped binaries hold no Cargo home path; I141 CI builds with the pinned toolchain only; I142 gate work; on d361b592), coordinator 2026-11-29, pin move 17; before: d361b592
+ref = "4b61ed28661719bb5ce7ba628352a8758e42f5af"  # Orion 4b61ed28 (coordinator 2026-12-01, CI 46610352875 green: I163 names and services the image declares, /etc/orion/mdns.d, for photonvision.local; its shm crates at Lemnos 07d6f06b, the same Lemnos as Atlas's); before: 8d8c0a80
 
 # The Rust release the build uses (Gaia 08e71181): rustc, cargo and each target's std, the official files pinned by the
 # lock. The build machine's rustup is never read. Every board here is aarch64 (static musl).

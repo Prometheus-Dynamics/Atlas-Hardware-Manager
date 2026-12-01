@@ -43,7 +43,7 @@ reference, and nothing here changes it. Read [`docs/design.md`](docs/design.md) 
   sources from a local commit (`0b482580`); Atlas uses none of them yet.
 - **Lemnos.** Atlas pins Lemnos `07d6f06b` (workspace `Cargo.toml`, the components' locks). Moving
   to a later `next` is a pin move, done by [`docs/pin-move-checklist.md`](docs/pin-move-checklist.md).
-- **Orion.** Atlas pins Orion `8d8c0a80` (workspace `Cargo.toml`).
+- **Orion.** Atlas pins Orion `4b61ed28` (workspace `Cargo.toml`).
 - **Waits are derived, never typed.** `crates/board/session/src/monitor.rs`: a Lemnos call's bound
   is 8 times its 2 s deadline, so 16 s (Lemnos `docs/daemon.md:816` at `07d6f06b`). The bridge waits
   that plus a 2 s margin (`BRIDGE_RUN_WAIT`, 18 s), and a call waits 2 s more (`CALL_WAIT`, 20 s).

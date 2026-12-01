@@ -843,7 +843,7 @@ impl Node {
             .map_err(|e| e.to_string())?;
         // Orion's time sync publishes this on every board. The sim publishes the two fields that
         // turn a sample time into a wall time, under Orion's names; a reader finds them by name.
-        // board: Orion 8d8c0a80 crates/comm/time/src/lib.rs:71-83 (`synced`, `monotonic_to_wall_ns`)
+        // board: Orion 4b61ed28 crates/comm/time/src/lib.rs:77-89 (`synced`, `monotonic_to_wall_ns`)
         let clock = orion
             .declare(&TopicDecl {
                 name: names::CLOCK,
