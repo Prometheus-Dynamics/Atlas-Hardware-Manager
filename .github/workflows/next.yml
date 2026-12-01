@@ -46,7 +46,11 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || (inputs.product == '' && !inputs.deb)
     runs-on: ubuntu-latest
     steps:
+      # The whole history: the gate's relock lane diffs the push against its before (GATE_BASE) to see whether
+      # Lemnos moved, and the relock test reads the Lemnos rev before the current one from git log (46 MiB).
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       # rust-toolchain.toml's pin, alone: rust-cache's key hashes every installed rustc (.github/actions/rust-pin).
       - uses: ./.github/actions/rust-pin
       # The key adds the root Cargo.toml: its [profile.*] sections change every dependency's build, and rust-cache's
@@ -134,6 +138,7 @@ jobs:
       - run: ./scripts/gate.sh
         env:
           ATLAS_SCRATCH_ROOT: ${{ runner.temp }}
+          GATE_BASE: ${{ github.event.before }}
           # A fresh runner builds once: incremental data would only cost time and cache room (gate.sh leaves it to cargo).
           CARGO_INCREMENTAL: "0"
       # A red click test explains itself from its own run: each failed test's directory (the bridge's request log, the

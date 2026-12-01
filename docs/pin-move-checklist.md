@@ -34,9 +34,10 @@ The move's PR names each step's result.
 ## Checks
 
 9. `scripts/check-devices.sh --self-test` and `scripts/check-devices.sh`.
-   A move of Lemnos also runs `scripts/check-devices-relock-test.sh`: a `--write-locks` run that moves the products'
-   Lemnos rev must report on the new rev (it once failed a lemnos-ctl self-check falsely, reading the old rev). It
-   takes minutes, so it is a pin-move step, not a gate step.
+   A move of Lemnos also runs the gate's `relock` lane (`scripts/check-devices-relock-test.sh`): a `--write-locks` run
+   that moves the products' Lemnos rev must report on the new rev (it once failed a lemnos-ctl self-check falsely,
+   reading the old rev). The gate selects it when the change moves Lemnos and records "not run (no Lemnos move)"
+   otherwise.
 10. The scoped check (`scripts/check-scoped.sh`), then the full gate (`scripts/gate.sh`) with the UI gate.
     - The gate runs in a target directory of its own (`CARGO_TARGET_DIR`): `gate.sh` refuses one another worktree built
       in, because cargo would take that worktree's newer artefacts as fresh for this tree's sources.

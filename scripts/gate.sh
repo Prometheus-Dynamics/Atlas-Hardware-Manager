@@ -453,12 +453,38 @@ clippy_lane() {
 }
 export -f clippy_lane
 
+# The relock lane: a --write-locks run that moves the products' Lemnos rev reports on the new rev
+# (scripts/check-devices-relock-test.sh; it once failed a lemnos-ctl self-check falsely). It takes minutes, so it is
+# selected: it runs when the change moves Lemnos (a Lemnos source line in a product's gaia.lock or in Cargo.lock) or
+# touches the two scripts it tests, and is recorded "not run (no Lemnos move)" otherwise. The change is the diff from
+# GATE_BASE (CI: the push's before) or else from the merge base with origin/next; with no base to diff against it runs.
+relock_lane() {
+  local base old moved
+  base=${GATE_BASE:-$(git merge-base HEAD origin/next 2>/dev/null || true)}
+  if [ -n "$base" ] && [ "$base" != 0000000000000000000000000000000000000000 ] && git cat-file -e "$base^{commit}" 2>/dev/null; then
+    moved=$( { git diff "$base" HEAD -- 'devices/products/*/gaia.lock' Cargo.lock | grep -E '^[-+].*Prometheus-Dynamics/Lemnos' || true
+               git diff --name-only "$base" HEAD -- scripts/check-devices.sh scripts/check-devices-relock-test.sh; } | head -n 1)
+    if [ -z "$moved" ]; then
+      echo "    relock: not run (no Lemnos move since ${base:0:8})"
+      return 0
+    fi
+    echo "    relock: runs (since ${base:0:8}: ${moved:0:120})"
+    old=$(git show "$base:devices/components/lemnosd/component.toml" 2>/dev/null | sed -n 's/^ref = "\([0-9a-f]\{40\}\)".*/\1/p' | head -n 1)
+    [ "$old" != "$(sed -n 's/^ref = "\([0-9a-f]\{40\}\)".*/\1/p' devices/components/lemnosd/component.toml | head -n 1)" ] || old=""
+  else
+    echo "    relock: no base to diff against (GATE_BASE '${GATE_BASE:-}'), so it runs"
+  fi
+  step "relock (a --write-locks run moving Lemnos reports on the new rev)" scripts/check-devices-relock-test.sh ${old:+"$old"}
+}
+export -f relock_lane
+
 lane_cmd() {  # the body of a lane, by name
   if [ -n "${GATE_LANE_HOMES:-}" ] && [ -d "$GATE_LANE_HOMES/$1" ]; then
     export CARGO_HOME=$GATE_LANE_HOMES/$1
   fi
   case $1 in
     devices) run_cached devices data devices_then_config_only ;;
+    relock) if [ -x scripts/check-devices-relock-test.sh ]; then relock_lane; fi ;;
     kernel) if [ -x scripts/check-kernel-fragments.sh ]; then run_cached kernel data step "kernel fragments (the check, then its self-test)" scripts/check-kernel-fragments.sh --self-test; fi ;;
     uboot) if [ -x scripts/check-uboot-fragments.sh ]; then run_cached uboot data step "u-boot fragments (the check, then its self-test)" scripts/check-uboot-fragments.sh --self-test; fi ;;
     clippy)
@@ -490,6 +516,7 @@ export -f lane_cmd
 
 have_crates() { compgen -G "crates/*/*/Cargo.toml" > /dev/null || compgen -G "apps/*/src-tauri/Cargo.toml" > /dev/null; }
 lane devices lane_cmd devices
+lane relock lane_cmd relock
 lane kernel lane_cmd kernel
 lane uboot lane_cmd uboot
 if have_crates; then
