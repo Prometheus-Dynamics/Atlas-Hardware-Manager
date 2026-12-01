@@ -1194,6 +1194,7 @@ export type EspUiExportGatesResult = {
   full_node_health_path: string;
   full_fleet_health_path: string;
   vision_pacing_path: string;
+  compute_efficiency_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -3395,6 +3396,73 @@ export type EspUiVisionPacingResult = {
   ok: boolean;
   verdict: EspUiVisionPacingVerdict;
   report: EspUiVisionPacingReport;
+  markdown: string;
+};
+
+export type EspUiComputeEfficiencySource = "measured" | "derived";
+
+export type EspUiComputeEfficiencyVerdict = "optimal" | "bottlenecked" | "saturated";
+
+export type EspUiComputeBusMode = "spi" | "dual" | "quad" | "octal";
+
+export type EspUiComputeBottleneckTag =
+  | "none"
+  | "core_imb"
+  | "barrier"
+  | "xip_bw"
+  | "xip_bus"
+  | "core_sat";
+
+export type EspUiComputeEfficiencyBoardSummary = {
+  url: string;
+  target: string;
+  source: EspUiComputeEfficiencySource;
+  ok: boolean;
+  overall: EspUiComputeEfficiencyVerdict;
+  active_mask: number;
+  active_monitors: number;
+  compute_efficiency_score_permille: number;
+  actual_bus_mode: EspUiComputeBusMode;
+  actual_bus_width_bits: number;
+  actual_flash_mhz: number;
+  theoretical_xip_peak_kb_s: number;
+  xip_stall_p99_us: number;
+  xip_stall_max_us: number;
+  core0_util_p99_permille: number;
+  core1_util_p99_permille: number;
+  imbalance_max_permille: number;
+  barrier_wait_p99_us: number;
+  primary_bottleneck_tag: EspUiComputeBottleneckTag;
+  note: string | null;
+  issues: string[];
+};
+
+export type EspUiComputeEfficiencyReport = {
+  format: string;
+  version: number;
+  ok: boolean;
+  board_count: number;
+  passing_boards: number;
+  failing_boards: number;
+  worst_overall: EspUiComputeEfficiencyVerdict;
+  floor_active_monitors: number;
+  floor_score_permille: number;
+  floor_bus_mode: EspUiComputeBusMode;
+  floor_bus_width_bits: number;
+  floor_flash_mhz: number;
+  worst_xip_stall_p99_us: number;
+  worst_xip_stall_max_us: number;
+  worst_core_util_p99_permille: number;
+  worst_imbalance_max_permille: number;
+  worst_barrier_wait_p99_us: number;
+  primary_bottleneck_tag: EspUiComputeBottleneckTag;
+  boards: EspUiComputeEfficiencyBoardSummary[];
+};
+
+export type EspUiComputeEfficiencyResult = {
+  ok: boolean;
+  verdict: EspUiComputeEfficiencyVerdict;
+  report: EspUiComputeEfficiencyReport;
   markdown: string;
 };
 

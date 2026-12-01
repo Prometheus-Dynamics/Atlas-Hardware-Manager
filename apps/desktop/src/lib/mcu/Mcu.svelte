@@ -133,6 +133,10 @@
     type EspUiVisionPacingResult,
     type EspUiVisionPacingSource,
     type EspUiVisionPacingVerdict,
+    type EspUiComputeBottleneckTag,
+    type EspUiComputeEfficiencyResult,
+    type EspUiComputeEfficiencySource,
+    type EspUiComputeEfficiencyVerdict,
     type EspUiStageProfilerResult,
     type EspUiStageProfilerSource,
     type EspUiSoakResult,
@@ -293,6 +297,8 @@
   let uiFullFleetHealthResult = $state<EspUiFullFleetHealthResult | null>(null);
   let uiVisionPacingOpen = $state(false);
   let uiVisionPacingResult = $state<EspUiVisionPacingResult | null>(null);
+  let uiComputeEfficiencyOpen = $state(false);
+  let uiComputeEfficiencyResult = $state<EspUiComputeEfficiencyResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -2585,6 +2591,51 @@
     }
   }
 
+  function computeEfficiencyVerdictChip(verdict: EspUiComputeEfficiencyVerdict): string {
+    if (verdict === "optimal") return "ok";
+    if (verdict === "bottlenecked") return "warn";
+    return "err";
+  }
+
+  function computeEfficiencyVerdictLabel(verdict: EspUiComputeEfficiencyVerdict): string {
+    if (verdict === "optimal") return "Optimal";
+    if (verdict === "bottlenecked") return "Bottlenecked";
+    return "Saturated";
+  }
+
+  function computeEfficiencyBottleneckChip(tag: EspUiComputeBottleneckTag): string {
+    if (tag === "none") return "ok";
+    if (tag === "core_sat") return "err";
+    return "warn";
+  }
+
+  function computeEfficiencySourceChip(source: EspUiComputeEfficiencySource): string {
+    return source === "measured" ? "info" : "neu";
+  }
+
+  async function runUiComputeEfficiency() {
+    const args: Record<string, unknown> = {
+      timeout_ms: 2000,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_compute_efficiency",
+      args,
+      "Inspected live MCU compute efficiency receipt",
+    )) as EspUiComputeEfficiencyResult | undefined;
+    if (res) {
+      uiComputeEfficiencyResult = res;
+      uiComputeEfficiencyOpen = true;
+      const r = res.report;
+      feedback = {
+        tone: res.ok ? (r.worst_overall === "optimal" ? "ok" : "warn") : "err",
+        text: `Compute Eff ${computeEfficiencyVerdictLabel(r.worst_overall)}: ${(r.floor_score_permille / 10).toFixed(1)}% · ${r.floor_bus_mode} @ ${r.floor_flash_mhz} MHz · XIP ${r.worst_xip_stall_p99_us}/${r.worst_xip_stall_max_us} us · core ${(r.worst_core_util_p99_permille / 10).toFixed(1)}% · imb ${(r.worst_imbalance_max_permille / 10).toFixed(1)}% · barrier ${r.worst_barrier_wait_p99_us} us · ${r.primary_bottleneck_tag}`,
+      };
+    }
+  }
+
   async function exportUiGaiaGates() {
     const args: Record<string, unknown> = {
       frames: 6,
@@ -4674,8 +4725,32 @@
             <button
               class="btn sm"
               disabled={busy}
+              onclick={runUiComputeEfficiency}
+              title="Inspect live MCU compute efficiency receipt (/v1/runtime/compute-efficiency; Optimal/Bottlenecked/Saturated verdict, efficiency score %, Flash XIP bus mode & MHz, XIP stall P99/MAX, Core0/Core1 P99 util, imbalance, barrier wait P99, primary bottleneck tag, measured vs derived provenance)"
+              data-esp-ui-compute-efficiency-btn
+            >
+              Compute Eff
+            </button>
+            {#if uiComputeEfficiencyResult}
+              {@const ceRep = uiComputeEfficiencyResult.report}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiComputeEfficiencyOpen = !uiComputeEfficiencyOpen;
+                }}
+                aria-expanded={uiComputeEfficiencyOpen}
+                data-esp-ui-compute-efficiency-chip
+              >
+                <span class="chip {computeEfficiencyVerdictChip(ceRep.worst_overall)} mono">
+                  Compute {computeEfficiencyVerdictLabel(ceRep.worst_overall)} · {(ceRep.floor_score_permille / 10).toFixed(1)}% · {ceRep.floor_bus_mode} @ {ceRep.floor_flash_mhz} MHz · {ceRep.primary_bottleneck_tag}
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
+              disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, vision-compliance.json, vision-budget.json, camera-integrity.json, relay-link.json, display-health.json, media-receipt.json, node-executive.json, fleet-executive.json, ops-health.json, reliability.json, peripherals-health.json, full-node-health.json, full-fleet-health.json, and vision-pacing.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, vision-compliance.json, vision-budget.json, camera-integrity.json, relay-link.json, display-health.json, media-receipt.json, node-executive.json, fleet-executive.json, ops-health.json, reliability.json, peripherals-health.json, full-node-health.json, full-fleet-health.json, vision-pacing.json, and compute-efficiency.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -4754,6 +4829,100 @@
               </span>
             {/if}
           </div>
+
+          {#if uiComputeEfficiencyOpen && uiComputeEfficiencyResult}
+            {@const ceRep = uiComputeEfficiencyResult.report}
+            {@const ceMeasured = ceRep.boards.filter((b) => b.source === "measured").length}
+            {@const ceDerived = ceRep.boards.length - ceMeasured}
+            <div style="display:flex;flex-direction:column;gap:8px" data-esp-ui-compute-efficiency-panel>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Compute Efficiency ({ceRep.ok ? "PASS" : "FAIL"} · {ceRep.passing_boards}/{ceRep.board_count} PASS · {ceMeasured} measured / {ceDerived} derived)
+                </span>
+                <span
+                  class="chip {computeEfficiencyVerdictChip(ceRep.worst_overall)} mono"
+                  data-esp-ui-compute-efficiency-verdict-pill
+                >
+                  {computeEfficiencyVerdictLabel(ceRep.worst_overall)} · {(ceRep.floor_score_permille / 10).toFixed(1)}%
+                </span>
+                <span class="chip info mono" data-esp-ui-compute-efficiency-bus-pill>
+                  {ceRep.floor_bus_mode} ({ceRep.floor_bus_width_bits}b) @ {ceRep.floor_flash_mhz} MHz · Monitors {ceRep.floor_active_monitors}/2
+                </span>
+                <span class="chip info mono" data-esp-ui-compute-efficiency-xip-pill>
+                  XIP {ceRep.worst_xip_stall_p99_us}/{ceRep.worst_xip_stall_max_us} us
+                </span>
+                <span class="chip info mono" data-esp-ui-compute-efficiency-cores-pill>
+                  Core {(ceRep.worst_core_util_p99_permille / 10).toFixed(1)}% · Imb {(ceRep.worst_imbalance_max_permille / 10).toFixed(1)}% · Barrier {ceRep.worst_barrier_wait_p99_us} us
+                </span>
+                <span
+                  class="chip {computeEfficiencyBottleneckChip(ceRep.primary_bottleneck_tag)} mono"
+                  data-esp-ui-compute-efficiency-bottleneck-pill
+                >
+                  Bottleneck {ceRep.primary_bottleneck_tag}
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  disabled={busy}
+                  onclick={runUiComputeEfficiency}
+                  data-esp-ui-compute-efficiency-refresh-btn
+                >
+                  Refresh
+                </button>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiComputeEfficiencyOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+
+              {#each ceRep.boards as b (b.url)}
+                {@const bLabel = unifiedUiTabs.find((t) => t.url === b.url)?.label ?? b.target}
+                <div
+                  style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--glass-strong);border:1px solid var(--glass-border)"
+                  data-esp-ui-compute-efficiency-board={b.target}
+                >
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                    <span class="mono" style="font-weight:600">{bLabel}</span>
+                    <span
+                      class="chip {computeEfficiencySourceChip(b.source)} mono"
+                      title={`Provenance: ${b.source}`}
+                      data-esp-ui-compute-efficiency-board-source={b.target}
+                    >
+                      {b.source}
+                    </span>
+                    <span
+                      class="chip {computeEfficiencyVerdictChip(b.overall)} mono"
+                      data-esp-ui-compute-efficiency-board-verdict={b.target}
+                    >
+                      {computeEfficiencyVerdictLabel(b.overall)} · {(b.compute_efficiency_score_permille / 10).toFixed(1)}%
+                    </span>
+                    <span class="chip {b.ok ? 'ok' : 'err'} mono">
+                      {b.ok ? "PASS" : "FAIL"}
+                    </span>
+                    <span class="chip info mono" data-esp-ui-compute-efficiency-board-bus={b.target}>
+                      {b.actual_bus_mode} ({b.actual_bus_width_bits}b) @ {b.actual_flash_mhz} MHz · {b.theoretical_xip_peak_kb_s} KB/s
+                    </span>
+                    <span class="chip info mono" data-esp-ui-compute-efficiency-board-xip={b.target}>
+                      XIP {b.xip_stall_p99_us}/{b.xip_stall_max_us} us
+                    </span>
+                    <span class="chip info mono" data-esp-ui-compute-efficiency-board-cores={b.target}>
+                      C0 {(b.core0_util_p99_permille / 10).toFixed(1)}% · C1 {(b.core1_util_p99_permille / 10).toFixed(1)}% · Imb {(b.imbalance_max_permille / 10).toFixed(1)}% · Barrier {b.barrier_wait_p99_us} us
+                    </span>
+                    <span
+                      class="chip {computeEfficiencyBottleneckChip(b.primary_bottleneck_tag)} mono"
+                      data-esp-ui-compute-efficiency-board-bottleneck={b.target}
+                    >
+                      {b.primary_bottleneck_tag} · Mask 0x{b.active_mask.toString(16).padStart(2, "0")}
+                    </span>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
 
           {#if uiVisionPacingOpen && uiVisionPacingResult}
             {@const vpRep = uiVisionPacingResult.report}
