@@ -4509,7 +4509,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert_eq!(res["boards"][0]["telemetry"]["loop_p50_ms"], 11.0);
     assert_eq!(res["boards"][0]["telemetry"]["loop_p99_ms"], 16.4);
     assert_eq!(res["boards"][0]["telemetry"]["loop_max_ms"], 17.6);
-    assert_eq!(res["exported_files"].as_array().unwrap().len(), 37);
+    assert_eq!(res["exported_files"].as_array().unwrap().len(), 38);
     let budget_txt = std::fs::read_to_string(out_dir.join("frame-budget.json")).unwrap();
     let optics_txt = std::fs::read_to_string(out_dir.join("optics.json")).unwrap();
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
@@ -4552,6 +4552,8 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     let full_fleet_health_txt =
         std::fs::read_to_string(out_dir.join("full-fleet-health.json")).unwrap();
     let vision_pacing_txt = std::fs::read_to_string(out_dir.join("vision-pacing.json")).unwrap();
+    let compute_efficiency_txt =
+        std::fs::read_to_string(out_dir.join("compute-efficiency.json")).unwrap();
     assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
     assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -4587,6 +4589,7 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     assert!(!full_node_health_txt.contains("\"min") && !full_node_health_txt.contains("_min"));
     assert!(!full_fleet_health_txt.contains("\"min") && !full_fleet_health_txt.contains("_min"));
     assert!(!vision_pacing_txt.contains("\"min") && !vision_pacing_txt.contains("_min"));
+    assert!(!compute_efficiency_txt.contains("\"min") && !compute_efficiency_txt.contains("_min"));
     let budget_doc: serde_json::Value = serde_json::from_str(&budget_txt).unwrap();
     assert_eq!(budget_doc["targets"][0]["target_period_us"], 33_333);
     assert_eq!(budget_doc["targets"][0]["frames_total"], 100);
@@ -5396,6 +5399,23 @@ async fn esp_ui_export_gates_writes_gaia_gate_inputs_and_rejects_traversal() {
     );
     assert!(vp_loop_p99 <= vp_loop_max);
     assert_eq!(vp0["spike_frame_count"], 0);
+
+    assert!(
+        res["compute_efficiency_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("compute-efficiency.json")
+    );
+    let ce_doc: serde_json::Value = serde_json::from_str(&compute_efficiency_txt).unwrap();
+    let ce0 = &ce_doc["targets"][0];
+    assert!(ce0["target"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(ce0["overall"], "optimal");
+    assert_eq!(ce0["active_mask"], 3);
+    assert_eq!(ce0["compute_efficiency_score_permille"], 1000);
+    assert_eq!(ce0["actual_bus_mode"], "quad");
+    assert_eq!(ce0["actual_flash_mhz"], 80);
+    assert!(ce0["xip_stall_p99_us"].as_u64().unwrap() <= ce0["xip_stall_max_us"].as_u64().unwrap());
+    assert_eq!(ce0["primary_bottleneck_tag"], "none");
 }
 
 #[tokio::test]
@@ -10090,6 +10110,181 @@ async fn esp_ui_vision_pacing_inspects_measured_derived_tight_slipping_and_rejec
     assert_eq!(s_res["report"]["worst_action"], "back_off");
     assert_eq!(s_res["report"]["floor_headroom_us"], -4667);
     assert_eq!(s_res["report"]["total_spike_frames"], 4);
+    let s_raw = serde_json::to_string(&s_res).unwrap();
+    assert!(!s_raw.contains("\"min") && !s_raw.contains("_min"));
+}
+
+#[tokio::test]
+async fn esp_ui_compute_efficiency_inspects_measured_derived_bottlenecked_saturated_and_rejects_public()
+ {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open_with_parts(
+        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
+        Parts::default(),
+    )
+    .await;
+
+    // 1. Public IP must be rejected fail-closed.
+    let err = call(
+        &core,
+        "esp.ui_compute_efficiency",
+        json!({ "urls": ["http://8.8.8.8/"], "timeout_ms": 1000 }),
+    )
+    .await
+    .unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("non-local") || msg.contains("public") || msg.contains("local"),
+        "unexpected error: {msg}"
+    );
+
+    let spawn_mock = |mode: &'static str| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut s, _)) => {
+                        let _ = s.set_read_timeout(Some(Duration::from_millis(500)));
+                        let mut buf = [0u8; 4096];
+                        let n = s.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let path = req
+                            .lines()
+                            .next()
+                            .and_then(|l| l.split_whitespace().nth(1))
+                            .unwrap_or("/");
+                        let (status, body) = match (mode, path) {
+                            ("measured_optimal", "/v1/runtime/compute-efficiency") => (
+                                200,
+                                r#"{"endpoint":"/v1/runtime/compute-efficiency","overall":"optimal","active_mask":3,"compute_efficiency_score_permille":1000,"actual_bus_mode":"quad","actual_flash_mhz":80,"xip_stall_p99_us":120,"xip_stall_max_us":180,"core0_util_p99_permille":520,"core1_util_p99_permille":490,"imbalance_max_permille":70,"barrier_wait_p99_us":220,"primary_bottleneck_tag":"none"}"#,
+                            ),
+                            ("derived_optimal", "/v1/metrics") => (
+                                200,
+                                r#"{"runtime":{"flash_bus_mode":"quad","flash_mhz":80,"xip_stall_p99_us":95,"xip_stall_max_us":140,"core0_util_p99_permille":480,"core1_util_p99_permille":460,"barrier_wait_p99_us":190}}"#,
+                            ),
+                            ("derived_optimal", "/v1/health") => {
+                                (200, r#"{"ok":true,"uptime_ms":123456}"#)
+                            }
+                            ("derived_optimal", "/v1/logs") => {
+                                (200, r#"{"lines":["runtime: nominal"]}"#)
+                            }
+                            ("measured_bottlenecked", "/v1/runtime/compute-efficiency") => (
+                                200,
+                                r#"{"endpoint":"/v1/runtime/compute-efficiency","overall":"bottlenecked","active_mask":3,"compute_efficiency_score_permille":750,"actual_bus_mode":"dual","actual_flash_mhz":40,"xip_stall_p99_us":320,"xip_stall_max_us":450,"core0_util_p99_permille":600,"core1_util_p99_permille":540,"imbalance_max_permille":110,"barrier_wait_p99_us":300,"primary_bottleneck_tag":"xip_bus"}"#,
+                            ),
+                            ("measured_saturated", "/v1/runtime/compute-efficiency") => (
+                                200,
+                                r#"{"endpoint":"/v1/runtime/compute-efficiency","overall":"saturated","active_mask":3,"compute_efficiency_score_permille":600,"actual_bus_mode":"quad","actual_flash_mhz":80,"xip_stall_p99_us":210,"xip_stall_max_us":310,"core0_util_p99_permille":950,"core1_util_p99_permille":620,"imbalance_max_permille":330,"barrier_wait_p99_us":1450,"primary_bottleneck_tag":"core_sat"}"#,
+                            ),
+                            _ => (404, r#"{"error":"not_found"}"#),
+                        };
+                        let reason = if status == 200 { "OK" } else { "Not Found" };
+                        let resp = format!(
+                            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = s.write_all(resp.as_bytes());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, stop, handle)
+    };
+
+    // 2. Measured optimal + derived optimal -> PASS, zero min.
+    let (m_addr, m_stop, m_srv) = spawn_mock("measured_optimal");
+    let (d_addr, d_stop, d_srv) = spawn_mock("derived_optimal");
+    let ok_res = call(
+        &core,
+        "esp.ui_compute_efficiency",
+        json!({
+            "urls": [format!("http://{m_addr}/"), format!("http://{d_addr}/")],
+            "timeout_ms": 1500
+        }),
+    )
+    .await
+    .unwrap();
+    m_stop.store(true, Ordering::Relaxed);
+    d_stop.store(true, Ordering::Relaxed);
+    m_srv.join().unwrap();
+    d_srv.join().unwrap();
+
+    assert_eq!(ok_res["ok"], true);
+    assert_eq!(ok_res["verdict"], "optimal");
+    assert_eq!(ok_res["report"]["board_count"], 2);
+    assert_eq!(ok_res["report"]["passing_boards"], 2);
+    assert_eq!(ok_res["report"]["floor_score_permille"], 1000);
+    assert_eq!(ok_res["report"]["floor_bus_mode"], "quad");
+    assert_eq!(ok_res["report"]["floor_flash_mhz"], 80);
+    assert_eq!(ok_res["report"]["primary_bottleneck_tag"], "none");
+    assert_eq!(ok_res["report"]["boards"][0]["source"], "measured");
+    assert_eq!(ok_res["report"]["boards"][1]["source"], "derived");
+    assert!(
+        ok_res["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("MCU Compute Efficiency")
+    );
+    let ok_raw = serde_json::to_string(&ok_res).unwrap();
+    assert!(!ok_raw.contains("\"min") && !ok_raw.contains("_min"));
+
+    // 3. Measured bottlenecked (dual @ 40 MHz / xip_bus) -> FAIL, zero min.
+    let (b_addr, b_stop, b_srv) = spawn_mock("measured_bottlenecked");
+    let b_res = call(
+        &core,
+        "esp.ui_compute_efficiency",
+        json!({
+            "urls": [format!("http://{b_addr}/")],
+            "timeout_ms": 1500
+        }),
+    )
+    .await
+    .unwrap();
+    b_stop.store(true, Ordering::Relaxed);
+    b_srv.join().unwrap();
+
+    assert_eq!(b_res["ok"], false);
+    assert_eq!(b_res["verdict"], "bottlenecked");
+    assert_eq!(b_res["report"]["floor_bus_mode"], "dual");
+    assert_eq!(b_res["report"]["floor_flash_mhz"], 40);
+    assert_eq!(b_res["report"]["primary_bottleneck_tag"], "xip_bus");
+    let b_raw = serde_json::to_string(&b_res).unwrap();
+    assert!(!b_raw.contains("\"min") && !b_raw.contains("_min"));
+
+    // 4. Measured saturated (core_sat) -> FAIL, zero min.
+    let (s_addr, s_stop, s_srv) = spawn_mock("measured_saturated");
+    let s_res = call(
+        &core,
+        "esp.ui_compute_efficiency",
+        json!({
+            "urls": [format!("http://{s_addr}/")],
+            "timeout_ms": 1500
+        }),
+    )
+    .await
+    .unwrap();
+    s_stop.store(true, Ordering::Relaxed);
+    s_srv.join().unwrap();
+
+    assert_eq!(s_res["ok"], false);
+    assert_eq!(s_res["verdict"], "saturated");
+    assert_eq!(s_res["report"]["primary_bottleneck_tag"], "core_sat");
+    assert_eq!(s_res["report"]["worst_core_util_p99_permille"], 950);
+    assert_eq!(s_res["report"]["worst_barrier_wait_p99_us"], 1450);
     let s_raw = serde_json::to_string(&s_res).unwrap();
     assert!(!s_raw.contains("\"min") && !s_raw.contains("_min"));
 }
