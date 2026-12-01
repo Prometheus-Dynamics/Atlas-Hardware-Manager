@@ -330,15 +330,17 @@ pub async fn copy_raw(
     Ok(hex(&hasher.finalize()))
 }
 
-/// The whole read-only backup: the disk raw (`emmc.img`, its SHA-256 in `emmc.sha256`), then from that copy the data
-/// filesystem's files, p1 raw and their SHA-256s (`data/`, as `atlas flash --backup-data` writes them). Nothing is
-/// written to the board: every request is a `read`.
+/// The read-only backup: the data filesystem's files, p1 raw and their SHA-256s (`data/`, as `atlas flash
+/// --backup-data` writes them). Only the partition table, the partitions' first 4 KiB, p1 and the data partition are
+/// read. With `whole_disk`, the disk raw comes first (`emmc.img`, its SHA-256 in `emmc.sha256`) and the files come
+/// from that copy. Nothing is written to the board: every request is a `read`.
 pub async fn backup(
     flasher: &mut Flasher,
     disk_size: u64,
     dest: &Path,
     label: &str,
     part: Option<usize>,
+    whole_disk: bool,
     say: &mut dyn FnMut(String),
 ) -> Result<flash::Outcome, String> {
     if dest.exists() {
@@ -348,15 +350,24 @@ pub async fn backup(
         ));
     }
     std::fs::create_dir_all(dest).map_err(|error| format!("{}: {error}", dest.display()))?;
-    let image = dest.join("emmc.img");
-    say(format!(
-        "backup: the whole disk ({disk_size} bytes), raw and read-only, to {}",
-        image.display()
-    ));
-    let sha256 = copy_raw(flasher, 0, disk_size, &image, say).await?;
-    std::fs::write(dest.join("emmc.sha256"), format!("{sha256}  emmc.img\n"))
-        .map_err(|error| format!("{}: {error}", dest.display()))?;
-    say(format!("backup: emmc.img sha256 {sha256}"));
+    // The disk as far as it is read: all of it, or a sparse file holding only the ranges the copy needs, at their
+    // own offsets (removed after).
+    let (image, sha256, read) = if whole_disk {
+        let image = dest.join("emmc.img");
+        say(format!(
+            "backup: the whole disk ({disk_size} bytes), raw and read-only, to {}",
+            image.display()
+        ));
+        let sha256 = copy_raw(flasher, 0, disk_size, &image, say).await?;
+        std::fs::write(dest.join("emmc.sha256"), format!("{sha256}  emmc.img\n"))
+            .map_err(|error| format!("{}: {error}", dest.display()))?;
+        say(format!("backup: emmc.img sha256 {sha256}"));
+        (image, sha256, disk_size)
+    } else {
+        let image = dest.join(".disk-ranges.img");
+        let read = data_ranges(flasher, disk_size, &image, label, part, say).await?;
+        (image, String::new(), read)
+    };
     let local = GadgetDisk {
         name: "emmc.img".into(),
         node: image.clone(),
@@ -367,7 +378,7 @@ pub async fn backup(
         serial: String::new(),
         partitions: Vec::new(),
     };
-    let mut outcome = flash::backup(
+    let copied = flash::backup(
         &local,
         &Backup {
             dest: dest.join("data"),
@@ -376,10 +387,141 @@ pub async fn backup(
             part,
         },
         say,
-    )?;
+    );
+    if !whole_disk {
+        let _ = std::fs::remove_file(&image);
+    }
+    let mut outcome = copied?;
     outcome.sha256 = sha256;
-    outcome.bytes = disk_size;
+    outcome.bytes = read;
     Ok(outcome)
+}
+
+/// Reads into the new sparse file `image` (the disk's size) only what a data backup needs, each at its own offset:
+/// the partition table's sectors, each partition's first 4 KiB (for its filesystem label), p1 and the data
+/// partition (`part`, or the ext4 one labelled `label`). Returns the bytes read.
+async fn data_ranges(
+    flasher: &mut Flasher,
+    disk_size: u64,
+    image: &Path,
+    label: &str,
+    part: Option<usize>,
+    say: &mut dyn FnMut(String),
+) -> Result<u64, String> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(image)
+        .map_err(|error| format!("{}: {error}", image.display()))?;
+    file.set_len(disk_size)
+        .map_err(|error| format!("{}: {error}", image.display()))?;
+    let put = |offset: u64, bytes: &[u8]| {
+        file.write_all_at(bytes, offset)
+            .map_err(|error| format!("{}: {error}", image.display()))
+    };
+    let mut read = 0u64;
+    // The table: every sector the walk reads.
+    let mut sectors = Vec::new();
+    let parts = {
+        let handle = tokio::runtime::Handle::current();
+        let link = std::cell::RefCell::new(&mut *flasher);
+        let seen = std::cell::RefCell::new(&mut sectors);
+        tokio::task::block_in_place(|| {
+            flash::mbr_parts(&|offset, buffer: &mut [u8]| {
+                let mut flasher = link.borrow_mut();
+                let bytes = handle
+                    .block_on(read_bytes(&mut flasher, offset, buffer.len() as u64))
+                    .map_err(io::Error::other)?;
+                buffer.copy_from_slice(&bytes);
+                seen.borrow_mut().push((offset, bytes));
+                Ok(())
+            })
+        })
+        .map_err(|error| format!("the partition table: {error}"))?
+    };
+    for (offset, bytes) in &sectors {
+        put(*offset, bytes)?;
+        read += bytes.len() as u64;
+    }
+    for candidate in &parts {
+        let head = read_bytes(flasher, candidate.offset, 4096.min(candidate.length)).await?;
+        put(candidate.offset, &head)?;
+        read += head.len() as u64;
+    }
+    let data = match part {
+        Some(number) => parts.iter().find(|candidate| candidate.index == number),
+        None => parts
+            .iter()
+            .find(|candidate| flash::ext4_label(&file, candidate.offset).as_deref() == Some(label)),
+    };
+    // No data partition: flash::backup names what there is.
+    let mut wanted: Vec<Part> = parts
+        .iter()
+        .filter(|candidate| {
+            candidate.index == 1 || data.is_some_and(|data| data.index == candidate.index)
+        })
+        .copied()
+        .collect();
+    wanted.dedup_by_key(|candidate| candidate.index);
+    for range in &wanted {
+        say(format!(
+            "backup: reading p{} ({} B at {} B), read-only",
+            range.index, range.length, range.offset
+        ));
+        read += copy_into(flasher, range.offset, range.length, &file, say).await?;
+    }
+    file.sync_all()
+        .map_err(|error| format!("{}: {error}", image.display()))?;
+    Ok(read)
+}
+
+/// `length` bytes at `offset` of the board's disk, into `file` at the same offset (zero blocks left as holes).
+/// Returns the bytes read.
+async fn copy_into(
+    flasher: &mut Flasher,
+    offset: u64,
+    length: u64,
+    file: &File,
+    say: &mut dyn FnMut(String),
+) -> Result<u64, String> {
+    let started = Instant::now();
+    let mut done = 0u64;
+    let mut last_said = Instant::now();
+    let zeros = vec![0u8; SPARSE_BLOCK];
+    while done < length {
+        let take = READ_CHUNK.min(length - done);
+        let mut at = offset + done;
+        let mut failure: Option<io::Error> = None;
+        flasher
+            .read(offset + done, take, &mut |bytes| {
+                for block in bytes.chunks(SPARSE_BLOCK) {
+                    if block != &zeros[..block.len()]
+                        && let Err(error) = file.write_all_at(block, at)
+                    {
+                        failure = Some(error);
+                        return Err(io::Error::other("the copy could not be written"));
+                    }
+                    at += block.len() as u64;
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|error| match failure.take() {
+                Some(io) => io.to_string(),
+                None => error.to_string(),
+            })?;
+        done += take;
+        if last_said.elapsed() >= Duration::from_secs(5) || done == length {
+            last_said = Instant::now();
+            let secs = started.elapsed().as_secs_f64().max(0.001);
+            say(format!(
+                "read: {done} of {length} bytes ({:.1} MB/s)",
+                done as f64 / secs / 1e6
+            ));
+        }
+    }
+    Ok(done)
 }
 
 /// Writes the raw image `image` (decoded already) through the flasher, verifies it on the board, and checks both

@@ -6,11 +6,16 @@ reboot. It needs no root and no button after the first boot.
 
 ```
 atlas flasher status --board <serial> [--boot-set DIR] [--timeout S]
-atlas flasher backup --board <serial> --dest <new dir> [--data-label L | --data-part N]
+atlas flasher backup --board <serial> --dest <new dir> [--data-label L | --data-part N] [--whole-disk]
 atlas flasher read   --board <serial> --offset B --length B --out FILE
 atlas flasher write  --board <serial> --image FILE.img
 atlas flasher reboot --board <serial> --into emmc|usb-boot
 ```
+
+**No backup unless one is asked for** (user rule, 2026-11-30). Nothing writes a backup on its own: `write` and
+`atlas flash --image` never read the disk first, and dev runs never back up. `backup` copies the data partition (its
+files, plus p1 raw) and reads only the partition table, each partition's first 4 KiB, p1 and the data partition. The
+whole disk is read only with `--whole-disk`.
 
 Every command does the same first steps:
 1. If the board's boot ROM is on USB, `atlas` serves it the boot set and logs every file the ROM asks for. A round
@@ -42,9 +47,11 @@ Every command does the same first steps:
 - `crates/flash/flasher-client`: the host side, built on nusb. It finds the board by serial, checks every read's count
   and SHA-256, and runs write, then verify, then reboot.
 - `crates/tools/cli/src/flasher.rs`: the commands above.
-  - `backup` writes `emmc.img` (sparse) and `emmc.sha256` for the whole disk.
-  - It then copies the data filesystem's files out of that image with `debugfs -c`, as `atlas flash --backup-data`
-    does. It also saves p1 raw as `p1.img` and writes `SHA256SUMS`.
+  - `backup` copies the data filesystem's files with `debugfs -c`, as `atlas flash --backup-data` does, into
+    `data/`. It also saves p1 raw as `data/p1.img` and writes `data/SHA256SUMS`. The ranges it reads go into a sparse
+    scratch file at their own offsets, which is removed after.
+  - `backup --whole-disk` first writes `emmc.img` (sparse) and `emmc.sha256` for the whole disk, and copies the files
+    out of that image.
 
 ## When the link stops
 

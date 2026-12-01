@@ -413,6 +413,7 @@ dependencies = [
  "atlas-catalog",
  "atlas-disk",
  "atlas-flash-flow",
+ "atlas-flasher",
  "atlas-flasher-client",
  "atlas-flasher-proto",
  "atlas-gadget-flash",

@@ -17,7 +17,7 @@ mod linux {
   atlas flash --image <file.img[.xz]> --board <serial | by-id> [--sha256 <hex>] [--no-restart] [--json]
   atlas flash --backup-data <new dir> --board <serial | by-id> [--path /data/<dir>] [--data-label <label> | --data-part <n>] [--json]
   atlas flasher status --board <serial> [--boot-set <dir>]   boot into the flasher if needed; hello, info, partitions
-  atlas flasher backup --board <serial> --dest <new dir> [--data-label <label> | --data-part <n>]
+  atlas flasher backup --board <serial> --dest <new dir> [--data-label <label> | --data-part <n>] [--whole-disk]
   atlas flasher read   --board <serial> --offset <bytes> --length <bytes> --out <new file>
   atlas flasher write  --board <serial> --image <raw .img>     write, then verify against the image's sha256
   atlas flasher reboot --board <serial> --into emmc|usb-boot
@@ -37,6 +37,8 @@ options:
   --data-part    with --backup-data: the data partition's number, in place of the label
   --timeout      seconds to wait for the storage gadget after the boot (default 90)
   --json         one JSON line with the outcome at the end
+  --whole-disk   with flasher backup: also the whole disk raw (emmc.img); without it, only the partition table, p1
+                 and the data partition are read (no backup happens unless asked for)
   --boot-set     with flasher: the flasher's boot set, served when the board is in its boot ROM (default:
                  ATLAS_FLASHER_DIR, else /usr/lib/atlas-hardware-manager/usbboot/flasher)";
 
@@ -306,8 +308,13 @@ options:
         let mut image = None;
         let mut into = None;
         let mut timeout = Duration::from_secs(90);
+        let mut whole_disk = false;
         let mut problem = None;
         while let Some(arg) = it.next() {
+            if arg == "--whole-disk" {
+                whole_disk = true;
+                continue;
+            }
             let Some(value) = it.next().cloned() else {
                 problem = Some(format!("{arg} needs a value"));
                 break;
@@ -390,12 +397,18 @@ options:
                 }
                 "backup" => {
                     let dest = dest.ok_or("--dest is needed")?;
-                    let outcome =
-                        flasher::backup(&mut link, emmc.size, &dest, &label, part, &mut say)
-                            .await?;
+                    let outcome = flasher::backup(
+                        &mut link, emmc.size, &dest, &label, part, whole_disk, &mut say,
+                    )
+                    .await?;
                     say(format!(
-                        "backup: done: emmc.img sha256 {}, {} files with sha256s in {}",
-                        outcome.sha256,
+                        "backup: done: {} bytes read{}, {} files with sha256s in {}",
+                        outcome.bytes,
+                        if whole_disk {
+                            format!(", emmc.img sha256 {}", outcome.sha256)
+                        } else {
+                            String::new()
+                        },
                         outcome.backup_files,
                         outcome
                             .backup_manifest

@@ -30,8 +30,10 @@ tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", 
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
-# The boot tests run on paused time (2 s waits between rounds are skipped, not slept).
-tokio = { version = "1", features = ["macros", "rt", "test-util"] }
+# The boot tests run on paused time (2 s waits between rounds are skipped, not slept). The flasher backup test runs
+# the real daemon session over socket pairs (net), and the table walk blocks in place (rt-multi-thread).
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "net", "test-util"] }
+atlas-flasher = { path = "../../flash/flasher" }
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.31", default-features = false, features = ["fs", "term"] }
