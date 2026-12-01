@@ -201,13 +201,22 @@ test("a board that never comes back after its restart: First boot keeps trying a
   expect(seen.error).toMatch(/^the board has not come back running alpha: \d+ s since its restart$/);
   expect(seen.note).toContain("The image is written and was read back whole");
   expect(seen.dl).toContain("never gives up on its own");
-  // It keeps trying, and the time it says grows: the second try's failure says more seconds since the restart than
-  // the first one's. Waited on the run's state (the second try failed), not on the clock: a loaded computer makes
-  // each try longer, never this check wrong.
-  const first = Number(/(\d+) s since/.exec(seen.error ?? "")?.[1]);
-  await bridge.ready({ flash: { step: "boot", attempt: 2, states: ["retrying"] } });
-  const later = Number(/(\d+) s since/.exec((await flowStep(bridge, "boot"))?.error ?? "")?.[1] ?? -1);
-  expect(later).toBeGreaterThan(first);
+  // It keeps trying, and the time it says grows: a later try's failure says more seconds since the restart than an
+  // earlier one's. Both are read from the run's own state, each try's number with its error in one read, and the
+  // later one is waited for as the next failed try, not on the clock: a loaded computer makes each try longer, never
+  // this check wrong (the panel's look above may already be a later try's).
+  type FailedTry = { attempt: number; secs: number };
+  const failedTry = async (): Promise<FailedTry | null> => {
+    const step = await flowStep(bridge, "boot");
+    if (step?.state !== "retrying") return null;
+    return { attempt: step.attempt ?? 0, secs: Number(/(\d+) s since/.exec(step.error ?? "")?.[1]) };
+  };
+  let earlier: FailedTry | null = null;
+  await expect.poll(async () => (earlier = await failedTry()), SETTLE).not.toBeNull();
+  const first = earlier!;
+  let later: FailedTry | null = null;
+  await expect.poll(async () => (later = await failedTry())?.attempt ?? 0, SETTLE).toBeGreaterThan(first.attempt);
+  expect(later!.secs).toBeGreaterThan(first.secs);
   await look((seen) => /[2-9] so far|\d{2,} so far/.test(seen.dl ?? ""));
 
   // The board comes back: the next look sees it.
