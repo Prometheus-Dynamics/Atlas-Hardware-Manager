@@ -735,6 +735,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-orion-comm"
+version = "2026.1.0-dev"
+dependencies = [
+ "atlas-access",
+ "atlas-session",
+ "orion",
+ "orion-bin",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "atlas-orion-settings"
 version = "2026.1.0-dev"
 dependencies = [
@@ -4148,7 +4160,9 @@ version = "1.0.1-dev"
 source = "git+https://github.com/Prometheus-Dynamics/Orion.git?rev=4b61ed28661719bb5ce7ba628352a8758e42f5af#4b61ed28661719bb5ce7ba628352a8758e42f5af"
 dependencies = [
  "orion-actions",
+ "orion-buffers",
  "orion-connect",
+ "orion-executor",
  "orion-files",
  "orion-identity",
  "orion-msg-peers",
@@ -4220,6 +4234,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "orion-bin"
+version = "1.0.1-dev"
+source = "git+https://github.com/Prometheus-Dynamics/Orion.git?rev=4b61ed28661719bb5ce7ba628352a8758e42f5af#4b61ed28661719bb5ce7ba628352a8758e42f5af"
+dependencies = [
+ "orion-comm-app",
+ "orion-config",
+ "orion-ctl",
+ "orion-log",
+ "orion-node-app",
+ "tracing",
+]
+
+[[package]]
 name = "orion-broker"
 version = "1.0.1-dev"
 source = "git+https://github.com/Prometheus-Dynamics/Orion.git?rev=4b61ed28661719bb5ce7ba628352a8758e42f5af#4b61ed28661719bb5ce7ba628352a8758e42f5af"
@@ -4257,6 +4284,20 @@ dependencies = [
  "orion-server",
  "orion-wire",
  "shm-ring",
+]
+
+[[package]]
+name = "orion-buffers"
+version = "1.0.1-dev"
+source = "git+https://github.com/Prometheus-Dynamics/Orion.git?rev=4b61ed28661719bb5ce7ba628352a8758e42f5af#4b61ed28661719bb5ce7ba628352a8758e42f5af"
+dependencies = [
+ "orion-connect",
+ "orion-msg-topics",
+ "orion-topics",
+ "orion-wire",
+ "shm-ring",
+ "shm-ring-buffers",
+ "shm-ring-holds",
 ]
 
 [[package]]
@@ -4340,6 +4381,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "orion-ctl"
+version = "1.0.1-dev"
+source = "git+https://github.com/Prometheus-Dynamics/Orion.git?rev=4b61ed28661719bb5ce7ba628352a8758e42f5af#4b61ed28661719bb5ce7ba628352a8758e42f5af"
+dependencies = [
+ "orion",
+ "orion-msg-records",
+ "orion-msg-topics",
+ "orion-wire",
+]
+
+[[package]]
 name = "orion-device-gateway"
 version = "1.0.1-dev"
 source = "git+https://github.com/Prometheus-Dynamics/Orion.git?rev=4b61ed28661719bb5ce7ba628352a8758e42f5af#4b61ed28661719bb5ce7ba628352a8758e42f5af"
@@ -4362,6 +4414,17 @@ source = "git+https://github.com/Prometheus-Dynamics/Orion.git?rev=4b61ed2866171
 dependencies = [
  "orion-connect",
  "orion-types",
+]
+
+[[package]]
+name = "orion-executor"
+version = "1.0.1-dev"
+source = "git+https://github.com/Prometheus-Dynamics/Orion.git?rev=4b61ed28661719bb5ce7ba628352a8758e42f5af#4b61ed28661719bb5ce7ba628352a8758e42f5af"
+dependencies = [
+ "orion-connect",
+ "orion-msg-workloads",
+ "orion-types",
+ "orion-wire",
 ]
 
 [[package]]
@@ -6664,12 +6727,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "shm-ring-buffers"
+version = "2.0.1-dev"
+source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=07d6f06bf156adb03b8ecbd5066d97bf7ab2bb26#07d6f06bf156adb03b8ecbd5066d97bf7ab2bb26"
+dependencies = [
+ "libc",
+ "shm-ring",
+]
+
+[[package]]
 name = "shm-ring-doorbell"
 version = "2.0.1-dev"
 source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=07d6f06bf156adb03b8ecbd5066d97bf7ab2bb26#07d6f06bf156adb03b8ecbd5066d97bf7ab2bb26"
 dependencies = [
  "libc",
  "shm-ring",
+]
+
+[[package]]
+name = "shm-ring-holds"
+version = "2.0.1-dev"
+source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=07d6f06bf156adb03b8ecbd5066d97bf7ab2bb26#07d6f06bf156adb03b8ecbd5066d97bf7ab2bb26"
+dependencies = [
+ "shm-ring",
+ "shm-ring-buffers",
 ]
 
 [[package]]

@@ -1,0 +1,26 @@
+[package]
+name = "atlas-orion-comm"
+description = "The shell proof: Orion's own comm core, at the pinned rev, run as a child process, and the production carrier of atlas-access tested against it. A test crate; nothing ships from it."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "atlas-orion-comm"
+path = "src/main.rs"
+
+[dependencies]
+# Orion's own program at the pinned rev (the `orion` binary of crates/bins/orion): the comm core, with the shell.
+orion-bin = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "4b61ed28661719bb5ce7ba628352a8758e42f5af" }
+
+[dev-dependencies]
+atlas-access = { path = "../../board/access" }
+atlas-session = { path = "../../board/session" }
+orion = { workspace = true }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true
