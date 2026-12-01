@@ -1,5 +1,6 @@
 # Runs one command on a board through Orion's shell service (the pinned Orion, feature "shell") and prints what it
-# says, ending with "[exit N]". A bench tool for scripts/board-check/board-check.py; not part of the workspace.
+# says, ending with "[exit N]"; or fetches one offered file and prints it (--fetch, feature "files").
+# A bench tool for scripts/board-check/board-check.py; not part of the workspace.
 [package]
 name = "orion-run"
 version = "0.0.0"
@@ -7,6 +8,6 @@ edition = "2024"
 publish = false
 
 [dependencies]
-orion = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "4b61ed28661719bb5ce7ba628352a8758e42f5af", features = ["shell"] }
+orion = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "68964adafecae8371263cfe371c4ad2e7d67810b", features = ["shell", "files"] }
 
 [workspace]

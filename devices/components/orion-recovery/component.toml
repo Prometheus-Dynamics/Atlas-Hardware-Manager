@@ -9,7 +9,7 @@ description = "Orion recovery: orion-recovery-bin (binary orion-recovery), the c
 
 [sources.src]
 git = "https://github.com/Prometheus-Dynamics/Orion.git"
-ref = "4b61ed28661719bb5ce7ba628352a8758e42f5af"  # Orion 4b61ed28 (coordinator 2026-12-01, CI 46610352875 green: I163 names and services the image declares, /etc/orion/mdns.d, for photonvision.local; its shm crates at Lemnos 07d6f06b, the same Lemnos as Atlas's); before: 8d8c0a80
+ref = "68964adafecae8371263cfe371c4ad2e7d67810b"  # Orion 68964ada (coordinator 2026-12-01, CI-verified: I167 the source revision a build says, ORION_REV, shown as "rev <sha>" in orion/version; I162 host name over a session; I165 the stub board's shell; I166 receivers bound what they keep; its shm crates at Lemnos 07d6f06b, the same as Atlas's); before: 4b61ed28 (I163)
 
 # The Rust release the build uses (Gaia 08e71181): rustc, cargo and each target's std, the official files pinned by the
 # lock. The build machine's rustup is never read. Every board here is aarch64 (static musl).
@@ -33,7 +33,9 @@ source = "src"
 package = "orion-recovery-bin"
 profile = "service"
 cc = "/src/scripts/zigcc"
-env = "ZIG_GLOBAL_CACHE_DIR=/build/zig-cache\nZIG_LOCAL_CACHE_DIR=/build/zig-cache"
+# ORION_REV: the source revision the binary says ("rev <sha>" in orion/version and --version; Orion I167), the
+# 40-hex [sources.src] ref above; check-devices refuses any other value, so a pin move cannot leave it behind.
+env = "ZIG_GLOBAL_CACHE_DIR=/build/zig-cache\nZIG_LOCAL_CACHE_DIR=/build/zig-cache\nORION_REV=68964adafecae8371263cfe371c4ad2e7d67810b"
 
 [[install]]
 from = "bin/orion-recovery"

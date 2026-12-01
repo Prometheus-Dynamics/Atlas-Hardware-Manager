@@ -1,8 +1,8 @@
 # Orion's board image: package orion-bin (binary orion), run as Orion's packaging runs it (C52, in the pin since
 # 19be7e04): orion comm as orion-comm (uid 902, group orion, CAP_SYS_TIME and CAP_NET_BIND_SERVICE only), orion node as
 # orion, and the login helper (orion-login.socket, root, socket-activated), the one process that becomes another user. Board-neutral. Built from Orion at
-# 4b61ed28661719bb5ce7ba628352a8758e42f5af (Orion next: I163 the image's declared names and services; its shm crates at
-# Lemnos 07d6f06b, the image's own Lemnos; on 8d8c0a80). The
+# 68964adafecae8371263cfe371c4ad2e7d67810b (Orion next: I167 the build's rev in orion/version, after I163 declared names; its shm crates at
+# Lemnos 07d6f06b, the image's own Lemnos; on 4b61ed28). The
 # workspace pins the same rev (Cargo.toml), so the board's Orion and the PC's speak one ring layout.
 # The shm exception of pin moves 2-9 is closed (pin move 10): Orion's shm crates and the rest of the image are on one
 # Lemnos rev, 07d6f06b (Atlas 4d14f24c; f84a02fc at pin move 17, 98fbe0c2 at pin move 16).
@@ -21,7 +21,7 @@ description = "Orion: the orion binary as the board's comm core and node logic (
 
 [sources.src]
 git = "https://github.com/Prometheus-Dynamics/Orion.git"
-ref = "4b61ed28661719bb5ce7ba628352a8758e42f5af"  # Orion 4b61ed28 (coordinator 2026-12-01, CI 46610352875 green: I163 names and services the image declares, /etc/orion/mdns.d, for photonvision.local; its shm crates at Lemnos 07d6f06b, the same Lemnos as Atlas's); before: 8d8c0a80
+ref = "68964adafecae8371263cfe371c4ad2e7d67810b"  # Orion 68964ada (coordinator 2026-12-01, CI-verified: I167 the source revision a build says, ORION_REV, shown as "rev <sha>" in orion/version; I162 host name over a session; I165 the stub board's shell; I166 receivers bound what they keep; its shm crates at Lemnos 07d6f06b, the same as Atlas's); before: 4b61ed28 (I163)
 
 # The Rust release the build uses (Gaia 08e71181): rustc, cargo and each target's std, the official files pinned by the
 # lock. The build machine's rustup is never read. Every board here is aarch64 (static musl).
@@ -45,7 +45,9 @@ source = "src"
 package = "orion-bin"
 profile = "service"
 cc = "/src/scripts/zigcc"
-env = "ZIG_GLOBAL_CACHE_DIR=/build/zig-cache\nZIG_LOCAL_CACHE_DIR=/build/zig-cache"
+# ORION_REV: the source revision the binary says ("rev <sha>" in orion/version and --version; Orion I167), the
+# 40-hex [sources.src] ref above; check-devices refuses any other value, so a pin move cannot leave it behind.
+env = "ZIG_GLOBAL_CACHE_DIR=/build/zig-cache\nZIG_LOCAL_CACHE_DIR=/build/zig-cache\nORION_REV=68964adafecae8371263cfe371c4ad2e7d67810b"
 
 [[install]]
 from = "bin/orion"

@@ -315,6 +315,62 @@ lemnos_cargo_pin_self_test() {  # <Cargo.toml> <devices dir>
   return $rc
 }
 
+# The ORION_REV rule (Orion I167): a component that builds the image's Orion (the orion component's ref) from its
+# source sets ORION_REV in its build env, and any component that sets it sets its own [sources.src] ref, the 40-hex
+# rev it builds. The binary says it as "rev <sha>" (orion/version, --version); a pin move that leaves it behind would
+# make a board claim a rev it is not. A component on an older Orion of its own (the flasher's, before I167) need not.
+orion_rev_rule() {  # <devices dir>
+  local c ref rev image bad=0 seen=0
+  image=$(sed -n '/^\[sources.src\]/,/^\[/s/^ref = "\([0-9a-f]*\)".*/\1/p' "$1/components/orion/component.toml" 2>/dev/null | head -n 1)
+  for c in "$1"/components/*/component.toml; do
+    [[ -f $c ]] || continue
+    grep -q '^git = "https://github.com/Prometheus-Dynamics/Orion.git"' "$c" || continue
+    grep -q '^builder = "rust"' "$c" || continue
+    seen=1
+    ref=$(sed -n '/^\[sources.src\]/,/^\[/s/^ref = "\([0-9a-f]*\)".*/\1/p' "$c" | head -n 1)
+    rev=$(grep -o 'ORION_REV=[^\"]*' "$c" | head -n 1 | cut -d= -f2-)
+    rev=${rev%%\\n*}
+    if [[ -z $rev && $ref != "$image" ]]; then
+      continue
+    elif [[ -z $rev ]]; then
+      echo "$(basename "$(dirname "$c")"): builds the image's Orion $ref with no ORION_REV in its build env"; bad=1
+    elif [[ ! $rev =~ ^[0-9a-f]{40}$ ]]; then
+      echo "$(basename "$(dirname "$c")"): ORION_REV '$rev' is not a 40-hex rev"; bad=1
+    elif [[ $rev != "$ref" ]]; then
+      echo "$(basename "$(dirname "$c")"): ORION_REV $rev, but it builds Orion $ref"; bad=1
+    fi
+  done
+  [[ $seen -eq 1 ]] || { echo "no component builds Orion from its source"; return 1; }
+  return $bad
+}
+
+# The self-test: an ORION_REV left at another rev, and one left out, are refused, naming the component; the real
+# tree passes.
+orion_rev_self_test() {  # <devices dir>
+  local rc=0 fake out c
+  orion_rev_rule "$1" >/dev/null || { echo "check-devices: self-test: the real tree's ORION_REV no longer matches its Orion ref" >&2; rc=1; }
+  for c in "$1"/components/*/component.toml; do
+    grep -q 'ORION_REV=' "$c" && break
+  done
+  fake=$(mktemp -d)
+  mkdir -p "$fake/components/orion"
+  sed 's/ORION_REV=[0-9a-f]*/ORION_REV=1111111111111111111111111111111111111111/' "$c" >"$fake/components/orion/component.toml"
+  if out=$(orion_rev_rule "$fake"); then
+    echo "check-devices: self-test: an ORION_REV other than the Orion ref was not refused" >&2; rc=1
+  elif [[ $out != *"orion: ORION_REV 1111"* ]]; then
+    echo "check-devices: self-test: the ORION_REV refusal does not name the component and both revs: $out" >&2; rc=1
+  fi
+  sed 's/\\nORION_REV=[0-9a-f]*//' "$c" >"$fake/components/orion/component.toml"
+  if out=$(orion_rev_rule "$fake"); then
+    echo "check-devices: self-test: a component building Orion with no ORION_REV was not refused" >&2; rc=1
+  elif [[ $out != *"no ORION_REV"* ]]; then
+    echo "check-devices: self-test: the missing-ORION_REV refusal does not say so: $out" >&2; rc=1
+  fi
+  rm -rf "$fake"
+  [[ $rc -eq 0 ]] && echo "check-devices: self-test: the ORION_REV rule refuses a rev other than the component's Orion ref and a missing one, and passes the real tree"
+  return $rc
+}
+
 # The one-copy rule for Lemnos crates (PR L3): Cargo.lock holds each Lemnos-repository package at ONE rev. Two
 # copies of one crate would be two types for one format in one binary. It is checked from Cargo.lock, which
 # `--locked` already holds to the manifests, so no cargo run is needed. Prints "NAME: REV REV" for each package
@@ -2811,6 +2867,9 @@ if [[ $root_given -eq 0 ]]; then
   if ! cargo_msg=$(lemnos_cargo_pin_rule "$repo/Cargo.toml" "$view"); then
     bad "Lemnos pin: ${cargo_msg//$'\n'/; }"
   fi
+  if ! orion_rev_msg=$(orion_rev_rule "$view"); then
+    bad "ORION_REV: ${orion_rev_msg//$'\n'/; }"
+  fi
   dup_msg=$(lemnos_duplicate_crates "$repo/Cargo.lock")
   if [[ -n $dup_msg ]]; then
     bad "Lemnos crates at two revs in Cargo.lock: ${dup_msg//$'\n'/; }: one rev per Lemnos package"
@@ -2936,6 +2995,7 @@ STANDIN
   st "self-check: the broken fixture passed, or failed without naming its bad key, so the checker no longer catches a broken file" broken_fixture_fails
   st "self-check: the Lemnos one-rev rule no longer refuses two revs in one product" lemnos_rule_self_test
   st "self-check: the Cargo pin rule no longer refuses a lemnos-slot-store rev other than the products' Lemnos rev" lemnos_cargo_pin_self_test "$repo/Cargo.toml" "$root"
+  st "self-check: the ORION_REV rule no longer refuses a rev other than the component's Orion ref, or a missing one" orion_rev_self_test "$root"
   st "self-check: the one-copy rule no longer refuses a Lemnos crate at two revs" lemnos_duplicate_self_test "$repo/Cargo.lock"
   st "self-check: the Lemnos board file rule no longer refuses a lemnosd product without a board file" lemnos_board_rule_self_test
   st "self-check: the slot root chain check no longer refuses a module or a missing =y" slot_chain_self_test
