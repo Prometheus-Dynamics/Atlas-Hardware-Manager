@@ -3,5 +3,5 @@
 // it, so a bound only ends a test that hangs and never one that a neighbour's compile slowed down.
 import { availableParallelism, loadavg } from "node:os";
 
-const [one, five] = loadavg();
+const [one = 0, five = 0] = loadavg();
 export const LOAD_FACTOR = Math.max(1, Math.max(one, five) / availableParallelism());
