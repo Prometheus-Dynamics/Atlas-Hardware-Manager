@@ -57,6 +57,7 @@ pub mod ui_soak;
 pub mod ui_stage_profiler;
 pub mod ui_vision_budget;
 pub mod ui_vision_compliance;
+pub mod ui_vision_pacing;
 pub mod ui_work_scheduler;
 pub mod watch;
 
@@ -344,10 +345,11 @@ pub use ui_net::{
     UiGateRttUs, UiGateSkewPct, UiGateSkewPctX100, UiGateStageProfilerDoc,
     UiGateStageProfilerTarget, UiGateTempCx10, UiGateThermalPowerDoc, UiGateThermalPowerTarget,
     UiGateVisionBudgetDoc, UiGateVisionBudgetTarget, UiGateVisionComplianceDoc,
-    UiGateVisionComplianceTarget, UiGateWatchdogDoc, UiGateWatchdogGapMs, UiGateWatchdogTarget,
-    UiGateWatchdogTask, UiGateWorkSchedulerDoc, UiGateWorkSchedulerTarget, UiGatesExportConfig,
-    UiGatesExportSummary, UiNetDiscoverConfig, UiNetDiscoverReport, VISION_BUDGET_GATE_FILE,
-    VISION_COMPLIANCE_GATE_FILE, WATCHDOG_GATE_FILE, WORK_SCHEDULER_GATE_FILE,
+    UiGateVisionComplianceTarget, UiGateVisionPacingDoc, UiGateVisionPacingTarget,
+    UiGateWatchdogDoc, UiGateWatchdogGapMs, UiGateWatchdogTarget, UiGateWatchdogTask,
+    UiGateWorkSchedulerDoc, UiGateWorkSchedulerTarget, UiGatesExportConfig, UiGatesExportSummary,
+    UiNetDiscoverConfig, UiNetDiscoverReport, VISION_BUDGET_GATE_FILE, VISION_COMPLIANCE_GATE_FILE,
+    VISION_PACING_GATE_FILE, WATCHDOG_GATE_FILE, WORK_SCHEDULER_GATE_FILE,
     analyze_recorded_sequence, apply_device_control, build_fleet_report,
     candidates_from_interfaces, discover_ui_net_endpoints, encode_base64,
     encode_dmca_calibration_blob, expand_local_cidr, export_ui_gates, fetch_device_calibration,
@@ -448,6 +450,15 @@ pub use ui_vision_compliance::{
     VISION_COMPLIANCE_CHECK_COUNT, VISION_COMPLIANCE_FULL_MASK, fetch_fleet_ui_vision_compliance,
     fetch_ui_vision_compliance, fmt_vision_mask_hex, fmt_vision_permille_pct,
     render_ui_vision_compliance_table,
+};
+pub use ui_vision_pacing::{
+    DEFAULT_UI_VISION_PACING_TIMEOUT_MS, DEFAULT_VISION_PACING_MAX_DET_US,
+    DEFAULT_VISION_PACING_MAX_LOOP_US, DEFAULT_VISION_PACING_REQUIRED_ACTIVE_MONITORS,
+    DEFAULT_VISION_PACING_REQUIRED_HEADROOM_US, UI_VISION_PACING_FORMAT, UI_VISION_PACING_VERSION,
+    UiVisionPacingAction, UiVisionPacingBoardSummary, UiVisionPacingReport, UiVisionPacingSource,
+    UiVisionPacingVerdict, VISION_PACING_DVP1_MAX_US, VISION_PACING_ENDPOINT,
+    VISION_PACING_MASK_ALL, VISION_PACING_TAG_LEN, fetch_fleet_ui_vision_pacing,
+    fetch_ui_vision_pacing, render_ui_vision_pacing_markdown, summarize_vision_pacing_report,
 };
 pub use ui_work_scheduler::{
     DEFAULT_UI_WORK_SCHEDULER_TIMEOUT_MS, DEFAULT_WORK_SCHEDULER_HEAVY_THRESHOLD_US,

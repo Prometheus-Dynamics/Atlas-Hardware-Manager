@@ -4789,6 +4789,8 @@ pub const PERIPHERALS_HEALTH_GATE_FILE: &str = "peripherals-health.json";
 pub const FULL_NODE_HEALTH_GATE_FILE: &str = "full-node-health.json";
 /// Filename for Gaia `gaia.report.mcu-full-fleet-health-gate` input.
 pub const FULL_FLEET_HEALTH_GATE_FILE: &str = "full-fleet-health.json";
+/// Filename for Gaia `gaia.report.mcu-vision-pacing-gate` input.
+pub const VISION_PACING_GATE_FILE: &str = "vision-pacing.json";
 
 /// Physical or logical MCU link transport matching Gaia's `mcu_link_health_gate`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -5868,6 +5870,33 @@ pub struct UiGateFullFleetHealthDoc {
     pub targets: Vec<UiGateFullFleetHealthTarget>,
 }
 
+/// One target entry inside Gaia-ready `vision-pacing.json` (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateVisionPacingTarget {
+    pub target: String,
+    pub endpoint: String,
+    pub overall: crate::ui_vision_pacing::UiVisionPacingVerdict,
+    pub active_mask: u8,
+    pub current_vts: u16,
+    pub current_period_us: u32,
+    pub recommended_action: crate::ui_vision_pacing::UiVisionPacingAction,
+    pub recommended_vts: u16,
+    pub dominant_stage_tag: String,
+    pub worst_spike_stage_tag: String,
+    pub loop_p99_us: u32,
+    pub loop_max_us: u32,
+    pub det_p99_us: u32,
+    pub det_max_us: u32,
+    pub headroom_us: i32,
+    pub spike_frame_count: u16,
+}
+
+/// Deterministic Gaia-ready `vision-pacing.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateVisionPacingDoc {
+    pub targets: Vec<UiGateVisionPacingTarget>,
+}
+
 /// Configuration for [`export_ui_gates`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiGatesExportConfig {
@@ -5917,6 +5946,7 @@ pub struct UiGatesExportSummary {
     pub peripherals_health_path: String,
     pub full_node_health_path: String,
     pub full_fleet_health_path: String,
+    pub vision_pacing_path: String,
     pub exported_files: Vec<String>,
     pub transport: LinkTransportKind,
     pub total: usize,
@@ -5958,6 +5988,7 @@ pub struct UiGatesExportSummary {
     pub peripherals_health: UiGatePeripheralsHealthDoc,
     pub full_node_health: UiGateFullNodeHealthDoc,
     pub full_fleet_health: UiGateFullFleetHealthDoc,
+    pub vision_pacing: UiGateVisionPacingDoc,
     pub boards: Vec<UiDoctorReport>,
 }
 
@@ -7594,6 +7625,7 @@ pub fn export_ui_gates(
         peripherals_health: crate::ui_peripherals_health::UiPeripheralsHealthBoardSummary,
         full_node_health: crate::ui_full_node_health::UiFullNodeHealthBoardSummary,
         full_fleet_health: crate::ui_full_fleet_health::UiFullFleetHealthBoardSummary,
+        vision_pacing: crate::ui_vision_pacing::UiVisionPacingBoardSummary,
     }
 
     let audited: Result<Vec<AuditedGateBoard>, EspError> = std::thread::scope(|s| {
@@ -7741,6 +7773,11 @@ pub fn export_ui_gates(
                             &u,
                             Duration::from_millis(doctor_opts.timeout_ms),
                         )?;
+                    let vision_pacing = crate::ui_vision_pacing::fetch_ui_vision_pacing(
+                        lbl.as_str(),
+                        &u,
+                        Duration::from_millis(doctor_opts.timeout_ms),
+                    )?;
                     let mut rtts = measure_link_rtt_samples_us(&u, doctor_opts.timeout_ms, 5);
                     let hdr_us = quantize_nonneg_u64(report.smoke.browser_hdr_rtt_ms, 1000.0);
                     if hdr_us > 0 {
@@ -7777,6 +7814,7 @@ pub fn export_ui_gates(
                         peripherals_health,
                         full_node_health,
                         full_fleet_health,
+                        vision_pacing,
                     })
                 })
             })
@@ -7829,6 +7867,7 @@ pub fn export_ui_gates(
     let mut peripherals_health_targets = Vec::with_capacity(audited.len());
     let mut full_node_health_targets = Vec::with_capacity(audited.len());
     let mut full_fleet_health_targets = Vec::with_capacity(audited.len());
+    let mut vision_pacing_targets = Vec::with_capacity(audited.len());
     let mut boards = Vec::with_capacity(audited.len());
 
     for AuditedGateBoard {
@@ -7862,6 +7901,7 @@ pub fn export_ui_gates(
         peripherals_health,
         full_node_health,
         full_fleet_health,
+        vision_pacing,
     } in audited
     {
         let browser_hdr_rtt_us =
@@ -8351,7 +8391,7 @@ pub fn export_ui_gates(
             domains: full_node_health.domains,
         });
         full_fleet_health_targets.push(UiGateFullFleetHealthTarget {
-            target: label,
+            target: label.clone(),
             overall: full_fleet_health.overall,
             worst_node_id: full_fleet_health.worst_node_id,
             worst_domain: full_fleet_health.worst_domain,
@@ -8365,6 +8405,24 @@ pub fn export_ui_gates(
             total_fleet_faults: full_fleet_health.total_fleet_faults,
             union_active_domain_mask: full_fleet_health.union_active_domain_mask,
             domain_capacity: full_fleet_health.domain_capacity,
+        });
+        vision_pacing_targets.push(UiGateVisionPacingTarget {
+            target: label,
+            endpoint: crate::ui_vision_pacing::VISION_PACING_ENDPOINT.into(),
+            overall: vision_pacing.overall,
+            active_mask: vision_pacing.active_mask,
+            current_vts: vision_pacing.current_vts,
+            current_period_us: vision_pacing.current_period_us,
+            recommended_action: vision_pacing.recommended_action,
+            recommended_vts: vision_pacing.recommended_vts,
+            dominant_stage_tag: vision_pacing.dominant_stage_tag,
+            worst_spike_stage_tag: vision_pacing.worst_spike_stage_tag,
+            loop_p99_us: vision_pacing.loop_p99_us,
+            loop_max_us: vision_pacing.loop_max_us,
+            det_p99_us: vision_pacing.det_p99_us,
+            det_max_us: vision_pacing.det_max_us,
+            headroom_us: vision_pacing.headroom_us,
+            spike_frame_count: vision_pacing.spike_frame_count,
         });
         boards.push(report);
     }
@@ -8480,6 +8538,9 @@ pub fn export_ui_gates(
     let full_fleet_health = UiGateFullFleetHealthDoc {
         targets: full_fleet_health_targets,
     };
+    let vision_pacing = UiGateVisionPacingDoc {
+        targets: vision_pacing_targets,
+    };
 
     std::fs::create_dir_all(out_dir)
         .map_err(|err| EspError::Io(format!("creating {}: {err}", out_dir.display())))?;
@@ -8573,6 +8634,8 @@ pub fn export_ui_gates(
         .map_err(|err| EspError::Io(format!("serializing {FULL_NODE_HEALTH_GATE_FILE}: {err}")))?;
     let full_fleet_health_json = serde_json::to_string_pretty(&full_fleet_health)
         .map_err(|err| EspError::Io(format!("serializing {FULL_FLEET_HEALTH_GATE_FILE}: {err}")))?;
+    let vision_pacing_json = serde_json::to_string_pretty(&vision_pacing)
+        .map_err(|err| EspError::Io(format!("serializing {VISION_PACING_GATE_FILE}: {err}")))?;
 
     let link_path = write_safe(LINK_HEALTH_GATE_FILE, &format!("{link_json}\n"))?;
     let quad_path = write_safe(QUAD_STABILITY_GATE_FILE, &format!("{quad_json}\n"))?;
@@ -8654,6 +8717,8 @@ pub fn export_ui_gates(
         FULL_FLEET_HEALTH_GATE_FILE,
         &format!("{full_fleet_health_json}\n"),
     )?;
+    let vision_pacing_path =
+        write_safe(VISION_PACING_GATE_FILE, &format!("{vision_pacing_json}\n"))?;
 
     let total = boards.len();
     let passed = boards.iter().filter(|b| b.passed).count();
@@ -8699,6 +8764,7 @@ pub fn export_ui_gates(
         peripherals_health_path: peripherals_health_path.display().to_string(),
         full_node_health_path: full_node_health_path.display().to_string(),
         full_fleet_health_path: full_fleet_health_path.display().to_string(),
+        vision_pacing_path: vision_pacing_path.display().to_string(),
         exported_files: vec![
             LINK_HEALTH_GATE_FILE.into(),
             QUAD_STABILITY_GATE_FILE.into(),
@@ -8736,6 +8802,7 @@ pub fn export_ui_gates(
             PERIPHERALS_HEALTH_GATE_FILE.into(),
             FULL_NODE_HEALTH_GATE_FILE.into(),
             FULL_FLEET_HEALTH_GATE_FILE.into(),
+            VISION_PACING_GATE_FILE.into(),
         ],
         transport: cfg.transport,
         total,
@@ -8777,6 +8844,7 @@ pub fn export_ui_gates(
         peripherals_health,
         full_node_health,
         full_fleet_health,
+        vision_pacing,
         boards,
     })
 }
@@ -10730,7 +10798,7 @@ mod tests {
         assert!(q0["opp_side_skew_pct_x100"]["max_pct_x100"].is_u64());
 
         // Verify all 34 Gaia gate files (strictly zero min).
-        assert_eq!(summary.exported_files.len(), 36);
+        assert_eq!(summary.exported_files.len(), 37);
         let budget_txt = std::fs::read_to_string(out_dir.join(FRAME_BUDGET_GATE_FILE)).unwrap();
         let optics_txt = std::fs::read_to_string(out_dir.join(OPTICS_GATE_FILE)).unwrap();
         let clock_txt = std::fs::read_to_string(out_dir.join(CLOCK_SYNC_GATE_FILE)).unwrap();
@@ -10782,6 +10850,8 @@ mod tests {
             std::fs::read_to_string(out_dir.join(FULL_NODE_HEALTH_GATE_FILE)).unwrap();
         let full_fleet_health_txt =
             std::fs::read_to_string(out_dir.join(FULL_FLEET_HEALTH_GATE_FILE)).unwrap();
+        let vision_pacing_txt =
+            std::fs::read_to_string(out_dir.join(VISION_PACING_GATE_FILE)).unwrap();
         assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
         assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
         assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -10822,6 +10892,7 @@ mod tests {
         assert!(
             !full_fleet_health_txt.contains("\"min") && !full_fleet_health_txt.contains("_min")
         );
+        assert!(!vision_pacing_txt.contains("\"min") && !vision_pacing_txt.contains("_min"));
 
         let budget_doc: Value = serde_json::from_str(&budget_txt).unwrap();
         let b0 = &budget_doc["targets"][0];
@@ -11608,5 +11679,25 @@ mod tests {
         assert_eq!(ff0["total_fleet_faults"], 0);
         assert_eq!(ff0["union_active_domain_mask"], 127);
         assert_eq!(ff0["domain_capacity"], 7);
+
+        let vp_doc: Value = serde_json::from_str(&vision_pacing_txt).unwrap();
+        let vp0 = &vp_doc["targets"][0];
+        assert_eq!(vp0["target"], "mcu0");
+        assert_eq!(vp0["endpoint"], "/v1/vision/pacing-receipt");
+        assert_eq!(vp0["overall"], "locked");
+        assert_eq!(vp0["active_mask"], 3);
+        assert_eq!(vp0["recommended_action"], "hold");
+        assert_eq!(vp0["recommended_vts"], vp0["current_vts"]);
+        assert_eq!(vp0["loop_p99_us"], 17_800);
+        assert_eq!(vp0["loop_max_us"], 19_100);
+        assert_eq!(vp0["det_p99_us"], 14_200);
+        assert_eq!(vp0["det_max_us"], 15_100);
+        let vp_period = vp0["current_period_us"].as_i64().unwrap();
+        let vp_loop_p99 = vp0["loop_p99_us"].as_i64().unwrap();
+        assert_eq!(
+            vp0["headroom_us"].as_i64().unwrap(),
+            vp_period - vp_loop_p99
+        );
+        assert_eq!(vp0["spike_frame_count"], 0);
     }
 }
