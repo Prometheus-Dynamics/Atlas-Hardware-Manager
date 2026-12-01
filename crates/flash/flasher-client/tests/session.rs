@@ -9,7 +9,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use atlas_flasher::board::Board;
 use atlas_flasher::ring::{Emmc, Look, Show};
 use atlas_flasher::session::{self, Context, Outcome};
 use atlas_flasher_client::{Flasher, FlasherError, Progress, StreamTransport};
@@ -53,7 +52,18 @@ fn no_mailbox() -> std::io::Result<()> {
     Err(std::io::Error::other("no /dev/vcio"))
 }
 
-fn rig(disk_bytes: Vec<u8>, arm_usb_boot: fn() -> std::io::Result<()>) -> Rig {
+/// The board's ends of the link: a session serving over socket pairs, with a file for its eMMC.
+struct Board {
+    host_out: UnixStream,
+    host_in: UnixStream,
+    board: thread::JoinHandle<Outcome>,
+    disk: PathBuf,
+    emmc: Arc<Mutex<Emmc>>,
+    looks: Arc<Mutex<Vec<Look>>>,
+    dir: tempfile::TempDir,
+}
+
+fn board(disk_bytes: Vec<u8>, arm_usb_boot: fn() -> std::io::Result<()>) -> Board {
     let dir = tempfile::tempdir().unwrap();
     let disk = dir.path().join("mmcblk0");
     std::fs::write(&disk, disk_bytes).unwrap();
@@ -63,7 +73,7 @@ fn rig(disk_bytes: Vec<u8>, arm_usb_boot: fn() -> std::io::Result<()>) -> Rig {
     let emmc = Arc::new(Mutex::new(Emmc::Untouched));
     let context = Context {
         disk: disk.clone(),
-        board: Board {
+        board: atlas_flasher::board::Board {
             serial: "0708c973b00a37bc".into(),
             model: "test board".into(),
             revision: Some("d04180".into()),
@@ -75,12 +85,38 @@ fn rig(disk_bytes: Vec<u8>, arm_usb_boot: fn() -> std::io::Result<()>) -> Rig {
         arm_usb_boot,
     };
     let board = thread::spawn(move || session::serve(board_in, board_out, &context));
+    Board {
+        host_out,
+        host_in,
+        board,
+        disk,
+        emmc,
+        looks,
+        dir,
+    }
+}
+
+/// Atlas's client on the host ends of a link.
+fn client(host_out: UnixStream, host_in: UnixStream) -> Flasher {
     host_out.set_nonblocking(true).unwrap();
     host_in.set_nonblocking(true).unwrap();
     let to_board = tokio::net::UnixStream::from_std(host_out).unwrap();
     let from_board = tokio::net::UnixStream::from_std(host_in).unwrap();
+    Flasher::new(StreamTransport(to_board), from_board)
+}
+
+fn rig(disk_bytes: Vec<u8>, arm_usb_boot: fn() -> std::io::Result<()>) -> Rig {
+    let Board {
+        host_out,
+        host_in,
+        board,
+        disk,
+        emmc,
+        looks,
+        dir,
+    } = board(disk_bytes, arm_usb_boot);
     Rig {
-        flasher: Flasher::new(StreamTransport(to_board), from_board),
+        flasher: client(host_out, host_in),
         board,
         disk,
         emmc,
@@ -246,4 +282,149 @@ async fn an_image_bigger_than_the_emmc_is_refused_up_front() {
         .await
         .unwrap_err();
     assert!(error.to_string().contains("eMMC"), "{error}");
+}
+
+/// The IN-write knob (2026-11-30: a link behind a hub wedged on the daemon's 1 MiB IN writes): with the frames cut
+/// into 16 KiB and 64 KiB writes, a read carries the same bytes, and so does a write's replies.
+#[tokio::test(flavor = "multi_thread")]
+async fn small_in_writes_carry_the_same_bytes() {
+    let fixture = pattern(EMMC as usize);
+    for piece in [16 << 10, 64 << 10, 1000] {
+        let mut rig = rig(fixture.clone(), armed);
+        rig.flasher.set_in_write(Some(piece));
+        rig.flasher.hello("atlas-test", None).await.unwrap();
+        let mut got = Vec::new();
+        let sha = rig
+            .flasher
+            .read(0, EMMC, &mut |bytes| {
+                got.extend_from_slice(bytes);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(got == fixture, "{piece}-byte writes: the bytes differ");
+        assert_eq!(sha, hex(&Sha256::digest(&fixture)), "{piece}");
+        let raw = pattern(1 << 20);
+        let (bytes, _) = rig
+            .flasher
+            .write(&raw[..], raw.len() as u64, None, &mut |_| {})
+            .await
+            .unwrap();
+        assert_eq!(bytes, raw.len() as u64, "{piece}");
+    }
+}
+
+/// What the host has read off the link.
+struct Counted<R> {
+    inner: R,
+    bytes: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl<R: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Counted<R> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let poll = std::pin::Pin::new(&mut self.inner).poll_read(cx, buf);
+        let read = (buf.filled().len() - before) as u64;
+        self.bytes
+            .fetch_add(read, std::sync::atomic::Ordering::SeqCst);
+        poll
+    }
+}
+
+/// A read Atlas stopped taking (its process gone, the link wedged) is dropped when the next session says hello: the
+/// hello is answered after only what was already on its way (not the rest of the read), and the link reads again.
+/// 2026-11-30: the daemon sat on the abandoned stream and every later session read its bytes ("unknown frame kind
+/// 0x00").
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_abandoned_read_is_dropped_and_the_next_hello_answers() {
+    use std::io::{Read, Write};
+    const DISK: u64 = 64 << 20;
+    let fixture = pattern(DISK as usize);
+    let Board {
+        mut host_out,
+        mut host_in,
+        board: _board,
+        dir: _dir,
+        ..
+    } = board(fixture.clone(), armed);
+    // Session one asks for the whole disk, takes a few bytes and stops reading.
+    host_out
+        .write_all(&atlas_flasher_proto::json_frame(
+            &atlas_flasher_proto::Request::Read {
+                offset: 0,
+                length: DISK,
+            },
+        ))
+        .unwrap();
+    let mut some = [0u8; 3000];
+    host_in.read_exact(&mut some).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+
+    host_out.set_nonblocking(true).unwrap();
+    host_in.set_nonblocking(true).unwrap();
+    let read = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let mut flasher = Flasher::new(
+        StreamTransport(tokio::net::UnixStream::from_std(host_out).unwrap()),
+        Counted {
+            inner: tokio::net::UnixStream::from_std(host_in).unwrap(),
+            bytes: read.clone(),
+        },
+    );
+    flasher.set_quiet(std::time::Duration::from_secs(10));
+    let hello = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        flasher.hello("atlas-test", Some("b00a37bc")),
+    )
+    .await
+    .expect("the hello was not answered behind the abandoned read")
+    .unwrap();
+    assert_eq!(hello.serial, "0708c973b00a37bc");
+    let stale = read.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        stale < 8 << 20,
+        "{stale} bytes of the abandoned read came before the hello: the stream was not dropped"
+    );
+    let mut got = Vec::new();
+    flasher
+        .read(1 << 20, 4096, &mut |bytes| {
+            got.extend_from_slice(bytes);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(got == fixture[1 << 20..(1 << 20) + 4096], "the read after");
+}
+
+/// A read whose data stops coming says how much came, for how long nothing did, and where the board is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stalled_read_names_what_came_and_where_the_board_is() {
+    use std::io::{Read, Write};
+    let (host_out, mut board_in) = UnixStream::pair().unwrap();
+    let (mut board_out, host_in) = UnixStream::pair().unwrap();
+    // A board that answers the read with one frame of 4096 bytes, then nothing.
+    let fake = thread::spawn(move || {
+        let mut request = [0u8; 64];
+        let _ = board_in.read(&mut request).unwrap();
+        board_out
+            .write_all(&atlas_flasher_proto::data_frame(&[7u8; 4096]))
+            .unwrap();
+        thread::sleep(std::time::Duration::from_secs(3));
+    });
+    let mut flasher = client(host_out, host_in);
+    flasher.set_quiet(std::time::Duration::from_secs(1));
+    flasher.set_place("port 1-4.2, behind 1 hub: 1-4 05e3:0610".into());
+    let error = flasher.read(0, 1 << 20, &mut |_| Ok(())).await.unwrap_err();
+    let words = error.to_string();
+    assert!(
+        matches!(error, FlasherError::Stalled { got: 4096, .. }),
+        "{words}"
+    );
+    assert!(words.contains("4096 of 1048576 bytes"), "{words}");
+    assert!(words.contains("1-4 05e3:0610"), "{words}");
+    fake.join().unwrap();
 }

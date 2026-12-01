@@ -28,6 +28,8 @@ pub const INTERFACE: &str = "atlas-flasher";
 pub const INTERFACE_CLASS: u8 = 0xff;
 
 pub const HEADER_LEN: usize = 8;
+/// How the daemon's `hello` reply begins (serde writes the tag first).
+pub const HELLO_REPLY_PREFIX: &[u8] = br#"{"type":"hello""#;
 /// The largest frame either side sends or accepts.
 pub const MAX_FRAME: usize = 1 << 20;
 /// Full-speed bulk packets; high-speed's 512 is a multiple of it.
@@ -138,10 +140,55 @@ impl Decoder {
         Some(Ok(Frame { kind, payload }))
     }
 
+    /// After a [`FrameError`]: drops the byte that broke the frame and every byte up to the next one that could
+    /// start a frame (`J` or `D`, three zero bytes, a length in bounds), so the stream after a cut is read again.
+    /// Returns how many bytes were dropped.
+    pub fn resync(&mut self) -> usize {
+        let start = (1..=self.buffer.len())
+            .find(|&at| could_start(&self.buffer[at..]))
+            .unwrap_or(self.buffer.len());
+        self.buffer.drain(..start);
+        start
+    }
+
+    /// Looks for a JSON frame whose payload starts with `prefix` (a reply's opening, such as
+    /// [`HELLO_REPLY_PREFIX`]) and drops every byte before it: what a session before this one left on the link
+    /// (the tail of a stream, whose raw bytes can look like a frame header) is never taken for a frame. `true`: the
+    /// buffer now starts with that frame. `false`: not yet; the bytes kept are only those that could start it.
+    pub fn hunt(&mut self, prefix: &[u8]) -> bool {
+        let need = HEADER_LEN + prefix.len();
+        let found = (0..self.buffer.len().saturating_sub(need - 1)).find(|&at| {
+            let bytes = &self.buffer[at..];
+            bytes[0] == b'J' && bytes[1..4] == [0, 0, 0] && bytes[HEADER_LEN..].starts_with(prefix)
+        });
+        match found {
+            Some(at) => {
+                self.buffer.drain(..at);
+                true
+            }
+            None => {
+                let keep = self.buffer.len().min(need - 1);
+                let drop = self.buffer.len() - keep;
+                self.buffer.drain(..drop);
+                false
+            }
+        }
+    }
+
     /// Forgets a partial frame, when the link starts over.
     pub fn reset(&mut self) {
         self.buffer.clear();
     }
+}
+
+/// Whether `bytes` could be the start of a frame, as far as they go.
+fn could_start(bytes: &[u8]) -> bool {
+    let kind = matches!(bytes.first(), None | Some(b'J' | b'D'));
+    let zeros = bytes.iter().skip(1).take(3).all(|byte| *byte == 0);
+    let len = bytes.get(4..HEADER_LEN).is_none_or(|len| {
+        u32::from_le_bytes([len[0], len[1], len[2], len[3]]) as usize <= MAX_FRAME
+    });
+    kind && zeros && len
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,6 +204,11 @@ pub enum Request {
     Hello {
         protocol: u32,
         atlas: String,
+        /// The most bytes the daemon hands its USB IN endpoint in one write (whole multiples of 512 make no short
+        /// packet mid-frame); unset, each frame goes in one write. A knob for a link that wedges on large IN
+        /// requests (2026-11-30, a CM5 behind a hub); a daemon that does not know it ignores it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        in_write: Option<u32>,
     },
     Info,
     /// Then data frames, `size` raw image bytes in all, and an empty one.
@@ -268,6 +320,67 @@ mod tests {
             let request: Request = serde_json::from_slice(&frames[0].payload).unwrap();
             assert_eq!(request, Request::Info);
         }
+    }
+
+    #[test]
+    fn a_stream_cut_mid_frame_is_read_again_from_the_next_frame() {
+        // The tail of an abandoned data frame (raw disk bytes, zeros and a stray 'D'), then a whole reply.
+        let mut stream = vec![0u8; 700];
+        stream.extend(b"D\x01\x02junk");
+        stream.extend(vec![0u8; 300]);
+        let hello = json_frame(&Reply::Ok);
+        stream.extend(&hello);
+        let mut decoder = Decoder::default();
+        decoder.push(&stream);
+        let mut dropped = 0;
+        let mut resyncs = 0;
+        let frame = loop {
+            match decoder.next_frame() {
+                Some(Ok(frame)) => break frame,
+                Some(Err(_)) => {
+                    resyncs += 1;
+                    dropped += decoder.resync();
+                }
+                None => panic!("no frame after {dropped} bytes dropped"),
+            }
+        };
+        assert_eq!(dropped, stream.len() - hello.len());
+        assert_eq!(resyncs, 1, "one resync reaches the next frame");
+        assert_eq!(
+            serde_json::from_slice::<Reply>(&frame.payload).unwrap(),
+            Reply::Ok
+        );
+    }
+
+    #[test]
+    fn a_hello_reply_is_found_past_bytes_that_look_like_a_frame() {
+        // Leftover stream bytes holding a plausible data header (D, zeros, a length in bounds) right before the reply.
+        let mut stream = vec![0u8; 100];
+        stream.extend([b'D', 0, 0, 0, 0x00, 0x10, 0, 0]);
+        stream.extend(vec![0u8; 50]);
+        let reply = json_frame(&Reply::Hello {
+            protocol: PROTOCOL,
+            daemon: "d".into(),
+            serial: "s".into(),
+            model: "m".into(),
+            revision: None,
+        });
+        stream.extend(&reply);
+        let mut decoder = Decoder::default();
+        // Fed in small pieces, as USB hands them over.
+        let mut found = false;
+        for piece in stream.chunks(7) {
+            decoder.push(piece);
+            if !found {
+                found = decoder.hunt(HELLO_REPLY_PREFIX);
+            }
+        }
+        assert!(found);
+        let frame = decoder.next_frame().unwrap().unwrap();
+        assert!(matches!(
+            serde_json::from_slice::<Reply>(&frame.payload).unwrap(),
+            Reply::Hello { .. }
+        ));
     }
 
     #[test]

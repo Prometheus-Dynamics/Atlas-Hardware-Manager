@@ -26,9 +26,7 @@ use atlas_flash_flow::{
     Control, Flow, FlowEnd, FlowView, ImagePlan, StepError, StepState, Stream, Target,
 };
 use atlas_gadget_flash::GadgetFlash;
-use atlas_gadget_linux::host::{
-    BootError, Config, LinuxGadgets, as_gadget, boot_rom, open_node, usb_message,
-};
+use atlas_gadget_linux::host::{Config, LinuxGadgets, as_gadget, boot_rom, open_node, usb_message};
 use atlas_usb::{DeviceSummary, UsbBus, UsbId};
 use sha2::{Digest, Sha256};
 
@@ -166,7 +164,14 @@ pub async fn gadget(
             let rom = (device, usb, chip);
             boot_rom(bus, &rom, &options.boot_files, &crate::https::Https, say)
                 .await
-                .map_err(BootError::words)?;
+                .map_err(|error| {
+                    // Where it failed: a hub on the way is the usual cause of a USB boot that does not finish.
+                    format!(
+                        "{} ({})",
+                        error.words(),
+                        sysfs::hub_chain(host, &rom.0.location)
+                    )
+                })?;
             let device = rom.0;
             say(format!(
                 "boot: done; waiting up to {} s for the storage gadget on USB {}",

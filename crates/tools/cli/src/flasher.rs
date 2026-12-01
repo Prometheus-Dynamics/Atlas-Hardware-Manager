@@ -156,6 +156,25 @@ pub async fn boot_rom(
     Err("the boot ROM took no file in 3 rounds".into())
 }
 
+/// The most bytes the board's flasher hands its USB IN endpoint at once, when set: an experiment for a link that
+/// wedges on large IN requests.
+pub const IN_WRITE_ENV: &str = "ATLAS_FLASHER_IN_WRITE";
+
+fn in_write_knob() -> Result<Option<u32>, String> {
+    match std::env::var(IN_WRITE_ENV) {
+        Err(_) => Ok(None),
+        Ok(value) => value
+            .trim()
+            .parse::<u32>()
+            .ok()
+            .filter(|bytes| *bytes >= 512 && bytes % 512 == 0)
+            .map(Some)
+            .ok_or_else(|| {
+                format!("{IN_WRITE_ENV}={value}: not a byte count of whole 512-byte packets")
+            }),
+    }
+}
+
 /// The board's flasher, open, after `hello` (which refuses another board).
 pub async fn connect(
     board: &str,
@@ -182,6 +201,23 @@ pub async fn connect(
     let mut flasher = atlas_flasher_client::open(&info)
         .await
         .map_err(|error| error.to_string())?;
+    let location = format!(
+        "{}-{}",
+        info.bus_id(),
+        info.port_chain()
+            .iter()
+            .map(u8::to_string)
+            .collect::<Vec<_>>()
+            .join(".")
+    );
+    flasher.set_place(sysfs::hub_chain(&sysfs::Host::system(), &location));
+    // A link that wedges on large IN writes (2026-11-30, behind a hub): the board's writes cut to this size.
+    if let Some(bytes) = in_write_knob()? {
+        say(format!(
+            "flasher: the board writes at most {bytes} bytes at a time to USB ({IN_WRITE_ENV})"
+        ));
+        flasher.set_in_write(Some(bytes));
+    }
     let hello = flasher
         .hello(concat!("atlas ", env!("CARGO_PKG_VERSION")), Some(board))
         .await

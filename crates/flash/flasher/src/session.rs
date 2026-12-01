@@ -9,8 +9,8 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -28,6 +28,12 @@ use crate::ring::{Emmc, Look, Show};
 /// How often progress is reported.
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 const IO_CHUNK: usize = 4 << 20;
+/// Frames waiting for the USB IN endpoint. Bounded: a host that stops taking them holds the reader back instead of
+/// the whole disk landing in RAM (2026-11-30: a wedged link behind a hub).
+pub const QUEUED_FRAMES: usize = 4;
+/// How often a stream waiting on a full queue looks for a new request from Atlas, and how often a writer that must
+/// stop is interrupted again.
+const LOOK_EVERY: Duration = Duration::from_millis(50);
 
 pub struct Context {
     /// The eMMC (`/dev/mmcblk0`).
@@ -82,14 +88,21 @@ where
     W: Write + Send + 'static,
 {
     let frames = spawn_reader(read);
-    let (replies, writer) = spawn_writer(write);
+    let link = Arc::new(Link::default());
+    let (replies, writer) = spawn_writer(write, link.clone());
     let outcome = Session {
         context,
         frames,
         replies: replies.clone(),
+        link: link.clone(),
+        pending: None,
         last: None,
     }
     .run();
+    // A writer still stuck on a link Atlas left is let go, so the next session can start.
+    if outcome == Outcome::Closed {
+        link.stop_writer(&replies);
+    }
     drop(replies);
     let _ = writer.join();
     outcome
@@ -117,25 +130,140 @@ fn spawn_reader<R: Read + Send + 'static>(mut read: R) -> Frames {
     rx
 }
 
-/// What goes to Atlas: a reply, or a frame of a read's data.
+/// What goes to Atlas: a reply, a frame of a read's data, or the mark that ends a stop (everything queued before it
+/// was dropped).
 enum Out {
     Reply(Reply),
     Data(Vec<u8>),
+    Resume(SyncSender<()>),
 }
 
-fn spawn_writer<W: Write + Send + 'static>(mut write: W) -> (Sender<Out>, thread::JoinHandle<()>) {
-    let (tx, rx) = mpsc::channel::<Out>();
+/// The writer's side of the link, shared with the session: whether it must drop what it holds (a stream Atlas no
+/// longer reads), the most bytes per IN write, and the writer's thread, to interrupt a write stuck in the kernel.
+#[derive(Debug, Default)]
+pub struct Link {
+    stopping: AtomicBool,
+    /// 0: each frame in one write.
+    in_write: AtomicUsize,
+    #[cfg(target_os = "linux")]
+    writer: Mutex<Option<nix::sys::pthread::Pthread>>,
+}
+
+impl Link {
+    /// Stops what the writer is sending: everything queued is dropped, a write stuck in the kernel is interrupted
+    /// (and its frame cut), and replies after this go out again. Returns once the writer has dropped the queue.
+    fn stop_writer(&self, replies: &SyncSender<Out>) {
+        self.stopping.store(true, Ordering::SeqCst);
+        let (done, resumed) = mpsc::sync_channel(1);
+        let mut mark = Some(Out::Resume(done));
+        loop {
+            if let Some(out) = mark.take() {
+                match replies.try_send(out) {
+                    Ok(()) => {}
+                    Err(TrySendError::Full(out)) => mark = Some(out),
+                    Err(TrySendError::Disconnected(_)) => return,
+                }
+            }
+            if mark.is_none() {
+                match resumed.recv_timeout(LOOK_EVERY) {
+                    Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
+                    Err(RecvTimeoutError::Timeout) => {}
+                }
+            }
+            self.interrupt_writer();
+            if mark.is_some() {
+                thread::sleep(LOOK_EVERY);
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn interrupt_writer(&self) {
+        let writer = *self
+            .writer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(writer) = writer {
+            let _ = nix::sys::pthread::pthread_kill(writer, nix::sys::signal::Signal::SIGUSR1);
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn interrupt_writer(&self) {}
+
+    #[cfg(target_os = "linux")]
+    fn writer_is_this_thread(&self) {
+        // A signal that only interrupts: no SA_RESTART, so a blocked write returns EINTR.
+        extern "C" fn nothing(_: nix::libc::c_int) {}
+        let action = nix::sys::signal::SigAction::new(
+            nix::sys::signal::SigHandler::Handler(nothing),
+            nix::sys::signal::SaFlags::empty(),
+            nix::sys::signal::SigSet::empty(),
+        );
+        // SAFETY: the handler does nothing, so it is async-signal-safe.
+        let _ = unsafe { nix::sys::signal::sigaction(nix::sys::signal::Signal::SIGUSR1, &action) };
+        *self
+            .writer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            Some(nix::sys::pthread::pthread_self());
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn writer_is_this_thread(&self) {}
+}
+
+/// Writes `frame` in pieces of at most `piece` bytes (0: all at once). `Ok(false)`: cut short by a stop.
+fn write_frame<W: Write>(
+    write: &mut W,
+    frame: &[u8],
+    piece: usize,
+    stopping: &AtomicBool,
+) -> io::Result<bool> {
+    let piece = if piece == 0 {
+        frame.len().max(1)
+    } else {
+        piece
+    };
+    for part in frame.chunks(piece) {
+        let mut at = 0;
+        while at < part.len() {
+            match write.write(&part[at..]) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) => at += n,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {
+                    if stopping.load(Ordering::SeqCst) {
+                        return Ok(false);
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    write.flush()?;
+    Ok(true)
+}
+
+fn spawn_writer<W: Write + Send + 'static>(
+    mut write: W,
+    link: Arc<Link>,
+) -> (SyncSender<Out>, thread::JoinHandle<()>) {
+    let (tx, rx) = mpsc::sync_channel::<Out>(QUEUED_FRAMES);
     let handle = thread::spawn(move || {
+        link.writer_is_this_thread();
         for out in rx {
             let frame = match out {
+                Out::Resume(done) => {
+                    link.stopping.store(false, Ordering::SeqCst);
+                    let _ = done.send(());
+                    continue;
+                }
+                _ if link.stopping.load(Ordering::SeqCst) => continue,
                 Out::Reply(reply) => json_frame(&reply),
                 Out::Data(bytes) => data_frame(&bytes),
             };
-            if write
-                .write_all(&frame)
-                .and_then(|()| write.flush())
-                .is_err()
-            {
+            let piece = link.in_write.load(Ordering::Relaxed);
+            if write_frame(&mut write, &frame, piece, &link.stopping).is_err() {
                 return;
             }
         }
@@ -146,7 +274,10 @@ fn spawn_writer<W: Write + Send + 'static>(mut write: W) -> (Sender<Out>, thread
 struct Session<'a> {
     context: &'a Context,
     frames: Frames,
-    replies: Sender<Out>,
+    replies: SyncSender<Out>,
+    link: Arc<Link>,
+    /// A request that came while a stream was being sent: it stopped the stream and is answered next.
+    pending: Option<Result<Frame, String>>,
     /// What the last write wrote: image bytes and their SHA-256.
     last: Option<(u64, String)>,
 }
@@ -164,7 +295,11 @@ impl Session<'_> {
 
     fn run(mut self) -> Outcome {
         loop {
-            let frame = match self.frames.recv() {
+            let next = match self.pending.take() {
+                Some(frame) => Ok(frame),
+                None => self.frames.recv(),
+            };
+            let frame = match next {
                 Ok(Ok(frame)) => frame,
                 Ok(Err(message)) => {
                     self.reply(error(message));
@@ -187,13 +322,19 @@ impl Session<'_> {
                 }
             };
             match request {
-                Request::Hello { .. } => self.reply(Reply::Hello {
-                    protocol: PROTOCOL,
-                    daemon: self.context.version.clone(),
-                    serial: self.context.board.serial.clone(),
-                    model: self.context.board.model.clone(),
-                    revision: self.context.board.revision.clone(),
-                }),
+                Request::Hello { in_write, .. } => {
+                    self.link.in_write.store(
+                        in_write.map_or(0, |bytes| bytes as usize),
+                        Ordering::Relaxed,
+                    );
+                    self.reply(Reply::Hello {
+                        protocol: PROTOCOL,
+                        daemon: self.context.version.clone(),
+                        serial: self.context.board.serial.clone(),
+                        model: self.context.board.model.clone(),
+                        revision: self.context.board.revision.clone(),
+                    });
+                }
                 Request::Info => self.reply(Reply::Info {
                     serial: self.context.board.serial.clone(),
                     emmc: board::emmc(&self.context.disk),
@@ -359,10 +500,32 @@ impl Session<'_> {
         None
     }
 
+    /// Queues a frame of a stream. `false`: the stream is over without it: Atlas went away, or sent a new request
+    /// (kept in `pending`), which means it no longer reads this stream: what was queued is dropped.
+    fn send_data(&mut self, bytes: Vec<u8>) -> bool {
+        let mut out = Out::Data(bytes);
+        loop {
+            match self.replies.try_send(out) {
+                Ok(()) => return true,
+                Err(TrySendError::Disconnected(_)) => return false,
+                Err(TrySendError::Full(back)) => out = back,
+            }
+            match self.frames.recv_timeout(LOOK_EVERY) {
+                Ok(frame) => {
+                    self.pending = Some(frame);
+                    self.link.stop_writer(&self.replies);
+                    return false;
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return false,
+            }
+        }
+    }
+
     /// `length` bytes from `offset`, the disk opened read-only (no write can be issued through this handle), sent
     /// as data frames, an empty one, then [`Reply::Read`] with their SHA-256. A read past the disk's end fails
     /// before anything is sent.
-    fn read(&self, offset: u64, length: u64) -> io::Result<()> {
+    fn read(&mut self, offset: u64, length: u64) -> io::Result<()> {
         let mut disk = File::open(&self.context.disk)?;
         let end = disk.seek(SeekFrom::End(0))?;
         if offset.checked_add(length).is_none_or(|last| last > end) {
@@ -378,11 +541,13 @@ impl Session<'_> {
             disk.read_exact(&mut chunk)?;
             hasher.update(&chunk);
             left -= chunk.len() as u64;
-            if self.replies.send(Out::Data(chunk)).is_err() {
-                return Err(io::Error::other("Atlas went away"));
+            if !self.send_data(chunk) {
+                return Ok(());
             }
         }
-        let _ = self.replies.send(Out::Data(Vec::new()));
+        if !self.send_data(Vec::new()) {
+            return Ok(());
+        }
         self.reply(Reply::Read {
             bytes: length,
             sha256: hex(&hasher.finalize()),
@@ -470,7 +635,7 @@ impl Read for ChannelReader {
 }
 
 struct Progress {
-    replies: Sender<Out>,
+    replies: SyncSender<Out>,
     phase: Phase,
     of: u64,
     received: Arc<AtomicU64>,
@@ -480,7 +645,7 @@ struct Progress {
 
 impl Progress {
     fn new(
-        replies: Sender<Out>,
+        replies: SyncSender<Out>,
         phase: Phase,
         of: u64,
         received: Arc<AtomicU64>,
@@ -513,12 +678,19 @@ impl Progress {
             Phase::Writing => Look::Writing(share(self.received.load(Ordering::Relaxed))),
             Phase::Verifying => Look::Verifying(share(written)),
         });
-        let _ = self.replies.send(Out::Reply(Reply::Progress {
+        let progress = Out::Reply(Reply::Progress {
             phase: self.phase,
             received: self.received.load(Ordering::Relaxed),
             of: self.of,
             written,
-        }));
+        });
+        // Progress is lossy: one that finds the link full is dropped (the next says more), never waited on, so a
+        // slow host never holds up the eMMC. The last one is waited for.
+        let _ = if last {
+            self.replies.send(progress).map_err(|_| ())
+        } else {
+            self.replies.try_send(progress).map_err(|_| ())
+        };
     }
 }
 
@@ -568,4 +740,53 @@ fn write_image(
         .sync_all()?;
     progress.tick(written, true);
     Ok((written, hex(&hasher.finalize())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A host that takes nothing.
+    struct Stuck;
+
+    impl Write for Stuck {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            thread::sleep(Duration::from_secs(3600));
+            Ok(0)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// 2026-11-30: a read streamed into an unbounded queue at the eMMC's speed, so a host that stopped taking frames
+    /// left the daemon holding the whole read in RAM. The queue takes a few frames, then holds the reader back.
+    #[test]
+    fn a_host_that_takes_nothing_holds_back_the_reader_after_a_few_frames() {
+        let (replies, _writer) = spawn_writer(Stuck, Arc::new(Link::default()));
+        let mut queued = 0;
+        while queued < 100 {
+            match replies.try_send(Out::Data(vec![0; 1 << 20])) {
+                Ok(()) => queued += 1,
+                Err(_) => break,
+            }
+            // The writer takes the first frame into its (stuck) write.
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            queued <= QUEUED_FRAMES + 1,
+            "{queued} frames of 1 MiB queued for a host that takes nothing"
+        );
+    }
+
+    #[test]
+    fn a_frame_in_pieces_is_the_same_bytes() {
+        let frame: Vec<u8> = (0..100_000u32).map(|i| (i * 7) as u8).collect();
+        for piece in [0, 1, 512, 16 << 10, 64 << 10, 1 << 20] {
+            let mut out = Vec::new();
+            assert!(write_frame(&mut out, &frame, piece, &AtomicBool::new(false)).unwrap());
+            assert!(out == frame, "{piece}");
+        }
+    }
 }

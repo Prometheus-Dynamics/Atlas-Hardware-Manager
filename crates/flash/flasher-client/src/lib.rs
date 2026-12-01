@@ -6,12 +6,14 @@
 //! and `reboot` restarts the board into its eMMC or into its boot ROM's USB boot.
 
 use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use atlas_flasher_proto::{
-    Decoder, Emmc, INTERFACE, INTERFACE_CLASS, Kind, PRODUCT_ID, PROTOCOL, Phase, RebootInto,
-    Reply, Request, VENDOR_ID, data_frame, json_frame,
+    Decoder, Emmc, HELLO_REPLY_PREFIX, INTERFACE, INTERFACE_CLASS, Kind, PRODUCT_ID, PROTOCOL,
+    Phase, RebootInto, Reply, Request, VENDOR_ID, data_frame, json_frame,
 };
 use nusb::DeviceInfo;
 use nusb::descriptors::TransferType;
@@ -38,6 +40,17 @@ pub enum FlasherError {
     Closed,
     #[error("the flasher didn't answer within {0:?}")]
     Timeout(Duration),
+    /// A read's data stopped coming: the board's USB stopped sending.
+    #[error(
+        "the board stopped sending: {got} of {of} bytes came, then nothing for {} s; its USB link stalled ({place})",
+        waited.as_secs()
+    )]
+    Stalled {
+        got: u64,
+        of: u64,
+        waited: Duration,
+        place: String,
+    },
     #[error("the flasher said: {0}")]
     Refused(String),
     #[error("the flasher replied out of turn: {0}")]
@@ -223,6 +236,14 @@ pub struct Flasher {
     transport: Box<dyn Transport>,
     incoming: mpsc::UnboundedReceiver<Result<Incoming, FlasherError>>,
     reading: tokio::task::JoinHandle<()>,
+    /// Set while a `hello` waits: the reader drops everything up to the hello reply.
+    hunting: Arc<AtomicBool>,
+    /// How long the board may stay quiet.
+    quiet: Duration,
+    /// Sent in `hello`: the most bytes per write on the board's IN endpoint.
+    in_write: Option<u32>,
+    /// Where the board is, for the words of a stall (its port and hubs).
+    place: String,
 }
 
 impl std::fmt::Debug for Flasher {
@@ -249,6 +270,8 @@ impl Flasher {
         mut from_board: impl AsyncRead + Send + Unpin + 'static,
     ) -> Self {
         let (tx, incoming) = mpsc::unbounded_channel();
+        let hunting = Arc::new(AtomicBool::new(false));
+        let hunt = hunting.clone();
         let reading = tokio::spawn(async move {
             let mut decoder = Decoder::default();
             let mut buffer = vec![0u8; 256 * 1024];
@@ -265,7 +288,27 @@ impl Flasher {
                     }
                 };
                 decoder.push(&buffer[..n]);
+                if hunt.load(Ordering::SeqCst) {
+                    if !decoder.hunt(HELLO_REPLY_PREFIX) {
+                        continue;
+                    }
+                    hunt.store(false, Ordering::SeqCst);
+                }
                 while let Some(frame) = decoder.next_frame() {
+                    if let Err(error) = &frame {
+                        // Bytes that are no frame (the tail of a stream another session left): skipped to the next
+                        // frame, and said once.
+                        let skipped = decoder.resync();
+                        if tx
+                            .send(Err(FlasherError::Unexpected(format!(
+                                "{error} ({skipped} bytes skipped)"
+                            ))))
+                            .is_err()
+                        {
+                            return;
+                        }
+                        continue;
+                    }
                     let item = match frame {
                         Ok(frame) if frame.kind == Kind::Json => {
                             serde_json::from_slice::<Reply>(&frame.payload)
@@ -285,7 +328,26 @@ impl Flasher {
             transport: Box::new(transport),
             incoming,
             reading,
+            hunting,
+            quiet: REPLY_TIMEOUT,
+            in_write: None,
+            place: "its USB port".into(),
         }
+    }
+
+    /// How long the board may stay quiet before a call fails (default 120 s).
+    pub fn set_quiet(&mut self, quiet: Duration) {
+        self.quiet = quiet;
+    }
+
+    /// The most bytes the board hands its IN endpoint in one write, sent in the next `hello` (`None`: a whole frame).
+    pub fn set_in_write(&mut self, bytes: Option<u32>) {
+        self.in_write = bytes;
+    }
+
+    /// Where the board is (its port and hubs), named when its link stalls.
+    pub fn set_place(&mut self, place: String) {
+        self.place = place;
     }
 
     async fn request(&mut self, request: &Request) -> Result<(), FlasherError> {
@@ -295,8 +357,8 @@ impl Flasher {
     }
 
     async fn next(&mut self) -> Result<Incoming, FlasherError> {
-        match tokio::time::timeout(REPLY_TIMEOUT, self.incoming.recv()).await {
-            Err(_) => Err(FlasherError::Timeout(REPLY_TIMEOUT)),
+        match tokio::time::timeout(self.quiet, self.incoming.recv()).await {
+            Err(_) => Err(FlasherError::Timeout(self.quiet)),
             Ok(None) => Err(FlasherError::Closed),
             Ok(Some(item)) => match item? {
                 Incoming::Reply(Reply::Error { message }) => Err(FlasherError::Refused(message)),
@@ -337,12 +399,25 @@ impl Flasher {
 
     /// Opens the session; refuses a board that isn't `board` (its whole serial or the boot ROM's tail of it).
     pub async fn hello(&mut self, atlas: &str, board: Option<&str>) -> Result<Hello, FlasherError> {
+        // Anything already read is from before this hello: dropped, and the reader looks for the reply itself.
+        while self.incoming.try_recv().is_ok() {}
+        self.hunting.store(true, Ordering::SeqCst);
         self.request(&Request::Hello {
             protocol: PROTOCOL,
             atlas: atlas.into(),
+            in_write: self.in_write,
         })
         .await?;
-        match self.reply().await? {
+        // What a session before this one left on the link (a stream it stopped reading, its replies) comes first and
+        // is skipped: the hello reply is the first answer of this session.
+        let reply = loop {
+            match self.next().await {
+                Ok(Incoming::Reply(reply @ Reply::Hello { .. })) => break reply,
+                Ok(_) | Err(FlasherError::Unexpected(_) | FlasherError::Refused(_)) => {}
+                Err(error) => return Err(error),
+            }
+        };
+        match reply {
             Reply::Hello {
                 protocol,
                 daemon,
@@ -393,7 +468,16 @@ impl Flasher {
         let mut hasher = Sha256::new();
         let mut got: u64 = 0;
         loop {
-            match self.next().await? {
+            let next = match self.next().await {
+                Err(FlasherError::Timeout(waited)) => Err(FlasherError::Stalled {
+                    got,
+                    of: length,
+                    waited,
+                    place: self.place.clone(),
+                }),
+                other => other,
+            };
+            match next? {
                 Incoming::Data(bytes) if bytes.is_empty() => break,
                 Incoming::Data(bytes) => {
                     hasher.update(&bytes);

@@ -19,9 +19,14 @@ Every command does the same first steps:
    the second stage again, for up to 3 rounds, and logs each round's events and outcome. A board whose second stage
    died comes back to its boot ROM by itself (Raze #2 did, 8.5 s after the reset, on 2026-11-29), so `atlas` waits up
    to 20 s for the same serial on any port and serves it again. If the ROM stays away, the error names the port and
-   the hub chain (`vid:pid` at each tier).
+   the hub chain (`vid:pid` at each tier). A file request that fails on the wire (EPROTO; seen on the first request
+   to the second stage behind hub 1-4 on 2026-11-30) is asked again with the same backoff as a stall, until the
+   round's stop.
 2. `atlas` waits for the flasher (`1d6b:0104` with a vendor interface named `atlas-flasher`) and sends `hello`. A
    board whose serial does not end with `--board` is refused.
+   With `ATLAS_FLASHER_IN_WRITE=<bytes>` (whole 512-byte packets), the hello asks the daemon to hand its IN
+   endpoint at most that many bytes per write, instead of a whole frame (up to 1 MiB). This is an experiment for the
+   2026-11-30 wedge; a daemon without the knob ignores it.
 3. It prints `info`: the eMMC's size, name, manufacturer, `life_time` and `pre_eol_info`.
 
 ## The parts
@@ -40,6 +45,22 @@ Every command does the same first steps:
   - `backup` writes `emmc.img` (sparse) and `emmc.sha256` for the whole disk.
   - It then copies the data filesystem's files out of that image with `debugfs -c`, as `atlas flash --backup-data`
     does. It also saves p1 raw as `p1.img` and writes `SHA256SUMS`.
+
+## When the link stops
+
+On 2026-11-30, with Raze #1 on port 1-4.2 behind hub 1-4, the daemon's IN write sat in the kernel with no error on
+either side, and the cause is open. The 2026-11-29 run, with the board alone on the bus, read 15.6 GB at 41 MB/s.
+Record: `/mnt/nvme-wd/atlas/logs/flasher/r1-wedge-20261130/`. What each side does now:
+- **The daemon queues at most 4 frames.** A read waits for room instead of loading the disk into RAM. Progress
+  replies are dropped when the queue is full; the last one is always sent.
+- **A new request stops a stream.** While a read waits for room, the daemon watches for a new request. When one comes,
+  Atlas has stopped reading, so the daemon drops the queue, interrupts a stuck write (SIGUSR1, which ends the write
+  with EINTR) and answers the request.
+- **`hello` skips stale bytes.** The client drops everything up to a JSON frame starting `{"type":"hello"`. The
+  leftovers of an earlier stream can hold bytes that look like a frame header, and they are never taken for a frame.
+  Elsewhere, bytes that are no frame are skipped to the next possible frame start, and the skip is reported once.
+- **A read with no data for 120 s says so.** The error gives the bytes that came, the wait, and the port and its hub
+  chain.
 
 ## The boot set
 

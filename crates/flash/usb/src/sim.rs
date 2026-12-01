@@ -61,6 +61,8 @@ pub enum Answer {
     Data(Vec<u8>),
     /// The endpoint stalls.
     Stall,
+    /// The transfer fails on the wire (EPROTO), as behind some hubs.
+    Fault,
     /// No answer arrives: the transfer fails after its timeout.
     Timeout,
     /// A write takes only this many bytes. Fewer than sent is an error.
@@ -471,6 +473,7 @@ impl SimIo {
                 Some(Answer::Ok) => Outcome::Now(Ok(Vec::new())),
                 Some(Answer::Data(data)) => Outcome::Now(Ok(fit(data, &transfer))),
                 Some(Answer::Stall) => Outcome::Now(Err(UsbError::Stall)),
+                Some(Answer::Fault) => Outcome::Now(Err(UsbError::Fault)),
                 Some(Answer::Timeout) => Outcome::Late,
                 Some(Answer::ShortWrite(took)) => Outcome::Now(short_write(took, &transfer)),
                 Some(Answer::Protocol(message)) => Outcome::Now(Err(UsbError::Protocol(message))),
