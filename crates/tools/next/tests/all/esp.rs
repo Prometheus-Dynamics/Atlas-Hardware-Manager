@@ -4920,7 +4920,7 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     assert_eq!(doc["export"]["boards"][0]["telemetry"]["loop_max_ms"], 18.1);
     assert_eq!(
         doc["export"]["exported_files"].as_array().unwrap().len(),
-        35
+        36
     );
     let clock_txt = std::fs::read_to_string(out_dir.join("clock-sync.json")).unwrap();
     let ota_txt = std::fs::read_to_string(out_dir.join("ota-rollout.json")).unwrap();
@@ -4959,6 +4959,8 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
         std::fs::read_to_string(out_dir.join("peripherals-health.json")).unwrap();
     let full_node_health_txt =
         std::fs::read_to_string(out_dir.join("full-node-health.json")).unwrap();
+    let full_fleet_health_txt =
+        std::fs::read_to_string(out_dir.join("full-fleet-health.json")).unwrap();
     assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
     assert!(!ota_txt.contains("\"min") && !ota_txt.contains("_min"));
     assert!(!wdt_txt.contains("\"min") && !wdt_txt.contains("_min"));
@@ -4990,6 +4992,7 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
     assert!(!reliability_txt.contains("\"min") && !reliability_txt.contains("_min"));
     assert!(!peripherals_health_txt.contains("\"min") && !peripherals_health_txt.contains("_min"));
     assert!(!full_node_health_txt.contains("\"min") && !full_node_health_txt.contains("_min"));
+    assert!(!full_fleet_health_txt.contains("\"min") && !full_fleet_health_txt.contains("_min"));
     let clock_doc: Value = serde_json::from_str(&clock_txt).unwrap();
     assert_eq!(clock_doc["targets"][0]["lock_state"], "locked");
     assert_eq!(clock_doc["targets"][0]["residual_us"]["max_us"], 0);
@@ -5586,6 +5589,22 @@ async fn esp_ui_export_gates_writes_gaia_json_and_verifies_real_object_distortio
         assert_eq!(fn_domains[idx]["verdict"], "nominal");
         assert_eq!(fn_domains[idx]["score_permille"], 1000);
     }
+
+    let ff_doc: Value = serde_json::from_str(&full_fleet_health_txt).unwrap();
+    let ff0 = &ff_doc["targets"][0];
+    assert!(ff0["target"].as_str().is_some_and(|s| !s.is_empty()));
+    assert_eq!(ff0["overall"], "nominal");
+    assert_eq!(ff0["worst_node_id"], "none");
+    assert_eq!(ff0["worst_domain"], "none");
+    assert_eq!(ff0["total_nodes"], 1);
+    assert_eq!(ff0["nominal_nodes"], 1);
+    assert_eq!(ff0["degraded_nodes"], 0);
+    assert_eq!(ff0["faulted_nodes"], 0);
+    assert_eq!(ff0["stale_nodes"], 0);
+    assert_eq!(ff0["fleet_full_score_permille"], 1000);
+    assert_eq!(ff0["total_fleet_faults"], 0);
+    assert_eq!(ff0["union_active_domain_mask"], 127);
+    assert_eq!(ff0["domain_capacity"], 7);
 }
 
 #[tokio::test]
@@ -10003,4 +10022,199 @@ async fn esp_ui_full_node_health_inspects_measured_derived_degraded_faulted_and_
     assert_eq!(f_doc["report"]["floor_full_score_permille"], 650);
     assert_eq!(f_doc["report"]["floor_domain_score_permille"], 520);
     assert_eq!(f_doc["report"]["total_faults"], 3);
+}
+
+#[tokio::test]
+async fn esp_ui_full_fleet_health_inspects_measured_derived_degraded_faulted_and_rejects_public() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    let env = Env::new(None);
+
+    // 1. Public IP must be rejected fail-closed.
+    let mut pub_out = Vec::new();
+    let rc_pub = execute(
+        &[
+            "esp".into(),
+            "ui-full-fleet-health".into(),
+            "--url".into(),
+            "http://8.8.8.8/".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut pub_out,
+    )
+    .await;
+    assert_ne!(rc_pub, 0);
+    let pub_raw = String::from_utf8(pub_out).unwrap();
+    assert!(
+        pub_raw.contains("non-local") || pub_raw.contains("public") || pub_raw.contains("local"),
+        "unexpected error: {pub_raw}"
+    );
+
+    let spawn_mock = |mode: &'static str| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut s, _)) => {
+                        let _ = s.set_read_timeout(Some(Duration::from_millis(200)));
+                        let mut buf = [0u8; 4096];
+                        let n = s.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let path = req
+                            .lines()
+                            .next()
+                            .and_then(|l| l.split_whitespace().nth(1))
+                            .unwrap_or("/");
+                        let (status, body) = match (mode, path) {
+                            ("measured_nominal", "/v1/fleet/full-health") => (
+                                200,
+                                r#"{"overall":"nominal","worst_node_id":"none","worst_domain":"none","now_ms":42000,"total_nodes":3,"nominal_nodes":3,"degraded_nodes":0,"faulted_nodes":0,"stale_nodes":0,"fleet_full_score_permille":1000,"total_fleet_faults":0,"union_active_domain_mask":127,"domain_capacity":7}"#,
+                            ),
+                            ("derived_nominal", "/v1/fleet/full-health") => {
+                                (404, r#"{"error":"not_found"}"#)
+                            }
+                            ("derived_nominal", "/v1/metrics") => (
+                                200,
+                                r#"{"fps":45.0,"frames_ok":300,"frames_err":0,"loop_p99_ms":16.5,"loop_max_ms":18.0,"heap_free_bytes":220000,"uptime_s":120,"cpu_temp_c":46.0}"#,
+                            ),
+                            ("derived_nominal", "/v1/health") => {
+                                (200, r#"{"status":"ok","uptime_s":120}"#)
+                            }
+                            ("derived_nominal", "/v1/logs") => {
+                                (200, r#"{"lines":["I node: 7 domains healthy"]}"#)
+                            }
+                            ("measured_degraded", "/v1/fleet/full-health") => (
+                                200,
+                                r#"{"overall":"degraded","worst_node_id":"cam_02","worst_domain":"ops","now_ms":51000,"total_nodes":2,"nominal_nodes":1,"degraded_nodes":1,"faulted_nodes":0,"stale_nodes":0,"fleet_full_score_permille":880,"total_fleet_faults":0,"union_active_domain_mask":127,"domain_capacity":7}"#,
+                            ),
+                            ("measured_faulted", "/v1/fleet/full-health") => (
+                                200,
+                                r#"{"overall":"faulted","worst_node_id":"cam_03","worst_domain":"platform","now_ms":55000,"total_nodes":2,"nominal_nodes":1,"degraded_nodes":0,"faulted_nodes":1,"stale_nodes":0,"fleet_full_score_permille":650,"total_fleet_faults":3,"union_active_domain_mask":127,"domain_capacity":7}"#,
+                            ),
+                            _ => (404, r#"{"error":"not_found"}"#),
+                        };
+                        let reason = if status == 200 { "OK" } else { "Not Found" };
+                        let resp = format!(
+                            "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                        let _ = s.write_all(resp.as_bytes());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (addr, stop, handle)
+    };
+
+    // 2. Measured nominal + derived nominal -> exit 0, strictly zero min.
+    let (m_addr, m_stop, m_srv) = spawn_mock("measured_nominal");
+    let (d_addr, d_stop, d_srv) = spawn_mock("derived_nominal");
+    let mut ok_out = Vec::new();
+    let rc_ok = execute(
+        &[
+            "esp".into(),
+            "ui-full-fleet-health".into(),
+            "--url".into(),
+            format!("http://{m_addr}/"),
+            "--url".into(),
+            format!("http://{d_addr}/"),
+            "--markdown".into(),
+            "--json".into(),
+        ],
+        &env,
+        &mut ok_out,
+    )
+    .await;
+    m_stop.store(true, Ordering::Relaxed);
+    d_stop.store(true, Ordering::Relaxed);
+    m_srv.join().unwrap();
+    d_srv.join().unwrap();
+
+    assert_eq!(rc_ok, 0, "{}", String::from_utf8_lossy(&ok_out));
+    let ok_raw = String::from_utf8(ok_out).unwrap();
+    assert!(!ok_raw.contains("\"min") && !ok_raw.contains("_min"));
+    let ok_doc: Value = serde_json::from_str(&ok_raw).unwrap();
+    assert_eq!(ok_doc["ok"], true);
+    assert_eq!(ok_doc["action"], "ui-full-fleet-health");
+    assert_eq!(ok_doc["verdict"], "nominal");
+    assert_eq!(ok_doc["report"]["board_count"], 2);
+    assert_eq!(ok_doc["report"]["passing_boards"], 2);
+    assert_eq!(ok_doc["report"]["total_nodes"], 4);
+    assert_eq!(ok_doc["report"]["total_nominal_nodes"], 4);
+    assert_eq!(ok_doc["report"]["boards"][0]["source"], "measured");
+    assert_eq!(ok_doc["report"]["boards"][1]["source"], "derived");
+    assert!(
+        ok_doc["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("MCU 7-Domain Full-Fleet Health")
+    );
+
+    // 3. Measured degraded -> exit 1, strictly zero min.
+    let (deg_addr, deg_stop, deg_srv) = spawn_mock("measured_degraded");
+    let mut deg_out = Vec::new();
+    let rc_deg = execute(
+        &[
+            "esp".into(),
+            "ui-full-fleet-health".into(),
+            "--url".into(),
+            format!("http://{deg_addr}/"),
+            "--json".into(),
+        ],
+        &env,
+        &mut deg_out,
+    )
+    .await;
+    deg_stop.store(true, Ordering::Relaxed);
+    deg_srv.join().unwrap();
+    assert_eq!(rc_deg, 1, "{}", String::from_utf8_lossy(&deg_out));
+    let deg_raw = String::from_utf8(deg_out).unwrap();
+    assert!(!deg_raw.contains("\"min") && !deg_raw.contains("_min"));
+    let deg_doc: Value = serde_json::from_str(&deg_raw).unwrap();
+    assert_eq!(deg_doc["ok"], false);
+    assert_eq!(deg_doc["verdict"], "degraded");
+    assert_eq!(deg_doc["report"]["worst_node_id"], "cam_02");
+    assert_eq!(deg_doc["report"]["worst_domain"], "ops");
+    assert_eq!(deg_doc["report"]["floor_fleet_full_score_permille"], 880);
+
+    // 4. Measured faulted -> exit 1, strictly zero min.
+    let (f_addr, f_stop, f_srv) = spawn_mock("measured_faulted");
+    let mut f_out = Vec::new();
+    let rc_f = execute(
+        &[
+            "esp".into(),
+            "ui-full-fleet-health".into(),
+            "--url".into(),
+            format!("http://{f_addr}/"),
+            "--json".into(),
+        ],
+        &env,
+        &mut f_out,
+    )
+    .await;
+    f_stop.store(true, Ordering::Relaxed);
+    f_srv.join().unwrap();
+    assert_eq!(rc_f, 1, "{}", String::from_utf8_lossy(&f_out));
+    let f_raw = String::from_utf8(f_out).unwrap();
+    assert!(!f_raw.contains("\"min") && !f_raw.contains("_min"));
+    let f_doc: Value = serde_json::from_str(&f_raw).unwrap();
+    assert_eq!(f_doc["ok"], false);
+    assert_eq!(f_doc["verdict"], "faulted");
+    assert_eq!(f_doc["report"]["worst_node_id"], "cam_03");
+    assert_eq!(f_doc["report"]["worst_domain"], "platform");
+    assert_eq!(f_doc["report"]["floor_fleet_full_score_permille"], 650);
+    assert_eq!(f_doc["report"]["total_fleet_faults"], 3);
 }
