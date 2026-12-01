@@ -243,6 +243,24 @@ fn every_surface_method_answers_and_its_result_is_right() {
     assert_eq!(list(&orion)["slot_active"], "slot-1");
     exercised.push(names::REBOOT);
 
+    // reboot_to: the way back into USB boot. A target the board does not declare is refused and nothing restarts;
+    // its declared one (rpiboot) restarts the board, which comes back on its default.
+    let boot_held = info(&orion)["last_attempt"]["boot"].clone();
+    refused(&orion, names::REBOOT_TO, b"maskrom");
+    assert_eq!(
+        info(&orion)["last_attempt"]["boot"],
+        boot_held,
+        "a refused way back restarts nothing"
+    );
+    ok(&orion, names::REBOOT_TO, b"rpiboot");
+    assert_eq!(list(&orion)["slot_active"], "slot-1");
+    assert_ne!(
+        info(&orion)["last_attempt"]["boot"],
+        boot_held,
+        "the way back restarts the board"
+    );
+    exercised.push(names::REBOOT_TO);
+
     // boots: Lemnos's lines, oldest first, the last one this reboot, asked for by the caller.
     let finished = call(&orion, names::SLOTS_BOOTS, b"").expect("boots answers");
     assert_eq!(finished.outcome, Outcome::Succeeded);
