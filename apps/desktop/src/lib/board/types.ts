@@ -108,7 +108,7 @@ export type BoardView = {
   read_ms: number;
   said: { what: string; ok: boolean; words: string; at_ms: number } | null;
   /** A call the board keeps answering busy is being sent again: for how long, and until when it is a refusal. */
-  busy?: { for_s: number; bound_s: number };
+  busy?: { for_s: number };
   connection?: { live: true } | { live: false; reason: string; stale_ms: number };
   hardware?: BoardDevice[];
   /** A line's wall time when the board's clock is set (`wall_ms`), and always its time since the board started. */

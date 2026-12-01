@@ -297,7 +297,7 @@
     {/snippet}
     {#snippet actions()}
       {#if board?.busy}
-        <span class="chip warn" data-board-busy><span class="dot warn"></span>The board is busy · trying again · {board.busy.for_s} s of {board.busy.bound_s} s</span>
+        <span class="chip warn" data-board-busy><span class="dot warn"></span>The board is busy · trying again · {board.busy.for_s} s so far</span>
         <button class="btn" data-busy-stop onclick={() => call("board.busy.stop", { id }).catch(() => {})}>Stop</button>
       {/if}
       {#if missing}<span class="faint" data-not-offered>{missing}</span>{/if}

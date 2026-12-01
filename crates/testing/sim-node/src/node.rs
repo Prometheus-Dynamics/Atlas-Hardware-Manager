@@ -239,6 +239,9 @@ struct Shared {
     /// test lets it go. Holding is how a test makes "the install is still running" true for as
     /// long as it needs, whatever the machine's load.
     hold_installs: Arc<AtomicBool>,
+    /// How late the next bytes the node sends through the link arrive (see
+    /// [`SimNode::answer_late`]). Taken once.
+    answer_late: Arc<Mutex<Option<Duration>>>,
     /// Whether the board's clock is synced, as its `orion.time` says. On by default: a board on a
     /// network takes its time. A test turns it off to show a board whose clock is not set.
     clock_synced: Arc<AtomicBool>,
@@ -402,6 +405,7 @@ impl SimNode {
             restart: Arc::new(AtomicBool::new(false)),
             lemnos_down: Arc::new(AtomicBool::new(false)),
             hold_installs: Arc::new(AtomicBool::new(false)),
+            answer_late: Arc::default(),
             clock_synced: Arc::new(AtomicBool::new(true)),
             stalled: Arc::new(AtomicUsize::new(0)),
             calls: Arc::new(AtomicUsize::new(0)),
@@ -463,6 +467,20 @@ impl SimNode {
             },
             name,
         )
+    }
+
+    /// Where the loopback link listens: a client that connects here goes through the link, and the
+    /// link's faults apply to it.
+    #[must_use]
+    pub fn link(&self) -> SocketAddr {
+        self.link
+    }
+
+    /// Makes the next bytes the node sends through the link, and everything behind them, arrive
+    /// `after` later, as from a starved board: the answer to a call in flight comes late, the link
+    /// is not cut, and the node is heard again once the pause ends.
+    pub fn answer_late(&self, after: Duration) {
+        *lock(&self.shared.answer_late) = Some(after);
     }
 
     /// The board's state, for a test to read or set.
@@ -1720,7 +1738,7 @@ fn proxy(listener: &TcpListener, upstream: SocketAddr, shared: &Shared) {
                 }
                 let fault = lock(&shared.script).take_link();
                 if let Ok(server) = TcpStream::connect(upstream) {
-                    splice(client, server, fault);
+                    splice(client, server, fault, shared.answer_late.clone());
                 }
             }
             Err(_) => thread::sleep(Duration::from_millis(5)),
@@ -1729,7 +1747,12 @@ fn proxy(listener: &TcpListener, upstream: SocketAddr, shared: &Shared) {
 }
 
 /// Carries bytes both ways until one side closes, or until the fault cuts the link.
-fn splice(client: TcpStream, server: TcpStream, fault: Option<LinkFault>) {
+fn splice(
+    client: TcpStream,
+    server: TcpStream,
+    fault: Option<LinkFault>,
+    late: Arc<Mutex<Option<Duration>>>,
+) {
     let pause = match fault {
         Some(LinkFault::Stall { pause }) => pause,
         _ => Duration::ZERO,
@@ -1750,11 +1773,11 @@ fn splice(client: TcpStream, server: TcpStream, fault: Option<LinkFault>) {
     thread::spawn(move || {
         thread::sleep(pause);
         let cut = limit.map(|_| (client_cut, server_cut));
-        forward(&mut client_in, &mut server_out, limit, cut.as_ref());
+        forward(&mut client_in, &mut server_out, limit, cut.as_ref(), None);
     });
     thread::spawn(move || {
         thread::sleep(pause);
-        forward(&mut server_in, &mut client_out, None, None);
+        forward(&mut server_in, &mut client_out, None, None, Some(&late));
     });
 }
 
@@ -1765,6 +1788,7 @@ fn forward(
     to: &mut TcpStream,
     limit: Option<u64>,
     cut: Option<&(TcpStream, TcpStream)>,
+    late: Option<&Mutex<Option<Duration>>>,
 ) {
     let mut buffer = [0_u8; 16 * 1024];
     let mut sent: u64 = 0;
@@ -1774,6 +1798,10 @@ fn forward(
             Ok(read) => read,
         };
         let chunk = &buffer[..read];
+        // A late answer: these bytes, and the ones queued behind them, wait out the pause.
+        if let Some(pause) = late.and_then(|late| lock(late).take()) {
+            thread::sleep(pause);
+        }
         if let (Some(limit), Some((client, server))) = (limit, cut) {
             let room = limit.saturating_sub(sent);
             if (chunk.len() as u64) > room {

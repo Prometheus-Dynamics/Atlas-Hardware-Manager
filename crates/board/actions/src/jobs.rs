@@ -47,8 +47,9 @@ use crate::error::ActionError;
 
 /// The name the job kind is saved under.
 pub const KIND: &str = "board-action";
-/// How long a cancel waits for the board to say the run ended.
-pub const CANCEL_CONFIRM: Duration = Duration::from_secs(5);
+/// How long a cancel waits for the board to say the run ended: as long as any call waits for its
+/// answer ([`atlas_session::CALL_WAIT`]), so a starved board's confirmation still counts.
+pub const CANCEL_CONFIRM: Duration = atlas_session::CALL_WAIT;
 
 /// Whether a cancel reached the run and ended it.
 #[derive(Clone, Debug, PartialEq, Eq)]

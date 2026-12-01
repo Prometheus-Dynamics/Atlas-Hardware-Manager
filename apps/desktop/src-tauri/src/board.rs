@@ -571,13 +571,11 @@ async fn read(core: Core, first: Target) {
         });
         if let Some(handle) = handle {
             let found = matches!(handle.presence(), Presence::Found(_));
-            // A call that the board keeps answering busy is being sent again: said on the page with how
-            // long, so nobody waits on a silent button, and stopped from there (`board.busy.stop`).
+            // A call that the board keeps answering busy is being sent again, with no end of its
+            // own: said on the page with how long so far, so nobody waits on a silent button, and
+            // stopped from there (`board.busy.stop`).
             if let Some(wait) = *handle.busy_wait().borrow() {
-                view["busy"] = json!({
-                    "for_s": wait.since.elapsed().as_secs(),
-                    "bound_s": wait.bound.as_secs(),
-                });
+                view["busy"] = json!({ "for_s": wait.since.elapsed().as_secs() });
             }
             if read_at != target.address {
                 read_at.clone_from(&target.address);
@@ -682,8 +680,8 @@ async fn read(core: Core, first: Target) {
                     && view["install"]["final"] == json!(false)
                 {
                     view["install"]["busy"] = json!(format!(
-                        "the board is busy; trying again ({} s of {} s)",
-                        busy["for_s"], busy["bound_s"]
+                        "the board is busy; trying again ({} s so far)",
+                        busy["for_s"]
                     ));
                 }
             }

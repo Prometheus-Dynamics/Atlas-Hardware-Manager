@@ -62,17 +62,16 @@ In order, as the coordinator approved them on 2026-11-30. Each lands on next by 
   30 s test timeout, which the 120 s hang guard replaced. Diagnostic (2 CPUs, uncached neighbour): the full suite
   passed every flash test (89 of 90; the one failure is the next row), and with `ready` ignoring `flash` (the plant) a
   flash test failed.
-- [ ] **A trial's restart is not waited for on the board page**: after Trial, `/ready` can take a read made while the
-  board still says `rebooting` (the sim's trial answers, then restarts), so under starvation the page still shows the
-  old running slot past the 8 s drawing bound (ui-starve 2026-11-30, board.spec "a trial on an unhealthy board falls
-  back"). The slots status's `state` (`rebooting`) is not read by the app today; keying ready on it, or on the
-  board's boot record gaining the trial's entry, would close it. **Not started.**
-- [ ] **The app's fixed deadlines on the board path** (coordinator 2026-11-30, from the ui-starve diagnostic): on a
-  starved computer the app's own deadlines fired. Once an install failed with "the board did not confirm that
-  system.slots.install_file started … timed out", and once a trial was not running when Roll back was asked. On a
-  person's busy laptop that is a real failure, not a test artifact. List each fixed deadline on the board path (Orion
-  calls, slot calls, install start, trial follow, reconnect, busy-retry bound), and for each say whether it should
-  scale, retry, or stay, and why. **Not started.**
+- [x] **A trial's restart is not waited for on the board page**: done 1eab2560. `read_after` (`/ready`) waits while the
+  slots say `rebooting` and the board does not run the trial yet; a trial running unconfirmed is read at once. sim-node
+  keeps `rebooting` until confirm or fall back, as lemnosd 8df30737 does.
+- [x] **The app's fixed deadlines on the board path** (coordinator 2026-11-30, from the ui-starve diagnostic), as ruled:
+  board-page installs on the jobs' timing (a352a2b9, 960 s, was 600 s under the 900 s ceiling); a call's answer waits
+  while the node is heard from (`CALL_REPLY`, Orion `Reply::Alive` up to `BRIDGE_RUN_WAIT`), `CONNECT_TIMEOUT` bounds
+  connect and hello only, and only a dead link ends a session (a slow answer fails that call alone, the session kept);
+  `DESCRIBE_WAIT` = `BRIDGE_RUN_WAIT`; `CANCEL_CONFIRM` = `CALL_WAIT`; a busy board is tried again with no end, the
+  person's stop kept and the time so far shown; the scan offers a board while its session is up, so a slow scan never
+  shows it offline. StartInDoubt keeps its words. The rest stays as listed to the coordinator.
 - [ ] **Board checks owed** (each one run when the boards are back):
   - `atlas flash` through the flash flow, on a Raze: one image written, read back and restarted (FLASH-PAGE-STEPS
     stage 1 moved it onto the flow; its fake-host tests show the same lines and outcome as before).

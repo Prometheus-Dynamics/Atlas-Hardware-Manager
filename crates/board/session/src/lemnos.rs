@@ -62,8 +62,10 @@ pub fn device_of(resource: &str) -> Option<&str> {
 }
 /// The bare word `describe` takes: no arguments, and the device's description comes back as text.
 pub const DESCRIBE: &str = "describe";
-/// How long a describe may take before it is asked to stop. Reason: one round trip to lemnosd.
-pub const DESCRIBE_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long a describe may take before it is asked to stop: as long as any run on the bridge
+/// ([`crate::BRIDGE_RUN_WAIT`], lemnosd's own bound on a call and the margin), so a starved board's
+/// describe ends with lemnosd's answer, not Atlas giving up first.
+pub const DESCRIBE_WAIT: std::time::Duration = crate::monitor::BRIDGE_RUN_WAIT;
 
 /// The contract a board's slots are served by, its tag as the contract crate states it (Lemnos
 /// `contracts/system-slots`, at the pin).

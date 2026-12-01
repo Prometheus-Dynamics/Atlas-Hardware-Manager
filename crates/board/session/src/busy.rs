@@ -1,13 +1,14 @@
 //! A board that answers busy: how long a call waits it out, and who can see the wait.
 //!
 //! Orion's busy means the board had no room for the call and did not take it, so the call is sent
-//! again on the failure rule's delays ([`crate::backoff`]). Two bounds keep that honest:
+//! again on the failure rule's delays ([`crate::backoff`]), with no end: a board with no room now
+//! has room later, so the wait is never given up on its own. It is kept honest by being seen:
 //!
 //! - **Shown.** A call that will have waited [`SHOWN_AFTER`] is listed in the session's
 //!   [`BusyWait`], which the page a person is looking at shows ("the board is busy; trying
-//!   again", with how long). A person can end every such wait ([`crate::Handle::stop_busy`]).
-//! - **Bounded.** A call still refused busy after [`BOUND`] with no success is handed back as the
-//!   refusal it is, with the board's own words.
+//!   again", with how long so far).
+//! - **Stopped by a person.** A person can end every such wait ([`crate::Handle::stop_busy`]):
+//!   each call is handed back as the refusal it last got, with the board's own words.
 //!
 //! Only want of room is waited out ([`crate::FailureKind::Busy`], Orion's `is_busy`). What another
 //! holds (a lease, a file prefix another offers: [`crate::FailureKind::Held`], Orion's `is_held`)
@@ -22,16 +23,12 @@ use tokio::sync::watch;
 
 /// A wait that will have lasted this long is shown.
 pub const SHOWN_AFTER: Duration = Duration::from_secs(2);
-/// A call refused busy for this long, with no success, is a refusal.
-pub const BOUND: Duration = Duration::from_secs(30);
 
 /// The busy wait a session shows: the oldest of its calls that are being sent again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BusyWait {
     /// When that call was first answered busy.
     pub since: Instant,
-    /// How long such a call is sent again before it is a refusal.
-    pub bound: Duration,
 }
 
 /// The calls of one session that are waiting out a busy board.
@@ -86,12 +83,11 @@ pub(crate) struct Waiting {
 }
 
 impl Waiting {
-    pub(crate) fn begin(waits: &Arc<Waits>, bound: Duration) -> Self {
+    pub(crate) fn begin(waits: &Arc<Waits>) -> Self {
         Self {
             waits: Arc::clone(waits),
             wait: BusyWait {
                 since: Instant::now(),
-                bound,
             },
             listed: None,
         }

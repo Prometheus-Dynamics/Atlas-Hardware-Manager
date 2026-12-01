@@ -57,7 +57,8 @@ use crate::time::{self, TimeOffer};
 pub const PROGRAM: &str = "atlas";
 /// How long one wait on the session lasts before the thread looks at its calls again.
 const POLL: Duration = Duration::from_millis(100);
-/// How long one connect and its hello may take.
+/// How long one connect and its hello may take. It bounds nothing after the hello: a call's answer
+/// waits under [`CALL_REPLY`].
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// lemnosd's deadline on one call to a device when the board file sets no `call_deadline_ms` (no board
 /// file under devices/ sets one). lemnosd is the authority on a call that runs too long: it ends it
@@ -81,6 +82,33 @@ pub const BRIDGE_RUN_WAIT: Duration = LEMNOS_CALL_BOUND.saturating_add(ANSWER_MA
 /// what the caller hears first. Past it the node and lemnosd are not answering at all (a socket gone, no
 /// bytes): Atlas's hard ceiling. A [`Sessions`](crate::Sessions) may be built with another wait.
 pub const CALL_WAIT: Duration = BRIDGE_RUN_WAIT.saturating_add(ANSWER_MARGIN);
+/// How a call on the session (and the lease's renewal and listing) waits for its answer: for as long
+/// as the node is heard from, up to [`BRIDGE_RUN_WAIT`]. A starved board's late answer still
+/// completes its call; only a dead link (nothing heard for the node's idle window, Orion's `Lost`)
+/// ends the session. Past the ceiling the call alone fails, slow, and the session is kept.
+pub(crate) const CALL_REPLY: Reply = Reply::Alive {
+    ceiling: Some(BRIDGE_RUN_WAIT),
+};
+
+/// Whether `error` means the link is dead, so the session ends: the connection broke, or nothing
+/// was heard from the node for its idle window. An answer that only ran past its wait (a
+/// `TimedOut` under [`CALL_REPLY`]'s ceiling) is slow, not dead: Orion keeps the session.
+pub(crate) fn link_dead(error: &orion::Error) -> bool {
+    error.is_lost() && !slow_answer(error)
+}
+
+/// Whether `error` is an answer that ran past its wait on a session that is still good.
+fn slow_answer(error: &orion::Error) -> bool {
+    matches!(error, orion::Error::Client(ClientError::Io(io)) if io.kind() == std::io::ErrorKind::TimedOut)
+}
+
+/// What a caller is told when its call's answer ran past [`CALL_REPLY`]'s ceiling.
+fn slow_failure() -> Failure {
+    Failure::other(format!(
+        "the board did not answer within {} s (the session is kept)",
+        BRIDGE_RUN_WAIT.as_secs()
+    ))
+}
 
 /// What a node is doing, as its monitor last saw it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -328,10 +356,14 @@ where
                 let _ = reply.send(Ok(value));
                 Ok(true)
             }
-            Err(error) if error.is_lost() => {
+            Err(error) if link_dead(&error) => {
                 let text = error.to_string();
                 let _ = reply.send(Err(SessionError::Gone(text.clone())));
                 Err(text)
+            }
+            Err(error) if slow_answer(&error) => {
+                let _ = reply.send(Err(SessionError::Failed(slow_failure())));
+                Ok(false)
             }
             Err(error) => {
                 let _ = reply.send(Err(SessionError::Failed(Failure::of(&error))));
@@ -390,10 +422,14 @@ where
                 }));
                 Ok(true)
             }
-            Err(error) if error.is_lost() => {
+            Err(error) if link_dead(&error) => {
                 let text = error.to_string();
                 let _ = reply.send(Err(SessionError::Gone(text.clone())));
                 Err(text)
+            }
+            Err(error) if slow_answer(&error) => {
+                let _ = reply.send(Err(SessionError::Failed(slow_failure())));
+                Ok(true)
             }
             Err(error) => {
                 let _ = reply.send(Err(SessionError::Failed(Failure::of(&error))));
@@ -515,8 +551,6 @@ pub struct Handle {
     serial: Arc<AtomicU64>,
     /// The session's calls that are waiting out a busy board (see [`crate::busy`]).
     busy: Arc<Waits>,
-    /// How long a call refused busy is sent again before it is a refusal ([`busy::BOUND`]).
-    busy_bound: Duration,
     /// What became of the session's offer of this computer's time (see [`crate::time`]).
     time: watch::Receiver<TimeOffer>,
     /// The last [`RECENT_CALLS`] calls' timings, the newest last.
@@ -584,16 +618,6 @@ impl Handle {
         }
     }
 
-    /// The same handle, with its calls sent again for `bound` when the board answers busy, in
-    /// place of [`busy::BOUND`]. For tests, which cannot wait the real bound out.
-    #[must_use]
-    pub fn with_busy_bound(&self, bound: Duration) -> Self {
-        Self {
-            busy_bound: bound,
-            ..self.clone()
-        }
-    }
-
     /// The busy wait this session shows: `Some` while one of its calls has been refused busy for
     /// long enough to say so ([`busy::SHOWN_AFTER`]) and is still being sent again. For the page a
     /// person is looking at.
@@ -623,9 +647,9 @@ impl Handle {
     ///
     /// A closure that ends with Orion's busy (`is_busy`: the board had no room for the call and did
     /// not take it) is run again after the failure rule's next delay, so it may run more than once.
-    /// The wait is shown once it is long ([`Handle::busy_wait`]) and is bounded: after
-    /// [`busy::BOUND`] with no success, or when a person stops it ([`Handle::stop_busy`]), the busy
-    /// is handed back as [`SessionError::Failed`] of kind [`FailureKind::Busy`], with the board's words.
+    /// The wait has no end of its own: it is shown once it is long ([`Handle::busy_wait`]), and when a
+    /// person stops it ([`Handle::stop_busy`]) the busy is handed back as [`SessionError::Failed`] of
+    /// kind [`FailureKind::Busy`], with the board's words.
     pub async fn with_client<T, F>(&self, call: F) -> Result<T, SessionError>
     where
         T: Send + 'static,
@@ -653,8 +677,8 @@ impl Handle {
     /// Sends `call` and waits for its answer. A board that answers Busy had no room for the call
     /// yet and did not take it (Orion 8d8c0a80, `is_busy`: "never a final no"), so the call is sent
     /// again after the failure rule's next delay ([`Backoff`]). The wait is listed for the page once
-    /// it will have lasted [`busy::SHOWN_AFTER`], and it ends as the refusal it is when the next try
-    /// would come after the handle's bound ([`busy::BOUND`]) or a person stops it. A refusal because
+    /// it will have lasted [`busy::SHOWN_AFTER`], and it ends as the refusal it is only when a person
+    /// stops it: a board with no room now has room later. A refusal because
     /// another holds what was asked for ([`FailureKind::Held`]) is not this: it is returned at once.
     async fn send_call<T, F>(&self, call: F, bridge: bool) -> Result<T, SessionError>
     where
@@ -694,14 +718,9 @@ impl Handle {
             match answered? {
                 Err(SessionError::Failed(failure)) if failure.kind() == FailureKind::Busy => {
                     retries = retries.saturating_add(1);
-                    let wait =
-                        waiting.get_or_insert_with(|| Waiting::begin(&self.busy, self.busy_bound));
+                    let wait = waiting.get_or_insert_with(|| Waiting::begin(&self.busy));
                     let delay = backoff.next_delay();
-                    let then = wait.waited() + delay;
-                    if then > self.busy_bound {
-                        return Err(SessionError::Failed(failure));
-                    }
-                    if then >= busy::SHOWN_AFTER {
+                    if wait.waited() + delay >= busy::SHOWN_AFTER {
                         wait.show();
                     }
                     tokio::select! {
@@ -1026,7 +1045,6 @@ impl Monitor {
                 lease: shared,
                 serial,
                 busy: Arc::new(Waits::new()),
-                busy_bound: busy::BOUND,
                 time,
                 recent: Arc::new(std::sync::Mutex::new(VecDeque::with_capacity(RECENT_CALLS))),
             },
@@ -1369,7 +1387,7 @@ impl Keeper {
                 self.shared.record_renewal(sent, false, None);
                 Ok(())
             }
-            Err(error) if error.is_lost() => Err(error.to_string()),
+            Err(error) if link_dead(&error) => Err(error.to_string()),
             Err(_) => {
                 self.renew_wait = Some(self.renew_backoff.next_delay());
                 self.shared.record_renewal(sent, false, None);
@@ -1397,7 +1415,7 @@ impl Keeper {
                 self.device.clone_from(&device);
                 Ok(device)
             }
-            Err(error) if error.is_lost() => Err(error.to_string()),
+            Err(error) if link_dead(&error) => Err(error.to_string()),
             Err(_) => Ok(None),
         }
     }
@@ -1500,7 +1518,8 @@ impl Keeper {
                 return None;
             }
             // The lease comes first in a turn: a renewal is one short call, so it is never
-            // queued behind a turn's calls or steps.
+            // queued behind a turn's calls or steps. It waits as a call does.
+            set_reply(orion, reply, CALL_REPLY);
             if let Err(reason) = self.keep_alive(orion) {
                 return Some(reason);
             }
@@ -1524,8 +1543,9 @@ impl Keeper {
                 // when it was sent: a call that waits on the node must not move the stamp to its end.
                 let bridge = job.bridge();
                 let sent = self.clock.now();
-                // A call waits for its answer under the short bound, whatever a step set before.
-                set_reply(orion, reply, Reply::Timeout);
+                // A call waits for its answer while the node is heard from (CALL_REPLY), whatever
+                // a step set before: a slow answer never ends the session, a dead link does.
+                set_reply(orion, reply, CALL_REPLY);
                 let mut job = job;
                 let behind = self.behind(job.queued_at());
                 job.hand_over(behind);
