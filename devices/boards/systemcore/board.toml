@@ -1,0 +1,12 @@
+# WPILib's SystemCore (the FRC robot controller, Limelight OS): an aarch64 Linux device whose software is installed as
+# .ipk packages with opkg, so its one description is the target only (Gaia's packages example says the same). Ported as B8
+# (data only; workstream D, sc-e, writes the SystemCore code that reads it). Recognition is in app/app.json (port 4800,
+# keyed by team). Its SoC, RAM and storage are not in the dev record and are not guessed here: none is needed for an
+# .ipk. The product that builds the package is not written: see docs/prs/B8.md.
+version = 1
+name = "systemcore"
+description = "WPILib SystemCore (aarch64, Linux, opkg)"
+
+[target]
+arch = "aarch64"
+os = "linux"
