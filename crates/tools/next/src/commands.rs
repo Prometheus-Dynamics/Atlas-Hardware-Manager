@@ -372,6 +372,7 @@ async fn board<W: Write>(
 }
 
 /// The board's name for its way back into USB boot: `system.reboot`'s `reboot_to` (Lemnos contract method 2).
+// board: Lemnos 07d6f06b contracts/system-reboot/src/lib.rs:23 (reboot_to)
 const REBOOT_TO: &str = "system.reboot.reboot_to";
 
 /// Restarts the running board into USB boot, through the board's own `reboot_to`. The board refuses a target it does
