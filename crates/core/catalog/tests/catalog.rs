@@ -495,3 +495,69 @@ fn the_repo_app_data_carries_the_raze_orientation_and_the_ai_cam_lenses() {
     let text = fs::read_to_string(vendor).expect("usb-ids.json");
     assert!(text.contains("\"rockchip-vendor\""));
 }
+
+/// The shipped USB access rule is the one the catalog's ids render (2026-11-30: next's hand-written rule covered only
+/// the Pi boot ROM, while Atlas flashes Rockchip, Allwinner and Kendryte boot ROMs too). `ATLAS_WRITE_RULES=1` writes
+/// it.
+#[test]
+fn the_shipped_usb_rule_is_the_catalogs() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../apps/desktop/src-tauri/bundle/linux/61-atlas-flash.rules");
+    let want = atlas_catalog::udev::rules(embedded());
+    if std::env::var_os("ATLAS_WRITE_RULES").is_some() {
+        fs::write(&path, &want).unwrap();
+    }
+    let shipped = fs::read_to_string(&path).unwrap();
+    assert!(
+        shipped == want,
+        "{} is not the catalog's rule: run `ATLAS_WRITE_RULES=1 cargo test -p atlas-catalog`",
+        path.display()
+    );
+}
+
+/// Every USB id a board uses has its rule: each boot ROM Atlas flashes from, each storage gadget, each running
+/// board's gadget.
+#[test]
+fn every_usb_id_a_board_uses_has_a_rule() {
+    let catalog = embedded();
+    let rule = atlas_catalog::udev::rules(catalog);
+    let mut seen = 0;
+    for board in &catalog.boards {
+        for usb in &board.usb {
+            let vendor = format!("idVendor}}==\"{:04x}\"", usb.vid);
+            let matched = rule
+                .lines()
+                .filter(|line| !line.starts_with('#'))
+                .any(|line| {
+                    line.contains(&vendor)
+                        && match usb.pid {
+                            Some(pid) => line.contains(&format!("idProduct}}==\"{pid:04x}\"")),
+                            None => !line.contains("idProduct"),
+                        }
+                        && line.contains("uaccess")
+                });
+            assert!(
+                matched,
+                "{}: {} ({:?}) has no rule",
+                board.model, usb.name, usb.state
+            );
+            seen += 1;
+        }
+    }
+    // The flashing crates' boot ROMs are among them.
+    for (vid, pid) in [
+        (0x0a5c, 0x2712),
+        (0x2207, 0x350b),
+        (0x1f3a, 0xefe8),
+        (0x29f1, 0x0230),
+        (0x1d6b, 0x0104),
+    ] {
+        assert!(
+            rule.contains(&format!(
+                "idVendor}}==\"{vid:04x}\", ATTR{{idProduct}}==\"{pid:04x}\""
+            )),
+            "{vid:04x}:{pid:04x} has no device rule"
+        );
+    }
+    assert!(seen > 0);
+}

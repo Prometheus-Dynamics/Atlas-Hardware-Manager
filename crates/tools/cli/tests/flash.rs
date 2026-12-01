@@ -566,27 +566,8 @@ fn the_rule_names_exactly_the_catalogs_boot_roms_and_storage_gadgets() {
             "the rule lacks gadget {vendor:04x}:{product:04x}"
         );
     }
-    let named: Vec<&str> = rule
-        .lines()
-        .filter(|l| !l.starts_with('#'))
-        .flat_map(|l| l.split(", "))
-        .filter_map(|p| {
-            p.split_once("{idProduct}==")
-                .map(|(_, v)| v.trim_matches('"'))
-        })
-        .collect();
-    let known: Vec<String> = ids
-        .roms
-        .iter()
-        .map(|r| format!("{:04x}", r.1))
-        .chain(ids.gadgets.iter().map(|g| format!("{:04x}", g.1)))
-        .collect();
-    for product in named {
-        assert!(
-            known.iter().any(|k| k == product),
-            "the rule names {product}, which the catalog does not"
-        );
-    }
+    // The rule is rendered from the catalog's ids (atlas-catalog's udev module), held to it by atlas-catalog's
+    // tests: it names more than this path's ids (every boot ROM Atlas flashes from), never fewer.
     if let Ok(output) = std::process::Command::new("udevadm")
         .args(["verify", "--no-style"])
         .arg(concat!(
