@@ -30,7 +30,7 @@ use atlas_espressif::{
     DEFAULT_UI_SMOKE_TIMEOUT_MS, DEFAULT_UI_SOAK_DURATION_S, DEFAULT_UI_SOAK_INTERVAL_MS,
     DEFAULT_UI_SOAK_MAX_FAULTS, DEFAULT_UI_SOAK_TIMEOUT_MS, DEFAULT_UI_STAGE_PROFILER_TIMEOUT_MS,
     DEFAULT_UI_VISION_BUDGET_TIMEOUT_MS, DEFAULT_UI_VISION_COMPLIANCE_TIMEOUT_MS,
-    DEFAULT_UI_WATCH_INTERVAL_MS, DEFAULT_UI_WATCH_TIMEOUT_MS,
+    DEFAULT_UI_VISION_PACING_TIMEOUT_MS, DEFAULT_UI_WATCH_INTERVAL_MS, DEFAULT_UI_WATCH_TIMEOUT_MS,
     DEFAULT_UI_WORK_SCHEDULER_TIMEOUT_MS, DEVICE_BENCH_FORMAT, DEVICE_BENCH_VERSION,
     DEVICE_RECORD_FORMAT, DEVICE_RECORD_VERSION, DEVICE_SNAPSHOT_FORMAT, DEVICE_SNAPSHOT_VERSION,
     DEVICE_UI_DOCTOR_FORMAT, DEVICE_UI_DOCTOR_VERSION, DEVICE_UI_SMOKE_FORMAT,
@@ -56,19 +56,20 @@ use atlas_espressif::{
     fetch_fleet_ui_media_receipt, fetch_fleet_ui_memory_headroom, fetch_fleet_ui_node_executive,
     fetch_fleet_ui_ops_health, fetch_fleet_ui_peripherals_health, fetch_fleet_ui_power_rails,
     fetch_fleet_ui_relay_link, fetch_fleet_ui_reliability, fetch_fleet_ui_stage_profiler,
-    fetch_fleet_ui_vision_budget, fetch_fleet_ui_vision_compliance, fetch_fleet_ui_work_scheduler,
-    fetch_or_control_calib_session, flash_bin, fleet_capture, format_watch_tick_line,
-    init_bindings_template, list_proof_bundles, load_bindings_file, load_manifest,
-    parse_dmca_calibration_blob, parse_flash_offset_hex, plan_fleet_flash, poll_device_watch_tick,
-    preflight_release_bundle, probe_board, probe_tunnel, put_device_calibration,
-    record_device_sequence, recover_board, render_bench_table, render_fleet_bench_table,
-    render_fleet_calibration_table, render_fleet_doctor_table, render_fleet_record_table,
-    render_fleet_report_markdown, render_fleet_smoke_table, render_proof_archive_summary_md,
-    render_proof_diff, render_release_preflight_table, render_release_seal_table,
-    render_ui_alerts_table, render_ui_bench_diff_table, render_ui_calib_session_markdown,
-    render_ui_camera_integrity_table, render_ui_core_balance_table,
-    render_ui_display_health_markdown, render_ui_dma_contention_table, render_ui_exposure_table,
-    render_ui_fleet_beacons_table, render_ui_fleet_executive_markdown, render_ui_frame_pacer_table,
+    fetch_fleet_ui_vision_budget, fetch_fleet_ui_vision_compliance, fetch_fleet_ui_vision_pacing,
+    fetch_fleet_ui_work_scheduler, fetch_or_control_calib_session, flash_bin, fleet_capture,
+    format_watch_tick_line, init_bindings_template, list_proof_bundles, load_bindings_file,
+    load_manifest, parse_dmca_calibration_blob, parse_flash_offset_hex, plan_fleet_flash,
+    poll_device_watch_tick, preflight_release_bundle, probe_board, probe_tunnel,
+    put_device_calibration, record_device_sequence, recover_board, render_bench_table,
+    render_fleet_bench_table, render_fleet_calibration_table, render_fleet_doctor_table,
+    render_fleet_record_table, render_fleet_report_markdown, render_fleet_smoke_table,
+    render_proof_archive_summary_md, render_proof_diff, render_release_preflight_table,
+    render_release_seal_table, render_ui_alerts_table, render_ui_bench_diff_table,
+    render_ui_calib_session_markdown, render_ui_camera_integrity_table,
+    render_ui_core_balance_table, render_ui_display_health_markdown,
+    render_ui_dma_contention_table, render_ui_exposure_table, render_ui_fleet_beacons_table,
+    render_ui_fleet_executive_markdown, render_ui_frame_pacer_table,
     render_ui_full_fleet_health_markdown, render_ui_full_node_health_markdown,
     render_ui_health_rollup_table, render_ui_max_latency_sla_table,
     render_ui_media_receipt_markdown, render_ui_memory_headroom_table,
@@ -76,9 +77,9 @@ use atlas_espressif::{
     render_ui_peripherals_health_markdown, render_ui_power_rails_table, render_ui_relay_link_table,
     render_ui_reliability_markdown, render_ui_soak_table, render_ui_stage_profiler_table,
     render_ui_vision_budget_table, render_ui_vision_compliance_table,
-    render_ui_work_scheduler_table, run_device_ui_smoke, run_fleet_ui_soak, run_ui_doctor,
-    sample_device_bench, select_port, slug_for_device_url, start_tunnel,
-    validate_direct_device_http_url, validate_unix_socket_path, verify_image_entry,
+    render_ui_vision_pacing_markdown, render_ui_work_scheduler_table, run_device_ui_smoke,
+    run_fleet_ui_soak, run_ui_doctor, sample_device_bench, select_port, slug_for_device_url,
+    start_tunnel, validate_direct_device_http_url, validate_unix_socket_path, verify_image_entry,
     verify_manifest, verify_proof_archive, verify_proof_bundle, verify_release_merkle_seal,
     watch_port, write_device_snapshot_bundle, write_proof_bundle_report,
     write_recorded_sequence_bundle,
@@ -155,6 +156,7 @@ pub enum EspVerb {
     UiPeripheralsHealth,
     UiFullNodeHealth,
     UiFullFleetHealth,
+    UiVisionPacing,
     ReleaseVerify,
     ReleasePreflight,
     Recover,
@@ -373,6 +375,7 @@ async fn run_inner<W: Write>(
         EspVerb::UiPeripheralsHealth => run_ui_peripherals_health_cmd(args, out),
         EspVerb::UiFullNodeHealth => run_ui_full_node_health_cmd(args, out),
         EspVerb::UiFullFleetHealth => run_ui_full_fleet_health_cmd(args, out),
+        EspVerb::UiVisionPacing => run_ui_vision_pacing_cmd(args, out),
         EspVerb::ReleaseVerify => run_release_verify(args, out),
         EspVerb::ReleasePreflight => run_release_preflight(args, out),
     }
@@ -3638,6 +3641,12 @@ fn run_ui_export_gates<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, Esp
             summary.full_fleet_health_path,
             summary.full_fleet_health.targets.len()
         );
+        let _ = writeln!(
+            out,
+            "exported: {} ({} target(s))",
+            summary.vision_pacing_path,
+            summary.vision_pacing.targets.len()
+        );
     }
     let _ = out.flush();
     Ok(if all_passed { 0 } else { 1 })
@@ -5314,6 +5323,67 @@ fn run_ui_full_fleet_health_cmd<W: Write>(args: &EspArgs, out: &mut W) -> Result
         let doc = json!({
             "ok": report.ok,
             "action": "ui-full-fleet-health",
+            "verdict": report.worst_overall,
+            "report": report,
+            "markdown": if args.markdown { Some(&markdown) } else { None },
+        });
+        let _ = writeln!(out, "{doc}");
+    } else {
+        let _ = write!(out, "{markdown}");
+    }
+    let _ = out.flush();
+    Ok(if report.ok { 0 } else { 1 })
+}
+
+fn run_ui_vision_pacing_cmd<W: Write>(args: &EspArgs, out: &mut W) -> Result<i32, EspError> {
+    if args.urls.is_empty() && !args.discover {
+        return Err(EspError::InvalidArg(
+            "esp ui-vision-pacing requires at least one --url <http://local-ip[:port]/> or --discover"
+                .into(),
+        ));
+    }
+    let timeout_ms = args
+        .timeout_ms
+        .unwrap_or(DEFAULT_UI_VISION_PACING_TIMEOUT_MS);
+
+    let mut targets: Vec<(String, String)> = Vec::new();
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for raw_url in &args.urls {
+        let valid = validate_direct_device_http_url(raw_url)?;
+        if seen.insert(valid.normalized_url.clone()) {
+            let label = slug_for_device_url(&valid.normalized_url);
+            targets.push((label, valid.normalized_url));
+        }
+    }
+    if args.discover {
+        let disc_cfg = UiNetDiscoverConfig {
+            timeout: Duration::from_millis(
+                timeout_ms.min(DEFAULT_HTTP_DISCOVER_TIMEOUT.as_millis() as u64),
+            ),
+            ..UiNetDiscoverConfig::default()
+        };
+        let disc = discover_ui_net_endpoints(&SystemNetInterfaceSource, &disc_cfg)?;
+        for ep in disc.endpoints {
+            if seen.insert(ep.url.clone()) {
+                let label = slug_for_device_url(&ep.url);
+                targets.push((label, ep.url));
+            }
+        }
+    }
+    if targets.is_empty() {
+        return Err(EspError::InvalidArg(
+            "esp ui-vision-pacing found 0 target boards (pass --url or check local endpoints)"
+                .into(),
+        ));
+    }
+
+    let report = fetch_fleet_ui_vision_pacing(&targets, Duration::from_millis(timeout_ms))?;
+    let markdown = render_ui_vision_pacing_markdown(&report);
+
+    if args.json {
+        let doc = json!({
+            "ok": report.ok,
+            "action": "ui-vision-pacing",
             "verdict": report.worst_overall,
             "report": report,
             "markdown": if args.markdown { Some(&markdown) } else { None },
