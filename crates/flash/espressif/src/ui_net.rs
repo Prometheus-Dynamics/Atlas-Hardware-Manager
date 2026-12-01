@@ -4791,6 +4791,8 @@ pub const FULL_NODE_HEALTH_GATE_FILE: &str = "full-node-health.json";
 pub const FULL_FLEET_HEALTH_GATE_FILE: &str = "full-fleet-health.json";
 /// Filename for Gaia `gaia.report.mcu-vision-pacing-gate` input.
 pub const VISION_PACING_GATE_FILE: &str = "vision-pacing.json";
+/// Filename for Gaia `gaia.report.mcu-compute-efficiency-gate` input.
+pub const COMPUTE_EFFICIENCY_GATE_FILE: &str = "compute-efficiency.json";
 
 /// Physical or logical MCU link transport matching Gaia's `mcu_link_health_gate`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -5897,6 +5899,31 @@ pub struct UiGateVisionPacingDoc {
     pub targets: Vec<UiGateVisionPacingTarget>,
 }
 
+/// One target entry inside Gaia-ready `compute-efficiency.json` (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateComputeEfficiencyTarget {
+    pub target: String,
+    pub endpoint: String,
+    pub overall: crate::ui_compute_efficiency::UiComputeEfficiencyVerdict,
+    pub active_mask: u8,
+    pub compute_efficiency_score_permille: u16,
+    pub actual_bus_mode: crate::ui_compute_efficiency::UiComputeBusMode,
+    pub actual_flash_mhz: u16,
+    pub xip_stall_p99_us: u32,
+    pub xip_stall_max_us: u32,
+    pub core0_util_p99_permille: u16,
+    pub core1_util_p99_permille: u16,
+    pub imbalance_max_permille: u16,
+    pub barrier_wait_p99_us: u32,
+    pub primary_bottleneck_tag: crate::ui_compute_efficiency::UiComputeBottleneckTag,
+}
+
+/// Deterministic Gaia-ready `compute-efficiency.json` payload (strictly omitting `min`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiGateComputeEfficiencyDoc {
+    pub targets: Vec<UiGateComputeEfficiencyTarget>,
+}
+
 /// Configuration for [`export_ui_gates`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct UiGatesExportConfig {
@@ -5947,6 +5974,7 @@ pub struct UiGatesExportSummary {
     pub full_node_health_path: String,
     pub full_fleet_health_path: String,
     pub vision_pacing_path: String,
+    pub compute_efficiency_path: String,
     pub exported_files: Vec<String>,
     pub transport: LinkTransportKind,
     pub total: usize,
@@ -5989,6 +6017,7 @@ pub struct UiGatesExportSummary {
     pub full_node_health: UiGateFullNodeHealthDoc,
     pub full_fleet_health: UiGateFullFleetHealthDoc,
     pub vision_pacing: UiGateVisionPacingDoc,
+    pub compute_efficiency: UiGateComputeEfficiencyDoc,
     pub boards: Vec<UiDoctorReport>,
 }
 
@@ -7626,6 +7655,7 @@ pub fn export_ui_gates(
         full_node_health: crate::ui_full_node_health::UiFullNodeHealthBoardSummary,
         full_fleet_health: crate::ui_full_fleet_health::UiFullFleetHealthBoardSummary,
         vision_pacing: crate::ui_vision_pacing::UiVisionPacingBoardSummary,
+        compute_efficiency: crate::ui_compute_efficiency::UiComputeEfficiencyBoardSummary,
     }
 
     let audited: Result<Vec<AuditedGateBoard>, EspError> = std::thread::scope(|s| {
@@ -7778,6 +7808,12 @@ pub fn export_ui_gates(
                         &u,
                         Duration::from_millis(doctor_opts.timeout_ms),
                     )?;
+                    let compute_efficiency =
+                        crate::ui_compute_efficiency::fetch_ui_compute_efficiency(
+                            lbl.as_str(),
+                            &u,
+                            Duration::from_millis(doctor_opts.timeout_ms),
+                        )?;
                     let mut rtts = measure_link_rtt_samples_us(&u, doctor_opts.timeout_ms, 5);
                     let hdr_us = quantize_nonneg_u64(report.smoke.browser_hdr_rtt_ms, 1000.0);
                     if hdr_us > 0 {
@@ -7815,6 +7851,7 @@ pub fn export_ui_gates(
                         full_node_health,
                         full_fleet_health,
                         vision_pacing,
+                        compute_efficiency,
                     })
                 })
             })
@@ -7868,6 +7905,7 @@ pub fn export_ui_gates(
     let mut full_node_health_targets = Vec::with_capacity(audited.len());
     let mut full_fleet_health_targets = Vec::with_capacity(audited.len());
     let mut vision_pacing_targets = Vec::with_capacity(audited.len());
+    let mut compute_efficiency_targets = Vec::with_capacity(audited.len());
     let mut boards = Vec::with_capacity(audited.len());
 
     for AuditedGateBoard {
@@ -7902,6 +7940,7 @@ pub fn export_ui_gates(
         full_node_health,
         full_fleet_health,
         vision_pacing,
+        compute_efficiency,
     } in audited
     {
         let browser_hdr_rtt_us =
@@ -8407,7 +8446,7 @@ pub fn export_ui_gates(
             domain_capacity: full_fleet_health.domain_capacity,
         });
         vision_pacing_targets.push(UiGateVisionPacingTarget {
-            target: label,
+            target: label.clone(),
             endpoint: crate::ui_vision_pacing::VISION_PACING_ENDPOINT.into(),
             overall: vision_pacing.overall,
             active_mask: vision_pacing.active_mask,
@@ -8423,6 +8462,22 @@ pub fn export_ui_gates(
             det_max_us: vision_pacing.det_max_us,
             headroom_us: vision_pacing.headroom_us,
             spike_frame_count: vision_pacing.spike_frame_count,
+        });
+        compute_efficiency_targets.push(UiGateComputeEfficiencyTarget {
+            target: label,
+            endpoint: crate::ui_compute_efficiency::COMPUTE_EFFICIENCY_ENDPOINT.into(),
+            overall: compute_efficiency.overall,
+            active_mask: compute_efficiency.active_mask,
+            compute_efficiency_score_permille: compute_efficiency.compute_efficiency_score_permille,
+            actual_bus_mode: compute_efficiency.actual_bus_mode,
+            actual_flash_mhz: compute_efficiency.actual_flash_mhz,
+            xip_stall_p99_us: compute_efficiency.xip_stall_p99_us,
+            xip_stall_max_us: compute_efficiency.xip_stall_max_us,
+            core0_util_p99_permille: compute_efficiency.core0_util_p99_permille,
+            core1_util_p99_permille: compute_efficiency.core1_util_p99_permille,
+            imbalance_max_permille: compute_efficiency.imbalance_max_permille,
+            barrier_wait_p99_us: compute_efficiency.barrier_wait_p99_us,
+            primary_bottleneck_tag: compute_efficiency.primary_bottleneck_tag,
         });
         boards.push(report);
     }
@@ -8541,6 +8596,9 @@ pub fn export_ui_gates(
     let vision_pacing = UiGateVisionPacingDoc {
         targets: vision_pacing_targets,
     };
+    let compute_efficiency = UiGateComputeEfficiencyDoc {
+        targets: compute_efficiency_targets,
+    };
 
     std::fs::create_dir_all(out_dir)
         .map_err(|err| EspError::Io(format!("creating {}: {err}", out_dir.display())))?;
@@ -8636,6 +8694,10 @@ pub fn export_ui_gates(
         .map_err(|err| EspError::Io(format!("serializing {FULL_FLEET_HEALTH_GATE_FILE}: {err}")))?;
     let vision_pacing_json = serde_json::to_string_pretty(&vision_pacing)
         .map_err(|err| EspError::Io(format!("serializing {VISION_PACING_GATE_FILE}: {err}")))?;
+    let compute_efficiency_json =
+        serde_json::to_string_pretty(&compute_efficiency).map_err(|err| {
+            EspError::Io(format!("serializing {COMPUTE_EFFICIENCY_GATE_FILE}: {err}"))
+        })?;
 
     let link_path = write_safe(LINK_HEALTH_GATE_FILE, &format!("{link_json}\n"))?;
     let quad_path = write_safe(QUAD_STABILITY_GATE_FILE, &format!("{quad_json}\n"))?;
@@ -8719,6 +8781,10 @@ pub fn export_ui_gates(
     )?;
     let vision_pacing_path =
         write_safe(VISION_PACING_GATE_FILE, &format!("{vision_pacing_json}\n"))?;
+    let compute_efficiency_path = write_safe(
+        COMPUTE_EFFICIENCY_GATE_FILE,
+        &format!("{compute_efficiency_json}\n"),
+    )?;
 
     let total = boards.len();
     let passed = boards.iter().filter(|b| b.passed).count();
@@ -8765,6 +8831,7 @@ pub fn export_ui_gates(
         full_node_health_path: full_node_health_path.display().to_string(),
         full_fleet_health_path: full_fleet_health_path.display().to_string(),
         vision_pacing_path: vision_pacing_path.display().to_string(),
+        compute_efficiency_path: compute_efficiency_path.display().to_string(),
         exported_files: vec![
             LINK_HEALTH_GATE_FILE.into(),
             QUAD_STABILITY_GATE_FILE.into(),
@@ -8803,6 +8870,7 @@ pub fn export_ui_gates(
             FULL_NODE_HEALTH_GATE_FILE.into(),
             FULL_FLEET_HEALTH_GATE_FILE.into(),
             VISION_PACING_GATE_FILE.into(),
+            COMPUTE_EFFICIENCY_GATE_FILE.into(),
         ],
         transport: cfg.transport,
         total,
@@ -8845,6 +8913,7 @@ pub fn export_ui_gates(
         full_node_health,
         full_fleet_health,
         vision_pacing,
+        compute_efficiency,
         boards,
     })
 }
@@ -10798,7 +10867,7 @@ mod tests {
         assert!(q0["opp_side_skew_pct_x100"]["max_pct_x100"].is_u64());
 
         // Verify all 34 Gaia gate files (strictly zero min).
-        assert_eq!(summary.exported_files.len(), 37);
+        assert_eq!(summary.exported_files.len(), 38);
         let budget_txt = std::fs::read_to_string(out_dir.join(FRAME_BUDGET_GATE_FILE)).unwrap();
         let optics_txt = std::fs::read_to_string(out_dir.join(OPTICS_GATE_FILE)).unwrap();
         let clock_txt = std::fs::read_to_string(out_dir.join(CLOCK_SYNC_GATE_FILE)).unwrap();
@@ -10852,6 +10921,8 @@ mod tests {
             std::fs::read_to_string(out_dir.join(FULL_FLEET_HEALTH_GATE_FILE)).unwrap();
         let vision_pacing_txt =
             std::fs::read_to_string(out_dir.join(VISION_PACING_GATE_FILE)).unwrap();
+        let compute_efficiency_txt =
+            std::fs::read_to_string(out_dir.join(COMPUTE_EFFICIENCY_GATE_FILE)).unwrap();
         assert!(!budget_txt.contains("\"min") && !budget_txt.contains("_min"));
         assert!(!optics_txt.contains("\"min") && !optics_txt.contains("_min"));
         assert!(!clock_txt.contains("\"min") && !clock_txt.contains("_min"));
@@ -10893,6 +10964,9 @@ mod tests {
             !full_fleet_health_txt.contains("\"min") && !full_fleet_health_txt.contains("_min")
         );
         assert!(!vision_pacing_txt.contains("\"min") && !vision_pacing_txt.contains("_min"));
+        assert!(
+            !compute_efficiency_txt.contains("\"min") && !compute_efficiency_txt.contains("_min")
+        );
 
         let budget_doc: Value = serde_json::from_str(&budget_txt).unwrap();
         let b0 = &budget_doc["targets"][0];
@@ -11699,5 +11773,19 @@ mod tests {
             vp_period - vp_loop_p99
         );
         assert_eq!(vp0["spike_frame_count"], 0);
+
+        let ce_doc: Value = serde_json::from_str(&compute_efficiency_txt).unwrap();
+        let ce0 = &ce_doc["targets"][0];
+        assert_eq!(ce0["target"], "mcu0");
+        assert_eq!(ce0["endpoint"], "/v1/runtime/compute-efficiency");
+        assert_eq!(ce0["overall"], "optimal");
+        assert_eq!(ce0["active_mask"], 3);
+        assert_eq!(ce0["compute_efficiency_score_permille"], 1000);
+        assert_eq!(ce0["actual_bus_mode"], "quad");
+        assert_eq!(ce0["actual_flash_mhz"], 80);
+        assert!(
+            ce0["xip_stall_p99_us"].as_u64().unwrap() <= ce0["xip_stall_max_us"].as_u64().unwrap()
+        );
+        assert_eq!(ce0["primary_bottleneck_tag"], "none");
     }
 }
