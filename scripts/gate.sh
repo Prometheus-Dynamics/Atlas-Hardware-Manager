@@ -429,6 +429,16 @@ run_cached() {  # <lane> <kind: data|code> <command...> (in a lane's subshell)
 }
 export -f run_cached lane_target
 
+# The workspace for the host, then the flasher daemon for the board it runs on. 2026-11-30: af6b2ca3 passed the gate
+# and CI but did not compile for aarch64-unknown-linux-musl (musl's pthread_t is a pointer, so a shared struct was
+# not Sync): nothing had built it for its own target. Checking it needs no linker, only the target (rust-toolchain.toml).
+clippy_lane() {
+  step clippy cargo clippy --locked --workspace --all-targets -- -D warnings &&
+    step "clippy: atlas-flasher for the board (aarch64-unknown-linux-musl)" \
+      cargo clippy --locked -p atlas-flasher --all-targets --target aarch64-unknown-linux-musl -- -D warnings
+}
+export -f clippy_lane
+
 lane_cmd() {  # the body of a lane, by name
   if [ -n "${GATE_LANE_HOMES:-}" ] && [ -d "$GATE_LANE_HOMES/$1" ]; then
     export CARGO_HOME=$GATE_LANE_HOMES/$1
@@ -439,7 +449,7 @@ lane_cmd() {  # the body of a lane, by name
     uboot) if [ -x scripts/check-uboot-fragments.sh ]; then run_cached uboot data step "u-boot fragments (the check, then its self-test)" scripts/check-uboot-fragments.sh --self-test; fi ;;
     clippy)
       # Cargo.lock is committed. --locked fails the gate when it is stale: run `cargo update -w` and commit it.
-      CARGO_TARGET_DIR=$(lane_target clippy) run_cached clippy code step clippy cargo clippy --locked --workspace --all-targets -- -D warnings ;;
+      CARGO_TARGET_DIR=$(lane_target clippy) run_cached clippy code clippy_lane ;;
     alone)
       # The two programs, built alone. A workspace build turns on every feature some member asks for, a test-only one
       # included (atlas-board-slots' bundle-source, which its own tests enable): alone, the programs get none of them,
