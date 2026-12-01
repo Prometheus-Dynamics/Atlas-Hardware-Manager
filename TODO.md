@@ -53,6 +53,12 @@ In order, as the coordinator approved them on 2026-11-30. Each lands on next by 
   The same diagnostic also hits the app's own deadlines, which no test wait can key: once an install failed with "the
   board did not confirm that system.slots.install_file started … timed out", and a trial was not running when Roll
   back was asked. With 2 CPUs those runs come and go (90 of 90 passed in 4 of 5 runs).
+- [ ] **The app's fixed deadlines on the board path** (coordinator 2026-11-30, from the ui-starve diagnostic): on a
+  starved computer the app's own deadlines fired. Once an install failed with "the board did not confirm that
+  system.slots.install_file started … timed out", and once a trial was not running when Roll back was asked. On a
+  person's busy laptop that is a real failure, not a test artifact. List each fixed deadline on the board path (Orion
+  calls, slot calls, install start, trial follow, reconnect, busy-retry bound), and for each say whether it should
+  scale, retry, or stay, and why. **Not started.**
 - [ ] **Board checks owed** (each one run when the boards are back):
   - `atlas flash` through the flash flow, on a Raze: one image written, read back and restarted (FLASH-PAGE-STEPS
     stage 1 moved it onto the flow; its fake-host tests show the same lines and outcome as before).
@@ -60,15 +66,20 @@ In order, as the coordinator approved them on 2026-11-30. Each lands on next by 
     booted once the scan sees it run the slot. Unproven on a board: that the boot ROM's USB serial is the tail of the
     serial the running board reports (the first boot's match), the console restart from the app, and the boot files'
     first fetch from the app (reqwest). Waits for the user's USB fix.
-- [ ] **Converge or retire, not decided** (coordinator 2026-11-30; each waits for its own ruling):
+- [ ] **Converge or retire** (coordinator 2026-11-30):
   - `atlas flasher` (protocol 2, `crates/flash/flasher*`, docs/flasher.md): a flasher that runs on the board over a
     vendor USB interface. What it is for today: health (eMMC life time), a read of any range, the data backup, the
     write and `reboot --into emmc|usb-boot`, all in one boot with no button after the first; proven on Raze #1
-    2026-11-29. The frozen Raze #1 routine (target/flasher-pv1494) uses it.
+    2026-11-29. The frozen Raze #1 routine (target/flasher-pv1494) uses it. **Ruling 2026-11-30: hold.** Nothing
+    changes while the Raze #1 hold stands. Whether eMMC health, range reads, the data backup and `reboot --into` are
+    product board jobs is on the user's list.
   - D6 Lemnos first flash (`crates/board/first-flash`: `system.flash/1` over the Orion bridge on a flasher node). What
     it is for today: the flash flow's write against a board's own Lemnos, proven in Gaia's board QEMU profile
     (`examples/emulated_flash.rs`); its handover is unproven on a board, and the simulated Orion core cannot stand in
-    for it (it always says `state = running` and commits files with no words).
+    for it (it always says `state = running` and commits files with no words). **Ruling 2026-11-30: converge.** It
+    already implements the flow's `Flasher` seam, though nothing registers it. It is the only step-4 writer in code
+    for a family without a storage gadget (Rockchip is refused at step 4, and crates/flash/rockchip has no image
+    write). Registering it waits for a flasher image per family (B9 rk35xx) and boards to prove the handover.
 - [ ] **Board page rulings (2026-11-23):** the log time and Last boots came with Confirm / Roll back. Open: the
   readings lead with temperature, power and current, then Lemnos SYSTEM-STATS once it lands; camera fps later from
   Styx. The fallback row stays, recorded as a difference from the mock-up; the flash file's name is on its row, with
