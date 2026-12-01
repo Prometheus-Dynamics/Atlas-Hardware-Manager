@@ -2511,6 +2511,19 @@ for product in $(find products -mindepth 2 -maxdepth 2 -name product.toml 2>/dev
   fi
 done
 
+# A --write-locks run that moved the products' Lemnos rev: everything above this run read the Lemnos rev from the
+# locks as they were (the board files' lemnos-ctl, and the self-checks read it too), so its report would be about the
+# old rev. With the locks written and nothing failed, the plain check runs again on the written locks and its result
+# is this run's. A false failure trains people to ignore real ones (pin move to Lemnos 87e4f04b, 2026-12-01).
+if [[ $write_locks -eq 1 && $fail -eq 0 ]]; then
+  moved_to=$(products_lemnos_rev || true)
+  if [[ $moved_to != "$lemnos_rev" ]]; then
+    echo "check-devices: the locks moved the products' Lemnos from ${lemnos_rev:-none} to ${moved_to:-none}; checking again on the written locks"
+    if [[ $root_given -eq 1 ]]; then "$self" --root "$root"; else "$self"; fi
+    exit $?
+  fi
+fi
+
 # The slot root rule (PR B32): each product's erofs compression, from its own plan, against the kernel it builds.
 erofs_status=0
 erofs_msg=$(erofs_rule "$view" "$plans") || erofs_status=$?
