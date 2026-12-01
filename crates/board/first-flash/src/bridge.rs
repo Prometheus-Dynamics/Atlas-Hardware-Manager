@@ -305,6 +305,8 @@ struct Feed {
     queue: tokio::sync::mpsc::UnboundedSender<(&'static str, u16)>,
     throttle: Mutex<Throttle>,
     sent: Mutex<Option<(u64, u64)>>,
+    /// The last per mille reached, throttled or not: what `write_failed` carries.
+    reached: Mutex<u16>,
 }
 
 impl Feed {
@@ -318,6 +320,7 @@ impl Feed {
                 queue,
                 throttle: Mutex::new(Throttle::default()),
                 sent: Mutex::new(None),
+                reached: Mutex::new(0),
             },
             queued,
         )
@@ -330,6 +333,9 @@ impl Feed {
         } else {
             indicator::NO_PROGRESS
         };
+        if let Ok(mut reached) = self.reached.lock() {
+            *reached = progress.min(indicator::FULL_PROGRESS);
+        }
         // A phase's last update always goes out, so the ring ends on the whole of the phase.
         let finished = total > 0 && done >= total;
         let admitted = finished
@@ -347,6 +353,11 @@ impl Feed {
         if let Ok(mut sent) = self.sent.lock() {
             *sent = Some((done, total));
         }
+    }
+
+    /// The last per mille the write reached, for `write_failed`.
+    fn reached(&self) -> u16 {
+        self.reached.lock().map(|reached| *reached).unwrap_or(0)
     }
 
     fn sent(&self) -> Option<(u64, u64)> {
@@ -417,7 +428,13 @@ impl<B: FlasherBoard> FirstFlash for BridgeFlash<B> {
                 Ok(report)
             }
             Err((error, state)) => {
-                ring.show(&self.board, state, indicator::NO_PROGRESS).await;
+                // write_failed carries the last per mille reached, so the ring stops where the write stopped.
+                let progress = if state == "write_failed" {
+                    feed.reached()
+                } else {
+                    indicator::NO_PROGRESS
+                };
+                ring.show(&self.board, state, progress).await;
                 Err(error)
             }
         }

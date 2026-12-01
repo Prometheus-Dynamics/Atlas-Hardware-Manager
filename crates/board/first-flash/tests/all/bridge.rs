@@ -40,9 +40,12 @@ struct Board {
 /// The states the pinned Lemnos `indicator/1` lists: the six it had before the flash states.
 const OLD_RING: &str = "idle,receiving,writing,verifying,done,failed";
 
-/// Every state the flash shows, as a board that has them lists them.
+/// The final `indicator/1` names Lemnos lists, in its order.
+const FINAL_RING: &str = "idle,receiving,writing,verifying,done,failed,waiting,connected,backing_up,erasing,link_lost,write_failed,verify_mismatch,image_refused";
+
+/// Every state the flash shows, as the final board lists them.
 fn full_ring() -> String {
-    FLASH_STATES.join(",")
+    FINAL_RING.to_owned()
 }
 
 /// The calls that are not the ring's, in order: what the write itself did.
@@ -322,6 +325,11 @@ async fn the_ring_shows_each_state_in_order_when_the_board_lists_them_all() {
     );
     let sets = ring_sets(&seen);
     assert_eq!(sets.first(), Some(&("connected".to_owned(), 0xFFFF)));
+    assert!(
+        sets.iter()
+            .all(|(state, _)| state != "failed" && state != "idle" && state != "receiving"),
+        "the board's own states are not Atlas's to send"
+    );
     assert_eq!(sets.last(), Some(&("done".to_owned(), 0xFFFF)));
     assert!(
         sets.iter()
@@ -345,7 +353,34 @@ async fn the_ring_is_off_when_the_board_lacks_the_flash_states() {
     let flash = BridgeFlash::new(Board::answering("raw_bytes=8388608 outcome=0"));
     let (report, _) = write(&flash, &image(&dir)).await;
     report.expect("the write still runs");
-    assert!(ring_sets(&flash.board().seen()).is_empty());
+    let seen = flash.board().seen();
+    assert!(ring_sets(&seen).is_empty());
+    assert_eq!(
+        seen.iter()
+            .filter(
+                |seen| matches!(seen, Seen::Call { name, .. } if name.starts_with("indicator."))
+            )
+            .count(),
+        1,
+        "only the states are asked of a six-state board"
+    );
+}
+
+#[tokio::test]
+async fn an_image_the_write_refuses_before_sending_shows_image_refused_with_no_progress() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut board = Board::answering("raw_bytes=8388608 outcome=0");
+    board.ring = Some(full_ring());
+    let flash = BridgeFlash::new(board);
+    let mut bad = image(&dir);
+    bad.sha256 = "not-a-digest".into();
+    let (report, _) = write(&flash, &bad).await;
+    assert!(matches!(report, Err(StepError::Refused(_))), "{report:?}");
+    let seen = flash.board().seen();
+    assert!(without_ring(&seen).is_empty(), "nothing was sent");
+    let sets = ring_sets(&seen);
+    assert_eq!(sets.last(), Some(&("image_refused".to_owned(), 0xFFFF)));
+    assert!(sets.iter().all(|(state, _)| state != "link_lost"));
 }
 
 #[tokio::test]
@@ -391,5 +426,6 @@ async fn a_stream_that_breaks_names_its_phase_and_the_bytes_taken() {
         "{words}"
     );
     let sets = ring_sets(&flash.board().seen());
-    assert_eq!(sets.last(), Some(&("write_failed".to_owned(), 0xFFFF)));
+    // write_failed carries the last per mille reached (6 of 19), never "no progress".
+    assert_eq!(sets.last(), Some(&("write_failed".to_owned(), 315)));
 }
