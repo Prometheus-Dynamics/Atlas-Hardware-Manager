@@ -1,7 +1,7 @@
 # Contiguous memory: VGLite's own buffers (vg_lite_allocate) and the CMA
 # dma-heap (/dev/dma_heap/linux,cma) both allocate from the one default CMA
 # area, which the k230 defconfig makes 50% of RAM (64 MiB of 128).
-#
+
 # CONFIG_CMA_SIZE_MBYTES is the knob, and a `cma=<size>M` kernel argument
 # overrides it at boot. Styx's K230D soft ISP takes its raw ring (2 x
 # 1280x800 RAW10, 3.9 MiB) and its output ring (6 x 1280x800 L8, 5.9 MiB)
@@ -20,9 +20,8 @@ CONFIG_CMA_SIZE_MBYTES=16
 CONFIG_DMABUF_HEAPS=y
 CONFIG_DMABUF_HEAPS_CMA=y
 CONFIG_DMABUF_HEAPS_SYSTEM=y
-# /dev/mmz: nothing on the image uses it (Styx's K230 path and Daedalus take
+# /dev/mmz: nothing on the image uses it, and CONFIG_K230_MMZ is absent from mainline 7.3.3 (families/k230 OPEN note) (Styx's K230 path and Daedalus take
 # contiguous buffers from the CMA heap).
-# CONFIG_K230_MMZ is not set
 # The board's only network: a USB gadget (g_ether, CDC ECM and RNDIS) on the
 # USB-C port, usb0 (post-image.sh puts that port in peripheral mode).
 CONFIG_USB_ETH=y
