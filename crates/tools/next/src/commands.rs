@@ -341,6 +341,15 @@ async fn board<W: Write>(
             r.field("default", id.clone());
             Ok(())
         }
+        Verb::LastBoot => last_boot(r, &slots).await,
+        Verb::Rollback => {
+            slots.roll_back().await?;
+            r.say(
+                "rolled back: the board is restarting; a trial it did not confirm boots the default slot again",
+            );
+            r.field("restarting", true);
+            Ok(())
+        }
         Verb::Remove(id) => {
             slots.remove(id, false).await?;
             r.say(format!("removed {id}"));
@@ -359,6 +368,29 @@ async fn board<W: Write>(
         | Verb::Time(_)
         | Verb::Offers(_) => Err(Refusal::new(2, "not a board command")),
     }
+}
+
+/// The board's last boot, in plain words and as JSON. One line for the boot: its number, its slot, how it ended.
+async fn last_boot<W: Write>(r: &mut Report<'_, W>, slots: &BoardSlots) -> Result<(), Refusal> {
+    let entries = slots.boots().await?;
+    let Some(entry) = entries.last() else {
+        r.say("no boot is recorded on this board yet");
+        return Ok(());
+    };
+    r.say(format!(
+        "last boot: boot {} ran {} (recorded {}); outcome: {}; reset: {}",
+        entry.n, entry.slot, entry.utc, entry.outcome, entry.reset
+    ));
+    if entry.requested != "-" {
+        r.say(format!("the restart was asked for by: {}", entry.requested));
+    }
+    r.field("boot", entry.n);
+    r.field("slot", entry.slot.clone());
+    r.field("outcome", entry.outcome.clone());
+    r.field("reset", entry.reset.clone());
+    r.field("utc", entry.utc.clone());
+    r.field("requested", entry.requested.clone());
+    Ok(())
 }
 
 async fn list<W: Write>(r: &mut Report<'_, W>, slots: &BoardSlots) -> Result<(), Refusal> {

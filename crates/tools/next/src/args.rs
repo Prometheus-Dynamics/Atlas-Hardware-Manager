@@ -19,6 +19,10 @@ pub enum Verb {
     Hold(u64),
     /// `time <address> <seconds>`: the bench's check that the board takes this computer's time.
     Time(u64),
+    /// `last-boot <address>`: the board's boot history, its last boot in plain words.
+    LastBoot,
+    /// `rollback <address>`: restarts a running, unconfirmed trial back to the default slot.
+    Rollback,
     /// `offers <address> --out <file>`: bench only. Records what the board's node offers (facts, resources and
     /// each device's describe, topics) into one JSON file, for the sim's fixture.
     Offers(PathBuf),
@@ -174,6 +178,8 @@ pub fn parse(args: &[String]) -> Parsed {
         ("trial", [id]) => Verb::Trial((*id).to_owned()),
         ("confirm", [id]) => Verb::Confirm((*id).to_owned()),
         ("remove", [id]) => Verb::Remove((*id).to_owned()),
+        ("last-boot", []) => Verb::LastBoot,
+        ("rollback", []) => Verb::Rollback,
         (other, _) => {
             return Parsed::Usage(format!(
                 "{other:?} is not a command, or has the wrong operands"

@@ -4,6 +4,7 @@
 mod bench_key;
 mod common;
 mod cycle;
+mod history;
 mod identity;
 mod offers;
 mod security;

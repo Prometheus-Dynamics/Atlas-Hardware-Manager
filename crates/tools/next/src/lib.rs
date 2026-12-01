@@ -57,6 +57,8 @@ pub const USAGE: &str = "usage: atlas-next slots <address> <command> [options]
   trial <slot id>             start a trial and follow it to its outcome (Ctrl-C stops following)
   confirm <slot id>           make the slot the default
   remove <slot id>            remove a slot (never a starred or the default one)
+  last-boot                   the board's last boot: its number, slot and how it ended
+  rollback                    restart a running trial the board has not confirmed: it comes back in the default slot
 
   enrol <address>             ask the board to know this PC's identity (no proof: the owner approves it)
   identity                    this PC's client identity: made once, prints its fingerprint and file
