@@ -259,6 +259,10 @@ static_checks() {
     s+=("trial health sources made by the image|python3 -I scripts/check-health-sources.py")
     s+=("trial health sources self-test|python3 -I scripts/check-health-sources.py --self-test")
   fi
+  if [ -f scripts/check-runtime-hostname.py ]; then
+    s+=("images named at runtime carry no static hostname|python3 -I scripts/check-runtime-hostname.py")
+    s+=("runtime hostname self-test|python3 -I scripts/check-runtime-hostname.py --self-test")
+  fi
   if [ -f scripts/check-data-owners.py ]; then
     s+=("data roots made by their own tmpfiles lines|python3 -I scripts/check-data-owners.py")
     s+=("data roots self-test|python3 -I scripts/check-data-owners.py --self-test")

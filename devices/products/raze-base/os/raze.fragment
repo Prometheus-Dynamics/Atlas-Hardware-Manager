@@ -84,6 +84,11 @@ BR2_PACKAGE_LIBGPIOD2_TOOLS=y
 # default.
 BR2_TARGET_ENABLE_ROOT_LOGIN=y
 BR2_TARGET_GENERIC_ROOT_PASSWD=""
+# No static hostname: orion-node-name names the board at boot (<prefix>-<last 8 serial digits>) on a read-only root,
+# and the default "buildroot" left /etc/hostname and a "127.0.1.1 buildroot" line in /etc/hosts on every board
+# (Raze #1, pv1495). Empty: Buildroot writes neither, and nsswitch's myhostname answers for the runtime name.
+# scripts/check-runtime-hostname.py holds every image with orion-node-name to this.
+BR2_TARGET_GENERIC_HOSTNAME=""
 # Kernel console decision (B13): OPEN, nothing masked. The kernel's console= comes from the image's own
 # cmdline.txt (Gaia F10: "the image's own, then <P>.slot=..."). No file on next sets it: this fragment names no
 # BR2_PACKAGE_RPI_FIRMWARE_CMDLINE_FILE, and no devices/ file has a console=. So the kernel console tty is not

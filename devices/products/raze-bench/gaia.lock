@@ -4,7 +4,7 @@ version = 1
 [source."extends.raze-base"]
 kind = "product"
 path = "../raze-base/product.toml"
-digest = "sha256:543a401a543f5c33fd754fd0aca9ce44d4d643d40b7d87aab30e4c9dfe25f8c7"
+digest = "sha256:cc770e521807ac07e3b2a0df1108aa2b0835a4da40cc93c2e39a00b1601ad51f"
 
 [source."lemnos-ctl.root"]
 kind = "image"
@@ -247,7 +247,7 @@ digest = "sha256:02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f9323
 
 [source."raze-base.os.downloads"]
 kind = "downloads"
-inputs = "sha256:ea79184fdaa74f2aade1ba7a659fe8467041af74015d986aec33deb77628a7c7"
+inputs = "sha256:bded4bfda18f558383f5a4aa99def7ff8fa78f9922516bbcaed24a193640c645"
 files = [
   { path = "acl/acl-2.4.0.tar.xz", digest = "sha256:e661131456d2708a01c614a0f400e11d7d1bfaeb6f3e74b75bb980b72f0161a3", hashed = "hash-file", urls = ["https://download.savannah.nongnu.org/releases/acl/acl-2.4.0.tar.xz", "https://sources.buildroot.net/acl/acl-2.4.0.tar.xz", "https://sources.buildroot.net/acl-2.4.0.tar.xz"] },
   { path = "attr/attr-2.6.0.tar.xz", digest = "sha256:6c8a2148a7b85043b68492bce43316b0e2e214fc4e628c7ede078e76e216330b", hashed = "hash-file", urls = ["http://download.savannah.gnu.org/releases/attr/attr-2.6.0.tar.xz", "https://sources.buildroot.net/attr/attr-2.6.0.tar.xz", "https://sources.buildroot.net/attr-2.6.0.tar.xz"] },
