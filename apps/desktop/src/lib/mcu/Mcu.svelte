@@ -126,6 +126,9 @@
     type EspUiFullNodeHealthResult,
     type EspUiFullNodeHealthSource,
     type EspUiFullNodeHealthVerdict,
+    type EspUiFullFleetHealthResult,
+    type EspUiFullFleetHealthSource,
+    type EspUiFullFleetHealthVerdict,
     type EspUiStageProfilerResult,
     type EspUiStageProfilerSource,
     type EspUiSoakResult,
@@ -282,6 +285,8 @@
   let uiPeripheralsHealthResult = $state<EspUiPeripheralsHealthResult | null>(null);
   let uiFullNodeHealthOpen = $state(false);
   let uiFullNodeHealthResult = $state<EspUiFullNodeHealthResult | null>(null);
+  let uiFullFleetHealthOpen = $state(false);
+  let uiFullFleetHealthResult = $state<EspUiFullFleetHealthResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -2489,6 +2494,46 @@
     }
   }
 
+  function fullFleetHealthVerdictChip(verdict: EspUiFullFleetHealthVerdict): string {
+    if (verdict === "nominal") return "ok";
+    if (verdict === "degraded") return "warn";
+    return "err";
+  }
+
+  function fullFleetHealthVerdictLabel(verdict: EspUiFullFleetHealthVerdict): string {
+    if (verdict === "nominal") return "Nominal";
+    if (verdict === "degraded") return "Degraded";
+    return "Faulted";
+  }
+
+  function fullFleetHealthSourceChip(source: EspUiFullFleetHealthSource): string {
+    return source === "measured" ? "info" : "neu";
+  }
+
+  async function runUiFullFleetHealth() {
+    const args: Record<string, unknown> = {
+      timeout_ms: 2000,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_full_fleet_health",
+      args,
+      "Inspected live MCU 7-domain full-fleet health rollup",
+    )) as EspUiFullFleetHealthResult | undefined;
+    if (res) {
+      uiFullFleetHealthResult = res;
+      uiFullFleetHealthOpen = true;
+      const r = res.report;
+      const scorePct = (r.floor_fleet_full_score_permille / 10).toFixed(1);
+      feedback = {
+        tone: res.ok ? (r.worst_overall === "nominal" ? "ok" : "warn") : "err",
+        text: `Full Fleet ${fullFleetHealthVerdictLabel(r.worst_overall)}: ${scorePct}% · ${r.total_nominal_nodes}N/${r.total_degraded_nodes}D/${r.total_faulted_nodes}F/${r.total_stale_nodes}S of ${r.total_nodes} · ${r.floor_union_active_domains}/7 union · faults ${r.total_fleet_faults} · worst ${r.worst_node_id}/${r.worst_domain}`,
+      };
+    }
+  }
+
   async function exportUiGaiaGates() {
     const args: Record<string, unknown> = {
       frames: 6,
@@ -4530,8 +4575,32 @@
             <button
               class="btn sm"
               disabled={busy}
+              onclick={runUiFullFleetHealth}
+              title="Inspect live MCU 7-domain full-fleet health rollup (/v1/fleet/full-health; Nominal/Degraded/Faulted verdict, fleet score %, N/D/F/S node counts, union active domains, worst node/domain, faults, measured vs derived provenance)"
+              data-esp-ui-full-fleet-health-btn
+            >
+              Full Fleet
+            </button>
+            {#if uiFullFleetHealthResult}
+              {@const ffRep = uiFullFleetHealthResult.report}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiFullFleetHealthOpen = !uiFullFleetHealthOpen;
+                }}
+                aria-expanded={uiFullFleetHealthOpen}
+                data-esp-ui-full-fleet-health-chip
+              >
+                <span class="chip {fullFleetHealthVerdictChip(ffRep.worst_overall)} mono">
+                  Fleet {fullFleetHealthVerdictLabel(ffRep.worst_overall)} · {(ffRep.floor_fleet_full_score_permille / 10).toFixed(1)}% · {ffRep.total_nominal_nodes}N/{ffRep.total_degraded_nodes}D/{ffRep.total_faulted_nodes}F/{ffRep.total_stale_nodes}S · {ffRep.floor_union_active_domains}/7
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
+              disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, vision-compliance.json, vision-budget.json, camera-integrity.json, relay-link.json, display-health.json, media-receipt.json, node-executive.json, fleet-executive.json, ops-health.json, reliability.json, peripherals-health.json, and full-node-health.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, vision-compliance.json, vision-budget.json, camera-integrity.json, relay-link.json, display-health.json, media-receipt.json, node-executive.json, fleet-executive.json, ops-health.json, reliability.json, peripherals-health.json, full-node-health.json, and full-fleet-health.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -4610,6 +4679,91 @@
               </span>
             {/if}
           </div>
+
+          {#if uiFullFleetHealthOpen && uiFullFleetHealthResult}
+            {@const ffRep = uiFullFleetHealthResult.report}
+            {@const ffMeasured = ffRep.boards.filter((b) => b.source === "measured").length}
+            {@const ffDerived = ffRep.boards.length - ffMeasured}
+            <div style="display:flex;flex-direction:column;gap:8px" data-esp-ui-full-fleet-health-panel>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Full Fleet ({ffRep.ok ? "PASS" : "FAIL"} · {ffRep.passing_boards}/{ffRep.board_count} PASS · {ffMeasured} measured / {ffDerived} derived)
+                </span>
+                <span
+                  class="chip {fullFleetHealthVerdictChip(ffRep.worst_overall)} mono"
+                  data-esp-ui-full-fleet-health-verdict-pill
+                >
+                  {fullFleetHealthVerdictLabel(ffRep.worst_overall)} · {(ffRep.floor_fleet_full_score_permille / 10).toFixed(1)}%
+                </span>
+                <span class="chip info mono" data-esp-ui-full-fleet-health-counts-pill>
+                  Nodes {ffRep.total_nominal_nodes}N/{ffRep.total_degraded_nodes}D/{ffRep.total_faulted_nodes}F/{ffRep.total_stale_nodes}S ({ffRep.total_nodes}) · Union {ffRep.floor_union_active_domains}/7
+                </span>
+                <span
+                  class="chip {ffRep.total_fleet_faults > 0 || ffRep.total_faulted_nodes > 0 || ffRep.total_stale_nodes > 0 ? 'err' : ffRep.total_degraded_nodes > 0 ? 'warn' : 'ok'} mono"
+                  data-esp-ui-full-fleet-health-faults-pill
+                >
+                  Faults {ffRep.total_fleet_faults} · Worst {ffRep.worst_node_id} / {ffRep.worst_domain}
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  disabled={busy}
+                  onclick={runUiFullFleetHealth}
+                  data-esp-ui-full-fleet-health-refresh-btn
+                >
+                  Refresh
+                </button>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiFullFleetHealthOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+
+              {#each ffRep.boards as b (b.url)}
+                {@const bLabel = unifiedUiTabs.find((t) => t.url === b.url)?.label ?? b.target}
+                <div
+                  style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--glass-strong);border:1px solid var(--glass-border)"
+                  data-esp-ui-full-fleet-health-board={b.target}
+                >
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                    <span class="mono" style="font-weight:600">{bLabel}</span>
+                    <span
+                      class="chip {fullFleetHealthSourceChip(b.source)} mono"
+                      title={`Provenance: ${b.source}`}
+                      data-esp-ui-full-fleet-health-board-source={b.target}
+                    >
+                      {b.source}
+                    </span>
+                    <span
+                      class="chip {fullFleetHealthVerdictChip(b.overall)} mono"
+                      data-esp-ui-full-fleet-health-board-verdict={b.target}
+                    >
+                      {fullFleetHealthVerdictLabel(b.overall)} · {(b.fleet_full_score_permille / 10).toFixed(1)}%
+                    </span>
+                    <span class="chip {b.ok ? 'ok' : 'err'} mono">
+                      {b.ok ? "PASS" : "FAIL"}
+                    </span>
+                    <span class="chip info mono" data-esp-ui-full-fleet-health-board-counts={b.target}>
+                      {b.nominal_nodes}N/{b.degraded_nodes}D/{b.faulted_nodes}F/{b.stale_nodes}S ({b.active_nodes}/{b.total_nodes} active)
+                    </span>
+                    <span class="chip info mono" data-esp-ui-full-fleet-health-board-mask={b.target}>
+                      Union {b.union_active_domains}/{b.domain_capacity} (0x{b.union_active_domain_mask.toString(16).padStart(2, "0")})
+                    </span>
+                    <span
+                      class="chip {b.total_fleet_faults > 0 || b.faulted_nodes > 0 || b.stale_nodes > 0 ? 'err' : b.degraded_nodes > 0 ? 'warn' : 'ok'} mono"
+                      data-esp-ui-full-fleet-health-board-faults={b.target}
+                    >
+                      Faults {b.total_fleet_faults} · Worst {b.worst_node_id} / {b.worst_domain}
+                    </span>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
 
           {#if uiFullNodeHealthOpen && uiFullNodeHealthResult}
             {@const fnRep = uiFullNodeHealthResult.report}

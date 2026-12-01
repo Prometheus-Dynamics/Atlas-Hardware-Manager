@@ -1192,6 +1192,7 @@ export type EspUiExportGatesResult = {
   reliability_path: string;
   peripherals_health_path: string;
   full_node_health_path: string;
+  full_fleet_health_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -3274,6 +3275,68 @@ export type EspUiFullNodeHealthResult = {
   ok: boolean;
   verdict: EspUiFullNodeHealthVerdict;
   report: EspUiFullNodeHealthReport;
+  markdown: string;
+};
+
+export type EspUiFullFleetHealthSource = "measured" | "derived";
+
+export type EspUiFullFleetHealthVerdict = "nominal" | "degraded" | "faulted";
+
+export type EspUiFullFleetHealthBoardSummary = {
+  url: string;
+  target: string;
+  source: EspUiFullFleetHealthSource;
+  ok: boolean;
+  overall: EspUiFullFleetHealthVerdict;
+  worst_node_id: string;
+  worst_domain: string;
+  now_ms: number;
+  total_nodes: number;
+  active_nodes: number;
+  nominal_nodes: number;
+  degraded_nodes: number;
+  faulted_nodes: number;
+  stale_nodes: number;
+  fleet_full_score_permille: number;
+  total_fleet_faults: number;
+  union_active_domain_mask: number;
+  union_active_domains: number;
+  domain_capacity: number;
+  note: string | null;
+  issues: string[];
+};
+
+export type EspUiFullFleetHealthReport = {
+  format: string;
+  version: number;
+  ok: boolean;
+  board_count: number;
+  passing_boards: number;
+  failing_boards: number;
+  worst_overall: EspUiFullFleetHealthVerdict;
+  worst_node_id: string;
+  worst_domain: string;
+  floor_fleet_full_score_permille: number;
+  floor_total_nodes: number;
+  floor_union_active_domains: number;
+  total_nodes: number;
+  total_active_nodes: number;
+  total_nominal_nodes: number;
+  total_degraded_nodes: number;
+  total_faulted_nodes: number;
+  total_stale_nodes: number;
+  worst_degraded_nodes: number;
+  worst_faulted_nodes: number;
+  worst_stale_nodes: number;
+  total_fleet_faults: number;
+  worst_board_fleet_faults: number;
+  boards: EspUiFullFleetHealthBoardSummary[];
+};
+
+export type EspUiFullFleetHealthResult = {
+  ok: boolean;
+  verdict: EspUiFullFleetHealthVerdict;
+  report: EspUiFullFleetHealthReport;
   markdown: string;
 };
 
