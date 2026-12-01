@@ -9,7 +9,7 @@
 # camera and audio nodes mainline has nothing for. Untested on board.
 version = 1
 extends = "../../families/k230/family.toml"
-name = "k230d-zero"
+name = "bpi-canmv-k230d-zero"
 description = "BPI-CanMV-K230D-Zero (K230D)"
 
 [target]

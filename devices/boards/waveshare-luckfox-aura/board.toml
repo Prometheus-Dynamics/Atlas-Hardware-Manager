@@ -11,7 +11,7 @@
 # described (see assets/dts). Untested on board.
 version = 1
 extends = "../../families/rv1126b/family.toml"
-name = "luckfox-aura"
+name = "waveshare-luckfox-aura"
 description = "Luckfox Aura (RV1126B)"
 
 [target]

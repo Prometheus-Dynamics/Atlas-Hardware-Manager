@@ -7,7 +7,7 @@
 # hardware). Untested on board.
 version = 1
 extends = "../../families/k230/family.toml"
-name = "k230d-ai-cam"
+name = "canmv-k230d-ai-cam"
 description = "CanMV K230D AI-CAM (K230D)"
 
 [kernel]
