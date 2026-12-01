@@ -20,7 +20,7 @@ mode = "0644"
 # usb-gadget device; scripts/check-lemnos-gadget.py enforces that pairing both ways.
 [sources.lemnos]
 git = "https://github.com/Prometheus-Dynamics/Lemnos"
-ref = "07d6f06bf156adb03b8ecbd5066d97bf7ab2bb26"  # Lemnos 07d6f06b (coordinator 2026-12-01, CI green: the trial attempt given back only before a restart it asked for c34fb821, COMPAT-PER-METHOD 07d6f06b, the gadget IN-path stall watch f260734d)
+ref = "87e4f04b406b9efeedc4fe0455f937bc57f3580b"  # Lemnos 87e4f04b (coordinator 2026-12-01, CI-verified: FLASH-INDICATOR, the indicator grows from 6 to 14 states and shows link_lost by itself when a working state's caller goes; fan-control starts at full duty); before: 07d6f06b (trial attempt given back c34fb821, COMPAT-PER-METHOD, gadget IN-path stall watch f260734d)
 
 # The image lemnos-ctl is built in, and the generator runs in (Gaia #100: a [generate] tool is built for the build
 # machine and run in the image its component's `root` source names). The same image lemnos-ctl's own component uses.

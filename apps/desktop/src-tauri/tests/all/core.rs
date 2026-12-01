@@ -383,7 +383,7 @@ async fn an_open_board_is_read_through_its_session_and_a_closed_one_is_not() {
 }
 
 /// A board says `rebooting` from a trial call until the trial is confirmed or falls back (Lemnos
-/// 07d6f06b). The read the click tests wait for (`sim.board_read`) waits for the trial's restart,
+/// 87e4f04b). The read the click tests wait for (`sim.board_read`) waits for the trial's restart,
 /// and only for it: a trial that runs unconfirmed is read at once.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_waits_for_a_trials_restart_and_not_for_its_confirm() {

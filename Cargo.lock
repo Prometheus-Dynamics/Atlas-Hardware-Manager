@@ -539,6 +539,7 @@ dependencies = [
  "atlas-jobs",
  "atlas-session",
  "atlas-sim-node",
+ "lemnos-contract-indicator",
  "orion",
  "serde_json",
  "sha2 0.11.1",
@@ -1577,7 +1578,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -3478,12 +3479,20 @@ dependencies = [
 [[package]]
 name = "lemnos-abi"
 version = "2.0.1-dev"
-source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=07d6f06bf156adb03b8ecbd5066d97bf7ab2bb26#07d6f06bf156adb03b8ecbd5066d97bf7ab2bb26"
+source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=87e4f04b406b9efeedc4fe0455f937bc57f3580b#87e4f04b406b9efeedc4fe0455f937bc57f3580b"
+
+[[package]]
+name = "lemnos-contract-indicator"
+version = "2.0.1-dev"
+source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=87e4f04b406b9efeedc4fe0455f937bc57f3580b#87e4f04b406b9efeedc4fe0455f937bc57f3580b"
+dependencies = [
+ "lemnos-core",
+]
 
 [[package]]
 name = "lemnos-contract-system-flash"
 version = "2.0.1-dev"
-source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=07d6f06bf156adb03b8ecbd5066d97bf7ab2bb26#07d6f06bf156adb03b8ecbd5066d97bf7ab2bb26"
+source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=87e4f04b406b9efeedc4fe0455f937bc57f3580b#87e4f04b406b9efeedc4fe0455f937bc57f3580b"
 dependencies = [
  "lemnos-core",
 ]
@@ -3491,7 +3500,7 @@ dependencies = [
 [[package]]
 name = "lemnos-contract-system-reboot"
 version = "2.0.1-dev"
-source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=07d6f06bf156adb03b8ecbd5066d97bf7ab2bb26#07d6f06bf156adb03b8ecbd5066d97bf7ab2bb26"
+source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=87e4f04b406b9efeedc4fe0455f937bc57f3580b#87e4f04b406b9efeedc4fe0455f937bc57f3580b"
 dependencies = [
  "lemnos-core",
 ]
@@ -3499,7 +3508,7 @@ dependencies = [
 [[package]]
 name = "lemnos-contract-system-slots"
 version = "2.0.1-dev"
-source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=07d6f06bf156adb03b8ecbd5066d97bf7ab2bb26#07d6f06bf156adb03b8ecbd5066d97bf7ab2bb26"
+source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=87e4f04b406b9efeedc4fe0455f937bc57f3580b#87e4f04b406b9efeedc4fe0455f937bc57f3580b"
 dependencies = [
  "lemnos-core",
 ]
@@ -3507,7 +3516,7 @@ dependencies = [
 [[package]]
 name = "lemnos-core"
 version = "2.0.1-dev"
-source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=07d6f06bf156adb03b8ecbd5066d97bf7ab2bb26#07d6f06bf156adb03b8ecbd5066d97bf7ab2bb26"
+source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=87e4f04b406b9efeedc4fe0455f937bc57f3580b#87e4f04b406b9efeedc4fe0455f937bc57f3580b"
 dependencies = [
  "lemnos-abi",
  "lemnos-hal",
@@ -3517,7 +3526,7 @@ dependencies = [
 [[package]]
 name = "lemnos-hal"
 version = "2.0.1-dev"
-source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=07d6f06bf156adb03b8ecbd5066d97bf7ab2bb26#07d6f06bf156adb03b8ecbd5066d97bf7ab2bb26"
+source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=87e4f04b406b9efeedc4fe0455f937bc57f3580b#87e4f04b406b9efeedc4fe0455f937bc57f3580b"
 dependencies = [
  "embedded-hal",
  "embedded-hal-async",
@@ -3526,7 +3535,7 @@ dependencies = [
 [[package]]
 name = "lemnos-macros"
 version = "2.0.1-dev"
-source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=07d6f06bf156adb03b8ecbd5066d97bf7ab2bb26#07d6f06bf156adb03b8ecbd5066d97bf7ab2bb26"
+source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=87e4f04b406b9efeedc4fe0455f937bc57f3580b#87e4f04b406b9efeedc4fe0455f937bc57f3580b"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3536,7 +3545,7 @@ dependencies = [
 [[package]]
 name = "lemnos-slot-store"
 version = "2.0.1-dev"
-source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=07d6f06bf156adb03b8ecbd5066d97bf7ab2bb26#07d6f06bf156adb03b8ecbd5066d97bf7ab2bb26"
+source = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=87e4f04b406b9efeedc4fe0455f937bc57f3580b#87e4f04b406b9efeedc4fe0455f937bc57f3580b"
 dependencies = [
  "sha2 0.10.9",
 ]

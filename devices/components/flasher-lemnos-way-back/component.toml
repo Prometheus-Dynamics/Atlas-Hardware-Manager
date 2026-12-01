@@ -15,7 +15,7 @@ description = "the bcm2712 flasher's lemnos-way-back (Lemnos a6251ecf, service p
 
 [sources.src]
 git = "https://github.com/Prometheus-Dynamics/Lemnos"
-ref = "07d6f06bf156adb03b8ecbd5066d97bf7ab2bb26"  # Lemnos 07d6f06b (coordinator 2026-12-01, CI green: the trial attempt given back only before a restart it asked for c34fb821, COMPAT-PER-METHOD 07d6f06b, the gadget IN-path stall watch f260734d)
+ref = "87e4f04b406b9efeedc4fe0455f937bc57f3580b"  # Lemnos 87e4f04b (coordinator 2026-12-01, CI-verified: FLASH-INDICATOR, the indicator grows from 6 to 14 states and shows link_lost by itself when a working state's caller goes; fan-control starts at full duty); before: 07d6f06b (trial attempt given back c34fb821, COMPAT-PER-METHOD, gadget IN-path stall watch f260734d)
 
 # The Rust release the build uses (Gaia 08e71181): rustc, cargo and each target's std, the official files pinned by the
 # lock. The build machine's rustup is never read. Every board here is aarch64 (static musl).

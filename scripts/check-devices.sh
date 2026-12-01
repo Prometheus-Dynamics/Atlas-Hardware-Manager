@@ -392,6 +392,85 @@ lemnos_duplicate_crates() {  # <Cargo.lock>
   ' "$1"
 }
 
+# The shm split (coordinator ruling (A), 2026-12-01): Cargo.lock may hold Lemnos at a second rev only for Orion's shm
+# crates, while Orion's shm sits on an older Lemnos than the image's. It is an exception, held, not drift:
+#   - one rev is the Cargo.toml pin (Atlas's own Lemnos crates); at most one other;
+#   - every package at the other rev is a crate of shm/ or engine/abi at that rev;
+#   - shm/ and engine/abi are byte-identical between the two revs (git diff in cargo's Lemnos git db), so the
+#     board's orion and lemnosd speak one ring layout;
+#   - the orion component's record names both revs (the short form).
+# One Lemnos rev in the lock passes: the exception is closed. Prints each fault, returns 1 on any.
+# Args: <Cargo.lock> <Cargo.toml> <orion component.toml> [<git db>]: the db is cargo's (found under CARGO_HOME) unless given.
+lemnos_shm_split_rule() {
+  local pin revs other db n p bad=0
+  pin=$(cargo_lemnos_rev "$2")
+  revs=$(sed -n 's|^source = "git+https://github.com/Prometheus-Dynamics/Lemnos[^#]*#\([0-9a-f]*\)"$|\1|p' "$1" | sort -u)
+  [[ $(wc -l <<<"$revs") -le 1 ]] && return 0
+  if [[ $(wc -l <<<"$revs") -gt 2 ]]; then echo "Lemnos at $(wc -l <<<"$revs") revs in Cargo.lock: $(tr '\n' ' ' <<<"$revs")"; return 1; fi
+  grep -qx "$pin" <<<"$revs" || { echo "neither Lemnos rev in Cargo.lock is the Cargo.toml pin $pin"; return 1; }
+  other=$(grep -vx "$pin" <<<"$revs")
+  db=${4:-}
+  if [[ -z $db ]]; then
+    for p in "${CARGO_HOME:-$HOME/.cargo}"/git/db/lemnos-*; do
+      git -C "$p" cat-file -e "$pin^{commit}" 2>/dev/null && git -C "$p" cat-file -e "$other^{commit}" 2>/dev/null && db=$p && break
+    done
+    if [[ -z $db ]]; then
+      cargo fetch --locked --manifest-path "$(dirname "$1")/Cargo.toml" >/dev/null 2>&1
+      for p in "${CARGO_HOME:-$HOME/.cargo}"/git/db/lemnos-*; do
+        git -C "$p" cat-file -e "$pin^{commit}" 2>/dev/null && git -C "$p" cat-file -e "$other^{commit}" 2>/dev/null && db=$p && break
+      done
+    fi
+  fi
+  [[ -n $db ]] || { echo "no Lemnos git db holds both $pin and $other (cargo fetch --locked), so the shm split cannot be checked"; return 1; }
+  while IFS= read -r n; do
+    [[ -n $n ]] || continue
+    git -C "$db" grep -q "^name = \"$n\"" "$other" -- 'shm/*/Cargo.toml' 'engine/abi/Cargo.toml' 2>/dev/null ||
+      { echo "$n is at Lemnos ${other:0:8} but is no crate of shm/ or engine/abi there"; bad=1; }
+  done < <(awk -v rev="$other" '
+      /^\[\[package\]\]/ { name = "" } /^name = / { name = $3; gsub(/"/, "", name) }
+      /^source = .*Prometheus-Dynamics\/Lemnos/ && $0 ~ ("#" rev "\"$") { print name }' "$1")
+  git -C "$db" diff --quiet "$other" "$pin" -- shm engine/abi ||
+    { echo "shm/ or engine/abi differ between Lemnos ${other:0:8} and ${pin:0:8}: $(git -C "$db" diff --stat "$other" "$pin" -- shm engine/abi | tail -n 1)"; bad=1; }
+  grep -q "${pin:0:8}" "$3" && grep -q "${other:0:8}" "$3" ||
+    { echo "$(basename "$(dirname "$3")")'s record does not name both Lemnos revs (${pin:0:8} and ${other:0:8})"; bad=1; }
+  return $bad
+}
+
+# The self-test, on the real tree's Cargo files and db: a third rev, a non-shm crate at the other rev, a record that
+# names one rev, and shm that differs (the db asked about two revs whose shm/ differs) are each refused.
+lemnos_shm_split_self_test() {  # <Cargo.lock> <Cargo.toml> <orion component.toml>
+  local rc=0 t out pin other db
+  lemnos_shm_split_rule "$1" "$2" "$3" >/dev/null || { echo "check-devices: self-test: the real tree's shm split is refused" >&2; rc=1; }
+  t=$(mktemp -d)
+  pin=$(cargo_lemnos_rev "$2")
+  other=$(sed -n 's|^source = "git+https://github.com/Prometheus-Dynamics/Lemnos[^#]*#\([0-9a-f]*\)"$|\1|p' "$1" | sort -u | grep -vx "$pin" | head -n 1)
+  if [[ -z $other ]]; then
+    rm -rf "$t"; echo "check-devices: self-test: one Lemnos rev in Cargo.lock; the shm split rule passes it (closed)"; return $rc
+  fi
+  printf '[[package]]\nname = "x"\nsource = "git+https://github.com/Prometheus-Dynamics/Lemnos.git?rev=3333333333333333333333333333333333333333#3333333333333333333333333333333333333333"\n' | cat "$1" - >"$t/three.lock"
+  out=$(lemnos_shm_split_rule "$t/three.lock" "$2" "$3") && { echo "check-devices: self-test: a third Lemnos rev was not refused" >&2; rc=1; }
+  awk -v rev="$other" '/^name = "lemnos-core"/ { core = 1 } core && /^source = .*Lemnos/ { sub(/#[0-9a-f]+"$/, "#" rev "\""); core = 0 } { print }' "$1" >"$t/core.lock"
+  out=$(lemnos_shm_split_rule "$t/core.lock" "$2" "$3") && { echo "check-devices: self-test: lemnos-core at the other rev was not refused" >&2; rc=1; }
+  [[ $out == *"lemnos-core is at Lemnos"* ]] || { echo "check-devices: self-test: the non-shm refusal does not name the crate: $out" >&2; rc=1; }
+  grep -v "${other:0:8}" "$3" >"$t/component.toml"
+  out=$(lemnos_shm_split_rule "$1" "$2" "$t/component.toml") && { echo "check-devices: self-test: a record naming one rev was not refused" >&2; rc=1; }
+  db=$(for p in "${CARGO_HOME:-$HOME/.cargo}"/git/db/lemnos-*; do git -C "$p" cat-file -e "$other^{commit}" 2>/dev/null && echo "$p" && break; done)
+  # A db where "the other rev" is an older Lemnos whose shm differs: Lemnos's first commit with shm/ changed since.
+  local old
+  old=$(git -C "$db" log --format=%H -n 1 "$other" -- shm 2>/dev/null)
+  old=$(git -C "$db" rev-parse "$old~1" 2>/dev/null)
+  if [[ -n $old ]]; then
+    sed "s/$other/$old/g" "$1" >"$t/old.lock"; sed "s/${other:0:8}/${old:0:8}/g" "$3" >"$t/old.toml"
+    out=$(lemnos_shm_split_rule "$t/old.lock" "$2" "$t/old.toml" "$db") && { echo "check-devices: self-test: shm that differs between the revs was not refused" >&2; rc=1; }
+    [[ $out == *"differ between"* ]] || { echo "check-devices: self-test: the shm-differs refusal does not say so: $out" >&2; rc=1; }
+  else
+    echo "check-devices: self-test: no older Lemnos with other shm in the db to test the byte-identical check" >&2; rc=1
+  fi
+  rm -rf "$t"
+  [[ $rc -eq 0 ]] && echo "check-devices: self-test: the shm split rule refuses a third rev, a non-shm crate at the other rev, a record naming one rev and shm that differs, and passes the real tree"
+  return $rc
+}
+
 lemnos_duplicate_self_test() {  # <Cargo.lock>
   local two one rc=0
   two=$(mktemp); one=$(mktemp)
@@ -2874,6 +2953,9 @@ if [[ $root_given -eq 0 ]]; then
   if [[ -n $dup_msg ]]; then
     bad "Lemnos crates at two revs in Cargo.lock: ${dup_msg//$'\n'/; }: one rev per Lemnos package"
   fi
+  if ! split_msg=$(lemnos_shm_split_rule "$repo/Cargo.lock" "$repo/Cargo.toml" "$repo/devices/components/orion/component.toml"); then
+    bad "Lemnos shm split: ${split_msg//$'\n'/; }"
+  fi
 fi
 
 if [[ $fail -ne 0 ]]; then
@@ -2997,6 +3079,7 @@ STANDIN
   st "self-check: the Cargo pin rule no longer refuses a lemnos-slot-store rev other than the products' Lemnos rev" lemnos_cargo_pin_self_test "$repo/Cargo.toml" "$root"
   st "self-check: the ORION_REV rule no longer refuses a rev other than the component's Orion ref, or a missing one" orion_rev_self_test "$root"
   st "self-check: the one-copy rule no longer refuses a Lemnos crate at two revs" lemnos_duplicate_self_test "$repo/Cargo.lock"
+  st "self-check: the shm split rule no longer refuses what it must" lemnos_shm_split_self_test "$repo/Cargo.lock" "$repo/Cargo.toml" "$repo/devices/components/orion/component.toml"
   st "self-check: the Lemnos board file rule no longer refuses a lemnosd product without a board file" lemnos_board_rule_self_test
   st "self-check: the slot root chain check no longer refuses a module or a missing =y" slot_chain_self_test
   st "self-check: the bring-up rule no longer refuses a bring-up product without its signs" bringup_rule_self_test

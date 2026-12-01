@@ -2,10 +2,13 @@
 # 19be7e04): orion comm as orion-comm (uid 902, group orion, CAP_SYS_TIME and CAP_NET_BIND_SERVICE only), orion node as
 # orion, and the login helper (orion-login.socket, root, socket-activated), the one process that becomes another user. Board-neutral. Built from Orion at
 # 68964adafecae8371263cfe371c4ad2e7d67810b (Orion next: I167 the build's rev in orion/version, after I163 declared names; its shm crates at
-# Lemnos 07d6f06b, the image's own Lemnos; on 4b61ed28). The
+# Lemnos 07d6f06b; on 4b61ed28). The
 # workspace pins the same rev (Cargo.toml), so the board's Orion and the PC's speak one ring layout.
-# The shm exception of pin moves 2-9 is closed (pin move 10): Orion's shm crates and the rest of the image are on one
-# Lemnos rev, 07d6f06b (Atlas 4d14f24c; f84a02fc at pin move 17, 98fbe0c2 at pin move 16).
+# SHM SPLIT (coordinator ruling (A), 2026-12-01): the image's Lemnos is 87e4f04b, Orion's shm crates are at Lemnos
+# 07d6f06b. Held, not drift: shm/ and engine/abi are byte-identical between the two, no crate is in both, and
+# check-devices' lemnos_shm_split_rule fails the gate when either stops being so. It closes when Orion's shm crates
+# reach the image's Lemnos rev (Orion's lock-only move to 87e4f04b, asked after I170).
+# (Pin moves 2-9 had a shm exception; pin move 10 closed it; one rev through 07d6f06b, Atlas 4d14f24c.)
 #
 # Built by Gaia at its pin (3f6e561) for aarch64: bin/orion 5,072,904 bytes, static and stripped (Orion
 # 455a956e, profile service; the Orion's second build was byte-identical). Its cc and env need zig: the

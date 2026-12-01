@@ -64,7 +64,7 @@ recipe = "slot-disk"
 #  data_label  the data filesystem's label; Lemnos's slot-init finds the data partition by it. "lemnos-data" is the coordinator's
 #              value for this draft, not yet checked against Lemnos's source (M36 is not at the pin).
 #  data_inode_ratio, data_features, data_journal_size  the data filesystem's shape, Lemnos's image-builder contract (Lemnos
-#              07d6f06b docs/slots.md:2245-2249): one inode per 16 KiB (-i 16384), meta_bg with resize_inode off
+#              87e4f04b docs/slots.md:2245-2249): one inode per 16 KiB (-i 16384), meta_bg with resize_inode off
 #              (-O meta_bg,^resize_inode) and a 4 MiB journal (-J size=4); Gaia already gives -b 4096 -I 256 -m 0 and the label is
 #              data_label. Reason (Lemnos P2-GROW, coordinator 2026-11-30): inodes per group are fixed at mkfs, so with Gaia's
 #              defaults (-N from the tree) /data grown to the eMMC's end had 7,424 inodes; the ratio gives it one per 16 KiB, and

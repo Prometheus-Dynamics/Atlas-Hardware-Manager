@@ -33,10 +33,8 @@ pub const FLASH_STATES: [&str; 10] = [
 /// The phases that carry their progress while they run.
 pub const TAKES_PROGRESS: [&str; 4] = ["backing_up", "erasing", "writing", "verifying"];
 
-/// Passed as the progress when a state has none (`indicator/1`'s `NO_PROGRESS`).
-pub const NO_PROGRESS: u16 = 0xFFFF;
-/// The whole of a state's job, in per mille (`indicator/1`'s `FULL_PROGRESS`).
-pub const FULL_PROGRESS: u16 = 1000;
+/// Passed as the progress when a state has none, and the whole of a state's job in per mille: `indicator/1`'s own.
+pub use lemnos_contract_indicator::{FULL_PROGRESS, NO_PROGRESS};
 /// The most progress updates a second.
 pub const MAX_UPDATES_PER_SECOND: u32 = 10;
 
@@ -118,6 +116,21 @@ impl Throttle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_state_atlas_sends_is_one_the_pinned_indicator_lists() {
+        let listed = lemnos_contract_indicator::STATES;
+        for state in FLASH_STATES {
+            assert!(
+                listed.contains(&state),
+                "{state:?} is not in Lemnos's indicator STATES"
+            );
+        }
+        // link_lost is the board's own (shown when a working state's caller goes): listed, never sent.
+        assert!(listed.contains(&"link_lost"));
+        assert!(!FLASH_STATES.contains(&"link_lost"));
+        assert!(missing_states(&listed.join(",")).is_empty());
+    }
 
     #[test]
     fn each_state_takes_the_progress_its_rule_gives_and_no_other() {

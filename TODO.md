@@ -64,7 +64,7 @@ In order, as the coordinator approved them on 2026-11-30. Each lands on next by 
   flash test failed.
 - [x] **A trial's restart is not waited for on the board page**: done 1eab2560. `read_after` (`/ready`) waits while the
   slots say `rebooting` and the board does not run the trial yet; a trial running unconfirmed is read at once. sim-node
-  keeps `rebooting` until confirm or fall back, as lemnosd 07d6f06b does.
+  keeps `rebooting` until confirm or fall back, as lemnosd 87e4f04b does.
 - [x] **The app's fixed deadlines on the board path** (coordinator 2026-11-30, from the ui-starve diagnostic), as ruled:
   board-page installs on the jobs' timing (a352a2b9, 960 s, was 600 s under the 900 s ceiling); a call's answer waits
   while the node is heard from (`CALL_REPLY`, Orion `Reply::Alive` up to `BRIDGE_RUN_WAIT`), `CONNECT_TIMEOUT` bounds
