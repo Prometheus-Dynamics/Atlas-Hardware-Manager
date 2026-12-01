@@ -167,6 +167,9 @@ struct Inner {
     registry: DriverRegistry,
     seen: Mutex<Seen>,
     jobs: Jobs,
+    /// The timing every job runs with ([`run_timing`]): the jobs list's and the board page's
+    /// slot installs alike.
+    timing: JobTiming,
     holds: DeviceHolds,
     scan: Mutex<Option<ScanControl>>,
     sessions: Option<Arc<atlas_session::Sessions>>,
@@ -359,6 +362,7 @@ impl Core {
                 opener: Mutex::new(None),
                 #[cfg(feature = "sim")]
                 sim,
+                timing,
             }),
         };
         core.publish_inventory();
@@ -418,6 +422,13 @@ impl Core {
     #[must_use]
     pub fn jobs(&self) -> &Jobs {
         &self.inner.jobs
+    }
+
+    /// The timing jobs run with: the board files' step bound ([`atlas_files::job_timing`]) and
+    /// the backoff scaled by [`Options::retry_scale`].
+    #[must_use]
+    pub fn job_timing(&self) -> JobTiming {
+        self.inner.timing
     }
 
     /// The session registry the scan keeps Orion nodes in, when the board driver is registered.

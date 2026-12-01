@@ -471,6 +471,12 @@ impl Jobs {
         Ok(id)
     }
 
+    /// The timing this list runs its jobs with.
+    #[must_use]
+    pub fn timing(&self) -> JobTiming {
+        self.inner.timing
+    }
+
     pub fn list(&self) -> Vec<JobRecord> {
         self.inner.state().jobs.values().cloned().collect()
     }

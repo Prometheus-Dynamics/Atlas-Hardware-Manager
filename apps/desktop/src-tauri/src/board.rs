@@ -24,7 +24,7 @@ use atlas_actions::{
 use atlas_board_slots::{
     BoardSlots, Follower, InstallRequest, SlotError, SlotInstalls, Source, TrialStart,
 };
-use atlas_jobs::{JobId, JobTiming};
+use atlas_jobs::JobId;
 use atlas_session::lemnos::actions::REBOOT_REBOOT as REBOOT_ACTION;
 use atlas_session::{Handle, Presence};
 use atlas_slots::{Resolution, SlotList, Stage, TrialLast};
@@ -792,7 +792,9 @@ async fn installs(core: &Core) -> Result<Arc<SlotInstalls>, CallError> {
                 dir.join("jobs.json"),
                 sessions,
                 core.events().clone(),
-                JobTiming::default(),
+                // The jobs' own timing: a step bound past the board's commit ceiling, not the
+                // engine's default, which ended an install the board was still committing.
+                core.job_timing(),
                 core.holds().clone(),
                 String::new(),
                 dir.join("scratch"),
@@ -1062,5 +1064,27 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
 pub(crate) fn wake_readers(core: &Core) {
     for entry in lock(&core.boards().open).values() {
         entry.dirty.notify_one();
+    }
+}
+
+#[cfg(all(test, feature = "sim"))]
+mod tests {
+    use crate::paths::Dirs;
+    use crate::{Core, Mode, Options};
+
+    /// The board page's slot installs run with the jobs' timing, whose step bound lets a push run
+    /// to the board's commit ceiling. The engine's default (600 s) ended an install the board was
+    /// still committing (ceiling 900 s).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_board_pages_installs_run_on_the_jobs_timing() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(Options::new(Some(Dirs::under(dir.path())), Mode::Sim)).await;
+        let installs = super::installs(&core).await.unwrap();
+        assert_eq!(installs.jobs().timing(), core.job_timing());
+        assert_eq!(
+            installs.jobs().timing().step_timeout,
+            atlas_files::JOB_STEP_TIMEOUT
+        );
+        assert!(atlas_files::JOB_STEP_TIMEOUT > atlas_files::BOARD_COMMIT_CEILING);
     }
 }
