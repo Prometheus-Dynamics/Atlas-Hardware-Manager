@@ -253,6 +253,11 @@ static_checks() {
   [ -f scripts/check-usb-ifname.py ] && s+=("usb gadget interface name|python3 scripts/check-usb-ifname.py")
   # The Raze's lemnos0 address (serial-hash-v1): the script's six vectors, Raze #1 (172.31.12.81/29), and its refusals.
   [ -f scripts/check-lemnos0-address.py ] && s+=("lemnos0 address (serial-hash-v1)|python3 scripts/check-lemnos0-address.py")
+  # The data roots a start check insists on (orion-comm's /data/app, /data/orion...) are made by tmpfiles lines of their own.
+  if [ -f scripts/check-data-owners.py ]; then
+    s+=("data roots made by their own tmpfiles lines|python3 -I scripts/check-data-owners.py")
+    s+=("data roots self-test|python3 -I scripts/check-data-owners.py --self-test")
+  fi
   if [ -f scripts/check-slots-files.py ]; then
     s+=("bridge files (every file-taking device is given its directory)|python3 -I scripts/check-slots-files.py")
     s+=("bridge files self-test|python3 -I scripts/check-slots-files.py --self-test")

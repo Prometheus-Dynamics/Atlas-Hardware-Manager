@@ -94,3 +94,11 @@ mode = "0644"
 [[groups]]
 name = "appdata"
 gid = 904
+
+# The two data roots as tmpfiles lines (files/00-raze-appdata.conf says why): an application's tmpfiles line for a
+# directory below them must never be the one that makes them. scripts/check-data-owners.py holds these lines to
+# orion-comm's start checks in files/30-raze-ways-in.conf.
+[[install]]
+from = { file = "files/00-raze-appdata.conf" }
+to = "/usr/lib/tmpfiles.d/00-raze-appdata.conf"
+mode = "0644"
