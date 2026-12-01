@@ -21,6 +21,9 @@ Items:
   nt          (--nt-python) an NT4 server on this PC: the app connects to it and publishes /photonvision/version.
               The app's ntServerAddress is pointed at this PC for the check and put back after.
   app-version (with nt) the version the app publishes is a real one, not dev-unknown.
+  app-info    the app's General page as its UI websocket sends it (scripts/board-check/pv_ws.py): Version and Image
+              Version are real, Platform, GPU and CPU Throttling are named; with --camera the camera is listed and
+              its frames flow (FPS > 0).
   persist     (--persist) a setting written through the app's API survives a reboot; then it is put back.
 Exit 0 when every item is GREEN, 1 otherwise, 2 when the board cannot be reached.
 """
@@ -393,6 +396,53 @@ def check_persist(rep, board, app):
     rep.add("persist", ok and rebooted and kept and restored, lines)
 
 
+def pv_ws():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("pv_ws", os.path.join(HERE, "pv_ws.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+UNNAMED = ("", "dev-unknown", "unknown", "Unknown", "UNKNOWN", None)
+
+
+def check_app_info(rep, board, app, camera):
+    ws = pv_ws()
+    host, port = re.match(r"https?://([^:/]+):?(\d*)", app).groups()
+    try:
+        general, cameras, fps, thr = ws.summary(ws.read(host, int(port or 80), seconds=8))
+    except OSError as e:
+        rep.add("app-info", False, [f"the app's UI websocket did not answer: {e}"])
+        return
+    lines, ok = [], True
+    for key, label in (("version", "Version"), ("imageVersion", "Image Version")):
+        v = general.get(key)
+        good = v not in UNNAMED
+        ok &= good
+        lines.append(f"{label}: {v!r}" + ("" if good else " (owner Styx/Gaia: not stamped)"))
+    for key, label in (("hardwarePlatform", "Platform"), ("hardwareModel", "Model"), ("gpuAcceleration", "GPU")):
+        v = general.get(key)
+        good = v not in UNNAMED
+        ok &= good
+        lines.append(f"{label}: {v!r}" + ("" if good else " (owner Styx: not detected)"))
+    _rc, osr = run(board, "cat /etc/os-release")
+    os_id = (re.search(r'^ID="?([^"\n]*)', osr, re.M) or [None, ""])[1]
+    platform = general.get("hardwarePlatform") or ""
+    if "raspbian" in platform.lower() and os_id.lower() not in ("raspbian", "debian"):
+        ok = False
+        lines.append(f"Platform says Raspbian, but the image's /etc/os-release ID is {os_id!r} (owner Styx: platform detection)")
+    good = thr not in UNNAMED
+    ok &= good
+    lines.append(f"CPU Throttling: {thr!r}" + ("" if good else " (owner Styx: no throttle reading)"))
+    if camera:
+        listed = camera in cameras or (cameras and camera == "*")
+        flowing = any(v > 0 for v in fps.values())
+        ok &= bool(listed) and flowing
+        lines.append(f"cameras listed: {cameras}; best FPS seen in 8 s: {fps or 'none'}")
+    rep.add("app-info", ok, lines)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--board", required=True, help="the board's Orion address, orion+tcp://<ip>:9200")
@@ -402,6 +452,7 @@ def main():
     ap.add_argument("--app", help="the application's web address, e.g. http://<ip>:5800")
     ap.add_argument("--nt-python", help="a python with pyntcore, for the NT item")
     ap.add_argument("--persist", action="store_true", help="also reboot the board to prove the app's settings persist")
+    ap.add_argument("--camera", help="a camera the app must list with frames flowing (its nickname, or * for any)")
     a = ap.parse_args()
     host = re.search(r"//\[?([^\]/]+?)\]?:\d+", a.board)[1]
     rep = Report()
@@ -412,6 +463,7 @@ def main():
     check_data(rep, a.board)
     if a.app:
         check_app(rep, a.app)
+        check_app_info(rep, a.board, a.app, a.camera)
         if a.nt_python:
             check_nt(rep, a.app, a.nt_python, host)
         if a.persist:
