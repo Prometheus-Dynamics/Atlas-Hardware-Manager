@@ -342,6 +342,7 @@ async fn board<W: Write>(
             Ok(())
         }
         Verb::LastBoot => last_boot(r, &slots).await,
+        Verb::RebootUsb(target) => reboot_usb(r, link.handle.clone(), target).await,
         Verb::Rollback => {
             slots.roll_back().await?;
             r.say(
@@ -368,6 +369,39 @@ async fn board<W: Write>(
         | Verb::Time(_)
         | Verb::Offers(_) => Err(Refusal::new(2, "not a board command")),
     }
+}
+
+/// The board's name for its way back into USB boot: `system.reboot`'s `reboot_to` (Lemnos contract method 2).
+const REBOOT_TO: &str = "system.reboot.reboot_to";
+
+/// Restarts the running board into USB boot, through the board's own `reboot_to`. The board refuses a target it does
+/// not declare, and a board with no way back, before anything restarts. Nothing is restarted when it refuses.
+async fn reboot_usb<W: Write>(
+    r: &mut Report<'_, W>,
+    handle: atlas_session::Handle,
+    target: &str,
+) -> Result<(), Refusal> {
+    let actions = atlas_actions::BoardActions::new(handle);
+    let catalog = actions
+        .catalog()
+        .await
+        .map_err(|error| Refusal::from(SlotError::Board(error)))?;
+    let Some(action) = catalog.get(REBOOT_TO) else {
+        return Err(Refusal::new(
+            1,
+            "this board offers no way back into USB boot, so it cannot be restarted into it from here",
+        ));
+    };
+    actions
+        .run(action, &[target.to_owned()])
+        .await
+        .map_err(|error| Refusal::from(SlotError::Board(error)))?;
+    r.say(format!(
+        "restarting into USB boot ({target}): the board comes back in its boot ROM for the next boot only"
+    ));
+    r.field("target", target);
+    r.field("restarting", true);
+    Ok(())
 }
 
 /// The board's last boot, in plain words and as JSON. One line for the boot: its number, its slot, how it ended.

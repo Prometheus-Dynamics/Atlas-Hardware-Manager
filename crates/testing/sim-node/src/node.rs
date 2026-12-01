@@ -1718,6 +1718,19 @@ fn apply(model: &mut Model, name: &str, args: &[u8], caller: &str) -> Result<Vec
             model.slots.reboot();
             Ok(model.status_text().into_bytes())
         }
+        names::REBOOT_TO => {
+            // The board's declared way back is `rpiboot`; any other target is refused before anything restarts.
+            let target = word(&found, 0, "target").unwrap_or_default();
+            if target != "rpiboot" {
+                return Err(Status::new(
+                    code::INVALID_ARGUMENT,
+                    format!("the way back this board declares is rpiboot, not {target:?}"),
+                ));
+            }
+            model.slots.requested_by = Some(caller.to_string());
+            model.slots.reboot();
+            Ok(model.status_text().into_bytes())
+        }
         other => Err(Status::new(
             code::NOT_FOUND,
             format!("no simulated action {other}"),

@@ -632,14 +632,24 @@ const SLOTS_METHODS: &[MethodSpec] = &[
 ];
 
 /// `system.reboot/1`'s methods the node answers, with the bridge's ids (Lemnos contracts/system-reboot).
-const REBOOT_METHODS: &[MethodSpec] = &[MethodSpec {
-    id: 1,
-    name: "reboot",
-    params: &[],
-    returns: "()",
-    job: false,
-    out_buffer: false,
-}];
+const REBOOT_METHODS: &[MethodSpec] = &[
+    MethodSpec {
+        id: 1,
+        name: "reboot",
+        params: &[],
+        returns: "()",
+        job: false,
+        out_buffer: false,
+    },
+    MethodSpec {
+        id: 2,
+        name: "reboot_to",
+        params: &[("target", "text")],
+        returns: "()",
+        job: false,
+        out_buffer: false,
+    },
+];
 
 /// The contract hash of `system.slots/1` (see the session's names test, which checks it).
 pub const SLOTS_CONTRACT_HASH: u64 = 0xab19a1e7d0b755c6;

@@ -124,3 +124,35 @@ async fn rollback_returns_an_unconfirmed_trial_to_the_default() {
     })
     .await;
 }
+
+/// `reboot-usb`: restarts the running board into USB boot through the board's own way back (`system.reboot`'s
+/// `reboot_to`, target `rpiboot`), with nothing else sent. A target the board does not declare is refused by the board.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reboot_usb_asks_the_board_for_its_way_back_into_usb_boot() {
+    let dir = scratch("reboot-usb");
+    let node = start_node(&dir, None);
+    let address = direct(&node);
+    let env = env(&dir.join("state"));
+    let (code, out) = run(&env, &["slots", &address, "pin"]).await;
+    assert_eq!(code, 0, "{out}");
+
+    let boots_before = node.model().slots.boots.len();
+    let (code, out) = run(&env, &["slots", &address, "reboot-usb", "bogus"]).await;
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("bogus"), "{out}");
+    assert_eq!(
+        node.model().slots.boots.len(),
+        boots_before,
+        "a wrong target is refused, not restarted"
+    );
+
+    let (code, out) = run(&env, &["slots", &address, "reboot-usb"]).await;
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("USB boot"), "{out}");
+    assert!(out.contains("next boot only"), "{out}");
+    assert_eq!(
+        node.model().slots.boots.len(),
+        boots_before + 1,
+        "one restart was taken"
+    );
+}

@@ -1,4 +1,4 @@
-//! `atlas slots <device> ...`, `atlas last-boot <device>` and `atlas rollback <device>`: a board's slots and its boot
+//! `atlas slots <device> ...`, `atlas last-boot <device>`, `atlas rollback <device>` and `atlas usb-boot <device>`: a board's slots and its boot
 //! history, through the commands `atlas-next` runs. One core: the pin rule, the Orion session and the slot calls are
 //! atlas-next's (the crates the app's slot page calls); this module only turns `atlas` words into atlas-next's.
 //!
@@ -22,7 +22,9 @@ pub fn next_args(verb: &str, args: &[String]) -> Result<Vec<String>, String> {
             line.extend(rest.iter().cloned());
             Ok(line)
         }
-        ("last-boot" | "rollback", [device, rest @ ..]) => {
+        ("last-boot" | "rollback" | "usb-boot", [device, rest @ ..]) => {
+            // `usb-boot` is atlas-next's `reboot-usb`: the board's own way back into USB boot.
+            let verb = if verb == "usb-boot" { "reboot-usb" } else { verb };
             let mut line = vec!["slots".to_owned(), device.clone(), verb.to_owned()];
             line.extend(rest.iter().cloned());
             Ok(line)

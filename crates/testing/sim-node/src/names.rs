@@ -95,6 +95,12 @@ pub const SURFACE: &[Method] = &[
         action: REBOOT,
         long_job: false,
     },
+    Method {
+        contract: "system.reboot/1",
+        lemnos: "reboot_to",
+        action: REBOOT_TO,
+        long_job: false,
+    },
 ];
 
 /// Topics the simulated node publishes.
@@ -201,6 +207,8 @@ pub fn valid_name(name: &str) -> bool {
 // system.reboot/1.
 // board: Lemnos 07d6f06b contracts/system-reboot/src/lib.rs:12 (reboot)
 pub const REBOOT: &str = "system.reboot.reboot";
+/// The way back into USB boot (`reboot_to`, target `rpiboot` as the board file's `[boot] loop_return` declares).
+pub const REBOOT_TO: &str = "system.reboot.reboot_to";
 
 /// Live readings: temperature (C), input voltage (V), fan speed (rpm).
 pub const READINGS: &str = "readings";

@@ -27,6 +27,8 @@ mod linux {
   atlas last-boot <device> [--json]                          why the board's last boot ended
   atlas rollback <device> [--json]                           restart a running trial the board has not confirmed: it
                                                             comes back in the default slot
+  atlas usb-boot <device> [--json]                           restart the running board into USB boot, through the board's
+                                                            own way back: no boot button, no port, no SSH
   <device> for slots, last-boot and rollback is the board's Orion address (orion+tcp://host:port); a board behind a
   gateway is named by its gateway path when sc-e lands.
   atlas flash --backup-data <new dir> --board <serial | by-id> [--path /data/<dir>] [--data-label <label> | --data-part <n>] [--json]
@@ -42,7 +44,7 @@ mod linux {
                                                             console (read-only: these three queries only)
 exit status (ls, flash, doctor): 0 done; 1 the flash or the listing failed; 2 usage; 3 no single board to flash
              (none in USB boot, several with no --device, or the --device is not one of them).
-exit status (slots, last-boot, rollback): atlas-next's: 0 done; 1 refused or failed; 2 usage; 3 the pin rule
+exit status (slots, last-boot, rollback, usb-boot): atlas-next's: 0 done; 1 refused or failed; 2 usage; 3 the pin rule
              refused the board; 4 the outcome is unknown after a reconnect.
 options:
   --board        the board's boot ROM serial (it is in USB boot), or its storage gadget: the serial, or the
@@ -349,7 +351,7 @@ options:
         }
         if matches!(
             args.first().map(String::as_str),
-            Some("slots" | "last-boot" | "rollback")
+            Some("slots" | "last-boot" | "rollback" | "usb-boot")
         ) {
             return slots_main(&args);
         }
