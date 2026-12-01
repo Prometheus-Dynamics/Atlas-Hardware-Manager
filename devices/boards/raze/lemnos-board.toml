@@ -341,7 +341,11 @@ config = { address = 0x10 }
 id = "power"
 driver = "ina2xx"
 bus = "i2c-1"
-config = { chip = "ina238", address = 0x40, shunt_ohms = 0.010, max_current_a = 2.0 }
+# bus_warn_below_v: the supply floor (coordinator 2026-12-01, provisional). Raze #1 read 4.35 V idle, 4.05 V at one busy
+# core, and reset at two (3.83 V) and at four, with the firmware's under-voltage bit at 0 throughout: this monitor
+# sees a weak supply the firmware misses. Which rail the chip sits on is UNVERIFIED (no schematic), so the floor may
+# move once it is known. Today it sets the bus_voltage item's warning limit; health follows it with Lemnos INA-BUS-HEALTH.
+config = { chip = "ina238", address = 0x40, shunt_ohms = 0.010, max_current_a = 2.0, bus_warn_below_v = 4.6 }
 
 # Orientation fused from the IMU and the magnetometer: mahony, kp 1.0, ki 0.05, 100 Hz (dev's fusion settings).
 [[devices]]
