@@ -21,7 +21,9 @@ atlas-app           # binds on: orion-stubs (through atlas-board, the board driv
 atlas-board         # binds on: orion (direct, the client facade)
 atlas-board-slots   # binds on: orion (direct, the client facade)
 atlas-cli           # binds on: atlas-next (through atlas-board-slots and atlas-session); the `atlas` command runs the slot commands
+atlas-controller-info  # binds on: orion (direct, the client facade: the controller's node and resources); dev-only: atlas-sim-node
 atlas-files         # binds on: orion (direct, the client facade)
+atlas-gateway       # binds on: orion (direct, the client facade: resources, actions and files); dev-only: atlas-sim-node
 atlas-first-flash   # binds on: orion (direct, the client facade), and through atlas-actions, atlas-files and atlas-session
 atlas-next          # binds on: orion (direct, and through atlas-board-slots and atlas-session)
 atlas-nt            # binds on: orion-ws (through orion-nt4); dev-only: orion, orion-comm-app
