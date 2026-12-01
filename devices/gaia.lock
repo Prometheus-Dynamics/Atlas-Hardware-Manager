@@ -1,6 +1,11 @@
 # The Gaia `next` commit the descriptions in devices/ are checked with, read by
 # scripts/check-devices.sh. This is Atlas's pin, written by hand. It is not Gaia's
 # lock: each product's own gaia.lock is written by `gaia lock`.
+# Moved to 5d41fb03 (2026-12-01, the coordinator's rev, CI green): Gaia next with each cross-file-system copy in the
+# download pool under its own temporary name (7ed897e4; the race that failed Atlas gate 58d2a4de) and a failing pass
+# naming the file (5d41fb03), the runtime-lib strip reading the natives inside jars (E16, 63e1696b), a run record
+# carrying its provenance (E17, 2beaf848), and Buildroot resuming a make on disk after a failed step (a36a56cc).
+# Before: faee5c67.
 # Moved to faee5c67 (GAIA-NEXT, 2026-11-30, the coordinator's rev, CI green): Gaia next with path sources digested by
 # the modes git keeps (5775bf37, TREE-DIGEST-MODES: directories 0755, files 0755 or 0644, so a checkout under umask 002
 # and 022 locks alike), `gaia lock --check` hashing each directory source (6875e1ad), plans held to an image budget and
@@ -106,4 +111,4 @@
 # disk), config-dir #151, slot-disk-blobs #152 (the first flash carries the bootloader areas).
 version = 1
 url = "https://github.com/Prometheus-Dynamics/Gaia-Image-Builder.git"
-commit = "faee5c671374a727349f3049f4d7c5b5a5728439"
+commit = "5d41fb03c48b1229826d52a39e2fab6c6b127064"
