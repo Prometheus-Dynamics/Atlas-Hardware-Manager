@@ -1193,6 +1193,7 @@ export type EspUiExportGatesResult = {
   peripherals_health_path: string;
   full_node_health_path: string;
   full_fleet_health_path: string;
+  vision_pacing_path: string;
   exported_files: string[];
   transport: string;
   total: number;
@@ -3337,6 +3338,63 @@ export type EspUiFullFleetHealthResult = {
   ok: boolean;
   verdict: EspUiFullFleetHealthVerdict;
   report: EspUiFullFleetHealthReport;
+  markdown: string;
+};
+
+export type EspUiVisionPacingSource = "measured" | "derived";
+
+export type EspUiVisionPacingVerdict = "locked" | "headroom_tight" | "slipping";
+
+export type EspUiVisionPacingAction = "hold" | "speed_up" | "back_off";
+
+export type EspUiVisionPacingBoardSummary = {
+  url: string;
+  target: string;
+  source: EspUiVisionPacingSource;
+  ok: boolean;
+  overall: EspUiVisionPacingVerdict;
+  active_mask: number;
+  active_monitors: number;
+  current_vts: number;
+  current_period_us: number;
+  recommended_action: EspUiVisionPacingAction;
+  recommended_vts: number;
+  dominant_stage_tag: string;
+  worst_spike_stage_tag: string;
+  loop_p99_us: number;
+  loop_max_us: number;
+  det_p99_us: number;
+  det_max_us: number;
+  headroom_us: number;
+  spike_frame_count: number;
+  note: string | null;
+  issues: string[];
+};
+
+export type EspUiVisionPacingReport = {
+  format: string;
+  version: number;
+  ok: boolean;
+  board_count: number;
+  passing_boards: number;
+  failing_boards: number;
+  worst_overall: EspUiVisionPacingVerdict;
+  worst_action: EspUiVisionPacingAction;
+  floor_active_monitors: number;
+  floor_headroom_us: number;
+  worst_loop_p99_us: number;
+  worst_loop_max_us: number;
+  worst_det_p99_us: number;
+  worst_det_max_us: number;
+  total_spike_frames: number;
+  worst_board_spike_frames: number;
+  boards: EspUiVisionPacingBoardSummary[];
+};
+
+export type EspUiVisionPacingResult = {
+  ok: boolean;
+  verdict: EspUiVisionPacingVerdict;
+  report: EspUiVisionPacingReport;
   markdown: string;
 };
 

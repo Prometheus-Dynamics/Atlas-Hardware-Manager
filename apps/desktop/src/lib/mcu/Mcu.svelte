@@ -129,6 +129,10 @@
     type EspUiFullFleetHealthResult,
     type EspUiFullFleetHealthSource,
     type EspUiFullFleetHealthVerdict,
+    type EspUiVisionPacingAction,
+    type EspUiVisionPacingResult,
+    type EspUiVisionPacingSource,
+    type EspUiVisionPacingVerdict,
     type EspUiStageProfilerResult,
     type EspUiStageProfilerSource,
     type EspUiSoakResult,
@@ -287,6 +291,8 @@
   let uiFullNodeHealthResult = $state<EspUiFullNodeHealthResult | null>(null);
   let uiFullFleetHealthOpen = $state(false);
   let uiFullFleetHealthResult = $state<EspUiFullFleetHealthResult | null>(null);
+  let uiVisionPacingOpen = $state(false);
+  let uiVisionPacingResult = $state<EspUiVisionPacingResult | null>(null);
   let uiExportGatesResult = $state<EspUiExportGatesResult | null>(null);
   let fleetMaxAlertMs = $state("33.3");
   let releaseVerifyOpen = $state(false);
@@ -2534,6 +2540,51 @@
     }
   }
 
+  function visionPacingVerdictChip(verdict: EspUiVisionPacingVerdict): string {
+    if (verdict === "locked") return "ok";
+    if (verdict === "headroom_tight") return "warn";
+    return "err";
+  }
+
+  function visionPacingVerdictLabel(verdict: EspUiVisionPacingVerdict): string {
+    if (verdict === "locked") return "Locked";
+    if (verdict === "headroom_tight") return "Headroom Tight";
+    return "Slipping";
+  }
+
+  function visionPacingActionChip(action: EspUiVisionPacingAction): string {
+    if (action === "hold") return "ok";
+    if (action === "speed_up") return "info";
+    return "err";
+  }
+
+  function visionPacingSourceChip(source: EspUiVisionPacingSource): string {
+    return source === "measured" ? "info" : "neu";
+  }
+
+  async function runUiVisionPacing() {
+    const args: Record<string, unknown> = {
+      timeout_ms: 2000,
+    };
+    if (ctrlScope === "active" && activeUiTab) {
+      args.target_keys = [activeUiTab.key];
+    }
+    const res = (await runCall(
+      "esp.ui_vision_pacing",
+      args,
+      "Inspected live MCU vision pacing receipt",
+    )) as EspUiVisionPacingResult | undefined;
+    if (res) {
+      uiVisionPacingResult = res;
+      uiVisionPacingOpen = true;
+      const r = res.report;
+      feedback = {
+        tone: res.ok ? (r.worst_overall === "locked" ? "ok" : "warn") : "err",
+        text: `Vision Pacing ${visionPacingVerdictLabel(r.worst_overall)}: headroom ${r.floor_headroom_us} us · loop ${r.worst_loop_p99_us}/${r.worst_loop_max_us} us · det ${r.worst_det_p99_us}/${r.worst_det_max_us} us · action ${r.worst_action} · spikes ${r.total_spike_frames}`,
+      };
+    }
+  }
+
   async function exportUiGaiaGates() {
     const args: Record<string, unknown> = {
       frames: 6,
@@ -4599,8 +4650,32 @@
             <button
               class="btn sm"
               disabled={busy}
+              onclick={runUiVisionPacing}
+              title="Inspect live MCU vision pacing receipt (/v1/vision/pacing-receipt; Locked/Headroom Tight/Slipping verdict, headroom us, loop & det P99/MAX, VTS action, dominant/spike stage tags, spike count, measured vs derived provenance)"
+              data-esp-ui-vision-pacing-btn
+            >
+              Vision Pacing
+            </button>
+            {#if uiVisionPacingResult}
+              {@const vpRep = uiVisionPacingResult.report}
+              <button
+                class="btn sm"
+                onclick={() => {
+                  uiVisionPacingOpen = !uiVisionPacingOpen;
+                }}
+                aria-expanded={uiVisionPacingOpen}
+                data-esp-ui-vision-pacing-chip
+              >
+                <span class="chip {visionPacingVerdictChip(vpRep.worst_overall)} mono">
+                  Pacing {visionPacingVerdictLabel(vpRep.worst_overall)} · {vpRep.floor_headroom_us} us · {vpRep.worst_action} · spikes {vpRep.total_spike_frames}
+                </span>
+              </button>
+            {/if}
+            <button
+              class="btn sm"
+              disabled={busy}
               onclick={exportUiGaiaGates}
-              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, vision-compliance.json, vision-budget.json, camera-integrity.json, relay-link.json, display-health.json, media-receipt.json, node-executive.json, fleet-executive.json, ops-health.json, reliability.json, peripherals-health.json, full-node-health.json, and full-fleet-health.json"
+              title="Export Gaia-ready link-health.json, quad-stability.json, frame-budget.json, optics.json, clock-sync.json, ota-rollout.json, watchdog.json, thermal-power.json, nvram-health.json, alert-gate.json, calib-session.json, power-rails.json, fleet-peers.json, stage-profiler.json, frame-pacer.json, memory-headroom.json, exposure.json, max-latency-sla.json, core-balance.json, health-rollup.json, dma-contention.json, work-scheduler.json, fleet-beacons.json, vision-compliance.json, vision-budget.json, camera-integrity.json, relay-link.json, display-health.json, media-receipt.json, node-executive.json, fleet-executive.json, ops-health.json, reliability.json, peripherals-health.json, full-node-health.json, full-fleet-health.json, and vision-pacing.json"
               data-esp-ui-export-gates-btn
             >
               Export Gaia Gates
@@ -4679,6 +4754,103 @@
               </span>
             {/if}
           </div>
+
+          {#if uiVisionPacingOpen && uiVisionPacingResult}
+            {@const vpRep = uiVisionPacingResult.report}
+            {@const vpMeasured = vpRep.boards.filter((b) => b.source === "measured").length}
+            {@const vpDerived = vpRep.boards.length - vpMeasured}
+            <div style="display:flex;flex-direction:column;gap:8px" data-esp-ui-vision-pacing-panel>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                <span class="kicker">
+                  Vision Pacing ({vpRep.ok ? "PASS" : "FAIL"} · {vpRep.passing_boards}/{vpRep.board_count} PASS · {vpMeasured} measured / {vpDerived} derived)
+                </span>
+                <span
+                  class="chip {visionPacingVerdictChip(vpRep.worst_overall)} mono"
+                  data-esp-ui-vision-pacing-verdict-pill
+                >
+                  {visionPacingVerdictLabel(vpRep.worst_overall)} · Headroom {vpRep.floor_headroom_us} us
+                </span>
+                <span
+                  class="chip {visionPacingActionChip(vpRep.worst_action)} mono"
+                  data-esp-ui-vision-pacing-action-pill
+                >
+                  Action {vpRep.worst_action} · Monitors {vpRep.floor_active_monitors}/2
+                </span>
+                <span class="chip info mono" data-esp-ui-vision-pacing-latency-pill>
+                  Loop {vpRep.worst_loop_p99_us}/{vpRep.worst_loop_max_us} us · Det {vpRep.worst_det_p99_us}/{vpRep.worst_det_max_us} us
+                </span>
+                <span
+                  class="chip {vpRep.total_spike_frames > 0 ? 'err' : 'ok'} mono"
+                  data-esp-ui-vision-pacing-spikes-pill
+                >
+                  Spikes {vpRep.total_spike_frames}
+                </span>
+                <span class="grow"></span>
+                <button
+                  class="btn sm"
+                  disabled={busy}
+                  onclick={runUiVisionPacing}
+                  data-esp-ui-vision-pacing-refresh-btn
+                >
+                  Refresh
+                </button>
+                <button
+                  class="btn sm"
+                  onclick={() => {
+                    uiVisionPacingOpen = false;
+                  }}
+                >
+                  Collapse
+                </button>
+              </div>
+
+              {#each vpRep.boards as b (b.url)}
+                {@const bLabel = unifiedUiTabs.find((t) => t.url === b.url)?.label ?? b.target}
+                <div
+                  style="display:flex;flex-direction:column;gap:6px;padding:8px;border-radius:6px;background:var(--glass-strong);border:1px solid var(--glass-border)"
+                  data-esp-ui-vision-pacing-board={b.target}
+                >
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11px">
+                    <span class="mono" style="font-weight:600">{bLabel}</span>
+                    <span
+                      class="chip {visionPacingSourceChip(b.source)} mono"
+                      title={`Provenance: ${b.source}`}
+                      data-esp-ui-vision-pacing-board-source={b.target}
+                    >
+                      {b.source}
+                    </span>
+                    <span
+                      class="chip {visionPacingVerdictChip(b.overall)} mono"
+                      data-esp-ui-vision-pacing-board-verdict={b.target}
+                    >
+                      {visionPacingVerdictLabel(b.overall)} · Headroom {b.headroom_us} us
+                    </span>
+                    <span class="chip {b.ok ? 'ok' : 'err'} mono">
+                      {b.ok ? "PASS" : "FAIL"}
+                    </span>
+                    <span
+                      class="chip {visionPacingActionChip(b.recommended_action)} mono"
+                      data-esp-ui-vision-pacing-board-action={b.target}
+                    >
+                      {b.recommended_action} · VTS {b.current_vts}→{b.recommended_vts} · {b.current_period_us} us
+                    </span>
+                    <span class="chip info mono" data-esp-ui-vision-pacing-board-latency={b.target}>
+                      Loop {b.loop_p99_us}/{b.loop_max_us} us · Det {b.det_p99_us}/{b.det_max_us} us
+                    </span>
+                    <span class="chip info mono" data-esp-ui-vision-pacing-board-stages={b.target}>
+                      Dom {b.dominant_stage_tag || "-"} · Spike {b.worst_spike_stage_tag || "-"}
+                    </span>
+                    <span
+                      class="chip {b.spike_frame_count > 0 ? 'err' : 'ok'} mono"
+                      data-esp-ui-vision-pacing-board-spikes={b.target}
+                    >
+                      Spikes {b.spike_frame_count} · Mask 0x{b.active_mask.toString(16).padStart(2, "0")}
+                    </span>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
 
           {#if uiFullFleetHealthOpen && uiFullFleetHealthResult}
             {@const ffRep = uiFullFleetHealthResult.report}
