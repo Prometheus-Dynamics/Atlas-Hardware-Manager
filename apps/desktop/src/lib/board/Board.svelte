@@ -230,6 +230,80 @@
       return { time, level, text: line.text.replace(/^\s*(info|warn|warning|err|error)\s*:\s*/i, "") };
     }),
   );
+  // ----- terminal -----------------------------------------------------------------------------
+  // A shell on the board, opened by a person and closed by one. Output is read on a timer while it is
+  // open, from the byte the page has; what the board refuses is said in its own words.
+  let tid = $state<number | null>(null);
+  let shownText = $state("");
+  let termEnded = $state<string | null>(null);
+  let termWords = $state("");
+  let typed = $state("");
+  let offset = 0;
+  /** Terminal escape sequences (colours, cursor moves) are not shown: the pane is plain text. */
+  const plain = (text: string) =>
+    text.replace(/\x1b\][^\x07]*\x07/g, "").replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/\r/g, "");
+  const words = (error: unknown) => (typeof error === "string" ? error : error instanceof Error ? error.message : String(error));
+
+  async function openTerminal() {
+    termWords = "";
+    termEnded = null;
+    shownText = "";
+    offset = 0;
+    try {
+      const reply = (await call("board.terminal.open", { id, cols: 100, rows: 24 })) as { tid: number };
+      tid = reply.tid;
+    } catch (error) {
+      termWords = words(error);
+    }
+  }
+
+  async function closeTerminal() {
+    if (tid !== null) void call("board.terminal.close", { tid }).catch(() => {});
+    tid = null;
+    termEnded = null;
+  }
+
+  function typeKey(event: KeyboardEvent) {
+    if (tid === null) return;
+    if (event.key === "Enter") {
+      const text = typed;
+      typed = "";
+      void call("board.terminal.send", { tid, text: text + "\n" }).catch((error) => (termEnded = words(error)));
+    } else if (event.ctrlKey && event.key.toLowerCase() === "c") {
+      void call("board.terminal.send", { tid, text: "\u0003" }).catch(() => {});
+    }
+  }
+
+  // While a terminal is open, its output is read every 150 ms until the shell ends. Leaving the tab or
+  // the page closes it (the cleanup), so no shell outlives the view a person is looking at.
+  $effect(() => {
+    const open = tid;
+    if (open === null) return;
+    let stopped = false;
+    const pull = async () => {
+      if (stopped) return;
+      try {
+        const reply = (await call("board.terminal.read", { tid: open, from: offset })) as { data: string; next: number; ended: string | null };
+        offset = reply.next;
+        if (reply.data) shownText = (shownText + plain(reply.data)).slice(-20000);
+        if (reply.ended) {
+          termEnded = reply.ended;
+          stopped = true;
+        }
+      } catch (error) {
+        termEnded = words(error);
+        stopped = true;
+      }
+    };
+    void pull();
+    const timer = setInterval(pull, 150);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      void call("board.terminal.close", { tid: open }).catch(() => {});
+    };
+  });
+
   const hardware = $derived(board?.hardware ?? []);
   const HW = "grid-template-columns:minmax(0,1.2fr) 56px 96px minmax(0,1.6fr)";
   const BOOTS = "grid-template-columns:96px 52px minmax(0,1fr);min-height:22px;font-size:11px";
@@ -582,11 +656,21 @@
             </div>
           </div>
         {:else}
-          <div class="pane pane-term" style="display:flex">
-            <div class="empty-box" data-not-built="terminal">
-              <div>The terminal is not in this build.</div>
-              <div class="faint" style="max-width:420px;font-size:11px">A terminal is served by Orion on the board. Atlas has no way to carry one to this window yet.</div>
-            </div>
+          <div class="pane pane-term" style="display:flex;flex-direction:column" data-panel-term>
+            {#if tid === null}
+              <div class="empty-box" data-term="closed">
+                <div>{termWords || (online ? "No terminal is open." : "The board is not reached through Orion now.")}</div>
+                <button class="btn" data-term-open disabled={!online} onclick={openTerminal}>{termEnded ? "Open again" : "Open terminal"}</button>
+              </div>
+            {:else}
+              <div class="pb" style="display:flex;align-items:center;gap:8px;padding:6px 10px;font-size:11px" data-term="open"><span class="faint">root shell on {nameOf(device)} · {termEnded ? "ended" : "open"}</span><span class="grow" style="flex:1"></span><button class="btn" data-term-close onclick={closeTerminal}>Close</button></div>
+              <div class="term" style="flex:1;min-height:0;display:flex;flex-direction:column;justify-content:flex-end;white-space:pre-wrap;word-break:break-all;margin:0" data-term-out><span>{shownText}</span></div>
+              {#if termEnded}
+                <div class="pb" style="font-size:11px;padding:6px 10px;color:var(--warn-fg,inherit)" data-term-ended>{termEnded}</div>
+              {:else}
+                <input style="font-family:var(--font-code);font-size:11px;background:var(--glass-strong);color:inherit;border:0;border-top:1px solid var(--glass-border-strong);padding:6px 10px;width:100%" data-term-in aria-label="Type into the terminal" bind:value={typed} onkeydown={typeKey} placeholder="type a command, then Enter" />
+              {/if}
+            {/if}
           </div>
         {/if}
       </div>

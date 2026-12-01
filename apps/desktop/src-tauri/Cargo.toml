@@ -56,6 +56,7 @@ atlas-catalog = { path = "../../../crates/core/catalog" }
 atlas-driver-disk = { path = "../../../crates/drivers/disk" }
 atlas-robot = { path = "../../../crates/drivers/robot" }
 atlas-session = { path = "../../../crates/board/session" }
+atlas-access = { path = "../../../crates/board/access" }
 atlas-actions = { path = "../../../crates/board/actions" }
 atlas-board-slots = { path = "../../../crates/drivers/board-slots" }
 atlas-slots = { path = "../../../crates/core/slots" }

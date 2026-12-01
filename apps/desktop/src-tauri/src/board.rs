@@ -161,7 +161,7 @@ impl Boards {
 }
 
 /// What the page needs to reach one board.
-struct Target {
+pub(crate) struct Target {
     id: String,
     key: DeviceKey,
     address: String,
@@ -170,7 +170,7 @@ struct Target {
     capabilities: CapabilitySet,
 }
 
-fn target(core: &Core, id: &str) -> Result<Target, CallError> {
+pub(crate) fn target(core: &Core, id: &str) -> Result<Target, CallError> {
     let key =
         DeviceKey::parse(id).ok_or_else(|| CallError(format!("`{id}` is not a device key")))?;
     core.with_inventory(|inventory| {
@@ -197,7 +197,7 @@ fn handle(core: &Core, target: &Target) -> Option<Handle> {
     core.sessions()?.existing(&target.address)
 }
 
-fn connected(core: &Core, target: &Target) -> Result<Handle, CallError> {
+pub(crate) fn connected(core: &Core, target: &Target) -> Result<Handle, CallError> {
     handle(core, target)
         .ok_or_else(|| CallError("this board is not reached through Orion now".to_owned()))
 }
@@ -1049,6 +1049,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 installs.cancel(job).await;
             }
             Ok(Value::Null)
+        }
+        _ if name.starts_with("board.terminal.") => {
+            crate::board_terminal::call(core, name, arguments).await
         }
         _ => Err(CallError(format!("no call named `{name}` in this build"))),
     }

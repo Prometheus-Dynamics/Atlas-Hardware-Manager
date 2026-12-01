@@ -392,7 +392,19 @@ test("the dock's tabs: hardware as the board describes it, and what is not offer
   // No board offers files yet: the tab says so in one plain sentence, in its place.
   await expect(dock.locator(".pane-files")).toHaveText("This board doesn't offer files yet.");
   await dock.getByText("Terminal", { exact: true }).click();
-  await expect(dock.locator('[data-not-built="terminal"]')).toContainText("not in this build");
+  await expect(dock.locator('[data-term="closed"]')).toContainText("No terminal is open.");
+});
+
+test("the terminal: a person asks for a shell, and the board's refusal is said in its words", async ({ app, bridge }) => {
+  await openBoard(app, bridge);
+  const dock = app.locator('[data-panel="dock"]');
+  await dock.getByText("Terminal", { exact: true }).click();
+  await expect(dock.locator('[data-term="closed"]')).toContainText("No terminal is open.");
+  await dock.locator("[data-term-open]").click();
+  // The simulated board's comm core serves no shell, so Orion refuses the open: the pane says why, in words,
+  // and offers the open again (a person's choice).
+  await expect(dock.locator('[data-term="closed"]')).toContainText("this board has no shell service: its comm core does not offer one");
+  await expect(dock.locator("[data-term-open]")).toBeEnabled();
 });
 
 test("a board that stops answering shows as offline, and reads again when it is back", async ({ app, bridge }) => {
