@@ -174,6 +174,11 @@ config = { timeout_s = 15 }
 # USB gadget (the board's way in) is good. No tcp: line: lemnos0's IPv4 is per board (serial-hash-v1) and the parser takes
 # only literals; a form for "this interface's own address" is Lemnos's follow-up, after this image. So no health-tcp
 # drop-in either (it would widen lemnosd's socket families for nothing). No product health: the base OS has no product.
+# The two file: lines (coordinator 2026-11-30): a trial also needs Orion's comm core and node logic started, so a slot that
+# loses Orion (pv1494: orion-comm refused to start, the trial confirmed on the gadget alone) never becomes the default and
+# the next slot can still be installed through Orion. raze-base-files' 40-health-mark.conf makes each mark when the unit
+# starts and removes it when it stops; scripts/check-health-sources.py holds every product with this file to that.
+# PhotonVision and other applications stay out: an application failing must not roll back the OS.
 # reserve_mb = 2048: free room kept for /data on the Raze's ~14.9 GB eMMC ([disk] size 14910M, boards/raze/board.toml).
 # It applies to live installs only (the room() check); the offline first write has no reserve, and the first start's grow
 # of p2 to the disk's end is what gives the room. (It was the reference's value; this is the reason it is kept.)
@@ -198,7 +203,7 @@ driver = "system-slots"
 # crash_log: the pstore mount the previous boot's crash record is read from (Lemnos IMG-REQ-raze 9; docs/boards.md
 # "system-slots"). The region is the ramoops-pi5 overlay's (boards/raze/boot/raze-device.txt); the kernel builds
 # PSTORE, PSTORE_RAM and PSTORE_CONSOLE in (families/bcm2712/assets/linux.fragment) and systemd mounts /sys/fs/pstore.
-config = { data = "/data", record = "tryboot", boot_args = "os", boot_sources = ["rpi-boot-mode-1=/soc@107c000000/mmc@fff000"], reserve_mb = 2048, keep = 3, auto_confirm = true, confirm_uptime_s = 30, confirm_deadline_s = 600, reboot_at_deadline = true, trial_attempts = 3, health = ["device:gadget"], crash_log = "/sys/fs/pstore" }
+config = { data = "/data", record = "tryboot", boot_args = "os", boot_sources = ["rpi-boot-mode-1=/soc@107c000000/mmc@fff000"], reserve_mb = 2048, keep = 3, auto_confirm = true, confirm_uptime_s = 30, confirm_deadline_s = 600, reboot_at_deadline = true, trial_attempts = 3, health = ["device:gadget", "file:/run/board-health/orion-comm", "file:/run/board-health/orion-node"], crash_log = "/sys/fs/pstore" }
 
 # The security switch (Lemnos S2 #255; docs/slots.md "The security switch"; board: Lemnos 8df30737 docs/boards.md:739-745 and 980-983).
 # OFF by default. record and keys are absolute paths; keys is the trust root the switch checks itself, and no key file

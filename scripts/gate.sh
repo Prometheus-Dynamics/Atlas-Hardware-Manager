@@ -254,6 +254,11 @@ static_checks() {
   # The Raze's lemnos0 address (serial-hash-v1): the script's six vectors, Raze #1 (172.31.12.81/29), and its refusals.
   [ -f scripts/check-lemnos0-address.py ] && s+=("lemnos0 address (serial-hash-v1)|python3 scripts/check-lemnos0-address.py")
   # The data roots a start check insists on (orion-comm's /data/app, /data/orion...) are made by tmpfiles lines of their own.
+  # Every file: health source a slot trial waits for is made at a unit's start and removed at its stop.
+  if [ -f scripts/check-health-sources.py ]; then
+    s+=("trial health sources made by the image|python3 -I scripts/check-health-sources.py")
+    s+=("trial health sources self-test|python3 -I scripts/check-health-sources.py --self-test")
+  fi
   if [ -f scripts/check-data-owners.py ]; then
     s+=("data roots made by their own tmpfiles lines|python3 -I scripts/check-data-owners.py")
     s+=("data roots self-test|python3 -I scripts/check-data-owners.py --self-test")
