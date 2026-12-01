@@ -10,9 +10,7 @@ resolver = "3"
 edition = "2024"
 version = "2026.1.0-dev"
 license = "MIT"
-rust-version = "1.99"
-repository = "https://github.com/Prometheus-Dynamics/Atlas-Hardware-Manager"
-homepage = "https://github.com/Prometheus-Dynamics/Atlas-Hardware-Manager"
+rust-version = "1.100.1"
 
 [workspace.dependencies]
 # Locked by commit. Moving a lock is its own PR.
