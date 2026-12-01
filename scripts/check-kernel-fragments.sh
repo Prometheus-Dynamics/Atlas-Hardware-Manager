@@ -112,7 +112,18 @@ PY
   if [[ $rc -ne 0 ]] || ! grep -q 'ok raze' "$tmp4/llvm.txt"; then
     cat "$tmp4/llvm.txt" >&2; die "self-test: CONFIG_RUST=y did not take with toolchain = \"llvm\" and the pinned tools"
   fi
-  echo "check-kernel-fragments: self-test passed (the real check passes; a line that cannot take fails, naming it; a bare '#' line fails, naming its file and line; CONFIG_RUST=y takes with the pinned LLVM tools and fails with gcc)"
+  # 5. a trim that turns off an option the board requires (the HDMI DDC controller, dropped by the B29 trim) must fail,
+  #    naming the option
+  tmp5=$(mktemp -d "${TMPDIR:-/tmp}/atlas-kernel-selftest-required-XXXXXX")
+  trap 'rm -rf "$tmp" "$tmp3" "$tmp4" "$tmp5"' EXIT
+  cp -a "$devices" "$tmp5/devices"
+  printf '# CONFIG_I2C_BRCMSTB is not set\n' >> "$tmp5/devices/boards/raze/kernel/raze-trim.config"
+  rc=0
+  "$0" --devices "$tmp5/devices" --only raze >"$tmp5/out.txt" 2>&1 || rc=$?
+  if [[ $rc -eq 0 ]] || ! grep -q 'CONFIG_I2C_BRCMSTB requested m' "$tmp5/out.txt"; then
+    cat "$tmp5/out.txt" >&2; die "self-test: a trim turning off CONFIG_I2C_BRCMSTB (which raze.config requires) did not fail naming it"
+  fi
+  echo "check-kernel-fragments: self-test passed (the real check passes; a line that cannot take fails, naming it; a bare '#' line fails, naming its file and line; CONFIG_RUST=y takes with the pinned LLVM tools and fails with gcc; a trim cannot turn off a required option)"
   exit 0
 fi
 
