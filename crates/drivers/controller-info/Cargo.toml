@@ -1,0 +1,16 @@
+[package]
+name = "atlas-controller-info"
+description = "What a robot controller says about itself once its package is installed: its Orion node, its resources, the boards in USB boot behind its gateway. Read through Orion; without it, the read-only probe in atlas-robot is what Atlas has."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+orion = { workspace = true, features = ["provider"] }
+
+[dev-dependencies]
+atlas-sim-node = { path = "../../testing/sim-node" }
+
+[lints]
+workspace = true

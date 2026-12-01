@@ -1,0 +1,20 @@
+{
+  "schema": "urn:atlas:controller-package:1",
+  "name": "systemcore-atlas",
+  "version": "0.1.0",
+  "arch": "aarch64",
+  "components": [
+    {
+      "name": "orion-node",
+      "path": "usr/bin/orion-node",
+      "size": 25,
+      "sha256": "046a7dfb8beb11293de9277a8e90c91536f0bf2b5632b17a4ea09d194493e436"
+    },
+    {
+      "name": "atlas-gateway",
+      "path": "usr/bin/atlas-gateway",
+      "size": 28,
+      "sha256": "5a434e730580cc67e6773690cc8b147d19d3903f6515b48558ed48e0209e28c3"
+    }
+  ]
+}

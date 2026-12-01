@@ -433,6 +433,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-controller"
+version = "2026.1.0-dev"
+dependencies = [
+ "async-trait",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "atlas-controller-info"
+version = "2026.1.0-dev"
+dependencies = [
+ "atlas-sim-node",
+ "orion",
+]
+
+[[package]]
 name = "atlas-disk"
 version = "2026.1.0-dev"
 dependencies = [
@@ -622,6 +643,21 @@ dependencies = [
  "nix",
  "sha2 0.11.1",
  "tar",
+ "tokio",
+]
+
+[[package]]
+name = "atlas-gateway"
+version = "2026.1.0-dev"
+dependencies = [
+ "atlas-catalog",
+ "atlas-sim-node",
+ "atlas-usb",
+ "hex",
+ "orion",
+ "serde_json",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
  "tokio",
 ]
 
