@@ -234,6 +234,8 @@ driver = "system-reboot"
 # (drivers/usb-gadget/src/description.rs: no identity). Read from Lemnos's code, never run on a board.
 # vendor and product stay 1d6b:0104: devices/usb-ids.json recognises them as the Atlas board gadget (dev's
 # Raze gadget used the same ids). The reference's 1209:0001 is Lemnos's example.
+# manufacturer and product_name (coordinator 2026-11-30): without them the descriptor strings are empty on the host,
+# and a person reading lsusb or the console udev match sees no name. The flasher board file sets its own pair.
 # identity is a CONFIG setting, at the lock d6b9361d and at the tip alike: lemnosd reads the link from the gadget's
 # config (lock service/lemnosd/src/gadget.rs:80-82, `device.config.get(IDENTITY)`; tip drivers/usb-gadget/src/lib.rs:657).
 # `uses = { identity = ... }` is read by nothing. The old Raze file had it under uses, and d6b9361d's validate still
@@ -249,7 +251,7 @@ driver = "system-reboot"
 id = "gadget"
 driver = "usb-gadget"
 uses = { function = "udc:1000480000.usb" }
-config = { vendor = 0x1d6b, product = 0x0104, identity = "identity" }
+config = { vendor = 0x1d6b, product = 0x0104, manufacturer = "Prometheus Dynamics", product_name = "Raze", identity = "identity" }
 
 # The fan (coordinator's ruling 2026-11-20, D1 build 15): NO PWM fan. At Lemnos b78e5317 and still at the pinned
 # 7d91d645, lemnosd's pwm-channel-fan never binds under the real unit (the sysfs pwm export is root-only; Lemnos
