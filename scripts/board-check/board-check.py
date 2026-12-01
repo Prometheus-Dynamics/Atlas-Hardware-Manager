@@ -144,9 +144,33 @@ def host_side_mac(serial):
 class Report:
     def __init__(self):
         self.items = []
+        self.telemetry = {}
 
     def add(self, name, ok, lines):
         self.items.append((name, ok, lines))
+
+    def to_dict(self, meta=None):
+        doc = {
+            "format": "atlas.board-check",
+            "version": 1,
+            "ok": all(ok for _n, ok, _l in self.items),
+            "supply_floor_v": SUPPLY_MIN_V,
+            "items": [
+                {"name": name, "ok": bool(ok), "lines": list(lines)}
+                for name, ok, lines in self.items
+            ],
+            "telemetry": self.telemetry,
+        }
+        if meta:
+            doc["meta"] = meta
+        assert_no_forbidden_min_keys(doc)
+        return doc
+
+    def write_json(self, path, meta=None):
+        doc = self.to_dict(meta=meta)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(doc, handle, indent=2, sort_keys=True)
+            handle.write("\n")
 
     def print(self):
         for name, ok, lines in self.items:
@@ -154,6 +178,50 @@ class Report:
             for line in lines:
                 print(f"         {line}")
         return all(ok for _n, ok, _l in self.items)
+
+
+def assert_no_forbidden_min_keys(value, path="$"):
+    """Fail closed if any serialized telemetry key is `min`, `min_*`, `*_min`, or `*_min_*`."""
+    if isinstance(value, dict):
+        for key, inner in value.items():
+            low = str(key).lower()
+            if low == "min" or low.startswith("min_") or low.endswith("_min") or "_min_" in low:
+                raise ValueError(f"forbidden min key at {path}.{key}")
+            assert_no_forbidden_min_keys(inner, f"{path}.{key}")
+    elif isinstance(value, list):
+        for idx, inner in enumerate(value):
+            assert_no_forbidden_min_keys(inner, f"{path}[{idx}]")
+
+
+def telemetry_percentiles(samples):
+    """Nearest-rank AVG / P50 / P90 / P99 / MAX summary (strictly zero `min` keys)."""
+    vals = sorted(float(x) for x in samples)
+    if not vals:
+        return None
+    n = len(vals)
+
+    def pct(p):
+        idx = max(0, min(n - 1, (n * p + 99) // 100 - 1))
+        return round(vals[idx], 3)
+
+    return {
+        "count": n,
+        "avg": round(sum(vals) / n, 3),
+        "p50": pct(50),
+        "p90": pct(90),
+        "p99": pct(99),
+        "max": round(vals[-1], 3),
+    }
+
+
+def format_percentiles(stats, unit=""):
+    if not stats:
+        return "none"
+    suffix = f" {unit}" if unit else ""
+    return (
+        f"avg {stats['avg']:.2f} / p50 {stats['p50']:.2f} / p90 {stats['p90']:.2f} / "
+        f"p99 {stats['p99']:.2f} / max {stats['max']:.2f}{suffix}"
+    )
 
 
 def triage(lines):
@@ -477,11 +545,22 @@ def check_supply(rep, board, load=True, app=None):
         rep.add("supply", False, [f"{dev}: no reading from lemnos-ctl read {dev} (owner Lemnos ina2xx)"])
         return
     v0, a0 = median([v for v, _ in idle]), median([a for _, a in idle])
+    idle_watts = telemetry_percentiles([v * a for v, a in idle])
     ok = v0 >= SUPPLY_MIN_V
-    lines = [f"{dev} idle: {v0:.3f} V at {a0:.3f} A = {v0 * a0:.2f} W (median of {len(idle)}; floor {SUPPLY_MIN_V} V)"
-             + ("" if ok else f": BELOW the floor by {SUPPLY_MIN_V - v0:.2f} V, the board can brown out under load")]
+    lines = [
+        f"{dev} idle: {v0:.3f} V at {a0:.3f} A = {v0 * a0:.2f} W (median of {len(idle)}; floor {SUPPLY_MIN_V} V; power {format_percentiles(idle_watts, 'W')})"
+        + ("" if ok else f": BELOW the floor by {SUPPLY_MIN_V - v0:.2f} V, the board can brown out under load")
+    ]
+    supply_telemetry = {
+        "device": dev,
+        "floor_v": SUPPLY_MIN_V,
+        "idle_v": round(v0, 3),
+        "idle_a": round(a0, 3),
+        "idle_watts": idle_watts,
+    }
     if not load:
         lines.append("load part skipped (--no-load)")
+        rep.telemetry["supply"] = supply_telemetry
         rep.add("supply", ok, lines)
         return
     # The load: SUPPLY_LOAD_CORES busy loops on the board (stopped by PID) while the camera streams, which the app's
@@ -515,27 +594,44 @@ def check_supply(rep, board, load=True, app=None):
         elif line.strip() == "--" and "bus_voltage" in cur:
             loaded.append((cur["bus_voltage"], abs(cur.get("current", 0.0))))
             cur = {}
-    # The median and the lowest: the app derives fps from frame intervals, so one burst after a stall reads in the
-    # thousands and the max says nothing.
+    # The median and percentiles: the app derives fps from frame intervals, so one burst after a stall reads in the
+    # thousands; report AVG/P50/P90/P99/MAX and floor FPS (strictly zero `min` keys in JSON telemetry).
     streaming = {k: v for k, v in fps.items() if k != "error" and median(v) > 0}
+    cam_fps_telemetry = {cam: telemetry_percentiles(vals) for cam, vals in streaming.items()}
     if app is None:
         camera = "camera not checked (no --app)"
     elif streaming:
-        camera = "camera streaming " + ", ".join(f"median {median(v):.0f} fps (lowest {min(v):.0f})" for v in streaming.values())
+        camera = "camera streaming " + ", ".join(
+            f"{cam}: {format_percentiles(cam_fps_telemetry[cam], 'fps')}" for cam in sorted(streaming)
+        )
     else:
         ok = False
         camera = "camera NOT streaming during the load" + (f" ({fps['error']})" if "error" in fps else "") + \
                  ": the floor is not proven under the ruled load"
     if not loaded:
+        rep.telemetry["supply"] = supply_telemetry
         rep.add("supply", False, lines + [f"{dev}: no reading under load"])
         return
     v1, a1 = min(v for v, _ in loaded), median([a for _, a in loaded])
+    load_watts = telemetry_percentiles([v * a for v, a in loaded])
     sag = (v0 - v1) / (a1 - a0) if a1 - a0 > 0.02 else None
     held = v1 >= SUPPLY_MIN_V
     ok &= held
-    lines.append(f"{dev} {SUPPLY_LOAD_CORES} busy cores, {camera}: lowest {v1:.3f} V at {a1:.3f} A = {v1 * a1:.2f} W"
-                 + (f"; sag {sag:.2f} V per A" if sag is not None else "")
-                 + ("" if held else f": BELOW the floor by {SUPPLY_MIN_V - v1:.2f} V"))
+    supply_telemetry.update({
+        "load_cores": SUPPLY_LOAD_CORES,
+        "load_floor_v": round(v1, 3),
+        "load_a": round(a1, 3),
+        "load_watts": load_watts,
+        "sag_v_per_a": round(sag, 3) if sag is not None else None,
+        "camera_fps": cam_fps_telemetry,
+    })
+    rep.telemetry["supply"] = supply_telemetry
+    lines.append(
+        f"{dev} {SUPPLY_LOAD_CORES} busy cores, {camera}: floor {v1:.3f} V at {a1:.3f} A = {v1 * a1:.2f} W "
+        f"(power {format_percentiles(load_watts, 'W')})"
+        + (f"; sag {sag:.2f} V per A" if sag is not None else "")
+        + ("" if held else f": BELOW the floor by {SUPPLY_MIN_V - v1:.2f} V")
+    )
     rep.add("supply", ok, lines)
 
 
@@ -755,18 +851,63 @@ def check_app_info(rep, board, app, camera):
     rep.add("app-info", ok, lines)
 
 
+def self_test():
+    """Offline self-test for AVG/P50/P90/P99/MAX stats, zero-min guard, and 5.0 V supply floor."""
+    assert SUPPLY_MIN_V == 5.0, f"expected ruled 5.0 V floor, got {SUPPLY_MIN_V}"
+    stats = telemetry_percentiles([10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0])
+    assert stats == {
+        "count": 10,
+        "avg": 55.0,
+        "p50": 50.0,
+        "p90": 90.0,
+        "p99": 100.0,
+        "max": 100.0,
+    }, f"unexpected stats: {stats}"
+    assert telemetry_percentiles([]) is None
+
+    rep = Report()
+    rep.telemetry["supply"] = {
+        "device": "power",
+        "floor_v": SUPPLY_MIN_V,
+        "idle_v": 5.12,
+        "load_floor_v": 5.04,
+        "idle_watts": telemetry_percentiles([2.5, 2.6, 2.7]),
+        "load_watts": telemetry_percentiles([3.8, 4.0, 4.1]),
+    }
+    rep.add("supply", True, ["ok"])
+    doc = rep.to_dict(meta={"family": "raze", "serial": "00000000"})
+    raw = json.dumps(doc)
+    assert '"min' not in raw and "_min" not in raw, f"forbidden min key leaked: {raw}"
+
+    for bad in ({"min": 1}, {"min_v": 4.9}, {"supply_min": 4.9}, {"loop_min_us": 10}):
+        try:
+            assert_no_forbidden_min_keys(bad)
+            raise AssertionError(f"expected ValueError for {bad}")
+        except ValueError:
+            pass
+
+    print("board-check: self-test passed (5.0 V floor, AVG/P50/P90/P99/MAX stats, zero-min guard)")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--board", required=True, help="the board's Orion address, orion+tcp://<ip>:9200")
-    ap.add_argument("--serial", required=True)
-    ap.add_argument("--family", required=True, help="the board file's [board] id, e.g. raze")
+    ap.add_argument("--self-test", action="store_true", help="run offline self-tests and exit")
+    ap.add_argument("--board", help="the board's Orion address, orion+tcp://<ip>:9200")
+    ap.add_argument("--serial")
+    ap.add_argument("--family", help="the board file's [board] id, e.g. raze")
     ap.add_argument("--state", help="a directory that keeps each board's MACs between checks")
     ap.add_argument("--app", help="the application's web address, e.g. http://<ip>:5800")
     ap.add_argument("--nt-python", help="a python with pyntcore, for the NT item")
     ap.add_argument("--persist", action="store_true", help="also reboot the board to prove the app's settings persist")
     ap.add_argument("--no-load", action="store_true", help="skip the supply item's one-core load")
     ap.add_argument("--camera", help="a camera the app must list with frames flowing (its nickname, or * for any)")
+    ap.add_argument("--json-out", help="write a structured zero-min Gaia-compatible JSON report to this path")
     a = ap.parse_args()
+    if a.self_test:
+        return self_test()
+    if not a.board or not a.serial or not a.family:
+        ap.error("--board, --serial, and --family are required unless --self-test is passed")
     host = re.search(r"//\[?([^\]/]+?)\]?:\d+", a.board)[1]
     rep = Report()
     check_mac(rep, a.board, a.serial, a.family, a.state)
@@ -783,6 +924,8 @@ def main():
             check_nt(rep, a.app, a.nt_python, host)
         if a.persist:
             check_persist(rep, a.board, a.app)
+    if a.json_out:
+        rep.write_json(a.json_out, meta={"board": a.board, "serial": a.serial, "family": a.family})
     return 0 if rep.print() else 1
 
 
