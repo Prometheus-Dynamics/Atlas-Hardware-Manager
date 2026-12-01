@@ -17,6 +17,15 @@ Items:
   kernel      under-voltage, throttling, mmc/USB errors, I/O errors, OOM kills, ext4/erofs/verity errors.
   data        the application's data store is writable by its user; no sqlite/SQLException/read-only/
               permission denied/EACCES/EROFS line in the journal; Orion's stores under /data/orion owned right.
+  mdns        this PC resolves the board's runtime name (<kernel hostname>.local) to the board's address over mDNS
+              (avahi), the board's mDNS answerer is named (the owner of UDP 5353 there), every service it advertises
+              is listed, and what photonvision.local resolves to (or that it does not) is stated: FRC users type
+              photonvision.local:5800. GREEN needs only the board's own name; photonvision.local is evidence until
+              Orion serves the PV alias (ruled 2026-12-01), then it must resolve to the only PV board.
+  supply      the board's input supply as its power monitor reads it (the board file's ina2xx device, through the
+              image's lemnos-ctl): the median of 5 idle readings must be at least SUPPLY_MIN_IDLE_V; then (unless
+              --no-load) one busy core for 10 s, stopped by PID, gives the sag per amp. The firmware's under-voltage
+              bit missed a Raze #1 supply that sagged to 3.83 V at 0.70 A and reset the board (2026-12-01).
   app         the application answers on --app (HTTP 200).
   nt          (--nt-python) an NT4 server on this PC: the app connects to it and publishes /photonvision/version.
               The app's ntServerAddress is pointed at this PC for the check and put back after.
@@ -284,6 +293,149 @@ def check_data(rep, board, app_user="photonvision", app_dir="/data/app/photonvis
     rep.add("data", ok, lines)
 
 
+# The name FRC users type. Ruled 2026-12-01: PV images answer it and advertise _http._tcp 5800, declared by the PV
+# product and served by orion comm (an Orion row); on a conflict between PV boards the alias is not claimed. Until
+# that lands it is evidence here; then it is GREEN/RED: it must resolve to the board when it is the only PV board.
+MDNS_APP_NAME = "photonvision.local"
+
+
+def avahi(args, timeout=12):
+    """(exit code, stdout) of an avahi tool on this PC; (None, why) when the tool is not installed."""
+    try:
+        p = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    except FileNotFoundError:
+        return None, f"{args[0]} is not installed on this PC"
+    except subprocess.TimeoutExpired:
+        return 1, ""
+    return p.returncode, p.stdout
+
+
+def check_mdns(rep, board, board_host):
+    lines, ok = [], True
+    _rc, out = run(board, "cat /proc/sys/kernel/hostname")
+    name = out.strip()
+    if not name:
+        rep.add("mdns", False, ["the board's kernel hostname is empty: no runtime name to advertise"])
+        return
+    fqdn = f"{name}.local"
+    rc, out = avahi(["avahi-resolve", "-4", "-n", fqdn])
+    got = out.split()[1] if rc == 0 and len(out.split()) >= 2 else None
+    if rc is None:
+        ok = False
+        lines.append(out)
+    elif got == board_host:
+        lines.append(f"{fqdn} resolves to {got}, the board")
+    else:
+        ok = False
+        lines.append(f"{fqdn} (the board's kernel hostname) does not resolve to {board_host} over mDNS: got {got or 'nothing'}")
+    # The answerer: the process (by uid) holding UDP 5353 on the board; busybox has no ss or awk.
+    _rc, out = run(board, "grep -h ':14E9 ' /proc/net/udp /proc/net/udp6 2>/dev/null")
+    uids = sorted({f.split()[7] for f in out.splitlines() if len(f.split()) > 7})
+    owners = []
+    for uid in uids:
+        _rc, who = run(board, f"grep -m1 '^[^:]*:[^:]*:{uid}:' /etc/passwd | cut -d: -f1; "
+                              f"for p in /proc/[0-9]*; do grep -qs '^Uid:[[:space:]]*{uid}[[:space:]]' $p/status && "
+                              f"tr '\\0' ' ' < $p/cmdline && echo; done")
+        parts = [w for w in who.splitlines() if w.strip()]
+        owners.append(f"uid {uid} ({parts[0] if parts else '?'}: {', '.join(parts[1:]) or 'no process'})")
+    if owners:
+        lines.append(f"the board's mDNS answerer (UDP 5353): {'; '.join(owners)}")
+    else:
+        ok = False
+        lines.append("nothing on the board holds UDP 5353: no mDNS answerer")
+    rc, out = avahi(["avahi-browse", "-a", "-r", "-t", "-p"], timeout=15)
+    services = sorted({(f[4], f[8]) for f in (l.split(";") for l in (out or "").splitlines())
+                       if len(f) > 8 and f[0] == "=" and f[6] == fqdn})
+    if rc is not None:
+        lines.append(f"services {fqdn} advertises: {', '.join(f'{t} port {p}' for t, p in services) or 'none'}")
+    rc, out = avahi(["avahi-resolve", "-4", "-n", MDNS_APP_NAME])
+    app_at = out.split()[1] if rc == 0 and len(out.split()) >= 2 else None
+    if rc is None:
+        pass
+    elif app_at is None:
+        lines.append(f"{MDNS_APP_NAME} does not resolve on this network (nothing advertises it)")
+    elif app_at == board_host:
+        lines.append(f"{MDNS_APP_NAME} resolves to this board ({app_at})")
+    else:
+        lines.append(f"{MDNS_APP_NAME} resolves to {app_at}, another host, not this board")
+    rep.add("mdns", ok, lines)
+
+
+# The idle floor (coordinator 2026-12-01: start at 4.6 V, near the Pi firmware's ~4.63 V under-voltage line). Raze #1
+# read 4.35 V idle, 4.05 V at one core and reset at two (3.83 V, 0.70 A): about 1.27 ohm behind a ~4.72 V source.
+SUPPLY_MIN_IDLE_V = 4.6
+
+
+def power_monitor(board):
+    """The id of the board's ina2xx power monitor in lemnosd's list, or None."""
+    _rc, out = run(board, "lemnos-ctl list")
+    for line in out.splitlines():
+        f = line.split()
+        if len(f) > 1 and f[1] == "ina2xx":
+            return f[0]
+    return None
+
+
+def supply_samples(board, dev, n, gap="1"):
+    """n readings [(volts, amps)] of the power monitor, `gap` seconds apart; the current as a magnitude."""
+    _rc, out = run(board, f"i=0; while [ $i -lt {n} ]; do lemnos-ctl read {dev}; echo --; i=$((i+1)); sleep {gap}; done")
+    got, cur = [], {}
+    for line in out.splitlines():
+        m = re.match(r"(bus_voltage|current) = (-?[0-9.]+)", line.strip())
+        if m:
+            cur[m[1]] = float(m[2])
+        elif line.strip() == "--" and "bus_voltage" in cur:
+            got.append((cur["bus_voltage"], abs(cur.get("current", 0.0))))
+            cur = {}
+    return got
+
+
+def median(xs):
+    xs = sorted(xs)
+    return xs[len(xs) // 2] if xs else None
+
+
+def check_supply(rep, board, load=True):
+    dev = power_monitor(board)
+    if dev is None:
+        rep.add("supply", True, ["no ina2xx power monitor in lemnosd's list: nothing to read (not a fault of this board)"])
+        return
+    idle = supply_samples(board, dev, 5)
+    if not idle:
+        rep.add("supply", False, [f"{dev}: no reading from lemnos-ctl read {dev} (owner Lemnos ina2xx)"])
+        return
+    v0, a0 = median([v for v, _ in idle]), median([a for _, a in idle])
+    ok = v0 >= SUPPLY_MIN_IDLE_V
+    lines = [f"{dev} idle: {v0:.3f} V at {a0:.3f} A (median of {len(idle)}; floor {SUPPLY_MIN_IDLE_V} V)"
+             + ("" if ok else ": the supply is too weak; a full CPU load can reset the board")]
+    if load:
+        _rc, out = run(board, f"sh -c 'while :; do :; done' & p=$!; sleep 4; "
+                              f"i=0; while [ $i -lt 4 ]; do lemnos-ctl read {dev}; echo --; i=$((i+1)); sleep 1; done; kill $p")
+        loaded = []
+        cur = {}
+        for line in out.splitlines():
+            m = re.match(r"(bus_voltage|current) = (-?[0-9.]+)", line.strip())
+            if m:
+                cur[m[1]] = float(m[2])
+            elif line.strip() == "--" and "bus_voltage" in cur:
+                loaded.append((cur["bus_voltage"], abs(cur.get("current", 0.0))))
+                cur = {}
+        if loaded:
+            v1, a1 = median([v for v, _ in loaded]), median([a for _, a in loaded])
+            sag = (v0 - v1) / (a1 - a0) if a1 - a0 > 0.02 else None
+            lines.append(f"{dev} one busy core: {v1:.3f} V at {a1:.3f} A"
+                         + (f"; sag {sag:.2f} V per A (about {v0 + sag * a0:.2f} V open-circuit)" if sag is not None else ""))
+            if v1 < SUPPLY_MIN_IDLE_V - 0.25:
+                ok = False
+                lines.append(f"under one core the supply falls below {SUPPLY_MIN_IDLE_V - 0.25:.2f} V")
+        else:
+            ok = False
+            lines.append(f"{dev}: no reading under load")
+    else:
+        lines.append("load part skipped (--no-load)")
+    rep.add("supply", ok, lines)
+
+
 def http(url, data=None, timeout=15):
     req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"} if data else {})
     with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -464,6 +616,7 @@ def main():
     ap.add_argument("--app", help="the application's web address, e.g. http://<ip>:5800")
     ap.add_argument("--nt-python", help="a python with pyntcore, for the NT item")
     ap.add_argument("--persist", action="store_true", help="also reboot the board to prove the app's settings persist")
+    ap.add_argument("--no-load", action="store_true", help="skip the supply item's one-core load")
     ap.add_argument("--camera", help="a camera the app must list with frames flowing (its nickname, or * for any)")
     a = ap.parse_args()
     host = re.search(r"//\[?([^\]/]+?)\]?:\d+", a.board)[1]
@@ -473,6 +626,8 @@ def main():
     check_journal(rep, a.board)
     check_kernel(rep, a.board)
     check_data(rep, a.board)
+    check_mdns(rep, a.board, host)
+    check_supply(rep, a.board, load=not a.no_load)
     if a.app:
         check_app(rep, a.app)
         check_app_info(rep, a.board, a.app, a.camera)
