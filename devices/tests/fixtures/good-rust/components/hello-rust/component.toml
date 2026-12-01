@@ -26,7 +26,5 @@ source = "src"
 [build.settings]
 package = "hello-rust"
 
-[[install]]
-from = "bin/hello-rust"
-to = "/usr/bin/hello-rust"
-mode = "0755"
+# No [[install]]: the product's image is firmware with no `os`, so the recipe takes the build output itself and an
+# install entry would be dropped, which Gaia refuses since 817a7894.
