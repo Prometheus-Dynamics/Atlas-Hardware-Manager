@@ -33,8 +33,12 @@ In order, as the coordinator approved them on 2026-11-30. Each lands on next by 
   restart (`SeenBoards`). Proof so far: fake-sysfs host tests (a full flow; a sighting from before the restart does
   not end it) and unit tests. On a board: under Board checks owed.
 - [x] **B45**: check-devices runs lemnos-ctl validate on every board file. **Done** on pr/flash-steps (see below).
-- [ ] **D6F's atlas-files fix**, rewritten on next: a lapse after the whole file was acknowledged is not a restart.
-  **Not started.**
+- [x] **D6F's atlas-files fix**, rewritten on next: a lapse after the whole file was acknowledged is not a restart.
+  **Done**: a push whose board acknowledged every byte holds no partial file, so a lapse acknowledges the hold and
+  records no restart; the next attempt asks the board where it is. Test `late_commit::a_lapse_after_the_whole_file_
+  was_acknowledged_is_not_a_restart` (Orion's test board holding the commit, a program offering a `lemnos.device` so
+  the session counts lapses, the way in shut past the lease on a manual clock); it fails with the old behaviour, and
+  the partial-file lapse test still records its restart.
 - [ ] **The eMMC write on Raze #2 through the flasher**: Raze #2 is parked. The protocol-2 flasher wrote and read back
   Raze #1's eMMC with no hands on 2026-11-29; Raze #1 is on hold (USB, see `atlas doctor usb`). **Waits** for a board.
 - [x] **The UI lane's click waits are wall time** (coordinator 2026-11-30, after run 46513956742): the board page's

@@ -262,6 +262,12 @@ fn lapse_note(period: std::time::Duration) -> String {
     )
 }
 
+/// Whether the board has acknowledged every byte of the file.
+fn whole_acknowledged(shared: &Shared) -> bool {
+    let total = shared.current().total;
+    total > 0 && shared.acked() >= total
+}
+
 /// The push itself: attempts until the board commits, a refusal ends it, or it is cancelled.
 /// `Err` is the reason it stopped for good. An attempt is one long operation on the node's session
 /// (see `atlas_session::long`); a lost session ends it, and the next attempt begins the file again.
@@ -307,8 +313,13 @@ async fn run(pending: &Pending) -> Result<(), String> {
             // dropped the partial file. The file is sent again from its start, and the stage says so
             // until the board acknowledges bytes. Checked once the node is back, so the note is not
             // replaced by the wait for it.
+            // A board that acknowledged every byte holds no partial file: it holds the whole one,
+            // and was checking or keeping it. The lapse is then not a restart: the next attempt asks
+            // the board where it is, and it commits or says it committed.
             hold.acknowledge();
-            shared.resending(lapse_note(hold.lease_period()));
+            if !whole_acknowledged(shared) {
+                shared.resending(lapse_note(hold.lease_period()));
+            }
         }
         let before = shared.acked();
         shared.sending();
