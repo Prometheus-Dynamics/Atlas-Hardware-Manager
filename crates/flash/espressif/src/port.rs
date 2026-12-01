@@ -571,6 +571,7 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[cfg(unix)]
     #[test]
     fn sysfs_walker_reads_synthetic_usb_tree_and_ignores_non_usb() {
         let dir = tempfile::tempdir().unwrap();
