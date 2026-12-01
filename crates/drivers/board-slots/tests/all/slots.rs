@@ -236,7 +236,8 @@ async fn a_lapsed_hold_is_no_answer_and_the_run_is_followed_again_when_it_answer
         "install-lapse",
         Some(atlas_session::Lease {
             period: Duration::from_secs(60),
-            renew: Duration::from_secs(3600),
+            renew: atlas_session::Renew::Every(Duration::from_secs(3600)),
+            renew_wait: atlas_session::RENEW_WAIT,
             in_force: true,
             keep_renewing: true,
         }),
@@ -360,6 +361,86 @@ async fn a_trial_confirms_itself_and_the_resolved_record_says_so() {
         done.default, "slot-2",
         "a confirmed trial becomes the default"
     );
+}
+
+/// Starts a trial of `slot` and waits until the board runs it.
+async fn trial_running(rig: &Rig, slot: &str) {
+    answered_once(
+        rig,
+        "the trial",
+        || rig.slots.start_trial(slot, false, false, false),
+        |listed| listed.trial_slot == slot && listed.running == slot,
+    )
+    .await
+    .expect("the trial starts");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_person_confirms_the_running_trial_and_it_becomes_the_default() {
+    let rig = Rig::start("trial-confirm-by-hand").await;
+    install_bundle(&rig, "slot-2", "2.0.0").await;
+    trial_running(&rig, "slot-2").await;
+    // Before the board's own check would: its clock is not moved.
+    rig.slots
+        .confirm()
+        .await
+        .expect("the board takes the confirm");
+    let done = list(&rig).await;
+    assert_eq!(
+        done.default, "slot-2",
+        "a confirmed trial becomes the default"
+    );
+    assert!(done.trial.is_none());
+    let resolved = done.resolved.expect("resolved is written");
+    assert_eq!(resolved.outcome, Resolution::Confirmed);
+    assert_ne!(
+        resolved.by, "auto",
+        "confirmed by the call, not the board's own check"
+    );
+    // The boot history keeps the trial's boot, its entry rewritten as confirmed.
+    let boots = rig.slots.boots().await.expect("boots");
+    let last = boots.last().expect("an entry");
+    assert_eq!(
+        (last.slot.as_str(), last.outcome.as_str()),
+        ("slot-2", "confirmed")
+    );
+    // There is nothing to roll back once it is confirmed: refused here, nothing sent.
+    assert!(matches!(
+        rig.slots.roll_back().await,
+        Err(SlotError::NoTrial)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_roll_back_restarts_into_the_default_and_the_history_says_who_asked() {
+    let rig = Rig::start("trial-roll-back").await;
+    install_bundle(&rig, "slot-2", "2.0.0").await;
+    assert!(
+        matches!(rig.slots.roll_back().await, Err(SlotError::NoTrial)),
+        "no trial runs yet"
+    );
+    trial_running(&rig, "slot-2").await;
+    rig.slots.roll_back().await.expect("the board restarts");
+    until("the board back on slot-1", || {
+        rig.node.model().slots.active.as_deref() == Some("slot-1")
+    })
+    .await;
+    let done = list(&rig).await;
+    assert_eq!(done.default, "slot-1", "the default never moved");
+    assert_eq!(
+        done.resolved.map(|resolved| resolved.outcome),
+        Some(Resolution::FellBack)
+    );
+    let boots = rig.slots.boots().await.expect("boots");
+    let trial = boots
+        .iter()
+        .rev()
+        .find(|entry| entry.slot == "slot-2")
+        .expect("the trial's boot");
+    assert_eq!(trial.outcome, "fell-back");
+    let after = boots.last().expect("an entry");
+    assert_eq!(after.slot, "slot-1");
+    assert!(after.requested.starts_with("by:"), "{}", after.requested);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

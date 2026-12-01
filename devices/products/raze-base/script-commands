@@ -8,7 +8,6 @@ echo       ash
 printf     ash
 cat        busybox
 cut        busybox
-head       busybox
 id         busybox
 install    busybox
 mkdir      busybox
@@ -16,7 +15,6 @@ mv         busybox
 rm         busybox
 sed        busybox
 sha256sum  busybox
-sleep      busybox
 tr         busybox
 wc         busybox
 mount      util-linux

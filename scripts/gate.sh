@@ -68,6 +68,18 @@ if gate_known gate "$gate_key"; then
   exit 0
 fi
 
+# The gate's own CARGO_HOME (scripts/cargo-home.sh; area.sh sets ATLAS_CARGO_HOME): filled online from every committed
+# lock file before any lane, then every cargo the gate runs is offline in it and never waits on another program's lock
+# on ~/.cargo's package cache. Unset (CI, a developer's shell), cargo uses the caller's CARGO_HOME.
+# Each cargo lane runs in its own copy of that home (GATE_LANE_HOMES/<lane>, lane_cmd): lanes sharing one home wait on
+# each other's resolves for cargo's package-cache lock, even offline. The static checks before the lanes use the home.
+# The shipped-paths static check builds a probe beside the portable classification's cargo metadata: its own home too.
+GATE_CARGO_LANES=(devices clippy alone tests ui shipped-paths)
+if [ -n "${ATLAS_CARGO_HOME:-}" ]; then
+  scripts/cargo-home.sh fetch "${GATE_CARGO_LANES[@]}" || exit 1
+  export CARGO_HOME=$ATLAS_CARGO_HOME GATE_LANE_HOMES=$ATLAS_CARGO_HOME.lanes
+fi
+
 # Every lane runs in the background in its own process group, with its log kept apart, and is waited for below. A lane
 # that fails stops the gate: the other lanes' process groups are stopped by the PIDs recorded here (never by name)
 # and the failing lane's log is printed.
@@ -194,6 +206,21 @@ lane_failure_self_test() {
 }
 # The devices lane fails when either of its checks fails, run beside each other or one after the other: stand-in
 # scripts in a scratch tree, the lane's own function read from this file.
+lane_keys_self_test() {
+  # The files each kind of lane's key reads: a code lane holds the gate's own scripts but no data check and no tool;
+  # a data lane holds every check but no tool.
+  local code=() data=() listed
+  . scripts/gate-lib.sh
+  gate_paths code code
+  gate_paths data data
+  listed=$(git ls-files -co --exclude-standard -- "${code[@]}")
+  grep -qx scripts/gate.sh <<<"$listed" && grep -qx scripts/ui-gate.sh <<<"$listed" && grep -qx Cargo.lock <<<"$listed" || return 1
+  ! grep -qx -e scripts/area.sh -e scripts/check-devices.sh -e scripts/check-kernel-fragments.sh <<<"$listed" || return 1
+  listed=$(git ls-files -co --exclude-standard -- "${data[@]}")
+  grep -qx scripts/check-devices.sh <<<"$listed" && grep -qx scripts/gate.sh <<<"$listed" || return 1
+  ! grep -qx -e scripts/area.sh -e scripts/deb-fast.sh <<<"$listed"
+}
+
 devices_lane_self_test() {
   local d body dv co rc want
   body=$(awk '/^step\(\) \{/,/^}/; /^devices_then_config_only\(\) \{/,/^}/' scripts/gate.sh)
@@ -213,7 +240,7 @@ devices_lane_self_test() {
     done
   done
 }
-export -f no_match socket_room_ok socket_room_self_test no_match_self_test lane_failure_self_test devices_lane_self_test step cached
+export -f no_match socket_room_ok socket_room_self_test no_match_self_test lane_failure_self_test devices_lane_self_test lane_keys_self_test step cached
 export SUN_PATH_BYTES SOCKET_SUFFIX_BYTES
 
 static_checks() {
@@ -226,6 +253,20 @@ static_checks() {
   [ -f scripts/check-usb-ifname.py ] && s+=("usb gadget interface name|python3 scripts/check-usb-ifname.py")
   # The Raze's lemnos0 address (serial-hash-v1): the script's six vectors, Raze #1 (172.31.12.81/29), and its refusals.
   [ -f scripts/check-lemnos0-address.py ] && s+=("lemnos0 address (serial-hash-v1)|python3 scripts/check-lemnos0-address.py")
+  # The data roots a start check insists on (orion-comm's /data/app, /data/orion...) are made by tmpfiles lines of their own.
+  # Every file: health source a slot trial waits for is made at a unit's start and removed at its stop.
+  if [ -f scripts/check-health-sources.py ]; then
+    s+=("trial health sources made by the image|python3 -I scripts/check-health-sources.py")
+    s+=("trial health sources self-test|python3 -I scripts/check-health-sources.py --self-test")
+  fi
+  if [ -f scripts/check-runtime-hostname.py ]; then
+    s+=("images named at runtime carry no static hostname|python3 -I scripts/check-runtime-hostname.py")
+    s+=("runtime hostname self-test|python3 -I scripts/check-runtime-hostname.py --self-test")
+  fi
+  if [ -f scripts/check-data-owners.py ]; then
+    s+=("data roots made by their own tmpfiles lines|python3 -I scripts/check-data-owners.py")
+    s+=("data roots self-test|python3 -I scripts/check-data-owners.py --self-test")
+  fi
   if [ -f scripts/check-slots-files.py ]; then
     s+=("bridge files (every file-taking device is given its directory)|python3 -I scripts/check-slots-files.py")
     s+=("bridge files self-test|python3 -I scripts/check-slots-files.py --self-test")
@@ -248,20 +289,32 @@ static_checks() {
     s+=("board names at the pin|scripts/check-board-names.sh")
     s+=("board names self-test|scripts/check-board-names.sh --self-test")
   fi
-  # The Raze's console follows the board's security switch (LOCK: Lemnos 214c0ca7 drivers/system-security/src/flow.rs:499): the getty's ExecCondition reads the view.
+  # The Raze's console follows the board's security switch (LOCK: Lemnos 87e4f04b drivers/system-security/src/flow.rs:499): the getty's ExecCondition reads the view.
   [ -f scripts/check-console-gate.py ] && s+=("console follows the security view|python3 scripts/check-console-gate.py")
   # The Raze's Orion USB link: one name in orion.conf and in the bridge's LEMNOS_ORION_LINKS, from a usb-gadget device.
   [ -f scripts/check-orion-link.py ] && s+=("orion usb link: one name on both sides|python3 scripts/check-orion-link.py")
   # The board id: one string per board (directory, Gaia name, Lemnos [board] id, bring-up family line). PR B24.
   [ -f scripts/check-board-ids.py ] && s+=("board ids agree|python3 scripts/check-board-ids.py")
+  # An extending product (Gaia's `extends`) is read whole by every check above: the merge proves itself.
+  [ -f scripts/product-view.py ] && s+=("product view merges as Gaia does|python3 -I scripts/product-view.py --self-test")
   # What must build on Windows and macOS (PR G9): the Orion-bound list against the graph.
   [ -x scripts/check-portable.sh ] && s+=("portable crates classification|scripts/check-portable.sh --classify")
+  # SHIPPED-PATHS: the release and installer builds remap CARGO_HOME out of the programs; a probe built from two homes
+  # is one program (a few seconds the first time, then cached in the target).
+  [ -x scripts/shipped-paths.sh ] && s+=("shipped programs hold no CARGO_HOME path (two homes, one program)|if [ -n \"\${GATE_LANE_HOMES:-}\" ]; then export CARGO_HOME=\$GATE_LANE_HOMES/shipped-paths; fi; scripts/shipped-paths.sh check")
+  [ -f scripts/bin-key.py ] && s+=("a test program's key: what it loads, and its whole bytes when it is no well-formed ELF|python3 -I scripts/bin-key.py --self-test")
   if compgen -G "crates/*/*/src" > /dev/null; then
     s+=("the socket path room check refuses a TMPDIR too long for sun_path|socket_room_self_test")
     s+=("the grep guard refuses a match even with a missing directory|no_match_self_test")
     s+=("a failing step fails its lane and records no pass|lane_failure_self_test")
     s+=("the devices lane fails when either of its checks fails|devices_lane_self_test")
+    s+=("a lane's key holds the scripts it runs and not a person's tools|lane_keys_self_test")
+    s+=("no build, test or app reads a script outside the code lanes' key|. scripts/gate-lib.sh && python3 -I scripts/check-script-reads.py --self-test >/dev/null && python3 -I scripts/check-script-reads.py \"\${GATE_CODE_LANE_SCRIPTS[@]}\"")
     s+=("no board or product names in code|no_match -rn -i -E '\\b(raze|helios|photonvision|zero-?3e|rock-?5c|cubie|luckfox|k230d)\\b' -- 'crates/*/*/src' 'apps/*/src-tauri/src'")
+    # The tests lane and the ui lane key a built test program on what it loads plus every file but the Rust sources
+    # (gate_data_key): a test that read a .rs file when it ran would not run again when that file changed alone. A
+    # build script reads them at build time (its outputs are keyed), and #[path] and include_str! compile them in.
+    s+=("no test reads a Rust source when it runs|no_match -rnP '(?<!#\\[path = )\"[^\" ]*\\.rs\"|\"rs\"' -- 'crates/*/*/src' 'crates/*/*/tests' 'apps/*/src-tauri/src' 'apps/*/src-tauri/tests'")
     s+=("no shell-outs to ssh for board jobs|no_match -rn -E 'Command::new\\(\"(ssh|scp|sftp)\"\\)' -- 'crates/*/*/src' 'apps/*/src-tauri/src'")
   fi
   local pids=() names=() logs=() i item rc failed=0
@@ -280,6 +333,9 @@ static_checks() {
       echo "==> ${names[$i]}: FAILED (exit $rc)"; cat "${logs[$i]}"; failed=1
     else
       echo "    ${names[$i]}: ok ($(cat "$gate_tmp/static-$i.secs" 2>/dev/null || echo '?') s)"
+      # A check's log is shown only when it fails, so its waits on a cargo lock are named here (the gate's own
+      # CARGO_HOME is meant to leave none: scripts/cargo-home.sh).
+      grep -h 'Blocking waiting for file lock' "${logs[$i]}" | while IFS= read -r line; do echo "    ${names[$i]}: ${line#"${line%%[! ]*}"}"; done
     fi
   done
   return "$failed"
@@ -329,6 +385,48 @@ doctests() {
   step doctests cargo test --locked "${args[@]}" --doc
 }
 export -f doctests
+
+# The tests lane runs only the test programs whose key has no pass (scripts/bin-key.py): a program's key is what it
+# loads, what its package's programs load (a test can run them), every build script's output, and the data key (every
+# file but the Rust sources). A change that leaves a program's loaded code and data as they were runs none of its
+# tests again (an unused function: none of the 83 programs moved; 2026-11-27 probe); a change to a fixture, a script or
+# Cargo.lock runs them all. The programs are built and listed first; a pass is recorded per program, and only when the
+# whole run passed. A key that cannot be made (a program missing or unreadable) runs every program.
+tests_by_program() {
+  local listing keys data selected=() filter=() key id
+  listing=$TMPDIR/nextest-list.json
+  step "test programs (build and list)" bash -c 'cargo nextest list --locked --workspace --list-type binaries-only --message-format json >"$1"' list "$listing" || return
+  data=$(gate_data_key) || return
+  keys=$(python3 -I scripts/bin-key.py nextest "$listing" "$data") || keys=""
+  local total=0
+  while read -r key id; do
+    [ -n "$id" ] || continue
+    total=$((total + 1))
+    gate_known tests-program "$key" || selected+=("$key $id")
+  done <<<"$keys"
+  if [ "$total" -eq 0 ]; then
+    echo "    no test program could be keyed: every one runs"
+    step tests cargo nextest run --locked --workspace --no-fail-fast
+    return
+  fi
+  if [ ${#selected[@]} -eq 0 ]; then
+    echo "    tests: all $total test programs load what they loaded when they passed (data $data): none runs"
+    return 0
+  fi
+  for key in "${selected[@]}"; do
+    id=${key#* }
+    [ ${#filter[@]} -eq 0 ] || filter+=("|")
+    filter+=("binary_id(=$id)")
+  done
+  if [ ${#selected[@]} -le 12 ]; then
+    echo "    tests: ${#selected[@]} of $total test programs run (their loaded code or data moved): ${selected[*]#* }"
+  else
+    echo "    tests: ${#selected[@]} of $total test programs run (their loaded code or data moved)"
+  fi
+  step tests cargo nextest run --locked --workspace --no-fail-fast --no-tests=pass -E "${filter[*]}" || return
+  for key in "${selected[@]}"; do gate_mark tests-program "${key%% *}"; done
+}
+export -f tests_by_program
 export -f devices_then_config_only cached gate_tree_key gate_known gate_mark gate_known_since gate_pass_dir
 
 # Each cargo lane builds in its own target directory under this worktree's target, so the lanes run at once instead
@@ -340,19 +438,58 @@ run_cached() {  # <lane> <kind: data|code> <command...> (in a lane's subshell)
   local name=$1 kind=$2
   shift 2
   local paths
-  if [ "$kind" = data ]; then paths=(devices scripts ':(exclude)*.md'); else paths=("${GATE_CODE[@]}"); fi
+  gate_paths "$kind" paths
   cached "$name" paths "$@"
 }
 export -f run_cached lane_target
 
+# The workspace for the host, then the flasher daemon for the board it runs on. 2026-11-30: af6b2ca3 passed the gate
+# and CI but did not compile for aarch64-unknown-linux-musl (musl's pthread_t is a pointer, so a shared struct was
+# not Sync): nothing had built it for its own target. Checking it needs no linker, only the target (rust-toolchain.toml).
+clippy_lane() {
+  step clippy cargo clippy --locked --workspace --all-targets -- -D warnings &&
+    step "clippy: atlas-flasher for the board (aarch64-unknown-linux-musl)" \
+      cargo clippy --locked -p atlas-flasher --all-targets --target aarch64-unknown-linux-musl -- -D warnings
+}
+export -f clippy_lane
+
+# The relock lane: a --write-locks run that moves the products' Lemnos rev reports on the new rev
+# (scripts/check-devices-relock-test.sh; it once failed a lemnos-ctl self-check falsely). It takes minutes, so it is
+# selected: it runs when the change moves Lemnos (a Lemnos source line in a product's gaia.lock or in Cargo.lock) or
+# touches the two scripts it tests, and is recorded "not run (no Lemnos move)" otherwise. The change is the diff from
+# GATE_BASE (CI: the push's before) or else from the merge base with origin/next; with no base to diff against it runs.
+relock_lane() {
+  local base old moved
+  base=${GATE_BASE:-$(git merge-base HEAD origin/next 2>/dev/null || true)}
+  if [ -n "$base" ] && [ "$base" != 0000000000000000000000000000000000000000 ] && git cat-file -e "$base^{commit}" 2>/dev/null; then
+    moved=$( { git diff "$base" HEAD -- 'devices/products/*/gaia.lock' Cargo.lock | grep -E '^[-+].*Prometheus-Dynamics/Lemnos' || true
+               git diff --name-only "$base" HEAD -- scripts/check-devices.sh scripts/check-devices-relock-test.sh; } | head -n 1)
+    if [ -z "$moved" ]; then
+      echo "    relock: not run (no Lemnos move since ${base:0:8})"
+      return 0
+    fi
+    echo "    relock: runs (since ${base:0:8}: ${moved:0:120})"
+    old=$(git show "$base:devices/components/lemnosd/component.toml" 2>/dev/null | sed -n 's/^ref = "\([0-9a-f]\{40\}\)".*/\1/p' | head -n 1)
+    [ "$old" != "$(sed -n 's/^ref = "\([0-9a-f]\{40\}\)".*/\1/p' devices/components/lemnosd/component.toml | head -n 1)" ] || old=""
+  else
+    echo "    relock: no base to diff against (GATE_BASE '${GATE_BASE:-}'), so it runs"
+  fi
+  step "relock (a --write-locks run moving Lemnos reports on the new rev)" scripts/check-devices-relock-test.sh ${old:+"$old"}
+}
+export -f relock_lane
+
 lane_cmd() {  # the body of a lane, by name
+  if [ -n "${GATE_LANE_HOMES:-}" ] && [ -d "$GATE_LANE_HOMES/$1" ]; then
+    export CARGO_HOME=$GATE_LANE_HOMES/$1
+  fi
   case $1 in
     devices) run_cached devices data devices_then_config_only ;;
+    relock) if [ -x scripts/check-devices-relock-test.sh ]; then relock_lane; fi ;;
     kernel) if [ -x scripts/check-kernel-fragments.sh ]; then run_cached kernel data step "kernel fragments (the check, then its self-test)" scripts/check-kernel-fragments.sh --self-test; fi ;;
     uboot) if [ -x scripts/check-uboot-fragments.sh ]; then run_cached uboot data step "u-boot fragments (the check, then its self-test)" scripts/check-uboot-fragments.sh --self-test; fi ;;
     clippy)
       # Cargo.lock is committed. --locked fails the gate when it is stale: run `cargo update -w` and commit it.
-      CARGO_TARGET_DIR=$(lane_target clippy) run_cached clippy code step clippy cargo clippy --locked --workspace --all-targets -- -D warnings ;;
+      CARGO_TARGET_DIR=$(lane_target clippy) run_cached clippy code clippy_lane ;;
     alone)
       # The two programs, built alone. A workspace build turns on every feature some member asks for, a test-only one
       # included (atlas-board-slots' bundle-source, which its own tests enable): alone, the programs get none of them,
@@ -362,7 +499,7 @@ lane_cmd() {  # the body of a lane, by name
       # cargo-nextest runs every test as its own process, all binaries at once; doctests run after it. Tests that share
       # something across processes take a lock for it (atlas-sim-node::ports reserves ports by file lock).
       if cargo nextest --version >/dev/null 2>&1; then
-        CARGO_TARGET_DIR=$(lane_target tests) run_cached tests code bash -c 'step tests cargo nextest run --locked --workspace --no-fail-fast && doctests'
+        CARGO_TARGET_DIR=$(lane_target tests) run_cached tests code bash -c '. scripts/gate-lib.sh && tests_by_program && doctests'
       else
         CARGO_TARGET_DIR=$(lane_target tests) run_cached tests code step tests cargo test --locked --workspace
       fi ;;
@@ -379,6 +516,7 @@ export -f lane_cmd
 
 have_crates() { compgen -G "crates/*/*/Cargo.toml" > /dev/null || compgen -G "apps/*/src-tauri/Cargo.toml" > /dev/null; }
 lane devices lane_cmd devices
+lane relock lane_cmd relock
 lane kernel lane_cmd kernel
 lane uboot lane_cmd uboot
 if have_crates; then

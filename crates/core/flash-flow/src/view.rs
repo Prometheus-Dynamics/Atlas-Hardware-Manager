@@ -45,6 +45,18 @@ pub enum WritePhase {
     Verifying,
 }
 
+impl WritePhase {
+    /// The phase in plain words, for the page and the CLI.
+    #[must_use]
+    pub const fn words(self) -> &'static str {
+        match self {
+            Self::Receiving => "sending the image to the board",
+            Self::Writing => "writing the image to the board's storage",
+            Self::Verifying => "reading the written bytes back on the board and checking them",
+        }
+    }
+}
+
 /// Where one step is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]

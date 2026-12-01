@@ -9,8 +9,8 @@
 //! - A **short** action is one call ([`BoardActions::run`]): started
 //!   and waited for inside a single call, **not detached**. The board cancels a run whose session
 //!   ends, so a direct run is never left on the board where nobody can follow it. A direct run
-//!   that does not finish within half the call wait (at most [`DIRECT_WAIT`]) is asked to stop
-//!   and reported as [`ActionError::NotFinished`]: a longer action is a job.
+//!   that does not finish within [`DIRECT_WAIT`] (lemnosd's bound on a call and a margin) is asked
+//!   to stop and reported as [`ActionError::NotFinished`]: a longer action is a job.
 //! - A **long** action is started **detached** ([`BoardActions::start`]), so the board keeps the
 //!   run if the session ends, and is followed in short polls ([`BoardActions::follow`]). A lost
 //!   session returns [`ActionError::Lost`] with the run's number; following that number again on
@@ -47,8 +47,11 @@ use crate::error::ActionError;
 
 /// How long one poll of a detached run waits for news before the session is looked at again.
 pub const POLL: Duration = Duration::from_millis(250);
-/// The longest a short action may take in one call. Half the call wait is used when that is less.
-pub const DIRECT_WAIT: Duration = Duration::from_secs(2);
+/// The longest a short action may take in one call: lemnosd's bound on the call and Atlas's margin
+/// ([`atlas_session::BRIDGE_RUN_WAIT`], 18 s), so a starved board's `TIMED_OUT` comes back in its own words
+/// and not as [`ActionError::NotFinished`]. Under a shorter call wait (a test's), the call wait less the
+/// margin, or half the call wait when that is more.
+pub const DIRECT_WAIT: Duration = atlas_session::BRIDGE_RUN_WAIT;
 /// The deadline a detached run is started with: Orion's longest by default
 /// (`orion_action_list::MAX_DETACHED_MS`, a node's `actions.max_detached_ms`). A node refuses a
 /// detached run with none (`NoDeadline`), so that a run its caller left still ends by itself.
@@ -679,10 +682,14 @@ impl BoardActions {
         })
     }
 
-    /// How long a direct call may wait for its run inside one call: half the call wait, and at
-    /// most [`DIRECT_WAIT`].
+    /// How long a direct call may wait for its run inside one call: the call wait less
+    /// [`atlas_session::ANSWER_MARGIN`] (half the call wait when that is more), and at most [`DIRECT_WAIT`].
     fn direct_wait(&self) -> Duration {
-        (self.handle.call_wait() / 2).min(DIRECT_WAIT)
+        let call_wait = self.handle.call_wait();
+        call_wait
+            .saturating_sub(atlas_session::ANSWER_MARGIN)
+            .max(call_wait / 2)
+            .min(DIRECT_WAIT)
     }
 
     /// One short call: the action is started and waited for inside the call, not detached.

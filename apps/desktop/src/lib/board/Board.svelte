@@ -8,7 +8,7 @@
   import Skel from "../ui/Skel.svelte";
   import { call } from "../api/client";
   import { app, breadcrumb, inventory, scan, topic } from "../stores/app.svelte";
-  import { clock, size } from "../ui/format";
+  import { clock, dayTime, size } from "../ui/format";
   import { kindOf, nameOf, reachedBy, stateOf } from "../devices/state";
   import type { BoardDevice, BoardReading, BoardView, Slot } from "./types";
 
@@ -172,7 +172,7 @@
     return install.detail;
   }
   function slotDetail(slot: Slot): string {
-    if (slot.trial && slot.running) return `Not confirmed. The board confirms it, or falls back to ${list?.default ? slotName(list.default) : "the default"}.`;
+    if (slot.trial && slot.running) return `Not confirmed. Falls back to ${list?.default ? slotName(list.default) : "the default"}.`;
     if (slot.trial) return "Trial boot asked for. The board restarts into it.";
     if (slot.failed) return `Did not boot (${slot.failures} ${slot.failures === 1 ? "failure" : "failures"}).`;
     if (slot.running && slot.default) return `Running now. ${size(slot.size)} · ${slot.signed}.`;
@@ -187,21 +187,24 @@
   const fallback = (slot: Slot) => slot.default && !slot.running && !slot.trial && Boolean(list?.trial_slot);
   const removable = (slot: Slot) => !slot.running && !slot.default && !slot.trial && !slot.pinned && (list?.slots.length ?? 0) > 1;
   const keeps = $derived([...new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, list?.keep ?? 3])].filter((n) => n > 0).sort((a, b) => a - b));
+  /** Last boots is the board's own boot history (Lemnos keeps the last 16), newest first. */
   type Boot = { time: string; slot: string; words: string };
-  const boots = $derived.by((): Boot[] => {
-    const out: Boot[] = [];
-    if (list?.trial) {
-      const t = list.trial;
-      if (t.last) out.push({ time: t.last_time, slot: slotName(t.slot), words: `trial: ${t.last}${t.reason ? ` (${t.reason})` : ""}` });
-      for (const attempt of [...t.attempts].reverse()) out.push({ time: attempt.time, slot: slotName(t.slot), words: `trial boot, attempt ${attempt.n}` });
-    }
-    if (list?.resolved) {
-      const r = list.resolved;
-      const how = r.outcome === "confirmed" ? "trial held, confirmed" : r.outcome === "fell-back" ? "trial did not hold, fell back" : r.outcome;
-      out.push({ time: r.time, slot: slotName(r.slot), words: `${how}${r.by ? ` by ${r.by === "auto" ? "the board" : r.by}` : ""}${r.reason ? `: ${r.reason}` : ""}` });
-    }
-    return out;
-  });
+  const OUTCOME: Record<string, string> = {
+    "on-trial": "trial started, waiting for confirm",
+    confirmed: "trial confirmed as default",
+    "fell-back": "trial not confirmed, rolled back",
+    unknown: "booted",
+  };
+  const bootsRead = $derived(board?.slots?.state === "ok" ? board.slots : undefined);
+  const boots = $derived(
+    [...(bootsRead?.boots ?? [])].reverse().map((entry): Boot => {
+      const ms = Date.parse(entry.utc);
+      const time = Number.isNaN(ms) || ms < 946_684_800_000 ? "clock not set" : dayTime(ms, app.now);
+      const asked = entry.requested.startsWith("by:") ? `, restart asked by ${entry.requested.slice(3)}` : "";
+      const reset = entry.reset && entry.reset !== "none" && entry.reset !== "-" ? ` (reset: ${entry.reset})` : "";
+      return { time, slot: slotName(entry.slot), words: `${OUTCOME[entry.outcome] ?? entry.outcome}${asked}${reset}` };
+    }),
+  );
 
   // ----- dock ------------------------------------------------------------------------------
   type Tab = "logs" | "hardware" | "files" | "term";
@@ -212,15 +215,95 @@
     ["files", "Files"],
     ["term", "Terminal"],
   ];
+  /** `+0:04:12`: hours, minutes and seconds since the board started. */
+  const sinceBoot = (ms: number) => {
+    const s = Math.floor(ms / 1000);
+    return `+${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+  };
   const logs = $derived(
     (board?.logs ?? []).map((line) => {
       const level = /^\s*(warn|warning)\b/i.test(line.text) ? "warn" : /^\s*(err|error|fail)/i.test(line.text) ? "err" : "info";
-      // The board stamps a line with its own clock; a board whose clock is not set counts from its start.
-      const time = line.time_ms > 946_684_800_000 ? clock(line.time_ms) : `+${Math.round(line.time_ms / 1000)} s`;
+      // A line has a wall time once the board's clock is set; until then it counts from the board's start,
+      // and the pane says so once above the lines (never a 1970 or 2000 date).
+      const time = line.wall_ms !== null ? clock(line.wall_ms) : sinceBoot(line.boot_ms);
       // A line that starts with its level has it in the level column, once.
       return { time, level, text: line.text.replace(/^\s*(info|warn|warning|err|error)\s*:\s*/i, "") };
     }),
   );
+  // ----- terminal -----------------------------------------------------------------------------
+  // A shell on the board, opened by a person and closed by one. Output is read on a timer while it is
+  // open, from the byte the page has; what the board refuses is said in its own words.
+  let tid = $state<number | null>(null);
+  let shownText = $state("");
+  let termEnded = $state<string | null>(null);
+  let termWords = $state("");
+  let typed = $state("");
+  let offset = 0;
+  /** Terminal escape sequences (colours, cursor moves) are not shown: the pane is plain text. */
+  const plain = (text: string) =>
+    text.replace(/\x1b\][^\x07]*\x07/g, "").replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/\r/g, "");
+  const words = (error: unknown) => (typeof error === "string" ? error : error instanceof Error ? error.message : String(error));
+
+  async function openTerminal() {
+    termWords = "";
+    termEnded = null;
+    shownText = "";
+    offset = 0;
+    try {
+      const reply = (await call("board.terminal.open", { id, cols: 100, rows: 24 })) as { tid: number };
+      tid = reply.tid;
+    } catch (error) {
+      termWords = words(error);
+    }
+  }
+
+  async function closeTerminal() {
+    if (tid !== null) void call("board.terminal.close", { tid }).catch(() => {});
+    tid = null;
+    termEnded = null;
+  }
+
+  function typeKey(event: KeyboardEvent) {
+    if (tid === null) return;
+    if (event.key === "Enter") {
+      const text = typed;
+      typed = "";
+      void call("board.terminal.send", { tid, text: text + "\n" }).catch((error) => (termEnded = words(error)));
+    } else if (event.ctrlKey && event.key.toLowerCase() === "c") {
+      void call("board.terminal.send", { tid, text: "\u0003" }).catch(() => {});
+    }
+  }
+
+  // While a terminal is open, its output is read every 150 ms until the shell ends. Leaving the tab or
+  // the page closes it (the cleanup), so no shell outlives the view a person is looking at.
+  $effect(() => {
+    const open = tid;
+    if (open === null) return;
+    let stopped = false;
+    const pull = async () => {
+      if (stopped) return;
+      try {
+        const reply = (await call("board.terminal.read", { tid: open, from: offset })) as { data: string; next: number; ended: string | null };
+        offset = reply.next;
+        if (reply.data) shownText = (shownText + plain(reply.data)).slice(-20000);
+        if (reply.ended) {
+          termEnded = reply.ended;
+          stopped = true;
+        }
+      } catch (error) {
+        termEnded = words(error);
+        stopped = true;
+      }
+    };
+    void pull();
+    const timer = setInterval(pull, 150);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+      void call("board.terminal.close", { tid: open }).catch(() => {});
+    };
+  });
+
   const hardware = $derived(board?.hardware ?? []);
   const HW = "grid-template-columns:minmax(0,1.2fr) 56px 96px minmax(0,1.6fr)";
   const BOOTS = "grid-template-columns:96px 52px minmax(0,1fr);min-height:22px;font-size:11px";
@@ -288,7 +371,7 @@
     {/snippet}
     {#snippet actions()}
       {#if board?.busy}
-        <span class="chip warn" data-board-busy><span class="dot warn"></span>The board is busy · trying again · {board.busy.for_s} s of {board.busy.bound_s} s</span>
+        <span class="chip warn" data-board-busy><span class="dot warn"></span>The board is busy · trying again · {board.busy.for_s} s so far</span>
         <button class="btn" data-busy-stop onclick={() => call("board.busy.stop", { id }).catch(() => {})}>Stop</button>
       {/if}
       {#if missing}<span class="faint" data-not-offered>{missing}</span>{/if}
@@ -424,6 +507,11 @@
                     {/if}
                   </div>
                   <div class="acts">
+                    {#if slot.trial && slot.running}
+                      <!-- The person decides: keep this trial as the default, or restart into the fallback. -->
+                      <button disabled={!!busy} class="btn sm pri" onclick={() => run("confirm", "board.slots.confirm", { slot: slot.id })}>Confirm</button>
+                      <button disabled={!!busy} class="btn sm" onclick={() => run("rollback", "board.slots.rollback", { slot: slot.id })}>Roll back</button>
+                    {/if}
                     {#if slot.pinned}
                       <button disabled={!!busy} class="btn sm" onclick={() => run("unpin", "board.slots.unpin", { slot: slot.id })}>Unpin</button>
                     {:else}
@@ -460,7 +548,7 @@
               </div>
             {:else}
               <div class="tr dim" style="grid-template-columns:minmax(0,1fr);min-height:22px;font-size:11px">
-                <div class="faint">The board reports no trial boot yet.</div>
+                <div class="faint">{bootsRead?.boots_error ? `The boot history could not be read: ${bootsRead.boots_error}` : "The board reports no boots yet."}</div>
               </div>
             {/each}
           </div>
@@ -519,6 +607,9 @@
                   <!-- Lines the board logged that never reached Atlas are said, not silently skipped. -->
                   <div class="ln" style="white-space:normal" data-logs-missed><span class="t">·</span><span class="lv-warn">warn</span><span>{board?.logs_missed} {board?.logs_missed === 1 ? "line was" : "lines were"} lost before Atlas read them.</span></div>
                 {/if}
+                {#if online && (board?.logs ?? []).some((line) => line.wall_ms === null)}
+                  <div class="faint" style="padding:2px 0 3px;font-size:11px" data-clock-unset>Board clock not set: times count from the board's start.</div>
+                {/if}
                 {#each online ? logs : [] as line, i (i)}
                   <div class="ln {i >= 10 ? 'more-s' : ''}"><span class="t">{line.time}</span><span class="lv-{line.level}">{line.level}</span><span>{line.text}</span></div>
                 {/each}
@@ -565,11 +656,21 @@
             </div>
           </div>
         {:else}
-          <div class="pane pane-term" style="display:flex">
-            <div class="empty-box" data-not-built="terminal">
-              <div>The terminal is not in this build.</div>
-              <div class="faint" style="max-width:420px;font-size:11px">A terminal is served by Orion on the board. Atlas has no way to carry one to this window yet.</div>
-            </div>
+          <div class="pane pane-term" style="display:flex;flex-direction:column" data-panel-term>
+            {#if tid === null}
+              <div class="empty-box" data-term="closed">
+                <div>{termWords || (online ? "No terminal is open." : "The board is not reached through Orion now.")}</div>
+                <button class="btn" data-term-open disabled={!online} onclick={openTerminal}>{termEnded ? "Open again" : "Open terminal"}</button>
+              </div>
+            {:else}
+              <div class="pb" style="display:flex;align-items:center;gap:8px;padding:6px 10px;font-size:11px" data-term="open"><span class="faint">root shell on {nameOf(device)} · {termEnded ? "ended" : "open"}</span><span class="grow" style="flex:1"></span><button class="btn" data-term-close onclick={closeTerminal}>Close</button></div>
+              <div class="term" style="flex:1;min-height:0;display:flex;flex-direction:column;justify-content:flex-end;white-space:pre-wrap;word-break:break-all;margin:0" data-term-out><span>{shownText}</span></div>
+              {#if termEnded}
+                <div class="pb" style="font-size:11px;padding:6px 10px;color:var(--warn-fg,inherit)" data-term-ended>{termEnded}</div>
+              {:else}
+                <input style="font-family:var(--font-code);font-size:11px;background:var(--glass-strong);color:inherit;border:0;border-top:1px solid var(--glass-border-strong);padding:6px 10px;width:100%" data-term-in aria-label="Type into the terminal" bind:value={typed} onkeydown={typeKey} placeholder="type a command, then Enter" />
+              {/if}
+            {/if}
           </div>
         {/if}
       </div>

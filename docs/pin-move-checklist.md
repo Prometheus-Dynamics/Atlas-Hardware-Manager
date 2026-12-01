@@ -34,6 +34,10 @@ The move's PR names each step's result.
 ## Checks
 
 9. `scripts/check-devices.sh --self-test` and `scripts/check-devices.sh`.
+   A move of Lemnos also runs the gate's `relock` lane (`scripts/check-devices-relock-test.sh`): a `--write-locks` run
+   that moves the products' Lemnos rev must report on the new rev (it once failed a lemnos-ctl self-check falsely,
+   reading the old rev). The gate selects it when the change moves Lemnos and records "not run (no Lemnos move)"
+   otherwise.
 10. The scoped check (`scripts/check-scoped.sh`), then the full gate (`scripts/gate.sh`) with the UI gate.
     - The gate runs in a target directory of its own (`CARGO_TARGET_DIR`): `gate.sh` refuses one another worktree built
       in, because cargo would take that worktree's newer artefacts as fresh for this tree's sources.
@@ -41,12 +45,36 @@ The move's PR names each step's result.
       2026-11-23 a gate failed on two UI tests that timed out while `check-devices.sh` ran beside it, and passed
       alone. A red gate is explained by its cause before it is run again; the host's load average at its start and
       end goes in the report.
-11. **Images.** Build each product the move touches with the pinned Gaia, signed. Record the version, slot name
+11. **Images.** Build each product the move touches with the pinned Gaia, signed. The bench board runs
+    `raze-bench` (raze-base plus the two bench components, by Gaia's `extends`; slot `raze-bench-<version>`), so a
+    move that touches raze-base builds raze-bench for the board and raze-base to show the clean base still builds. Record the version, slot name
     and the sizes of the image (`.flash`) and of the slot inside it (`.slot`), before and after. The sizes of every
     output are in the build's printed listing and in `<out>/<product>.outputs.txt`; `--out` copies the one OS image only.
 12. **Board profile.** Run the move's bar in Gaia's board profile (`scripts/qemu-rpi-slots.sh --profile board`)
     at the pinned Gaia. Reach Orion the way the board is reached (the USB gadget through `--usb-host` and
     `--usb-host-forward`). Report each line of the bar with the log lines that show it.
+    The recipe below is from pin move 18 (2026-11-29). `G` is the pinned Gaia's checkout, `~/.cache/atlas/gaia/<commit>/src`.
+    Run each step through `scripts/area.sh run`.
+    - **Virt kernel.** It needs the image's version and slot as `--setting`s. Without them Gaia refuses the build with
+      "an argument names @slot@, and the image raze-base sets no `slot` in its settings". Take both values from
+      `scripts/build-product.sh raze-bench --plan`:
+
+          $G/scripts/qemu-virt-kernel.sh devices products/raze-bench/product.toml boards/raze/board.toml <vk> \
+            --recipes $G/recipes --tool python=/usr/bin/python3 \
+            --setting raze-base.version=<version> --setting raze-base.slot=<raze-bench slot>
+
+    - **Stock host.** Build it with `$G/scripts/qemu-stock-host.sh <dir>`, with no `--busybox`: Gaia's pinned busybox
+      (1.35.0 x86_64-linux-musl, checked by SHA-256) is fetched once and used. A busybox without an applet the init
+      runs (`ash` among them) is refused by name before anything is built. The init panic of pin move 18 ("Attempted
+      to kill init", from our own busybox without `ash`) is fixed in Gaia efaf0f88.
+    - **Run.** Boot the built disk (`raze-base.disk` from the raze-bench build's outputs, not `.flash`):
+
+          $G/scripts/qemu-rpi-slots.sh --profile board --kernel <vk>/Image --state <state> --watchdog-scale 459 \
+            --usb-host <stock host> --usb-host-forward 19200:9200 --net netns --fresh <raze-base.disk>
+
+    - **Watchdog timing.** The serial log does not timestamp systemd's lines. Read lemnosd's start and first feed from
+      the run's own journal instead: `debugfs -c -R "rdump /journal <dir>"` on the copied data partition, then
+      `journalctl --file <system.journal> -o short-monotonic`.
 13. **Board.** Send the run sheet to the coordinator and wait for its approval before any board contact. Flash
     through atlas-stage and the RAM bed. Hold the board lock (`flock -w /run/lock/raze-gpu.lock`).
 
@@ -61,8 +89,8 @@ The move's PR names each step's result.
     - Every board-facing string constant either imports the board's exported item, or carries a citation on one of the
       3 lines above it. The citation form is a comment that names the repo, the pinned rev, and the board's file:line:
 
-          // board: Lemnos 214c0ca7 service/orion/src/files.rs:38 (DESTINATION_PREFIX)
-          // board: Orion ae6eb669 crates/client/files/src/push.rs:411
+          // board: Lemnos f84a02fc service/orion/src/files.rs:38 (DESTINATION_PREFIX)
+          // board: Orion 68964ada crates/client/files/src/push.rs:411
 
       The rev is a prefix of the pinned rev (at least seven hex digits). A citation may not name a rev the pin does not
       carry, and neither may a `LOCK` block.

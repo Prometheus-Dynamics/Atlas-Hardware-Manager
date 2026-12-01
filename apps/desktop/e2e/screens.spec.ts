@@ -31,6 +31,7 @@ async function boardRead(page: Page) {
 }
 
 const FLASH = `#/flash/${encodeURIComponent(DEMO.bootRom.id)}`;
+const FLASH_GADGET = `#/flash/${encodeURIComponent("rpi:SIMRPI2712A1")}`;
 const DISK = `#/disk/${encodeURIComponent(DEMO.disk.id)}`;
 
 async function flashReady(page: Page, bridge: Bridge) {
@@ -309,16 +310,17 @@ export const SCREENS: Screen[] = [
       await expect(page.locator('[data-slots-state="none"]')).toBeVisible();
     },
   },
-  // The flash flow. This build stops after the loader, so `flash` is drawn at that point; the
-  // mockup shows a write in progress, which no library does yet.
+  // The flash flow, on the simulated gadget board: drawn once its first boot runs the slot. The
+  // mockup shows a write in progress.
   {
     name: "flash",
-    hash: FLASH,
+    hash: FLASH_GADGET,
     mockup: "flash.html",
     ready: async (page, bridge) => {
+      await bridge.call("sim.gadget", { plug: true });
       await flashReady(page, bridge);
-      await page.getByRole("button", { name: "Send loader" }).click();
-      await expect(page.locator('[data-flash-chip="loaded"]')).toBeVisible();
+      await page.getByRole("button", { name: "Flash", exact: true }).click();
+      await expect(page.locator('[data-flash-chip="booted"]')).toBeVisible({ timeout: 20_000 });
     },
   },
   {
@@ -328,7 +330,7 @@ export const SCREENS: Screen[] = [
     ready: async (page, bridge) => {
       await flashReady(page, bridge);
       await bridge.call("sim.rom", { silent: 400 });
-      await page.getByRole("button", { name: "Send loader" }).click();
+      await page.getByRole("button", { name: "Flash", exact: true }).click();
       await expect(page.locator('[data-panel="failure"] dl')).toContainText(/[6-9] so far/, { timeout: 25_000 });
       await page.waitForTimeout(1500); // part of the way through the wait, so the bar shows it
     },
@@ -339,7 +341,7 @@ export const SCREENS: Screen[] = [
     ready: async (page, bridge) => {
       await flashReady(page, bridge);
       await bridge.call("sim.rom", { silent: 400 });
-      await page.getByRole("button", { name: "Send loader" }).click();
+      await page.getByRole("button", { name: "Flash", exact: true }).click();
       await page.locator('[data-panel="failure"]').getByRole("button", { name: "Stop retrying" }).click();
       await expect(page.locator('[data-panel="failure"]')).toHaveAttribute("data-status", "stopped");
     },

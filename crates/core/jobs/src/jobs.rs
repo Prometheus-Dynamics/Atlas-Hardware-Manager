@@ -70,6 +70,14 @@ pub trait JobKind: Send + Sync {
         false
     }
 
+    /// Whether a step is held to the jobs' step limit ([`JobTiming::step_timeout`]). Default `true`. A kind
+    /// answers `false` only for a step that bounds each of its own tries and waits for the person in between
+    /// (a flash flow that never gives up on its own): the limit would end it while it waits for a press, or
+    /// start it again from the top. Such a step still ends when the job is cancelled.
+    fn limited(&self, _step: &str) -> bool {
+        true
+    }
+
     /// Runs one step against the devices the job claimed. It is dropped at any
     /// await point when the job is cancelled, so it must be cancel-safe.
     async fn run_step(&self, claim: &DeviceClaim, step: &str) -> Result<(), DriverError>;
@@ -237,6 +245,11 @@ impl Inner {
 
     async fn save(&self) {
         let _turn = self.save_turn.lock().await;
+        self.save_in_turn().await;
+    }
+
+    /// Saves; the caller holds the save turn.
+    async fn save_in_turn(&self) {
         let bytes = {
             let state = self.state();
             serde_json::to_vec_pretty(&Saved {
@@ -426,6 +439,11 @@ impl Jobs {
                 }
             }
         }
+        // The job is announced queued before anything it does: its runner starts at once and
+        // announces each change after a save, so the turn is taken before it starts and kept until
+        // the queued record is out (2026-11-30: a runner's "running" overtook it, and a follower
+        // that took the events in order was left at "queued").
+        let turn = self.inner.save_turn.lock().await;
         let record = {
             let mut state = self.inner.state();
             let id = JobId(state.last_id + 1);
@@ -447,8 +465,16 @@ impl Jobs {
             record
         };
         let id = record.id;
-        self.inner.announce(record).await;
+        self.inner.save_in_turn().await;
+        self.inner.events.emit(Event::Job { job: record });
+        drop(turn);
         Ok(id)
+    }
+
+    /// The timing this list runs its jobs with.
+    #[must_use]
+    pub fn timing(&self) -> JobTiming {
+        self.inner.timing
     }
 
     pub fn list(&self) -> Vec<JobRecord> {
@@ -621,12 +647,17 @@ async fn run_job(inner: Arc<Inner>, id: JobId, mut command: watch::Receiver<Comm
         let step = job.steps[job.completed].clone();
         let claim = job.claim.clone();
         let writes = kind.writes(&step);
+        let limit = if kind.limited(&step) {
+            inner.timing.step_timeout
+        } else {
+            Duration::MAX
+        };
         inner.status(id, JobStatus::Running).await;
 
         let outcome = tokio::select! {
             biased;
             () = cancelled(&mut command) => None,
-            result = guarded(inner.timing.step_timeout, async move {
+            result = guarded(limit, async move {
                 kind.run_step(&claim, &step).await
             }) => Some(result),
         };

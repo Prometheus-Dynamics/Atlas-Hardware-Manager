@@ -36,6 +36,18 @@ import re
 import sys
 import tomllib
 
+# A product that extends another (Gaia's `extends`) is read whole, and its lists and OS files are its own or its base's.
+_PV = None
+
+
+def pv():
+    global _PV
+    if _PV is None:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("product_view", os.path.join(os.path.dirname(os.path.abspath(__file__)), "product-view.py"))
+        _PV = importlib.util.module_from_spec(spec); spec.loader.exec_module(_PV)
+    return _PV
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PRODUCTS = os.path.join(REPO, "devices", "products")
 SHELLS = ("/bin/sh", "/bin/ash")
@@ -246,7 +258,7 @@ def is_script(data, to):
 
 def shipped(product_dir):
     """[(source path, path in the image, interpreter)] of the product's shell scripts."""
-    with open(os.path.join(product_dir, "product.toml"), "rb") as f: product = tomllib.load(f)
+    product = pv().load(os.path.join(product_dir, "product.toml"))
     out = []
     for name, rel in sorted(product.get("components", {}).items()):
         cpath = os.path.normpath(os.path.join(product_dir, rel))
@@ -259,7 +271,7 @@ def shipped(product_dir):
             if not os.path.isfile(path): continue
             with open(path, "rb") as f: interp = is_script(f.read(512), inst.get("to", ""))
             if interp is not None: out.append((path, inst.get("to", ""), interp))
-    overlay = os.path.join(product_dir, "os", "overlay")
+    overlay = pv().entry(product_dir, "os/overlay") or os.path.join(product_dir, "os", "overlay")
     for d, _, files in os.walk(overlay):
         for n in sorted(files):
             path = os.path.join(d, n)
@@ -270,8 +282,8 @@ def shipped(product_dir):
 
 
 def read_list(product_dir):
-    path = os.path.join(product_dir, "script-commands")
-    if not os.path.isfile(path): return None
+    path = pv().entry(product_dir, "script-commands")
+    if path is None or not os.path.isfile(path): return None
     listed = {}
     for no, raw in enumerate(open(path), 1):
         parts = raw.split("#", 1)[0].split()
@@ -284,8 +296,8 @@ def read_list(product_dir):
 
 def busybox_options(product_dir):
     """The options a whole BusyBox config turns on, or None when the product has no whole config in this tree."""
-    path = os.path.join(product_dir, "os", "busybox.config")
-    if not os.path.isfile(path): return None
+    path = pv().entry(product_dir, "os/busybox.config")
+    if path is None or not os.path.isfile(path): return None
     return {m.group(1) for m in re.finditer(r"^(CONFIG_[A-Z0-9_]+)=y$", open(path).read(), re.M)}
 
 

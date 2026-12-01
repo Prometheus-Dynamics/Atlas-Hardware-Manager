@@ -8,7 +8,7 @@
 //!
 //! A [`Hold`] says "this session holds something on its board". Holding it means a hold exists;
 //! dropping it ends the hold. While at least one hold exists, the session keeps the lease alive: it
-//! makes sure some request reached the board's bridge at least every [`Lease::renew`]. A request
+//! makes sure some request reached the board's bridge at least every [`Lease::renew_after`]. A request
 //! of the holder's own already does that (see [`crate::Handle::with_bridge`]), so the session then
 //! sends nothing. With no hold, the session sends nothing for the lease at all. A node without
 //! Lemnos has no bridge and no lease, so nothing is sent to it either.
@@ -34,30 +34,74 @@ use orion::{ClientError, Error as OrionError, Orion};
 use tokio::sync::watch;
 
 /// The lease period the bridge keeps per caller identity, until a describe reply gives its own.
-// board: Lemnos 214c0ca7 service/orion/src/config.rs:224 (LEASE, the default when LEMNOS_ORION_LEASE is unset).
+// board: Lemnos 87e4f04b service/orion/src/config.rs:224 (LEASE, the default when LEMNOS_ORION_LEASE is unset).
 // The board's own period is read from the device record's `lease_seconds` (see `lease_seconds_of`).
 pub const LEASE: Duration = Duration::from_secs(60);
 
 /// Whether the board's bridge keeps a lease for each caller. At the pin it does: the bridge drops a
 /// silent caller's holds after the lease period, and says so in its next reply (`LEASE_ENDED_NOTE`).
 /// A session with holds renews the lease, and records a lapse when it was silent past the period.
-// board: Lemnos 214c0ca7 service/orion/src/config.rs:84 (LEMNOS_ORION_LEASE, unset is the lease) and
+// board: Lemnos 87e4f04b service/orion/src/config.rs:84 (LEMNOS_ORION_LEASE, unset is the lease) and
 // service/orion/src/calls.rs:440-463 (expire: a caller silent for the lease is released).
 pub const LEASE_IN_FORCE: bool = true;
 
-/// How often a held lease is renewed when nothing else renewed it: a third of [`LEASE`]. Two
-/// renewals may fail (a refused or slow one) before the lease runs out. The session checks every
-/// 100 ms, so a renewal is never more than that late.
-pub const LEASE_RENEW: Duration = Duration::from_secs(20);
-
 /// How long a renewal waits for the bridge's answer. A refusal answers at once, which is the
-/// normal case. A bridge that stays silent is cut here, so one renewal never holds the session.
-pub const RENEW_WAIT: Duration = Duration::from_secs(2);
+/// normal case. The renewal is the bridge's `describe`, one lemnosd call under its call deadline, so
+/// it waits lemnosd's bound on a call and Atlas's margin ([`crate::BRIDGE_RUN_WAIT`], 18 s): a starved
+/// board's `TIMED_OUT` comes back as the board said it. A bridge that stays silent past it is cut here.
+pub const RENEW_WAIT: Duration = crate::monitor::BRIDGE_RUN_WAIT;
+
+/// How many full renewal waits must fit between a renewal falling due and the lease running out: the
+/// first, which may miss, and two more after it. A renewal that ran out of time is sent again at once.
+pub const RENEWALS_BEFORE_LAPSE: u32 = 3;
+
+/// The shortest time between renewals, for a board whose lease is shorter than the waits that should
+/// fit in it: the session then renews as often as it may, and says nothing more is possible.
+pub const RENEW_FLOOR: Duration = Duration::from_secs(1);
+
+/// When a held lease is renewed, after the last request that reached the board's bridge, for a lease
+/// of `period` and renewals that each wait `wait`: early enough that [`RENEWALS_BEFORE_LAPSE`] full
+/// waits and Atlas's margin fit before the period ends (`period - 3 * wait - ANSWER_MARGIN`), and never
+/// sooner than [`RENEW_FLOOR`]. The period is the board's (LEASE, Lemnos f84a02fc
+/// service/orion/src/config.rs:224, or the one its describe gives); the wait is lemnosd's bound on a call
+/// and the margin ([`RENEW_WAIT`], from Lemnos f84a02fc docs/daemon.md:768).
+///
+/// For the board's 60 s lease and the 18 s wait this is 60 - 54 - 2 = 4 s: a renewal every 4 s of
+/// silence. That is the derived consequence, accepted as such (coordinator, 2026-11-29), not a slip
+/// from the 20 s it once was. With 20 s back, a renewal due at 20 s that ran out of time twice
+/// (20 + 18 + 18 = 56 s) would leave the third 4 s of an 18 s wait before the lease lapsed, which is
+/// what `two_slow_renewals_in_a_row_keep_the_lease` refuses. To renew less often, shorten the wait or
+/// lengthen the lease; never set the cadence by hand.
+#[must_use]
+pub const fn renew_cadence(period: Duration, wait: Duration) -> Duration {
+    let cadence = period
+        .saturating_sub(wait.saturating_mul(RENEWALS_BEFORE_LAPSE))
+        .saturating_sub(crate::monitor::ANSWER_MARGIN);
+    if cadence.as_nanos() < RENEW_FLOOR.as_nanos() {
+        RENEW_FLOOR
+    } else {
+        cadence
+    }
+}
+
+/// The default lease's renewal cadence: [`renew_cadence`] of [`LEASE`] and [`RENEW_WAIT`], 4 s
+/// (60 - 3 x 18 - 2). The session checks every 100 ms, so a renewal is never more than that late.
+pub const LEASE_RENEW: Duration = renew_cadence(LEASE, RENEW_WAIT);
+
+/// How often the session renews a held lease.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Renew {
+    /// From the lease period the session knows (the board's once a describe gave it) and
+    /// [`Lease::renew_wait`], by [`renew_cadence`]. The product's.
+    Derived,
+    /// Every this long, whatever the period: a test's or a tool's fixed cadence.
+    Every(Duration),
+}
 
 /// The prefix of the resources a node's bridge lists its devices under.
-// board: Lemnos 214c0ca7 service/orion/src/lib.rs:52 (RESOURCE_PREFIX)
+// board: Lemnos 87e4f04b service/orion/src/lib.rs:52 (RESOURCE_PREFIX)
 const DEVICE_PREFIX: &str = "lemnos.";
-// board: Lemnos 214c0ca7 service/orion/src/lib.rs:54 (RESOURCE_KIND)
+// board: Lemnos 87e4f04b service/orion/src/lib.rs:54 (RESOURCE_KIND)
 const DEVICE_KIND: &str = "lemnos.device";
 
 /// The clock the lease is measured on. A session reads it for every silence, renewal and lapse. The
@@ -114,9 +158,10 @@ impl Clock {
 pub struct Lease {
     /// How long a caller may stay silent before the board drops its holds ([`LEASE`]).
     pub period: Duration,
-    /// How long the session waits between renewals while holds exist ([`LEASE_RENEW`]). Must be
-    /// shorter than `period`.
-    pub renew: Duration,
+    /// How often the session renews while holds exist ([`Renew::Derived`] for a product).
+    pub renew: Renew,
+    /// How long one renewal waits for the bridge's answer ([`RENEW_WAIT`]).
+    pub renew_wait: Duration,
     /// Whether the board keeps a lease for this session. `false` sends nothing, lists nothing and
     /// records no lapse. The locked board is [`LEASE_IN_FORCE`]; a test turns it on.
     pub in_force: bool,
@@ -130,10 +175,21 @@ impl Lease {
     /// The lease as the board keeps it at the locked revision ([`LEASE_IN_FORCE`]).
     pub const DEFAULT: Self = Self {
         period: LEASE,
-        renew: LEASE_RENEW,
+        renew: Renew::Derived,
+        renew_wait: RENEW_WAIT,
         in_force: LEASE_IN_FORCE,
         keep_renewing: true,
     };
+
+    /// How long after the last request to the bridge a renewal is due, for a lease of `period` (the
+    /// board's once its describe gave it, else [`Lease::period`]).
+    #[must_use]
+    pub const fn renew_after(&self, period: Duration) -> Duration {
+        match self.renew {
+            Renew::Derived => renew_cadence(period, self.renew_wait),
+            Renew::Every(every) => every,
+        }
+    }
 }
 
 /// What the session's renewals came to: how many the bridge renewed, how many failed (a refusal, or
@@ -313,7 +369,7 @@ pub fn lapse_words(period: Duration, what: &str) -> String {
 
 /// The `lease_seconds` a describe reply carries on its device record (`device generation=... lease_seconds=60`),
 /// when the board gives one. The record is the reply's `device` line, after its `describe 1` version line.
-// board: Lemnos 214c0ca7 service/orion/src/description.rs:246 (`number(&mut out, "lease_seconds", ...)`, written only when the lease is on).
+// board: Lemnos 87e4f04b service/orion/src/description.rs:246 (`number(&mut out, "lease_seconds", ...)`, written only when the lease is on).
 #[must_use]
 pub fn lease_seconds_of(description: &str) -> Option<Duration> {
     // The reply's first line is its version (`describe 1`); the device record follows it.
@@ -344,6 +400,8 @@ pub(crate) fn device_for_renewal(orion: &Orion) -> Result<Option<String>, OrionE
 pub(crate) struct Renewal {
     pub renewed: bool,
     pub period: Option<Duration>,
+    /// The renewal ran out of its wait (the board did not answer in time): it is sent again at once.
+    pub timed_out: bool,
 }
 
 /// Renews the lease through the bridge of `device` (a resource name from [`device_for_renewal`]).
@@ -353,19 +411,26 @@ pub(crate) struct Renewal {
 /// lease period (see [`lease_seconds_of`]).
 ///
 /// `renewed` only when the bridge answered the renewal successfully. A refusal, a run that did not
-/// succeed, or one that did not finish in [`RENEW_WAIT`] (the run is then cancelled, and the cancel is a
-/// request too) is not renewed: the session tries again on a backoff.
+/// succeed, or one that did not finish in `wait` (the run is then cancelled, and the cancel is a
+/// request too) is not renewed. A refusal is tried again on a backoff; a renewal that ran out of time
+/// is `timed_out`, and the session sends it again at once (see [`renew_cadence`]).
 ///
 /// # Errors
 ///
 /// [`OrionError`] when the session is gone or the run could not be sent. The caller checks
 /// [`OrionError::is_lost`].
-pub(crate) fn renew(orion: &Orion, _node: &NodeName, device: &str) -> Result<Renewal, OrionError> {
+pub(crate) fn renew(
+    orion: &Orion,
+    _node: &NodeName,
+    device: &str,
+    wait: Duration,
+) -> Result<Renewal, OrionError> {
     // The renewal is the bridge's `describe` with no other argument: the device's description as
     // text, a read. The call is built in one place (`crate::lemnos`): the device's resource, the bridge's `describe`.
     let refused = Renewal {
         renewed: false,
         period: None,
+        timed_out: false,
     };
     let Ok(call) = crate::lemnos::describe_call(device) else {
         return Ok(refused);
@@ -377,19 +442,23 @@ pub(crate) fn renew(orion: &Orion, _node: &NodeName, device: &str) -> Result<Ren
         deadline_ms: 0,
         detached: false,
     })?;
-    match run.finish(RENEW_WAIT) {
+    match run.finish(wait) {
         Ok(finished) if matches!(finished.outcome, Outcome::Succeeded) => {
             let text = String::from_utf8_lossy(&finished.output);
             Ok(Renewal {
                 renewed: true,
                 period: lease_seconds_of(&text),
+                timed_out: false,
             })
         }
         Ok(_) => Ok(refused),
         Err(ClientError::Refused { .. }) => Ok(refused),
         Err(ClientError::Io(error)) if error.kind() == std::io::ErrorKind::TimedOut => {
             let _ = run.cancel();
-            Ok(refused)
+            Ok(Renewal {
+                timed_out: true,
+                ..refused
+            })
         }
         Err(error) => Err(OrionError::Client(error)),
     }
@@ -398,6 +467,30 @@ pub(crate) fn renew(orion: &Orion, _node: &NodeName, device: &str) -> Result<Ren
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cadence_leaves_room_for_three_full_renewal_waits_before_the_lease_ends() {
+        // The default: 60 s lease, 18 s renewal waits, 2 s margin.
+        assert_eq!(LEASE_RENEW, Duration::from_secs(4));
+        assert_eq!(Lease::DEFAULT.renew_after(LEASE), LEASE_RENEW);
+        assert!(LEASE_RENEW + RENEW_WAIT * RENEWALS_BEFORE_LAPSE <= LEASE);
+        // A board's own period is used once known.
+        assert_eq!(
+            Lease::DEFAULT.renew_after(Duration::from_secs(120)),
+            Duration::from_secs(64)
+        );
+        // A lease shorter than the waits: as often as allowed.
+        assert_eq!(
+            renew_cadence(Duration::from_secs(10), RENEW_WAIT),
+            RENEW_FLOOR
+        );
+        // A fixed cadence is kept as given.
+        let fixed = Lease {
+            renew: Renew::Every(Duration::from_secs(3600)),
+            ..Lease::DEFAULT
+        };
+        assert_eq!(fixed.renew_after(LEASE), Duration::from_secs(3600));
+    }
 
     #[test]
     fn the_period_is_the_device_records_lease_seconds() {

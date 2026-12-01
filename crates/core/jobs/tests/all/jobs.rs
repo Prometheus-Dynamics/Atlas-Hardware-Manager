@@ -921,3 +921,125 @@ async fn a_read_only_step_dropped_by_the_step_limit_is_still_retried() {
     assert!(matches!(job.status, JobStatus::Retrying { .. }));
     jobs.shutdown();
 }
+
+/// A step that takes longer than the step limit and then succeeds. Whether the limit holds it is the kind's
+/// answer, as a flash flow's kind would give.
+struct SlowKind {
+    limited: bool,
+    calls: Arc<Mutex<Vec<String>>>,
+}
+
+#[async_trait]
+impl JobKind for SlowKind {
+    fn name(&self) -> &str {
+        "slow-kind"
+    }
+
+    fn resumable(&self) -> bool {
+        false
+    }
+
+    fn writes(&self, _step: &str) -> bool {
+        true
+    }
+
+    fn limited(&self, _step: &str) -> bool {
+        self.limited
+    }
+
+    async fn run_step(&self, _claim: &DeviceClaim, step: &str) -> Result<(), DriverError> {
+        self.calls.lock().unwrap().push(step.to_owned());
+        time::sleep(Duration::from_millis(100)).await;
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_step_its_kind_does_not_limit_outlives_the_step_limit_and_runs_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let events = Events::new(256);
+    let mut rx = events.subscribe();
+    let calls = log();
+    let jobs = Jobs::open(
+        dir.path().join("jobs.json"),
+        vec![Arc::new(SlowKind {
+            limited: false,
+            calls: Arc::clone(&calls),
+        })],
+        events.clone(),
+        short_limit(),
+        DeviceHolds::new(),
+    )
+    .await
+    .unwrap();
+    let id = jobs
+        .submit("slow-kind", DeviceClaim::none(), steps(&["flash-flow"]))
+        .await
+        .unwrap();
+    let job = wait_for_job(&mut rx, id, |job| {
+        matches!(
+            job.status,
+            JobStatus::Done | JobStatus::Unknown { .. } | JobStatus::Failed { .. }
+        )
+    })
+    .await;
+    assert_eq!(job.status, JobStatus::Done, "{:?}", job.status);
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    jobs.shutdown();
+}
+
+/// A job is announced queued before anything it does: a follower that takes the events in order
+/// never sees "queued" after "running" (2026-11-30: the runner's first change could be sent before
+/// the queued one, and the app's flash page was left at "queued").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_jobs_queued_record_is_sent_before_any_change_it_makes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("jobs.json");
+    let events = Events::new(4096);
+    let mut rx = events.subscribe();
+    let ran = log();
+    let jobs = open(
+        &path,
+        vec![Kind::arc("quick", false, None, 0, &ran)],
+        &events,
+    )
+    .await;
+    const JOBS: usize = 60;
+    let mut ids = Vec::new();
+    for n in 0..JOBS {
+        let device = DeviceKey::parse(&format!("sample-soc:{n:08x}")).unwrap();
+        ids.push(
+            jobs.submit("quick", DeviceClaim::writes([device]), steps(&["a"]))
+                .await
+                .unwrap(),
+        );
+    }
+    let mut seen: std::collections::BTreeMap<JobId, Vec<JobStatus>> = Default::default();
+    time::timeout(Duration::from_secs(30), async {
+        while ids.iter().any(|id| {
+            !seen
+                .get(id)
+                .is_some_and(|statuses| statuses.contains(&JobStatus::Done))
+        }) {
+            match rx.recv().await {
+                Ok(Event::Job { job }) => seen.entry(job.id).or_default().push(job.status),
+                Ok(_) => {}
+                Err(error) => panic!("the events were not all read: {error}"),
+            }
+        }
+    })
+    .await
+    .expect("every job ends");
+    for (id, statuses) in &seen {
+        assert_eq!(
+            statuses.first(),
+            Some(&JobStatus::Queued),
+            "{id:?}: {statuses:?}"
+        );
+        assert!(
+            !statuses[1..].contains(&JobStatus::Queued),
+            "{id:?} was sent queued after a change it made: {statuses:?}"
+        );
+    }
+    jobs.shutdown();
+}

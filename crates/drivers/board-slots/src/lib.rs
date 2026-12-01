@@ -37,6 +37,8 @@ use thiserror::Error;
 
 pub use calls::BoardSlots;
 pub use install::{InstallRequest, SlotInstalls, Source};
+/// One entry of a board's boot history, as Lemnos writes and reads it ([`BoardSlots::boots`]).
+pub use lemnos_slot_store::boots::Entry as BootEntry;
 pub use trial::{Ended, FileWatchStore, Follower, TrialStart};
 
 /// Why a slot operation gave no result. The board's own words are inside [`SlotError::Board`]
@@ -73,6 +75,10 @@ pub enum SlotError {
     /// The bundle error, when the bundle is built from an image.
     #[error(transparent)]
     Image(#[from] BundleError),
+    /// A roll back asked of a board that is not running a trial. Refused here: nothing is sent, so
+    /// the board is not restarted for nothing.
+    #[error("the board is not running a trial, so there is nothing to roll back")]
+    NoTrial,
 }
 
 impl SlotError {

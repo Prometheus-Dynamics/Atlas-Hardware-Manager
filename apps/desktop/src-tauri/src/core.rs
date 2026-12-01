@@ -18,7 +18,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use atlas_driver::DriverRegistry;
 use atlas_inventory::{Inventory, JsonFileStore, LoadOutcome, Outcome, Presence};
 use atlas_jobs::{
-    DeviceHolds, Event, Events, JobKind, Jobs, LinkSource, ScanConfig, ScanControl, start_scan,
+    Backoff, DeviceHolds, Event, Events, JobKind, JobTiming, Jobs, LinkSource, ScanConfig,
+    ScanControl, start_scan,
 };
 use atlas_log::Logger;
 use atlas_types::{DeviceKey, Family, Link, LinkId, LinkKind};
@@ -59,6 +60,11 @@ pub struct Options {
     /// Which simulated world the simulated mode builds: `demo` (one device in every state) or
     /// `empty` (nothing plugged in). Read only in the simulated mode.
     pub scene: String,
+    /// Divides every wait between tries (the jobs' backoff and the update feed's), keeping its
+    /// doubling and its cap in the same proportion. 1 in the app; only the UI bridge, which
+    /// always runs the simulated world, sets more, so the click tests see a whole retry sequence
+    /// in a fraction of the time.
+    pub retry_scale: u32,
 }
 
 impl Options {
@@ -69,6 +75,7 @@ impl Options {
             mode,
             scan: ScanConfig::default(),
             scene: "demo".into(),
+            retry_scale: 1,
         }
     }
 }
@@ -121,6 +128,8 @@ pub struct Parts {
     pub fetch: Option<Arc<dyn atlas_release::Fetch>>,
     /// The Espressif USB-serial management backend. `None` leaves it inert (touches nothing).
     pub esp: Option<crate::esp::EspBackend>,
+    /// The boards the scan identifies, for a boot ROM whose host watches the first boot.
+    pub seen_boards: Arc<crate::flash::SeenBoards>,
 }
 
 impl std::fmt::Debug for Parts {
@@ -160,6 +169,9 @@ struct Inner {
     registry: DriverRegistry,
     seen: Mutex<Seen>,
     jobs: Jobs,
+    /// The timing every job runs with ([`run_timing`]): the jobs list's and the board page's
+    /// slot installs alike.
+    timing: JobTiming,
     holds: DeviceHolds,
     scan: Mutex<Option<ScanControl>>,
     sessions: Option<Arc<atlas_session::Sessions>>,
@@ -215,12 +227,16 @@ impl Core {
     /// runtime. It never fails: a file that cannot be used is put aside and said in the log, and
     /// the app opens without it.
     pub async fn open(options: Options) -> Self {
-        Self::open_inner(options, |mode, scene, teams| {
+        Self::open_inner(options, |mode, scene, teams, retry_scale| {
             #[cfg(feature = "sim")]
             if *mode == Mode::Sim {
                 let mut parts = Parts::default();
-                let (world, unused) =
-                    crate::sim::World::install(&mut parts, crate::sim::Scene::named(scene), teams);
+                let (world, unused) = crate::sim::World::install(
+                    &mut parts,
+                    crate::sim::Scene::named(scene),
+                    teams,
+                    retry_scale,
+                );
                 return BuiltParts {
                     parts,
                     sim: Some(world),
@@ -228,7 +244,7 @@ impl Core {
                 };
             }
             #[cfg(not(feature = "sim"))]
-            let _ = (mode, scene);
+            let _ = (mode, scene, retry_scale);
             let (parts, unused) = crate::drivers::real(teams);
             BuiltParts {
                 parts,
@@ -243,7 +259,7 @@ impl Core {
     /// Opens the core with caller-provided drivers and links, running the exact same scan,
     /// inventory, and whole-snapshot topic pipeline as [`Core::open`].
     pub async fn open_with_parts(options: Options, parts: Parts) -> Self {
-        Self::open_inner(options, |_, _, _| BuiltParts {
+        Self::open_inner(options, |_, _, _, _| BuiltParts {
             parts,
             #[cfg(feature = "sim")]
             sim: None,
@@ -254,14 +270,16 @@ impl Core {
 
     async fn open_inner(
         options: Options,
-        build_parts: impl FnOnce(&Mode, &str, &TeamList) -> BuiltParts,
+        build_parts: impl FnOnce(&Mode, &str, &TeamList, u32) -> BuiltParts,
     ) -> Self {
         let Options {
             dirs,
             mode,
             scan,
             scene,
+            retry_scale,
         } = options;
+        let timing = run_timing(retry_scale);
         let log = dirs
             .as_ref()
             .and_then(|dirs| Logger::open(dirs.logs(), atlas_log::Config::default()).ok())
@@ -310,7 +328,7 @@ impl Core {
             #[cfg(feature = "sim")]
             sim,
             unused,
-        } = build_parts(&mode, &scene, &teams);
+        } = build_parts(&mode, &scene, &teams, retry_scale);
         for line in unused {
             log.notice(&format!("left out at start: {line}"));
         }
@@ -323,6 +341,7 @@ impl Core {
             disk_writer,
             fetch,
             esp: esp_backend,
+            seen_boards,
         } = parts;
         // A real disk is written by the privileged helper, when it is beside the app.
         let disk_writer = disk_writer.or_else(|| {
@@ -338,15 +357,20 @@ impl Core {
             roms,
             disk_writer,
             dirs.as_ref().map(|dirs| dirs.data.as_path()),
+            timing.backoff,
+            seen_boards,
         );
         job_kinds.push(flashes.kind());
-        let app_update =
-            crate::update::Updates::new(fetch, dirs.as_ref().map(|dirs| dirs.data.as_path()));
+        let app_update = crate::update::Updates::new(
+            fetch,
+            dirs.as_ref().map(|dirs| dirs.data.as_path()),
+            scaled(crate::update::RETRY, retry_scale),
+        );
         job_kinds.push(app_update.kind());
 
         let events = Events::new(1024);
         let holds = DeviceHolds::new();
-        let jobs = open_jobs(dirs.as_ref(), job_kinds, &events, &holds, &log).await;
+        let jobs = open_jobs(dirs.as_ref(), job_kinds, &events, &holds, timing, &log).await;
         let links = Arc::new(Links::default());
         links.set(link_list);
         let (updates, _) = broadcast::channel(256);
@@ -386,6 +410,7 @@ impl Core {
                 opener: Mutex::new(None),
                 #[cfg(feature = "sim")]
                 sim,
+                timing,
             }),
         };
         core.publish_inventory();
@@ -452,6 +477,13 @@ impl Core {
     #[must_use]
     pub fn jobs(&self) -> &Jobs {
         &self.inner.jobs
+    }
+
+    /// The timing jobs run with: the board files' step bound ([`atlas_files::job_timing`]) and
+    /// the backoff scaled by [`Options::retry_scale`].
+    #[must_use]
+    pub fn job_timing(&self) -> JobTiming {
+        self.inner.timing
     }
 
     /// The session registry the scan keeps Orion nodes in, when the board driver is registered.
@@ -836,11 +868,31 @@ impl Core {
 
 /// Opens the job list. A list that cannot be read is put aside (nothing in it is lost) and the
 /// app opens with an empty one.
+/// The jobs' timing as the core runs them: the board files' bounds with the backoff divided by
+/// `retry_scale` ([`Options::retry_scale`]). Its cap is the one cap ([`atlas_types::RETRY_CAP`]), scaled.
+#[must_use]
+pub fn run_timing(retry_scale: u32) -> JobTiming {
+    let mut timing = atlas_files::job_timing();
+    timing.backoff = scaled(timing.backoff, retry_scale);
+    timing
+}
+
+/// `backoff` with its first wait and its cap divided by `scale` (see [`Options::retry_scale`]).
+#[must_use]
+pub fn scaled(backoff: Backoff, scale: u32) -> Backoff {
+    let scale = scale.max(1);
+    Backoff {
+        first: backoff.first / scale,
+        cap: backoff.cap / scale,
+    }
+}
+
 async fn open_jobs(
     dirs: Option<&Dirs>,
     kinds: Vec<Arc<dyn JobKind>>,
     events: &Events,
     holds: &DeviceHolds,
+    timing: JobTiming,
     log: &Logger,
 ) -> Jobs {
     let path = match dirs {
@@ -849,13 +901,7 @@ async fn open_jobs(
         None => std::env::temp_dir().join(format!("atlas-jobs-{}.json", std::process::id())),
     };
     let open = |path: std::path::PathBuf| {
-        Jobs::open(
-            path,
-            kinds.clone(),
-            events.clone(),
-            atlas_files::job_timing(),
-            holds.clone(),
-        )
+        Jobs::open(path, kinds.clone(), events.clone(), timing, holds.clone())
     };
     match open(path.clone()).await {
         Ok(jobs) => jobs,

@@ -6,15 +6,18 @@
 //!   in one pass by `atlas-image` ([`atlas_image::flash_manifest`]), which names the board it was
 //!   built for, its raw size and digest, and whether it carries a signing record. An image that
 //!   names no board is refused with the library's own words.
-//! - **The loader.** A board in its boot ROM is loaded by its family's [`BootRom`], as a job of
-//!   `atlas-jobs` (kind [`KIND`]): it never gives up on a failure that can change on its own, the
-//!   wait between tries is capped, and it can be stopped and told to try now. The one family
-//!   wired is [`RockchipRom`] (`atlas-rockchip`: DDR init, the usbplug, the readiness check and
-//!   the board's own report).
-//! - **After the loader** the flow stops, and says so. Starting the flasher image, pushing the
-//!   image and Lemnos's first-flash write are D6's flow library (`crates/core/flash-flow`), which
-//!   does not exist yet; its board side (`system.flash/1`, the `indicator/1` states the steps are
-//!   to be named after) is provisional in Lemnos. Nothing is written to a board by this module.
+//! - **The board.** A board in its boot ROM is flashed by the flash flow (`atlas-flash-flow`), the
+//!   one engine `atlas flash` runs too, as one job of `atlas-jobs` (kind [`KIND`]) that holds the
+//!   board for the whole run. The board's family gives the flow its seams ([`BootRom::seams`]): the
+//!   loader, the flasher and the first-boot watch. The flow never gives up on a failure that can
+//!   change on its own, caps the wait between tries, and waits for the person after a refusal or a
+//!   stop; the page's Retry now, Stop retrying and Cancel are its [`Control`].
+//! - **Rockchip** has its loader ([`RockchipRom`]: DDR init, the usbplug, the readiness check and
+//!   the board's own report) and no storage gadget or flasher image in this build: the flow is
+//!   refused at step 4 in words ([`NoGadget`]). Nothing is written to a Rockchip board here.
+//! - **A storage-gadget family** (`atlas-gadget-flash`, the way `atlas flash` has flashed boards)
+//!   boots the board's storage gadget, writes the image to its disk and reads it back whole,
+//!   restarts the board and watches its first boot for the slot just written.
 //! - **A removable disk** is written by a [`DiskWriter`]: `atlas-disk`'s verified, resumable write
 //!   through its `Platform` seam ([`PlatformWriter`]), or, on a real computer, the privileged
 //!   helper ([`HelperWriter`], `atlas-helper`), which checks the disk again itself.
@@ -33,8 +36,13 @@ use atlas_disk::{
     WriteRequest,
 };
 use atlas_driver::DriverError;
+use atlas_flash_flow::{
+    self as flow, Control, Flow, FlowEnd, FlowEndView, FlowView, ImagePlan, Loaded, StepError,
+    StepKey, StepState, Stream, Target,
+};
+use atlas_gadget_flash::{GadgetFlash, GadgetHost, NoGadget};
 use atlas_image::SignatureState;
-use atlas_jobs::{DeviceClaim, Event, JobId, JobKind, JobRecord, JobStatus};
+use atlas_jobs::{Backoff, DeviceClaim, Event, JobId, JobKind, JobRecord, JobStatus};
 use atlas_rockchip::loader::{EntryKind, Loader};
 use atlas_types::{DeviceKey, DeviceState, Identity};
 use atlas_usb::{OpenOptions, PortPath, UsbBus, UsbId};
@@ -47,10 +55,12 @@ use crate::core::{Core, now_ms};
 
 /// The topic the flash screens read.
 pub const TOPIC: &str = "flash";
-/// The job kind of a loader run.
-pub const KIND: &str = "flash-loader";
-/// The one step of a loader run.
-const STEP: &str = "loader";
+/// The job kind of a board's flash: the whole flow, in one step.
+pub const KIND: &str = "flash-flow";
+/// The one step of a board's flash.
+const STEP: &str = "flow";
+/// What the Rockchip boot ROM is called on the page.
+const ROCKCHIP_LABEL: &str = "Rockchip maskrom";
 /// Log lines kept for one flash.
 const LOG_LINES: usize = 200;
 /// Flashes remembered under "Recent flashes here".
@@ -58,31 +68,35 @@ const RECENT: usize = 12;
 
 // ----- the boot ROM seam ---------------------------------------------------------------------
 
-/// What a loader run found, for the page.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
-pub struct Loaded {
-    /// One line: what was sent and that the board answered.
-    pub words: String,
-    /// What the board said about itself once its loader ran, as label and value.
-    pub facts: Vec<(String, String)>,
+/// The flow's seams for one flash of one board.
+pub struct Seams {
+    pub loader: Arc<dyn flow::Loader>,
+    pub flasher: Arc<dyn flow::Flasher>,
+    pub watch: Arc<dyn flow::SlotWatch>,
 }
 
-/// One chip family's boot ROM loader. A family joins the flash flow by having one.
-#[async_trait]
+impl std::fmt::Debug for Seams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Seams")
+            .field("family", &self.loader.family())
+            .finish_non_exhaustive()
+    }
+}
+
+/// One chip family's way of flashing a board in its boot ROM. A family joins the flash flow by
+/// having one.
 pub trait BootRom: Send + Sync {
-    /// The driver family whose devices this loads (the family of the device's key).
+    /// The driver family whose devices this flashes (the family of the device's key).
     fn family(&self) -> &str;
     /// What the family's boot ROM is called on the page.
     fn label(&self) -> &str;
-    /// One line about what will be sent, shown before anything is.
+    /// One line about what the loader sends, shown before anything is.
     fn loader(&self) -> String;
-    /// Runs the loader on the device. `say` takes a line for the flash's own log. Nothing is
-    /// written to the board's storage. Safe to run again after any failure.
-    async fn load(
-        &self,
-        device: &Identity,
-        say: &(dyn Fn(String) + Send + Sync),
-    ) -> Result<Loaded, DriverError>;
+    /// One line about what writes the image, or `None` when this build has nothing for the
+    /// family: the flow is then refused at step 4, after the loader, and says so.
+    fn flasher(&self) -> Option<String>;
+    /// The flow's seams for one flash of `device`.
+    fn seams(self: Arc<Self>, device: &Identity) -> Seams;
 }
 
 /// The Rockchip boot ROM: the maskrom download of a loader file's DDR init and usbplug, then the
@@ -143,14 +157,13 @@ fn usb_id(text: &str) -> Option<UsbId> {
     })
 }
 
-#[async_trait]
 impl BootRom for RockchipRom {
     fn family(&self) -> &str {
         &self.family
     }
 
     fn label(&self) -> &str {
-        "Rockchip maskrom"
+        ROCKCHIP_LABEL
     }
 
     fn loader(&self) -> String {
@@ -161,6 +174,133 @@ impl BootRom for RockchipRom {
         )
     }
 
+    fn flasher(&self) -> Option<String> {
+        None
+    }
+
+    fn seams(self: Arc<Self>, device: &Identity) -> Seams {
+        let none = Arc::new(NoGadget {
+            label: ROCKCHIP_LABEL.to_owned(),
+        });
+        Seams {
+            loader: Arc::new(RomLoader {
+                rom: self,
+                device: device.clone(),
+            }),
+            flasher: none.clone(),
+            watch: none,
+        }
+    }
+}
+
+/// The Rockchip loader as the flow's step 3, on the board the flash was started for.
+struct RomLoader {
+    rom: Arc<RockchipRom>,
+    device: Identity,
+}
+
+#[async_trait]
+impl flow::Loader for RomLoader {
+    fn family(&self) -> &str {
+        &self.rom.family
+    }
+
+    fn label(&self) -> &str {
+        ROCKCHIP_LABEL
+    }
+
+    async fn load(&self, _target: &Target, say: &flow::Say<'_>) -> Result<Loaded, StepError> {
+        self.rom.load(&self.device, say).await.map_err(step_error)
+    }
+}
+
+/// A driver's answer as the flow's: a refusal, or a device that is not supported or not
+/// compatible as it is, waits for the person; anything else is tried again.
+fn step_error(error: DriverError) -> StepError {
+    match error {
+        DriverError::Cancelled => StepError::Cancelled,
+        DriverError::Incompatible(words) | DriverError::Unsupported(words) => {
+            StepError::Refused(words)
+        }
+        DriverError::Flash(stop) if stop.is_refusal() => StepError::Refused(stop.to_string()),
+        other => StepError::Again(other.to_string()),
+    }
+}
+
+/// A family that flashes the storage-gadget way (`atlas-gadget-flash`): its boot ROM boots the
+/// board's storage gadget, the gadget's disk is written and read back whole, and the board's first
+/// boot is watched for the slot just written. The computer it runs on is its [`GadgetHost`].
+pub struct GadgetRom<H> {
+    host: Arc<H>,
+    loader: String,
+    flasher: String,
+    /// How long one try waits for the gadget, or for the board to come back, and how often it
+    /// looks.
+    wait: Duration,
+    look: Duration,
+}
+
+impl<H> std::fmt::Debug for GadgetRom<H> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GadgetRom")
+            .field("wait", &self.wait)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<H: GadgetHost> GadgetRom<H> {
+    /// The family of `host`, with the page's words for what its loader sends and what writes the
+    /// image.
+    #[must_use]
+    pub fn new(
+        host: Arc<H>,
+        loader: String,
+        flasher: String,
+        wait: Duration,
+        look: Duration,
+    ) -> Self {
+        Self {
+            host,
+            loader,
+            flasher,
+            wait,
+            look,
+        }
+    }
+}
+
+impl<H: GadgetHost> BootRom for GadgetRom<H> {
+    fn family(&self) -> &str {
+        self.host.family()
+    }
+
+    fn label(&self) -> &str {
+        self.host.label()
+    }
+
+    fn loader(&self) -> String {
+        self.loader.clone()
+    }
+
+    fn flasher(&self) -> Option<String> {
+        Some(self.flasher.clone())
+    }
+
+    /// Fresh seams for each flash: what one flash learnt (that it booted the board, when it
+    /// restarted it) is not carried into the next.
+    fn seams(self: Arc<Self>, _device: &Identity) -> Seams {
+        let flash = GadgetFlash::with_wait(Arc::clone(&self.host), self.wait, self.look);
+        Seams {
+            loader: flash.clone(),
+            flasher: flash.clone(),
+            watch: flash,
+        }
+    }
+}
+
+impl RockchipRom {
+    /// Runs the loader on the device. `say` takes a line for the flash's own log. Nothing is
+    /// written to the board's storage. Safe to run again after any failure.
     async fn load(
         &self,
         device: &Identity,
@@ -258,12 +398,12 @@ impl BootRom for RockchipRom {
     }
 }
 
-/// How a stopped loader step is reported to the job. A refusal (the wrong device on the port, a
+/// How a stopped loader step is reported to the flow. A refusal (the wrong device on the port, a
 /// stage the boot ROM rejects) will not change on its own and ends the run. Anything else is
 /// tried again: a loader lives in the board's memory and writes nothing, and [`BootRom::load`]
 /// reads the board's mode before it sends anything, so a try whose end was not seen is safe to
-/// repeat. (The job engine alone would call such a stop "unknown" and stop for good, which is
-/// right for a write to storage and wrong here.)
+/// repeat. (Read as a flash stop alone, such a stop would be "unknown" and end for good, which
+/// is right for a write to storage and wrong here.)
 fn repeatable(stop: atlas_usb::Stop) -> DriverError {
     if stop.is_refusal() {
         DriverError::Flash(stop)
@@ -529,15 +669,6 @@ enum Image {
     },
 }
 
-impl Image {
-    fn ready_path(&self) -> Option<&str> {
-        match self {
-            Self::Ready { path, .. } => Some(path),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Clone, Debug, Serialize)]
 struct LogLine {
     at_ms: u64,
@@ -558,7 +689,8 @@ fn log_line(text: &str) -> LogLine {
     }
 }
 
-/// One loader run, as the page shows it.
+/// One flash of a board, as the page shows it: the flow's own view, and what the app adds
+/// around it.
 #[derive(Clone, Debug, Serialize)]
 struct Run {
     job: u64,
@@ -566,19 +698,29 @@ struct Run {
     name: String,
     family: String,
     port: String,
-    /// `queued`, `running`, `retrying`, `stopped`, `loaded`, `failed`, `cancelled`,
-    /// `interrupted` or `unknown`.
+    /// `queued`, `running`, `booted`, `refused`, `failed`, `cancelled`, `interrupted` or
+    /// `unknown`. Where a running flash is, is the flow's: its steps.
     status: &'static str,
-    attempt: u32,
+    /// Why the flash ended, when it ended without booting.
     error: String,
-    retry_in_ms: u64,
-    retry_at_ms: u64,
     started_ms: u64,
+    /// When the flow started, wall clock: the flow's own times count from here.
+    flow_started_ms: u64,
+    /// When Retry now last cut a wait between tries short.
+    cut_short_ms: Option<u64>,
     ended_ms: Option<u64>,
-    loaded: Option<Loaded>,
+    /// Whether a step took more than one try.
+    retried: bool,
+    /// The flow's whole view, once it started.
+    flow: Option<FlowView>,
+    /// The lines the app adds beside the flow's: the start, Retry now, an end outside the flow.
     log: VecDeque<LogLine>,
     #[serde(skip)]
     identity: Identity,
+    #[serde(skip)]
+    plan: Option<ImagePlan>,
+    #[serde(skip)]
+    control: Control,
 }
 
 impl Run {
@@ -590,10 +732,50 @@ impl Run {
     }
 
     fn finished(&self) -> bool {
-        matches!(
-            self.status,
-            "loaded" | "failed" | "cancelled" | "interrupted" | "unknown"
-        )
+        !matches!(self.status, "queued" | "running")
+    }
+
+    /// Takes the flow's view as it is now.
+    fn follow(&mut self, view: &FlowView) {
+        self.retried |= view.steps.iter().any(|step| match &step.state {
+            StepState::Retrying { .. } => true,
+            StepState::Running { attempt, .. }
+            | StepState::Refused { attempt, .. }
+            | StepState::Stopped { attempt, .. } => *attempt > 1,
+            _ => false,
+        });
+        self.flow = Some(view.clone());
+    }
+
+    /// The job was cancelled: the step the flow was on is marked cancelled, if the flow did not
+    /// see the press itself before its job was ended.
+    fn cancelled(&mut self) {
+        let Some(flow) = self.flow.as_mut().filter(|flow| flow.end.is_none()) else {
+            return;
+        };
+        let at = flow
+            .steps
+            .iter_mut()
+            .rev()
+            .find(|step| !matches!(step.state, StepState::Pending))
+            .filter(|step| !matches!(step.state, StepState::Done { .. }));
+        let step = at.map_or(StepKey::Image, |step| {
+            step.state = StepState::Cancelled;
+            step.key
+        });
+        flow.end = Some(FlowEndView::Cancelled { step });
+    }
+}
+
+/// A step's name in the log, as the page names it.
+fn step_word(key: StepKey) -> &'static str {
+    match key {
+        StepKey::Image => "image",
+        StepKey::Board => "board",
+        StepKey::Loader => "loader",
+        StepKey::Flasher => "flasher",
+        StepKey::Write => "write",
+        StepKey::Boot => "boot",
     }
 }
 
@@ -643,6 +825,62 @@ struct Shared {
     writer: Option<Arc<dyn DiskWriter>>,
     recent_file: Option<PathBuf>,
     scratch: PathBuf,
+    /// The first wait and the cap between a flow's tries: the jobs' as the core runs them (the one
+    /// cap, scaled like the runs in a test build). The page says the cap.
+    backoff: Backoff,
+    /// The boards the scan identified, for a gadget host that watches the first boot.
+    seen: Arc<SeenBoards>,
+}
+
+/// The boards the scan identified, each one's latest sighting: how a flashed board's first boot is
+/// seen (it answers on a link, as a board running its slot, after its restart).
+#[derive(Debug, Default)]
+pub struct SeenBoards {
+    boards: Mutex<std::collections::BTreeMap<DeviceKey, (Identity, std::time::Instant)>>,
+}
+
+impl SeenBoards {
+    /// Notes a board the scan identified, now.
+    pub fn saw(&self, identity: &Identity) {
+        if matches!(identity.key, DeviceKey::Board { .. }) {
+            lock(&self.boards).insert(
+                identity.key.clone(),
+                (identity.clone(), std::time::Instant::now()),
+            );
+        }
+    }
+
+    /// The words for the page when a board whose serial ends with `serial` (a boot ROM's serial is
+    /// the tail of the board's) was identified running `slot` at or after `since`.
+    #[must_use]
+    pub fn running(&self, serial: &str, slot: &str, since: std::time::Instant) -> Option<String> {
+        let serial = serial.to_ascii_lowercase();
+        if serial.is_empty() {
+            return None;
+        }
+        lock(&self.boards).values().find_map(|(identity, at)| {
+            let DeviceKey::Board { serial: board, .. } = &identity.key else {
+                return None;
+            };
+            (*at >= since
+                && board.as_str().to_ascii_lowercase().ends_with(&serial)
+                && identity.versions.get("slot").map(String::as_str) == Some(slot))
+            .then(|| {
+                format!(
+                    "{} answers on {} running {slot}",
+                    identity.key, identity.address
+                )
+            })
+        })
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl atlas_gadget_linux::host::FirstBoot for SeenBoards {
+    fn running(&self, target: &Target, slot: &str, since: std::time::Instant) -> Option<String> {
+        let serial = target.key.split_once(':').map_or("", |(_, serial)| serial);
+        SeenBoards::running(self, serial, slot, since)
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -661,16 +899,16 @@ impl std::fmt::Debug for Flashes {
     }
 }
 
-struct LoaderKind(Arc<Shared>);
+struct FlowKind(Arc<Shared>);
 
 #[async_trait]
-impl JobKind for LoaderKind {
+impl JobKind for FlowKind {
     fn name(&self) -> &str {
         KIND
     }
 
-    /// A loader lives in the board's memory: after an Atlas restart the run is started again by
-    /// the person, not continued.
+    /// After an Atlas restart a flash is started again by the person, not continued: a loader
+    /// lives in the board's memory, and a write starts again from its first byte.
     fn resumable(&self) -> bool {
         false
     }
@@ -679,16 +917,29 @@ impl JobKind for LoaderKind {
         true
     }
 
+    /// The flow writes the board's storage.
+    fn writes(&self, _step: &str) -> bool {
+        true
+    }
+
+    /// The flow bounds each of its own tries and never gives up on its own: after a refusal or a
+    /// stop it waits for the person as long as that takes, which no step limit may cut short.
+    fn limited(&self, _step: &str) -> bool {
+        false
+    }
+
     async fn run_step(&self, claim: &DeviceClaim, _step: &str) -> Result<(), DriverError> {
         let shared = &self.0;
         let key = claim.devices.first().map(ToString::to_string);
-        let identity = {
+        let (identity, plan, control) = {
             let state = lock(&shared.state);
             state
                 .run
                 .as_ref()
                 .filter(|run| Some(&run.device) == key.as_ref())
-                .map(|run| run.identity.clone())
+                .and_then(|run| {
+                    Some((run.identity.clone(), run.plan.clone()?, run.control.clone()))
+                })
         }
         .ok_or_else(|| {
             DriverError::Incompatible("this flash is not on the page any more".into())
@@ -702,31 +953,68 @@ impl JobKind for LoaderKind {
             .roms
             .iter()
             .find(|rom| rom.family() == family)
+            .cloned()
             .ok_or_else(|| {
                 DriverError::Unsupported(format!("this build has no loader for {family}"))
             })?;
-        let say = |text: String| {
-            if let Some(run) = lock(&shared.state).run.as_mut() {
-                run.say(&text);
-            }
-            shared.dirty.notify_one();
+        let seams = rom.seams(&identity);
+        // The boot ROM cannot say which board it is on, so the image's board is the one flashed;
+        // the person chose both.
+        let target = Target {
+            key: identity.key.to_string(),
+            board: plan.board.clone(),
+            family,
+            port: identity.address.clone(),
         };
-        let loaded = rom.load(&identity, &say).await?;
+        let watcher = Arc::clone(shared);
+        let device = key.clone();
+        let observer = move |view: &FlowView| {
+            if let Some(run) = lock(&watcher.state)
+                .run
+                .as_mut()
+                .filter(|run| Some(&run.device) == device.as_ref())
+            {
+                run.follow(view);
+            }
+            watcher.dirty.notify_one();
+        };
         if let Some(run) = lock(&shared.state).run.as_mut() {
-            run.loaded = Some(loaded);
+            run.flow_started_ms = now_ms();
+        }
+        let flow = Flow::new(
+            target,
+            plan,
+            seams.loader,
+            seams.flasher,
+            seams.watch,
+            Arc::new(observer),
+        )
+        .with_backoff(shared.backoff.first, shared.backoff.cap);
+        if let Some(run) = lock(&shared.state).run.as_mut() {
+            run.follow(&flow.view());
         }
         shared.dirty.notify_one();
-        Ok(())
+        match flow.run(&control).await {
+            FlowEnd::Booted { .. } => Ok(()),
+            FlowEnd::Refused { words, .. } => Err(DriverError::Incompatible(words)),
+            // Cancel presses the flow's control and cancels the job alike; the job's cancel ends
+            // this step, so the job ends cancelled, not done.
+            FlowEnd::Cancelled { .. } => std::future::pending().await,
+        }
     }
 }
 
 impl Flashes {
-    /// The flash state with the loaders and the disk writer this build has.
+    /// The flash state with the boot ROMs and the disk writer this build has. `backoff` is the
+    /// first wait and the cap between a flow's tries, as the core runs the jobs
+    /// ([`crate::core::run_timing`]).
     #[must_use]
     pub fn new(
         roms: Vec<Arc<dyn BootRom>>,
         writer: Option<Arc<dyn DiskWriter>>,
         data_dir: Option<&Path>,
+        backoff: Backoff,
+        seen: Arc<SeenBoards>,
     ) -> Self {
         let recent_file = data_dir.map(|dir| dir.join("flash-recent.json"));
         let recent = recent_file
@@ -749,14 +1037,16 @@ impl Flashes {
                 writer,
                 recent_file,
                 scratch,
+                backoff,
+                seen,
             }),
         }
     }
 
-    /// The job kind the core registers, so a loader run is a job like any other.
+    /// The job kind the core registers, so a board's flash is a job like any other.
     #[must_use]
     pub fn kind(&self) -> Arc<dyn JobKind> {
-        Arc::new(LoaderKind(Arc::clone(&self.shared)))
+        Arc::new(FlowKind(Arc::clone(&self.shared)))
     }
 
     fn view(&self) -> Value {
@@ -770,10 +1060,13 @@ impl Flashes {
                 "family": rom.family(),
                 "label": rom.label(),
                 "loader": rom.loader(),
+                "flasher": rom.flasher(),
             })).collect::<Vec<_>>(),
             "can_write_disks": self.shared.writer.is_some(),
-            // The longest wait between two tries (the failure rule's cap), for the page's words.
-            "backoff_cap_ms": u64::try_from(atlas_jobs::JobTiming::default().backoff.cap.as_millis()).unwrap_or(0),
+            // The longest wait between two tries (the failure rule's cap), for the page's words: the
+            // cap the runs wait by, the one cap (atlas_types::RETRY_CAP, the flash flow's MAX_BACKOFF),
+            // scaled as the runs are (user rulings 2026-11-28).
+            "backoff_cap_ms": u64::try_from(self.shared.backoff.cap.as_millis()).unwrap_or(u64::MAX),
         })
     }
 
@@ -794,48 +1087,47 @@ impl Flashes {
         }
     }
 
-    /// Takes a change of a job: the page's run follows its own job's status.
+    /// Takes a change of a job: the page's run follows its own job's status. Where a running
+    /// flash is, is the flow's; the job says when it started and how it ended.
     fn job_changed(&self, job: &JobRecord) {
         let ended = {
             let mut state = lock(&self.shared.state);
             let Some(run) = state.run.as_mut().filter(|run| run.job == job.id.0) else {
                 return;
             };
-            let before = run.status;
             match &job.status {
                 JobStatus::Queued => run.status = "queued",
-                JobStatus::Running => run.status = "running",
-                JobStatus::Retrying {
-                    attempt,
-                    error,
-                    retry_in_ms,
-                } => {
-                    if run.attempt != *attempt || run.status != "retrying" {
-                        run.say(&format!("err: loader: attempt {attempt}: {error}"));
+                // The flow tries again by itself; the job is tried again only when the flow could
+                // not start, and is running either way.
+                JobStatus::Running | JobStatus::Paused => run.status = "running",
+                JobStatus::Retrying { error, .. } => {
+                    if run.error != *error {
+                        run.say(&format!("err: flash: {error}"));
                     }
-                    run.status = "retrying";
-                    run.attempt = *attempt;
+                    run.status = "running";
                     run.error = error.clone();
-                    run.retry_in_ms = *retry_in_ms;
-                    run.retry_at_ms = now_ms() + retry_in_ms;
                 }
-                JobStatus::Paused => {
-                    if before != "stopped" {
-                        run.say("loader: stopped by hand; nothing is tried until Retry");
-                    }
-                    run.status = "stopped";
-                }
-                JobStatus::Done => run.status = "loaded",
+                JobStatus::Done => run.status = "booted",
                 JobStatus::Failed { reason } => {
-                    run.status = "failed";
+                    let refused = run
+                        .flow
+                        .as_ref()
+                        .is_some_and(|flow| matches!(flow.end, Some(FlowEndView::Refused { .. })));
+                    run.status = if refused { "refused" } else { "failed" };
                     run.error = reason.clone();
-                    run.say(&format!("err: loader: {reason}"));
+                    if !refused {
+                        run.say(&format!("err: flash: {reason}"));
+                    }
                 }
                 JobStatus::Unknown { reason, .. } => {
                     run.status = "unknown";
                     run.error = reason.clone();
+                    run.say(&format!("err: flash: {reason}"));
                 }
-                JobStatus::Cancelled => run.status = "cancelled",
+                JobStatus::Cancelled => {
+                    run.status = "cancelled";
+                    run.cancelled();
+                }
                 JobStatus::Interrupted { reason } => {
                     run.status = "interrupted";
                     run.error = reason.clone();
@@ -843,7 +1135,7 @@ impl Flashes {
             }
             if run.finished() && run.ended_ms.is_none() {
                 run.ended_ms = Some(now_ms());
-                Some((run.name.clone(), run.status, run.attempt > 0))
+                Some((run.name.clone(), run.status, run.retried))
             } else {
                 None
             }
@@ -864,6 +1156,10 @@ impl Flashes {
                 () = self.shared.dirty.notified() => {}
                 event = events.recv() => match event {
                     Ok(Event::Job { job }) if job.kind == KIND => self.job_changed(&job),
+                    Ok(Event::Identified { identity, .. }) => {
+                        self.shared.seen.saw(&identity);
+                        continue;
+                    }
                     Ok(_) => continue,
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         let job = lock(&self.shared.state).run.as_ref().map(|run| JobId(run.job));
@@ -1014,21 +1310,42 @@ async fn start(core: &Core, id: &str) -> CallResult {
         .iter()
         .find(|rom| rom.family() == family)
         .ok_or_else(|| CallError(format!("this build has no loader for {family}")))?;
-    {
+    let plan = {
         let state = lock(&flashes.shared.state);
         if state.run.as_ref().is_some_and(|run| !run.finished()) {
             return Err(CallError(
-                "a flash is already running; stop it first".into(),
+                "a flash is already running; cancel it first".into(),
             ));
         }
-        if state.image.as_ref().and_then(Image::ready_path).is_none() {
+        let Some(Image::Ready {
+            path,
+            file,
+            raw_bytes,
+            board,
+            slots,
+            sha256,
+            ..
+        }) = &state.image
+        else {
             return Err(CallError("choose an image first".into()));
+        };
+        ImagePlan {
+            file: path.clone(),
+            board: board.clone(),
+            slot: slots.first().cloned().unwrap_or_default(),
+            raw_size: *raw_bytes,
+            sha256: sha256.clone(),
+            stream: if compressed(file) {
+                Stream::Xz
+            } else {
+                Stream::Raw
+            },
+            signature: None,
         }
-    }
+    };
     let claim = DeviceClaim::writes([identity.key.clone()])
         .quiet()
         .at(identity.address.clone());
-    // The run is on the page before the job starts, so the job's first step finds it.
     let mut run = Run {
         job: 0,
         device: id.to_owned(),
@@ -1036,15 +1353,17 @@ async fn start(core: &Core, id: &str) -> CallResult {
         family: rom.label().to_owned(),
         port: identity.address.clone(),
         status: "queued",
-        attempt: 0,
         error: String::new(),
-        retry_in_ms: 0,
-        retry_at_ms: 0,
         started_ms: now_ms(),
+        flow_started_ms: now_ms(),
+        cut_short_ms: None,
         ended_ms: None,
-        loaded: None,
+        retried: false,
+        flow: None,
         log: VecDeque::new(),
         identity,
+        plan: Some(plan),
+        control: Control::new(),
     };
     run.say(&format!("usb: {} on USB {}", run.family, run.port));
     lock(&flashes.shared.state).run = Some(run);
@@ -1053,7 +1372,6 @@ async fn start(core: &Core, id: &str) -> CallResult {
             if let Some(run) = lock(&flashes.shared.state).run.as_mut() {
                 run.job = job.0;
             }
-            // The job may have moved before its id was known here: read it once.
             if let Some(job) = core.jobs().get(job) {
                 flashes.job_changed(&job);
             }
@@ -1066,6 +1384,28 @@ async fn start(core: &Core, id: &str) -> CallResult {
             Err(CallError(error.to_string()))
         }
     }
+}
+
+/// An image packed with xz: the one OS image (`.flash`) or an `.img.xz`.
+fn compressed(file: &str) -> bool {
+    let file = file.to_ascii_lowercase();
+    file.ends_with(".flash") || file.ends_with(".xz")
+}
+
+/// Does `act` to the running flash's control.
+fn on_control(core: &Core, act: impl FnOnce(&mut Run)) -> Result<(), CallError> {
+    let flashes = core.flashes();
+    {
+        let mut state = lock(&flashes.shared.state);
+        let run = state
+            .run
+            .as_mut()
+            .filter(|run| !run.finished())
+            .ok_or_else(|| CallError("no flash is running".into()))?;
+        act(run);
+    }
+    flashes.shared.dirty.notify_one();
+    Ok(())
 }
 
 fn run_job(core: &Core) -> Result<JobId, CallError> {
@@ -1203,11 +1543,44 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             core.log().breadcrumb(&format!("flash started on {id}"));
             start(core, &id).await
         }
-        // Retry now: the wait before the next try is cut short, or a stopped run goes on.
-        "flash.retry" => Ok(Value::Bool(core.jobs().resume(run_job(core)?))),
+        // Retry now: the wait before the next try is cut short, a stopped flash goes on, a refused
+        // step is asked once more.
+        "flash.retry" => {
+            on_control(core, |run| {
+                let waiting = run.flow.as_ref().and_then(|flow| {
+                    flow.steps.iter().find_map(|step| match &step.state {
+                        StepState::Retrying {
+                            attempt,
+                            retry_at_ms,
+                            ..
+                        } => Some((step.key, *attempt, *retry_at_ms)),
+                        _ => None,
+                    })
+                });
+                if let Some((key, attempt, at)) = waiting {
+                    let now = now_ms();
+                    let left = (run.flow_started_ms + at).saturating_sub(now);
+                    run.cut_short_ms = Some(now);
+                    run.say(&format!(
+                        "{}: Retry now: attempt {} starts now, {left} ms before its wait was over",
+                        step_word(key),
+                        attempt + 1
+                    ));
+                }
+                run.control.retry_now();
+            })?;
+            Ok(Value::Bool(true))
+        }
         // The manual off: nothing is tried again until Retry.
-        "flash.stop" => Ok(Value::Bool(core.jobs().pause(run_job(core)?))),
-        "flash.cancel" => Ok(Value::Bool(core.jobs().cancel(run_job(core)?))),
+        "flash.stop" => {
+            on_control(core, |run| run.control.stop())?;
+            Ok(Value::Bool(true))
+        }
+        // The flow sees the press, and its job is cancelled with it.
+        "flash.cancel" => {
+            on_control(core, |run| run.control.cancel())?;
+            Ok(Value::Bool(core.jobs().cancel(run_job(core)?)))
+        }
         // Takes a finished run off the page.
         "flash.dismiss" => {
             let mut state = lock(&flashes.shared.state);
@@ -1262,6 +1635,39 @@ mod tests {
             link: atlas_types::LinkId::new("disks"),
             address: "/dev/sim-card".into(),
             attributes: BTreeMap::from([("size-bytes".to_string(), "64000000000".to_string())]),
+        }
+    }
+
+    /// One cap: the runs' (the jobs' timing as the core runs them), the flash flow's MAX_BACKOFF and
+    /// the page's "capped at" are one value, 5 s in the product, and a test build's scale divides
+    /// them alike.
+    #[test]
+    fn the_runs_the_flash_flow_and_the_page_share_one_cap_between_tries() {
+        assert_eq!(
+            atlas_flash_flow::MAX_BACKOFF,
+            Duration::from_secs(5),
+            "the product's cap stays 5 s"
+        );
+        for scale in [1, 50] {
+            let runs = crate::core::run_timing(scale).backoff.cap;
+            assert_eq!(
+                runs,
+                atlas_flash_flow::MAX_BACKOFF / scale,
+                "the jobs' cap at scale {scale} must be the flash flow's MAX_BACKOFF scaled alike"
+            );
+            let view = Flashes::new(
+                Vec::new(),
+                None,
+                None,
+                crate::core::run_timing(scale).backoff,
+                Arc::default(),
+            )
+            .view();
+            assert_eq!(
+                view["backoff_cap_ms"].as_u64(),
+                Some(u64::try_from(runs.as_millis()).unwrap()),
+                "the flash page's \"capped at\" at scale {scale} must be the runs' cap: {view}"
+            );
         }
     }
 
@@ -1340,5 +1746,50 @@ mod tests {
             })
         );
         assert_eq!(usb_id("nope"), None);
+    }
+
+    fn board(serial: &str, slot: Option<&str>) -> Identity {
+        Identity {
+            key: DeviceKey::board("test-family", serial).unwrap(),
+            model: None,
+            state: DeviceState::Running,
+            lemnos: atlas_types::LemnosState::Absent,
+            versions: slot
+                .map(|slot| BTreeMap::from([("slot".to_string(), slot.to_string())]))
+                .unwrap_or_default(),
+            name: None,
+            link: atlas_types::LinkId::new("network"),
+            address: "orion+tcp://10.0.0.2:9200".into(),
+            attributes: BTreeMap::new(),
+        }
+    }
+
+    /// The first boot of a flashed board: the scan identified a board whose serial ends with the
+    /// boot ROM's, running the slot written, after the restart. Anything else is not it.
+    #[test]
+    fn a_first_boot_is_the_boot_roms_board_seen_running_the_slot_after_its_restart() {
+        let seen = SeenBoards::default();
+        let before = std::time::Instant::now();
+        // Seen running the slot before the restart: not this boot.
+        seen.saw(&board("00000000da0d98773b10f9c1", Some("slot-a")));
+        std::thread::sleep(Duration::from_millis(5));
+        let restart = std::time::Instant::now();
+        assert_eq!(seen.running("3b10f9c1", "slot-a", restart), None);
+        assert!(seen.running("3b10f9c1", "slot-a", before).is_some());
+        // After it: another slot, another board, and a node with no hardware facts are not it.
+        seen.saw(&board("00000000da0d98773b10f9c1", Some("slot-b")));
+        seen.saw(&board("1111111111111111", Some("slot-a")));
+        let mut node = board("ffffffff3b10f9c1", Some("slot-a"));
+        node.key = DeviceKey::node("ab:cd").unwrap();
+        seen.saw(&node);
+        assert_eq!(seen.running("3b10f9c1", "slot-a", restart), None);
+        assert_eq!(seen.running("", "slot-b", restart), None);
+        // The board answers running the slot written, its serial in any case.
+        seen.saw(&board("00000000DA0D98773B10F9C1", Some("slot-a")));
+        let words = seen.running("3B10F9C1", "slot-a", restart).unwrap();
+        assert!(
+            words.contains("running slot-a") && words.contains("10.0.0.2"),
+            "{words}"
+        );
     }
 }

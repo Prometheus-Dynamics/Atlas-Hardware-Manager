@@ -65,13 +65,23 @@ done
 [[ -n $pname ]] || die "usage: scripts/build-product.sh <product> [--plan] [--bench-key FILE.pub] [--until STEP] [--jobs N] [--out DIR] [--build-mode clean|dev-reuse] [--medium MEDIUM]"
 product=$repo/devices/products/$pname/product.toml
 [[ -f $product ]] || die "no product $pname (have: $(ls "$repo/devices/products" | tr '\n' ' '))"
+# Gaia builds $product and merges what it extends itself. The checks here read the product whole: for a product that
+# extends another (Gaia's `extends`), $whole is its merged file in a view of devices/ (scripts/product-view.py), with
+# the base's os/ and script-commands beside it where its own directory has none.
+whole=$product view_dir=""
+if grep -q '^extends = ' "$product"; then
+  view_dir=$(mktemp -d)
+  trap 'rm -rf "$view_dir"' EXIT
+  python3 -I "$repo/scripts/product-view.py" "$repo/devices" "$view_dir/devices" || die "$pname could not be read whole (above)"
+  whole=$view_dir/devices/products/$pname/product.toml
+fi
 case $build_mode in
   clean | dev-reuse) ;;
   *) die "--build-mode is clean or dev-reuse, not $build_mode" ;;
 esac
 if [[ -n $medium ]]; then
   # Each image's board's [flash] medium (a board may extend a family that states it). Gaia gives @medium@ from it.
-  boards_media=$(python3 -I - "$product" <<'PY'
+  boards_media=$(python3 -I - "$whole" <<'PY'
 import os, sys, tomllib
 product = sys.argv[1]
 with open(product, "rb") as f:
@@ -122,7 +132,7 @@ fi
 if grep -rqs 'input = "pc-key"' "$(dirname "$product")"; then
   [[ -n $pckey ]] || die "$pname installs the PC's key: give --pc-key FILE.pub"
   pcdir=$(mktemp -d)
-  trap 'rm -rf "$pcdir"' EXIT
+  trap 'rm -rf "$pcdir" ${view_dir:+"$view_dir"}' EXIT
   "$repo/scripts/pc-key-strip.sh" "$pckey" "$pcdir/pc-key.pub" || die "--pc-key $pckey refused (see above)"
   args+=(--input "pc-key=$pcdir/pc-key.pub")
 elif [[ -n $pckey ]]; then
@@ -164,8 +174,30 @@ fi
 
 echo "build-product: $pname with $gaia_line, store $GAIA_STORE${until_step:+, until $until_step}"
 start=$SECONDS
+t0_ns=$(date +%s%N)
 "$gaia" build "${args[@]}" ${build_only[@]+"${build_only[@]}"} || die "FAILED products/$pname after $((SECONDS - start)) s (Gaia's words are above)"
 echo "build-product: built products/$pname ($((SECONDS - start)) s)"
+# This build's own run record. The product's newest finished record is not this build when another session built it
+# after this one started (2026-11-29: `gaia show` read such a record, which had no raze-base.boot). The record is the
+# one that started at or after t0_ns, with the newest end; the outputs and the checks below read it, not `gaia show`.
+if [[ -z $until_step ]]; then
+  run_rec=$(python3 -I - "$product" "$(dirname "$GAIA_STORE")/runs" "$t0_ns" <<'PY'
+import glob, json, os, sys
+product, runs, t0 = sys.argv[1], sys.argv[2], int(sys.argv[3])
+recs = []
+for f in glob.glob(os.path.join(runs, "*.json")):
+    try: r = json.load(open(f))
+    except (OSError, ValueError): continue
+    if os.path.realpath(r.get("product", "")) == os.path.realpath(product) and r.get("start_ns", 0) >= t0:
+        recs.append((r.get("end_ns", 0), f, r))
+if not recs: sys.exit(f"no run record of {product} started at or after this build in {runs}")
+_, rec, run = max(recs)
+if run.get("outcome") != "done": sys.exit(f"{rec}: this build's run record is not finished: {run.get('outcome')}")
+print(rec)
+PY
+  ) || die "FAILED products/$pname: this build's run record was not found (above)"
+  echo "build-product: this build's run record: $run_rec"
+fi
 
 # The slot's set-id bits (scripts/check-slot-setid.sh): for a product with os/setid-stripped, the EROFS root Gaia made
 # is held to keep_setid and that list, against the set-id bits of the tree it was made from (the EROFS step's `setid`
@@ -176,20 +208,15 @@ echo "build-product: built products/$pname ($((SECONDS - start)) s)"
 # Whether its units' system call filters are enforced (scripts/check-slot-seccomp.sh): systemd linked with libseccomp
 # and the kernel's CONFIG_SECCOMP and CONFIG_SECCOMP_FILTER, read from the kernel the build made (a Buildroot step's
 # `kernel` output: its one Image.gz or Image).
-stripped=$(dirname "$product")/os/setid-stripped
+stripped=$(dirname "$whole")/os/setid-stripped
 if [[ -z $until_step ]]; then
-  found=$(python3 -I - "$product" "$(dirname "$GAIA_STORE")/runs" "$GAIA_STORE" <<'PY'
+  found=$(python3 -I - "$product" "$run_rec" "$GAIA_STORE" "$whole" <<'PY'
 import glob, json, os, sys, tomllib
-product, runs, store = sys.argv[1:]
-with open(product, "rb") as f: images = [i.get("name") for i in tomllib.load(f).get("images", [])]
-recs = []
-for f in glob.glob(os.path.join(runs, "*.json")):
-    try: r = json.load(open(f))
-    except (OSError, ValueError): continue
-    if os.path.realpath(r.get("product", "")) == os.path.realpath(product): recs.append((r.get("end_ns", 0), f, r))
-if not recs: sys.exit(f"no run record of {product} in {runs}")
-_, rec, run = max(recs)
-if run.get("outcome") != "done": sys.exit(f"the newest run record of {product} ({rec}) is not a finished build: {run.get('outcome')}")
+product, rec, store, whole = sys.argv[1:]
+with open(whole, "rb") as f: images = [i.get("name") for i in tomllib.load(f).get("images", [])]
+run = json.load(open(rec))
+if os.path.realpath(run.get("product", "")) != os.path.realpath(product): sys.exit(f"{rec} is not a run record of {product}")
+if run.get("outcome") != "done": sys.exit(f"{rec} is not a finished build: {run.get('outcome')}")
 def path(ref):
     kind, _, digest = ref.partition(":sha256:")
     return os.path.join(store, "objects", kind, digest[:2], digest)
@@ -208,9 +235,9 @@ PY
   if [[ -n $found ]]; then
     { read -r erofs; read -r setid; read -r image; read -r kernel; } <<<"$found"
     "$repo/scripts/check-slot-mounts.sh" "$erofs" || die "FAILED products/$pname: the slot root lacks a mount point (above)"
-    "$repo/scripts/check-slot-users.sh" "$erofs" "$product" || die "FAILED products/$pname: the slot root's users, ids or enable links are not what its units and declarations need (above)"
+    "$repo/scripts/check-slot-users.sh" "$erofs" "$whole" || die "FAILED products/$pname: the slot root's users, ids or enable links are not what its units and declarations need (above)"
     if [[ -f $stripped ]]; then
-      "$repo/scripts/check-slot-setid.sh" "$erofs" "$setid" "$product" "$image" "$stripped" \
+      "$repo/scripts/check-slot-setid.sh" "$erofs" "$setid" "$whole" "$image" "$stripped" \
         || die "FAILED products/$pname: the slot root's set-id bits differ from keep_setid and $stripped (above)"
     fi
     "$repo/scripts/check-slot-seccomp.sh" "$erofs" "$kernel" \
@@ -221,7 +248,7 @@ fi
 # The commands the product's shipped scripts call (scripts/check-script-commands.py, the product's script-commands
 # list) are in the root this build made: the EROFS root where there is one (the scripts' own bytes too), else the one
 # tree Buildroot made that holds BusyBox (the OS before the components are placed: commands only).
-if [[ -z $until_step && -f $(dirname "$product")/script-commands ]]; then
+if [[ -z $until_step && -f $(dirname "$whole")/script-commands ]]; then
   if [[ -n ${erofs:-} ]]; then
     sc_tmp=$(mktemp -d)
     fsck.erofs --extract="$sc_tmp/root" "$erofs" >"$sc_tmp/fsck.log" 2>&1 \
@@ -230,17 +257,11 @@ if [[ -z $until_step && -f $(dirname "$product")/script-commands ]]; then
       || { rm -rf "${sc_tmp:?}"; die "FAILED products/$pname: a shipped script calls a command the built root lacks (above)"; }
     rm -rf "${sc_tmp:?}"
   else
-    os_tree=$(python3 -I - "$product" "$(dirname "$GAIA_STORE")/runs" "$GAIA_STORE" <<'PY'
+    os_tree=$(python3 -I - "$product" "$run_rec" "$GAIA_STORE" <<'PY'
 import glob, json, os, sys
-product, runs, store = sys.argv[1:]
-recs = []
-for f in glob.glob(os.path.join(runs, "*.json")):
-    try: r = json.load(open(f))
-    except (OSError, ValueError): continue
-    if os.path.realpath(r.get("product", "")) == os.path.realpath(product) and r.get("outcome") == "done":
-        recs.append((r.get("end_ns", 0), f, r))
-if not recs: sys.exit(f"no finished run record of {product} in {runs}")
-_, rec, run = max(recs)
+product, rec, store = sys.argv[1:]
+run = json.load(open(rec))
+if os.path.realpath(run.get("product", "")) != os.path.realpath(product) or run.get("outcome") != "done": sys.exit(f"{rec} is not a finished run record of {product}")
 trees = set()
 for s in run["steps"]:
     ref = s.get("outputs", {}).get("rootfs") if s["step"] == "gaia.os.buildroot" else None
@@ -270,7 +291,18 @@ grep -qE '\.flash$' <<<"$outputs" && only='\.flash$'
 declare -A object=()  # each output's first store object, for the read-back below
 for o in $outputs; do
   echo "build-product: output $o"
-  shown=$("$gaia" show "$o") || die "gaia show $o failed"
+  shown=$(python3 -I - "$run_rec" "$o" "$GAIA_STORE" <<'PY'
+import json, os, sys
+rec, name, store = sys.argv[1:]
+out = json.load(open(rec))["outputs"].get(name)
+if out is None: sys.exit(f"{rec} names no output {name}")
+ref = out.get("object", "")
+kind, _, digest = ref.partition(":sha256:")
+if not digest: sys.exit(f"output {name} of {rec} has no single store object: {ref or 'none'}")
+print(f"{name} {out.get('ty', '')}")
+print(os.path.join(store, "objects", kind, digest[:2], digest))
+PY
+  ) || die "FAILED products/$pname: output $o is not in this build's run record (above)"
   sed 's/^/  /' <<<"$shown"
   object[$o]=$(grep -oE "$GAIA_STORE/[^ ]+" <<<"$shown" | sort -u | head -n 1)
   [[ -n $out ]] || continue

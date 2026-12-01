@@ -10,6 +10,34 @@
 # What a test can read: the whole tree but the prose. Markdown is not read by any build or test (include_str! names
 # none), so a docs-only change (docs/, TODO.md, a PR brief) changes no lane's key.
 GATE_CODE=(. ':(exclude)*.md' ':(exclude)docs/prs' ':(exclude).github')
+# Scripts no lane runs (a person's tools: the area, the installers, the first-boot check, the PR summary): in no key,
+# so a change to one reruns nothing (2026-11-27: an area.sh change reran every lane cold, g17 68 s at load 67-94).
+# scripts/cargo-home.sh runs before the lanes, not in one: it fills the gate's CARGO_HOME, and a lane's result does not
+# depend on where its crates came from (a missing crate fails the lane offline).
+GATE_TOOLS_ONLY=(scripts/area.sh scripts/bundle.sh scripts/deb-fast.sh scripts/first-boot-check.sh scripts/pr-status.py
+  scripts/cargo-home.sh)
+for _tool in "${GATE_TOOLS_ONLY[@]}"; do GATE_CODE+=(":(exclude)$_tool"); done
+unset _tool
+# The scripts a code lane (clippy, alone, tests, ui) runs; no build or test reads any other script (the crates name
+# scripts only in comments). A code lane's key is the tree without the other scripts, so a change to a data lane's
+# check (check-devices.sh, the kernel and u-boot checks) does not rerun the code lanes.
+GATE_CODE_LANE_SCRIPTS=(scripts/gate.sh scripts/gate-lib.sh scripts/ui-gate.sh scripts/doc-crates.py scripts/cargo-seed.sh
+  scripts/seed-strip-members.py scripts/bin-key.py)
+
+gate_paths() {  # <code|data> <array name>: sets the array to that kind of lane's pathspecs
+  local -n _out=$2
+  local file keep
+  if [ "$1" = data ]; then
+    _out=(devices scripts ':(exclude)*.md')
+    for file in "${GATE_TOOLS_ONLY[@]}"; do _out+=(":(exclude)$file"); done
+    return
+  fi
+  _out=("${GATE_CODE[@]}")
+  while IFS= read -r file; do
+    for keep in "${GATE_CODE_LANE_SCRIPTS[@]}"; do [ "$file" = "$keep" ] && continue 2; done
+    _out+=(":(exclude)$file")
+  done < <(git ls-files -co --exclude-standard -- scripts)
+}
 
 # Each key's inputs (one line per tool and file, with its hash) are kept under "$(gate_pass_dir)/inputs/<key>", the
 # newest 64, so a lane that ran when nothing seemed changed is explained by a diff, not a guess:
@@ -32,6 +60,17 @@ gate_tree_key() {  # <label> <pathspec...>: prints the key of the files those pa
   find "$dir" -maxdepth 1 -type f -name '[0-9a-f]*' -printf '%T@ %p\n' | sort -rn | tail -n +65 | cut -d' ' -f2- \
     | while IFS= read -r old; do rm -f -- "$old"; done
   printf '%s\n' "$key"
+}
+
+# The data key: every file the code lanes' key reads but the Rust sources. A built test program holds what its Rust
+# sources compile to (scripts/bin-key.py keys that); anything else a test may read when it runs (fixtures, devices/,
+# the scripts, Cargo.toml and Cargo.lock, the UI and its specs) is in this key, so a change there runs every keyed step
+# again. That holds while no test reads a .rs file when it runs: the static check "no test reads a Rust source when
+# it runs" (scripts/gate.sh) refuses a path literal ending in .rs, or the extension "rs", in crate code.
+gate_data_key() {
+  local paths
+  gate_paths code paths
+  gate_tree_key "data: the code lanes' files but the Rust sources" "${paths[@]}" ':(exclude)*.rs'
 }
 
 # Kept in the worktree's own target (GATE_TARGET, set by the gate), whatever target a lane builds in.
@@ -60,5 +99,14 @@ gate_build_env() {
   fi
   if [ -z "${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:-}" ] && command -v mold >/dev/null 2>&1; then
     export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold"
+  fi
+  # The app's version, fixed for the gate: from a checkout it names the commit, so every commit
+  # reran the app's build script and recompiled atlas-app in each lane and profile (the bridge
+  # build alone 7-8 s on the ui lane's path, 2026-11-27). Nothing the gate runs reads the real
+  # one; the simulated update feed is newer than any version. A release or a .deb sets its own.
+  if [ -z "${ATLAS_VERSION:-}" ]; then
+    local release
+    release=$(sed -n '/^\[workspace.metadata.atlas\]/,/^\[/s/^release *= *"\(.*\)"/\1/p' Cargo.toml)
+    export ATLAS_VERSION="${release:-0.0.0}-dev.0+gate"
   fi
 }

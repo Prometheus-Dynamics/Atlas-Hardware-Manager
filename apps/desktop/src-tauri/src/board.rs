@@ -24,7 +24,7 @@ use atlas_actions::{
 use atlas_board_slots::{
     BoardSlots, Follower, InstallRequest, SlotError, SlotInstalls, Source, TrialStart,
 };
-use atlas_jobs::{JobId, JobTiming};
+use atlas_jobs::JobId;
 use atlas_session::lemnos::actions::REBOOT_REBOOT as REBOOT_ACTION;
 use atlas_session::{Handle, Presence};
 use atlas_slots::{Resolution, SlotList, Stage, TrialLast};
@@ -34,13 +34,16 @@ use atlas_types::{CapabilityKind, CapabilitySet, DeviceKey, LinkId, Reading as G
 use orion::Address;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 
 use crate::call::{CallError, CallResult, args};
 use crate::core::{Core, now_ms};
 
 /// How often an open board is read.
 const READ_EVERY: Duration = Duration::from_secs(1);
+/// The next read while a read says topics' first samples are due (`Snapshot::first_samples_due`):
+/// a board just opened shows its readings as they arrive, not a whole [`READ_EVERY`] later.
+const READ_SOON: Duration = Duration::from_millis(100);
 /// A reader with nobody asking for this long stops.
 const KEEP_FOR: Duration = Duration::from_secs(12);
 /// Samples kept per reading: the last minute at one read a second.
@@ -77,10 +80,29 @@ struct Following {
     file: String,
 }
 
+/// How far one board's reader has got. A read numbered after a moment began after it (see
+/// [`read_after`]).
+#[derive(Clone, Copy, Debug, Default)]
+struct Reads {
+    /// The read it is on.
+    started: u64,
+    /// The last read it published.
+    published: u64,
+    /// The last read that read the slots while the board answered (or found it has none to read).
+    slots: u64,
+    /// Whether the last published read holds the board's answer: no Orion reach to read, or the
+    /// board found and answering, with its readings' first samples in.
+    answered: bool,
+    /// Whether the last slots read found a trial's restart still to come: the board says
+    /// `rebooting` (a trial was asked and is not resolved) and is not running the trial yet.
+    restarting: bool,
+}
+
 /// One open board.
 struct Open {
     asked: Instant,
     dirty: Arc<Notify>,
+    reads: Arc<watch::Sender<Reads>>,
     said: Option<Said>,
     install: Option<Following>,
 }
@@ -139,7 +161,7 @@ impl Boards {
 }
 
 /// What the page needs to reach one board.
-struct Target {
+pub(crate) struct Target {
     id: String,
     key: DeviceKey,
     address: String,
@@ -148,7 +170,7 @@ struct Target {
     capabilities: CapabilitySet,
 }
 
-fn target(core: &Core, id: &str) -> Result<Target, CallError> {
+pub(crate) fn target(core: &Core, id: &str) -> Result<Target, CallError> {
     let key =
         DeviceKey::parse(id).ok_or_else(|| CallError(format!("`{id}` is not a device key")))?;
     core.with_inventory(|inventory| {
@@ -175,9 +197,31 @@ fn handle(core: &Core, target: &Target) -> Option<Handle> {
     core.sessions()?.existing(&target.address)
 }
 
-fn connected(core: &Core, target: &Target) -> Result<Handle, CallError> {
+pub(crate) fn connected(core: &Core, target: &Target) -> Result<Handle, CallError> {
     handle(core, target)
         .ok_or_else(|| CallError("this board is not reached through Orion now".to_owned()))
+}
+
+/// The open board's session's last calls, as `sim.session_calls` gives them to a test that failed:
+/// each call's queue time and what it was behind, its answer time, and its busy retries, in ms.
+#[cfg(feature = "sim")]
+pub(crate) fn recent_calls(core: &Core, id: &str) -> CallResult {
+    let handle = connected(core, &target(core, id)?)?;
+    let ms = |d: std::time::Duration| u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
+    Ok(Value::Array(
+        handle
+            .recent_calls()
+            .into_iter()
+            .map(|call| {
+                json!({
+                    "queued_ms": ms(call.queued),
+                    "behind": call.behind,
+                    "answered_ms": call.answered.map(ms),
+                    "busy_retries": call.busy_retries,
+                })
+            })
+            .collect(),
+    ))
 }
 
 fn slots_of(handle: Handle, target: &Target) -> BoardSlots {
@@ -300,6 +344,26 @@ fn hardware_json(snapshot: &Snapshot, history: &mut History, live: bool) -> Valu
         })
         .collect();
     Value::Array(devices)
+}
+
+/// The board's boot history for the page, oldest first, each entry's fields as the board wrote them
+/// (`utc` is `YYYY-MM-DDTHH:MM:SSZ`, or the epoch when the board's clock was not set).
+fn boots_json(boots: &[atlas_board_slots::BootEntry]) -> Value {
+    Value::Array(
+        boots
+            .iter()
+            .map(|entry| {
+                json!({
+                    "n": entry.n,
+                    "utc": entry.utc,
+                    "slot": entry.slot,
+                    "outcome": entry.outcome,
+                    "reset": entry.reset,
+                    "requested": entry.requested,
+                })
+            })
+            .collect(),
+    )
 }
 
 fn slots_json(list: &SlotList) -> Value {
@@ -444,6 +508,7 @@ fn open(core: &Core, id: &str) -> Result<(), CallError> {
             Open {
                 asked: Instant::now(),
                 dirty: Arc::new(Notify::new()),
+                reads: Arc::new(watch::Sender::new(Reads::default())),
                 said: None,
                 install: None,
             },
@@ -463,7 +528,9 @@ async fn read(core: Core, first: Target) {
     let mut slots: Value = Value::Null;
     let mut tick: u64 = 0;
     loop {
-        let (dirty, said, following) = {
+        // Set by a read whose topics' first samples are on their way: the next read comes soon.
+        let mut soon = false;
+        let (dirty, reads, said, following) = {
             let mut open = lock(&core.boards().open);
             let Some(entry) = open.get(&id) else { break };
             if entry.asked.elapsed() > KEEP_FOR {
@@ -472,30 +539,43 @@ async fn read(core: Core, first: Target) {
             }
             (
                 Arc::clone(&entry.dirty),
+                Arc::clone(&entry.reads),
                 entry.said.clone(),
                 entry.install.clone(),
             )
+        };
+        let number = {
+            let mut number = 0;
+            reads.send_modify(|reads| {
+                reads.started += 1;
+                number = reads.started;
+            });
+            number
         };
         // The record may have moved to another link or address since the page opened.
         let Ok(target) = target(&core, &id) else {
             break;
         };
         let handle = handle(&core, &target);
+        // No reach through Orion: there is nothing more to read than this.
+        let no_reach = handle.is_none();
+        let mut answered = no_reach;
+        let mut slots_read = no_reach;
+        let mut restarting = false;
         let mut view = json!({
             "id": id,
             "reach": if handle.is_some() { "orion" } else { "none" },
             "said": said.map(|said| json!({ "what": said.what, "ok": said.ok, "words": said.words, "at_ms": said.at_ms })),
             "read_ms": now_ms(),
+            "read": number,
         });
         if let Some(handle) = handle {
             let found = matches!(handle.presence(), Presence::Found(_));
-            // A call that the board keeps answering busy is being sent again: said on the page with how
-            // long, so nobody waits on a silent button, and stopped from there (`board.busy.stop`).
+            // A call that the board keeps answering busy is being sent again, with no end of its
+            // own: said on the page with how long so far, so nobody waits on a silent button, and
+            // stopped from there (`board.busy.stop`).
             if let Some(wait) = *handle.busy_wait().borrow() {
-                view["busy"] = json!({
-                    "for_s": wait.since.elapsed().as_secs(),
-                    "bound_s": wait.bound.as_secs(),
-                });
+                view["busy"] = json!({ "for_s": wait.since.elapsed().as_secs() });
             }
             if read_at != target.address {
                 read_at.clone_from(&target.address);
@@ -509,6 +589,7 @@ async fn read(core: Core, first: Target) {
                     }),
             );
             let snapshot = reader.snapshot().await;
+            soon = snapshot.first_samples_due;
             let live = snapshot.connection == Connection::Live;
             view["connection"] = match &snapshot.connection {
                 Connection::Live => json!({ "live": true }),
@@ -525,7 +606,12 @@ async fn read(core: Core, first: Target) {
                     .iter()
                     .rev()
                     .take(LOG_LINES)
-                    .map(|line| json!({ "time_ms": line.time / 1_000_000, "text": line.text }))
+                    .map(|line| {
+                        // The line's time is the board's monotonic clock: with the board's clock
+                        // synced it is a wall time, else only the time since the board started.
+                        let wall_ms = snapshot.clock.wall_ns(line.time).map(|ns| ns / 1_000_000);
+                        json!({ "wall_ms": wall_ms, "boot_ms": line.time / 1_000_000, "text": line.text })
+                    })
                     .collect(),
             );
             view["logs_missed"] = json!(snapshot.logs_missed);
@@ -546,12 +632,21 @@ async fn read(core: Core, first: Target) {
 
             // Slots: every other read, and at once after a call that changed them.
             let board_slots = slots_of(handle.clone(), &target);
+            answered = found && live && !soon;
             if found && (tick.is_multiple_of(2) || slots.is_null()) {
+                slots_read = live;
                 slots = match target.capabilities.reading(CapabilityKind::Slots) {
                     Granted::NotGranted => json!({ "state": "none" }),
                     Granted::NotReported => json!({ "state": "not-reported" }),
                     Granted::Granted => match board_slots.list().await {
                         Ok(list) => {
+                            // Lemnos says `rebooting` from the trial call until the trial is
+                            // confirmed or falls back: while the board still runs another slot, the
+                            // trial's restart has not happened yet. board: Lemnos 87e4f04b
+                            // drivers/system-slots/src/lib.rs:2669 (set), resolve.rs:457,477,489 (left).
+                            restarting = list.state == "rebooting"
+                                && !list.trial_slot.is_empty()
+                                && list.running != list.trial_slot;
                             if let Some(default) = list.get(&list.default) {
                                 let changed = lock(&core.boards().defaults)
                                     .insert(id.clone(), default.version.clone())
@@ -561,7 +656,13 @@ async fn read(core: Core, first: Target) {
                                     core.republish_inventory();
                                 }
                             }
-                            json!({ "state": "ok", "list": slots_json(&list) })
+                            let mut read = json!({ "state": "ok", "list": slots_json(&list) });
+                            // The boot history, read with the list: Last boots on the page.
+                            match board_slots.boots().await {
+                                Ok(boots) => read["boots"] = boots_json(&boots),
+                                Err(error) => read["boots_error"] = json!(slot_words(&error)),
+                            }
+                            read
                         }
                         Err(error) => json!({ "state": "error", "error": slot_words(&error) }),
                     },
@@ -579,20 +680,64 @@ async fn read(core: Core, first: Target) {
                     && view["install"]["final"] == json!(false)
                 {
                     view["install"]["busy"] = json!(format!(
-                        "the board is busy; trying again ({} s of {} s)",
-                        busy["for_s"], busy["bound_s"]
+                        "the board is busy; trying again ({} s so far)",
+                        busy["for_s"]
                     ));
                 }
             }
         }
         core.publish(&topic, view);
-        tick += 1;
+        reads.send_modify(|reads| {
+            reads.published = number;
+            reads.answered = answered;
+            if slots_read {
+                reads.slots = number;
+                reads.restarting = restarting;
+            }
+        });
+        // A soon read is not a tick: the slots' every-other-read pace stays at READ_EVERY's.
+        if !soon {
+            tick += 1;
+        }
         tokio::select! {
-            () = tokio::time::sleep(READ_EVERY) => {}
+            () = tokio::time::sleep(if soon { READ_SOON } else { READ_EVERY }) => {}
             () = dirty.notified() => { slots = Value::Null; }
         }
     }
     core.retire(&topic);
+}
+
+/// Reads the open board `id` again, the slots too, and answers the number of the first read that
+/// holds the board's answer once it is published (the view's `read`): a read that began after this
+/// call, with the board answering (or not reached through Orion at all) and its slots read since,
+/// and no trial's restart still to come (a board that said `rebooting` has restarted into the trial,
+/// or it fell back). The click tests wait for it
+/// (the UI bridge's `/ready`), so a test asks what the page shows only once the app has read the
+/// board after the test's change, however slow the computer is.
+///
+/// # Errors
+/// When the board is not open, or stops being read before the read is published.
+pub async fn read_after(core: &Core, id: &str) -> Result<u64, CallError> {
+    let (dirty, mut reads) = {
+        let open = lock(&core.boards().open);
+        let entry = open
+            .get(id)
+            .ok_or_else(|| CallError(format!("the board {id} is not open")))?;
+        (Arc::clone(&entry.dirty), entry.reads.subscribe())
+    };
+    // A read already under way began before now: the one after it is the first that counts. The
+    // board may be restarting or the app reconnecting: the wait lasts until a read holds the board's
+    // answer, with its slots read since.
+    let after = reads.borrow().started;
+    dirty.notify_one();
+    let published = reads
+        .wait_for(|reads| {
+            reads.published > after && reads.slots > after && reads.answered && !reads.restarting
+        })
+        .await
+        .map_err(|_| CallError(format!("the board {id} stopped being read")))?
+        .published;
+    Ok(published)
 }
 
 /// Notes what a call said and wakes the board's reader, so the page shows it at once.
@@ -645,7 +790,9 @@ async fn installs(core: &Core) -> Result<Arc<SlotInstalls>, CallError> {
                 dir.join("jobs.json"),
                 sessions,
                 core.events().clone(),
-                JobTiming::default(),
+                // The jobs' own timing: a step bound past the board's commit ceiling, not the
+                // engine's default, which ended an install the board was still committing.
+                core.job_timing(),
                 core.holds().clone(),
                 String::new(),
                 dir.join("scratch"),
@@ -768,7 +915,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         | "board.slots.remove"
         | "board.slots.pin"
         | "board.slots.unpin"
-        | "board.slots.trial" => {
+        | "board.slots.trial"
+        | "board.slots.confirm"
+        | "board.slots.rollback" => {
             let OnSlot { id, slot } = args(name, arguments)?;
             let target = target(core, &id)?;
             let handle = connected(core, &target)?;
@@ -779,6 +928,10 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 "board.slots.remove" => slots.remove(&slot, false).await,
                 "board.slots.pin" => slots.set_starred(&slot, true).await,
                 "board.slots.unpin" => slots.set_starred(&slot, false).await,
+                // `slot` is the trial the page shows, for the words; the board confirms or rolls back
+                // what it runs.
+                "board.slots.confirm" => slots.confirm().await,
+                "board.slots.rollback" => slots.roll_back().await,
                 _ => match core.boards().follower.clone() {
                     Some(follower) => {
                         let started = follower
@@ -801,7 +954,10 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                     None => slots.start_trial(&slot, false, false, false).await,
                 },
             };
-            let what = name.trim_start_matches("board.slots.");
+            let what = match name.trim_start_matches("board.slots.") {
+                "rollback" => "roll back",
+                other => other,
+            };
             finish(
                 core,
                 &id,
@@ -894,6 +1050,42 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             }
             Ok(Value::Null)
         }
+        _ if name.starts_with("board.terminal.") => {
+            crate::board_terminal::call(core, name, arguments).await
+        }
         _ => Err(CallError(format!("no call named `{name}` in this build"))),
+    }
+}
+
+/// Wakes every open board's reader at once: the simulated world calls this after a test hook
+/// changed the board (`sim.node`), so the page shows the change at the next read instead of up
+/// to [`READ_EVERY`] later. Only in a build with the simulated devices; a real board's changes
+/// wait for the next read as before.
+#[cfg(feature = "sim")]
+pub(crate) fn wake_readers(core: &Core) {
+    for entry in lock(&core.boards().open).values() {
+        entry.dirty.notify_one();
+    }
+}
+
+#[cfg(all(test, feature = "sim"))]
+mod tests {
+    use crate::paths::Dirs;
+    use crate::{Core, Mode, Options};
+
+    /// The board page's slot installs run with the jobs' timing, whose step bound lets a push run
+    /// to the board's commit ceiling. The engine's default (600 s) ended an install the board was
+    /// still committing (ceiling 900 s).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_board_pages_installs_run_on_the_jobs_timing() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(Options::new(Some(Dirs::under(dir.path())), Mode::Sim)).await;
+        let installs = super::installs(&core).await.unwrap();
+        assert_eq!(installs.jobs().timing(), core.job_timing());
+        assert_eq!(
+            installs.jobs().timing().step_timeout,
+            atlas_files::JOB_STEP_TIMEOUT
+        );
+        assert!(atlas_files::JOB_STEP_TIMEOUT > atlas_files::BOARD_COMMIT_CEILING);
     }
 }

@@ -185,6 +185,62 @@ async fn a_stalled_request_is_asked_again_and_the_boot_finishes() {
     }));
 }
 
+/// 2026-11-30, a CM5 behind a GenesysLogic 05e3:0610 hub: the first request to the second stage failed on the wire
+/// (EPROTO) and the same request asked again went through.
+#[tokio::test(start_paused = true)]
+async fn a_request_that_fails_on_the_wire_is_asked_again_and_the_boot_finishes() {
+    let events = Mutex::new(Vec::new());
+    let files = flasher();
+    let cfg = settings();
+    let never = never_cancelled;
+    let record = |event: BootEvent| events.lock().unwrap().push(event);
+    let bus = SimBus::new();
+    bus.attach(device());
+    bus.script(LOCATION, first_round());
+
+    let (outcome, ()) = tokio::join!(
+        boot_device(
+            &bus,
+            LOCATION,
+            ROM,
+            Chip::Bcm2712,
+            &files,
+            &cfg,
+            &record,
+            &never,
+        ),
+        async {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            re_enumerate(
+                &bus,
+                vec![
+                    Answer::Fault,
+                    request(0, "config.txt"),
+                    Answer::Ok,
+                    request(1, "config.txt"),
+                    Answer::Ok,
+                    Answer::Ok,
+                    request(2, ""),
+                    Answer::Ok,
+                ],
+            );
+        }
+    );
+
+    assert_eq!(outcome, Ok(FileServerOutcome::Done));
+    let events = events.into_inner().unwrap();
+    let retried: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            BootEvent::Retried { what } => Some(what.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(retried.len(), 1, "{events:?}");
+    assert!(retried[0].contains("failed on the wire"), "{retried:?}");
+    assert_eq!(events.last(), Some(&BootEvent::FileServerDone));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_file_the_boot_files_lack_is_reported_and_the_boot_goes_on() {
     let events = Mutex::new(Vec::new());

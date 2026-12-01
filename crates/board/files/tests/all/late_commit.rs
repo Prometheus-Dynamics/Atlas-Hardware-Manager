@@ -9,19 +9,27 @@
 //! The second test also runs a call while the commit is held, to an action whose runs Orion's test
 //! board never answers (`hold_action`): the call ends at its own short wait, and the push it ran
 //! beside still ends committed.
+//!
+//! The third cuts the board's way in while it holds the commit, past the lease: a lapse after the
+//! whole file was acknowledged is not a restart.
 
 #![cfg(target_os = "linux")]
 
 use std::io::{Cursor, ErrorKind};
+use std::str::FromStr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use atlas_files::{Progress, PushKind, Stage, submit};
 use atlas_jobs::{Backoff, DeviceHolds, Events, JobKind, JobTiming, Jobs};
-use atlas_session::{Handle, Presence, RealPause, Sessions};
-use orion::ClientError;
+use atlas_session::{Clock, Handle, Lease, Presence, RENEW_WAIT, RealPause, Renew, Sessions};
 use orion::actions::{ActionCall, Target};
-use orion_test_board::TestBoard;
+use orion::provider::ResourceState;
+use orion::{Address, ClientError, Orion};
+use orion_test_board::{Options, TestBoard};
+
+use crate::common::Relay;
 
 /// The session's bound on one answer for this test.
 const BOUND: Duration = Duration::from_millis(400);
@@ -238,4 +246,146 @@ async fn a_call_with_no_answer_ends_at_its_own_bound_while_a_held_push_still_com
         elapsed >= HOLD,
         "the commit really was held: the push ended after {elapsed:?}, before {HOLD:?}"
     );
+}
+
+/// A push whose board acknowledged every byte, then went silent past the lease while it checked
+/// the file (its commit held): the board holds the whole file, not a partial one, so the lapse is
+/// not a restart. The push waits for the board, asks it where it is, and ends committed with no
+/// restart recorded.
+///
+/// Time is the test's: the lease is read on a manual clock, and the silence past the lease is an
+/// `advance` of that clock while the relay refuses the board's way in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lapse_after_the_whole_file_was_acknowledged_is_not_a_restart() {
+    let board = TestBoard::start_with(
+        "lapse-whole",
+        Options {
+            network: true,
+            ..Options::default()
+        },
+    );
+    let held = board.hold_commits("slots/", Duration::from_secs(2));
+    // A lapse is recorded only on a board whose bridge the session has seen: a program offers a
+    // device as a node's bridge lists its devices.
+    let _bridge = Bridge::offer(&board);
+    let relay = Relay::start(board.network().expect("the network way in"), 0);
+    let clock = Clock::manual();
+    let sessions = Sessions::new(Arc::new(RealPause))
+        .with_lease(Lease {
+            period: Duration::from_secs(60),
+            renew: Renew::Every(Duration::from_secs(3600)),
+            renew_wait: RENEW_WAIT,
+            in_force: true,
+            keep_renewing: true,
+        })
+        .with_clock(clock.clone());
+    let address = Address::from_str(&format!("orion+tcp://{}", relay.addr())).expect("an address");
+    let handle = sessions.handle(&address).expect("the node is turned on");
+    let mut presence = handle.watch();
+    tokio::time::timeout(
+        DEADLINE,
+        presence.wait_for(|presence| matches!(presence, Presence::Found(_))),
+    )
+    .await
+    .expect("the board is connected")
+    .expect("the monitor runs");
+    let scratch = tempfile::tempdir().expect("a scratch directory");
+    let kind = PushKind::new();
+    let jobs = jobs(&scratch, &kind).await;
+
+    let push = submit(
+        &kind,
+        &jobs,
+        &handle,
+        "slots/whole.img",
+        Box::new(Cursor::new(vec![7_u8; 256 * 1024])),
+    )
+    .await
+    .expect("the push starts");
+    // Every byte is acknowledged, and the board holds the commit.
+    let mut progress = push.watch();
+    let whole = tokio::time::timeout(
+        DEADLINE,
+        progress.wait_for(|p| {
+            (p.total > 0 && p.sent >= p.total)
+                || matches!(
+                    p.stage,
+                    Stage::Committed | Stage::Failed { .. } | Stage::Cancelled
+                )
+        }),
+    )
+    .await
+    .expect("the bytes are sent")
+    .expect("the push is running")
+    .clone();
+    assert_ne!(whole.stage, Stage::Committed, "the commit is still held");
+
+    // The board's way in is shut while it checks the file, and stays shut past the lease.
+    relay.refuse(true);
+    relay.cut();
+    tokio::time::timeout(
+        DEADLINE,
+        progress.wait_for(|p| matches!(p.stage, Stage::WaitingForBoard { .. })),
+    )
+    .await
+    .expect("the push waits for the board")
+    .expect("the push is running");
+    clock.advance(Duration::from_secs(61));
+    relay.refuse(false);
+
+    let ended = ended(&push, || held.answered()).await;
+    assert_eq!(ended.stage, Stage::Committed, "{ended:?}");
+    assert_eq!(
+        ended.restart, None,
+        "the whole file was acknowledged: the lapse is not a restart"
+    );
+    let counters = push.counters();
+    assert!(
+        counters.attempts >= 2,
+        "the session was lost and the push asked again: {counters:?}"
+    );
+}
+
+/// A program on the board offering one device as a node's bridge lists its devices
+/// (`lemnos.<id>` of kind `lemnos.device`), pumping its session until it is dropped.
+struct Bridge {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Bridge {
+    fn offer(board: &TestBoard) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (ready, up) = std::sync::mpsc::channel();
+        let (address, stopping) = (board.address(), Arc::clone(&stop));
+        let thread = std::thread::spawn(move || {
+            let orion = Orion::connect(&address, "bridge").expect("the bridge connects");
+            let _device = orion
+                .provider()
+                .resource("lemnos.bench", "lemnos.device")
+                .expect("a device")
+                .publish(ResourceState::Ready)
+                .expect("the device is offered");
+            let _ = ready.send(());
+            while !stopping.load(Ordering::Relaxed) {
+                if orion.pump(Duration::from_millis(20)).is_err() {
+                    return;
+                }
+            }
+        });
+        up.recv_timeout(DEADLINE).expect("the device is offered");
+        Self {
+            stop,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }

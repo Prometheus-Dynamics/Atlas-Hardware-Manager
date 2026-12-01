@@ -9,7 +9,7 @@ description = "ZERO 3E slot board: the Lemnos board file (U-Boot record), the ge
 
 [sources.lemnos]
 git = "https://github.com/Prometheus-Dynamics/Lemnos"
-ref = "214c0ca74b736c0218a75ac62ffc323a6163714e"  # Lemnos 214c0ca7 (next: BOOT-FAT-LABEL, the boot volume is labelled LEMNOS-BOOT; SLOTS-REBIND-LOOP; GADGET-REBIND-VISIBLE; RING-ONE-WRITER; LOCATE-APP-LAYER; PUSHES-NOT-STALE; on e199fcb9), coordinator 2026-11-23, pin move 15; before: e199fcb9
+ref = "87e4f04b406b9efeedc4fe0455f937bc57f3580b"  # Lemnos 87e4f04b (coordinator 2026-12-01, CI-verified: FLASH-INDICATOR, the indicator grows from 6 to 14 states and shows link_lost by itself when a working state's caller goes; fan-control starts at full duty); before: 07d6f06b (trial attempt given back c34fb821, COMPAT-PER-METHOD, gadget IN-path stall watch f260734d)
 
 # The image lemnos-ctl is built in, and the generator runs in (the same as lemnos-ctl's own component).
 # The Rust release the generator tool is built with (Gaia 08e71181): rustc, cargo and std, pinned by the lock. The tool
@@ -55,10 +55,11 @@ fit = ["boot-partition", "--layout-of", "@description@", "--socs", "@source@/soc
 args = ["boot-partition", "--layout-of", "@description@", "--socs", "@source@/socs", "--slot", "@slot@", "--payload", "@payload@", "--size", "@size@", "--out", "@out@"]
 verify = ["boot-partition", "--layout-of", "@description@", "--socs", "@source@/socs", "--verify", "@out@"]
 
-# The slot bundle, signed by the key the environment names (the BENCH key: a test credential, milestone 2 only).
+# The slot bundle, written unsigned and signed by Gaia on the host with the key the environment names (the BENCH key: a
+# test credential, milestone 2 only; Gaia 0c4b1e93, docs/signing.md).
 [generate.bundle]
 args = ["bundle", "--layout-of", "@description@", "--socs", "@source@/socs", "--slot", "@slot@", "--payload", "@payload@", "--rootfs", "@rootfs@", "--verity-table", "@verity-table@", "--product", "@product@", "--version", "@version@", "--payload-out", "@payload-out@", "--out", "@out@"]
-key_args = ["--key-file", "@key@", "--expect-key-id", "@key-id@"]
+signature = "lemnos-slot-bundle"
 verify = ["bundle", "--layout-of", "@description@", "--socs", "@source@/socs", "--verify", "@out@"]
 verify_key_args = ["--pubkey", "@pubkey@"]
 
@@ -134,7 +135,7 @@ mode = "0644"
 unit = "lemnos-board-security.service"
 enable = true
 
-# The bridge's settings and its unit's grant, both written by the generator from the board file (Lemnos 214c0ca7,
+# The bridge's settings and its unit's grant, both written by the generator from the board file (Lemnos f84a02fc,
 # `lemnos-ctl tree --bridge-env` and `--bridge-dropin`): the USB link's line (LEMNOS_ORION_LINKS=<gadget>=<link>), each
 # file-taking device's directory (LEMNOS_ORION_FILES=slots=<data>/slots/.incoming) and ReadWritePaths=-<dir> for each.
 # The env lines are this component's part of /etc/lemnos/lemnos-orion.env (after Lemnos's own example: the product's

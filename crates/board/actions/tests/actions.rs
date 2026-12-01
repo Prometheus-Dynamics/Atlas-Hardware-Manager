@@ -229,6 +229,9 @@ async fn the_catalog_is_what_the_devices_describe_and_marks_the_rest_not_reporte
         names,
         [
             "system.reboot.reboot",
+            // The way back into USB boot, method 2 of system.reboot (Lemnos 87e4f04b), published by the simulated
+            // node since the usb-boot command (f1043ba9).
+            "system.reboot.reboot_to",
             "system.slots.list",
             "system.slots.set_default",
             "system.slots.trial",
@@ -238,6 +241,7 @@ async fn the_catalog_is_what_the_devices_describe_and_marks_the_rest_not_reporte
             "system.slots.set_keep",
             "system.slots.accept",
             "system.slots.install_file",
+            "system.slots.boots",
             "system.slots.info",
         ],
         "every method of the restart and slot devices, in the resource list's order, and nothing a board does not publish"
@@ -686,8 +690,11 @@ async fn a_same_session_follow_never_returns_an_older_runs_answer() {
 }
 
 #[tokio::test]
-async fn a_start_the_node_does_not_confirm_is_not_sent_again() {
-    // A call's wait of one second: the blocked monitor makes the start's answer late.
+async fn a_start_whose_caller_gave_up_before_it_was_sent_is_never_sent() {
+    // A queued call's wait counts from when the monitor sends it (coordinator's ruling 2026-11-29), so a
+    // start queued behind a blocked monitor is not timed out in the queue: its caller gives up on it
+    // (drops it), and it must not be sent later. Before that ruling the queue's time ran the call wait
+    // out ("did not answer in time"); the start's fate after it is the same.
     let inflight_dir = scratch("inflight");
     let node = start(&inflight_dir.join("node"), &lemnos_kind());
     let sessions = Arc::new(Sessions::with_call_wait(
@@ -727,14 +734,11 @@ async fn a_start_the_node_does_not_confirm_is_not_sent_again() {
         TYPED,
         Behaviour::Refuse("the abandoned start must not run".into()),
     );
-    let began = Instant::now();
-    let unanswered = board.run(dry, &words(TYPED_WORDS)).await.unwrap_err();
+    let given_up = time::timeout(Duration::from_secs(1), board.run(dry, &words(TYPED_WORDS))).await;
     assert!(
-        matches!(&unanswered, ActionError::Unknown { name, reason }
-            if name == TYPED && reason.text().contains("did not answer in time")),
-        "{unanswered:?}"
+        given_up.is_err(),
+        "the caller gave up on the queued start: {given_up:?}"
     );
-    assert!(began.elapsed() < DEADLINE, "the caller is told at once");
 
     release.send(()).expect("the blocking call is still there");
     let _ = blocker.await;
@@ -782,6 +786,95 @@ async fn a_short_action_that_runs_past_its_wait_is_asked_to_stop() {
             .iter()
             .any(|slot| slot.pinned)
     );
+}
+
+#[tokio::test]
+async fn a_starved_board_that_ends_a_call_timed_out_is_heard_in_its_own_words() {
+    // lemnosd judges a starved call for up to 8 times its deadline (16 s at the 2 s default) and
+    // ends it TIMED_OUT itself. This board takes 6 s to do so: Atlas waits for its words, with the
+    // production waits (the rig's sessions are `Sessions::new`), and does not say "no answer" first.
+    let rig = Rig::start("starved", &lemnos_kind()).await;
+    let catalog = rig.catalog().await;
+    let pin = named(&catalog, TYPED);
+    let starved = Duration::from_secs(6);
+    rig.node
+        .script()
+        .push_action(TYPED, Behaviour::Starved(starved));
+    let began = Instant::now();
+    let answer = rig.board.run(pin, &words(TYPED_WORDS)).await.unwrap_err();
+    let waited = began.elapsed();
+    match &answer {
+        ActionError::Failed(failure) => {
+            assert_eq!(failure.code(), Some(110), "lemnosd's TIMED_OUT: {answer:?}");
+            assert!(
+                failure
+                    .text()
+                    .contains(atlas_sim_node::script::STARVED_WORDS),
+                "the board's own words: {answer:?}"
+            );
+        }
+        other => panic!("the board's TIMED_OUT, not Atlas's own wait: {other:?}"),
+    }
+    assert!(
+        waited >= starved,
+        "the answer is the board's, at its time: {waited:?}"
+    );
+    assert!(
+        !rig.node
+            .model()
+            .slots
+            .entries
+            .iter()
+            .any(|slot| slot.pinned),
+        "a call lemnosd ended TIMED_OUT did nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_call_queued_behind_a_starved_renewal_still_hears_the_board() {
+    // Production waits and lease (the rig's sessions are `Sessions::new`). A hold makes the session
+    // renew the board's lease at once; this board answers that renewal past its whole wait (18 s), so
+    // the monitor is busy with it. A call made meanwhile is queued behind it, then sent, and the board
+    // ends it TIMED_OUT 6 s later: the caller hears the board's words, not Atlas's ceiling (20 s, which
+    // counted from the queue would have run out first).
+    let rig = Rig::start("queued", &lemnos_kind()).await;
+    let catalog = rig.catalog().await;
+    let pin = named(&catalog, TYPED);
+    let handle = rig.sessions.handle(&rig.address).expect("the node is on");
+    let before = rig.node.bridge_calls_started();
+    rig.node
+        .script()
+        .push_describe(atlas_session::RENEW_WAIT + Duration::from_secs(5));
+    let starved = Duration::from_secs(6);
+    rig.node
+        .script()
+        .push_action(TYPED, Behaviour::Starved(starved));
+    let hold = handle.hold();
+    until("the renewal is sent", || {
+        rig.node.bridge_calls_started() > before
+    })
+    .await;
+
+    let began = Instant::now();
+    let answer = rig.board.run(pin, &words(TYPED_WORDS)).await.unwrap_err();
+    let waited = began.elapsed();
+    match &answer {
+        ActionError::Failed(failure) => {
+            assert_eq!(failure.code(), Some(110), "lemnosd's TIMED_OUT: {answer:?}");
+            assert!(
+                failure
+                    .text()
+                    .contains(atlas_sim_node::script::STARVED_WORDS),
+                "the board's own words: {answer:?}"
+            );
+        }
+        other => panic!("the board's TIMED_OUT, not Atlas's own wait: {other:?}"),
+    }
+    assert!(
+        waited >= starved,
+        "the answer came after the board's time: {waited:?}"
+    );
+    drop(hold);
 }
 
 #[tokio::test]
@@ -882,7 +975,8 @@ async fn a_board_keeps_the_run_of_a_silent_caller_after_the_session_reports_a_la
         Sessions::new(Arc::new(NoPause))
             .with_lease(Lease {
                 period: Duration::from_secs(60),
-                renew: Duration::from_secs(3600),
+                renew: atlas_session::Renew::Every(Duration::from_secs(3600)),
+                renew_wait: atlas_session::RENEW_WAIT,
                 in_force: true,
                 keep_renewing: true,
             })

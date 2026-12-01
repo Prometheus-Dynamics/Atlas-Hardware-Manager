@@ -150,6 +150,7 @@ fn transfer_error(error: TransferError) -> UsbError {
     match error {
         TransferError::Disconnected => UsbError::Disconnected,
         TransferError::Stall => UsbError::Stall,
+        TransferError::Fault => UsbError::Fault,
         TransferError::Cancelled => UsbError::Timeout("a USB transfer".into()),
         other => UsbError::Other(other.to_string()),
     }

@@ -13,6 +13,10 @@ pub enum UsbError {
     NotFound(String),
     /// The device stalled the endpoint.
     Stall,
+    /// The transfer failed on the wire: the host controller reported a hardware fault or a
+    /// protocol violation (Linux EPROTO). A hub on the way, or a device that has just reset, is
+    /// the usual cause, and the same transfer asked again usually goes through.
+    Fault,
     /// A transfer got no answer within its timeout.
     Timeout(String),
     /// The device could not be opened or claimed, with the fix for the user.
@@ -36,6 +40,9 @@ impl fmt::Display for UsbError {
             Self::Disconnected => f.write_str("the device disconnected from USB"),
             Self::NotFound(location) => write!(f, "no USB device at {location}"),
             Self::Stall => f.write_str("the device stalled the transfer"),
+            Self::Fault => f.write_str(
+                "the transfer failed on the wire (a hardware fault or protocol violation; a hub on the way is the usual cause)",
+            ),
             Self::Timeout(what) => write!(f, "{what} timed out"),
             Self::Access { message, fix } => write!(f, "{message} {fix}"),
             Self::Protocol(message) => write!(f, "the device answered unexpectedly: {message}"),

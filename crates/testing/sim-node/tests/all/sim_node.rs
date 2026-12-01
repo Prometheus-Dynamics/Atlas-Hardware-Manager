@@ -242,6 +242,43 @@ fn every_surface_method_answers_and_its_result_is_right() {
     ok(&orion, names::REBOOT, b"");
     assert_eq!(list(&orion)["slot_active"], "slot-1");
     exercised.push(names::REBOOT);
+
+    // reboot_to: the way back into USB boot. A target the board does not declare is refused and nothing restarts;
+    // its declared one (rpiboot) restarts the board, which comes back on its default.
+    let boot_held = info(&orion)["last_attempt"]["boot"].clone();
+    refused(&orion, names::REBOOT_TO, b"maskrom");
+    assert_eq!(
+        info(&orion)["last_attempt"]["boot"],
+        boot_held,
+        "a refused way back restarts nothing"
+    );
+    ok(&orion, names::REBOOT_TO, b"rpiboot");
+    assert_eq!(list(&orion)["slot_active"], "slot-1");
+    assert_ne!(
+        info(&orion)["last_attempt"]["boot"],
+        boot_held,
+        "the way back restarts the board"
+    );
+    exercised.push(names::REBOOT_TO);
+
+    // boots: Lemnos's lines, oldest first, the last one this reboot, asked for by the caller.
+    let finished = call(&orion, names::SLOTS_BOOTS, b"").expect("boots answers");
+    assert_eq!(finished.outcome, Outcome::Succeeded);
+    let text = String::from_utf8(finished.output).expect("boots is text");
+    let boots = lemnos_slot_store::boots::parse(&text);
+    assert_eq!(boots.len(), text.lines().count(), "every line is an entry");
+    assert_eq!(boots[0].n, 1);
+    let last = boots.last().expect("an entry");
+    assert_eq!(
+        (last.slot.as_str(), last.outcome.as_str()),
+        ("slot-1", "unknown")
+    );
+    assert!(last.requested.starts_with("by:"), "{}", last.requested);
+    assert!(
+        boots.iter().any(|entry| entry.outcome == "confirmed"),
+        "the confirmed trial's entry was rewritten: {text}"
+    );
+    exercised.push(names::SLOTS_BOOTS);
     let after = info(&orion);
     assert_ne!(
         after["last_attempt"]["boot"], boot_before,

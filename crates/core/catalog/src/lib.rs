@@ -89,6 +89,7 @@
 
 mod load;
 mod model;
+pub mod udev;
 
 use std::path::Path;
 use std::sync::OnceLock;

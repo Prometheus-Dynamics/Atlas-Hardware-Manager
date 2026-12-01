@@ -26,7 +26,7 @@ mode = "0644"
 unit = "serial-getty@ttyGS0.service"
 enable = true
 
-# The console follows the board's security switch (LOCK: Lemnos 214c0ca7 drivers/system-security/src/flow.rs:499 renders the view; the Raze runs that driver): the view /etc/board/security says on (or is
+# The console follows the board's security switch (LOCK: Lemnos 87e4f04b drivers/system-security/src/flow.rs:499 renders the view; the Raze runs that driver): the view /etc/board/security says on (or is
 # malformed) and no login is offered; off or absent and the getty runs as before. ExecCondition in the three template
 # drop-ins (serial-getty for ttyGS0, getty for the other VTs' getty@ units, autovt for the on-demand VTs) runs the check.
 [[install]]
@@ -83,6 +83,17 @@ from = { file = "files/30-raze-file-roots.conf" }
 to = "/etc/systemd/system/orion-node.service.d/30-raze-file-roots.conf"
 mode = "0644"
 
+# The health marks the slot trial reads (files/40-health-mark.conf says why): one drop-in, on both Orion units.
+[[install]]
+from = { file = "files/40-health-mark.conf" }
+to = "/etc/systemd/system/orion-comm.service.d/40-health-mark.conf"
+mode = "0644"
+
+[[install]]
+from = { file = "files/40-health-mark.conf" }
+to = "/etc/systemd/system/orion-node.service.d/40-health-mark.conf"
+mode = "0644"
+
 [[install]]
 from = { file = "files/10-no-peer-env.conf" }
 to = "/etc/systemd/system/lemnos0-address.service.d/10-no-peer-env.conf"
@@ -94,3 +105,11 @@ mode = "0644"
 [[groups]]
 name = "appdata"
 gid = 904
+
+# The two data roots as tmpfiles lines (files/00-raze-appdata.conf says why): an application's tmpfiles line for a
+# directory below them must never be the one that makes them. scripts/check-data-owners.py holds these lines to
+# orion-comm's start checks in files/30-raze-ways-in.conf.
+[[install]]
+from = { file = "files/00-raze-appdata.conf" }
+to = "/usr/lib/tmpfiles.d/00-raze-appdata.conf"
+mode = "0644"

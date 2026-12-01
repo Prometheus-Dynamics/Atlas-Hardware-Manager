@@ -121,7 +121,9 @@ pub async fn second_stage(io: &mut dyn UsbIo, bootcode: &[u8]) -> Result<(), Rpi
                 code => Err(RpiBootError::RomRefused(code)),
             }
         }
-        Err(UsbError::Disconnected) => Ok(()),
+        // The ROM resets to run what it took. Behind some hubs (a GenesysLogic 05e3:0610 chain on
+        // 2026-11-30) that shows as a fault on the wire, not as a disconnect: the same reset.
+        Err(UsbError::Disconnected | UsbError::Fault) => Ok(()),
         Err(error) => Err(error.into()),
     }
 }
@@ -136,7 +138,7 @@ fn check_cancelled(cancelled: &(dyn Fn() -> bool + Send + Sync)) -> Result<(), R
 
 /// Round two: answers the device's file requests until it is done or it
 /// leaves the bus, which is the normal end once it has booted what it was
-/// sent. A stalled or timed-out request is asked again after a backoff;
+/// sent. A stalled, timed-out or faulted request is asked again after a backoff;
 /// `cancelled` is checked before each request.
 pub async fn file_server(
     io: &mut dyn UsbIo,
@@ -170,7 +172,10 @@ async fn serve_files(
                 retry = FIRST_RETRY;
                 message
             }
-            Err(error @ (UsbError::Stall | UsbError::Timeout(_))) => {
+            // A fault on the wire is asked again too: behind a hub, the first request to a second
+            // stage that has just come up can fail so and the next one go through (2026-11-30, a
+            // CM5 on a 05e3:0610 hub). The backoff and the cancel bound it.
+            Err(error @ (UsbError::Stall | UsbError::Timeout(_) | UsbError::Fault)) => {
                 on_event(BootEvent::Retried {
                     what: error.to_string(),
                 });

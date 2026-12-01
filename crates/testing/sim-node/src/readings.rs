@@ -16,7 +16,7 @@
 //! Each listing is a new appearance, so the generation moves. Their topics stay declared, as they
 //! do on a real bridge.
 //!
-//! // The status and the generation are provider topics (`Describing::topic`). At Orion ae6eb669 that call
+//! // The status and the generation are provider topics (`Describing::topic`). At Orion 68964ada that call
 //! // declares every topic with `on_subscribe: FromNow` and takes no argument for it
 //! // (`crates/client/provider/src/lib.rs:124`, and :130-136 refuses `Latest` there), so a late subscriber gets
 //! // nothing until the next write. They are written on every tick until the provider can declare `Latest`;
@@ -33,8 +33,11 @@ use orion::topics::{Field, FieldId, FieldType, Publisher, SampleTime};
 use crate::describe::{self, ItemKind, Reading, UnitState};
 
 /// The kind every device resource is written as. A provider's own word, not an Orion one.
-// board: Lemnos 214c0ca7 service/orion/src/lib.rs:54 (RESOURCE_KIND)
+// board: Lemnos 87e4f04b service/orion/src/lib.rs:54 (RESOURCE_KIND)
 pub const DEVICE_KIND: &str = "lemnos.device";
+/// The values topic's last field (READINGS-AGREE): true when its values are real readings.
+// board: Lemnos 87e4f04b service/orion/src/publish.rs:163 (LIVE_FIELD)
+pub const LIVE_FIELD: &str = "live";
 /// How many samples of each value the values topic keeps.
 const HISTORY: u32 = 16;
 /// The largest sample the values topic carries: three floats.
@@ -611,6 +614,14 @@ const SLOTS_METHODS: &[MethodSpec] = &[
         out_buffer: false,
     },
     MethodSpec {
+        id: 12,
+        name: "boots",
+        params: &[],
+        returns: "text",
+        job: false,
+        out_buffer: true,
+    },
+    MethodSpec {
         id: 14,
         name: "info",
         params: &[],
@@ -621,14 +632,24 @@ const SLOTS_METHODS: &[MethodSpec] = &[
 ];
 
 /// `system.reboot/1`'s methods the node answers, with the bridge's ids (Lemnos contracts/system-reboot).
-const REBOOT_METHODS: &[MethodSpec] = &[MethodSpec {
-    id: 1,
-    name: "reboot",
-    params: &[],
-    returns: "()",
-    job: false,
-    out_buffer: false,
-}];
+const REBOOT_METHODS: &[MethodSpec] = &[
+    MethodSpec {
+        id: 1,
+        name: "reboot",
+        params: &[],
+        returns: "()",
+        job: false,
+        out_buffer: false,
+    },
+    MethodSpec {
+        id: 2,
+        name: "reboot_to",
+        params: &[("target", "text")],
+        returns: "()",
+        job: false,
+        out_buffer: false,
+    },
+];
 
 /// The contract hash of `system.slots/1` (see the session's names test, which checks it).
 pub const SLOTS_CONTRACT_HASH: u64 = 0xab19a1e7d0b755c6;
@@ -918,13 +939,19 @@ impl Devices {
             let spec = self.models[listed.model].spec;
             // The values topic numbers its fields in the order the items that publish one give them.
             let published = spec.items.iter().filter(|item| item.field.is_some());
+            let mut count = 0u16;
             for (field, item) in published.enumerate() {
                 let payload = payload(item.sample, tick);
                 if let Some(values) = listed.values.as_mut() {
                     let _ = values.publish(FieldId(field as u16), now, &payload);
                 }
+                count += 1;
             }
-            // Provider topics declare `FromNow` at Orion ae6eb669 (provider lib.rs:124); see the module note.
+            // `live`, the last field: these are real readings.
+            if let Some(values) = listed.values.as_mut() {
+                let _ = values.publish(FieldId(count), now, &[1]);
+            }
+            // Provider topics declare `FromNow` at Orion 68964ada (provider lib.rs:124); see the module note.
             // The status and the generation are written on every tick until they can declare Latest.
             // Every declared field, `pushes` too: a reader that subscribes after the first write waits for each one.
             if let (Some(status), Some(values)) = (&mut listed.status, status_values(spec)) {
@@ -1138,6 +1165,18 @@ fn list(orion: &Orion, models: &mut [Model], control: &Control) -> Result<Vec<Li
                 })
             })
             .collect();
+        // The values topic's last field says its values are real readings (READINGS-AGREE):
+        // board: Lemnos 87e4f04b service/orion/src/publish.rs:1498
+        // It is true with every write here, as on a bridge that has read the device.
+        let mut fields = fields;
+        if !fields.is_empty() {
+            fields.push(Field {
+                name: LIVE_FIELD,
+                ty: FieldType::Bool,
+                unit: "",
+                type_name: "",
+            });
+        }
         let mut builder = builder;
         let values = if fields.is_empty() {
             None
@@ -1162,7 +1201,7 @@ fn list(orion: &Orion, models: &mut [Model], control: &Control) -> Result<Vec<Li
             .map_err(|error| error.to_string())?;
         let status = match status_values(spec) {
             Some(values) => {
-                // The pin's status fields (Lemnos 214c0ca7 service/orion/src/publish.rs:250-256): `refusal` is
+                // The pin's status fields (Lemnos f84a02fc service/orion/src/publish.rs:258-264): `refusal` is
                 // the refusal kind in decimal, 0 for none, which a running device says; `pushes` is empty for a
                 // device that takes no files and `accepted` for one the bridge has a place for (the slots
                 // device, whose contract has `accept`: Lemnos engine/wire/src/text.rs, `takes_files`).

@@ -65,7 +65,8 @@ const PERIOD: Duration = Duration::from_secs(60);
 fn lease() -> Lease {
     Lease {
         period: PERIOD,
-        renew: RENEW,
+        renew: atlas_session::Renew::Every(RENEW),
+        renew_wait: atlas_session::RENEW_WAIT,
         in_force: true,
         keep_renewing: true,
     }
@@ -506,7 +507,8 @@ async fn with_the_lease_not_in_force_a_hold_sends_nothing_and_records_no_lapse()
     let sessions = sessions(
         Lease {
             period: PERIOD,
-            renew: RENEW,
+            renew: atlas_session::Renew::Every(RENEW),
+            renew_wait: atlas_session::RENEW_WAIT,
             in_force: false,
             keep_renewing: true,
         },
@@ -643,7 +645,8 @@ async fn the_boards_lease_period_is_read_and_a_silence_past_it_is_a_lapse() {
     let sessions = sessions(
         Lease {
             period: PERIOD,
-            renew: Duration::from_secs(20),
+            renew: atlas_session::Renew::Every(Duration::from_secs(20)),
+            renew_wait: atlas_session::RENEW_WAIT,
             in_force: true,
             keep_renewing: true,
         },
@@ -760,4 +763,52 @@ async fn with_keep_renewing_off_one_renewal_is_sent_and_then_a_silence_past_the_
     let_turns_run().await;
     assert_eq!(renewals(&node), 1, "still exactly one renewal");
     assert_eq!(handle.renewals().borrow().renewed, 1);
+}
+
+/// Two renewals in a row that run out of their wait (a starved board) do not cost the lease: the
+/// cadence leaves room for the first and two more full waits before the period ends, and a timed-out
+/// renewal is sent again at once (`atlas_session::renew_cadence`). This one runs on the real clock,
+/// since the renewal's wait is the machine's: an 8 s lease, renewals that wait 1 s, so a renewal is due
+/// 3 s after the last answered one (8 - 3 x 1 - 2), and the two slow ones end by 5 s.
+#[tokio::test]
+async fn two_slow_renewals_in_a_row_keep_the_lease() {
+    let node = start_node(&scratch("slow-renew"), &with_lemnos(), None);
+    let period = Duration::from_secs(8);
+    node.lease_set(period, Duration::from_secs(600));
+    let lease = Lease {
+        period,
+        renew: atlas_session::Renew::Derived,
+        renew_wait: Duration::from_secs(1),
+        in_force: true,
+        keep_renewing: true,
+    };
+    let sessions = Sessions::new(Arc::new(NoPause)).with_lease(lease);
+    let handle = sessions
+        .handle(&address(node.network().port()))
+        .expect("the node is on");
+    connected(&handle).await;
+    let mut renewals = handle.renewals();
+
+    // The first renewal reads the board's period; the next two are answered past their wait.
+    let hold = handle.hold();
+    tokio::time::timeout(DEADLINE, renewals.wait_for(|seen| seen.renewed >= 1))
+        .await
+        .expect("the first renewal is answered")
+        .expect("the monitor is running");
+    node.script().push_describe(Duration::from_secs(2));
+    node.script().push_describe(Duration::from_secs(2));
+    tokio::time::timeout(
+        DEADLINE,
+        renewals.wait_for(|seen| seen.failed >= 2 && seen.renewed >= 2),
+    )
+    .await
+    .expect("two renewals ran out of time and the third was answered")
+    .expect("the monitor is running");
+    assert_eq!(
+        *handle.lapses().borrow(),
+        0,
+        "the lease held through two slow renewals"
+    );
+    assert_eq!(lease.renew_after(period), Duration::from_secs(3));
+    drop(hold);
 }

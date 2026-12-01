@@ -205,6 +205,11 @@ pub async fn observe_stop(
             by: Party::Device,
             reason: Reason::Message(format!("the device stalled {step}")),
         }),
+        // Neither side refused: the wire did. The port is named, as a hub on the way is the usual cause.
+        UsbError::Fault => Outcome::Refused(Refused {
+            by: Party::Host,
+            reason: Reason::Message(format!("{} {step}, at USB {port}", UsbError::Fault)),
+        }),
         UsbError::Protocol(message) => Outcome::Refused(Refused {
             by: Party::Device,
             reason: Reason::Message(message),

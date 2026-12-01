@@ -14,12 +14,6 @@
         "files": {
           "/usr/lib/atlas-hardware-manager/install-kind": "bundle/linux/install-kind-deb"
         }
-      },
-      "rpm": {
-        "depends": ["webkit2gtk4.1", "gtk3", "polkit"],
-        "files": {
-          "/usr/lib/atlas-hardware-manager/install-kind": "bundle/linux/install-kind-rpm"
-        }
       }
     }
   }

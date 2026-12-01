@@ -341,6 +341,16 @@ async fn board<W: Write>(
             r.field("default", id.clone());
             Ok(())
         }
+        Verb::LastBoot => last_boot(r, &slots).await,
+        Verb::RebootUsb(target) => reboot_usb(r, link.handle.clone(), target).await,
+        Verb::Rollback => {
+            slots.roll_back().await?;
+            r.say(
+                "rolled back: the board is restarting; a trial it did not confirm boots the default slot again",
+            );
+            r.field("restarting", true);
+            Ok(())
+        }
         Verb::Remove(id) => {
             slots.remove(id, false).await?;
             r.say(format!("removed {id}"));
@@ -359,6 +369,63 @@ async fn board<W: Write>(
         | Verb::Time(_)
         | Verb::Offers(_) => Err(Refusal::new(2, "not a board command")),
     }
+}
+
+/// The board's name for its way back into USB boot: `system.reboot`'s `reboot_to` (Lemnos contract method 2).
+// board: Lemnos 87e4f04b contracts/system-reboot/src/lib.rs:23 (reboot_to)
+const REBOOT_TO: &str = "system.reboot.reboot_to";
+
+/// Restarts the running board into USB boot, through the board's own `reboot_to`. The board refuses a target it does
+/// not declare, and a board with no way back, before anything restarts. Nothing is restarted when it refuses.
+async fn reboot_usb<W: Write>(
+    r: &mut Report<'_, W>,
+    handle: atlas_session::Handle,
+    target: &str,
+) -> Result<(), Refusal> {
+    let actions = atlas_actions::BoardActions::new(handle);
+    let catalog = actions
+        .catalog()
+        .await
+        .map_err(|error| Refusal::from(SlotError::Board(error)))?;
+    let Some(action) = catalog.get(REBOOT_TO) else {
+        return Err(Refusal::new(
+            1,
+            "this board offers no way back into USB boot, so it cannot be restarted into it from here",
+        ));
+    };
+    actions
+        .run(action, &[target.to_owned()])
+        .await
+        .map_err(|error| Refusal::from(SlotError::Board(error)))?;
+    r.say(format!(
+        "restarting into USB boot ({target}): the board comes back in its boot ROM for the next boot only"
+    ));
+    r.field("target", target);
+    r.field("restarting", true);
+    Ok(())
+}
+
+/// The board's last boot, in plain words and as JSON. One line for the boot: its number, its slot, how it ended.
+async fn last_boot<W: Write>(r: &mut Report<'_, W>, slots: &BoardSlots) -> Result<(), Refusal> {
+    let entries = slots.boots().await?;
+    let Some(entry) = entries.last() else {
+        r.say("no boot is recorded on this board yet");
+        return Ok(());
+    };
+    r.say(format!(
+        "last boot: boot {} ran {} (recorded {}); outcome: {}; reset: {}",
+        entry.n, entry.slot, entry.utc, entry.outcome, entry.reset
+    ));
+    if entry.requested != "-" {
+        r.say(format!("the restart was asked for by: {}", entry.requested));
+    }
+    r.field("boot", entry.n);
+    r.field("slot", entry.slot.clone());
+    r.field("outcome", entry.outcome.clone());
+    r.field("reset", entry.reset.clone());
+    r.field("utc", entry.utc.clone());
+    r.field("requested", entry.requested.clone());
+    Ok(())
 }
 
 async fn list<W: Write>(r: &mut Report<'_, W>, slots: &BoardSlots) -> Result<(), Refusal> {

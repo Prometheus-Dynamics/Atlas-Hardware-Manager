@@ -41,4 +41,4 @@ pub use seams::{
     FirstFlash, Flasher, ImagePlan, Loaded, Loader, Say, SlotWatch, StepError, Stream, Target,
     WriteProgress, WriteReport,
 };
-pub use view::{FlowView, LogLine, StepKey, StepState, StepView, WritePhase};
+pub use view::{FlowEndView, FlowView, LogLine, StepKey, StepState, StepView, WritePhase};

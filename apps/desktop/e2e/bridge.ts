@@ -2,12 +2,21 @@
 // so every test sees the simulated devices from the beginning and no test sees another's state.
 import { test as base, expect, type Page } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
+import { loadavg, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const BRIDGE = process.env.ATLAS_UI_BRIDGE ?? "";
+// Set by scripts/ui-gate.sh, which starts the tests while it still builds the bridge: the file
+// appears once this run's bridge is in place.
+const READY = process.env.ATLAS_UI_BRIDGE_READY ?? "";
 const DIST = resolve(import.meta.dirname, "../dist");
+
+/** A flash-page state for `Bridge.ready`: the run's step `step` in one of `states` (by default any
+ *  state it rests in: not pending or running) with at least `attempt` tries, the run's status in
+ *  `status`, the disk write's status in `disk` and its phase in `phase`. Each that is given must hold. */
+export type FlashReady = { step?: string; states?: string[]; attempt?: number; status?: string[]; disk?: string[]; phase?: string[] };
 
 export type Bridge = {
   url: string;
@@ -15,16 +24,31 @@ export type Bridge = {
   /** Asks the core directly, as the test harness (not as a click). Used only to change the
    *  simulated world: unplug a board, bring it back. */
   call(name: string, args?: unknown): Promise<unknown>;
+  /** Waits until the app is ready for the test to look (the bridge's `POST /ready`): the page's
+   *  `answered.call` on `answered.id` answered `answered.count` times, and the open board `board`
+   *  read again after that, answering, with the page holding that read (with `log`, a read whose
+   *  log lines hold a line with those words; with `install_ended`, a read whose install has ended, as it ended). No time of its own: it waits as long
+   *  as the app takes, and the test's timeout is the only bound. Answers every call's count so far,
+   *  by `name` or `name id`. With `flash`, it waits instead for the flash page holding a view in that
+   *  state (see `FlashReady`). */
+  ready(ask?: { answered?: { call: string; id?: string; count: number }; board?: string; log?: string; install_ended?: boolean; flash?: FlashReady }): Promise<Record<string, number>>;
   stop(): Promise<void>;
 };
 
 export type Scene = "demo" | "empty" | "plain";
 
+/** How many times shorter the bridge makes every wait between tries (`--retry-scale`): a job's
+ *  backoff and the update feed's double from a tenth of the app's first wait to a tenth of its
+ *  5 s cap. A test that needs the app's own waits says `test.use({ retryScale: 1 })`. */
+export const RETRY_SCALE = 10;
+/** The app's cap on a wait between tries (5 s), as a bridge with `scale` runs it. */
+export const capMs = (scale: number = RETRY_SCALE) => 5000 / scale;
+
 /** Starts the bridge. With `requestLog`, the bridge writes each request's begin and end there (see
  *  `--request-log`), so a request that stalls is seen from the server's side too. */
-export async function startBridge(dataDir: string, scene: Scene = "demo", requestLog?: string): Promise<Bridge> {
+export async function startBridge(dataDir: string, scene: Scene = "demo", requestLog?: string, retryScale: number = RETRY_SCALE): Promise<Bridge> {
   if (!BRIDGE) throw new Error("ATLAS_UI_BRIDGE is not set: run scripts/ui-gate.sh");
-  const extra = requestLog ? ["--request-log", requestLog] : [];
+  const extra = ["--retry-scale", String(retryScale), ...(requestLog ? ["--request-log", requestLog] : [])];
   const child: ChildProcess = spawn(BRIDGE, ["--dist", DIST, "--port", "0", "--data", dataDir, "--scene", scene, ...extra], {
     stdio: ["ignore", "pipe", "inherit"],
   });
@@ -51,6 +75,17 @@ export async function startBridge(dataDir: string, scene: Scene = "demo", reques
       if (reply.error !== undefined) throw new Error(reply.error);
       return reply.ok;
     },
+    async ready(ask) {
+      const reply = await (
+        await fetch(`${url}/ready`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: url },
+          body: JSON.stringify(ask ?? {}),
+        })
+      ).json();
+      if (reply.error !== undefined) throw new Error(reply.error);
+      return reply.ok.answered;
+    },
     stop: () =>
       new Promise<void>((done) => {
         if (child.exitCode !== null) return done();
@@ -60,15 +95,27 @@ export async function startBridge(dataDir: string, scene: Scene = "demo", reques
   };
 }
 
-export const test = base.extend<{ scene: Scene; bridge: Bridge; app: Page }>({
+export const test = base.extend<{ scene: Scene; retryScale: number; bridge: Bridge; app: Page }, { bridgeBuilt: void }>({
+  // Once per worker: waits until the gate says this run's bridge is built. No timeout of its own:
+  // a build that fails ends the gate, and the tests with it.
+  bridgeBuilt: [
+    async ({}, use) => {
+      while (READY && !existsSync(READY)) await sleep(50);
+      await use();
+    },
+    { scope: "worker", timeout: 0 },
+  ],
   // The simulated world a test runs in: `test.use({ scene: "empty" })` for nothing plugged in.
   scene: ["demo", { option: true }],
+  // How many times shorter the waits between tries are (see RETRY_SCALE).
+  retryScale: [RETRY_SCALE, { option: true }],
   // A test that fails keeps, beside its output (and its trace), the bridge's request log and the
   // app's own log; a test that passes keeps neither.
-  bridge: async ({ scene }, use, testInfo) => {
+  bridge: async ({ scene, retryScale, bridgeBuilt }, use, testInfo) => {
+    void bridgeBuilt;
     const dataDir = mkdtempSync(join(tmpdir(), "atlas-e2e-"));
     const requestLog = testInfo.outputPath("bridge-requests.log");
-    const bridge = await startBridge(dataDir, scene, requestLog);
+    const bridge = await startBridge(dataDir, scene, requestLog, retryScale);
     await use(bridge);
     await bridge.stop();
     if (testInfo.status === testInfo.expectedStatus) {
@@ -151,12 +198,39 @@ export const DEMO = {
  *  the device list, not of the tree; its robot is. */
 export async function demoSettled(page: Page) {
   const side = page.locator("aside.side");
-  await expect(side.locator("a.nav .dot")).toHaveCount(6);
+  // The first settle waits on the tree's own state, with a bound that holds at this PC's usual load (about 140 on
+  // 32 cores during a gate): the app's first snapshot, after a held or refused start, can take longer than the usual
+  // 8 s wait there. When it does stop, it says the load and what the tree showed.
+  await settles(page, "the demo tree's six records", () => expect(side.locator("a.nav .dot")).toHaveCount(6, { timeout: SETTLE_MS }));
   await expect(side.locator(".sec")).toHaveText(["Devices", "Offline", "Disks", "Tools"]);
   await expect(side.getByText("Practice field", { exact: true })).toBeVisible();
   for (const record of Object.values(DEMO)) {
     if (record !== DEMO.radio) await expect(side.getByText(record.name, { exact: true })).toBeVisible();
   }
+}
+
+/** The bound of a wait for the app's first state at a gate's load: well inside the test's own 120 s timeout. */
+export const SETTLE_MS = 60_000;
+
+/** Runs `wait`; when it stops, adds the machine's load and what the page showed to its error. */
+export async function settles(page: Page, what: string, wait: () => Promise<unknown>) {
+  try {
+    await wait();
+  } catch (error) {
+    const shown = await page.locator("body").innerText({ timeout: 2_000 }).catch(() => "(the page did not answer)");
+    const load = loadavg().map((l) => l.toFixed(1)).join(" ");
+    throw new Error(`${what}: not reached in ${SETTLE_MS / 1000} s at load ${load}; the page showed:\n${shown.slice(0, 1500)}\n${error}`);
+  }
+}
+
+/** Does what `act` does to the board `id` (a click that makes the page's call `call` on it), then
+ *  waits until the app is ready: that call answered, the board read again after it, and the page
+ *  holding the read. What the page shows next is then asked with the usual wait, which covers only
+ *  the page drawing it: a slow computer makes this wait longer, not the test fail. */
+export async function acted(bridge: Bridge, call: string, id: string, act: () => Promise<void>) {
+  const before = (await bridge.ready())[`${call} ${id}`] ?? 0;
+  await act();
+  await bridge.ready({ answered: { call, id, count: before + 1 }, board: id });
 }
 
 /** Holds the page's first snapshot back until the returned function is called: the app as it is

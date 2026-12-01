@@ -16,10 +16,10 @@
 # distribution family and release as it was built on (or newer); a package for Debian or Ubuntu is
 # built on Debian or Ubuntu. On a computer without dpkg it can be made and inspected, not installed.
 #
-# In the package: /usr/bin/atlas-app, /usr/bin/atlas-helper (the disk writer runs it through
-# pkexec), the menu entry, the icons, and /usr/lib/atlas-hardware-manager/install-kind ("deb",
-# which the app's own update reads). Not in it, and checked: the UI bridge and the simulated
-# devices (feature `sim`).
+# In the package: the layout of scripts/linux-files.sh (atlas-app, atlas-helper, the `atlas` command
+# line, the udev rule, the storage gadget's boot files, the menu entry, the icons, install-kind "deb"),
+# the same as scripts/rpm-fast.sh's, and a postinst that reloads udev's rules. Not in it, and
+# checked: the UI bridge and the simulated devices (feature `sim`).
 #
 # The version is the workspace rule's (scripts/version-rule.sh): ATLAS_VERSION when set (a tagged
 # release), else <release>-dev.<commit count>+<commit>, which needs a committed tree. The package
@@ -35,7 +35,7 @@ for a in "$@"; do
   case $a in
     --release) profile=release ;;
     --no-build) build=0 ;;
-    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
     *) echo "deb-fast: unknown argument $a" >&2; exit 2 ;;
   esac
 done
@@ -57,37 +57,17 @@ out=${DEB_OUT:-$target/deb}
 app=apps/desktop
 start=$SECONDS
 
-if [ "$build" -eq 1 ]; then
-  if [ "$profile" = fast ]; then
-    export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_INCREMENTAL=true
-  fi
-  echo "==> deb-fast: the UI"
-  (cd $app && bun install --frozen-lockfile >/dev/null && bun run build >/dev/null)
-  echo "==> deb-fast: atlas-app and atlas-helper ($profile profile)"
-  # custom-protocol: the UI is inside the program. No `sim`: a package has no simulated devices.
-  ATLAS_VERSION=$version cargo build --locked --release -p atlas-app --bin atlas-app -p atlas-helper --bin atlas-helper --features atlas-app/custom-protocol
-fi
-for bin in atlas-app atlas-helper; do
-  [ -x "$target/release/$bin" ] || { echo "deb-fast: $target/release/$bin is not built" >&2; exit 1; }
-done
-# The simulated devices' calls are named in a `sim` build and nowhere else.
-if grep -q -a 'sim\.set_online' "$target/release/atlas-app"; then
-  echo "deb-fast: $target/release/atlas-app was built with the simulated devices (feature sim): not packaged" >&2
-  exit 1
-fi
-
+# shellcheck source=scripts/linux-files.sh
+source scripts/linux-files.sh
+[ "$build" -eq 0 ] || linux_build "$profile" "$version" deb-fast
+linux_built "$target" deb-fast
 stage=$(mktemp -d "$target/deb-stage.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 pkg=$stage/atlas-hardware-manager
-install -D -m 0755 "$target/release/atlas-app" "$pkg/usr/bin/atlas-app"
-install -D -m 0755 "$target/release/atlas-helper" "$pkg/usr/bin/atlas-helper"
-install -D -m 0644 $app/src-tauri/bundle/linux/install-kind-deb "$pkg/usr/lib/atlas-hardware-manager/install-kind"
-install -D -m 0644 $app/src-tauri/bundle/linux/atlas-hardware-manager.desktop "$pkg/usr/share/applications/atlas-hardware-manager.desktop"
-install -D -m 0644 $app/src-tauri/icons/32x32.png "$pkg/usr/share/icons/hicolor/32x32/apps/atlas-app.png"
-install -D -m 0644 $app/src-tauri/icons/128x128.png "$pkg/usr/share/icons/hicolor/128x128/apps/atlas-app.png"
-install -D -m 0644 "$app/src-tauri/icons/128x128@2x.png" "$pkg/usr/share/icons/hicolor/256x256@2/apps/atlas-app.png"
+linux_files_stage "$pkg" "$target" deb
 installed_kb=$(du -sk "$pkg/usr" | cut -f1)
 mkdir -p "$pkg/DEBIAN"
+install -m 0755 $app/src-tauri/bundle/linux/postinst "$pkg/DEBIAN/postinst"
 cat > "$pkg/DEBIAN/control" <<CONTROL
 Package: atlas-hardware-manager
 Version: $deb_version
@@ -109,13 +89,15 @@ dpkg-deb --root-owner-group -Zxz --build "$pkg" "$deb" >/dev/null
 
 # The package as built, read back: what a person installing it gets.
 listing=$(dpkg-deb --contents "$deb")
-for want in ./usr/bin/atlas-app ./usr/bin/atlas-helper ./usr/lib/atlas-hardware-manager/install-kind ./usr/share/applications/atlas-hardware-manager.desktop; do
-  grep -q " $want\$" <<<"$listing" || { echo "deb-fast: $want is missing from $deb" >&2; exit 1; }
+for want in "${linux_files_wanted[@]}"; do
+  grep -q " \.$want\$" <<<"$listing" || { echo "deb-fast: $want is missing from $deb" >&2; exit 1; }
 done
 if grep -q 'ui-bridge' <<<"$listing"; then
   echo "deb-fast: the UI bridge is in $deb" >&2; exit 1
 fi
+# No path of this computer in any program the package carries (SHIPPED-PATHS): a package that holds one is removed.
+scripts/scan-host-paths.sh "$deb" || { rm -f -- "$deb"; echo "deb-fast: $deb held a host path: not made" >&2; exit 1; }
 size() { stat -c %s "$1" | awk '{ printf "%.1f MB", $1 / 1e6 }'; }
 echo "deb-fast: $deb"
-echo "deb-fast: version $deb_version, $(size "$deb") packed, $(awk -v k="$installed_kb" 'BEGIN { printf "%.1f MB", k / 1024 }') installed (atlas-app $(size "$target/release/atlas-app"), atlas-helper $(size "$target/release/atlas-helper")), $((SECONDS - start)) s"
+echo "deb-fast: version $deb_version, $(size "$deb") packed, $(awk -v k="$installed_kb" 'BEGIN { printf "%.1f MB", k / 1024 }') installed (atlas-app $(size "$target/release/atlas-app"), atlas-helper $(size "$target/release/atlas-helper"), atlas $(size "$target/release/atlas")), $((SECONDS - start)) s"
 echo "deb-fast: install with: sudo apt install $deb"

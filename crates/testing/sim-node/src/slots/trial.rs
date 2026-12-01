@@ -109,7 +109,7 @@ pub struct Resolved {
     pub time_s: u64,
 }
 
-// Not compared with the pin in this pass: the boot-partition record layout (Lemnos 214c0ca7
+// Not compared with the pin in this pass: the boot-partition record layout (Lemnos f84a02fc
 // drivers/slot-store/src/bootadd.rs, the kept and trial files) and the trial-reason file.
 /// The reason written when the driver cannot write its record.
 const RECORD_FAILED: &str = "the state directory refused the write";
@@ -147,7 +147,10 @@ impl Slots {
     /// boot reached the daemon.
     pub fn power_cut(&mut self) {
         self.active = self.default.clone();
-        self.state = State::Idle;
+        // A pending trial keeps `rebooting`, as lemnosd keeps it until the trial is resolved.
+        if self.trial.is_none() {
+            self.state = State::Idle;
+        }
         if let Some(trial) = self.trial.as_mut() {
             trial.record.reached = false;
         }
@@ -157,7 +160,7 @@ impl Slots {
     /// `confirm_uptime_s` confirms. At `confirm_deadline_s` with a condition still unmet, the reason
     /// is recorded and the board restarts into the default (or only records it, when
     /// `reboot_at_deadline` is off). Cheap when there is no trial: the node runs it on every tick.
-    // The pin resolves a trial on its own rules and writes `resolved` and `record_error` (board: Lemnos 214c0ca7 drivers/system-slots/src/trial.rs:594-615, and resolve.rs).
+    // The pin resolves a trial on its own rules and writes `resolved` and `record_error` (board: Lemnos 87e4f04b drivers/system-slots/src/trial.rs:608-629, and resolve.rs).
     pub fn evaluate(&mut self) {
         let config = self.trial_config;
         let now = self.now_s;
@@ -171,7 +174,7 @@ impl Slots {
         let id = trial.id.clone();
         let unmet = self.unmet();
         if uptime >= config.confirm_uptime_s && unmet.is_none() {
-            // A confirm records no reason (board: Lemnos 214c0ca7 drivers/system-slots/src/resolve.rs:481,
+            // A confirm records no reason (board: Lemnos 87e4f04b drivers/system-slots/src/resolve.rs:523,
             // `reason: String::new()`; a real board read `"reason":null` on both auto confirms, 2026-11-22).
             self.confirm_trial(By::Auto, String::new());
             return;
@@ -182,6 +185,7 @@ impl Slots {
         let reason = unmet.unwrap_or_else(|| "the trial was not confirmed by its deadline".into());
         if config.reboot_at_deadline {
             self.fall_back(&id, &reason, By::Auto);
+            self.record_boot();
         } else if let Some(trial) = self.trial.as_mut() {
             trial.record.reason = Some(reason);
         }
@@ -192,10 +196,15 @@ impl Slots {
     /// A trial that reached the daemon and did not confirm falls back to the default, as a restart
     /// always did. A trial that has not reached the daemon boots again. With no trial, the default
     /// runs.
-    // The pin resolves a trial on its own rules and writes `resolved` and `record_error` (board: Lemnos 214c0ca7 drivers/system-slots/src/trial.rs:594-615, and resolve.rs).
+    // The pin resolves a trial on its own rules and writes `resolved` and `record_error` (board: Lemnos 87e4f04b drivers/system-slots/src/trial.rs:608-629, and resolve.rs).
     pub fn reboot(&mut self) {
         self.restarted();
-        self.state = State::Idle;
+        // lemnosd says `rebooting` from the trial call until the trial is confirmed or falls back,
+        // whatever slot runs meanwhile (board: Lemnos 87e4f04b drivers/system-slots/src/lib.rs:2669,
+        // resolve.rs:51-127 leaves it, resolve.rs:415,435,447 end it): a pending trial keeps it.
+        if self.trial.is_none() {
+            self.state = State::Idle;
+        }
         match self.trial.as_ref() {
             Some(trial) if trial.record.reached => {
                 let id = trial.id.clone();
@@ -208,6 +217,7 @@ impl Slots {
             Some(_) => self.boot_trial(),
             None => self.active = self.default.clone(),
         }
+        self.record_boot();
     }
 
     /// Confirms the running slot, as the `confirm` action does. A trial the board is running is
@@ -217,7 +227,7 @@ impl Slots {
     /// # Errors
     ///
     /// `NOT_FOUND` when the running slot is unknown.
-    // The pin resolves a trial on its own rules and writes `resolved` and `record_error` (board: Lemnos 214c0ca7 drivers/system-slots/src/trial.rs:594-615, and resolve.rs).
+    // The pin resolves a trial on its own rules and writes `resolved` and `record_error` (board: Lemnos 87e4f04b drivers/system-slots/src/trial.rs:608-629, and resolve.rs).
     pub fn confirm(&mut self, caller: &str) -> Result<(), Status> {
         let active = self
             .active
@@ -264,7 +274,7 @@ impl Slots {
     }
 
     /// The `trial` and `resolved` fields of `list`.
-    // The pin resolves a trial on its own rules and writes `resolved` and `record_error` (board: Lemnos 214c0ca7 drivers/system-slots/src/trial.rs:594-615, and resolve.rs).
+    // The pin resolves a trial on its own rules and writes `resolved` and `record_error` (board: Lemnos 87e4f04b drivers/system-slots/src/trial.rs:608-629, and resolve.rs).
     pub(super) fn trial_json(&self) -> Value {
         let Some(trial) = self.trial.as_ref() else {
             return Value::Null;
@@ -284,7 +294,7 @@ impl Slots {
         })
     }
 
-    // The pin resolves a trial on its own rules and writes `resolved` and `record_error` (board: Lemnos 214c0ca7 drivers/system-slots/src/trial.rs:594-615, and resolve.rs).
+    // The pin resolves a trial on its own rules and writes `resolved` and `record_error` (board: Lemnos 87e4f04b drivers/system-slots/src/trial.rs:608-629, and resolve.rs).
     pub(super) fn resolved_json(&self) -> Value {
         let Some(resolved) = self.resolved.as_ref() else {
             return Value::Null;
@@ -322,7 +332,7 @@ impl Slots {
     /// One boot of the pending trial. It either reaches the daemon, or does not: a boot that does
     /// not spends an attempt, and after `trial_attempts` of them the trial falls back. A boot that
     /// does not reach the daemon leaves the board on the default slot with the trial pending.
-    // The pin resolves a trial on its own rules and writes `resolved` and `record_error` (board: Lemnos 214c0ca7 drivers/system-slots/src/trial.rs:594-615, and resolve.rs).
+    // The pin resolves a trial on its own rules and writes `resolved` and `record_error` (board: Lemnos 87e4f04b drivers/system-slots/src/trial.rs:608-629, and resolve.rs).
     fn boot_trial(&mut self) {
         let now = self.now_s;
         let lost = self.boots_without_daemon > 0;
@@ -362,14 +372,13 @@ impl Slots {
             self.fall_back(&id, &reason, By::Auto);
         } else {
             self.active = self.default.clone();
-            self.state = State::Idle;
             self.event(format!("trial boot of {id} did not reach the daemon"));
         }
     }
 
     /// Confirms the pending trial: it becomes the default (unless it was started to keep the
     /// default), the old default becomes previous, and housekeeping runs (unless it keeps old).
-    // The pin resolves a trial on its own rules and writes `resolved` and `record_error` (board: Lemnos 214c0ca7 drivers/system-slots/src/trial.rs:594-615, and resolve.rs).
+    // The pin resolves a trial on its own rules and writes `resolved` and `record_error` (board: Lemnos 87e4f04b drivers/system-slots/src/trial.rs:608-629, and resolve.rs).
     fn confirm_trial(&mut self, by: By, reason: String) {
         let Some(trial) = self.trial.take() else {
             return;
@@ -380,6 +389,7 @@ impl Slots {
         }
         self.mark_good(&active);
         self.state = State::Confirmed;
+        self.resolve_boot(&active, "confirmed");
         self.event(format!("{active} confirmed"));
         if !trial.keep_old {
             self.housekeeping();
@@ -397,11 +407,12 @@ impl Slots {
     /// The trial falls back: the slot is marked failed, the board runs the default, and the
     /// resolution keeps the reason. When the record cannot be written, the reason also goes to the
     /// boot partition's `trial-reason`.
-    // The pin resolves a trial on its own rules and writes `resolved` and `record_error` (board: Lemnos 214c0ca7 drivers/system-slots/src/trial.rs:594-615, and resolve.rs).
+    // The pin resolves a trial on its own rules and writes `resolved` and `record_error` (board: Lemnos 87e4f04b drivers/system-slots/src/trial.rs:608-629, and resolve.rs).
     fn fall_back(&mut self, id: &str, reason: &str, by: By) {
         // A fall back is a restart into the default: the boot id changes.
         self.restarted();
         self.fail(id, reason);
+        self.resolve_boot(id, "fell-back");
         self.trial = None;
         self.active = self.default.clone();
         self.state = State::RolledBack;
@@ -416,7 +427,7 @@ impl Slots {
     }
 
     /// Writes the pending trial's record: it carries the error while the writes fail.
-    // board: Lemnos 214c0ca7 drivers/system-slots/src/trial.rs:614 (`record_error`, the reason the driver gave).
+    // board: Lemnos 87e4f04b drivers/system-slots/src/trial.rs:628 (`record_error`, the reason the driver gave).
     fn write_record(&mut self) {
         let failing = self.fail_record_writes;
         if let Some(trial) = self.trial.as_mut() {

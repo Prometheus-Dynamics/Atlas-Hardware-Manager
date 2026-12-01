@@ -13,7 +13,7 @@ description = "Lemnos for the bcm2712 flasher's BusyBox init: the restart helper
 
 [sources.src]
 git = "https://github.com/Prometheus-Dynamics/Lemnos"
-ref = "da86d0b38903853cdd40093da1ab1618ac4b5e55"  # Lemnos next, FLASH-ANSWERS: the flasher's one Lemnos rev
+ref = "87e4f04b406b9efeedc4fe0455f937bc57f3580b"  # Lemnos 87e4f04b (coordinator 2026-12-01, CI-verified: FLASH-INDICATOR, the indicator grows from 6 to 14 states and shows link_lost by itself when a working state's caller goes; fan-control starts at full duty); before: 07d6f06b (trial attempt given back c34fb821, COMPAT-PER-METHOD, gadget IN-path stall watch f260734d)
 
 [[install]]
 from = { source = "src", path = "packaging/init/S49lemnos-restart" }

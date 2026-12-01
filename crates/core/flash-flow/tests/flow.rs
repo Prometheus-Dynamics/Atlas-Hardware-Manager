@@ -149,6 +149,7 @@ fn report() -> Result<WriteReport, StepError> {
         written: 123_731_968,
         verified: 123_731_968,
         signature: "verified".into(),
+        elapsed_ms: 0,
     })
 }
 
@@ -341,6 +342,38 @@ async fn a_failure_that_can_change_is_tried_again_after_a_wait_that_doubles_to_f
         .collect();
     assert_eq!(waits, [1000, 2000, 4000, 5000, 5000]);
     assert_eq!(start.elapsed(), Duration::from_millis(17_000));
+}
+
+/// A test build's scaled waits: the same doubling, from the given first wait to the given cap.
+#[tokio::test(start_paused = true)]
+async fn a_scaled_backoff_doubles_from_its_first_wait_to_its_cap() {
+    let again = || Err(StepError::Again("no answer from the boot ROM".into()));
+    let rig = Rig::new(
+        vec![again(), again(), again(), again(), loaded()],
+        vec![report()],
+        vec![booted()],
+    );
+    let flow = Arc::new(
+        Arc::try_unwrap(rig.flow(target(), image()))
+            .ok()
+            .unwrap()
+            .with_backoff(Duration::from_millis(100), Duration::from_millis(250)),
+    );
+    let start = tokio::time::Instant::now();
+
+    let end = flow.run(&Control::new()).await;
+
+    assert!(matches!(end, FlowEnd::Booted { .. }));
+    let waits: Vec<u64> = rig
+        .states(StepKey::Loader)
+        .iter()
+        .filter_map(|state| match state {
+            StepState::Retrying { retry_in_ms, .. } => Some(*retry_in_ms),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(waits, [100, 200, 250, 250]);
+    assert_eq!(start.elapsed(), Duration::from_millis(800));
 }
 
 #[tokio::test(start_paused = true)]

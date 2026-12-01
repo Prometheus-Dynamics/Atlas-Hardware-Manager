@@ -447,7 +447,7 @@ async fn a_malformed_serial_is_refused_with_its_reason_and_the_node_is_keyed_by_
 /// A board that serves contracts but whose `hello.offers` is not published: at the locked revision
 /// a board with about 19 or more contracts has its offers dropped from the hello document. Its
 /// Lemnos facts are there, so the offers are NOT REPORTED: neither "has slots" nor "has no slots".
-// LOCK: Lemnos 214c0ca7 (service/orion/src/hello.rs:19, the 1024-byte cap): with the cap raised the offers come, and this test's board
+// LOCK: Lemnos 87e4f04b (service/orion/src/hello.rs:19, the 1024-byte cap): with the cap raised the offers come, and this test's board
 // reports them like any other.
 #[tokio::test]
 async fn a_board_whose_offers_are_missing_reports_them_not_reported_and_no_slots_is_not_claimed() {
@@ -502,4 +502,47 @@ async fn a_caller_that_shares_the_sessions_reaches_the_node_on_the_drivers_own_s
     assert_eq!(mine.session(), theirs.session());
     assert!(mine.node_key().is_some());
     assert_eq!(mine.node_key(), theirs.node_key());
+}
+
+/// A starved board answers late, but it is still there: an identify in flight waits out the late
+/// answer, and every scan meanwhile still offers the board. A board drops out of a scan only on a
+/// dead link, never because one answer was slow.
+#[tokio::test]
+async fn a_starved_board_stays_offered_through_a_late_answer() {
+    let dir = scratch("starved-scan");
+    let node = start(&dir, &running_board(), None);
+    let pause = std::sync::Arc::new(Delays::default());
+    let driver = driver_for(node.link().port(), &pause);
+    let link = usb_link();
+    let candidate = offered(&driver, &link).await;
+    identify(&driver, &candidate).await;
+
+    let late = Duration::from_secs(3);
+    node.answer_late(late);
+    let began = std::time::Instant::now();
+    let identified = driver.identify(&candidate);
+    let scans = async {
+        let mut rounds = 0;
+        while began.elapsed() < late + Duration::from_millis(500) {
+            let offered = driver.discover(&link).await.unwrap();
+            assert_eq!(
+                offered.len(),
+                1,
+                "the board is offered {:?} into the late answer",
+                began.elapsed()
+            );
+            rounds += 1;
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        rounds
+    };
+    let (identified, rounds) = tokio::join!(identified, scans);
+    let identity = identified.expect("the late answer identifies the board");
+    assert_eq!(identity.key, DeviceKey::from_static("test-family", SERIAL));
+    assert!(began.elapsed() >= late, "the answer came late");
+    assert!(rounds > 10, "scans ran through the wait: {rounds}");
+    assert!(
+        pause.0.lock().unwrap().is_empty(),
+        "the session never went down, so the monitor never waited to connect again"
+    );
 }

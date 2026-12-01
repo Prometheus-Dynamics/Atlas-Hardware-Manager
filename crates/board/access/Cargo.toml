@@ -9,7 +9,7 @@ rust-version.workspace = true
 [dependencies]
 atlas-session = { path = "../session" }
 base64 = "0.22"
-orion = { workspace = true }
+orion = { workspace = true, features = ["shell"] }
 tokio = { version = "1", features = ["rt", "sync", "time"] }
 
 [dev-dependencies]

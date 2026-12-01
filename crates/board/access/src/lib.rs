@@ -16,9 +16,8 @@
 //! No board job is ever done through this crate. There is no call that runs a command and
 //! returns its output: a terminal is the only interactive stream, and it is for a person.
 //!
-//! The way to the shell and the key list is a [`Carrier`]. Orion has the calls for either now (see
-//! [`carrier`]); the crate ships no production carrier yet, and tests drive it through the
-//! simulated node.
+//! The way to the shell and the key list is a [`Carrier`]. [`OrionCarrier`] is the production one:
+//! a terminal over Orion's shell service, through the node's session. Key installs are not carried yet.
 //!
 //! # Example
 //!
@@ -46,6 +45,7 @@ mod error;
 mod install;
 mod key;
 mod kind;
+mod orion_carrier;
 mod terminal;
 
 pub use carrier::{Carrier, Channel, Control, Output, OutputEvent, ShellRequest};
@@ -53,4 +53,5 @@ pub use error::AccessError;
 pub use install::{Installed, install_key};
 pub use key::PublicKey;
 pub use kind::{Identity, NodeState, ShellKind, state_of};
+pub use orion_carrier::{ACCOUNT, OrionCarrier};
 pub use terminal::{End, Event, OpenRequest, Terminal, open};

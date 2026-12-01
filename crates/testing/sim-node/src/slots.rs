@@ -20,6 +20,8 @@ pub mod code {
     pub const ENOSPC: i32 = -28;
     /// `NOT_SUPPORTED` (-95): a slot built for another board.
     pub const NOT_SUPPORTED: i32 = -95;
+    /// `TIMED_OUT` (-110): a call lemnosd ended at its bound (Lemnos f84a02fc engine/abi/src/status.rs:31).
+    pub const TIMED_OUT: i32 = -110;
     pub const CANCELLED: i32 = -125;
     /// `BUFFER_TOO_SMALL` (-4098): a reply over the bridge's bound.
     pub const BUFFER_TOO_SMALL: i32 = -4098;
@@ -180,7 +182,7 @@ pub struct Slots {
     /// `list` never shows it. Off, a signature that does not verify with a key on the list is
     /// refused, an unknown key is `not_checked_unknown_key`, and nothing else is refused. On, an
     /// install that is unsigned or signed by an untrusted key is refused.
-    // The pin's security switch: on, a bundle not signed by a trusted key is refused at install (board: Lemnos 214c0ca7 drivers/system-slots/src/lib.rs:43, and drivers/slot-store/src/signing.rs:340).
+    // The pin's security switch: on, a bundle not signed by a trusted key is refused at install (board: Lemnos 87e4f04b drivers/system-slots/src/lib.rs:43, and drivers/slot-store/src/signing.rs:340).
     pub board_security: bool,
     /// The board this node is, as its hello `family` fact. A slot built for another board is
     /// refused for set-default and trial.
@@ -211,6 +213,15 @@ pub struct Slots {
     pub last_attempt: Option<LastAttempt>,
     /// A test's script: this slot is left out of `list`, as a board that lost it would show.
     pub hide_from_list: Option<String>,
+    /// The boot history `boots` answers, oldest first, kept as Lemnos keeps it (`lemnos-slot-store`'s
+    /// `boots`, at most `DEFAULT_KEEP` entries): one entry per boot, and a trial's entry rewritten once
+    /// when the trial resolves.
+    pub boots: Vec<lemnos_slot_store::boots::Entry>,
+    /// Who asked for the next restart through `system.reboot`, for that boot's `requested` field.
+    pub requested_by: Option<String>,
+    /// The wall time (Unix seconds) the simulated clock starts at, so a boot's `utc` reads as a board's
+    /// does. The rules never read it.
+    pub start_utc_s: u64,
     seq: u64,
 }
 
@@ -224,6 +235,9 @@ pub struct LastAttempt {
 }
 
 const RESERVE_BYTES: u64 = 2048 * 1024 * 1024;
+/// Where the simulated clock starts, as a wall time: 2026-11-23 08:00:00 UTC. Fixed, so a test reads
+/// the same history on every run.
+const START_UTC_S: u64 = 1_795_420_800;
 
 impl Default for Slots {
     fn default() -> Self {
@@ -277,7 +291,68 @@ impl Slots {
             boot: 0,
             last_attempt: None,
             hide_from_list: None,
+            boots: vec![lemnos_slot_store::boots::Entry {
+                n: 1,
+                utc: lemnos_slot_store::store::utc(START_UTC_S),
+                slot: "slot-1".into(),
+                outcome: "unknown".into(),
+                reset: "none".into(),
+                requested: "-".into(),
+                boot: "sim-boot-0".into(),
+                reason: "-".into(),
+                utc_unknown: Some(false),
+            }],
+            requested_by: None,
+            start_utc_s: START_UTC_S,
             seq: 1,
+        }
+    }
+
+    /// `boots`, as the board's file holds it (Lemnos's own `render`).
+    #[must_use]
+    pub fn boots_text(&self) -> String {
+        lemnos_slot_store::boots::render(&self.boots)
+    }
+
+    /// Records the boot that just happened: its running slot, `on-trial` when that is the trial,
+    /// else `unknown` (Lemnos `boots::append`'s rule), the reset reason (the sim reads none), and who
+    /// asked for the restart.
+    fn record_boot(&mut self) {
+        use lemnos_slot_store::boots::{DEFAULT_KEEP, Entry, ON_TRIAL};
+        let slot = self.active.clone().unwrap_or_default();
+        let on_trial = self.trial.as_ref().is_some_and(|trial| {
+            trial.record.reached && self.active.as_deref() == Some(trial.id.as_str())
+        });
+        let requested = self
+            .requested_by
+            .take()
+            .map_or_else(|| "-".to_string(), |caller| format!("by:{caller}"));
+        let n = self.boots.last().map_or(0, |entry| entry.n) + 1;
+        self.boots.push(Entry {
+            n,
+            utc: lemnos_slot_store::store::utc(self.start_utc_s + self.now_s),
+            slot,
+            outcome: if on_trial { ON_TRIAL } else { "unknown" }.to_string(),
+            reset: "none".into(),
+            requested,
+            boot: format!("sim-boot-{}", self.boot),
+            // As Lemnos `boots::append` records a boot: no fall-back reason yet; the sim's clock is
+            // always known.
+            reason: "-".into(),
+            utc_unknown: Some(false),
+        });
+        let over = self.boots.len().saturating_sub(DEFAULT_KEEP);
+        self.boots.drain(..over);
+    }
+
+    /// A trial's entry, rewritten once when the trial resolves (`confirmed` or `fell-back`).
+    fn resolve_boot(&mut self, slot: &str, outcome: &str) {
+        if let Some(entry) =
+            self.boots.iter_mut().rev().find(|entry| {
+                entry.slot == slot && entry.outcome == lemnos_slot_store::boots::ON_TRIAL
+            })
+        {
+            entry.outcome = outcome.to_string();
         }
     }
 
@@ -319,8 +394,8 @@ impl Slots {
 
     /// With security on, a slot whose signature is not verified is not made the default or tried
     /// (I5g). The refusal names the reason in `error`, as every refusal does.
-    // The pin's set_default and trial check the slot's signature too (board: Lemnos 214c0ca7
-    // drivers/system-slots/src/lib.rs:2564 and :2594, `fits_signature`).
+    // The pin's set_default and trial check the slot's signature too (board: Lemnos 87e4f04b
+    // drivers/system-slots/src/lib.rs:2609 and :2639, `fits_signature`).
     fn check_signature_policy(&self, entry: &Entry) -> Result<(), Status> {
         if self.board_security && !matches!(entry.signed, Signed::Trusted { .. }) {
             return Err(Status::new(
@@ -369,7 +444,7 @@ impl Slots {
         match signed {
             Signed::Trusted { .. } => Ok(()),
             // The pin refuses an install whose bundle is not signed by a trusted key while security is on
-            // (board: Lemnos 214c0ca7 drivers/system-slots/src/lib.rs:43).
+            // (board: Lemnos 87e4f04b drivers/system-slots/src/lib.rs:43).
             _ if self.board_security => Err(Status::new(
                 code::NOT_PERMITTED,
                 "security is on and the bundle is not signed by a trusted key",
@@ -750,7 +825,7 @@ impl Slots {
                     "pinned": entry.pinned,
                     "failures": entry.failures,
                     "failed": entry.failed,
-                    // board: Lemnos 214c0ca7 drivers/system-slots/src/lib.rs:1441 (the `signature` word of a slot).
+                    // board: Lemnos 87e4f04b drivers/system-slots/src/lib.rs:1473 (the `signature` word of a slot).
                     "signature": outcome_label(&entry.signed),
                 })
             })

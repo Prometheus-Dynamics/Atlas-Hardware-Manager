@@ -1,0 +1,44 @@
+[package]
+name = "atlas-cli"
+description = "The `atlas` command: flash a board in its USB boot ROM end to end as the logged-in user (boot the storage gadget, write, read back, restart), for people and for agents."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "atlas"
+path = "src/main.rs"
+
+[dependencies]
+async-trait = "0.1"
+atlas-catalog = { path = "../../core/catalog" }
+atlas-flasher-client = { path = "../../flash/flasher-client" }
+atlas-flasher-proto = { path = "../../flash/flasher-proto" }
+atlas-release = { path = "../../core/release" }
+atlas-disk = { path = "../../flash/disk" }
+atlas-flash-flow = { path = "../../core/flash-flow" }
+atlas-gadget-flash = { path = "../../flash/gadget-flash" }
+atlas-gadget-linux = { path = "../../flash/gadget-linux" }
+atlas-next = { path = "../next" }
+atlas-rpiboot = { path = "../../flash/rpiboot" }
+atlas-usb = { path = "../../flash/usb" }
+serde_json = "1"
+sha2 = "0.11"
+tar = { version = "0.4", default-features = false }
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", "fs"] }
+# The boot files' fetch (src/usbboot.rs): rustls with ring and built-in roots; no gzip, no platform verifier.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+# The boot tests run on paused time (2 s waits between rounds are skipped, not slept). The flasher backup test runs
+# the real daemon session over socket pairs (net), and the table walk blocks in place (rt-multi-thread).
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "net", "test-util"] }
+atlas-flasher = { path = "../../flash/flasher" }
+atlas-sim-node = { path = "../../testing/sim-node" }
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", default-features = false, features = ["fs", "term"] }
+
+[lints]
+workspace = true

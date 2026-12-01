@@ -12,7 +12,11 @@ export default defineConfig({
   workers: 8,
   retries: 0,
   reporter: [["list"]],
-  timeout: 30_000,
+  // A test's waits for the app key off the app being ready (`Bridge.ready`, `acted` in bridge.ts),
+  // not off a time: on a computer whose CPUs a neighbour's compile takes, the app is slow and the
+  // test waits for it (scripts/ui-starve.sh, a diagnostic). The timeout only ends a test that hangs.
+  // The 8 s of an `expect` is left for the page drawing what the app already holds.
+  timeout: 120_000,
   expect: { timeout: 8_000 },
   use: {
     browserName: "chromium",

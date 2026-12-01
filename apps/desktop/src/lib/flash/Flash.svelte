@@ -1,9 +1,9 @@
 <script lang="ts">
   // Flash a board (docs/mockups/flash.html, flash-failed.html): the steps on the left, and on the
-  // right the image, the board in its boot ROM and what was sent, or the failure with its manual
-  // off. The page shows what the libraries do today: the image is read and the loader is sent;
-  // the flasher image and the write are the flash flow library's (D6), which this build does not
-  // have, and the page says so instead of drawing progress that did not happen.
+  // right the image, the board in its boot ROM and the flash's log, or the failing step with its
+  // manual off. The steps are the flash flow's own (crates/core/flash-flow), the engine `atlas
+  // flash` runs too: nothing is drawn as done that the flow did not do. A family with no storage
+  // gadget or flasher image in this build is refused at step 4, and the page says so.
   import Page from "../ui/Page.svelte";
   import Icon from "../ui/Icon.svelte";
   import Skel from "../ui/Skel.svelte";
@@ -12,28 +12,34 @@
   import { go } from "../stores/route.svelte";
   import { clock, dayTime, size } from "../ui/format";
   import { isUsbSerialMcu, nameOf } from "../devices/state";
-  import { recentWord, signatureWords, type FlashView } from "./types";
+  import { recentWord, signatureWords, type FlashLine, type FlashView, type FlowStep, type StepKey } from "./types";
 
   let { id }: { id: string } = $props();
 
   const flash = $derived(topic<FlashView>("flash"));
   const image = $derived(flash?.image ?? null);
   const run = $derived(flash?.run ?? null);
+  const flow = $derived(run?.flow ?? null);
   const roms = $derived(inventory().devices.filter((d) => d.presence === "online" && d.identity.state === "boot-rom"));
   const usbSerialMcus = $derived(inventory().devices.filter((d) => d.presence === "online" && isUsbSerialMcu(d)));
   /** The board this page is about: the one it was opened for, the one being flashed, or the only
    *  one there is. With several and none named, the person chooses. */
   const board = $derived(roms.find((d) => d.id === id) ?? roms.find((d) => d.id === run?.device) ?? (id === "" && roms.length === 1 ? roms[0] : undefined));
-  const rom = $derived(board ? flash?.roms.find((r) => board.id.startsWith(`${r.family}:`)) : undefined);
-  // The scan asks a steady device who it is again only once a minute, so right after a loader
-  // run the record still says maskrom; the run itself knows better.
-  const inLoaderMode = $derived(board?.identity.attributes["rom-mode"] === "loader" || (run?.status === "loaded" && run.device === board?.id));
+  const rom = $derived(flash?.roms.find((r) => (board?.id ?? run?.device ?? "").startsWith(`${r.family}:`)));
   const port = $derived(board?.identity.address ?? run?.port ?? "");
 
-  const active = $derived(run !== null && ["queued", "running", "retrying", "stopped"].includes(run.status));
-  const failing = $derived(run !== null && ["retrying", "stopped", "failed", "unknown", "interrupted"].includes(run.status));
-  const loaded = $derived(run?.status === "loaded");
+  const active = $derived(run !== null && ["queued", "running"].includes(run.status));
+  const booted = $derived(run?.status === "booted");
   const ready = $derived(image?.state === "ready" && board !== undefined && rom !== undefined && !active);
+  /** The board left its boot ROM for the flash (it runs the flasher, or its new image). */
+  const away = $derived(board === undefined && run !== null);
+
+  /** The step that waits: failing and trying again, stopped by hand, or refused. */
+  const waiting = $derived(active ? flow?.steps.find((s) => s.state === "retrying" || s.state === "stopped" || s.state === "refused") : undefined);
+  /** A flash that ended without booting, with what it ended on. */
+  const ended = $derived(run !== null && ["refused", "failed", "unknown", "interrupted"].includes(run.status));
+  const failing = $derived(waiting !== undefined || ended);
+  const stopped = $derived(waiting?.state === "stopped");
 
   let busy = $state(false);
   /** The support bundle's file, once one was made from here. */
@@ -66,51 +72,103 @@
   };
 
   // ----- the six steps ----------------------------------------------------------------------
-  type Step = { key: string; state: "done" | "cur" | "pend" | "fail"; title: string; detail: string };
+  type Step = { key: StepKey; state: "done" | "cur" | "pend" | "fail"; title: string; detail: string };
+  const TITLES: Record<StepKey, string> = {
+    image: "Pick image",
+    board: "Board in boot ROM",
+    loader: "Loader sent",
+    flasher: "Flasher image running",
+    write: "Write and verify",
+    boot: "First boot",
+  };
+  /** A step's name in the failure panel's title and the header's chip. */
+  const SHORT: Record<StepKey, string> = { image: "Image", board: "Board", loader: "Loader", flasher: "Flasher", write: "Write", boot: "First boot" };
   const tries = (n: number) => `${n} ${n === 1 ? "try" : "tries"}`;
+  const percent = (done: number, total: number) => (total > 0 ? Math.floor((100 * done) / total) : 0);
+  const fromFlow = (step: FlowStep): Step => {
+    const title = TITLES[step.key];
+    switch (step.state) {
+      case "done":
+        return { key: step.key, state: "done", title, detail: step.detail };
+      case "running":
+        return {
+          key: step.key,
+          state: "cur",
+          title,
+          detail: step.progress ? `${step.progress.phase} · ${percent(step.progress.done, step.progress.total)}%` : `${step.detail}${step.attempt > 1 ? ` · try ${step.attempt}` : ""}`,
+        };
+      case "retrying":
+        return { key: step.key, state: "fail", title, detail: `${tries(step.attempt)} so far, trying again` };
+      case "stopped":
+        return { key: step.key, state: "fail", title, detail: `stopped by hand after ${tries(step.attempt)}` };
+      case "refused":
+        return { key: step.key, state: "fail", title, detail: step.error };
+      case "cancelled":
+        return { key: step.key, state: "pend", title, detail: "cancelled here" };
+      default:
+        return { key: step.key, state: "pend", title, detail: "not started" };
+    }
+  };
   const steps = $derived.by((): Step[] => {
+    if (flow) return flow.steps.map(fromFlow);
     const out: Step[] = [];
-    if (image?.state === "ready") out.push({ key: "image", state: "done", title: "Pick image", detail: `${image.file} · ${size(image.bytes)}` });
-    else if (image?.state === "refused") out.push({ key: "image", state: "fail", title: "Pick image", detail: "not a first-flash image" });
-    else out.push({ key: "image", state: "cur", title: "Pick image", detail: image ? "reading the slot out of the image" : "no image chosen yet" });
+    if (image?.state === "ready") out.push({ key: "image", state: "done", title: TITLES.image, detail: `${image.file} · ${size(image.bytes)}` });
+    else if (image?.state === "refused") out.push({ key: "image", state: "fail", title: TITLES.image, detail: "not a first-flash image" });
+    else out.push({ key: "image", state: "cur", title: TITLES.image, detail: image ? "reading the slot out of the image" : "no image chosen yet" });
     const imageDone = image?.state === "ready";
-
-    if (board) out.push({ key: "board", state: "done", title: "Board in boot ROM", detail: `${rom?.label ?? "Boot ROM"} · USB ${port}` });
-    else if (run && !active) out.push({ key: "board", state: "done", title: "Board in boot ROM", detail: `${run.family} · USB ${run.port}` });
+    if (board) out.push({ key: "board", state: "done", title: TITLES.board, detail: `${rom?.label ?? "Boot ROM"} · USB ${port}` });
     else
       out.push({
         key: "board",
         state: imageDone ? "cur" : "pend",
-        title: "Board in boot ROM",
+        title: TITLES.board,
         detail: roms.length > 1 ? `${roms.length} boards in boot ROM, choose one` : "waiting for a board in its boot ROM",
       });
-
-    const loader = (state: Step["state"], detail: string): Step => ({ key: "loader", state, title: "Loader sent", detail });
-    if (!run || run.status === "cancelled") out.push(loader(imageDone && board ? "cur" : "pend", run ? "cancelled, nothing was written" : imageDone && board ? "ready to send" : "not started"));
-    else if (run.status === "loaded") out.push(loader("done", run.loaded?.words ?? "the board answers in loader mode"));
-    else if (run.status === "retrying") out.push(loader("fail", `no answer from the board after ${tries(run.attempt)}`));
-    else if (run.status === "stopped") out.push(loader("fail", `stopped by hand after ${tries(run.attempt)}`));
-    else if (failing) out.push(loader("fail", run.error));
-    else out.push(loader("cur", `sending to USB ${run.port}`));
-
-    const later = loaded ? "not in this build" : "not started";
-    out.push({ key: "flasher", state: "pend", title: "Flasher image running", detail: later });
-    out.push({ key: "write", state: "pend", title: "Writing as an ordinary update", detail: later });
-    out.push({ key: "boot", state: "pend", title: "First boot", detail: later });
+    out.push({ key: "loader", state: imageDone && board ? "cur" : "pend", title: TITLES.loader, detail: imageDone && board ? "ready to send" : "not started" });
+    out.push({ key: "flasher", state: "pend", title: TITLES.flasher, detail: rom && !rom.flasher ? "none in this build for this family" : "not started" });
+    out.push({ key: "write", state: "pend", title: TITLES.write, detail: "not started" });
+    out.push({ key: "boot", state: "pend", title: TITLES.boot, detail: "not started" });
     return out;
   });
 
   // ----- the failure panel ------------------------------------------------------------------
-  const waitLeft = $derived(run?.status === "retrying" ? Math.max(0, run.retry_at_ms - app.now) : 0);
-  const waited = $derived(run?.status === "retrying" && run.retry_in_ms > 0 ? Math.min(100, Math.round(100 * (1 - waitLeft / run.retry_in_ms))) : 0);
+  /** The step a flash that ended without booting ended on. */
+  const endedAt = $derived(flow?.end && flow.end.end !== "booted" ? flow.end.step : ([...(flow?.steps ?? [])].reverse().find((s) => s.state !== "pending")?.key ?? "image"));
+  const failedAt = $derived<StepKey>(waiting?.key ?? endedAt);
+  const waitLeft = $derived(waiting?.state === "retrying" && run ? Math.max(0, run.flow_started_ms + waiting.retry_at_ms - app.now) : 0);
+  const waited = $derived(waiting?.state === "retrying" && waiting.retry_in_ms > 0 ? Math.min(100, Math.round(100 * (1 - waitLeft / waiting.retry_in_ms))) : 0);
+  const lastError = $derived(waiting && "error" in waiting ? waiting.error : (run?.error ?? ""));
   const secs = (ms: number) => {
     const s = ms / 1000;
     return `${s >= 10 || Number.isInteger(s) ? Math.round(s) : s.toFixed(1)} s`;
   };
-  const lines = $derived(run ? [...run.log].reverse() : []);
+  /** What is true of the board where the flash failed. */
+  const where = (key: StepKey) =>
+    key === "write"
+      ? "The image is not on the board as it was chosen: Retry writes all of it again."
+      : key === "boot"
+        ? "The image is written and was read back whole. Atlas keeps looking for the board running it."
+        : "Nothing was written. The board is still safe to flash.";
+  const note = $derived(
+    stopped
+      ? `Stopped by hand. ${where(failedAt)}`
+      : waiting?.state === "refused"
+        ? `Refused: this does not change by itself. ${where(failedAt)}`
+        : waiting?.state === "retrying"
+          ? `Trying again by itself. ${where(failedAt)}`
+          : `The flash ended here and is not tried again on its own. ${where(failedAt)}`,
+  );
+
+  /** The flow's lines and the app's, newest first, each at its wall-clock time. */
+  const lines = $derived.by((): FlashLine[] => {
+    if (!run) return [];
+    const level = (text: string): FlashLine["level"] => (/^try \d+: /.test(text) || text.startsWith("err: ") ? "err" : text.startsWith("warn: ") ? "warn" : "info");
+    const strip = (text: string) => text.replace(/^(warn|err): /, "");
+    const fromFlow = (flow?.log ?? []).map((line) => ({ at_ms: run.flow_started_ms + line.at_ms, level: level(line.text), text: strip(line.text) }));
+    return [...run.log, ...fromFlow].sort((a, b) => b.at_ms - a.at_ms);
+  });
   /** The three newest flashes; the block keeps three rows' height however many there are. */
   const recent = $derived((flash?.recent ?? []).slice(0, 3));
-  const stopped = $derived(run?.status === "stopped");
   /** An image packed with xz (the one OS image, `.flash`, or an `.img.xz`): its size is the packed one. */
   const compressed = (file: string) => /\.(flash|xz)$/i.test(file);
   /** The folder a chosen file is in, said beside its name. */
@@ -124,9 +182,9 @@
       <span class="chip neu">{board ? nameOf(board) : run?.name}</span>
     {/if}
     {#if run && failing}
-      <span class="chip {stopped ? 'off' : 'err'}" data-flash-chip="failed">{stopped ? "stopped at loader" : "failed at loader"}</span>
-    {:else if loaded}
-      <span class="chip warn" data-flash-chip="loaded">stops after the loader</span>
+      <span class="chip {stopped ? 'off' : 'err'}" data-flash-chip="failed">{stopped ? "stopped" : "failed"} at {SHORT[failedAt].toLowerCase()}</span>
+    {:else if booted && flow?.end?.end === "booted"}
+      <span class="chip ok" data-flash-chip="booted">runs {flow.end.slot}</span>
     {/if}
   {/snippet}
   {#snippet actions()}
@@ -139,7 +197,7 @@
       <button disabled={!!busy} class="btn quiet" onclick={() => ask("flash.cancel")}>Cancel</button>
     {:else if ready}
       {#if run}<button disabled={!!busy} class="btn quiet" onclick={() => ask("flash.dismiss")}>Clear</button>{/if}
-      <button disabled={!!busy} class="btn pri" onclick={start}><Icon name="bolt" />{run ? "Send loader again" : "Send loader"}</button>
+      <button disabled={!!busy} class="btn pri" onclick={start}><Icon name="bolt" />{run ? "Flash again" : "Flash"}</button>
     {:else if run}
       <button disabled={!!busy} class="btn quiet" onclick={() => ask("flash.dismiss")}>Clear</button>
     {/if}
@@ -183,47 +241,42 @@
   </section>
 
   {#if run && failing}
+    {@const state = waiting?.state ?? "ended"}
     <div style="display:grid;grid-template-rows:auto minmax(0,1fr);gap:8px;min-height:0;min-width:0">
-      <section class="panel" data-panel="failure" data-status={run.status}>
+      <section class="panel" data-panel="failure" data-status={state} data-failed-step={failedAt}>
         <div class="ph">
-          <h2>{stopped ? "Loader stopped" : "Loader failed"}</h2><span class="grow"></span>
-          {#if run.status === "retrying"}
+          <h2>{SHORT[failedAt]} {stopped ? "stopped" : state === "refused" ? "refused" : "failed"}</h2><span class="grow"></span>
+          {#if state === "retrying"}
             <span class="chip err"><span class="dot err"></span>Retrying</span>
-          {:else if run.status === "stopped"}
+          {:else if state === "stopped"}
             <span class="chip off"><span class="dot off"></span>Stopped</span>
+          {:else if state === "refused"}
+            <span class="chip err"><span class="dot err"></span>Refused</span>
           {:else}
             <span class="chip err"><span class="dot err"></span>Failed</span>
           {/if}
         </div>
         <div class="pb" style="display:flex;flex-direction:column;gap:8px">
-          <div class="note ell" class:err={!stopped}>
-            {#if stopped}
-              Stopped by hand. Nothing was written. The board is still safe to flash.
-            {:else if run.status === "retrying"}
-              The board in boot ROM did not answer the loader. Nothing was written. The board is still safe to flash.
-            {:else}
-              The loader was refused and will not be tried again on its own. Nothing was written.
-            {/if}
-          </div>
+          <div class="note" class:err={!stopped} style="white-space:normal" data-note="failure">{note}</div>
           <dl class="kv">
-            {#if run.status === "retrying" || run.status === "stopped"}
-              <dt>Attempts</dt><dd>{run.attempt} so far, never gives up on its own</dd>
+            {#if waiting && "attempt" in waiting}
+              <dt>Attempts</dt><dd>{waiting.attempt} so far, never gives up on its own</dd>
             {/if}
-            <dt>Last error</dt><dd style="white-space:normal;overflow-wrap:anywhere" data-last-error>{run.error}</dd>
-            {#if run.status === "retrying"}
-              <dt>Backoff</dt><dd>{secs(run.retry_in_ms)}, capped at {secs(flash?.backoff_cap_ms ?? 0)} between tries</dd>
+            <dt>Last error</dt><dd style="white-space:normal;overflow-wrap:anywhere" data-last-error>{lastError}</dd>
+            {#if waiting?.state === "retrying"}
+              <dt>Backoff</dt><dd>{secs(waiting.retry_in_ms)}, capped at {secs(flash?.backoff_cap_ms ?? 0)} between tries</dd>
               <dt>Next try</dt><dd class="num">in {Math.ceil(waitLeft / 1000)} s</dd>
-            {:else if run.status === "stopped"}
-              <dt>Backoff</dt><dd>stopped by hand</dd>
+            {:else if waiting}
+              <dt>Backoff</dt><dd>{stopped ? "stopped by hand" : "none: it waits for you"}</dd>
               <dt>Next try</dt><dd>not until you press Retry</dd>
             {/if}
           </dl>
-          <div class="bar err" style="height:4px"><i style="width:{run.status === 'retrying' ? waited : 0}%"></i></div>
+          <div class="bar err" style="height:4px"><i style="width:{waiting?.state === 'retrying' ? waited : 0}%"></i></div>
           <div style="display:flex;gap:6px;align-items:center;flex-wrap:nowrap">
-            {#if run.status === "retrying"}
+            {#if waiting?.state === "retrying"}
               <button disabled={!!busy} class="btn sm pri" onclick={() => ask("flash.retry")}><Icon name="retry" />Retry now</button>
               <button disabled={!!busy} class="btn sm" onclick={() => ask("flash.stop")}><Icon name="stop" />Stop retrying</button>
-            {:else if run.status === "stopped"}
+            {:else if waiting}
               <button disabled={!!busy} class="btn sm pri" onclick={() => ask("flash.retry")}><Icon name="retry" />Retry</button>
             {:else if board && rom && image?.state === "ready"}
               <button disabled={!!busy} class="btn sm pri" onclick={start}><Icon name="retry" />Start again</button>
@@ -234,9 +287,9 @@
           <!-- Where the bundle was written, in full. -->
           <div class="faint" style="font-size:11px;white-space:normal;overflow-wrap:anywhere" data-bundled>
             {bundled ||
-              (run.status === "retrying"
+              (state === "retrying"
                 ? "Stop retrying is a manual off. Nothing starts again until you press Retry."
-                : stopped
+                : waiting
                   ? "Nothing starts again until you press Retry."
                   : "Nothing is tried again on its own.")}
           </div>
@@ -292,25 +345,29 @@
             <span class="chip info"><span class="dot info"></span>Scanning</span>
           {:else if board}
             <span class="chip acc"><span class="dot acc"></span>found in boot ROM</span>
+          {:else if away}
+            <span class="chip info"><span class="dot info"></span>being flashed</span>
           {:else}
             <span class="chip info"><span class="dot spin"></span>Looking on USB</span>
           {/if}
         </div>
         {#if !app.ready}
           <div class="pb"><Skel rows={4} row="" style="height:18px;display:flex;align-items:center" /><div class="note" style="margin-top:8px;visibility:hidden">·</div></div>
-        {:else if board}
-          <div class="pb">
+        {:else if board || away}
+          <div class="pb" data-board={board ? "found" : "away"}>
             <dl class="kv">
-              <dt>Found on</dt><dd>USB {port} · boot ID {board.identity.attributes["usb-id"] ?? "not reported"}</dd>
-              <dt>Family</dt><dd>{rom?.label ?? board.identity.model ?? "boot ROM"}{inLoaderMode ? " · now in loader mode" : ""}</dd>
+              <dt>Found on</dt><dd>USB {port}{board ? ` · boot ID ${board.identity.attributes["usb-id"] ?? board.identity.attributes["usb"] ?? "not reported"}` : ""}</dd>
+              <dt>Family</dt><dd>{rom?.label ?? board?.identity.model ?? run?.family ?? "boot ROM"}{board ? "" : " · left its boot ROM for the flash"}</dd>
               <dt>Loader</dt><dd style="white-space:normal;overflow-wrap:anywhere" data-loader>{rom?.loader ?? "none in this build for this family"}</dd>
-              <dt>Flasher image</dt><dd>not in this build</dd>
+              <dt>Flasher image</dt><dd style="white-space:normal;overflow-wrap:anywhere" data-flasher>{rom?.flasher ?? "none in this build for this family"}</dd>
             </dl>
-            <div class="note" class:warn={loaded} style="margin-top:8px" data-note="limit">
-              {#if loaded}
-                The loader ran and the board answers. Starting the flasher image and writing the image are not in this build yet. Nothing was written to the board.
+            <div class="note" class:warn={rom !== undefined && !rom.flasher} class:ok={booted} style="margin-top:8px" data-note="limit">
+              {#if booted && flow?.end?.end === "booted"}
+                Flashed: {flow.end.words}.
+              {:else if rom && !rom.flasher}
+                This build sends the loader and stops at the flasher: it has no storage gadget or flasher image for this family. Nothing is written to the board.
               {:else}
-                This build sends the loader and stops there. The flasher image and the write arrive with the flash flow. Nothing is written to the board.
+                The flash starts the board's storage gadget, writes the image and reads all of it back, then restarts the board and waits for it to run the new slot.
               {/if}
             </div>
           </div>
@@ -341,11 +398,14 @@
       <section class="panel" data-panel="sent">
         <div class="ph"><h2>Log</h2><span class="grow"></span><span class="kicker">this flash only</span></div>
         <div class="pb" style="display:flex;flex-direction:column;gap:8px">
-          {#if run?.loaded}
+          {#if flow?.loaded || flow?.written}
             <dl class="kv">
-              {#each run.loaded.facts as [label, value] (label)}
+              {#each flow?.loaded?.facts ?? [] as [label, value] (label)}
                 <dt>{label}</dt><dd>{value}</dd>
               {/each}
+              {#if flow?.written}
+                <dt>Written</dt><dd style="white-space:normal;overflow-wrap:anywhere" data-written>{size(flow.written.written)}, read back whole · {flow.written.signature}</dd>
+              {/if}
             </dl>
           {/if}
           {#if run}

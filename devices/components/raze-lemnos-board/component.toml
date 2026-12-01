@@ -20,7 +20,7 @@ mode = "0644"
 # usb-gadget device; scripts/check-lemnos-gadget.py enforces that pairing both ways.
 [sources.lemnos]
 git = "https://github.com/Prometheus-Dynamics/Lemnos"
-ref = "214c0ca74b736c0218a75ac62ffc323a6163714e"  # Lemnos 214c0ca7 (next: BOOT-FAT-LABEL, the boot volume is labelled LEMNOS-BOOT; SLOTS-REBIND-LOOP; GADGET-REBIND-VISIBLE; RING-ONE-WRITER; LOCATE-APP-LAYER; PUSHES-NOT-STALE; on e199fcb9), coordinator 2026-11-23, pin move 15; before: e199fcb9
+ref = "87e4f04b406b9efeedc4fe0455f937bc57f3580b"  # Lemnos 87e4f04b (coordinator 2026-12-01, CI-verified: FLASH-INDICATOR, the indicator grows from 6 to 14 states and shows link_lost by itself when a working state's caller goes; fan-control starts at full duty); before: 07d6f06b (trial attempt given back c34fb821, COMPAT-PER-METHOD, gadget IN-path stall watch f260734d)
 
 # The image lemnos-ctl is built in, and the generator runs in (Gaia #100: a [generate] tool is built for the build
 # machine and run in the image its component's `root` source names). The same image lemnos-ctl's own component uses.
@@ -77,12 +77,14 @@ args = ["boot-partition", "--layout-of", "@description@", "--socs", "@source@/so
 verify = ["boot-partition", "--layout-of", "@description@", "--socs", "@source@/socs", "--verify", "@out@"]
 
 # The slot bundle: the same tool writes it from the payload, the root image and its verity table (`@rootfs@`,
-# `@verity-table@`), signed by the key the environment names (`sign_key_env`, `sign_key_id`), and gives the payload back
-# as it bundled it (`@payload-out@`: the boot partition is written from THAT payload). Flags checked at Lemnos next fe8beb7c with
+# `@verity-table@`), unsigned, and gives the payload back as it bundled it (`@payload-out@`: the boot partition is
+# written from THAT payload). Gaia signs it on the host with the key the environment names (`sign_key_env`,
+# `sign_key_id`): `signature = "lemnos-slot-bundle"` is lemnos-ctl's own slot.sig, and no key enters the sandbox (Gaia
+# 0c4b1e93, docs/signing.md). Flags checked at Lemnos next fe8beb7c with
 # `lemnos-ctl bundle --help` (docs/prs/L2d.md, "bundle, flag by flag").
 [generate.bundle]
 args = ["bundle", "--layout-of", "@description@", "--socs", "@source@/socs", "--slot", "@slot@", "--payload", "@payload@", "--firmware", "@firmware@", "--rootfs", "@rootfs@", "--verity-table", "@verity-table@", "--product", "@product@", "--version", "@version@", "--build", "@build@", "--medium", "@medium@", "--payload-out", "@payload-out@", "--out", "@out@"]
-key_args = ["--key-file", "@key@", "--expect-key-id", "@key-id@"]
+signature = "lemnos-slot-bundle"
 verify = ["bundle", "--layout-of", "@description@", "--socs", "@source@/socs", "--verify", "@out@"]
 verify_key_args = ["--pubkey", "@pubkey@"]
 
@@ -92,9 +94,9 @@ verify_key_args = ["--pubkey", "@pubkey@"]
 #   @boot-image@  the boot step's image (the bay that holds the bundle's slot).
 #   @keys@        `keys = "files/slot-keys"` below: the bench key's public line, the trust list the image ships.
 #   @time@        "@time@ is Gaia's fixed build date, 1970-01-01T00:00:00Z (epoch 0), the same for every build."
-#   @data-size@   the size of the board's partition named by data_name ("data"): boards/raze/board.toml [[partitions]] size, 39,845,888.
-#                 Gaia makes the ext4 at that size too, so this run and the filesystem cannot differ (wire.rs data_size). The number
-#                 lives in board.toml only; product.toml has no data_size at 498873cf.
+#   @data-size@   the board's data partition `max` (boards/raze/board.toml [[partitions]] data: size = "fit", max = "12782M",
+#                 13,402,898,432 B): the room the tool may fill (Gaia 25545e8a, docs/data-partition.md). The ext4 is then fitted
+#                 to the tree the run wrote, plus the board's margin. The settings live in board.toml only.
 # --layout-of and --socs are named as [generate.bundle] names them. --switch off is the default and is left out.
 # OPEN (the rest, after Gaia's placeholders): Lemnos M36's rev must carry the data-partition tool, the offline writer with no reserve
 # (the first write checks only that the slot fits --data-size), and the first-start grow of p2 (Lemnos M36b). Until that rev is pinned,
@@ -199,7 +201,7 @@ mode = "0644"
 unit = "lemnos-board-security.service"
 enable = true
 
-# The bridge's settings and its unit's grant, both written by the generator from the board file (Lemnos 214c0ca7,
+# The bridge's settings and its unit's grant, both written by the generator from the board file (Lemnos f84a02fc,
 # `lemnos-ctl tree --bridge-env` and `--bridge-dropin`): the USB link's line (LEMNOS_ORION_LINKS=<gadget>=<link>), each
 # file-taking device's directory (LEMNOS_ORION_FILES=slots=<data>/slots/.incoming) and ReadWritePaths=-<dir> for each.
 # The env lines are this component's part of /etc/lemnos/lemnos-orion.env (after Lemnos's own example: the product's

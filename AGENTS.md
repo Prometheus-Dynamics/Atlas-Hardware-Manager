@@ -18,7 +18,8 @@ reference, and nothing here changes it. Read [`docs/design.md`](docs/design.md) 
 - Read `dev` as a reference: `git show origin/dev:<path>`. Bring in only what the brief lists, and
   rework it to fit. Never check out another agent's checkout.
 - Read Orion, Lemnos and Gaia `next` the same way. Orion `docs/design.md` and `docs/client.md` say
-  how a board is reached. Gaia `docs/design.md` and its `examples/` say what a board description is.
+  how a board is reached. Gaia `docs/design.md`, `docs/extends.md` and its `examples/` say what a
+  board description is.
 - Stay inside the paths your PR creates. Don't edit the root `Cargo.toml`, `TODO.md` or a changelog.
 - Add a crate by creating its directory under `crates/<folder>/`. Name it `atlas-<directory>`.
 - If your PR needs a core interface changed (`crates/core/*`), stop and say so in the PR text. Core
@@ -27,6 +28,37 @@ reference, and nothing here changes it. Read [`docs/design.md`](docs/design.md) 
   open PRs in other repositories for it.
 - A PR merges when `scripts/gate.sh` passes and its own CI checks exit 0. Paste the proof named in
   the brief into the PR text.
+
+## The dependency lines (read from each repo's `next` and this tree, 2026-11-29)
+
+- **Gaia.** Atlas pins Gaia `bd3cdd7e` (`devices/gaia.lock`): data partitions fitted to their contents
+  (`size = "fit"`, 25545e8a) with full-group inode tables (bd3cdd7e), Buildroot downloads locked by digest (989600c1), the stock host's busybox pinned and checked
+  (efaf0f88), builds seeing each git source's locked commit (a64ee69b), slot bundles signed on the host
+  (Gaia `docs/signing.md`; a `[generate.bundle]` names `signature = "lemnos-slot-bundle"`, never
+  `key_args`, so no key enters a sandbox), and product `extends` (Gaia
+  `docs/extends.md`). A product names another and writes only what it adds; Gaia merges them and
+  locks the base as `extends.<name>`. Nothing that extends a product can remove a base component.
+  `products/raze-app-example` is the checked app on `raze-base`. The pin also carries build roots from
+  a Dockerfile (`f8eaae7c`), make builds with a locked-network `[prefetch]` (`31268fa4`) and git
+  sources from a local commit (`0b482580`); Atlas uses none of them yet.
+- **Lemnos.** Atlas pins Lemnos `87e4f04b` (workspace `Cargo.toml`, the components' locks). Moving
+  to a later `next` is a pin move, done by [`docs/pin-move-checklist.md`](docs/pin-move-checklist.md).
+- **Orion.** Atlas pins Orion `68964ada` (workspace `Cargo.toml`).
+- **Waits are derived, never typed.** `crates/board/session/src/monitor.rs`: a Lemnos call's bound
+  is 8 times its 2 s deadline, so 16 s (Lemnos `docs/daemon.md:816` at `87e4f04b`). The bridge waits
+  that plus a 2 s margin (`BRIDGE_RUN_WAIT`, 18 s), and a call waits 2 s more (`CALL_WAIT`, 20 s).
+  A call's wait starts when it is handed to lemnosd. Time queued behind Atlas's own work is reported
+  apart ("queued N behind ...").
+- **The lease is renewed every 4 s of silence.** `renew_cadence` (`crates/board/session/src/lease.rs`)
+  is `period - 3 * wait - margin` = 60 - 54 - 2 s, so a first missed renewal and two more full waits
+  fit before the lease lapses. A timed-out renewal is retried at once. 4 s is the derived result;
+  don't set it back to 20 s.
+- **raze-base and raze-bench.** `products/raze-base` is the clean base an app extends (its
+  `IMPORT.md`). `products/raze-bench` extends it with `bench-comm-root` and `bench-trial-deadman`,
+  and has its own `product` and `id`, so its slot is `raze-bench-<version>`. The bench board runs
+  raze-bench. The checks read an extending product merged, through `scripts/product-view.py`. Landed
+  on `next` (`5636aed7`, landing head `85bd7dcc`); CI red under investigation (a UI slots test,
+  `docs/flakes.md` slots-set-default-ci).
 
 ## Workers and the landing gate
 

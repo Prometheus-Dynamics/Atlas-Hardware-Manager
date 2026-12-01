@@ -1,0 +1,27 @@
+# Installed by Atlas Hardware Manager. Atlas flashes and talks to boards on USB as the logged-in user, with no root
+# and no sudo: uaccess gives the seat's user each device below for as long as it is plugged in.
+# GENERATED from the catalog's USB ids (devices/usb-ids.json, as the boards use them) by atlas-catalog's udev module:
+# do not edit; run `ATLAS_WRITE_RULES=1 cargo test -p atlas-catalog`.
+# Raspberry Pi USB boot (Download)
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0a5c", ATTR{idProduct}=="2712", MODE="0660", TAG+="uaccess"
+# Allwinner A733 FEL (Download)
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1f3a", ATTR{idProduct}=="efe8", MODE="0660", TAG+="uaccess"
+# Rockchip RV1126B maskrom (unconfirmed PID) (Download)
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2207", ATTR{idProduct}=="110b", MODE="0660", TAG+="uaccess"
+# Rockchip RV1106 maskrom (Download)
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2207", ATTR{idProduct}=="110c", MODE="0660", TAG+="uaccess"
+# Rockchip RK3566 maskrom (Download)
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2207", ATTR{idProduct}=="350a", MODE="0660", TAG+="uaccess"
+# Rockchip RK3588 maskrom (Download)
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2207", ATTR{idProduct}=="350b", MODE="0660", TAG+="uaccess"
+# Rockchip RK3576 maskrom (Download)
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2207", ATTR{idProduct}=="350e", MODE="0660", TAG+="uaccess"
+# Kendryte K230 USB boot (Download)
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="29f1", ATTR{idProduct}=="0230", MODE="0660", TAG+="uaccess"
+# Raspberry Pi mass-storage gadget (Storage)
+SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", ATTRS{idVendor}=="0a5c", ATTRS{idProduct}=="0104", TAG+="uaccess"
+SUBSYSTEM=="block", ATTRS{idVendor}=="0a5c", ATTRS{idProduct}=="0104", ENV{UDISKS_IGNORE}="1", ENV{UDISKS_AUTO}="0"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0a5c", ATTRS{idProduct}=="0104", TAG+="uaccess"
+# Atlas board USB gadget (Gadget)
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1d6b", ATTR{idProduct}=="0104", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1d6b", ATTRS{idProduct}=="0104", TAG+="uaccess"

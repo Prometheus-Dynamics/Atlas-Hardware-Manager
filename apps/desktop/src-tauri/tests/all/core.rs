@@ -68,16 +68,33 @@ fn online(core: &Core) -> usize {
         .count()
 }
 
-/// The demo world as it settles: seven records, the old board unplugged once it was seen, and
-/// the node followed over USB. The node is found on the LAN first and taken over by its USB link
-/// just after; a test that acted before that saw "now followed over usb-1-2" land after its own
-/// change (2026-11-24, docs/flakes.md `scan-settled-node-link`).
+/// The demo world's names, by record: the world names each record a moment after it is found.
+const NAMES: [(&str, &str); 6] = [
+    (NODE, "bench-a"),
+    ("rockchip-maskrom:usb-1-3", "bench-b"),
+    (RECOVERY, "bench-c"),
+    (OLD, "old-bench"),
+    ("systemcore:9999", "sc-practice"),
+    ("frc-radio:9999", "field-radio"),
+];
+
+/// The demo world as it settles: seven records, each named, the old board unplugged once it was
+/// seen, and the node followed over USB. A test that acted before the last of these saw it land
+/// after its own change: the node's "now followed over usb-1-2", or its "renamed to bench-a"
+/// (2026-11-24 and 2026-11-27, docs/flakes.md `scan-settled-node-link`).
 async fn settled(core: &Core) {
     until(core, |core| {
-        devices(core).len() == 7
+        let devices = devices(core);
+        let named = NAMES.iter().all(|(id, name)| {
+            devices
+                .iter()
+                .any(|device| device["id"] == *id && device["name"] == *name)
+        });
+        devices.len() == 7
             && online(core) == 6
+            && named
             && presence(core, OLD).as_deref() == Some("offline")
-            && devices(core)
+            && devices
                 .iter()
                 .any(|device| device["id"] == NODE && device["identity"]["link"] == "usb-1-2")
     })
@@ -365,6 +382,74 @@ async fn an_open_board_is_read_through_its_session_and_a_closed_one_is_not() {
     until(&core, |core| board(core, &id) == Value::Null).await;
 }
 
+/// A board says `rebooting` from a trial call until the trial is confirmed or falls back (Lemnos
+/// 87e4f04b). The read the click tests wait for (`sim.board_read`) waits for the trial's restart,
+/// and only for it: a trial that runs unconfirmed is read at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_waits_for_a_trials_restart_and_not_for_its_confirm() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(options(dir.path())).await;
+    let id = core.sim().unwrap().node_id().to_owned();
+    until(&core, |core| {
+        presence(core, &id).as_deref() == Some("online")
+    })
+    .await;
+    ask(&core, "board.open", json!({ "id": id })).await;
+    until(&core, |core| board(core, &id)["slots"]["state"] == "ok").await;
+
+    // The trial's first boot does not reach the daemon: the board runs its default again, the
+    // trial pending and its restart still to come.
+    ask(&core, "sim.node", json!({ "boots_without_daemon": 1 })).await;
+    ask(
+        &core,
+        "board.slots.trial",
+        json!({ "id": id, "slot": "slot-3" }),
+    )
+    .await;
+    let waiting = |core: &Core| {
+        let list = board(core, &id)["slots"]["list"].clone();
+        list["state"] == "rebooting" && list["running"] == "slot-4"
+    };
+    until(&core, waiting).await;
+    let read = tokio::spawn({
+        let (core, id) = (core.clone(), id.clone());
+        async move { atlas_app::call::call(&core, "sim.board_read", json!({ "id": id })).await }
+    });
+    // The board is read again and again meanwhile; none of those reads answers the wait.
+    let seen = board(&core, &id)["read"].as_u64().unwrap();
+    until(&core, |core| {
+        board(core, &id)["read"].as_u64().unwrap() >= seen + 4
+    })
+    .await;
+    assert!(waiting(&core), "{}", board(&core, &id));
+    assert!(
+        !read.is_finished(),
+        "a read answered before the trial's restart: {:?}",
+        board(&core, &id)["slots"]
+    );
+
+    // The restart boots the trial. It runs unconfirmed, the board still `rebooting`, and the
+    // wait ends.
+    ask(
+        &core,
+        "board.action",
+        json!({ "id": id, "action": "system.reboot.reboot" }),
+    )
+    .await;
+    let answer = tokio::time::timeout(Duration::from_secs(20), read)
+        .await
+        .expect("the read waits on an unconfirmed trial")
+        .unwrap()
+        .unwrap();
+    assert!(answer["read"].as_u64().unwrap() > seen, "{answer}");
+    let list = board(&core, &id)["slots"]["list"].clone();
+    assert_eq!(list["running"], "slot-3", "{list}");
+    assert_eq!(
+        list["state"], "rebooting",
+        "the trial is still unconfirmed: {list}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_that_is_not_an_orion_node_has_nothing_to_read_and_refuses_board_calls() {
     let dir = tempfile::tempdir().unwrap();
@@ -404,7 +489,8 @@ const ROM: &str = "rockchip-maskrom:usb-1-3";
 const CARD: &str = "removable-disk:SIM-CARD-1";
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_loader_is_retried_while_the_board_is_silent_stops_by_hand_and_runs_when_told() {
+async fn the_loader_is_retried_while_the_board_is_silent_stops_by_hand_runs_when_told_and_step_4_is_refused()
+ {
     let dir = tempfile::tempdir().unwrap();
     let core = Core::open(options(dir.path())).await;
     until(&core, |core| {
@@ -432,33 +518,57 @@ async fn the_loader_is_retried_while_the_board_is_silent_stops_by_hand_and_runs_
     ask(&core, "sim.rom", json!({ "silent": 200 })).await;
     ask(&core, "flash.start", json!({ "id": ROM })).await;
     until(&core, |core| {
-        flash(core)["run"]["status"] == "retrying"
-            && flash(core)["run"]["attempt"].as_u64() >= Some(2)
+        let loader = step(core, "loader");
+        loader["state"] == "retrying" && loader["attempt"].as_u64() >= Some(2)
     })
     .await;
-    assert!(flash(&core)["run"]["error"].as_str().unwrap().len() > 3);
+    assert!(step(&core, "loader")["error"].as_str().unwrap().len() > 3);
 
     // The manual off holds; nothing is tried while it is stopped.
     ask(&core, "flash.stop", Value::Null).await;
-    until(&core, |core| flash(core)["run"]["status"] == "stopped").await;
-    let attempts = flash(&core)["run"]["attempt"].clone();
+    until(&core, |core| step(core, "loader")["state"] == "stopped").await;
+    let attempts = step(&core, "loader")["attempt"].clone();
 
     // A board that answers is plugged in, and Retry runs the loader now.
     ask(&core, "sim.rom", json!({ "fresh": true })).await;
-    assert_eq!(flash(&core)["run"]["attempt"], attempts);
+    assert_eq!(step(&core, "loader")["attempt"], attempts);
     assert_eq!(ask(&core, "flash.retry", Value::Null).await, true);
-    until(&core, |core| flash(core)["run"]["status"] == "loaded").await;
+    until(&core, |core| step(core, "loader")["state"] == "done").await;
     let run = flash(&core)["run"].clone();
+    let loaded = &run["flow"]["loaded"];
     assert!(
-        run["loaded"]["words"]
-            .as_str()
-            .unwrap()
-            .contains("loader mode"),
+        loaded["words"].as_str().unwrap().contains("loader mode"),
         "{run}"
     );
-    assert_eq!(run["loaded"]["facts"][0], json!(["Chip", "3588"]));
-    until(&core, |core| flash(core)["recent"][0]["result"] == "loaded").await;
+    assert_eq!(loaded["facts"][0], json!(["Chip", "3588"]));
+    assert_eq!(run["retried"], true, "{run}");
+
+    // This build has no storage gadget for the family: step 4 is refused in words and waits.
+    until(&core, |core| step(core, "flasher")["state"] == "refused").await;
+    assert!(
+        step(&core, "flasher")["error"]
+            .as_str()
+            .unwrap()
+            .contains("no storage gadget or flasher image")
+    );
+    assert_eq!(flash(&core)["run"]["status"], "running");
+
+    // Cancel ends it: the step it waited at says so, and it is remembered as cancelled.
+    assert_eq!(ask(&core, "flash.cancel", Value::Null).await, true);
+    until(&core, |core| {
+        flash(core)["recent"][0]["result"] == "cancelled"
+    })
+    .await;
+    assert_eq!(step(&core, "flasher")["state"], "cancelled");
     assert_eq!(flash(&core)["recent"][0]["retried"], true);
+}
+
+/// One step of the running flash's flow.
+fn step(core: &Core, key: &str) -> Value {
+    flash(core)["run"]["flow"]["steps"]
+        .as_array()
+        .and_then(|steps| steps.iter().find(|step| step["key"] == key).cloned())
+        .unwrap_or_default()
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -656,4 +766,34 @@ async fn a_release_no_trusted_key_signed_is_refused_and_a_silent_feed_is_asked_a
             .ends_with("atlas-hardware-manager_9999.1.0.deb"),
         "{opened:?}"
     );
+}
+
+/// The app's waits between tries are the product's: a job's backoff doubles from 250 ms to a 5 s
+/// cap, the update feed's from 1 s to 5 s. The UI bridge's `--retry-scale` divides both and
+/// keeps every wait in the same proportion, so the click tests see the same doubling and the
+/// same cap, only sooner.
+#[test]
+fn the_retry_waits_are_the_products_and_a_scale_keeps_their_doubling_and_cap() {
+    use atlas_app::core::scaled;
+    use atlas_jobs::Backoff;
+    let ms = |backoff: Backoff| {
+        (1..=8)
+            .map(|n| backoff.delay(n).as_millis())
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(Options::new(None, Mode::Real).retry_scale, 1);
+    let jobs = atlas_files::job_timing().backoff;
+    assert_eq!(ms(jobs), [250, 500, 1000, 2000, 4000, 5000, 5000, 5000]);
+    assert_eq!(scaled(jobs, 1), jobs);
+    assert_eq!(ms(scaled(jobs, 10)), [25, 50, 100, 200, 400, 500, 500, 500]);
+
+    let feed = atlas_app::update::RETRY;
+    assert_eq!(ms(feed), [1000, 2000, 4000, 5000, 5000, 5000, 5000, 5000]);
+    assert_eq!(
+        ms(scaled(feed, 10)),
+        [100, 200, 400, 500, 500, 500, 500, 500]
+    );
+    // A scale of 0 is read as 1, never as a division by zero.
+    assert_eq!(scaled(feed, 0), feed);
 }

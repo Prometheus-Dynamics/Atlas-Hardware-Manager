@@ -23,7 +23,8 @@ impl Default for Backoff {
     fn default() -> Self {
         Self {
             first: Duration::from_millis(250),
-            cap: Duration::from_secs(5),
+            // The one cap (atlas_types::RETRY_CAP), the flash flow's MAX_BACKOFF too.
+            cap: atlas_types::RETRY_CAP,
         }
     }
 }

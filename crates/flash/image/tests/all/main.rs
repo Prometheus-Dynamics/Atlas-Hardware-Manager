@@ -7,4 +7,5 @@ mod flash;
 mod forms;
 mod hostile;
 mod memory;
+mod meta_bg;
 mod signing;

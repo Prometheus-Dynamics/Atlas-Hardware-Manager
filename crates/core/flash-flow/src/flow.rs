@@ -14,8 +14,9 @@ use crate::view::{FlowEndView, FlowView, LogLine, StepKey, StepState, StepView};
 
 /// The first wait after a failure; it doubles up to [`MAX_BACKOFF`].
 pub const FIRST_BACKOFF: Duration = Duration::from_secs(1);
-/// The longest wait between tries (AGENTS.md: capped at 5 to 10 s).
-pub const MAX_BACKOFF: Duration = Duration::from_secs(5);
+/// The longest wait between tries (AGENTS.md: capped at 5 to 10 s): the one cap,
+/// [`atlas_types::RETRY_CAP`], which the jobs' default backoff is too.
+pub const MAX_BACKOFF: Duration = atlas_types::RETRY_CAP;
 /// Log lines kept in the view.
 pub const LOG_LINES: usize = 200;
 
@@ -38,6 +39,8 @@ pub struct Flow {
     loader: Arc<dyn Loader>,
     flasher: Arc<dyn Flasher>,
     watch: Arc<dyn SlotWatch>,
+    /// The first wait after a failure and its cap ([`FIRST_BACKOFF`], [`MAX_BACKOFF`] unless [`Flow::with_backoff`]).
+    backoff: (Duration, Duration),
     shared: Arc<Shared>,
 }
 
@@ -118,12 +121,21 @@ impl Flow {
             loader,
             flasher,
             watch,
+            backoff: (FIRST_BACKOFF, MAX_BACKOFF),
             shared: Arc::new(Shared {
                 observer,
                 view: Mutex::new(view),
                 start: Instant::now(),
             }),
         }
+    }
+
+    /// The same flow with another first wait and cap between tries. The product keeps the defaults; a test build
+    /// scales both down so a retry sequence is seen in tenths of seconds (as the app's runs are scaled).
+    #[must_use]
+    pub fn with_backoff(mut self, first: Duration, max: Duration) -> Self {
+        self.backoff = (first, max.max(first));
+        self
     }
 
     /// The view as it is now.
@@ -285,11 +297,13 @@ impl Flow {
         );
 
         // 5. The write, verified by the board. A failed write starts again from the manifest.
-        let Ok(report) = self.write(first_flash.as_ref(), image, control).await else {
+        let started = Instant::now();
+        let Ok(mut report) = self.write(first_flash.as_ref(), image, control).await else {
             return self.end(FlowEnd::Cancelled {
                 step: StepKey::Write,
             });
         };
+        report.elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let detail = format!(
             "{} bytes written, {} read back and checked · {}",
             report.written, report.verified, report.signature
@@ -350,7 +364,7 @@ impl Flow {
                 StepKey::Write,
                 StepState::Running {
                     attempt,
-                    detail: format!("{:?}", progress.phase).to_lowercase(),
+                    detail: progress.phase.words().to_owned(),
                     progress: Some(progress),
                 },
             );
@@ -395,7 +409,8 @@ impl Flow {
         Fut: Future<Output = Result<T, StepError>>,
     {
         let say = self.sayer(key);
-        let mut backoff = FIRST_BACKOFF;
+        let (first, max) = self.backoff;
+        let mut backoff = first;
         let mut tries: u32 = 0;
         loop {
             if control.is_cancelled() {
@@ -432,7 +447,7 @@ impl Flow {
                         },
                     );
                     self.wait_for_person(control).await?;
-                    backoff = FIRST_BACKOFF;
+                    backoff = first;
                 }
                 StepError::Again(words) => {
                     if control.is_stopped() {
@@ -444,7 +459,7 @@ impl Flow {
                             },
                         );
                         self.wait_for_person(control).await?;
-                        backoff = FIRST_BACKOFF;
+                        backoff = first;
                         continue;
                     }
                     let retry_in_ms = u64::try_from(backoff.as_millis()).unwrap_or(u64::MAX);
@@ -466,7 +481,7 @@ impl Flow {
                             self.wait_for_person(control).await?;
                         }
                     }
-                    backoff = (backoff * 2).min(MAX_BACKOFF);
+                    backoff = (backoff * 2).min(max);
                 }
                 StepError::Cancelled => return Err(Cancelled),
             }

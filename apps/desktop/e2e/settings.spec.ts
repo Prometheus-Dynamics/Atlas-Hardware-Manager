@@ -197,7 +197,10 @@ for (const size of SIZES) {
     await panel(app, "keys").getByRole("button", { name: "Add key…" }).click();
     await panel(app, "keys").locator('[data-key="0807060504030201"]').getByRole("button", { name: "Details" }).click();
     await panel(app, "key-details").getByRole("button", { name: "Remove…" }).click();
+    // Making the bundle reads the logs and the core's state: the test waits on the call's answer, not on a clock.
+    const made = (await bridge.ready())["support.make_bundle"] ?? 0;
     await panel(app, "support").getByRole("button", { name: "Make support bundle" }).click();
+    await bridge.ready({ answered: { call: "support.make_bundle", count: made + 1 } });
     await expect(panel(app, "support").locator("[data-bundle]")).toBeVisible();
     await expectNoOverflow(app);
   });

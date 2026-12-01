@@ -239,6 +239,12 @@ struct Shared {
     /// test lets it go. Holding is how a test makes "the install is still running" true for as
     /// long as it needs, whatever the machine's load.
     hold_installs: Arc<AtomicBool>,
+    /// How late the next bytes the node sends through the link arrive (see
+    /// [`SimNode::answer_late`]). Taken once.
+    answer_late: Arc<Mutex<Option<Duration>>>,
+    /// Whether the board's clock is synced, as its `orion.time` says. On by default: a board on a
+    /// network takes its time. A test turns it off to show a board whose clock is not set.
+    clock_synced: Arc<AtomicBool>,
     /// How many runs have been stalled by the script (see [`Behaviour::Stall`]).
     stalled: Arc<AtomicUsize>,
     /// How many calls the node logic has been asked to start (every run request it received).
@@ -399,6 +405,8 @@ impl SimNode {
             restart: Arc::new(AtomicBool::new(false)),
             lemnos_down: Arc::new(AtomicBool::new(false)),
             hold_installs: Arc::new(AtomicBool::new(false)),
+            answer_late: Arc::default(),
+            clock_synced: Arc::new(AtomicBool::new(true)),
             stalled: Arc::new(AtomicUsize::new(0)),
             calls: Arc::new(AtomicUsize::new(0)),
             ended: Arc::new(AtomicUsize::new(0)),
@@ -461,6 +469,20 @@ impl SimNode {
         )
     }
 
+    /// Where the loopback link listens: a client that connects here goes through the link, and the
+    /// link's faults apply to it.
+    #[must_use]
+    pub fn link(&self) -> SocketAddr {
+        self.link
+    }
+
+    /// Makes the next bytes the node sends through the link, and everything behind them, arrive
+    /// `after` later, as from a starved board: the answer to a call in flight comes late, the link
+    /// is not cut, and the node is heard again once the pause ends.
+    pub fn answer_late(&self, after: Duration) {
+        *lock(&self.shared.answer_late) = Some(after);
+    }
+
     /// The board's state, for a test to read or set.
     pub fn model(&self) -> MutexGuard<'_, Model> {
         lock(&self.shared.model)
@@ -476,6 +498,11 @@ impl SimNode {
     /// is let go.
     pub fn hold_installs(&self, hold: bool) {
         self.shared.hold_installs.store(hold, Ordering::SeqCst);
+    }
+
+    /// Sets whether the board's clock is synced, as its `orion.time` says.
+    pub fn set_clock_synced(&self, synced: bool) {
+        self.shared.clock_synced.store(synced, Ordering::SeqCst);
     }
 
     /// How many calls this node has been asked to start, since it started. A test that must show
@@ -670,6 +697,8 @@ impl Drop for SimNode {
             let _ = node.join();
         }
         if let Some(proxy) = self.proxy.take() {
+            // Wakes the proxy's blocking accept, which then sees `stop`.
+            let _ = TcpStream::connect(self.link);
             let _ = proxy.join();
         }
     }
@@ -730,6 +759,11 @@ struct Run {
     stalled: bool,
     /// The run takes effect, and its answer is lost ([`Behaviour::AnswerLost`]).
     answer_lost: bool,
+    /// When lemnosd ends the run `TIMED_OUT` ([`Behaviour::Starved`]); it makes no progress before.
+    starved_until: Option<std::time::Instant>,
+    /// A late answer instead: at `starved_until` the run succeeds with these bytes (a describe the
+    /// script delayed, [`Script::push_describe`](crate::script::Script::push_describe)).
+    late_output: Option<Vec<u8>>,
 }
 
 /// The slot install in progress: the bundle file it works on, and how far it has got.
@@ -752,6 +786,9 @@ struct Node {
     // Kept alive for the session: dropping it closes the connection.
     _orion: Orion,
     logs: Publisher,
+    /// The board's `orion.time`, and what it last said (synced, and the wall-less-monotonic offset).
+    clock: Publisher,
+    clock_said: Option<(bool, i64)>,
     shared: Shared,
     board: Arc<Board>,
     /// Readings, on a node with Lemnos only.
@@ -802,6 +839,19 @@ impl Node {
                 max_payload: 256,
                 // A log is a stream of events, not a state: a late subscriber is not sent the last line.
                 on_subscribe: OnSubscribe::FromNow,
+            })
+            .map_err(|e| e.to_string())?;
+        // Orion's time sync publishes this on every board. The sim publishes the two fields that
+        // turn a sample time into a wall time, under Orion's names; a reader finds them by name.
+        // board: Orion 68964ada crates/comm/time/src/lib.rs:77-89 (`synced`, `monotonic_to_wall_ns`)
+        let clock = orion
+            .declare(&TopicDecl {
+                name: names::CLOCK,
+                fields: &fields![synced: Bool, monotonic_to_wall_ns: Int "ns"],
+                history: 4,
+                expiry_ms: 0,
+                max_payload: 8,
+                on_subscribe: OnSubscribe::Latest,
             })
             .map_err(|e| e.to_string())?;
 
@@ -881,6 +931,8 @@ impl Node {
             _orion: orion,
             readings,
             logs,
+            clock,
+            clock_said: None,
             shared,
             board,
             hello: hello_topics,
@@ -897,7 +949,12 @@ impl Node {
     fn run(&mut self) {
         let mut last_tick = Instant::now();
         while !self.shared.stop.load(Ordering::SeqCst) && !self.reopen {
-            let wait = Duration::from_millis(5);
+            // Up to the next tick: a request ends the wait at once, so nothing is answered later.
+            // A fixed 5 ms woke the node 200 times a second with nothing to do (2026-11-27: an
+            // idle demo bridge used 7% of a CPU, these loops most of it).
+            let wait = TICK
+                .saturating_sub(last_tick.elapsed())
+                .max(Duration::from_millis(1));
             let request = match requests(&mut self.devices) {
                 Some(registration) => registration.wait(wait).map_err(|_| ()),
                 // No device is listed, so nothing can be asked: the session is still served.
@@ -938,6 +995,27 @@ impl Node {
                 self.tick();
             }
         }
+    }
+
+    /// Publishes the board's clock state when it changed: its synced flag, and its wall clock less
+    /// the sample clock (`now`), moved by more than a millisecond, as Orion publishes it.
+    fn publish_clock(&mut self, now: SampleTime) {
+        let synced = self.shared.clock_synced.load(Ordering::SeqCst);
+        let wall = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| {
+                i64::try_from(since.as_nanos()).unwrap_or(i64::MAX)
+            });
+        let offset = wall.saturating_sub(i64::try_from(now.as_nanos()).unwrap_or(i64::MAX));
+        let unchanged = self
+            .clock_said
+            .is_some_and(|(was, at)| was == synced && (at - offset).abs() <= 1_000_000);
+        if unchanged {
+            return;
+        }
+        let _ = self.clock.publish(FieldId(0), now, &[u8::from(synced)]);
+        let _ = self.clock.publish(FieldId(1), now, &offset.to_le_bytes());
+        self.clock_said = Some((synced, offset));
     }
 
     fn now(&self) -> SampleTime {
@@ -1062,9 +1140,22 @@ impl Node {
                     }
                     None => Err("no such device".to_owned()),
                 };
-                match answer {
-                    Ok(text) => self.finish(call, Outcome::Succeeded, text.as_bytes(), ""),
-                    Err(reason) => self.finish(call, Outcome::Rejected, &[], &reason),
+                let late = lock(&self.shared.script).take_describe();
+                match (answer, late) {
+                    (Ok(text), Some(after)) => self.active.push(Run {
+                        call,
+                        name: name.to_string(),
+                        args,
+                        caller: caller.to_string(),
+                        left: 1,
+                        total: 1,
+                        stalled: false,
+                        answer_lost: false,
+                        starved_until: Some(std::time::Instant::now() + after),
+                        late_output: Some(text.into_bytes()),
+                    }),
+                    (Ok(text), None) => self.finish(call, Outcome::Succeeded, text.as_bytes(), ""),
+                    (Err(reason), _) => self.finish(call, Outcome::Rejected, &[], &reason),
                 }
                 return;
             }
@@ -1086,6 +1177,22 @@ impl Node {
                     total: 1,
                     stalled: true,
                     answer_lost: false,
+                    starved_until: None,
+                    late_output: None,
+                });
+            }
+            Behaviour::Starved(after) => {
+                self.active.push(Run {
+                    call,
+                    name: name.to_string(),
+                    args,
+                    caller: caller.to_string(),
+                    left: 1,
+                    total: 1,
+                    stalled: false,
+                    answer_lost: false,
+                    starved_until: Some(std::time::Instant::now() + after),
+                    late_output: None,
                 });
             }
             Behaviour::RestartDaemon => {
@@ -1112,6 +1219,8 @@ impl Node {
                     total,
                     stalled: false,
                     answer_lost: behaviour == Behaviour::AnswerLost,
+                    starved_until: None,
+                    late_output: None,
                 });
             }
         }
@@ -1376,6 +1485,7 @@ impl Node {
             let _ = readings_topic.publish(FieldId(1), now, &readings.input_v.to_le_bytes());
             let _ = readings_topic.publish(FieldId(2), now, &readings.fan_rpm.to_le_bytes());
         }
+        self.publish_clock(now);
         for line in lines {
             let mut text = line;
             text.truncate(256);
@@ -1400,9 +1510,28 @@ impl Node {
             self.complete_install();
         }
 
+        // A starved run is ended by lemnosd once its time has passed, with nothing done.
+        let now_instant = std::time::Instant::now();
+        let mut starved = Vec::new();
+        self.active.retain(|run| match run.starved_until {
+            Some(until) if now_instant >= until => {
+                starved.push((run.call, run.late_output.clone()));
+                false
+            }
+            _ => true,
+        });
+        for (call, late) in starved {
+            match late {
+                Some(output) => self.finish(call, Outcome::Succeeded, &output, ""),
+                None => self.finish_status(
+                    call,
+                    &Status::new(code::TIMED_OUT, crate::script::STARVED_WORDS),
+                ),
+            }
+        }
         let mut done = Vec::new();
         for (index, run) in self.active.iter_mut().enumerate() {
-            if run.stalled {
+            if run.stalled || run.starved_until.is_some() {
                 continue;
             }
             run.left = run.left.saturating_sub(1);
@@ -1470,6 +1599,8 @@ fn ending_for(code_value: i32) -> (Outcome, u32) {
     match code_value {
         0 => (Outcome::Succeeded, 0),
         code::CANCELLED => (Outcome::Cancelled, code::CANCELLED.unsigned_abs()),
+        // board: Lemnos 87e4f04b service/orion/src/calls.rs:295 (`TIMED_OUT` is `TimedOut`, code 110)
+        code::TIMED_OUT => (Outcome::TimedOut, code::TIMED_OUT.unsigned_abs()),
         refused if REFUSED.contains(&refused) => (Outcome::Rejected, refused.unsigned_abs()),
         _ => (Outcome::Failed, 0),
     }
@@ -1540,7 +1671,7 @@ fn apply(model: &mut Model, name: &str, args: &[u8], caller: &str) -> Result<Vec
     let found = words(args);
     match name {
         // A reply over the bridge's bound is refused, never sent in part: BUFFER_TOO_SMALL with the words
-        // the pinned wire gives (board: Lemnos 214c0ca7 engine/wire/src/text.rs:298-308, `too_small`, and
+        // the pinned wire gives (board: Lemnos 87e4f04b engine/wire/src/text.rs:298-308, `too_small`, and
         // service/orion/src/calls.rs:1073-1080, `refused_reply`).
         names::SLOTS_LIST => {
             let listing = model.slots.list_json();
@@ -1568,6 +1699,7 @@ fn apply(model: &mut Model, name: &str, args: &[u8], caller: &str) -> Result<Vec
             .map(|()| nothing),
         names::SLOTS_CONFIRM => model.slots.confirm(caller).map(|()| nothing),
         names::SLOTS_INFO => Ok(model.slots.info_json().into_bytes()),
+        names::SLOTS_BOOTS => Ok(model.slots.boots_text().into_bytes()),
         names::SLOTS_REMOVE => model.slots.remove(&slot_id(&found)?).map(|()| nothing),
         names::SLOTS_PIN => model
             .slots
@@ -1581,6 +1713,21 @@ fn apply(model: &mut Model, name: &str, args: &[u8], caller: &str) -> Result<Vec
             Ok(nothing)
         }
         names::REBOOT => {
+            // The next boot's entry says who asked (Lemnos: `requested` is `by:<caller>`).
+            model.slots.requested_by = Some(caller.to_string());
+            model.slots.reboot();
+            Ok(model.status_text().into_bytes())
+        }
+        names::REBOOT_TO => {
+            // The board's declared way back is `rpiboot`; any other target is refused before anything restarts.
+            let target = word(&found, 0, "target").unwrap_or_default();
+            if target != "rpiboot" {
+                return Err(Status::new(
+                    code::INVALID_ARGUMENT,
+                    format!("the way back this board declares is rpiboot, not {target:?}"),
+                ));
+            }
+            model.slots.requested_by = Some(caller.to_string());
             model.slots.reboot();
             Ok(model.status_text().into_bytes())
         }
@@ -1594,14 +1741,17 @@ fn apply(model: &mut Model, name: &str, args: &[u8], caller: &str) -> Result<Vec
 /// The loopback link: accepts connections and carries each one to the comm core, with the
 /// fault queued for it, if any.
 fn proxy(listener: &TcpListener, upstream: SocketAddr, shared: &Shared) {
-    let _ = listener.set_nonblocking(true);
+    // A blocking accept: the node's drop connects once to wake it after setting `stop`. Polling
+    // every 5 ms woke this thread 200 times a second for the node's whole life.
     while !shared.stop.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((client, _)) => {
+                if shared.stop.load(Ordering::SeqCst) {
+                    break;
+                }
                 let fault = lock(&shared.script).take_link();
-                let _ = client.set_nonblocking(false);
                 if let Ok(server) = TcpStream::connect(upstream) {
-                    splice(client, server, fault);
+                    splice(client, server, fault, shared.answer_late.clone());
                 }
             }
             Err(_) => thread::sleep(Duration::from_millis(5)),
@@ -1610,7 +1760,12 @@ fn proxy(listener: &TcpListener, upstream: SocketAddr, shared: &Shared) {
 }
 
 /// Carries bytes both ways until one side closes, or until the fault cuts the link.
-fn splice(client: TcpStream, server: TcpStream, fault: Option<LinkFault>) {
+fn splice(
+    client: TcpStream,
+    server: TcpStream,
+    fault: Option<LinkFault>,
+    late: Arc<Mutex<Option<Duration>>>,
+) {
     let pause = match fault {
         Some(LinkFault::Stall { pause }) => pause,
         _ => Duration::ZERO,
@@ -1631,11 +1786,11 @@ fn splice(client: TcpStream, server: TcpStream, fault: Option<LinkFault>) {
     thread::spawn(move || {
         thread::sleep(pause);
         let cut = limit.map(|_| (client_cut, server_cut));
-        forward(&mut client_in, &mut server_out, limit, cut.as_ref());
+        forward(&mut client_in, &mut server_out, limit, cut.as_ref(), None);
     });
     thread::spawn(move || {
         thread::sleep(pause);
-        forward(&mut server_in, &mut client_out, None, None);
+        forward(&mut server_in, &mut client_out, None, None, Some(&late));
     });
 }
 
@@ -1646,6 +1801,7 @@ fn forward(
     to: &mut TcpStream,
     limit: Option<u64>,
     cut: Option<&(TcpStream, TcpStream)>,
+    late: Option<&Mutex<Option<Duration>>>,
 ) {
     let mut buffer = [0_u8; 16 * 1024];
     let mut sent: u64 = 0;
@@ -1655,6 +1811,10 @@ fn forward(
             Ok(read) => read,
         };
         let chunk = &buffer[..read];
+        // A late answer: these bytes, and the ones queued behind them, wait out the pause.
+        if let Some(pause) = late.and_then(|late| lock(late).take()) {
+            thread::sleep(pause);
+        }
         if let (Some(limit), Some((client, server))) = (limit, cut) {
             let room = limit.saturating_sub(sent);
             if (chunk.len() as u64) > room {

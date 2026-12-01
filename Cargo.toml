@@ -2,6 +2,8 @@
 # Every directory directly inside a crates/<folder>/ is a crate. Adding a crate
 # never edits this file. The desktop app's Rust side is "apps/*/src-tauri" (F2).
 members = ["crates/*/*", "apps/*/src-tauri"]
+# vendor/: third-party crates carried with a patch (each one's README says what and why); not Atlas's crates.
+exclude = ["vendor/*"]
 resolver = "3"
 
 [workspace.package]
@@ -14,16 +16,17 @@ homepage = "https://github.com/Prometheus-Dynamics/Atlas-Hardware-Manager"
 
 [workspace.dependencies]
 # Locked by commit. Moving a lock is its own PR.
-# Orion ae6eb669 (I102: shm pins at Lemnos 214c0ca7; I97 to I101 on b01a7fb2; level 6), coordinator 2026-11-23, pin move 15; before: b01a7fb2
-orion = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "ae6eb669fb55258a37e23f6ddfe6a0df7fd0a978", default-features = false }
+# Orion 68964ada (coordinator 2026-12-01, CI-verified: I167 the source revision a build says, ORION_REV, shown as "rev <sha>" in orion/version; I162 host name over a session; I165 the stub board's shell; I166 receivers bound what they keep; its shm crates at Lemnos 07d6f06b, the same as Atlas's); before: 4b61ed28 (I163)
+orion = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "68964adafecae8371263cfe371c4ad2e7d67810b", default-features = false }
 # Lemnos's slot-bundle format: the signing record, the signed message, the manifest's bytes and the bundle rules.
 # Its rev is the image's Lemnos pin (devices/); scripts/check-devices.sh holds the two equal. Moving it is its own PR.
-lemnos-slot-store = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "214c0ca74b736c0218a75ac62ffc323a6163714e", default-features = false }
+lemnos-slot-store = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "87e4f04b406b9efeedc4fe0455f937bc57f3580b", default-features = false }
 # The contract crates Atlas reads a method's tag and names from (the same rev, no new rev): `lemnos-core` is their trait.
-lemnos-core = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "214c0ca74b736c0218a75ac62ffc323a6163714e", default-features = false }
-lemnos-contract-system-slots = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "214c0ca74b736c0218a75ac62ffc323a6163714e", default-features = false }
-lemnos-contract-system-reboot = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "214c0ca74b736c0218a75ac62ffc323a6163714e", default-features = false }
-lemnos-contract-system-flash = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "214c0ca74b736c0218a75ac62ffc323a6163714e", default-features = false }
+lemnos-core = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "87e4f04b406b9efeedc4fe0455f937bc57f3580b", default-features = false }
+lemnos-contract-system-slots = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "87e4f04b406b9efeedc4fe0455f937bc57f3580b", default-features = false }
+lemnos-contract-system-reboot = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "87e4f04b406b9efeedc4fe0455f937bc57f3580b", default-features = false }
+lemnos-contract-system-flash = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "87e4f04b406b9efeedc4fe0455f937bc57f3580b", default-features = false }
+lemnos-contract-indicator = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "87e4f04b406b9efeedc4fe0455f937bc57f3580b", default-features = false }
 
 [workspace.lints.rust]
 missing_debug_implementations = "warn"
@@ -60,3 +63,9 @@ strip = true
 # scripts/version.sh); a tagged release sets ATLAS_VERSION. Read by the version rule only.
 [workspace.metadata.atlas]
 release = "2026.1.0"
+
+# ext4-view 1.0.0 (the latest release) refuses META_BLOCK_GROUPS, and the Raze's data partition is meta_bg (Lemnos's
+# image-builder contract, -O meta_bg,^resize_inode). vendor/ext4-view is 1.0.0 with meta_bg descriptor reading added;
+# vendor/ext4-view/README.md says what changed. Drop this when a release reads meta_bg.
+[patch.crates-io]
+ext4-view = { path = "vendor/ext4-view" }

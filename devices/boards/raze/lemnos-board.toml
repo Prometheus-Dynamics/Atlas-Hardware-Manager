@@ -174,6 +174,11 @@ config = { timeout_s = 15 }
 # USB gadget (the board's way in) is good. No tcp: line: lemnos0's IPv4 is per board (serial-hash-v1) and the parser takes
 # only literals; a form for "this interface's own address" is Lemnos's follow-up, after this image. So no health-tcp
 # drop-in either (it would widen lemnosd's socket families for nothing). No product health: the base OS has no product.
+# The two file: lines (coordinator 2026-11-30): a trial also needs Orion's comm core and node logic started, so a slot that
+# loses Orion (pv1494: orion-comm refused to start, the trial confirmed on the gadget alone) never becomes the default and
+# the next slot can still be installed through Orion. raze-base-files' 40-health-mark.conf makes each mark when the unit
+# starts and removes it when it stops; scripts/check-health-sources.py holds every product with this file to that.
+# PhotonVision and other applications stay out: an application failing must not roll back the OS.
 # reserve_mb = 2048: free room kept for /data on the Raze's ~14.9 GB eMMC ([disk] size 14910M, boards/raze/board.toml).
 # It applies to live installs only (the room() check); the offline first write has no reserve, and the first start's grow
 # of p2 to the disk's end is what gives the room. (It was the reference's value; this is the reason it is kept.)
@@ -198,9 +203,9 @@ driver = "system-slots"
 # crash_log: the pstore mount the previous boot's crash record is read from (Lemnos IMG-REQ-raze 9; docs/boards.md
 # "system-slots"). The region is the ramoops-pi5 overlay's (boards/raze/boot/raze-device.txt); the kernel builds
 # PSTORE, PSTORE_RAM and PSTORE_CONSOLE in (families/bcm2712/assets/linux.fragment) and systemd mounts /sys/fs/pstore.
-config = { data = "/data", record = "tryboot", boot_args = "os", boot_sources = ["rpi-boot-mode-1=/soc@107c000000/mmc@fff000"], reserve_mb = 2048, keep = 3, auto_confirm = true, confirm_uptime_s = 30, confirm_deadline_s = 600, reboot_at_deadline = true, trial_attempts = 3, health = ["device:gadget"], crash_log = "/sys/fs/pstore" }
+config = { data = "/data", record = "tryboot", boot_args = "os", boot_sources = ["rpi-boot-mode-1=/soc@107c000000/mmc@fff000"], reserve_mb = 2048, keep = 3, auto_confirm = true, confirm_uptime_s = 30, confirm_deadline_s = 600, reboot_at_deadline = true, trial_attempts = 3, health = ["device:gadget", "file:/run/board-health/orion-comm", "file:/run/board-health/orion-node"], crash_log = "/sys/fs/pstore" }
 
-# The security switch (Lemnos S2 #255; docs/slots.md "The security switch"; tip docs/boards.md:368-371 and 598-600).
+# The security switch (Lemnos S2 #255; docs/slots.md "The security switch"; board: Lemnos 87e4f04b docs/boards.md:739-745 and 980-983).
 # OFF by default. record and keys are absolute paths; keys is the trust root the switch checks itself, and no key file
 # ships on the image yet (as before: an unreadable keys file leaves the board trusting no bundle). orion = false: the
 # Raze's Orion precheck is not at Orion's current revision, so ON stays refused with that reason until it is.
@@ -234,6 +239,8 @@ driver = "system-reboot"
 # (drivers/usb-gadget/src/description.rs: no identity). Read from Lemnos's code, never run on a board.
 # vendor and product stay 1d6b:0104: devices/usb-ids.json recognises them as the Atlas board gadget (dev's
 # Raze gadget used the same ids). The reference's 1209:0001 is Lemnos's example.
+# manufacturer and product_name (coordinator 2026-11-30): without them the descriptor strings are empty on the host,
+# and a person reading lsusb or the console udev match sees no name. The flasher board file sets its own pair.
 # identity is a CONFIG setting, at the lock d6b9361d and at the tip alike: lemnosd reads the link from the gadget's
 # config (lock service/lemnosd/src/gadget.rs:80-82, `device.config.get(IDENTITY)`; tip drivers/usb-gadget/src/lib.rs:657).
 # `uses = { identity = ... }` is read by nothing. The old Raze file had it under uses, and d6b9361d's validate still
@@ -249,7 +256,7 @@ driver = "system-reboot"
 id = "gadget"
 driver = "usb-gadget"
 uses = { function = "udc:1000480000.usb" }
-config = { vendor = 0x1d6b, product = 0x0104, identity = "identity" }
+config = { vendor = 0x1d6b, product = 0x0104, manufacturer = "Prometheus Dynamics", product_name = "Raze", identity = "identity" }
 
 # The fan (coordinator's ruling 2026-11-20, D1 build 15): NO PWM fan. At Lemnos b78e5317 and still at the pinned
 # 7d91d645, lemnosd's pwm-channel-fan never binds under the real unit (the sysfs pwm export is root-only; Lemnos
@@ -334,7 +341,12 @@ config = { address = 0x10 }
 id = "power"
 driver = "ina2xx"
 bus = "i2c-1"
-config = { chip = "ina238", address = 0x40, shunt_ohms = 0.010, max_current_a = 2.0 }
+# bus_warn_below_v: the supply floor, 5.0 V at this monitor (user ruling 2026-12-01). A Raze runs from 5 V and up,
+# USB-fed included, and cuts out once its input falls below about 4.x V: Raze #1 on a weak USB feed read 4.35 V idle
+# and ~4.3 V under load, its 5 V buck dropped out and the CM5 browned out under 2+ cores, with the firmware's
+# under-voltage bit at 0 throughout (the old 4.6 V floor let that pass). It sets the bus_voltage item's warning limit;
+# health follows it with Lemnos INA-BUS-HEALTH. The board check holds the same floor idle and under load.
+config = { chip = "ina238", address = 0x40, shunt_ohms = 0.010, max_current_a = 2.0, bus_warn_below_v = 5.0 }
 
 # Orientation fused from the IMU and the magnetometer: mahony, kp 1.0, ki 0.05, 100 Hz (dev's fusion settings).
 [[devices]]

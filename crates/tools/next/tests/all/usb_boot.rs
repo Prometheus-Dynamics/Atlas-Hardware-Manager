@@ -1007,9 +1007,16 @@ async fn serve_dir_writes_the_image_the_outer_config_and_the_whole_stage() {
         std::fs::read(dir.join("2712/bootmain")).expect("bootmain"),
         b"bootmain bytes"
     );
+    // rpiboot (f905f2f5, 2025-10-22) looks for bootcode*.bin at the top of `-d` before it opens a
+    // device: with the stage under 2712/ only it refused at once ("No 'bootcode' files found",
+    // logs/flasher/r2-rpiboot1.log, 2026-11-29). It then loads a BCM2712's stage from 2712/.
+    assert_eq!(
+        std::fs::read(dir.join("bootcode5.bin")).expect("the stage at the top, for rpiboot"),
+        SECOND_STAGE
+    );
     assert!(
-        !dir.join("bootcode5.bin").exists(),
-        "the stage goes under 2712/ only"
+        !dir.join("bootmain").exists(),
+        "only bootcode5.bin is at the top; the rest of the stage is under 2712/"
     );
     let sums = std::fs::read_to_string(dir.join("SHA256SUMS")).expect("sums");
     assert!(

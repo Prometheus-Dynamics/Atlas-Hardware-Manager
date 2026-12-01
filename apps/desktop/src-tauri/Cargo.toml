@@ -58,6 +58,7 @@ atlas-driver-espressif = { path = "../../../crates/drivers/espressif" }
 atlas-espressif = { path = "../../../crates/flash/espressif" }
 atlas-robot = { path = "../../../crates/drivers/robot" }
 atlas-session = { path = "../../../crates/board/session" }
+atlas-access = { path = "../../../crates/board/access" }
 atlas-actions = { path = "../../../crates/board/actions" }
 atlas-board-slots = { path = "../../../crates/drivers/board-slots" }
 atlas-slots = { path = "../../../crates/core/slots" }
@@ -67,6 +68,12 @@ orion = { workspace = true }
 async-trait = "0.1"
 atlas-disk = { path = "../../../crates/flash/disk" }
 atlas-image = { path = "../../../crates/flash/image" }
+atlas-flash-flow = { path = "../../../crates/core/flash-flow" }
+atlas-gadget-flash = { path = "../../../crates/flash/gadget-flash" }
+# The Raspberry Pi boot ROM driver, and (on Linux) the storage-gadget flash's host shared with `atlas flash`.
+atlas-gadget-linux = { path = "../../../crates/flash/gadget-linux" }
+atlas-rpi = { path = "../../../crates/drivers/rpi" }
+atlas-rpiboot = { path = "../../../crates/flash/rpiboot" }
 atlas-rockchip = { path = "../../../crates/flash/rockchip" }
 atlas-usb = { path = "../../../crates/flash/usb" }
 tauri-plugin-dialog = "2"

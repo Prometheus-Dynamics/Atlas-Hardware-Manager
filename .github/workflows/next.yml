@@ -16,26 +16,43 @@ on:
   workflow_dispatch:
     inputs:
       product:
-        description: "Build this product for real (a directory under devices/products, e.g. raze-base). Empty: run the gate."
+        description: "Build this product for real (a directory under devices/products, e.g. raze-bench for the bench board, raze-base for the clean base). Empty: run the gate."
         required: false
         default: ""
       bench_key:
         description: "A bring-up product's bench login key: one PUBLIC key line (ssh-ed25519 AAAA...). It goes into the image and shows in this run's log."
         required: false
         default: ""
+      deb:
+        description: "Build the release .deb and scan every program in it for host paths (SHIPPED-PATHS), and nothing else."
+        type: boolean
+        required: false
+        default: false
+
+# Gaia places a step's work directory on the disk or in /dev/shm. Its automatic choice reads the disk quota on /dev/shm,
+# and the runner mounts /dev/shm with usrquota but has no `quota` tool, so every step that needed a new work directory
+# failed: "store: work directory: /dev/shm has quotas on (-u), and `quota` could not be run to read them" (every
+# product in check-config-only, from 2026-11-24 on; the gate's false pass hid it on f0f0c1f4). The runner has no RAM
+# to spare for it anyway: the work directories go on the disk, which needs no reading.
+env:
+  GAIA_WORK_DIR: disk
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.product }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.product }}-${{ inputs.deb }}
   cancel-in-progress: true
 
 jobs:
   gate:
-    if: github.event_name != 'workflow_dispatch' || inputs.product == ''
+    if: github.event_name != 'workflow_dispatch' || (inputs.product == '' && !inputs.deb)
     runs-on: ubuntu-latest
     steps:
+      # The whole history: the gate's relock lane diffs the push against its before (GATE_BASE) to see whether
+      # Lemnos moved, and the relock test reads the Lemnos rev before the current one from git log (46 MiB).
       - uses: actions/checkout@v5
-      # rust-toolchain.toml selects the toolchain and its components.
-      - uses: dtolnay/rust-toolchain@stable
+        with:
+          fetch-depth: 0
+      # rust-toolchain.toml's pin, alone: rust-cache's key hashes every installed rustc (.github/actions/rust-pin).
+      - uses: ./.github/actions/rust-pin
       # The key adds the root Cargo.toml: its [profile.*] sections change every dependency's build, and rust-cache's
       # own key does not cover them. Without it a stale cache matched in full (and a full match is never saved again):
       # every run restored it and still compiled all 202 dependencies (counted in the logs of five runs, 2026-11-18).
@@ -47,12 +64,33 @@ jobs:
       - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
         with:
           tool: nextest@0.9.148
-      # scripts/check-devices.sh builds Gaia at the commit devices/gaia.lock names
-      # and keeps it here; the key moves only when the lock does.
-      - uses: actions/cache@v4
+      # scripts/check-devices.sh builds Gaia at the commit devices/gaia.lock names, and lemnos-ctl at the Lemnos commit
+      # the products' locks name (PR B45), and keeps each here; a key moves only when its locks do.
+      - id: gaia-cache
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cache/atlas/gaia
           key: gaia-${{ runner.os }}-${{ hashFiles('devices/gaia.lock') }}
+      - id: lemnos-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/atlas/lemnos
+          key: lemnos-${{ runner.os }}-${{ hashFiles('devices/products/*/gaia.lock') }}
+      # Both are built here, before the gate's lanes (as scripts/cargo-home.sh does locally), and saved at once. Built
+      # inside the devices lane they ran beside the UI lane's click tests and starved them (run 46513956742,
+      # 2026-11-30: three board-page tests past their 8 s), and a gate that failed never saved them, so the next run
+      # built them again.
+      - run: ./scripts/check-devices.sh --lemnos-only
+      - if: steps.gaia-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/atlas/gaia
+          key: gaia-${{ runner.os }}-${{ hashFiles('devices/gaia.lock') }}
+      - if: steps.lemnos-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/atlas/lemnos
+          key: lemnos-${{ runner.os }}-${{ hashFiles('devices/products/*/gaia.lock') }}
       # scripts/check-kernel-fragments.sh resolves each board's kernel configuration from its pinned tree (fetched
       # once per pin and cached here: the key moves only when a kernel pin moves). flex and bison are the kernel's
       # host tools for configuration (no cross compiler is needed to resolve a config).
@@ -85,30 +123,44 @@ jobs:
       - run: cd apps/desktop && bun install --frozen-lockfile && sudo env "PATH=$PATH" node node_modules/@playwright/test/cli.js install-deps chromium
       # scripts/check-config-only.sh runs `gaia build --config-only` for every product: Gaia's content store (the kernel
       # sources each family fetches, about 2.3 GiB per family) is kept here, keyed on the devices tree's source pins, so a
-      # store that was fetched once is not fetched again. Saved even when a later step fails (see the save step).
+      # store that was fetched once is not fetched again. Saved only when the job passed: a red run may hold a cold or
+      # partial store, and one saved under the exact key is restored as a hit and never saved again.
+      # v2: every run from 2026-11-24 on failed before Gaia fetched anything (GAIA_WORK_DIR, above) and saved the cold
+      # store under the exact key, so later runs restored it as a hit and never saved a warm one.
       - uses: actions/cache/restore@v4
         id: gaia-store-cache
         with:
           path: ~/.cache/atlas/gaia-store
-          key: gaia-store-${{ runner.os }}-${{ hashFiles('devices/gaia.lock', 'devices/families/*/family.toml', 'devices/boards/*/board.toml', 'devices/products/*/gaia.lock') }}
+          key: gaia-store-v2-${{ runner.os }}-${{ hashFiles('devices/gaia.lock', 'devices/families/*/family.toml', 'devices/boards/*/board.toml', 'devices/products/*/gaia.lock') }}
           restore-keys: gaia-store-${{ runner.os }}-
       # The gate's scratch (TMPDIR) goes in the runner's temp dir: a short path, so the test stubs' Unix sockets fit
       # sun_path (gate.sh refuses a TMPDIR that leaves no room; PR G12). The checkout path is too long for that.
       - run: ./scripts/gate.sh
         env:
           ATLAS_SCRATCH_ROOT: ${{ runner.temp }}
+          GATE_BASE: ${{ github.event.before }}
           # A fresh runner builds once: incremental data would only cost time and cache room (gate.sh leaves it to cargo).
           CARGO_INCREMENTAL: "0"
+      # A red click test explains itself from its own run: each failed test's directory (the bridge's request log, the
+      # app's log, Playwright's error context and screenshot; a passing test keeps none). Run 46254449623 failed one
+      # test that no local run repeated, and the runner kept nothing to read.
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: ui-gate-failures-${{ github.sha }}
+          path: target/lane-ui/ui-gate
+          if-no-files-found: ignore
+          retention-days: 14
       - uses: actions/cache/save@v4
         if: always() && steps.kernel-cache.outputs.cache-hit != 'true'
         with:
           path: ~/.cache/atlas/kernel
           key: kernel-${{ runner.os }}-${{ hashFiles('devices/families/*/family.toml', 'devices/boards/*/board.toml', 'scripts/kernel-llvm-tools.sh') }}
       - uses: actions/cache/save@v4
-        if: always() && steps.gaia-store-cache.outputs.cache-hit != 'true'
+        if: success() && steps.gaia-store-cache.outputs.cache-hit != 'true'
         with:
           path: ~/.cache/atlas/gaia-store
-          key: gaia-store-${{ runner.os }}-${{ hashFiles('devices/gaia.lock', 'devices/families/*/family.toml', 'devices/boards/*/board.toml', 'devices/products/*/gaia.lock') }}
+          key: gaia-store-v2-${{ runner.os }}-${{ hashFiles('devices/gaia.lock', 'devices/families/*/family.toml', 'devices/boards/*/board.toml', 'devices/products/*/gaia.lock') }}
 
   # The real build of ONE product, by hand only (scripts/build-product.sh): Gaia at the locked commit builds the OS,
   # the kernel, the components and the image, and the image files are kept as the run's artifact with their sizes
@@ -119,7 +171,7 @@ jobs:
     timeout-minutes: 350
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-pin
       # A Buildroot system and a kernel need more room than a fresh runner has: the preinstalled SDKs this job
       # never uses are removed first, and the free space is printed before and after.
       - run: |
@@ -130,6 +182,11 @@ jobs:
         with:
           path: ~/.cache/atlas/gaia
           key: gaia-${{ runner.os }}-${{ hashFiles('devices/gaia.lock') }}
+      # It builds lemnos-ctl at the Lemnos commit the products' locks name (PR B45) and keeps it here.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/atlas/lemnos
+          key: lemnos-${{ runner.os }}-${{ hashFiles('devices/products/*/gaia.lock') }}
       # Buildroot's host needs, the kernel's, and the tools the image recipes name.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends build-essential flex bison bc cpio rsync unzip file wget libssl-dev libelf-dev cryptsetup-bin erofs-utils e2fsprogs dosfstools mtools gdisk xz-utils bubblewrap
       # The source store the gate keeps (kernel sources per family): restored, never saved from here, so a build's
@@ -137,7 +194,7 @@ jobs:
       - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/atlas/gaia-store
-          key: gaia-store-${{ runner.os }}-${{ hashFiles('devices/gaia.lock', 'devices/families/*/family.toml', 'devices/boards/*/board.toml', 'devices/products/*/gaia.lock') }}
+          key: gaia-store-v2-${{ runner.os }}-${{ hashFiles('devices/gaia.lock', 'devices/families/*/family.toml', 'devices/boards/*/board.toml', 'devices/products/*/gaia.lock') }}
           restore-keys: gaia-store-${{ runner.os }}-
       # check-devices.sh builds Gaia at the pin when the cache has none, and fetches its recipes.
       - run: ./scripts/check-devices.sh
@@ -161,11 +218,37 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The release .deb, by hand only (a release build: debs are never per push): scripts/deb-fast.sh --release, which
+  # reads every program in the package for host paths (scripts/scan-host-paths.sh) and makes no package that holds
+  # one (SHIPPED-PATHS). The package is kept as the run's artifact.
+  deb:
+    if: github.event_name == 'workflow_dispatch' && inputs.deb && inputs.product == ''
+    runs-on: ubuntu-latest
+    steps:
+      # The whole history: the package's version counts the commits (scripts/version-rule.sh, dev.<count>), and the
+      # default one-commit checkout made every package dev.1 (run 46216946163: 2026.1.0~dev.1+267b1ad9).
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/rust-pin
+      # The gate's app packages (WebKitGTK and its kin) and bun at the lockfile's version.
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev
+      - run: DEB_OUT="$RUNNER_TEMP/deb" ./scripts/deb-fast.sh --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb-${{ github.sha }}
+          path: ${{ runner.temp }}/deb
+          if-no-files-found: error
+          retention-days: 14
+
   # What must build on Windows and macOS (PR G9). Each job builds every portable crate natively
   # for its own OS: lib, bins and tests, compiled and not run. The Orion-bound crates are skipped
   # and printed, with the Orion crate that binds them (scripts/orion-bound.txt).
   portable:
-    if: github.event_name != 'workflow_dispatch' || inputs.product == ''
+    if: github.event_name != 'workflow_dispatch' || (inputs.product == '' && !inputs.deb)
     strategy:
       fail-fast: false
       matrix:
@@ -177,7 +260,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: ./.github/actions/rust-pin
       # Keyed on the root Cargo.toml too, as in the gate job (its profiles change every dependency's build).
       - uses: Swatinem/rust-cache@v2
         with:

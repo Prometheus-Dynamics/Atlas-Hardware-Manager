@@ -134,13 +134,24 @@ test("the scan's manual off is one click, changes no layout, and stops finding",
   const edge = await app.locator(".ph").first().evaluate((el) => el.getBoundingClientRect().right - parseFloat(getComputedStyle(el).paddingRight));
   expect(await chip.evaluate((el) => el.getBoundingClientRect().right)).toBe(edge);
   await expect(chip.locator(".dot")).toHaveClass(/\bspin\b/);
-  const before = { button: await button.boundingBox(), row: await row(app, DEMO.running).boundingBox(), right: await chip.evaluate((el) => el.getBoundingClientRect().right) };
+  // What sets the chip's width, kept with each measurement: flake devices-scan-off-layout (docs/flakes.md) saw the
+  // button 2.4 px left of its later place once, and its cause is not named; a recurrence names what differed.
+  const widths = () =>
+    chip.evaluate((el) => ({
+      chip: el.getBoundingClientRect().width,
+      dot: el.querySelector(".dot")?.getBoundingClientRect().width,
+      hold: el.querySelector(".hold")?.getBoundingClientRect().width,
+      font: getComputedStyle(el).fontFamily,
+      fonts: document.fonts.status,
+      loaded: [...document.fonts].filter((face) => face.status === "loaded").length,
+    }));
+  const before = { button: await button.boundingBox(), row: await row(app, DEMO.running).boundingBox(), right: await chip.evaluate((el) => el.getBoundingClientRect().right), widths: await widths() };
   await button.click();
   await expect(chip).toHaveText("Scanning is off");
   await expect(chip).toHaveClass(/\bchip off\b/);
   await expect(chip.locator(".dot")).toHaveClass(/\bdot off\b/);
   await expect(button).toHaveText("Resume");
-  expect(await button.boundingBox()).toEqual(before.button);
+  expect(await button.boundingBox(), JSON.stringify({ before: before.widths, after: await widths() })).toEqual(before.button);
   expect(await row(app, DEMO.running).boundingBox()).toEqual(before.row);
   expect(await chip.evaluate((el) => el.getBoundingClientRect().right)).toBe(before.right);
 

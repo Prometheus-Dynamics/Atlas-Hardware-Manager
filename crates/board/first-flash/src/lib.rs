@@ -20,9 +20,14 @@
 
 mod address;
 mod bridge;
+mod indicator;
 mod orion;
 pub mod wire;
 
 pub use address::{SCHEME, SCHEME_FILE, Scheme, SerialReach};
-pub use bridge::{BridgeFlash, Bytes, CallError, FLASH_DEVICE, FlasherBoard, REBOOT, VERIFY};
+pub use bridge::{
+    BridgeFlash, Bytes, CallError, FLASH_DEVICE, FlasherBoard, INDICATOR_SET, INDICATOR_STATES,
+    REBOOT, VERIFY,
+};
+pub use indicator::{FLASH_STATES, NO_PROGRESS, Throttle, missing_states, per_mille, set_words};
 pub use orion::{FLASHER_STATE, OrionBoard, OrionFlasher, Reach, SERIAL_FACT, is_flasher_of};
