@@ -32,6 +32,11 @@ shift
 lanes=("$@")
 
 mkdir -p "$home"
+# One fill at a time: gates from several worktrees share this home, and two copying a lane's home at once failed with
+# "cp: cannot create regular file ...: File exists" (gate bafc3d89, 2026-11-30). The lock is held through the fetch and
+# the lane copies, and released when this script exits, before any lane runs. A wait, never a skip (-w, not -n).
+exec 9>"$home/.fill.lock"
+flock -w 3600 9 || { echo "cargo-home: waited an hour for $home/.fill.lock (another gate's fill)" >&2; exit 1; }
 config="# Written by scripts/cargo-home.sh: the gate's own CARGO_HOME, offline, never cleaned automatically.
 [net]
 offline = true
