@@ -2,7 +2,7 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEMO, SIZES, demoSettled, expect, expectNoOverflow, startBridge, test } from "./bridge";
+import { DEMO, SETTLE, SIZES, type Bridge, demoSettled, expect, expectNoOverflow, startBridge, test } from "./bridge";
 
 const open = async (page: import("@playwright/test").Page) => {
   await demoSettled(page);
@@ -30,7 +30,7 @@ test("security is off by default, and the switch, keep-last-N, channel and theme
   await page.getByLabel("Channel").selectOption("beta");
   await page.getByLabel("Theme").selectOption("light");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-  await expect.poll(async () => ((await first.call("snapshot")) as { topics: { settings: unknown } }).topics.settings).toEqual({
+  await expect.poll(async () => ((await first.call("snapshot")) as { topics: { settings: unknown } }).topics.settings, SETTLE).toEqual({
     keep_last: 5,
     security: true,
     channel: "beta",
@@ -118,6 +118,13 @@ test("a file that is not a key file is refused in the library's words", async ({
   await expect(keys.locator("[data-key]")).toHaveCount(1);
 });
 
+/** Clicks, then waits until the page's call `call` has answered once more (the bridge's state, not a clock). */
+async function clicked(bridge: Bridge, call: string, click: () => Promise<void>) {
+  const before = (await bridge.ready())[call] ?? 0;
+  await click();
+  await bridge.ready({ answered: { call, count: before + 1 } });
+}
+
 test("the switch decides what an unsigned image is: used when off, refused when on, and both checks are recorded", async ({ app, bridge }) => {
   await open(app);
   await expect(panel(app, "checks")).toContainText("Nothing has been checked yet.");
@@ -126,7 +133,7 @@ test("the switch decides what an unsigned image is: used when off, refused when 
   // Off: the unsigned sample image is read and is ready.
   await bridge.call("sim.pick_image", {});
   await side.getByText("Flash a board").click();
-  await app.getByRole("button", { name: "Choose image…" }).click();
+  await clicked(bridge, "flash.pick_image", () => app.getByRole("button", { name: "Choose image…" }).click());
   await expect(app.locator('[data-panel="image"]')).toHaveAttribute("data-image", "ready");
   await side.getByText("Settings").click();
   const rows = panel(app, "checks").locator(".tr");
@@ -134,10 +141,10 @@ test("the switch decides what an unsigned image is: used when off, refused when 
   await expect(rows.first().locator("div")).toHaveText([/^\d\d:\d\d:\d\d$/, "image to flash", "demo-os-2026.11.2.img", "unsigned · used: security is off"]);
 
   // On: the same file is refused before anything is sent to a board.
-  await panel(app, "security").getByRole("switch").click();
+  await clicked(bridge, "settings.set", () => panel(app, "security").getByRole("switch").click());
   await bridge.call("sim.pick_image", {});
   await side.getByText("Flash a board").click();
-  await app.getByRole("button", { name: "Choose another…" }).click();
+  await clicked(bridge, "flash.pick_image", () => app.getByRole("button", { name: "Choose another…" }).click());
   await expect(app.locator('[data-panel="image"]')).toHaveAttribute("data-image", "refused");
   await expect(app.locator('[data-panel="image"]')).toContainText("Security is on, and this file is unsigned");
   await side.getByText("Settings").click();
@@ -165,25 +172,25 @@ test("a support bundle is a file on this computer, and the page says what it hol
 
   await support.getByRole("button", { name: "Open log folder" }).click();
   await support.getByRole("button", { name: "Show the bundle" }).click();
-  await expect.poll(async () => ((await bridge.call("sim.opened")) as string[]).map((p) => p.replace(/^.*[\\/]state[\\/]/, ""))).toEqual(["log", "support"]);
+  await expect.poll(async () => ((await bridge.call("sim.opened")) as string[]).map((p) => p.replace(/^.*[\\/]state[\\/]/, "")), SETTLE).toEqual(["log", "support"]);
 });
 
-test("a robot is added by name and team, a bad team is refused, and it is removed at once", async ({ app }) => {
+test("a robot is added by name and team, a bad team is refused, and it is removed at once", async ({ app, bridge }) => {
   await open(app);
   const robots = panel(app, "robots");
   await expect(robots.locator("[data-robot]")).toHaveText(["Practice field team 9999 Remove"]);
   await robots.getByLabel("Robot name").fill("Comp bot");
   await robots.getByLabel("Team number").fill("seventy");
-  await robots.getByRole("button", { name: "Add robot" }).click();
+  await clicked(bridge, "robot.add", () => robots.getByRole("button", { name: "Add robot" }).click());
   await expect(robots.locator("[data-robot-said]")).toHaveText("A team is a number from 1 to 25599.");
   await robots.getByLabel("Team number").fill("4242");
-  await robots.getByRole("button", { name: "Add robot" }).click();
+  await clicked(bridge, "robot.add", () => robots.getByRole("button", { name: "Add robot" }).click());
   await expect(robots.locator("[data-robot]")).toHaveCount(2);
   await expect(app.locator("aside.side").getByText("Comp bot", { exact: true })).toBeVisible();
   await expect(robots.getByLabel("Robot name")).toHaveValue("");
 
   // Removed at once, with no question: it can be added again.
-  await robots.locator('[data-robot="Comp bot"]').getByRole("button", { name: "Remove" }).click();
+  await clicked(bridge, "robot.remove", () => robots.locator('[data-robot="Comp bot"]').getByRole("button", { name: "Remove" }).click());
   await expect(robots.locator("[data-robot]")).toHaveCount(1);
   await expect(app.locator("aside.side").getByText("Comp bot", { exact: true })).toHaveCount(0);
 });

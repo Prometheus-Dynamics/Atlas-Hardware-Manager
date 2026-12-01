@@ -1,6 +1,6 @@
 // F6, the robot and its controller: both screens against the simulated robot network (a
 // controller without Orion and a radio behind the real robot drivers), by real pointer clicks.
-import { DEMO, SIZES, demoSettled, expect, expectNoOverflow, test } from "./bridge";
+import { DEMO, SETTLE, SIZES, demoSettled, expect, expectNoOverflow, test } from "./bridge";
 
 const ROBOT = "Practice field";
 
@@ -54,17 +54,16 @@ test("the controller's screen says what is known, offers nothing it cannot do, a
   await expect(app.locator('[data-panel="log"] .ln').first()).toBeVisible();
 
   await app.getByRole("button", { name: "Open its own page" }).click();
-  await expect.poll(() => bridge.call("sim.opened")).toEqual(["http://10.99.99.2/"]);
+  await expect.poll(() => bridge.call("sim.opened"), SETTLE).toEqual(["http://10.99.99.2/"]);
 });
 
 // The robot drivers keep a connect's answer for a while (twenty seconds on a real network,
 // atlas_robot::CACHE_FOR; one second in the simulated world, SIM_ROBOT_CACHE_FOR), so a device
-// that left or came back is seen within that plus a scan, not at once. The bound is a ceiling
-// for a loaded machine; the test waits only until the chip changes.
-const SEEN = { timeout: 15_000 };
+// that left or came back is seen within that plus a scan, not at once. The test waits only until
+// the chip changes; the bound is the shared one for a state the world reaches by itself.
+const SEEN = SETTLE;
 
 test("a robot device that stops answering is not reporting, and reports again when it is back", async ({ app, bridge }) => {
-  test.setTimeout(60_000);
   await demoSettled(app);
   await app.locator("aside.side").getByText(ROBOT, { exact: true }).click();
   const radio = app.locator(`[data-robot-device="${DEMO.radio.id}"]`);

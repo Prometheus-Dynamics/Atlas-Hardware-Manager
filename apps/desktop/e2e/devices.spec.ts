@@ -3,6 +3,7 @@
 // behind the driver that finds its real counterpart (see src-tauri/src/sim.rs).
 import type { Locator, Page } from "@playwright/test";
 import { DEMO, SIZES, demoSettled, expect, expectNoOverflow, holdSnapshot, test } from "./bridge";
+import { LOAD_FACTOR } from "./load";
 
 const COLUMNS = ["Board", "State", "Reached by", "Default", "Seen"];
 const row = (page: Page, record: { id: string }): Locator => page.locator(`.tr.dev[data-device="${record.id}"]`);
@@ -157,7 +158,9 @@ test("the scan's manual off is one click, changes no layout, and stops finding",
 
   // While it is off a board that is unplugged stays as it was last known.
   await bridge.call("sim.set_online", { id: DEMO.recovery.id, online: false });
-  await app.waitForTimeout(1000); // four scan rounds of the UI bridge (250 ms each)
+  // Nothing happening has no event to wait for: four scan rounds of the UI bridge (250 ms each), grown with the
+  // load as the app's own rounds are (load.ts), in which a scan still running would have seen it gone.
+  await app.waitForTimeout(1000 * LOAD_FACTOR);
   await expect(row(app, DEMO.recovery).locator(".chip.warn")).toHaveText("Recovery");
   await button.click();
   await expect(chip).toHaveText("Scanning USB and network");

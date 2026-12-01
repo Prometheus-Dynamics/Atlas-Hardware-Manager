@@ -3,7 +3,7 @@
 // (`sim.*`): a log line the board writes, the board's clock, a file the person will choose.
 import type { Locator, Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
-import { type Bridge, DEMO, SIZES, acted, demoSettled, expect, expectNoOverflow, test } from "./bridge";
+import { type Bridge, DEMO, SETTLE, SIZES, acted, demoSettled, expect, expectNoOverflow, test } from "./bridge";
 
 const BOARD = DEMO.running;
 
@@ -55,7 +55,7 @@ test("the top bar says who the board is, and readings arrive and move", async ({
   const path = tiles.first().locator("svg.spark path").last();
   await expect(path).toBeVisible();
   const before = await path.getAttribute("d");
-  await expect.poll(async () => path.getAttribute("d")).not.toBe(before);
+  await expect.poll(async () => path.getAttribute("d"), SETTLE).not.toBe(before);
   await expect(tiles.first().locator(".val")).toHaveText(/^\d+(\.\d)? kPa$/);
   await expect(app.locator('[data-panel="readings"] .ph')).toContainText(/updated \d+\.\d s ago/);
 });

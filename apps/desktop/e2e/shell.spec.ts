@@ -3,7 +3,7 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEMO, SIZES, demoSettled, expect, expectNoOverflow, holdSnapshot, startBridge, test } from "./bridge";
+import { DEMO, SETTLE, SIZES, demoSettled, expect, expectNoOverflow, holdSnapshot, startBridge, test } from "./bridge";
 
 test("the simulated devices arrive by events and fill the tree", async ({ app }) => {
   const side = app.locator("aside.side");
@@ -56,7 +56,7 @@ test("it opens with the last known inventory before any scan answers", async ({ 
       } catch {
         return 0;
       }
-    }, { timeout: 10_000 })
+    }, SETTLE)
     .toBe(7);
   await first.stop();
 

@@ -7,7 +7,7 @@ import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Page } from "@playwright/test";
-import { DEMO, demoSettled, expect, test, type Bridge, type Scene } from "./bridge";
+import { DEMO, SETTLE, demoSettled, expect, test, type Bridge, type Scene } from "./bridge";
 
 const OUT = process.env.ATLAS_SCREENS_DIR ?? "";
 const MOCKUPS = resolve(import.meta.dirname, "../../../docs/mockups");
@@ -159,7 +159,7 @@ export const SCREENS: Screen[] = [
       await demoSettled(page);
       await bridge.call("sim.set_online", { id: DEMO.radio.id, online: false });
       // The simulated robot network keeps a connect's answer for one second (SIM_ROBOT_CACHE_FOR).
-      await expect(page.locator(`[data-robot-device="${DEMO.radio.id}"] .chip.off`)).toBeVisible({ timeout: 15_000 });
+      await expect(page.locator(`[data-robot-device="${DEMO.radio.id}"] .chip.off`)).toBeVisible(SETTLE);
     },
   },
   {
@@ -239,7 +239,9 @@ export const SCREENS: Screen[] = [
       await expect(page.locator("[data-install]")).toBeVisible();
       await page.locator('[data-slot="slot-1"]').getByRole("button", { name: "Remove" }).click();
       await expect(page.locator(".lines .ln").nth(4)).toBeVisible();
-      await page.waitForTimeout(9000); // a minute of readings would be better; nine seconds draws a line
+      // A line, not a dot: the first tile's sparkline holds nine samples (they arrive one a second).
+      const spark = page.locator('[data-panel="readings"] .tile[data-reading]').first().locator("svg.spark path").last();
+      await expect.poll(async () => ((await spark.getAttribute("d")) ?? "").split("L").length, SETTLE).toBeGreaterThanOrEqual(9);
     },
   },
   {
@@ -320,7 +322,7 @@ export const SCREENS: Screen[] = [
       await bridge.call("sim.gadget", { plug: true });
       await flashReady(page, bridge);
       await page.getByRole("button", { name: "Flash", exact: true }).click();
-      await expect(page.locator('[data-flash-chip="booted"]')).toBeVisible({ timeout: 20_000 });
+      await expect(page.locator('[data-flash-chip="booted"]')).toBeVisible(SETTLE);
     },
   },
   {
@@ -331,8 +333,11 @@ export const SCREENS: Screen[] = [
       await flashReady(page, bridge);
       await bridge.call("sim.rom", { silent: 400 });
       await page.getByRole("button", { name: "Flash", exact: true }).click();
-      await expect(page.locator('[data-panel="failure"] dl')).toContainText(/[6-9] so far/, { timeout: 25_000 });
-      await page.waitForTimeout(1500); // part of the way through the wait, so the bar shows it
+      await bridge.ready({ flash: { step: "loader", attempt: 6 } });
+      await expect(page.locator('[data-panel="failure"] dl')).toContainText(/[6-9] so far/);
+      // Part of the way through a wait, so the bar shows it: the bar's own width, not a sleep.
+      const bar = page.locator('[data-panel="failure"] .bar.err > i');
+      await expect.poll(async () => parseFloat((await bar.getAttribute("style"))?.replace(/^.*width:\s*/, "") ?? "0"), SETTLE).toBeGreaterThanOrEqual(20);
     },
   },
   {

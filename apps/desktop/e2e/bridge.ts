@@ -6,6 +6,7 @@ import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { loadavg, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { LOAD_FACTOR } from "./load";
 
 const BRIDGE = process.env.ATLAS_UI_BRIDGE ?? "";
 // Set by scripts/ui-gate.sh, which starts the tests while it still builds the bridge: the file
@@ -209,8 +210,13 @@ export async function demoSettled(page: Page) {
   }
 }
 
-/** The bound of a wait for the app's first state at a gate's load: well inside the test's own 120 s timeout. */
-export const SETTLE_MS = 60_000;
+/** The bound of a wait for the app's first state: 60 s on an idle computer, grown with the load per CPU as the
+ *  test's own timeout is (load.ts), and half of it. */
+export const SETTLE_MS = Math.round(60_000 * LOAD_FACTOR);
+
+/** The bound of every wait on a state the app or the simulated world reaches by itself (a sample, a scan, a try): the
+ *  state is what is waited for; the bound only stops a test that will never get there, and holds at a gate's load. */
+export const SETTLE = { timeout: SETTLE_MS };
 
 /** Runs `wait`; when it stops, adds the machine's load and what the page showed to its error. */
 export async function settles(page: Page, what: string, wait: () => Promise<unknown>) {

@@ -7,7 +7,8 @@
 // The harness calls the core only to change the simulated world: to queue the file the person will choose, to make
 // a board silent, spoil a read-back or keep a board down, to hold or pull the card.
 import type { Page } from "@playwright/test";
-import { DEMO, SIZES, capMs, demoSettled, expect, expectNoOverflow, test, type Bridge } from "./bridge";
+import { DEMO, SETTLE, SETTLE_MS, SIZES, capMs, demoSettled, expect, expectNoOverflow, test, type Bridge } from "./bridge";
+import { LOAD_FACTOR } from "./load";
 
 const step = (page: Page, key: string) => page.locator(`[data-step="${key}"]`);
 const flashButton = (page: Page) => page.getByRole("button", { name: "Flash", exact: true });
@@ -185,12 +186,13 @@ test("a board that never comes back after its restart: First boot keeps trying a
       };
     });
   type Panel = Awaited<ReturnType<typeof panel>>;
-  const look = async (until: (seen: NonNullable<Panel>) => boolean, timeout: number) => {
+  // The panel is on the page between tries only: polled every 50 ms so a wait between tries is seen.
+  const look = async (until: (seen: NonNullable<Panel>) => boolean) => {
     let seen: Panel = null;
-    await expect.poll(async () => ((seen = await panel()) !== null && until(seen)), { timeout, intervals: [50] }).toBe(true);
+    await expect.poll(async () => ((seen = await panel()) !== null && until(seen)), { timeout: SETTLE_MS, intervals: [50] }).toBe(true);
     return seen as unknown as NonNullable<Panel>;
   };
-  const seen = await look(() => true, 20_000);
+  const seen = await look(() => true);
   expect(seen.step).toBe("boot");
   expect(seen.status).toBe("retrying");
   expect(seen.title).toBe("First boot failed");
@@ -199,12 +201,14 @@ test("a board that never comes back after its restart: First boot keeps trying a
   expect(seen.error).toMatch(/^the board has not come back running alpha: \d+ s since its restart$/);
   expect(seen.note).toContain("The image is written and was read back whole");
   expect(seen.dl).toContain("never gives up on its own");
-  // It keeps trying, and the time it says grows: seconds since the restart, so this one waits on the clock.
-  const said = async () => Number(/(\d+) s since/.exec((await flowStep(bridge, "boot"))?.error ?? "")?.[1] ?? -1);
-  const first = await said();
-  await expect.poll(said, { timeout: 15_000 }).toBeGreaterThan(first);
-  await bridge.ready({ flash: { step: "boot", attempt: 2 } });
-  await look((seen) => /[2-9] so far|\d{2,} so far/.test(seen.dl ?? ""), 15_000);
+  // It keeps trying, and the time it says grows: the second try's failure says more seconds since the restart than
+  // the first one's. Waited on the run's state (the second try failed), not on the clock: a loaded computer makes
+  // each try longer, never this check wrong.
+  const first = Number(/(\d+) s since/.exec(seen.error ?? "")?.[1]);
+  await bridge.ready({ flash: { step: "boot", attempt: 2, states: ["retrying"] } });
+  const later = Number(/(\d+) s since/.exec((await flowStep(bridge, "boot"))?.error ?? "")?.[1] ?? -1);
+  expect(later).toBeGreaterThan(first);
+  await look((seen) => /[2-9] so far|\d{2,} so far/.test(seen.dl ?? ""));
 
   // The board comes back: the next look sees it.
   await bridge.call("sim.gadget", { stays_down: false });
@@ -245,10 +249,10 @@ test.describe("a silent board at the app's own waits", () => {
     // Read while a wait is in progress: between two waits the loader is trying (running, no wait).
     let waiting = 0;
     await expect
-      .poll(async () => (waiting = (await flowStep(bridge, "loader"))?.retry_in_ms ?? 0), { message: "a wait between tries is in progress" })
+      .poll(async () => (waiting = (await flowStep(bridge, "loader"))?.retry_in_ms ?? 0), { message: "a wait between tries is in progress", ...SETTLE })
       .toBeGreaterThan(0);
     let before: Awaited<ReturnType<typeof failure.boundingBox>> = null;
-    await expect.poll(async () => (before = await failure.boundingBox())).not.toBeNull();
+    await expect.poll(async () => (before = await failure.boundingBox()), SETTLE).not.toBeNull();
     await failure.getByRole("button", { name: "Stop retrying" }).click();
     await bridge.ready({ flash: { step: "loader", states: ["stopped"] } });
     await expect(failure).toHaveAttribute("data-status", "stopped");
@@ -262,8 +266,8 @@ test.describe("a silent board at the app's own waits", () => {
     expect(await failure.boundingBox()).toEqual(before);
     const attempts = await failure.locator("dl dd").first().textContent();
     // Nothing happening has no event to wait for: twice the wait that was in progress, in which a
-    // run still retrying would have tried at least once.
-    await app.waitForTimeout(2 * waiting);
+    // run still retrying would have tried at least once; grown with the load, as the app's waits are.
+    await app.waitForTimeout(2 * waiting * LOAD_FACTOR);
     expect(await failure.locator("dl dd").first().textContent(), "nothing is tried while stopped").toBe(attempts);
 
     // A board that answers is plugged in; Retry runs the loader at once, and the flash goes on to step 4.
@@ -317,7 +321,7 @@ test.describe("with the app's own waits between tries", () => {
         const run = await flashRun(bridge);
         const loader = run.flow?.steps.find((s) => s.key === "loader");
         return loader?.state === "retrying" && run.flow_started_ms + (loader.retry_at_ms ?? 0) - Date.now() > 3000;
-      }, { timeout: 30_000 })
+      }, SETTLE)
       .toBe(true);
     await bridge.call("sim.rom", { fresh: true });
     await failure.getByRole("button", { name: "Retry now" }).click();

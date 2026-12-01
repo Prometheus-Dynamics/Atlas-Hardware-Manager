@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
 import { SIZES, capMs, demoSettled, expect, expectNoOverflow, test } from "./bridge";
+import { LOAD_FACTOR } from "./load";
 
 const open = async (page: Page) => {
   await demoSettled(page);
@@ -105,8 +106,8 @@ test("a feed that is down is asked again until it is stopped by hand, and answer
   await expect(line(app)).toHaveText("");
   await bridge.call("sim.feed", { state: "nothing" });
   // Nothing happening has no event to wait for: twice the feed's longest wait between tries, in
-  // which a check still retrying would have asked at least twice.
-  await app.waitForTimeout(2 * capMs());
+  // which a check still retrying would have asked at least twice; grown with the load, as the app's waits are.
+  await app.waitForTimeout(2 * capMs() * LOAD_FACTOR);
   await expect(line(app)).toHaveText("");
 });
 

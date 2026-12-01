@@ -1,6 +1,7 @@
 // The click tests: the built UI, served by the UI bridge (the real core with the simulated
 // devices), in headless Chromium. Run through scripts/ui-gate.sh, which builds both first.
 import { defineConfig } from "@playwright/test";
+import { LOAD_FACTOR } from "./load";
 
 export default defineConfig({
   testDir: ".",
@@ -15,8 +16,10 @@ export default defineConfig({
   // A test's waits for the app key off the app being ready (`Bridge.ready`, `acted` in bridge.ts),
   // not off a time: on a computer whose CPUs a neighbour's compile takes, the app is slow and the
   // test waits for it (scripts/ui-starve.sh, a diagnostic). The timeout only ends a test that hangs.
-  // The 8 s of an `expect` is left for the page drawing what the app already holds.
-  timeout: 120_000,
+  // The 8 s of an `expect` is left for the page drawing what the app already holds. The timeout is
+  // 120 s on an idle computer and grows with the load per CPU (load.ts): at a gate's load of about
+  // 100 on 26 CPUs a whole flash and two boot tries took longer than 120 s (2026-12-01).
+  timeout: Math.round(120_000 * LOAD_FACTOR),
   expect: { timeout: 8_000 },
   use: {
     browserName: "chromium",
