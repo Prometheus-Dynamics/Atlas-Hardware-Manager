@@ -4,7 +4,7 @@ import { test as base, expect, type Page } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
 import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
-import { tmpdir } from "node:os";
+import { loadavg, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 const BRIDGE = process.env.ATLAS_UI_BRIDGE ?? "";
@@ -198,11 +198,28 @@ export const DEMO = {
  *  the device list, not of the tree; its robot is. */
 export async function demoSettled(page: Page) {
   const side = page.locator("aside.side");
-  await expect(side.locator("a.nav .dot")).toHaveCount(6);
+  // The first settle waits on the tree's own state, with a bound that holds at this PC's usual load (about 140 on
+  // 32 cores during a gate): the app's first snapshot, after a held or refused start, can take longer than the usual
+  // 8 s wait there. When it does stop, it says the load and what the tree showed.
+  await settles(page, "the demo tree's six records", () => expect(side.locator("a.nav .dot")).toHaveCount(6, { timeout: SETTLE_MS }));
   await expect(side.locator(".sec")).toHaveText(["Devices", "Offline", "Disks", "Tools"]);
   await expect(side.getByText("Practice field", { exact: true })).toBeVisible();
   for (const record of Object.values(DEMO)) {
     if (record !== DEMO.radio) await expect(side.getByText(record.name, { exact: true })).toBeVisible();
+  }
+}
+
+/** The bound of a wait for the app's first state at a gate's load: well inside the test's own 120 s timeout. */
+export const SETTLE_MS = 60_000;
+
+/** Runs `wait`; when it stops, adds the machine's load and what the page showed to its error. */
+export async function settles(page: Page, what: string, wait: () => Promise<unknown>) {
+  try {
+    await wait();
+  } catch (error) {
+    const shown = await page.locator("body").innerText({ timeout: 2_000 }).catch(() => "(the page did not answer)");
+    const load = loadavg().map((l) => l.toFixed(1)).join(" ");
+    throw new Error(`${what}: not reached in ${SETTLE_MS / 1000} s at load ${load}; the page showed:\n${shown.slice(0, 1500)}\n${error}`);
   }
 }
 

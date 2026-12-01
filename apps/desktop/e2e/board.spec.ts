@@ -400,7 +400,8 @@ test("the terminal: a person asks for a shell, and the board's refusal is said i
   const dock = app.locator('[data-panel="dock"]');
   await dock.getByText("Terminal", { exact: true }).click();
   await expect(dock.locator('[data-term="closed"]')).toContainText("No terminal is open.");
-  await dock.locator("[data-term-open]").click();
+  // The open is asked of the board through Orion; the test waits on its answer (a refusal counts), not on a clock.
+  await acted(bridge, "board.terminal.open", BOARD.id, () => dock.locator("[data-term-open]").click());
   // The simulated board's comm core serves no shell, so Orion refuses the open: the pane says why, in words,
   // and offers the open again (a person's choice).
   await expect(dock.locator('[data-term="closed"]')).toContainText("this board has no shell service: its comm core does not offer one");
