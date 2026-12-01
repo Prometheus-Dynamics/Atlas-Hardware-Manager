@@ -125,7 +125,8 @@ devices_result_key() {
     echo "devices-result v1"
     (cd "$repo" && find devices -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
     (cd "$repo" && sha256sum scripts/check-devices.sh scripts/check-watchdog-owner.sh scripts/version-rule.sh \
-      scripts/pc-key-strip.sh scripts/plan-erofs-images.py scripts/patch-rail-state.py scripts/product-view.py Cargo.toml Cargo.lock)
+      scripts/pc-key-strip.sh scripts/plan-erofs-images.py scripts/patch-rail-state.py scripts/product-view.py scripts/check-lemnos0-address.py \
+      Cargo.toml Cargo.lock)
     (cd "$repo" && for f in rust-toolchain rust-toolchain.toml; do [[ -f $f ]] && sha256sum "$f"; done; true)
     sha256sum "$gaia_bin"
     (cd "${gaia_bin%/bin/gaia}/src" && find recipes -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
@@ -2775,6 +2776,25 @@ fi
 if ! ds_out=$(data_size_rule "$view"); then
   while IFS= read -r line; do [[ -n $line ]] && bad "${line#FAIL }"; done <<<"$ds_out"
 fi
+# The lemnos0 DHCP server rule (PR B43): every product that ships lemnos0 addressing has its network file's DHCP server
+# checked against the scheme, as the board writes it (scripts/check-lemnos0-address.py --devices): DHCPServer=yes, the
+# /29's hosts minus the board's own address as the pool, the conf's lease_seconds, no route or DNS offered.
+lemnos0_dhcp_rule() {  # <devices dir>
+  python3 -I "$repo/scripts/check-lemnos0-address.py" --devices "$1"
+}
+lemnos0_dhcp_self_test() {
+  local tmp rc=0 out f
+  tmp=$(mktemp -d); cp -a "$root" "$tmp/devices"
+  lemnos0_dhcp_rule "$tmp/devices" >/dev/null || { rm -rf "$tmp"; return 1; }
+  f="$tmp/devices/components/lemnos0-addressing/files/lemnos0-address"
+  sed -i 's/^DefaultLeaseTimeSec=\$lease$/DefaultLeaseTimeSec=600/' "$f"
+  if out=$(lemnos0_dhcp_rule "$tmp/devices" 2>&1); then rc=1
+  elif [[ $out != *"raze-base: components/lemnos0-addressing/files/lemnos0-address's network file"*"[DHCPServer] DefaultLeaseTimeSec is '600'; the conf's lease_seconds is 120"* ]]; then rc=1; fi
+  rm -rf "$tmp"; return $rc
+}
+if ! l0_out=$(lemnos0_dhcp_rule "$view"); then
+  while IFS= read -r line; do [[ $line == FAIL* ]] && bad "${line#FAIL }"; done <<<"$l0_out"
+fi
 # The open-timeout condition (Z2): the rk35xx kernel fragments build the watchdog in and set the open timeout.
 if ! ot_out=$(open_timeout_rule "$view"); then
   while IFS= read -r line; do [[ -n $line ]] && bad "${line#FAIL }"; done <<<"$ot_out"
@@ -2928,6 +2948,7 @@ STANDIN
   st "self-check: the RK env rule no longer refuses a slot image without USE_DT or DEVICE_INDEX" rk_env_self_test
   st "self-check: the slot id rule no longer refuses an id that is not the version's" slot_id_rule_self_test
   st "self-check: the boot partition rule no longer refuses a boot_size that is not the board's" boot_size_rule_self_test
+  st "self-check: the lemnos0 DHCP server rule no longer refuses a lease that is not the conf's" lemnos0_dhcp_self_test
   st "self-check: the fan owner rule no longer refuses a PWM fan without a kernel fallback, or refuses one with it" fan_owner_self_test
   st "self-check: the named-toolchain rule no longer refuses a Buildroot image whose fragments name no toolchain" named_toolchain_self_test
   st "self-check: the post-build rule no longer refuses a post-build script that removes a file, a non-executable script or a hook script that is not a file" post_build_self_test
