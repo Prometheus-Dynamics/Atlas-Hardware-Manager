@@ -184,14 +184,24 @@ fn call_on(resource: &str, args: Vec<u8>) -> Result<Call, String> {
 
 /// The contract and method an Atlas Lemnos name stands for: `system.slots.list` is
 /// `("system.slots/1", "list")`, `system.slots.install_file` is `("system.slots/1",
-/// "install_file")`. `None` for a name that is not of that form (a board's own action).
+/// "install_file")`, and `indicator.states` is `("indicator/1", "states")`. `None` for a name
+/// that is not of that form (a board's own action).
 #[must_use]
 pub fn method_of(name: &str) -> Option<(String, String)> {
-    let (contract, method) = name.strip_prefix("system.")?.split_once('.')?;
-    if contract.is_empty() || method.is_empty() || method.contains('.') {
-        return None;
+    if let Some(rest) = name.strip_prefix("system.") {
+        let (contract, method) = rest.split_once('.')?;
+        if contract.is_empty() || method.is_empty() || method.contains('.') {
+            return None;
+        }
+        return Some((format!("system.{contract}/1"), method.to_owned()));
     }
-    Some((format!("system.{contract}/1"), method.to_owned()))
+    if let Some(method) = name.strip_prefix("indicator.") {
+        if method.is_empty() || method.contains('.') {
+            return None;
+        }
+        return Some(("indicator/1".to_owned(), method.to_owned()));
+    }
+    None
 }
 
 /// The contract tags a describe text gives, in order: the `tag=` of each `contract` record. The
@@ -829,5 +839,23 @@ mod tests {
             Some("system.slots.install-file".to_owned()),
             "a dashed method is not a contract's name; name_of keeps it as given"
         );
+    }
+
+    #[test]
+    fn indicator_methods_route_to_the_indicator_contract() {
+        assert_eq!(
+            method_of("indicator.states"),
+            Some(("indicator/1".to_owned(), "states".to_owned()))
+        );
+        assert_eq!(
+            method_of("indicator.set"),
+            Some(("indicator/1".to_owned(), "set".to_owned()))
+        );
+        assert_eq!(
+            name_of("indicator/1", "states").as_deref(),
+            Some("indicator.states")
+        );
+        assert_eq!(method_of("indicator."), None);
+        assert_eq!(method_of("indicator.a.b"), None);
     }
 }

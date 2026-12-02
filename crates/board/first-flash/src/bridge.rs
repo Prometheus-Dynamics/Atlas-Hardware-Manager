@@ -5,6 +5,7 @@
 use std::future::Future;
 use std::io::Cursor;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use async_trait::async_trait;
@@ -130,6 +131,7 @@ impl<B: FlasherBoard> BridgeFlash<B> {
         let pushed = beside(
             &self.board,
             ring,
+            say,
             queued,
             self.board
                 .push(&manifest_to, Box::new(Cursor::new(manifest)), &|_, _| {}),
@@ -166,6 +168,7 @@ impl<B: FlasherBoard> BridgeFlash<B> {
         let answer = beside(
             &self.board,
             ring,
+            say,
             queued,
             self.board.push(&image_to, Box::new(file), &writing),
         )
@@ -217,6 +220,7 @@ impl<B: FlasherBoard> BridgeFlash<B> {
         let output = beside(
             &self.board,
             ring,
+            say,
             queued,
             self.board.call(VERIFY, &[], true, &verifying),
         )
@@ -255,15 +259,36 @@ impl<B: FlasherBoard> BridgeFlash<B> {
     }
 }
 
-/// The ring for one write: on only when the board lists every flash state, asked once per write.
+/// Whether an indicator call refusal indicates another board driver (such as `system-flash`)
+/// exclusively owns the ring rather than the board lacking a ring altogether.
+fn owned_by_board(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    lower.contains("not_permitted")
+        || lower.contains("may drive it")
+        || lower.contains("held by")
+        || lower.contains("owned by")
+        || lower.contains("busy")
+}
+
+/// The ring for one write: on only when the board lists every flash state and accepts updates,
+/// asked once per write. If `system-flash` owns the board's indicator (`NOT_PERMITTED`), Atlas
+/// yields cleanly and leaves the ring to the board.
 struct Ring {
-    on: bool,
+    on: AtomicBool,
 }
 
 impl Ring {
     async fn open<B: FlasherBoard>(board: &B, say: &Say<'_>) -> Self {
         let listed = match board.call(INDICATOR_STATES, &[], false, &|_, _| {}).await {
             Ok(bytes) => String::from_utf8(bytes).map_err(|_| "non-UTF-8 response".to_owned()),
+            Err(CallError::Refused(why)) if owned_by_board(&why) => {
+                say(format!(
+                    "the ring is driven by the board ({why}); Atlas leaves it to the board"
+                ));
+                return Self {
+                    on: AtomicBool::new(false),
+                };
+            }
             Err(error) => Err(format!("{error:?}")),
         };
         match listed {
@@ -271,32 +296,57 @@ impl Ring {
                 say(format!(
                     "the ring is not on this board ({reason}); the write runs without it"
                 ));
-                Self { on: false }
+                Self {
+                    on: AtomicBool::new(false),
+                }
             }
             Ok(text) => {
                 let missing = indicator::missing_states(&text);
                 if missing.is_empty() {
-                    Self { on: true }
+                    Self {
+                        on: AtomicBool::new(true),
+                    }
                 } else {
                     say(format!(
                         "the ring does not list {} flash state(s) on this board; the write runs without it",
                         missing.len()
                     ));
-                    Self { on: false }
+                    Self {
+                        on: AtomicBool::new(false),
+                    }
                 }
             }
         }
     }
 
     /// Shows `state` at `progress`. The ring is for a person to look at: its failure is never the write's.
-    async fn show<B: FlasherBoard>(&self, board: &B, state: &'static str, progress: u16) {
-        if !self.on {
+    /// If the board refuses `indicator.set` (for example `NOT_PERMITTED` when `system-flash` owns
+    /// the indicator), Atlas stops sending further updates for this write.
+    async fn show<B: FlasherBoard>(
+        &self,
+        board: &B,
+        say: &Say<'_>,
+        state: &'static str,
+        progress: u16,
+    ) {
+        if !self.on.load(Ordering::Relaxed) {
             return;
         }
-        if let Ok([name, per_mille]) = indicator::set_words(state, progress) {
-            let _ = board
+        if let Ok([name, per_mille]) = indicator::set_words(state, progress)
+            && let Err(CallError::Refused(why)) = board
                 .call(INDICATOR_SET, &[&name, &per_mille], false, &|_, _| {})
-                .await;
+                .await
+            && self.on.swap(false, Ordering::Relaxed)
+        {
+            if owned_by_board(&why) {
+                say(format!(
+                    "the ring is driven by the board ({why}); Atlas leaves it to the board"
+                ));
+            } else {
+                say(format!(
+                    "the ring refused updates ({why}); the write runs without it"
+                ));
+            }
         }
     }
 }
@@ -371,6 +421,7 @@ impl Feed {
 async fn beside<B: FlasherBoard, T>(
     board: &B,
     ring: &Ring,
+    say: &Say<'_>,
     queued: &mut tokio::sync::mpsc::UnboundedReceiver<(&'static str, u16)>,
     work: impl Future<Output = T>,
 ) -> T {
@@ -379,11 +430,11 @@ async fn beside<B: FlasherBoard, T>(
         tokio::select! {
             out = &mut work => {
                 while let Ok((state, progress)) = queued.try_recv() {
-                    ring.show(board, state, progress).await;
+                    ring.show(board, say, state, progress).await;
                 }
                 return out;
             }
-            Some((state, progress)) = queued.recv() => ring.show(board, state, progress).await,
+            Some((state, progress)) = queued.recv() => ring.show(board, say, state, progress).await,
         }
     }
 }
@@ -418,7 +469,7 @@ impl<B: FlasherBoard> FirstFlash for BridgeFlash<B> {
         say: &Say<'_>,
     ) -> Result<WriteReport, StepError> {
         let ring = Ring::open(&self.board, say).await;
-        ring.show(&self.board, "connected", indicator::NO_PROGRESS)
+        ring.show(&self.board, say, "connected", indicator::NO_PROGRESS)
             .await;
         let (feed, mut queued) = Feed::new();
         match self
@@ -426,7 +477,8 @@ impl<B: FlasherBoard> FirstFlash for BridgeFlash<B> {
             .await
         {
             Ok(report) => {
-                ring.show(&self.board, "done", indicator::NO_PROGRESS).await;
+                ring.show(&self.board, say, "done", indicator::NO_PROGRESS)
+                    .await;
                 Ok(report)
             }
             Err((error, state)) => {
@@ -436,7 +488,7 @@ impl<B: FlasherBoard> FirstFlash for BridgeFlash<B> {
                 } else {
                     indicator::NO_PROGRESS
                 };
-                ring.show(&self.board, state, progress).await;
+                ring.show(&self.board, say, state, progress).await;
                 Err(error)
             }
         }

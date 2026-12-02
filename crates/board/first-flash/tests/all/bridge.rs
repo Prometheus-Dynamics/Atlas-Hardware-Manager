@@ -33,6 +33,10 @@ struct Board {
     reboot: Result<Vec<u8>, CallError>,
     /// What `indicator.states` answers: the states the ring lists, or `None` for a board with no ring.
     ring: Option<String>,
+    /// Override error returned for `indicator.states`.
+    ring_states_error: Option<CallError>,
+    /// Override error returned for `indicator.set`.
+    ring_set_error: Option<CallError>,
     /// Whether the image's stream push fails, after `after` bytes.
     stream_fails_after: Option<u64>,
 }
@@ -76,6 +80,8 @@ impl Board {
             verify: Ok(format!("raw_bytes={RAW}").into_bytes()),
             reboot: Ok(Vec::new()),
             ring: Some(OLD_RING.to_owned()),
+            ring_states_error: None,
+            ring_set_error: None,
             stream_fails_after: None,
         }
     }
@@ -130,12 +136,18 @@ impl FlasherBoard for Board {
             job,
         });
         if name == INDICATOR_STATES {
+            if let Some(err) = &self.ring_states_error {
+                return Err(err.clone());
+            }
             return match &self.ring {
                 Some(listed) => Ok(listed.clone().into_bytes()),
                 None => Err(CallError::Refused("NOT_SUPPORTED".into())),
             };
         }
         if name == INDICATOR_SET {
+            if let Some(err) = &self.ring_set_error {
+                return Err(err.clone());
+            }
             return Ok(Vec::new());
         }
         if name == VERIFY {
@@ -428,4 +440,55 @@ async fn a_stream_that_breaks_names_its_phase_and_the_bytes_taken() {
     let sets = ring_sets(&flash.board().seen());
     // write_failed carries the last per mille reached (6 of 19), never "no progress".
     assert_eq!(sets.last(), Some(&("write_failed".to_owned(), 315)));
+}
+
+#[tokio::test]
+async fn a_ring_owned_by_system_flash_on_open_is_left_to_the_board() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut board = Board::answering("raw_bytes=8388608 outcome=0");
+    board.ring_states_error = Some(CallError::Refused(
+        "NOT_PERMITTED: only flash may drive it".into(),
+    ));
+    let flash = BridgeFlash::new(board);
+    let said = Mutex::new(Vec::new());
+    let report = flash
+        .write(&image(&dir), &|_| {}, &|line| {
+            said.lock().unwrap().push(line);
+        })
+        .await;
+    report.expect("the write runs cleanly while system-flash owns the ring");
+    assert!(ring_sets(&flash.board().seen()).is_empty());
+    let lines = said.lock().unwrap();
+    assert!(
+        lines.iter().any(|l| l.contains("driven by the board")),
+        "expected board-owned ring message, got {lines:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_ring_refusing_set_as_owned_stops_further_updates() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut board = Board::answering("raw_bytes=8388608 outcome=0");
+    board.ring = Some(full_ring());
+    board.ring_set_error = Some(CallError::Refused(
+        "NOT_PERMITTED: only flash may drive it".into(),
+    ));
+    let flash = BridgeFlash::new(board);
+    let said = Mutex::new(Vec::new());
+    let report = flash
+        .write(&image(&dir), &|_| {}, &|line| {
+            said.lock().unwrap().push(line);
+        })
+        .await;
+    report.expect("the write runs cleanly after indicator.set is refused");
+    assert_eq!(
+        ring_sets(&flash.board().seen()).len(),
+        1,
+        "only the first indicator.set is tried before yielding to the board"
+    );
+    let lines = said.lock().unwrap();
+    assert!(
+        lines.iter().any(|l| l.contains("driven by the board")),
+        "expected board-owned ring message, got {lines:?}"
+    );
 }

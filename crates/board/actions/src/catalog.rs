@@ -102,6 +102,9 @@ impl Catalog {
         let mut seen = BTreeSet::new();
         let mut actions = Vec::new();
         for offered in methods {
+            if !offered.contract.starts_with("system.") {
+                continue;
+            }
             let Some(name) = lemnos::name_of(&offered.contract, &offered.method) else {
                 continue;
             };
@@ -237,6 +240,7 @@ mod tests {
     fn a_method_with_no_atlas_name_is_left_out_and_the_first_device_of_a_contract_wins() {
         let catalog = Catalog::from_offers(&[
             offered("sim.vane/1", "read"),
+            offered("indicator/1", "states"),
             Offered {
                 job: Some(false),
                 ..offered("system.reboot/1", "reboot")
