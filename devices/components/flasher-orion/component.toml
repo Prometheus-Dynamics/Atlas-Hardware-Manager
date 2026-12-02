@@ -1,19 +1,14 @@
 # Orion for the bcm2712 flasher: package orion-bin (binary orion), run as the comm core and node logic under BusyBox
-# init, from Orion's packaging/busybox (S40orion-comm, S41orion-node and their supervisor). Pinned at Orion next
-# 3f60576c, confirmed by the coordinator for the D6 flasher only; the Raze product's orion stays at 455a956e.
-#
-# shm: this Orion takes its shared-memory ring crates from Lemnos 0d37cc55 (its Cargo.toml), and the flasher's
-# Lemnos is da86d0b3. The seven crates (shm/ring, ring-time, ring-doorbell, ring-buffers, ring-holds, fdpass,
-# sample-time) are the same git trees at both revs (Lemnos 0d37cc55 and da86d0b3, read 2026-11-22: shm/ differs only in
-# README.md and shm/measure). No check reads Orion's Cargo.toml yet, so this is the named exception, written here;
-# docs/prs/D6.md says what a check needs.
+# init, from Orion's packaging/busybox (S40orion-comm, S41orion-node and their supervisor). Unified on Orion b1f3f9e2
+# (matching components/orion and workspace Cargo.toml, Rust 1.100.1, shm crates at Lemnos d90089c7 — same rev as all
+# flasher Lemnos components, zero shm split).
 version = 1
 name = "flasher-orion"
 description = "Orion for the bcm2712 flasher: orion-bin as comm core and node logic with hello.state = flasher, under BusyBox init"
 
 [sources.src]
 git = "https://github.com/Prometheus-Dynamics/Orion.git"
-ref = "3f60576c45ab49222b4eea095432469da6ca193d"  # Orion next, wire level 6
+ref = "b1f3f9e2cf528c0e13213e1b32c9f2ca4b702099"  # Orion b1f3f9e2 (coordinator 2026-12-01, Tier-1 Rust 1.100.1 unification; shm crates at Lemnos d90089c7); before: 3f60576c
 
 # The Rust release the build uses (Gaia 08e71181): rustc, cargo and each target's std, the official files pinned by the
 # lock. The build machine's rustup is never read. Every board here is aarch64 (static musl).
@@ -37,7 +32,9 @@ source = "src"
 package = "orion-bin"
 profile = "service"
 cc = "/src/scripts/zigcc"
-env = "ZIG_GLOBAL_CACHE_DIR=/build/zig-cache\nZIG_LOCAL_CACHE_DIR=/build/zig-cache"
+# ORION_REV: the source revision the binary says ("rev <sha>" in orion/version and --version; Orion I167), the
+# 40-hex [sources.src] ref above; check-devices refuses any other value, so a pin move cannot leave it behind.
+env = "ZIG_GLOBAL_CACHE_DIR=/build/zig-cache\nZIG_LOCAL_CACHE_DIR=/build/zig-cache\nORION_REV=b1f3f9e2cf528c0e13213e1b32c9f2ca4b702099"
 
 [[install]]
 from = "bin/orion"

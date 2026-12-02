@@ -13,8 +13,12 @@ path = "src/main.rs"
 [dependencies]
 async-trait = "0.1"
 atlas-catalog = { path = "../../core/catalog" }
+atlas-files = { path = "../../board/files" }
+atlas-first-flash = { path = "../../board/first-flash" }
 atlas-flasher-client = { path = "../../flash/flasher-client" }
 atlas-flasher-proto = { path = "../../flash/flasher-proto" }
+atlas-image = { path = "../../flash/image" }
+atlas-jobs = { path = "../../core/jobs" }
 atlas-release = { path = "../../core/release" }
 atlas-disk = { path = "../../flash/disk" }
 atlas-flash-flow = { path = "../../core/flash-flow" }
@@ -22,6 +26,7 @@ atlas-gadget-flash = { path = "../../flash/gadget-flash" }
 atlas-gadget-linux = { path = "../../flash/gadget-linux" }
 atlas-next = { path = "../next" }
 atlas-rpiboot = { path = "../../flash/rpiboot" }
+atlas-session = { path = "../../board/session" }
 atlas-usb = { path = "../../flash/usb" }
 serde_json = "1"
 sha2 = "0.11"

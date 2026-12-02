@@ -189,6 +189,23 @@ fn fact_text<'a>(node: &'a Node, name: &str) -> Option<&'a str> {
         .flatten()
 }
 
+/// Whether a node's reported serial matches the target's wanted serial.
+///
+/// Exact case-insensitive equality always matches. When the target came from a boot ROM that
+/// publishes only the lower 8 hex digits of the full SoC serial (e.g. `b00a37bc`), the running
+/// flasher's full device-tree serial (e.g. `0708c973b00a37bc`) matches if it is hex and ends with
+/// those 8 digits — the same 8 digits `serial-hash-v1` hashes for the address.
+fn serial_matches(reported: &str, wanted: &str) -> bool {
+    if reported.eq_ignore_ascii_case(wanted) {
+        return true;
+    }
+    wanted.len() == 8
+        && reported.len() > 8
+        && wanted.bytes().all(|b| b.is_ascii_hexdigit())
+        && reported.bytes().all(|b| b.is_ascii_hexdigit())
+        && reported[reported.len() - 8..].eq_ignore_ascii_case(wanted)
+}
+
 /// Whether a node's hello makes it `target`'s flasher. Another board is refused (it does not change by waiting); a
 /// node not yet in the flasher state is waited for.
 ///
@@ -205,7 +222,7 @@ pub fn is_flasher_of(
         .split_once(':')
         .map_or(target.key.as_str(), |(_, serial)| serial);
     match serial {
-        Some(serial) if !serial.eq_ignore_ascii_case(wanted) => {
+        Some(serial) if !serial_matches(serial, wanted) => {
             return Err(StepError::Refused(format!(
                 "the flasher that answers is board {serial}, not {wanted}"
             )));
@@ -294,6 +311,37 @@ mod tests {
         assert!(matches!(
             is_flasher_of(Some("flasher"), None, &target()),
             Err(StepError::Again(_))
+        ));
+    }
+
+    #[test]
+    fn boot_rom_eight_hex_serial_matches_full_soc_serial_and_refuses_others() {
+        let rom_target = Target {
+            key: "rpi:b00a37bc".into(),
+            board: "reference".into(),
+            family: "rpi".into(),
+            port: "1-4.2".into(),
+        };
+        assert_eq!(
+            is_flasher_of(Some("flasher"), Some("0708c973b00a37bc"), &rom_target),
+            Ok(())
+        );
+        assert_eq!(
+            is_flasher_of(Some("flasher"), Some("0708C973B00A37BC"), &rom_target),
+            Ok(())
+        );
+        assert!(matches!(
+            is_flasher_of(Some("flasher"), Some("0708c973deadbeef"), &rom_target),
+            Err(StepError::Refused(_))
+        ));
+        // Full 16-hex target still refuses a board with a different upper half or shorter serial.
+        assert!(matches!(
+            is_flasher_of(Some("flasher"), Some("00000000e5226d57"), &target()),
+            Err(StepError::Refused(_))
+        ));
+        assert!(matches!(
+            is_flasher_of(Some("flasher"), Some("e5226d57"), &target()),
+            Err(StepError::Refused(_))
         ));
     }
 

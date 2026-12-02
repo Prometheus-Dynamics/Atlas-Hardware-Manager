@@ -10,6 +10,7 @@ mod linux {
     use atlas_cli::doctor;
     use atlas_cli::flash::{self, Backup, Options, Outcome};
     use atlas_cli::ids::Ids;
+    use atlas_cli::lemnos_flash;
     use atlas_cli::ls;
     use atlas_cli::slots;
     use atlas_cli::sysfs::Host;
@@ -53,6 +54,9 @@ options:
   --boot-files   a folder of the storage gadget's boot files: the three pinned files as downloaded (boot.img,
                  config.txt, bootfiles.bin; checked by SHA-256) or an unpacked set (default: ATLAS_USBBOOT_DIR,
                  else Raspberry Pi's pinned set, fetched on the first flash into ~/.cache/atlas/usbboot)
+  --lemnos-flasher
+                 a folder holding the Lemnos RAM flasher boot set (bootfiles.bin, boot.img, config.txt); flashes
+                 end-to-end over Orion through system.flash/1 (or set ATLAS_LEMNOS_FLASHER_DIR)
   --path         with --backup-data: what to copy (default /data: all of it)
   --data-label   with --backup-data: the data filesystem's ext4 label (default lemnos-data)
   --data-part    with --backup-data: the data partition's number, in place of the label
@@ -68,6 +72,7 @@ options:
     #[derive(Debug)]
     struct Args {
         options: Options,
+        lemnos_flasher: Option<PathBuf>,
         json: bool,
     }
 
@@ -78,8 +83,8 @@ options:
             Some("-h" | "--help") | None => return Err(String::new()),
             Some(other) => return Err(format!("unknown command {other:?}; the command is flash")),
         }
-        let (mut image, mut board, mut sha256, mut boot_files, mut dest) =
-            (None, None, None, None, None);
+        let (mut image, mut board, mut sha256, mut boot_files, mut lemnos_flasher, mut dest) =
+            (None, None, None, None, None, None);
         let (mut path, mut label, mut part, mut timeout) = (None, None, None, None);
         let (mut restart, mut json) = (true, false);
         while let Some(arg) = it.next() {
@@ -93,6 +98,7 @@ options:
                 "--board" | "--device" => board = Some(value()?),
                 "--sha256" => sha256 = Some(value()?),
                 "--boot-files" => boot_files = Some(PathBuf::from(value()?)),
+                "--lemnos-flasher" => lemnos_flasher = Some(PathBuf::from(value()?)),
                 "--backup-data" => dest = Some(PathBuf::from(value()?)),
                 "--path" => path = Some(value()?),
                 "--data-label" => label = Some(value()?),
@@ -116,6 +122,18 @@ options:
                 other => return Err(format!("unknown option {other:?}")),
             }
         }
+        if lemnos_flasher.is_some() && boot_files.is_some() {
+            return Err("give --lemnos-flasher or --boot-files, not both".into());
+        }
+        if lemnos_flasher.is_some() && dest.is_some() {
+            return Err("--lemnos-flasher cannot be combined with --backup-data".into());
+        }
+        let lemnos_flasher = if dest.is_none() && boot_files.is_none() {
+            lemnos_flasher
+                .or_else(|| std::env::var_os("ATLAS_LEMNOS_FLASHER_DIR").map(PathBuf::from))
+        } else {
+            None
+        };
         // With --image and no board named, the one board in USB boot is picked (see `main`): an empty board says so.
         let board = match board {
             Some(board) => board,
@@ -172,6 +190,7 @@ options:
                 backup,
                 gadget_timeout: Duration::from_secs(timeout.unwrap_or(90)),
             },
+            lemnos_flasher,
             json,
         })
     }
@@ -355,7 +374,11 @@ options:
         ) {
             return slots_main(&args);
         }
-        let Args { options, json } = match parse(&args) {
+        let Args {
+            options,
+            lemnos_flasher,
+            json,
+        } = match parse(&args) {
             Ok(args) => args,
             Err(message) => {
                 if message.is_empty() {
@@ -368,10 +391,16 @@ options:
         };
         let host = Host::system();
         let ids = Ids::embedded();
-        let runtime = match tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-        {
+        let runtime = match if lemnos_flasher.is_some() {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+        } else {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+        } {
             Ok(runtime) => runtime,
             Err(error) => {
                 eprintln!("atlas: {error}");
@@ -379,9 +408,10 @@ options:
             }
         };
         let mut options = options;
-        if options.backup.is_none() {
+        if options.backup.is_none() && (lemnos_flasher.is_none() || options.board.is_empty()) {
             // Which board: the one named, or the one board in USB boot. Several with none named, or none, refuse here
-            // before a byte is sent (exit 3).
+            // before a byte is sent (exit 3). With --lemnos-flasher and an explicit --device, skip ls::pick so an
+            // already-running Lemnos flasher on Orion can be reached even after leaving USB boot ROM.
             let bus = atlas_usb::NusbBus::new();
             let named = options.board.clone();
             let picked: Result<String, (i32, String)> = runtime.block_on(async {
@@ -413,6 +443,28 @@ options:
         let mut say = |line: String| println!("{line}");
         let result = runtime.block_on(async {
             let bus = atlas_usb::NusbBus::new();
+            if let Some(boot_set) = lemnos_flasher {
+                let image = options
+                    .image
+                    .clone()
+                    .ok_or_else(|| "no image: give --image <file>".to_owned())?;
+                let lemnos_options = lemnos_flash::Options {
+                    image,
+                    board: options.board.clone(),
+                    sha256: options.sha256.clone(),
+                    boot_set,
+                    restart: options.restart,
+                    timeout: options.gadget_timeout,
+                };
+                return lemnos_flash::run(
+                    &host,
+                    &bus,
+                    &ids,
+                    &lemnos_options,
+                    std::sync::Arc::new(|line: String| println!("{line}")),
+                )
+                .await;
+            }
             match &options.backup {
                 Some(backup) => {
                     let disk = flash::gadget(&host, &bus, &ids, &options, &mut say).await?;
@@ -656,6 +708,54 @@ options:
         };
         println!("{}", doctor_text(&runtime, watch));
         ExitCode::SUCCESS
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn strs(items: &[&str]) -> Vec<String> {
+            items.iter().map(|s| (*s).to_owned()).collect()
+        }
+
+        #[test]
+        fn parse_accepts_lemnos_flasher_and_rejects_conflicts() {
+            let parsed = parse(&strs(&[
+                "flash",
+                "--lemnos-flasher",
+                "/tmp/boot-set",
+                "--image",
+                "/tmp/out.flash",
+                "--device",
+                "b00a37bc",
+            ]))
+            .expect("valid lemnos-flasher args");
+            assert_eq!(parsed.lemnos_flasher, Some(PathBuf::from("/tmp/boot-set")));
+            assert_eq!(parsed.options.board, "b00a37bc");
+            assert_eq!(parsed.options.image, Some(PathBuf::from("/tmp/out.flash")));
+
+            let conflict_boot = parse(&strs(&[
+                "flash",
+                "--lemnos-flasher",
+                "/tmp/boot-set",
+                "--boot-files",
+                "/tmp/usbboot",
+                "--image",
+                "/tmp/out.flash",
+            ]));
+            assert!(conflict_boot.is_err());
+
+            let conflict_backup = parse(&strs(&[
+                "flash",
+                "--lemnos-flasher",
+                "/tmp/boot-set",
+                "--backup-data",
+                "/tmp/backup",
+                "--board",
+                "b00a37bc",
+            ]));
+            assert!(conflict_backup.is_err());
+        }
     }
 }
 

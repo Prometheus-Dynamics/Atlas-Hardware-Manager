@@ -10,6 +10,7 @@ pub mod doctor;
 pub mod flash;
 pub mod flasher;
 pub mod https;
+pub mod lemnos_flash;
 pub mod ls;
 pub mod slots;
 
