@@ -1058,6 +1058,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             }
             Ok(Value::Null)
         }
+        _ if name.starts_with("board.files.") => {
+            crate::board_files::call(core, name, arguments).await
+        }
         _ if name.starts_with("board.terminal.") => {
             crate::board_terminal::call(core, name, arguments).await
         }

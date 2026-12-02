@@ -44,6 +44,7 @@ use serde_json::Value;
 
 pub mod bench;
 pub mod feed;
+pub mod files;
 pub mod gadget;
 
 use crate::call::{CallError, CallResult, args};
@@ -442,7 +443,9 @@ struct Node {
     dir: NodeDir,
     kind: Kind,
     port: u16,
-    running: Mutex<Option<SimNode>>,
+    /// Declared before `running` so the file-roots provider drops before `SimNode` shuts down.
+    files: Mutex<Option<files::SimFileRoots>>,
+    running: Mutex<Option<Arc<SimNode>>>,
 }
 
 impl std::fmt::Debug for Node {
@@ -824,9 +827,13 @@ impl World {
                 .node
                 .as_ref()
                 .ok_or_else(|| CallError::from("the simulated node did not start"))?;
+            let mut files = node.files.lock().unwrap_or_else(|e| e.into_inner());
             let mut running = node.running.lock().unwrap_or_else(|e| e.into_inner());
             match (online, running.is_some()) {
-                (false, _) => *running = None,
+                (false, _) => {
+                    *files = None;
+                    *running = None;
+                }
                 (true, true) => {}
                 (true, false) => {
                     let started = SimNode::start_with(&node.dir, &node.kind, Some(node.port))
@@ -834,7 +841,7 @@ impl World {
                     if node.kind != Kind::Plain {
                         seed_slots(&started);
                     }
-                    *running = Some(started);
+                    *running = Some(Arc::new(started));
                 }
             }
             return Ok(());
@@ -898,7 +905,28 @@ impl World {
     pub fn with_node<T>(&self, with: impl FnOnce(&SimNode) -> T) -> Option<T> {
         let node = self.inner.node.as_ref()?;
         let running = node.running.lock().unwrap_or_else(|e| e.into_inner());
-        running.as_ref().map(with)
+        running.as_deref().map(with)
+    }
+
+    /// Attaches (or restarts) a simulated Orion `file-roots` provider on the running simulated node.
+    pub fn enable_file_roots(&self) -> Result<(), CallError> {
+        let node = self
+            .inner
+            .node
+            .as_ref()
+            .ok_or_else(|| CallError::from("the simulated node did not start"))?;
+        let mut files = node.files.lock().unwrap_or_else(|e| e.into_inner());
+        *files = None;
+        let running = node.running.lock().unwrap_or_else(|e| e.into_inner());
+        let sim_node = running
+            .as_ref()
+            .cloned()
+            .ok_or_else(|| CallError::from("the simulated node is offline"))?;
+        let storage = node.dir.join("sim-roots");
+        let provider = files::SimFileRoots::start(node.dir.join("orion.sock"), sim_node, &storage)
+            .map_err(CallError)?;
+        *files = Some(provider);
+        Ok(())
     }
 
     /// The simulated USB bus the boot ROM driver and its loader look at.
@@ -999,7 +1027,8 @@ fn start_node(kind: Kind) -> Result<Node, String> {
         port: node.network().port(),
         dir,
         kind,
-        running: Mutex::new(Some(node)),
+        files: Mutex::new(None),
+        running: Mutex::new(Some(Arc::new(node))),
     })
 }
 
@@ -1383,6 +1412,13 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 core.app_update()
                     .set_feed(holds.map(|_| feed::FEED_URL.to_owned()));
             }
+            Ok(Value::Null)
+        }
+        // Attaches a simulated Orion file-roots provider (app, calibrations, logs) to the board.
+        "sim.enable_file_roots" => {
+            tokio::task::spawn_blocking(move || world.enable_file_roots())
+                .await
+                .map_err(|error| CallError(error.to_string()))??;
             Ok(Value::Null)
         }
         // What the app was asked to open outside itself (a folder, a page), where there is no

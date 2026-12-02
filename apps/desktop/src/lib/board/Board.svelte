@@ -327,6 +327,183 @@
     };
   });
 
+  // ----- files & backup -----------------------------------------------------------------------
+  type FileRoot = { name: string; writable: boolean };
+  type FileEntry = { name: string; kind: "file" | "dir" | "link" | "other"; size: number; mtime: number; too_long: boolean };
+  type OpenFile = { root: string; path: string; writable: boolean; text: string; saved: string };
+  let filesState = $state<"idle" | "loading" | "offered" | "not-offered" | "error">("idle");
+  let fileRoots = $state<FileRoot[]>([]);
+  let fileRoot = $state<string | null>(null);
+  let filePath = $state("");
+  let fileEntries = $state<FileEntry[]>([]);
+  let selectedFile = $state<string | null>(null);
+  let openFile = $state<OpenFile | null>(null);
+  let filesBusy = $state("");
+  let filesNote = $state<{ ok: boolean; text: string; folder?: string } | null>(null);
+  let lastBackup = $state<string | null>(null);
+  const FILES_COLS = "grid-template-columns:minmax(0,1fr) 84px 72px";
+  const joinRel = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
+  const rootWritable = (name: string | null) => fileRoots.some((r) => r.name === name && r.writable);
+  const fileSize = (bytes: number) =>
+    bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  const fileMtime = (secs: number) => (secs > 0 ? clock(secs * 1000) : "·");
+
+  async function loadRoots() {
+    filesState = "loading";
+    filesNote = null;
+    try {
+      const reply = (await call("board.files.roots", { id })) as { offered: boolean; roots: FileRoot[] };
+      if (!reply.offered) {
+        fileRoots = [];
+        filesState = "not-offered";
+        return;
+      }
+      fileRoots = reply.roots;
+      filesState = "offered";
+    } catch (error) {
+      filesNote = { ok: false, text: words(error) };
+      filesState = "error";
+    }
+  }
+
+  async function listDir(root: string, path: string) {
+    filesBusy = "loading";
+    filesNote = null;
+    try {
+      const reply = (await call("board.files.list", { id, root, path })) as { entries: FileEntry[] };
+      fileRoot = root;
+      filePath = path;
+      fileEntries = reply.entries;
+      selectedFile = null;
+      openFile = null;
+    } catch (error) {
+      filesNote = { ok: false, text: words(error) };
+    } finally {
+      filesBusy = "";
+    }
+  }
+
+  function goUp() {
+    if (fileRoot === null) return;
+    if (!filePath) {
+      fileRoot = null;
+      fileEntries = [];
+      selectedFile = null;
+      openFile = null;
+      filesNote = null;
+      return;
+    }
+    const idx = filePath.lastIndexOf("/");
+    void listDir(fileRoot, idx < 0 ? "" : filePath.slice(0, idx));
+  }
+
+  async function clickEntry(entry: FileEntry) {
+    if (fileRoot === null || filesBusy) return;
+    const rel = joinRel(filePath, entry.name);
+    if (entry.kind === "dir") {
+      await listDir(fileRoot, rel);
+      return;
+    }
+    if (entry.kind !== "file") return;
+    selectedFile = rel;
+    filesBusy = "loading";
+    filesNote = null;
+    try {
+      const reply = (await call("board.files.read", { id, root: fileRoot, path: rel })) as { text: string };
+      openFile = { root: fileRoot, path: rel, writable: rootWritable(fileRoot), text: reply.text, saved: reply.text };
+    } catch (error) {
+      filesNote = { ok: false, text: words(error) };
+    } finally {
+      filesBusy = "";
+    }
+  }
+
+  async function saveFile() {
+    if (!openFile || !openFile.writable || filesBusy) return;
+    const current = openFile;
+    filesBusy = "saving";
+    filesNote = null;
+    try {
+      await call("board.files.write", { id, root: current.root, path: current.path, text: current.text });
+      openFile = { ...current, saved: current.text };
+      filesNote = { ok: true, text: `Saved ${current.root}/${current.path}.` };
+    } catch (error) {
+      filesNote = { ok: false, text: words(error) };
+    } finally {
+      filesBusy = "";
+    }
+  }
+
+  async function downloadFile(root: string, path: string) {
+    if (filesBusy) return;
+    filesBusy = "downloading";
+    filesNote = null;
+    try {
+      const reply = (await call("board.files.download", { id, root, path })) as { path: string; bytes: number };
+      filesNote = { ok: true, text: `Downloaded ${fileSize(reply.bytes)} to ${reply.path}`, folder: reply.path };
+    } catch (error) {
+      filesNote = { ok: false, text: words(error) };
+    } finally {
+      filesBusy = "";
+    }
+  }
+
+  async function backupFiles() {
+    if (filesBusy) return;
+    filesBusy = "backing up";
+    filesNote = null;
+    try {
+      const reply = (await call("board.files.backup", { id })) as { path: string; files: number; total_bytes: number };
+      lastBackup = reply.path;
+      filesNote = {
+        ok: true,
+        text: `Backed up ${reply.files} ${reply.files === 1 ? "file" : "files"} (${fileSize(reply.total_bytes)}) to ${reply.path}`,
+        folder: reply.path,
+      };
+    } catch (error) {
+      filesNote = { ok: false, text: words(error) };
+    } finally {
+      filesBusy = "";
+    }
+  }
+
+  async function restoreBackup() {
+    if (!lastBackup || filesBusy) return;
+    filesBusy = "restoring";
+    filesNote = null;
+    try {
+      const reply = (await call("board.files.restore", { id, path: lastBackup })) as { files: number; total_bytes: number };
+      filesNote = {
+        ok: true,
+        text: `Restored ${reply.files} ${reply.files === 1 ? "file" : "files"} (${fileSize(reply.total_bytes)}).`,
+      };
+      if (fileRoot !== null) {
+        const listed = (await call("board.files.list", { id, root: fileRoot, path: filePath })) as { entries: FileEntry[] };
+        fileEntries = listed.entries;
+      }
+    } catch (error) {
+      filesNote = { ok: false, text: words(error) };
+    } finally {
+      filesBusy = "";
+    }
+  }
+
+  $effect(() => {
+    void id;
+    if (!online) {
+      filesState = "idle";
+      fileRoot = null;
+      filePath = "";
+      fileEntries = [];
+      selectedFile = null;
+      openFile = null;
+      return;
+    }
+    if (tab === "files" && filesState === "idle") {
+      void loadRoots();
+    }
+  });
+
   const hardware = $derived(board?.hardware ?? []);
   const HW = "grid-template-columns:minmax(0,1.2fr) 56px 96px minmax(0,1.6fr)";
   const BOOTS = "grid-template-columns:96px 52px minmax(0,1fr);min-height:22px;font-size:11px";
@@ -673,10 +850,125 @@
             {/if}
           </div>
         {:else if tab === "files"}
-          <div class="pane pane-files" style="display:flex">
-            <div class="empty-box" data-not-offered="files">
-              <div>This board doesn't offer files yet.</div>
-            </div>
+          <div class="pane pane-files" style="display:flex;flex-direction:column" data-panel-files>
+            {#if !online}
+              <div class="empty-box"><div>{unread}</div></div>
+            {:else if filesState === "loading" || filesState === "idle"}
+              <div class="pb flush tbl" style="padding:0" data-files="loading"><Skel rows={4} columns={FILES_COLS} cells={2} style="min-height:24px" /></div>
+            {:else if filesState === "not-offered"}
+              <div class="empty-box" data-not-offered="files">
+                <div>This board doesn't offer files yet.</div>
+              </div>
+            {:else if filesState === "error"}
+              <div class="empty-box" data-files="error">
+                <div>{filesNote?.text || "Could not read files from this board."}</div>
+                <button class="btn" onclick={loadRoots}>Retry</button>
+              </div>
+            {:else}
+              <div class="ph" style="height:26px">
+                <span class="mono faint" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" data-files-path>
+                  {openFile ? `${openFile.root}/${openFile.path}` : fileRoot ? `${fileRoot}/${filePath ? `${filePath}/` : ""}` : "roots/"}
+                </span>
+                <span class="grow"></span>
+                {#if openFile}
+                  {#if openFile.writable}
+                    <button class="btn sm pri" data-file-save disabled={!!filesBusy || openFile.text === openFile.saved} onclick={saveFile}>
+                      {filesBusy === "saving" ? "Saving…" : "Save"}
+                    </button>
+                  {:else}
+                    <span class="faint" style="font-size:10.5px" data-file-ro>read-only</span>
+                  {/if}
+                  <button class="btn sm" data-file-download disabled={!!filesBusy} onclick={() => openFile && downloadFile(openFile.root, openFile.path)}>
+                    Download
+                  </button>
+                  <button class="btn sm" data-file-close disabled={!!filesBusy} onclick={() => (openFile = null)}>Close</button>
+                {:else}
+                  {#if fileRoot !== null}
+                    <button class="btn sm" data-files-up disabled={!!filesBusy} onclick={goUp}>Up</button>
+                  {/if}
+                  {#if selectedFile !== null && fileRoot !== null}
+                    <button class="btn sm" data-file-download disabled={!!filesBusy} onclick={() => fileRoot && selectedFile && downloadFile(fileRoot, selectedFile)}>
+                      Download
+                    </button>
+                  {/if}
+                  <button class="btn sm" data-files-backup disabled={!!filesBusy} onclick={backupFiles}>
+                    {filesBusy === "backing up" ? "Backing up…" : "Back up"}
+                  </button>
+                  {#if lastBackup !== null}
+                    <button class="btn sm" data-files-restore disabled={!!filesBusy} onclick={restoreBackup}>
+                      {filesBusy === "restoring" ? "Restoring…" : "Restore"}
+                    </button>
+                  {/if}
+                {/if}
+              </div>
+              {#if filesNote}
+                <div class="pb" style="padding:4px 10px;font-size:11px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--glass-border)" data-files-note>
+                  <span class={filesNote.ok ? "faint" : "err"} style="white-space:normal;flex:1">{filesNote.text}</span>
+                  {#if filesNote.folder}
+                    <button class="btn sm" data-files-open-folder onclick={() => filesNote?.folder && void call("board.files.open_folder", { path: filesNote.folder })}>Open folder</button>
+                  {/if}
+                </div>
+              {/if}
+              {#if openFile}
+                <textarea
+                  data-file-editor
+                  readonly={!openFile.writable}
+                  bind:value={openFile.text}
+                  aria-label="File contents"
+                  style="flex:1;min-height:0;width:100%;resize:none;border:0;background:transparent;color:inherit;font-family:var(--font-code);font-size:11.5px;line-height:1.45;padding:8px 10px;outline:none"
+                ></textarea>
+              {:else if fileRoot === null}
+                <div class="pb flush tbl" style="padding:0;display:flex;flex-direction:column" data-files-list="roots">
+                  <div class="tr h" style="{FILES_COLS};min-height:22px"><div>Name</div><div>Access</div><div></div></div>
+                  <div class="rows">
+                    {#each fileRoots as root (root.name)}
+                      <button
+                        type="button"
+                        class="tr"
+                        style="{FILES_COLS};min-height:24px;width:100%;text-align:left;background:transparent;border-left:0;border-right:0;border-top:0;color:inherit;font:inherit;cursor:pointer"
+                        data-file-root={root.name}
+                        onclick={() => listDir(root.name, "")}
+                      >
+                        <div><svg class="i sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h6l2 2h10v11H3z" /></svg> {root.name}/</div>
+                        <div class="faint">{root.writable ? "read-write" : "read-only"}</div>
+                        <div class="faint">·</div>
+                      </button>
+                    {/each}
+                  </div>
+                </div>
+              {:else}
+                <div class="pb flush tbl" style="padding:0;display:flex;flex-direction:column" data-files-list="dir">
+                  <div class="tr h" style="{FILES_COLS};min-height:22px"><div>Name</div><div>Size</div><div>Modified</div></div>
+                  <div class="rows">
+                    {#if fileEntries.length === 0}
+                      <div class="faint" style="padding:10px;font-size:11px">Empty directory.</div>
+                    {:else}
+                      {#each fileEntries as entry (entry.name)}
+                        <button
+                          type="button"
+                          class="tr"
+                          style="{FILES_COLS};min-height:24px;width:100%;text-align:left;background:transparent;border-left:0;border-right:0;border-top:0;color:inherit;font:inherit;cursor:pointer"
+                          data-file-entry={entry.name}
+                          data-file-kind={entry.kind}
+                          onclick={() => clickEntry(entry)}
+                        >
+                          <div>
+                            {#if entry.kind === "dir"}
+                              <svg class="i sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h6l2 2h10v11H3z" /></svg>
+                            {:else}
+                              <svg class="i sm" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6z M14 3v4h4" /></svg>
+                            {/if}
+                            {entry.name}{entry.kind === "dir" ? "/" : ""}
+                          </div>
+                          <div class="faint">{entry.kind === "file" ? fileSize(entry.size) : ""}</div>
+                          <div class="faint">{entry.kind === "file" ? fileMtime(entry.mtime) : "·"}</div>
+                        </button>
+                      {/each}
+                    {/if}
+                  </div>
+                </div>
+              {/if}
+            {/if}
           </div>
         {:else}
           <div class="pane pane-term" style="display:flex;flex-direction:column" data-panel-term>

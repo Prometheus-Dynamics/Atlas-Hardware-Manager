@@ -1,0 +1,302 @@
+//! The board page's Files and backup tab (F4 / C7): root browsing, bounded text viewing and
+//! editing, downloads, and verified backup/restore over Orion file roots (`atlas-board-data`).
+
+use std::path::{Path, PathBuf};
+
+use atlas_board_data::{BackupOptions, BoardData, DataError, EntryKind, RestoreOptions};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::board::{connected, target};
+use crate::call::{CallError, CallResult, args};
+use crate::core::{Core, now_ms};
+
+/// Maximum file size opened directly in the inline text viewer/editor (256 KiB).
+const MAX_EDITOR_BYTES: u64 = 256 * 1024;
+
+#[derive(Deserialize)]
+struct OnBoard {
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct ListArgs {
+    id: String,
+    root: String,
+    #[serde(default)]
+    path: String,
+}
+
+#[derive(Deserialize)]
+struct PathArgs {
+    id: String,
+    root: String,
+    path: String,
+}
+
+#[derive(Deserialize)]
+struct WriteArgs {
+    id: String,
+    root: String,
+    path: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct RenameArgs {
+    id: String,
+    root: String,
+    from: String,
+    to: String,
+    #[serde(default)]
+    replace: bool,
+}
+
+#[derive(Deserialize)]
+struct RestoreArgs {
+    id: String,
+    path: String,
+}
+
+#[derive(Deserialize)]
+struct OpenFolderArgs {
+    path: String,
+}
+
+/// Routes the `board.files.*` calls.
+pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
+    match name {
+        "board.files.roots" => {
+            let OnBoard { id } = args(name, arguments)?;
+            let data = data_of(core, &id)?;
+            match data.roots().await {
+                Ok(roots) => Ok(json!({
+                    "offered": true,
+                    "roots": roots.into_iter().map(|r| json!({
+                        "name": r.name,
+                        "writable": r.writable,
+                    })).collect::<Vec<_>>(),
+                })),
+                Err(err) if is_not_offered(&words(&err)) => Ok(json!({
+                    "offered": false,
+                    "roots": [],
+                })),
+                Err(err) => Err(CallError(words(&err))),
+            }
+        }
+        "board.files.list" => {
+            let ListArgs { id, root, path } = args(name, arguments)?;
+            let data = data_of(core, &id)?;
+            let mut entries = data
+                .list(&root, &path)
+                .await
+                .map_err(|err| CallError(words(&err)))?;
+            // Directories first, then alphabetical by display name.
+            entries.sort_by(|a, b| {
+                let a_dir = a.kind == EntryKind::Dir;
+                let b_dir = b.kind == EntryKind::Dir;
+                b_dir.cmp(&a_dir).then_with(|| a.name.cmp(&b.name))
+            });
+            Ok(json!({
+                "root": root,
+                "path": path,
+                "entries": entries.into_iter().map(|e| json!({
+                    "name": e.name,
+                    "kind": kind_word(e.kind),
+                    "size": e.size,
+                    "mtime": e.mtime,
+                    "too_long": e.too_long,
+                })).collect::<Vec<_>>(),
+            }))
+        }
+        "board.files.read" => {
+            let PathArgs { id, root, path } = args(name, arguments)?;
+            let data = data_of(core, &id)?;
+            let text = data
+                .read_text(&root, &path, MAX_EDITOR_BYTES)
+                .await
+                .map_err(|err| CallError(words(&err)))?;
+            Ok(json!({
+                "root": root,
+                "path": path,
+                "text": text,
+            }))
+        }
+        "board.files.write" => {
+            let WriteArgs {
+                id,
+                root,
+                path,
+                text,
+            } = args(name, arguments)?;
+            let data = data_of(core, &id)?;
+            let bytes = text.len();
+            data.write_text(&root, &path, &text)
+                .await
+                .map_err(|err| CallError(words(&err)))?;
+            Ok(json!({
+                "root": root,
+                "path": path,
+                "bytes": bytes,
+            }))
+        }
+        "board.files.mkdir" => {
+            let PathArgs { id, root, path } = args(name, arguments)?;
+            let data = data_of(core, &id)?;
+            data.mkdir(&root, &path)
+                .await
+                .map_err(|err| CallError(words(&err)))?;
+            Ok(Value::Null)
+        }
+        "board.files.remove" => {
+            let PathArgs { id, root, path } = args(name, arguments)?;
+            let data = data_of(core, &id)?;
+            data.remove(&root, &path)
+                .await
+                .map_err(|err| CallError(words(&err)))?;
+            Ok(Value::Null)
+        }
+        "board.files.rename" => {
+            let RenameArgs {
+                id,
+                root,
+                from,
+                to,
+                replace,
+            } = args(name, arguments)?;
+            let data = data_of(core, &id)?;
+            data.rename(&root, &from, &to, replace)
+                .await
+                .map_err(|err| CallError(words(&err)))?;
+            Ok(Value::Null)
+        }
+        "board.files.download" => {
+            let PathArgs { id, root, path } = args(name, arguments)?;
+            let data = data_of(core, &id)?;
+            let dest = download_dest(core, &id, &root, &path)?;
+            let xfer = data
+                .download_file(&root, &path, &dest)
+                .await
+                .map_err(|err| CallError(words(&err)))?;
+            Ok(json!({
+                "path": dest.display().to_string(),
+                "bytes": xfer.bytes,
+                "sha256": xfer.sha256,
+            }))
+        }
+        "board.files.backup" => {
+            let OnBoard { id } = args(name, arguments)?;
+            let data = data_of(core, &id)?;
+            let dest = backup_dest(core, &id)?;
+            let report = data
+                .backup(&dest, &BackupOptions::default())
+                .await
+                .map_err(|err| CallError(words(&err)))?;
+            Ok(json!({
+                "path": dest.display().to_string(),
+                "roots": report.manifest.roots.iter().map(|r| &r.name).collect::<Vec<_>>(),
+                "files": report.manifest.files.len(),
+                "directories": report.manifest.directories.len(),
+                "total_bytes": report.total_bytes,
+            }))
+        }
+        "board.files.restore" => {
+            let RestoreArgs { id, path } = args(name, arguments)?;
+            let data = data_of(core, &id)?;
+            let report = data
+                .restore(Path::new(&path), &RestoreOptions::default())
+                .await
+                .map_err(|err| CallError(words(&err)))?;
+            Ok(json!({
+                "roots": report.roots,
+                "files": report.files,
+                "directories": report.directories,
+                "total_bytes": report.total_bytes,
+            }))
+        }
+        "board.files.open_folder" => {
+            let OpenFolderArgs { path } = args(name, arguments)?;
+            let target = Path::new(&path);
+            let folder = if target.is_file() {
+                target.parent().unwrap_or(target)
+            } else {
+                target
+            };
+            core.opener()
+                .open(&folder.display().to_string())
+                .map_err(CallError)?;
+            Ok(Value::Null)
+        }
+        _ => Err(CallError(format!("no call named `{name}` in this build"))),
+    }
+}
+
+fn data_of(core: &Core, id: &str) -> Result<BoardData, CallError> {
+    let target = target(core, id)?;
+    let handle = connected(core, &target)?;
+    Ok(BoardData::new(handle))
+}
+
+fn kind_word(kind: EntryKind) -> &'static str {
+    match kind {
+        EntryKind::File => "file",
+        EntryKind::Dir => "dir",
+        EntryKind::Link => "link",
+        EntryKind::Other => "other",
+    }
+}
+
+fn is_not_offered(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("not found")
+        || lower.contains("no such action")
+        || lower.contains("unknown action")
+        || lower.contains("no action")
+        || lower.contains("not supported")
+}
+
+fn safe_segment(raw: &str) -> String {
+    let clean: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if clean.is_empty() || clean == "." || clean == ".." {
+        "board".to_owned()
+    } else {
+        clean
+    }
+}
+
+fn download_dest(core: &Core, id: &str, root: &str, path: &str) -> Result<PathBuf, CallError> {
+    let base = core
+        .dirs()
+        .map(|dirs| dirs.state.join("downloads").join(safe_segment(id)))
+        .ok_or_else(|| CallError::from("Atlas has nowhere to write a file on this computer."))?;
+    let name = path
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+        .ok_or_else(|| CallError::from("choose a file to download"))?;
+    Ok(base.join(safe_segment(root)).join(name))
+}
+
+fn backup_dest(core: &Core, id: &str) -> Result<PathBuf, CallError> {
+    let base = core
+        .dirs()
+        .map(|dirs| dirs.state.join("backups"))
+        .ok_or_else(|| CallError::from("Atlas has nowhere to write a backup on this computer."))?;
+    Ok(base.join(format!("{}-{}", safe_segment(id), now_ms())))
+}
+
+fn words(error: &DataError) -> String {
+    match error {
+        DataError::Refused(msg) => msg.clone(),
+        other => other.to_string(),
+    }
+}

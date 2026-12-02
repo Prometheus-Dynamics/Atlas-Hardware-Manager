@@ -410,6 +410,73 @@ test("the terminal: a person asks for a shell, and the board's refusal is said i
   await expect(dock.locator("[data-term-open]")).toBeEnabled();
 });
 
+test("the files tab: browse roots, edit and save, read-only root, download, back up and restore", async ({ app, bridge }) => {
+  await openBoard(app, bridge);
+  await bridge.call("sim.enable_file_roots", {});
+  const dock = app.locator('[data-panel="dock"]');
+
+  // Clicking Files reads the board's file roots over Orion.
+  await dock.getByText("Files", { exact: true }).click();
+  await expect(dock.locator('[data-files-list="roots"]')).toBeVisible();
+  await expect(dock.locator('[data-file-root="app"]')).toContainText("read-write");
+  await expect(dock.locator('[data-file-root="calibrations"]')).toContainText("read-write");
+  await expect(dock.locator('[data-file-root="logs"]')).toContainText("read-only");
+  await expectNoOverflow(app);
+
+  // Navigate into app -> pipelines -> Up.
+  await dock.locator('[data-file-root="app"]').click();
+  await expect(dock.locator("[data-files-path]")).toHaveText("app/");
+  await expect(dock.locator('[data-file-entry="pipelines"]')).toBeVisible();
+  await expect(dock.locator('[data-file-entry="config.toml"]')).toBeVisible();
+  await dock.locator('[data-file-entry="pipelines"]').click();
+  await expect(dock.locator("[data-files-path]")).toHaveText("app/pipelines/");
+  await expect(dock.locator('[data-file-entry="main.json"]')).toBeVisible();
+  await dock.locator("[data-files-up]").click();
+  await expect(dock.locator("[data-files-path]")).toHaveText("app/");
+
+  // Open config.toml, edit, save, download, close.
+  await dock.locator('[data-file-entry="config.toml"]').click();
+  const editor = dock.locator("[data-file-editor]");
+  await expect(editor).toHaveValue('rate = 60\nmode = "auto"\n');
+  await expect(dock.locator("[data-file-save]")).toBeDisabled();
+  await editor.fill('rate = 120\nmode = "manual"\n');
+  await expect(dock.locator("[data-file-save]")).toBeEnabled();
+  await dock.locator("[data-file-save]").click();
+  await expect(dock.locator("[data-files-note]")).toContainText("Saved app/config.toml.");
+  await dock.locator("[data-file-download]").click();
+  await expect(dock.locator("[data-files-note]")).toContainText("Downloaded");
+  await dock.locator("[data-file-close]").click();
+
+  // Read-only logs root opens read-only with no Save button.
+  await dock.locator("[data-files-up]").click();
+  await dock.locator('[data-file-root="logs"]').click();
+  await dock.locator('[data-file-entry="boot.log"]').click();
+  await expect(dock.locator("[data-file-ro]")).toHaveText("read-only");
+  await expect(dock.locator("[data-file-save]")).toHaveCount(0);
+  await expect(dock.locator("[data-file-editor]")).toHaveAttribute("readonly", "");
+  await expect(dock.locator("[data-file-editor]")).toHaveValue(/file roots ready/);
+  await dock.locator("[data-file-close]").click();
+  await dock.locator("[data-files-up]").click();
+
+  // Back up writable roots, overwrite config.toml, restore from backup, and confirm original contents returned.
+  await dock.locator("[data-files-backup]").click();
+  await expect(dock.locator("[data-files-note]")).toContainText("Backed up 3 files");
+  await expect(dock.locator("[data-files-restore]")).toBeVisible();
+
+  await dock.locator('[data-file-root="app"]').click();
+  await dock.locator('[data-file-entry="config.toml"]').click();
+  await dock.locator("[data-file-editor]").fill("rate = 999\n");
+  await dock.locator("[data-file-save]").click();
+  await expect(dock.locator("[data-files-note]")).toContainText("Saved app/config.toml.");
+  await dock.locator("[data-file-close]").click();
+
+  await dock.locator("[data-files-restore]").click();
+  await expect(dock.locator("[data-files-note]")).toContainText("Restored 3 files");
+  await dock.locator('[data-file-entry="config.toml"]').click();
+  await expect(dock.locator("[data-file-editor]")).toHaveValue('rate = 120\nmode = "manual"\n');
+  await expectNoOverflow(app);
+});
+
 test("a board that stops answering shows as offline, and reads again when it is back", async ({ app, bridge }) => {
   await openBoard(app, bridge);
   await expect(app.locator('[data-panel="readings"] .tile[data-reading]')).toHaveCount(5);

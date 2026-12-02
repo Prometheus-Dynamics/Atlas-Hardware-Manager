@@ -298,6 +298,7 @@ dependencies = [
  "atlas-access",
  "atlas-actions",
  "atlas-board",
+ "atlas-board-data",
  "atlas-board-slots",
  "atlas-catalog",
  "atlas-disk",

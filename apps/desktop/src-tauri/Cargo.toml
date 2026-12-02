@@ -35,6 +35,9 @@ sim = [
     "tokio/net",
     "dep:base64",
     "dep:sha2",
+    "orion/actions",
+    "orion/files",
+    "orion/provider",
 ]
 # The UI is embedded in the binary instead of read from the dev server. `cargo tauri build` sets
 # it; a plain `cargo build` needs it named to get a window that runs on its own.
@@ -60,6 +63,7 @@ atlas-robot = { path = "../../../crates/drivers/robot" }
 atlas-session = { path = "../../../crates/board/session" }
 atlas-access = { path = "../../../crates/board/access" }
 atlas-actions = { path = "../../../crates/board/actions" }
+atlas-board-data = { path = "../../../crates/drivers/board-data" }
 atlas-board-slots = { path = "../../../crates/drivers/board-slots" }
 atlas-slots = { path = "../../../crates/core/slots" }
 atlas-topics = { path = "../../../crates/board/topics" }
