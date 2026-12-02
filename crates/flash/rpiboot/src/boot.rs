@@ -6,8 +6,8 @@ use std::time::Duration;
 use std::str::FromStr;
 
 use atlas_usb::{
-    Expect, OpenOptions, Opened, Outcome, Party, PortPath, Reason, Refused, UsbBus, UsbId,
-    observe_stop, open_expected,
+    Expect, OpenOptions, Opened, Outcome, Party, PortPath, Reason, Refused, TimedOut, UsbBus,
+    UsbId, UsbIo, at_port, observe_stop, open_expected,
 };
 
 use crate::protocol::{BootEvent, FileServerOutcome, file_server, second_stage};
@@ -101,23 +101,56 @@ pub async fn boot_device(
         bytes: bootcode.len(),
     });
 
-    // The boot ROM reset. Its old handle is dead; the port now holds the file
-    // server, whatever its identity.
-    if cancelled() {
-        return Err(RpiBootError::Cancelled);
-    }
-    let Opened { mut io, .. } = open_expected(
-        bus,
-        &port,
-        Expect::AnyIdentity,
-        &settings.open,
-        settings.appear_timeout,
-    )
-    .await
-    .into_result()
-    .map_err(RpiBootError::Stop)?;
+    // The boot ROM resets to run the second stage. Wait until either the old Stage-1 ROM has left
+    // the port or the opened device reports a file-server `iSerialNumber` index, so we never
+    // re-open a lingering Stage-1 ROM right before it disconnects.
+    let mut io = open_file_server(bus, &port, settings, cancelled).await?;
     let outcome = file_server(io.as_mut(), files, chip, on_event, cancelled).await;
     observed_serve(bus, &port, bound, outcome).await
+}
+
+/// Poll interval while waiting for a lingering Stage-1 boot ROM to disconnect after accepting the
+/// second stage.
+const RE_ENUMERATE_POLL: Duration = Duration::from_millis(100);
+
+/// Opens the Stage-2 file server on `port` after `second_stage()` returned, without re-opening a
+/// lingering Stage-1 boot ROM (`iSerialNumber` 0 or 3) that has not yet disconnected.
+async fn open_file_server(
+    bus: &dyn UsbBus,
+    port: &PortPath,
+    settings: &BootSettings,
+    cancelled: &(dyn Fn() -> bool + Send + Sync),
+) -> Result<Box<dyn UsbIo>, RpiBootError> {
+    let deadline = tokio::time::Instant::now() + settings.appear_timeout;
+    let mut saw_absent = false;
+    loop {
+        if cancelled() {
+            return Err(RpiBootError::Cancelled);
+        }
+        if matches!(at_port(bus, port).await, Ok(None)) {
+            saw_absent = true;
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let Opened { io, .. } =
+            open_expected(bus, port, Expect::AnyIdentity, &settings.open, remaining)
+                .await
+                .into_result()
+                .map_err(RpiBootError::Stop)?;
+        if saw_absent || !wants_second_stage(io.serial_index()) {
+            return Ok(io);
+        }
+        drop(io);
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(RpiBootError::Stop(Outcome::TimedOut(TimedOut {
+                port: port.clone(),
+                phase: "waiting for the second stage to re-enumerate".into(),
+                bound: settings.appear_timeout,
+                may_have_applied: true,
+            })));
+        }
+        tokio::time::sleep(RE_ENUMERATE_POLL.min(remaining)).await;
+    }
 }
 
 /// Whether a device with this `iSerialNumber` index is a boot ROM waiting for

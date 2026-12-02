@@ -423,3 +423,84 @@ async fn a_board_with_another_identity_on_the_port_gets_no_second_stage() {
     );
     assert!(bus.records(LOCATION).is_empty(), "nothing was sent");
 }
+
+/// Regression test: after `second_stage()` receives `Ok([0, 0, 0, 0])`, the Stage-1 boot ROM
+/// (`iSerialNumber = 3`) can linger on the port for ~300 ms before disconnecting and letting
+/// Stage 2 (`iSerialNumber = 4`) enumerate. `boot_device` must not re-open the dying Stage-1 ROM
+/// or emit a bogus `Retried` / `Disconnected`.
+#[tokio::test(start_paused = true)]
+async fn lingering_stage_one_rom_is_not_reopened_before_stage_two_enumerates() {
+    let events = Mutex::new(Vec::new());
+    let files = flasher();
+    let cfg = settings();
+    let never = never_cancelled;
+    let record = |event: BootEvent| events.lock().unwrap().push(event);
+    let bus = SimBus::new();
+    bus.attach(device());
+    bus.set_serial_index(LOCATION, 3);
+    // Six writes of the second stage, then Ok([0, 0, 0, 0]) — Stage 1 stays attached!
+    // If round 2 mistakenly opened this dying Stage-1 ROM and sent FILE_MESSAGE_LEN, it would
+    // consume the trailing Fault + Disconnect answers and abort before Stage 2 ever arrived.
+    let mut stage1 = vec![Answer::Ok; 6];
+    stage1.push(Answer::Data(0i32.to_le_bytes().to_vec()));
+    stage1.push(Answer::Fault);
+    stage1.push(Answer::Disconnect);
+    bus.script(LOCATION, stage1);
+
+    let (outcome, ()) = tokio::join!(
+        boot_device(
+            &bus,
+            LOCATION,
+            ROM,
+            Chip::Bcm2712,
+            &files,
+            &cfg,
+            &record,
+            &never,
+        ),
+        async {
+            // second_stage sleeps 1 s before reading the 4-byte status reply. Keep Stage 1
+            // lingering on the port for 300 ms after that reply, then disconnect it, then bring
+            // Stage 2 back with serial_index = 4.
+            tokio::time::sleep(Duration::from_millis(1300)).await;
+            bus.detach(LOCATION);
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            bus.attach(device());
+            bus.set_serial_index(LOCATION, 4);
+            bus.script(
+                LOCATION,
+                vec![
+                    request(0, "config.txt"),
+                    Answer::Ok,
+                    request(1, "config.txt"),
+                    Answer::Ok,
+                    Answer::Ok,
+                    request(0, "boot.img"),
+                    Answer::Ok,
+                    request(1, "boot.img"),
+                    Answer::Ok,
+                    Answer::Ok,
+                    request(2, ""),
+                    Answer::Ok,
+                ],
+            );
+        }
+    );
+
+    assert_eq!(outcome, Ok(FileServerOutcome::Done));
+    let events = events.into_inner().unwrap();
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, BootEvent::Retried { .. })),
+        "lingering Stage-1 ROM must not trigger a bogus Retried: {events:?}"
+    );
+    assert!(
+        events.contains(&BootEvent::FileSent {
+            name: "boot.img".into(),
+            bytes: 100
+        }),
+        "{events:?}"
+    );
+    assert_eq!(events.last(), Some(&BootEvent::FileServerDone));
+}
