@@ -1,0 +1,24 @@
+[package]
+name = "atlas-board-data"
+description = "Board data over Orion files: root and directory listing, bounded file reads and atomic writes, mkdir/remove/rename, and verified backup and restore across reflashes. Works on any Orion node serving file roots."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+atlas-session = { path = "../../board/session" }
+orion = { workspace = true, features = ["actions", "files"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+
+[dev-dependencies]
+atlas-sim-node = { path = "../../testing/sim-node" }
+orion = { workspace = true, features = ["actions", "files", "provider"] }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
+
+[lints]
+workspace = true

@@ -357,6 +357,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-board-data"
+version = "2026.1.0-dev"
+dependencies = [
+ "atlas-session",
+ "atlas-sim-node",
+ "orion",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "atlas-board-slots"
 version = "2026.1.0-dev"
 dependencies = [
