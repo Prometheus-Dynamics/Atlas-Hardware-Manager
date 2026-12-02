@@ -9283,7 +9283,7 @@ mod tests {
             let mut req = [0u8; 512];
             let _ = conn.read(&mut req);
             let body =
-                r#"{"ok":true,"service":"helios-mcu","version":"0.2.0","runtime":"no_std-mcu"}"#;
+                r#"{"ok":true,"service":"vision-mcu","version":"0.2.0","runtime":"no_std-mcu"}"#;
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),
@@ -9298,7 +9298,7 @@ mod tests {
             let (mut conn, _) = host_listener.accept().unwrap();
             let mut req = [0u8; 512];
             let _ = conn.read(&mut req);
-            let body = r#"{"status":"ok","service":"helios-engine","version":"1.4.0","runtime":"linux-aarch64"}"#;
+            let body = r#"{"status":"ok","service":"vision-engine","version":"1.4.0","runtime":"linux-aarch64"}"#;
             let chunked = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{}\r\n0\r\n\r\n",
                 body.len(),
@@ -9328,12 +9328,12 @@ mod tests {
         assert_eq!(report.candidates_probed, 2);
         assert_eq!(report.endpoints.len(), 2);
         // MCU runtime sorts first.
-        assert_eq!(report.endpoints[0].service.as_deref(), Some("helios-mcu"));
+        assert_eq!(report.endpoints[0].service.as_deref(), Some("vision-mcu"));
         assert_eq!(report.endpoints[0].runtime.as_deref(), Some("no_std-mcu"));
         assert!(report.endpoints[0].is_mcu_runtime);
         assert_eq!(
             report.endpoints[1].service.as_deref(),
-            Some("helios-engine")
+            Some("vision-engine")
         );
         assert!(!report.endpoints[1].is_mcu_runtime);
 
@@ -9368,7 +9368,7 @@ mod tests {
                 } else if head.starts_with("GET /v1/outputs ") {
                     r#"[{"pipeline":"p0","port":"detections","value":{"detections":[{"id":1},{"id":2},{"id":3},{"id":4},{"id":5}]}},{"pipeline":"p0","port":"poses","value":{"poses":[]}}]"#
                 } else {
-                    r#"{"service":"helios-api","status":"ok","version":"0.2.0","runtime":"no_std"}"#
+                    r#"{"service":"vision-api","status":"ok","version":"0.2.0","runtime":"no_std"}"#
                 };
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -9422,7 +9422,7 @@ mod tests {
                 } else if head.starts_with("GET /v1/outputs ") {
                     r#"[{"pipeline":"p0","port":"detections","value":{"detections":[]}}]"#
                 } else {
-                    r#"{"service":"helios-api","status":"degraded","api_version":"v1","version":"0.2.0","runtime":"no_std","fault":"csi_timeout","fault_detail":"csi=250ms isp_int=0x10000006"}"#
+                    r#"{"service":"vision-api","status":"degraded","api_version":"v1","version":"0.2.0","runtime":"no_std","fault":"csi_timeout","fault_detail":"csi=250ms isp_int=0x10000006"}"#
                 };
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -9918,7 +9918,7 @@ mod tests {
                 } else if text.starts_with("GET /v1/outputs ") {
                     r#"[{"port":"detections","value":{"detections":[{"id":1},{"id":2}]}}]"#.into()
                 } else {
-                    r#"{"service":"helios-api","status":"ok","runtime":"no_std"}"#.into()
+                    r#"{"service":"vision-api","status":"ok","runtime":"no_std"}"#.into()
                 };
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -10046,7 +10046,7 @@ mod tests {
         assert!(fetch_device_snapshot("http://8.8.8.8/", None, 500).is_err());
         assert!(fetch_device_snapshot("http://127.0.0.1:5810/", Some("../bad"), 500).is_err());
 
-        // 2. Multipart MJPEG stream (like helios-mcu /v1/cameras/csi0/preview) + synchronized JSON.
+        // 2. Multipart MJPEG stream (like vision-mcu /v1/cameras/csi0/preview) + synchronized JSON.
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let jpeg_for_srv = sample_jpeg.clone();
@@ -10078,7 +10078,7 @@ mod tests {
                 } else if text.starts_with("GET /v1/outputs ") {
                     r#"[{"port":"detections","value":{"detections":[{"id":4}]}}]"#
                 } else {
-                    r#"{"service":"helios-api","status":"ok","runtime":"no_std"}"#
+                    r#"{"service":"vision-api","status":"ok","runtime":"no_std"}"#
                 };
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -10203,7 +10203,7 @@ mod tests {
                         } else if text.starts_with("GET /v1/metrics ") {
                             r#"{"runtime":"no_std","vision":{"fps":36.0,"det_max_us":15000}}"#
                         } else {
-                            r#"{"service":"helios-api","status":"ok","runtime":"no_std"}"#
+                            r#"{"service":"vision-api","status":"ok","runtime":"no_std"}"#
                         };
                         let resp = format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -10620,7 +10620,7 @@ mod tests {
                                     } else if text.starts_with("GET /v1/metrics ") {
                                         r#"{"temperature_c":41.5,"runtime":"no_std","vision":{"fps":38.0,"det_avg_us":9200,"det_p50_us":8900,"det_p90_us":12000,"det_p99_us":13800,"det_max_us":14900}}"#
                                     } else {
-                                        r#"{"service":"helios-api","status":"ok","runtime":"no_std"}"#
+                                        r#"{"service":"vision-api","status":"ok","runtime":"no_std"}"#
                                     };
                                     let resp = format!(
                                         "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -10693,7 +10693,7 @@ mod tests {
 
     #[test]
     fn ui_doctor_accepts_real_mcu_object_distortion_and_exports_gaia_gates() {
-        // Exact real-world /v1/cameras/{id}/calibration payload returned by helios-mcu.
+        // Exact real-world /v1/cameras/{id}/calibration payload returned by vision-mcu.
         let real_mcu_calib = r#"{"calibrations":[{"width":1280,"height":960,"model":"pinhole","fx":1177.4,"fy":1177.4,"cx":640.0,"cy":480.0,"distortion":{"k1":0.0,"k2":0.0,"k3":0.0,"k4":0.0,"k5":0.0,"k6":0.0,"p1":0.0,"p2":0.0},"source":"mcu-flash","saved_at_ms":0}]}"#;
         let bad_obj_calib = r#"{"calibrations":[{"width":1280,"height":960,"fx":1177.4,"fy":1177.4,"distortion":{"k1":999.0,"p1":0.0}}]}"#;
 
@@ -10757,7 +10757,7 @@ mod tests {
                                 } else if text.starts_with("GET /v1/metrics ") {
                                     r#"{"temperature_c":42.0,"runtime":"no_std","vision":{"fps":36.5,"frames_total":120,"det_avg_us":9500,"det_p50_us":9100,"det_p90_us":12100,"det_p99_us":14200,"det_max_us":15100,"loop_avg_us":12600,"loop_p50_us":12200,"loop_p90_us":15400,"loop_p99_us":17800,"loop_max_us":19100,"total_avg_us":13000,"total_p50_us":12500,"total_p90_us":16000,"total_p99_us":18200,"total_max_us":19500},"camera_fault":{"state":"healthy","active_faults":0},"clock_sync":{"lock_state":"locked","residual_us":{"avg":60,"p50":55,"p90":95,"p99":120,"max":160},"drift_ppm_q8":-384,"trigger_skew_max_us":180,"triggers_armed":240,"triggers_missed":0},"watchdog":{"hung_critical_mask":0,"wdt_starvation_events":0,"soak_duration_ms":90000,"tasks":[{"name":"vision","critical":true,"timeout_ms":500,"heartbeat_gap_ms":{"avg_ms":28,"p50_ms":27,"p90_ms":31,"p99_ms":34,"max_ms":38},"overdue_count":0},{"name":"httpd","critical":false,"timeout_ms":1000,"heartbeat_gap_ms":{"avg_ms":45,"p50_ms":40,"p90_ms":55,"p99_ms":70,"max_ms":80},"overdue_count":0}]},"thermal_power":{"zone":"nominal","temp_c_x10":{"avg":420,"p50":418,"p90":430,"p99":440,"max":445},"power_mw":{"avg":1850,"p50":1820,"p90":1950,"p99":2050,"max":2100},"ambient_c_x10":245,"time_in_throttle_ms":0,"soak_duration_ms":90000,"critical_entries":0}}"#
                                 } else {
-                                    r#"{"service":"helios-api","status":"ok","runtime":"no_std","ota_rollout":{"phase":"commit","slot_state":"confirmed","boot_attempt":1,"max_trial_boots":3,"uptime_ms":45000,"required_uptime_ms":30000,"healthy_ticks":30,"required_healthy_ticks":20,"rollback_reason":"none","staged_image_crc32c":"0x89ABCDEF"},"nvram_ring":{"slot_capacity":32,"valid_records":3,"corrupt_discarded":0,"wraps":0,"events":[{"kind":"boot"},{"kind":"ota_confirm"},{"kind":"calib_saved"}]}}"#
+                                    r#"{"service":"vision-api","status":"ok","runtime":"no_std","ota_rollout":{"phase":"commit","slot_state":"confirmed","boot_attempt":1,"max_trial_boots":3,"uptime_ms":45000,"required_uptime_ms":30000,"healthy_ticks":30,"required_healthy_ticks":20,"rollback_reason":"none","staged_image_crc32c":"0x89ABCDEF"},"nvram_ring":{"slot_capacity":32,"valid_records":3,"corrupt_discarded":0,"wraps":0,"events":[{"kind":"boot"},{"kind":"ota_confirm"},{"kind":"calib_saved"}]}}"#
                                 };
                                 let resp = format!(
                                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",

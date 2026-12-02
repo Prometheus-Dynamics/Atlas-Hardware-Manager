@@ -910,7 +910,7 @@ mod tests {
                                 r#"{"vision":{"fps":30.0,"frames_total":100,"loop_max_us":36000,"det_max_us":22000},"camera":{"exposure_us":4500}}"#,
                             ),
                             ("derived_warn", "/v1/health") => {
-                                ("200 OK", r#"{"service":"helios-api","status":"ok"}"#)
+                                ("200 OK", r#"{"service":"vision-api","status":"ok"}"#)
                             }
                             ("measured_fail", "/v1/vision/compliance") => (
                                 "200 OK",
