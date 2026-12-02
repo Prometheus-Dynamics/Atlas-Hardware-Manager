@@ -93,18 +93,11 @@ In order, as the coordinator approved them on 2026-11-30. Each lands on next by 
     already implements the flow's `Flasher` seam, though nothing registers it. It is the only step-4 writer in code
     for a family without a storage gadget (Rockchip is refused at step 4, and crates/flash/rockchip has no image
     write). Registering it waits for a flasher image per family (B9 rk35xx) and boards to prove the handover.
-- [ ] **Board page rulings (2026-11-23):** the log time and Last boots came with Confirm / Roll back. Open: the
-  readings lead with temperature, power and current, then Lemnos SYSTEM-STATS once it lands; camera fps later from
-  Styx. The fallback row stays, recorded as a difference from the mock-up; the flash file's name is on its row, with
-  its folder on a faint second line and no tooltip.
-- [ ] **Terminal**: the Board page's Terminal tab still says "The terminal is not in this build". It needs a production
-  carrier in atlas-access (C8), then the terminal widget. **Not started.**
-- [ ] **B14 (mock-up row)**: the row being written is titled from the image's own version ("Slot 5 · 2026.11.14"),
-  not the file's name, until the board gives an id. **Not started.**
-- [ ] **Bus kind (mock-up F21)**: the Flash page's disk Bus column comes from the disk's own bus ("card reader ·
-  removable", "USB 3 · removable"), not the link's label. **Not started.**
-- [ ] **RAZE-DEV-PRODUCT**: a dev variant of raze-base that never ships, unsigned, its slots device with
-  `signature = "not-required"`, so `--until raze-base::bundle` runs without the bench seed. **Not started.**
+- [x] **Board page rulings (2026-11-23):** **Done** (`30aafeaf`, log time and Last boots came with `ed5b2b4b`): readings lead with temperature, power and current (one of each first, then board order); the fallback row stays; the flash `File` row shows the filename with its folder on a faint second line, fixed height, and no tooltip. (Future telemetry: Lemnos `SYSTEM-STATS`, Styx camera fps.)
+- [x] **Terminal**: **Done** (`63f9c123`): `apps/desktop/src-tauri/src/board_terminal.rs` and `Board.svelte` open a shell through Orion via `atlas-access::OrionCarrier`.
+- [x] **B14 (mock-up row)**: **Done** (`c1db7332`): the slot row being written is titled from the image's own version.
+- [x] **Bus kind (mock-up F21)**: **Done** (`ed674b88`): the Flash page's disk Bus column comes from the disk's own bus.
+- [x] **RAZE-DEV-PRODUCT**: **Done** (`589153af`): `devices/products/raze-dev` extends `raze-base`, unsigned (`sign_key_env = ""`, `sign_key_id = ""`, `sign_pubkey_env = ""`), verified with `scripts/build-product.sh raze-dev --until raze-base::bundle` with no bench keys.
 
 Done since the 2026-11-23 list:
 - update-try fix: 53c35b4c (docs/flakes.md update-try-2, closed).
@@ -161,9 +154,9 @@ Every board as Gaia `next` data in `devices/`. Starts first; the Raze and the ZE
 - [x] [B24](docs/prs/B24.md) Bring-up USB network: Gaia's usb-gadget-network (configfs NCM, pinned Gaia 4509f6b) for the ZERO 3E and the Cubie A7S; addresses from the board id and serial; the board-id check (needs B15, B16, B19, B22). **Done** on next: 65845581, e53afe34
 - [x] [B16](docs/prs/B16.md) Each family's kernel trimmed to what its boards use, stripping on, and dtbs built with symbols (wave 5; needs B2, B3, B14; Lemnos 4c6678f3 kernel doc). **Done** on next: 5ff282f6, d2ec7bec
 - [x] [B25](docs/prs/B25.md) Every kernel fragment line takes, checked in the gate (wave 6; needs B16, B24). **Done** on next: b8b71845, 68606f5b
-- [ ] [B42](docs/prs/B42.md) The board answers for its hostname by mDNS on lemnos0 (needs B24, B41). **Partly**: Orion mDNS on lemnos0 and end0 is on next (df6153f7, 30-raze-ways-in.conf). Missing: the hostname-from-node-name step (in pr/pin15), the check-devices refusal for mDNS without a responder, and the board proof (checked 2026-11-23 against origin/next a98a2cf6).
+- [ ] [B42](docs/prs/B42.md) The board answers for its hostname by mDNS on lemnos0 (needs B24, B41). **Partly**: Orion mDNS on lemnos0 and end0 (`df6153f7`), `orion-node-name` + `scripts/check-runtime-hostname.py`, and `scripts/check-mdns-responder.py` (`9f6ebf8f`) are on `next`. Remaining: live board mDNS resolution proof.
 - [x] [B43](docs/prs/B43.md) check-devices checks the board's DHCP server against the lemnos0 scheme (needs B24). **Done** (2026-11-30): scripts/check-devices.sh runs `scripts/check-lemnos0-address.py --devices` on its product view: for every product whose product.toml names lemnos0-addressing (flasher-bcm2712, raze-base, zero-3e-bench), the shipped script is run for every serial vector and its network file's server is checked: `DHCPServer=yes`, the pool exactly the /29's hosts minus the board's address, `DefaultLeaseTimeSec` (and any `MaxLeaseTimeSec`) the conf's `lease_seconds`, `EmitRouter=no` and `EmitDNS=no`. A refusal names the product, the file and the key. Nine planted network files (one per refusal) are refused in the script's self-test; with each check turned off its plants pass (pool 3, lease 1, route/DNS 2). check-devices' self-check plants a 600 s lease in the shipped script, and fails when the rule refuses nothing.
-- [ ] [B44](docs/prs/B44.md) Every product's console follows the security switch: off is an open root console, on requires a login and never an empty password (needs B13; rewritten 2026-11-23 by the coordinator's ruling). **Partly**: raze-base's getty gate and scripts/check-console-gate.py are on next. The check covers raze-base-files only, not every product.
+- [x] [B44](docs/prs/B44.md) Every product's console follows the security switch: off is an open root console, on requires a login and never an empty password (needs B13; rewritten 2026-11-23 by the coordinator's ruling). **Done** on next (`9f6ebf8f`): `scripts/check-console-gate.py` checks every merged product under `devices/products/` carrying `system-security` and a getty, plus `--self-test` wired in `scripts/gate.sh`.
 - [x] [B45](docs/prs/B45.md) check-devices runs lemnos-ctl validate on every board file (needs B20, B18). **Done** (2026-11-30): scripts/check-devices.sh builds lemnos-ctl at the products' Lemnos commit and validates every board file; Raze and ZERO 3E pass. The ROCK 4D and ROCK 5C `.pending.toml` files are refused (every entry is commented out, so Lemnos finds no `format`): notes, owned by those boards' bring-up when the files go live.
 - [x] [B46](docs/prs/B46.md) build-product.sh --build-mode and --medium (needs B22). **Done** on next: 999790a9 (scripts/build-product.sh --build-mode clean|dev-reuse and --medium) (checked 2026-11-23 against origin/next a98a2cf6).
 
@@ -178,7 +171,7 @@ Every job on a board through the Orion client, against a simulated node.
 - [x] [C4](docs/prs/C4.md) Files (wave 4; needs C1, A10). **Done** on next: 65fcd9d6, b7cfe61c
 - [x] [C5](docs/prs/C5.md) Slots and updates (wave 5; needs C3, C4, A7, X1). **Done** on next: 4167bbea, 931a9b11
 - [x] [C6](docs/prs/C6.md) Trial and confirm watch (wave 6; needs C5). **Done** on next: d4980aa4, 17afe516
-- [ ] [C7](docs/prs/C7.md) Board data: backup, restore, files (wave 5; needs C4). **Not started**
+- [x] [C7](docs/prs/C7.md) Board data: backup, restore, files (wave 5; needs C4). **Done** on next (`9d59cfea`, pipelined + `Known` push speedup in `556d132f`): `crates/drivers/board-data` (`atlas-board-data`) over Orion file roots, proven on `SimNode` and live Raze #1.
 - [x] [C8](docs/prs/C8.md) SSH and the recovery shell (wave 4; needs C1, A10). **Done** on next: 544d0d03, 2817b81e
 - [x] [C9](docs/prs/C9.md) NetworkTables viewer (wave 4; needs C1). **Done** on next: 2b171f8c
 - [x] [C10](docs/prs/C10.md) Identity facts as Lemnos publishes them (wave 4; needs C1, A10). **Done** on next: c760cfcd, 17ae39ac
@@ -225,11 +218,11 @@ Mockups first, then a faster, cleaner app on the new core.
 - [x] [F1](docs/prs/F1.md) Design language and mockups (wave 1; needs nothing). **Done** on next: 288c070e (docs/mockups/, docs/design-language.md). The mock-up differences still open are under "Now" (checked 2026-11-23 against origin/next a98a2cf6).
 - [x] [F2](docs/prs/F2.md) The app shell (wave 3; needs A2, A3, A5). **Done** on next: 31a0fb42 (the app shell; scripts/ui-gate.sh checks that every command is async) (checked 2026-11-23 against origin/next a98a2cf6).
 - [x] [F3](docs/prs/F3.md) Device list and discovery (wave 4; needs F1, F2, C1, A6). **Done** on next: 6754d638, c966c9ba (apps/desktop/src/lib/devices, e2e devices.spec.ts) (checked 2026-11-23 against origin/next a98a2cf6).
-- [ ] [F4](docs/prs/F4.md) The board page (wave 6; needs F3, C2, C3, C5, C7, C8). **Partly**: the page is on next (pr/F-app, f986c421). Missing: the terminal (needs a production carrier in atlas-access), Files and backup (C7), the camera preview (checked 2026-11-23 against origin/next a98a2cf6). Confirm/Roll back landed as ed5b2b4b (2026-11-30).
-- [ ] [F5](docs/prs/F5.md) The flash flow (wave 7; needs F3, D6, D7). **Partly**: the page is on next (pr/F-app, f986c421), as far as the loader. Missing: steps 4-6 ("not in this build", Flash.svelte:95, :301-305), which come with the D6 refresh (checked 2026-11-23 against origin/next a98a2cf6).
-- [ ] [F6](docs/prs/F6.md) Robot and SystemCore pages (wave 6; needs F3, E1, E2, E4). **Partly**: the pages are on next. Missing: the install offer is read-only ("Orion and Lemnos not in this build", Systemcore.svelte:132); it needs E2 and E4 (checked 2026-11-23 against origin/next a98a2cf6).
+- [ ] [F4](docs/prs/F4.md) The board page (wave 6; needs F3, C2, C3, C5, C7, C8). **Partly**: readings, hardware, logs, actions, slots, Confirm/Roll back (`ed5b2b4b`), Terminal (`63f9c123`), and Files & backup (`9319b678`) are on `next`. Remaining: camera preview (waits on Styx stream view).
+- [x] [F5](docs/prs/F5.md) The flash flow (wave 7; needs F3, D6, D7). **Done** on next (`FLASH-PAGE-STEPS`, `42c32744` + gadget-linux host): all six `flash-flow` steps are wired in `apps/desktop/src/lib/flash/Flash.svelte` and proven end-to-end in click tests. Real-board boot-ROM proof is tracked under "Board checks owed".
+- [ ] [F6](docs/prs/F6.md) Robot and SystemCore pages (wave 6; needs F3, E1, E2, E4). **Partly**: the pages are on next. Missing: the install offer is read-only ("Orion and Lemnos not in this build", Systemcore.svelte:132); it needs E2 and E4.
 - [x] [F7](docs/prs/F7.md) Settings, keys and security (wave 4; needs F2, A7). **Done** on next: c04e4249 (trusted keys, the security switch, keep-last-N, the support bundle, settings.spec.ts) (checked 2026-11-23 against origin/next a98a2cf6).
-- [ ] [F8](docs/prs/F8.md) The CLI (wave 7; needs C5, D6, E2). **Partly**: the CLI is crates/tools/next (atlas-next: list, install, trial, confirm, remove, usb-boot). Missing from the brief: ls, flash, doctor, last-boot, rollback, and the gateway paths (E2) (checked 2026-11-23 against origin/next a98a2cf6).
+- [ ] [F8](docs/prs/F8.md) The CLI (wave 7; needs C5, D6, E2). **Partly**: `crates/tools/cli` (`atlas`: `ls`, `flash`, `doctor`, `slots`, `last-boot`, `rollback`, `usb-boot`, `flasher`, `console`) and `crates/tools/next` (`atlas-next`) are on `next`. Remaining: SystemCore gateway paths (`E2`).
 - [x] [F9](docs/prs/F9.md) Packaging and self-update (wave 4; needs F2). **Done** on next: d1f44d60, 474dc880, 3abfc204, 0ce71655, c77f8f0c (bundles, scripts/deb-fast.sh, self-update in src-tauri/src/update.rs and crates/core/release/src/app_update.rs) (checked 2026-11-23 against origin/next a98a2cf6).
 
 ## G. Board runs and finish
