@@ -34,6 +34,46 @@ const ROM_RETURN_WAIT: Duration = Duration::from_secs(20);
 /// How often the bus is listed while waiting for it.
 const ROM_RETURN_POLL: Duration = Duration::from_millis(500);
 
+/// Opens a flasher boot set folder: either unpacked (`2712/bootcode5.bin`, `boot.img`, `config.txt`)
+/// or with Raspberry Pi's packed `bootfiles.bin` tar alongside `boot.img` and `config.txt`.
+fn open_boot_set(boot_set: &Path) -> Result<BootFiles, String> {
+    if !boot_set.join("2712/bootcode5.bin").is_file() && boot_set.join("bootfiles.bin").is_file() {
+        let mut files = std::collections::BTreeMap::new();
+        for name in ["boot.img", "config.txt"] {
+            let path = boot_set.join(name);
+            let bytes = std::fs::read(&path)
+                .map_err(|error| format!("reading {}: {error}", path.display()))?;
+            files.insert(name.to_owned(), bytes);
+        }
+        let archive_path = boot_set.join("bootfiles.bin");
+        let archive_bytes = std::fs::read(&archive_path)
+            .map_err(|error| format!("reading {}: {error}", archive_path.display()))?;
+        let mut archive = tar::Archive::new(std::io::Cursor::new(archive_bytes));
+        let entries = archive
+            .entries()
+            .map_err(|error| format!("reading {}: {error}", archive_path.display()))?;
+        for entry in entries {
+            let mut entry =
+                entry.map_err(|error| format!("reading {}: {error}", archive_path.display()))?;
+            if !entry.header().entry_type().is_file() {
+                continue;
+            }
+            let name = entry
+                .path()
+                .map_err(|error| format!("reading {}: {error}", archive_path.display()))?
+                .to_string_lossy()
+                .trim_start_matches("./")
+                .to_owned();
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut entry, &mut bytes)
+                .map_err(|error| format!("reading {} ({name}): {error}", archive_path.display()))?;
+            files.insert(name, bytes);
+        }
+        return Ok(BootFiles::in_memory(files));
+    }
+    BootFiles::open(boot_set).map_err(|error| error.to_string())
+}
+
 /// Boots the board's boot ROM (serial `board`) with the flasher's boot set, when it is in its boot ROM. Returns
 /// whether it booted one.
 pub async fn boot_rom(
@@ -60,7 +100,7 @@ pub async fn boot_rom(
         device.serial.as_deref().unwrap_or_default(),
         boot_set.display()
     ));
-    let files = BootFiles::open(boot_set).map_err(|error| error.to_string())?;
+    let files = open_boot_set(boot_set)?;
     // Every event is logged: the boot ROM's two stages, each file it asked for.
     let events = std::sync::Mutex::new(Vec::<String>::new());
     let on_event = |event: BootEvent| {
@@ -134,13 +174,19 @@ pub async fn boot_rom(
             }
         };
         let Some(again) = again else {
-            // The ROM left the port: it booted what it was sent, or (after an error) it is gone.
-            return outcome.map(|_| true).map_err(|error| {
-                format!(
+            // The ROM left the port without ever asking for any file: after an error or a disconnect,
+            // it did not boot the flasher.
+            return match outcome {
+                Err(error) => Err(format!(
                     "the USB boot did not finish, and the boot ROM left the bus ({}): {error}",
                     sysfs::hub_chain(host, &location)
-                )
-            });
+                )),
+                Ok(atlas_rpiboot::FileServerOutcome::Disconnected) => Err(format!(
+                    "the boot ROM disconnected after the second stage without requesting any boot files, and left the bus ({})",
+                    sysfs::hub_chain(host, &location)
+                )),
+                Ok(_) => Ok(true),
+            };
         };
         if round == 3
             && let Err(error) = outcome
