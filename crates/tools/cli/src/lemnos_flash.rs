@@ -22,7 +22,7 @@ use atlas_first_flash::{OrionFlasher, Scheme, SerialReach};
 use atlas_flash_flow::{Flasher, ImagePlan, StepError, Stream, Target, WritePhase, WriteProgress};
 use atlas_image::SignatureState;
 use atlas_jobs::{Backoff, DeviceHolds, Events, JobKind, JobTiming, Jobs};
-use atlas_session::{Pause, Sessions};
+use atlas_session::{Pause, Presence, Sessions};
 use atlas_usb::UsbBus;
 
 use crate::flash::Outcome;
@@ -311,7 +311,48 @@ pub async fn run(
     };
 
     // Step 3: Push manifest, stream image, and verify on-board through system.flash/1.
-    let progress_state: Mutex<Option<(WritePhase, Instant)>> = Mutex::new(None);
+    // Watch session presence during the write so a vanished board (USB disconnect / power drop)
+    // is reported immediately and aborts cleanly instead of spinning forever on WaitingForBoard.
+    let disconnect_grace = options.timeout.min(Duration::from_secs(30));
+    let (lost_tx, mut lost_rx) = tokio::sync::oneshot::channel::<String>();
+    let presence_task = sessions.handle(&peer).map(|handle| {
+        let say_presence = Arc::clone(&say);
+        tokio::spawn(async move {
+            let mut watch = handle.watch();
+            let mut lost_since: Option<(Instant, String)> = None;
+            loop {
+                let state = watch.borrow_and_update().clone();
+                match state {
+                    Presence::Found(_) => {
+                        if lost_since.take().is_some() {
+                            say_presence("flasher: reconnected".to_owned());
+                        }
+                    }
+                    Presence::Lost(reason) if lost_since.is_none() => {
+                        say_presence(format!("flasher: connection lost ({reason})"));
+                        lost_since = Some((Instant::now(), reason.to_string()));
+                    }
+                    _ => {}
+                }
+                if let Some((since, reason)) = &lost_since {
+                    let elapsed = since.elapsed();
+                    if elapsed >= disconnect_grace {
+                        let _ = lost_tx.send(format!(
+                            "board disconnected during write ({reason}) and did not return within {} s",
+                            disconnect_grace.as_secs()
+                        ));
+                        return;
+                    }
+                    let wait = disconnect_grace.saturating_sub(elapsed);
+                    let _ = tokio::time::timeout(wait, watch.changed()).await;
+                } else if watch.changed().await.is_err() {
+                    return;
+                }
+            }
+        })
+    });
+
+    let progress_state: Mutex<Option<(WritePhase, u64, Instant)>> = Mutex::new(None);
     let progress_say = Arc::clone(&say);
     let progress = move |update: WriteProgress| {
         let now = Instant::now();
@@ -321,7 +362,12 @@ pub async fn run(
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match *guard {
-                Some((prev_phase, prev_time))
+                Some((prev_phase, prev_done, _))
+                    if prev_phase == update.phase && prev_done == update.done =>
+                {
+                    false
+                }
+                Some((prev_phase, _, prev_time))
                     if prev_phase == update.phase
                         && !finished
                         && now.duration_since(prev_time) < PROGRESS_INTERVAL =>
@@ -329,7 +375,7 @@ pub async fn run(
                     false
                 }
                 _ => {
-                    *guard = Some((update.phase, now));
+                    *guard = Some((update.phase, update.done, now));
                     true
                 }
             }
@@ -350,13 +396,22 @@ pub async fn run(
         }
     };
 
-    let report = flash
-        .write(&plan, &progress, say_ref)
-        .await
-        .map_err(|error| match error {
-            StepError::Again(words) | StepError::Refused(words) => format!("write failed: {words}"),
-            StepError::Cancelled => "write cancelled".to_owned(),
-        })?;
+    let report = tokio::select! {
+        result = flash.write(&plan, &progress, say_ref) => {
+            if let Some(task) = presence_task {
+                task.abort();
+            }
+            result.map_err(|error| match error {
+                StepError::Again(words) | StepError::Refused(words) => {
+                    format!("write failed: {words}")
+                }
+                StepError::Cancelled => "write cancelled".to_owned(),
+            })?
+        }
+        Ok(reason) = &mut lost_rx => {
+            return Err(format!("write aborted: {reason}"));
+        }
+    };
     say(format!(
         "write: done: {} B written, {} B verified ({})",
         report.written, report.verified, report.signature

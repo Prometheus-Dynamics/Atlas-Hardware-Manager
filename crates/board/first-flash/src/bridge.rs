@@ -263,15 +263,17 @@ struct Ring {
 impl Ring {
     async fn open<B: FlasherBoard>(board: &B, say: &Say<'_>) -> Self {
         let listed = match board.call(INDICATOR_STATES, &[], false, &|_, _| {}).await {
-            Ok(bytes) => String::from_utf8(bytes).ok(),
-            Err(_) => None,
+            Ok(bytes) => String::from_utf8(bytes).map_err(|_| "non-UTF-8 response".to_owned()),
+            Err(error) => Err(format!("{error:?}")),
         };
         match listed {
-            None => {
-                say("the ring is not on this board; the write runs without it".to_owned());
+            Err(reason) => {
+                say(format!(
+                    "the ring is not on this board ({reason}); the write runs without it"
+                ));
                 Self { on: false }
             }
-            Some(text) => {
+            Ok(text) => {
                 let missing = indicator::missing_states(&text);
                 if missing.is_empty() {
                     Self { on: true }
