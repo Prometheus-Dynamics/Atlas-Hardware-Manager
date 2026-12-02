@@ -14,17 +14,17 @@ rust-version = "1.100.1"
 
 [workspace.dependencies]
 # Locked by commit. Moving a lock is its own PR.
-# Orion b1f3f9e2 (coordinator 2026-12-01, Tier-1 Rust 1.100.1 unification: pinned to Lemnos d90089c7, closing the shm split); before: 68964ada (I167)
-orion = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "b1f3f9e2cf528c0e13213e1b32c9f2ca4b702099", default-features = false }
+# Orion e31152f6 (coordinator 2026-12-01, Tier-1 Rust 1.100.1 unification: pinned to Lemnos c2950b2a, closing the shm split); before: 68964ada (I167)
+orion = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "e31152f6ab487c1d4f75187ca8a51470348c0afa", default-features = false }
 # Lemnos's slot-bundle format: the signing record, the signed message, the manifest's bytes and the bundle rules.
 # Its rev is the image's Lemnos pin (devices/); scripts/check-devices.sh holds the two equal. Moving it is its own PR.
-lemnos-slot-store = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "d90089c7e50256e9667255980b7bc8d495e2ad6f", default-features = false }
+lemnos-slot-store = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "c2950b2afa64e0e07f70e887ff63ff65bd7d6eef", default-features = false }
 # The contract crates Atlas reads a method's tag and names from (the same rev, no new rev): `lemnos-core` is their trait.
-lemnos-core = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "d90089c7e50256e9667255980b7bc8d495e2ad6f", default-features = false }
-lemnos-contract-system-slots = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "d90089c7e50256e9667255980b7bc8d495e2ad6f", default-features = false }
-lemnos-contract-system-reboot = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "d90089c7e50256e9667255980b7bc8d495e2ad6f", default-features = false }
-lemnos-contract-system-flash = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "d90089c7e50256e9667255980b7bc8d495e2ad6f", default-features = false }
-lemnos-contract-indicator = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "d90089c7e50256e9667255980b7bc8d495e2ad6f", default-features = false }
+lemnos-core = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "c2950b2afa64e0e07f70e887ff63ff65bd7d6eef", default-features = false }
+lemnos-contract-system-slots = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "c2950b2afa64e0e07f70e887ff63ff65bd7d6eef", default-features = false }
+lemnos-contract-system-reboot = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "c2950b2afa64e0e07f70e887ff63ff65bd7d6eef", default-features = false }
+lemnos-contract-system-flash = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "c2950b2afa64e0e07f70e887ff63ff65bd7d6eef", default-features = false }
+lemnos-contract-indicator = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "c2950b2afa64e0e07f70e887ff63ff65bd7d6eef", default-features = false }
 
 [workspace.lints.rust]
 missing_debug_implementations = "warn"

@@ -17,7 +17,7 @@ dtoverlay=ramoops-pi5,total-size=0x40000,record-size=0x10000,console-size=0x2000
 # of PR B27: Gaia has no key for config.txt lines by design. Nothing is written yet, so the board does not get
 # its pin states from this file. Checked at f84a02fc (pin move 17): Lemnos's step exists and is what the
 # Raze's boot partition is built with: `lemnos-ctl boot-partition` writes config.txt's fixed text with the
-# board's `gpio=` lines from the board file and its SoC map (board: Lemnos d90089c7
+# board's `gpio=` lines from the board file and its SoC map (board: Lemnos c2950b2a
 # service/ctl/src/boot_partition.rs:4; the Raze's config_lines are in lemnos-board.toml [boot]). No build
 # step reads this file; it is kept as the record of dev's lines until it is removed with a ruling.
 # ---- END LEMNOS-OWNED PLACEHOLDER ----

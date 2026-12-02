@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Every product's console follows the board's security switch (PR B44; LOCK: Lemnos d90089c7 drivers/system-security/src/flow.rs:499).
+"""Every product's console follows the board's security switch (PR B44; LOCK: Lemnos c2950b2a drivers/system-security/src/flow.rs:499).
 
 For every image of every product under `devices/products/` (merged as Gaia merges `extends`, via
 `scripts/product-view.py`):

@@ -229,7 +229,7 @@ async fn the_catalog_is_what_the_devices_describe_and_marks_the_rest_not_reporte
         names,
         [
             "system.reboot.reboot",
-            // The way back into USB boot, method 2 of system.reboot (Lemnos d90089c7), published by the simulated
+            // The way back into USB boot, method 2 of system.reboot (Lemnos c2950b2a), published by the simulated
             // node since the usb-boot command (f1043ba9).
             "system.reboot.reboot_to",
             "system.slots.list",
