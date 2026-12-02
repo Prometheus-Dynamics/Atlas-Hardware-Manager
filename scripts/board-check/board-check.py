@@ -69,7 +69,13 @@ KNOWN = [
     (r"dwc2 .*dwc2_check_params: Invalid parameter g_np_tx_fifo_size", "kernel dt (bcm2712 family)", "harmless",
      "dwc2 clamps the FIFO size itself; watch with the gadget stall (raze-usb-gadget-stall)"),
     (r"brcm-pcie .*: link down", "kernel (CM5 IO board)", "harmless", "no PCIe device fitted"),
-    (r"slot-init: |watchdog armed: \d+ s .*slot-init feeds it|the boot disk \S+ (is listed|showed up) after \d+ ms|waiting up to \d+ s for the boot disk",
+    (r"slot-init: |watchdog armed: \d+ s .*slot-init feeds it|"
+     r"the boot disk \S+ (is listed|showed up) after \d+ ms|waiting up to \d+ s for the boot disk|"
+     r"the boot disk is \S+|"
+     r"the slot's root can start lemnosd \(systemd unit enabled\)|"
+     r"the data partition's grow: (not-needed|grew\b.*)|"
+     r"starting slot \S+ \(.*\)|"
+     r"machine id bound read-only over /etc/machine-id",
      "Lemnos slot-init", "harmless",
      "slot-init logs its boot steps and the watchdog it arms at notice/warning"),
     (r"lemnos: loading out-of-tree module taints kernel", "Lemnos module", "harmless", "the lemnos module is out of tree by design"),
@@ -815,6 +821,17 @@ def pv_ws():
 UNNAMED = ("", "dev-unknown", "unknown", "Unknown", "UNKNOWN", None)
 
 
+def app_acceleration(general):
+    """The backend acceleration field from PV's General settings: Styx reports `acceleration`, legacy builds `gpuAcceleration`."""
+    accel = general.get("acceleration")
+    if accel not in UNNAMED:
+        return "Acceleration", accel
+    gpu = general.get("gpuAcceleration")
+    if gpu not in UNNAMED:
+        return "GPU", gpu
+    return "Acceleration", accel if accel is not None else gpu
+
+
 def check_app_info(rep, board, app, camera):
     ws = pv_ws()
     host, port = re.match(r"https?://([^:/]+):?(\d*)", app).groups()
@@ -829,11 +846,15 @@ def check_app_info(rep, board, app, camera):
         good = v not in UNNAMED
         ok &= good
         lines.append(f"{label}: {v!r}" + ("" if good else " (owner Styx/Gaia: not stamped)"))
-    for key, label in (("hardwarePlatform", "Platform"), ("hardwareModel", "Model"), ("gpuAcceleration", "GPU")):
+    for key, label in (("hardwarePlatform", "Platform"), ("hardwareModel", "Model")):
         v = general.get(key)
         good = v not in UNNAMED
         ok &= good
         lines.append(f"{label}: {v!r}" + ("" if good else " (owner Styx: not detected)"))
+    accel_label, accel_val = app_acceleration(general)
+    good = accel_val not in UNNAMED
+    ok &= good
+    lines.append(f"{accel_label}: {accel_val!r}" + ("" if good else " (owner Styx: not detected)"))
     _rc, osr = run(board, "cat /etc/os-release")
     os_id = (re.search(r'^ID="?([^"\n]*)', osr, re.M) or [None, ""])[1]
     platform = general.get("hardwarePlatform") or ""
@@ -886,7 +907,23 @@ def self_test():
         except ValueError:
             pass
 
-    print("board-check: self-test passed (5.0 V floor, AVG/P50/P90/P99/MAX stats, zero-min guard)")
+    slot_init_lines = [
+        "the boot disk is mmcblk0",
+        "the slot's root can start lemnosd (systemd unit enabled)",
+        "the data partition's grow: not-needed",
+        "starting slot photonvision-pv2027-styx-2026.1.0-dev.1503-f8e69cb8 (photonvision-pv2027-styx 2026.1.0-dev.1503+f8e69cb8, on trial)",
+        "machine id bound read-only over /etc/machine-id",
+    ]
+    for line, owner, verdict, _why in triage(slot_init_lines):
+        assert (owner, verdict) == ("Lemnos slot-init", "harmless"), f"untriaged slot-init line: {line!r} -> {(owner, verdict)}"
+    unknown_res = triage(["totally unexpected kernel error"])[0]
+    assert unknown_res[1] is None and unknown_res[2] == "unknown", f"expected unknown, got {unknown_res}"
+
+    assert app_acceleration({"acceleration": "Styx (PiSP ISP)", "gpuAcceleration": ""}) == ("Acceleration", "Styx (PiSP ISP)")
+    assert app_acceleration({"gpuAcceleration": "Libcamera GPU"}) == ("GPU", "Libcamera GPU")
+    assert app_acceleration({"acceleration": "", "gpuAcceleration": ""})[1] in UNNAMED
+
+    print("board-check: self-test passed (5.0 V floor, AVG/P50/P90/P99/MAX stats, zero-min guard, slot-init KNOWN, acceleration)")
     return 0
 
 
