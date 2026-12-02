@@ -70,10 +70,14 @@ KNOWN = [
      "dwc2 clamps the FIFO size itself; watch with the gadget stall (raze-usb-gadget-stall)"),
     (r"brcm-pcie .*: link down", "kernel (CM5 IO board)", "harmless", "no PCIe device fitted"),
     (r"slot-init: |watchdog armed: \d+ s .*slot-init feeds it|"
+     r"lemnos-slot-init \S+ \([0-9a-f]{40}\)|"
      r"the boot disk \S+ (is listed|showed up) after \d+ ms|waiting up to \d+ s for the boot disk|"
      r"the boot disk is \S+|"
+     r"first boot after a flash, or the baseline is unknown: the firmware's count \d+ is the baseline; the restarts are counted from here|"
+     r"the firmware's count \d+ is below the baseline \d+: a power loss reset it; the baseline is 0|"
      r"the slot's root can start lemnosd \(systemd unit enabled\)|"
-     r"the data partition's grow: (not-needed|grew\b.*)|"
+     r"the data partition's grow: (not-needed|grown|grew\b.*)|"
+     r"/\S+ is given to lemnos \(\d+:\d+\)|"
      r"starting slot \S+ \(.*\)|"
      r"machine id bound read-only over /etc/machine-id",
      "Lemnos slot-init", "harmless",
@@ -908,9 +912,14 @@ def self_test():
             pass
 
     slot_init_lines = [
+        "lemnos-slot-init 2.0.1-dev (c2950b2afa64e0e07f70e887ff63ff65bd7d6eef)",
         "the boot disk is mmcblk0",
+        "first boot after a flash, or the baseline is unknown: the firmware's count 2 is the baseline; the restarts are counted from here",
+        "the firmware's count 0 is below the baseline 2: a power loss reset it; the baseline is 0",
         "the slot's root can start lemnosd (systemd unit enabled)",
         "the data partition's grow: not-needed",
+        "the data partition's grow: grown",
+        "/data/board/slots is given to lemnos (900:900)",
         "starting slot photonvision-pv2027-styx-2026.1.0-dev.1503-f8e69cb8 (photonvision-pv2027-styx 2026.1.0-dev.1503+f8e69cb8, on trial)",
         "machine id bound read-only over /etc/machine-id",
     ]
