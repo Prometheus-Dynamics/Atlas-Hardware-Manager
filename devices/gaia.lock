@@ -1,6 +1,9 @@
 # The Gaia `next` commit the descriptions in devices/ are checked with, read by
 # scripts/check-devices.sh. This is Atlas's pin, written by hand. It is not Gaia's
 # lock: each product's own gaia.lock is written by `gaia lock`.
+# Moved to b45ead8d (2026-12-02, compact MBR disk images): Gaia next omitting trailing zero padding after the last
+# partition on MBR (`dos`) disks (~255 MiB instead of 14.56 GiB, while still enforcing medium fit) and signing the
+# compact `raw_size` automatically in `gaia.flash.image`. Before: c1b69f61.
 # Moved to c1b69f61 (2026-12-02, coordinator Layer 4 pin sync): Gaia next synced with Lemnos c2950b2a and Orion e31152f6. Before: a8e97748.
 # Moved to a8e97748 (2026-12-02, flasher-bcm2712 zstd initramfs): Gaia next with gaia.compress.zstd wired into
 # rpi-ramdisk-boot and rpi-ramdisk-boot-generated (initramfs_level = 19, deterministic initramfs_threads, initramfs_name
@@ -118,4 +121,4 @@
 # disk), config-dir #151, slot-disk-blobs #152 (the first flash carries the bootloader areas).
 version = 1
 url = "https://github.com/Prometheus-Dynamics/Gaia-Image-Builder.git"
-commit = "c1b69f617a3626f01f1fbec57632f599ba738cf8"
+commit = "b45ead8db07438b4535649edf2e97d21917f16b2"
