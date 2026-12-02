@@ -75,9 +75,16 @@
       <dl class="kv" style="grid-template-rows:repeat(3,auto)">
         <dt style="grid-area:1/1">File</dt>
         <dd style="grid-area:1/2" data-file>
-          {#if !app.ready}<div class="ph-skel" style="width:40%;margin-top:3px"></div>
-          {:else if image}{image.file} · {size(image.bytes)}{image.state === "reading" ? " · reading" : ""} <span class="faint">in {folder(image.path)}</span>
-          {:else}none chosen yet{/if}
+          {#if !app.ready}
+            <div class="ph-skel" style="width:40%;margin-top:3px"></div>
+            <div class="faint" style="font-size:10.5px;visibility:hidden" aria-hidden="true">·</div>
+          {:else if image}
+            <div class="ell" data-file-name>{image.file} · {size(image.bytes)}{image.state === "reading" ? " · reading" : ""}</div>
+            <div class="faint ell" style="font-size:10.5px" data-file-folder>{folder(image.path)}</div>
+          {:else}
+            <div data-file-name>none chosen yet</div>
+            <div class="faint" style="font-size:10.5px;visibility:hidden" aria-hidden="true">·</div>
+          {/if}
         </dd>
         {#if image?.state === "refused"}
           <dt style="grid-area:2/1;visibility:hidden">Written as</dt>

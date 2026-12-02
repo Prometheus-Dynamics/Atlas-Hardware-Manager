@@ -98,12 +98,35 @@
   // ----- readings --------------------------------------------------------------------------
   type Tile = { reading: BoardReading; from: string };
   const tiles = $derived.by((): Tile[] => {
-    const out: Tile[] = [];
+    const all: Tile[] = [];
     for (const dev of board?.hardware ?? []) {
       if (dev.state === "off") continue;
       for (const reading of dev.readings) {
-        if (reading.number !== null && reading.unit !== null && out.length < 5) out.push({ reading, from: dev.shown.replace(/^lemnos\./, "") });
+        if (reading.number !== null && reading.unit !== null) {
+          all.push({ reading, from: dev.shown.replace(/^lemnos\./, "") });
+        }
       }
+    }
+    // Lead with temperature, power and current (board page ruling, 2026-11-23), taking one of each
+    // first so a second thermometer does not crowd out power or current, then the rest in board order.
+    const out: Tile[] = [];
+    const used = new Set<Tile>();
+    const pick = (name: string, units: string[]) =>
+      all.find((t) => !used.has(t) && t.reading.name === name) ??
+      all.find((t) => !used.has(t) && t.reading.unit !== null && units.includes(t.reading.unit));
+    for (const found of [
+      pick("temperature", ["°C", "C"]),
+      pick("power", ["W"]),
+      pick("current", ["A"]),
+    ]) {
+      if (found) {
+        used.add(found);
+        out.push(found);
+      }
+    }
+    for (const tile of all) {
+      if (out.length >= 5) break;
+      if (!used.has(tile)) out.push(tile);
     }
     return out;
   });

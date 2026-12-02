@@ -379,9 +379,15 @@ test("a file that is not an image is refused in the reader's words, and choosing
   const reason = image.locator("[data-refused]");
   await expect(reason).not.toHaveAttribute("title");
   expect(await reason.evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)).toBe(true);
-  // The file is said with the folder it is in, on the page.
-  await expect(image.locator("[data-file]")).toHaveText(/^notes\.img in \/.+sim-files$/);
+  // The file's name is on its row, with its folder on a faint second line and no tooltip.
+  await expect(image.locator("[data-file-name]")).toHaveText("notes.img");
+  await expect(image.locator("[data-file-folder]")).toHaveText(/^\/.+sim-files$/);
+  await expect(image.locator("[data-file-folder]")).toHaveClass(/\bfaint\b/);
+  const nameBox = await image.locator("[data-file-name]").boundingBox();
+  const folderBox = await image.locator("[data-file-folder]").boundingBox();
+  expect(nameBox && folderBox && folderBox.y >= nameBox.y + nameBox.height - 1).toBe(true);
   await expect(image.locator("[data-file]")).not.toHaveAttribute("title");
+  expect(await image.locator("[data-file] [title]").count()).toBe(0);
   await expect(step(app, "image")).toHaveAttribute("data-state", "fail");
   await expect(app.getByRole("button", { name: "Flash", exact: true })).toHaveCount(0);
   // The dialog closed with nothing chosen.

@@ -45,18 +45,20 @@ test("the top bar says who the board is, and readings arrive and move", async ({
 
   const tiles = app.locator('[data-panel="readings"] .tile[data-reading]');
   await expect(tiles).toHaveCount(5);
-  await expect(tiles.locator(".lbl")).toHaveText(["pressure", "temperature", "accel x", "accel y", "accel z"]);
-  await expect(tiles.first().locator(".val small")).toHaveText("kPa");
+  // Temperature leads ahead of pressure even though the board's gauge lists pressure first.
+  await expect(tiles.locator(".lbl")).toHaveText(["temperature", "pressure", "accel x", "accel y", "accel z"]);
+  await expect(tiles.first().locator(".val small")).toHaveText("°C");
+  await expect(tiles.nth(1).locator(".val small")).toHaveText("kPa");
   // Units as a person writes them, and a foot of two facts: the highest value shown, and the limit or range.
   await expect(tiles.nth(2).locator(".val small")).toHaveText("m/s²");
-  await expect(tiles.nth(1).locator(".foot")).toHaveText(/^max -?\d+\.\d · limit 45$/);
+  await expect(tiles.first().locator(".foot")).toHaveText(/^max -?\d+\.\d · limit 45$/);
   await expect(tiles.nth(2).locator(".foot")).toHaveText(/^max -?\d+\.\d · -20 to 20$/);
   // The sparkline grows as samples arrive, one a second, and the value is a number.
   const path = tiles.first().locator("svg.spark path").last();
   await expect(path).toBeVisible();
   const before = await path.getAttribute("d");
   await expect.poll(async () => path.getAttribute("d"), SETTLE).not.toBe(before);
-  await expect(tiles.first().locator(".val")).toHaveText(/^\d+(\.\d)? kPa$/);
+  await expect(tiles.first().locator(".val")).toHaveText(/^\d+(\.\d)? °C$/);
   await expect(app.locator('[data-panel="readings"] .ph')).toContainText(/updated \d+\.\d s ago/);
 });
 
