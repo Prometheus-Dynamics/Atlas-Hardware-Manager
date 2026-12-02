@@ -22,8 +22,13 @@ def sort_key(pr_id):
 def read_briefs():
     briefs = {}
     for path in (ROOT / "docs" / "prs").glob("*.md"):
+        if not re.fullmatch(r"[A-G]\d+", path.stem):
+            continue
         text = path.read_text()
-        needs = re.search(r"^\*\*Needs:\*\* (.*)$", text, re.M).group(1)
+        match = re.search(r"^\*\*Needs:\*\* (.*)$", text, re.M)
+        if match is None:
+            continue
+        needs = match.group(1)
         done = re.search(r"^\*\*Status:\*\* done", text, re.M) is not None
         title = text.splitlines()[0].lstrip("# ").split(": ", 1)[-1].strip()
         briefs[path.stem] = dict(

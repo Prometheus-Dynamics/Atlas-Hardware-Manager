@@ -276,6 +276,11 @@ static_checks() {
     s+=("wired ethernet (not the gadget's link)|python3 scripts/check-wired-ethernet.py")
     s+=("wired ethernet self-test|python3 scripts/check-wired-ethernet.py --self-test")
   fi
+  # Every product whose networkd files ask for MulticastDNS=yes must enable systemd-resolved (PR B42).
+  if [ -f scripts/check-mdns-responder.py ]; then
+    s+=("mDNS responder enabled where networkd asks for mDNS|python3 -I scripts/check-mdns-responder.py")
+    s+=("mDNS responder self-test|python3 -I scripts/check-mdns-responder.py --self-test")
+  fi
   # Every shell script an image ships calls only commands its product lists, and the list is held to the product's
   # BusyBox config where that is a whole file (board-journal called chown on an image without it, 2026-11-23).
   if [ -f scripts/check-script-commands.py ]; then
@@ -289,8 +294,11 @@ static_checks() {
     s+=("board names at the pin|scripts/check-board-names.sh")
     s+=("board names self-test|scripts/check-board-names.sh --self-test")
   fi
-  # The Raze's console follows the board's security switch (LOCK: Lemnos d90089c7 drivers/system-security/src/flow.rs:499): the getty's ExecCondition reads the view.
-  [ -f scripts/check-console-gate.py ] && s+=("console follows the security view|python3 scripts/check-console-gate.py")
+  # Every product's console follows the board's security switch (PR B44; LOCK: Lemnos d90089c7 drivers/system-security/src/flow.rs:499): the getty's ExecCondition reads the view.
+  if [ -f scripts/check-console-gate.py ]; then
+    s+=("console follows the security view|python3 -I scripts/check-console-gate.py")
+    s+=("console gate self-test|python3 -I scripts/check-console-gate.py --self-test")
+  fi
   # The Raze's Orion USB link: one name in orion.conf and in the bridge's LEMNOS_ORION_LINKS, from a usb-gadget device.
   [ -f scripts/check-orion-link.py ] && s+=("orion usb link: one name on both sides|python3 scripts/check-orion-link.py")
   # The board id: one string per board (directory, Gaia name, Lemnos [board] id, bring-up family line). PR B24.

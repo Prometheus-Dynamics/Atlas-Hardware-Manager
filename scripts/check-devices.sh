@@ -125,7 +125,7 @@ devices_result_key() {
     echo "devices-result v1"
     (cd "$repo" && find devices -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
     (cd "$repo" && sha256sum scripts/check-devices.sh scripts/check-watchdog-owner.sh scripts/version-rule.sh \
-      scripts/pc-key-strip.sh scripts/plan-erofs-images.py scripts/patch-rail-state.py scripts/product-view.py scripts/check-lemnos0-address.py \
+      scripts/pc-key-strip.sh scripts/plan-erofs-images.py scripts/patch-rail-state.py scripts/product-view.py scripts/check-lemnos0-address.py scripts/check-mdns-responder.py \
       Cargo.toml Cargo.lock)
     (cd "$repo" && for f in rust-toolchain rust-toolchain.toml; do [[ -f $f ]] && sha256sum "$f"; done; true)
     sha256sum "$gaia_bin"
@@ -2943,6 +2943,14 @@ lemnos0_dhcp_self_test() {
 if ! l0_out=$(lemnos0_dhcp_rule "$view"); then
   while IFS= read -r line; do [[ $line == FAIL* ]] && bad "${line#FAIL }"; done <<<"$l0_out"
 fi
+# The mDNS responder rule (PR B42): every product whose networkd files ask for MulticastDNS=yes must enable
+# BR2_PACKAGE_SYSTEMD_RESOLVED=y (scripts/check-mdns-responder.py --devices).
+mdns_responder_rule() {  # <devices dir>
+  python3 -I "$repo/scripts/check-mdns-responder.py" --devices "$1"
+}
+if ! mdns_out=$(mdns_responder_rule "$view" 2>&1); then
+  while IFS= read -r line; do [[ $line == FAIL* ]] && bad "${line#FAIL }"; done <<<"$mdns_out"
+fi
 # The open-timeout condition (Z2): the rk35xx kernel fragments build the watchdog in and set the open timeout.
 if ! ot_out=$(open_timeout_rule "$view"); then
   while IFS= read -r line; do [[ -n $line ]] && bad "${line#FAIL }"; done <<<"$ot_out"
@@ -3105,6 +3113,7 @@ STANDIN
   st "self-check: the slot id rule no longer refuses an id that is not the version's" slot_id_rule_self_test
   st "self-check: the boot partition rule no longer refuses a boot_size that is not the board's" boot_size_rule_self_test
   st "self-check: the lemnos0 DHCP server rule no longer refuses a lease that is not the conf's" lemnos0_dhcp_self_test
+  st "self-check: the mDNS responder rule no longer refuses MulticastDNS=yes without systemd-resolved" python3 -I "$repo/scripts/check-mdns-responder.py" --self-test
   st "self-check: the fan owner rule no longer refuses a PWM fan without a kernel fallback, or refuses one with it" fan_owner_self_test
   st "self-check: the named-toolchain rule no longer refuses a Buildroot image whose fragments name no toolchain" named_toolchain_self_test
   st "self-check: the post-build rule no longer refuses a post-build script that removes a file, a non-executable script or a hook script that is not a file" post_build_self_test
