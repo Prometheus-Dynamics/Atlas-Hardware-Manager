@@ -1,17 +1,28 @@
 //! Verified backup and restore of a board's data roots over Orion files.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::task::Poll;
 
+use atlas_session::MAX_LONG_OPERATIONS;
+use orion::files::Known;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::client::BoardData;
 use crate::error::DataError;
 use crate::path::{join_rel, local_path, normalize_rel, validate_root};
-use crate::transfer::hex_digest;
+use crate::transfer::{hex_digest, parse_hex_digest};
 use crate::wire::{EntryKind, RootInfo};
+
+/// Maximum concurrent transfers / directory operations in flight during backup and restore,
+/// matching `atlas-session`'s [`MAX_LONG_OPERATIONS`] so the session stays saturated without
+/// stalling short interactive calls.
+const PIPELINE: usize = MAX_LONG_OPERATIONS;
+const HASH_BUF_BYTES: usize = 128 * 1024;
 
 /// Filename of the backup manifest written inside every backup directory.
 pub const MANIFEST_FILE: &str = "backup-manifest.json";
@@ -135,24 +146,31 @@ impl BoardData {
         std::fs::create_dir_all(dest_dir)?;
 
         let mut directories = Vec::new();
-        let mut files = Vec::new();
         let mut skipped = Vec::new();
-        let mut total_bytes = 0_u64;
+        let mut pending_files: Vec<(String, String, PathBuf, u64, i64)> = Vec::new();
 
+        // Walk each selected root level-by-level, listing sibling directories concurrently.
+        let mut frontier: Vec<(String, String)> = Vec::new();
         for root in &selected {
             let root_local = local_path(dest_dir, &root.name, "")?;
             std::fs::create_dir_all(&root_local)?;
+            frontier.push((root.name.clone(), String::new()));
+        }
 
-            let mut queue = VecDeque::new();
-            queue.push_back(String::new());
+        while !frontier.is_empty() {
+            let wave = std::mem::take(&mut frontier);
+            let listed = run_bounded(wave, PIPELINE, |(root, dir)| async move {
+                let entries = self.list(&root, &dir).await?;
+                Ok((root, dir, entries))
+            })
+            .await?;
 
-            while let Some(dir) = queue.pop_front() {
-                let entries = self.list(&root.name, &dir).await?;
+            for (root_name, dir, entries) in listed {
                 for entry in entries {
                     let rel = join_rel(&dir, &entry.name);
                     if entry.too_long {
                         skipped.push(SkippedEntry {
-                            root: root.name.clone(),
+                            root: root_name.clone(),
                             path: rel,
                             reason: "path exceeds Orion wire name limit".to_owned(),
                         });
@@ -160,36 +178,34 @@ impl BoardData {
                     }
                     match entry.kind {
                         EntryKind::Dir => {
-                            let dest = local_path(dest_dir, &root.name, &rel)?;
+                            let dest = local_path(dest_dir, &root_name, &rel)?;
                             std::fs::create_dir_all(&dest)?;
                             directories.push(BackedUpDir {
-                                root: root.name.clone(),
+                                root: root_name.clone(),
                                 path: rel.clone(),
                             });
-                            queue.push_back(rel);
+                            frontier.push((root_name.clone(), rel));
                         }
                         EntryKind::File => {
-                            let dest = local_path(dest_dir, &root.name, &rel)?;
-                            let xfer = self.download_file(&root.name, &rel, &dest).await?;
-                            total_bytes = total_bytes.saturating_add(xfer.bytes);
-                            files.push(BackedUpFile {
-                                root: root.name.clone(),
-                                path: rel,
-                                size: xfer.bytes,
-                                mtime: entry.mtime,
-                                sha256: xfer.sha256,
-                            });
+                            let dest = local_path(dest_dir, &root_name, &rel)?;
+                            pending_files.push((
+                                root_name.clone(),
+                                rel,
+                                dest,
+                                entry.size,
+                                entry.mtime,
+                            ));
                         }
                         EntryKind::Link => {
                             skipped.push(SkippedEntry {
-                                root: root.name.clone(),
+                                root: root_name.clone(),
                                 path: rel,
                                 reason: "symbolic links are not backed up".to_owned(),
                             });
                         }
                         EntryKind::Other => {
                             skipped.push(SkippedEntry {
-                                root: root.name.clone(),
+                                root: root_name.clone(),
                                 path: rel,
                                 reason: "special filesystem entries are not backed up".to_owned(),
                             });
@@ -198,6 +214,26 @@ impl BoardData {
                 }
             }
         }
+
+        // Fetch files concurrently up to PIPELINE (keeping atlas-session's long-op slots filled).
+        let files = run_bounded(
+            pending_files,
+            PIPELINE,
+            |(root_name, rel, dest, size, mtime)| async move {
+                let xfer = self
+                    .download_file_hint(&root_name, &rel, &dest, Some(size))
+                    .await?;
+                Ok(BackedUpFile {
+                    root: root_name,
+                    path: rel,
+                    size: xfer.bytes,
+                    mtime,
+                    sha256: xfer.sha256,
+                })
+            },
+        )
+        .await?;
+        let total_bytes: u64 = files.iter().map(|f| f.size).sum();
 
         let manifest = BackupManifest {
             version: MANIFEST_VERSION,
@@ -280,15 +316,16 @@ impl BoardData {
             add_ancestor_dirs(&dir.root, &clean, &mut dirs_to_make);
         }
 
-        let mut files_to_push: Vec<(String, String, std::path::PathBuf)> = Vec::new();
+        let mut files_to_push: Vec<(String, String, PathBuf, Option<Known>)> = Vec::new();
         for file in &manifest.files {
             if !target_root_names.contains(&file.root) {
                 continue;
             }
             let clean = normalize_rel(&file.path, false)?;
             let local = local_path(src_dir, &file.root, &clean)?;
-            if options.verify_digests {
-                let actual = sha256_file(&local)?;
+            let known = if options.verify_digests {
+                let (size, digest) = sha256_file(&local)?;
+                let actual = hex_digest(&digest);
                 if actual != file.sha256 {
                     return Err(DataError::DigestMismatch {
                         path: format!("{}/{clean}", file.root),
@@ -296,43 +333,58 @@ impl BoardData {
                         actual,
                     });
                 }
-            }
+                Some(Known { size, digest })
+            } else {
+                parse_hex_digest(&file.sha256).map(|digest| Known {
+                    size: file.size,
+                    digest,
+                })
+            };
             if let Some((parent, _)) = clean.rsplit_once('/') {
                 add_ancestor_dirs(&file.root, parent, &mut dirs_to_make);
             }
-            files_to_push.push((file.root.clone(), clean, local));
+            files_to_push.push((file.root.clone(), clean, local, known));
         }
 
-        // Create directories shallowest-first so parent directories always exist before children.
-        let mut ordered_dirs: Vec<(String, String)> = dirs_to_make.into_iter().collect();
-        ordered_dirs.sort_by(|a, b| {
-            a.1.matches('/')
-                .count()
-                .cmp(&b.1.matches('/').count())
-                .then_with(|| a.cmp(b))
-        });
+        // Create directories level-by-level (parents always finish before children), pipelining
+        // sibling mkdir calls at each depth.
+        let mut by_depth: BTreeMap<usize, Vec<(String, String)>> = BTreeMap::new();
+        for (root, dir) in dirs_to_make {
+            let depth = dir.matches('/').count();
+            by_depth.entry(depth).or_default().push((root, dir));
+        }
 
         let mut dir_count = 0_usize;
-        for (root, dir) in &ordered_dirs {
-            match self.mkdir(root, dir).await {
-                Ok(()) => dir_count += 1,
-                Err(DataError::Refused(msg)) if is_already_exists(&msg) => {
-                    dir_count += 1;
+        for (_, level_dirs) in by_depth {
+            let made = run_bounded(level_dirs, PIPELINE, |(root, dir)| async move {
+                match self.mkdir(&root, &dir).await {
+                    Ok(()) => Ok(()),
+                    Err(DataError::Refused(msg)) if is_already_exists(&msg) => Ok(()),
+                    Err(other) => Err(other),
                 }
-                Err(other) => return Err(other),
-            }
+            })
+            .await?;
+            dir_count += made.len();
         }
 
-        let mut total_bytes = 0_u64;
-        for (root, rel, local) in &files_to_push {
-            let xfer = self.upload_file(root, rel, local).await?;
-            total_bytes = total_bytes.saturating_add(xfer.bytes);
-        }
+        // Push files concurrently up to PIPELINE with pre-computed Known (size + SHA-256) so
+        // Orion skips its redundant full-file hashing pass.
+        let file_count = files_to_push.len();
+        let pushed = run_bounded(
+            files_to_push,
+            PIPELINE,
+            |(root, rel, local, known)| async move {
+                let xfer = self.upload_file_known(&root, &rel, &local, known).await?;
+                Ok(xfer.bytes)
+            },
+        )
+        .await?;
+        let total_bytes: u64 = pushed.into_iter().sum();
 
         Ok(RestoreReport {
             roots: target_root_names.into_iter().collect(),
             directories: dir_count,
-            files: files_to_push.len(),
+            files: file_count,
             total_bytes,
         })
     }
@@ -383,17 +435,73 @@ fn is_already_exists(message: &str) -> bool {
         || lower.contains("eexist")
 }
 
-fn sha256_file(path: &Path) -> Result<String, DataError> {
+fn sha256_file(path: &Path) -> Result<(u64, [u8; 32]), DataError> {
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
-    let mut buf = [0_u8; 32 * 1024];
+    let mut buf = vec![0_u8; HASH_BUF_BYTES];
+    let mut size = 0_u64;
     loop {
         let n = file.read(&mut buf)?;
         if n == 0 {
             break;
         }
+        size = size.saturating_add(n as u64);
         hasher.update(&buf[..n]);
     }
     let digest: [u8; 32] = hasher.finalize().into();
-    Ok(hex_digest(&digest))
+    Ok((size, digest))
+}
+
+/// Runs `make` over `items` with at most `limit` futures in flight at once, preserving input order
+/// and cancelling remaining futures on the first error.
+async fn run_bounded<T, R, F, Fut>(
+    items: Vec<T>,
+    limit: usize,
+    mut make: F,
+) -> Result<Vec<R>, DataError>
+where
+    F: FnMut(T) -> Fut,
+    Fut: Future<Output = Result<R, DataError>>,
+{
+    let cap = limit.max(1);
+    let total = items.len();
+    let mut iter = items.into_iter().enumerate();
+    let mut results: Vec<Option<R>> = (0..total).map(|_| None).collect();
+    let mut in_flight: Vec<(usize, Pin<Box<Fut>>)> = Vec::with_capacity(cap);
+
+    std::future::poll_fn(|cx| {
+        loop {
+            while in_flight.len() < cap {
+                let Some((idx, item)) = iter.next() else {
+                    break;
+                };
+                in_flight.push((idx, Box::pin(make(item))));
+            }
+            if in_flight.is_empty() {
+                return Poll::Ready(Ok(()));
+            }
+            let mut progressed = false;
+            let mut i = 0;
+            while i < in_flight.len() {
+                match in_flight[i].1.as_mut().poll(cx) {
+                    Poll::Ready(Ok(val)) => {
+                        let (idx, _) = in_flight.swap_remove(i);
+                        results[idx] = Some(val);
+                        progressed = true;
+                    }
+                    Poll::Ready(Err(err)) => {
+                        in_flight.clear();
+                        return Poll::Ready(Err(err));
+                    }
+                    Poll::Pending => i += 1,
+                }
+            }
+            if !progressed {
+                return Poll::Pending;
+            }
+        }
+    })
+    .await?;
+
+    Ok(results.into_iter().flatten().collect())
 }

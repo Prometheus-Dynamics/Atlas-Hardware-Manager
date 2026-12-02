@@ -5,7 +5,7 @@ use std::io::{Read, Seek, Write};
 use std::time::Duration;
 
 use atlas_session::{Cancel, Handle, Outcome, Step, StepError, SteppedTransfer};
-use orion::files::{Fetching, FileState, Pushing, Step as FileStep, Transfer};
+use orion::files::{Fetching, FileState, Known, Pushing, Step as FileStep, Transfer};
 use orion::{ClientError, Orion};
 
 use crate::error::DataError;
@@ -151,11 +151,34 @@ where
     Ok(transfer)
 }
 
+/// Parses a 64-character lowercase/uppercase hex SHA-256 string into 32 raw bytes.
+pub(crate) fn parse_hex_digest(hex: &str) -> Option<[u8; 32]> {
+    let bytes = hex.as_bytes();
+    if bytes.len() != 64 {
+        return None;
+    }
+    let nibble = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    };
+    let mut out = [0_u8; 32];
+    for (i, slot) in out.iter_mut().enumerate() {
+        let hi = nibble(bytes[i * 2])?;
+        let lo = nibble(bytes[i * 2 + 1])?;
+        *slot = (hi << 4) | lo;
+    }
+    Some(out)
+}
+
 /// Pushes `source` to `wire_name` on the board as a stepped long operation.
+/// When `known` is provided, Orion skips its pre-push full-file hash pass.
 pub(crate) async fn push<R>(
     handle: &Handle,
     wire_name: String,
     source: R,
+    known: Option<Known>,
 ) -> Result<Transfer, DataError>
 where
     R: Read + Seek + Send + 'static,
@@ -165,7 +188,7 @@ where
         .long(&cancel, move |orion: &Orion| {
             let pushing = orion
                 .files()
-                .start_push(&wire_name, source, None)
+                .start_push(&wire_name, source, known)
                 .map_err(orion::Error::from)?;
             Ok(Box::new(SteppedPush {
                 pushing: Some(pushing),

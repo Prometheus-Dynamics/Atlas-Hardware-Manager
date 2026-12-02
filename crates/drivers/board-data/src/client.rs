@@ -1,12 +1,14 @@
 //! Explorer and editor operations on a board's Orion file roots.
 
-use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use atlas_session::{CALL_WAIT, Handle};
 use orion::Orion;
 use orion::actions::{ActionCall, Outcome, Target};
+use orion::files::Known;
+use sha2::{Digest, Sha256};
 
 use crate::error::DataError;
 use crate::path::wire_path;
@@ -17,6 +19,7 @@ const ACTION_LIST: &str = "files.list";
 const ACTION_MKDIR: &str = "files.mkdir";
 const ACTION_REMOVE: &str = "files.remove";
 const ACTION_RENAME: &str = "files.rename";
+const IO_BUF_BYTES: usize = 128 * 1024;
 
 /// Default upper bound for in-memory editor reads (4 MiB).
 pub const DEFAULT_READ_LIMIT: u64 = 4 * 1024 * 1024;
@@ -179,7 +182,18 @@ impl BoardData {
         bytes: &[u8],
     ) -> Result<FileTransfer, DataError> {
         let target = wire_path(root, path, false)?;
-        let transfer = transfer::push(&self.handle, target, Cursor::new(bytes.to_vec())).await?;
+        let digest: [u8; 32] = Sha256::digest(bytes).into();
+        let known = Known {
+            size: bytes.len() as u64,
+            digest,
+        };
+        let transfer = transfer::push(
+            &self.handle,
+            target,
+            Cursor::new(bytes.to_vec()),
+            Some(known),
+        )
+        .await?;
         Ok(FileTransfer {
             bytes: transfer.received,
             sha256: hex_digest(&transfer.digest),
@@ -203,11 +217,43 @@ impl BoardData {
         path: &str,
         dest: &Path,
     ) -> Result<FileTransfer, DataError> {
+        self.download_file_hint(root, path, dest, None).await
+    }
+
+    /// Downloads a file to `dest`, using an in-memory buffer when `size_hint` is within
+    /// [`DEFAULT_READ_LIMIT`] to avoid intermediate chunk writes, seeks, and read-back syscalls
+    /// during Orion's digest verification.
+    pub(crate) async fn download_file_hint(
+        &self,
+        root: &str,
+        path: &str,
+        dest: &Path,
+        size_hint: Option<u64>,
+    ) -> Result<FileTransfer, DataError> {
         let target = wire_path(root, path, false)?;
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let part = temp_part_path(dest);
+        if let Some(hint) = size_hint
+            && hint <= DEFAULT_READ_LIMIT
+        {
+            let cap = usize::try_from(hint).unwrap_or(0);
+            let buf = SharedCursor::with_capacity(cap);
+            let writer = buf.clone();
+            let transfer = transfer::fetch(&self.handle, target, writer, None).await?;
+            let bytes = buf.into_bytes();
+            if let Err(err) =
+                std::fs::write(&part, &bytes).and_then(|()| std::fs::rename(&part, dest))
+            {
+                let _ = std::fs::remove_file(&part);
+                return Err(err.into());
+            }
+            return Ok(FileTransfer {
+                bytes: transfer.received,
+                sha256: hex_digest(&transfer.digest),
+            });
+        }
         let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
@@ -237,9 +283,22 @@ impl BoardData {
         path: &str,
         src: &Path,
     ) -> Result<FileTransfer, DataError> {
+        self.upload_file_known(root, path, src, None).await
+    }
+
+    /// Uploads `src` to `path` inside `root` with a buffered reader and optional pre-computed
+    /// `Known` size + SHA-256 (skipping Orion's pre-push hash pass).
+    pub(crate) async fn upload_file_known(
+        &self,
+        root: &str,
+        path: &str,
+        src: &Path,
+        known: Option<Known>,
+    ) -> Result<FileTransfer, DataError> {
         let target = wire_path(root, path, false)?;
         let file = std::fs::File::open(src)?;
-        let transfer = transfer::push(&self.handle, target, file).await?;
+        let reader = BufReader::with_capacity(IO_BUF_BYTES, file);
+        let transfer = transfer::push(&self.handle, target, reader, known).await?;
         Ok(FileTransfer {
             bytes: transfer.received,
             sha256: hex_digest(&transfer.digest),
@@ -261,7 +320,13 @@ struct SharedCursor(Arc<Mutex<Cursor<Vec<u8>>>>);
 
 impl SharedCursor {
     fn new() -> Self {
-        Self(Arc::new(Mutex::new(Cursor::new(Vec::new()))))
+        Self::with_capacity(0)
+    }
+
+    fn with_capacity(capacity: usize) -> Self {
+        Self(Arc::new(Mutex::new(Cursor::new(Vec::with_capacity(
+            capacity,
+        )))))
     }
 
     fn into_bytes(self) -> Vec<u8> {

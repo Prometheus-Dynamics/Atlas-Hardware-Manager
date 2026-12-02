@@ -55,8 +55,12 @@ use crate::time::{self, TimeOffer};
 
 /// The program name this crate connects as.
 pub const PROGRAM: &str = "atlas";
-/// How long one wait on the session lasts before the thread looks at its calls again.
+/// How long one wait during reconnect backoff sleeps between stop checks.
 const POLL: Duration = Duration::from_millis(100);
+/// How long an idle live session waits on the socket before re-checking the call queue.
+/// Short enough that interactive UI clicks and back-to-back calls do not sit behind a 100 ms
+/// poll gap, while keeping an idle session thread effectively asleep (<0.05% CPU).
+const IDLE_POLL: Duration = Duration::from_millis(5);
 /// How long one connect and its hello may take. It bounds nothing after the hello: a call's answer
 /// waits under [`CALL_REPLY`].
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -1590,8 +1594,8 @@ impl Keeper {
             // With nothing to step, the thread waits on the session for frames. Otherwise it only
             // takes the frames that are already here, at most MAX_FRAMES_PER_TURN, so a session
             // that broke is noticed between steps and a flood of frames cannot starve the steps.
-            if ops.is_empty() {
-                if let Err(error) = orion.pump(POLL) {
+            if ops.is_empty() && self.parked.is_empty() {
+                if let Err(error) = orion.pump(IDLE_POLL) {
                     return Some(error.to_string());
                 }
             } else {
