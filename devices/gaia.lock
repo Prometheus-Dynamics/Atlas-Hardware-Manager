@@ -1,6 +1,11 @@
 # The Gaia `next` commit the descriptions in devices/ are checked with, read by
 # scripts/check-devices.sh. This is Atlas's pin, written by hand. It is not Gaia's
 # lock: each product's own gaia.lock is written by `gaia lock`.
+# Moved to a8e97748 (2026-12-02, flasher-bcm2712 zstd initramfs): Gaia next with gaia.compress.zstd wired into
+# rpi-ramdisk-boot and rpi-ramdisk-boot-generated (initramfs_level = 19, deterministic initramfs_threads, initramfs_name
+# kept as initramfs.cpio so existing config.txt works unchanged; Linux auto-detects zstd magic), gaia sizes printing raw
+# and compressed zstd rows, per-partition/per-component image budgets (ebe2ab51), and extended base product provenance
+# (e394cf27). Before: 1295220c.
 # Moved to 1295220c (2026-12-01, Tier-1 Rust 1.100.1 unification on agy/waveshare): Gaia unified on Rust 1.100.1 alongside Lemnos d90089c7 and Orion b1f3f9e2. Before: 5d41fb03.
 # Moved to 5d41fb03 (2026-12-01, the coordinator's rev, CI green): Gaia next with each cross-file-system copy in the
 # download pool under its own temporary name (7ed897e4; the race that failed Atlas gate 58d2a4de) and a failing pass
@@ -112,4 +117,4 @@
 # disk), config-dir #151, slot-disk-blobs #152 (the first flash carries the bootloader areas).
 version = 1
 url = "https://github.com/Prometheus-Dynamics/Gaia-Image-Builder.git"
-commit = "1295220cdfb8719c3f12909825291a0ed73b2207"
+commit = "a8e9774834929d4bbfdeda199c553f9c89e95c80"
