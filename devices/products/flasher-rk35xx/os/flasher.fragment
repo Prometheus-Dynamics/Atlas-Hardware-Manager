@@ -1,0 +1,28 @@
+# The rk35xx flasher's Buildroot options (B9): a RAM-only BusyBox initramfs beside the board's kernel and
+# fastboot-capable U-Boot (boards/radxa-zero-3e). Gaia starts from Buildroot's allnoconfig, so every option here
+# is enabled explicitly.
+
+# -- The toolchain ------------------------------------------------------------------------------------
+# Bootlin's aarch64 glibc BLEEDING-EDGE, matching flasher-bcm2712 and raze-base on Buildroot 2026.08.
+BR2_TOOLCHAIN_EXTERNAL=y
+BR2_TOOLCHAIN_EXTERNAL_BOOTLIN=y
+BR2_TOOLCHAIN_EXTERNAL_BOOTLIN_AARCH64_GLIBC_BLEEDING_EDGE=y
+
+# -- Init ----------------------------------------------------------------------------------------------
+# BusyBox init + default skeleton + dynamic mdev (with assembled /etc/mdev.conf and /etc/fstab).
+BR2_INIT_BUSYBOX=y
+BR2_ROOTFS_SKELETON_DEFAULT=y
+BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_MDEV=y
+BR2_PACKAGE_BUSYBOX=y
+BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="@here@/busybox.fragment"
+
+# -- Console -------------------------------------------------------------------------------------------
+# Getty on the USB gadget ACM port (ttyGS0), matching flasher-bcm2712; security off logs root in without a password.
+BR2_TARGET_GENERIC_GETTY=y
+BR2_TARGET_GENERIC_GETTY_PORT="ttyGS0"
+BR2_TARGET_ENABLE_ROOT_LOGIN=y
+BR2_TARGET_GENERIC_ROOT_PASSWD=""
+
+# -- Kernel modules ------------------------------------------------------------------------------------
+# Everything the flasher needs (USB configfs/FunctionFS/NCM/ACM, DW_MMC, watchdog) is built into the rk35xx kernel.
+# BR2_LINUX_KERNEL_INSTALL_TARGET is not set

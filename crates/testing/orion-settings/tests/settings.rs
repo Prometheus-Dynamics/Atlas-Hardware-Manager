@@ -13,10 +13,16 @@ fn devices() -> PathBuf {
 ///
 /// OWED (coordinator 2026-11-23): the flasher gets this same check when it moves to the image's Orion (after its
 /// faults are closed and D6F is in). Until then it stays on this list; take it off in that move.
-const NOT_READ: [(&str, &str); 1] = [(
-    "flasher-bcm2712/flasher-bcm2712",
-    "the flasher pins its own Orion (components/flasher-orion) and makes /etc/orion/orion.conf at boot (S39flasher-net), with no systemd units",
-)];
+const NOT_READ: [(&str, &str); 2] = [
+    (
+        "flasher-bcm2712/flasher-bcm2712",
+        "the flasher pins its own Orion (components/flasher-orion) and makes /etc/orion/orion.conf at boot (S39flasher-net), with no systemd units",
+    ),
+    (
+        "flasher-rk35xx/flasher-rk35xx",
+        "the flasher uses components/flasher-orion and makes /etc/orion/orion.conf at boot (S39flasher-net), with BusyBox init and no systemd units",
+    ),
+];
 
 #[test]
 fn every_image_gives_orion_only_settings_its_pinned_orion_reads() {

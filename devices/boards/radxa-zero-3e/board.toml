@@ -44,6 +44,7 @@ loader_ini = { source = "rkbin", path = "RKBOOT/RK3566MINIALL.ini" }
 
 [descriptions]
 lemnos = "lemnos-board.toml"
+flasher-lemnos = "flasher-lemnos-board.toml"
 
 # The partitions, in table order (Z2, slot-disk). A board's [[partitions]] REPLACE the family's, so the two areas the family
 # gives are restated here, unchanged: `u-boot` (the U-Boot binary at 32K, outside the table; its content is the OS's

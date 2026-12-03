@@ -341,7 +341,7 @@ wd_lemnos_records() {  # <devices dir> <product.toml>
     return 0
   fi
   while IFS= read -r c; do
-    [[ $c == */components/lemnosd/component.toml ]] && has_lemnosd=1
+    [[ $c == */components/lemnosd/component.toml || $c == */components/flasher-lemnosd/component.toml ]] && has_lemnosd=1
   done < <(wd_components "$p")
   if (( has_lemnosd == 0 )); then
     while IFS= read -r l; do
