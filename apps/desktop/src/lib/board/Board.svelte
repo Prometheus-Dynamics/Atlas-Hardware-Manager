@@ -639,14 +639,14 @@
     filesNote = null;
     try {
       const reply = (await call("board.files.restore", { id, path: lastBackup })) as { files: number; total_bytes: number };
-      filesNote = {
-        ok: true,
-        text: `Restored ${reply.files} ${reply.files === 1 ? "file" : "files"} (${fileSize(reply.total_bytes)}).`,
-      };
       if (fileRoot !== null) {
         const listed = (await call("board.files.list", { id, root: fileRoot, path: filePath })) as { entries: FileEntry[] };
         fileEntries = listed.entries;
       }
+      filesNote = {
+        ok: true,
+        text: `Restored ${reply.files} ${reply.files === 1 ? "file" : "files"} (${fileSize(reply.total_bytes)}).`,
+      };
     } catch (error) {
       filesNote = { ok: false, text: words(error) };
     } finally {

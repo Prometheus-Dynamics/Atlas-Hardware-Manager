@@ -13,7 +13,7 @@ description = "rk35xx flasher: a RAM-only initramfs with lemnosd, the Lemnos bri
 
 [sources.buildroot]
 git = "https://gitlab.com/buildroot.org/buildroot.git"
-ref = "2026.08"
+ref = "2026.02.3"
 
 [components]
 flasher-lemnosd = "../../components/flasher-lemnosd/component.toml"
