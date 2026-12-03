@@ -29,7 +29,7 @@ use crate::pins::Pin;
 use crate::report::Report;
 use crate::{Env, parse_address};
 
-// board: Lemnos c2950b2a drivers/system-slots/src/attempt.rs:176 (the boot id, written in `last_attempt` by `info`)
+// board: Lemnos e37e50c2 drivers/system-slots/src/attempt.rs:176 (the boot id, written in `last_attempt` by `info`)
 /// Whether the Lemnos this build pins publishes `info.last_attempt.boot`. It does at f84a02fc: the
 /// boot id is read before and after a restart, and checked.
 pub const INFO_IN_PIN: bool = true;

@@ -33,10 +33,10 @@ use orion::topics::{Field, FieldId, FieldType, Publisher, SampleTime};
 use crate::describe::{self, ItemKind, Reading, UnitState};
 
 /// The kind every device resource is written as. A provider's own word, not an Orion one.
-// board: Lemnos c2950b2a service/orion/src/lib.rs:54 (RESOURCE_KIND)
+// board: Lemnos e37e50c2 service/orion/src/lib.rs:54 (RESOURCE_KIND)
 pub const DEVICE_KIND: &str = "lemnos.device";
 /// The values topic's last field (READINGS-AGREE): true when its values are real readings.
-// board: Lemnos c2950b2a service/orion/src/publish.rs:163 (LIVE_FIELD)
+// board: Lemnos e37e50c2 service/orion/src/publish.rs:163 (LIVE_FIELD)
 pub const LIVE_FIELD: &str = "live";
 /// How many samples of each value the values topic keeps.
 const HISTORY: u32 = 16;
@@ -1166,7 +1166,7 @@ fn list(orion: &Orion, models: &mut [Model], control: &Control) -> Result<Vec<Li
             })
             .collect();
         // The values topic's last field says its values are real readings (READINGS-AGREE):
-        // board: Lemnos c2950b2a service/orion/src/publish.rs:1498
+        // board: Lemnos e37e50c2 service/orion/src/publish.rs:1498
         // It is true with every write here, as on a bridge that has read the device.
         let mut fields = fields;
         if !fields.is_empty() {

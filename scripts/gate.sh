@@ -294,7 +294,7 @@ static_checks() {
     s+=("board names at the pin|scripts/check-board-names.sh")
     s+=("board names self-test|scripts/check-board-names.sh --self-test")
   fi
-  # Every product's console follows the board's security switch (PR B44; LOCK: Lemnos c2950b2a drivers/system-security/src/flow.rs:499): the getty's ExecCondition reads the view.
+  # Every product's console follows the board's security switch (PR B44; LOCK: Lemnos e37e50c2 drivers/system-security/src/flow.rs:499): the getty's ExecCondition reads the view.
   if [ -f scripts/check-console-gate.py ]; then
     s+=("console follows the security view|python3 -I scripts/check-console-gate.py")
     s+=("console gate self-test|python3 -I scripts/check-console-gate.py --self-test")
