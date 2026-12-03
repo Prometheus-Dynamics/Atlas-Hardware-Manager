@@ -173,3 +173,10 @@ BR2_PACKAGE_SYSTEMD_RESOLVED=y
 
 # BusyBox applet for lemnos0-address (the Raze's script, copied): sha256sum, the serial-hash-v1 digest. See busybox.fragment.
 BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="@here@/busybox.fragment"
+
+# libseccomp: systemd links it (-Dseccomp=enabled) so SystemCallFilter= lines in lemnosd, lemnos-orion,
+# orion-node and systemd units are enforced (checked by scripts/check-slot-seccomp.sh).
+BR2_PACKAGE_LIBSECCOMP=y
+
+# Create the empty /data mount point for lemnos-slot-init (mirroring products/raze-base/os/post-build.sh).
+BR2_ROOTFS_POST_BUILD_SCRIPT="@here@/post-build.sh"
