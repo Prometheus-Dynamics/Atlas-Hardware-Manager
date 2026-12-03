@@ -20,10 +20,6 @@
 //! - A device that is retrying is a state of the device with its reason: it stays listed and
 //!   current, and is not a fault of the node.
 //! - The identity facts are [`atlas_types::Identity`], as the board driver makes them.
-//!
-//! This crate is for Linux, as Orion's topics are.
-
-#![cfg(target_os = "linux")]
 
 pub mod describe;
 pub mod description;

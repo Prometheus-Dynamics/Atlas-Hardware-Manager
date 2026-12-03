@@ -13,7 +13,7 @@ lemnos-core = { workspace = true }
 lemnos-contract-system-slots = { workspace = true }
 lemnos-contract-system-reboot = { workspace = true }
 lemnos-contract-system-flash = { workspace = true }
-tokio = { version = "1", features = ["sync", "time"] }
+tokio = { version = "1", features = ["macros", "sync", "time"] }
 
 [dev-dependencies]
 atlas-sim-node = { path = "../../testing/sim-node" }

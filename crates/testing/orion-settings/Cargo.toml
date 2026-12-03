@@ -11,9 +11,9 @@ publish = false
 # Orion's own settings readers, at the commit the image's `orion` component pins (the test holds the two revs equal).
 # comm-app with the features the image's binary has (Orion's crates/bins/orion: the defaults and the three links):
 # a key of a part that is not built in is unknown to the board, so it must be unknown here too.
-orion-comm-app = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "a47d2f82c2518de9ae1fe031aa15e174be4e6778", features = ["link-serial", "link-can", "link-usb"] }
-orion-node-app = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "a47d2f82c2518de9ae1fe031aa15e174be4e6778" }
-orion-config = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "a47d2f82c2518de9ae1fe031aa15e174be4e6778" }
+orion-comm-app = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "8631067e74b08f850b1e25aff4be02445bd12cbb", features = ["link-serial", "link-can", "link-usb"] }
+orion-node-app = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "8631067e74b08f850b1e25aff4be02445bd12cbb" }
+orion-config = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "8631067e74b08f850b1e25aff4be02445bd12cbb" }
 toml = "0.8"
 
 [lints]

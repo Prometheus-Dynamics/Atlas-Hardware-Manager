@@ -209,20 +209,62 @@ impl SimCard {
 
 impl RawDisk for SimCard {
     fn write_at(&mut self, offset: u64, data: &[u8]) -> std::io::Result<()> {
-        use std::os::unix::fs::FileExt;
         while self.disks.hold.load(Ordering::Relaxed) && self.disks.present(&self.disk) {
             self.disks.held.store(true, Ordering::Relaxed);
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         self.disks.held.store(false, Ordering::Relaxed);
         self.check()?;
-        self.file.write_all_at(data, offset)
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileExt;
+            self.file.write_all_at(data, offset)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::FileExt;
+            let mut written = 0usize;
+            while written < data.len() {
+                let n = self
+                    .file
+                    .seek_write(&data[written..], offset + written as u64)?;
+                if n == 0 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::WriteZero,
+                        "short write",
+                    ));
+                }
+                written += n;
+            }
+            Ok(())
+        }
     }
 
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> std::io::Result<()> {
-        use std::os::unix::fs::FileExt;
         self.check()?;
-        self.file.read_exact_at(buf, offset)
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileExt;
+            self.file.read_exact_at(buf, offset)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::FileExt;
+            let mut read = 0usize;
+            while read < buf.len() {
+                let n = self
+                    .file
+                    .seek_read(&mut buf[read..], offset + read as u64)?;
+                if n == 0 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "unexpected eof",
+                    ));
+                }
+                read += n;
+            }
+            Ok(())
+        }
     }
 
     fn sync(&mut self) -> std::io::Result<()> {

@@ -836,6 +836,54 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(not(target_os = "linux"))]
 fn main() -> std::process::ExitCode {
-    eprintln!("atlas: this command line runs on Linux only (docs/flash-cli.md)");
-    std::process::ExitCode::FAILURE
+    use std::process::ExitCode;
+
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some(verb @ ("slots" | "last-boot" | "rollback" | "usb-boot")) => {
+            let mut env = atlas_next::Env::new(atlas_next::default_state_dir(
+                std::env::var_os("XDG_DATA_HOME")
+                    .or_else(|| std::env::var_os("LOCALAPPDATA"))
+                    .or_else(|| std::env::var_os("APPDATA")),
+                std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")),
+            ));
+            env.identity_default = atlas_next::identity::default_path(
+                std::env::var_os("XDG_CONFIG_HOME"),
+                std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")),
+                std::env::var_os("APPDATA"),
+            );
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(error) => {
+                    eprintln!("atlas: could not start runtime: {error}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let mut stdout = std::io::stdout().lock();
+            let code = runtime.block_on(atlas_cli::slots::run(verb, &args[1..], &env, &mut stdout));
+            let _ = std::io::Write::flush(&mut stdout);
+            ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(1))
+        }
+        Some("-h" | "--help") | None => {
+            println!(
+                "usage:\n  \
+                 atlas slots <device> list|install <file>|trial <slot>|confirm <slot>|remove <slot>|rollback\n  \
+                 atlas last-boot <device> [--json]\n  \
+                 atlas rollback <device> [--json]\n  \
+                 atlas usb-boot <device> [--json]\n\n\
+                 <device> is the board's Orion address (orion+tcp://host:port).\n\
+                 Local USB boot ROM flashing (`atlas flash`, `ls`, `doctor`) currently requires Linux."
+            );
+            ExitCode::SUCCESS
+        }
+        Some(other) => {
+            eprintln!(
+                "atlas: `{other}` requires Linux (on Windows/macOS, `slots`, `last-boot`, `rollback`, and `usb-boot` are supported)"
+            );
+            ExitCode::from(2)
+        }
+    }
 }
