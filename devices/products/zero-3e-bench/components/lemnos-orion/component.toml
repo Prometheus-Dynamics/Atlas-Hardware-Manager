@@ -7,7 +7,7 @@ description = "the Lemnos bridge to Orion, lemnos-orion (service profile)"
 
 [sources.src]
 git = "https://github.com/Prometheus-Dynamics/Lemnos"
-ref = "e37e50c2e2a3145b6aeca74930ab82ad99169025"  # Lemnos c2950b2a (coordinator 2026-12-01, Tier-1 Rust 1.100.1 unification); before: c2950b2a (FLASH-INDICATOR)
+ref = "a3d2f579e99ba702b2058c1ae77081cccb6ec577"  # Lemnos a3d2f579 (coordinator 2026-12-03, Layer 4 pin sync: boot-partition --extra-file, LANE-ONE-WAKE, FAKE-CSI2-NO-ADDR); before: e37e50c2
 
 # The Rust release the build uses (Gaia 08e71181): rustc, cargo and each target's std, the official files pinned by the
 # lock. The build machine's rustup is never read. Every board here is aarch64 (static musl).

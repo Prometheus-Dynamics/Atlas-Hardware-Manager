@@ -9,7 +9,7 @@ description = "Orion recovery: orion-recovery-bin (binary orion-recovery), the c
 
 [sources.src]
 git = "https://github.com/Prometheus-Dynamics/Orion.git"
-ref = "e31152f6ab487c1d4f75187ca8a51470348c0afa"  # Orion e31152f6 (coordinator 2026-12-01, Tier-1 Rust 1.100.1 unification; shm crates at Lemnos c2950b2a, closing shm split); before: e31152f6 (I167)
+ref = "197a2fc8e2f050eabc5845d92fd9e9ff4b46adf2"  # Orion 197a2fc8 (coordinator 2026-12-03, Layer 4 pin sync: shm-* pins at Lemnos e37e50c2); before: e31152f6
 
 # The Rust release the build uses (Gaia 08e71181): rustc, cargo and each target's std, the official files pinned by the
 # lock. The build machine's rustup is never read. Every board here is aarch64 (static musl).
@@ -35,7 +35,7 @@ profile = "service"
 cc = "/src/scripts/zigcc"
 # ORION_REV: the source revision the binary says ("rev <sha>" in orion/version and --version; Orion I167), the
 # 40-hex [sources.src] ref above; check-devices refuses any other value, so a pin move cannot leave it behind.
-env = "ZIG_GLOBAL_CACHE_DIR=/build/zig-cache\nZIG_LOCAL_CACHE_DIR=/build/zig-cache\nORION_REV=e31152f6ab487c1d4f75187ca8a51470348c0afa"
+env = "ZIG_GLOBAL_CACHE_DIR=/build/zig-cache\nZIG_LOCAL_CACHE_DIR=/build/zig-cache\nORION_REV=197a2fc8e2f050eabc5845d92fd9e9ff4b46adf2"
 
 [[install]]
 from = "bin/orion-recovery"

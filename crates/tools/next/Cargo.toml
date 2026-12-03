@@ -28,8 +28,8 @@ atlas-trial = { path = "../../core/trial" }
 atlas-types = { path = "../../core/types" }
 fatfs = "0.3"
 orion = { workspace = true, features = ["topics", "provider"] }
-orion-msg-topics = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "e31152f6ab487c1d4f75187ca8a51470348c0afa" }
-orion-wire = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "e31152f6ab487c1d4f75187ca8a51470348c0afa" }
+orion-msg-topics = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "197a2fc8e2f050eabc5845d92fd9e9ff4b46adf2" }
+orion-wire = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "197a2fc8e2f050eabc5845d92fd9e9ff4b46adf2" }
 serde_json = "1"
 sha2 = "0.11"
 tokio = { version = "1", features = ["macros", "rt", "sync", "time", "signal"] }

@@ -20,7 +20,7 @@ mode = "0644"
 # usb-gadget device; scripts/check-lemnos-gadget.py enforces that pairing both ways.
 [sources.lemnos]
 git = "https://github.com/Prometheus-Dynamics/Lemnos"
-ref = "e37e50c2e2a3145b6aeca74930ab82ad99169025"  # Lemnos c2950b2a (coordinator 2026-12-01, Tier-1 Rust 1.100.1 unification); before: c2950b2a (FLASH-INDICATOR)
+ref = "a3d2f579e99ba702b2058c1ae77081cccb6ec577"  # Lemnos a3d2f579 (coordinator 2026-12-03, Layer 4 pin sync: boot-partition --extra-file, LANE-ONE-WAKE, FAKE-CSI2-NO-ADDR); before: e37e50c2
 
 # The image lemnos-ctl is built in, and the generator runs in (Gaia #100: a [generate] tool is built for the build
 # machine and run in the image its component's `root` source names). The same image lemnos-ctl's own component uses.
@@ -69,12 +69,15 @@ cmdline = "cmdline.words"
 cmdline-slot = "cmdline-slot.words"
 
 # The boot partition: one image, written by the tool from the payload (the bundle's boot files, as bundled), at the
-# image's boot_size. `fit` is run before anything is written and fails when the payload does not fit its bay.
+# image's boot_size, plus any declarative extra boot files (boards/raze/board.toml [[boot.extra_files]], e.g. the CM5
+# self-update EEPROM pieeprom.upd + pieeprom.sig; Lemnos fe9a6282, Gaia 05fb74e8). `fit` is run before anything is
+# written and fails when the payload plus extra files do not fit.
 # Outputs are the image (`boot`) and the fit/args/verify printout (`boot-report`): the five bay sizes are read from it.
 [generate.image]
-fit = ["boot-partition", "--layout-of", "@description@", "--socs", "@source@/socs", "--min-size", "--payload", "@payload@", "--firmware", "@firmware@"]
-args = ["boot-partition", "--layout-of", "@description@", "--socs", "@source@/socs", "--slot", "@slot@", "--payload", "@payload@", "--firmware", "@firmware@", "--size", "@size@", "--out", "@out@"]
-verify = ["boot-partition", "--layout-of", "@description@", "--socs", "@source@/socs", "--verify", "@out@"]
+fit = ["boot-partition", "--layout-of", "@description@", "--socs", "@source@/socs", "--min-size", "--payload", "@payload@", "--firmware", "@firmware@", "@extra-file-args@"]
+args = ["boot-partition", "--layout-of", "@description@", "--socs", "@source@/socs", "--slot", "@slot@", "--payload", "@payload@", "--firmware", "@firmware@", "--size", "@size@", "--out", "@out@", "@extra-file-args@"]
+verify = ["boot-partition", "--layout-of", "@description@", "--socs", "@source@/socs", "--verify", "@out@", "@extra-file-args@"]
+extra_file_args = ["--extra-file", "@extra-src@:@extra-dest@"]
 
 # The slot bundle: the same tool writes it from the payload, the root image and its verity table (`@rootfs@`,
 # `@verity-table@`), unsigned, and gives the payload back as it bundled it (`@payload-out@`: the boot partition is

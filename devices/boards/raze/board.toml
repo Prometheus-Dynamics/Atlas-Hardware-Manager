@@ -113,6 +113,22 @@ medium = "emmc"
 [boot]
 firmware = "rpi-tryboot"
 
+# CM5 bootloader self-update EEPROM (rpi-eeprom 2025-12-08, VERSION:2226a853,
+# BUILD_TIMESTAMP=1765222194, BOOT_ORDER=0xf2461, POWER_OFF_ON_HALT=1).
+# Verified on hardware: brand-new CM5 3b10f9c1 (da0d98773b10f9c1, 2026-12-02)
+# self-updated from factory EEPROM to 2025-12-08 on first boot and booted cleanly.
+# Baked declaratively onto p1 by `lemnos-ctl boot-partition --extra-file` (Lemnos
+# fe9a6282, Gaia 05fb74e8); cleanly ignored by `flasher-bcm2712`'s ramdisk recipe.
+#   pieeprom.upd sha256: aef058c6c223ece5f567ac671ea253943da3227d28536b6b837967f8288beb66
+#   pieeprom.sig sha256: 66a716ef29777cf5ace2cb2fbab42bdb4c1416a0a4aef1ef50fcbe06cb62b0f3
+[[boot.extra_files]]
+from = { file = "../../families/bcm2712/eeprom/pieeprom-2025-12-08.upd" }
+to = "pieeprom.upd"
+
+[[boot.extra_files]]
+from = { file = "../../families/bcm2712/eeprom/pieeprom-2025-12-08.sig" }
+to = "pieeprom.sig"
+
 # The Lemnos board file: lemnosd's /etc/lemnos/board.toml, written to Lemnos Q2d (lemnos-board.toml beside this
 # file). raze-lemnos-board installs it by this name, and check-devices.sh requires it of every product that
 # carries lemnosd.

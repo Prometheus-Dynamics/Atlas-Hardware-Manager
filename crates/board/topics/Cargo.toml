@@ -13,8 +13,8 @@ atlas-types = { path = "../../core/types" }
 orion = { workspace = true, features = ["topics", "provider"] }
 # The same rev as the locked `orion` crate: the declaration of a topic is decoded with them, as
 # Orion's own tools do.
-orion-msg-topics = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "e31152f6ab487c1d4f75187ca8a51470348c0afa" }
-orion-wire = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "e31152f6ab487c1d4f75187ca8a51470348c0afa" }
+orion-msg-topics = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "197a2fc8e2f050eabc5845d92fd9e9ff4b46adf2" }
+orion-wire = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "197a2fc8e2f050eabc5845d92fd9e9ff4b46adf2" }
 tokio = { version = "1", features = ["sync", "time"] }
 
 [dev-dependencies]

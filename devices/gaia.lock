@@ -1,6 +1,9 @@
 # The Gaia `next` commit the descriptions in devices/ are checked with, read by
 # scripts/check-devices.sh. This is Atlas's pin, written by hand. It is not Gaia's
 # lock: each product's own gaia.lock is written by `gaia lock`.
+# Moved to bd397226 (2026-12-03, coordinator Layer 4 pin sync): Gaia next with declarative extra boot files
+# (05fb74e8: [boot].extra_files / [[images.extra_boot_files]] + [generate.image] extra_file_args / @extra-file-args@
+# wired into slot-boot and slot-disk) and Daedalus 5693f67d pin (bd397226). Before: b45ead8d.
 # Moved to b45ead8d (2026-12-02, compact MBR disk images): Gaia next omitting trailing zero padding after the last
 # partition on MBR (`dos`) disks (~255 MiB instead of 14.56 GiB, while still enforcing medium fit) and signing the
 # compact `raw_size` automatically in `gaia.flash.image`. Before: c1b69f61.
@@ -121,4 +124,4 @@
 # disk), config-dir #151, slot-disk-blobs #152 (the first flash carries the bootloader areas).
 version = 1
 url = "https://github.com/Prometheus-Dynamics/Gaia-Image-Builder.git"
-commit = "b45ead8db07438b4535649edf2e97d21917f16b2"
+commit = "bd39722674839e4b0e1eb698005f32d2b75bcda0"
