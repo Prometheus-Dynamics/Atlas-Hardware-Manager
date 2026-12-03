@@ -40,8 +40,8 @@ pub const DEVICE_KIND: &str = "lemnos.device";
 pub const LIVE_FIELD: &str = "live";
 /// How many samples of each value the values topic keeps.
 const HISTORY: u32 = 16;
-/// The largest sample the values topic carries: three floats.
-const MAX_PAYLOAD: u32 = 32;
+/// The largest sample the values topic carries: covers scalar arrays and tiny simulated preview frames.
+const MAX_PAYLOAD: u32 = 512;
 /// The name of a device's description topic (under the device's resource).
 pub const DESCRIPTION_TOPIC: &str = "description";
 /// The description reply's bound through the bridge: a reply over it is refused by name.
@@ -58,6 +58,8 @@ pub enum Kind {
     Text,
     /// An array of floats.
     FloatArray,
+    /// Raw bytes (e.g. a camera preview image frame).
+    Bytes,
 }
 
 /// What an item reads at a tick.
@@ -71,6 +73,8 @@ pub enum Sample {
     Text(&'static str),
     /// Three floats.
     Floats([f64; 3]),
+    /// Raw bytes.
+    Bytes(&'static [u8]),
 }
 
 /// One item of a simulated device: its description, its value field and what it reads.
@@ -757,6 +761,168 @@ pub const DEVICES: &[Spec] = &[
     },
 ];
 
+/// Valid 1x1 teal PNG (68 bytes) for simulated camera preview frames.
+const SIM_CAMERA_PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+    0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0x60, 0xB8, 0xC6, 0x00,
+    0x00, 0x01, 0x80, 0x00, 0x81, 0x4B, 0x7E, 0x65, 0xB6, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+    0x44, 0xAE, 0x42, 0x60, 0x82,
+];
+
+const STATS_METHODS: &[MethodSpec] = &[MethodSpec {
+    id: 1,
+    name: "read",
+    params: &[],
+    returns: "Stats",
+    job: false,
+    out_buffer: false,
+}];
+
+const CAMERA_METHODS: &[MethodSpec] = &[MethodSpec {
+    id: 1,
+    name: "preview",
+    params: &[],
+    returns: "bytes",
+    job: false,
+    out_buffer: false,
+}];
+
+/// Opt-in simulated devices (not listed by default so existing demo tests see the baseline 7
+/// devices; enabled on demand by tests via [`Control::enable`]).
+pub const OPTIONAL_DEVICES: &[Spec] = &[
+    Spec {
+        id: "stats",
+        label: "System stats",
+        bus: "host",
+        address: None,
+        location: "proc",
+        kind: "system",
+        state: Some(0),
+        reason: "",
+        contract: Some(("system.stats/1", "system", 0x6e93_b511_f8a6_b439)),
+        methods: STATS_METHODS,
+        status: Some(("ok", "")),
+        items: &[
+            Item {
+                name: "cpu_busy",
+                field: Some("cpu_busy"),
+                kind: Kind::Float,
+                sample: Sample::Float {
+                    base: 0.35,
+                    span: 0.12,
+                    period: 8,
+                },
+                unit_state: UnitState::Dimensionless,
+                exponent: -3,
+                min: Some(0),
+                max: Some(1000),
+                method: Some(1),
+                reading: Some(Reading::Number),
+                ..PLAIN
+            },
+            Item {
+                name: "mem_total_kib",
+                field: Some("mem_total_kib"),
+                kind: Kind::Float,
+                sample: Sample::Float {
+                    base: 4_194_304.0,
+                    span: 0.0,
+                    period: 1,
+                },
+                unit_state: UnitState::Dimensionless,
+                method: Some(1),
+                reading: Some(Reading::Number),
+                ..PLAIN
+            },
+            Item {
+                name: "mem_available_kib",
+                field: Some("mem_available_kib"),
+                kind: Kind::Float,
+                sample: Sample::Float {
+                    base: 2_936_013.0,
+                    span: 65_536.0,
+                    period: 10,
+                },
+                unit_state: UnitState::Dimensionless,
+                method: Some(1),
+                reading: Some(Reading::Number),
+                ..PLAIN
+            },
+            Item {
+                name: "load_1m",
+                field: Some("load_1m"),
+                kind: Kind::Float,
+                sample: Sample::Float {
+                    base: 1.40,
+                    span: 0.25,
+                    period: 10,
+                },
+                unit_state: UnitState::Dimensionless,
+                exponent: -2,
+                method: Some(1),
+                reading: Some(Reading::Number),
+                ..PLAIN
+            },
+            Item {
+                name: "uptime_s",
+                field: Some("uptime_s"),
+                kind: Kind::Float,
+                sample: Sample::Float {
+                    base: 7920.0,
+                    span: 10.0,
+                    period: 10,
+                },
+                unit: "s",
+                unit_state: UnitState::Known,
+                exponent: -3,
+                method: Some(1),
+                reading: Some(Reading::Number),
+                ..PLAIN
+            },
+        ],
+    },
+    Spec {
+        id: "cam0",
+        label: "Front camera",
+        bus: "csi-0",
+        address: None,
+        location: "front",
+        kind: "camera",
+        state: Some(0),
+        reason: "",
+        contract: Some(("camera.preview/1", "camera", 0x5a79_21cb_a5b3_4a20)),
+        methods: CAMERA_METHODS,
+        status: Some(("ok", "")),
+        items: &[
+            Item {
+                name: "fps",
+                field: Some("fps"),
+                kind: Kind::Float,
+                sample: Sample::Float {
+                    base: 29.8,
+                    span: 0.4,
+                    period: 6,
+                },
+                unit: "fps",
+                unit_state: UnitState::Known,
+                method: Some(1),
+                reading: Some(Reading::Number),
+                ..PLAIN
+            },
+            Item {
+                name: "preview",
+                field: Some("preview"),
+                kind: Kind::Bytes,
+                sample: Sample::Bytes(SIM_CAMERA_PNG),
+                unit_state: UnitState::Dimensionless,
+                method: Some(1),
+                ..PLAIN
+            },
+        ],
+    },
+];
+
 /// A change to a simulated device's description: its state and reason, or its label. Each one
 /// moves the device's generation once.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -783,6 +949,8 @@ pub struct Control {
     changes: Arc<Mutex<Vec<(String, Change)>>>,
     /// The devices a test took off the node for good (see [`Control::remove`]).
     removed: Arc<Mutex<BTreeSet<String>>>,
+    /// Opt-in devices enabled by a test (from [`OPTIONAL_DEVICES`]).
+    enabled: Arc<Mutex<BTreeSet<String>>>,
 }
 
 impl Control {
@@ -809,6 +977,20 @@ impl Control {
         if let Ok(mut removed) = self.removed.lock() {
             removed.insert(device.to_owned());
         }
+    }
+
+    /// Enables an opt-in device from [`OPTIONAL_DEVICES`] (for example `"stats"` or `"cam0"`).
+    /// Listed on the next tick.
+    pub fn enable(&self, device: &str) {
+        if let Ok(mut enabled) = self.enabled.lock() {
+            enabled.insert(device.to_owned());
+        }
+    }
+
+    fn is_enabled(&self, device: &str) -> bool {
+        self.enabled
+            .lock()
+            .is_ok_and(|enabled| enabled.contains(device))
     }
 
     fn is_removed(&self, device: &str) -> bool {
@@ -881,7 +1063,11 @@ impl Devices {
     ///
     /// If the comm core refuses a resource or a topic.
     pub fn declare(orion: &Orion, control: Control) -> Result<Self, String> {
-        let mut models: Vec<Model> = DEVICES.iter().map(Model::new).collect();
+        let mut models: Vec<Model> = DEVICES
+            .iter()
+            .chain(OPTIONAL_DEVICES.iter())
+            .map(Model::new)
+            .collect();
         let live = !control.held();
         let listed = if live {
             list(orion, &mut models, &control)?
@@ -932,6 +1118,18 @@ impl Devices {
                 let _ = self.listed.remove(at).resource.withdraw();
             } else {
                 at += 1;
+            }
+        }
+        // Any opt-in device newly enabled by a test is listed now.
+        for index in 0..self.models.len() {
+            let id = self.models[index].spec.id;
+            if is_optional(id)
+                && self.control.is_enabled(id)
+                && !self.control.is_removed(id)
+                && !self.listed.iter().any(|l| l.model == index)
+                && let Ok(entry) = list_one(orion, index, &mut self.models[index], now)
+            {
+                self.listed.push(entry);
             }
         }
         let tick = self.ticks;
@@ -1127,6 +1325,7 @@ fn payload(sample: Sample, tick: u64) -> Vec<u8> {
         Sample::Switch => vec![u8::from(tick.is_multiple_of(2))],
         Sample::Text(text) => text.as_bytes().to_vec(),
         Sample::Floats(values) => values.iter().flat_map(|v| v.to_le_bytes()).collect(),
+        Sample::Bytes(bytes) => bytes.to_vec(),
     }
 }
 
@@ -1136,113 +1335,128 @@ fn field_type(kind: Kind) -> FieldType {
         Kind::Bool => FieldType::Bool,
         Kind::Text => FieldType::Text,
         Kind::FloatArray => FieldType::FloatArray,
+        Kind::Bytes => FieldType::Bytes,
     }
 }
 
-/// Lists every device, and each listing is an appearance: its generation moves once.
+fn is_optional(id: &str) -> bool {
+    OPTIONAL_DEVICES.iter().any(|spec| spec.id == id)
+}
+
+/// Lists every active device, and each listing is an appearance: its generation moves once.
 fn list(orion: &Orion, models: &mut [Model], control: &Control) -> Result<Vec<Listed>, String> {
-    let provider = orion.provider();
     let now = SampleTime::from_nanos(1);
     let mut listed = Vec::new();
     for (index, model) in models.iter_mut().enumerate() {
-        if control.is_removed(model.spec.id) {
+        let id = model.spec.id;
+        if control.is_removed(id) || (is_optional(id) && !control.is_enabled(id)) {
             continue;
         }
-        model.generation += 1;
-        let spec = model.spec;
-        let builder: Describing = provider
-            .resource(&format!("lemnos.{}", spec.id), DEVICE_KIND)
-            .map_err(|error| error.to_string())?;
-        let fields: Vec<Field<'_>> = spec
-            .items
-            .iter()
-            .filter_map(|item| {
-                item.field.map(|field| Field {
-                    name: field,
-                    ty: field_type(item.kind),
-                    unit: item.unit,
-                    type_name: "",
-                })
-            })
-            .collect();
-        // The values topic's last field says its values are real readings (READINGS-AGREE):
-        // board: Lemnos 8ddd1693 service/orion/src/publish.rs:1498
-        // It is true with every write here, as on a bridge that has read the device.
-        let mut fields = fields;
-        if !fields.is_empty() {
-            fields.push(Field {
-                name: LIVE_FIELD,
-                ty: FieldType::Bool,
-                unit: "",
-                type_name: "",
-            });
-        }
-        let mut builder = builder;
-        let values = if fields.is_empty() {
-            None
-        } else {
-            Some(
-                builder
-                    .topic("values", &fields, HISTORY, MAX_PAYLOAD)
-                    .map_err(|error| error.to_string())?,
-            )
-        };
-        let generation_field = [Field {
-            name: "generation",
-            ty: FieldType::Int,
-            unit: "",
-            type_name: "",
-        }];
-        let mut description = builder
-            .topic(DESCRIPTION_TOPIC, &generation_field, 1, 8)
-            .map_err(|error| error.to_string())?;
-        description
-            .publish(FieldId(0), now, &(model.generation as i64).to_le_bytes())
-            .map_err(|error| error.to_string())?;
-        let status = match status_values(spec) {
-            Some(values) => {
-                // The pin's status fields (Lemnos f84a02fc service/orion/src/publish.rs:258-264): `refusal` is
-                // the refusal kind in decimal, 0 for none, which a running device says; `pushes` is empty for a
-                // device that takes no files and `accepted` for one the bridge has a place for (the slots
-                // device, whose contract has `accept`: Lemnos engine/wire/src/text.rs, `takes_files`).
-                let status_fields = [
-                    text_field("state"),
-                    text_field("health"),
-                    text_field("reason"),
-                    text_field("refusal"),
-                    text_field("pushes"),
-                ];
-                let mut status = builder
-                    .topic("status", &status_fields, 1, 256)
-                    .map_err(|error| error.to_string())?;
-                for (index, text) in values.iter().enumerate() {
-                    status
-                        .publish(FieldId(index as u16), now, text.as_bytes())
-                        .map_err(|error| error.to_string())?;
-                }
-                Some(status)
-            }
-            None => None,
-        };
-        // The device's actions are declared on its resource, as the bridge declares them: `set`, `call`
-        // and `power`, each `lemnos.<device>.<verb>` on `Target::Resource("lemnos.<device>")`.
-        for (verb, description) in crate::bridge::VERBS {
-            builder
-                .action(verb, description, crate::bridge::policy())
-                .map_err(|error| error.to_string())?;
-        }
-        let resource = builder
-            .publish(resource_state(spec.state.unwrap_or(0)))
-            .map_err(|error| error.to_string())?;
-        listed.push(Listed {
-            model: index,
-            resource,
-            values,
-            status,
-            description,
-        });
+        listed.push(list_one(orion, index, model, now)?);
     }
     Ok(listed)
+}
+
+fn list_one(
+    orion: &Orion,
+    index: usize,
+    model: &mut Model,
+    now: SampleTime,
+) -> Result<Listed, String> {
+    let provider = orion.provider();
+    model.generation += 1;
+    let spec = model.spec;
+    let builder: Describing = provider
+        .resource(&format!("lemnos.{}", spec.id), DEVICE_KIND)
+        .map_err(|error| error.to_string())?;
+    let fields: Vec<Field<'_>> = spec
+        .items
+        .iter()
+        .filter_map(|item| {
+            item.field.map(|field| Field {
+                name: field,
+                ty: field_type(item.kind),
+                unit: item.unit,
+                type_name: "",
+            })
+        })
+        .collect();
+    // The values topic's last field says its values are real readings (READINGS-AGREE):
+    // board: Lemnos 8ddd1693 service/orion/src/publish.rs:1498
+    // It is true with every write here, as on a bridge that has read the device.
+    let mut fields = fields;
+    if !fields.is_empty() {
+        fields.push(Field {
+            name: LIVE_FIELD,
+            ty: FieldType::Bool,
+            unit: "",
+            type_name: "",
+        });
+    }
+    let mut builder = builder;
+    let values = if fields.is_empty() {
+        None
+    } else {
+        Some(
+            builder
+                .topic("values", &fields, HISTORY, MAX_PAYLOAD)
+                .map_err(|error| error.to_string())?,
+        )
+    };
+    let generation_field = [Field {
+        name: "generation",
+        ty: FieldType::Int,
+        unit: "",
+        type_name: "",
+    }];
+    let mut description = builder
+        .topic(DESCRIPTION_TOPIC, &generation_field, 1, 8)
+        .map_err(|error| error.to_string())?;
+    description
+        .publish(FieldId(0), now, &(model.generation as i64).to_le_bytes())
+        .map_err(|error| error.to_string())?;
+    let status = match status_values(spec) {
+        Some(values) => {
+            // The pin's status fields (Lemnos f84a02fc service/orion/src/publish.rs:258-264): `refusal` is
+            // the refusal kind in decimal, 0 for none, which a running device says; `pushes` is empty for a
+            // device that takes no files and `accepted` for one the bridge has a place for (the slots
+            // device, whose contract has `accept`: Lemnos engine/wire/src/text.rs, `takes_files`).
+            let status_fields = [
+                text_field("state"),
+                text_field("health"),
+                text_field("reason"),
+                text_field("refusal"),
+                text_field("pushes"),
+            ];
+            let mut status = builder
+                .topic("status", &status_fields, 1, 256)
+                .map_err(|error| error.to_string())?;
+            for (index, text) in values.iter().enumerate() {
+                status
+                    .publish(FieldId(index as u16), now, text.as_bytes())
+                    .map_err(|error| error.to_string())?;
+            }
+            Some(status)
+        }
+        None => None,
+    };
+    // The device's actions are declared on its resource, as the bridge declares them: `set`, `call`
+    // and `power`, each `lemnos.<device>.<verb>` on `Target::Resource("lemnos.<device>")`.
+    for (verb, description) in crate::bridge::VERBS {
+        builder
+            .action(verb, description, crate::bridge::policy())
+            .map_err(|error| error.to_string())?;
+    }
+    let resource = builder
+        .publish(resource_state(spec.state.unwrap_or(0)))
+        .map_err(|error| error.to_string())?;
+    Ok(Listed {
+        model: index,
+        resource,
+        values,
+        status,
+        description,
+    })
 }
 
 fn text_field(name: &'static str) -> Field<'static> {

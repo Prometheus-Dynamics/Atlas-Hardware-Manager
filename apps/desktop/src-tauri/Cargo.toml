@@ -33,7 +33,6 @@ sim = [
     "dep:hyper-util",
     "dep:http-body-util",
     "tokio/net",
-    "dep:base64",
     "dep:sha2",
     "orion/actions",
     "orion/files",
@@ -98,8 +97,11 @@ tauri = { version = "2", features = [] }
 hyper = { version = "1", features = ["server", "http1"], optional = true }
 hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 http-body-util = { version = "0.1", optional = true }
-# The simulated release feed: a minisign-form key for the trusted list, and its installer's hash.
-base64 = { version = "0.22", optional = true }
+# Automatic USB-NCM (serial-hash-v1) and LAN mDNS (_orion._tcp.local.) board discovery.
+if-addrs = "0.15"
+mdns-sd = { version = "0.21.5", default-features = false }
+# Base64 for on-demand camera preview frames (and simulated release feed).
+base64 = "0.22"
 sha2 = { version = "0.11", optional = true }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 

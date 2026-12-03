@@ -21,7 +21,7 @@ use atlas_types::{Identity, LinkId};
 use crate::describe::Refresh;
 use crate::device::{Availability, Device, Freshness, RawDevice, describe};
 use crate::logs::{BoardClock, LogLine, LogRing};
-use crate::read::{self, Read, RefreshCell};
+use crate::read::{self, CameraTopic, Read, RefreshCell};
 use crate::value::Reported;
 
 /// How long a device the node has stopped listing keeps its last description. Lemnos publishes
@@ -55,6 +55,8 @@ pub struct Snapshot {
     pub identity: Option<Identity>,
     /// The devices the node lists, and those held within the grace, by name.
     pub devices: Vec<Device>,
+    /// Camera preview topics carrying `FieldType::Bytes` frames discovered on the node.
+    pub camera_topics: Vec<CameraTopic>,
     /// The newest log lines, oldest first (see [`crate::LOG_CAPACITY`]).
     pub logs: Vec<LogLine>,
     /// How many log lines were lost before this app read them.
@@ -106,6 +108,7 @@ struct State {
     last_live: Option<Instant>,
     identity: Option<Identity>,
     devices: BTreeMap<String, Held>,
+    camera_topics: Vec<CameraTopic>,
     logs: LogRing,
     logs_missed: u64,
     first_samples_due: bool,
@@ -147,6 +150,7 @@ impl Hardware {
                 last_live: None,
                 identity: None,
                 devices: BTreeMap::new(),
+                camera_topics: Vec::new(),
                 logs: LogRing::default(),
                 logs_missed: 0,
                 first_samples_due: false,
@@ -211,6 +215,34 @@ impl Hardware {
         state.snapshot()
     }
 
+    /// Reads the newest raw byte payload from a camera preview topic/field on this node's live
+    /// session. Returns `Ok(None)` while no frame has arrived yet.
+    ///
+    /// # Errors
+    /// When the session is down or the frame exceeds the preview size cap.
+    pub async fn read_frame(&self, topic: &str, field: &str) -> Result<Option<Vec<u8>>, String> {
+        let address = self.handle.address().to_string();
+        let number = self.handle.session();
+        let session = match self.handle.presence() {
+            Presence::Found(node) => format!("{}/{}", node.fingerprint, node.time_ms),
+            Presence::Searching | Presence::Lost(_) | Presence::Replaced { .. } => String::new(),
+        };
+        let topic = topic.to_owned();
+        let field = field.to_owned();
+        let answer = self
+            .handle
+            .with_client(move |orion| {
+                read::read_bytes(orion, &address, &session, number, &topic, &field)
+            })
+            .await;
+        match answer {
+            Ok(Ok(bytes)) => Ok(bytes),
+            Ok(Err(reason)) => Err(reason),
+            Err(SessionError::Gone(reason)) => Err(reason),
+            Err(SessionError::Failed(failure)) => Err(failure.to_string()),
+        }
+    }
+
     /// Ends refresh `id` if it is still the one in progress: a newer refresh is left alone.
     fn complete_refresh(&self, id: u64) {
         let mut refresh = lock(&self.refresh);
@@ -270,6 +302,7 @@ impl State {
         self.logs_missed = self.logs_missed.saturating_add(read.logs_missed);
         self.first_samples_due = read.first_samples_due;
         self.clock = read.clock;
+        self.camera_topics = read.camera_topics;
         self.absorb_logs(read.logs);
         self.observe_devices(read.devices, now, grace);
     }
@@ -338,6 +371,7 @@ impl State {
             connection: self.connection.clone(),
             identity: self.identity.clone(),
             devices,
+            camera_topics: self.camera_topics.clone(),
             logs: self.logs.iter().cloned().collect(),
             logs_missed: self.logs_missed,
             first_samples_due: self.first_samples_due,
@@ -376,6 +410,7 @@ mod tests {
             last_live: None,
             identity: None,
             devices: BTreeMap::new(),
+            camera_topics: Vec::new(),
             logs: LogRing::default(),
             logs_missed: 0,
             first_samples_due: false,

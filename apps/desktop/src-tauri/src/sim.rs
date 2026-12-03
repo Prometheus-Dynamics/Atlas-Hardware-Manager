@@ -1109,6 +1109,8 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 /// Takes this device (its id, for example `reboot`) off the board for good, as on a
                 /// board whose file has no such device.
                 remove_device: Option<String>,
+                /// Enables an opt-in simulated device (for example `stats` or `cam0`).
+                enable_device: Option<String>,
                 /// How many of the next trial boots do not reach the daemon: the board then runs its
                 /// default with the trial pending, its restart still to come.
                 boots_without_daemon: Option<u32>,
@@ -1140,6 +1142,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                     }
                     if let Some(device) = &hook.remove_device {
                         node.remove_device(device);
+                    }
+                    if let Some(device) = &hook.enable_device {
+                        node.enable_device(device);
                     }
                     if let Some(count) = hook.boots_without_daemon {
                         node.slot_boots_without_daemon(count);

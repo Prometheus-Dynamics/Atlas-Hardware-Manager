@@ -34,10 +34,12 @@
 //! This mode has never been run by the item that wrote it (it would look at the bench's own
 //! disks and network): it is compiled, and [`TeamList`] and the address list are unit-tested.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
 use atlas_board::BoardDriver;
+use atlas_board::discovery::AddressSource;
 use atlas_driver_disk::DiskDriver;
 use atlas_driver_espressif::EspressifDriver;
 use atlas_espressif::{AllowUsbEntry, UsbFilter};
@@ -45,17 +47,150 @@ use atlas_inventory::Inventory;
 use atlas_robot::{HttpReach, Teams};
 use atlas_session::{RealPause, Seed, Sessions};
 use atlas_types::{Link, LinkId, LinkKind};
+use orion::Address;
 
 use crate::core::Parts;
 
 /// The one network link of the real mode.
 pub const NETWORK_LINK: &str = "network";
+/// The one USB-NCM network link of the real mode (`serial-hash-v1` boards).
+pub const USB_NETWORK_LINK: &str = "usb-network";
 /// The one removable-disk link of the real mode.
 pub const DISK_LINK: &str = "disks";
 /// The one USB-serial link of the real mode.
 pub const USB_SERIAL_LINK: &str = "usb-serial";
 /// The one USB boot link of the real mode.
 pub const USB_BOOT_LINK: &str = "usb-boot";
+
+/// Orion's mDNS service type (`crates/comm/discovery/src/advert.rs`).
+const ORION_MDNS_SERVICE: &str = "_orion._tcp.local.";
+
+/// Automatically discovers USB-NCM boards using the host's local IPv4 interfaces and the built-in
+/// `serial-hash-v1` addressing scheme (`172.31.0.0/16` `/29`, board at `.1`, peer port `9200`).
+/// Works identically on Linux, macOS, and Windows with zero manual IP math.
+#[derive(Debug)]
+struct UsbNetDiscovery {
+    scheme: atlas_first_flash::Scheme,
+}
+
+impl UsbNetDiscovery {
+    fn built_in() -> Option<Self> {
+        atlas_first_flash::Scheme::built_in()
+            .ok()
+            .map(|scheme| Self { scheme })
+    }
+}
+
+impl AddressSource for UsbNetDiscovery {
+    fn addresses_on(&self, link: &Link) -> Vec<Address> {
+        if link.kind != LinkKind::UsbNetwork {
+            return Vec::new();
+        }
+        let Ok(interfaces) = if_addrs::get_if_addrs() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for iface in interfaces {
+            if let if_addrs::IfAddr::V4(v4) = iface.addr
+                && let Some(peer) = self.scheme.board_peer_for_host_ip(v4.ip, v4.netmask)
+            {
+                out.push(peer);
+            }
+        }
+        out
+    }
+}
+
+/// Automatically discovers Orion nodes announced over mDNS (`_orion._tcp.local.`) on the local
+/// network. Keeps a background browse thread and serves currently-resolved addresses on
+/// `LinkKind::Ethernet`.
+struct MdnsDiscovery {
+    peers: Arc<Mutex<BTreeMap<String, Address>>>,
+    _daemon: mdns_sd::ServiceDaemon,
+}
+
+impl std::fmt::Debug for MdnsDiscovery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MdnsDiscovery").finish_non_exhaustive()
+    }
+}
+
+impl MdnsDiscovery {
+    fn start() -> Result<Self, String> {
+        let daemon = mdns_sd::ServiceDaemon::new().map_err(|e| format!("mDNS daemon: {e}"))?;
+        let receiver = daemon
+            .browse(ORION_MDNS_SERVICE)
+            .map_err(|e| format!("mDNS browse {ORION_MDNS_SERVICE}: {e}"))?;
+        let peers: Arc<Mutex<BTreeMap<String, Address>>> = Arc::new(Mutex::new(BTreeMap::new()));
+        let store = Arc::clone(&peers);
+        std::thread::Builder::new()
+            .name("atlas-mdns-browse".into())
+            .spawn(move || {
+                while let Ok(event) = receiver.recv() {
+                    match event {
+                        mdns_sd::ServiceEvent::ServiceResolved(info) => {
+                            let port = info.get_port();
+                            if port == 0 {
+                                continue;
+                            }
+                            // Prefer IPv4 addresses for direct TCP reachability.
+                            let ip = info
+                                .get_addresses()
+                                .iter()
+                                .find_map(|addr| match addr.to_ip_addr() {
+                                    IpAddr::V4(v4) if !v4.is_loopback() => Some(IpAddr::V4(v4)),
+                                    _ => None,
+                                })
+                                .or_else(|| {
+                                    info.get_addresses().iter().find_map(|addr| {
+                                        let ip = addr.to_ip_addr();
+                                        (!ip.is_loopback()).then_some(ip)
+                                    })
+                                });
+                            if let Some(ip) = ip {
+                                let formatted = match ip {
+                                    IpAddr::V4(v4) => format!("orion+tcp://{v4}:{port}"),
+                                    IpAddr::V6(v6) => format!("orion+tcp://[{v6}]:{port}"),
+                                };
+                                if let Ok(address) = formatted.parse::<Address>() {
+                                    store
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .insert(info.get_fullname().to_owned(), address);
+                                }
+                            }
+                        }
+                        mdns_sd::ServiceEvent::ServiceRemoved(_, fullname) => {
+                            store
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .remove(&fullname);
+                        }
+                        _ => {}
+                    }
+                }
+            })
+            .map_err(|e| format!("mDNS browse thread: {e}"))?;
+        Ok(Self {
+            peers,
+            _daemon: daemon,
+        })
+    }
+}
+
+impl AddressSource for MdnsDiscovery {
+    fn addresses_on(&self, link: &Link) -> Vec<Address> {
+        if link.kind != LinkKind::Ethernet {
+            return Vec::new();
+        }
+        self.peers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect()
+    }
+}
 
 /// The team numbers the robot drivers look for. The core keeps it equal to the teams of the
 /// inventory's robots; the drivers read it on every round.
@@ -146,6 +281,11 @@ pub fn real_with_lemnos_flasher(
     let mut parts = Parts::default();
     let network = LinkId::new(NETWORK_LINK);
     parts.links.push(Link {
+        id: LinkId::new(USB_NETWORK_LINK),
+        kind: LinkKind::UsbNetwork,
+        label: "USB network".into(),
+    });
+    parts.links.push(Link {
         id: network.clone(),
         kind: LinkKind::Ethernet,
         label: "Network".into(),
@@ -173,9 +313,20 @@ pub fn real_with_lemnos_flasher(
     let list = std::env::var("ATLAS_ORION_ADDRESSES").unwrap_or_default();
     let (seeds, orion_refused) = seeds_from(&list, &network);
     refused.extend(orion_refused);
+    let mut sources: Vec<Arc<dyn AddressSource>> = Vec::new();
+    if let Some(usb_net) = UsbNetDiscovery::built_in() {
+        sources.push(Arc::new(usb_net));
+    }
+    if std::env::var_os("ATLAS_DISABLE_MDNS").is_none() {
+        match MdnsDiscovery::start() {
+            Ok(mdns) => sources.push(Arc::new(mdns)),
+            Err(reason) => refused.push(format!("mDNS discovery: {reason}")),
+        }
+    }
     let sessions = Arc::new(Sessions::new(Arc::new(RealPause)));
-    parts.registry.register(Arc::new(BoardDriver::with_sessions(
+    parts.registry.register(Arc::new(BoardDriver::with_sources(
         seeds,
+        sources,
         sessions.clone(),
     )));
     parts.sessions = Some(sessions);

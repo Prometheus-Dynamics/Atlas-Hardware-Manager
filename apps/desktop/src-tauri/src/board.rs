@@ -322,6 +322,11 @@ fn hardware_json(snapshot: &Snapshot, history: &mut History, live: bool) -> Valu
                     })
                 })
                 .collect();
+            let contracts: Vec<String> = device
+                .contracts
+                .iter()
+                .filter_map(|c| c.tag.get().cloned())
+                .collect();
             json!({
                 "name": device.name,
                 "shown": device.shown_name(),
@@ -330,6 +335,8 @@ fn hardware_json(snapshot: &Snapshot, history: &mut History, live: bool) -> Valu
                 "state": device.state.get().map(|state| format!("{state:?}").to_lowercase()),
                 "reason": reported(&device.state_reason),
                 "health": reported(&device.health),
+                "health_reason": reported(&device.health_reason),
+                "contracts": contracts,
                 "listed": device.listed,
                 // How long the board has not answered this device's description, as the time stands now
                 // (rebuilt on every read, so it counts up); null when it is answering or off.
@@ -344,6 +351,141 @@ fn hardware_json(snapshot: &Snapshot, history: &mut History, live: bool) -> Valu
         })
         .collect();
     Value::Array(devices)
+}
+
+/// Aggregate board health summary (`lemnos.health`) computed from every listed device's status
+/// topic (`health` and `health_reason`) and state (`retrying`).
+fn health_json(snapshot: &Snapshot) -> Value {
+    let mut ok_count = 0usize;
+    let mut total_count = 0usize;
+    let mut worst = "unknown";
+    let mut issues = Vec::new();
+    for device in &snapshot.devices {
+        if !device.listed {
+            continue;
+        }
+        total_count += 1;
+        let shown = device.shown_name().trim_start_matches("lemnos.").to_owned();
+        let health = device.health.get().map(|s| s.to_ascii_lowercase());
+        match health.as_deref() {
+            Some("ok" | "healthy") => {
+                ok_count += 1;
+                if worst == "unknown" {
+                    worst = "ok";
+                }
+            }
+            Some("degraded" | "warn" | "warning") => {
+                if worst != "faulted" {
+                    worst = "degraded";
+                }
+                issues.push(json!({
+                    "device": shown,
+                    "health": "degraded",
+                    "reason": device.health_reason.get().cloned().or_else(|| device.state_reason.get().cloned()),
+                }));
+            }
+            Some(other) => {
+                worst = "faulted";
+                issues.push(json!({
+                    "device": shown,
+                    "health": other,
+                    "reason": device.health_reason.get().cloned().or_else(|| device.state_reason.get().cloned()),
+                }));
+            }
+            None => {
+                if matches!(
+                    device.state.get(),
+                    Some(atlas_topics::DeviceState::Retrying)
+                ) {
+                    if worst != "faulted" {
+                        worst = "degraded";
+                    }
+                    issues.push(json!({
+                        "device": shown,
+                        "health": "retrying",
+                        "reason": device.state_reason.get().cloned(),
+                    }));
+                } else if matches!(device.state.get(), Some(atlas_topics::DeviceState::Running)) {
+                    ok_count += 1;
+                    if worst == "unknown" {
+                        worst = "ok";
+                    }
+                }
+            }
+        }
+    }
+    json!({
+        "status": worst,
+        "ok_count": ok_count,
+        "total_count": total_count,
+        "issues": issues,
+    })
+}
+
+/// Camera preview sources discovered on this node — Orion topics carrying `FieldType::Bytes`
+/// frames, plus any HTTP/MJPEG stream URLs published in device readings (e.g. `preview_url`,
+/// `stream_url`, `mjpeg_url`).
+fn cameras_json(snapshot: &Snapshot) -> Value {
+    let mut cameras = Vec::new();
+    for topic in &snapshot.camera_topics {
+        let name = topic
+            .resource
+            .strip_prefix("lemnos.")
+            .or_else(|| topic.resource.strip_prefix("camera."))
+            .or_else(|| topic.resource.strip_prefix("styx."))
+            .unwrap_or(&topic.resource);
+        cameras.push(json!({
+            "id": format!("topic:{}:{}", topic.topic, topic.field),
+            "name": name,
+            "kind": "topic",
+            "topic": topic.topic,
+            "field": topic.field,
+            "live": topic.live,
+        }));
+    }
+    for device in &snapshot.devices {
+        if !device.listed {
+            continue;
+        }
+        let dev_name = device.shown_name().trim_start_matches("lemnos.");
+        for reading in &device.readings {
+            let Some(Scalar::Text(text)) = &reading.value else {
+                continue;
+            };
+            let is_url = text.starts_with("http://") || text.starts_with("https://");
+            let lower = reading.name.to_ascii_lowercase();
+            let is_cam = lower.contains("preview")
+                || lower.contains("stream")
+                || lower.contains("mjpeg")
+                || device
+                    .kind
+                    .get()
+                    .is_some_and(|k| k.eq_ignore_ascii_case("camera"));
+            if is_url && is_cam {
+                cameras.push(json!({
+                    "id": format!("http:{}:{}", device.name, reading.name),
+                    "name": dev_name,
+                    "kind": "http",
+                    "url": text,
+                    "live": true,
+                }));
+            }
+        }
+    }
+    Value::Array(cameras)
+}
+
+/// Detects an image MIME type from raw frame magic bytes (JPEG, PNG, WebP).
+fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("image/png")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
 }
 
 /// The board's boot history for the page, oldest first, each entry's fields as the board wrote them
@@ -606,6 +748,8 @@ async fn read(core: Core, first: Target) {
                 }),
             };
             view["hardware"] = hardware_json(&snapshot, &mut history, live);
+            view["health"] = health_json(&snapshot);
+            view["cameras"] = cameras_json(&snapshot);
             view["logs"] = Value::Array(
                 snapshot
                     .logs
@@ -1057,6 +1201,60 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 installs.cancel(job).await;
             }
             Ok(Value::Null)
+        }
+        "board.open_url" => {
+            #[derive(Deserialize)]
+            struct OpenUrl {
+                url: String,
+            }
+            let OpenUrl { url } = args(name, arguments)?;
+            if !url.starts_with("http://") && !url.starts_with("https://") {
+                return Err(CallError(
+                    "only http:// and https:// board URLs can be opened".into(),
+                ));
+            }
+            core.log().breadcrumb(&format!("open board URL {url}"));
+            core.opener().open(&url).map_err(CallError)?;
+            Ok(Value::Null)
+        }
+        "board.camera.frame" => {
+            use base64::Engine as _;
+            #[derive(Deserialize)]
+            struct FrameReq {
+                id: String,
+                topic: String,
+                #[serde(default)]
+                field: String,
+            }
+            let FrameReq { id, topic, field } = args(name, arguments)?;
+            let target = target(core, &id)?;
+            let handle = connected(core, &target)?;
+            let reader = Arc::clone(
+                lock(&core.boards().hardware)
+                    .entry(target.address.clone())
+                    .or_insert_with(|| {
+                        Arc::new(Hardware::new(handle.clone(), target.link.clone()))
+                    }),
+            );
+            let bytes = reader.read_frame(&topic, &field).await.map_err(CallError)?;
+            match bytes {
+                Some(data) => {
+                    let mime = sniff_image_mime(&data).ok_or_else(|| {
+                        CallError(format!(
+                            "camera frame on {topic} ({} bytes) is not a JPEG, PNG, or WebP image",
+                            data.len()
+                        ))
+                    })?;
+                    let encoded = base64::engine::general_purpose::STANDARD.encode(&data);
+                    Ok(json!({
+                        "mime": mime,
+                        "data_base64": encoded,
+                        "bytes": data.len(),
+                        "at_ms": now_ms(),
+                    }))
+                }
+                None => Ok(Value::Null),
+            }
         }
         _ if name.starts_with("board.files.") => {
             crate::board_files::call(core, name, arguments).await

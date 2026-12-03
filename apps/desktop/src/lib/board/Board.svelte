@@ -10,7 +10,7 @@
   import { app, breadcrumb, inventory, scan, topic } from "../stores/app.svelte";
   import { clock, dayTime, size } from "../ui/format";
   import { kindOf, nameOf, reachedBy, stateOf } from "../devices/state";
-  import type { BoardDevice, BoardReading, BoardView, Slot } from "./types";
+  import type { BoardCamera, BoardDevice, BoardReading, BoardView, Slot } from "./types";
 
   let { id }: { id: string } = $props();
 
@@ -96,59 +96,166 @@
   }
 
   // ----- readings --------------------------------------------------------------------------
-  type Tile = { reading: BoardReading; from: string };
-  const tiles = $derived.by((): Tile[] => {
-    const all: Tile[] = [];
-    for (const dev of board?.hardware ?? []) {
-      if (dev.state === "off") continue;
-      for (const reading of dev.readings) {
-        if (reading.number !== null && reading.unit !== null) {
-          all.push({ reading, from: dev.shown.replace(/^lemnos\./, "") });
-        }
-      }
-    }
-    // Lead with temperature, power and current (board page ruling, 2026-11-23), taking one of each
-    // first so a second thermometer does not crowd out power or current, then the rest in board order.
-    const out: Tile[] = [];
-    const used = new Set<Tile>();
-    const pick = (name: string, units: string[]) =>
-      all.find((t) => !used.has(t) && t.reading.name === name) ??
-      all.find((t) => !used.has(t) && t.reading.unit !== null && units.includes(t.reading.unit));
-    for (const found of [
-      pick("temperature", ["°C", "C"]),
-      pick("power", ["W"]),
-      pick("current", ["A"]),
-    ]) {
-      if (found) {
-        used.add(found);
-        out.push(found);
-      }
-    }
-    for (const tile of all) {
-      if (out.length >= 5) break;
-      if (!used.has(tile)) out.push(tile);
-    }
-    return out;
-  });
-  const stale = $derived(board?.connection && !board.connection.live ? board.connection : undefined);
+  type Tile = {
+    key: string;
+    name: string;
+    label: string;
+    valueText: string;
+    unitText: string;
+    footText: string;
+    history: number[];
+    over: boolean;
+    reading?: BoardReading;
+  };
   /** A value as the mockup writes it: one decimal ("52.4", "4.1"), whole from 100 and for a percent. */
   const number = (value: number, unit: string | null = null) => (Math.abs(value) >= 100 || unit === "%" ? value.toFixed(0) : value.toFixed(1));
   const short = (value: number) => String(Number(value.toPrecision(4)));
   /** A unit as a person writes it: the board's "m/s^2" is "m/s²". */
   const unitOf = (unit: string | null) => (unit ?? "").replace(/\^2\b/g, "²").replace(/\^3\b/g, "³");
-  /** Two facts about the value (the mockup's "max 58 · limit 85"): the highest it read in the shown
-   *  history, and its limit, or else its range, or else the device it comes from. */
-  function foot(tile: Tile): string {
-    const { low, high, warn_high, warn_low, history } = tile.reading;
+  /** Human-readable uptime from seconds (e.g. "2h 12m", "3d 4h", "45s"). */
+  function uptimeText(secs: number): string {
+    const s = Math.max(0, Math.floor(secs));
+    const days = Math.floor(s / 86_400);
+    const hours = Math.floor((s % 86_400) / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    if (days > 0) return `${days}d ${hours}h`;
+    if (hours > 0) return `${hours}h ${mins}m`;
+    if (mins > 0) return `${mins}m ${s % 60}s`;
+    return `${s}s`;
+  }
+  const over = (r: BoardReading) => r.number !== null && ((r.warn_high !== null && r.number > r.warn_high) || (r.warn_low !== null && r.number < r.warn_low));
+  /** Two facts about a scalar reading (the mockup's "max 58 · limit 85"): the highest it read in
+   *  the shown history, and its limit, or else its range, or else the device it comes from. */
+  function readingFoot(reading: BoardReading, from: string): string {
+    const { low, high, warn_high, warn_low, history } = reading;
     const parts: string[] = [];
-    if (history.length > 0) parts.push(`max ${number(Math.max(...history), tile.reading.unit)}`);
+    if (history.length > 0) parts.push(`max ${number(Math.max(...history), reading.unit)}`);
     if (warn_high !== null) parts.push(`limit ${short(warn_high)}`);
     else if (warn_low !== null) parts.push(`limit ${short(warn_low)}`);
     else if (low !== null && high !== null) parts.push(`${short(low)} to ${short(high)}`);
-    else parts.push(tile.from);
+    else parts.push(from);
     return parts.join(" · ");
   }
-  const over = (r: BoardReading) => r.number !== null && ((r.warn_high !== null && r.number > r.warn_high) || (r.warn_low !== null && r.number < r.warn_low));
+  const tiles = $derived.by((): Tile[] => {
+    const hw = board?.hardware ?? [];
+    const statsDev = hw.find(
+      (dev) =>
+        dev.state !== "off" &&
+        ((dev.contracts ?? []).includes("system.stats/1") || dev.readings.some((r) => r.name === "cpu_busy")),
+    );
+    const statVal = (name: string) => statsDev?.readings.find((r) => r.name === name);
+
+    // Synthesize mockup-faithful CPU % and Memory GB tiles when `system.stats/1` is present.
+    let cpuTile: Tile | undefined;
+    let memTile: Tile | undefined;
+    if (statsDev) {
+      const cpu = statVal("cpu_busy");
+      const load1 = statVal("load_1m");
+      const up = statVal("uptime_s");
+      if (cpu && cpu.number !== null) {
+        // Lemnos system-stats reports `cpu_busy` as 0..1 (Unit::One, exponent -3); accept 0..100 too.
+        const scale = cpu.number <= 1.0 && (cpu.high === null || cpu.high <= 1.0) ? 100 : 1;
+        const pct = Math.max(0, Math.min(100, cpu.number * scale));
+        const parts: string[] = [];
+        if (load1 && load1.number !== null) parts.push(`load ${load1.number.toFixed(2)}`);
+        if (up && up.number !== null) parts.push(`up ${uptimeText(up.number)}`);
+        cpuTile = {
+          key: `${statsDev.name}:cpu`,
+          name: "cpu",
+          label: "CPU",
+          valueText: number(pct, "%"),
+          unitText: "%",
+          footText: parts.join(" · ") || "system.stats",
+          history: cpu.history.map((v) => v * scale),
+          over: pct >= 95,
+        };
+      }
+      const memTotal = statVal("mem_total_kib");
+      const memAvail = statVal("mem_available_kib");
+      if (memTotal && memTotal.number !== null && memTotal.number > 0 && memAvail && memAvail.number !== null) {
+        const totalGb = memTotal.number / (1024 * 1024);
+        const usedKib = Math.max(0, memTotal.number - memAvail.number);
+        const usedGb = usedKib / (1024 * 1024);
+        const pct = Math.round((usedKib / memTotal.number) * 100);
+        memTile = {
+          key: `${statsDev.name}:memory`,
+          name: "memory",
+          label: "Memory",
+          valueText: usedGb.toFixed(1),
+          unitText: `/ ${totalGb.toFixed(1)} GB`,
+          footText: `${pct}% used`,
+          history: memAvail.history.map((avail) => Math.max(0, ((memTotal.number! - avail) / memTotal.number!) * 100)),
+          over: pct >= 90,
+        };
+      }
+    }
+
+    type RawTile = { reading: BoardReading; from: string };
+    const all: RawTile[] = [];
+    for (const dev of hw) {
+      if (dev.state === "off") continue;
+      for (const reading of dev.readings) {
+        if (dev === statsDev && reading.name === "uptime_s" && cpuTile) continue;
+        if (reading.number !== null && reading.unit !== null) {
+          all.push({ reading, from: dev.shown.replace(/^lemnos\./, "") });
+        }
+      }
+    }
+    const toTile = (raw: RawTile): Tile => ({
+      key: raw.from + raw.reading.name,
+      name: raw.reading.name,
+      label: raw.reading.name.replaceAll("_", " "),
+      valueText: number(raw.reading.number ?? 0, raw.reading.unit),
+      unitText: unitOf(raw.reading.unit),
+      footText: readingFoot(raw.reading, raw.from),
+      history: raw.reading.history,
+      over: over(raw.reading),
+      reading: raw.reading,
+    });
+    // Lead with CPU (when system.stats/1 is present), temperature, Memory (when present), power,
+    // and current, taking one of each first so a second thermometer does not crowd out the rest.
+    const out: Tile[] = [];
+    const used = new Set<RawTile>();
+    const pick = (name: string, units: string[]) =>
+      all.find((t) => !used.has(t) && t.reading.name === name) ??
+      all.find((t) => !used.has(t) && t.reading.unit !== null && units.includes(t.reading.unit));
+    if (cpuTile) out.push(cpuTile);
+    const temp = pick("temperature", ["°C", "C"]);
+    if (temp) {
+      used.add(temp);
+      out.push(toTile(temp));
+    }
+    if (memTile) out.push(memTile);
+    for (const found of [pick("power", ["W"]), pick("current", ["A"])]) {
+      if (found && out.length < 5) {
+        used.add(found);
+        out.push(toTile(found));
+      }
+    }
+    for (const raw of all) {
+      if (out.length >= 5) break;
+      if (!used.has(raw)) out.push(toTile(raw));
+    }
+    return out;
+  });
+  const stale = $derived(board?.connection && !board.connection.live ? board.connection : undefined);
+  const boardHealth = $derived(board?.health);
+  let copied = $state("");
+  async function copyText(label: string, value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      copied = label;
+      setTimeout(() => {
+        if (copied === label) copied = "";
+      }, 1500);
+    } catch {
+      // Clipboard may be unavailable in headless contexts.
+    }
+  }
+  async function openAppUrl(url: string) {
+    breadcrumb(`open app url ${url}`);
+    await call("board.open_url", { id, url }).catch(() => {});
+  }
   /** What a device reads, for the Hardware tab: its values, and its controls' values. An action
    * has no value, and a control that reports none is a setting, not a reading: neither is listed.
    * A value the board describes and has not published yet reads "—". */
@@ -230,14 +337,73 @@
   );
 
   // ----- dock ------------------------------------------------------------------------------
-  type Tab = "logs" | "hardware" | "files" | "term";
+  type Tab = "logs" | "hardware" | "files" | "term" | "camera";
   let tab = $state<Tab>("logs");
-  const TABS: [Tab, string][] = [
+  const cameras = $derived<BoardCamera[]>(board?.cameras ?? []);
+  const TABS = $derived<[Tab, string][]>([
     ["logs", "Logs"],
     ["hardware", "Hardware"],
     ["files", "Files"],
     ["term", "Terminal"],
-  ];
+    ...(cameras.length > 0 ? ([["camera", "Camera"]] as [Tab, string][]) : []),
+  ]);
+
+  // ----- camera preview (F4) ---------------------------------------------------------------
+  let selectedCameraId = $state("");
+  const activeCamera = $derived(cameras.find((c) => c.id === selectedCameraId) ?? cameras[0]);
+  let camPaused = $state(false);
+  let camSrc = $state<string | null>(null);
+  let camStatus = $state<"waiting" | "live" | "reconnecting" | "error">("waiting");
+  let camDetail = $state("");
+  let camFrames = $state(0);
+  let camNonce = $state(0);
+
+  $effect(() => {
+    if (tab === "camera" && cameras.length === 0) tab = "logs";
+  });
+
+  $effect(() => {
+    const cam = activeCamera;
+    if (tab !== "camera" || !online || !cam || camPaused) return;
+    if (cam.kind === "http") {
+      camStatus = "waiting";
+      camDetail = cam.url;
+      camSrc = camNonce > 0 ? `${cam.url}${cam.url.includes("?") ? "&" : "?"}_r=${camNonce}` : cam.url;
+      return;
+    }
+    let stopped = false;
+    const pull = async () => {
+      if (stopped) return;
+      try {
+        const reply = (await call("board.camera.frame", {
+          id,
+          topic: cam.topic,
+          field: cam.field,
+        })) as { mime: string; data_base64: string; bytes: number; at_ms: number } | null;
+        if (stopped) return;
+        if (reply) {
+          camSrc = `data:${reply.mime};base64,${reply.data_base64}`;
+          camStatus = "live";
+          camFrames += 1;
+          camDetail = `${reply.mime.replace("image/", "").toUpperCase()} · ${fileSize(reply.bytes)}`;
+        } else {
+          camStatus = "waiting";
+          camDetail = `waiting for frames on ${cam.topic}`;
+        }
+      } catch (error) {
+        if (!stopped) {
+          camStatus = "error";
+          camDetail = words(error);
+        }
+      }
+    };
+    void pull();
+    const timer = setInterval(pull, 250);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  });
   /** `+0:04:12`: hours, minutes and seconds since the board started. */
   const sinceBoot = (ms: number) => {
     const s = Math.floor(ms / 1000);
@@ -594,12 +760,12 @@
       </div>
       {#if tiles.length > 0 && online}
         <div class="pb flush tiles">
-          {#each tiles as tile, i (tile.from + tile.reading.name)}
-            <div class="tile" data-reading={tile.reading.name}>
-              <div class="lbl">{tile.reading.name.replaceAll("_", " ")}</div>
-              <div class="val" style={over(tile.reading) ? "color:var(--err-fg)" : ""}>{number(tile.reading.number ?? 0, tile.reading.unit)} <small>{unitOf(tile.reading.unit)}</small></div>
-              <div class="foot">{foot(tile)}</div>
-              <Spark values={tile.reading.history} series={stale ? "offline" : i + 1} />
+          {#each tiles as tile, i (tile.key)}
+            <div class="tile" data-reading={tile.name}>
+              <div class="lbl">{tile.label}</div>
+              <div class="val" style={tile.over ? "color:var(--err-fg)" : ""}>{tile.valueText} <small>{tile.unitText}</small></div>
+              <div class="foot">{tile.footText}</div>
+              <Spark values={tile.history} series={stale ? "offline" : i + 1} />
             </div>
           {/each}
           <!-- Only what the board reports: a board with fewer readings has fewer tiles, never a
@@ -618,6 +784,47 @@
           <div class="empty-box" style="position:absolute;inset:0;margin:8px 10px;padding:8px">
             <div>{unread || "This board reports no readings."}</div>
           </div>
+        </div>
+      {/if}
+      {#if device.ip || device.mdns_host || device.serial || (online && boardHealth && boardHealth.total_count > 0)}
+        <div class="board-meta" data-board-info>
+          {#if online && boardHealth && boardHealth.total_count > 0}
+            {@const tone = boardHealth.status === "ok" ? "ok" : boardHealth.status === "degraded" ? "warn" : boardHealth.status === "faulted" ? "err" : "neu"}
+            <span class="chip {tone}" data-board-health={boardHealth.status}>
+              {#if tone !== "neu"}<span class="dot {tone}"></span>{/if}
+              {#if boardHealth.status === "ok"}
+                Health ok ({boardHealth.ok_count}/{boardHealth.total_count})
+              {:else}
+                {boardHealth.status === "faulted" ? "Faulted" : "Degraded"}: {boardHealth.issues.map((i) => i.device).slice(0, 2).join(", ")}
+              {/if}
+            </span>
+          {/if}
+          {#if device.ip}
+            <span class="meta-item">
+              <span class="faint">IP</span>
+              <span class="mono" data-board-ip>{device.ip}</span>
+              <button type="button" class="btn sm quiet meta-copy" onclick={() => device.ip && copyText("ip", device.ip)}>{copied === "ip" ? "Copied" : "Copy"}</button>
+            </span>
+          {/if}
+          {#if device.mdns_host}
+            <span class="meta-item ell">
+              <span class="faint">mDNS</span>
+              <span class="mono ell" data-board-mdns>{device.mdns_host}</span>
+              <button type="button" class="btn sm quiet meta-copy" onclick={() => device.mdns_host && copyText("mdns", device.mdns_host)}>{copied === "mdns" ? "Copied" : "Copy"}</button>
+            </span>
+          {/if}
+          {#if device.serial}
+            <span class="meta-item ell">
+              <span class="faint">Serial</span>
+              <span class="mono faint ell" data-board-serial>{device.serial}</span>
+            </span>
+          {/if}
+          <span class="grow"></span>
+          {#if online && device.app_url}
+            <button type="button" class="btn sm quiet" data-board-app-url={device.app_url} onclick={() => device.app_url && openAppUrl(device.app_url)}>
+              Open app ({device.app_url.replace(/^https?:\/\//, "")})
+            </button>
+          {/if}
         </div>
       {/if}
     </section>
@@ -835,11 +1042,14 @@
                         {:else if dev.state === "retrying"}<span class="chip warn"><span class="dot warn"></span>retrying</span>
                         {:else if dev.state === "off"}<span class="chip off"><span class="dot off"></span>off</span>
                         {:else}<span class="faint">not reported</span>{/if}
+                        {#if dev.state === "running" && dev.health && dev.health !== "ok" && dev.health !== "healthy"}
+                          <span class="chip {dev.health === 'degraded' ? 'warn' : 'err'}" data-dev-health={dev.health}><span class="dot {dev.health === 'degraded' ? 'warn' : 'err'}"></span>{dev.health}</span>
+                        {/if}
                         {#if dev.not_answering_for}<span class="chip warn" data-not-answering><span class="dot warn"></span>isn't answering yet, for {dev.not_answering_for}</span>{/if}
                       </div>
                       <!-- What it reads, or why it does not, in full: the line wraps instead of being cut. -->
                       <div class="faint" style="white-space:normal;padding:3px 0" data-reads>
-                        {dev.state === "running" || dev.state === null ? reads(dev) : (dev.reason ?? "")}
+                        {dev.state === "running" || dev.state === null ? reads(dev) : (dev.reason ?? "")}{#if dev.health_reason && dev.health_reason !== dev.reason} · {dev.health_reason}{/if}
                       </div>
                     </div>
                   {/each}
@@ -970,6 +1180,53 @@
               {/if}
             {/if}
           </div>
+        {:else if tab === "camera"}
+          <div class="pane pane-camera" style="display:flex;flex-direction:column" data-panel-camera>
+            {#if !online || !activeCamera}
+              <div class="empty-box"><div>{unread || "This board publishes no camera preview topics."}</div></div>
+            {:else}
+              <div class="ph" style="height:26px">
+                <span class="chip {camStatus === 'live' ? 'ok' : camStatus === 'error' ? 'err' : 'info'}" data-camera-status={camStatus}>
+                  <span class="dot {camStatus === 'live' ? 'ok' : camStatus === 'error' ? 'err' : 'info'}"></span>
+                  {camPaused ? "Paused" : camStatus === "live" ? "Live" : camStatus === "error" ? "Error" : "Waiting"}
+                </span>
+                <span class="mono faint ell" style="font-size:11px">{activeCamera.name}{camDetail ? ` · ${camDetail}` : ""}</span>
+                <span class="grow"></span>
+                {#if cameras.length > 1}
+                  {#each cameras as cam (cam.id)}
+                    <button type="button" class="btn sm {activeCamera.id === cam.id ? 'pri' : 'quiet'}" onclick={() => { selectedCameraId = cam.id; camSrc = null; camFrames = 0; }}>{cam.name}</button>
+                  {/each}
+                {/if}
+                <button type="button" class="btn sm quiet" data-camera-pause onclick={() => (camPaused = !camPaused)}>
+                  {camPaused ? "Resume" : "Pause"}
+                </button>
+              </div>
+              <div class="cam-stage">
+                {#if camSrc}
+                  <img
+                    class="cam-img"
+                    src={camSrc}
+                    alt="Live camera preview from {activeCamera.name}"
+                    data-camera-img
+                    onload={() => {
+                      if (activeCamera.kind === "http") {
+                        camStatus = "live";
+                        camFrames += 1;
+                      }
+                    }}
+                    onerror={() => {
+                      if (activeCamera.kind === "http") {
+                        camStatus = "reconnecting";
+                        setTimeout(() => (camNonce += 1), 1500);
+                      }
+                    }}
+                  />
+                {:else}
+                  <div class="empty-box"><div>{camDetail || "Waiting for camera frame…"}</div></div>
+                {/if}
+              </div>
+            {/if}
+          </div>
         {:else}
           <div class="pane pane-term" style="display:flex;flex-direction:column" data-panel-term>
             {#if tid === null}
@@ -992,3 +1249,46 @@
     </section>
   </Page>
 {/if}
+
+<style>
+  .board-meta {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 4px 10px;
+    border-top: 1px solid var(--hairline);
+    font-size: 11px;
+    min-height: 28px;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .meta-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+  .meta-copy {
+    height: 18px;
+    padding: 0 5px;
+    font-size: 10px;
+  }
+  .cam-stage {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 8px;
+    background: var(--inset, rgba(0, 0, 0, 0.2));
+    overflow: hidden;
+  }
+  .cam-img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    border-radius: 4px;
+    border: 1px solid var(--hairline);
+  }
+</style>

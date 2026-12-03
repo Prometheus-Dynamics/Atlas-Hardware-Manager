@@ -58,6 +58,14 @@ export type Device = {
   role: "controller" | null;
   /** The default slot's version, once a slot list was read for the board (F4 fills it). */
   default_version: string | null;
+  /** The board's serial (from its `family:serial` key), when known. */
+  serial: string | null;
+  /** The board's resolved IP address (from its Orion/network sighting), when known. */
+  ip: string | null;
+  /** The board's mDNS hostname (`*.local`), when known or derived. */
+  mdns_host: string | null;
+  /** Clickable web app URL on the board (e.g. `http://<ip>:5800`), when running with an IP. */
+  app_url: string | null;
 };
 
 export type Robot = { name: string; team: string | null; notes: string | null };

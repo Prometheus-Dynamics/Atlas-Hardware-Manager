@@ -168,6 +168,59 @@ impl Scheme {
         let (address, _) = self.address(serial)?;
         Address::from_str(&format!("orion+tcp://{address}:{}", self.peer_port))
     }
+
+    /// Given a host interface's IPv4 address and netmask, returns the board's own IPv4 address
+    /// when the host holds a DHCP lease inside this scheme's USB network range (for example a
+    /// `/29` inside `172.31.0.0/16` outside the excluded range).
+    ///
+    /// Returns `None` when the netmask does not match the scheme's prefix, the address lies
+    /// outside `base` or inside `exclude`, or the host offset is not in the DHCP pool
+    /// (`2..subnet_size - 1`, leaving out network, board `.1`, and broadcast).
+    #[must_use]
+    pub fn board_ip_for_host_ip(&self, host_ip: Ipv4Addr, netmask: Ipv4Addr) -> Option<Ipv4Addr> {
+        let expected_mask = if self.prefix == 0 {
+            0u32
+        } else {
+            !0u32 << (32 - self.prefix)
+        };
+        if u32::from(netmask) != expected_mask {
+            return None;
+        }
+        let base_mask = if self.base_prefix == 0 {
+            0u32
+        } else {
+            !0u32 << (32 - self.base_prefix)
+        };
+        let ip = u32::from(host_ip);
+        if (ip & base_mask) != (self.base & base_mask) {
+            return None;
+        }
+        if let Some((ex_ip, ex_prefix)) = self.exclude {
+            let ex_mask = if ex_prefix == 0 {
+                0u32
+            } else {
+                !0u32 << (32 - ex_prefix)
+            };
+            if (ip & ex_mask) == (ex_ip & ex_mask) {
+                return None;
+            }
+        }
+        let size = 1u32 << (32 - self.prefix);
+        let offset = ip & !expected_mask;
+        // Offset 0 = network, 1 = board itself, size - 1 = broadcast; host DHCP pool is 2..size-1.
+        if offset < 2 || offset >= size - 1 {
+            return None;
+        }
+        Some(Ipv4Addr::from((ip & expected_mask) + 1))
+    }
+
+    /// The board's Orion peer address for a host interface holding a DHCP lease on its USB
+    /// network, or `None` when the interface is not part of this scheme.
+    #[must_use]
+    pub fn board_peer_for_host_ip(&self, host_ip: Ipv4Addr, netmask: Ipv4Addr) -> Option<Address> {
+        let board_ip = self.board_ip_for_host_ip(host_ip, netmask)?;
+        Address::from_str(&format!("orion+tcp://{board_ip}:{}", self.peer_port)).ok()
+    }
 }
 
 /// The serial of a device key, `family:serial`.
@@ -269,5 +322,56 @@ mod tests {
             port: "3-4".into(),
         };
         assert_eq!(serial_of(&target), "a317bcbee5226d57");
+    }
+
+    #[test]
+    fn host_dhcp_lease_in_scheme_maps_back_to_board_peer_without_serial_math() {
+        let scheme = Scheme::built_in().expect("built-in scheme");
+        let mask29 = Ipv4Addr::new(255, 255, 255, 248);
+        for (_, board_str) in VECTORS {
+            let board_ip = Ipv4Addr::from_str(board_str).unwrap();
+            let network = u32::from(board_ip) - 1;
+            // Every host lease in the /29 DHCP pool (offsets 2..=6) maps back to board_ip (.1).
+            for offset in 2..=6 {
+                let host_ip = Ipv4Addr::from(network + offset);
+                assert_eq!(
+                    scheme.board_ip_for_host_ip(host_ip, mask29),
+                    Some(board_ip),
+                    "host {host_ip}/29 -> board {board_ip}"
+                );
+                assert_eq!(
+                    scheme
+                        .board_peer_for_host_ip(host_ip, mask29)
+                        .map(|a| a.to_string()),
+                    Some(format!("orion+tcp://{board_ip}:9200"))
+                );
+            }
+            // Network (.0), board itself (.1), and broadcast (.7) do not match as host leases.
+            assert_eq!(
+                scheme.board_ip_for_host_ip(Ipv4Addr::from(network), mask29),
+                None
+            );
+            assert_eq!(scheme.board_ip_for_host_ip(board_ip, mask29), None);
+            assert_eq!(
+                scheme.board_ip_for_host_ip(Ipv4Addr::from(network + 7), mask29),
+                None
+            );
+        }
+        // Excluded 172.31.250.0/24, wrong netmask, and outside 172.31.0.0/16 are ignored.
+        assert_eq!(
+            scheme.board_ip_for_host_ip(Ipv4Addr::new(172, 31, 250, 2), mask29),
+            None
+        );
+        assert_eq!(
+            scheme.board_ip_for_host_ip(
+                Ipv4Addr::new(172, 31, 12, 82),
+                Ipv4Addr::new(255, 255, 255, 0)
+            ),
+            None
+        );
+        assert_eq!(
+            scheme.board_ip_for_host_ip(Ipv4Addr::new(192, 168, 1, 2), mask29),
+            None
+        );
     }
 }

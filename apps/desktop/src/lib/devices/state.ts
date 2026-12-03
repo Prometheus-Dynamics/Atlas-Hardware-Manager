@@ -117,10 +117,21 @@ function host(address: string): string {
   return found?.[1] ?? address;
 }
 
-function linkWord(sighting: LinkSighting, links: Link[], alone: boolean, names: (id: string) => string | undefined): string {
+function linkWord(
+  sighting: LinkSighting,
+  links: Link[],
+  alone: boolean,
+  hasEthernetHost: boolean,
+  names: (id: string) => string | undefined,
+): string {
   const label = links.find((link) => link.id === sighting.link)?.label ?? sighting.link;
   switch (sighting.kind.kind) {
-    case "usb-network":
+    case "usb-network": {
+      // When a board is reached over USB-NCM alone (for example a Raze on 172.31.x.y), surface its
+      // resolved IP right in the chip so nobody has to calculate it from the serial.
+      const ip = /^[a-z+]+:\/\/([^:/]+)/.exec(sighting.address)?.[1];
+      return ip && !hasEthernetHost ? `${label} · ${ip}` : label;
+    }
     case "usb-serial":
       return label;
     case "ethernet":
@@ -151,5 +162,6 @@ export function reachedBy(device: Device, links: Link[], names: (id: string) => 
   const shown = (live.length > 0 ? live : device.links.slice(-1))
     .slice()
     .sort((a, b) => ORDER.indexOf(a.kind.kind) - ORDER.indexOf(b.kind.kind) || a.link.localeCompare(b.link));
-  return shown.map((sighting) => linkWord(sighting, links, shown.length === 1, names));
+  const hasEthernetHost = shown.some((sighting) => sighting.kind.kind === "ethernet");
+  return shown.map((sighting) => linkWord(sighting, links, shown.length === 1, hasEthernetHost, names));
 }

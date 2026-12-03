@@ -12,7 +12,7 @@ use orion::Address;
 use orion::node::Node;
 use tokio::sync::watch;
 
-use crate::discovery;
+use crate::discovery::{self, AddressSource};
 use crate::identity;
 use crate::lemnos;
 
@@ -43,6 +43,7 @@ pub const LINK_KINDS: [LinkKind; 3] = [
 pub struct BoardDriver {
     manifest: DriverManifest,
     seeds: Vec<Seed>,
+    sources: Vec<Arc<dyn AddressSource>>,
     sessions: Arc<Sessions>,
     /// Nodes that have published Lemnos facts or offers. Once one has, it is expected to answer
     /// for Lemnos from then on, even while its facts are gone (after its own restart).
@@ -85,6 +86,16 @@ impl BoardDriver {
     /// actions, slots and files reach a node through the same registry, so a node has one
     /// connection whoever asks: the scan here, a page there.
     pub fn with_sessions(seeds: Vec<Seed>, sessions: Arc<Sessions>) -> Self {
+        Self::with_sources(seeds, Vec::new(), sessions)
+    }
+
+    /// As [`BoardDriver::with_sessions`], also querying dynamic [`AddressSource`]s on each scan
+    /// (for example USB-NCM `serial-hash-v1` interface detection or mDNS browsing).
+    pub fn with_sources(
+        seeds: Vec<Seed>,
+        sources: Vec<Arc<dyn AddressSource>>,
+        sessions: Arc<Sessions>,
+    ) -> Self {
         Self {
             manifest: DriverManifest {
                 family: Family::new(FAMILY),
@@ -94,6 +105,7 @@ impl BoardDriver {
                 priority: 0,
             },
             seeds,
+            sources,
             sessions,
             expects_lemnos: Mutex::new(BTreeSet::new()),
             known_keys: Mutex::new(BTreeMap::new()),
@@ -199,7 +211,7 @@ impl Driver for BoardDriver {
 
     async fn discover(&self, link: &Link) -> Result<Vec<Candidate>, DriverError> {
         let mut found = Vec::new();
-        for address in discovery::addresses_on(&self.seeds, link) {
+        for address in discovery::addresses_with_sources(&self.seeds, &self.sources, link) {
             let known = lock(&self.known_keys).get(&address.to_string()).copied();
             let handle = match known {
                 Some(key) => self.sessions.handle_pinned(&address, key),

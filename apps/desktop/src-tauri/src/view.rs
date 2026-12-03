@@ -60,11 +60,128 @@ pub struct DeviceView {
     /// The version of the board's default slot, when a slot list has been read for it. The
     /// device list has none of its own: the board page's slot work fills it (F4).
     pub default_version: Option<String>,
+    /// The board's serial (from its `family:serial` board key), when known.
+    pub serial: Option<String>,
+    /// The board's resolved IP address (from its live Orion/network sighting), when known.
+    pub ip: Option<String>,
+    /// The board's mDNS hostname (`<name>.local`), derived from its node name or catalog
+    /// `hostname_prefix` + serial8 when applicable.
+    pub mdns_host: Option<String>,
+    /// Clickable web app URL on the board (e.g. `http://<ip>:5800`), for running Orion boards
+    /// with a resolved IP (or an explicit `app.url` / `web.url` attribute).
+    pub app_url: Option<String>,
+}
+
+/// Default web app port served on running boards when no explicit `app.url` or `app.port` is reported.
+const DEFAULT_APP_PORT: u16 = 5800;
+
+/// Extracts the host/IP from an Orion address (`orion+tcp://172.31.12.81:9200` -> `172.31.12.81`)
+/// or bare `host:port` / IPv4 string.
+fn extract_ip(address: &str) -> Option<String> {
+    let rest = address
+        .split_once("://")
+        .map_or(address, |(_, after)| after);
+    let host = if let Some(after_bracket) = rest.strip_prefix('[') {
+        after_bracket.split_once(']')?.0
+    } else {
+        rest.split(':').next()?
+    };
+    let host = host.trim();
+    if host.is_empty() {
+        return None;
+    }
+    host.parse::<std::net::IpAddr>()
+        .ok()
+        .map(|ip| ip.to_string())
+}
+
+fn resolved_ip(record: &DeviceRecord) -> Option<String> {
+    // Prefer the record's current address, then the most recently seen network/usb-network sighting.
+    if let Some(ip) = extract_ip(&record.identity.address) {
+        return Some(ip);
+    }
+    record
+        .links
+        .iter()
+        .rev()
+        .find_map(|sighting| extract_ip(&sighting.address))
+}
+
+fn valid_dns_label(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 63
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn mdns_host_of(
+    record: &DeviceRecord,
+    catalog_board: Option<&atlas_catalog::Board>,
+) -> Option<String> {
+    if let Some(host) = record.identity.attributes.get("mdns.host")
+        && !host.is_empty()
+    {
+        return Some(host.clone());
+    }
+    if let Some(name) = record.identity.name.as_deref()
+        && valid_dns_label(name)
+    {
+        return Some(format!("{}.local", name.to_ascii_lowercase()));
+    }
+    if let (Some(prefix), Some(serial)) = (
+        catalog_board.and_then(|board| board.hostname_prefix.as_deref()),
+        record.key.serial().map(atlas_types::Serial::as_str),
+    ) && serial.len() >= 8
+    {
+        let tail = &serial[serial.len() - 8..];
+        let label = format!("{prefix}{}", tail.to_ascii_lowercase());
+        if valid_dns_label(&label) {
+            return Some(format!("{label}.local"));
+        }
+    }
+    None
+}
+
+fn app_url_of(record: &DeviceRecord, ip: Option<&str>) -> Option<String> {
+    for key in ["app.url", "web.url"] {
+        if let Some(url) = record.identity.attributes.get(key)
+            && (url.starts_with("http://") || url.starts_with("https://"))
+        {
+            return Some(url.clone());
+        }
+    }
+    if record.identity.state != atlas_types::DeviceState::Running {
+        return None;
+    }
+    let ip = ip?;
+    let port: u16 = record
+        .identity
+        .attributes
+        .get("app.port")
+        .or_else(|| record.identity.attributes.get("http.port"))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(DEFAULT_APP_PORT);
+    let formatted = if ip.contains(':') {
+        format!("http://[{ip}]:{port}")
+    } else {
+        format!("http://{ip}:{port}")
+    };
+    Some(formatted)
 }
 
 impl DeviceView {
     #[must_use]
     pub fn of(record: &DeviceRecord, health: Health) -> Self {
+        let catalog_board = record.identity.model.as_deref().and_then(|model| {
+            atlas_catalog::embedded()
+                .boards
+                .iter()
+                .find(|board| board.model == model)
+        });
+        let ip = resolved_ip(record);
+        let mdns_host = mdns_host_of(record, catalog_board);
+        let app_url = app_url_of(record, ip.as_deref());
         Self {
             id: record.key.to_string(),
             key: record.key.clone(),
@@ -79,19 +196,17 @@ impl DeviceView {
             robot: record.robot.clone(),
             shown: shown(&record.capabilities, record),
             offers_reported: record.capabilities.offers() == Offers::Reported,
-            model_name: record.identity.model.as_deref().and_then(|model| {
-                atlas_catalog::embedded()
-                    .boards
-                    .iter()
-                    .find(|board| board.model == model)
-                    .map(|board| board.display_name.clone())
-            }),
+            model_name: catalog_board.map(|board| board.display_name.clone()),
             role: record
                 .key
                 .family()
                 .is_some_and(|family| family.as_str() == atlas_robot::SYSTEMCORE_FAMILY)
                 .then_some("controller"),
             default_version: None,
+            serial: record.key.serial().map(|s| s.as_str().to_owned()),
+            ip,
+            mdns_host,
+            app_url,
         }
     }
 }
@@ -189,4 +304,78 @@ pub struct ScanView {
     /// record from the last run is shown as it was last known.
     pub first_round_done: bool,
     pub problems: Vec<ScanProblem>,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use atlas_inventory::Inventory;
+    use atlas_types::{
+        CapabilitySet, DeviceKey, DeviceState, Identity, LemnosState, LinkId, LinkKind,
+    };
+
+    use super::*;
+
+    #[test]
+    fn device_view_derives_serial_ip_mdns_and_app_url_without_manual_math() {
+        let board = atlas_catalog::embedded()
+            .boards
+            .iter()
+            .find(|b| b.hostname_prefix.is_some())
+            .expect("catalog has at least one board with a hostname prefix");
+        let prefix = board.hostname_prefix.as_deref().unwrap();
+        let mut inventory = Inventory::new();
+        let key = DeviceKey::board("test-family", "0708c973b00a37bc").unwrap();
+        let identity = Identity {
+            key: key.clone(),
+            model: Some(board.model.clone()),
+            state: DeviceState::Running,
+            lemnos: LemnosState::Answering,
+            versions: BTreeMap::new(),
+            name: None,
+            link: LinkId::new("usb-network"),
+            address: "orion+tcp://172.31.12.81:9200".into(),
+            attributes: BTreeMap::new(),
+        };
+        inventory.observe(
+            identity,
+            LinkKind::UsbNetwork,
+            CapabilitySet::default(),
+            100,
+        );
+        let record = inventory.get(&key).unwrap();
+        let view = DeviceView::of(record, Health::Ok);
+        assert_eq!(view.serial.as_deref(), Some("0708c973b00a37bc"));
+        assert_eq!(view.ip.as_deref(), Some("172.31.12.81"));
+        assert_eq!(
+            view.mdns_host.as_deref(),
+            Some(format!("{prefix}b00a37bc.local").as_str())
+        );
+        assert_eq!(view.app_url.as_deref(), Some("http://172.31.12.81:5800"));
+    }
+
+    #[test]
+    fn device_view_prefers_node_name_and_explicit_app_url_when_published() {
+        let mut inventory = Inventory::new();
+        let key = DeviceKey::board("test-family", "0708c973b00a37bc").unwrap();
+        let mut attributes = BTreeMap::new();
+        attributes.insert("app.url".into(), "http://172.31.12.81:5801/ui".into());
+        let identity = Identity {
+            key: key.clone(),
+            model: None,
+            state: DeviceState::Running,
+            lemnos: LemnosState::Answering,
+            versions: BTreeMap::new(),
+            name: Some("bench-node".into()),
+            link: LinkId::new("network"),
+            address: "orion+tcp://172.31.12.81:9200".into(),
+            attributes,
+        };
+        inventory.observe(identity, LinkKind::Ethernet, CapabilitySet::default(), 100);
+        let record = inventory.get(&key).unwrap();
+        let view = DeviceView::of(record, Health::Ok);
+        assert_eq!(view.mdns_host.as_deref(), Some("bench-node.local"));
+        assert_eq!(view.app_url.as_deref(), Some("http://172.31.12.81:5801/ui"));
+    }
 }

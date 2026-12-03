@@ -24,11 +24,30 @@ export type BoardDevice = {
   state: "running" | "retrying" | "off" | null;
   reason: string | null;
   health: string | null;
+  health_reason: string | null;
+  contracts: string[];
   listed: boolean;
   /** How long the board has not answered this device's description, in plain words ("12 s"); null when it answers. */
   not_answering_for: string | null;
   readings: BoardReading[];
 };
+
+export type BoardHealthIssue = {
+  device: string;
+  health: string;
+  reason: string | null;
+};
+
+export type BoardHealth = {
+  status: "ok" | "degraded" | "faulted" | "unknown";
+  ok_count: number;
+  total_count: number;
+  issues: BoardHealthIssue[];
+};
+
+export type BoardCamera =
+  | { id: string; name: string; kind: "topic"; topic: string; field: string; live: boolean }
+  | { id: string; name: string; kind: "http"; url: string; live: boolean };
 
 export type BoardAction = { name: string; label: string | null; description: string | null; direct: boolean; args: number | null };
 
@@ -113,6 +132,8 @@ export type BoardView = {
   busy?: { for_s: number };
   connection?: { live: true } | { live: false; reason: string; stale_ms: number };
   hardware?: BoardDevice[];
+  health?: BoardHealth;
+  cameras?: BoardCamera[];
   /** A line's wall time when the board's clock is set (`wall_ms`), and always its time since the board started. */
   logs?: { wall_ms: number | null; boot_ms: number; text: string }[];
   logs_missed?: number;

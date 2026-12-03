@@ -54,6 +54,23 @@ thread_local! {
 /// second; a topic quiet for longer is read at the app's usual pace.
 pub(crate) const FIRST_SAMPLE_WAIT: Duration = Duration::from_secs(1);
 
+/// Maximum camera preview frame payload read from an Orion topic (1 MiB).
+pub(crate) const MAX_FRAME_BYTES: usize = 1024 * 1024;
+
+/// A camera preview topic discovered on the node (a topic carrying a `FieldType::Bytes` frame
+/// field, e.g. JPEG/PNG/WebP preview frames from a camera device or vision app).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CameraTopic {
+    /// The Orion topic name (e.g. `lemnos.cam0.preview` or `camera.front.preview`).
+    pub topic: String,
+    /// The `Bytes` field name within the topic (e.g. `frame` or `jpeg`).
+    pub field: String,
+    /// The owning resource name (e.g. `lemnos.cam0` or `camera.front`).
+    pub resource: String,
+    /// Whether the publisher is currently live.
+    pub live: bool,
+}
+
 /// What one read of a node found, as plain data the caller takes off the thread.
 #[derive(Debug)]
 pub(crate) struct Read {
@@ -61,6 +78,8 @@ pub(crate) struct Read {
     pub identity: Identity,
     /// The device resources it lists, with their topics read and their descriptions.
     pub devices: Vec<RawDevice>,
+    /// Camera preview topics carrying `Bytes` frame fields discovered on the node.
+    pub camera_topics: Vec<CameraTopic>,
     /// The log lines since the last read, oldest first, with their times.
     pub logs: Vec<(u64, String)>,
     /// How many log lines were lost to the subscriber since the last read.
@@ -188,6 +207,7 @@ impl Live {
         };
 
         let mut devices = Vec::new();
+        let mut camera_topics = Vec::new();
         let mut listed = BTreeSet::new();
         let mut first_samples_due = false;
         for resource in orion.resources(RESOURCE_PREFIX)? {
@@ -207,7 +227,15 @@ impl Live {
                         .insert(name.clone(), (subscriber, Instant::now()));
                 }
                 if let Some((subscriber, since)) = self.topics.get_mut(name) {
-                    let topic = read_topic(name, subscriber);
+                    let (topic, bytes_fields) = read_topic(name, subscriber);
+                    for field in bytes_fields {
+                        camera_topics.push(CameraTopic {
+                            topic: name.clone(),
+                            field,
+                            resource: resource.name.clone(),
+                            live: topic.live == TopicLive::Live,
+                        });
+                    }
                     first_samples_due |= since.elapsed() < FIRST_SAMPLE_WAIT && !has_sample(&topic);
                     topics.push(topic);
                 }
@@ -233,6 +261,29 @@ impl Live {
                 topics,
                 description,
             });
+        }
+        // Also discover standalone camera / vision preview resources (e.g. `camera.*`, `styx.*`).
+        for prefix in ["camera.", "styx."] {
+            for resource in orion.resources(prefix)? {
+                for name in &resource.topics {
+                    if !self.topics.contains_key(name) {
+                        let subscriber = orion.subscribe(name)?;
+                        self.topics
+                            .insert(name.clone(), (subscriber, Instant::now()));
+                    }
+                    if let Some((subscriber, _)) = self.topics.get_mut(name) {
+                        let (topic, bytes_fields) = read_topic(name, subscriber);
+                        for field in bytes_fields {
+                            camera_topics.push(CameraTopic {
+                                topic: name.clone(),
+                                field,
+                                resource: resource.name.clone(),
+                                live: topic.live == TopicLive::Live,
+                            });
+                        }
+                    }
+                }
+            }
         }
         self.asked.retain(|name, _| listed.contains(name));
         self.retry.retain(|name, _| listed.contains(name));
@@ -260,6 +311,7 @@ impl Live {
         Ok(Ok(Read {
             identity,
             devices,
+            camera_topics,
             logs,
             logs_missed,
             first_samples_due,
@@ -416,8 +468,72 @@ fn answer_refresh(cell: &RefreshCell, id: u64, device: &str, asked: &Asked) {
     }
 }
 
-/// One topic as it is now: its publisher's state, and each field's newest value.
-fn read_topic(name: &str, subscriber: &mut Subscriber) -> RawTopic {
+/// Reads the latest raw `FieldType::Bytes` payload from `topic` / `field` on `address`'s live
+/// session (for on-demand camera preview frames without bloating the 1 Hz snapshot).
+pub(crate) fn read_bytes(
+    orion: &Orion,
+    address: &str,
+    session: &str,
+    number: u64,
+    topic: &str,
+    field: &str,
+) -> Result<Result<Option<Vec<u8>>, String>, orion::Error> {
+    LIVE.with(|cell| {
+        let mut slots = cell.borrow_mut();
+        let live = slots.entry(address.to_owned()).or_default();
+        if live.session.as_deref() != Some(session) {
+            session_lemnos::forget_session(live.number);
+            *live = Live {
+                session: Some(session.to_owned()),
+                number,
+                ..Live::default()
+            };
+        }
+        orion.pump(Duration::ZERO)?;
+        if !live.topics.contains_key(topic) {
+            let subscriber = orion.subscribe(topic)?;
+            live.topics
+                .insert(topic.to_owned(), (subscriber, Instant::now()));
+        }
+        let Some((subscriber, _)) = live.topics.get_mut(topic) else {
+            return Ok(Ok(None));
+        };
+        let declared: Vec<(String, FieldType)> = subscriber.with_declaration(|declaration| {
+            declaration
+                .and_then(|bytes| Declare::decode(bytes).ok())
+                .map(|declare| {
+                    declare
+                        .fields
+                        .iter()
+                        .flatten()
+                        .map(|f| (f.name.to_owned(), f.ty))
+                        .collect()
+                })
+                .unwrap_or_default()
+        });
+        let found = declared
+            .iter()
+            .enumerate()
+            .find(|(_, (name, ty))| *ty == FieldType::Bytes && (field.is_empty() || name == field));
+        let Some((index, _)) = found else {
+            return Ok(Ok(None));
+        };
+        let Some(sample) = subscriber.latest(FieldId(index as u16)) else {
+            return Ok(Ok(None));
+        };
+        if sample.payload.len() > MAX_FRAME_BYTES {
+            return Ok(Err(format!(
+                "frame on {topic} is {} bytes, over the {MAX_FRAME_BYTES}-byte preview cap",
+                sample.payload.len()
+            )));
+        }
+        Ok(Ok(Some(sample.payload.to_vec())))
+    })
+}
+
+/// One topic as it is now: its publisher's state, each scalar field's newest value, and the names
+/// of any `FieldType::Bytes` fields (for on-demand camera preview).
+fn read_topic(name: &str, subscriber: &mut Subscriber) -> (RawTopic, Vec<String>) {
     let live = match subscriber.status() {
         Status::Waiting => TopicLive::Waiting,
         Status::Live => TopicLive::Live,
@@ -439,21 +555,28 @@ fn read_topic(name: &str, subscriber: &mut Subscriber) -> RawTopic {
             })
             .unwrap_or_default()
     });
+    let mut bytes_fields = Vec::new();
     let fields = declared
         .into_iter()
         .enumerate()
         .map(|(index, (name, ty))| {
+            if ty == FieldType::Bytes {
+                bytes_fields.push(name.clone());
+            }
             let value = subscriber
                 .latest(FieldId(index as u16))
                 .and_then(|sample| decode(&ty, sample.payload));
             RawField { name, value }
         })
         .collect();
-    RawTopic {
-        name: name.to_owned(),
-        live,
-        fields,
-    }
+    (
+        RawTopic {
+            name: name.to_owned(),
+            live,
+            fields,
+        },
+        bytes_fields,
+    )
 }
 
 /// Whether a topic read has had a sample: it is not waiting for its publisher, and a field has a value.

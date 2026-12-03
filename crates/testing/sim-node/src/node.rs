@@ -539,6 +539,11 @@ impl SimNode {
         self.shared.devices.remove(device);
     }
 
+    /// Enables an opt-in simulated device (`"stats"`, `"cam0"`). Listed on the next tick.
+    pub fn enable_device(&self, device: &str) {
+        self.shared.devices.enable(device);
+    }
+
     /// Changes a simulated device's description: its state and reason, or its label. Its
     /// description generation moves once, its generation topic says so, and a state moves its
     /// resource. The node applies it on its next tick.

@@ -557,3 +557,52 @@ for (const size of SIZES) {
     await expectNoOverflow(app);
   });
 }
+
+test("board observability strip shows IP, mDNS, serial, health, and clickable app URL", async ({ app, bridge }) => {
+  await openBoard(app, bridge);
+  const info = app.locator("[data-board-info]");
+  await expect(info).toBeVisible();
+  await expect(info.locator("[data-board-ip]")).toHaveText("127.0.0.1");
+  await expect(info.locator("[data-board-mdns]")).toHaveText(/\.local$/);
+  await expect(info.locator("[data-board-serial]")).toHaveText("0123456789abcdef");
+  await expect(info.locator("[data-board-health]")).toBeVisible();
+  const appBtn = info.locator("[data-board-app-url]");
+  await expect(appBtn).toContainText("127.0.0.1:5800");
+  await acted(bridge, "board.open_url", BOARD.id, () => appBtn.click());
+  await expectNoOverflow(app);
+});
+
+test("system.stats/1 telemetry surfaces CPU %, load, uptime, and Memory GB tiles", async ({ app, bridge }) => {
+  await openBoard(app, bridge);
+  await simNode(bridge, { enable_device: "stats" });
+  const cpu = app.locator('[data-panel="readings"] .tile[data-reading="cpu"]');
+  const mem = app.locator('[data-panel="readings"] .tile[data-reading="memory"]');
+  await expect(cpu).toBeVisible(SETTLE);
+  await expect(cpu.locator(".lbl")).toHaveText("CPU");
+  await expect(cpu.locator(".val")).toHaveText(/^\d+ %$/);
+  await expect(cpu.locator(".foot")).toContainText(/load \d+\.\d\d · up /);
+  await expect(mem).toBeVisible(SETTLE);
+  await expect(mem.locator(".lbl")).toHaveText("Memory");
+  await expect(mem.locator(".val")).toHaveText(/^\d+\.\d \/ 4\.0 GB$/);
+  await expect(mem.locator(".foot")).toHaveText(/^\d+% used$/);
+  await expectNoOverflow(app);
+});
+
+test("F4 camera preview tab streams frames from an Orion topic and pauses on click", async ({ app, bridge }) => {
+  await openBoard(app, bridge);
+  const dock = app.locator('[data-panel="dock"]');
+  await simNode(bridge, { enable_device: "cam0" });
+  const camTab = dock.locator(".tabbar label", { hasText: "Camera" });
+  await expect(camTab).toBeVisible(SETTLE);
+  await camTab.click();
+  await expect(dock.locator("[data-panel-camera]")).toBeVisible();
+  const img = dock.locator("[data-camera-img]");
+  await expect(img).toBeVisible(SETTLE);
+  await expect(img).toHaveAttribute("src", /^data:image\/png;base64,/);
+  await expect(dock.locator("[data-camera-status]")).toHaveAttribute("data-camera-status", "live");
+  await dock.locator("[data-camera-pause]").click();
+  await expect(dock.locator("[data-camera-pause]")).toHaveText("Resume");
+  await dock.locator("[data-camera-pause]").click();
+  await expect(dock.locator("[data-camera-pause]")).toHaveText("Pause");
+  await expectNoOverflow(app);
+});
