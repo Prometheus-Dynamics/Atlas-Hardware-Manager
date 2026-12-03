@@ -77,7 +77,7 @@ export type DiskRun = {
 };
 
 /** A family this build can flash: what its loader sends, and what writes the image (`null`: nothing in this build). */
-export type Rom = { family: string; label: string; loader: string; flasher: string | null };
+export type Rom = { family: string; label: string; loader: string; flasher: string | null; note?: string | null };
 
 export type FlashView = {
   image: FlashImage | null;

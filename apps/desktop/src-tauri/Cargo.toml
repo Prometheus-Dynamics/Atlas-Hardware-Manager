@@ -73,6 +73,7 @@ async-trait = "0.1"
 atlas-disk = { path = "../../../crates/flash/disk" }
 atlas-image = { path = "../../../crates/flash/image" }
 atlas-flash-flow = { path = "../../../crates/core/flash-flow" }
+atlas-first-flash = { path = "../../../crates/board/first-flash" }
 atlas-gadget-flash = { path = "../../../crates/flash/gadget-flash" }
 # The Raspberry Pi boot ROM driver, and (on Linux) the storage-gadget flash's host shared with `atlas flash`.
 atlas-gadget-linux = { path = "../../../crates/flash/gadget-linux" }

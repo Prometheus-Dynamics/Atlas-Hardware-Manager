@@ -374,7 +374,7 @@
               {:else if rom && !rom.flasher}
                 This build sends the loader and stops at the flasher: it has no storage gadget or flasher image for this family. Nothing is written to the board.
               {:else}
-                The flash starts the board's storage gadget, writes the image and reads all of it back, then restarts the board and waits for it to run the new slot.
+                {rom?.note ?? "The flash starts the board's storage gadget, writes the image and reads all of it back, then restarts the board and waits for it to run the new slot."}
               {/if}
             </div>
           </div>

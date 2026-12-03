@@ -634,15 +634,13 @@ impl World {
             },
         )));
 
-        // The board that flashes the storage-gadget way: the real boot ROM driver and the real
-        // gadget seams of the flash flow, over a simulated board whose gadget is one of the
-        // simulated disks. It is plugged in only when a test asks (`sim.gadget`).
+        // The board that flashes over USB boot: either the storage-gadget path (default) or the
+        // D6 Lemnos RAM flasher path (`atlas-first-flash` / `system.flash/1`), selected by
+        // `sim.gadget`. It is plugged in only when a test asks.
         let gadgets = gadget::SimGadgets::new(disks.clone());
         parts.registry.register(Arc::new(gadgets.driver()));
-        parts.roms.push(Arc::new(crate::flash::GadgetRom::new(
+        parts.roms.push(Arc::new(gadget::SimRpiRom::new(
             gadgets.clone(),
-            "the storage gadget's boot files, over the Raspberry Pi USB boot protocol".into(),
-            "the storage gadget: the image is written to the board's disk over USB and read back whole".into(),
             // Short enough for a board that never comes back to be seen trying again.
             std::time::Duration::from_secs(2),
             std::time::Duration::from_millis(50),
@@ -1221,24 +1219,40 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             }
             Ok(Value::Null)
         }
-        // The board that flashes the storage-gadget way: `plug` plugs it in in its boot ROM (or
-        // takes it out), `spoil` makes that many read-backs come out wrong, `stays_down` keeps it
-        // from coming back after its restart.
+        // The simulated Raspberry Pi boot ROM board: `plug` plugs it in (or takes it out),
+        // `mode` chooses `"gadget"` (default) or `"lemnos"` (D6 `system.flash/1`), `spoil` makes
+        // that many read-backs / verifies come out wrong, `stays_down` keeps it from coming back
+        // after its restart, and `wrong_serial` makes the Lemnos flasher advertise another board.
         "sim.gadget" => {
             #[derive(Deserialize)]
             struct Board {
                 plug: Option<bool>,
+                mode: Option<String>,
                 spoil: Option<u32>,
                 stays_down: Option<bool>,
+                wrong_serial: Option<String>,
             }
             let Board {
                 plug,
+                mode,
                 spoil,
                 stays_down,
+                wrong_serial,
             } = args(name, arguments)?;
             let gadgets = &world.inner.gadgets;
             if let Some(plugged) = plug {
                 gadgets.plug(plugged);
+            }
+            if let Some(mode) = mode.as_deref() {
+                match mode {
+                    "gadget" => gadgets.set_lemnos(false),
+                    "lemnos" => gadgets.set_lemnos(true),
+                    other => {
+                        return Err(CallError(format!(
+                            "unknown sim.gadget mode `{other}` (expected `gadget` or `lemnos`)"
+                        )));
+                    }
+                }
             }
             if let Some(count) = spoil {
                 gadgets.spoil(count);
@@ -1246,6 +1260,10 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             if let Some(down) = stays_down {
                 gadgets.stay_down(down);
             }
+            if let Some(serial) = wrong_serial {
+                gadgets.set_wrong_serial((!serial.is_empty()).then_some(serial));
+            }
+            core.flashes().notify_changed();
             Ok(Value::Null)
         }
         // The simulated disks: `hold` makes a write wait until it is let go; `stick` plugs a second

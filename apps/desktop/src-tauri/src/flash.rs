@@ -25,10 +25,11 @@
 //! The page reads one topic, [`TOPIC`]. Every change is published whole.
 
 use std::collections::VecDeque;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use atlas_disk::{
@@ -36,14 +37,17 @@ use atlas_disk::{
     WriteRequest,
 };
 use atlas_driver::DriverError;
+use atlas_files::PushKind;
+use atlas_first_flash::{FLASHER_STATE, OrionFlasher, Reach, SERIAL_FACT, Scheme};
 use atlas_flash_flow::{
     self as flow, Control, Flow, FlowEnd, FlowEndView, FlowView, ImagePlan, Loaded, StepError,
     StepKey, StepState, Stream, Target,
 };
 use atlas_gadget_flash::{GadgetFlash, GadgetHost, NoGadget};
 use atlas_image::SignatureState;
-use atlas_jobs::{Backoff, DeviceClaim, Event, JobId, JobKind, JobRecord, JobStatus};
+use atlas_jobs::{Backoff, DeviceClaim, Event, JobId, JobKind, JobRecord, JobStatus, Jobs};
 use atlas_rockchip::loader::{EntryKind, Loader};
+use atlas_session::{Presence, RealPause, Sessions};
 use atlas_types::{DeviceKey, DeviceState, Identity};
 use atlas_usb::{OpenOptions, PortPath, UsbBus, UsbId};
 use serde::{Deserialize, Serialize};
@@ -83,6 +87,19 @@ impl std::fmt::Debug for Seams {
     }
 }
 
+/// Shared core services handed to a boot ROM when building a flash flow's seams.
+#[derive(Clone)]
+pub struct FlashContext {
+    pub push_kind: Arc<PushKind>,
+    pub jobs: Jobs,
+}
+
+impl std::fmt::Debug for FlashContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FlashContext").finish_non_exhaustive()
+    }
+}
+
 /// One chip family's way of flashing a board in its boot ROM. A family joins the flash flow by
 /// having one.
 pub trait BootRom: Send + Sync {
@@ -95,8 +112,12 @@ pub trait BootRom: Send + Sync {
     /// One line about what writes the image, or `None` when this build has nothing for the
     /// family: the flow is then refused at step 4, after the loader, and says so.
     fn flasher(&self) -> Option<String>;
+    /// Optional summary note for the Board panel describing what this flash path does.
+    fn note(&self) -> Option<String> {
+        None
+    }
     /// The flow's seams for one flash of `device`.
-    fn seams(self: Arc<Self>, device: &Identity) -> Seams;
+    fn seams(self: Arc<Self>, device: &Identity, ctx: &FlashContext) -> Seams;
 }
 
 /// The Rockchip boot ROM: the maskrom download of a loader file's DDR init and usbplug, then the
@@ -178,7 +199,7 @@ impl BootRom for RockchipRom {
         None
     }
 
-    fn seams(self: Arc<Self>, device: &Identity) -> Seams {
+    fn seams(self: Arc<Self>, device: &Identity, _ctx: &FlashContext) -> Seams {
         let none = Arc::new(NoGadget {
             label: ROCKCHIP_LABEL.to_owned(),
         });
@@ -288,12 +309,222 @@ impl<H: GadgetHost> BootRom for GadgetRom<H> {
 
     /// Fresh seams for each flash: what one flash learnt (that it booted the board, when it
     /// restarted it) is not carried into the next.
-    fn seams(self: Arc<Self>, _device: &Identity) -> Seams {
+    fn seams(self: Arc<Self>, _device: &Identity, _ctx: &FlashContext) -> Seams {
         let flash = GadgetFlash::with_wait(Arc::clone(&self.host), self.wait, self.look);
         Seams {
             loader: flash.clone(),
             flasher: flash.clone(),
             watch: flash,
+        }
+    }
+}
+
+/// Text fact type tag in Orion hello documents.
+const ORION_TEXT_FACT: u8 = 4;
+
+fn node_fact_text<'a>(node: &'a orion::node::Node, name: &str) -> Option<&'a str> {
+    let fact = node.facts.iter().find(|fact| fact.name == name)?;
+    (fact.ty == ORION_TEXT_FACT)
+        .then(|| std::str::from_utf8(&fact.value).ok())
+        .flatten()
+}
+
+fn target_serial(target: &Target) -> &str {
+    target
+        .key
+        .split_once(':')
+        .map_or(target.key.as_str(), |(_, serial)| serial)
+}
+
+fn serial_matches_target(reported: &str, wanted: &str) -> bool {
+    if reported.eq_ignore_ascii_case(wanted) {
+        return true;
+    }
+    wanted.len() == 8
+        && reported.len() > 8
+        && wanted.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && reported.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && reported[reported.len() - 8..].eq_ignore_ascii_case(wanted)
+}
+
+/// Watches a flashed board come back running its new slot after `system.reboot.reboot` (D6 step 6):
+/// checks [`SeenBoards`] (any board discovered by the app's scan) and optionally polls a fresh
+/// Orion session on the board's `serial-hash-v1` USB network address (so the new node's own key is
+/// never pinned to the RAM flasher's key).
+pub struct LemnosSlotWatch {
+    seen: Arc<SeenBoards>,
+    scheme: Option<Scheme>,
+    wait: Duration,
+    look: Duration,
+    restarted_at: OnceLock<Instant>,
+    peer_sessions: OnceLock<Sessions>,
+}
+
+impl std::fmt::Debug for LemnosSlotWatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LemnosSlotWatch")
+            .field("wait", &self.wait)
+            .finish_non_exhaustive()
+    }
+}
+
+impl LemnosSlotWatch {
+    #[must_use]
+    pub fn new(
+        seen: Arc<SeenBoards>,
+        scheme: Option<Scheme>,
+        wait: Duration,
+        look: Duration,
+    ) -> Self {
+        Self {
+            seen,
+            scheme,
+            wait,
+            look,
+            restarted_at: OnceLock::new(),
+            peer_sessions: OnceLock::new(),
+        }
+    }
+
+    fn check_peer(&self, serial: &str, slot: &str) -> Option<String> {
+        let scheme = self.scheme?;
+        let peer = scheme.peer(serial).ok()?;
+        let sessions = self
+            .peer_sessions
+            .get_or_init(|| Sessions::new(Arc::new(RealPause)));
+        let handle = sessions.handle(&peer)?;
+        let Presence::Found(node) = handle.presence() else {
+            return None;
+        };
+        if node.state() == Some(FLASHER_STATE) {
+            return None;
+        }
+        let reported_serial = node_fact_text(&node, SERIAL_FACT)?;
+        if !serial_matches_target(reported_serial, serial) {
+            return None;
+        }
+        let running_slot = node_fact_text(&node, "version.slot")?;
+        if !slot.is_empty() && running_slot != slot {
+            return None;
+        }
+        Some(format!(
+            "{} answers on {peer} running {running_slot}",
+            node.name
+        ))
+    }
+}
+
+#[async_trait]
+impl flow::SlotWatch for LemnosSlotWatch {
+    async fn booted(
+        &self,
+        target: &Target,
+        slot: &str,
+        _say: &flow::Say<'_>,
+    ) -> Result<String, StepError> {
+        let since = *self.restarted_at.get_or_init(Instant::now);
+        let serial = target_serial(target);
+        let try_deadline = Instant::now() + self.wait;
+        loop {
+            if let Some(words) = self.seen.running(serial, slot, since) {
+                return Ok(words);
+            }
+            if let Some(words) = self.check_peer(serial, slot) {
+                return Ok(words);
+            }
+            if Instant::now() >= try_deadline {
+                return Err(StepError::Again(format!(
+                    "the board has not come back running {slot}: {} s since its restart",
+                    since.elapsed().as_secs()
+                )));
+            }
+            tokio::time::sleep(self.look).await;
+        }
+    }
+}
+
+/// Factory returning a fresh [`flow::SlotWatch`] for each flash run.
+type WatchFactory = Arc<dyn Fn() -> Arc<dyn flow::SlotWatch> + Send + Sync>;
+
+/// A family that flashes through the Lemnos RAM flasher over Orion (D6: `atlas-first-flash`):
+/// its loader boots the board into the RAM flasher, [`OrionFlasher`] finds the flasher node
+/// (`hello.state = flasher`) matching the board's serial and drives `system.flash/1`
+/// (`BridgeFlash`), and the first boot is watched for the slot just written.
+pub struct LemnosRom<R> {
+    family: String,
+    label: String,
+    loader_words: String,
+    flasher_words: String,
+    note_words: String,
+    loader: Arc<dyn flow::Loader>,
+    reach: R,
+    watch: WatchFactory,
+}
+
+impl<R> std::fmt::Debug for LemnosRom<R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LemnosRom")
+            .field("family", &self.family)
+            .field("label", &self.label)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<R: Reach + Clone + 'static> LemnosRom<R> {
+    /// Registers a D6 Lemnos first-flash family using `loader`, `reach` (for [`OrionFlasher`]),
+    /// and a per-run `watch` factory.
+    #[must_use]
+    pub fn new(
+        loader: Arc<dyn flow::Loader>,
+        reach: R,
+        loader_words: String,
+        flasher_words: String,
+        note_words: String,
+        watch: impl Fn() -> Arc<dyn flow::SlotWatch> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            family: loader.family().to_owned(),
+            label: loader.label().to_owned(),
+            loader_words,
+            flasher_words,
+            note_words,
+            loader,
+            reach,
+            watch: Arc::new(watch),
+        }
+    }
+}
+
+impl<R: Reach + Clone + 'static> BootRom for LemnosRom<R> {
+    fn family(&self) -> &str {
+        &self.family
+    }
+
+    fn label(&self) -> &str {
+        &self.label
+    }
+
+    fn loader(&self) -> String {
+        self.loader_words.clone()
+    }
+
+    fn flasher(&self) -> Option<String> {
+        Some(self.flasher_words.clone())
+    }
+
+    fn note(&self) -> Option<String> {
+        Some(self.note_words.clone())
+    }
+
+    fn seams(self: Arc<Self>, _device: &Identity, ctx: &FlashContext) -> Seams {
+        Seams {
+            loader: Arc::clone(&self.loader),
+            flasher: Arc::new(OrionFlasher::new(
+                self.reach.clone(),
+                Arc::clone(&ctx.push_kind),
+                ctx.jobs.clone(),
+            )),
+            watch: (self.watch)(),
         }
     }
 }
@@ -660,6 +891,12 @@ enum Image {
         sha256: String,
         /// The signing record's key, when the file carries one. Atlas does not check it.
         signed_by: Option<String>,
+        /// How the file carries the image (detected from magic bytes, not extension).
+        #[serde(skip)]
+        stream: Stream,
+        /// The 108-byte `LMNSSIG1` record as 216 lowercase hex digits, when signed.
+        #[serde(skip)]
+        signature: Option<String>,
     },
     Refused {
         path: String,
@@ -830,6 +1067,8 @@ struct Shared {
     backoff: Backoff,
     /// The boards the scan identified, for a gadget host that watches the first boot.
     seen: Arc<SeenBoards>,
+    /// The core's file-push kind and job engine, attached once `Core` opens its jobs.
+    push_context: OnceLock<FlashContext>,
 }
 
 /// The boards the scan identified, each one's latest sighting: how a flashed board's first boot is
@@ -957,7 +1196,10 @@ impl JobKind for FlowKind {
             .ok_or_else(|| {
                 DriverError::Unsupported(format!("this build has no loader for {family}"))
             })?;
-        let seams = rom.seams(&identity);
+        let ctx = shared.push_context.get().ok_or_else(|| {
+            DriverError::Incompatible("the flash engine is not ready for file pushes yet".into())
+        })?;
+        let seams = rom.seams(&identity, ctx);
         // The boot ROM cannot say which board it is on, so the image's board is the one flashed;
         // the person chose both.
         let target = Target {
@@ -1039,8 +1281,23 @@ impl Flashes {
                 scratch,
                 backoff,
                 seen,
+                push_context: OnceLock::new(),
             }),
         }
+    }
+
+    /// Attaches the core's registered [`PushKind`] and [`Jobs`] so D6 Lemnos first flash can
+    /// stream images through [`atlas_first_flash::OrionFlasher`].
+    pub fn attach_push(&self, push_kind: Arc<PushKind>, jobs: Jobs) {
+        let _ = self
+            .shared
+            .push_context
+            .set(FlashContext { push_kind, jobs });
+    }
+
+    /// Republishes the `flash` topic (for example when a boot ROM's state changes in sim mode).
+    pub fn notify_changed(&self) {
+        self.shared.dirty.notify_one();
     }
 
     /// The job kind the core registers, so a board's flash is a job like any other.
@@ -1061,6 +1318,7 @@ impl Flashes {
                 "label": rom.label(),
                 "loader": rom.loader(),
                 "flasher": rom.flasher(),
+                "note": rom.note(),
             })).collect::<Vec<_>>(),
             "can_write_disks": self.shared.writer.is_some(),
             // The longest wait between two tries (the failure rule's cap), for the page's words: the
@@ -1212,6 +1470,35 @@ fn file_name(path: &Path) -> String {
     )
 }
 
+/// Standard 6-byte xz stream header magic (`\xFD7zXZ\x00`).
+const XZ_MAGIC: [u8; 6] = [0xfd, b'7', b'z', b'X', b'Z', 0x00];
+
+fn hex_bytes(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Detects xz vs raw stream from leading magic bytes, independent of filename extension.
+fn detect_stream(path: &Path) -> Result<Stream, String> {
+    let mut file =
+        std::fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let mut header = [0u8; 6];
+    let mut read = 0;
+    while read < header.len() {
+        let count = file
+            .read(&mut header[read..])
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        if count == 0 {
+            break;
+        }
+        read += count;
+    }
+    Ok(if read == XZ_MAGIC.len() && header == XZ_MAGIC {
+        Stream::Xz
+    } else {
+        Stream::Raw
+    })
+}
+
 async fn pick_image(core: &Core) -> CallResult {
     let flashes = core.flashes().clone();
     let picker = core.boards().picker();
@@ -1239,16 +1526,18 @@ async fn pick_image(core: &Core) -> CallResult {
     tokio::spawn(async move {
         let read_from = path.clone();
         let read = tokio::task::spawn_blocking(move || {
+            let stream = detect_stream(&read_from)?;
             std::fs::create_dir_all(&scratch).map_err(|error| error.to_string())?;
-            atlas_image::flash_manifest(&read_from, &scratch, None)
-                .map_err(|error| error.to_string())
+            let image = atlas_image::flash_manifest(&read_from, &scratch, None)
+                .map_err(|error| error.to_string())?;
+            Ok::<_, String>((image, stream))
         })
         .await
         .unwrap_or_else(|error| Err(error.to_string()));
         // The file's own signature (`<file>.minisig`) against the trusted keys: with security
         // on, a file without a good one is refused here, before anything is sent to a board.
         let read = match read {
-            Ok(image) => {
+            Ok((image, stream)) => {
                 let (work, checked) = (core.clone(), path.clone());
                 let security = core.settings().security;
                 let judged = tokio::task::spawn_blocking(move || {
@@ -1257,24 +1546,31 @@ async fn pick_image(core: &Core) -> CallResult {
                 .await
                 .unwrap_or_else(|error| Err(error.to_string()));
                 crate::trust::publish(&core);
-                judged.map(|_| image)
+                judged.map(|_| (image, stream))
             }
             Err(words) => Err(words),
         };
         let image = match read {
-            Ok(image) => Image::Ready {
-                path: shown.clone(),
-                file,
-                bytes,
-                raw_bytes: image.manifest.image_size(),
-                board: image.manifest.board().to_owned(),
-                slots: image.slots.clone(),
-                sha256: image.manifest.image_sha256().to_owned(),
-                signed_by: match &image.signature {
-                    SignatureState::Unsigned => None,
-                    signed @ SignatureState::Signed { .. } => signed.key_id_hex(),
-                },
-            },
+            Ok((image, stream)) => {
+                let (signed_by, signature) = match &image.signature {
+                    SignatureState::Unsigned => (None, None),
+                    signed @ SignatureState::Signed { record, .. } => {
+                        (signed.key_id_hex(), Some(hex_bytes(&record.to_bytes())))
+                    }
+                };
+                Image::Ready {
+                    path: shown.clone(),
+                    file,
+                    bytes,
+                    raw_bytes: image.manifest.image_size(),
+                    board: image.manifest.board().to_owned(),
+                    slots: image.slots.clone(),
+                    sha256: image.manifest.image_sha256().to_owned(),
+                    signed_by,
+                    stream,
+                    signature,
+                }
+            }
             Err(words) => {
                 core.log().failed_call("flash.read_image", &shown, &words);
                 Image::Refused {
@@ -1319,11 +1615,12 @@ async fn start(core: &Core, id: &str) -> CallResult {
         }
         let Some(Image::Ready {
             path,
-            file,
             raw_bytes,
             board,
             slots,
             sha256,
+            stream,
+            signature,
             ..
         }) = &state.image
         else {
@@ -1335,12 +1632,8 @@ async fn start(core: &Core, id: &str) -> CallResult {
             slot: slots.first().cloned().unwrap_or_default(),
             raw_size: *raw_bytes,
             sha256: sha256.clone(),
-            stream: if compressed(file) {
-                Stream::Xz
-            } else {
-                Stream::Raw
-            },
-            signature: None,
+            stream: *stream,
+            signature: signature.clone(),
         }
     };
     let claim = DeviceClaim::writes([identity.key.clone()])
@@ -1384,12 +1677,6 @@ async fn start(core: &Core, id: &str) -> CallResult {
             Err(CallError(error.to_string()))
         }
     }
-}
-
-/// An image packed with xz: the one OS image (`.flash`) or an `.img.xz`.
-fn compressed(file: &str) -> bool {
-    let file = file.to_ascii_lowercase();
-    file.ends_with(".flash") || file.ends_with(".xz")
 }
 
 /// Does `act` to the running flash's control.
@@ -1791,5 +2078,171 @@ mod tests {
             words.contains("running slot-a") && words.contains("10.0.0.2"),
             "{words}"
         );
+    }
+
+    #[test]
+    fn detect_stream_checks_xz_magic_regardless_of_extension() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let xz_no_ext = dir.path().join("image-no-ext");
+        std::fs::write(&xz_no_ext, [0xfd, b'7', b'z', b'X', b'Z', 0x00, 0x01]).unwrap();
+        assert_eq!(detect_stream(&xz_no_ext).unwrap(), Stream::Xz);
+
+        let raw_named_xz = dir.path().join("raw.img.xz");
+        std::fs::write(&raw_named_xz, b"plain raw disk bytes").unwrap();
+        assert_eq!(detect_stream(&raw_named_xz).unwrap(), Stream::Raw);
+    }
+
+    #[tokio::test]
+    async fn lemnos_slot_watch_waits_until_seen_boards_reports_slot_after_restart() {
+        use atlas_flash_flow::SlotWatch;
+
+        let seen = Arc::new(SeenBoards::default());
+        let watch = LemnosSlotWatch::new(
+            Arc::clone(&seen),
+            None,
+            Duration::from_millis(30),
+            Duration::from_millis(5),
+        );
+        let target = Target {
+            key: "rpi:3b10f9c1".into(),
+            board: "example-board".into(),
+            family: "rpi".into(),
+            port: "1-4".into(),
+        };
+        // Seen before the watch starts: does not count as the post-restart first boot.
+        seen.saw(&board("00000000da0d98773b10f9c1", Some("slot-a")));
+        std::thread::sleep(Duration::from_millis(5));
+
+        match watch.booted(&target, "slot-a", &|_| {}).await {
+            Err(StepError::Again(words)) => {
+                assert!(words.contains("not come back running slot-a"), "{words}");
+            }
+            other => panic!("expected Again before first boot, got {other:?}"),
+        }
+
+        // Once the scan sees the board running slot-a after restart, booted succeeds.
+        seen.saw(&board("00000000da0d98773b10f9c1", Some("slot-a")));
+        let words = watch
+            .booted(&target, "slot-a", &|_| {})
+            .await
+            .expect("slot watch succeeds once board is seen running slot-a");
+        assert!(words.contains("running slot-a"), "{words}");
+    }
+
+    /// `LemnosRom` wires `atlas_first_flash::OrionFlasher` against the core's `PushKind` and
+    /// `Jobs`, enforcing `is_flasher_of` on the real Orion session (waiting on a running node,
+    /// refusing another board's serial).
+    #[cfg(all(target_os = "linux", feature = "sim"))]
+    #[tokio::test]
+    async fn lemnos_rom_seams_run_orion_flasher_against_core_push_kind() {
+        use std::str::FromStr;
+
+        #[derive(Clone)]
+        struct FixedReach(atlas_session::Handle);
+
+        #[async_trait]
+        impl Reach for FixedReach {
+            async fn reach(
+                &self,
+                _target: &Target,
+                _say: &flow::Say<'_>,
+            ) -> Result<atlas_session::Handle, StepError> {
+                Ok(self.0.clone())
+            }
+        }
+
+        struct DummyLoader;
+
+        #[async_trait]
+        impl flow::Loader for DummyLoader {
+            fn family(&self) -> &str {
+                "rpi"
+            }
+
+            fn label(&self) -> &str {
+                "Raspberry Pi USB boot"
+            }
+
+            async fn load(
+                &self,
+                _target: &Target,
+                _say: &flow::Say<'_>,
+            ) -> Result<Loaded, StepError> {
+                Ok(Loaded::default())
+            }
+        }
+
+        let dir = atlas_sim_node::socket::node_dir("app-lemnos-rom").expect("node dir");
+        let _ = std::fs::remove_dir_all(&dir);
+        let node = atlas_sim_node::SimNode::start(&dir).expect("sim node starts");
+        let sessions = Sessions::new(Arc::new(RealPause));
+        let address = orion::Address::from_str(&format!("orion+tcp://{}", node.network())).unwrap();
+        let handle = sessions.handle(&address).expect("session handle");
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            handle
+                .watch()
+                .wait_for(|presence| matches!(presence, Presence::Found(_))),
+        )
+        .await
+        .expect("connected")
+        .expect("watch open");
+
+        let scratch = tempfile::tempdir().expect("scratch");
+        let push_kind = PushKind::new();
+        let jobs = atlas_jobs::Jobs::open(
+            scratch.path().join("jobs.json"),
+            vec![push_kind.clone()],
+            atlas_jobs::Events::new(64),
+            atlas_files::job_timing(),
+            atlas_jobs::DeviceHolds::new(),
+        )
+        .await
+        .expect("jobs open");
+
+        let seen = Arc::new(SeenBoards::default());
+        let rom = Arc::new(LemnosRom::new(
+            Arc::new(DummyLoader),
+            FixedReach(handle),
+            "Lemnos RAM flasher boot set".into(),
+            "Lemnos system.flash/1 over Orion".into(),
+            "Streams image via system.flash/1".into(),
+            move || {
+                Arc::new(LemnosSlotWatch::new(
+                    Arc::clone(&seen),
+                    None,
+                    Duration::from_millis(50),
+                    Duration::from_millis(10),
+                ))
+            },
+        ));
+        let ctx = FlashContext { push_kind, jobs };
+        let seams = rom.seams(&board("0123456789abcdef", Some("slot-a")), &ctx);
+
+        let same_board = Target {
+            key: "rpi:0123456789abcdef".into(),
+            board: "simulated".into(),
+            family: "rpi".into(),
+            port: "1-4".into(),
+        };
+        match seams.flasher.find(&same_board, &|_| {}).await {
+            Err(StepError::Again(words)) => assert!(words.contains("running"), "{words}"),
+            Err(other) => panic!("expected Again for running node, got Err({other:?})"),
+            Ok(_) => panic!("expected Again for running node, got Ok"),
+        }
+
+        let other_board = Target {
+            key: "rpi:fedcba9876543210".into(),
+            board: "simulated".into(),
+            family: "rpi".into(),
+            port: "1-4".into(),
+        };
+        match seams.flasher.find(&other_board, &|_| {}).await {
+            Err(StepError::Refused(words)) => {
+                assert!(words.contains("0123456789abcdef"), "{words}");
+            }
+            Err(other) => panic!("expected Refused for another board, got Err({other:?})"),
+            Ok(_) => panic!("expected Refused for another board, got Ok"),
+        }
     }
 }

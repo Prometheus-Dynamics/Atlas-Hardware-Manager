@@ -86,10 +86,11 @@ In order, as the coordinator approved them on 2026-11-30. Each lands on next by 
     eMMC health, range reads, the data backup and `reboot --into` are product board jobs is on the user's list.
   - D6 Lemnos first flash (`crates/board/first-flash`: `system.flash/1` over the Orion bridge on a flasher node). What
     it is for today: the flash flow's write against a board's own Lemnos, proven in Gaia's board QEMU profile
-    (`examples/emulated_flash.rs`) and **live on Raze hardware** (`3b10f9c1`, 2026-12-02, via `atlas flash --lemnos-flasher`:
-    boot-ROM handover, `system.flash/1` write, `system.flash.verify`, `system.reboot.reboot`). **Ruling 2026-11-30: converge.**
-    It already implements the flow's `Flasher` seam; registering it in the desktop app and adding non-Raze family
-    flasher images (B9 `flasher-rk35xx`, parked) remain.
+    (`examples/emulated_flash.rs`), **live on Raze hardware** (`3b10f9c1`, 2026-12-02, via `atlas flash --lemnos-flasher`:
+    boot-ROM handover, `system.flash/1` write, `system.flash.verify`, `system.reboot.reboot`), and **registered in the
+    desktop app** (`apps/desktop/src-tauri`: `LemnosRom` + `RpiLoader` + `OrionFlasher` + `PushKind` + `LemnosSlotWatch`,
+    with unit and Playwright E2E coverage). **Ruling 2026-11-30: converge.** Adding non-Raze family flasher images
+    (B9 `flasher-rk35xx`, parked) remains.
 - [x] **Board page rulings (2026-11-23):** **Done** (`30aafeaf`, log time and Last boots came with `ed5b2b4b`): readings lead with temperature, power and current (one of each first, then board order); the fallback row stays; the flash `File` row shows the filename with its folder on a faint second line, fixed height, and no tooltip. (Future telemetry: Lemnos `SYSTEM-STATS`, Styx camera fps.)
 - [x] **Terminal**: **Done** (`63f9c123`): `apps/desktop/src-tauri/src/board_terminal.rs` and `Board.svelte` open a shell through Orion via `atlas-access::OrionCarrier`.
 - [x] **B14 (mock-up row)**: **Done** (`c1db7332`): the slot row being written is titled from the image's own version.

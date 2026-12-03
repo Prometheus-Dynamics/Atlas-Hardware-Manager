@@ -129,6 +129,20 @@ pub fn espressif_filter_from(list: &str) -> (UsbFilter, Vec<String>) {
 /// The app's parts for the real mode, and what could not be used (for the log).
 #[must_use]
 pub fn real(teams: &TeamList) -> (Parts, Vec<String>) {
+    #[cfg(target_os = "linux")]
+    let lemnos_dir = lemnos_flasher_dir();
+    #[cfg(not(target_os = "linux"))]
+    let lemnos_dir: Option<std::path::PathBuf> = None;
+    real_with_lemnos_flasher(teams, lemnos_dir.as_deref())
+}
+
+/// The app's parts for the real mode, optionally pointing Raspberry Pi USB boot flashing at a
+/// Lemnos RAM flasher boot set directory (`system.flash/1` over Orion, D6).
+#[must_use]
+pub fn real_with_lemnos_flasher(
+    teams: &TeamList,
+    lemnos_flasher: Option<&std::path::Path>,
+) -> (Parts, Vec<String>) {
     let mut parts = Parts::default();
     let network = LinkId::new(NETWORK_LINK);
     parts.links.push(Link {
@@ -167,27 +181,69 @@ pub fn real(teams: &TeamList) -> (Parts, Vec<String>) {
     parts.sessions = Some(sessions);
     let mut unused = refused;
     #[cfg(target_os = "linux")]
-    if let Err(reason) = gadget_boards(&mut parts) {
+    if let Err(reason) = rpi_boards(&mut parts, lemnos_flasher) {
         unused.push(reason);
     }
+    #[cfg(not(target_os = "linux"))]
+    let _ = lemnos_flasher;
     (parts, unused)
 }
 
-/// The Raspberry Pi boot ROMs on USB, flashed the storage-gadget way by `atlas flash`'s host.
+/// Default packaged path for the Lemnos RAM flasher boot set on Linux.
+#[cfg(target_os = "linux")]
+const DEFAULT_LEMNOS_FLASHER_DIR: &str = "/usr/lib/atlas-hardware-manager/usbboot/lemnos-flasher";
+
+/// Locates a Lemnos RAM flasher boot set directory when configured via `ATLAS_LEMNOS_FLASHER_DIR`
+/// or installed at [`DEFAULT_LEMNOS_FLASHER_DIR`].
+#[cfg(target_os = "linux")]
+fn lemnos_flasher_dir() -> Option<std::path::PathBuf> {
+    if let Some(env_dir) = std::env::var_os("ATLAS_LEMNOS_FLASHER_DIR").filter(|v| !v.is_empty()) {
+        return Some(std::path::PathBuf::from(env_dir));
+    }
+    let default = std::path::PathBuf::from(DEFAULT_LEMNOS_FLASHER_DIR);
+    default.is_dir().then_some(default)
+}
+
+/// Opens a Lemnos RAM flasher boot set folder: either unpacked (`2712/bootcode5.bin`, `boot.img`,
+/// `config.txt`) or with Raspberry Pi's packed `bootfiles.bin` tar alongside `boot.img` and
+/// `config.txt`.
+#[cfg(target_os = "linux")]
+fn open_lemnos_boot_set(dir: &std::path::Path) -> Result<atlas_rpiboot::BootFiles, String> {
+    if !dir.join("2712/bootcode5.bin").is_file() && dir.join("bootfiles.bin").is_file() {
+        let mut files = std::collections::BTreeMap::new();
+        for name in ["boot.img", "config.txt"] {
+            let path = dir.join(name);
+            let bytes = std::fs::read(&path)
+                .map_err(|error| format!("reading {}: {error}", path.display()))?;
+            files.insert(name.to_owned(), bytes);
+        }
+        let archive_path = dir.join("bootfiles.bin");
+        let archive_bytes = std::fs::read(&archive_path)
+            .map_err(|error| format!("reading {}: {error}", archive_path.display()))?;
+        for (name, bytes) in atlas_gadget_linux::usbboot::unpack(&archive_bytes)? {
+            files.insert(name, bytes);
+        }
+        return Ok(atlas_rpiboot::BootFiles::in_memory(files));
+    }
+    atlas_rpiboot::BootFiles::open(dir).map_err(|error| error.to_string())
+}
+
+/// The Raspberry Pi boot ROMs on USB: flashed through the Lemnos RAM flasher over Orion
+/// (`atlas-first-flash`, D6) when a flasher boot set is configured, otherwise through the
+/// storage-gadget host (`atlas-gadget-linux`, shared with `atlas flash`).
 ///
 /// # Errors
 ///
-/// Why they are left out: no cache for the boot files, or no HTTP client to fetch them.
+/// Why they are left out: unreadable Lemnos flasher boot set, no cache for the storage gadget's
+/// boot files, or no HTTP client to fetch them.
 #[cfg(target_os = "linux")]
-fn gadget_boards(parts: &mut Parts) -> Result<(), String> {
+fn rpi_boards(parts: &mut Parts, lemnos_flasher: Option<&std::path::Path>) -> Result<(), String> {
     use atlas_gadget_linux::host::{Config, LinuxGadgets};
     use atlas_gadget_linux::ids::Ids;
     use atlas_gadget_linux::sysfs::Host;
     use atlas_gadget_linux::usbboot::Source;
 
     let left_out = |why: String| format!("Raspberry Pi USB boot: {why}");
-    let boot_files = Source::pinned_in_user_cache().map_err(left_out)?;
-    let fetch = atlas_release::HttpFetcher::new().map_err(left_out)?;
     let catalog = atlas_catalog::embedded();
     let ids = Ids::from_catalog(catalog);
     let boot_roms = ids
@@ -200,6 +256,54 @@ fn gadget_boards(parts: &mut Parts) -> Result<(), String> {
         })
         .collect();
     let bus: Arc<dyn atlas_usb::UsbBus> = Arc::new(atlas_usb::NusbBus::new());
+
+    if let Some(dir) = lemnos_flasher {
+        let boot_files = Arc::new(open_lemnos_boot_set(dir).map_err(left_out)?);
+        let scheme = atlas_first_flash::Scheme::built_in().map_err(left_out)?;
+        let driver = Arc::new(atlas_rpi::RpiDriver::new(
+            Arc::clone(&bus),
+            atlas_rpi::RpiConfig {
+                boot_roms,
+                settings: atlas_rpiboot::BootSettings::default(),
+                flasher: Some(boot_files),
+            },
+        ));
+        parts.links.push(Link {
+            id: LinkId::new(USB_BOOT_LINK),
+            kind: LinkKind::UsbBoot,
+            label: "USB".into(),
+        });
+        parts
+            .registry
+            .register(Arc::clone(&driver) as Arc<dyn atlas_driver::Driver>);
+        // Dedicated session registry for the RAM flasher: its ephemeral Orion node key never
+        // collides with the running board's pinned session in `parts.sessions`.
+        let flasher_sessions = Arc::new(Sessions::new(Arc::new(RealPause)));
+        let reach = atlas_first_flash::SerialReach::new(scheme, flasher_sessions);
+        let seen = Arc::clone(&parts.seen_boards);
+        parts.roms.push(Arc::new(crate::flash::LemnosRom::new(
+            Arc::new(atlas_rpi::RpiLoader::new(driver)),
+            reach,
+            format!(
+                "the Lemnos RAM flasher boot set ({}), over the Raspberry Pi USB boot protocol",
+                dir.display()
+            ),
+            "Lemnos system.flash/1 over Orion: the image is streamed, written and verified on the board".into(),
+            "The flash starts the Lemnos RAM flasher, streams the image to system.flash/1 over Orion and verifies it on the board, then restarts the board and waits for it to run the new slot.".into(),
+            move || {
+                Arc::new(crate::flash::LemnosSlotWatch::new(
+                    Arc::clone(&seen),
+                    Some(scheme),
+                    atlas_gadget_flash::GADGET_WAIT,
+                    std::time::Duration::from_millis(500),
+                ))
+            },
+        )));
+        return Ok(());
+    }
+
+    let boot_files = Source::pinned_in_user_cache().map_err(left_out)?;
+    let fetch = atlas_release::HttpFetcher::new().map_err(left_out)?;
     parts.links.push(Link {
         id: LinkId::new(USB_BOOT_LINK),
         kind: LinkKind::UsbBoot,
@@ -275,12 +379,13 @@ mod tests {
     use super::*;
     use atlas_inventory::Robot;
 
-    /// The product build flashes a Raspberry Pi board the storage-gadget way: its boot ROM driver
-    /// looks on a USB boot link, and the flash flow has its boot ROM, which writes the image.
+    /// The product build flashes a Raspberry Pi board the storage-gadget way when no Lemnos
+    /// flasher boot set is configured: its boot ROM driver looks on a USB boot link, and the flash
+    /// flow has its boot ROM, which writes the image.
     #[cfg(target_os = "linux")]
     #[test]
     fn the_real_mode_has_the_raspberry_pi_boot_rom_and_its_gadget_flash() {
-        let (parts, unused) = real(&TeamList::default());
+        let (parts, unused) = real_with_lemnos_flasher(&TeamList::default(), None);
         assert!(unused.is_empty(), "{unused:?}");
         let family = atlas_types::Family::new(atlas_rpi::FAMILY);
         assert!(
@@ -307,6 +412,111 @@ mod tests {
             !atlas_gadget_linux::ids::Ids::from_catalog(catalog)
                 .roms
                 .is_empty()
+        );
+    }
+
+    /// Minimal valid POSIX ustar archive with one regular file entry (for testing packed
+    /// `bootfiles.bin` boot sets without adding a dev-dependency on `tar`).
+    #[cfg(target_os = "linux")]
+    fn single_file_tar(name: &str, data: &[u8]) -> Vec<u8> {
+        let mut header = [0u8; 512];
+        header[..name.len()].copy_from_slice(name.as_bytes());
+        header[100..108].copy_from_slice(b"0000644\0");
+        header[108..116].copy_from_slice(b"0000000\0");
+        header[116..124].copy_from_slice(b"0000000\0");
+        let size = format!("{:011o}\0", data.len());
+        header[124..136].copy_from_slice(size.as_bytes());
+        header[136..148].copy_from_slice(b"00000000000\0");
+        header[148..156].copy_from_slice(b"        ");
+        header[156] = b'0';
+        header[257..263].copy_from_slice(b"ustar\0");
+        header[263..265].copy_from_slice(b"00");
+        let checksum: u32 = header.iter().map(|&b| u32::from(b)).sum();
+        let sum = format!("{checksum:06o}\0 ");
+        header[148..156].copy_from_slice(sum.as_bytes());
+
+        let mut out = Vec::new();
+        out.extend_from_slice(&header);
+        out.extend_from_slice(data);
+        let rem = data.len() % 512;
+        if rem != 0 {
+            out.resize(out.len() + (512 - rem), 0);
+        }
+        out.resize(out.len() + 1024, 0);
+        out
+    }
+
+    /// When a Lemnos RAM flasher boot set is configured (either unpacked or packed with
+    /// `bootfiles.bin`), the real mode registers `LemnosRom` (`atlas-first-flash`, D6
+    /// `system.flash/1`) on the Raspberry Pi USB boot family.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn real_mode_with_lemnos_flasher_dir_registers_d6_first_flash() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // Unpacked boot set (`2712/bootcode5.bin`, `boot.img`, `config.txt`).
+        let unpacked = dir.path().join("unpacked");
+        std::fs::create_dir_all(unpacked.join("2712")).unwrap();
+        std::fs::write(unpacked.join("2712/bootcode5.bin"), b"stage2").unwrap();
+        std::fs::write(unpacked.join("boot.img"), b"bootimg").unwrap();
+        std::fs::write(unpacked.join("config.txt"), b"boot_ramdisk=1\n").unwrap();
+
+        // Packed boot set (`bootfiles.bin` tar + `boot.img` + `config.txt`).
+        let packed = dir.path().join("packed");
+        std::fs::create_dir_all(&packed).unwrap();
+        std::fs::write(
+            packed.join("bootfiles.bin"),
+            single_file_tar("2712/bootcode5.bin", b"stage2"),
+        )
+        .unwrap();
+        std::fs::write(packed.join("boot.img"), b"bootimg").unwrap();
+        std::fs::write(packed.join("config.txt"), b"boot_ramdisk=1\n").unwrap();
+
+        for set in [&unpacked, &packed] {
+            let (parts, unused) = real_with_lemnos_flasher(&TeamList::default(), Some(set));
+            assert!(unused.is_empty(), "{set:?}: {unused:?}");
+            let family = atlas_types::Family::new(atlas_rpi::FAMILY);
+            assert!(
+                parts
+                    .registry
+                    .resolve(&family, &LinkKind::UsbBoot)
+                    .is_some()
+            );
+            let rom = parts
+                .roms
+                .iter()
+                .find(|rom| rom.family() == atlas_rpi::FAMILY)
+                .expect("a Lemnos D6 boot ROM for the Raspberry Pi family");
+            assert!(
+                rom.flasher()
+                    .as_deref()
+                    .is_some_and(|text| text.contains("system.flash/1")),
+                "unexpected flasher words: {:?}",
+                rom.flasher()
+            );
+            assert!(
+                rom.note()
+                    .as_deref()
+                    .is_some_and(|text| text.contains("Lemnos RAM flasher")),
+                "unexpected note: {:?}",
+                rom.note()
+            );
+        }
+
+        // A missing boot set directory is reported cleanly in `unused`.
+        let missing = dir.path().join("does-not-exist");
+        let (parts, unused) = real_with_lemnos_flasher(&TeamList::default(), Some(&missing));
+        assert!(
+            unused
+                .iter()
+                .any(|line| line.contains("Raspberry Pi USB boot")),
+            "{unused:?}"
+        );
+        assert!(
+            parts
+                .roms
+                .iter()
+                .all(|rom| rom.family() != atlas_rpi::FAMILY)
         );
     }
 

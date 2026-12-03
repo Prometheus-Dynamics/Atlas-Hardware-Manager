@@ -361,6 +361,8 @@ impl Core {
             seen_boards,
         );
         job_kinds.push(flashes.kind());
+        let push_kind = atlas_files::PushKind::new();
+        job_kinds.push(push_kind.clone());
         let app_update = crate::update::Updates::new(
             fetch,
             dirs.as_ref().map(|dirs| dirs.data.as_path()),
@@ -371,6 +373,7 @@ impl Core {
         let events = Events::new(1024);
         let holds = DeviceHolds::new();
         let jobs = open_jobs(dirs.as_ref(), job_kinds, &events, &holds, timing, &log).await;
+        flashes.attach_push(push_kind, jobs.clone());
         let links = Arc::new(Links::default());
         links.set(link_list);
         let (updates, _) = broadcast::channel(256);

@@ -308,6 +308,7 @@ dependencies = [
  "atlas-driver-rockchip",
  "atlas-espressif",
  "atlas-files",
+ "atlas-first-flash",
  "atlas-flash-flow",
  "atlas-gadget-flash",
  "atlas-gadget-linux",

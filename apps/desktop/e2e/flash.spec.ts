@@ -22,10 +22,14 @@ async function openFlash(page: Page) {
   await expect(page.locator('[data-panel="board"] .chip.acc')).toHaveText("found in boot ROM");
 }
 
-/** Plugs the gadget board in, in its boot ROM, and opens its flash page with an image chosen. */
-async function openGadget(page: Page, bridge: Bridge, faults: { spoil?: number; stays_down?: boolean } = {}) {
+/** Plugs the Raspberry Pi boot ROM board in, and opens its flash page with an image chosen. */
+async function openGadget(
+  page: Page,
+  bridge: Bridge,
+  faults: { mode?: "gadget" | "lemnos"; spoil?: number; stays_down?: boolean; wrong_serial?: string } = {},
+) {
   await demoSettled(page);
-  await bridge.call("sim.gadget", { plug: true, ...faults });
+  await bridge.call("sim.gadget", { plug: true, mode: "gadget", ...faults });
   await page.locator(".tr.dev", { hasText: GADGET.name }).getByRole("button", { name: "Flash" }).click();
   await expect(page.locator("header.top h1")).toHaveText("Flash a board");
   await expect(page.locator('[data-panel="board"] .chip.acc')).toHaveText("found in boot ROM");
@@ -159,6 +163,62 @@ test("a read-back that does not match is shown on the write step, and Retry writ
   expect(writes(run)).toBe(2);
   expect(run.retried).toBe(true);
   await expect(app.locator('[data-panel="recent"] .chip').first()).toHaveText("retried");
+});
+
+test("a Lemnos D6 flasher board: manifest and image streamed via system.flash/1, verified, restarted, and first boot runs the slot", async ({ app, bridge }) => {
+  await openGadget(app, bridge, { mode: "lemnos" });
+  await expect(app.locator("[data-loader]")).toContainText("Lemnos RAM flasher boot set");
+  await expect(app.locator("[data-flasher]")).toContainText("Lemnos system.flash/1 over Orion");
+  await expect(app.locator('[data-note="limit"]')).toContainText("Lemnos RAM flasher");
+  await flashButton(app).click();
+  await bridge.ready({ flash: { step: "boot", status: ENDED } });
+  for (const key of ["image", "board", "loader", "flasher", "write", "boot"]) {
+    await expect(step(app, key)).toHaveAttribute("data-state", "done");
+  }
+  await expect(step(app, "write").locator(".sd")).toContainText("read back and checked");
+  await expect(step(app, "boot").locator(".sd")).toHaveText("the board answers running alpha");
+  await expect(app.locator('[data-flash-chip="booted"]')).toHaveText("runs alpha");
+  await expect(app.locator('[data-note="limit"]')).toContainText("Flashed: the board answers running alpha");
+  const sent = app.locator('[data-panel="sent"]');
+  await expect(sent).toContainText("sending the manifest to lemnos/flash/image.img.json");
+  await expect(sent).toContainText("the board read back");
+  await expect(app.locator('[data-panel="recent"] .chip').first()).toHaveText("flashed");
+  await expect(app.locator('[data-panel="failure"]')).toHaveCount(0);
+});
+
+test("a Lemnos D6 verify mismatch is refused at write, and Retry writes and verifies again", async ({ app, bridge }) => {
+  await openGadget(app, bridge, { mode: "lemnos", spoil: 1 });
+  await flashButton(app).click();
+  const failure = app.locator('[data-panel="failure"]');
+  await bridge.ready({ flash: { step: "write" } });
+  await expect(failure).toHaveAttribute("data-failed-step", "write");
+  await expect(failure).toHaveAttribute("data-status", "refused");
+  await expect(failure.locator(".ph h2")).toHaveText("Write refused");
+  await expect(failure.locator("[data-last-error]")).toContainText("so the write does not match");
+  await expect(step(app, "boot")).toHaveAttribute("data-state", "pend");
+
+  await failure.getByRole("button", { name: "Retry", exact: true }).click();
+  await bridge.ready({ flash: { step: "boot", status: ENDED } });
+  await expect(step(app, "boot")).toHaveAttribute("data-state", "done");
+  await expect(app.locator('[data-flash-chip="booted"]')).toHaveText("runs alpha");
+  await expect(app.locator('[data-panel="recent"] .chip').first()).toHaveText("retried");
+});
+
+test("a Lemnos D6 flasher answering for another board is refused at step 4 before anything is written", async ({ app, bridge }) => {
+  await openGadget(app, bridge, { mode: "lemnos", wrong_serial: "deadbeef12345678" });
+  await flashButton(app).click();
+  const failure = app.locator('[data-panel="failure"]');
+  await bridge.ready({ flash: { step: "flasher" } });
+  await expect(failure).toHaveAttribute("data-failed-step", "flasher");
+  await expect(failure).toHaveAttribute("data-status", "refused");
+  await expect(failure.locator(".ph h2")).toHaveText("Flasher refused");
+  await expect(failure.locator("[data-last-error]")).toContainText("deadbeef12345678");
+  for (const later of ["write", "boot"]) {
+    await expect(step(app, later)).toHaveAttribute("data-state", "pend");
+  }
+  await app.getByRole("button", { name: "Cancel" }).click();
+  await bridge.ready({ flash: { status: ["cancelled"] } });
+  await expect(app.locator('[data-panel="recent"] .chip').first()).toHaveText("cancelled");
 });
 
 test("a board that never comes back after its restart: First boot keeps trying and says how long", async ({ app, bridge }) => {
