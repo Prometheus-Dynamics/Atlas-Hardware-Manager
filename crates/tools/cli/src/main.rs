@@ -19,9 +19,10 @@ mod linux {
     const USAGE: &str = "usage:
   atlas ls [--json]                                          every board in USB boot or running its storage gadget
                                                             on this computer, in plain words (gateway boards: sc-e)
-  atlas flash --image <file.img[.xz]> [--device <serial | by-id>] [--sha256 <hex>] [--no-restart] [--json]
+  atlas flash --image <file.img[.xz]> [--device <serial | by-id>] [--sha256 <hex>] [--wipe] [--no-restart] [--json]
                                                             with no --device: the one board in USB boot flashes; with
-                                                            several, name one with --device
+                                                            several, name one with --device; --wipe zeroes residual
+                                                            eMMC past the compact image (off by default)
   atlas doctor [usb] [--watch <seconds>]                    why a board does not show: each port, and what to do
   atlas slots <device> list|install <file>|trial <slot>|confirm <slot>|remove <slot>|rollback
                                                             a board's slots, through atlas-next's commands (one core)
@@ -57,6 +58,7 @@ options:
   --lemnos-flasher
                  a folder holding the Lemnos RAM flasher boot set (bootfiles.bin, boot.img, config.txt); flashes
                  end-to-end over Orion through system.flash/1 (or set ATLAS_LEMNOS_FLASHER_DIR)
+  --wipe         opt-in full-disk wipe: zero all residual eMMC bytes past the written compact image (default: off)
   --path         with --backup-data: what to copy (default /data: all of it)
   --data-label   with --backup-data: the data filesystem's ext4 label (default lemnos-data)
   --data-part    with --backup-data: the data partition's number, in place of the label
@@ -86,7 +88,7 @@ options:
         let (mut image, mut board, mut sha256, mut boot_files, mut lemnos_flasher, mut dest) =
             (None, None, None, None, None, None);
         let (mut path, mut label, mut part, mut timeout) = (None, None, None, None);
-        let (mut restart, mut json) = (true, false);
+        let (mut restart, mut wipe, mut json) = (true, false, false);
         while let Some(arg) = it.next() {
             let mut value = || {
                 it.next()
@@ -117,6 +119,7 @@ options:
                     );
                 }
                 "--no-restart" => restart = false,
+                "--wipe" => wipe = true,
                 "--json" => json = true,
                 "-h" | "--help" => return Err(String::new()),
                 other => return Err(format!("unknown option {other:?}")),
@@ -134,6 +137,12 @@ options:
         } else {
             None
         };
+        if wipe && lemnos_flasher.is_some() {
+            return Err(
+                "--wipe is not supported with --lemnos-flasher yet (Lemnos system.flash/1 has no whole-disk wipe method); omit --lemnos-flasher to wipe through the storage gadget"
+                    .into(),
+            );
+        }
         // With --image and no board named, the one board in USB boot is picked (see `main`): an empty board says so.
         let board = match board {
             Some(board) => board,
@@ -152,6 +161,11 @@ options:
             Some(dest) => {
                 if image.is_some() {
                     return Err("--backup-data reads only; it takes no --image".into());
+                }
+                if wipe {
+                    return Err(
+                        "--backup-data reads only; it cannot be combined with --wipe".into(),
+                    );
                 }
                 if label.is_some() && part.is_some() {
                     return Err("give --data-label or --data-part, not both".into());
@@ -187,6 +201,7 @@ options:
                     None => Source::pinned_in_user_cache()?,
                 },
                 restart,
+                wipe,
                 backup,
                 gadget_timeout: Duration::from_secs(timeout.unwrap_or(90)),
             },
@@ -203,6 +218,7 @@ options:
             "port": outcome.port,
             "gadget_serial": outcome.gadget_serial,
             "bytes": outcome.bytes,
+            "wiped_bytes": outcome.wiped_bytes,
             "sha256": outcome.sha256,
             "read_back_sha256": outcome.read_back_sha256,
             "restarted": outcome.restarted,
@@ -755,6 +771,60 @@ options:
                 "b00a37bc",
             ]));
             assert!(conflict_backup.is_err());
+        }
+
+        #[test]
+        fn parse_wipe_defaults_off_and_rejects_incompatible_modes() {
+            let default_args = parse(&strs(&[
+                "flash",
+                "--image",
+                "/tmp/compact.img.xz",
+                "--device",
+                "b00a37bc",
+            ]))
+            .expect("default flash args");
+            assert!(!default_args.options.wipe);
+
+            let wipe_args = parse(&strs(&[
+                "flash",
+                "--image",
+                "/tmp/compact.img.xz",
+                "--device",
+                "b00a37bc",
+                "--wipe",
+            ]))
+            .expect("opt-in --wipe args");
+            assert!(wipe_args.options.wipe);
+
+            let conflict_backup = parse(&strs(&[
+                "flash",
+                "--backup-data",
+                "/tmp/backup",
+                "--board",
+                "b00a37bc",
+                "--wipe",
+            ]));
+            assert!(
+                conflict_backup
+                    .unwrap_err()
+                    .contains("cannot be combined with --wipe")
+            );
+
+            let conflict_lemnos = parse(&strs(&[
+                "flash",
+                "--lemnos-flasher",
+                "/tmp/boot-set",
+                "--image",
+                "/tmp/compact.img.xz",
+                "--device",
+                "b00a37bc",
+                "--wipe",
+            ]));
+            assert!(
+                conflict_lemnos
+                    .unwrap_err()
+                    .contains("--wipe is not supported with --lemnos-flasher")
+            );
         }
     }
 }

@@ -50,6 +50,8 @@ pub struct Options {
     pub boot_files: Source,
     /// Restart the board into its new image after the write.
     pub restart: bool,
+    /// Opt-in full-disk wipe: zero residual storage past the compact image (`--wipe`).
+    pub wipe: bool,
     /// The read-only mode: copy `path` (inside the data filesystem) to `dest`.
     pub backup: Option<Backup>,
     pub gadget_timeout: Duration,
@@ -74,6 +76,7 @@ pub struct Outcome {
     pub port: String,
     pub gadget_serial: String,
     pub bytes: u64,
+    pub wiped_bytes: u64,
     pub sha256: String,
     pub read_back_sha256: String,
     pub restarted: Option<String>,
@@ -220,6 +223,7 @@ fn config(options: &Options) -> Config {
         boot_files: options.boot_files.clone(),
         fetch: Arc::new(crate::https::Https),
         restart: options.restart,
+        wipe: options.wipe,
         first_boot: None,
     }
 }
@@ -261,6 +265,7 @@ pub fn write(
         port: disk.port.clone(),
         gadget_serial: disk.serial.clone(),
         bytes: written.bytes,
+        wiped_bytes: written.wiped_bytes,
         sha256: written.sha256,
         read_back_sha256: written.read_back,
         restarted,
@@ -404,6 +409,7 @@ pub async fn flash_through_flow(
         port: disk.port.clone(),
         gadget_serial: disk.serial.clone(),
         bytes: written.bytes,
+        wiped_bytes: written.wiped_bytes,
         sha256: written.sha256,
         read_back_sha256: written.read_back,
         restarted: learnt.restarted.clone(),

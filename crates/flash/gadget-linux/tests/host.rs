@@ -111,7 +111,7 @@ impl FirstBoot for Scan {
     }
 }
 
-fn host(fake: &Fake, bus: Arc<SimBus>, scan: Arc<Scan>) -> Arc<LinuxGadgets> {
+fn host_with_wipe(fake: &Fake, bus: Arc<SimBus>, scan: Arc<Scan>, wipe: bool) -> Arc<LinuxGadgets> {
     Arc::new(LinuxGadgets::new(
         fake.host.clone(),
         ids(),
@@ -122,10 +122,15 @@ fn host(fake: &Fake, bus: Arc<SimBus>, scan: Arc<Scan>) -> Arc<LinuxGadgets> {
             fetch: Arc::new(NoNetwork),
             // The console restart is the CLI's tested path; here the restart is not typed.
             restart: false,
+            wipe,
             first_boot: Some(scan),
         },
         Some(bus),
     ))
+}
+
+fn host(fake: &Fake, bus: Arc<SimBus>, scan: Arc<Scan>) -> Arc<LinuxGadgets> {
+    host_with_wipe(fake, bus, scan, false)
 }
 
 fn target(port: &str) -> Target {
@@ -276,4 +281,95 @@ async fn through_the_flow_the_board_is_written_read_back_and_booted_only_once_se
     }
     let written = fs::read(fake.host.dev.join("sde")).unwrap();
     assert_eq!(&written[..data.len()], data.as_slice());
+}
+
+#[tokio::test]
+async fn opt_in_wipe_zeroes_residual_storage_on_linux_gadget_host() {
+    let fake = fake("flow-wipe");
+    gadget_up(&fake, "1-4");
+    // Pre-fill the fake eMMC with non-zero residual data (including end-of-disk bytes).
+    let dev_path = fake.host.dev.join("sde");
+    let disk_len = fs::metadata(&dev_path).unwrap().len();
+    fs::write(&dev_path, vec![0x5Au8; usize::try_from(disk_len).unwrap()]).unwrap();
+
+    let scan = Arc::new(Scan::default());
+    let gadgets = host_with_wipe(&fake, Arc::new(SimBus::new()), Arc::clone(&scan), true);
+    let data: Vec<u8> = (0..(1usize << 20)).map(|i| (i * 11 % 251) as u8).collect();
+    let image = fake.root.join("compact.img");
+    fs::write(&image, &data).unwrap();
+    let plan = ImagePlan {
+        file: image.display().to_string(),
+        board: String::new(),
+        slot: "slot-a".into(),
+        raw_size: 0,
+        sha256: String::new(),
+        stream: Stream::Raw,
+        signature: None,
+    };
+    let flash = GadgetFlash::with_wait(
+        Arc::clone(&gadgets),
+        Duration::from_millis(200),
+        Duration::from_millis(20),
+    );
+    let flow = Flow::new(
+        target("1-4"),
+        plan,
+        flash.clone(),
+        flash.clone(),
+        flash,
+        Arc::new(|_: &FlowView| {}),
+    )
+    .with_backoff(Duration::from_millis(20), Duration::from_millis(50));
+    let control = Control::new();
+    let run = tokio::spawn(async move { flow.run(&control).await });
+    loop {
+        if !scan.asked.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    scan.answers("slot-a");
+    let end = tokio::time::timeout(Duration::from_secs(20), run)
+        .await
+        .expect("wipe flow completes")
+        .unwrap();
+    assert!(matches!(end, FlowEnd::Booted { .. }), "{end:?}");
+
+    let written = fs::read(&dev_path).unwrap();
+    assert_eq!(&written[..data.len()], data.as_slice());
+    assert!(
+        written[data.len()..].iter().all(|&b| b == 0),
+        "residual eMMC bytes past compact image were not zeroed"
+    );
+    assert_eq!(
+        gadgets.learnt().written.as_ref().unwrap().wiped_bytes,
+        disk_len - data.len() as u64
+    );
+}
+
+#[test]
+fn wipe_tail_file_honors_cancellation() {
+    let dir = std::env::temp_dir().join(format!("atlas-wipe-cancel-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("disk.img");
+    fs::write(&path, vec![0xCCu8; 65_536]).unwrap();
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let cancel = std::sync::atomic::AtomicBool::new(true);
+    let res = atlas_gadget_linux::host::wipe_tail_file(
+        &file,
+        &path,
+        4096,
+        65_536,
+        &|_| {},
+        &|_| {},
+        &cancel,
+    );
+    assert!(matches!(res, Err(StepError::Cancelled)));
+    assert!(fs::read(&path).unwrap()[4096..].iter().all(|&b| b == 0xCC));
+    let _ = fs::remove_dir_all(&dir);
 }

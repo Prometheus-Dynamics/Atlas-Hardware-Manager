@@ -96,6 +96,7 @@ fn options(image: Option<PathBuf>, backup: Option<Backup>) -> Options {
         sha256: None,
         boot_files: atlas_cli::usbboot::Source::Folder(PathBuf::from("/nonexistent")),
         restart: false,
+        wipe: false,
         backup,
         gadget_timeout: std::time::Duration::from_secs(1),
     }
@@ -729,4 +730,44 @@ async fn through_the_flow_no_board_is_the_same_error_and_the_doctor_still_follow
     let error = result.unwrap_err();
     assert!(error.starts_with("no board deadbeef: "), "{error}");
     assert!(atlas_cli::doctor::board_not_seen(&error));
+}
+
+#[tokio::test]
+async fn through_the_flow_opt_in_wipe_zeroes_residual_tail_and_reports_wiped_bytes() {
+    let fake = fake("flow-wipe");
+    let dev = fake.host.dev.join("sde");
+    fs::write(&dev, vec![0xE7u8; usize::try_from(DISK_BYTES).unwrap()]).unwrap();
+    let (img, data) = image(&fake.root, 1 << 20);
+
+    // Without --wipe (default): residual tail stays untouched, wiped_bytes == 0.
+    let (lines_fast, outcome_fast) = through_flow(&fake, &options(Some(img.clone()), None)).await;
+    let outcome_fast = outcome_fast.unwrap();
+    assert_eq!(outcome_fast.bytes, data.len() as u64);
+    assert_eq!(outcome_fast.wiped_bytes, 0);
+    assert!(
+        lines_fast.iter().all(|l| !l.starts_with("wipe:")),
+        "{lines_fast:?}"
+    );
+    let disk_fast = fs::read(&dev).unwrap();
+    assert_eq!(&disk_fast[..data.len()], &data[..]);
+    assert!(disk_fast[data.len()..].iter().all(|&b| b == 0xE7));
+
+    // With --wipe: residual tail is completely zeroed, read-back still matches, wiped_bytes reported.
+    let mut opts_wipe = options(Some(img), None);
+    opts_wipe.wipe = true;
+    let (lines_wipe, outcome_wipe) = through_flow(&fake, &opts_wipe).await;
+    let outcome_wipe = outcome_wipe.unwrap();
+    assert_eq!(outcome_wipe.bytes, data.len() as u64);
+    assert_eq!(outcome_wipe.wiped_bytes, DISK_BYTES - data.len() as u64);
+    assert_eq!(outcome_wipe.sha256, sha256(&data));
+    assert_eq!(outcome_wipe.read_back_sha256, sha256(&data));
+    assert!(
+        lines_wipe
+            .iter()
+            .any(|l| l.starts_with("wipe: done, zeroed")),
+        "{lines_wipe:?}"
+    );
+    let disk_wipe = fs::read(&dev).unwrap();
+    assert_eq!(&disk_wipe[..data.len()], &data[..]);
+    assert!(disk_wipe[data.len()..].iter().all(|&b| b == 0));
 }

@@ -92,9 +92,12 @@ struct Host {
     /// The next read-back reads one byte wrong.
     bad_read_back: AtomicBool,
     writes_opened: AtomicU32,
+    /// Opt-in residual wipe (`--wipe`).
+    wipe: bool,
     /// The board comes back with this slot after the restart; `None`: it never comes back.
     comes_back: Option<String>,
     restarted: AtomicBool,
+    written: Mutex<Option<atlas_gadget_flash::Written>>,
 }
 
 impl Host {
@@ -107,8 +110,10 @@ impl Host {
             looks: AtomicU32::new(0),
             bad_read_back: AtomicBool::new(false),
             writes_opened: AtomicU32::new(0),
+            wipe: false,
             comes_back: Some(SLOT.to_owned()),
             restarted: AtomicBool::new(false),
+            written: Mutex::new(None),
         }
     }
 
@@ -209,6 +214,41 @@ impl GadgetHost for Host {
             }
             _ => None,
         })
+    }
+    fn wrote(&self, _gadget: &Gadget, written: &atlas_gadget_flash::Written) {
+        *self.written.lock().unwrap() = Some(written.clone());
+    }
+    fn wipe(&self) -> bool {
+        self.wipe
+    }
+    fn wipe_tail(
+        &self,
+        gadget: &Gadget,
+        from: u64,
+        say: &dyn Fn(String),
+        _progress: &dyn Fn(atlas_flash_flow::WriteProgress),
+        cancel: &AtomicBool,
+    ) -> Result<u64, StepError> {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(StepError::Cancelled);
+        }
+        if from >= gadget.size_bytes {
+            return Ok(0);
+        }
+        let len = gadget.size_bytes - from;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .open(&gadget.node)
+            .map_err(|e| StepError::Again(e.to_string()))?;
+        file.seek(SeekFrom::Start(from))
+            .map_err(|e| StepError::Again(e.to_string()))?;
+        let zeros = vec![0u8; usize::try_from(len).unwrap()];
+        file.write_all(&zeros)
+            .map_err(|e| StepError::Again(e.to_string()))?;
+        file.sync_all()
+            .map_err(|e| StepError::Again(e.to_string()))?;
+        say(format!("wipe: zeroed {len} residual bytes"));
+        Ok(len)
     }
 }
 
@@ -503,4 +543,70 @@ async fn a_family_with_no_gadget_is_refused_at_step_four_after_its_loader() {
     control.cancel();
     tokio::time::timeout(WAIT, running).await.unwrap().unwrap();
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn default_flash_leaves_residual_tail_untouched_while_opt_in_wipe_zeroes_it() {
+    // 1. Default (wipe = false): residual tail bytes past the compact image stay untouched.
+    let dir_fast = temp("no-wipe");
+    let host_fast = Arc::new(Host::new(&dir_fast));
+    std::fs::write(
+        &host_fast.node,
+        vec![0xA5u8; usize::try_from(DISK_BYTES).unwrap()],
+    )
+    .unwrap();
+    let (plan_fast, bytes) = image(&dir_fast);
+    let run_fast = run_with(Arc::clone(&host_fast), plan_fast);
+    let end = tokio::time::timeout(WAIT, run_fast.flow.run(&run_fast.control))
+        .await
+        .unwrap();
+    assert!(matches!(end, FlowEnd::Booted { .. }), "{end:?}");
+    let disk_fast = std::fs::read(&host_fast.node).unwrap();
+    assert_eq!(&disk_fast[..bytes.len()], bytes.as_slice());
+    assert!(disk_fast[bytes.len()..].iter().all(|&b| b == 0xA5));
+    assert_eq!(
+        host_fast
+            .written
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .wiped_bytes,
+        0
+    );
+    let _ = std::fs::remove_dir_all(dir_fast);
+
+    // 2. Opt-in wipe (wipe = true): every residual byte from image_len..DISK_BYTES is zeroed.
+    let dir_wipe = temp("with-wipe");
+    let mut host_wipe = Host::new(&dir_wipe);
+    host_wipe.wipe = true;
+    let host_wipe = Arc::new(host_wipe);
+    std::fs::write(
+        &host_wipe.node,
+        vec![0xA5u8; usize::try_from(DISK_BYTES).unwrap()],
+    )
+    .unwrap();
+    let (plan_wipe, bytes) = image(&dir_wipe);
+    let run_wipe = run_with(Arc::clone(&host_wipe), plan_wipe);
+    let end = tokio::time::timeout(WAIT, run_wipe.flow.run(&run_wipe.control))
+        .await
+        .unwrap();
+    assert!(matches!(end, FlowEnd::Booted { .. }), "{end:?}");
+    let disk_wipe = std::fs::read(&host_wipe.node).unwrap();
+    assert_eq!(&disk_wipe[..bytes.len()], bytes.as_slice());
+    assert!(
+        disk_wipe[bytes.len()..].iter().all(|&b| b == 0),
+        "expected residual tail to be completely zeroed"
+    );
+    assert_eq!(
+        host_wipe
+            .written
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .wiped_bytes,
+        DISK_BYTES - bytes.len() as u64
+    );
+    let _ = std::fs::remove_dir_all(dir_wipe);
 }

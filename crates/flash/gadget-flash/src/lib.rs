@@ -84,6 +84,25 @@ pub trait GadgetHost: Send + Sync + 'static {
     async fn running(&self, target: &Target, slot: &str) -> Result<Option<String>, StepError>;
     /// Told what a write through the flow proved, once it is proven (for a host that reports it). Nothing by default.
     fn wrote(&self, _gadget: &Gadget, _written: &Written) {}
+    /// Whether the caller asked to wipe (zero) residual storage past the written image (`--wipe`).
+    /// Off by default so compact images write fast.
+    fn wipe(&self) -> bool {
+        false
+    }
+    /// Zeroes residual storage on `gadget` from byte offset `from` to `gadget.size_bytes`. Blocking.
+    /// Called only when [`GadgetHost::wipe`] is `true`. Returns the number of bytes wiped.
+    fn wipe_tail(
+        &self,
+        _gadget: &Gadget,
+        _from: u64,
+        _say: &dyn Fn(String),
+        _progress: &dyn Fn(WriteProgress),
+        _cancel: &AtomicBool,
+    ) -> Result<u64, StepError> {
+        Err(StepError::Refused(
+            "this host does not support wiping residual storage (--wipe)".to_owned(),
+        ))
+    }
 }
 
 /// How long step 4 waits for the gadget by default, after a boot.
@@ -285,6 +304,8 @@ pub struct Written {
     pub sha256: String,
     /// The SHA-256 of the same range read back whole from the medium; equal to `sha256`.
     pub read_back: String,
+    /// Residual bytes zeroed past `bytes` when `--wipe` was requested (`0` by default).
+    pub wiped_bytes: u64,
 }
 
 /// Step 5 on `gadget`, blocking: the disk pipeline writes `image` (each segment written, flushed and read back), the
@@ -379,6 +400,11 @@ pub fn write_gadget<H: GadgetHost + ?Sized>(
             report.sha256
         )));
     }
+    let wiped_bytes = if host.wipe() {
+        host.wipe_tail(gadget, report.bytes_written, say, progress, cancel)?
+    } else {
+        0
+    };
     progress(WriteProgress {
         phase: WritePhase::Verifying,
         done: 0,
@@ -408,6 +434,7 @@ pub fn write_gadget<H: GadgetHost + ?Sized>(
         bytes: report.bytes_written,
         sha256: report.sha256,
         read_back: back,
+        wiped_bytes,
     })
 }
 

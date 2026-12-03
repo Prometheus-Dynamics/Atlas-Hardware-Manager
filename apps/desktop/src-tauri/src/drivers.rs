@@ -228,6 +228,7 @@ fn gadget_boards(parts: &mut Parts) -> Result<(), String> {
             boot_files,
             fetch: Arc::new(fetch),
             restart: true,
+            wipe: false,
             first_boot: Some(Arc::clone(&parts.seen_boards) as _),
         },
         Some(bus),

@@ -10,13 +10,16 @@
 
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::unix::fs::{FileExt, OpenOptionsExt};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{FileExt, FileTypeExt, OpenOptionsExt};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
 use async_trait::async_trait;
 use atlas_disk::{Disk, DiskError, DiskSource, Guard, Platform, Proof, RawDisk};
-use atlas_flash_flow::{Loaded, Say, StepError, Target};
+use atlas_flash_flow::{Loaded, Say, StepError, Target, WritePhase, WriteProgress};
 use atlas_gadget_flash::{Gadget, GadgetHost, Medium, Written};
 use atlas_release::Fetch;
 use atlas_rpiboot::{BootEvent, BootSettings, Chip, boot_device};
@@ -250,6 +253,116 @@ pub fn read_back(disk: &GadgetDisk, len: u64) -> Result<String, String> {
         .collect())
 }
 
+/// Linux `BLKZEROOUT` ioctl request code (`_IO(0x12, 127)`): zeroes a `[offset, length]` byte range
+/// on a block device, using eMMC/SCSI hardware erase/write-zeros when supported.
+const BLKZEROOUT: nix::libc::Ioctl = 0x127f;
+
+/// Zeroes residual storage on `file` from byte offset `from` to `total_size`.
+///
+/// On a Linux block device with a 512-byte aligned range, tries `BLKZEROOUT` first so a full eMMC
+/// wipe uses hardware erase when the device supports it; falls back to writing 4 MiB zero chunks
+/// when `BLKZEROOUT` is unsupported (regular files, unaligned ranges, or USB storage gadgets without
+/// `WRITE_SAME`/`UNMAP`). Always syncs the device before returning.
+///
+/// # Errors
+///
+/// [`StepError::Cancelled`] if `cancel` is set; [`StepError::Again`] on an I/O failure.
+pub fn wipe_tail_file(
+    file: &File,
+    path: &Path,
+    from: u64,
+    total_size: u64,
+    say: &dyn Fn(String),
+    progress: &dyn Fn(WriteProgress),
+    cancel: &AtomicBool,
+) -> Result<u64, StepError> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err(StepError::Cancelled);
+    }
+    if from >= total_size {
+        say(format!(
+            "wipe: image covers the whole disk ({total_size} bytes); nothing past it to wipe"
+        ));
+        return Ok(0);
+    }
+    let len = total_size - from;
+    say(format!(
+        "wipe: zeroing {len} residual bytes of {} ({from}..{total_size})",
+        path.display()
+    ));
+    let is_block = file
+        .metadata()
+        .is_ok_and(|meta| meta.file_type().is_block_device());
+    if is_block && from.is_multiple_of(512) && len.is_multiple_of(512) {
+        let range: [u64; 2] = [from, len];
+        // SAFETY: Linux BLKZEROOUT (0x127f) accepts a pointer to a two-element `[u64; 2]`
+        // (start offset, byte length) on an open writable block device file descriptor.
+        let rc = unsafe { nix::libc::ioctl(file.as_raw_fd(), BLKZEROOUT, range.as_ptr()) };
+        if rc == 0 {
+            file.sync_all().map_err(|error| {
+                StepError::Again(format!("syncing {} after wipe: {error}", path.display()))
+            })?;
+            progress(WriteProgress {
+                phase: WritePhase::Writing,
+                done: len,
+                total: len,
+            });
+            say(format!(
+                "wipe: done, zeroed {len} residual bytes of {} via BLKZEROOUT",
+                path.display()
+            ));
+            return Ok(len);
+        }
+        let err = io::Error::last_os_error();
+        let unsupported = matches!(
+            err.raw_os_error(),
+            Some(nix::libc::ENOTTY | nix::libc::EOPNOTSUPP | nix::libc::EINVAL | nix::libc::ENOSYS)
+        );
+        if !unsupported {
+            return Err(StepError::Again(format!(
+                "wiping {} via BLKZEROOUT failed: {err}",
+                path.display()
+            )));
+        }
+    }
+    let zeros = vec![0u8; 4 << 20];
+    let mut done = 0u64;
+    let mut last_percent = 0u64;
+    while done < len {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(StepError::Cancelled);
+        }
+        let chunk = usize::try_from((len - done).min(zeros.len() as u64)).unwrap_or(zeros.len());
+        file.write_all_at(&zeros[..chunk], from + done)
+            .map_err(|error| {
+                StepError::Again(format!(
+                    "wiping {} at {}: {error}",
+                    path.display(),
+                    from + done
+                ))
+            })?;
+        done += chunk as u64;
+        progress(WriteProgress {
+            phase: WritePhase::Writing,
+            done,
+            total: len,
+        });
+        let percent = done * 100 / len;
+        if percent >= last_percent + 10 {
+            last_percent = percent - percent % 10;
+            say(format!("wipe: {percent} % ({done} / {len} bytes zeroed)"));
+        }
+    }
+    file.sync_all().map_err(|error| {
+        StepError::Again(format!("syncing {} after wipe: {error}", path.display()))
+    })?;
+    say(format!(
+        "wipe: done, zeroed {len} residual bytes of {}",
+        path.display()
+    ));
+    Ok(len)
+}
+
 /// The gadget as the flow's seams carry it.
 #[must_use]
 pub fn as_gadget(disk: &GadgetDisk) -> Gadget {
@@ -283,6 +396,8 @@ pub struct Config {
     pub fetch: Arc<dyn Fetch>,
     /// Restart the board into its new image after the write.
     pub restart: bool,
+    /// Opt-in full-disk wipe: zero residual storage past the compact image (`--wipe`).
+    pub wipe: bool,
     /// How the first boot is seen. `None`: it is not watched (`atlas flash` ends at the restart).
     pub first_boot: Option<Arc<dyn FirstBoot>>,
 }
@@ -293,6 +408,7 @@ impl std::fmt::Debug for Config {
             .field("family", &self.family)
             .field("boot_files", &self.boot_files)
             .field("restart", &self.restart)
+            .field("wipe", &self.wipe)
             .finish_non_exhaustive()
     }
 }
@@ -567,5 +683,30 @@ impl GadgetHost for LinuxGadgets {
 
     fn wrote(&self, _gadget: &Gadget, written: &Written) {
         self.learnt().written = Some(written.clone());
+    }
+
+    fn wipe(&self) -> bool {
+        self.config.wipe
+    }
+
+    fn wipe_tail(
+        &self,
+        gadget: &Gadget,
+        from: u64,
+        say: &dyn Fn(String),
+        progress: &dyn Fn(WriteProgress),
+        cancel: &AtomicBool,
+    ) -> Result<u64, StepError> {
+        let disk = self.disk(gadget)?;
+        let file = open_node(&disk, true).map_err(StepError::Refused)?;
+        wipe_tail_file(
+            &file,
+            &disk.node,
+            from,
+            gadget.size_bytes,
+            say,
+            progress,
+            cancel,
+        )
     }
 }
