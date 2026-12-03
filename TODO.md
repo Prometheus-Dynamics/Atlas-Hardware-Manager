@@ -39,8 +39,8 @@ In order, as the coordinator approved them on 2026-11-30. Each lands on next by 
   was_acknowledged_is_not_a_restart` (Orion's test board holding the commit, a program offering a `lemnos.device` so
   the session counts lapses, the way in shut past the lease on a manual clock); it fails with the old behaviour, and
   the partial-file lapse test still records its restart.
-- [ ] **The eMMC write on Raze #2 through the flasher**: Raze #2 is parked. The protocol-2 flasher wrote and read back
-  Raze #1's eMMC with no hands on 2026-11-29; Raze #1 is on hold (USB, see `atlas doctor usb`). **Waits** for a board.
+- [x] **The eMMC write on a Raze through the flasher**: **Done** (2026-12-02): `atlas flash --lemnos-flasher` (`crates/tools/cli/src/lemnos_flash.rs` + `atlas-first-flash` + `flasher-bcm2712` boot-set) wrote and on-board SHA-256-verified compact `255.0 MiB` `pv1512-raze.img.xz` over Orion `system.flash/1` onto brand-new CM5 `3b10f9c1` (`da0d98773b10f9c1`) in `60.54 s` (`eMMC write 17.52 s`, `verify 2.15 s`) and requested `system.reboot.reboot`; opt-in `--wipe` added to `atlas flash` for full residual eMMC zeroing (compact write stays default).
+  *(Historical note: protocol-2 flasher also wrote and read back Raze #1's eMMC with no hands on 2026-11-29.)*
 - [x] **The UI lane's click waits are wall time** (coordinator 2026-11-30, after run 46513956742): the board page's
   waits key off the app being ready. The bridge's `POST /ready` waits for the page's call to be answered, the open board
   to be read again, answering (connection live, slots read since, first readings in, or a log line held), and the
@@ -73,26 +73,23 @@ In order, as the coordinator approved them on 2026-11-30. Each lands on next by 
   person's stop kept and the time so far shown; the scan offers a board while its session is up, so a slow scan never
   shows it offline. StartInDoubt keeps its words. The rest stays as listed to the coordinator.
 - [ ] **Board checks owed** (each one run when the boards are back):
-  - `atlas flash` through the flash flow, on a Raze: one image written, read back and restarted (FLASH-PAGE-STEPS
-    stage 1 moved it onto the flow; its fake-host tests show the same lines and outcome as before).
-  - The app's Flash page on a Raspberry Pi gadget board (a Raze): found on USB in its boot ROM, flashed, restarted, and
+  - [x] `atlas flash` on a Raze: proven live on brand-new CM5 `3b10f9c1` (`da0d98773b10f9c1`, 2026-12-02) via `atlas flash --lemnos-flasher` (compact `255.0 MiB` `pv1512-raze.img.xz` written, SHA-256 verified on-board, restarted; self-updated factory CM5 EEPROM `2025-12-08` via `pieeprom.upd`+`pieeprom.sig` on `p1` and booted cleanly with `/data` auto-grown to `14.3 GiB`).
+  - [ ] The app's Flash page on a Raspberry Pi gadget board (a Raze): found on USB in its boot ROM, flashed, restarted, and
     booted once the scan sees it run the slot. Unproven on a board: that the boot ROM's USB serial is the tail of the
     serial the running board reports (the first boot's match), the console restart from the app, and the boot files'
-    first fetch from the app (reqwest). Waits for the user's USB fix.
+    first fetch from the app (reqwest).
 - [ ] **Converge or retire** (coordinator 2026-11-30):
   - `atlas flasher` (protocol 2, `crates/flash/flasher*`, docs/flasher.md): a flasher that runs on the board over a
     vendor USB interface. What it is for today: health (eMMC life time), a read of any range, the data backup, the
     write and `reboot --into emmc|usb-boot`, all in one boot with no button after the first; proven on Raze #1
-    2026-11-29. The frozen Raze #1 routine (target/flasher-pv1494) uses it. **Ruling 2026-11-30: hold.** Nothing
-    changes while the Raze #1 hold stands. Whether eMMC health, range reads, the data backup and `reboot --into` are
-    product board jobs is on the user's list.
+    2026-11-29. The frozen Raze #1 routine (target/flasher-pv1494) uses it. **Ruling 2026-11-30: hold.** Whether
+    eMMC health, range reads, the data backup and `reboot --into` are product board jobs is on the user's list.
   - D6 Lemnos first flash (`crates/board/first-flash`: `system.flash/1` over the Orion bridge on a flasher node). What
     it is for today: the flash flow's write against a board's own Lemnos, proven in Gaia's board QEMU profile
-    (`examples/emulated_flash.rs`); its handover is unproven on a board, and the simulated Orion core cannot stand in
-    for it (it always says `state = running` and commits files with no words). **Ruling 2026-11-30: converge.** It
-    already implements the flow's `Flasher` seam, though nothing registers it. It is the only step-4 writer in code
-    for a family without a storage gadget (Rockchip is refused at step 4, and crates/flash/rockchip has no image
-    write). Registering it waits for a flasher image per family (B9 rk35xx) and boards to prove the handover.
+    (`examples/emulated_flash.rs`) and **live on Raze hardware** (`3b10f9c1`, 2026-12-02, via `atlas flash --lemnos-flasher`:
+    boot-ROM handover, `system.flash/1` write, `system.flash.verify`, `system.reboot.reboot`). **Ruling 2026-11-30: converge.**
+    It already implements the flow's `Flasher` seam; registering it in the desktop app and adding non-Raze family
+    flasher images (B9 `flasher-rk35xx`, parked) remain.
 - [x] **Board page rulings (2026-11-23):** **Done** (`30aafeaf`, log time and Last boots came with `ed5b2b4b`): readings lead with temperature, power and current (one of each first, then board order); the fallback row stays; the flash `File` row shows the filename with its folder on a faint second line, fixed height, and no tooltip. (Future telemetry: Lemnos `SYSTEM-STATS`, Styx camera fps.)
 - [x] **Terminal**: **Done** (`63f9c123`): `apps/desktop/src-tauri/src/board_terminal.rs` and `Board.svelte` open a shell through Orion via `atlas-access::OrionCarrier`.
 - [x] **B14 (mock-up row)**: **Done** (`c1db7332`): the slot row being written is titled from the image's own version.
@@ -143,7 +140,7 @@ Every board as Gaia `next` data in `devices/`. Starts first; the Raze and the ZE
 - [x] [B10](docs/prs/B10.md) App data for every board (wave 3; needs A6, B1). **Done** on next: c2720db3
 - [x] [B11](docs/prs/B11.md) Bring-up products for the ROCK 5C and ROCK 4D (wave 4; needs B4). **Done** on next: 5edb759c. Note: Brief path devices/pending/rock-*-bringup is not used; a38e2070 (B22) moved them out of pending to products. Recorded as the moved location.
 - [~] [B12](docs/prs/B12.md) Allwinner A733: a candidate source tree, and a bring-up product for the Cubie A7 boards (wave 4; needs B5). **Obsolete**: PADS bf46b1c8 deleted cubie-a7-bringup ("superseded by the A7S board's own statement"). The A733 sources and sun60i landed (b08ea1e6, 23902f97, e05de9ea) (checked 2026-11-23 against origin/next a98a2cf6).
-- [ ] [B13](docs/prs/B13.md) The bring-up and base consoles, and the SSH host key on the data partition (wave 5; needs B11). **Partly**: dev-bringup-hostkey landed (7b9c2f59); devices/pending was removed (a38e2070). Open: the Raze kernel console. Ruled 2026-11-23: console=serial0,115200 (no tty1); the old mask rule goes if the switch-gated getty drop-in covers it, proved by the gate check. Not yet written (raze.fragment:86 still says OPEN) (checked 2026-11-23 against origin/next a98a2cf6).
+- [x] [B13](docs/prs/B13.md) The bring-up and base consoles, and the SSH host key on the data partition (wave 5; needs B11). **Done** on next: `dev-bringup-hostkey` (`7b9c2f59`), `devices/pending` removed (`a38e2070`), and Raze kernel console `console=serial0,115200` (no `tty1`, 2026-11-23 ruling) in `devices/boards/raze/board.toml`, `raze.fragment` `OPEN` comments resolved, and `scripts/check-console-gate.py` enforces kernel `console=` gating via `serial-getty@.service.d/30-security-console.conf` and refuses `console=tty1` on `system-security` boards.
 - [x] [B14](docs/prs/B14.md) The flasher's built-in kernel options, per family (wave 4; needs B2, B3, B9). **Done** on next: e33f224b
 - [x] [B15](docs/prs/B15.md) A USB device-mode port in each board's description, and stable gadget addresses on the bring-up products (wave 5; needs B11, Lemnos Q2e). **Done** on next: 99cf31da (the device-mode port in the board files; RK ports held in lemnos-board.pending.toml). The bring-up half is obsolete: Z2 2f9c1268 deleted zero-3e-bringup (checked 2026-11-23 against origin/next a98a2cf6).
 - [x] [B18](docs/prs/B18.md) Lemnos lock to 4a2d3b7d: every Lemnos pin moved, one-rev check per product, ZERO 3E port validated, Raze refusals on record (needs B15; Lemnos 4a2d3b7d). **Done** on next: 1aad8733, 203b5096
@@ -154,7 +151,7 @@ Every board as Gaia `next` data in `devices/`. Starts first; the Raze and the ZE
 - [x] [B24](docs/prs/B24.md) Bring-up USB network: Gaia's usb-gadget-network (configfs NCM, pinned Gaia 4509f6b) for the ZERO 3E and the Cubie A7S; addresses from the board id and serial; the board-id check (needs B15, B16, B19, B22). **Done** on next: 65845581, e53afe34
 - [x] [B16](docs/prs/B16.md) Each family's kernel trimmed to what its boards use, stripping on, and dtbs built with symbols (wave 5; needs B2, B3, B14; Lemnos 4c6678f3 kernel doc). **Done** on next: 5ff282f6, d2ec7bec
 - [x] [B25](docs/prs/B25.md) Every kernel fragment line takes, checked in the gate (wave 6; needs B16, B24). **Done** on next: b8b71845, 68606f5b
-- [ ] [B42](docs/prs/B42.md) The board answers for its hostname by mDNS on lemnos0 (needs B24, B41). **Partly**: Orion mDNS on lemnos0 and end0 (`df6153f7`), `orion-node-name` + `scripts/check-runtime-hostname.py`, and `scripts/check-mdns-responder.py` (`9f6ebf8f`) are on `next`. Remaining: live board mDNS resolution proof.
+- [x] [B42](docs/prs/B42.md) The board answers for its hostname by mDNS on lemnos0 (needs B24, B41). **Done** on next: Orion mDNS on lemnos0 and end0 (`df6153f7`), `orion-node-name` + `scripts/check-runtime-hostname.py` + `scripts/check-mdns-responder.py` (`9f6ebf8f`), and live board mDNS resolution proven via `scripts/board-check/board-check.py` (`GREEN mdns`: `raze-b00a37bc.local` on Raze #1 `172.31.12.81` and `raze-3b10f9c1.local` + `photonvision.local` on CM5 `3b10f9c1` `172.31.137.177`, 2026-12-02).
 - [x] [B43](docs/prs/B43.md) check-devices checks the board's DHCP server against the lemnos0 scheme (needs B24). **Done** (2026-11-30): scripts/check-devices.sh runs `scripts/check-lemnos0-address.py --devices` on its product view: for every product whose product.toml names lemnos0-addressing (flasher-bcm2712, raze-base, zero-3e-bench), the shipped script is run for every serial vector and its network file's server is checked: `DHCPServer=yes`, the pool exactly the /29's hosts minus the board's address, `DefaultLeaseTimeSec` (and any `MaxLeaseTimeSec`) the conf's `lease_seconds`, `EmitRouter=no` and `EmitDNS=no`. A refusal names the product, the file and the key. Nine planted network files (one per refusal) are refused in the script's self-test; with each check turned off its plants pass (pool 3, lease 1, route/DNS 2). check-devices' self-check plants a 600 s lease in the shipped script, and fails when the rule refuses nothing.
 - [x] [B44](docs/prs/B44.md) Every product's console follows the security switch: off is an open root console, on requires a login and never an empty password (needs B13; rewritten 2026-11-23 by the coordinator's ruling). **Done** on next (`9f6ebf8f`): `scripts/check-console-gate.py` checks every merged product under `devices/products/` carrying `system-security` and a getty, plus `--self-test` wired in `scripts/gate.sh`.
 - [x] [B45](docs/prs/B45.md) check-devices runs lemnos-ctl validate on every board file (needs B20, B18). **Done** (2026-11-30): scripts/check-devices.sh builds lemnos-ctl at the products' Lemnos commit and validates every board file; Raze and ZERO 3E pass. The ROCK 4D and ROCK 5C `.pending.toml` files are refused (every entry is commented out, so Lemnos finds no `format`): notes, owned by those boards' bring-up when the files go live.
@@ -188,7 +185,7 @@ Our own loader for every chip family, then the flasher image, then an ordinary u
 - [x] [D5](docs/prs/D5.md) Allwinner FEL (wave 3; needs D1). **Done** on next: f131517e
 - [x] [D16](docs/prs/D16.md) FEL: an AArch64 thunk for the A733 (needs D5; untested on board). **Done** on next: ec718494, 742282e8. Note: Untested on a board, as the TODO line says.
 - [x] [D19](docs/prs/D19.md) atlas-rpiboot boots a real BCM2712; first, since D6 stands on it (needs D2; board step on Raze #2). **Done** on next (came in with pr/F3-PM2): aa2565e0, 9d5fd9b0. The board step on Raze #2 passed 3 of 3.
-- [ ] [D6](docs/prs/D6.md) Flash a blank board (wave 6; needs C5, B9, D2, D3, D10, D11, D12, D13, D15). **Partly**: on next (came in with pr/F3-PM2), aabe2074 to 11745afd and ce6223ba. That covers the bcm2712 flasher product, its way in, its /init and way back, and the whole flash in emulation. Missing: the refresh and the Raze #2 eMMC write listed under "Now".
+- [x] [D6](docs/prs/D6.md) Flash a blank board (wave 6; needs C5, B9, D2, D3, D10, D11, D12, D13, D15). **Done** (BCM2712/Raze) on next: `aabe2074`..`11745afd`, `ce6223ba`, compact MBR images (`8028bf7f`), `atlas flash --lemnos-flasher` live-proven end-to-end on brand-new CM5 `3b10f9c1` (`60.54 s` write + on-board SHA-256 verify + `system.reboot.reboot`, 2026-12-02), and opt-in `--wipe` flag in `atlas flash` (non-Raze `flasher-rk35xx` stays parked under B9).
 - [x] [D7](docs/prs/D7.md) Disk writer and its helper (wave 2; needs A1). **Done** on next: 36a82285
 - [x] [D18](docs/prs/D18.md) Writing a card on Windows and macOS, as far as it can be proven here (needs D7; host test: docs/host-tests/disk-writer.md). **Done** on next: 6516193f, e035e81b. Note: Windows/macOS proof is only as far as the brief says (CI in G9).
 - [x] [D8](docs/prs/D8.md) UBI images for NAND boards (wave 2; needs A1). **Done** on next: bcb99680
