@@ -35,7 +35,7 @@ pub fn job_timing() -> JobTiming {
 }
 
 /// How many of the session's bounds on one answer Orion's push gives the board's commit when no
-/// ceiling is set: "twelve timeouts" (LOCK: Orion 197a2fc8, `crates/client/files/src/push.rs:411`,
+/// ceiling is set: "twelve timeouts" (LOCK: Orion a47d2f82, `crates/client/files/src/push.rs:411`,
 /// `self.timeout * 12` under `Reply::Timeout`).
 pub const COMMIT_WAIT_IN_BOUNDS: u32 = 12;
 

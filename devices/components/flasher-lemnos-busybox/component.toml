@@ -13,7 +13,7 @@ description = "Lemnos for the bcm2712 flasher's BusyBox init: the restart helper
 
 [sources.src]
 git = "https://github.com/Prometheus-Dynamics/Lemnos"
-ref = "a3d2f579e99ba702b2058c1ae77081cccb6ec577"  # Lemnos a3d2f579 (coordinator 2026-12-03, Layer 4 pin sync: boot-partition --extra-file, LANE-ONE-WAKE, FAKE-CSI2-NO-ADDR); before: e37e50c2
+ref = "8ddd1693dac864c943b9f770a470044c2c2c376e"  # Lemnos 8ddd1693 (coordinator 2026-12-03, Layer 4 final convergence: SIM-MEMORY-ISP, LOG-LEVEL, SAMPLE-RETRY, HEALTH-UP, SYSTEM-STATS, NO-BLOCKING-CALLS); before: a3d2f579
 
 [[install]]
 from = { source = "src", path = "packaging/init/S49lemnos-restart" }

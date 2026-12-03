@@ -21,7 +21,7 @@ tar = "0.4"
 orion = { workspace = true, features = ["topics", "records", "actions", "files", "provider"] }
 # The comm core for tests: the real server, broker, hello and keys on a real socket, with
 # small stand-ins for node logic. Same commit as the locked `orion` crate.
-orion-stubs = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "197a2fc8e2f050eabc5845d92fd9e9ff4b46adf2" }
+orion-stubs = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "a47d2f82c2518de9ae1fe031aa15e174be4e6778" }
 
 [dev-dependencies]
 tempfile = "3"

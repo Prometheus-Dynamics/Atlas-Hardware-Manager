@@ -30,7 +30,7 @@ import tomllib
 
 ORION_CONF = "devices/components/orion/files/orion.conf"
 BRIDGE_CONF = "the generated lemnos-orion.env (lemnos-ctl tree --bridge-env)"
-# board: Lemnos a3d2f579 drivers/usb-gadget/src/lib.rs:155 (DEFAULT_INTERFACES: `interface 0xff 0 0 orion-link`)
+# board: Lemnos 8ddd1693 drivers/usb-gadget/src/lib.rs:155 (DEFAULT_INTERFACES: `interface 0xff 0 0 orion-link`)
 DEFAULT_LINK = "orion-link"
 PEER_DROP_IN = "devices/components/orion/files/orion-comm-peer.conf"
 BOARD = "devices/boards/raze/lemnos-board.toml"
