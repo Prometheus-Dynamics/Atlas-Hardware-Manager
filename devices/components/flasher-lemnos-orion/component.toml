@@ -8,7 +8,7 @@ description = "the bcm2712 flasher's lemnos-orion (Lemnos da86d0b3, service prof
 
 [sources.src]
 git = "https://github.com/Prometheus-Dynamics/Lemnos"
-ref = "faba2faca9054fdd8577aaaa6758e3eb7a0a9254"  # Lemnos c2950b2a (coordinator 2026-12-01, Tier-1 Rust 1.100.1 unification); before: c2950b2a (FLASH-INDICATOR)
+ref = "e37e50c2e2a3145b6aeca74930ab82ad99169025"  # Lemnos c2950b2a (coordinator 2026-12-01, Tier-1 Rust 1.100.1 unification); before: c2950b2a (FLASH-INDICATOR)
 
 # The Rust release the build uses (Gaia 08e71181): rustc, cargo and each target's std, the official files pinned by the
 # lock. The build machine's rustup is never read. Every board here is aarch64 (static musl).

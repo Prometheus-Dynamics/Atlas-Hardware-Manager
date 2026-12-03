@@ -18,7 +18,7 @@ description = "lemnos.ko, built against the image's kernel by Gaia's kernel-modu
 
 [sources.src]
 git = "https://github.com/Prometheus-Dynamics/Lemnos"
-ref = "faba2faca9054fdd8577aaaa6758e3eb7a0a9254"  # Lemnos c2950b2a (coordinator 2026-12-01, Tier-1 Rust 1.100.1 unification); before: c2950b2a (FLASH-INDICATOR)
+ref = "e37e50c2e2a3145b6aeca74930ab82ad99169025"  # Lemnos c2950b2a (coordinator 2026-12-01, Tier-1 Rust 1.100.1 unification); before: c2950b2a (FLASH-INDICATOR)
 subdir = "kernel"
 
 [build]
