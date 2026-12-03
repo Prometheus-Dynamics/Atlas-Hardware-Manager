@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""Every product's console follows the board's security switch (PR B44; LOCK: Lemnos c2950b2a drivers/system-security/src/flow.rs:499).
+"""Every product's console follows the board's security switch (PR B44; LOCK: Lemnos e37e50c2 drivers/system-security/src/flow.rs:499).
 
 For every image of every product under `devices/products/` (merged as Gaia merges `extends`, via
 `scripts/product-view.py`):
   - reads the image's installed Lemnos board file (`/etc/lemnos/board.toml`, resolved through the
     board's `[descriptions]`) to see whether the board carries a `system-security` device;
   - reads the planned image's getty units (`[[services]]` enabling `serial-getty@*`, `getty@*`, or
-    `autovt@*`, and `BR2_TARGET_GENERIC_GETTY=y` in Buildroot OS fragments);
-  - when a board with `system-security` starts a getty on any tty, the image must install an
-    `ExecCondition=<script>` drop-in on all three getty templates (`serial-getty@.service.d`,
-    `getty@.service.d`, `autovt@.service.d`), and that condition script is run against every view
-    case:
+    `autovt@*`, `BR2_TARGET_GENERIC_GETTY=y` in Buildroot OS fragments, and any kernel `console=`
+    in the board's `[kernel] cmdline`, which makes `systemd-getty-generator` spawn a serial/VT getty);
+  - refuses `console=tty1` (VT keyboard console) on any `system-security` board (B13 ruling 2026-11-23);
+  - when a board with `system-security` starts a getty on any tty (including via kernel `console=`),
+    the image must install an `ExecCondition=<script>` drop-in on all three getty templates
+    (`serial-getty@.service.d`, `getty@.service.d`, `autovt@.service.d`), and that condition script
+    is run against every view case:
       absent                      -> 0 (off: the console is open)
       off, generation N           -> 0
       on, generation N            -> 1 (no empty-password login under security ON)
@@ -86,6 +88,28 @@ def board_file(board_dir, name):
     if not names or name not in names:
         return None
     return os.path.normpath(os.path.join(board_dir, names[name]))
+
+
+def board_cmdline_consoles(board_dir):
+    """Return kernel `console=<target>` values declared in board.toml (or its extended family.toml)."""
+    if not board_dir:
+        return []
+    bfile = os.path.join(board_dir, "board.toml")
+    if not os.path.isfile(bfile):
+        return []
+    board = load(bfile)
+    cmdline = (board.get("kernel") or {}).get("cmdline")
+    if cmdline is None and "extends" in board:
+        family = os.path.normpath(os.path.join(board_dir, board["extends"]))
+        if os.path.isfile(family):
+            cmdline = (load(family).get("kernel") or {}).get("cmdline")
+    if not isinstance(cmdline, str):
+        return []
+    consoles = []
+    for token in cmdline.split():
+        if token.startswith("console="):
+            consoles.append(token[len("console="):])
+    return consoles
 
 
 def board_has_security(path):
@@ -188,6 +212,10 @@ def check(devices):
                 port = last_value(frags, "BR2_TARGET_GENERIC_GETTY_PORT") or "default"
                 enabled_gettys.append(f"buildroot:getty({port.strip('\"')})")
 
+            kernel_consoles = board_cmdline_consoles(board_dir)
+            for console in kernel_consoles:
+                enabled_gettys.append(f"kernel:console={console}")
+
             if not enabled_gettys:
                 continue
 
@@ -199,6 +227,14 @@ def check(devices):
                 continue
 
             gated_images.append(label)
+
+            for console in kernel_consoles:
+                tty = console.split(",", 1)[0]
+                if tty == "tty1":
+                    problems.append(
+                        f"{label}: board [kernel] cmdline sets console={console}; "
+                        f"B13 forbids console=tty1 on system-security boards"
+                    )
 
             # Every getty template must carry a drop-in with an ExecCondition= pointing to an installed script.
             scripts_used = set()
@@ -332,6 +368,33 @@ def self_test():
             {**base, "components/files/component.toml": no_console_comp},
             (),
             True,
+        ),
+        (
+            "kernel console= without gate is refused",
+            {
+                **base,
+                "boards/b/board.toml": board_toml + '[kernel]\ncmdline = "console=serial0,115200"\n',
+                "components/files/component.toml": no_console_comp,
+            },
+            (),
+            False,
+        ),
+        (
+            "kernel console=tty1 on a system-security board is refused",
+            {
+                **base,
+                "boards/b/board.toml": board_toml + '[kernel]\ncmdline = "console=serial0,115200 console=tty1"\n',
+                "components/files/component.toml": gated_comp,
+                "components/files/files/30-security-console.conf": dropin,
+                "components/files/files/console-allowed": (
+                    "#!/bin/sh\n"
+                    'V="${LEMNOS_SECURITY_VIEW:-/run/board/security}"\n'
+                    '[ ! -e "$V" ] && exit 0\n'
+                    'awk \'NR==1 && $0=="off"{ok1=1} NR==2 && $0~/^generation [0-9]+$/{ok2=1} END{exit !(NR==2 && ok1 && ok2)}\' "$V"\n'
+                ),
+            },
+            ("components/files/files/console-allowed",),
+            False,
         ),
     ]
 

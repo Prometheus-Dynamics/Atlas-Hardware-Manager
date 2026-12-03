@@ -1,7 +1,8 @@
 # Raze: Raspberry Pi CM5 with an OV9782 global-shutter camera, a 16 GB eMMC (written over USB boot).
-# Board fact: keeps pstore: required. There is no wired console until Gaia can mask a unit, so the kernel
-# log of an early boot and the previous boot's log live in pstore (ramoops-pi5 overlay, boot/raze-device.txt;
-# PSTORE, PSTORE_RAM, PSTORE_CONSOLE built in, raze.config).
+# Board fact: keeps pstore: required. Early-boot and previous-boot kernel logs live in pstore (ramoops-pi5 overlay,
+# lemnos-board.toml [boot] config_lines; PSTORE, PSTORE_RAM, PSTORE_CONSOLE built in, raze.config). The wired
+# serial console (`console=serial0,115200`, no `tty1`; B13 ruling 2026-11-23) is gated by the security-switch
+# `serial-getty@.service.d/30-security-console.conf` drop-in (`scripts/check-console-gate.py`).
 # Extends the BCM2712 family and keeps what the Raze adds: its kernel fragments, the eMMC disk and
 # the USB-boot flasher, and the two firmware overlays its config.txt names ([kernel] overlays). Ported from
 # dev devices/raze/gaia. Untested on board.
@@ -26,11 +27,12 @@ device_tree = "broadcom/bcm2712-rpi-cm5-cm5io"
 # The kernel form the payload's `kernel` role takes (L2d): gzip, as the Pi firmware boots it (the 993 slot's kernel8.img
 # is gzip and boots daily). The bay is sized for the stored file (lemnos-board.toml [boot] bay_kernel_bytes).
 image = "Image.gz"
-# The kernel command line's BASE words (L2d): the hash-table sizes dev measured on Raze #1 (docs/prs/B20.md, "Command
-# line"). Gaia adds the generator's words, the components', the recipe's and the per-slot os.slot / os.roothash / os.data
-# and panic=5 (the cmdline-slot words); a console= is NOT here (B20 and the coordinator's 6aebe13b ruling: no console
-# until Gaia has the unit mask; kernel messages and pstore are the board's own way to read a boot).
-cmdline = "dhash_entries=16384 ihash_entries=8192 thash_entries=4096 uhash_entries=1024"
+# The kernel command line's BASE words (L2d + B13 ruling 2026-11-23): `console=serial0,115200` (no `tty1`;
+# systemd's generated `serial-getty@` on the kernel console is covered by the security-switch drop-in
+# `serial-getty@.service.d/30-security-console.conf`, proven by `scripts/check-console-gate.py`) plus the
+# hash-table sizes dev measured on Raze #1 (docs/prs/B20.md, "Command line"). Gaia adds the generator's words,
+# the components', the recipe's and the per-slot os.slot / os.roothash / os.data and panic=5.
+cmdline = "console=serial0,115200 dhash_entries=16384 ihash_entries=8192 thash_entries=4096 uhash_entries=1024"
 # Lists replace the family's, so the family fragment is named here too (the flasher's built-in options).
 # The in-tree device tree this board boots (PR B16). The kernel build makes it, from the same tree as the
 # Image (raspberrypi/linux b005af66), built with symbols (-@), so the generated overlay applies to it. The

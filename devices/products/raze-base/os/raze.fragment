@@ -76,12 +76,13 @@ BR2_PACKAGE_LIBGPIOD2_TOOLS=y
 # enabled in components/raze-base-files (a systemd unit, not a Buildroot option), because Buildroot's getty
 # option is the sysvinit form. F8?: systemd's getty needs no Buildroot line.
 # Console login follows the board's security setting, the one switch.
-# Security OFF (the default for FRC): root logs in on this console with no
+# Security OFF (the default for FRC): root logs in on the console with no
 # password. It is the person's last way in when the network or Orion can't be
 # reached, on a bench or a robot where physical access is already total.
-# Security ON: console login must be off. How a running board switches this
-# when security is turned on is not defined yet (OPEN); this fragment is the
-# default.
+# Security ON: console login is refused by `components/raze-base-files`
+# (`30-security-console.conf` `ExecCondition=/usr/lib/board/console-allowed` on
+# `serial-getty@.service.d`, `getty@.service.d` and `autovt@.service.d`, checked
+# by `scripts/check-console-gate.py` in the gate; PR B44).
 BR2_TARGET_ENABLE_ROOT_LOGIN=y
 BR2_TARGET_GENERIC_ROOT_PASSWD=""
 # No static hostname: orion-node-name names the board at boot (<prefix>-<last 8 serial digits>) on a read-only root,
@@ -89,14 +90,11 @@ BR2_TARGET_GENERIC_ROOT_PASSWD=""
 # (Raze #1, pv1495). Empty: Buildroot writes neither, and nsswitch's myhostname answers for the runtime name.
 # scripts/check-runtime-hostname.py holds every image with orion-node-name to this.
 BR2_TARGET_GENERIC_HOSTNAME=""
-# Kernel console decision (B13): OPEN, nothing masked. The kernel's console= comes from the image's own
-# cmdline.txt (Gaia F10: "the image's own, then <P>.slot=..."). No file on next sets it: this fragment names no
-# BR2_PACKAGE_RPI_FIRMWARE_CMDLINE_FILE, and no devices/ file has a console=. So the kernel console tty is not
-# known from these files, and the getty above (ttyGS0) is not checked against it. Dev's value was
-# console=serial0,115200 console=tty1 (dev families/rpi-bcm2712/gaia/slots.toml). If that is used, the kernel
-# console is serial0 (dev's slot tests name it ttyAMA10 on this board), so systemd would add a second getty
-# on it, serial-getty@ttyAMA10; tty1 would be a keyboard getty. Gaia has no mask form (a component's [[install]]
-# copies files, [[services]] has enable only), so a mask needs Gaia's form first. Decide with the cmdline.
+# Kernel console decision (B13, coordinator ruling 2026-11-23): `console=serial0,115200` (no `tty1`),
+# declared in `devices/boards/raze/board.toml` `[kernel] cmdline`. systemd's getty generator starts a
+# `serial-getty@` instance on the kernel serial console alongside `serial-getty@ttyGS0.service`; both are
+# gated by the switch-checked `serial-getty@.service.d/30-security-console.conf` template drop-in (no unit
+# mask needed), enforced by `scripts/check-console-gate.py` (`console=tty1` is refused).
 
 # -- Root filesystem ----------------------------------------------------------------------------------
 # Read-only root: the slot's root is EROFS with dm-verity, which cannot be written. The writable place is
