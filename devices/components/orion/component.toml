@@ -4,7 +4,7 @@
 # e31152f6ab487c1d4f75187ca8a51470348c0afa (Orion next: I167 the build's rev in orion/version, after I163 declared names; its shm crates at
 # Lemnos c2950b2a; before: e31152f6). The
 # workspace pins the same rev (Cargo.toml), so the board's Orion and the PC's speak one ring layout.
-# SHM SPLIT (2026-12-02): Atlas and board products pin Lemnos 67918d2e while Orion e31152f6 pins shm crates at Lemnos c2950b2a; Lemnos c2950b2a..67918d2e only touched drivers/ov9782 with zero shm crate changes.
+# SHM SPLIT (2026-12-02): Atlas and board products pin Lemnos faba2fac while Orion e31152f6 pins shm crates at Lemnos c2950b2a; Lemnos c2950b2a..faba2fac only touched drivers/ov9782 with zero shm crate changes.
 # (Pin moves 2-9 had a shm exception; pin move 10 closed it; one rev through 07d6f06b, Atlas 4d14f24c.)
 #
 # Built by Gaia at its pin (3f6e561) for aarch64: bin/orion 5,072,904 bytes, static and stripped (Orion
