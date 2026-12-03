@@ -241,10 +241,26 @@ impl Driver for BoardDriver {
         let number = handle.session();
         let answer = handle
             .with_client(move |orion| {
-                let node = orion.node()?;
+                let mut node = orion.node()?;
                 let expected = was_expected || lemnos::published_by(&node);
                 let lemnos = if expected {
-                    lemnos::probe(orion, number)?.state
+                    let first = lemnos::probe(orion, number)?;
+                    if !first.settled && matches!(first.state, LemnosState::NotAnswering { .. }) {
+                        // The bridge may have dropped and republished its session between
+                        // `orion.node()` and `lemnos::probe()`. Re-read `orion.node()` so a torn
+                        // read never pairs pre-drop facts with a mid-drop probe; if the hello
+                        // revision moved (the bridge already republished), probe once more.
+                        let after = orion.node()?;
+                        let moved = after.revision != node.revision;
+                        node = after;
+                        if moved && lemnos::published_by(&node) {
+                            lemnos::probe(orion, number)?.state
+                        } else {
+                            first.state
+                        }
+                    } else {
+                        first.state
+                    }
                 } else {
                     LemnosState::Absent
                 };
