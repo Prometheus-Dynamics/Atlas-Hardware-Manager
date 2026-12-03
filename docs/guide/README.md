@@ -11,8 +11,8 @@ Atlas is the single desktop app and CLI for Prometheus Dynamics hardware: plug i
 | Platform | Orion Client Crates & `atlas` CLI (`slots`, `last-boot`, `rollback`, `usb-boot`, `https`) | Desktop App (`apps/desktop`) | USB Boot-ROM / Gadget Flashing (`atlas ls`, `flash`, `flasher`, `doctor`) |
 | --- | --- | --- | --- |
 | **Linux** (`x86_64`) | Supported | Supported (Tauri 2) | Supported (no root after installing `61-atlas-flash.rules`) |
-| **Windows** (`x86_64-pc-windows-msvc`) | Supported (Orion `8631067e`) | Supported (build natively on Windows with MSVC) | Linux-only (`sysfs` / udev) |
-| **macOS** | Supported (Orion `8631067e`) | Supported (build natively on macOS) | Linux-only (`sysfs` / udev) |
+| **Windows** (`x86_64-pc-windows-msvc`) | Supported (Orion `d409789e`) | Supported (build natively on Windows with MSVC) | Linux-only (`sysfs` / udev) |
+| **macOS** | Supported (Orion `d409789e`) | Supported (build natively on macOS) | Linux-only (`sysfs` / udev) |
 
 State and operator identity paths follow platform conventions automatically:
 - **Linux:** `${XDG_STATE_HOME:-~/.local/state}/atlas` and `${XDG_CONFIG_HOME:-~/.config}/atlas/identity.key`
@@ -39,7 +39,7 @@ Product images are built hermetically with Gaia (`scripts/build-product.sh <prod
 
 | Board | Family | Product(s) | Status |
 | --- | --- | --- | --- |
-| **Raze (CM5)** | `bcm2712` | `raze-base`, `raze-bench`, `raze-dev`, `raze-app-example`, `flasher-bcm2712` | Verified on hardware (Raze #1 / #2: eMMC flash, slot install/trial/confirm/rollback, USB-NCM + Ethernet + mDNS, Lemnos `8ddd1693` + Orion `8631067e`) |
+| **Raze (CM5)** | `bcm2712` | `raze-base`, `raze-bench`, `raze-dev`, `raze-app-example`, `flasher-bcm2712` | Verified on hardware (Raze #1 / #2: eMMC flash, slot install/trial/confirm/rollback, USB-NCM + Ethernet + mDNS, Lemnos `46143a55` + Orion `d409789e`) |
 | **Radxa ZERO 3E** | `rk35xx` | `zero-3e-bench`, `flasher-rk35xx` | Bring-up kernel + DDR v1.23 verified on hardware; `zero-3e-bench` slot image & `flasher-rk35xx` untested on board |
 | **Radxa ROCK 5C** | `rk35xx` | `rock-5c-bringup` | Untested on board (Ethernet only; do not connect host-only USB ports to a PC) |
 | **Radxa ROCK 4D** | `rk35xx` | `rock-4d-bringup` | Untested on board |
