@@ -335,10 +335,19 @@
       </div>
       <div class="tile">
         <div class="lbl">Chip &amp; Port</div>
-        <div class="val mono" style="font-size:14px">{lastOp?.board?.chip ?? telemetry?.chip ?? matchedPort?.serial ?? device?.serial ?? "—"}</div>
+        <div class="val mono" style="font-size:14px">{detectedChip.split(" · ")[0]}</div>
         <div class="foot">{lastOp?.board?.flash_size ? `Flash ${lastOp.board.flash_size}` : activePortPath || "Click Probe to inspect"}</div>
       </div>
     </div>
+    {#if isTinyUsbNcm && !telemetry}
+      <div style="padding:0 12px 10px">
+        <Notice
+          tone="info"
+          dismissible={false}
+          text="TinyUSB CDC-NCM composite board (303a:4001): this USB mode serves network/display data instead of continuous [MCU] serial telemetry, so FPS/latency counters stay idle until firmware prints [MCU] lines. Click Probe (or hold BOOT + tap RESET) to inspect chip flash."
+        />
+      </div>
+    {/if}
   </section>
 
   <section class="panel fill" data-panel="mcu-dock">
@@ -409,7 +418,15 @@
       {:else if tab === "flash"}
         <div class="pane flash-pane">
           <div class="flash-explainer">
-            <b>Flash or Recover {nameOf(device ?? { id, name: activePortPath } as any)}</b>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <b>Target: {nameOf(device ?? { id, name: activePortPath } as any)}</b>
+              <span class="chip info mono">{detectedChip}</span>
+              {#if activePortPath}<span class="chip neu mono">{activePortPath}</span>{/if}
+              {#if matchedPort}<span class="chip neu mono">{formatUsbId(matchedPort.vid, matchedPort.pid)}</span>{/if}
+              {#if activeFirmware}
+                <span class="chip ok mono">Firmware: {activeFirmware.name} ({size(activeFirmware.size)})</span>
+              {/if}
+            </div>
             <p class="muted">
               Choose a local firmware release profile or pick any compiled <code>.bin</code> image (or verified <code>gaia.flash-manifest.json</code>).
               Atlas automatically pauses serial watching while writing and resumes afterward. Use <b>Erase &amp; Recover</b> only if the flash partition table is corrupted.

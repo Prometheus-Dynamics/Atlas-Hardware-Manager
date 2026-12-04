@@ -13,7 +13,8 @@
   import { app, breadcrumb, inventory, scan } from "../stores/app.svelte";
   import { go } from "../stores/route.svelte";
   import { count, eventTime, when } from "../ui/format";
-  import { argOf, canFlash, isUsbSerialMcu, kindOf, nameOf, pageOf, reachedBy, stateOf } from "./state";
+  import { argOf, canFlash, deviceIconOf, isUsbSerialMcu, kindOf, nameOf, pageOf, reachedBy, stateOf } from "./state";
+  import { customColorOf, DEVICE_COLORS, getDevicePref, setDevicePref } from "./prefs.svelte";
   import { tree } from "./tree";
 
   const ONE = "grid-template-columns:minmax(0,1fr)";
@@ -138,16 +139,26 @@
     return { label: device.model_name ?? device.identity.model ?? "Orion Node", tone: "neu" };
   }
 
-  function iconOf(device: Device): "camera" | "chip" | "bolt" | "drive" | "terminal" | "link" {
-    if (device.role === "controller") return "link";
-    if (device.identity.state === "boot-rom") return "bolt";
-    if (device.identity.state === "removable-disk") return "drive";
-    if (isUsbSerialMcu(device)) return "terminal";
-    const prod = (device.identity.versions["product"] ?? "").toLowerCase();
-    if (prod.includes("helios") || prod.includes("photon") || (device.identity.model ?? "").toLowerCase().includes("raze")) {
-      return "camera";
+  let editingId = $state("");
+  let editNameDraft = $state("");
+  let editColorDraft = $state("");
+
+  function openCustomize(event: MouseEvent, device: Device) {
+    event.stopPropagation();
+    if (editingId === device.id) {
+      editingId = "";
+      return;
     }
-    return "chip";
+    const pref = getDevicePref(device.id);
+    editingId = device.id;
+    editNameDraft = pref.name ?? "";
+    editColorDraft = pref.color ?? "";
+  }
+
+  function saveCustomize(event: Event, id: string) {
+    event.stopPropagation();
+    setDevicePref(id, { name: editNameDraft, color: editColorDraft });
+    editingId = "";
   }
 
   function supportsLocate(device: Device): boolean {
@@ -335,6 +346,7 @@
               {#each group.rows as device (device.id)}
                 {@const state = stateOf(device)}
                 {@const badge = productBadge(device)}
+                {@const ccol = customColorOf(device.id)}
                 {@const reached = reachedBy(device, links, nameById)}
                 {@const version = device.default_version ?? device.identity.versions["os"] ?? device.identity.versions["firmware"] ?? "—"}
                 {@const subLine =
@@ -359,8 +371,14 @@
                   }}
                 >
                   <div class="dev-cell">
-                    <span class="dev-ico" class:ok={state.tone === "ok"} class:acc={state.tone === "acc"} class:warn={state.tone === "warn"}>
-                      <Icon name={iconOf(device)} sm={false} />
+                    <span
+                      class="dev-ico"
+                      class:ok={!ccol && state.tone === "ok"}
+                      class:acc={!ccol && state.tone === "acc"}
+                      class:warn={!ccol && state.tone === "warn"}
+                      style={ccol ? `color:${ccol};border-color:${ccol}66;background:${ccol}18` : ""}
+                    >
+                      <Icon name={deviceIconOf(device)} sm={false} />
                       <span class="ico-dot dot {state.dot}"></span>
                     </span>
                     <div class="ell" style="min-width:0">
@@ -376,6 +394,15 @@
                   </div>
                   <div class="mono faint ver-cell" title={version}>{version}</div>
                   <div class="dev-acts">
+                    <button
+                      type="button"
+                      class="btn sm quiet"
+                      title="Customize device name & icon color"
+                      data-customize-device={device.id}
+                      onclick={(e) => openCustomize(e, device)}
+                    >
+                      <Icon name="edit" />
+                    </button>
                     {#if canFlash(device)}
                       <button type="button" class="btn sm pri" onclick={(e) => flash(e, device)}>
                         <Icon name="bolt" />Flash
@@ -408,6 +435,46 @@
                     {/if}
                   </div>
                 </div>
+                {#if editingId === device.id}
+                  <div class="cust-bar" role="region" aria-label="Customize device">
+                    <input
+                      class="inp"
+                      style="max-width:220px"
+                      placeholder="Custom display name (blank = default)"
+                      bind:value={editNameDraft}
+                      onkeydown={(e) => {
+                        if (e.key === "Enter") saveCustomize(e, device.id);
+                        else if (e.key === "Escape") editingId = "";
+                      }}
+                    />
+                    <div class="swatches" role="group" aria-label="Icon color">
+                      {#each DEVICE_COLORS as c (c.label)}
+                        <button
+                          type="button"
+                          class="sw-btn"
+                          class:on={editColorDraft === c.value}
+                          title={c.label}
+                          style={c.value ? `background:${c.value}` : ""}
+                          onclick={() => (editColorDraft = c.value)}
+                        >
+                          {#if !c.value}×{/if}
+                        </button>
+                      {/each}
+                    </div>
+                    <span class="grow"></span>
+                    <button type="button" class="btn sm pri" onclick={(e) => saveCustomize(e, device.id)}>Save</button>
+                    <button
+                      type="button"
+                      class="btn sm quiet"
+                      onclick={(e) => {
+                        e.stopPropagation();
+                        setDevicePref(device.id, { name: "", color: "" });
+                        editingId = "";
+                      }}
+                    >Reset</button>
+                    <button type="button" class="btn sm quiet" onclick={() => (editingId = "")}>Cancel</button>
+                  </div>
+                {/if}
               {/each}
             {/each}
           </div>
@@ -588,6 +655,40 @@
     align-items: center;
     justify-content: flex-end;
     gap: 5px;
+  }
+  .cust-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 14px;
+    background: var(--inset);
+    border-bottom: 1px solid var(--hairline);
+    border-left: 2px solid var(--accent);
+  }
+  .swatches {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .sw-btn {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    border: 2px solid var(--border);
+    background: var(--surface);
+    color: var(--ink-2);
+    font-size: 11px;
+    line-height: 1;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+  }
+  .sw-btn.on {
+    border-color: var(--ink);
+    box-shadow: 0 0 0 2px var(--accent);
   }
   .log-drawer {
     position: relative;

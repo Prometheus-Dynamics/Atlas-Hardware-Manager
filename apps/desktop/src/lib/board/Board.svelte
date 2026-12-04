@@ -614,7 +614,16 @@
           (logUnit === "daedalusd" && (lo.includes("daedalus") || lo.includes("eidos"))) ||
           (logUnit === "orion-comm" && lo.includes("orion")) ||
           (logUnit === "helios-api" && lo.includes("helios")) ||
-          (logUnit === "kernel" && (lo.includes("kernel") || lo.includes("dmesg") || lo.includes("linux")));
+          (logUnit === "kernel" &&
+            (lo.includes("kernel") ||
+              lo.includes("dmesg") ||
+              lo.includes("linux") ||
+              lo.includes("rkisp") ||
+              lo.includes("v4l2") ||
+              lo.includes("mmcblk") ||
+              lo.includes("ext4") ||
+              lo.includes("thermal") ||
+              /^\[\s*\d+\.\d+\]/.test(row.text.trim())));
         if (!matchUnit) return false;
       }
       if (q && !row.text.toLowerCase().includes(q) && !(row.unit ?? "").toLowerCase().includes(q)) return false;
@@ -665,12 +674,31 @@
   let filesLoading = $state(false);
   let fileDialog = $state<null | { kind: "mkdir" | "rename" | "delete"; value: string }>(null);
   let pathInput = $state("");
+  let atVirtualRoot = $state(false);
   const activeRootWritable = $derived(fileRoots.find((r) => r.name === activeRoot)?.writable ?? false);
   const pathCrumbs = $derived(activeDir ? activeDir.split("/").filter(Boolean) : []);
 
   $effect(() => {
     pathInput = activeRoot ? `/${activeRoot}${activeDir ? `/${activeDir}` : ""}` : "/";
   });
+
+  function openVirtualRoot() {
+    atVirtualRoot = true;
+    activeRoot = "";
+    activeDir = "";
+    selectedFile = null;
+    filePreview = null;
+    fileDialog = null;
+    filesMsg = null;
+    fileEntries = fileRoots.map((r) => ({
+      name: r.name,
+      path: r.name,
+      kind: "dir" as const,
+      size: 0,
+      mtime: null,
+    }));
+    pathInput = "/";
+  }
 
   async function navigatePathInput() {
     const raw = pathInput.trim();
@@ -680,17 +708,7 @@
     fileDialog = null;
     filesMsg = null;
     if (!cleaned) {
-      // Navigating to `/` shows all exposed Orion file roots as top-level clickable folders!
-      activeRoot = "";
-      activeDir = "";
-      fileEntries = fileRoots.map((r) => ({
-        name: r.name,
-        path: r.name,
-        kind: "dir" as const,
-        size: 0,
-        mtime: null,
-      }));
-      pathInput = "/";
+      openVirtualRoot();
       return;
     }
     const [first, ...rest] = cleaned.split("/");
@@ -751,6 +769,10 @@
       const res = await call<{ offered: boolean; roots: FileRoot[] }>("board.files.roots", { id });
       filesOffered = res.offered;
       fileRoots = res.roots;
+      if (atVirtualRoot) {
+        openVirtualRoot();
+        return;
+      }
       const firstRoot = res.roots[0];
       if (firstRoot && !res.roots.some((r) => r.name === activeRoot)) {
         activeRoot = firstRoot.name;
@@ -767,6 +789,7 @@
   }
 
   async function loadDir(root: string, path: string) {
+    atVirtualRoot = false;
     filesLoading = true;
     filesMsg = null;
     try {
@@ -793,6 +816,10 @@
       filePreview = null;
       editMode = false;
       fileDialog = null;
+      if (!activeRoot) {
+        await loadDir(entry.name, "");
+        return;
+      }
       await loadDir(activeRoot, entry.path);
       return;
     }
@@ -1008,6 +1035,7 @@
           actions={board?.actions ?? []}
           ring={board?.ring ?? null}
           stale={Boolean(stale)}
+          productName={device.identity.versions["product"] ?? ""}
         />
       </section>
     {:else if workspace === "files"}
@@ -1015,7 +1043,7 @@
       <section class="panel fill" style="min-height:0" data-panel="dock" data-panel-files>
         <div class="ph">
           <h2>Board File Explorer</h2>
-          {#if activeRoot}<span class="chip neu mono">/{activeRoot}{activeDir ? `/${activeDir}` : ""}</span>{/if}
+          <span class="chip neu mono">{activeRoot ? `/${activeRoot}${activeDir ? `/${activeDir}` : ""}` : "/"}</span>
           <span class="grow"></span>
           <button type="button" class="btn sm quiet" onclick={() => loadRoots()} title="Refresh files">
             <Icon name="retry" />Refresh
@@ -1028,6 +1056,13 @@
           <div class="empty-box"><div>This board does not expose Orion file roots.</div></div>
         {:else}
           <div class="subbar" style="flex-wrap:wrap">
+            <button
+              type="button"
+              class="btn sm mono {!activeRoot ? 'pri' : 'quiet'}"
+              title="Show all exposed board roots (/)"
+              data-files-root-slash
+              onclick={openVirtualRoot}
+            >/</button>
             {#each fileRoots as r (r.name)}
               <button
                 type="button"

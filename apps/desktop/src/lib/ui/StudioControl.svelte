@@ -1,0 +1,259 @@
+<script lang="ts">
+  // Studio-grade numeric slider control:
+  // - Icon + human-friendly label + `?` HelpTip explainer
+  // - Click-to-type exact numeric value right on the readout
+  // - Visible Min / Max bounds under the slider
+  // - Smart dependent disabled state with subtle inline reason
+  import Icon, { type IconName } from "./Icon.svelte";
+  import HelpTip from "./HelpTip.svelte";
+
+  let {
+    label,
+    value = $bindable(0),
+    min = 0,
+    max = 100,
+    step = 1,
+    unit = "",
+    decimals = 0,
+    prefix = "",
+    icon,
+    help = "",
+    disabled = false,
+    disabledReason = "",
+    onchange,
+  }: {
+    label: string;
+    value: number;
+    min?: number;
+    max?: number;
+    step?: number;
+    unit?: string;
+    decimals?: number;
+    prefix?: string;
+    icon?: IconName;
+    help?: string;
+    disabled?: boolean;
+    disabledReason?: string;
+    onchange?: (v: number) => void;
+  } = $props();
+
+  let editing = $state(false);
+  let draft = $state("");
+  let inputEl = $state<HTMLInputElement | null>(null);
+
+  const pct = $derived(
+    max > min ? Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100)) : 0,
+  );
+
+  function fmt(v: number): string {
+    const num = decimals > 0 ? v.toFixed(decimals) : String(Math.round(v));
+    const sign = prefix === "+" && v >= 0 ? "+" : prefix && prefix !== "+" ? prefix : "";
+    return `${sign}${num}${unit ? ` ${unit}` : ""}`;
+  }
+
+  function startEdit() {
+    if (disabled) return;
+    draft = decimals > 0 ? value.toFixed(decimals) : String(value);
+    editing = true;
+    queueMicrotask(() => {
+      inputEl?.focus();
+      inputEl?.select();
+    });
+  }
+
+  function commitEdit() {
+    if (!editing) return;
+    editing = false;
+    const parsed = Number(draft.trim());
+    if (!Number.isFinite(parsed)) return;
+    const clamped = Math.max(min, Math.min(max, parsed));
+    const snapped = step > 0 ? Math.round((clamped - min) / step) * step + min : clamped;
+    const finalVal = Number(snapped.toFixed(Math.max(decimals, 4)));
+    value = finalVal;
+    onchange?.(finalVal);
+  }
+
+  function onSliderInput(e: Event) {
+    const next = Number((e.currentTarget as HTMLInputElement).value);
+    value = next;
+  }
+
+  function onSliderChange(e: Event) {
+    const next = Number((e.currentTarget as HTMLInputElement).value);
+    value = next;
+    onchange?.(next);
+  }
+</script>
+
+<div class="sc-wrap" class:sc-disabled={disabled}>
+  <div class="sc-head">
+    <span class="sc-lbl">
+      {#if icon}<span class="sc-ico"><Icon name={icon} /></span>{/if}
+      <span>{label}</span>
+      {#if help}<HelpTip text={help} />{/if}
+    </span>
+
+    {#if editing}
+      <input
+        bind:this={inputEl}
+        class="sc-edit mono"
+        type="number"
+        {min}
+        {max}
+        {step}
+        bind:value={draft}
+        onblur={commitEdit}
+        onkeydown={(e) => {
+          if (e.key === "Enter") commitEdit();
+          else if (e.key === "Escape") editing = false;
+        }}
+      />
+    {:else}
+      <button
+        type="button"
+        class="sc-val mono"
+        {disabled}
+        title={disabled ? disabledReason || "Disabled" : "Click to type an exact value"}
+        onclick={startEdit}
+      >
+        {fmt(value)}
+      </button>
+    {/if}
+  </div>
+
+  <div class="sc-track-wrap">
+    <input
+      class="sc-range"
+      type="range"
+      {min}
+      {max}
+      {step}
+      {disabled}
+      value={value}
+      style="--sc-pct:{pct.toFixed(1)}%"
+      oninput={onSliderInput}
+      onchange={onSliderChange}
+    />
+  </div>
+
+  <div class="sc-bounds mono">
+    <span>{fmt(min)}</span>
+    {#if disabled && disabledReason}
+      <span class="sc-reason">{disabledReason}</span>
+    {/if}
+    <span>{fmt(max)}</span>
+  </div>
+</div>
+
+<style>
+  .sc-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 4px 0;
+  }
+  .sc-wrap.sc-disabled {
+    opacity: 0.52;
+  }
+  .sc-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--ink-2);
+  }
+  .sc-lbl {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+  }
+  .sc-ico {
+    display: inline-flex;
+    color: var(--ink-3);
+    opacity: 0.85;
+  }
+  .sc-val {
+    padding: 1px 6px;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    background: var(--inset);
+    color: var(--ink);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: text;
+    transition: border-color 0.12s, background 0.12s;
+  }
+  .sc-val:hover:not(:disabled) {
+    border-color: var(--accent);
+    background: var(--surface);
+  }
+  .sc-val:disabled {
+    cursor: not-allowed;
+  }
+  .sc-edit {
+    width: 78px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    border: 1px solid var(--accent);
+    background: var(--bg);
+    color: var(--ink);
+    font-size: 11px;
+    text-align: right;
+    outline: none;
+  }
+  .sc-track-wrap {
+    display: flex;
+    align-items: center;
+    height: 16px;
+  }
+  .sc-range {
+    width: 100%;
+    height: 4px;
+    border-radius: 99px;
+    appearance: none;
+    background: linear-gradient(
+      to right,
+      var(--accent) 0%,
+      var(--accent) var(--sc-pct),
+      var(--border) var(--sc-pct),
+      var(--border) 100%
+    );
+    cursor: pointer;
+  }
+  .sc-range:disabled {
+    cursor: not-allowed;
+    background: var(--border);
+  }
+  .sc-range::-webkit-slider-thumb {
+    appearance: none;
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: var(--ink);
+    border: 2px solid var(--accent);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  }
+  .sc-range:disabled::-webkit-slider-thumb {
+    border-color: var(--ink-3);
+    background: var(--ink-3);
+  }
+  .sc-bounds {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+    font-size: 9.5px;
+    color: var(--ink-3);
+  }
+  .sc-reason {
+    font-family: inherit;
+    font-style: italic;
+    color: var(--warn);
+    text-align: center;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+</style>

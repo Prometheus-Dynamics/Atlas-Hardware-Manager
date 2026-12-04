@@ -2,7 +2,9 @@
 // and reachability chips. Shared by Sidebar, Devices list, and detail screens.
 
 import type { Device, Link, LinkSighting } from "../api/types";
+import type { IconName } from "../ui/Icon.svelte";
 import { size } from "../ui/format";
+import { customNameOf } from "./prefs.svelte";
 
 export type Tone = "ok" | "warn" | "err" | "info" | "acc" | "off";
 export type StateWord = { tone: Tone; word: string; dot: Tone | "ring" };
@@ -70,12 +72,29 @@ const romFamily = (model: string) => {
   return found ? `${found[1]} family` : romModel(model);
 };
 
-export function nameOf(device: Device): string {
+export function defaultNameOf(device: Device): string {
   if (device.label !== null || device.identity.name !== null) return device.name;
   const model = device.model_name ?? device.identity.model;
   if (model === null) return device.name;
   if (device.identity.state === "boot-rom") return romModel(model);
   return device.identity.state === "removable-disk" ? `${model} ${diskSize(device)}`.trim() : model;
+}
+
+export function nameOf(device: Device): string {
+  return customNameOf(device.id, defaultNameOf(device));
+}
+
+/** Distinctive OS / Product icon per device category and firmware stack. */
+export function deviceIconOf(device: Device): IconName {
+  if (device.role === "controller") return "systemcore";
+  if (device.identity.state === "boot-rom") return "bolt";
+  if (device.identity.state === "removable-disk") return "drive";
+  if (isUsbSerialMcu(device)) return "esp32";
+  const prod = (device.identity.versions["product"] ?? device.identity.versions["slot"] ?? "").toLowerCase();
+  if (prod.includes("photonvision") || prod.includes("pv20")) return "photon";
+  if (prod.includes("helios")) return "helios";
+  if ((device.identity.model ?? "").toLowerCase().includes("raze") || prod.includes("bench")) return "camera";
+  return "chip";
 }
 
 export function kindOf(device: Device): string {

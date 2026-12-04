@@ -67,7 +67,7 @@ export function startCameraStream(
         }
       }
       const elapsed = performance.now() - t0;
-      const wait = consecutiveErrs > 0 ? Math.min(1200, 250 * consecutiveErrs) : Math.max(12, minGapMs - elapsed);
+      const wait = consecutiveErrs > 0 ? Math.min(1200, 250 * consecutiveErrs) : Math.max(4, minGapMs - elapsed);
       await new Promise((r) => setTimeout(r, wait));
     }
   })();

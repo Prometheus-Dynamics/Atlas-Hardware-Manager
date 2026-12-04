@@ -8,6 +8,7 @@
   import { app, inventory } from "../stores/app.svelte";
   import { href, route } from "../stores/route.svelte";
   import { nameOf, pageOf, stateOf } from "../devices/state";
+  import { customColorOf } from "../devices/prefs.svelte";
   import { tree } from "../devices/tree";
 
   const groups = $derived(tree(inventory()));
@@ -48,8 +49,9 @@
       <div class="sec up">Controllers</div>
       {#each groups.controllers as device (device.id)}
         {@const state = stateOf(device)}
+        {@const ccol = customColorOf(device.id)}
         <a class="nav" class:on={on("systemcore", device.id)} href={href("systemcore", device.id)} style="--d:1">
-          <span class="dot {state.dot}"></span><span class="t">{nameOf(device)}</span>
+          <span class="dot {state.dot}" style={ccol ? `box-shadow:0 0 0 2px ${ccol}` : ""}></span><span class="t">{nameOf(device)}</span>
         </a>
       {/each}
     {/if}
@@ -58,8 +60,9 @@
       <div class="sec up">Boards &amp; Sensors</div>
       {#each groups.boards as device (device.id)}
         {@const state = stateOf(device)}
+        {@const ccol = customColorOf(device.id)}
         <a class="nav" class:on={on(pageOf(device), device.id)} href={href(pageOf(device), device.id)} style="--d:1">
-          <span class="dot {state.dot}"></span><span class="t">{nameOf(device)}</span>
+          <span class="dot {state.dot}" style={ccol ? `box-shadow:0 0 0 2px ${ccol}` : ""}></span><span class="t">{nameOf(device)}</span>
         </a>
       {/each}
     {/if}

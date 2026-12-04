@@ -20,6 +20,7 @@
     actions = [],
     ring = null,
     stale = false,
+    productName = "",
   }: {
     boardId?: string;
     isRaze?: boolean;
@@ -28,6 +29,7 @@
     actions?: BoardAction[];
     ring?: BoardRing | null;
     stale?: boolean;
+    productName?: string;
   } = $props();
 
   let busy = $state("");
@@ -471,6 +473,7 @@
       resource={detectedRing.resource}
       pixelCount={detectedRing.pixel_count}
       {online}
+      {productName}
       onNotice={(tone, text) => (notice = { tone, text })}
     />
   {/if}
