@@ -81,8 +81,8 @@ digest = "sha256:22772e9231a85698edabd840bbc4b2aa59503178c1446ba777593c2a5beb9dd
 [source."eidos-plugin.src"]
 kind = "git"
 url = "https://github.com/Prometheus-Dynamics/Eidos.git"
-ref = "13b72136846bf4d739f0c6dd2f6bd6ddcc96896a"
-commit = "13b72136846bf4d739f0c6dd2f6bd6ddcc96896a"
+ref = "b5b8e4abea3a0bcb9bfa245844a5a5199ab13942"
+commit = "b5b8e4abea3a0bcb9bfa245844a5a5199ab13942"
 
 [source."eidos-plugin.toolchain.cargo"]
 kind = "download"

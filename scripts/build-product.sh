@@ -55,6 +55,7 @@ while [[ $# -gt 0 ]]; do
     --until) until_step=${2:?--until needs a step}; shift 2 ;;
     --jobs) jobs=${2:?--jobs needs a count}; shift 2 ;;
     --tool) tools+=(--tool "${2:?--tool needs NAME=PATH}"); shift 2 ;;
+    --git-local) tools+=(--git-local "${2:?--git-local needs URL=PATH}"); shift 2 ;;
     --out) out=${2:?--out needs a directory}; shift 2 ;;
     --build-mode) build_mode=${2:?--build-mode needs clean or dev-reuse}; shift 2 ;;
     --medium) medium=${2:?--medium needs a medium}; shift 2 ;;
