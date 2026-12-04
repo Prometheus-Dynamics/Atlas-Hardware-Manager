@@ -1,11 +1,12 @@
 //! A robot controller's package, as Atlas sees it: the package a build made, what the controller
 //! says it has installed, and the offer to install, update or remove it.
 //!
-//! - [`package`]: a package on disk: its manifest, and every payload file checked against the
-//!   digest and size the manifest gives. Nothing from a package is used unless it checks.
+//! - [`package`]: a package on disk: either a checked manifest directory or an opkg `.ipk` archive,
+//!   verified by digest. Nothing from a package is used unless it checks.
 //! - [`installer`]: the seam to the controller's own package installer. The first install goes
-//!   through the controller's own installer; every later one through Orion (see E2). This crate
-//!   says what is asked and reads what comes back; the transport is the caller's.
+//!   through the controller's own installer; every later one through Orion (see E2).
+//! - [`ssh`]: pure-Rust (`russh`) bootstrap installer talking to `opkg` on a controller before
+//!   Orion is running (cross-platform: Linux, macOS, Windows; zero shell-outs).
 //! - [`offer`]: what Atlas offers for a controller: install, update, or nothing to do.
 //! - [`sim`]: a simulated controller installer, with scripted refusals, for tests of this crate
 //!   and of the gateway.
@@ -16,7 +17,9 @@ pub mod installer;
 pub mod offer;
 pub mod package;
 pub mod sim;
+pub mod ssh;
 
 pub use installer::{InstallError, Installed, Installer};
 pub use offer::{Controller, Offer, offer};
-pub use package::{Component, Package, PackageError};
+pub use package::{Component, IpkControl, Package, PackageError};
+pub use ssh::{DEFAULT_SSH_PORT, SshAuth, SshInstaller, SshTarget};

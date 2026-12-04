@@ -1,6 +1,6 @@
 [package]
 name = "atlas-controller"
-description = "Atlas's side of a robot controller's package: read the package a build made (its manifest and payload, every file checked against its digest), say what the controller has installed, and offer to install, update or remove it through the controller's own installer."
+description = "Atlas's side of a robot controller's package: read the package a build made (manifest directory or opkg .ipk archive, checked by digest), say what the controller has installed, and offer to install, update or remove it through the controller's own installer."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,11 +8,15 @@ rust-version.workspace = true
 
 [dependencies]
 async-trait = "0.1"
+flate2 = "1"
 hex = "0.4"
+russh = { version = "0.65", default-features = false, features = ["ring", "flate2", "rsa"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
+tar = "0.4"
 thiserror = "2"
+tokio = { version = "1", features = ["net", "rt", "time"] }
 
 [lints]
 workspace = true

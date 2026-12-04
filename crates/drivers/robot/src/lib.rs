@@ -315,9 +315,31 @@ mod tests {
             assert!(manifest.handles(&LinkKind::Gateway {
                 via: DeviceKey::from_static("any", "x")
             }));
-            assert!(!manifest.handles(&usb));
+            if manifest.family.as_str() == known::SYSTEMCORE_FAMILY {
+                assert!(manifest.handles(&usb));
+            } else {
+                assert!(!manifest.handles(&usb));
+            }
             assert!(!manifest.handles(&LinkKind::UsbSerial));
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn systemcore_usb_discovery_finds_gadget_without_team_list() {
+        let usb_ip = Ipv4Addr::new(172, 27, 0, 1);
+        let fake = Fake::new().open(usb_ip, known::SYSTEMCORE_API_PORT);
+        let driver = SystemcoreDriver::new(network::RobotNet::new(
+            fake.reach(),
+            Arc::new(BTreeSet::<u16>::new()),
+        ));
+        let link = Link {
+            id: LinkId::new("usb-network"),
+            kind: LinkKind::UsbNetwork,
+            label: "USB network".into(),
+        };
+        let found = driver.discover(&link).await.unwrap();
+        let addresses: Vec<&str> = found.iter().map(|c| c.address.as_str()).collect();
+        assert_eq!(addresses, ["172.27.0.1"]);
     }
 
     #[tokio::test]

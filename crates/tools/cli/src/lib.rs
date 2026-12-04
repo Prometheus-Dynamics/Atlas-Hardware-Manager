@@ -5,6 +5,7 @@
 
 #[cfg(target_os = "linux")]
 pub mod board_console;
+pub mod controller;
 #[cfg(target_os = "linux")]
 pub mod doctor;
 #[cfg(target_os = "linux")]

@@ -13,6 +13,10 @@ path = "src/main.rs"
 [dependencies]
 async-trait = "0.1"
 atlas-catalog = { path = "../../core/catalog" }
+atlas-controller = { path = "../../drivers/controller" }
+atlas-controller-info = { path = "../../drivers/controller-info" }
+atlas-controller-products = { path = "../../drivers/controller-products" }
+atlas-controller-reach = { path = "../../drivers/controller-reach" }
 atlas-files = { path = "../../board/files" }
 atlas-first-flash = { path = "../../board/first-flash" }
 atlas-flasher-client = { path = "../../flash/flasher-client" }
@@ -28,6 +32,7 @@ atlas-next = { path = "../next" }
 atlas-rpiboot = { path = "../../flash/rpiboot" }
 atlas-session = { path = "../../board/session" }
 atlas-usb = { path = "../../flash/usb" }
+orion = { workspace = true, features = ["actions", "files"] }
 serde_json = "1"
 sha2 = "0.11"
 tar = { version = "0.4", default-features = false }

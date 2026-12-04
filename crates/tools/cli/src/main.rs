@@ -7,6 +7,7 @@ mod linux {
     use std::process::ExitCode;
     use std::time::Duration;
 
+    use atlas_cli::controller;
     use atlas_cli::doctor;
     use atlas_cli::flash::{self, Backup, Options, Outcome};
     use atlas_cli::ids::Ids;
@@ -17,13 +18,16 @@ mod linux {
     use atlas_cli::usbboot::Source;
 
     const USAGE: &str = "usage:
-  atlas ls [--json]                                          every board in USB boot or running its storage gadget
-                                                            on this computer, in plain words (gateway boards: sc-e)
-  atlas flash --image <file.img[.xz]> [--device <serial | by-id>] [--sha256 <hex>] [--wipe] [--no-restart] [--json]
+  atlas ls [--gateway <orion-addr>...] [--json]              every board in USB boot or running its storage gadget
+                                                            on this computer or behind listed gateways
+  atlas flash --image <file.img[.xz]> [--device <serial | path | by-id>] [--gateway <orion-addr>...] [--sha256 <hex>] [--wipe] [--no-restart] [--json]
                                                             with no --device: the one board in USB boot flashes; with
                                                             several, name one with --device; --wipe zeroes residual
                                                             eMMC past the compact image (off by default)
-  atlas doctor [usb] [--watch <seconds>]                    why a board does not show: each port, and what to do
+  atlas doctor [usb] [--gateway <orion-addr>...] [--watch <seconds>]
+                                                            why a board does not show: local ports and gateway boards
+  atlas controller status|install|remove|products|boards|flash ...
+                                                            manage a SystemCore controller and boards behind its gateway
   atlas slots <device> list|install <file>|trial <slot>|confirm <slot>|remove <slot>|rollback
                                                             a board's slots, through atlas-next's commands (one core)
   atlas last-boot <device> [--json]                          why the board's last boot ended
@@ -31,8 +35,8 @@ mod linux {
                                                             comes back in the default slot
   atlas usb-boot <device> [--json]                           restart the running board into USB boot, through the board's
                                                             own way back: no boot button, no port, no SSH
-  <device> for slots, last-boot and rollback is the board's Orion address (orion+tcp://host:port); a board behind a
-  gateway is named by its gateway path when sc-e lands.
+  <device> for slots, last-boot and rollback is the board's Orion address (orion+tcp://host:port); behind a gateway
+  use <gateway>/<port> or serial with --gateway <orion-addr>.
   atlas flash --backup-data <new dir> --board <serial | by-id> [--path /data/<dir>] [--data-label <label> | --data-part <n>] [--json]
   atlas flash --backup-data <new dir> --board <serial | by-id> [--path /data/<dir>] [--data-label <label> | --data-part <n>] [--json]
   atlas flasher status --board <serial> [--boot-set <dir>]   boot into the flasher if needed; hello, info, partitions
@@ -75,6 +79,7 @@ options:
     struct Args {
         options: Options,
         lemnos_flasher: Option<PathBuf>,
+        gateways: Vec<String>,
         json: bool,
     }
 
@@ -88,6 +93,7 @@ options:
         let (mut image, mut board, mut sha256, mut boot_files, mut lemnos_flasher, mut dest) =
             (None, None, None, None, None, None);
         let (mut path, mut label, mut part, mut timeout) = (None, None, None, None);
+        let mut gateways: Vec<String> = Vec::new();
         let (mut restart, mut wipe, mut json) = (true, false, false);
         while let Some(arg) = it.next() {
             let mut value = || {
@@ -98,6 +104,7 @@ options:
             match arg.as_str() {
                 "--image" => image = Some(PathBuf::from(value()?)),
                 "--board" | "--device" => board = Some(value()?),
+                "--gateway" => gateways.push(value()?),
                 "--sha256" => sha256 = Some(value()?),
                 "--boot-files" => boot_files = Some(PathBuf::from(value()?)),
                 "--lemnos-flasher" => lemnos_flasher = Some(PathBuf::from(value()?)),
@@ -206,6 +213,7 @@ options:
                 gadget_timeout: Duration::from_secs(timeout.unwrap_or(90)),
             },
             lemnos_flasher,
+            gateways,
             json,
         })
     }
@@ -228,16 +236,28 @@ options:
         .to_string()
     }
 
-    /// `atlas ls [--json]`: every board this computer sees in USB boot or running its gadget.
+    /// `atlas ls [--gateway <orion-addr>...] [--json]`: every board this computer sees in USB boot
+    /// or running its gadget, plus any boards in USB boot behind listed gateways.
     fn ls_main(args: &[String]) -> ExitCode {
-        let json = match args {
-            [] => false,
-            [flag] if flag == "--json" => true,
-            _ => {
-                eprintln!("atlas: atlas ls takes only --json\n{USAGE}");
-                return ExitCode::from(2);
+        let mut json = false;
+        let mut gateways = Vec::new();
+        let mut it = args.iter();
+        while let Some(arg) = it.next() {
+            match arg.as_str() {
+                "--json" => json = true,
+                "--gateway" => {
+                    let Some(addr) = it.next() else {
+                        eprintln!("atlas: --gateway needs an Orion address\n{USAGE}");
+                        return ExitCode::from(2);
+                    };
+                    gateways.push(addr.clone());
+                }
+                other => {
+                    eprintln!("atlas: atlas ls unknown option {other:?}\n{USAGE}");
+                    return ExitCode::from(2);
+                }
             }
-        };
+        }
         let runtime = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -253,10 +273,40 @@ options:
         let bus = atlas_usb::NusbBus::new();
         match runtime.block_on(ls::discover(&host, &bus, &ids)) {
             Ok(rows) => {
+                let (gw_boards, gw_warnings) = if gateways.is_empty() {
+                    (Vec::new(), Vec::new())
+                } else {
+                    controller::list_gateway_boards(&gateways)
+                };
+                for warning in &gw_warnings {
+                    eprintln!("atlas: gateway warning: {warning}");
+                }
                 if json {
-                    println!("{}", ls::json(&rows));
+                    if gateways.is_empty() {
+                        println!("{}", ls::json(&rows));
+                    } else {
+                        println!(
+                            "{}",
+                            serde_json::json!({ "local": ls::json(&rows), "gateways": gw_boards })
+                        );
+                    }
                 } else {
                     println!("{}", ls::text(&rows));
+                    if !gw_boards.is_empty() {
+                        println!("boards behind gateways:");
+                        for board in &gw_boards {
+                            println!(
+                                "  {}  serial={}  models={}",
+                                board.path(),
+                                board.serial.as_deref().unwrap_or("unknown"),
+                                if board.models.is_empty() {
+                                    "-".to_string()
+                                } else {
+                                    board.models.join(",")
+                                }
+                            );
+                        }
+                    }
                 }
                 ExitCode::SUCCESS
             }
@@ -265,6 +315,23 @@ options:
                 ExitCode::FAILURE
             }
         }
+    }
+
+    fn controller_main(args: &[String]) -> ExitCode {
+        let runtime = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                eprintln!("atlas: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let mut stdout = std::io::stdout().lock();
+        let code = runtime.block_on(controller::run(args, &mut stdout));
+        let _ = std::io::Write::flush(&mut stdout);
+        ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(1))
     }
 
     /// `atlas slots <device> ...`, `atlas last-boot <device>`, `atlas rollback <device>`: atlas-next's commands, with
@@ -381,6 +448,9 @@ options:
         if args.first().map(String::as_str) == Some("doctor") {
             return doctor_main(&args[1..]);
         }
+        if args.first().map(String::as_str) == Some("controller") {
+            return controller_main(&args[1..]);
+        }
         if args.first().map(String::as_str) == Some("ls") {
             return ls_main(&args[1..]);
         }
@@ -393,6 +463,7 @@ options:
         let Args {
             options,
             lemnos_flasher,
+            gateways,
             json,
         } = match parse(&args) {
             Ok(args) => args,
@@ -405,6 +476,24 @@ options:
                 return ExitCode::from(2);
             }
         };
+        if !gateways.is_empty() {
+            let Some(image) = options.image.as_deref() else {
+                eprintln!("atlas: --gateway requires --image <file>");
+                return ExitCode::from(2);
+            };
+            let selector = (!options.board.is_empty()).then_some(options.board.as_str());
+            let mut stdout = std::io::stdout().lock();
+            let code = controller::flash_via_gateways(
+                &gateways,
+                image,
+                selector,
+                options.gadget_timeout,
+                json,
+                &mut stdout,
+            );
+            let _ = std::io::Write::flush(&mut stdout);
+            return ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(1));
+        }
         let host = Host::system();
         let ids = Ids::embedded();
         let runtime = match if lemnos_flasher.is_some() {
@@ -695,19 +784,36 @@ options:
         doctor::report(&samples, &doctor::kernel_log(10))
     }
 
-    /// `atlas doctor [usb] [--watch <seconds>]`: the USB report (the word `usb` is optional).
+    /// `atlas doctor [usb] [--gateway <orion-addr>...] [--watch <seconds>]`: the USB report
+    /// (the word `usb` is optional), plus boards in USB boot behind any listed gateways.
     fn doctor_main(args: &[String]) -> ExitCode {
         let mut watch = DOCTOR_WATCH;
+        let mut gateways = Vec::new();
         let args = match args.first().map(String::as_str) {
             Some("usb") => &args[1..],
             _ => args,
         };
         let mut it = args.iter();
         while let Some(arg) = it.next() {
-            match (arg.as_str(), it.next().map(|v| v.parse::<u64>())) {
-                ("--watch", Some(Ok(seconds))) => watch = Duration::from_secs(seconds),
+            match arg.as_str() {
+                "--watch" => match it.next().map(|v| v.parse::<u64>()) {
+                    Some(Ok(seconds)) => watch = Duration::from_secs(seconds),
+                    _ => {
+                        eprintln!("atlas: --watch needs whole seconds\n{USAGE}");
+                        return ExitCode::from(2);
+                    }
+                },
+                "--gateway" => match it.next() {
+                    Some(addr) => gateways.push(addr.clone()),
+                    None => {
+                        eprintln!("atlas: --gateway needs an Orion address\n{USAGE}");
+                        return ExitCode::from(2);
+                    }
+                },
                 _ => {
-                    eprintln!("atlas: atlas doctor takes only [usb] [--watch <seconds>]\n{USAGE}");
+                    eprintln!(
+                        "atlas: atlas doctor takes only [usb] [--gateway <orion-addr>...] [--watch <seconds>]\n{USAGE}"
+                    );
                     return ExitCode::from(2);
                 }
             }
@@ -723,6 +829,29 @@ options:
             }
         };
         println!("{}", doctor_text(&runtime, watch));
+        if !gateways.is_empty() {
+            let (boards, warnings) = controller::list_gateway_boards(&gateways);
+            println!("gateway boards:");
+            for warning in &warnings {
+                println!("  warning: {warning}");
+            }
+            if boards.is_empty() {
+                println!("  none in USB boot or maskrom behind listed gateways.");
+            } else {
+                for board in &boards {
+                    println!(
+                        "  {}  serial={}  models={}",
+                        board.path(),
+                        board.serial.as_deref().unwrap_or("unknown"),
+                        if board.models.is_empty() {
+                            "-".to_string()
+                        } else {
+                            board.models.join(",")
+                        }
+                    );
+                }
+            }
+        }
         ExitCode::SUCCESS
     }
 
@@ -840,6 +969,22 @@ fn main() -> std::process::ExitCode {
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("controller") => {
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(error) => {
+                    eprintln!("atlas: could not start runtime: {error}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let mut stdout = std::io::stdout().lock();
+            let code = runtime.block_on(atlas_cli::controller::run(&args[1..], &mut stdout));
+            let _ = std::io::Write::flush(&mut stdout);
+            ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(1))
+        }
         Some(verb @ ("slots" | "last-boot" | "rollback" | "usb-boot")) => {
             let mut env = atlas_next::Env::new(atlas_next::default_state_dir(
                 std::env::var_os("XDG_DATA_HOME")
@@ -870,6 +1015,7 @@ fn main() -> std::process::ExitCode {
         Some("-h" | "--help") | None => {
             println!(
                 "usage:\n  \
+                 atlas controller status|install|remove|products|boards|flash ...\n  \
                  atlas slots <device> list|install <file>|trial <slot>|confirm <slot>|remove <slot>|rollback\n  \
                  atlas last-boot <device> [--json]\n  \
                  atlas rollback <device> [--json]\n  \
@@ -881,7 +1027,7 @@ fn main() -> std::process::ExitCode {
         }
         Some(other) => {
             eprintln!(
-                "atlas: `{other}` requires Linux (on Windows/macOS, `slots`, `last-boot`, `rollback`, and `usb-boot` are supported)"
+                "atlas: `{other}` requires Linux (on Windows/macOS, `controller`, `slots`, `last-boot`, `rollback`, and `usb-boot` are supported)"
             );
             ExitCode::from(2)
         }

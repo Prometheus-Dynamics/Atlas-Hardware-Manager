@@ -89,12 +89,46 @@ impl AddressSource for UsbNetDiscovery {
         let Ok(interfaces) = if_addrs::get_if_addrs() else {
             return Vec::new();
         };
+        let mut seen = BTreeSet::new();
         let mut out = Vec::new();
-        for iface in interfaces {
-            if let if_addrs::IfAddr::V4(v4) = iface.addr
-                && let Some(peer) = self.scheme.board_peer_for_host_ip(v4.ip, v4.netmask)
-            {
+        let mut push_peer = |peer: Address| {
+            let key = peer.to_string();
+            if seen.insert(key) {
                 out.push(peer);
+            }
+        };
+        for iface in interfaces {
+            let if_addrs::IfAddr::V4(v4) = iface.addr else {
+                continue;
+            };
+            if let Some(peer) = self.scheme.board_peer_for_host_ip(v4.ip, v4.netmask) {
+                push_peer(peer);
+                continue;
+            }
+            // SystemCore USB gadget uses 172.27.0.1/24 (Linux/macOS) or 172.26.0.1/24 (Windows).
+            let octets = v4.ip.octets();
+            if (octets[0] == 172 && (octets[1] == 27 || octets[1] == 26) && octets[2] == 0)
+                && let Ok(peer) =
+                    format!("orion+tcp://172.{}.0.1:9200", octets[1]).parse::<Address>()
+            {
+                push_peer(peer);
+                continue;
+            }
+            // Point-to-point /30 USB gadget subnet (e.g. 10.42.x.2/30 -> board at 10.42.x.1:9200).
+            if octets[0] == 10
+                && octets[1] == 42
+                && v4.netmask.octets() == [255, 255, 255, 252]
+                && octets[3] % 4 == 2
+                && let Ok(peer) = format!(
+                    "orion+tcp://{}.{}.{}.{}:9200",
+                    octets[0],
+                    octets[1],
+                    octets[2],
+                    octets[3] - 1
+                )
+                .parse::<Address>()
+            {
+                push_peer(peer);
             }
         }
         out

@@ -203,11 +203,11 @@ Our own loader for every chip family, then the flasher image, then an ordinary u
 
 The robot's own devices, and Atlas installing its package on the controller.
 
-- [x] [E1](docs/prs/E1.md) The robot's own devices (wave 3; needs A1, A3). **Done** on next: 780542d8
-- [ ] [E2](docs/prs/E2.md) Install on a SystemCore (wave 4; needs E1, C1, B8). **Not started**
-- [ ] [E3](docs/prs/E3.md) Through the SystemCore (wave 7; needs E2, D6, X6). **Not started**
-- [ ] [E4](docs/prs/E4.md) The SystemCore's page data (wave 5; needs E2, C2). **Not started**
-- [ ] [E5](docs/prs/E5.md) Install a product on a SystemCore (wave 5; needs E2, X4). **Not started**
+- [x] [E1](docs/prs/E1.md) The robot's own devices (wave 3; needs A1, A3). **Done** on next: 780542d8 (plus SystemCore USB gadget `172.27.0.1` / `172.26.0.1` discovery).
+- [x] [E2](docs/prs/E2.md) Install on a SystemCore (wave 4; needs E1, C1, B8). **Done** on next: `crates/drivers/controller` (`.ipk` reader + pure-Rust `russh` `SshInstaller` + `SimController`) and `crates/tools/gateway` (`atlas-gateway` Orion provider + bounded image cache + detached `gateway.flash`).
+- [x] [E3](docs/prs/E3.md) Through the SystemCore (wave 7; needs E2, D6, X6). **Done** on next: `crates/drivers/controller-reach` (`list_behind`, `select_target`, detached `start_flash`/`attach_flash`/`wait_flash`, `request_usb_boot`/`wait_for_board`, proven on two simulated Orion nodes + simulated USB bus).
+- [x] [E4](docs/prs/E4.md) The SystemCore's page data (wave 5; needs E2, C2). **Done** on next: `crates/drivers/controller-info` (`NodeFacts`, resources, `boards` behind gateway, `gateway` flag).
+- [x] [E5](docs/prs/E5.md) Install a product on a SystemCore (wave 5; needs E2, X4). **Done** on next: `crates/drivers/controller-products` (architecture-filtered `.ipk` catalog scanning, signature gating, install/update/remove offers; names no product in code).
 
 ## F. App and CLI
 
@@ -220,7 +220,7 @@ Mockups first, then a faster, cleaner app on the new core.
 - [x] [F5](docs/prs/F5.md) The flash flow (wave 7; needs F3, D6, D7). **Done** on next (`FLASH-PAGE-STEPS`, `42c32744` + gadget-linux host): all six `flash-flow` steps are wired in `apps/desktop/src/lib/flash/Flash.svelte` and proven end-to-end in click tests. Real-board boot-ROM proof is tracked under "Board checks owed".
 - [ ] [F6](docs/prs/F6.md) Robot and SystemCore pages (wave 6; needs F3, E1, E2, E4). **Partly**: the pages are on next. Missing: the install offer is read-only ("Orion and Lemnos not in this build", Systemcore.svelte:132); it needs E2 and E4.
 - [x] [F7](docs/prs/F7.md) Settings, keys and security (wave 4; needs F2, A7). **Done** on next: c04e4249 (trusted keys, the security switch, keep-last-N, the support bundle, settings.spec.ts) (checked 2026-11-23 against origin/next a98a2cf6).
-- [ ] [F8](docs/prs/F8.md) The CLI (wave 7; needs C5, D6, E2). **Partly**: `crates/tools/cli` (`atlas`: `ls`, `flash`, `doctor`, `slots`, `last-boot`, `rollback`, `usb-boot`, `flasher`, `console`) and `crates/tools/next` (`atlas-next`) are on `next`. Remaining: SystemCore gateway paths (`E2`).
+- [x] [F8](docs/prs/F8.md) The CLI (wave 7; needs C5, D6, E2). **Done** on next: `crates/tools/cli` (`atlas`: `ls`, `flash`, `doctor` with `--gateway <orion-addr>` paths, cross-platform `controller status|install|remove|products|boards|flash`, `slots`, `last-boot`, `rollback`, `usb-boot`, `flasher`, `console`) and `crates/tools/next` (`atlas-next`).
 - [x] [F9](docs/prs/F9.md) Packaging and self-update (wave 4; needs F2). **Done** on next: d1f44d60, 474dc880, 3abfc204, 0ce71655, c77f8f0c (bundles, scripts/deb-fast.sh, self-update in src-tauri/src/update.rs and crates/core/release/src/app_update.rs) (checked 2026-11-23 against origin/next a98a2cf6).
 
 ## G. Board runs and finish

@@ -146,3 +146,77 @@ async fn a_refusal_leaves_the_controller_as_it_was() {
     );
     assert_eq!(sim.installs(), 0);
 }
+
+#[test]
+fn ipk_archive_builds_loads_and_parses_control_metadata() {
+    let dir = std::env::temp_dir().join(format!("atlas-controller-ipk-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let ipk_bytes = package::build_ipk(
+        "systemcore-orion",
+        "0.1.0+d409789e",
+        "aarch64",
+        "Orion comm core and node logic",
+        &[("./usr/bin/orion", b"elf-bytes")],
+    )
+    .unwrap();
+    let ipk_path = dir.join("systemcore-orion.ipk");
+    std::fs::write(&ipk_path, &ipk_bytes).unwrap();
+
+    let pkg = package::load_any(&ipk_path).expect("load .ipk");
+    assert_eq!(pkg.name, "systemcore-orion");
+    assert_eq!(pkg.version, "0.1.0+d409789e");
+    assert_eq!(pkg.arch, "aarch64");
+    assert_eq!(pkg.components.len(), 1);
+    assert_eq!(pkg.components[0].size, ipk_bytes.len() as u64);
+    assert_eq!(pkg.component_path(&pkg.components[0]), ipk_path);
+
+    // Corrupt header is refused.
+    let bad_path = dir.join("bad.ipk");
+    std::fs::write(&bad_path, b"not an ar archive").unwrap();
+    assert!(matches!(
+        package::load_ipk(&bad_path),
+        Err(PackageError::Manifest(_))
+    ));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ssh_opkg_status_and_list_installed_parsers_handle_real_output() {
+    use atlas_controller::ssh::{
+        parse_opkg_list_installed, parse_opkg_status, validate_package_name,
+    };
+
+    let status = "\
+Package: systemcore-config
+Version: 0.1.0
+Depends: systemcore-orion, systemcore-lemnos
+Status: install user installed
+Architecture: aarch64
+";
+    assert_eq!(
+        parse_opkg_status(status, "systemcore-config"),
+        Some(Installed {
+            name: "systemcore-config".into(),
+            version: "0.1.0".into(),
+        })
+    );
+    assert_eq!(parse_opkg_status(status, "other-pkg"), None);
+    assert_eq!(
+        parse_opkg_status(
+            "Package: systemcore-config\nVersion: 0.1.0\nStatus: deinstall ok not-installed\n",
+            "systemcore-config"
+        ),
+        None
+    );
+
+    let list = "systemcore-config - 0.1.0\nsystemcore-orion - 0.1.0+d409789e\nbusybox - 1.36.1\n";
+    let filtered = parse_opkg_list_installed(list, "systemcore-");
+    assert_eq!(filtered.len(), 2);
+    assert_eq!(filtered[0].name, "systemcore-config");
+    assert_eq!(filtered[1].version, "0.1.0+d409789e");
+
+    assert!(validate_package_name("systemcore-orion").is_ok());
+    assert!(validate_package_name("bad; rm -rf /").is_err());
+}

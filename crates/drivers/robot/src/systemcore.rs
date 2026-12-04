@@ -88,22 +88,32 @@ async fn read(net: &RobotNet, ip: Ipv4Addr) -> Result<Identity, DriverError> {
     })
 }
 
-/// The SystemCores to look for: the controller address of each known team and
-/// the `robot.local` name when it resolves on a known team's network. Each must
-/// answer its team API and must not answer Orion.
+/// USB gadget addresses a SystemCore uses when plugged straight into a PC (Linux/macOS `172.27.0.1`,
+/// Windows `172.26.0.1`).
+const SYSTEMCORE_USB_ADDRS: [Ipv4Addr; 2] =
+    [Ipv4Addr::new(172, 27, 0, 1), Ipv4Addr::new(172, 26, 0, 1)];
+
+/// The SystemCores to look for: on a USB network link, the SystemCore USB gadget addresses
+/// (`172.27.0.1` and `172.26.0.1`); on Ethernet/gateway links, the controller address of each
+/// known team and `robot.local` when it resolves on a known team's network. Each must answer its
+/// team API and must not answer Orion (Orion-enabled SystemCores are owned by the board driver).
 async fn discover(net: &RobotNet, link: &Link) -> Vec<Candidate> {
-    let teams = net.teams();
-    let mut probes: BTreeSet<Ipv4Addr> = teams
-        .iter()
-        .filter_map(|team| address(*team, CONTROLLER_HOST))
-        .collect();
-    let named = net.resolve(SYSTEMCORE_DNS_NAME).await;
-    probes.extend(
-        named
-            .into_iter()
-            .filter(|ip| team_of(*ip).is_some_and(|team| teams.contains(&team))),
-    );
-    let probes: Vec<Ipv4Addr> = probes.into_iter().collect();
+    let probes: Vec<Ipv4Addr> = if link.kind == LinkKind::UsbNetwork {
+        SYSTEMCORE_USB_ADDRS.to_vec()
+    } else {
+        let teams = net.teams();
+        let mut set: BTreeSet<Ipv4Addr> = teams
+            .iter()
+            .filter_map(|team| address(*team, CONTROLLER_HOST))
+            .collect();
+        let named = net.resolve(SYSTEMCORE_DNS_NAME).await;
+        set.extend(
+            named
+                .into_iter()
+                .filter(|ip| team_of(*ip).is_some_and(|team| teams.contains(&team))),
+        );
+        set.into_iter().collect()
+    };
 
     let api: Vec<(Ipv4Addr, u16)> = probes.iter().map(|ip| (*ip, SYSTEMCORE_API_PORT)).collect();
     let answering: Vec<Ipv4Addr> = probes
@@ -139,9 +149,9 @@ impl SystemcoreDriver {
 pub(crate) fn manifest() -> DriverManifest {
     DriverManifest {
         family: Family::new(SYSTEMCORE_FAMILY),
-        name: "SystemCore (robot network)".into(),
+        name: "SystemCore (USB & robot network)".into(),
         version: env!("CARGO_PKG_VERSION").into(),
-        link_kinds: vec![LinkKind::Ethernet, gateway_kind()],
+        link_kinds: vec![LinkKind::Ethernet, LinkKind::UsbNetwork, gateway_kind()],
         priority: 0,
     }
 }

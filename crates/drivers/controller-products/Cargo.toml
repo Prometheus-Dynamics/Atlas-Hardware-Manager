@@ -1,0 +1,18 @@
+[package]
+name = "atlas-controller-products"
+description = "Additional product packages (.ipk) offered for a robot controller from a release catalog or local directory, installed and removed through the controller installer. Names no product in code."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+atlas-controller = { path = "../controller" }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }

@@ -1,0 +1,27 @@
+[package]
+name = "atlas-controller-reach"
+description = "Reach boards plugged into a gateway (atlas-gateway on a controller or another board): list them with gateway paths, select a target without manual ports, push images by digest, run detached flashes that outlive disconnects, and reboot running boards into USB boot."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+atlas-controller-info = { path = "../controller-info" }
+hex = "0.4"
+orion = { workspace = true, features = ["actions", "files"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+thiserror = "2"
+
+[dev-dependencies]
+atlas-catalog = { path = "../../core/catalog" }
+atlas-gateway = { path = "../../tools/gateway" }
+atlas-sim-node = { path = "../../testing/sim-node" }
+atlas-usb = { path = "../../flash/usb" }
+orion = { workspace = true, features = ["actions", "files", "provider"] }
+tokio = { version = "1", features = ["rt"] }
+
+[lints]
+workspace = true
