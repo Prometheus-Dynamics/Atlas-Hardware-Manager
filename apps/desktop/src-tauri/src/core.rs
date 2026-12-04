@@ -425,6 +425,24 @@ impl Core {
         core.publish_jobs();
         core.publish_settings();
         crate::trust::publish(&core);
+        if *core.mode() == Mode::Real {
+            let startup_controllers: Vec<(String, String)> = core.with_inventory(|inventory| {
+                inventory
+                    .all()
+                    .iter()
+                    .filter(|r| {
+                        r.key
+                            .family()
+                            .is_some_and(|f| f.as_str() == atlas_robot::SYSTEMCORE_FAMILY)
+                            && !r.identity.address.trim().is_empty()
+                    })
+                    .map(|r| (r.key.to_string(), r.identity.address.clone()))
+                    .collect()
+            });
+            for (id, address) in startup_controllers {
+                crate::controller::probe_orion_in_background(core.clone(), id, address);
+            }
+        }
 
         // Subscribe before the scan starts, so its first event is not missed.
         let receiver = events.subscribe();

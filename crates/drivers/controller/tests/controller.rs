@@ -219,4 +219,21 @@ Architecture: aarch64
 
     assert!(validate_package_name("systemcore-orion").is_ok());
     assert!(validate_package_name("bad; rm -rf /").is_err());
+
+    let cmd = atlas_controller::ssh::build_opkg_install_command(&[
+        "/tmp/a.ipk".into(),
+        "/tmp/b.ipk".into(),
+    ]);
+    assert!(cmd.contains("opkg install --force-reinstall --force-downgrade /tmp/a.ipk /tmp/b.ipk"));
+    assert!(cmd.contains("systemd-sysusers"));
+    assert!(cmd.contains("systemctl daemon-reload"));
+    for unit in [
+        "orion-comm.service",
+        "orion-node.service",
+        "lemnosd.service",
+        "lemnos-orion.service",
+        "atlas-gateway.service",
+    ] {
+        assert!(cmd.contains(unit), "missing unit {unit} in {cmd}");
+    }
 }

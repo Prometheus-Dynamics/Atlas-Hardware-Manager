@@ -375,50 +375,79 @@ pub fn parse_opkg_list_installed(stdout: &str, prefix: &str) -> Vec<Installed> {
     out
 }
 
-#[async_trait]
-impl Installer for SshInstaller {
-    async fn installed(&self) -> Result<Option<Installed>, InstallError> {
-        validate_package_name(&self.target.package_name)?;
-        let session = self.connect().await?;
-        let cmd = format!("opkg status {}", self.target.package_name);
-        let out = exec_command(&session, &cmd, None).await?;
-        Ok(parse_opkg_status(&out.stdout, &self.target.package_name))
-    }
+/// Systemd units activated after installing controller packages (`orion` + `lemnos` + gateway).
+pub const CONTROLLER_SYSTEMD_UNITS: &[&str] = &[
+    "orion-comm.service",
+    "orion-node.service",
+    "lemnosd.service",
+    "lemnos-orion.service",
+    "atlas-gateway.service",
+];
 
-    async fn install(&self, package: &Package) -> Result<Installed, InstallError> {
-        validate_package_name(&package.name)?;
-        if package.components.is_empty() {
-            return Err(InstallError::Refused("package has no payload files".into()));
+/// Builds the remote shell command that installs one or more staged `.ipk` payloads in a single
+/// `opkg install` transaction, runs `systemd-sysusers` and `systemctl daemon-reload`, and enables
+/// & starts every installed controller service.
+#[must_use]
+pub fn build_opkg_install_command(remote_paths: &[String]) -> String {
+    let joined = remote_paths.join(" ");
+    let units = CONTROLLER_SYSTEMD_UNITS.join(" ");
+    format!(
+        "sudo -n opkg install --force-reinstall --force-downgrade {joined}; rc=$?; rm -f {joined}; \
+         if [ \"$rc\" -eq 0 ]; then \
+           sudo -n systemd-sysusers >/dev/null 2>&1 || true; \
+           sudo -n systemctl daemon-reload >/dev/null 2>&1 || true; \
+           for svc in {units}; do \
+             sudo -n systemctl enable --now \"$svc\" >/dev/null 2>&1 || true; \
+           done; \
+         fi; exit $rc"
+    )
+}
+
+impl SshInstaller {
+    /// Uploads every `.ipk` component across all `packages` over one SSH session and installs
+    /// them together in a single `opkg install` transaction so inter-package dependencies resolve
+    /// cleanly, then runs `systemd-sysusers` and enables/starts all controller systemd services.
+    pub async fn install_bundle(
+        &self,
+        packages: &[Package],
+    ) -> Result<Vec<Installed>, InstallError> {
+        if packages.is_empty() {
+            return Err(InstallError::Refused("no packages to install".into()));
         }
-        let session = self.connect().await?;
-        let mut remote_paths = Vec::with_capacity(package.components.len());
-
-        for (idx, comp) in package.components.iter().enumerate() {
-            let local = package.component_path(comp);
-            let bytes = std::fs::read(&local).map_err(|e| {
-                InstallError::Transport(format!("reading payload {}: {e}", local.display()))
-            })?;
-            let remote = format!("/tmp/atlas-install-{}-{idx}.ipk", std::process::id());
-            let upload = exec_command(&session, &format!("cat > {remote}"), Some(&bytes)).await?;
-            if upload.status != 0 {
-                return Err(InstallError::Transport(format!(
-                    "uploading {remote} failed (exit {}): {}",
-                    upload.status,
-                    upload.stderr.trim()
+        for pkg in packages {
+            validate_package_name(&pkg.name)?;
+            if pkg.components.is_empty() {
+                return Err(InstallError::Refused(format!(
+                    "package {} has no payload files",
+                    pkg.name
                 )));
             }
-            remote_paths.push(remote);
+        }
+        let session = self.connect().await?;
+        let mut remote_paths = Vec::new();
+        let pid = std::process::id();
+
+        for (p_idx, pkg) in packages.iter().enumerate() {
+            for (c_idx, comp) in pkg.components.iter().enumerate() {
+                let local = pkg.component_path(comp);
+                let bytes = std::fs::read(&local).map_err(|e| {
+                    InstallError::Transport(format!("reading payload {}: {e}", local.display()))
+                })?;
+                let remote = format!("/tmp/atlas-install-{pid}-{p_idx}-{c_idx}.ipk");
+                let upload =
+                    exec_command(&session, &format!("cat > {remote}"), Some(&bytes)).await?;
+                if upload.status != 0 {
+                    return Err(InstallError::Transport(format!(
+                        "uploading {remote} failed (exit {}): {}",
+                        upload.status,
+                        upload.stderr.trim()
+                    )));
+                }
+                remote_paths.push(remote);
+            }
         }
 
-        let joined = remote_paths.join(" ");
-        let install_cmd = format!(
-            "sudo -n opkg install --force-reinstall --force-downgrade {joined}; rc=$?; rm -f {joined}; \
-             if [ \"$rc\" -eq 0 ]; then \
-               sudo -n systemd-sysusers >/dev/null 2>&1 || true; \
-               sudo -n systemctl daemon-reload >/dev/null 2>&1 || true; \
-               sudo -n systemctl enable --now orion-comm.service orion-node.service >/dev/null 2>&1 || true; \
-             fi; exit $rc"
-        );
+        let install_cmd = build_opkg_install_command(&remote_paths);
         let res = exec_command(&session, &install_cmd, None).await?;
         if res.status != 0 {
             let detail = if res.stderr.trim().is_empty() {
@@ -432,13 +461,36 @@ impl Installer for SshInstaller {
             )));
         }
 
-        let status = exec_command(&session, &format!("opkg status {}", package.name), None).await?;
-        Ok(
-            parse_opkg_status(&status.stdout, &package.name).unwrap_or_else(|| Installed {
-                name: package.name.clone(),
-                version: package.version.clone(),
-            }),
-        )
+        let mut out = Vec::with_capacity(packages.len());
+        for pkg in packages {
+            let status = exec_command(&session, &format!("opkg status {}", pkg.name), None).await?;
+            out.push(
+                parse_opkg_status(&status.stdout, &pkg.name).unwrap_or_else(|| Installed {
+                    name: pkg.name.clone(),
+                    version: pkg.version.clone(),
+                }),
+            );
+        }
+        Ok(out)
+    }
+}
+
+#[async_trait]
+impl Installer for SshInstaller {
+    async fn installed(&self) -> Result<Option<Installed>, InstallError> {
+        validate_package_name(&self.target.package_name)?;
+        let session = self.connect().await?;
+        let cmd = format!("opkg status {}", self.target.package_name);
+        let out = exec_command(&session, &cmd, None).await?;
+        Ok(parse_opkg_status(&out.stdout, &self.target.package_name))
+    }
+
+    async fn install(&self, package: &Package) -> Result<Installed, InstallError> {
+        let mut installed = self.install_bundle(std::slice::from_ref(package)).await?;
+        Ok(installed.pop().unwrap_or_else(|| Installed {
+            name: package.name.clone(),
+            version: package.version.clone(),
+        }))
     }
 
     async fn remove(&self) -> Result<(), InstallError> {

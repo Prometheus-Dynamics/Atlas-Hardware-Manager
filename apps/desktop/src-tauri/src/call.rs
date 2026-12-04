@@ -137,6 +137,37 @@ async fn route(core: &Core, name: &str, arguments: Value) -> CallResult {
                 .map_err(CallError)?;
             Ok(json!({ "opened": opened, "fallback": !opened, "hash": hash }))
         }
+        "window.open_dashboard" => {
+            #[derive(serde::Deserialize, Default)]
+            struct OpenDash {
+                #[serde(default)]
+                page: Option<String>,
+                #[serde(default)]
+                title: Option<String>,
+            }
+            let OpenDash { page, title } = if arguments.is_null() {
+                OpenDash::default()
+            } else {
+                args(name, arguments)?
+            };
+            let title = title.unwrap_or_else(|| "Atlas Elastic Dashboard".to_owned());
+            let hash = match page.filter(|p| !p.trim().is_empty()) {
+                Some(p) => {
+                    let enc = p
+                        .replace('%', "%25")
+                        .replace(' ', "%20")
+                        .replace('#', "%23")
+                        .replace('&', "%26");
+                    format!("#/dashboard-win?page={enc}")
+                }
+                None => "#/dashboard-win".to_owned(),
+            };
+            let opened = core
+                .window_launcher()
+                .open_window("dashboard-popout", &title, &hash)
+                .map_err(CallError)?;
+            Ok(json!({ "opened": opened, "fallback": !opened, "hash": hash }))
+        }
         "settings.set" => {
             let settings: Settings = args(name, arguments)?;
             core.log().breadcrumb("settings changed");

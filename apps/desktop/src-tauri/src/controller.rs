@@ -11,10 +11,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use atlas_controller::{Installer, Offer, SshAuth, SshInstaller, SshTarget, package};
-use atlas_types::DeviceKey;
+use atlas_topics::{Hardware, Scalar};
+use atlas_types::{DeviceKey, LinkId};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -45,6 +47,26 @@ pub struct BehindRow {
     pub models: Vec<String>,
 }
 
+/// One live Lemnos hardware reading exposed on a controller.
+#[derive(Clone, Debug, Serialize)]
+pub struct HardwareReadingRow {
+    pub name: String,
+    pub number: Option<f64>,
+    pub text: Option<String>,
+    pub unit: Option<String>,
+}
+
+/// One live Lemnos hardware device exposed on a controller (CPU, RAM, load, temp, storage, netdev, USB).
+#[derive(Clone, Debug, Serialize)]
+pub struct HardwareDeviceRow {
+    pub name: String,
+    pub shown: String,
+    pub kind: Option<String>,
+    pub state: Option<String>,
+    pub health: Option<String>,
+    pub readings: Vec<HardwareReadingRow>,
+}
+
 /// Snapshot of one controller's Orion/package/products/gateway state.
 #[derive(Clone, Debug, Serialize)]
 pub struct ControllerStatus {
@@ -59,6 +81,7 @@ pub struct ControllerStatus {
     pub resources: Vec<ResourceRow>,
     pub products: Vec<ProductRow>,
     pub boards_behind: Vec<BehindRow>,
+    pub hardware: Vec<HardwareDeviceRow>,
     pub ssh_error: Option<String>,
 }
 
@@ -103,6 +126,7 @@ pub struct Controllers {
     sim: Mutex<BTreeMap<String, SimState>>,
     orion_ready: Mutex<BTreeMap<String, bool>>,
     probing: Mutex<BTreeSet<String>>,
+    hardware: Mutex<BTreeMap<String, Arc<Hardware>>>,
 }
 
 impl Controllers {
@@ -140,6 +164,80 @@ impl Controllers {
     fn finish_probe(&self, id: &str) {
         let mut probing = self.probing.lock().unwrap_or_else(|e| e.into_inner());
         probing.remove(id);
+    }
+
+    async fn read_hardware(&self, core: &Core, host: &str) -> Vec<HardwareDeviceRow> {
+        let Some(sessions) = core.sessions() else {
+            return Vec::new();
+        };
+        let addr_str = format!("orion+tcp://{host}:9200");
+        let Ok(addr) = addr_str.parse::<orion::Address>() else {
+            return Vec::new();
+        };
+        let reader = {
+            let mut map = self.hardware.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(existing) = map.get(&addr_str) {
+                Arc::clone(existing)
+            } else {
+                let Some(handle) = sessions.handle(&addr) else {
+                    return Vec::new();
+                };
+                let hw = Arc::new(Hardware::new(handle, LinkId::new("controller")));
+                map.insert(addr_str.clone(), Arc::clone(&hw));
+                hw
+            }
+        };
+        let mut snap = match tokio::time::timeout(Duration::from_secs(2), reader.snapshot()).await {
+            Ok(s) => s,
+            Err(_) => return Vec::new(),
+        };
+        if snap.first_samples_due || snap.devices.is_empty() {
+            tokio::time::sleep(Duration::from_millis(220)).await;
+            if let Ok(next) = tokio::time::timeout(Duration::from_secs(2), reader.snapshot()).await
+            {
+                snap = next;
+            }
+        }
+        snap.devices
+            .iter()
+            .filter(|d| d.listed)
+            .map(|dev| HardwareDeviceRow {
+                name: dev.name.clone(),
+                shown: dev.shown_name().to_owned(),
+                kind: dev.kind.get().cloned(),
+                state: dev.state.get().map(|s| format!("{s:?}").to_lowercase()),
+                health: dev.health.get().cloned(),
+                readings: dev
+                    .readings
+                    .iter()
+                    .map(|r| {
+                        let (number, text) = match &r.value {
+                            Some(Scalar::Number(n)) => (Some(*n), None),
+                            Some(Scalar::Switch(b)) => {
+                                (None, Some(if *b { "on" } else { "off" }.to_owned()))
+                            }
+                            Some(Scalar::Text(t)) => (None, Some(t.clone())),
+                            Some(Scalar::Numbers(ns)) => (
+                                None,
+                                Some(
+                                    ns.iter()
+                                        .map(|n| format!("{n:.2}"))
+                                        .collect::<Vec<_>>()
+                                        .join(", "),
+                                ),
+                            ),
+                            None => (None, None),
+                        };
+                        HardwareReadingRow {
+                            name: r.name.clone(),
+                            number,
+                            text,
+                            unit: r.unit.get().cloned(),
+                        }
+                    })
+                    .collect(),
+            })
+            .collect()
     }
 
     fn sim_status(&self, id: &str, host: &str) -> ControllerStatus {
@@ -192,7 +290,7 @@ impl Controllers {
                 }
             })
             .collect();
-        let (node, resources, boards_behind) = if state.orion_installed {
+        let (node, resources, boards_behind, hardware) = if state.orion_installed {
             (
                 Some(NodeRow {
                     name: format!("controller-{host}"),
@@ -217,9 +315,125 @@ impl Controllers {
                     serial: Some("sim-001".into()),
                     models: vec!["Compute board".into()],
                 }],
+                vec![
+                    HardwareDeviceRow {
+                        name: "lemnos.cpu".into(),
+                        shown: "CPU".into(),
+                        kind: Some("cpu".into()),
+                        state: Some("running".into()),
+                        health: Some("ok".into()),
+                        readings: vec![
+                            HardwareReadingRow {
+                                name: "usage".into(),
+                                number: Some(18.4),
+                                text: None,
+                                unit: Some("%".into()),
+                            },
+                            HardwareReadingRow {
+                                name: "load_1m".into(),
+                                number: Some(0.42),
+                                text: None,
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "throttled".into(),
+                                number: None,
+                                text: Some("off".into()),
+                                unit: None,
+                            },
+                        ],
+                    },
+                    HardwareDeviceRow {
+                        name: "lemnos.memory".into(),
+                        shown: "Memory".into(),
+                        kind: Some("memory".into()),
+                        state: Some("running".into()),
+                        health: Some("ok".into()),
+                        readings: vec![
+                            HardwareReadingRow {
+                                name: "used_mb".into(),
+                                number: Some(512.0),
+                                text: None,
+                                unit: Some("MiB".into()),
+                            },
+                            HardwareReadingRow {
+                                name: "total_mb".into(),
+                                number: Some(2048.0),
+                                text: None,
+                                unit: Some("MiB".into()),
+                            },
+                        ],
+                    },
+                    HardwareDeviceRow {
+                        name: "lemnos.thermal".into(),
+                        shown: "Thermal".into(),
+                        kind: Some("thermal".into()),
+                        state: Some("running".into()),
+                        health: Some("ok".into()),
+                        readings: vec![HardwareReadingRow {
+                            name: "soc_temp".into(),
+                            number: Some(46.2),
+                            text: None,
+                            unit: Some("°C".into()),
+                        }],
+                    },
+                    HardwareDeviceRow {
+                        name: "lemnos.storage".into(),
+                        shown: "Storage /".into(),
+                        kind: Some("storage".into()),
+                        state: Some("running".into()),
+                        health: Some("ok".into()),
+                        readings: vec![HardwareReadingRow {
+                            name: "used_pct".into(),
+                            number: Some(34.0),
+                            text: None,
+                            unit: Some("%".into()),
+                        }],
+                    },
+                    HardwareDeviceRow {
+                        name: "lemnos.net".into(),
+                        shown: "Network".into(),
+                        kind: Some("network".into()),
+                        state: Some("running".into()),
+                        health: Some("ok".into()),
+                        readings: vec![
+                            HardwareReadingRow {
+                                name: "eth0".into(),
+                                number: None,
+                                text: Some("up 1000Mb/s".into()),
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "usb0".into(),
+                                number: None,
+                                text: Some("up 172.27.0.1".into()),
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "can0".into(),
+                                number: None,
+                                text: Some("up 1Mb/s".into()),
+                                unit: None,
+                            },
+                        ],
+                    },
+                    HardwareDeviceRow {
+                        name: "lemnos.usb".into(),
+                        shown: "USB Topology".into(),
+                        kind: Some("usb".into()),
+                        state: Some("running".into()),
+                        health: Some("ok".into()),
+                        readings: vec![HardwareReadingRow {
+                            name: "devices".into(),
+                            number: Some(2.0),
+                            text: None,
+                            unit: None,
+                        }],
+                    },
+                ],
             )
         } else {
-            (None, Vec::new(), Vec::new())
+            (None, Vec::new(), Vec::new(), Vec::new())
         };
         ControllerStatus {
             id: id.into(),
@@ -233,6 +447,7 @@ impl Controllers {
             resources,
             products,
             boards_behind,
+            hardware,
             ssh_error: None,
         }
     }
@@ -518,7 +733,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 }
                 return serde_json::to_value(status).map_err(|e| CallError(e.to_string()));
             }
-            let status = real_status(
+            let mut status = real_status(
                 &a.id,
                 &host,
                 a.user,
@@ -527,6 +742,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 default_catalog_dir(a.catalog_dir),
             )
             .await;
+            if status.orion_reachable {
+                status.hardware = core.controllers().read_hardware(core, &host).await;
+            }
             if core
                 .controllers()
                 .set_orion_ready(&a.id, status.orion_reachable || status.orion_installed)
@@ -574,45 +792,53 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                     }
                 }
             };
-            let mut installed_names = Vec::new();
-            let mut primary_version = String::new();
-            let logins = candidate_users(&a.id, a.user);
-            let mut working_login: Option<String> = None;
-            for path in paths {
-                let pkg = tokio::task::spawn_blocking(move || package::load_any(&path))
-                    .await
-                    .map_err(|e| CallError(e.to_string()))?
-                    .map_err(|e| CallError(e.to_string()))?;
-                let try_logins: Vec<String> = match &working_login {
-                    Some(l) => vec![l.clone()],
-                    None => logins.clone(),
-                };
-                let mut last_err = None;
-                let mut installed_ok = None;
-                for login in try_logins {
-                    let installer = build_ssh(
-                        &host,
-                        &pkg.name,
-                        Some(login.clone()),
-                        a.password.clone(),
-                        a.key.clone(),
-                    );
-                    match installer.install(&pkg).await {
-                        Ok(inst) => {
-                            working_login = Some(login);
-                            installed_ok = Some(inst);
-                            break;
-                        }
-                        Err(err) => {
-                            last_err = Some(err.to_string());
-                        }
+            // Load every `.ipk` in the bundle upfront, then upload and install them in ONE
+            // atomic `opkg install` command so dependencies resolve cleanly and all 5 systemd
+            // units (`orion-comm`, `orion-node`, `lemnosd`, `lemnos-orion`, `atlas-gateway`)
+            // start together after `systemd-sysusers`.
+            let packages = tokio::task::spawn_blocking(move || {
+                paths
+                    .into_iter()
+                    .map(|path| package::load_any(&path))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .await
+            .map_err(|e| CallError(e.to_string()))?
+            .map_err(|e| CallError(e.to_string()))?;
+
+            let primary_name = packages
+                .iter()
+                .find(|p| is_orion_package(&p.name))
+                .or_else(|| packages.first())
+                .map_or(DEFAULT_PACKAGE, |p| p.name.as_str())
+                .to_owned();
+
+            let mut last_err = None;
+            let mut installed_bundle = None;
+            for login in candidate_users(&a.id, a.user) {
+                let installer = build_ssh(
+                    &host,
+                    &primary_name,
+                    Some(login),
+                    a.password.clone(),
+                    a.key.clone(),
+                );
+                match installer.install_bundle(&packages).await {
+                    Ok(list) => {
+                        installed_bundle = Some(list);
+                        break;
+                    }
+                    Err(err) => {
+                        last_err = Some(err.to_string());
                     }
                 }
-                let inst = installed_ok.ok_or_else(|| {
-                    CallError(last_err.unwrap_or_else(|| {
-                        format!("controller SSH install failed for {}", pkg.name)
-                    }))
-                })?;
+            }
+            let installed_list = installed_bundle.ok_or_else(|| {
+                CallError(last_err.unwrap_or_else(|| "controller SSH bundle install failed".into()))
+            })?;
+            let mut primary_version = String::new();
+            let mut installed_names = Vec::with_capacity(installed_list.len());
+            for inst in installed_list {
                 if primary_version.is_empty() || is_orion_package(&inst.name) {
                     primary_version = inst.version.clone();
                 }
@@ -1054,6 +1280,7 @@ async fn real_status(
         resources,
         products,
         boards_behind,
+        hardware: Vec::new(),
         ssh_error,
     }
 }

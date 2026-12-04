@@ -2093,7 +2093,12 @@ async fn fetch_root_logs(handle: Handle, limit: usize) -> Result<Value, String> 
 
     for root in roots {
         let lo = root.name.to_ascii_lowercase();
-        if lo != "logs" && lo != "app" {
+        let is_log_root = matches!(
+            lo.as_str(),
+            "logs" | "app" | "var" | "system" | "boot" | "kernel" | "dmesg" | "proc"
+        ) || lo.contains("log")
+            || lo.contains("kern");
+        if !is_log_root {
             continue;
         }
         roots_checked.push(root.name.clone());
@@ -2104,9 +2109,11 @@ async fn fetch_root_logs(handle: Handle, limit: usize) -> Result<Value, String> 
         for item in &top {
             if item.kind == EntryKind::File && is_log_filename(&item.name) {
                 candidates.push(item.name.clone());
-            } else if item.kind == EntryKind::Dir && candidates.len() < 12 {
+            } else if item.kind == EntryKind::Dir && candidates.len() < 16 {
                 let dir_lo = item.name.to_ascii_lowercase();
                 if (dir_lo.contains("log")
+                    || dir_lo.contains("kern")
+                    || dir_lo.contains("dmesg")
                     || dir_lo.contains("photon")
                     || dir_lo.contains("helios")
                     || dir_lo.contains("styx")
@@ -2121,7 +2128,7 @@ async fn fetch_root_logs(handle: Handle, limit: usize) -> Result<Value, String> 
                 }
             }
         }
-        for rel in candidates.into_iter().take(6) {
+        for rel in candidates.into_iter().take(10) {
             let Ok(text) = data.read_text(&root.name, &rel, 64 * 1024).await else {
                 continue;
             };
@@ -2240,7 +2247,18 @@ fn infer_unit_from_line(line: &str) -> Option<String> {
     {
         return Some("kernel".to_owned());
     }
-    if lo.contains("dmesg") || lo.contains("rkisp") || lo.contains("mmcblk") || lo.contains("v4l2")
+    if lo.contains("dmesg")
+        || lo.contains("rkisp")
+        || lo.contains("mmcblk")
+        || lo.contains("v4l2")
+        || lo.contains("linux version")
+        || lo.contains("usb ")
+        || lo.contains("ext4-fs")
+        || lo.contains("i2c ")
+        || lo.contains("spi ")
+        || lo.contains("thermal")
+        || lo.contains("drm:")
+        || lo.contains("kernel:")
     {
         return Some("kernel".to_owned());
     }
