@@ -10,6 +10,7 @@
   import Skel from "../ui/Skel.svelte";
   import Notice from "../ui/Notice.svelte";
   import HardwareCharts from "./HardwareCharts.svelte";
+  import ImuViewer from "./ImuViewer.svelte";
   import TerminalPane from "./TerminalPane.svelte";
   import PipelinesWorkspace from "../vision/PipelinesWorkspace.svelte";
   import CamerasWorkspace from "../vision/CamerasWorkspace.svelte";
@@ -339,8 +340,19 @@
   });
 
   // ----- capability-gated workbench tabs ---------------------------------------------------
-  type Workspace = "overview" | "pipelines" | "cameras" | "field" | "calibration" | "hardware" | "logs" | "slots" | "orion";
-  type WsIcon = "chip" | "bolt" | "camera" | "locate" | "gear" | "activity" | "log" | "drive" | "link";
+  type Workspace =
+    | "overview"
+    | "pipelines"
+    | "cameras"
+    | "field"
+    | "calibration"
+    | "hardware"
+    | "files"
+    | "terminal"
+    | "logs"
+    | "slots"
+    | "orion";
+  type WsIcon = "chip" | "bolt" | "camera" | "locate" | "gear" | "activity" | "folder" | "terminal" | "log" | "drive" | "link";
   let workspace = $state<Workspace>("overview");
 
   const productStr = $derived(
@@ -377,6 +389,8 @@
       out.push({ id: "calibration", label: "Calibration", icon: "gear" });
     }
     out.push({ id: "hardware", label: "Hardware", icon: "activity" });
+    out.push({ id: "files", label: "Files", icon: "folder" });
+    out.push({ id: "terminal", label: "Terminal", icon: "terminal" });
     out.push({ id: "logs", label: "Logs", icon: "log" });
     out.push({ id: "slots", label: "OS & Slots", icon: "drive" });
     out.push({ id: "orion", label: isPhotonVision ? "Orion & System" : "Orion & NT4", icon: "link" });
@@ -389,35 +403,39 @@
     }
   });
 
-  // ----- overview dock (Files + Terminal) --------------------------------------------------
-  type Tab = "files" | "term";
-  let tab = $state<Tab>("files");
   const cameras = $derived<BoardCamera[]>(board?.cameras ?? []);
   const unread = $derived(!online ? "Board is offline." : "");
 
-  // ----- Dedicated Board Logs tab ----------------------------------------------------------
-  type UnitFilter =
-    | "all"
-    | "systemd"
-    | "kernel"
-    | "lemnosd"
-    | "styx-service"
-    | "daedalusd"
-    | "photonvision"
-    | "orion-comm"
-    | "helios-api";
-  const LOG_UNITS: { id: UnitFilter; label: string }[] = [
-    { id: "all", label: "All" },
-    { id: "systemd", label: "systemd" },
-    { id: "kernel", label: "kernel" },
-    { id: "lemnosd", label: "lemnosd" },
-    { id: "styx-service", label: "styx-service" },
-    { id: "daedalusd", label: "daedalusd" },
-    { id: "photonvision", label: "photonvision" },
-    { id: "orion-comm", label: "orion-comm" },
-    { id: "helios-api", label: "helios-api" },
-  ];
-  let logUnit = $state<UnitFilter>("all");
+  // ----- Dedicated Board Logs tab (100% Capability-Based Unit List!) -----------------------
+  let logUnit = $state<string>("all");
+  const logUnits = $derived.by((): { id: string; label: string }[] => {
+    const seen = new Set<string>();
+    const list: { id: string; label: string }[] = [{ id: "all", label: "All" }];
+    for (const u of board?.units ?? []) {
+      if (u && !seen.has(u)) {
+        seen.add(u);
+        list.push({ id: u, label: u });
+      }
+    }
+    for (const entry of rootLogEntries) {
+      if (entry.unit && !seen.has(entry.unit)) {
+        seen.add(entry.unit);
+        list.push({ id: entry.unit, label: entry.unit });
+      }
+    }
+    if (list.length === 1) {
+      for (const fallback of ["systemd", "kernel", "lemnosd"]) {
+        list.push({ id: fallback, label: fallback });
+      }
+    }
+    return list;
+  });
+
+  $effect(() => {
+    if (logUnit !== "all" && !logUnits.some((u) => u.id === logUnit)) {
+      logUnit = "all";
+    }
+  });
   let logFilter = $state<"all" | "warn" | "err">("all");
   let logSearch = $state("");
   let logsPaused = $state(false);
@@ -655,20 +673,48 @@
   });
 
   async function navigatePathInput() {
-    const cleaned = pathInput.trim().replace(/^\/+|\/+$/g, "");
+    const raw = pathInput.trim();
+    const cleaned = raw.replace(/^\/+|\/+$/g, "");
+    selectedFile = null;
+    filePreview = null;
+    fileDialog = null;
+    filesMsg = null;
     if (!cleaned) {
       if (activeRoot) await loadDir(activeRoot, "");
       return;
     }
     const [first, ...rest] = cleaned.split("/");
-    const matchedRoot = fileRoots.find((r) => r.name === first);
-    selectedFile = null;
-    filePreview = null;
-    fileDialog = null;
+    const matchedRoot = fileRoots.find((r) => r.name.toLowerCase() === first?.toLowerCase());
     if (matchedRoot) {
       await loadDir(matchedRoot.name, rest.join("/"));
-    } else if (activeRoot) {
-      await loadDir(activeRoot, cleaned);
+      return;
+    }
+    if (activeRoot) {
+      // Try navigating relative to the active root first; if it fails, tell the user which Orion roots exist.
+      try {
+        filesLoading = true;
+        const res = await call<{ entries: RawFileEntry[] }>("board.files.list", {
+          id,
+          root: activeRoot,
+          path: cleaned,
+        });
+        fileEntries = (res.entries ?? []).map((e) => ({
+          name: e.name,
+          path: joinFilePath(cleaned, e.name),
+          kind: e.kind === "dir" ? "dir" : "file",
+          size: e.size,
+          mtime: e.mtime,
+        }));
+        activeDir = cleaned;
+      } catch {
+        const rootsList = fileRoots.map((r) => `/${r.name}`).join(", ");
+        filesMsg = {
+          tone: "warn",
+          text: `Path "${raw}" was not found. Exposed Orion file roots on this board: ${rootsList || "none"}. Use Terminal for full filesystem paths.`,
+        };
+      } finally {
+        filesLoading = false;
+      }
     }
   }
 
@@ -844,7 +890,7 @@
   }
 
   $effect(() => {
-    if (workspace === "overview" && tab === "files" && online && filesOffered === null) {
+    if (workspace === "files" && online && filesOffered === null) {
       void loadRoots();
     }
   });
@@ -954,8 +1000,205 @@
           stale={Boolean(stale)}
         />
       </section>
+    {:else if workspace === "files"}
+      <!-- Dedicated Full-Height File Explorer -->
+      <section class="panel fill" style="min-height:0" data-panel="dock" data-panel-files>
+        <div class="ph">
+          <h2>Board File Explorer</h2>
+          {#if activeRoot}<span class="chip neu mono">/{activeRoot}{activeDir ? `/${activeDir}` : ""}</span>{/if}
+          <span class="grow"></span>
+          <button type="button" class="btn sm quiet" onclick={() => loadRoots()} title="Refresh files">
+            <Icon name="retry" />Refresh
+          </button>
+          <button type="button" class="btn sm quiet" onclick={backupFiles}><Icon name="download" />Backup</button>
+        </div>
+        {#if !online}
+          <div class="empty-box"><div>{unread}</div></div>
+        {:else if filesOffered === false}
+          <div class="empty-box"><div>This board does not expose Orion file roots.</div></div>
+        {:else}
+          <div class="subbar" style="flex-wrap:wrap">
+            {#each fileRoots as r (r.name)}
+              <button
+                type="button"
+                class="btn sm {activeRoot === r.name ? 'pri' : 'quiet'}"
+                onclick={() => {
+                  selectedFile = null;
+                  filePreview = null;
+                  fileDialog = null;
+                  void loadDir(r.name, "");
+                }}
+              >
+                {r.name}
+              </button>
+            {/each}
+            <button
+              type="button"
+              class="btn sm quiet"
+              disabled={!activeDir}
+              title="Go up one folder"
+              onclick={() => {
+                const up = activeDir.split("/").slice(0, -1).join("/");
+                selectedFile = null;
+                filePreview = null;
+                fileDialog = null;
+                void loadDir(activeRoot, up);
+              }}
+            >
+              <Icon name="arrowUp" />Up
+            </button>
+            <form
+              class="path-form"
+              onsubmit={(e) => {
+                e.preventDefault();
+                void navigatePathInput();
+              }}
+            >
+              <input
+                class="inp mono path-inp"
+                aria-label="Current board path"
+                bind:value={pathInput}
+                placeholder="/app or /logs"
+              />
+              <button type="submit" class="btn sm">Go</button>
+            </form>
+            <span class="sp"></span>
+            {#if activeRootWritable}
+              <button type="button" class="btn sm" onclick={uploadFile} title="Upload local file into current folder">
+                <Icon name="upload" />Upload
+              </button>
+              <button type="button" class="btn sm quiet" onclick={() => (fileDialog = { kind: "mkdir", value: "" })} title="Create new folder">
+                <Icon name="folderPlus" />New Folder
+              </button>
+            {/if}
+          </div>
+          {#if activeRoot && pathCrumbs.length > 0}
+            <div class="crumb-strip mono">
+              <button type="button" class="crumb-btn" onclick={() => { selectedFile = null; filePreview = null; void loadDir(activeRoot, ""); }}>
+                /{activeRoot}
+              </button>
+              {#each pathCrumbs as seg, idx (idx)}
+                <span class="faint">/</span>
+                <button
+                  type="button"
+                  class="crumb-btn"
+                  onclick={() => {
+                    selectedFile = null;
+                    filePreview = null;
+                    void loadDir(activeRoot, pathCrumbs.slice(0, idx + 1).join("/"));
+                  }}
+                >
+                  {seg}
+                </button>
+              {/each}
+            </div>
+          {/if}
+
+          {#if fileDialog}
+            <div class="file-inline-bar">
+              {#if fileDialog.kind === "mkdir"}
+                <span class="faint">New folder in /{activeRoot}{activeDir ? `/${activeDir}` : ""}:</span>
+                <input class="inp mono" style="width:200px" placeholder="folder-name" bind:value={fileDialog.value} onkeydown={(e) => e.key === "Enter" && submitFileDialog()} />
+                <button type="button" class="btn sm pri" onclick={submitFileDialog}>Create</button>
+              {:else if fileDialog.kind === "rename" && selectedFile}
+                <span class="faint">Rename <b>{selectedFile.name}</b> to:</span>
+                <input class="inp mono" style="width:220px" bind:value={fileDialog.value} onkeydown={(e) => e.key === "Enter" && submitFileDialog()} />
+                <button type="button" class="btn sm pri" onclick={submitFileDialog}>Rename</button>
+              {:else if fileDialog.kind === "delete" && selectedFile}
+                <span>Delete <b>{selectedFile.name}</b> permanently?</span>
+                <button type="button" class="btn sm danger" onclick={submitFileDialog}>Confirm Delete</button>
+              {/if}
+              <button type="button" class="btn sm quiet" onclick={() => (fileDialog = null)}>Cancel</button>
+            </div>
+          {/if}
+
+          {#if filesMsg}
+            <div data-files-msg>
+              <Notice
+                tone={filesMsg.tone}
+                text={filesMsg.text}
+                style="margin:6px 10px 0"
+                ondismiss={() => (filesMsg = null)}
+              />
+            </div>
+          {/if}
+
+          <div class="files-split">
+            <div class="files-tree">
+              {#if filesLoading && fileEntries.length === 0}
+                <div style="padding:10px"><Skel rows={5} row="" style="height:20px" /></div>
+              {:else}
+                {#each fileEntries as entry (entry.path)}
+                  <button
+                    type="button"
+                    class="file-item"
+                    class:sel={selectedFile?.path === entry.path}
+                    data-file-entry={entry.name}
+                    data-file-kind={entry.kind}
+                    onclick={() => inspectFile(entry)}
+                  >
+                    <Icon name={entry.kind === "dir" ? "folder" : "file"} />
+                    <span class="ell">{entry.name}{entry.kind === "dir" ? "/" : ""}</span>
+                    {#if entry.kind === "file"}<span class="faint mono">{size(entry.size)}</span>{/if}
+                  </button>
+                {:else}
+                  <div class="faint" style="padding:12px;font-size:11px">Empty directory.</div>
+                {/each}
+              {/if}
+            </div>
+            <div class="files-inspector">
+              {#if selectedFile}
+                <div class="insp-head">
+                  <b class="ell">{selectedFile.name}</b>
+                  <span class="chip neu mono">{size(selectedFile.size)}</span>
+                  {#if !activeRootWritable}<span class="chip neu">Read-only</span>{/if}
+                  <span class="sp"></span>
+                  <button type="button" class="btn sm" onclick={downloadFile}><Icon name="download" />Download</button>
+                  {#if activeRootWritable}
+                    <button type="button" class="btn sm quiet" onclick={() => (fileDialog = { kind: "rename", value: selectedFile?.name ?? "" })}>
+                      <Icon name="edit" />Rename
+                    </button>
+                    <button type="button" class="btn sm quiet" onclick={() => (fileDialog = { kind: "delete", value: "" })}>
+                      <Icon name="trash" />Delete
+                    </button>
+                  {/if}
+                  {#if filePreview && !filePreview.binary && !filePreview.truncated && activeRootWritable}
+                    {#if editMode}
+                      <button type="button" class="btn sm pri" data-file-save onclick={saveFile}>Save</button>
+                      <button type="button" class="btn sm quiet" onclick={() => (editMode = false)}>Cancel</button>
+                    {:else}
+                      <button type="button" class="btn sm" data-file-edit onclick={() => (editMode = true)}>Edit</button>
+                    {/if}
+                  {/if}
+                </div>
+                {#if !filePreview}
+                  <div class="empty-box"><div>Loading preview…</div></div>
+                {:else if filePreview.binary}
+                  <div class="empty-box">
+                    <div>Binary or restricted file ({size(selectedFile.size)}). Use Download to inspect locally, or open Board Logs for system journals.</div>
+                  </div>
+                {:else if editMode}
+                  <textarea class="file-editor mono" data-file-editor bind:value={editText}></textarea>
+                {:else}
+                  <pre class="file-pre mono" data-file-preview>{filePreview.text}</pre>
+                {/if}
+              {:else}
+                <div class="empty-box">
+                  <Icon name="file" sm={false} />
+                  <div>Select a file from the tree to inspect, edit, rename, delete, or download.</div>
+                </div>
+              {/if}
+            </div>
+          </div>
+        {/if}
+      </section>
+    {:else if workspace === "terminal"}
+      <!-- Dedicated Full-Height Board Terminal -->
+      <section class="panel fill" style="min-height:0" data-panel="terminal">
+        <TerminalPane {id} boardName={nameOf(device)} {online} allowPopout={true} />
+      </section>
     {:else if workspace === "logs"}
-      <!-- Dedicated Board Logs Workspace -->
+      <!-- Dedicated Board Logs Workspace (100% Capability-Based Units + Full Wrapping Lines) -->
       <section class="panel fill" style="min-height:0" data-panel="board-logs">
         <div class="ph">
           <h2>Board Service Logs</h2>
@@ -988,17 +1231,14 @@
           <button
             type="button"
             class="btn sm"
-            onclick={() => {
-              workspace = "overview";
-              tab = "term";
-            }}
+            onclick={() => (workspace = "terminal")}
           >
             <Icon name="terminal" />Open Terminal
           </button>
         </div>
         <div class="subbar" style="flex-wrap:wrap">
           <div class="seg" role="radiogroup" aria-label="Service unit filter">
-            {#each LOG_UNITS as u (u.id)}
+            {#each logUnits as u (u.id)}
               <button type="button" class:on={logUnit === u.id} onclick={() => (logUnit = u.id)}>{u.label}</button>
             {/each}
           </div>
@@ -1033,13 +1273,13 @@
             style="margin:6px 10px 0"
           />
         {/if}
-        <div class="pb lines" style="flex:1;min-height:0">
+        <div class="pb log-scroll" style="flex:1;min-height:0">
           {#each shownLogs as row (row.key)}
-            <div class="ln" data-result={row.isResult ? row.level : undefined}>
-              <span class="t">{row.time}</span>
+            <div class="log-ln" data-result={row.isResult ? row.level : undefined}>
+              <span class="log-time mono">{row.time}</span>
               {#if row.unit}<span class="unit-tag mono">{row.unit}</span>{/if}
-              <span class="lv-{row.level}">{row.level}</span>
-              <span>{row.text}</span>
+              <span class="log-lvl lv-{row.level} mono">{row.level}</span>
+              <span class="log-msg mono">{row.text}</span>
             </div>
           {:else}
             <div class="empty-box" style="margin:0">{unread || "No log lines match the active filter."}</div>
@@ -1183,10 +1423,14 @@
               </div>
               <div class="boots-card-body">
                 {#each boots as boot (boot.n)}
+                  {@const bTone = boot.outcome === "confirmed" ? "ok" : boot.outcome === "on-trial" ? "warn" : boot.outcome === "fell-back" ? "err" : "neu"}
                   <div class="boot-row mono">
-                    <span class="faint">{boot.time}</span>
-                    <b>{boot.slot}</b>
-                    <span class="muted ell">{boot.outcome}{boot.reset ? ` · ${boot.reset}` : ""}</span>
+                    <span class="faint ell">{boot.time}</span>
+                    <b class="ell">{boot.slot}</b>
+                    <span class="boot-out">
+                      <span class="chip {bTone}">{boot.outcome}</span>
+                      {#if boot.reset}<span class="faint ell">{boot.reset}</span>{/if}
+                    </span>
                   </div>
                 {:else}
                   <div class="faint" style="padding:12px;font-size:11px">No boot history reported yet.</div>
@@ -1286,210 +1530,61 @@
         </div>
       </section>
 
-      <!-- Spacious Full-Width Overview Dock: File Explorer + Terminal -->
-      <section class="panel fill" style="min-height:0" data-panel="dock">
-        <div class="tabbar">
-          <button
-            type="button"
-            class:on={tab === "files"}
-            onclick={() => {
-              tab = "files";
-              if (online && (!filesOffered || fileEntries.length === 0)) void loadRoots();
-            }}
-          >
-            <Icon name="folder" />Files
-          </button>
-          <button type="button" class:on={tab === "term"} onclick={() => (tab = "term")}><Icon name="terminal" />Terminal</button>
-          <span class="sp"></span>
-          <button type="button" class="btn sm quiet" style="margin:4px 8px" onclick={() => (workspace = "logs")}>
-            <Icon name="log" />View Board Logs
-          </button>
+      <!-- Executive Overview Dashboard: Live 3D IMU + Recent Activity & Quick Actions -->
+      <div class="ov-grid" data-panel="overview-dash">
+        <div class="ov-left">
+          <ImuViewer boardId={id} {isRaze} hardware={board?.hardware ?? []} />
         </div>
 
-        <div class="panes">
-          {#if tab === "files"}
-            <div class="pane" style="display:flex" data-panel-files>
-              {#if !online}
-                <div class="empty-box"><div>{unread}</div></div>
-              {:else if filesOffered === false}
-                <div class="empty-box"><div>This board does not expose Orion file roots.</div></div>
-              {:else}
-                <div class="subbar" style="flex-wrap:wrap">
-                  {#each fileRoots as r (r.name)}
-                    <button type="button" class="btn sm {activeRoot === r.name ? 'pri' : 'quiet'}" onclick={() => { selectedFile = null; filePreview = null; fileDialog = null; void loadDir(r.name, ""); }}>
-                      {r.name}
-                    </button>
-                  {/each}
-                  <button
-                    type="button"
-                    class="btn sm quiet"
-                    disabled={!activeDir}
-                    title="Go up one folder"
-                    onclick={() => {
-                      const up = activeDir.split("/").slice(0, -1).join("/");
-                      selectedFile = null;
-                      filePreview = null;
-                      fileDialog = null;
-                      void loadDir(activeRoot, up);
-                    }}
-                  >
-                    <Icon name="arrowUp" />Up
-                  </button>
-                  <form
-                    class="path-form"
-                    onsubmit={(e) => {
-                      e.preventDefault();
-                      void navigatePathInput();
-                    }}
-                  >
-                    <input
-                      class="inp mono path-inp"
-                      aria-label="Current board path"
-                      bind:value={pathInput}
-                      placeholder="/root/path"
-                    />
-                  </form>
-                  <span class="sp"></span>
-                  {#if activeRootWritable}
-                    <button type="button" class="btn sm" onclick={uploadFile} title="Upload local file into current folder">
-                      <Icon name="upload" />Upload
-                    </button>
-                    <button type="button" class="btn sm quiet" onclick={() => (fileDialog = { kind: "mkdir", value: "" })} title="Create new folder">
-                      <Icon name="folderPlus" />New Folder
-                    </button>
-                  {/if}
-                  <button type="button" class="btn sm quiet" onclick={backupFiles}><Icon name="download" />Backup</button>
-                  <button type="button" class="btn sm quiet" onclick={() => loadRoots()} title="Refresh files"><Icon name="retry" /></button>
-                </div>
-                {#if activeRoot && pathCrumbs.length > 0}
-                  <div class="crumb-strip mono">
-                    <button type="button" class="crumb-btn" onclick={() => { selectedFile = null; filePreview = null; void loadDir(activeRoot, ""); }}>
-                      /{activeRoot}
-                    </button>
-                    {#each pathCrumbs as seg, idx (idx)}
-                      <span class="faint">/</span>
-                      <button
-                        type="button"
-                        class="crumb-btn"
-                        onclick={() => {
-                          selectedFile = null;
-                          filePreview = null;
-                          void loadDir(activeRoot, pathCrumbs.slice(0, idx + 1).join("/"));
-                        }}
-                      >
-                        {seg}
-                      </button>
-                    {/each}
-                  </div>
-                {/if}
-
-                {#if fileDialog}
-                  <div class="file-inline-bar">
-                    {#if fileDialog.kind === "mkdir"}
-                      <span class="faint">New folder in /{activeRoot}{activeDir ? `/${activeDir}` : ""}:</span>
-                      <input class="inp mono" style="width:200px" placeholder="folder-name" bind:value={fileDialog.value} onkeydown={(e) => e.key === "Enter" && submitFileDialog()} />
-                      <button type="button" class="btn sm pri" onclick={submitFileDialog}>Create</button>
-                    {:else if fileDialog.kind === "rename" && selectedFile}
-                      <span class="faint">Rename <b>{selectedFile.name}</b> to:</span>
-                      <input class="inp mono" style="width:220px" bind:value={fileDialog.value} onkeydown={(e) => e.key === "Enter" && submitFileDialog()} />
-                      <button type="button" class="btn sm pri" onclick={submitFileDialog}>Rename</button>
-                    {:else if fileDialog.kind === "delete" && selectedFile}
-                      <span>Delete <b>{selectedFile.name}</b> permanently?</span>
-                      <button type="button" class="btn sm danger" onclick={submitFileDialog}>Confirm Delete</button>
-                    {/if}
-                    <button type="button" class="btn sm quiet" onclick={() => (fileDialog = null)}>Cancel</button>
-                  </div>
-                {/if}
-
-                {#if filesMsg}
-                  <div data-files-msg>
-                    <Notice
-                      tone={filesMsg.tone}
-                      text={filesMsg.text}
-                      style="margin:6px 10px 0"
-                      ondismiss={() => (filesMsg = null)}
-                    />
-                  </div>
-                {/if}
-
-                <div class="files-split">
-                  <!-- Left: Directory Tree -->
-                  <div class="files-tree">
-                    {#if filesLoading && fileEntries.length === 0}
-                      <div style="padding:10px"><Skel rows={5} row="" style="height:20px" /></div>
-                    {:else}
-                      {#each fileEntries as entry (entry.path)}
-                        <button
-                          type="button"
-                          class="file-item"
-                          class:sel={selectedFile?.path === entry.path}
-                          data-file-entry={entry.name}
-                          data-file-kind={entry.kind}
-                          onclick={() => inspectFile(entry)}
-                        >
-                          <Icon name={entry.kind === "dir" ? "folder" : "file"} />
-                          <span class="ell">{entry.name}{entry.kind === "dir" ? "/" : ""}</span>
-                          {#if entry.kind === "file"}<span class="faint mono">{size(entry.size)}</span>{/if}
-                        </button>
-                      {:else}
-                        <div class="faint" style="padding:12px;font-size:11px">Empty directory.</div>
-                      {/each}
-                    {/if}
-                  </div>
-                  <!-- Right: File Inspector -->
-                  <div class="files-inspector">
-                    {#if selectedFile}
-                      <div class="insp-head">
-                        <b class="ell">{selectedFile.name}</b>
-                        <span class="chip neu mono">{size(selectedFile.size)}</span>
-                        {#if !activeRootWritable}<span class="chip neu">Read-only</span>{/if}
-                        <span class="sp"></span>
-                        <button type="button" class="btn sm" onclick={downloadFile}><Icon name="download" />Download</button>
-                        {#if activeRootWritable}
-                          <button type="button" class="btn sm quiet" onclick={() => (fileDialog = { kind: "rename", value: selectedFile?.name ?? "" })}>
-                            <Icon name="edit" />Rename
-                          </button>
-                          <button type="button" class="btn sm quiet" onclick={() => (fileDialog = { kind: "delete", value: "" })}>
-                            <Icon name="trash" />Delete
-                          </button>
-                        {/if}
-                        {#if filePreview && !filePreview.binary && !filePreview.truncated && activeRootWritable}
-                          {#if editMode}
-                            <button type="button" class="btn sm pri" data-file-save onclick={saveFile}>Save</button>
-                            <button type="button" class="btn sm quiet" onclick={() => (editMode = false)}>Cancel</button>
-                          {:else}
-                            <button type="button" class="btn sm" data-file-edit onclick={() => (editMode = true)}>Edit</button>
-                          {/if}
-                        {/if}
-                      </div>
-                      {#if !filePreview}
-                        <div class="empty-box"><div>Loading preview…</div></div>
-                      {:else if filePreview.binary}
-                        <div class="empty-box">
-                          <div>Binary or restricted file ({size(selectedFile.size)}). Use Download to inspect locally, or open Board Logs for system journals.</div>
-                        </div>
-                      {:else if editMode}
-                        <textarea class="file-editor mono" data-file-editor bind:value={editText}></textarea>
-                      {:else}
-                        <pre class="file-pre mono" data-file-preview>{filePreview.text}</pre>
-                      {/if}
-                    {:else}
-                      <div class="empty-box">
-                        <Icon name="file" sm={false} />
-                        <div>Select a file from the tree to inspect, edit, rename, delete, or download.</div>
-                      </div>
-                    {/if}
-                  </div>
-                </div>
-              {/if}
-            </div>
-          {:else}
-            <div class="pane" style="display:flex">
-              <TerminalPane {id} boardName={nameOf(device)} {online} allowPopout={true} />
-            </div>
-          {/if}
-        </div>
-      </section>
+        <section class="panel fill" style="min-height:0">
+          <div class="ph">
+            <h2>Recent Activity &amp; Quick Access</h2>
+            <span class="chip neu mono">{liveLogRows.length} events</span>
+            <span class="grow"></span>
+            <button type="button" class="btn sm quiet" onclick={() => (workspace = "logs")}>
+              <Icon name="log" />All Logs
+            </button>
+          </div>
+          <div class="ov-quick">
+            <button type="button" class="ov-qbtn" onclick={() => (workspace = "files")}>
+              <Icon name="folder" />
+              <span><b>Files</b><small class="faint">Browse &amp; edit roots</small></span>
+            </button>
+            <button type="button" class="ov-qbtn" onclick={() => (workspace = "terminal")}>
+              <Icon name="terminal" />
+              <span><b>Terminal</b><small class="faint">Interactive shell</small></span>
+            </button>
+            <button type="button" class="ov-qbtn" onclick={() => (workspace = "cameras")}>
+              <Icon name="camera" />
+              <span><b>Cameras</b><small class="faint">{cameras.length} {cameras.length === 1 ? "stream" : "streams"}</small></span>
+            </button>
+            <button type="button" class="ov-qbtn" onclick={() => (workspace = "hardware")}>
+              <Icon name="activity" />
+              <span><b>Hardware</b><small class="faint">{board?.hardware?.length ?? 0} drivers</small></span>
+            </button>
+            <button type="button" class="ov-qbtn" onclick={() => (workspace = "slots")}>
+              <Icon name="drive" />
+              <span><b>OS &amp; Slots</b><small class="faint">{runningSlot ? slotName(runningSlot.id, true) : "Slots"}</small></span>
+            </button>
+            <button type="button" class="ov-qbtn" onclick={() => (workspace = "orion")}>
+              <Icon name="link" />
+              <span><b>Orion &amp; NT4</b><small class="faint">{board?.actions?.length ?? 0} actions</small></span>
+            </button>
+          </div>
+          <div class="pb log-scroll" style="flex:1;min-height:0">
+            {#each liveLogRows.slice(0, 14) as row (row.key)}
+              <div class="log-ln">
+                <span class="log-time mono">{row.time}</span>
+                {#if row.unit}<span class="unit-tag mono">{row.unit}</span>{/if}
+                <span class="log-lvl lv-{row.level} mono">{row.level}</span>
+                <span class="log-msg mono">{row.text}</span>
+              </div>
+            {:else}
+              <div class="empty-box" style="margin:0">{unread || "No recent board events yet."}</div>
+            {/each}
+          </div>
+        </section>
+      </div>
     {/if}
   </Page>
 {/if}
@@ -1613,11 +1708,104 @@
   }
   .boot-row {
     display: grid;
-    grid-template-columns: 74px 72px minmax(0, 1fr);
+    grid-template-columns: 76px 64px minmax(0, 1fr);
+    align-items: center;
     gap: 8px;
     padding: 6px 12px;
     font-size: 10.5px;
     border-bottom: 1px solid var(--hairline);
+  }
+  .boot-out {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .ov-grid {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(290px, 0.85fr) minmax(0, 1.35fr);
+    gap: 10px;
+  }
+  @media (max-width: 900px) {
+    .ov-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+  .ov-left {
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .ov-quick {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 6px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--inset);
+  }
+  .ov-qbtn {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 9px;
+    border-radius: 5px;
+    border: 1px solid var(--hairline);
+    background: var(--glass);
+    color: var(--fg);
+    text-align: left;
+    cursor: pointer;
+    font-size: 11px;
+    transition: border-color 110ms ease, background 110ms ease;
+  }
+  .ov-qbtn:hover {
+    border-color: var(--accent);
+    background: var(--glass-hover);
+  }
+  .ov-qbtn span {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+  .log-scroll {
+    overflow-y: auto;
+    overflow-x: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    padding: 4px 0;
+  }
+  .log-ln {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 4px 12px;
+    font-size: 11px;
+    line-height: 1.45;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .log-time {
+    color: var(--fg-faint);
+    font-size: 10px;
+    flex: none;
+    min-width: 68px;
+  }
+  .log-lvl {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    flex: none;
+    min-width: 34px;
+  }
+  .log-msg {
+    flex: 1;
+    min-width: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: var(--fg);
   }
   .fav-on {
     border-color: var(--warn);
@@ -1633,9 +1821,12 @@
     flex: none;
   }
   .path-form {
-    flex: 1 1 200px;
-    min-width: 140px;
-    max-width: 420px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: 1 1 220px;
+    min-width: 160px;
+    max-width: 440px;
   }
   .path-inp {
     width: 100%;

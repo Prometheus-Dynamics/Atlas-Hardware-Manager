@@ -167,7 +167,8 @@
     }
   }
 
-  const hasOrion = $derived(Boolean(status?.orion_installed));
+  const hasOrion = $derived(Boolean(status?.orion_installed || status?.orion_reachable));
+  const checkingInitial = $derived(loading && status === null);
 </script>
 
 {#if !app.ready}
@@ -192,7 +193,9 @@
       : "grid-template-rows:auto minmax(0,1fr); grid-template-columns:minmax(0,1fr);"}
   >
     {#snippet chips()}
-      {#if hasOrion}
+      {#if checkingInitial}
+        <span class="chip info" data-orion-state="checking"><span class="dot spin"></span>Checking Orion…</span>
+      {:else if hasOrion}
         <span class="chip ok" data-orion-state="installed"><span class="dot ok pulse"></span>Orion live</span>
       {:else if word}
         <span class="chip {word.tone}" data-orion-state="absent"><span class="dot {word.dot}"></span>{word.word}</span>
@@ -208,7 +211,9 @@
       <button type="button" class="btn quiet" disabled={loading || !!busy} onclick={refresh}>
         <Icon name="retry" />Refresh
       </button>
-      {#if !hasOrion}
+      {#if checkingInitial}
+        <span class="chip info"><span class="dot spin"></span>Checking Orion…</span>
+      {:else if !hasOrion}
         <button type="button" class="btn pri" data-controller-install disabled={!!busy} onclick={installOrion}>
           <Icon name="download" />{busy === "install" ? "Installing Orion…" : "Install Orion"}
         </button>
@@ -227,7 +232,7 @@
         <span class="chip neu">SystemCore</span>
         <span class="grow"></span>
         {#if device.ip}
-          <button type="button" class="btn sm quiet" onclick={() => call("open.url", { url: `http://${device.ip}:4800` }).catch(() => {})}>
+          <button type="button" class="btn sm quiet" onclick={() => call("board.open_url", { url: `http://${device.ip}:4800` }).catch(() => {})}>
             <Icon name="external" />Open Controller Web
           </button>
         {/if}
@@ -245,8 +250,8 @@
         </div>
         <div class="tile">
           <div class="lbl">Orion &amp; Gateway</div>
-          <div class="val" style="font-size:15px">{hasOrion ? "Running" : "Not installed"}</div>
-          <div class="foot">{status?.node?.name ?? (hasOrion ? "Orion :9200 active" : "Ready for 1-click install")}</div>
+          <div class="val" style="font-size:15px">{checkingInitial ? "Checking…" : hasOrion ? "Running" : "Not installed"}</div>
+          <div class="foot">{status?.node?.name ?? (checkingInitial ? "Probing Orion :9200 & SSH…" : hasOrion ? "Orion :9200 active" : "Ready for 1-click install")}</div>
         </div>
         <div class="tile">
           <div class="lbl">Packages &amp; Boards</div>

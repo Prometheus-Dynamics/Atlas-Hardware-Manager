@@ -32,7 +32,6 @@
   let profiles = $state<EspFirmwareProfile[]>([]);
   let selectedProfile = $state("");
   let pickedFile = $state<{ path: string; name: string; size: number; kind: "bin" | "manifest" } | null>(null);
-  let chipOverride = $state("");
   let flashOffset = $state("0x0");
   let baud = $state(115200);
   let busy = $state("");
@@ -188,7 +187,7 @@
         await call("esp.flash_bin", {
           ...targetSelector(),
           path: activeFirmware.path,
-          chip: chipOverride.trim() || lastOp?.board?.chip?.toLowerCase() || telemetry?.chip || undefined,
+          chip: lastOp?.board?.chip?.toLowerCase() || telemetry?.chip || undefined,
           offset: Number.isFinite(parsedOffset) ? parsedOffset : 0,
           recover,
         });
@@ -427,22 +426,12 @@
           </div>
 
           <div class="flash-opts">
-            <label class="opt-field">
-              <span class="faint">Target chip (auto-detected)</span>
-              <select class="sel" bind:value={chipOverride}>
-                <option value="">Auto ({lastOp?.board?.chip ?? telemetry?.chip ?? "detect"})</option>
-                <option value="esp32p4">esp32p4</option>
-                <option value="esp32s3">esp32s3</option>
-                <option value="esp32c6">esp32c6</option>
-                <option value="esp32c5">esp32c5</option>
-                <option value="esp32c3">esp32c3</option>
-                <option value="esp32">esp32</option>
-              </select>
-            </label>
-            <label class="opt-field">
-              <span class="faint">Flash offset</span>
-              <input class="inp mono" style="width:110px" bind:value={flashOffset} placeholder="0x0" />
-            </label>
+            <div class="opt-field">
+              <span class="faint">Target chip (locked to board)</span>
+              <span class="chip info mono" style="height:26px;padding:0 10px" data-locked-chip>
+                <Icon name="lock" />{telemetry?.chip ?? lastOp?.board?.chip ?? "Auto-detect via ROM"}
+              </span>
+            </div>
             <span class="sp"></span>
             <button
               type="button"
@@ -461,6 +450,16 @@
               {busy === "recover" ? "Recovering…" : "Erase & Recover"}
             </button>
           </div>
+
+          <details class="adv-box">
+            <summary class="faint" style="cursor:pointer;font-size:11px">Advanced Flash Options (Flash Offset)</summary>
+            <div class="flash-opts" style="margin-top:8px">
+              <label class="opt-field">
+                <span class="faint">Flash offset (hex, default 0x0 for merged .bin)</span>
+                <input class="inp mono" style="width:120px" bind:value={flashOffset} placeholder="0x0" />
+              </label>
+            </div>
+          </details>
 
           <!-- 5-Stage Flash Progress Strip -->
           <div class="stage-strip" data-flash-stages>
@@ -486,6 +485,11 @@
             <div class="note {health.espflash_ok ? 'ok' : 'warn'}">
               <b>Host espflash:</b> {health.espflash_ok ? `ready (${health.espflash_version ?? "detected"})` : `not available (${health.espflash_error ?? "install espflash"})`}
               · {health.device_count} USB-serial {health.device_count === 1 ? "port" : "ports"} visible ({health.all_accessible ? "all read/write accessible" : "check dialout/udev permissions"}).
+            </div>
+          {/if}
+          {#if isTinyUsbNcm}
+            <div class="note info">
+              <b>TinyUSB CDC-NCM port ({activePortPath}, 303a:4001):</b> This USB interface does not auto-reset into ROM download mode. Hold <b>BOOT</b>, tap <b>RESET</b>, release <b>BOOT</b>, then click <b>Probe now</b> — or switch to the board's USB-JTAG/Serial port (`303a:1001`).
             </div>
           {/if}
           {#if lastOp?.board}

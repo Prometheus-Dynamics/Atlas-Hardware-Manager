@@ -140,6 +140,7 @@ export type BoardView = {
   hardware?: BoardDevice[];
   health?: BoardHealth;
   cameras?: BoardCamera[];
+  units?: string[];
   ring?: BoardRing | null;
   can_locate?: boolean;
   /** A line's wall time when the board's clock is set (`wall_ms`), and always its time since the board started. */

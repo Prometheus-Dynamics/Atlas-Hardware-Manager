@@ -184,27 +184,37 @@
   );
   const rebootAction = $derived(actions.find((a) => a.name === "system.reboot.reboot")?.name ?? null);
 
-  // Structured Power IC card (`lemnos.power` / INA238 / power-monitor)
+  // Structured Power IC card: match strictly `lemnos.power` / `power-monitor/1` / INA2xx sensor
+  // (devices with real voltage/current/power rails — NEVER `cam0-power` or `usb-*-power` switches!).
   const powerIc = $derived.by(() => {
-    const dev = hardware.find((d) => {
-      const lo = d.name.toLowerCase();
-      return (
-        (lo.includes("power") && !lo.includes("usb")) ||
-        (d.contracts ?? []).some((c) => c.startsWith("power/"))
-      );
-    });
+    const hasPowerRails = (d: BoardDevice) =>
+      d.readings.some((r) => {
+        const lo = r.name.toLowerCase();
+        return lo.includes("bus_voltage") || lo === "voltage" || lo === "current" || lo === "power";
+      });
+    const dev =
+      hardware.find((d) => (d.contracts ?? []).some((c) => c.startsWith("power-monitor/"))) ??
+      hardware.find((d) => {
+        const lo = d.name.toLowerCase();
+        return (lo === "lemnos.power" || lo.endsWith(".power") || lo.includes("ina2")) && hasPowerRails(d);
+      }) ??
+      hardware.find((d) => {
+        const lo = d.name.toLowerCase();
+        return !lo.includes("usb") && !lo.includes("cam") && hasPowerRails(d);
+      });
     if (!dev) return null;
     const find = (names: string[], unit?: string) =>
       dev.readings.find(
         (r) =>
-          names.some((n) => r.name.toLowerCase().includes(n)) ||
-          (unit && (r.unit ?? "").toLowerCase() === unit.toLowerCase()),
+          r.number !== null &&
+          (names.some((n) => r.name.toLowerCase().includes(n)) ||
+            (unit && (r.unit ?? "").toLowerCase() === unit.toLowerCase())),
       );
-    const voltage = find(["voltage", "bus_v"], "v");
+    const voltage = find(["bus_voltage", "voltage", "bus_v"], "v");
     const current = find(["current"], "a");
     const power = find(["power"], "w");
-    const shunt = find(["shunt"]);
-    const temp = find(["temp", "die"]);
+    const shunt = find(["shunt_voltage", "shunt"]);
+    const temp = find(["die_temp", "temp", "die"]);
 
     const series: ChartSeries[] = [];
     if (power) {
@@ -217,7 +227,7 @@
     }
     if (voltage) {
       series.push({
-        label: "Voltage (V)",
+        label: "Bus Voltage (V)",
         scalarKey: `${dev.name}:${voltage.name}`,
         color: "#38bdf8",
         seed: voltage.history.length > 0 ? voltage.history : voltage.number !== null ? [voltage.number] : [],
@@ -237,7 +247,7 @@
       current: current?.number ?? null,
       power: power?.number ?? null,
       shunt: shunt?.number ?? null,
-      shuntUnit: shunt?.unit ?? "mV",
+      shuntUnit: shunt?.unit ?? "V",
       temp: temp?.number ?? null,
       series,
     };
@@ -525,21 +535,62 @@
         <Icon name="sliders" /><b>Board Controls</b>
         <span class="sp"></span>
         {#if uptimeDisplay}<span class="chip neu mono">Up {uptimeDisplay}</span>{/if}
+        <span class="chip neu mono">{hardware.length} drivers</span>
       </div>
-      <div class="ctrl-body" style="flex-direction:row;flex-wrap:wrap;gap:6px;align-items:center">
-        {#if imuCalAction}
-          <button type="button" class="btn sm" disabled={!online || !!busy} onclick={() => invoke("Zero / Calibrate IMU", imuCalAction)}>
-            <Icon name="activity" />Calibrate IMU
+      <div class="ctrl-body" style="gap:8px">
+        <div class="faint mono" style="font-size:10.5px">
+          {actions.length} Orion {actions.length === 1 ? "action" : "actions"} · {usbControls.length} USB {usbControls.length === 1 ? "rail" : "rails"}{detectedRing ? ` · ${detectedRing.pixel_count} LED ring` : ""}
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+          {#if detectedRing}
+            <button
+              type="button"
+              class="btn sm"
+              disabled={!online || !!busy}
+              onclick={async () => {
+                busy = "locate";
+                try {
+                  const msg = await call<string>("board.locate", { id: boardId });
+                  notice = { tone: "ok", text: msg || "Locate flash sent." };
+                } catch (e) {
+                  notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+                } finally {
+                  busy = "";
+                }
+              }}
+            >
+              <Icon name="locate" />Locate
+            </button>
+          {/if}
+          {#if imuCalAction}
+            <button type="button" class="btn sm" disabled={!online || !!busy} onclick={() => invoke("Zero / Calibrate IMU", imuCalAction)}>
+              <Icon name="activity" />Calibrate IMU
+            </button>
+          {/if}
+          <button
+            type="button"
+            class="btn sm"
+            disabled={!!busy}
+            onclick={async () => {
+              busy = "diag";
+              try {
+                const res = await call<{ path: string; bytes: number }>("support.export_diagnostics", { id: boardId });
+                notice = { tone: "ok", text: `Diagnostics bundle saved to ${res.path}` };
+              } catch (e) {
+                notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+              } finally {
+                busy = "";
+              }
+            }}
+          >
+            <Icon name="bundle" />Export Diagnostics
           </button>
-        {/if}
-        {#if rebootAction}
-          <button type="button" class="btn sm danger" disabled={!online || !!busy} onclick={() => invoke("Reboot Board", rebootAction)}>
-            <Icon name="power" />Reboot Board
-          </button>
-        {/if}
-        {#if !imuCalAction && !rebootAction}
-          <span class="faint" style="font-size:11px">{hardware.length} Lemnos drivers active · {actions.length} Orion actions.</span>
-        {/if}
+          {#if rebootAction}
+            <button type="button" class="btn sm danger" disabled={!online || !!busy} onclick={() => invoke("Reboot Board", rebootAction)}>
+              <Icon name="power" />Reboot Board
+            </button>
+          {/if}
+        </div>
       </div>
     </div>
   </div>

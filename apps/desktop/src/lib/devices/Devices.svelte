@@ -462,6 +462,20 @@
     min-height: 46px;
     padding-top: 6px;
     padding-bottom: 6px;
+    border-left: 2px solid transparent;
+    transition: background 110ms ease, border-color 110ms ease;
+  }
+  .tr.dev:hover {
+    background: var(--glass-hover);
+    border-left-color: var(--accent);
+  }
+  .tr.dev:hover .dev-ico {
+    border-color: var(--accent);
+    color: var(--fg);
+  }
+  .tr.dev:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
   .hc {
     position: relative;

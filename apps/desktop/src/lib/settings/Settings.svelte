@@ -147,9 +147,11 @@
 <Page
   title="Settings"
   crumb="Atlas /"
-  grid="grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); grid-template-rows:auto minmax(0,1fr);"
+  grid="grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr);"
 >
-  <!-- Top Left: Appearance, Units, 3D Quality & Telemetry (synced across all workspaces) -->
+  <div class="settings-shell">
+    <div class="settings-grid">
+      <!-- Top Left: Appearance, Units, 3D Quality & Telemetry (synced across all workspaces) -->
   <section class="panel" data-panel="appearance">
     <div class="ph">
       <h2>Appearance, Units &amp; 3D Studio</h2>
@@ -449,14 +451,36 @@
       </div>
     </div>
   </section>
+    </div>
+  </div>
 </Page>
 
 <style>
+  .settings-shell {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 4px 2px 12px;
+  }
+  .settings-grid {
+    max-width: 980px;
+    margin: 0 auto;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(400px, 1fr));
+    gap: 12px;
+    align-items: start;
+  }
+  @media (max-width: 520px) {
+    .settings-grid {
+      grid-template-columns: 1fr;
+    }
+  }
   .set-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
+    flex-wrap: wrap;
   }
   .sub-card {
     display: flex;

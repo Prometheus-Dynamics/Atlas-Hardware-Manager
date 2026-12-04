@@ -94,8 +94,30 @@
       sourceKind = "mahony";
     }
     if (!next) return;
+
+    // Enforce shortest-path quaternion hemisphere continuity (q and -q represent the same rotation).
+    const dotPrev =
+      next[0] * rawQuat[0] + next[1] * rawQuat[1] + next[2] * rawQuat[2] + next[3] * rawQuat[3];
+    if (dotPrev < 0) {
+      next = [-next[0], -next[1], -next[2], -next[3]];
+    }
+
+    // Deduplicate repeated snapshots from 30 Hz fast-polling when the board itself publishes at 4 Hz:
+    // resetting lastSamplePerfMs on an unchanged quaternion causes sawtooth snap-back jitter!
+    const changed =
+      !hasLiveSignal ||
+      Math.abs(next[0] - rawQuat[0]) > 1e-5 ||
+      Math.abs(next[1] - rawQuat[1]) > 1e-5 ||
+      Math.abs(next[2] - rawQuat[2]) > 1e-5 ||
+      Math.abs(next[3] - rawQuat[3]) > 1e-5;
+
+    if (imu.gyro) {
+      latestGyro = imu.gyro;
+    }
+
+    if (!changed) return;
+
     rawQuat = next;
-    latestGyro = imu.gyro ?? latestGyro;
     // Apply hardware CASE_IN_IMU transform (case frame -> IMU frame -> world frame), then user yaw zero.
     const worldCase = isRaze ? caseOrientation(next) : next;
     targetQuat = multiply(yawZero, worldCase);
@@ -105,12 +127,12 @@
 
     const now = performance.now();
     sampleTimes.push(now);
-    while (sampleTimes.length > 0 && now - (sampleTimes[0] ?? now) > 1500) sampleTimes.shift();
+    while (sampleTimes.length > 0 && now - (sampleTimes[0] ?? now) > 2000) sampleTimes.shift();
     if (sampleTimes.length >= 2) {
       const first = sampleTimes[0] ?? now;
       const last = sampleTimes[sampleTimes.length - 1] ?? now;
       const span = (last - first) / 1000;
-      rateHz = span > 0.05 ? Math.round((sampleTimes.length - 1) / span) : 0;
+      rateHz = span > 0.08 ? Math.round((sampleTimes.length - 1) / span) : 0;
     }
   }
 

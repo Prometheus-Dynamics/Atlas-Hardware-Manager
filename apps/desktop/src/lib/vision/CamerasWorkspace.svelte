@@ -19,6 +19,7 @@
   let paused = $state(false);
   let camSrc = $state<string | null>(null);
   let camStatus = $state<"waiting" | "live" | "error">("waiting");
+  let streamFps = $state(0);
 
   let autoExposure = $state(false);
   let exposureUs = $state(850);
@@ -38,24 +39,35 @@
       return;
     }
     let alive = true;
+    let lastFrameAt = 0;
     const tick = async () => {
       try {
-        const frame = await call<{ mime: string; data: string } | null>("board.camera.frame", {
-          id: boardId,
-          topic: activeCamera.topic,
-          field: activeCamera.field,
-        });
+        const frame = await call<{ mime: string; data_base64?: string; data?: string; bytes?: number } | null>(
+          "board.camera.frame",
+          {
+            id: boardId,
+            topic: activeCamera.topic,
+            field: activeCamera.field,
+          },
+        );
         if (!alive) return;
-        if (frame?.data) {
-          camSrc = `data:${frame.mime};base64,${frame.data}`;
+        const b64 = frame?.data_base64 ?? frame?.data;
+        if (b64) {
+          camSrc = `data:${frame!.mime};base64,${b64}`;
           camStatus = "live";
+          const now = performance.now();
+          if (lastFrameAt > 0) {
+            const dt = now - lastFrameAt;
+            if (dt > 10) streamFps = Math.round(1000 / dt);
+          }
+          lastFrameAt = now;
         }
       } catch {
         if (alive) camStatus = "error";
       }
     };
     void tick();
-    const timer = setInterval(tick, 120);
+    const timer = setInterval(tick, 90);
     return () => {
       alive = false;
       clearInterval(timer);
@@ -69,7 +81,7 @@
       <h2>Live Camera Feed</h2>
       <span class="chip {camStatus === 'live' ? 'ok' : camStatus === 'error' ? 'err' : 'neu'}">
         <span class="dot {camStatus === 'live' ? 'ok pulse' : camStatus === 'error' ? 'err' : 'off'}"></span>
-        {paused ? "Paused" : camStatus === "live" ? "Live" : cameras.length === 0 ? "No stream" : "Waiting"}
+        {paused ? "Paused" : camStatus === "live" ? (streamFps > 0 ? `Live · ${streamFps} fps` : "Live") : cameras.length === 0 ? "No stream" : "Waiting"}
       </span>
       <span class="sp"></span>
       {#if cameras.length > 1}

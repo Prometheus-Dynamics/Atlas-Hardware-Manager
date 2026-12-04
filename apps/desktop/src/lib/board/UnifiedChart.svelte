@@ -37,6 +37,32 @@
   let hidden = $state<Record<string, boolean>>({});
   let latestVals = $state<Record<string, number | null>>({});
 
+  // Restore & auto-persist per-chart presentation preferences (Combined/Split & series visibility).
+  const prefKey = $derived(`atlas.chart.pref.v1:${title.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`);
+  let loadedPrefKey = "";
+  $effect(() => {
+    const k = prefKey;
+    if (k === loadedPrefKey) return;
+    loadedPrefKey = k;
+    try {
+      const raw = localStorage.getItem(k);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { splitMode?: boolean; hidden?: Record<string, boolean> };
+        if (typeof parsed.splitMode === "boolean") splitMode = parsed.splitMode;
+        if (parsed.hidden && typeof parsed.hidden === "object") hidden = parsed.hidden;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  });
+  function saveChartPref() {
+    try {
+      localStorage.setItem(prefKey, JSON.stringify({ splitMode, hidden }));
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
   // Interactive hover state
   let hoverIdx = $state<number | null>(null);
   let hoverX = $state(0);
@@ -116,6 +142,7 @@
     const visibleCount = series.filter((s) => !hidden[s.scalarKey]).length;
     if (!hidden[key] && visibleCount <= 1) return; // Always keep at least one series visible.
     hidden = { ...hidden, [key]: !hidden[key] };
+    saveChartPref();
   }
 
   function hexAlpha(hex: string, alpha: number): string {
@@ -384,8 +411,8 @@
     </div>
     {#if series.length > 1}
       <div class="seg uc-seg">
-        <button type="button" class:on={!splitMode} onclick={() => (splitMode = false)}>Combined</button>
-        <button type="button" class:on={splitMode} onclick={() => (splitMode = true)}>Split</button>
+        <button type="button" class:on={!splitMode} onclick={() => { splitMode = false; saveChartPref(); }}>Combined</button>
+        <button type="button" class:on={splitMode} onclick={() => { splitMode = true; saveChartPref(); }}>Split</button>
       </div>
     {/if}
   </div>
