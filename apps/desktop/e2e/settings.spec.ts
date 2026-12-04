@@ -64,7 +64,9 @@ test("trusted key can be added, inspected, and removed, and support bundle write
 
   await app.getByRole("button", { name: "Text bundle" }).click();
   await expect(app.locator("[data-bundle]")).toContainText("Bundle written", SETTLE);
-  await app.getByRole("button", { name: "Export Diagnostics (.zip)" }).click();
+  await app.getByRole("button", { name: /Export Diagnostics \(\.zip\)/i }).click();
+  await expect(app.locator("[data-diagnostics-modal]")).toBeVisible(SETTLE);
+  await app.locator("[data-confirm-export-diag]").click();
   await expect(app.locator('[data-panel="diagnostics"]')).toContainText("Diagnostics archive", SETTLE);
 });
 

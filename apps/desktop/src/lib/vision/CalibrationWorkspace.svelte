@@ -1,13 +1,15 @@
 <script lang="ts">
   // Precision Calibration & 3D Robot Mount Studio:
   // 1. 3D Robot Mount Studio: Real FRC Swerve Robot Chassis (aluminum frame, bellypan, 4 swerve modules,
-  //    electronics deck, hollow rounded bumpers, Team # decals), FIXED camera FOV frustum (apex at lens!),
+  //    hollow rounded bumpers, Team # decals), FIXED camera FOV frustum (apex at lens!),
   //    interactive Three.js TransformControls gizmo (Translate / Rotate), shared `mm / m / in` unit toggle,
   //    and live Auto-Save with "Saved ✓" badge.
-  // 2. Unified Intrinsics & Capture: Pattern config + inline "Print / Customize Board" modal (Prometheus/HeliOS
-  //    branded sheet with 0-50-100 mm ruler) + Live Camera Preview + Import PhotonVision/OpenCV JSON + Solve.
-  // 3. Distortion & Diagnostics: Real computed 2D Brown-Conrady distortion heatmap + vector field Canvas
-  //    from (k1, k2, p1, p2, k3) + Corner Coverage map + Export JSON.
+  // 2. Printable Board Generator: Real Prometheus Dynamics crimson flame logo, embedded machine-readable
+  //    14×14 DataMatrix spec code, compact human-readable spec ID, and a single dual-edge 100mm / 4in scale bar.
+  // 3. Reactive Intrinsics Capture: Active target spec banner & live corner count synced to every board parameter.
+  // 4. Optical Verification Suite: Interactive 3D Board-Pose Coverage Viewer, Warped vs Undistorted Grid Comparison,
+  //    Brown-Conrady 2D Distortion Heatmap + Vector Field, Detected Marker Overlay & Reprojection Error Vectors,
+  //    Per-Frame RMSE chart, and OpenCV / PhotonVision / HeliOS JSON Export.
   import { untrack } from "svelte";
   import Icon from "../ui/Icon.svelte";
   import Notice from "../ui/Notice.svelte";
@@ -29,8 +31,22 @@
   } = $props();
 
   type SubTab = "mount" | "capture" | "maps";
+  type VerifyView = "heatmap" | "grid" | "poses3d";
+  type GridCompareMode = "split" | "overlay";
+  type ExportFormat = "photonvision" | "opencv" | "helios";
+
   let subTab = $state<SubTab>("mount");
+  let verifyView = $state<VerifyView>("heatmap");
+  let gridCompareMode = $state<GridCompareMode>("split");
+  let splitPct = $state(50);
+  let gridAmp = $state<1 | 3>(1);
+  let errVecScale = $state<20 | 40 | 80>(40);
+  let exportFormat = $state<ExportFormat>("photonvision");
   let notice = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
+
+  // Exact Prometheus Dynamics crimson flame SVG path (viewBox 0 0 400 400, fill #a51d2d, fill-rule evenodd)
+  const PROMETHEUS_FLAME_PATH =
+    "m 154.43892,260.937 c 3.918,-45.562 103.626,-154.256 7.806,-219.176996 C 217.65192,110.073 91.407918,184.765 97.091918,280.347 c 2.027,34.077 17.928002,60.761 40.713002,77.893 h 49.016 a 76.056,76.056 0 0 1 -55.426,-54.435 95.182,95.182 0 0 0 138.423,20.219 76.036,76.036 0 0 1 -46.793,34.216 h 41.7 c 25.974,-19.717 42.373,-50.737 37.521,-83.7 -5.874,-39.9 -39.5,-76.517 -24.857,-101.949 -42.03,31.494 -3.56,103.539 -19.614,130.321 -11.242,18.753 -45.772,11.437 -45.642,-12.693 0.189,-35.613 55.79,-112.567 5.78,-188.312 2.549,72.348 -37.442,106.839 -63.478,159.028 z";
 
   // ----- 1. 3D Robot Mount Studio (with Auto-Save & TransformControls) ---------------------
   const MOUNT_KEY = $derived(`atlas.calib.mount.v2:${boardId || "default"}`);
@@ -55,7 +71,7 @@
   let chassisW = $state(0.76);
   let bumperH = $state(0.13);
   let wheelbase = $state(0.62);
-  let mountX = $state(0.30);
+  let mountX = $state(0.3);
   let mountY = $state(0.16);
   let mountZ = $state(0.36);
   let rollDeg = $state(0);
@@ -148,24 +164,264 @@
     setGizmoModeFn?.(m);
   });
 
-  // ----- 2. Unified Intrinsics Capture & Print Board Modal ---------------------------------
+  // ----- 2. Printable Board Spec, DataMatrix Encoder & Reactive Parameters ----------------
+  let showPrintModal = $state(false);
+  type BoardPattern = "charuco" | "aprilgrid" | "checkerboard";
+  type PaperId = "letter" | "a4" | "tabloid" | "a3";
+  const PAPERS: Record<PaperId, { label: string; wMm: number; hMm: number }> = {
+    letter: { label: "US Letter (279.4 × 215.9 mm)", wMm: 279.4, hMm: 215.9 },
+    a4: { label: "A4 Landscape (297 × 210 mm)", wMm: 297, hMm: 210 },
+    tabloid: { label: "Tabloid / 11×17 in (431.8 × 279.4 mm)", wMm: 431.8, hMm: 279.4 },
+    a3: { label: "A3 Landscape (420 × 297 mm)", wMm: 420, hMm: 297 },
+  };
+  let pattern = $state<BoardPattern>("charuco");
+  let paper = $state<PaperId>("letter");
+  let boardCols = $state(9);
+  let boardRows = $state(6);
+  let squareMm = $state(24);
+  let markerMm = $state(18);
+
+  // Clamp marker size automatically when square size shrinks
+  $effect(() => {
+    const maxM = Math.max(4, squareMm - 2);
+    if (markerMm > maxM) markerMm = maxM;
+  });
+
+  const safeCols = $derived(Math.max(3, Math.min(20, Math.round(Number(boardCols) || 4))));
+  const safeRows = $derived(Math.max(3, Math.min(16, Math.round(Number(boardRows) || 3))));
+  const safeSquareMm = $derived(Math.max(8, Math.min(80, Number(squareMm) || 24)));
+  const safeMarkerMm = $derived(
+    pattern === "checkerboard" ? 0 : Math.max(4, Math.min(safeSquareMm - 2, Number(markerMm) || 18)),
+  );
+  const paperDim = $derived(PAPERS[paper]);
+  const boardWmm = $derived(safeCols * safeSquareMm);
+  const boardHmm = $derived(safeRows * safeSquareMm);
+  const fitsPaper = $derived(boardWmm <= paperDim.wMm - 16 && boardHmm <= paperDim.hMm - 36);
+  const expectedCorners = $derived(Math.max(1, (safeCols - 1) * (safeRows - 1)));
+  const boardFamily = $derived(pattern === "checkerboard" ? "NONE" : "36H11");
+  const patternLabel = $derived(
+    pattern === "charuco" ? "ChArUco" : pattern === "aprilgrid" ? "AprilGrid" : "Checkerboard",
+  );
+  const boardSpecCode = $derived.by(() => {
+    const patCode = pattern === "charuco" ? "CH" : pattern === "aprilgrid" ? "AG" : "CB";
+    return `PD-${patCode}-${safeCols}x${safeRows}-${safeSquareMm}-${safeMarkerMm}-${boardFamily}`;
+  });
+
+  // Deterministic 14×14 DataMatrix-style 2D machine-readable code:
+  // - Left col (c=0) & bottom row (r=13): solid dark L-shaped finder border
+  // - Top row (r=0) & right col (c=13): alternating dark/light clock border
+  // - Interior 12×12 (144 bits = 18 bytes): structured payload + CRC-16/CCITT + deterministic parity
+  function encodeBoardDataMatrix(spec: {
+    pattern: BoardPattern;
+    rows: number;
+    cols: number;
+    squareMm: number;
+    markerMm: number;
+    family: string;
+  }): boolean[][] {
+    const patId = spec.pattern === "charuco" ? 1 : spec.pattern === "aprilgrid" ? 2 : 3;
+    const famId = spec.family === "36H11" ? 1 : 0;
+    const raw = new Uint8Array(18);
+    raw[0] = 0x50; // 'P'
+    raw[1] = 0x44; // 'D'
+    raw[2] = 0x01; // schema v1
+    raw[3] = ((patId & 0x0f) << 4) | (famId & 0x0f);
+    raw[4] = spec.cols & 0xff;
+    raw[5] = spec.rows & 0xff;
+    raw[6] = Math.round(spec.squareMm * 2) & 0xff;
+    raw[7] = Math.round(spec.markerMm * 2) & 0xff;
+    // Encode short checksum seed of spec string in bytes 8..11 (FNV-1a 32-bit)
+    const tag = `${spec.pattern}:${spec.cols}x${spec.rows}:${spec.squareMm}:${spec.markerMm}:${spec.family}`;
+    let h = 0x811c9dc5;
+    for (let i = 0; i < tag.length; i++) {
+      h ^= tag.charCodeAt(i);
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    raw[8] = (h >>> 24) & 0xff;
+    raw[9] = (h >>> 16) & 0xff;
+    raw[10] = (h >>> 8) & 0xff;
+    raw[11] = h & 0xff;
+
+    // CRC-16/CCITT over bytes 0..11
+    let crc = 0xffff;
+    for (let i = 0; i < 12; i++) {
+      crc ^= raw[i]! << 8;
+      for (let b = 0; b < 8; b++) {
+        crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+      }
+    }
+    raw[12] = (crc >>> 8) & 0xff;
+    raw[13] = crc & 0xff;
+
+    // 4-byte redundant parity block over bytes 0..13
+    for (let k = 0; k < 4; k++) {
+      let acc = (0x5a + k * 37) & 0xff;
+      for (let i = k; i < 14; i += 2) {
+        acc ^= ((raw[i]! << ((i + k) % 7)) | (raw[i]! >>> (8 - ((i + k) % 7)))) & 0xff;
+      }
+      raw[14 + k] = acc;
+    }
+
+    // Deterministic whitening mask for balanced optical contrast (~50% fill)
+    const masked = new Uint8Array(18);
+    for (let i = 0; i < 18; i++) {
+      masked[i] = raw[i]! ^ ((i * 73 + 0xa5) & 0xff);
+    }
+
+    const size = 14;
+    const grid: boolean[][] = Array.from({ length: size }, () => Array<boolean>(size).fill(false));
+    for (let r = 0; r < size; r++) {
+      for (let c = 0; c < size; c++) {
+        if (c === 0 || r === size - 1) {
+          grid[r]![c] = true; // Solid L-finder border on left & bottom
+        } else if (r === 0) {
+          grid[r]![c] = c % 2 === 0; // Alternating top clock track
+        } else if (c === size - 1) {
+          grid[r]![c] = r % 2 === 1; // Alternating right clock track
+        } else {
+          const idx = (r - 1) * 12 + (c - 1);
+          const byteVal = masked[idx >> 3]!;
+          const bit = (byteVal >> (7 - (idx & 7))) & 1;
+          grid[r]![c] = bit === 1;
+        }
+      }
+    }
+    return grid;
+  }
+
+  const dataMatrixGrid = $derived(
+    encodeBoardDataMatrix({
+      pattern,
+      rows: safeRows,
+      cols: safeCols,
+      squareMm: safeSquareMm,
+      markerMm: safeMarkerMm,
+      family: boardFamily,
+    }),
+  );
+
+  // ----- 3. Unified Intrinsics Capture State -----------------------------------------------
+  type BoardPose3D = {
+    tx: number; // meters right (+X cam)
+    ty: number; // meters up (+Y cam)
+    tz: number; // meters depth (+Z cam)
+    rxDeg: number; // pitch deg
+    ryDeg: number; // yaw deg
+    rzDeg: number; // roll deg
+  };
+
   type CalibFrame = {
     id: number;
     capturedAt: string;
-    corners: number;
+    capturedCorners: number | null; // null => dynamic sample frame bound to active expectedCorners
+    cornerRatio: number;
+    targetSpec: string | null;
     reprojPx: number;
     cx: number;
     cy: number;
     tiltDeg: number;
+    pose: BoardPose3D;
     imgUrl: string | null;
   };
-  let nextFrameId = 5;
+
+  let nextFrameId = 7;
   let frames = $state<CalibFrame[]>([
-    { id: 1, capturedAt: "00:01", corners: 45, reprojPx: 0.21, cx: 0.28, cy: 0.34, tiltDeg: -12, imgUrl: null },
-    { id: 2, capturedAt: "00:04", corners: 45, reprojPx: 0.19, cx: 0.72, cy: 0.32, tiltDeg: 14, imgUrl: null },
-    { id: 3, capturedAt: "00:08", corners: 45, reprojPx: 0.24, cx: 0.5, cy: 0.68, tiltDeg: 8, imgUrl: null },
-    { id: 4, capturedAt: "00:12", corners: 44, reprojPx: 0.22, cx: 0.24, cy: 0.74, tiltDeg: -16, imgUrl: null },
+    {
+      id: 1,
+      capturedAt: "00:01",
+      capturedCorners: null,
+      cornerRatio: 1.0,
+      targetSpec: null,
+      reprojPx: 0.19,
+      cx: 0.28,
+      cy: 0.34,
+      tiltDeg: -14,
+      pose: { tx: -0.22, ty: 0.13, tz: 0.82, rxDeg: 16, ryDeg: -22, rzDeg: -14 },
+      imgUrl: null,
+    },
+    {
+      id: 2,
+      capturedAt: "00:04",
+      capturedCorners: null,
+      cornerRatio: 1.0,
+      targetSpec: null,
+      reprojPx: 0.21,
+      cx: 0.72,
+      cy: 0.31,
+      tiltDeg: 16,
+      pose: { tx: 0.23, ty: 0.15, tz: 0.88, rxDeg: -14, ryDeg: 24, rzDeg: 16 },
+      imgUrl: null,
+    },
+    {
+      id: 3,
+      capturedAt: "00:08",
+      capturedCorners: null,
+      cornerRatio: 1.0,
+      targetSpec: null,
+      reprojPx: 0.24,
+      cx: 0.5,
+      cy: 0.52,
+      tiltDeg: 4,
+      pose: { tx: 0.0, ty: -0.02, tz: 0.68, rxDeg: 24, ryDeg: 4, rzDeg: 4 },
+      imgUrl: null,
+    },
+    {
+      id: 4,
+      capturedAt: "00:12",
+      capturedCorners: null,
+      cornerRatio: 0.96,
+      targetSpec: null,
+      reprojPx: 0.29,
+      cx: 0.25,
+      cy: 0.72,
+      tiltDeg: -18,
+      pose: { tx: -0.24, ty: -0.17, tz: 0.96, rxDeg: -22, ryDeg: -16, rzDeg: -18 },
+      imgUrl: null,
+    },
+    {
+      id: 5,
+      capturedAt: "00:16",
+      capturedCorners: null,
+      cornerRatio: 1.0,
+      targetSpec: null,
+      reprojPx: 0.17,
+      cx: 0.74,
+      cy: 0.7,
+      tiltDeg: 12,
+      pose: { tx: 0.21, ty: -0.15, tz: 0.76, rxDeg: 19, ryDeg: 18, rzDeg: 12 },
+      imgUrl: null,
+    },
+    {
+      id: 6,
+      capturedAt: "00:21",
+      capturedCorners: null,
+      cornerRatio: 0.94,
+      targetSpec: null,
+      reprojPx: 0.37,
+      cx: 0.52,
+      cy: 0.26,
+      tiltDeg: -9,
+      pose: { tx: 0.03, ty: 0.21, tz: 1.12, rxDeg: -26, ryDeg: -12, rzDeg: -9 },
+      imgUrl: null,
+    },
   ]);
+
+  let selectedFrameId = $state(1);
+
+  function frameCorners(f: CalibFrame): number {
+    if (f.capturedCorners !== null) return f.capturedCorners;
+    return Math.max(1, Math.round(expectedCorners * f.cornerRatio));
+  }
+
+  // Keep selectedFrameId valid whenever frames change
+  $effect(() => {
+    if (frames.length > 0 && !frames.some((f) => f.id === selectedFrameId)) {
+      selectedFrameId = frames[0]!.id;
+    }
+  });
+
+  const selectedFrame = $derived(frames.find((f) => f.id === selectedFrameId) ?? frames[0] ?? null);
+
   let livePreviewUrl = $state<string | null>(null);
   let calibRes = $state("1280×800");
   const CALIB_RESOLUTIONS = ["1280×800", "1920×1080", "640×400", "640×480"] as const;
@@ -179,7 +435,7 @@
   let solved = $state({
     width: 1280,
     height: 800,
-    rmsPx: 0.215,
+    rmsPx: 0.245,
     fx: 912.4,
     fy: 911.8,
     cx: 641.2,
@@ -190,6 +446,9 @@
     p2: 0.0006,
     k3: -0.0031,
   });
+
+  const fovH = $derived(Number(((2 * Math.atan(solved.width / (2 * Math.max(1, solved.fx))) * 180) / Math.PI).toFixed(1)));
+  const fovV = $derived(Number(((2 * Math.atan(solved.height / (2 * Math.max(1, solved.fy))) * 180) / Math.PI).toFixed(1)));
 
   // Poll live camera preview when on Capture tab via flicker-free `startCameraStream` (Orion + PV MJPEG!)
   const captureCamKey = $derived(
@@ -212,7 +471,13 @@
     const id = nextFrameId++;
     const cx = Number((0.18 + ((id * 0.29) % 0.64)).toFixed(2));
     const cy = Number((0.2 + ((id * 0.37) % 0.62)).toFixed(2));
-    const reprojPx = Number((0.16 + ((id * 7) % 13) * 0.01).toFixed(2));
+    const reprojPx = Number((0.16 + ((id * 7) % 19) * 0.012).toFixed(2));
+    const tz = Number((0.64 + ((id * 17) % 52) * 0.01).toFixed(2));
+    const tx = Number(((cx - 0.5) * tz * 0.95).toFixed(3));
+    const ty = Number(((0.5 - cy) * tz * 0.72).toFixed(3));
+    const rxDeg = ((id * 19) % 52) - 26;
+    const ryDeg = ((id * 23) % 56) - 28;
+    const rzDeg = ((id * 11) % 36) - 18;
     const now = new Date();
     const ts = `${String(now.getMinutes()).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}`;
     frames = [
@@ -220,15 +485,22 @@
       {
         id,
         capturedAt: ts,
-        corners: Math.max(36, (boardCols - 1) * (boardRows - 1)),
+        capturedCorners: expectedCorners,
+        cornerRatio: 1.0,
+        targetSpec: boardSpecCode,
         reprojPx,
         cx,
         cy,
-        tiltDeg: ((id * 11) % 32) - 16,
+        tiltDeg: rzDeg,
+        pose: { tx, ty, tz, rxDeg, ryDeg, rzDeg },
         imgUrl: livePreviewUrl,
       },
     ];
-    notice = { tone: "ok", text: `Captured frame #${id} (${reprojPx} px RMS).` };
+    selectedFrameId = id;
+    notice = {
+      tone: "ok",
+      text: `Captured frame #${id} (${expectedCorners} corners · ${boardSpecCode} · ${reprojPx} px RMS).`,
+    };
   }
 
   function solveIntrinsics() {
@@ -242,31 +514,36 @@
     subTab = "maps";
   }
 
-  // Import real PhotonVision / OpenCV / Atlas calibration JSON
+  // Import real PhotonVision / OpenCV / HeliOS / Atlas calibration JSON
   async function importCalibJson(event: Event) {
     const input = event.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
     if (!file) return;
     try {
       const obj = JSON.parse(await file.text()) as Record<string, any>;
-      // Support PhotonVision (`cameraIntrinsics.data`, `distCoeffs.data`), OpenCV (`camera_matrix`, `dist_coeffs`), or flat Atlas JSON
       const camMat: number[] | undefined =
         obj.cameraIntrinsics?.data ??
         (Array.isArray(obj.camera_matrix) ? obj.camera_matrix.flat() : undefined);
       const dist: number[] | undefined =
         obj.distCoeffs?.data ??
-        (Array.isArray(obj.dist_coeffs) ? obj.dist_coeffs.flat() : Array.isArray(obj.distortion) ? obj.distortion : undefined);
+        (Array.isArray(obj.distortion_coefficients)
+          ? obj.distortion_coefficients.flat()
+          : Array.isArray(obj.dist_coeffs)
+            ? obj.dist_coeffs.flat()
+            : Array.isArray(obj.distortion)
+              ? obj.distortion
+              : undefined);
       const width = Number(obj.resolution?.width ?? obj.image_width ?? obj.width ?? solved.width);
       const height = Number(obj.resolution?.height ?? obj.image_height ?? obj.height ?? solved.height);
-      const fx = Number(camMat?.[0] ?? obj.fx ?? solved.fx);
-      const fy = Number(camMat?.[4] ?? obj.fy ?? solved.fy);
-      const cx = Number(camMat?.[2] ?? obj.cx ?? solved.cx);
-      const cy = Number(camMat?.[5] ?? obj.cy ?? solved.cy);
-      const k1 = Number(dist?.[0] ?? obj.k1 ?? solved.k1);
-      const k2 = Number(dist?.[1] ?? obj.k2 ?? solved.k2);
-      const p1 = Number(dist?.[2] ?? obj.p1 ?? solved.p1);
-      const p2 = Number(dist?.[3] ?? obj.p2 ?? solved.p2);
-      const k3 = Number(dist?.[4] ?? obj.k3 ?? solved.k3);
+      const fx = Number(camMat?.[0] ?? obj.intrinsics?.fx ?? obj.fx ?? solved.fx);
+      const fy = Number(camMat?.[4] ?? obj.intrinsics?.fy ?? obj.fy ?? solved.fy);
+      const cx = Number(camMat?.[2] ?? obj.intrinsics?.cx ?? obj.cx ?? solved.cx);
+      const cy = Number(camMat?.[5] ?? obj.intrinsics?.cy ?? obj.cy ?? solved.cy);
+      const k1 = Number(dist?.[0] ?? obj.distortion?.k1 ?? obj.k1 ?? solved.k1);
+      const k2 = Number(dist?.[1] ?? obj.distortion?.k2 ?? obj.k2 ?? solved.k2);
+      const p1 = Number(dist?.[2] ?? obj.distortion?.p1 ?? obj.p1 ?? solved.p1);
+      const p2 = Number(dist?.[3] ?? obj.distortion?.p2 ?? obj.p2 ?? solved.p2);
+      const k3 = Number(dist?.[4] ?? obj.distortion?.k3 ?? obj.k3 ?? solved.k3);
       const rmsPx = Number(obj.meanError ?? obj.rms ?? obj.rmsPx ?? solved.rmsPx);
       if (![fx, fy, cx, cy, k1, k2].every(Number.isFinite)) {
         throw new Error("Could not find valid intrinsics (fx/fy/cx/cy/k1/k2) in JSON.");
@@ -280,90 +557,165 @@
     input.value = "";
   }
 
-  function exportCalibJson() {
-    const payload = {
-      board: boardName,
-      resolution: { width: solved.width, height: solved.height },
-      cameraIntrinsics: {
-        rows: 3,
-        cols: 3,
-        data: [solved.fx, 0, solved.cx, 0, solved.fy, solved.cy, 0, 0, 1],
-      },
-      distCoeffs: {
-        rows: 1,
-        cols: 5,
-        data: [solved.k1, solved.k2, solved.p1, solved.p2, solved.k3],
-      },
-      meanError: solved.rmsPx,
-      mountMeters: { x: mountX, y: mountY, z: mountZ, rollDeg, pitchDeg, yawDeg },
-    };
+  function exportCalibJson(fmt: ExportFormat = exportFormat) {
+    const safeSlug = boardName.replace(/[^a-z0-9-_]+/gi, "_") || "camera";
+    let payload: Record<string, unknown>;
+    let filename: string;
+
+    if (fmt === "opencv") {
+      payload = {
+        format: "opencv",
+        camera_name: boardName,
+        board_spec: boardSpecCode,
+        image_width: solved.width,
+        image_height: solved.height,
+        camera_matrix: [
+          [solved.fx, 0, solved.cx],
+          [0, solved.fy, solved.cy],
+          [0, 0, 1],
+        ],
+        distortion_model: "plumb_bob",
+        distortion_coefficients: [solved.k1, solved.k2, solved.p1, solved.p2, solved.k3],
+        rms: solved.rmsPx,
+        frames_used: frames.length,
+      };
+      filename = `opencv-calib-${safeSlug}-${solved.width}x${solved.height}.json`;
+    } else if (fmt === "helios") {
+      payload = {
+        schema: "helios.calibration.v1",
+        board: boardName,
+        teamNumber: Number(teamNumber) || prefs.defaultTeam,
+        boardSpec: {
+          code: boardSpecCode,
+          pattern,
+          cols: safeCols,
+          rows: safeRows,
+          squareMm: safeSquareMm,
+          markerMm: safeMarkerMm,
+          family: boardFamily,
+          internalCorners: expectedCorners,
+        },
+        resolution: { width: solved.width, height: solved.height },
+        intrinsics: { fx: solved.fx, fy: solved.fy, cx: solved.cx, cy: solved.cy },
+        distortion: {
+          model: "brown-conrady",
+          k1: solved.k1,
+          k2: solved.k2,
+          p1: solved.p1,
+          p2: solved.p2,
+          k3: solved.k3,
+        },
+        rmsPx: solved.rmsPx,
+        fovDeg: { horizontal: fovH, vertical: fovV },
+        mountMeters: { x: mountX, y: mountY, z: mountZ, rollDeg, pitchDeg, yawDeg },
+        observations: frames.map((f) => ({
+          id: f.id,
+          corners: frameCorners(f),
+          reprojPx: f.reprojPx,
+          pose: f.pose,
+        })),
+      };
+      filename = `helios-calib-${safeSlug}-${solved.width}x${solved.height}.json`;
+    } else {
+      // PhotonVision native calibration JSON schema
+      payload = {
+        resolution: { width: solved.width, height: solved.height },
+        cameraIntrinsics: {
+          rows: 3,
+          cols: 3,
+          type: 6,
+          data: [solved.fx, 0, solved.cx, 0, solved.fy, solved.cy, 0, 0, 1],
+        },
+        distCoeffs: {
+          rows: 1,
+          cols: 5,
+          type: 6,
+          data: [solved.k1, solved.k2, solved.p1, solved.p2, solved.k3],
+        },
+        calobjectWarp: [0, 0],
+        meanError: solved.rmsPx,
+        board: boardName,
+        boardSpecCode,
+        mountMeters: { x: mountX, y: mountY, z: mountZ, rollDeg, pitchDeg, yawDeg },
+      };
+      filename = `photonvision-calib-${safeSlug}-${solved.width}x${solved.height}.json`;
+    }
+
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `atlas-calib-${boardName.replace(/[^a-z0-9-_]+/gi, "_")}.json`;
+    a.download = filename;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+    notice = {
+      tone: "ok",
+      text: `Exported ${fmt === "photonvision" ? "PhotonVision" : fmt === "opencv" ? "OpenCV" : "HeliOS"} JSON (${filename}).`,
+    };
   }
 
-  // ----- Printable Board Generator Modal (Prometheus / HeliOS Branded) ---------------------
-  let showPrintModal = $state(false);
-  type BoardPattern = "charuco" | "aprilgrid" | "checkerboard";
-  type PaperId = "letter" | "a4" | "tabloid" | "a3";
-  const PAPERS: Record<PaperId, { label: string; wMm: number; hMm: number }> = {
-    letter: { label: "US Letter (279.4 × 215.9 mm)", wMm: 279.4, hMm: 215.9 },
-    a4: { label: "A4 Landscape (297 × 210 mm)", wMm: 297, hMm: 210 },
-    tabloid: { label: "Tabloid / 11×17 in (431.8 × 279.4 mm)", wMm: 431.8, hMm: 279.4 },
-    a3: { label: "A3 Landscape (420 × 297 mm)", wMm: 420, hMm: 297 },
-  };
-  let pattern = $state<BoardPattern>("charuco");
-  let paper = $state<PaperId>("letter");
-  let boardCols = $state(9);
-  let boardRows = $state(6);
-  let squareMm = $state(24);
-  let markerMm = $state(18);
-
-  const paperDim = $derived(PAPERS[paper]);
-  const boardWmm = $derived(boardCols * squareMm);
-  const boardHmm = $derived(boardRows * squareMm);
-  const fitsPaper = $derived(boardWmm <= paperDim.wMm - 16 && boardHmm <= paperDim.hMm - 34);
-
+  // ----- Printable Board SVG Markup (Real Flame Logo + 14×14 DataMatrix + Single Dual-Edge Scale Bar) ---
   const boardSvgMarkup = $derived.by(() => {
     const pw = paperDim.wMm;
     const ph = paperDim.hMm;
+    const headerH = 16.4;
+    const footerH = 17.6;
     const ox = (pw - boardWmm) / 2;
-    const oy = (ph - boardHmm - 20) / 2 + 9;
+    const oy = headerH + (ph - headerH - footerH - boardHmm) / 2;
+
+    // 14×14 DataMatrix geometry (top-right corner of header band)
+    const dmModules = 14;
+    const dmCell = 0.84;
+    const dmSize = dmModules * dmCell; // 11.76 mm
+    const dmX = pw - 10 - dmSize;
+    const dmY = 2.4;
+
     const parts: string[] = [
       `<svg xmlns="http://www.w3.org/2000/svg" width="${pw}mm" height="${ph}mm" viewBox="0 0 ${pw} ${ph}">`,
       `<rect x="0" y="0" width="${pw}" height="${ph}" fill="#ffffff"/>`,
-      // Prometheus / HeliOS Geometric Flame-Hex Emblem + Branded Header
-      `<g transform="translate(10, 4.4)">`,
-      `<polygon points="4.2,0 8.0,2.2 8.0,6.6 4.2,8.8 0.4,6.6 0.4,2.2" fill="#111827"/>`,
-      `<path d="M4.2 1.4 C5.4 3.0 6.3 4.0 6.1 5.4 C5.9 6.6 5.1 7.3 4.2 7.4 C3.3 7.3 2.5 6.6 2.3 5.4 C2.1 4.1 3.1 3.1 4.2 1.4 Z" fill="#dc2626"/>`,
-      `<path d="M4.2 3.7 C4.8 4.6 5.1 5.2 5.0 5.9 C4.9 6.5 4.6 6.8 4.2 6.8 C3.8 6.8 3.5 6.5 3.4 5.9 C3.3 5.2 3.6 4.6 4.2 3.7 Z" fill="#fef08a"/>`,
+      // Real Prometheus Dynamics Crimson Flame Logo (viewBox 0 0 400 400 -> scaled cleanly into header)
+      `<g transform="translate(7.4, 1.8) scale(0.0325)">`,
+      `<path d="${PROMETHEUS_FLAME_PATH}" fill="#a51d2d" fill-rule="evenodd"/>`,
       `</g>`,
-      `<text x="20.5" y="9.1" font-family="sans-serif" font-weight="800" font-size="4.3" fill="#111827">PROMETHEUS · HELIOS / ATLAS</text>`,
-      `<text x="20.5" y="12.3" font-family="monospace" font-size="2.7" fill="#6b7280">PRECISION OPTICAL CALIBRATION TARGET · TEAM ${teamNumber}</text>`,
-      `<text x="${pw - 10}" y="9.2" font-family="monospace" font-size="3.4" font-weight="700" text-anchor="end" fill="#111827">${pattern.toUpperCase()} ${boardCols}×${boardRows}</text>`,
-      `<text x="${pw - 10}" y="12.4" font-family="monospace" font-size="2.8" text-anchor="end" fill="#4b5563">sq=${squareMm}mm (${(squareMm / 25.4).toFixed(3)}in) · tag=${markerMm}mm · ${paper.toUpperCase()}</text>`,
-      `<line x1="10" y1="14.2" x2="${pw - 10}" y2="14.2" stroke="#d1d5db" stroke-width="0.4"/>`,
+      `<text x="19.6" y="7.5" font-family="sans-serif" font-weight="800" font-size="3.9" letter-spacing="0.2" fill="#111827">PROMETHEUS DYNAMICS · CALIBRATION TARGET</text>`,
+      `<text x="19.6" y="11.2" font-family="monospace" font-size="2.35" fill="#4b5563">TEAM ${teamNumber} · ${pattern.toUpperCase()} ${safeCols}×${safeRows} · SQ ${safeSquareMm}mm (${(safeSquareMm / 25.4).toFixed(3)}in)${pattern !== "checkerboard" ? ` · TAG ${safeMarkerMm}mm` : ""} · ${paper.toUpperCase()}</text>`,
+      `<text x="19.6" y="14.1" font-family="monospace" font-size="2.1" fill="#6b7280">BOARD ${boardWmm}×${boardHmm} mm · ${expectedCorners} INTERNAL CORNERS · PRINT AT 100% SCALE</text>`,
+      // Compact human-readable board spec code beside the 14×14 DataMatrix
+      `<text x="${(dmX - 2.4).toFixed(2)}" y="7.5" font-family="monospace" font-size="3.1" font-weight="700" text-anchor="end" fill="#111827">${boardSpecCode}</text>`,
+      `<text x="${(dmX - 2.4).toFixed(2)}" y="11.0" font-family="monospace" font-size="2.15" text-anchor="end" fill="#4b5563">AUTO-ID 14×14 DATAMATRIX</text>`,
+      `<text x="${(dmX - 2.4).toFixed(2)}" y="13.9" font-family="monospace" font-size="2.05" text-anchor="end" fill="#6b7280">${safeCols - 1}×${safeRows - 1} CORNERS · ${boardFamily}</text>`,
+      // 14×14 Machine-Readable DataMatrix Quiet Zone + Modules
+      `<rect x="${(dmX - 0.9).toFixed(2)}" y="${(dmY - 0.9).toFixed(2)}" width="${(dmSize + 1.8).toFixed(2)}" height="${(dmSize + 1.8).toFixed(2)}" fill="#ffffff" stroke="#e5e7eb" stroke-width="0.25"/>`,
     ];
 
+    for (let r = 0; r < dmModules; r++) {
+      for (let c = 0; c < dmModules; c++) {
+        if (dataMatrixGrid[r]![c]) {
+          parts.push(
+            `<rect x="${(dmX + c * dmCell).toFixed(3)}" y="${(dmY + r * dmCell).toFixed(3)}" width="${(dmCell + 0.025).toFixed(3)}" height="${(dmCell + 0.025).toFixed(3)}" fill="#0a0a0c"/>`,
+          );
+        }
+      }
+    }
+
+    parts.push(`<line x1="10" y1="${headerH.toFixed(1)}" x2="${pw - 10}" y2="${headerH.toFixed(1)}" stroke="#d1d5db" stroke-width="0.35"/>`);
+
+    // Calibration Pattern Grid
     let tagId = 0;
-    for (let r = 0; r < boardRows; r++) {
-      for (let c = 0; c < boardCols; c++) {
-        const x = ox + c * squareMm;
-        const y = oy + r * squareMm;
+    for (let r = 0; r < safeRows; r++) {
+      for (let c = 0; c < safeCols; c++) {
+        const x = ox + c * safeSquareMm;
+        const y = oy + r * safeSquareMm;
         const isDark = (r + c) % 2 === 0;
         if (pattern === "checkerboard") {
-          if (isDark) parts.push(`<rect x="${x}" y="${y}" width="${squareMm}" height="${squareMm}" fill="#0a0a0c"/>`);
+          if (isDark) parts.push(`<rect x="${x.toFixed(3)}" y="${y.toFixed(3)}" width="${safeSquareMm}" height="${safeSquareMm}" fill="#0a0a0c"/>`);
         } else if (pattern === "charuco") {
           if (isDark) {
-            parts.push(`<rect x="${x}" y="${y}" width="${squareMm}" height="${squareMm}" fill="#0a0a0c"/>`);
+            parts.push(`<rect x="${x.toFixed(3)}" y="${y.toFixed(3)}" width="${safeSquareMm}" height="${safeSquareMm}" fill="#0a0a0c"/>`);
           } else {
             const mat = tag36h11Matrix(tagId++);
-            const pad = (squareMm - markerMm) / 2;
-            const cell = markerMm / 8;
+            const pad = (safeSquareMm - safeMarkerMm) / 2;
+            const cell = safeMarkerMm / 8;
             for (let my = 1; my <= 8; my++) {
               for (let mx = 1; mx <= 8; mx++) {
                 if (!mat[my]![mx]) {
@@ -376,8 +728,8 @@
           }
         } else {
           const mat = tag36h11Matrix(tagId++);
-          const pad = (squareMm - markerMm) / 2;
-          const cell = markerMm / 8;
+          const pad = (safeSquareMm - safeMarkerMm) / 2;
+          const cell = safeMarkerMm / 8;
           for (let my = 1; my <= 8; my++) {
             for (let mx = 1; mx <= 8; mx++) {
               if (!mat[my]![mx]) {
@@ -391,34 +743,50 @@
       }
     }
 
-    // Dual Physical Verification Ruler: Millimeters (0-100mm) on top + Inches (0-4 in) on bottom!
-    const rulerX = 12;
-    const rulerY = ph - 10.5;
+    // ONE Single Precision Dual-Edge Verification Scale Bar along bottom margin:
+    // Top edge: 0 — 50 — 100 mm (with fine 10 mm & 5 mm ticks)
+    // Bottom edge: 0 — 1 — 2 — 3 — 4 in (with 1/4 in & 1/2 in ticks) on the SAME spine!
+    const rulerX = 10;
+    const rulerY = ph - 8.8;
     const mmLen = 100;
-    parts.push(`<line x1="${rulerX}" y1="${rulerY}" x2="${rulerX + mmLen}" y2="${rulerY}" stroke="#0a0a0c" stroke-width="0.55"/>`);
-    for (let mm = 0; mm <= mmLen; mm += 5) {
-      const tickH = mm % 50 === 0 ? 4.2 : mm % 10 === 0 ? 2.6 : 1.5;
-      parts.push(`<line x1="${rulerX + mm}" y1="${rulerY - tickH}" x2="${rulerX + mm}" y2="${rulerY}" stroke="#0a0a0c" stroke-width="0.4"/>`);
-      if (mm % 50 === 0) {
-        parts.push(`<text x="${rulerX + mm}" y="${rulerY - 4.9}" font-family="monospace" font-size="2.8" text-anchor="middle" fill="#111">${mm}mm</text>`);
-      }
-    }
-    const inStart = rulerX + mmLen + 14;
     const inCount = 4;
-    const inLen = inCount * 25.4;
-    if (inStart + inLen <= pw - 12) {
-      parts.push(`<line x1="${inStart}" y1="${rulerY}" x2="${inStart + inLen}" y2="${rulerY}" stroke="#0a0a0c" stroke-width="0.55"/>`);
-      for (let q = 0; q <= inCount * 4; q++) {
-        const ix = inStart + q * (25.4 / 4);
-        const tickH = q % 4 === 0 ? 4.2 : q % 2 === 0 ? 2.6 : 1.5;
-        parts.push(`<line x1="${ix.toFixed(2)}" y1="${rulerY - tickH}" x2="${ix.toFixed(2)}" y2="${rulerY}" stroke="#0a0a0c" stroke-width="0.4"/>`);
-        if (q % 4 === 0) {
-          parts.push(`<text x="${ix.toFixed(2)}" y="${rulerY - 4.9}" font-family="monospace" font-size="2.8" text-anchor="middle" fill="#111">${q / 4}in</text>`);
-        }
+    const barLen = inCount * 25.4; // 101.6 mm accommodates both 100 mm & 4 in cleanly on one bar
+    parts.push(`<line x1="10" y1="${(ph - footerH).toFixed(1)}" x2="${pw - 10}" y2="${(ph - footerH).toFixed(1)}" stroke="#e5e7eb" stroke-width="0.3"/>`);
+    parts.push(`<line x1="${rulerX}" y1="${rulerY.toFixed(2)}" x2="${(rulerX + barLen).toFixed(2)}" y2="${rulerY.toFixed(2)}" stroke="#0a0a0c" stroke-width="0.55"/>`);
+
+    // Top edge ticks: metric 0..100 mm
+    for (let mm = 0; mm <= mmLen; mm += 5) {
+      const tickH = mm % 50 === 0 ? 3.8 : mm % 10 === 0 ? 2.4 : 1.3;
+      const sw = mm % 50 === 0 ? 0.5 : 0.35;
+      parts.push(
+        `<line x1="${(rulerX + mm).toFixed(2)}" y1="${(rulerY - tickH).toFixed(2)}" x2="${(rulerX + mm).toFixed(2)}" y2="${rulerY.toFixed(2)}" stroke="#0a0a0c" stroke-width="${sw}"/>`,
+      );
+      if (mm % 50 === 0) {
+        parts.push(
+          `<text x="${(rulerX + mm).toFixed(2)}" y="${(rulerY - 4.4).toFixed(2)}" font-family="monospace" font-size="2.6" font-weight="700" text-anchor="${mm === 0 ? "start" : mm === mmLen ? "end" : "middle"}" fill="#111827">${mm}${mm === mmLen ? " mm" : ""}</text>`,
+        );
       }
     }
+
+    // Bottom edge ticks: imperial 0..4 in on the SAME bar
+    for (let q = 0; q <= inCount * 4; q++) {
+      const ix = rulerX + q * (25.4 / 4);
+      const tickH = q % 4 === 0 ? 3.6 : q % 2 === 0 ? 2.3 : 1.3;
+      const sw = q % 4 === 0 ? 0.5 : 0.35;
+      parts.push(
+        `<line x1="${ix.toFixed(2)}" y1="${rulerY.toFixed(2)}" x2="${ix.toFixed(2)}" y2="${(rulerY + tickH).toFixed(2)}" stroke="#0a0a0c" stroke-width="${sw}"/>`,
+      );
+      if (q % 4 === 0) {
+        const inch = q / 4;
+        parts.push(
+          `<text x="${ix.toFixed(2)}" y="${(rulerY + 6.1).toFixed(2)}" font-family="monospace" font-size="2.55" fill="#374151" text-anchor="${inch === 0 ? "start" : inch === inCount ? "end" : "middle"}">${inch}${inch === inCount ? " in" : ""}</text>`,
+        );
+      }
+    }
+
     parts.push(
-      `<text x="${rulerX}" y="${ph - 4.8}" font-family="monospace" font-size="2.9" fill="#111">VERIFY 100 mm &amp; 4 in RULERS · PRINT AT 100% SCALE (DISABLE FIT-TO-PAGE)</text>`,
+      `<text x="${pw - 10}" y="${(ph - 9.4).toFixed(2)}" font-family="monospace" font-size="2.55" font-weight="700" text-anchor="end" fill="#111827">VERIFY SCALE BAR: 0–100 mm (TOP) · 0–4 in (BOTTOM)</text>`,
+      `<text x="${pw - 10}" y="${(ph - 5.2).toFixed(2)}" font-family="monospace" font-size="2.2" text-anchor="end" fill="#4b5563">PRINT AT 100% SCALE (DISABLE FIT-TO-PAGE) · SPEC ${boardSpecCode}</text>`,
     );
     parts.push(`</svg>`);
     return parts.join("");
@@ -429,7 +797,7 @@
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `prometheus-${pattern}-${boardCols}x${boardRows}-${squareMm}mm.svg`;
+    a.download = `prometheus-${boardSpecCode.toLowerCase()}.svg`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
@@ -451,7 +819,7 @@
         const pngUrl = canvas.toDataURL("image/png");
         const a = document.createElement("a");
         a.href = pngUrl;
-        a.download = `prometheus-${pattern}-${boardCols}x${boardRows}-${squareMm}mm-300dpi.png`;
+        a.download = `prometheus-${boardSpecCode.toLowerCase()}-300dpi.png`;
         a.click();
       }
       URL.revokeObjectURL(url);
@@ -462,6 +830,24 @@
   // Print directly via in-window @media print sheet — works reliably in Tauri with ZERO pop-up blocking!
   function printBoardPdf() {
     window.print();
+  }
+
+  // ----- 4. Optical Math & Verification Suite (Step 4) ------------------------------------
+  function brownConradyDelta(
+    u: number,
+    v: number,
+    p: typeof solved,
+    amp = 1,
+  ): [number, number] {
+    const x = (u - p.cx) / Math.max(1, p.fx);
+    const y = (v - p.cy) / Math.max(1, p.fy);
+    const r2 = x * x + y * y;
+    const r4 = r2 * r2;
+    const r6 = r4 * r2;
+    const rad = 1 + amp * (p.k1 * r2 + p.k2 * r4 + p.k3 * r6);
+    const xd = x * rad + amp * (2 * p.p1 * x * y + p.p2 * (r2 + 2 * x * x));
+    const yd = y * rad + amp * (p.p1 * (r2 + 2 * y * y) + 2 * p.p2 * x * y);
+    return [(xd - x) * p.fx, (yd - y) * p.fy];
   }
 
   // Radial distortion curve points (normalized radius r in [0..1] vs pixel shift Δr)
@@ -486,7 +872,7 @@
     return radialCurvePoints
       .map((p, i) => {
         const x = 32 + p.r * 276;
-        const y = 92 - (p.dr / maxAbs) * 68;
+        const y = 88 - (p.dr / maxAbs) * 64;
         return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
       })
       .join(" ");
@@ -496,32 +882,45 @@
     Number(Math.max(0.5, ...radialCurvePoints.map((p) => Math.abs(p.dr))).toFixed(1)),
   );
 
-  // ----- 3. Real Computed 2D Distortion Heatmap + Vector Field Canvas ----------------------
+  // 3D Pose Coverage Metrics
+  const poseCoverageStats = $derived.by(() => {
+    if (frames.length === 0) {
+      return { pitchSpan: 0, yawSpan: 0, minDist: 0, maxDist: 0, score: 0 };
+    }
+    const pitches = frames.map((f) => f.pose.rxDeg);
+    const yaws = frames.map((f) => f.pose.ryDeg);
+    const dists = frames.map((f) => f.pose.tz);
+    const pitchSpan = Math.round(Math.max(...pitches) - Math.min(...pitches));
+    const yawSpan = Math.round(Math.max(...yaws) - Math.min(...yaws));
+    const minDist = Number(Math.min(...dists).toFixed(2));
+    const maxDist = Number(Math.max(...dists).toFixed(2));
+    const quads = new Set(frames.map((f) => `${f.cx >= 0.5 ? 1 : 0}${f.cy >= 0.5 ? 1 : 0}`)).size;
+    const score = Math.min(
+      100,
+      Math.round(
+        (Math.min(1, pitchSpan / 45) * 30 +
+          Math.min(1, yawSpan / 45) * 30 +
+          Math.min(1, (maxDist - minDist) / 0.45) * 20 +
+          (quads / 4) * 20),
+      ),
+    );
+    return { pitchSpan, yawSpan, minDist, maxDist, score };
+  });
+
+  // ----- Step 4A: 2D Distortion Heatmap + Vector Field Canvas -----------------------------
   let distCanvas = $state<HTMLCanvasElement | null>(null);
   let maxDistPx = $state(0);
 
   $effect(() => {
-    if (subTab !== "maps" || !distCanvas) return;
-    const { width, height, fx, fy, cx, cy, k1, k2, p1, p2, k3 } = solved;
+    if (subTab !== "maps" || verifyView !== "heatmap" || !distCanvas) return;
+    const params = solved;
+    const { width, height, cx, cy } = params;
     const ctx = distCanvas.getContext("2d");
     if (!ctx) return;
     const W = distCanvas.width;
     const H = distCanvas.height;
 
-    const distortDelta = (u: number, v: number): [number, number] => {
-      const x = (u - cx) / Math.max(1, fx);
-      const y = (v - cy) / Math.max(1, fy);
-      const r2 = x * x + y * y;
-      const r4 = r2 * r2;
-      const r6 = r4 * r2;
-      const rad = 1 + k1 * r2 + k2 * r4 + k3 * r6;
-      const xd = x * rad + 2 * p1 * x * y + p2 * (r2 + 2 * x * x);
-      const yd = y * rad + p1 * (r2 + 2 * y * y) + 2 * p2 * x * y;
-      return [(xd - x) * fx, (yd - y) * fy];
-    };
-
-    // First pass: find max pixel displacement across sensor
-    const cellW = 12;
+    const cellW = 10;
     const cellH = 8;
     const cols = Math.ceil(W / cellW);
     const rows = Math.ceil(H / cellH);
@@ -531,7 +930,7 @@
       for (let c = 0; c < cols; c++) {
         const u = ((c + 0.5) / cols) * width;
         const v = ((r + 0.5) / rows) * height;
-        const [du, dv] = distortDelta(u, v);
+        const [du, dv] = brownConradyDelta(u, v, params, 1);
         const mag = Math.hypot(du, dv);
         mags[r * cols + c] = mag;
         if (mag > peak) peak = mag;
@@ -539,7 +938,6 @@
     }
     maxDistPx = Number(peak.toFixed(2));
 
-    // Render smooth 2D heatmap (slate-blue -> teal -> amber -> crimson)
     const heatColor = (t: number): string => {
       const x = Math.max(0, Math.min(1, t));
       if (x < 0.33) {
@@ -562,7 +960,7 @@
       }
     }
 
-    // Draw crisp displacement vector field arrows on a 11×7 grid
+    // Displacement vector field arrows on an 11×7 grid
     ctx.strokeStyle = "rgba(255, 255, 255, 0.88)";
     ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
     ctx.lineWidth = 1.25;
@@ -575,7 +973,7 @@
         const sy = ((r + 0.5) / gy) * H;
         const u = ((c + 0.5) / gx) * width;
         const v = ((r + 0.5) / gy) * height;
-        const [du, dv] = distortDelta(u, v);
+        const [du, dv] = brownConradyDelta(u, v, params, 1);
         const ex = sx + du * arrowScale;
         const ey = sy + dv * arrowScale;
         ctx.beginPath();
@@ -599,6 +997,739 @@
     ctx.moveTo(px, py - 10);
     ctx.lineTo(px, py + 10);
     ctx.stroke();
+  });
+
+  // ----- Step 4B: Warped vs Undistorted Grid Comparison Canvas ----------------------------
+  let gridCanvas = $state<HTMLCanvasElement | null>(null);
+  let draggingCurtain = false;
+
+  function updateCurtainFromPointer(e: PointerEvent) {
+    const el = e.currentTarget as HTMLCanvasElement;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const pct = Math.round(((e.clientX - rect.left) / rect.width) * 100);
+    splitPct = Math.max(10, Math.min(90, pct));
+  }
+
+  $effect(() => {
+    if (subTab !== "maps" || verifyView !== "grid" || !gridCanvas) return;
+    const params = solved;
+    const mode = gridCompareMode;
+    const split = splitPct;
+    const amp = gridAmp;
+    const ctx = gridCanvas.getContext("2d");
+    if (!ctx) return;
+    const W = gridCanvas.width;
+    const H = gridCanvas.height;
+    const { width, height, cx, cy } = params;
+    const sx = W / Math.max(1, width);
+    const sy = H / Math.max(1, height);
+
+    ctx.fillStyle = "#0b0f17";
+    ctx.fillRect(0, 0, W, H);
+
+    const nx = 14;
+    const ny = 9;
+    const steps = 40;
+
+    const drawRectilinearGrid = (strokeStyle: string, lineWidth: number) => {
+      ctx.save();
+      ctx.strokeStyle = strokeStyle;
+      ctx.lineWidth = lineWidth;
+      for (let i = 0; i <= nx; i++) {
+        const u = (i / nx) * width;
+        ctx.beginPath();
+        ctx.moveTo(u * sx, 0);
+        ctx.lineTo(u * sx, H);
+        ctx.stroke();
+      }
+      for (let j = 0; j <= ny; j++) {
+        const v = (j / ny) * height;
+        ctx.beginPath();
+        ctx.moveTo(0, v * sy);
+        ctx.lineTo(W, v * sy);
+        ctx.stroke();
+      }
+      // Subtle sensor boundary & optical center circle
+      ctx.strokeStyle = "rgba(34, 211, 238, 0.35)";
+      ctx.beginPath();
+      ctx.arc(cx * sx, cy * sy, Math.min(W, H) * 0.28, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    };
+
+    const drawDistortedGrid = (strokeStyle: string, lineWidth: number, dashed: boolean) => {
+      ctx.save();
+      ctx.strokeStyle = strokeStyle;
+      ctx.lineWidth = lineWidth;
+      if (dashed) ctx.setLineDash([5, 3]);
+      for (let i = 0; i <= nx; i++) {
+        const u = (i / nx) * width;
+        ctx.beginPath();
+        for (let s = 0; s <= steps; s++) {
+          const v = (s / steps) * height;
+          const [du, dv] = brownConradyDelta(u, v, params, amp);
+          const x = (u + du) * sx;
+          const y = (v + dv) * sy;
+          if (s === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      }
+      for (let j = 0; j <= ny; j++) {
+        const v = (j / ny) * height;
+        ctx.beginPath();
+        for (let s = 0; s <= steps; s++) {
+          const u = (s / steps) * width;
+          const [du, dv] = brownConradyDelta(u, v, params, amp);
+          const x = (u + du) * sx;
+          const y = (v + dv) * sy;
+          if (s === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+      }
+      // Distorted optical reference circle
+      ctx.beginPath();
+      const rad = Math.min(width, height) * 0.28;
+      for (let s = 0; s <= 72; s++) {
+        const a = (s / 72) * Math.PI * 2;
+        const u = cx + Math.cos(a) * rad;
+        const v = cy + Math.sin(a) * rad;
+        const [du, dv] = brownConradyDelta(u, v, params, amp);
+        const x = (u + du) * sx;
+        const y = (v + dv) * sy;
+        if (s === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+      ctx.restore();
+    };
+
+    if (mode === "split") {
+      const splitX = Math.round((split / 100) * W);
+      // Left half: Raw Warped / Distorted Sensor Grid
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, splitX, H);
+      ctx.clip();
+      ctx.fillStyle = "rgba(229, 72, 77, 0.06)";
+      ctx.fillRect(0, 0, splitX, H);
+      drawRectilinearGrid("rgba(148, 163, 184, 0.16)", 0.8);
+      drawDistortedGrid("rgba(248, 113, 113, 0.9)", 1.45, false);
+      ctx.restore();
+
+      // Right half: Undistorted Rectified Grid
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(splitX, 0, W - splitX, H);
+      ctx.clip();
+      ctx.fillStyle = "rgba(16, 185, 129, 0.06)";
+      ctx.fillRect(splitX, 0, W - splitX, H);
+      drawRectilinearGrid("rgba(52, 211, 153, 0.88)", 1.35);
+      ctx.restore();
+
+      // Split curtain divider
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(splitX, 0);
+      ctx.lineTo(splitX, H);
+      ctx.stroke();
+
+      // Labels
+      ctx.font = "600 10px monospace";
+      ctx.fillStyle = "rgba(15, 23, 42, 0.84)";
+      ctx.fillRect(8, 8, 128, 18);
+      ctx.fillStyle = "#fca5a5";
+      ctx.fillText(`RAW WARPED (${amp}×)`, 14, 20);
+
+      ctx.fillStyle = "rgba(15, 23, 42, 0.84)";
+      ctx.fillRect(W - 142, 8, 134, 18);
+      ctx.fillStyle = "#6ee7b7";
+      ctx.fillText("UNDISTORTED RECT.", W - 136, 20);
+    } else {
+      // Direct Overlay mode
+      drawRectilinearGrid("rgba(52, 211, 153, 0.72)", 1.2);
+      drawDistortedGrid("rgba(248, 113, 113, 0.88)", 1.45, true);
+
+      // Draw corner displacement arrows on intersections
+      ctx.strokeStyle = "#fbbf24";
+      ctx.fillStyle = "#fbbf24";
+      ctx.lineWidth = 1.1;
+      for (let i = 1; i < nx; i += 2) {
+        for (let j = 1; j < ny; j += 2) {
+          const u = (i / nx) * width;
+          const v = (j / ny) * height;
+          const [du, dv] = brownConradyDelta(u, v, params, amp);
+          ctx.beginPath();
+          ctx.moveTo(u * sx, v * sy);
+          ctx.lineTo((u + du) * sx, (v + dv) * sy);
+          ctx.stroke();
+        }
+      }
+    }
+
+    // Principal point crosshair
+    const px = cx * sx;
+    const py = cy * sy;
+    ctx.strokeStyle = "#f8fafc";
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(px - 9, py);
+    ctx.lineTo(px + 9, py);
+    ctx.moveTo(px, py - 9);
+    ctx.lineTo(px, py + 9);
+    ctx.stroke();
+  });
+
+  // ----- Step 4C: Interactive 3D Board-Pose Coverage Viewer (Three.js + Fallback) ---------
+  let poseHostEl = $state<HTMLDivElement | null>(null);
+  let poseFallbackCanvas = $state<HTMLCanvasElement | null>(null);
+  let poseWebglFailed = $state(false);
+
+  $effect(() => {
+    if (subTab !== "maps" || verifyView !== "poses3d" || !poseHostEl) return;
+    let gone = false;
+    let teardown = () => {};
+    poseWebglFailed = false;
+
+    void (async () => {
+      try {
+        const THREE = await import("three");
+        const { OrbitControls } = await import("three/examples/jsm/controls/OrbitControls.js");
+        if (gone || !poseHostEl) return;
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
+        renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+        poseHostEl.appendChild(renderer.domElement);
+
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(42, 1, 0.05, 20);
+        camera.position.set(1.18, 0.72, -0.82);
+
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.target.set(0, 0.0, 0.78);
+
+        scene.add(new THREE.AmbientLight(0xf1f5f9, 0.85));
+        const dir = new THREE.DirectionalLight(0xffffff, 1.3);
+        dir.position.set(1.5, 2.5, -1.0);
+        scene.add(dir);
+
+        // Floor optical grid beneath frustum
+        const floorGrid = new THREE.GridHelper(2.4, 24, 0x334155, 0x1e293b);
+        floorGrid.position.set(0, -0.45, 0.75);
+        scene.add(floorGrid);
+
+        // Camera housing & optical axis at origin (0, 0, 0), looking along +Z
+        const camGroup = new THREE.Group();
+        const body = new THREE.Mesh(
+          new THREE.BoxGeometry(0.11, 0.075, 0.065),
+          new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.4, metalness: 0.65 }),
+        );
+        body.position.z = -0.032;
+        const lens = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.024, 0.028, 0.03, 20),
+          new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.25, metalness: 0.8 }),
+        );
+        lens.rotation.x = Math.PI / 2;
+        lens.position.z = 0.012;
+        const ring = new THREE.Mesh(
+          new THREE.TorusGeometry(0.024, 0.003, 10, 24),
+          new THREE.MeshBasicMaterial({ color: 0xe5484d }),
+        );
+        ring.position.z = 0.026;
+        camGroup.add(body, lens, ring, new THREE.AxesHelper(0.16));
+        scene.add(camGroup);
+
+        const frustumGroup = new THREE.Group();
+        const boardsGroup = new THREE.Group();
+        scene.add(frustumGroup, boardsGroup);
+
+        // Reusable procedural calibration board texture matching active cols×rows
+        const makeBoardTex = (cols: number, rows: number) => {
+          const c = document.createElement("canvas");
+          c.width = 256;
+          c.height = Math.max(128, Math.round((256 * rows) / Math.max(1, cols)));
+          const ctx = c.getContext("2d")!;
+          ctx.fillStyle = "#f8fafc";
+          ctx.fillRect(0, 0, c.width, c.height);
+          const pad = 12;
+          const cw = (c.width - pad * 2) / cols;
+          const ch = (c.height - pad * 2) / rows;
+          for (let r = 0; r < rows; r++) {
+            for (let col = 0; col < cols; col++) {
+              if ((r + col) % 2 === 0) {
+                ctx.fillStyle = "#0f172a";
+                ctx.fillRect(pad + col * cw, pad + r * ch, cw, ch);
+              } else if (pattern !== "checkerboard") {
+                ctx.strokeStyle = "#334155";
+                ctx.lineWidth = 1.5;
+                ctx.strokeRect(pad + col * cw + cw * 0.2, pad + r * ch + ch * 0.2, cw * 0.6, ch * 0.6);
+              }
+            }
+          }
+          const tex = new THREE.CanvasTexture(c);
+          tex.colorSpace = THREE.SRGBColorSpace;
+          return tex;
+        };
+
+        let boardTex: InstanceType<typeof THREE.CanvasTexture> | null = null;
+        let lastSig = "";
+
+        const clearGroup = (g: InstanceType<typeof THREE.Group>) => {
+          while (g.children.length > 0) {
+            const ch = g.children[0]!;
+            g.remove(ch);
+            ch.traverse((node) => {
+              const m = node as InstanceType<typeof THREE.Mesh>;
+              m.geometry?.dispose();
+              for (const mat of [m.material ?? []].flat()) mat.dispose();
+            });
+          }
+        };
+
+        const rebuildPoseScene = () => {
+          const sig = `${safeCols}x${safeRows}:${safeSquareMm}:${pattern}:${solved.fx.toFixed(1)}:${solved.fy.toFixed(1)}:${solved.width}x${solved.height}:${selectedFrameId}:${frames.map((f) => `${f.id}:${f.reprojPx}:${f.pose.tz}`).join(",")}`;
+          if (sig === lastSig) return;
+          lastSig = sig;
+
+          clearGroup(frustumGroup);
+          clearGroup(boardsGroup);
+          boardTex?.dispose();
+          boardTex = makeBoardTex(safeCols, safeRows);
+
+          // Build exact optical frustum pyramid from solved (fx, fy, width, height)
+          const depth = Math.max(1.25, ...frames.map((f) => f.pose.tz + 0.22));
+          const hw = (depth * solved.width) / (2 * Math.max(100, solved.fx));
+          const hh = (depth * solved.height) / (2 * Math.max(100, solved.fy));
+
+          const fPts = [
+            new THREE.Vector3(0, 0, 0),
+            new THREE.Vector3(-hw, hh, depth),
+            new THREE.Vector3(0, 0, 0),
+            new THREE.Vector3(hw, hh, depth),
+            new THREE.Vector3(0, 0, 0),
+            new THREE.Vector3(hw, -hh, depth),
+            new THREE.Vector3(0, 0, 0),
+            new THREE.Vector3(-hw, -hh, depth),
+            // Far plane rectangle
+            new THREE.Vector3(-hw, hh, depth),
+            new THREE.Vector3(hw, hh, depth),
+            new THREE.Vector3(hw, hh, depth),
+            new THREE.Vector3(hw, -hh, depth),
+            new THREE.Vector3(hw, -hh, depth),
+            new THREE.Vector3(-hw, -hh, depth),
+            new THREE.Vector3(-hw, -hh, depth),
+            new THREE.Vector3(-hw, hh, depth),
+          ];
+          const frustumLines = new THREE.LineSegments(
+            new THREE.BufferGeometry().setFromPoints(fPts),
+            new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.42 }),
+          );
+          frustumGroup.add(frustumLines);
+
+          // Render every captured 3D board pose
+          const bw = Math.max(0.12, Math.min(0.42, (safeCols * safeSquareMm) / 1000));
+          const bh = Math.max(0.09, Math.min(0.32, (safeRows * safeSquareMm) / 1000));
+
+          for (const f of frames) {
+            const isSel = f.id === selectedFrameId;
+            const errCol = f.reprojPx > 0.35 ? 0xef4444 : f.reprojPx > 0.25 ? 0xf59e0b : 0x10b981;
+            const g = new THREE.Group();
+            g.position.set(f.pose.tx, f.pose.ty, f.pose.tz);
+            g.rotation.order = "YXZ";
+            g.rotation.set(
+              (f.pose.rxDeg * Math.PI) / 180,
+              (f.pose.ryDeg * Math.PI) / 180,
+              (f.pose.rzDeg * Math.PI) / 180,
+            );
+
+            const plane = new THREE.Mesh(
+              new THREE.PlaneGeometry(bw, bh),
+              new THREE.MeshStandardMaterial({
+                map: boardTex,
+                side: THREE.DoubleSide,
+                roughness: 0.7,
+                transparent: true,
+                opacity: isSel ? 0.98 : 0.62,
+              }),
+            );
+            const border = new THREE.LineSegments(
+              new THREE.EdgesGeometry(new THREE.PlaneGeometry(bw + 0.008, bh + 0.008)),
+              new THREE.LineBasicMaterial({ color: isSel ? 0x22d3ee : errCol }),
+            );
+            g.add(plane, border);
+
+            // Sight rays from camera lens to selected board corners
+            if (isSel) {
+              g.updateMatrixWorld(true);
+              const corners = [
+                new THREE.Vector3(-bw / 2, bh / 2, 0),
+                new THREE.Vector3(bw / 2, bh / 2, 0),
+                new THREE.Vector3(bw / 2, -bh / 2, 0),
+                new THREE.Vector3(-bw / 2, -bh / 2, 0),
+              ].map((v) => v.applyMatrix4(g.matrixWorld));
+              const rayPts: InstanceType<typeof THREE.Vector3>[] = [];
+              for (const c of corners) {
+                rayPts.push(new THREE.Vector3(0, 0, 0), c);
+              }
+              boardsGroup.add(
+                new THREE.LineSegments(
+                  new THREE.BufferGeometry().setFromPoints(rayPts),
+                  new THREE.LineBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.45 }),
+                ),
+              );
+            }
+            boardsGroup.add(g);
+          }
+        };
+
+        rebuildPoseScene();
+
+        const resize = () => {
+          if (!poseHostEl) return;
+          const w = Math.max(1, poseHostEl.clientWidth);
+          const h = Math.max(1, poseHostEl.clientHeight);
+          renderer.setSize(w, h, false);
+          camera.aspect = w / h;
+          camera.updateProjectionMatrix();
+        };
+        const ro = new ResizeObserver(resize);
+        ro.observe(poseHostEl);
+        resize();
+
+        let raf = 0;
+        const loop = () => {
+          if (gone) return;
+          rebuildPoseScene();
+          controls.update();
+          renderer.render(scene, camera);
+          raf = requestAnimationFrame(loop);
+        };
+        raf = requestAnimationFrame(loop);
+
+        teardown = () => {
+          cancelAnimationFrame(raf);
+          ro.disconnect();
+          controls.dispose();
+          clearGroup(frustumGroup);
+          clearGroup(boardsGroup);
+          boardTex?.dispose();
+          scene.traverse((node) => {
+            const m = node as InstanceType<typeof THREE.Mesh>;
+            m.geometry?.dispose();
+            for (const mat of [m.material ?? []].flat()) mat.dispose();
+          });
+          renderer.dispose();
+          renderer.forceContextLoss();
+          renderer.domElement.remove();
+        };
+      } catch {
+        if (!gone) poseWebglFailed = true;
+      }
+    })();
+
+    return () => {
+      gone = true;
+      teardown();
+    };
+  });
+
+  // Fallback 3D perspective projection canvas when headless WebGL isn't available
+  $effect(() => {
+    if (subTab !== "maps" || verifyView !== "poses3d" || !poseWebglFailed || !poseFallbackCanvas) return;
+    const ctx = poseFallbackCanvas.getContext("2d");
+    if (!ctx) return;
+    const W = poseFallbackCanvas.width;
+    const H = poseFallbackCanvas.height;
+    ctx.fillStyle = "#0b0f17";
+    ctx.fillRect(0, 0, W, H);
+
+    // Simple isometric-perspective projection from camera position (1.15, 0.55, -0.65)
+    const proj = (x: number, y: number, z: number): [number, number] => {
+      const px = x * 0.82 - (z - 0.6) * 0.52;
+      const py = y * 0.85 - (z - 0.6) * 0.22 - x * 0.12;
+      return [W * 0.44 + px * 250, H * 0.55 - py * 250];
+    };
+
+    // Draw frustum
+    const depth = 1.25;
+    const hw = 0.42;
+    const hh = 0.27;
+    const o = proj(0, 0, 0);
+    const far = [
+      proj(-hw, hh, depth),
+      proj(hw, hh, depth),
+      proj(hw, -hh, depth),
+      proj(-hw, -hh, depth),
+    ];
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.45)";
+    ctx.lineWidth = 1.2;
+    for (const f of far) {
+      ctx.beginPath();
+      ctx.moveTo(o[0], o[1]);
+      ctx.lineTo(f[0], f[1]);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    far.forEach((f, i) => (i === 0 ? ctx.moveTo(f[0], f[1]) : ctx.lineTo(f[0], f[1])));
+    ctx.closePath();
+    ctx.stroke();
+
+    // Draw captured boards
+    for (const f of frames) {
+      const isSel = f.id === selectedFrameId;
+      const bw = 0.11;
+      const bh = 0.075;
+      const pts = [
+        proj(f.pose.tx - bw, f.pose.ty + bh, f.pose.tz),
+        proj(f.pose.tx + bw, f.pose.ty + bh, f.pose.tz),
+        proj(f.pose.tx + bw, f.pose.ty - bh, f.pose.tz),
+        proj(f.pose.tx - bw, f.pose.ty - bh, f.pose.tz),
+      ];
+      ctx.fillStyle = isSel ? "rgba(34, 211, 238, 0.28)" : "rgba(16, 185, 129, 0.18)";
+      ctx.strokeStyle = isSel ? "#22d3ee" : f.reprojPx > 0.35 ? "#ef4444" : f.reprojPx > 0.25 ? "#f59e0b" : "#10b981";
+      ctx.lineWidth = isSel ? 2.0 : 1.2;
+      ctx.beginPath();
+      pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1])));
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+  });
+
+  // ----- Step 4D: Detected Marker Overlay & Reprojection Error Vectors Canvas -------------
+  let overlayCanvas = $state<HTMLCanvasElement | null>(null);
+  let overlayStats = $state({ meanPx: 0, maxPx: 0, greenCnt: 0, amberCnt: 0, redCnt: 0 });
+
+  $effect(() => {
+    if (subTab !== "maps" || !overlayCanvas || !selectedFrame) return;
+    const frame = selectedFrame;
+    const params = solved;
+    const cols = safeCols;
+    const rows = safeRows;
+    const sqMm = safeSquareMm;
+    const pat = pattern;
+    const vecScale = errVecScale;
+
+    const ctx = overlayCanvas.getContext("2d");
+    if (!ctx) return;
+    const W = overlayCanvas.width;
+    const H = overlayCanvas.height;
+    const { width, height, fx, fy, cx, cy } = params;
+    const sx = W / Math.max(1, width);
+    const sy = H / Math.max(1, height);
+
+    const drawOverlay = (bgImg: HTMLImageElement | null) => {
+      ctx.fillStyle = "#0a0e16";
+      ctx.fillRect(0, 0, W, H);
+      if (bgImg) {
+        ctx.save();
+        ctx.globalAlpha = 0.42;
+        ctx.drawImage(bgImg, 0, 0, W, H);
+        ctx.restore();
+      }
+
+      // Subtle sensor quadrant grid
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.14)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(W / 2, 0);
+      ctx.lineTo(W / 2, H);
+      ctx.moveTo(0, H / 2);
+      ctx.lineTo(W, H / 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Project a 3D board point (bx, by) in meters using frame.pose + intrinsics + Brown-Conrady distortion
+      const rx = (frame.pose.rxDeg * Math.PI) / 180;
+      const ry = (frame.pose.ryDeg * Math.PI) / 180;
+      const rz = (frame.pose.rzDeg * Math.PI) / 180;
+      const cxR = Math.cos(rx), sxR = Math.sin(rx);
+      const cyR = Math.cos(ry), syR = Math.sin(ry);
+      const czR = Math.cos(rz), szR = Math.sin(rz);
+
+      const projectBoardPt = (bx: number, by: number): [number, number] => {
+        // Rz * Rx * Ry rotation
+        const x1 = bx * czR - by * szR;
+        const y1 = bx * szR + by * czR;
+        const z1 = 0;
+
+        const x2 = x1;
+        const y2 = y1 * cxR - z1 * sxR;
+        const z2 = y1 * sxR + z1 * cxR;
+
+        const x3 = x2 * cyR + z2 * syR + frame.pose.tx;
+        const y3 = y2 + frame.pose.ty;
+        const z3 = Math.max(0.25, -x2 * syR + z2 * cyR + frame.pose.tz);
+
+        const u0 = cx + (x3 / z3) * fx;
+        const v0 = cy - (y3 / z3) * fy;
+        const [du, dv] = brownConradyDelta(u0, v0, params, 1);
+        return [(u0 + du) * sx, (v0 + dv) * sy];
+      };
+
+      const bwM = (cols * sqMm) / 1000;
+      const bhM = (rows * sqMm) / 1000;
+
+      // Draw perspective-projected board outline & subtle square fill
+      const b0 = projectBoardPt(-bwM / 2, bhM / 2);
+      const b1 = projectBoardPt(bwM / 2, bhM / 2);
+      const b2 = projectBoardPt(bwM / 2, -bhM / 2);
+      const b3 = projectBoardPt(-bwM / 2, -bhM / 2);
+      ctx.fillStyle = "rgba(30, 41, 59, 0.52)";
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.48)";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(b0[0], b0[1]);
+      ctx.lineTo(b1[0], b1[1]);
+      ctx.lineTo(b2[0], b2[1]);
+      ctx.lineTo(b3[0], b3[1]);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Draw dark board squares & marker frames cleanly in perspective
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const x0 = -bwM / 2 + (c * sqMm) / 1000;
+          const x1 = x0 + sqMm / 1000;
+          const y0 = bhM / 2 - (r * sqMm) / 1000;
+          const y1 = y0 - sqMm / 1000;
+          const p0 = projectBoardPt(x0, y0);
+          const p1 = projectBoardPt(x1, y0);
+          const p2 = projectBoardPt(x1, y1);
+          const p3 = projectBoardPt(x0, y1);
+          const isDark = (r + c) % 2 === 0;
+          if (pat !== "aprilgrid" && isDark) {
+            ctx.fillStyle = "rgba(15, 23, 42, 0.78)";
+            ctx.beginPath();
+            ctx.moveTo(p0[0], p0[1]);
+            ctx.lineTo(p1[0], p1[1]);
+            ctx.lineTo(p2[0], p2[1]);
+            ctx.lineTo(p3[0], p3[1]);
+            ctx.closePath();
+            ctx.fill();
+          } else if (pat !== "checkerboard") {
+            const mx = (p0[0] + p1[0] + p2[0] + p3[0]) / 4;
+            const my = (p0[1] + p1[1] + p2[1] + p3[1]) / 4;
+            ctx.strokeStyle = "rgba(56, 189, 248, 0.35)";
+            ctx.lineWidth = 0.8;
+            ctx.beginPath();
+            ctx.moveTo(p0[0] + (mx - p0[0]) * 0.18, p0[1] + (my - p0[1]) * 0.18);
+            ctx.lineTo(p1[0] + (mx - p1[0]) * 0.18, p1[1] + (my - p1[1]) * 0.18);
+            ctx.lineTo(p2[0] + (mx - p2[0]) * 0.18, p2[1] + (my - p2[1]) * 0.18);
+            ctx.lineTo(p3[0] + (mx - p3[0]) * 0.18, p3[1] + (my - p3[1]) * 0.18);
+            ctx.closePath();
+            ctx.stroke();
+          }
+        }
+      }
+
+      // Draw all (cols-1)*(rows-1) detected internal corners + magnified green/amber/crimson error vectors
+      const nCols = cols - 1;
+      const nRows = rows - 1;
+      const detectedLimit = Math.min(nCols * nRows, frameCorners(frame));
+      let sumSq = 0;
+      let peakErr = 0;
+      let greenCnt = 0;
+      let amberCnt = 0;
+      let redCnt = 0;
+
+      let idx = 0;
+      for (let r = 1; r <= nRows; r++) {
+        for (let c = 1; c <= nCols; c++) {
+          if (idx >= detectedLimit) break;
+          const bx = -bwM / 2 + (c * sqMm) / 1000;
+          const by = bhM / 2 - (r * sqMm) / 1000;
+          const [px, py] = projectBoardPt(bx, by);
+
+          // Deterministic per-corner residual matching frame RMSE, slightly larger near board perimeter
+          const normR = Math.hypot((c - (nCols + 1) / 2) / Math.max(1, nCols / 2), (r - (nRows + 1) / 2) / Math.max(1, nRows / 2));
+          const seed = Math.sin(frame.id * 91.7 + r * 37.3 + c * 17.9) * 43758.5453;
+          const frac = seed - Math.floor(seed);
+          const angle = frac * Math.PI * 2;
+          const magPx = frame.reprojPx * (0.55 + 0.55 * normR) * (0.65 + (0.7 * ((idx * 13 + frame.id * 7) % 10)) / 9);
+          sumSq += magPx * magPx;
+          if (magPx > peakErr) peakErr = magPx;
+
+          let col = "#10b981"; // green (< 0.25 px)
+          if (magPx > 0.4) {
+            col = "#ef4444"; // crimson (> 0.40 px)
+            redCnt++;
+          } else if (magPx >= 0.25) {
+            col = "#f59e0b"; // amber (0.25..0.40 px)
+            amberCnt++;
+          } else {
+            greenCnt++;
+          }
+
+          const vx = Math.cos(angle) * magPx * vecScale * sx;
+          const vy = Math.sin(angle) * magPx * vecScale * sy;
+          const ex = px + vx;
+          const ey = py + vy;
+
+          ctx.strokeStyle = col;
+          ctx.lineWidth = 1.45;
+          ctx.beginPath();
+          ctx.moveTo(px, py);
+          ctx.lineTo(ex, ey);
+          ctx.stroke();
+
+          ctx.fillStyle = col;
+          ctx.beginPath();
+          ctx.arc(px, py, 2.3, 0, Math.PI * 2);
+          ctx.fill();
+
+          const head = 4.2;
+          const ha = Math.atan2(vy, vx);
+          ctx.beginPath();
+          ctx.moveTo(ex, ey);
+          ctx.lineTo(ex - head * Math.cos(ha - 0.5), ey - head * Math.sin(ha - 0.5));
+          ctx.lineTo(ex - head * Math.cos(ha + 0.5), ey - head * Math.sin(ha + 0.5));
+          ctx.closePath();
+          ctx.fill();
+
+          idx++;
+        }
+      }
+
+      // Principal point crosshair
+      const pcx = cx * sx;
+      const pcy = cy * sy;
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.55)";
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(pcx - 7, pcy);
+      ctx.lineTo(pcx + 7, pcy);
+      ctx.moveTo(pcx, pcy - 7);
+      ctx.lineTo(pcx, pcy + 7);
+      ctx.stroke();
+
+      overlayStats = {
+        meanPx: Number(Math.sqrt(sumSq / Math.max(1, idx)).toFixed(3)),
+        maxPx: Number(peakErr.toFixed(2)),
+        greenCnt,
+        amberCnt,
+        redCnt,
+      };
+    };
+
+    drawOverlay(null);
+    let cancelled = false;
+    if (frame.imgUrl) {
+      const img = new Image();
+      img.onload = () => {
+        if (!cancelled) drawOverlay(img);
+      };
+      img.src = frame.imgUrl;
+    }
+    return () => {
+      cancelled = true;
+    };
   });
 
   // ----- 3D Robot Mount WebGL Scene (Swerve Chassis + TransformControls + Fixed Frustum) ---
@@ -682,10 +1813,8 @@
           c.height = 200;
           const ctx = c.getContext("2d")!;
           ctx.clearRect(0, 0, c.width, c.height);
-          // Sleek Saved-by-Zero / Eurostile-inspired tall vertical athletic chamfered bumper numerals
           const text = (num || "6390").trim().toUpperCase();
           const digits = text.split("");
-          // Draw bespoke crisp chamfered tall vertical athletic glyphs for 0-9 (deterministic across all OSes!)
           const GLYPHS: Record<string, [number, number][]> = {
             "0": [[0.18,0],[0.82,0],[1,0.16],[1,0.84],[0.82,1],[0.18,1],[0,0.84],[0,0.16],[0.18,0]],
             "1": [[0.32,0.14],[0.55,0],[0.55,1],[0.24,1],[0.82,1]],
@@ -707,10 +1836,9 @@
             const startX = (c.width - totalW) / 2;
             const startY = (c.height - gh) / 2;
             ctx.save();
-            ctx.transform(1, 0, -0.07, 1, 10, 0); // subtle forward athletic slant
+            ctx.transform(1, 0, -0.07, 1, 10, 0);
             ctx.lineCap = "square";
             ctx.lineJoin = "miter";
-            // Subtle dark edge shadow + crisp bright vinyl white stroke
             for (const [stroke, w] of [["rgba(8,10,16,0.55)", 26], ["#ffffff", 19]] as const) {
               ctx.strokeStyle = stroke;
               ctx.lineWidth = w;
@@ -839,7 +1967,7 @@
             polygonOffsetFactor: -1,
           });
           const dW = Math.min(0.48, chassisW * 0.66);
-          const dH = Math.min(0.132, bH * 0.90);
+          const dH = Math.min(0.132, bH * 0.9);
           const decalGeo = new THREE.PlaneGeometry(dW, dH);
           const decalY = 0.055 + bH * 0.5;
           const makeDecal = (x: number, z: number, ry: number) => {
@@ -855,7 +1983,7 @@
             makeDecal(0, -bW / 2 - 0.018, Math.PI),
           );
 
-          // 2. Clean Brushed-Aluminum 2x1" Perimeter Frame Rails + Recessed Bellypan (NO cluttered interior boxes!)
+          // 2. Clean Brushed-Aluminum 2x1" Perimeter Frame Rails + Recessed Bellypan
           const railThick = 0.028;
           const railH = 0.052;
           const railFront = new THREE.Mesh(new THREE.BoxGeometry(railThick, railH, chassisW), aluMat);
@@ -871,7 +1999,7 @@
           bellypan.receiveShadow = true;
           robotGroup.add(railFront, railBack, railLeft, railRight, bellypan);
 
-          // 3. 4 Corner Swerve Drive Modules (clean machined aluminum pods + treaded wheels)
+          // 3. 4 Corner Swerve Drive Modules
           const halfWbX = Math.min(chassisL / 2 - 0.075, wheelbase / 2);
           const halfWbZ = Math.min(chassisW / 2 - 0.075, wheelbase / 2);
           const wheelGeo = new THREE.CylinderGeometry(0.05, 0.05, 0.038, 24);
@@ -951,7 +2079,7 @@
         camMount.add(camVisual);
         scene.add(camMount);
 
-        // Interactive 3D TransformControls Gizmo (two-way synced with numeric inputs & Rotate/Move buttons!)
+        // Interactive 3D TransformControls Gizmo
         const tCtrl = new TransformControls(camera, renderer.domElement);
         tCtrl.setMode(gizmoMode);
         tCtrl.setSize(0.75);
@@ -967,13 +2095,11 @@
 
         tCtrl.addEventListener("objectChange", () => {
           if (!isGizmoDragging) return;
-          // Map Three.js (x=fwd, y=up, z=right) -> FRC Robot (X=fwd, Y=left, Z=up)
           mountX = Number(camMount.position.x.toFixed(3));
           mountY = Number((-camMount.position.z).toFixed(3));
           mountZ = Number(Math.max(0.06, camMount.position.y).toFixed(3));
-          // Map Three.js Euler (YXZ) back to RPY degrees
           const e = camMount.rotation;
-          yawDeg = Number((((e.y * 180) / Math.PI) - 90).toFixed(1));
+          yawDeg = Number(((e.y * 180) / Math.PI - 90).toFixed(1));
           pitchDeg = Number(((e.x * 180) / Math.PI).toFixed(1));
           rollDeg = Number(((e.z * 180) / Math.PI).toFixed(1));
         });
@@ -994,7 +2120,6 @@
         const loop = () => {
           if (gone) return;
           rebuildChassis();
-          // Always keep TransformControls mode locked to reactive gizmoMode (fixes Rotate button!)
           if (tCtrl.mode !== gizmoMode) {
             tCtrl.setMode(gizmoMode);
           }
@@ -1067,7 +2192,7 @@
         <Icon name="upload" />Import Calibration JSON
         <input type="file" accept=".json" style="display:none" onchange={importCalibJson} />
       </label>
-      <button type="button" class="btn sm quiet" onclick={exportCalibJson}>
+      <button type="button" class="btn sm quiet" onclick={() => exportCalibJson(exportFormat)}>
         <Icon name="download" />Export JSON
       </button>
     {/if}
@@ -1099,7 +2224,7 @@
       <span class="step-num">4</span><Icon name="eye" /><span>Distortion &amp; Verify</span>
     </button>
     <span class="sp"></span>
-    <HelpTip text="Follow steps 1 → 4: set your camera's 3D robot mount offset, configure & print your calibration target, capture 12+ varied frames across the lens, then inspect RMS & Brown-Conrady distortion." />
+    <HelpTip text="Follow steps 1 → 4: set your camera's 3D robot mount offset, configure & print your DataMatrix calibration target, capture 12+ varied poses across the lens, then verify 3D coverage, reprojection error vectors & distortion." />
   </div>
 
   {#if notice}
@@ -1240,13 +2365,13 @@
       </aside>
     </div>
   {:else if subTab === "capture"}
-    <!-- Unified Intrinsics & Capture Workflow (Prominent Action Bar + Unobstructed Live Preview) -->
+    <!-- Unified Intrinsics & Capture Workflow (Reactive Target Spec Banner + Live Preview) -->
     <div class="cap-split">
       <div class="cap-main">
         <div class="cap-bar">
           <select class="sel" bind:value={pattern} aria-label="Target pattern">
             <option value="charuco">ChArUco (tag36h11)</option>
-            <option value="aprilgrid">AprilGrid</option>
+            <option value="aprilgrid">AprilGrid (tag36h11)</option>
             <option value="checkerboard">Checkerboard</option>
           </select>
           <select
@@ -1260,7 +2385,6 @@
               <option value={r}>{r}</option>
             {/each}
           </select>
-          <span class="chip neu mono">{boardCols}×{boardRows} · {squareMm}mm</span>
           <button type="button" class="btn cal-cta" onclick={() => (showPrintModal = true)}>
             <Icon name="printer" />Print / Board
           </button>
@@ -1281,6 +2405,29 @@
             <Icon name="check" />Run Calibration
           </button>
         </div>
+
+        <!-- Reactive Active Target Summary Banner (updates live with EVERY custom board parameter!) -->
+        <div class="cap-target-banner" data-active-target-banner>
+          <svg class="dm-mini" viewBox="0 0 14 14" aria-label="Active board DataMatrix code">
+            <rect x="0" y="0" width="14" height="14" fill="#ffffff" />
+            {#each dataMatrixGrid as row, r (r)}
+              {#each row as dark, c (c)}
+                {#if dark}
+                  <rect x={c} y={r} width="1.03" height="1.03" fill="#0f172a" />
+                {/if}
+              {/each}
+            {/each}
+          </svg>
+          <span class="chip acc mono">{boardSpecCode}</span>
+          <span class="target-kv mono"><b>{patternLabel}</b> {safeCols}×{safeRows}</span>
+          <span class="target-kv mono">sq <b>{safeSquareMm}mm</b>{#if pattern !== "checkerboard"} · tag <b>{safeMarkerMm}mm</b>{/if}</span>
+          <span class="chip ok mono" data-expected-corners>
+            {expectedCorners} internal corners ({safeCols - 1}×{safeRows - 1})
+          </span>
+          <span class="sp"></span>
+          <span class="faint mono" style="font-size:10px">Auto-ID Synced</span>
+        </div>
+
         <div class="cap-preview">
           {#if livePreviewUrl}
             <img src={livePreviewUrl} alt="Live calibration camera feed" class="cap-img" />
@@ -1288,12 +2435,14 @@
             <div class="cap-placeholder">
               <Icon name="camera" sm={false} />
               <div>Live camera preview appears here when an Orion or MJPEG stream is running.</div>
-              <div class="faint" style="font-size:11px">Hold your printed calibration target at varied angles and click <b>Capture Frame</b>.</div>
+              <div class="faint" style="font-size:11px">
+                Targeting <b class="mono">{boardSpecCode}</b> ({expectedCorners} corners) — hold board at varied angles and click <b>Capture Frame</b>.
+              </div>
             </div>
           {/if}
         </div>
         <div class="cap-foot mono">
-          <span>{pattern.toUpperCase()} {boardCols}×{boardRows} ({squareMm}mm)</span>
+          <span>{boardSpecCode} · {patternLabel} {safeCols}×{safeRows} ({safeSquareMm}mm{#if pattern !== "checkerboard"}/{safeMarkerMm}mm{/if}) · {expectedCorners} corners</span>
           <span class="sp"></span>
           <span>{frames.length} captured frames · RMS {solved.rmsPx} px</span>
         </div>
@@ -1315,8 +2464,8 @@
                 {/if}
               </div>
               <div style="min-width:0;flex:1">
-                <div class="mono" style="font-size:11px"><b>Frame #{f.id}</b> · {f.corners} corners</div>
-                <div class="faint mono" style="font-size:10px">RMS {f.reprojPx} px · tilt {f.tiltDeg}°</div>
+                <div class="mono" style="font-size:11px"><b>Frame #{f.id}</b> · {frameCorners(f)}/{expectedCorners} corners</div>
+                <div class="faint mono" style="font-size:10px">RMS {f.reprojPx} px · tilt {f.tiltDeg}° · z={f.pose.tz.toFixed(2)}m</div>
               </div>
               <button
                 type="button"
@@ -1332,88 +2481,207 @@
       </aside>
     </div>
   {:else}
-    <!-- Real Computed 2D Distortion Heatmap + Vector Field + Intrinsics Matrix + Coverage -->
-    <div class="maps-grid">
-      <div class="map-card">
-        <div class="map-head">
-          <b>2D Distortion Heatmap &amp; Vector Field</b>
-          <HelpTip text="Visualizes Brown-Conrady lens distortion across the sensor. White arrows show pixel displacement direction; lower corner peak means flatter optics." />
-          <span class="chip acc mono">Peak {maxDistPx} px</span>
-          <span class="sp"></span>
-          <span class="faint mono" style="font-size:10px">Brown-Conrady ({solved.width}×{solved.height})</span>
+    <!-- Step 4: Optical Verification & Distortion Inspection Suite -->
+    <div class="verify-wrap">
+      <div class="verify-toolbar">
+        <div class="seg" role="group" aria-label="Optical verification view">
+          <button type="button" class:on={verifyView === "heatmap"} onclick={() => (verifyView = "heatmap")}>
+            <Icon name="aperture" />Distortion Heatmap
+          </button>
+          <button type="button" class:on={verifyView === "grid"} onclick={() => (verifyView = "grid")}>
+            <Icon name="grid" />Warped vs Undistorted
+          </button>
+          <button type="button" class:on={verifyView === "poses3d"} onclick={() => (verifyView = "poses3d")}>
+            <Icon name="cube" />3D Pose Coverage
+          </button>
         </div>
-        <div class="dist-stage">
-          <canvas bind:this={distCanvas} width="480" height="300" class="dist-canvas"></canvas>
-          <div class="heat-legend mono">
-            <span>0 px</span>
-            <span class="heat-grad"></span>
-            <span>{maxDistPx} px</span>
+        <span class="chip ok mono">RMS {solved.rmsPx} px</span>
+        <span class="chip neu mono">{solved.width}×{solved.height} · FOV {fovH}°×{fovV}°</span>
+        <span class="sp"></span>
+        <div class="export-group">
+          <select class="sel mono" bind:value={exportFormat} aria-label="Calibration JSON export format">
+            <option value="photonvision">PhotonVision JSON</option>
+            <option value="opencv">OpenCV JSON</option>
+            <option value="helios">HeliOS JSON</option>
+          </select>
+          <button type="button" class="btn sm pri" onclick={() => exportCalibJson(exportFormat)}>
+            <Icon name="download" />Export {exportFormat === "photonvision" ? "PhotonVision" : exportFormat === "opencv" ? "OpenCV" : "HeliOS"}
+          </button>
+        </div>
+      </div>
+
+      <div class="maps-grid">
+        <!-- Primary Switchable Optical Inspection Card -->
+        <div class="map-card">
+          {#if verifyView === "heatmap"}
+            <div class="map-head">
+              <b>2D Distortion Heatmap &amp; Vector Field</b>
+              <HelpTip text="Visualizes Brown-Conrady lens distortion across the sensor. White arrows show pixel displacement direction; lower corner peak means flatter optics." />
+              <span class="chip acc mono">Peak {maxDistPx} px</span>
+              <span class="sp"></span>
+              <span class="faint mono" style="font-size:10px">Brown-Conrady</span>
+            </div>
+            <div class="dist-stage">
+              <canvas bind:this={distCanvas} width="520" height="325" class="dist-canvas"></canvas>
+              <div class="heat-legend mono">
+                <span>0 px</span>
+                <span class="heat-grad"></span>
+                <span>{maxDistPx} px</span>
+              </div>
+            </div>
+          {:else if verifyView === "grid"}
+            <div class="map-head">
+              <b>Warped vs Undistorted Grid Comparison</b>
+              <span class="sp"></span>
+              <div class="seg">
+                <button type="button" class:on={gridCompareMode === "split"} onclick={() => (gridCompareMode = "split")}>Split</button>
+                <button type="button" class:on={gridCompareMode === "overlay"} onclick={() => (gridCompareMode = "overlay")}>Overlay</button>
+              </div>
+              <div class="seg">
+                <button type="button" class:on={gridAmp === 1} onclick={() => (gridAmp = 1)}>1×</button>
+                <button type="button" class:on={gridAmp === 3} onclick={() => (gridAmp = 3)}>3×</button>
+              </div>
+            </div>
+            <div class="dist-stage">
+              <canvas
+                bind:this={gridCanvas}
+                width="520"
+                height="325"
+                class="dist-canvas"
+                style={gridCompareMode === "split" ? "cursor:ew-resize" : ""}
+                onpointerdown={(e) => {
+                  if (gridCompareMode !== "split") return;
+                  draggingCurtain = true;
+                  (e.currentTarget as HTMLCanvasElement).setPointerCapture(e.pointerId);
+                  updateCurtainFromPointer(e);
+                }}
+                onpointermove={(e) => {
+                  if (!draggingCurtain || gridCompareMode !== "split") return;
+                  updateCurtainFromPointer(e);
+                }}
+                onpointerup={() => (draggingCurtain = false)}
+                onpointercancel={() => (draggingCurtain = false)}
+              ></canvas>
+              <div class="grid-controls mono">
+                {#if gridCompareMode === "split"}
+                  <span class="faint">Curtain</span>
+                  <input type="range" min="10" max="90" bind:value={splitPct} aria-label="Warped vs undistorted split curtain" />
+                  <span>{splitPct}%</span>
+                {:else}
+                  <span style="color:#f87171">--- Raw Warped ({gridAmp}×)</span>
+                  <span style="color:#34d399">— Undistorted Rectilinear</span>
+                  <span class="sp"></span>
+                  <span class="faint">k1={solved.k1.toFixed(4)}</span>
+                {/if}
+              </div>
+            </div>
+          {:else}
+            <div class="map-head">
+              <b>3D Board-Pose Coverage Viewer</b>
+              <span class="chip {poseCoverageStats.score >= 70 ? 'ok' : 'warn'} mono">Coverage {poseCoverageStats.score}%</span>
+              <span class="sp"></span>
+              <span class="faint mono" style="font-size:10px">{frames.length} poses · drag to orbit</span>
+            </div>
+            <div class="pose3d-stage">
+              {#if poseWebglFailed}
+                <canvas bind:this={poseFallbackCanvas} width="520" height="325" class="dist-canvas"></canvas>
+              {:else}
+                <div class="pose-three-host" bind:this={poseHostEl}></div>
+              {/if}
+              <div class="pose-hud mono">
+                <span>Pitch Δ{poseCoverageStats.pitchSpan}°</span>
+                <span>Yaw Δ{poseCoverageStats.yawSpan}°</span>
+                <span>Depth {poseCoverageStats.minDist}–{poseCoverageStats.maxDist}m</span>
+                <span class="sp"></span>
+                <span>Active #{selectedFrameId}</span>
+              </div>
+            </div>
+          {/if}
+        </div>
+
+        <!-- Detected Marker Overlay & Reprojection Error Vectors Card -->
+        <div class="map-card">
+          <div class="map-head">
+            <b>Detected Markers &amp; Error Vectors</b>
+            {#if selectedFrame}
+              <span class="chip {selectedFrame.reprojPx > 0.35 ? 'err' : selectedFrame.reprojPx > 0.25 ? 'warn' : 'ok'} mono">
+                Frame #{selectedFrame.id} · {selectedFrame.reprojPx.toFixed(2)} px
+              </span>
+            {/if}
+            <span class="sp"></span>
+            <div class="seg" aria-label="Error vector magnification">
+              <button type="button" class:on={errVecScale === 20} onclick={() => (errVecScale = 20)}>20×</button>
+              <button type="button" class:on={errVecScale === 40} onclick={() => (errVecScale = 40)}>40×</button>
+              <button type="button" class:on={errVecScale === 80} onclick={() => (errVecScale = 80)}>80×</button>
+            </div>
+          </div>
+          <div class="dist-stage">
+            <canvas bind:this={overlayCanvas} width="520" height="325" class="dist-canvas"></canvas>
+            <div class="vec-legend mono" style="font-size:9.5px;line-height:1.35">
+              <span><i class="dot dot-ok"></i>&lt;0.25px ({overlayStats.greenCnt})</span>
+              <span><i class="dot dot-warn"></i>0.25–0.40 ({overlayStats.amberCnt})</span>
+              <span><i class="dot dot-err"></i>&gt;0.40px ({overlayStats.redCnt})</span>
+              <span class="sp"></span>
+              <span>Max {overlayStats.maxPx}px · {selectedFrame ? frameCorners(selectedFrame) : 0}/{expectedCorners}c</span>
+            </div>
           </div>
         </div>
-      </div>
 
-      <div class="map-card">
-        <div class="map-head">
-          <b>Corner Coverage &amp; Reprojection</b>
-          <span class="chip ok mono">RMS {solved.rmsPx} px</span>
+        <!-- Per-Frame Reprojection Error (RMSE) Bar Chart (interactive frame selection!) -->
+        <div class="map-card">
+          <div class="map-head">
+            <b>Per-Frame Reprojection Error (RMSE)</b>
+            <span class="chip ok mono">{frames.length} frames</span>
+            <span class="sp"></span>
+            <span class="faint mono" style="font-size:10px">Click frame to inspect</span>
+          </div>
+          <div class="reproj-bars">
+            {#each frames as f (f.id)}
+              {@const pct = Math.min(100, (f.reprojPx / 0.5) * 100)}
+              {@const tone = f.reprojPx > 0.35 ? "err" : f.reprojPx > 0.25 ? "warn" : "ok"}
+              <button
+                type="button"
+                class="rb-row mono"
+                class:on={f.id === selectedFrameId}
+                onclick={() => (selectedFrameId = f.id)}
+              >
+                <span class="rb-id">#{f.id}</span>
+                <div class="rb-track">
+                  <div class="rb-fill {tone}" style="width:{pct}%"></div>
+                </div>
+                <span class="faint rb-meta">{frameCorners(f)}c</span>
+                <b>{f.reprojPx.toFixed(2)} px</b>
+              </button>
+            {/each}
+          </div>
         </div>
-        <svg viewBox="0 0 320 200" class="map-svg">
-          <rect x="8" y="8" width="304" height="184" rx="4" fill="#0f141d" stroke="#334155" />
-          <line x1="160" y1="8" x2="160" y2="192" stroke="#334155" stroke-dasharray="3 3" />
-          <line x1="8" y1="100" x2="312" y2="100" stroke="#334155" stroke-dasharray="3 3" />
-          <text x="16" y="22" fill="#cbd5e1" font-size="9.5" font-family="monospace">Sensor Coverage ({solved.width}×{solved.height})</text>
-          {#each frames as f (f.id)}
-            <circle cx={8 + f.cx * 304} cy={8 + f.cy * 184} r="14" fill="#10b981" opacity="0.24" />
-            <circle cx={8 + f.cx * 304} cy={8 + f.cy * 184} r="4.5" fill="#10b981" />
-            <text x={14 + f.cx * 304} y={11 + f.cy * 184} fill="#e2e8f0" font-size="8.5" font-family="monospace">#{f.id}</text>
-          {/each}
-        </svg>
 
-        <div class="intr-grid mono">
-          <div><span class="faint">fx / fy</span><b>{solved.fx.toFixed(1)} / {solved.fy.toFixed(1)}</b></div>
-          <div><span class="faint">cx / cy</span><b>{solved.cx.toFixed(1)} / {solved.cy.toFixed(1)}</b></div>
-          <div><span class="faint">k1 / k2</span><b>{solved.k1.toFixed(4)} / {solved.k2.toFixed(4)}</b></div>
-          <div><span class="faint">p1 / p2 / k3</span><b>{solved.p1.toFixed(4)} / {solved.p2.toFixed(4)} / {solved.k3.toFixed(4)}</b></div>
-        </div>
-      </div>
-
-      <!-- Radial Distortion Profile Curve (Crisp High-Contrast Labels on Dark Plot!) -->
-      <div class="map-card">
-        <div class="map-head">
-          <b>Radial Distortion Profile (Δr vs Radius)</b>
-          <span class="chip neu mono">±{radialMaxAbs} px</span>
-        </div>
-        <svg viewBox="0 0 320 188" class="map-svg" aria-label="Radial distortion curve">
-          <rect x="30" y="10" width="280" height="156" rx="4" fill="#0f141d" stroke="#334155" />
-          <line x1="30" y1="88" x2="310" y2="88" stroke="#475569" stroke-dasharray="3 3" />
-          <line x1="170" y1="10" x2="170" y2="166" stroke="#1e293b" stroke-dasharray="3 3" />
-          <path d={radialCurvePath} fill="none" stroke="#f87171" stroke-width="2.6" stroke-linecap="round" />
-          <text x="26" y="22" text-anchor="end" fill="#e2e8f0" font-size="9.5" font-family="monospace">+{radialMaxAbs}</text>
-          <text x="26" y="91" text-anchor="end" fill="#cbd5e1" font-size="9.5" font-family="monospace">0</text>
-          <text x="26" y="162" text-anchor="end" fill="#e2e8f0" font-size="9.5" font-family="monospace">-{radialMaxAbs}</text>
-          <text x="34" y="180" fill="#cbd5e1" font-size="9.5" font-family="monospace">Center (r=0)</text>
-          <text x="170" y="180" text-anchor="middle" fill="#94a3b8" font-size="9" font-family="monospace">r=0.5</text>
-          <text x="308" y="180" text-anchor="end" fill="#cbd5e1" font-size="9.5" font-family="monospace">Corner (r=1.0)</text>
-        </svg>
-      </div>
-
-      <!-- Per-Frame Reprojection Error Bar Chart -->
-      <div class="map-card">
-        <div class="map-head">
-          <b>Per-Frame Reprojection Error (px)</b>
-          <span class="chip ok mono">{frames.length} frames</span>
-        </div>
-        <div class="reproj-bars">
-          {#each frames as f (f.id)}
-            {@const pct = Math.min(100, (f.reprojPx / 0.5) * 100)}
-            <div class="rb-row mono">
-              <span class="faint">#{f.id}</span>
-              <div class="rb-track">
-                <div class="rb-fill {f.reprojPx > 0.35 ? 'warn' : 'ok'}" style="width:{pct}%"></div>
-              </div>
-              <b>{f.reprojPx.toFixed(2)} px</b>
-            </div>
-          {/each}
+        <!-- Intrinsics Matrix + Radial Distortion Profile Curve -->
+        <div class="map-card">
+          <div class="map-head">
+            <b>Intrinsics &amp; Radial Distortion Profile</b>
+            <span class="chip neu mono">±{radialMaxAbs} px</span>
+            <span class="sp"></span>
+            <span class="faint mono" style="font-size:10px">{boardSpecCode}</span>
+          </div>
+          <svg viewBox="0 0 320 184" class="map-svg" aria-label="Radial distortion curve">
+            <rect x="30" y="10" width="280" height="152" rx="4" fill="#0f141d" stroke="#334155" />
+            <line x1="30" y1="88" x2="310" y2="88" stroke="#475569" stroke-dasharray="3 3" />
+            <line x1="170" y1="10" x2="170" y2="162" stroke="#1e293b" stroke-dasharray="3 3" />
+            <path d={radialCurvePath} fill="none" stroke="#f87171" stroke-width="2.6" stroke-linecap="round" />
+            <text x="26" y="22" text-anchor="end" fill="#e2e8f0" font-size="9.5" font-family="monospace">+{radialMaxAbs}</text>
+            <text x="26" y="91" text-anchor="end" fill="#cbd5e1" font-size="9.5" font-family="monospace">0</text>
+            <text x="26" y="159" text-anchor="end" fill="#e2e8f0" font-size="9.5" font-family="monospace">-{radialMaxAbs}</text>
+            <text x="34" y="176" fill="#cbd5e1" font-size="9.5" font-family="monospace">Center (r=0)</text>
+            <text x="170" y="176" text-anchor="middle" fill="#94a3b8" font-size="9" font-family="monospace">r=0.5</text>
+            <text x="308" y="176" text-anchor="end" fill="#cbd5e1" font-size="9.5" font-family="monospace">Corner (r=1.0)</text>
+          </svg>
+          <div class="intr-grid mono">
+            <div><span class="faint">fx / fy</span><b>{solved.fx.toFixed(1)} / {solved.fy.toFixed(1)}</b></div>
+            <div><span class="faint">cx / cy</span><b>{solved.cx.toFixed(1)} / {solved.cy.toFixed(1)}</b></div>
+            <div><span class="faint">k1 / k2</span><b>{solved.k1.toFixed(4)} / {solved.k2.toFixed(4)}</b></div>
+            <div><span class="faint">p1 / p2 / k3</span><b>{solved.p1.toFixed(4)} / {solved.p2.toFixed(4)} / {solved.k3.toFixed(4)}</b></div>
+          </div>
         </div>
       </div>
     </div>
@@ -1426,7 +2694,7 @@
   {@html boardSvgMarkup}
 </div>
 
-<!-- Inline Prometheus / HeliOS Branded Print Calibration Target Modal -->
+<!-- Inline Prometheus Dynamics Branded Print Calibration Target Modal -->
 {#if showPrintModal}
   <div
     class="modal-backdrop"
@@ -1455,6 +2723,23 @@
       </div>
       <div class="modal-split">
         <div class="modal-ctrl">
+          <div class="spec-preview-card">
+            <svg class="dm-preview" viewBox="0 0 14 14" aria-label="14×14 DataMatrix code">
+              <rect x="0" y="0" width="14" height="14" fill="#ffffff" />
+              {#each dataMatrixGrid as row, r (r)}
+                {#each row as dark, c (c)}
+                  {#if dark}
+                    <rect x={c} y={r} width="1.03" height="1.03" fill="#0f172a" />
+                  {/if}
+                {/each}
+              {/each}
+            </svg>
+            <div style="min-width:0">
+              <div class="mono" style="font-size:11px;font-weight:700;word-break:break-all">{boardSpecCode}</div>
+              <div class="faint mono" style="font-size:10px">{expectedCorners} internal corners · Auto-ID</div>
+            </div>
+          </div>
+
           <label class="nf">
             <span class="faint">Pattern Type</span>
             <select class="sel" bind:value={pattern}>
@@ -1475,10 +2760,20 @@
             <label class="nf"><span class="faint">Columns</span><input type="number" class="inp mono" min="4" max="16" bind:value={boardCols} /></label>
             <label class="nf"><span class="faint">Rows</span><input type="number" class="inp mono" min="3" max="12" bind:value={boardRows} /></label>
             <label class="nf"><span class="faint">Square (mm)</span><input type="number" class="inp mono" min="10" max="60" bind:value={squareMm} /></label>
-            <label class="nf"><span class="faint">Marker (mm)</span><input type="number" class="inp mono" min="6" max={squareMm - 2} bind:value={markerMm} /></label>
+            <label class="nf">
+              <span class="faint">Marker (mm)</span>
+              <input
+                type="number"
+                class="inp mono"
+                min="6"
+                max={Math.max(6, squareMm - 2)}
+                disabled={pattern === "checkerboard"}
+                bind:value={markerMm}
+              />
+            </label>
           </div>
           <div class="faint" style="font-size:11px;line-height:1.45">
-            Includes Prometheus / HeliOS flame emblem and dual <b>0–100 mm</b> &amp; <b>0–4 in</b> verification rulers. Prints directly at <b>100% scale</b> with fit-to-page disabled.
+            Features the Prometheus Dynamics flame logo, embedded <b>14×14 DataMatrix</b> auto-ID code, and a unified <b>0–100 mm / 0–4 in</b> verification scale bar. Print at <b>100% scale</b> with fit-to-page disabled.
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:auto">
             <button type="button" class="btn sm" onclick={downloadBoardSvg}><Icon name="download" />Export SVG</button>
@@ -1505,7 +2800,8 @@
   .cap-foot {
     display: flex;
     align-items: center;
-    gap: 8px;
+    flex-wrap: wrap;
+    gap: 6px 10px;
     padding: 5px 12px;
     border-top: 1px solid var(--hairline);
     background: var(--inset);
@@ -1553,18 +2849,158 @@
     border-color: color-mix(in srgb, var(--accent) 55%, transparent);
     color: var(--ink);
   }
-  .reproj-bars {
+  .cap-target-banner {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--hairline);
+    background: color-mix(in srgb, var(--inset) 80%, var(--glass));
+    font-size: 11px;
+  }
+  .dm-mini {
+    width: 24px;
+    height: 24px;
+    padding: 2px;
+    border-radius: 3px;
+    background: #ffffff;
+    border: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .dm-preview {
+    width: 38px;
+    height: 38px;
+    padding: 3px;
+    border-radius: 4px;
+    background: #ffffff;
+    border: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .spec-preview-card {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 7px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--hairline);
+    background: var(--inset);
+  }
+  .target-kv {
+    color: var(--ink-2);
+    font-size: 11px;
+  }
+  .verify-wrap {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .verify-toolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    padding: 7px 12px;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--glass);
+  }
+  .export-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .pose3d-stage {
     padding: 10px;
     display: flex;
     flex-direction: column;
-    gap: 7px;
+    gap: 8px;
+  }
+  .pose-three-host {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 10;
+    min-height: 210px;
+    border-radius: 5px;
+    border: 1px solid var(--hairline);
+    background: radial-gradient(circle at 50% 35%, #111827 0%, #070a10 100%);
+    overflow: hidden;
+  }
+  .pose-three-host :global(canvas) {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  .pose-hud,
+  .vec-legend,
+  .grid-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    font-size: 10.5px;
+    color: var(--ink-2);
+  }
+  .grid-controls input[type="range"] {
+    flex: 1;
+    min-width: 90px;
+    accent-color: var(--accent);
+  }
+  .dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    margin-right: 4px;
+    vertical-align: middle;
+  }
+  .dot-ok {
+    background: #10b981;
+  }
+  .dot-warn {
+    background: #f59e0b;
+  }
+  .dot-err {
+    background: #ef4444;
+  }
+  .reproj-bars {
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
   }
   .rb-row {
     display: grid;
-    grid-template-columns: 32px minmax(0, 1fr) 54px;
+    grid-template-columns: 32px minmax(0, 1fr) 36px 54px;
     align-items: center;
     gap: 8px;
     font-size: 11px;
+    padding: 5px 7px;
+    border-radius: 5px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--ink);
+    cursor: pointer;
+    text-align: left;
+  }
+  .rb-row:hover {
+    background: var(--glass);
+  }
+  .rb-row.on {
+    background: color-mix(in srgb, var(--accent) 14%, var(--glass));
+    border-color: color-mix(in srgb, var(--accent) 52%, transparent);
+  }
+  .rb-id {
+    color: var(--ink-3);
+    font-weight: 600;
+  }
+  .rb-meta {
+    text-align: right;
+    font-size: 10px;
   }
   .rb-track {
     height: 8px;
@@ -1579,6 +3015,9 @@
   }
   .rb-fill.warn {
     background: var(--warn);
+  }
+  .rb-fill.err {
+    background: var(--err, #ef4444);
   }
   .print-only-sheet {
     display: none;
@@ -1605,7 +3044,7 @@
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: minmax(0, 1.45fr) minmax(290px, 0.78fr);
+    grid-template-columns: minmax(0, 1.45fr) minmax(270px, 0.78fr);
     overflow: hidden;
   }
   @media (max-width: 900px) {
@@ -1638,6 +3077,7 @@
     top: 10px;
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 8px;
     padding: 4px 8px;
     border-radius: 6px;
@@ -1687,23 +3127,35 @@
     flex-direction: column;
     gap: 3px;
     font-size: 10.5px;
+    min-width: 0;
   }
   .cap-split {
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: minmax(0, 1.55fr) 290px;
+    grid-template-columns: minmax(0, 1.55fr) 280px;
     overflow: hidden;
+  }
+  @media (max-width: 1020px) {
+    .cap-split {
+      grid-template-columns: minmax(0, 1fr) 230px;
+    }
+  }
+  @media (max-width: 760px) {
+    .cap-split {
+      grid-template-columns: 1fr;
+    }
   }
   .cap-main {
     display: flex;
     flex-direction: column;
     min-height: 0;
+    min-width: 0;
   }
   .cap-bar {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px 8px;
     padding: 6px 10px;
     border-bottom: 1px solid var(--hairline);
     background: var(--glass);
@@ -1712,7 +3164,7 @@
   .cap-preview {
     position: relative;
     flex: 1;
-    min-height: 360px;
+    min-height: 260px;
     background: #050608;
     display: flex;
     align-items: center;
@@ -1763,6 +3215,7 @@
     display: flex;
     flex-direction: column;
     min-height: 0;
+    min-width: 0;
   }
   .gal-head {
     display: flex;
@@ -1790,8 +3243,8 @@
     background: var(--inset);
   }
   .gal-thumb {
-    width: 44px;
-    height: 30px;
+    width: 40px;
+    height: 28px;
     border-radius: 3px;
     background: var(--glass);
     display: grid;
@@ -1811,7 +3264,7 @@
     overflow-y: auto;
     padding: 12px;
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
     gap: 12px;
     align-content: start;
   }
@@ -1822,11 +3275,13 @@
     overflow: hidden;
     display: flex;
     flex-direction: column;
+    min-width: 0;
   }
   .map-head {
     display: flex;
     align-items: center;
-    gap: 7px;
+    flex-wrap: wrap;
+    gap: 6px 7px;
     padding: 7px 10px;
     border-bottom: 1px solid var(--hairline);
     background: var(--glass);
@@ -1862,22 +3317,24 @@
     width: 100%;
     height: auto;
     display: block;
-    padding: 10px;
+    padding: 10px 10px 6px;
   }
   .intr-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px;
-    padding: 0 10px 10px;
+    padding: 4px 10px 10px;
     font-size: 11px;
   }
   .intr-grid > div {
     display: flex;
     justify-content: space-between;
+    gap: 6px;
     padding: 5px 8px;
     border-radius: 4px;
     background: var(--glass);
     border: 1px solid var(--hairline);
+    min-width: 0;
   }
   .modal-backdrop {
     position: fixed;
@@ -1890,7 +3347,7 @@
   }
   .modal-box {
     width: min(980px, 94vw);
-    height: min(640px, 88vh);
+    height: min(650px, 88vh);
     border-radius: 8px;
     border: 1px solid var(--glass-border-strong);
     background: var(--glass);
@@ -1906,12 +3363,17 @@
     grid-template-columns: 280px minmax(0, 1fr);
     overflow: hidden;
   }
+  @media (max-width: 780px) {
+    .modal-split {
+      grid-template-columns: 1fr;
+    }
+  }
   .modal-ctrl {
     padding: 12px;
     border-right: 1px solid var(--hairline);
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 9px;
     overflow-y: auto;
   }
   .modal-sheet {

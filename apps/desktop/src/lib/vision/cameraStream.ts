@@ -1,7 +1,6 @@
-// Shared flicker-free live camera frame fetcher & Pop-out Stream Window launcher.
-// Uses a sequential async loop (no overlapping setInterval races!) and routes BOTH Orion
-// preview topics (`styx.cam0.preview`) AND board HTTP MJPEG streams (`http://<ip>:1181/stream.mjpg`)
-// cleanly through Rust `board.camera.frame` so there are zero CSP/CORS/taint issues.
+// Shared flicker-free live camera frame fetcher, direct MJPEG URL resolver & Pop-out Stream Window launcher.
+// Supports native direct HTTP MJPEG streams (PhotonVision `:1181`/`:1182` and HeliOS `:5800/stream?topic=...`)
+// with automatic fallback to low-latency sequential `board.camera.frame` polling and live bandwidth tracking.
 import { call } from "../api/client";
 import { IS_WEB_MODE } from "../api/mode";
 import type { BoardCamera } from "../board/types";
@@ -10,8 +9,32 @@ export type FrameUpdate = {
   src: string;
   fps: number;
   bytes: number;
+  bytesPerSec: number;
   status: "live" | "waiting" | "error";
 };
+
+/**
+ * Returns a direct browser-native MJPEG `<img>` URL when available:
+ * - HTTP MJPEG cameras (e.g. PhotonVision `http://<ip>:1181/stream.mjpg`) stream directly at full FPS.
+ * - Orion preview topics (`styx.cam0.preview`) stream directly via `helios-api`'s `/stream?topic=<topic>`
+ *   endpoint in Web Mode or when a board `appUrl` (`http://<ip>:5800`) is known.
+ * Consumers attach an `onerror` fallback to `startCameraStream` when direct MJPEG isn't served.
+ */
+export function directMjpegUrl(cam: BoardCamera | null, appUrl?: string | null): string | null {
+  if (!cam) return null;
+  if (cam.kind === "http" && cam.url) {
+    return cam.url;
+  }
+  if (cam.kind === "topic" && cam.topic) {
+    if (IS_WEB_MODE) {
+      return `/stream?topic=${encodeURIComponent(cam.topic)}`;
+    }
+    if (appUrl && (appUrl.startsWith("http://") || appUrl.startsWith("https://"))) {
+      return `${appUrl.replace(/\/+$/, "")}/stream?topic=${encodeURIComponent(cam.topic)}`;
+    }
+  }
+  return null;
+}
 
 export function startCameraStream(
   boardId: string,
@@ -22,8 +45,10 @@ export function startCameraStream(
   let alive = true;
   let lastFrameAt = 0;
   let smoothFps = 0;
+  let smoothBps = 0;
   let consecutiveErrs = 0;
-  const minGapMs = opts?.intervalMs ?? 45;
+  // 0 = uncapped (zero artificial sleep floor so live feeds run toward full sensor FPS)
+  const minGapMs = opts?.intervalMs ?? 0;
 
   const args =
     cam.kind === "http"
@@ -45,18 +70,22 @@ export function startCameraStream(
         if (b64) {
           consecutiveErrs = 0;
           const now = performance.now();
+          const frameSize = res?.bytes ?? Math.round((b64.length * 3) / 4);
           if (lastFrameAt > 0) {
             const dt = now - lastFrameAt;
-            if (dt > 8) {
-              const inst = 1000 / dt;
-              smoothFps = smoothFps === 0 ? inst : smoothFps * 0.7 + inst * 0.3;
+            if (dt > 4) {
+              const instFps = 1000 / dt;
+              const instBps = (frameSize * 1000) / dt;
+              smoothFps = smoothFps === 0 ? instFps : smoothFps * 0.65 + instFps * 0.35;
+              smoothBps = smoothBps === 0 ? instBps : smoothBps * 0.65 + instBps * 0.35;
             }
           }
           lastFrameAt = now;
           onFrame({
             src: `data:${res!.mime};base64,${b64}`,
             fps: Math.round(smoothFps),
-            bytes: res?.bytes ?? Math.round((b64.length * 3) / 4),
+            bytes: frameSize,
+            bytesPerSec: smoothBps,
             status: "live",
           });
         }
@@ -64,12 +93,24 @@ export function startCameraStream(
         if (!alive) break;
         consecutiveErrs++;
         if (consecutiveErrs >= 3) {
-          onFrame({ src: "", fps: 0, bytes: 0, status: "error" });
+          onFrame({ src: "", fps: 0, bytes: 0, bytesPerSec: 0, status: "error" });
         }
       }
       const elapsed = performance.now() - t0;
-      const wait = consecutiveErrs > 0 ? Math.min(1200, 250 * consecutiveErrs) : Math.max(4, minGapMs - elapsed);
-      await new Promise((r) => setTimeout(r, wait));
+      if (consecutiveErrs > 0) {
+        const wait = Math.min(1200, 250 * consecutiveErrs);
+        await new Promise((r) => setTimeout(r, wait));
+      } else if (minGapMs > 0) {
+        const wait = Math.max(0, minGapMs - elapsed);
+        if (wait > 1) {
+          await new Promise((r) => setTimeout(r, wait));
+        } else {
+          await new Promise((r) => requestAnimationFrame(r));
+        }
+      } else {
+        // Yield cleanly to browser paint without imposing an artificial frame delay.
+        await new Promise((r) => requestAnimationFrame(r));
+      }
     }
   })();
 
@@ -97,7 +138,13 @@ export async function resolveStyxCameraId(
   actionNames: Set<string>,
 ): Promise<string> {
   const stem = fallbackStyxCameraName(cam);
-  if (!boardId || !actionNames.has("styx.list")) return stem;
+  if (!boardId) return stem;
+  // Note: `styx.list` may be a node-level Orion action not listed in Lemnos `catalog`; try it
+  // whenever `styx.*` preview topics exist or `styx.list` is advertised.
+  const mayHaveStyx =
+    actionNames.has("styx.list") ||
+    (cam?.kind === "topic" && cam.topic.startsWith("styx."));
+  if (!mayHaveStyx) return stem;
   try {
     const raw = await call<string>("board.action", {
       id: boardId,
@@ -128,21 +175,18 @@ export async function resolveStyxCameraId(
     const camIdLo = (cam?.id ?? "").toLowerCase();
     const camNameLo = (cam?.name ?? "").toLowerCase();
 
-    // 1. Exact match
     const exact = ids.find((id) => {
       const lo = id.toLowerCase();
       return lo === stemLo || lo === camIdLo || lo === camNameLo;
     });
     if (exact) return exact;
 
-    // 2. Token / prefix match (e.g. "cam0" inside "lemnos:cam0-sensor")
     const token = ids.find((id) => {
       const lo = id.toLowerCase();
       return lo.includes(stemLo) || (camIdLo.length > 0 && lo.includes(camIdLo));
     });
     if (token) return token;
 
-    // 3. Single camera on board: use the only registered Styx camera id
     if (ids.length === 1) return ids[0]!;
   } catch {
     // Fall back to topic stem if styx.list is unavailable or returns non-JSON.

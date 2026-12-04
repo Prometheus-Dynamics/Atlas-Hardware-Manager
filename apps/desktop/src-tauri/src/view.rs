@@ -61,6 +61,11 @@ pub struct DeviceView {
     /// `Some(false)` when verified absent, `None` while still probing).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orion_ready: Option<bool>,
+    /// When a controller is also seen as an Orion node under a separate key (e.g. a fingerprint
+    /// or board serial), this holds that Orion record's id so the controller view can read its
+    /// live telemetry while the Devices list shows one unified controller row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orion_id: Option<String>,
     /// The version of the board's default slot, when a slot list has been read for it. The
     /// device list has none of its own: the board page's slot work fills it (F4).
     pub default_version: Option<String>,
@@ -212,6 +217,7 @@ impl DeviceView {
                 .is_some_and(|family| family.as_str() == atlas_robot::SYSTEMCORE_FAMILY)
                 .then_some("controller"),
             orion_ready: None,
+            orion_id: None,
             default_version: None,
             serial: record.key.serial().map(|s| s.as_str().to_owned()),
             ip,
@@ -254,13 +260,14 @@ impl InventoryView {
     #[must_use]
     pub fn of(inventory: &Inventory, now_ms: u64) -> Self {
         let records = inventory.all();
-        let devices = records
+        let raw_devices: Vec<DeviceView> = records
             .iter()
             .map(|record| {
                 let health = inventory.health(&record.key, now_ms).unwrap_or(Health::Ok);
                 DeviceView::of(record, health)
             })
             .collect();
+        let devices = deduplicate_devices(raw_devices);
         let mut activity: Vec<ActivityLine> = records
             .iter()
             .flat_map(|record| {
@@ -314,6 +321,210 @@ pub struct ScanView {
     /// record from the last run is shown as it was last known.
     pub first_round_done: bool,
     pub problems: Vec<ScanProblem>,
+}
+
+/// Returns the normalized last-8 hex suffix of a serial (when >= 8 chars) for matching duplicate
+/// offline/online entries of the same physical silicon.
+fn serial_tail8(serial: Option<&str>) -> Option<String> {
+    let s = serial?.trim();
+    if s.len() < 8 {
+        return None;
+    }
+    Some(s[s.len() - 8..].to_ascii_lowercase())
+}
+
+/// Whether `other` represents the same controller node as `ctrl` (e.g. a controller seen once via
+/// the robot driver and once as an Orion node under `family == SYSTEMCORE_FAMILY` or a `@sha256:`
+/// key sharing the same IP or controller model/name).
+fn matches_controller(ctrl: &DeviceView, other: &DeviceView) -> bool {
+    if ctrl.id == other.id {
+        return false;
+    }
+    let is_ctrl_family = other
+        .key
+        .family()
+        .is_some_and(|f| f.as_str() == atlas_robot::SYSTEMCORE_FAMILY);
+    let is_orion_node = other.identity.address.starts_with("orion")
+        || other.identity.lemnos == atlas_types::LemnosState::Answering;
+    if !is_ctrl_family && !is_orion_node {
+        return false;
+    }
+    if ctrl.ip.is_some() && ctrl.ip == other.ip {
+        return true;
+    }
+    if is_ctrl_family {
+        // Two records of the controller family with the same IP or one missing an IP/serial.
+        if ctrl.ip.is_none() || other.ip.is_none() || ctrl.serial == other.serial {
+            return true;
+        }
+    }
+    // Fingerprint-keyed Orion node whose identity model or hostname names the controller family.
+    if other.key.family().is_none() {
+        let model_matches = other
+            .identity
+            .model
+            .as_deref()
+            .is_some_and(|m| m.eq_ignore_ascii_case(atlas_robot::SYSTEMCORE_FAMILY));
+        let name_matches = other.identity.name.as_deref().is_some_and(|n| {
+            n.to_ascii_lowercase()
+                .contains(atlas_robot::SYSTEMCORE_FAMILY)
+        });
+        if (model_matches || name_matches) && (ctrl.ip.is_none() || other.ip.is_none()) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Merges duplicate controller+Orion sightings into one unified Controller row and suppresses
+/// stale offline board duplicates whose serial (or last-8 hex tail) matches an online board.
+fn deduplicate_devices(mut devices: Vec<DeviceView>) -> Vec<DeviceView> {
+    let mut consumed = vec![false; devices.len()];
+
+    // Pass 1: Choose primary controller rows (preferring the robot-driver controller record with
+    // an IP/SSH reach, or online controller) and merge any matching Orion node / duplicate
+    // controller sighting into it so a controller NEVER appears twice.
+    let controller_indices: Vec<usize> = devices
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| d.role == Some("controller"))
+        .map(|(i, _)| i)
+        .collect();
+
+    // If multiple records have `role == Some("controller")` and match each other (e.g.
+    // `systemcore:172.27.0.1` from robot driver + `systemcore:e9957f8c880f3c99` from Orion),
+    // keep the primary one (preferring one that is NOT an `orion+tcp://` board record if both exist,
+    // so controller SSH/package calls stay bound to the controller key, while attaching `orion_id`!).
+    let mut primary_controllers: Vec<usize> = Vec::new();
+    for &idx in &controller_indices {
+        if consumed[idx] {
+            continue;
+        }
+        // Check if another controller record matches this one and is a better primary.
+        let mut best = idx;
+        for &other_idx in &controller_indices {
+            if other_idx == idx || consumed[other_idx] {
+                continue;
+            }
+            if matches_controller(&devices[best], &devices[other_idx]) {
+                let best_is_orion = devices[best].identity.address.starts_with("orion");
+                let other_is_orion = devices[other_idx].identity.address.starts_with("orion");
+                if best_is_orion && !other_is_orion {
+                    best = other_idx;
+                }
+            }
+        }
+        if !primary_controllers.contains(&best) {
+            primary_controllers.push(best);
+        }
+    }
+
+    for &ctrl_idx in &primary_controllers {
+        if consumed[ctrl_idx] {
+            continue;
+        }
+        for other_idx in 0..devices.len() {
+            if other_idx == ctrl_idx || consumed[other_idx] {
+                continue;
+            }
+            if !matches_controller(&devices[ctrl_idx], &devices[other_idx]) {
+                continue;
+            }
+            let other = devices[other_idx].clone();
+            consumed[other_idx] = true;
+            let ctrl = &mut devices[ctrl_idx];
+            let other_is_orion = other.identity.address.starts_with("orion")
+                || other.identity.lemnos == atlas_types::LemnosState::Answering;
+            if other_is_orion {
+                ctrl.orion_id = Some(other.id.clone());
+                if other.presence == Presence::Online {
+                    ctrl.orion_ready = Some(true);
+                    ctrl.presence = Presence::Online;
+                    ctrl.last_seen_ms = ctrl.last_seen_ms.max(other.last_seen_ms);
+                }
+            } else if other.presence == Presence::Online {
+                ctrl.presence = Presence::Online;
+                ctrl.last_seen_ms = ctrl.last_seen_ms.max(other.last_seen_ms);
+            }
+            if (ctrl.serial.is_none() || ctrl.serial.as_deref() == ctrl.ip.as_deref())
+                && let Some(s) = other
+                    .serial
+                    .filter(|s| Some(s.as_str()) != ctrl.ip.as_deref())
+            {
+                ctrl.serial = Some(s);
+            }
+            if ctrl.ip.is_none() {
+                ctrl.ip = other.ip;
+            }
+            if ctrl.mdns_host.is_none() {
+                ctrl.mdns_host = other.mdns_host;
+            }
+            if ctrl.app_url.is_none() {
+                ctrl.app_url = other.app_url;
+            }
+            for (k, v) in other.identity.versions {
+                ctrl.identity.versions.entry(k).or_insert(v);
+            }
+            for (k, v) in other.identity.attributes {
+                ctrl.identity.attributes.entry(k).or_insert(v);
+            }
+            for link in other.links {
+                if !ctrl
+                    .links
+                    .iter()
+                    .any(|l| l.link == link.link && l.address == link.address)
+                {
+                    ctrl.links.push(link);
+                }
+            }
+        }
+    }
+
+    // Pass 2: Suppress stale offline board duplicates when an online board of the same family
+    // has the same serial or last-8-hex serial suffix (or same IP for fingerprint-keyed ghosts).
+    struct OnlineSig {
+        family: Option<String>,
+        serial: Option<String>,
+        tail: Option<String>,
+        ip: Option<String>,
+    }
+    let online_sigs: Vec<OnlineSig> = devices
+        .iter()
+        .enumerate()
+        .filter(|(i, d)| !consumed[*i] && d.presence == Presence::Online)
+        .map(|(_, d)| OnlineSig {
+            family: d.key.family().map(|f| f.as_str().to_owned()),
+            serial: d.serial.as_deref().map(str::to_ascii_lowercase),
+            tail: serial_tail8(d.serial.as_deref()),
+            ip: d.ip.clone(),
+        })
+        .collect();
+
+    for (i, dev) in devices.iter().enumerate() {
+        if consumed[i] || dev.presence == Presence::Online {
+            continue;
+        }
+        let fam = dev.key.family().map(|f| f.as_str().to_owned());
+        let ser = dev.serial.as_deref().map(str::to_ascii_lowercase);
+        let tail = serial_tail8(dev.serial.as_deref());
+        let dup = online_sigs.iter().any(|sig| {
+            let same_fam = fam.is_some() && fam == sig.family;
+            let ser_match = same_fam && ser.is_some() && ser == sig.serial;
+            let tail_match = same_fam && tail.is_some() && tail == sig.tail;
+            let ghost_ip_match = fam.is_none() && dev.ip.is_some() && dev.ip == sig.ip;
+            ser_match || tail_match || ghost_ip_match
+        });
+        if dup {
+            consumed[i] = true;
+        }
+    }
+
+    devices
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| !consumed[*i])
+        .map(|(_, d)| d)
+        .collect()
 }
 
 #[cfg(test)]
@@ -387,5 +598,103 @@ mod tests {
         let view = DeviceView::of(record, Health::Ok);
         assert_eq!(view.mdns_host.as_deref(), Some("bench-node.local"));
         assert_eq!(view.app_url.as_deref(), Some("http://172.31.12.81:5801/ui"));
+    }
+
+    #[test]
+    fn inventory_view_merges_controller_orion_node_and_dedups_offline_serial() {
+        let mut inventory = Inventory::new();
+        // Controller discovered via robot driver on 172.27.0.1
+        let ctrl_key = DeviceKey::board(atlas_robot::SYSTEMCORE_FAMILY, "172.27.0.1").unwrap();
+        inventory.observe(
+            Identity {
+                key: ctrl_key.clone(),
+                model: Some(atlas_robot::SYSTEMCORE_FAMILY.into()),
+                state: DeviceState::Running,
+                lemnos: LemnosState::Absent,
+                versions: BTreeMap::new(),
+                name: Some("Controller".into()),
+                link: LinkId::new("usb-network"),
+                address: "172.27.0.1".into(),
+                attributes: BTreeMap::new(),
+            },
+            LinkKind::UsbNetwork,
+            CapabilitySet::default(),
+            100,
+        );
+        // Same physical controller discovered as an Orion node with hardware serial
+        let ctrl_orion =
+            DeviceKey::board(atlas_robot::SYSTEMCORE_FAMILY, "e9957f8c880f3c99").unwrap();
+        inventory.observe(
+            Identity {
+                key: ctrl_orion.clone(),
+                model: Some(atlas_robot::SYSTEMCORE_FAMILY.into()),
+                state: DeviceState::Running,
+                lemnos: LemnosState::Answering,
+                versions: BTreeMap::new(),
+                name: Some("ctrl-orion".into()),
+                link: LinkId::new("usb-network"),
+                address: "orion+tcp://172.27.0.1:9200".into(),
+                attributes: BTreeMap::new(),
+            },
+            LinkKind::UsbNetwork,
+            CapabilitySet::default(),
+            120,
+        );
+        // Online board + stale offline board sharing the same last-8 hex serial suffix
+        let board_old = DeviceKey::board("test-family", "00000000e5226d57").unwrap();
+        let board_now = DeviceKey::board("test-family", "a317bcbee5226d57").unwrap();
+        inventory.observe(
+            Identity {
+                key: board_old.clone(),
+                model: None,
+                state: DeviceState::Running,
+                lemnos: LemnosState::Answering,
+                versions: BTreeMap::new(),
+                name: None,
+                link: LinkId::new("usb-network"),
+                address: "orion+tcp://172.31.209.217:9200".into(),
+                attributes: BTreeMap::new(),
+            },
+            LinkKind::UsbNetwork,
+            CapabilitySet::default(),
+            50,
+        );
+        inventory.observe(
+            Identity {
+                key: board_now.clone(),
+                model: None,
+                state: DeviceState::Running,
+                lemnos: LemnosState::Answering,
+                versions: BTreeMap::new(),
+                name: None,
+                link: LinkId::new("usb-network"),
+                address: "orion+tcp://172.31.209.217:9200".into(),
+                attributes: BTreeMap::new(),
+            },
+            LinkKind::UsbNetwork,
+            CapabilitySet::default(),
+            120,
+        );
+        let mut seen = std::collections::BTreeSet::new();
+        seen.insert(ctrl_key);
+        seen.insert(ctrl_orion);
+        seen.insert(board_now.clone());
+        inventory.mark_absent(&seen, 130);
+
+        let view = InventoryView::of(&inventory, 140);
+        assert_eq!(view.devices.len(), 2);
+        let ctrl = view
+            .devices
+            .iter()
+            .find(|d| d.role == Some("controller"))
+            .expect("one merged controller");
+        assert_eq!(ctrl.orion_ready, Some(true));
+        assert_eq!(
+            ctrl.orion_id.as_deref(),
+            Some("systemcore:e9957f8c880f3c99")
+        );
+        assert_eq!(ctrl.serial.as_deref(), Some("e9957f8c880f3c99"));
+        assert!(view.devices.iter().any(|d| d.id == board_now.to_string()));
+        assert!(!view.devices.iter().any(|d| d.id == board_old.to_string()));
     }
 }

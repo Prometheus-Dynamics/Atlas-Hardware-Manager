@@ -58,7 +58,7 @@
     if (soloHasVision) out.push({ id: "pipelines", label: "Pipelines", icon: "bolt" });
     out.push({ id: "cameras", label: "Cameras", icon: "camera" });
     if (soloHasVision) {
-      out.push({ id: "field", label: "3D Field", icon: "locate" });
+      out.push({ id: "field", label: "Localization", icon: "locate" });
       out.push({ id: "calibration", label: "Calibration", icon: "gear" });
     }
     out.push({ id: "hardware", label: "Hardware", icon: "activity" });
@@ -89,6 +89,18 @@
       <span class="ell">{shortVersion}</span>
     {/if}
   </div>
+
+  <button
+    type="button"
+    class="cmd-trigger"
+    data-open-palette
+    title="Open Command Palette (Ctrl+K)"
+    onclick={() => window.dispatchEvent(new CustomEvent("atlas:open-palette"))}
+  >
+    <Icon name="search" />
+    <span class="ell">Quick jump…</span>
+    <kbd class="mono">⌘K</kbd>
+  </button>
 
   {#if soloBoard}
     {@const soloState = stateOf(soloBoard)}
@@ -210,6 +222,35 @@
 </aside>
 
 <style>
+  .cmd-trigger {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 2px 8px 6px;
+    padding: 5px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--glass-border);
+    background: var(--inset);
+    color: var(--fg-muted);
+    font-size: 11px;
+    cursor: pointer;
+    text-align: left;
+    transition: border-color 110ms ease, color 110ms ease, background 110ms ease;
+  }
+  .cmd-trigger:hover {
+    border-color: var(--glass-border-strong);
+    color: var(--fg);
+    background: var(--glass-hover);
+  }
+  .cmd-trigger kbd {
+    margin-left: auto;
+    font-size: 9.5px;
+    padding: 1px 4px;
+    border-radius: 3px;
+    border: 1px solid var(--hairline);
+    background: var(--glass);
+    color: var(--fg-faint);
+  }
   .web-pill {
     margin-left: auto;
     padding: 1px 6px;

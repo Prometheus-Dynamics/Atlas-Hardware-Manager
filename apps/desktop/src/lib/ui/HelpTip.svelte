@@ -1,29 +1,92 @@
 <script lang="ts">
-  // Subtle self-documenting `?` badge with crisp hover/focus popover explanation.
+  // Subtle self-documenting `?` badge with fixed viewport-clamped popover that never clips
+  // inside scroll containers or `overflow: hidden` panels.
   let { text, align = "right" }: { text: string; align?: "left" | "right" | "center" } = $props();
   let open = $state(false);
+  let btnEl = $state<HTMLButtonElement | null>(null);
+  let popStyle = $state("");
+
+  function computePosition() {
+    if (!btnEl || typeof window === "undefined") return;
+    const rect = btnEl.getBoundingClientRect();
+    const popW = 230;
+    const margin = 10;
+    let left: number;
+    if (align === "left") {
+      left = rect.left;
+    } else if (align === "center") {
+      left = rect.left + rect.width / 2 - popW / 2;
+    } else {
+      left = rect.right - popW;
+    }
+    left = Math.max(margin, Math.min(window.innerWidth - popW - margin, left));
+
+    // Prefer above the trigger; auto-flip below when near the top of the viewport.
+    const above = rect.top > 96;
+    if (above) {
+      const bottom = Math.max(margin, window.innerHeight - rect.top + 6);
+      popStyle = `left:${Math.round(left)}px;bottom:${Math.round(bottom)}px;top:auto`;
+    } else {
+      const top = Math.min(window.innerHeight - 60, rect.bottom + 6);
+      popStyle = `left:${Math.round(left)}px;top:${Math.round(top)}px;bottom:auto`;
+    }
+  }
+
+  function show() {
+    computePosition();
+    open = true;
+  }
+
+  function hide() {
+    open = false;
+  }
+
+  function toggle(e: MouseEvent) {
+    e.stopPropagation();
+    if (open) {
+      open = false;
+    } else {
+      computePosition();
+      open = true;
+    }
+  }
+
+  // Close popover on scroll or Escape so fixed tooltips never drift away from their trigger.
+  $effect(() => {
+    if (!open || typeof window === "undefined") return;
+    const onScroll = () => (open = false);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") open = false;
+    };
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onScroll);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onScroll);
+      window.removeEventListener("keydown", onKey);
+    };
+  });
 </script>
 
 <span
   class="ht-wrap"
   role="group"
-  onmouseenter={() => (open = true)}
-  onmouseleave={() => (open = false)}
+  onmouseenter={show}
+  onmouseleave={hide}
 >
   <button
+    bind:this={btnEl}
     type="button"
     class="ht-btn"
     aria-label={text}
-    title={text}
-    onfocus={() => (open = true)}
-    onblur={() => (open = false)}
-    onclick={(e) => {
-      e.stopPropagation();
-      open = !open;
-    }}
+    aria-expanded={open}
+    onfocus={show}
+    onblur={hide}
+    onclick={toggle}
   >?</button>
   {#if open}
-    <span class="ht-pop {align}" role="tooltip">{text}</span>
+    <span class="ht-pop" style={popStyle} role="tooltip" data-helptip-open>{text}</span>
   {/if}
 </span>
 
@@ -49,41 +112,32 @@
     justify-content: center;
     cursor: help;
     padding: 0;
-    transition: border-color 0.12s, color 0.12s;
+    transition: border-color 0.12s, color 0.12s, background 0.12s;
   }
   .ht-btn:hover,
   .ht-btn:focus-visible {
     border-color: var(--accent);
     color: var(--fg);
+    background: var(--accent-soft);
     outline: none;
   }
   .ht-pop {
-    position: absolute;
-    bottom: calc(100% + 6px);
-    z-index: 60;
-    width: 215px;
-    padding: 7px 9px;
-    border-radius: 6px;
+    position: fixed;
+    z-index: 9999;
+    width: 230px;
+    padding: 8px 10px;
+    border-radius: 7px;
     background: var(--glass-strong);
     border: 1px solid var(--glass-border-strong);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.62);
     color: var(--fg);
     font-size: 11px;
     font-weight: 400;
-    line-height: 1.4;
+    line-height: 1.42;
     text-transform: none;
     letter-spacing: 0;
     pointer-events: none;
     white-space: normal;
-  }
-  .ht-pop.right {
-    right: -4px;
-  }
-  .ht-pop.left {
-    left: -4px;
-  }
-  .ht-pop.center {
-    left: 50%;
-    transform: translateX(-50%);
+    backdrop-filter: blur(16px);
   }
 </style>

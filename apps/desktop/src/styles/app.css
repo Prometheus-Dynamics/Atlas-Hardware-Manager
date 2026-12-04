@@ -28,7 +28,11 @@ button.btn.quiet:hover:not(:disabled) {
   background: var(--glass-hover);
   color: var(--fg);
 }
-button.btn.pri:hover:not(:disabled) { filter: brightness(1.08); }
+button.btn.pri:hover:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--accent);
+  filter: brightness(1.08);
+}
 button.btn:active:not(:disabled) { background: var(--accent-tint-strong); border-color: var(--accent); }
 button.btn.pri:active:not(:disabled) { background: var(--accent); filter: brightness(0.94); }
 button.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

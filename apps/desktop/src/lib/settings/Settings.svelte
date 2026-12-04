@@ -4,19 +4,21 @@
   // - Security & Trusted Keys + Recent Signature Checks
   // - Release Channels, Keep-Last Slots & Atlas Updates
   // - Diagnostics (.zip + text), Atlas App Logs shortcut, Keyboard Shortcuts & About
+  import { onMount } from "svelte";
   import Page from "../ui/Page.svelte";
   import Icon from "../ui/Icon.svelte";
   import Skel from "../ui/Skel.svelte";
   import Notice from "../ui/Notice.svelte";
   import HelpTip from "../ui/HelpTip.svelte";
   import PrefsControls from "../ui/PrefsControls.svelte";
+  import DiagnosticsModal from "./DiagnosticsModal.svelte";
   import { call } from "../api/client";
   import { IS_WEB_MODE } from "../api/mode";
-  import type { Settings } from "../api/types";
+  import type { CustomChannel, LocalServerStatus, Settings } from "../api/types";
   import { app, breadcrumb, inventory, logUiError, settings, topic } from "../stores/app.svelte";
   import { prefs, setPref } from "../stores/prefs.svelte";
   import { go } from "../stores/route.svelte";
-  import { nameOf } from "../devices/state";
+  import { isUsbSerialMcu, nameOf } from "../devices/state";
   import {
     getBoardHostname,
     getBoardNt4,
@@ -116,7 +118,76 @@
   let info = $state<SupportInfo | null>(null);
   let bundle = $state<Bundle | null>(null);
   let diagZip = $state<{ path: string; bytes: number; files: { name: string }[] } | null>(null);
-  let exportingZip = $state(false);
+  let diagModalOpen = $state(false);
+
+  // ----- Built-in Local Atlas NT4 Server (`atlas-nt` / `orion-nt4`) -------------------------
+  const localSrv = $derived(topic<LocalServerStatus>("local_server"));
+  let localPort = $state(5810);
+  let localPersist = $state(false);
+  let localSrvBusy = $state(false);
+  let localSrvNote = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
+
+  async function toggleLocalServer() {
+    if (localSrvBusy) return;
+    localSrvBusy = true;
+    localSrvNote = null;
+    try {
+      if (localSrv?.running) {
+        await call<LocalServerStatus>("local_server.stop");
+        localSrvNote = { tone: "info", text: "Built-in local NT4 server stopped." };
+      } else {
+        const res = await call<LocalServerStatus>("local_server.start", {
+          port: Math.max(1024, Math.min(65535, Number(localPort) || 5810)),
+          persist: localPersist,
+        });
+        localSrvNote = { tone: "ok", text: `Local NT4 server listening on ${res.bind}.` };
+      }
+    } catch (error) {
+      localSrvNote = { tone: "err", text: words(error) };
+    } finally {
+      localSrvBusy = false;
+    }
+  }
+
+  // ----- Custom Release Channels & Sources --------------------------------------------------
+  let newChName = $state("");
+  let newChUrl = $state("");
+  let chNote = $state<{ tone: "ok" | "err"; text: string } | null>(null);
+  const customChannels = $derived<CustomChannel[]>(current?.custom_channels ?? []);
+  const allChannels = $derived<string[]>([...CHANNELS, ...customChannels.map((c) => c.name)]);
+
+  function addCustomChannel() {
+    if (!current) return;
+    const name = newChName.trim();
+    const url = newChUrl.trim();
+    if (!name) {
+      chNote = { tone: "err", text: "Enter a channel name (e.g. team-6390)." };
+      return;
+    }
+    if (!url.startsWith("https://") && !url.startsWith("http://")) {
+      chNote = { tone: "err", text: "Feed URL must start with https:// or http://." };
+      return;
+    }
+    const next = [...customChannels.filter((c) => c.name !== name), { name, url }];
+    void set({ custom_channels: next });
+    newChName = "";
+    newChUrl = "";
+    chNote = { tone: "ok", text: `Added release channel "${name}".` };
+  }
+
+  function removeCustomChannel(name: string) {
+    if (!current) return;
+    const next = customChannels.filter((c) => c.name !== name);
+    const patch: Partial<Settings> = { custom_channels: next };
+    if (current.channel === name) patch.channel = "dev";
+    void set(patch);
+  }
+
+  onMount(() => {
+    const onOpenDiag = () => (diagModalOpen = true);
+    window.addEventListener("atlas:open-diagnostics", onOpenDiag);
+    return () => window.removeEventListener("atlas:open-diagnostics", onOpenDiag);
+  });
 
   const readInfo = () =>
     call<SupportInfo>("support.info")
@@ -136,20 +207,6 @@
     }
   }
 
-  async function exportDiagZip() {
-    if (exportingZip) return;
-    exportingZip = true;
-    said = null;
-    try {
-      diagZip = await call<{ path: string; bytes: number; files: { name: string }[] }>("support.export_diagnostics", {});
-      void readInfo();
-    } catch (error) {
-      said = { where: "support", words: words(error) };
-    } finally {
-      exportingZip = false;
-    }
-  }
-
   async function open(name: string) {
     said = null;
     try {
@@ -159,10 +216,14 @@
     }
   }
 
-  // ----- Live Orion, NetworkTables 4 (NT4) & Device Identity (directly in Settings!) --------
+  // ----- Live Orion, NetworkTables 4 (NT4) & Device Identity (Orion-capable boards ONLY!) ---
   const onlineBoards = $derived(
     inventory().devices.filter(
-      (d) => d.presence === "online" && d.identity.state === "running" && d.role !== "controller",
+      (d) =>
+        d.presence === "online" &&
+        d.identity.state === "running" &&
+        d.role !== "controller" &&
+        !isUsbSerialMcu(d),
     ),
   );
   let targetBoardId = $state("");
@@ -518,6 +579,63 @@
         </div>
       </section>
 
+      <!-- Built-in Local Atlas NT4 Server (separate from Per-Board Orion/NT4 config!) -->
+      {#if !IS_WEB_MODE}
+        <section class="panel" style="grid-column:1/-1" data-panel="local-server">
+          <div class="ph">
+            <h2>Built-in Local Atlas NT4 Server</h2>
+            <HelpTip text="Runs an in-process NetworkTables 4 (NT4) server right on this computer for bench testing without a RoboRIO or SystemCore." />
+            {#if localSrv?.running}
+              <span class="chip ok"><span class="dot ok pulse"></span>Running · {localSrv.bind}</span>
+              <span class="chip neu mono">{localSrv.clients} {localSrv.clients === 1 ? "client" : "clients"}</span>
+              <span class="chip neu mono">{localSrv.topics} {localSrv.topics === 1 ? "topic" : "topics"}</span>
+            {:else}
+              <span class="chip neu">Stopped</span>
+            {/if}
+            <span class="grow"></span>
+            <button
+              type="button"
+              class="btn sm {localSrv?.running ? 'danger' : 'pri'}"
+              data-local-server-toggle
+              disabled={localSrvBusy}
+              onclick={toggleLocalServer}
+            >
+              <Icon name={localSrv?.running ? "stop" : "play"} />
+              {localSrvBusy ? "Working…" : localSrv?.running ? "Stop Local Server" : "Start Local NT4 Server"}
+            </button>
+          </div>
+          <div class="pb" style="gap:8px">
+            <div class="local-srv-row">
+              <div class="faint" style="font-size:11.5px;flex:1;min-width:220px">
+                Host a local NT4 server directly from Atlas Desktop so Raze boards can point their NT4 Server Address to this laptop on the bench.
+              </div>
+              <label class="board-pick-lbl">
+                <span class="faint">Port</span>
+                <input
+                  type="number"
+                  class="inp mono"
+                  style="width:82px;height:24px"
+                  min="1024"
+                  max="65535"
+                  disabled={Boolean(localSrv?.running)}
+                  bind:value={localPort}
+                />
+              </label>
+              <label class="board-pick-lbl" style="cursor:pointer">
+                <input type="checkbox" disabled={Boolean(localSrv?.running)} bind:checked={localPersist} />
+                <span class="faint">Persist topics</span>
+              </label>
+            </div>
+            {#if localSrvNote}
+              <Notice tone={localSrvNote.tone} text={localSrvNote.text} ondismiss={() => (localSrvNote = null)} />
+            {/if}
+            {#if localSrv?.last_error}
+              <Notice tone="err" text={localSrv.last_error} dismissible={false} />
+            {/if}
+          </div>
+        </section>
+      {/if}
+
       <!-- Top Left: Appearance, Units, 3D Quality & Telemetry (synced across all workspaces) -->
   <section class="panel" data-panel="appearance">
     <div class="ph">
@@ -550,7 +668,7 @@
       <div class="set-row">
         <div>
           <b>3D Quality &amp; FPS Cap</b>
-          <div class="faint" style="font-size:11px">Controls DPR, shadows, and render cap in 3D Field, IMU &amp; Calibration.</div>
+          <div class="faint" style="font-size:11px">Controls DPR, shadows, and render cap in Localization, IMU &amp; Calibration.</div>
         </div>
         <PrefsControls showQuality={true} showFps={true} />
       </div>
@@ -590,7 +708,7 @@
 
       <div class="set-row">
         <div>
-          <b>Show Camera FOV Frustums in 3D Field</b>
+          <b>Show Camera FOV Frustums in Localization</b>
           <div class="faint" style="font-size:11px">Active camera cone hides automatically in Camera POV.</div>
         </div>
         <button
@@ -637,10 +755,40 @@
             <div class="faint" style="font-size:11px">Controls OS image releases and Atlas self-updates.</div>
           </div>
           <div class="seg" role="radiogroup" aria-label="Release channel">
-            {#each CHANNELS as ch (ch)}
+            {#each allChannels as ch (ch)}
               <button type="button" class:on={current.channel === ch} data-channel={ch} onclick={() => set({ channel: ch })}>{ch}</button>
             {/each}
           </div>
+        </div>
+
+        <div class="sub-card" data-custom-channels>
+          <div style="display:flex;align-items:center;gap:6px">
+            <b>Custom Release Channels &amp; Sources</b>
+            <HelpTip text="Add team or bench signed release feeds alongside dev/beta/stable. Add matching signing keys under Trusted Keys." />
+            <span class="sp"></span>
+            <span class="chip neu">{customChannels.length} custom</span>
+          </div>
+          {#if customChannels.length > 0}
+            <div class="ch-list">
+              {#each customChannels as ch (ch.name)}
+                <div class="ch-row mono">
+                  <b>{ch.name}</b>
+                  <span class="faint ell">{ch.url}</span>
+                  <button type="button" class="btn sm quiet" onclick={() => removeCustomChannel(ch.name)}>Remove</button>
+                </div>
+              {/each}
+            </div>
+          {/if}
+          <div class="ch-add-row">
+            <input class="inp mono" style="width:116px" placeholder="team-6390" aria-label="Custom channel name" bind:value={newChName} />
+            <input class="inp mono" style="flex:1;min-width:140px" placeholder="https://releases.example.org/feed.json" aria-label="Custom feed URL" bind:value={newChUrl} />
+            <button type="button" class="btn sm" data-add-channel onclick={addCustomChannel}>
+              <Icon name="plus" />Add
+            </button>
+          </div>
+          {#if chNote}
+            <Notice tone={chNote.tone} text={chNote.text} ondismiss={() => (chNote = null)} />
+          {/if}
         </div>
 
         <div class="set-row">
@@ -782,8 +930,8 @@
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
           <button class="btn sm" onclick={() => go("logs")}><Icon name="log" />View Atlas Logs</button>
-          <button class="btn sm pri" disabled={exportingZip} onclick={exportDiagZip}>
-            <Icon name="bundle" />{exportingZip ? "Exporting…" : "Export Diagnostics (.zip)"}
+          <button class="btn sm pri" data-open-diag-modal onclick={() => (diagModalOpen = true)}>
+            <Icon name="bundle" />Export Diagnostics (.zip)…
           </button>
           <button class="btn sm quiet" onclick={makeBundle}>Text bundle</button>
           {#if !IS_WEB_MODE}
@@ -817,10 +965,9 @@
       <div class="sub-card">
         <b>Keyboard &amp; Viewport Shortcuts</b>
         <div class="shortcut-grid mono">
+          <div><span class="faint">Command Palette</span><span>Ctrl+K / ⌘K: Jump to device, tab, or action</span></div>
           <div><span class="faint">Pipelines Graph</span><span>Right-click: Add Node · Wheel: Zoom · Del: Remove</span></div>
-          <div><span class="faint">Pipelines Pan</span><span>Drag background or Middle-drag</span></div>
-          <div><span class="faint">3D IMU / Field</span><span>Drag: Orbit · Double-click: Reset</span></div>
-          <div><span class="faint">Robot Mount Gizmo</span><span>T: Translate · R: Rotate</span></div>
+          <div><span class="faint">Localization / 3D</span><span>Drag: Orbit · T: Translate · R: Rotate · Dbl-click: Reset</span></div>
           <div><span class="faint">Board Terminal</span><span>Ctrl+C: SIGINT · Ctrl+L: Clear</span></div>
         </div>
       </div>
@@ -839,6 +986,16 @@
     </div>
   </div>
 </Page>
+
+<DiagnosticsModal
+  open={diagModalOpen}
+  defaultBoardId={activeBoard?.id ?? ""}
+  onclose={() => (diagModalOpen = false)}
+  onexported={(arch) => {
+    diagZip = arch;
+    void readInfo();
+  }}
+/>
 
 <style>
   .settings-shell {
@@ -934,5 +1091,36 @@
     display: flex;
     justify-content: space-between;
     gap: 8px;
+  }
+  .local-srv-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .ch-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .ch-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    padding: 4px 6px;
+    border-radius: 4px;
+    background: var(--glass);
+    border: 1px solid var(--hairline);
+  }
+  .ch-row .faint {
+    flex: 1;
+    min-width: 0;
+  }
+  .ch-add-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
   }
 </style>

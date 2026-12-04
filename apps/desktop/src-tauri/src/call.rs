@@ -201,6 +201,28 @@ async fn route(core: &Core, name: &str, arguments: Value) -> CallResult {
             core.log().breadcrumb(&message);
             Ok(Value::Null)
         }
+        "device.forget" => {
+            #[derive(serde::Deserialize)]
+            struct ForgetArgs {
+                id: String,
+            }
+            let ForgetArgs { id } = args(name, arguments)?;
+            let key = atlas_types::DeviceKey::parse(&id)
+                .ok_or_else(|| CallError(format!("`{id}` is not a device key")))?;
+            let removed = core.change_inventory(|inventory, _| {
+                if let Some(record) = inventory.get(&key)
+                    && record.presence == atlas_inventory::Presence::Online
+                {
+                    return Err(CallError("only offline devices can be forgotten".into()));
+                }
+                Ok(inventory.forget(&key).is_some())
+            })?;
+            core.log().breadcrumb(&format!("forgot device {id}"));
+            Ok(json!({ "id": id, "forgotten": removed }))
+        }
+        _ if name.starts_with("local_server.") => {
+            crate::local_server::call(core, name, arguments).await
+        }
         _ if name.starts_with("trust.") => crate::trust::call(core, name, arguments).await,
         _ if name.starts_with("update.") => crate::update::call(core, name, arguments).await,
         _ if name.starts_with("support.") => crate::support::call(core, name, arguments).await,

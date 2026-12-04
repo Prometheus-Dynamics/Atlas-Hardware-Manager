@@ -34,7 +34,8 @@ use atlas_slots::{Resolution, SlotList, Stage, TrialLast};
 use atlas_topics::description::DescriptionState;
 use atlas_topics::{Connection, Hardware, Reported, Scalar, Snapshot};
 use atlas_types::{CapabilityKind, CapabilitySet, DeviceKey, LinkId, Reading as Granted};
-use orion::actions::{ActionCall, Outcome};
+use orion::actions::{ActionCall, Outcome, Target as OrionTarget};
+use orion::node::{Nt4ConfigNow, Nt4ConfigUpdate};
 use orion::{Address, ClientError, Error as OrionError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -120,10 +121,11 @@ struct Open {
     install: Option<Following>,
 }
 
-/// Stored per-board NT4 bridge settings (backed by live Orion in Sim / on-board `helios-api`,
-/// and cached locally when the desktop Orion crate precedes protocol level 12 `nt4_config`).
+/// Per-board NT4 bridge settings and live telemetry (backed by Orion protocol level 12
+/// `nt4_config` / `set_nt4_config` / `reset_nt4_config`, and simulated in `Mode::Sim`).
 #[derive(Clone, Debug, Serialize)]
 struct Nt4Config {
+    mode: String,
     server: Option<String>,
     listen: Option<String>,
     name: String,
@@ -132,13 +134,49 @@ struct Nt4Config {
     publish: Vec<String>,
     accept: Vec<String>,
     connected: bool,
+    overridden: bool,
+    sent: u64,
+    taken: u64,
+    expired: u64,
+    refused: u64,
     status: String,
     supported: bool,
 }
 
 impl Nt4Config {
+    fn from_orion(now: Nt4ConfigNow) -> Self {
+        let is_server = now.mode == "server";
+        let server_val = (!now.server.trim().is_empty()).then_some(now.server.clone());
+        let status = match now.mode.as_str() {
+            "off" => "off".to_owned(),
+            "server" => format!("listening ({})", now.server),
+            "client" if now.connected => format!("connected ({})", now.server),
+            "client" => format!("connecting to {}", now.server),
+            other => other.to_owned(),
+        };
+        Self {
+            mode: now.mode,
+            server: if is_server { None } else { server_val.clone() },
+            listen: if is_server { server_val } else { None },
+            name: now.name,
+            period_ms: now.period_ms,
+            max_payload: now.max_payload,
+            publish: now.publish,
+            accept: now.accept,
+            connected: now.connected,
+            overridden: now.overridden,
+            sent: now.sent,
+            taken: now.taken,
+            expired: now.expired,
+            refused: now.refused,
+            status,
+            supported: true,
+        }
+    }
+
     fn defaults_for(board_name: &str, supported: bool) -> Self {
         Self {
+            mode: if supported { "client" } else { "off" }.to_owned(),
             server: Some("10.63.90.2".to_owned()),
             listen: None,
             name: board_name.to_owned(),
@@ -147,10 +185,15 @@ impl Nt4Config {
             publish: vec!["lemnos.*".to_owned(), "styx.*".to_owned()],
             accept: vec!["robot.*".to_owned()],
             connected: supported,
+            overridden: false,
+            sent: 0,
+            taken: 0,
+            expired: 0,
+            refused: 0,
             status: if supported {
                 "connected".to_owned()
             } else {
-                "Orion NT4 live hot-reload is served directly on-board (:5800) or requires Orion >= protocol 12.".to_owned()
+                "Board does not report Orion protocol level 12 NT4 hot-reload.".to_owned()
             },
             supported,
         }
@@ -168,10 +211,12 @@ pub struct Boards {
     hardware: Mutex<BTreeMap<String, Arc<Hardware>>>,
     /// The version of each board's default slot, as last read: the device list's Default column.
     defaults: Mutex<BTreeMap<String, String>>,
-    /// Per-board NT4 configuration cache (live in `Mode::Sim`).
+    /// Per-board NT4 configuration cache (live in `Mode::Sim`, fallback when offline).
     nt4: Mutex<BTreeMap<String, Nt4Config>>,
     /// Per-board simulated hostname overrides (used only in `Mode::Sim`).
     sim_hostnames: Mutex<BTreeMap<String, String>>,
+    /// Last applied RGBW pixel buffer per board (synced into `board.ring`).
+    ring_pixels: Mutex<BTreeMap<String, Vec<[u8; 4]>>>,
 }
 
 impl std::fmt::Debug for Boards {
@@ -196,6 +241,7 @@ impl Boards {
             defaults: Mutex::new(BTreeMap::new()),
             nt4: Mutex::new(BTreeMap::new()),
             sim_hostnames: Mutex::new(BTreeMap::new()),
+            ring_pixels: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -271,8 +317,30 @@ fn board_display_name(core: &Core, target: &Target) -> String {
 }
 
 /// The session the scan keeps with this board, when it is an Orion node the scan has reached.
+/// Falls back across all recorded link addresses for multi-homed boards (e.g. USB + Ethernet).
 fn handle(core: &Core, target: &Target) -> Option<Handle> {
-    core.sessions()?.existing(&target.address)
+    let sessions = core.sessions()?;
+    if let Some(h) = sessions.existing(&target.address) {
+        return Some(h);
+    }
+    let alt_addresses: Vec<String> = core.with_inventory(|inv| {
+        inv.get(&target.key)
+            .map(|rec| {
+                rec.links
+                    .iter()
+                    .rev()
+                    .map(|l| l.address.clone())
+                    .filter(|addr| addr != &target.address && !addr.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default()
+    });
+    for addr in alt_addresses {
+        if let Some(h) = sessions.existing(&addr) {
+            return Some(h);
+        }
+    }
+    None
 }
 
 pub(crate) fn connected(core: &Core, target: &Target) -> Result<Handle, CallError> {
@@ -843,9 +911,33 @@ fn board_units_json(snapshot: &Snapshot, product: &str) -> Value {
     Value::Array(units.into_iter().map(|u| json!(u)).collect())
 }
 
-/// Discovers an addressable pixel ring/strip (`pixels/1`) from the live snapshot, returning its
-/// resource name, contract tag, and reported pixel count (defaulting to 16).
-fn ring_json(snapshot: &Snapshot) -> Value {
+/// Parses a hex RGBW pixel buffer string (8 hex chars per pixel) into `[[r,g,b,w], ...]`.
+fn parse_hex_rgbw(text: &str) -> Option<Vec<[u8; 4]>> {
+    let hex: String = text.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    if hex.len() < 8 || !hex.len().is_multiple_of(8) || !hex.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let mut out = Vec::with_capacity(hex.len() / 8);
+    for chunk in hex.as_bytes().as_chunks::<8>().0 {
+        let s = std::str::from_utf8(chunk).ok()?;
+        let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+        let w = u8::from_str_radix(&s[6..8], 16).ok()?;
+        out.push([r, g, b, w]);
+    }
+    Some(out)
+}
+
+/// Discovers an addressable pixel ring/strip (`pixels/1` or `indicator/1`) from the live snapshot,
+/// returning its resource name, contract tag, reported pixel count, and live Lemnos hardware
+/// readback (`frame` raw RGBW bytes, `brightness`, `locating`, `layer`, `state`, `pattern`, `look`).
+fn ring_json(
+    snapshot: &Snapshot,
+    live_frame_bytes: Option<&[u8]>,
+    synced_pixels: Option<&[[u8; 4]]>,
+) -> Value {
     for device in &snapshot.devices {
         if !device.listed {
             continue;
@@ -854,7 +946,7 @@ fn ring_json(snapshot: &Snapshot) -> Value {
             .contracts
             .iter()
             .filter_map(|c| c.tag.get())
-            .find(|tag| tag.starts_with("pixels/"));
+            .find(|tag| tag.starts_with("pixels/") || tag.starts_with("indicator/"));
         let Some(tag) = contract else {
             continue;
         };
@@ -874,10 +966,76 @@ fn ring_json(snapshot: &Snapshot) -> Value {
                 None
             })
             .unwrap_or(16);
+        let brightness = device.readings.iter().find_map(|r| {
+            if r.name.eq_ignore_ascii_case("brightness")
+                && let Some(Scalar::Number(v)) = r.value
+                && v.is_finite()
+            {
+                return Some(v.clamp(0.0, 255.0));
+            }
+            None
+        });
+        let locating = device.readings.iter().find_map(|r| {
+            if r.name.eq_ignore_ascii_case("locating")
+                && let Some(Scalar::Switch(on)) = r.value
+            {
+                return Some(on);
+            }
+            None
+        });
+        let text_reading = |wanted: &str| -> Option<String> {
+            device.readings.iter().find_map(|r| {
+                if r.name.eq_ignore_ascii_case(wanted)
+                    && let Some(Scalar::Text(text)) = &r.value
+                    && !text.is_empty()
+                {
+                    return Some(text.clone());
+                }
+                None
+            })
+        };
+        let layer = text_reading("layer");
+        let state_text = text_reading("state");
+        let pattern = text_reading("pattern");
+        let look = text_reading("look");
+
+        // Priority 1: Live binary `frame` (`Bytes`, 4 * pixel_count `[r, g, b, w]`) from `lemnos.<indicator>.values`.
+        let binary_pixels: Option<Vec<[u8; 4]>> = live_frame_bytes
+            .filter(|b| b.len() >= 4 && b.len().is_multiple_of(4))
+            .map(|b| b.as_chunks::<4>().0.iter().take(256).copied().collect());
+        // Priority 2: Text/hex pixel reading if published.
+        let lemnos_pixels: Option<Vec<[u8; 4]>> = binary_pixels.or_else(|| {
+            device.readings.iter().find_map(|r| {
+                let lo = r.name.to_ascii_lowercase();
+                if matches!(
+                    lo.as_str(),
+                    "pixels_rgbw" | "rgbw" | "frame" | "buffer" | "state"
+                ) && let Some(Scalar::Text(text)) = &r.value
+                {
+                    return parse_hex_rgbw(text);
+                }
+                None
+            })
+        });
+        let (pixels_val, source) = if let Some(px) = lemnos_pixels {
+            (json!(px), "lemnos")
+        } else if let Some(px) = synced_pixels {
+            (json!(px), "synced")
+        } else {
+            (Value::Null, "not_reported")
+        };
         return json!({
             "resource": device.name,
             "contract": tag,
             "pixel_count": pixel_count,
+            "pixels": pixels_val,
+            "brightness": brightness,
+            "locating": locating,
+            "layer": layer,
+            "state": state_text,
+            "pattern": pattern,
+            "look": look,
+            "state_source": source,
         });
     }
     Value::Null
@@ -1265,7 +1423,29 @@ async fn read(core: Core, first: Target) {
             }
             view["cameras"] = cams;
             view["units"] = board_units_json(&snapshot, &target.product);
-            let ring = ring_json(&snapshot);
+            let ring_resource = snapshot.devices.iter().find_map(|d| {
+                (d.listed
+                    && d.contracts
+                        .iter()
+                        .filter_map(|c| c.tag.get())
+                        .any(|t| t.starts_with("pixels/") || t.starts_with("indicator/")))
+                .then(|| d.name.clone())
+            });
+            let live_ring_frame = if let Some(res) = ring_resource.as_deref() {
+                reader
+                    .read_frame(&format!("{res}.values"), "frame")
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            let synced_ring = lock(&core.boards().ring_pixels).get(&id).cloned();
+            let ring = ring_json(
+                &snapshot,
+                live_ring_frame.as_deref(),
+                synced_ring.as_deref(),
+            );
             let has_ring = !ring.is_null();
             view["ring"] = ring;
             view["logs"] = Value::Array(
@@ -1567,7 +1747,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             }
             Ok(Value::Null)
         }
-        // Runs one short action the board offers, by its name in the list read from the board.
+        // Runs one short action the board offers, by its name in the list read from the board,
+        // or directly as a node-level Orion action (e.g. `styx.*`, `daedalus.*`) when not in the
+        // Lemnos device catalog.
         "board.action" => {
             #[derive(Deserialize)]
             struct Run {
@@ -1581,6 +1763,11 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 action,
                 args: raw_args,
             } = args(name, arguments)?;
+            let raw_payload: Vec<u8> = match &raw_args {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::String(s)) => s.as_bytes().to_vec(),
+                Some(other) => serde_json::to_vec(other).unwrap_or_default(),
+            };
             let arg_words: Vec<String> = match raw_args {
                 None | Some(Value::Null) => Vec::new(),
                 Some(Value::String(s)) => s.split_whitespace().map(str::to_owned).collect(),
@@ -1596,39 +1783,51 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 Some(other) => vec![other.to_string()],
             };
             let target = target(core, &id)?;
-            let actions = BoardActions::new(connected(core, &target)?);
+            let handle = connected(core, &target)?;
+            let actions = BoardActions::new(handle.clone());
             core.log().breadcrumb(&format!("{action} on {id}"));
             let result = async {
                 let catalog = actions.catalog().await.map_err(|e| action_words(&e))?;
-                let entry = catalog
-                    .get(&action)
-                    .ok_or_else(|| format!("this board does not offer {action}"))?;
-                let asked = (actions.handle().session(), Instant::now());
-                let done = match actions.run(entry, &arg_words).await {
-                    Ok(done) => done,
-                    // A restart takes its own answer with it: the board's state decides.
-                    Err(error) if action == REBOOT_ACTION && restart_in_doubt(&error) => {
-                        let handle = actions.handle();
-                        let restart =
-                            follow_restart(handle, asked.0, asked.1, handle.lease_period()).await;
-                        let words = format!(
-                            "{} (its answer went with the restart: {})",
-                            restart.words(),
-                            action_words(&error)
-                        );
-                        return match restart {
-                            Restart::Back { .. } => Ok(words),
-                            Restart::Stayed(_) | Restart::Unwatched => Err(words),
-                        };
-                    }
-                    Err(error) => return Err(action_words(&error)),
-                };
-                let output = String::from_utf8_lossy(&done.output).trim().to_owned();
-                Ok(if output.is_empty() {
-                    done.detail
+                if let Some(entry) = catalog.get(&action) {
+                    let asked = (actions.handle().session(), Instant::now());
+                    let done = match actions.run(entry, &arg_words).await {
+                        Ok(done) => done,
+                        // A restart takes its own answer with it: the board's state decides.
+                        Err(error) if action == REBOOT_ACTION && restart_in_doubt(&error) => {
+                            let handle = actions.handle();
+                            let restart =
+                                follow_restart(handle, asked.0, asked.1, handle.lease_period())
+                                    .await;
+                            let words = format!(
+                                "{} (its answer went with the restart: {})",
+                                restart.words(),
+                                action_words(&error)
+                            );
+                            return match restart {
+                                Restart::Back { .. } => Ok(words),
+                                Restart::Stayed(_) | Restart::Unwatched => Err(words),
+                            };
+                        }
+                        Err(error) => return Err(action_words(&error)),
+                    };
+                    let output = String::from_utf8_lossy(&done.output).trim().to_owned();
+                    Ok(if output.is_empty() {
+                        done.detail
+                    } else {
+                        output
+                    })
+                } else if action.starts_with("styx.")
+                    || action.starts_with("daedalus.")
+                    || action.starts_with("eidos.")
+                {
+                    // Non-Lemnos Orion node service action (e.g. `styx.list`, `styx.controls`,
+                    // `styx.modes`, `styx.set_control`, `styx.switch_mode`, `styx.set_preview`,
+                    // `styx.record.*`). Pass exact UTF-8/JSON bytes untouched.
+                    let out = run_orion_node_action(&handle, &action, &raw_payload).await?;
+                    Ok(String::from_utf8_lossy(&out).trim().to_owned())
                 } else {
-                    output
-                })
+                    Err(format!("this board does not offer {action}"))
+                }
             }
             .await;
             finish(core, &id, &action, result)
@@ -1866,6 +2065,31 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             let result = run_locate(handle).await;
             finish(core, &id, "locate", result)
         }
+        "board.ring.get" => {
+            let OnBoard { id } = args(name, arguments)?;
+            let target = target(core, &id)?;
+            let handle = connected(core, &target)?;
+            let res = find_contract_resource(&handle, "pixels/1")
+                .await
+                .map_err(CallError)?;
+            let Some(res) = res else {
+                return Ok(Value::Null);
+            };
+            let pixel_count = call_device_method(&handle, &res, "pixels/1", "pixel_count", &[])
+                .await
+                .ok()
+                .and_then(|b| String::from_utf8_lossy(&b).trim().parse::<usize>().ok())
+                .unwrap_or(16)
+                .clamp(1, 256);
+            let synced = lock(&core.boards().ring_pixels).get(&id).cloned();
+            Ok(json!({
+                "resource": res,
+                "contract": "pixels/1",
+                "pixel_count": pixel_count,
+                "pixels": synced,
+                "state_source": if synced.is_some() { "synced" } else { "not_reported" },
+            }))
+        }
         "board.ring.set" => {
             #[derive(Deserialize)]
             struct RingSetArgs {
@@ -1899,7 +2123,11 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             send_ring_pixels(&handle, &res, &pixels)
                 .await
                 .map_err(CallError)?;
-            Ok(json!({ "ok": true, "resource": res, "count": count }))
+            lock(&core.boards().ring_pixels).insert(id.clone(), pixels.clone());
+            if let Some(entry) = lock(&core.boards().open).get(&id) {
+                entry.dirty.notify_one();
+            }
+            Ok(json!({ "ok": true, "resource": res, "count": count, "pixels": pixels }))
         }
         "board.power_switch.set" => {
             #[derive(Deserialize)]
@@ -1963,6 +2191,14 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             let target = target(core, &id)?;
             let is_sim = *core.mode() == Mode::Sim;
             let board_name = board_display_name(core, &target);
+            if !is_sim && let Ok(handle) = connected(core, &target) {
+                let live = handle.with_bridge(|orion| orion.nt4_config()).await;
+                if let Ok(now) = live {
+                    let cfg = Nt4Config::from_orion(now);
+                    lock(&core.boards().nt4).insert(id.clone(), cfg.clone());
+                    return serde_json::to_value(cfg).map_err(|e| CallError(e.to_string()));
+                }
+            }
             let cfg = {
                 let mut map = lock(&core.boards().nt4);
                 map.entry(id.clone())
@@ -1997,57 +2233,128 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             let is_sim = *core.mode() == Mode::Sim;
             let board_name = board_display_name(core, &target);
             core.log().breadcrumb(&format!("board.nt4.set on {}", a.id));
+
+            let desired_server: Option<String> = if let Some(srv) = a.server.as_deref() {
+                let t = srv.trim();
+                (!t.is_empty()).then(|| t.to_owned())
+            } else if let Some(team) = a.team {
+                Some(format!("10.{}.{}.2", team / 100, team % 100))
+            } else {
+                lock(&core.boards().nt4)
+                    .get(&a.id)
+                    .and_then(|c| c.server.clone())
+            };
+            let desired_name: Option<String> = a
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .or_else(|| lock(&core.boards().nt4).get(&a.id).map(|c| c.name.clone()));
+            let desired_period = a.period_ms.map(|p| p.clamp(5, 5000));
+            let desired_max = a.max_payload.map(|m| m.clamp(256, 4_194_304));
+            let desired_pub: Vec<String> = a
+                .publish
+                .clone()
+                .map(|v| {
+                    v.into_iter()
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_else(|| {
+                    lock(&core.boards().nt4)
+                        .get(&a.id)
+                        .map(|c| c.publish.clone())
+                        .unwrap_or_default()
+                });
+            let desired_acc: Vec<String> = a
+                .accept
+                .clone()
+                .map(|v| {
+                    v.into_iter()
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_else(|| {
+                    lock(&core.boards().nt4)
+                        .get(&a.id)
+                        .map(|c| c.accept.clone())
+                        .unwrap_or_default()
+                });
+
+            if !is_sim {
+                let handle = connected(core, &target)?;
+                let srv = desired_server.clone();
+                let nm = desired_name.clone();
+                let pubs = desired_pub.clone();
+                let accs = desired_acc.clone();
+                let live = handle
+                    .with_bridge(move |orion| {
+                        let pub_refs: Vec<&str> = pubs.iter().map(String::as_str).collect();
+                        let acc_refs: Vec<&str> = accs.iter().map(String::as_str).collect();
+                        let update = Nt4ConfigUpdate {
+                            server: srv.as_deref(),
+                            name: nm.as_deref(),
+                            period_ms: desired_period,
+                            max_payload: desired_max,
+                            publish: &pub_refs,
+                            accept: &acc_refs,
+                        };
+                        orion.set_nt4_config(&update)
+                    })
+                    .await;
+                match live {
+                    Ok(now) => {
+                        let cfg = Nt4Config::from_orion(now);
+                        lock(&core.boards().nt4).insert(a.id.clone(), cfg.clone());
+                        return serde_json::to_value(cfg).map_err(|e| CallError(e.to_string()));
+                    }
+                    Err(error) => {
+                        return Err(CallError(format!(
+                            "board rejected NT4 configuration: {error}"
+                        )));
+                    }
+                }
+            }
+
             let cfg = {
                 let mut map = lock(&core.boards().nt4);
                 let entry = map
                     .entry(a.id.clone())
-                    .or_insert_with(|| Nt4Config::defaults_for(&board_name, is_sim));
-                if let Some(srv) = a.server {
-                    let t = srv.trim().to_owned();
-                    entry.server = if t.is_empty() { None } else { Some(t) };
-                } else if let Some(team) = a.team {
-                    entry.server = Some(format!("10.{}.{}.2", team / 100, team % 100));
-                }
+                    .or_insert_with(|| Nt4Config::defaults_for(&board_name, true));
+                entry.server = desired_server;
                 if let Some(l) = a.listen {
                     let t = l.trim().to_owned();
                     entry.listen = if t.is_empty() { None } else { Some(t) };
                 }
-                if let Some(n) = a.name {
-                    let t = n.trim().to_owned();
-                    if !t.is_empty() {
-                        entry.name = t;
-                    }
+                if let Some(n) = desired_name {
+                    entry.name = n;
                 }
-                if let Some(p) = a.period_ms {
-                    entry.period_ms = p.clamp(5, 5000);
+                if let Some(p) = desired_period {
+                    entry.period_ms = p;
                 }
-                if let Some(m) = a.max_payload {
-                    entry.max_payload = m.clamp(256, 4_194_304);
+                if let Some(m) = desired_max {
+                    entry.max_payload = m;
                 }
-                if let Some(pub_rules) = a.publish {
-                    entry.publish = pub_rules
-                        .into_iter()
-                        .map(|s| s.trim().to_owned())
-                        .filter(|s| !s.is_empty())
-                        .collect();
-                }
-                if let Some(acc_rules) = a.accept {
-                    entry.accept = acc_rules
-                        .into_iter()
-                        .map(|s| s.trim().to_owned())
-                        .filter(|s| !s.is_empty())
-                        .collect();
-                }
-                entry.supported = is_sim;
-                entry.connected = is_sim && entry.server.is_some();
-                entry.status = if is_sim {
-                    if entry.server.is_some() {
-                        "applied live".to_owned()
-                    } else {
-                        "disabled".to_owned()
-                    }
+                entry.publish = desired_pub;
+                entry.accept = desired_acc;
+                entry.mode = if entry.listen.is_some() {
+                    "server"
+                } else if entry.server.is_some() {
+                    "client"
                 } else {
-                    "Saved locally; live Orion NT4 hot-reload is served directly via On-Board Web (:5800).".to_owned()
+                    "off"
+                }
+                .to_owned();
+                entry.supported = true;
+                entry.overridden = true;
+                entry.connected = entry.server.is_some() || entry.listen.is_some();
+                entry.status = if entry.server.is_some() {
+                    "applied live".to_owned()
+                } else {
+                    "disabled".to_owned()
                 };
                 entry.clone()
             };
@@ -2059,7 +2366,17 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             let is_sim = *core.mode() == Mode::Sim;
             let board_name = board_display_name(core, &target);
             core.log().breadcrumb(&format!("board.nt4.reset on {id}"));
-            let cfg = Nt4Config::defaults_for(&board_name, is_sim);
+            if !is_sim {
+                let handle = connected(core, &target)?;
+                let live = handle
+                    .with_bridge(|orion| orion.reset_nt4_config())
+                    .await
+                    .map_err(|e| CallError(format!("could not reset board NT4 config: {e}")))?;
+                let cfg = Nt4Config::from_orion(live);
+                lock(&core.boards().nt4).insert(id, cfg.clone());
+                return serde_json::to_value(cfg).map_err(|e| CallError(e.to_string()));
+            }
+            let cfg = Nt4Config::defaults_for(&board_name, true);
             lock(&core.boards().nt4).insert(id, cfg.clone());
             serde_json::to_value(cfg).map_err(|e| CallError(e.to_string()))
         }
@@ -2161,6 +2478,77 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
 
 /// Lemnos `pixels/1` accepts up to 64 bytes per `set` call (14 RGBW LEDs = 56 bytes).
 const MAX_PIXELS_PER_CALL: usize = 14;
+
+/// Runs a node-level Orion action (e.g. `styx.list`, `styx.controls`, `styx.modes`,
+/// `styx.set_control`, `styx.switch_mode`, `styx.set_preview`, `styx.record.*`) passing raw
+/// UTF-8/JSON argument bytes untouched.
+async fn run_orion_node_action(
+    handle: &Handle,
+    action: &str,
+    raw_args: &[u8],
+) -> Result<Vec<u8>, String> {
+    let call_wait = handle.call_wait();
+    let wait = call_wait
+        .saturating_sub(atlas_session::ANSWER_MARGIN)
+        .max(call_wait / 2)
+        .min(atlas_session::BRIDGE_RUN_WAIT);
+    let action_owned = action.to_owned();
+    let payload = raw_args.to_vec();
+    enum Reply {
+        Ok(Vec<u8>),
+        Err(String),
+    }
+    let answered = handle
+        .with_bridge(move |orion| {
+            let node_raw = orion.node()?.name;
+            let Ok(node_name) = orion::types::NodeName::new(&node_raw) else {
+                return Ok(Reply::Err(format!("invalid Orion node name `{node_raw}`")));
+            };
+            let mut run = orion.run(&ActionCall {
+                name: &action_owned,
+                target: OrionTarget::Node(node_name),
+                args: &payload,
+                deadline_ms: 0,
+                detached: false,
+            })?;
+            match run.finish(wait) {
+                Ok(finished) => match finished.outcome {
+                    Outcome::Succeeded => Ok(Reply::Ok(finished.output)),
+                    other => {
+                        let detail = finished.detail.trim();
+                        if detail.is_empty() {
+                            Ok(Reply::Err(format!("board returned {other:?}")))
+                        } else {
+                            Ok(Reply::Err(detail.to_owned()))
+                        }
+                    }
+                },
+                Err(error) if error.is_busy() => Err(OrionError::Client(error)),
+                Err(ClientError::Refused { detail, error }) => {
+                    Ok(Reply::Err(if detail.is_empty() {
+                        format!("{error:?}")
+                    } else {
+                        detail
+                    }))
+                }
+                Err(ClientError::Io(err)) if err.kind() == ErrorKind::TimedOut => {
+                    let _ = run.cancel();
+                    Ok(Reply::Err(format!(
+                        "board did not answer within {} s",
+                        wait.as_secs()
+                    )))
+                }
+                Err(error) => Err(OrionError::Client(error)),
+            }
+        })
+        .await;
+    match answered {
+        Ok(Reply::Ok(bytes)) => Ok(bytes),
+        Ok(Reply::Err(reason)) => Err(reason),
+        Err(SessionError::Gone(reason)) => Err(reason),
+        Err(SessionError::Failed(failure)) => Err(failure.to_string()),
+    }
+}
 
 /// Calls a single Lemnos contract method directly on `resource` (`lemnos.<device>`).
 async fn call_device_method(

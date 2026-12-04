@@ -24,6 +24,12 @@
     boardId = "",
     resource = "",
     pixelCount = 16,
+    livePixels = null,
+    liveBrightness = null,
+    liveLayer = null,
+    livePattern = null,
+    liveLocating = false,
+    stateSource = "not_reported",
     online = true,
     productName = "",
     onNotice,
@@ -31,6 +37,12 @@
     boardId?: string;
     resource?: string;
     pixelCount?: number;
+    livePixels?: RgbaPixel[] | null;
+    liveBrightness?: number | null;
+    liveLayer?: string | null;
+    livePattern?: string | null;
+    liveLocating?: boolean;
+    stateSource?: "lemnos" | "synced" | "not_reported";
     online?: boolean;
     productName?: string;
     onNotice?: (tone: "ok" | "err" | "info", text: string) => void;
@@ -102,6 +114,9 @@
   let activeKfIdx = $state(0);
   let brush = $state<RgbaPixel>([229, 72, 77, 0]);
   let brushSecondary = $state<RgbaPixel>([56, 189, 248, 0]);
+  let masterBrightness = $state(100);
+  let syncedBadge = $state<"lemnos" | "synced" | "local">("local");
+  let readingRing = $state(false);
   let painting = $state(false);
   let sending = $state(false);
   let locating = $state(false);
@@ -109,6 +124,53 @@
   let loopPlayback = $state(true);
   let playheadMs = $state(0);
   let livePreviewPixels = $state<RgbaPixel[] | null>(null);
+  let lastSyncedJson = "";
+
+  // Sync ring editor from live Lemnos / backend readback whenever hardware state updates.
+  $effect(() => {
+    if (livePixels && livePixels.length > 0 && !painting && !playing) {
+      const sig = JSON.stringify(livePixels);
+      if (sig !== lastSyncedJson) {
+        lastSyncedJson = sig;
+        const normalized = Array.from({ length: count }, (_, i) => (livePixels[i] ? ([...livePixels[i]!] as RgbaPixel) : ([0, 0, 0, 0] as RgbaPixel)));
+        keyframes = keyframes.map((k, idx) => (idx === activeKfIdx ? { ...k, pixels: normalized } : k));
+      }
+      syncedBadge = stateSource === "lemnos" ? "lemnos" : "synced";
+    } else if (stateSource === "not_reported" && syncedBadge !== "synced") {
+      syncedBadge = "local";
+    }
+  });
+
+  function scaleByBrightness(frame: RgbaPixel[]): RgbaPixel[] {
+    const k = Math.max(0, Math.min(100, masterBrightness)) / 100;
+    if (k >= 0.999) return frame;
+    return frame.map(([r, g, b, w]) => [
+      Math.round(r * k),
+      Math.round(g * k),
+      Math.round(b * k),
+      Math.round(w * k),
+    ]);
+  }
+
+  async function readFromBoard() {
+    if (!boardId || !online || readingRing) return;
+    readingRing = true;
+    try {
+      const res = await call<{ pixels?: RgbaPixel[] | null; state_source?: string } | null>("board.ring.get", { id: boardId });
+      if (res?.pixels && res.pixels.length > 0) {
+        const normalized = Array.from({ length: count }, (_, i) => (res.pixels![i] ? ([...res.pixels![i]!] as RgbaPixel) : ([0, 0, 0, 0] as RgbaPixel)));
+        setActivePixels(normalized);
+        syncedBadge = res.state_source === "lemnos" ? "lemnos" : "synced";
+        onNotice?.("ok", `Synced ${normalized.length} LEDs from board.`);
+      } else {
+        onNotice?.("info", "Board ring is live; Lemnos pixels/1 has no prior pixel buffer pushed in this session.");
+      }
+    } catch (e) {
+      onNotice?.("err", `Read ring: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      readingRing = false;
+    }
+  }
 
   const activeKf = $derived(keyframes[activeKfIdx] ?? keyframes[0]!);
   const displayedPixels = $derived(livePreviewPixels ?? activeKf.pixels);
@@ -179,14 +241,24 @@
     }
   }
 
-  function loadSequencePreset(preset: "crimson" | "rainbow" | "chase" | "target") {
+  function loadSequencePreset(preset: "crimson" | "rainbow" | "chase" | "target" | "breathe" | "alliance_red" | "alliance_blue") {
     stopPlayback();
     livePreviewPixels = null;
     activeKfIdx = 0;
-    if (preset === "crimson") {
+    if (preset === "crimson" || preset === "breathe") {
       keyframes = [
-        { id: ++kfSeq, name: "Dim Core", durationMs: 450, transition: "fade", pixels: solidFrame(count, [90, 12, 16, 0]) },
-        { id: ++kfSeq, name: "Crimson Peak", durationMs: 450, transition: "fade", pixels: solidFrame(count, [240, 42, 48, 20]) },
+        { id: ++kfSeq, name: "Breathe Low", durationMs: 650, transition: "fade", pixels: solidFrame(count, [48, 8, 12, 0]) },
+        { id: ++kfSeq, name: "Breathe Peak", durationMs: 650, transition: "fade", pixels: solidFrame(count, [240, 42, 48, 18]) },
+      ];
+    } else if (preset === "alliance_red") {
+      keyframes = [
+        { id: ++kfSeq, name: "Red Alliance", durationMs: 600, transition: "fade", pixels: solidFrame(count, [235, 24, 28, 0]) },
+        { id: ++kfSeq, name: "Red Pulse", durationMs: 600, transition: "fade", pixels: solidFrame(count, [120, 10, 14, 0]) },
+      ];
+    } else if (preset === "alliance_blue") {
+      keyframes = [
+        { id: ++kfSeq, name: "Blue Alliance", durationMs: 600, transition: "fade", pixels: solidFrame(count, [24, 104, 245, 0]) },
+        { id: ++kfSeq, name: "Blue Pulse", durationMs: 600, transition: "fade", pixels: solidFrame(count, [12, 48, 130, 0]) },
       ];
     } else if (preset === "rainbow") {
       keyframes = [
@@ -282,15 +354,18 @@
   let inflight = false;
   async function pushFrame(frame: RgbaPixel[], quiet = false) {
     if (!boardId || !canWriteRing || inflight) return;
+    const scaled = scaleByBrightness(frame);
     inflight = true;
     if (!quiet) sending = true;
     try {
       await call("board.ring.set", {
         id: boardId,
         resource: resource || undefined,
-        pixels: frame,
+        pixels: scaled,
       });
-      if (!quiet) onNotice?.("ok", `Pushed ${frame.length} RGBW pixels to LED ring.`);
+      syncedBadge = "synced";
+      lastSyncedJson = JSON.stringify(scaled);
+      if (!quiet) onNotice?.("ok", `Pushed ${scaled.length} RGBW pixels (${masterBrightness}% brightness) to LED ring.`);
     } catch (e) {
       if (!quiet) onNotice?.("err", `LED ring: ${e instanceof Error ? e.message : String(e)}`);
       else stopPlayback();
@@ -382,6 +457,18 @@
   <div class="ph led-ph">
     <h2>LED Ring Keyframe Studio</h2>
     <span class="chip neu mono">{count} RGBW LEDs</span>
+    <span class="chip {syncedBadge === 'local' ? 'neu' : 'ok'}" data-ring-sync={syncedBadge}>
+      {syncedBadge === "lemnos" ? "Live Lemnos sync" : syncedBadge === "synced" ? "Synced with board" : "Local studio"}
+    </span>
+    {#if liveLayer}
+      <span class="chip info mono" title="Active Lemnos indicator layer">layer: {liveLayer}{livePattern ? ` · ${livePattern}` : ""}</span>
+    {/if}
+    {#if liveBrightness !== null}
+      <span class="chip neu mono" title="Hardware LED brightness (0..255)">HW {Math.round((liveBrightness / 255) * 100)}%</span>
+    {/if}
+    {#if liveLocating}
+      <span class="chip acc"><span class="dot acc pulse"></span>Locating</span>
+    {/if}
     {#if isPhotonOwned}
       <span class="chip {overrideOwner ? 'warn' : 'info'}">
         {overrideOwner ? "Override active" : "Managed by PhotonVision"}
@@ -392,6 +479,9 @@
       </label>
     {/if}
     <span class="grow"></span>
+    <button type="button" class="btn sm quiet" disabled={!online || readingRing} onclick={readFromBoard} title="Sync ring state from board">
+      <Icon name="retry" />{readingRing ? "Syncing…" : "Sync"}
+    </button>
     <button type="button" class="btn sm quiet" disabled={!online || locating} onclick={runLocate}>
       <Icon name="locate" />{locating ? "Flashing…" : "Locate"}
     </button>
@@ -511,7 +601,20 @@
         </div>
       </div>
 
+      <div class="tool-row">
+        <span class="sec-lbl">Animation Presets</span>
+        <div class="tool-btns">
+          <button type="button" class="btn sm quiet" onclick={() => loadSequencePreset("breathe")}>Breathe</button>
+          <button type="button" class="btn sm quiet" onclick={() => loadSequencePreset("chase")}>Chase</button>
+          <button type="button" class="btn sm quiet" onclick={() => loadSequencePreset("rainbow")}>Rainbow</button>
+          <button type="button" class="btn sm quiet" onclick={() => loadSequencePreset("target")}>Target Lock</button>
+          <button type="button" class="btn sm quiet" onclick={() => loadSequencePreset("alliance_red")}>Alliance Red</button>
+          <button type="button" class="btn sm quiet" onclick={() => loadSequencePreset("alliance_blue")}>Alliance Blue</button>
+        </div>
+      </div>
+
       <div class="rgbw-grid">
+        <StudioControl label="Brightness" bind:value={masterBrightness} min={0} max={100} step={5} unit="%" />
         <StudioControl label="Red" bind:value={brush[0]} min={0} max={255} step={1} />
         <StudioControl label="Green" bind:value={brush[1]} min={0} max={255} step={1} />
         <StudioControl label="Blue" bind:value={brush[2]} min={0} max={255} step={1} />

@@ -80,11 +80,11 @@ test("Hardware workspace displays unified interactive Canvas charts, controls, a
   await expect(app.locator("[data-imu-viewer]")).toContainText("Pitch");
 });
 
-test("Workbench bar switches cleanly across Pipelines, Cameras, 3D Field, Calibration, Hardware, Logs, OS & Slots, and Orion & NT4", async ({ app, bridge }) => {
+test("Workbench bar switches cleanly across Pipelines, Cameras, Localization, Calibration, Hardware, Logs, OS & Slots, and Orion & NT4", async ({ app, bridge }) => {
   await openBoard(app, bridge);
   await app.locator('[data-ws="pipelines"]').click();
   await expect(app.locator('[data-workspace="pipelines"]')).toBeVisible();
-  await expect(app.locator('[data-workspace="pipelines"]')).toContainText("Eidos");
+  await expect(app.locator('[data-pipe-mode="simple"]')).toBeVisible();
 
   await app.locator('[data-ws="cameras"]').click();
   await expect(app.locator('[data-workspace="cameras"]')).toBeVisible();

@@ -26,12 +26,14 @@
     boardId = "",
     isRaze = true,
     hardware = [],
+    hasImu = true,
     onCalibrate,
     calibrating = false,
   }: {
     boardId?: string;
     isRaze?: boolean;
     hardware?: BoardDevice[];
+    hasImu?: boolean;
     onCalibrate?: () => void;
     calibrating?: boolean;
   } = $props();
@@ -575,19 +577,28 @@
   </div>
 
   <div class="imu-stage">
-    {#if webglFailed}
+    {#if !hasImu && !hasLiveSignal}
+      <div class="imu-unavailable" data-imu-unavailable>
+        <div class="imu-unavail-title">No IMU / Gyro reported</div>
+        <div class="faint">This board does not advertise orientation, accelerometer, or gyroscope telemetry over Orion.</div>
+      </div>
+    {:else if webglFailed}
       <canvas bind:this={fallbackCanvas} width="320" height="260" class="fallback-canvas"></canvas>
     {:else}
       <div class="three-host" bind:this={hostEl}></div>
     {/if}
-    <div class="imu-hint faint">Drag to orbit · Scroll to zoom · Double-click to reset</div>
+    {#if hasImu || hasLiveSignal}
+      <div class="imu-hint faint">Drag to orbit · Scroll to zoom · Double-click to reset</div>
+    {/if}
   </div>
 
-  <div class="imu-readouts mono">
-    <div><span class="faint">Roll</span><b bind:this={rollEl}>0.0°</b></div>
-    <div><span class="faint">Pitch</span><b bind:this={pitchEl}>0.0°</b></div>
-    <div><span class="faint">Yaw</span><b bind:this={yawEl}>0.0°</b></div>
-  </div>
+  {#if hasImu || hasLiveSignal}
+    <div class="imu-readouts mono">
+      <div><span class="faint">Roll</span><b bind:this={rollEl}>0.0°</b></div>
+      <div><span class="faint">Pitch</span><b bind:this={pitchEl}>0.0°</b></div>
+      <div><span class="faint">Yaw</span><b bind:this={yawEl}>0.0°</b></div>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -620,6 +631,23 @@
     flex: 1 1 180px;
     min-height: 160px;
     background: radial-gradient(circle at 50% 42%, var(--accent-tint), transparent 72%);
+  }
+  .imu-unavailable {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 18px;
+    text-align: center;
+    font-size: 11.5px;
+    line-height: 1.45;
+  }
+  .imu-unavail-title {
+    font-weight: 600;
+    color: var(--fg);
   }
   .three-host {
     position: absolute;

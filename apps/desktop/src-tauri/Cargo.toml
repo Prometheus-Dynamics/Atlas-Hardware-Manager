@@ -68,6 +68,7 @@ atlas-access = { path = "../../../crates/board/access" }
 atlas-actions = { path = "../../../crates/board/actions" }
 atlas-board-data = { path = "../../../crates/drivers/board-data" }
 atlas-board-slots = { path = "../../../crates/drivers/board-slots" }
+atlas-nt = { path = "../../../crates/board/nt" }
 atlas-slots = { path = "../../../crates/core/slots" }
 atlas-topics = { path = "../../../crates/board/topics" }
 orion = { workspace = true }

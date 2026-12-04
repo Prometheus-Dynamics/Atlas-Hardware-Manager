@@ -177,7 +177,23 @@
   }
 
   let locatingId = $state("");
+  let forgettingId = $state("");
   let notice = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
+
+  async function forgetDevice(event: MouseEvent, device: Device) {
+    event.stopPropagation();
+    if (forgettingId || device.presence !== "offline") return;
+    forgettingId = device.id;
+    breadcrumb(`forget offline device ${device.id}`);
+    try {
+      await call("device.forget", { id: device.id });
+      notice = { tone: "ok", text: `Forgot offline device ${nameOf(device)}.` };
+    } catch (e) {
+      notice = { tone: "err", text: `Could not forget ${nameOf(device)}: ${e instanceof Error ? e.message : String(e)}` };
+    } finally {
+      forgettingId = "";
+    }
+  }
 
   async function locateDevice(event: MouseEvent, device: Device) {
     event.stopPropagation();
@@ -422,6 +438,18 @@
                           onclick={(e) => locateDevice(e, device)}
                         >
                           <Icon name="locate" />{locatingId === device.id ? "Flashing…" : "Locate"}
+                        </button>
+                      {/if}
+                      {#if device.presence === "offline"}
+                        <button
+                          type="button"
+                          class="btn sm quiet"
+                          title="Remove this offline device from remembered inventory"
+                          data-forget-device={device.id}
+                          disabled={forgettingId === device.id}
+                          onclick={(e) => forgetDevice(e, device)}
+                        >
+                          <Icon name="trash" />{forgettingId === device.id ? "Forgetting…" : "Forget"}
                         </button>
                       {/if}
                       {#if !IS_WEB_MODE && device.presence === "online" && device.app_url}

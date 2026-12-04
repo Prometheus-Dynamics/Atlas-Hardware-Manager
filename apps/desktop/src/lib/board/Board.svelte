@@ -5,6 +5,7 @@
   // - Dedicated Workbench Tabs: Overview, Pipelines, Cameras, 3D Field, Calibration, Hardware, Logs, OS & Slots, Orion & NT4
   // - All notices dismissible
   import Page from "../ui/Page.svelte";
+  import { untrack } from "svelte";
   import Icon from "../ui/Icon.svelte";
   import Spark from "../ui/Spark.svelte";
   import Skel from "../ui/Skel.svelte";
@@ -383,7 +384,7 @@
   type WsIcon = "chip" | "bolt" | "camera" | "locate" | "gear" | "activity" | "folder" | "terminal" | "log" | "drive" | "link";
   let workspace = $state<Workspace>("overview");
 
-  // Keep `workspace` synced when navigating via Sidebar `?tab=` links in standalone Web Mode.
+  // Keep `workspace` synced when navigating via Sidebar `?tab=` links or Ctrl+K Command Palette.
   $effect(() => {
     const t = route.tab as Workspace;
     if (route.page === "board" && route.arg === id && t && workspaces.some((w) => w.id === t)) {
@@ -421,6 +422,28 @@
         })),
   );
 
+  const hasSlotsCapability = $derived(
+    device?.role !== "controller" && board?.slots?.state !== "none",
+  );
+  const hasImuHardware = $derived.by(() => {
+    const hw = board?.hardware ?? [];
+    if (hw.length === 0) return true; // Wait until hardware snapshot arrives before declaring absent.
+    return hw.some((dev) => {
+      const n = dev.name.toLowerCase();
+      const k = (dev.kind ?? "").toLowerCase();
+      if (n.includes("imu") || n.includes("orientation") || n.includes("gyro") || n.includes("accel") || k.includes("imu") || k.includes("orientation")) {
+        return true;
+      }
+      if ((dev.contracts ?? []).some((c) => c.startsWith("orientation/") || c.startsWith("imu/"))) {
+        return true;
+      }
+      return dev.readings.some((r) => {
+        const rn = r.name.toLowerCase();
+        return rn.includes("quaternion") || rn.includes("angular_rate") || rn.includes("acceleration") || rn === "roll" || rn === "pitch" || rn === "yaw";
+      });
+    });
+  });
+
   const workspaces = $derived.by((): { id: Workspace; label: string; icon: WsIcon }[] => {
     const out: { id: Workspace; label: string; icon: WsIcon }[] = [
       { id: "overview", label: "Overview", icon: "chip" },
@@ -430,14 +453,18 @@
     }
     out.push({ id: "cameras", label: "Cameras", icon: "camera" });
     if (hasVisionStudio) {
-      out.push({ id: "field", label: "3D Field", icon: "locate" });
+      out.push({ id: "field", label: "Localization", icon: "locate" });
       out.push({ id: "calibration", label: "Calibration", icon: "gear" });
     }
     out.push({ id: "hardware", label: "Hardware", icon: "activity" });
-    out.push({ id: "files", label: "Files", icon: "folder" });
-    out.push({ id: "terminal", label: "Terminal", icon: "terminal" });
+    if (device?.role !== "controller") {
+      out.push({ id: "files", label: "Files", icon: "folder" });
+      out.push({ id: "terminal", label: "Terminal", icon: "terminal" });
+    }
     out.push({ id: "logs", label: "Logs", icon: "log" });
-    out.push({ id: "slots", label: "OS & Slots", icon: "drive" });
+    if (hasSlotsCapability) {
+      out.push({ id: "slots", label: "OS & Slots", icon: "drive" });
+    }
     out.push({ id: "orion", label: isPhotonVision ? "Orion & System" : "Orion & NT4", icon: "link" });
     return out;
   });
@@ -490,29 +517,43 @@
   let rootLogEntries = $state<{ source: string; unit: string; level: string; text: string }[]>([]);
   let rootLogFiles = $state<string[]>([]);
   let rootLogsFetching = $state(false);
+  // Non-reactive guards prevent $effect re-entry loops when a board does not offer root logs.
+  let rootLogsFetchedFor = "";
+  let rootLogsUnsupportedFor = "";
   let boardLogsNotice = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
   let exportingDiag = $state(false);
 
-  async function fetchRootLogs() {
+  async function fetchRootLogs(force = false) {
     if (!online || rootLogsFetching) return;
+    if (!force && (rootLogsFetchedFor === id || rootLogsUnsupportedFor === id)) return;
+    const targetId = id;
     rootLogsFetching = true;
+    rootLogsFetchedFor = targetId;
     try {
       const res = await call<{
         entries?: { source: string; unit: string; level: string; text: string }[];
         files_read?: string[];
-      }>("board.logs.fetch", { id, limit: 300 });
-      rootLogEntries = res.entries ?? [];
-      rootLogFiles = res.files_read ?? [];
+      }>("board.logs.fetch", { id: targetId, limit: 300 });
+      if (id === targetId) {
+        rootLogEntries = res.entries ?? [];
+        rootLogFiles = res.files_read ?? [];
+      }
     } catch {
-      // Board may not expose logs/app file roots; topic logs & activity remain visible.
+      // Board does not expose logs/app file roots (e.g. `not found`); stop retrying automatically.
+      rootLogsUnsupportedFor = targetId;
     } finally {
       rootLogsFetching = false;
     }
   }
 
   $effect(() => {
-    if (workspace === "logs" && online) {
-      void fetchRootLogs();
+    const activeId = id;
+    const isLogs = workspace === "logs";
+    const isOnline = online;
+    if (isLogs && isOnline && activeId) {
+      untrack(() => {
+        void fetchRootLogs(false);
+      });
     }
   });
 
@@ -566,10 +607,10 @@
 
   const liveLogRows = $derived.by((): LogRow[] => {
     const out: LogRow[] = [];
-    for (const r of results) {
-      if (clearedAtMs && r.at_ms < clearedAtMs) continue;
+    results.forEach((r, idx) => {
+      if (clearedAtMs && r.at_ms < clearedAtMs) return;
       out.push({
-        key: `res-${r.at_ms}-${r.message}`,
+        key: `res-${idx}-${r.at_ms}-${r.message}`,
         time: eventTime(r.at_ms, app.now),
         unit: "lemnosd",
         level: r.kind === "action" ? "ok" : "err",
@@ -577,7 +618,7 @@
         isResult: true,
         ts: r.at_ms,
       });
-    }
+    });
     if (rawLogs.length > 0) {
       rawLogs.forEach((line, i) => {
         const hasValidWall = line.wall_ms !== null && line.wall_ms >= MIN_VALID_EPOCH_MS;
@@ -616,18 +657,18 @@
               : `Board health ${boardHealth.status}: ${boardHealth.issues.map((i) => `${i.device}${i.reason ? ` (${i.reason})` : ""}`).join(", ")}`,
         });
       }
-      for (const act of boardActivity) {
-        if (act.kind === "action" || act.kind === "action-failed") continue;
-        if (clearedAtMs && act.at_ms < clearedAtMs) continue;
+      boardActivity.forEach((act, idx) => {
+        if (act.kind === "action" || act.kind === "action-failed") return;
+        if (clearedAtMs && act.at_ms < clearedAtMs) return;
         out.push({
-          key: `act-${act.at_ms}-${act.message}`,
+          key: `act-${idx}-${act.at_ms}-${act.message}`,
           time: eventTime(act.at_ms, app.now),
           unit: "orion-comm",
           level: act.level,
           text: act.message,
           ts: act.at_ms,
         });
-      }
+      });
       if (!clearedAtMs) {
         for (const b of boots.slice(0, 4)) {
           out.push({
@@ -872,6 +913,16 @@
     editMode = false;
     fileDialog = null;
     filesMsg = null;
+    // Skip inline read for files above the 256 KiB preview cap (avoids noisy CALL_FAILED logs).
+    const MAX_PREVIEW_BYTES = 256 * 1024;
+    if (entry.size > MAX_PREVIEW_BYTES) {
+      filePreview = { text: "", truncated: true, binary: true };
+      filesMsg = {
+        tone: "info",
+        text: `${entry.name} is ${size(entry.size)} (over the 256 KiB inline preview limit) — click Download to inspect it locally.`,
+      };
+      return;
+    }
     try {
       const res = await call<{ text?: string; binary?: boolean; truncated?: boolean }>("board.files.read", {
         id,
@@ -1031,7 +1082,7 @@
       {/if}
       {#if runningSlot}<span class="chip neu">{slotName(runningSlot.id, true)}</span>{/if}
       {#if device.identity.versions["os"]}<span class="chip neu">{device.identity.versions["product"] ?? ""} {device.identity.versions["os"]}</span>{/if}
-      {#each reach as r, idx (r)}<span class="chip neu" class:hide-narrow={idx > 0}>{r}</span>{/each}
+      {#each reach as r, idx (`${idx}-${r}`)}<span class="chip neu" class:hide-narrow={idx > 0}>{r}</span>{/each}
     {/snippet}
 
     {#snippet actions()}
@@ -1073,7 +1124,7 @@
     {#if workspace === "pipelines"}
       <PipelinesWorkspace boardId={id} boardName={nameOf(device)} {online} hardware={board?.hardware ?? []} {cameras} />
     {:else if workspace === "cameras"}
-      <CamerasWorkspace boardId={id} {online} {cameras} actions={board?.actions ?? []} />
+      <CamerasWorkspace boardId={id} {online} {cameras} actions={board?.actions ?? []} appUrl={webUiUrl} />
     {:else if workspace === "field"}
       <Field3DWorkspace boardId={id} boardName={nameOf(device)} />
     {:else if workspace === "calibration"}
@@ -1316,7 +1367,7 @@
             <span class="chip ok mono">{rootLogFiles.length} root {rootLogFiles.length === 1 ? "file" : "files"}</span>
           {/if}
           <span class="grow"></span>
-          <button type="button" class="btn sm quiet" disabled={!online || rootLogsFetching} onclick={fetchRootLogs}>
+          <button type="button" class="btn sm quiet" disabled={!online || rootLogsFetching} onclick={() => void fetchRootLogs(true)}>
             <Icon name="retry" />{rootLogsFetching ? "Reading…" : "Refresh"}
           </button>
           <button type="button" class="btn sm quiet" onclick={togglePauseLogs}>
@@ -1646,7 +1697,7 @@
       <!-- Executive Overview Dashboard: Live 3D IMU + Expanded Live Board Log -->
       <div class="ov-grid" data-panel="overview-dash">
         <div class="ov-left">
-          <ImuViewer boardId={id} {isRaze} hardware={board?.hardware ?? []} />
+          <ImuViewer boardId={id} {isRaze} hardware={board?.hardware ?? []} hasImu={hasImuHardware} />
         </div>
 
         <section class="panel fill" style="min-height:0">

@@ -232,13 +232,20 @@ impl Live {
                 }
                 if let Some((subscriber, since)) = self.topics.get_mut(name) {
                     let (topic, bytes_fields) = read_topic(name, subscriber);
-                    for field in bytes_fields {
-                        camera_topics.push(CameraTopic {
-                            topic: name.clone(),
-                            field,
-                            resource: resource.name.clone(),
-                            live: topic.live == TopicLive::Live,
-                        });
+                    let res_lo = resource.name.to_ascii_lowercase();
+                    let is_indicator = res_lo.contains("ring")
+                        || res_lo.contains("light")
+                        || res_lo.contains("led")
+                        || res_lo.contains("indicator");
+                    if !is_indicator {
+                        for field in bytes_fields {
+                            camera_topics.push(CameraTopic {
+                                topic: name.clone(),
+                                field,
+                                resource: resource.name.clone(),
+                                live: topic.live == TopicLive::Live,
+                            });
+                        }
                     }
                     first_samples_due |= since.elapsed() < FIRST_SAMPLE_WAIT && !has_sample(&topic);
                     topics.push(topic);

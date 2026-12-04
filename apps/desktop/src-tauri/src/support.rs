@@ -275,7 +275,35 @@ pub fn build_stored_zip(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
     out
 }
 
-fn export_diagnostics(core: &Core, board_id: Option<&str>) -> Result<DiagnosticsArchive, String> {
+#[derive(Clone, Debug)]
+struct DiagnosticsOptions {
+    board_id: Option<String>,
+    include_atlas_logs: bool,
+    include_device_logs: bool,
+    include_pipelines: bool,
+    include_calibration: bool,
+    include_orion_state: bool,
+    include_hardware: bool,
+    pipelines_json: Option<Value>,
+    calibration_json: Option<Value>,
+}
+
+fn sanitize_name(id: &str) -> String {
+    id.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn export_diagnostics(
+    core: &Core,
+    opts: &DiagnosticsOptions,
+) -> Result<DiagnosticsArchive, String> {
     let dir: PathBuf = core
         .dirs()
         .map(|dirs| dirs.state.join("support"))
@@ -295,60 +323,134 @@ fn export_diagnostics(core: &Core, board_id: Option<&str>) -> Result<Diagnostics
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "created_at_ms": ts,
-        "board_id": board_id,
+        "board_id": opts.board_id,
+        "sections": {
+            "atlas_logs": opts.include_atlas_logs,
+            "device_logs": opts.include_device_logs,
+            "pipelines": opts.include_pipelines,
+            "calibration": opts.include_calibration,
+            "orion_state": opts.include_orion_state,
+            "hardware": opts.include_hardware,
+        }
     });
     entries.push(("summary.json".to_owned(), pretty(&summary)));
 
     let topics = core.topics();
-    for (file, topic) in [
-        ("settings.json", "settings"),
-        ("inventory.json", "inventory"),
-        ("scan.json", "scan"),
-        ("jobs.json", "jobs"),
-    ] {
-        let payload = topics
-            .get(topic)
-            .map(pretty)
-            .unwrap_or_else(|| b"null\n".to_vec());
-        entries.push((file.to_owned(), payload));
-    }
-
-    if let Some(id) = board_id.filter(|s| !s.trim().is_empty()) {
-        let safe: String = id
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        let topic_key = crate::board::topic(id);
-        if let Some(view) = topics.get(&topic_key) {
-            entries.push((format!("board/{safe}-view.json"), pretty(view)));
-            if let Some(lines) = view.get("logs").and_then(Value::as_array) {
-                let mut log_text = String::new();
-                for entry in lines {
-                    let text = entry.get("text").and_then(Value::as_str).unwrap_or("");
-                    if !text.is_empty() {
-                        let _ = writeln!(log_text, "{text}");
-                    }
-                }
-                entries.push((format!("board/{safe}-logs.txt"), log_text.into_bytes()));
-            }
+    if opts.include_orion_state {
+        for (file, topic) in [
+            ("orion/settings.json", "settings"),
+            ("orion/inventory.json", "inventory"),
+            ("orion/scan.json", "scan"),
+            ("orion/jobs.json", "jobs"),
+            ("orion/local-server.json", crate::local_server::TOPIC),
+        ] {
+            let payload = topics
+                .get(topic)
+                .map(pretty)
+                .unwrap_or_else(|| b"null\n".to_vec());
+            entries.push((file.to_owned(), payload));
         }
     }
 
-    core.log().flush();
-    for file in core.log().files() {
-        let name = file.file_name().map_or_else(
-            || "atlas.log".to_owned(),
-            |n| n.to_string_lossy().into_owned(),
-        );
-        let bytes = std::fs::read(&file)
-            .unwrap_or_else(|error| format!("could not read {name}: {error}\n").into_bytes());
-        entries.push((format!("logs/{name}"), bytes));
+    // Collect board snapshots for either the chosen board or all open boards.
+    let board_topics: Vec<(String, &Value)> =
+        if let Some(id) = opts.board_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            let key = crate::board::topic(id);
+            topics
+                .get(&key)
+                .map(|v| vec![(id.to_owned(), v)])
+                .unwrap_or_default()
+        } else {
+            topics
+                .iter()
+                .filter_map(|(k, v)| {
+                    k.strip_prefix("board:")
+                        .filter(|rest| !rest.starts_with("fast:"))
+                        .map(|id| (id.to_owned(), v))
+                })
+                .collect()
+        };
+
+    for (id, view) in &board_topics {
+        let safe = sanitize_name(id);
+        if opts.include_hardware {
+            let hw = serde_json::json!({
+                "id": id,
+                "connection": view.get("connection"),
+                "health": view.get("health"),
+                "hardware": view.get("hardware"),
+                "cameras": view.get("cameras"),
+                "ring": view.get("ring"),
+                "slots": view.get("slots"),
+                "units": view.get("units"),
+            });
+            entries.push((format!("hardware/{safe}-hardware.json"), pretty(&hw)));
+        }
+        if opts.include_orion_state {
+            let orion_meta = serde_json::json!({
+                "id": id,
+                "reach": view.get("reach"),
+                "actions": view.get("actions"),
+                "said": view.get("said"),
+            });
+            entries.push((format!("orion/{safe}-actions.json"), pretty(&orion_meta)));
+        }
+        if opts.include_device_logs
+            && let Some(lines) = view.get("logs").and_then(Value::as_array)
+        {
+            let mut log_text = String::new();
+            for entry in lines {
+                let text = entry.get("text").and_then(Value::as_str).unwrap_or("");
+                if !text.is_empty() {
+                    let _ = writeln!(log_text, "{text}");
+                }
+            }
+            entries.push((
+                format!("device-logs/{safe}-logs.txt"),
+                log_text.into_bytes(),
+            ));
+        }
+    }
+
+    if opts.include_pipelines {
+        let payload = opts
+            .pipelines_json
+            .as_ref()
+            .map(pretty)
+            .unwrap_or_else(|| {
+                pretty(&serde_json::json!({
+                    "note": "No active UI pipeline snapshot was supplied; attach from Pipelines tab or export from Atlas Desktop.",
+                    "boards": board_topics.iter().map(|(id, _)| id).collect::<Vec<_>>(),
+                }))
+            });
+        entries.push(("pipelines/pipelines.json".to_owned(), payload));
+    }
+
+    if opts.include_calibration {
+        let payload = opts
+            .calibration_json
+            .as_ref()
+            .map(pretty)
+            .unwrap_or_else(|| {
+                pretty(&serde_json::json!({
+                    "note": "No active UI calibration snapshot was supplied.",
+                    "boards": board_topics.iter().map(|(id, _)| id).collect::<Vec<_>>(),
+                }))
+            });
+        entries.push(("calibration/calibration.json".to_owned(), payload));
+    }
+
+    if opts.include_atlas_logs {
+        core.log().flush();
+        for file in core.log().files() {
+            let name = file.file_name().map_or_else(
+                || "atlas.log".to_owned(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            let bytes = std::fs::read(&file)
+                .unwrap_or_else(|error| format!("could not read {name}: {error}\n").into_bytes());
+            entries.push((format!("atlas-logs/{name}"), bytes));
+        }
     }
 
     let files: Vec<Part> = entries
@@ -359,7 +461,9 @@ fn export_diagnostics(core: &Core, board_id: Option<&str>) -> Result<Diagnostics
         })
         .collect();
     let zip_bytes = build_stored_zip(&entries);
-    let scope = board_id
+    let scope = opts
+        .board_id
+        .as_deref()
         .filter(|s| !s.trim().is_empty())
         .map(|id| {
             id.chars()
@@ -403,20 +507,36 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             answer(&bundle)
         }
         "support.export_diagnostics" => {
-            let board_id = arguments
-                .get("id")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+            let flag = |key: &str| arguments.get(key).and_then(Value::as_bool).unwrap_or(true);
+            let opts = DiagnosticsOptions {
+                board_id: arguments
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                include_atlas_logs: flag("include_atlas_logs"),
+                include_device_logs: flag("include_device_logs"),
+                include_pipelines: flag("include_pipelines"),
+                include_calibration: flag("include_calibration"),
+                include_orion_state: flag("include_orion_state"),
+                include_hardware: flag("include_hardware"),
+                pipelines_json: arguments
+                    .get("pipelines_json")
+                    .cloned()
+                    .filter(|v| !v.is_null()),
+                calibration_json: arguments
+                    .get("calibration_json")
+                    .cloned()
+                    .filter(|v| !v.is_null()),
+            };
             core.log().breadcrumb(&format!(
                 "diagnostics zip exported (board={})",
-                board_id.as_deref().unwrap_or("all")
+                opts.board_id.as_deref().unwrap_or("all")
             ));
             let work = core.clone();
-            let archive =
-                tokio::task::spawn_blocking(move || export_diagnostics(&work, board_id.as_deref()))
-                    .await
-                    .map_err(|error| CallError(error.to_string()))?
-                    .map_err(CallError)?;
+            let archive = tokio::task::spawn_blocking(move || export_diagnostics(&work, &opts))
+                .await
+                .map_err(|error| CallError(error.to_string()))?
+                .map_err(CallError)?;
             answer(&archive)
         }
         "support.open_log_folder" => {

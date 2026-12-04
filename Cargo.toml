@@ -14,8 +14,8 @@ rust-version = "1.100.1"
 
 [workspace.dependencies]
 # Locked by commit. Moving a lock is its own PR.
-# Orion d409789e (coordinator 2026-12-03, Layer 4 final convergence: pinned directly to Lemnos 46143a55, closing shm split); before: 197a2fc8
-orion = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "d409789edcb06b9c86aefb013ddec79c149b50a3", default-features = false }
+# Orion ba1abc33 (protocol level 12: live nt4_config / set_nt4_config / reset_nt4_config); before: d409789e
+orion = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "ba1abc3383c0077a9d63f752c17a41879ae5b486", default-features = false }
 # Lemnos's slot-bundle format: the signing record, the signed message, the manifest's bytes and the bundle rules.
 # Its rev is the image's Lemnos pin (devices/); scripts/check-devices.sh holds the two equal. Moving it is its own PR.
 lemnos-slot-store = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "46143a551b48720bdcde229445119011f1ec52a7", default-features = false }

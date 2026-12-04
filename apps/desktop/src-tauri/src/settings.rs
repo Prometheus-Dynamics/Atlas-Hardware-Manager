@@ -12,6 +12,13 @@ use serde::{Deserialize, Serialize};
 /// The smallest and largest keep-last-N the app offers.
 pub const KEEP_RANGE: std::ops::RangeInclusive<u32> = 1..=9;
 
+/// A user-defined release channel & feed URL alongside the built-in `dev`/`beta`/`stable` channels.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomChannel {
+    pub name: String,
+    pub url: String,
+}
+
 /// Everything the Settings page changes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -29,6 +36,9 @@ pub struct Settings {
     /// this file.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub update_feed: String,
+    /// Additional user-configured release channels and their signed feed URLs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_channels: Vec<CustomChannel>,
 }
 
 impl Default for Settings {
@@ -39,6 +49,7 @@ impl Default for Settings {
             channel: "dev".into(),
             theme: "system".into(),
             update_feed: String::new(),
+            custom_channels: Vec::new(),
         }
     }
 }
@@ -64,7 +75,16 @@ impl Settings {
         if !["system", "light", "dark"].contains(&self.theme.as_str()) {
             self.theme = defaults.theme;
         }
-        if !["dev", "beta", "stable"].contains(&self.channel.as_str()) {
+        self.custom_channels.retain_mut(|ch| {
+            ch.name = ch.name.trim().to_owned();
+            ch.url = ch.url.trim().to_owned();
+            !ch.name.is_empty() && (ch.url.starts_with("https://") || ch.url.starts_with("http://"))
+        });
+        let known_custom = self
+            .custom_channels
+            .iter()
+            .any(|ch| ch.name == self.channel);
+        if !["dev", "beta", "stable"].contains(&self.channel.as_str()) && !known_custom {
             self.channel = defaults.channel;
         }
         if !(self.update_feed.starts_with("https://") || self.update_feed.starts_with("http://")) {
@@ -132,6 +152,7 @@ mod tests {
             channel: "nightly".into(),
             security: true,
             update_feed: "ftp://example.invalid/feed".into(),
+            custom_channels: Vec::new(),
         }
         .checked();
         assert_eq!(odd.keep_last, 3);

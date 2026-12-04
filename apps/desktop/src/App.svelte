@@ -13,6 +13,7 @@
   import Settings from "./lib/settings/Settings.svelte";
   import TerminalWindow from "./lib/board/TerminalWindow.svelte";
   import StreamWindow from "./lib/vision/StreamWindow.svelte";
+  import CommandPalette from "./lib/shell/CommandPalette.svelte";
   import { IS_WEB_MODE } from "./lib/api/mode";
   import { app, inventory } from "./lib/stores/app.svelte";
   import { go, route } from "./lib/stores/route.svelte";
@@ -80,4 +81,5 @@
       <Settings />
     {/if}
   </div>
+  <CommandPalette />
 {/if}

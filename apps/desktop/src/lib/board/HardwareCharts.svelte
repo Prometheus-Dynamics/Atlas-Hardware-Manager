@@ -472,6 +472,12 @@
       {boardId}
       resource={detectedRing?.resource ?? "lemnos.ring"}
       pixelCount={detectedRing?.pixel_count ?? 16}
+      livePixels={detectedRing?.pixels ?? null}
+      liveBrightness={detectedRing?.brightness ?? null}
+      liveLayer={detectedRing?.layer ?? null}
+      livePattern={detectedRing?.pattern ?? detectedRing?.look ?? null}
+      liveLocating={detectedRing?.locating ?? false}
+      stateSource={detectedRing?.state_source ?? "not_reported"}
       {online}
       {productName}
       onNotice={(tone, text) => (notice = { tone, text })}

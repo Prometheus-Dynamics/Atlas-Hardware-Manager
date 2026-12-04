@@ -181,6 +181,7 @@ struct Inner {
     flashes: crate::flash::Flashes,
     app_update: crate::update::Updates,
     trust: crate::trust::Trust,
+    local_server: crate::local_server::LocalNt4Server,
     /// What nothing-opened-yet falls back to, and what a test reads.
     remembered: Arc<crate::open::Remembered>,
     opener: Mutex<Option<Arc<dyn crate::open::Opener>>>,
@@ -412,6 +413,7 @@ impl Core {
                 flashes,
                 app_update,
                 trust,
+                local_server: crate::local_server::LocalNt4Server::new(),
                 remembered: Arc::new(crate::open::Remembered::default()),
                 opener: Mutex::new(None),
                 window_launcher: Mutex::new(None),
@@ -425,6 +427,7 @@ impl Core {
         core.publish_jobs();
         core.publish_settings();
         crate::trust::publish(&core);
+        crate::local_server::publish(&core);
         if *core.mode() == Mode::Real {
             let startup_controllers: Vec<(String, String)> = core.with_inventory(|inventory| {
                 inventory
@@ -545,6 +548,12 @@ impl Core {
     #[must_use]
     pub fn trust(&self) -> &crate::trust::Trust {
         &self.inner.trust
+    }
+
+    /// The built-in local NT4 server for bench use.
+    #[must_use]
+    pub fn local_server(&self) -> &crate::local_server::LocalNt4Server {
+        &self.inner.local_server
     }
 
     /// What opens a folder or a page outside the app: the window's, else one that only

@@ -127,6 +127,14 @@ export type BoardRing = {
   resource: string;
   contract: string;
   pixel_count: number;
+  pixels?: [number, number, number, number][] | null;
+  brightness?: number | null;
+  locating?: boolean | null;
+  layer?: string | null;
+  state?: string | null;
+  pattern?: string | null;
+  look?: string | null;
+  state_source?: "lemnos" | "synced" | "not_reported";
 };
 
 export type BoardView = {

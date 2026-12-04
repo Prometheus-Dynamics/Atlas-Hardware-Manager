@@ -58,6 +58,8 @@ export type Device = {
   role: "controller" | null;
   /** Live Orion readiness for controllers, synced automatically on discovery & install/remove. */
   orion_ready?: boolean;
+  /** When a controller is also reached as an Orion node under a separate key, its merged Orion id. */
+  orion_id?: string | null;
   /** The default slot's version, once a slot list was read for the board (F4 fills it). */
   default_version: string | null;
   /** The board's serial (from its `family:serial` key), when known. */
@@ -93,4 +95,22 @@ export type JobStatus =
 
 export type Job = { id: number; kind: string; claim: { devices?: DeviceKey[] }; steps: string[]; completed: number; status: JobStatus };
 
-export type Settings = { keep_last: number; security: boolean; channel: string; theme: "system" | "light" | "dark" };
+export type CustomChannel = { name: string; url: string };
+
+export type Settings = {
+  keep_last: number;
+  security: boolean;
+  channel: string;
+  theme: "system" | "light" | "dark";
+  custom_channels?: CustomChannel[];
+};
+
+export type LocalServerStatus = {
+  running: boolean;
+  bind: string;
+  port: number;
+  clients: number;
+  topics: number;
+  started_at_ms: number | null;
+  last_error?: string | null;
+};

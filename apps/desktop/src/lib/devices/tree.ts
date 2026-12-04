@@ -47,6 +47,10 @@ export function tree(inventory: Inventory): Groups {
   const devices = [...inventory.devices].sort(byName);
   const online = devices.filter((device) => device.presence === "online");
   const controllers = online.filter((device) => device.role === "controller");
+  const controllerIps = new Set(controllers.map((c) => c.ip).filter((ip): ip is string => Boolean(ip)));
+  const controllerOrionIds = new Set(
+    controllers.map((c) => c.orion_id).filter((oid): oid is string => Boolean(oid)),
+  );
   const disks = online.filter((device) => device.identity.state === "removable-disk");
   const bootloaders = online.filter((device) => device.identity.state === "boot-rom");
   const boards = online.filter(
@@ -54,14 +58,18 @@ export function tree(inventory: Inventory): Groups {
       device.role !== "controller" &&
       device.identity.state !== "boot-rom" &&
       device.identity.state !== "removable-disk" &&
-      device.identity.state !== "robot-device",
+      device.identity.state !== "robot-device" &&
+      !controllerOrionIds.has(device.id) &&
+      !(device.ip && controllerIps.has(device.ip)),
   );
   // Never keep stale offline USB boot-ROM ghosts (a bootloader only exists while connected),
-  // and dedupe offline records whose serial (or 8-char suffix) is already online.
+  // and dedupe offline records whose serial (or 8-char suffix) or controller IP is already online.
   const seenOfflineSerials = new Set<string>();
   const offline = devices.filter((device) => {
     if (device.presence !== "offline") return false;
     if (device.identity.state === "robot-device" || device.identity.state === "boot-rom") return false;
+    if (controllerOrionIds.has(device.id)) return false;
+    if (device.ip && controllerIps.has(device.ip)) return false;
     if (samePhysicalBoard(device, online)) return false;
     const ser = serialOf(device);
     if (ser.length >= 6) {

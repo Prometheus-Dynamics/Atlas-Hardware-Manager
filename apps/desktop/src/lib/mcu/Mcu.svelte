@@ -5,10 +5,11 @@
   // - Live `[MCU]` telemetry vitals: FPS, AVG/P50/P90/P99/MAX latency, tags, heap used/free, temp
   // - Flash & Recover with Firmware Profile Picker + Local `.bin` Upload + 5-stage progress
   // - Dismissible notices everywhere
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import Page from "../ui/Page.svelte";
   import Icon from "../ui/Icon.svelte";
   import Notice from "../ui/Notice.svelte";
+  import Spark from "../ui/Spark.svelte";
   import { call } from "../api/client";
   import { breadcrumb, inventory, topic } from "../stores/app.svelte";
   import { isUsbSerialMcu, nameOf, stateOf } from "../devices/state";
@@ -58,9 +59,93 @@
   const watchKey = $derived(activeWatchTopic || (espDeviceKey ? `esp-watch:${espDeviceKey}` : ""));
   const watch = $derived(watchKey ? topic<EspWatchSnapshot>(watchKey) : undefined);
   const watching = $derived(watch?.status === "watching");
-  const telemetry = $derived(watch?.telemetry ?? null);
   const lines = $derived(watch?.lines ?? []);
   const isTinyUsbNcm = $derived(matchedPort?.vid === 0x303a && matchedPort?.pid === 0x4001);
+
+  // Parse `full-v1` 1 Hz `[MCU]` telemetry lines as live fallback/enrichment (strictly NO `min`!).
+  const parsedLineTelemetry = $derived.by(() => {
+    let fpsHistory: number[] = [];
+    let avgHistory: number[] = [];
+    let latest: {
+      board?: string;
+      chip?: string;
+      fw?: string;
+      fps?: number;
+      avg?: number;
+      p50?: number;
+      p90?: number;
+      p99?: number;
+      max?: number;
+      tags?: number;
+      heap_used_kib?: number;
+      heap_free_kib?: number;
+      temp_c?: number;
+      uptime?: string;
+    } | null = null;
+    for (const ln of lines) {
+      if (!ln.line.includes("[MCU]")) continue;
+      const getNum = (key: string) => {
+        const m = new RegExp(`\\b${key}=([0-9.]+)`).exec(ln.line);
+        return m ? Number(m[1]) : undefined;
+      };
+      const getStr = (key: string) => {
+        const m = new RegExp(`\\b${key}=([^\\s]+)`).exec(ln.line);
+        return m ? m[1] : undefined;
+      };
+      const fps = getNum("fps");
+      const avg = getNum("avg");
+      if (fps !== undefined && Number.isFinite(fps)) fpsHistory.push(fps);
+      if (avg !== undefined && Number.isFinite(avg)) avgHistory.push(avg);
+      latest = {
+        board: getStr("board"),
+        chip: getStr("chip"),
+        fw: getStr("fw"),
+        fps,
+        avg,
+        p50: getNum("p50"),
+        p90: getNum("p90"),
+        p99: getNum("p99"),
+        max: getNum("max"),
+        tags: getNum("tags"),
+        heap_used_kib: getNum("heap_used"),
+        heap_free_kib: getNum("heap_free"),
+        temp_c: getNum("temp"),
+        uptime: getStr("uptime"),
+      };
+    }
+    return {
+      latest,
+      fpsHistory: fpsHistory.slice(-60),
+      avgHistory: avgHistory.slice(-60),
+    };
+  });
+
+  const telemetry = $derived.by(() => {
+    const t = watch?.telemetry;
+    const p = parsedLineTelemetry.latest;
+    if (!t && !p) return null;
+    return {
+      board: t?.board ?? p?.board,
+      chip: t?.chip ?? p?.chip,
+      fw: t?.fw ?? p?.fw,
+      samples: t?.samples ?? parsedLineTelemetry.fpsHistory.length,
+      fps_latest: t?.fps_latest ?? p?.fps,
+      avg_ms: t?.avg_ms ?? p?.avg,
+      p50_ms: t?.p50_ms ?? p?.p50,
+      p90_ms: t?.p90_ms ?? p?.p90,
+      p99_ms: t?.p99_ms ?? p?.p99,
+      max_ms: t?.max_ms ?? p?.max,
+      tags_latest: t?.tags_latest ?? p?.tags,
+      heap_used_bytes: t?.heap_used_bytes ?? (p?.heap_used_kib !== undefined ? p.heap_used_kib * 1024 : undefined),
+      heap_free_bytes: t?.heap_free_bytes ?? (p?.heap_free_kib !== undefined ? p.heap_free_kib * 1024 : undefined),
+      temp_c: t?.temp_c ?? p?.temp_c,
+      uptime: p?.uptime,
+    };
+  });
+
+  const needsRomRecovery = $derived(
+    Boolean(lastOp?.error && (lastOp.needs_manual_boot || isTinyUsbNcm || /rom|boot|sync|timeout|wedged|busy/i.test(lastOp.error))),
+  );
 
   // Cache probed chip name per ESP device key so exact chip (e.g. ESP32-S3, ESP32-P4, ESP32-C5) persists!
   let cachedChip = $state("");
@@ -153,9 +238,30 @@
     void refreshAll();
   });
 
+  let autoWatchedFor = "";
   $effect(() => {
     void id;
     activeWatchTopic = "";
+  });
+
+  // Auto-start DTR/RTS-safe read-only serial watch on page open so live `full-v1` telemetry streams immediately.
+  $effect(() => {
+    const port = activePortPath;
+    const key = espDeviceKey || port;
+    const alreadyWatching = watching;
+    if (!port || !key || alreadyWatching || autoWatchedFor === key) return;
+    autoWatchedFor = key;
+    const sel = untrack(() => targetSelector());
+    const b = untrack(() => baud);
+    untrack(() => {
+      void call<{ topic?: string }>("esp.watch.start", { ...sel, baud: b })
+        .then((res) => {
+          if (res?.topic) activeWatchTopic = res.topic;
+        })
+        .catch(() => {
+          // Port may be busy or wedged in USB-ROM mode; user can retry manually.
+        });
+    });
   });
 
   async function toggleWatch() {
@@ -310,8 +416,11 @@
         <div class="lbl">Frame Rate</div>
         <div class="val">{telemetry?.fps_latest !== undefined ? telemetry.fps_latest.toFixed(1) : "—"} <small>fps</small></div>
         <div class="foot">
-          {telemetry?.tags_latest !== undefined ? `Tags: ${telemetry.tags_latest}` : telemetry?.samples ? `${telemetry.samples} samples` : "Start watching for live FPS"}
+          {telemetry?.tags_latest !== undefined ? `Tags: ${telemetry.tags_latest}` : telemetry?.samples ? `${telemetry.samples} samples` : "Waiting for live [MCU] stream"}
         </div>
+        {#if parsedLineTelemetry.fpsHistory.length > 1}
+          <Spark values={parsedLineTelemetry.fpsHistory} series={1} />
+        {/if}
       </div>
       <div class="tile">
         <div class="lbl">Latency AVG / P50</div>
@@ -322,6 +431,9 @@
         <div class="foot">
           P90 {telemetry?.p90_ms !== undefined ? `${telemetry.p90_ms.toFixed(1)}` : "—"} · P99 {telemetry?.p99_ms !== undefined ? `${telemetry.p99_ms.toFixed(1)}` : "—"} · MAX {telemetry?.max_ms !== undefined ? `${telemetry.max_ms.toFixed(1)} ms` : "—"}
         </div>
+        {#if parsedLineTelemetry.avgHistory.length > 1}
+          <Spark values={parsedLineTelemetry.avgHistory} series={2} />
+        {/if}
       </div>
       <div class="tile">
         <div class="lbl">Heap Free / Used</div>
@@ -330,7 +442,10 @@
           <small>/ {fmtKib(telemetry?.heap_used_bytes)}</small>
         </div>
         <div class="foot">
-          {telemetry?.temp_c !== undefined ? `Chip temp ${telemetry.temp_c.toFixed(1)} °C` : activePortPath || "USB-Serial"}
+          {[
+            telemetry?.temp_c !== undefined ? `${telemetry.temp_c.toFixed(1)} °C` : "",
+            telemetry?.uptime ? `up ${telemetry.uptime}` : "",
+          ].filter(Boolean).join(" · ") || activePortPath || "USB-Serial"}
         </div>
       </div>
       <div class="tile">
@@ -339,12 +454,23 @@
         <div class="foot">{lastOp?.board?.flash_size ? `Flash ${lastOp.board.flash_size}` : activePortPath || "Click Probe to inspect"}</div>
       </div>
     </div>
-    {#if isTinyUsbNcm && !telemetry}
+    {#if needsRomRecovery}
+      <div style="padding:0 12px 10px" data-rom-recovery>
+        <div class="note warn" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <div style="flex:1;min-width:220px">
+            <b>ROM Bootloader Recovery Required:</b> Hold <b>BOOT</b> and tap <b>RESET</b> to enter ROM loader, then release <b>BOOT</b> and click Retry Probe.
+          </div>
+          <button type="button" class="btn sm pri" disabled={!activePortPath || !!busy} onclick={runProbe}>
+            <Icon name="retry" />Retry Probe
+          </button>
+        </div>
+      </div>
+    {:else if isTinyUsbNcm && !telemetry}
       <div style="padding:0 12px 10px">
         <Notice
           tone="info"
           dismissible={false}
-          text="TinyUSB CDC-NCM composite board (303a:4001): this USB mode serves network/display data instead of continuous [MCU] serial telemetry, so FPS/latency counters stay idle until firmware prints [MCU] lines. Click Probe (or hold BOOT + tap RESET) to inspect chip flash."
+          text="USB-ROM / TinyUSB port (303a:4001): if probe fails or the port appears wedged, hold BOOT and tap RESET to enter ROM loader, then retry."
         />
       </div>
     {/if}

@@ -1,10 +1,11 @@
 <script lang="ts">
-  // Styx / Orion / MJPEG Live Cameras & Full ISP Tuning Workspace:
-  // - Generous unobstructed live video stage (ZERO clipped buttons at any window width!)
-  // - Live `styx.set_preview` wiring (`fps_milli: 1..=120000`, `max_width: 16..=1920`, `quality: 1..=100`)
-  // - Pop-out Stream Window (`window.open_stream`) + Snapshot + Styx Record
-  // - Studio-grade `StudioControl` sliders (icons, `?` tooltips, click-to-type exact values, min/max bounds,
-  //   collapsible groups, smart dependent disabling with inline reason)
+  // Styx / Orion / MJPEG Live Cameras & Dynamic ISP Studio:
+  // - Zero invented controls: when no cameras exist, shows a clean "No cameras detected" state.
+  // - Queries real `styx.list`, `styx.modes`, `styx.controls` with exact JSON `{"camera":"<id>"}`.
+  // - Renders 100% dynamic standard + device controls & real sensor modes reported by Styx.
+  // - Native direct MJPEG streaming (`:1181`/`:1182` for PhotonVision and `:5800/stream?topic=...`
+  //   for HeliOS) with automatic zero-delay fallback to `board.camera.frame` + live MB/s & Mbps HUD.
+  // - Unmistakable rotating chevron indicators on all collapsible accordion groups.
   import { untrack } from "svelte";
   import Icon from "../ui/Icon.svelte";
   import Notice from "../ui/Notice.svelte";
@@ -12,18 +13,26 @@
   import HelpTip from "../ui/HelpTip.svelte";
   import { call } from "../api/client";
   import type { BoardAction, BoardCamera } from "../board/types";
-  import { fallbackStyxCameraName, openPopoutStream, resolveStyxCameraId, startCameraStream } from "./cameraStream";
+  import {
+    directMjpegUrl,
+    fallbackStyxCameraName,
+    openPopoutStream,
+    resolveStyxCameraId,
+    startCameraStream,
+  } from "./cameraStream";
 
   let {
     boardId,
     online = true,
     cameras = [],
     actions = [],
+    appUrl = null,
   }: {
     boardId: string;
     online?: boolean;
     cameras?: BoardCamera[];
     actions?: BoardAction[];
+    appUrl?: string | null;
   } = $props();
 
   let selectedCamId = $state("");
@@ -32,49 +41,68 @@
   let camStatus = $state<"waiting" | "live" | "error">("waiting");
   let streamFps = $state(0);
   let frameBytes = $state(0);
+  let bytesPerSec = $state(0);
+  let styxPreviewStats = $state<{
+    bytesPerSec?: number;
+    mbps?: number;
+    avgFrameBytes?: number;
+    achievedFps?: number;
+    encodeUs?: number;
+    viewers?: number;
+  } | null>(null);
   let naturalRes = $state("");
+  let directFailedFor = $state("");
+  let usingDirectMjpeg = $state(false);
 
   // Live Stream Preview Settings (`styx.set_preview` contract: fps_milli 1..=120000, max_width 16..=1920, quality 1..=100)
-  let previewFpsCap = $state<0 | 120 | 60 | 30 | 15 | 5>(0); // 0 = Uncapped (120 FPS)
+  let previewFpsCap = $state<0 | 120 | 60 | 30 | 15 | 5>(0); // 0 = Uncapped
   let previewMaxWidth = $state<1280 | 640 | 480>(640);
   let previewQuality = $state(75);
 
-  type DynControl = {
+  type StyxMode = {
+    index: number;
+    width: number;
+    height: number;
+    max_fps_milli: number;
+    bits?: number;
+    format: string;
+    current: boolean;
+    label: string;
+  };
+
+  type StyxStandardControl = {
     name: string;
+    label: string;
+    valueKind: "auto" | "manual" | "flag" | "text";
     value: number | boolean | string;
+    auto?: boolean;
+    unit: string;
     min?: number;
     max?: number;
-    step?: number;
+    step: number;
     range_text?: string;
-    kind: "bool" | "number" | "text";
+    access: string;
   };
-  let styxModes = $state<string[]>([]);
-  let styxExtraControls = $state<DynControl[]>([]);
-  let styxLoadedFor = $state("");
 
-  let activeMode = $state("1280×800 @ 120 FPS (Y8)");
-  let aeEnabled = $state(true);
-  let exposureUs = $state(2400);
-  let aeMaxExposureUs = $state(12000);
-  let evComp = $state(0.0);
-  let analogGain = $state(4.0);
-  let aeMaxGain = $state(12.0);
-  let frameRate = $state(60);
-  let flicker = $state("60hz");
+  type StyxDeviceControl = {
+    id: number;
+    name: string;
+    kind: "menu" | "range" | "bool";
+    min?: number;
+    max?: number;
+    step: number;
+    value: number | boolean;
+    menu?: { value: number; label: string }[];
+  };
 
-  let awbEnabled = $state(true);
-  let redGain = $state(1.0);
-  let blueGain = $state(1.0);
-  let colorTempK = $state(5200);
-  let brightness = $state(0.0);
-  let contrast = $state(1.0);
-  let saturation = $state(1.0);
-  let sharpness = $state(1.0);
+  let styxModes = $state<StyxMode[]>([]);
+  let styxStandardControls = $state<StyxStandardControl[]>([]);
+  let styxDeviceControls = $state<StyxDeviceControl[]>([]);
+  let styxLoaded = $state(false);
+  let styxLoading = $state(false);
+  let styxLoadedFor = "";
 
-  let hFlip = $state(false);
-  let vFlip = $state(false);
-  let testPattern = $state("off");
-
+  let activeModeIndex = $state<number>(0);
   let recording = $state(false);
   let note = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
 
@@ -83,35 +111,170 @@
   let resolvedStyxId = $state("");
   const styxTargetId = $derived(resolvedStyxId || styxCameraName);
 
-  const activeCamKey = $derived(
-    activeCamera
-      ? `${boardId}|${activeCamera.id}|${activeCamera.kind === "http" ? activeCamera.url : activeCamera.topic}|${previewFpsCap}`
-      : "",
-  );
-
   const actionNames = $derived(new Set(actions.map((a) => a.name)));
-  const hasStyxControls = $derived(actionNames.has("styx.controls") || actionNames.has("styx.set_control"));
-  const hasStyxModes = $derived(actionNames.has("styx.modes") || actionNames.has("styx.switch_mode"));
+  const isStyxTopic = $derived(activeCamera?.kind === "topic" && activeCamera.topic.startsWith("styx."));
+  const hasStyxControls = $derived(
+    actionNames.has("styx.controls") || actionNames.has("styx.set_control") || isStyxTopic,
+  );
+  const hasStyxModes = $derived(
+    actionNames.has("styx.modes") || actionNames.has("styx.switch_mode") || isStyxTopic,
+  );
   const previewActionName = $derived.by(() => {
     const perCam = `styx.${styxCameraName}.set_preview`;
     if (actionNames.has(perCam)) return perCam;
-    if (actionNames.has("styx.set_preview")) return "styx.set_preview";
+    if (actionNames.has("styx.set_preview") || isStyxTopic) return "styx.set_preview";
     return "";
   });
-  const hasStyxPreview = $derived(previewActionName.length > 0);
-  const hasStyxRecord = $derived(actionNames.has("styx.record.start") && actionNames.has("styx.record.stop"));
+  const hasStyxPreview = $derived(previewActionName.length > 0 && activeCamera !== null);
+  const hasStyxRecord = $derived(
+    (actionNames.has("styx.record.start") && actionNames.has("styx.record.stop")) || isStyxTopic,
+  );
 
-  // Sequential flicker-free frame stream respecting client FPS limiter
+  const candidateMjpeg = $derived(
+    !paused && online && activeCamera ? directMjpegUrl(activeCamera, appUrl) : null,
+  );
+  const mjpegKey = $derived(
+    activeCamera ? `${boardId}|${activeCamera.id}|${candidateMjpeg ?? ""}` : "",
+  );
+  const useDirectNow = $derived(
+    Boolean(candidateMjpeg) && directFailedFor !== mjpegKey && previewFpsCap === 0,
+  );
+
+  const activeCamKey = $derived(
+    activeCamera
+      ? `${boardId}|${activeCamera.id}|${activeCamera.kind === "http" ? activeCamera.url : activeCamera.topic}|${previewFpsCap}|${useDirectNow ? "direct" : "poll"}`
+      : "",
+  );
+
+  // Format bandwidth cleanly as MB/s + Mbps (preferring live Styx 560386af telemetry when available)
+  const effectiveBytesPerSec = $derived(
+    styxPreviewStats?.bytesPerSec !== undefined && styxPreviewStats.bytesPerSec > 0
+      ? styxPreviewStats.bytesPerSec
+      : bytesPerSec,
+  );
+  const effectiveMbps = $derived(
+    styxPreviewStats?.mbps !== undefined && styxPreviewStats.mbps > 0
+      ? styxPreviewStats.mbps
+      : (effectiveBytesPerSec * 8) / 1_000_000,
+  );
+  const effectiveFps = $derived(
+    styxPreviewStats?.achievedFps !== undefined && styxPreviewStats.achievedFps > 0
+      ? Math.round(styxPreviewStats.achievedFps)
+      : streamFps,
+  );
+  const effectiveFrameBytes = $derived(
+    styxPreviewStats?.avgFrameBytes !== undefined && styxPreviewStats.avgFrameBytes > 0
+      ? styxPreviewStats.avgFrameBytes
+      : frameBytes,
+  );
+  const bandwidthText = $derived.by(() => {
+    if (effectiveBytesPerSec <= 0) return "";
+    const mbPerSec = effectiveBytesPerSec / 1_048_576;
+    const mbps = effectiveMbps;
+    return `${mbPerSec >= 10 ? mbPerSec.toFixed(1) : mbPerSec.toFixed(2)} MB/s · ${mbps >= 10 ? mbps.toFixed(1) : mbps.toFixed(2)} Mbps`;
+  });
+
+  // Poll `styx.list` every 2s when Styx is active so live `preview_bytes_per_sec`, `preview_mbps`,
+  // `preview_achieved_fps`, `preview_avg_frame_bytes`, `preview_encode_us`, and `preview_viewers`
+  // stay live even during zero-copy direct MJPEG streaming!
+  $effect(() => {
+    const bid = boardId;
+    const target = styxTargetId;
+    const isOnline = online;
+    const active = styxLoaded || isStyxTopic;
+    if (!bid || !target || !isOnline || !active) {
+      styxPreviewStats = null;
+      return;
+    }
+    let alive = true;
+    const poll = async () => {
+      try {
+        const raw = await call<string>("board.action", { id: bid, action: "styx.list" });
+        if (!alive) return;
+        const parsed = tryJson(raw);
+        const list: any[] = Array.isArray(parsed)
+          ? parsed
+          : Array.isArray(parsed?.cameras)
+            ? parsed.cameras
+            : Array.isArray(parsed?.devices)
+              ? parsed.devices
+              : [];
+        const tLo = target.toLowerCase();
+        const match =
+          list.find((c) => {
+            const cid = String(c?.id ?? c?.camera ?? c?.name ?? "").toLowerCase();
+            return cid === tLo || cid.includes(tLo) || tLo.includes(cid);
+          }) ?? (list.length === 1 ? list[0] : null);
+        if (match && typeof match === "object") {
+          const bps = typeof match.preview_bytes_per_sec === "number" ? match.preview_bytes_per_sec : undefined;
+          const mbps = typeof match.preview_mbps === "number" ? match.preview_mbps : undefined;
+          const avgB = typeof match.preview_avg_frame_bytes === "number" ? match.preview_avg_frame_bytes : undefined;
+          const fps = typeof match.preview_achieved_fps === "number" ? match.preview_achieved_fps : undefined;
+          const encUs = typeof match.preview_encode_us === "number" ? match.preview_encode_us : undefined;
+          const viewers = typeof match.preview_viewers === "number" ? match.preview_viewers : undefined;
+          if (bps !== undefined || mbps !== undefined || fps !== undefined) {
+            styxPreviewStats = {
+              bytesPerSec: bps,
+              mbps,
+              avgFrameBytes: avgB,
+              achievedFps: fps,
+              encodeUs: encUs,
+              viewers,
+            };
+          }
+        }
+      } catch {
+        // Optional live stats poll
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 2000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  });
+
+  // Live video transport: prefer native browser MJPEG (zero-copy full FPS on Raze #1 & #2),
+  // automatically falling back to zero-delay `startCameraStream` on error or when FPS cap is active.
   $effect(() => {
     const key = activeCamKey;
     const isOnline = online;
     const isPaused = paused;
+    const direct = useDirectNow;
+    const directUrl = candidateMjpeg;
     const cap = previewFpsCap;
-    if (!isOnline || !key || isPaused) return;
+    if (!isOnline || !key || isPaused) {
+      usingDirectMjpeg = false;
+      return;
+    }
     const cam = untrack(() => activeCamera);
     const bid = untrack(() => boardId);
     if (!cam || !bid) return;
-    const intervalMs = cap === 0 ? 8 : Math.max(8, Math.round(1000 / cap));
+
+    if (direct && directUrl) {
+      usingDirectMjpeg = true;
+      camSrc = directUrl;
+      camStatus = "waiting";
+      // Probe one frame size in background once to estimate direct MJPEG bandwidth if frameBytes is 0.
+      void call<{ bytes?: number } | null>(
+        "board.camera.frame",
+        cam.kind === "http" ? { id: bid, url: cam.url } : { id: bid, topic: cam.topic, field: cam.field },
+      )
+        .then((res) => {
+          if (res?.bytes && res.bytes > 0) {
+            frameBytes = res.bytes;
+            if (bytesPerSec === 0) bytesPerSec = res.bytes * 30;
+          }
+        })
+        .catch(() => {});
+      return () => {
+        usingDirectMjpeg = false;
+      };
+    }
+
+    usingDirectMjpeg = false;
+    const intervalMs = cap === 0 ? 0 : Math.max(4, Math.round(1000 / cap));
     return startCameraStream(
       bid,
       cam,
@@ -119,131 +282,11 @@
         if (u.src) camSrc = u.src;
         streamFps = u.fps;
         frameBytes = u.bytes;
+        bytesPerSec = u.bytesPerSec;
         camStatus = u.status;
       },
       { intervalMs },
     );
-  });
-
-  // Query `styx.list` first (resolving exact id like `"lemnos:cam0-sensor"` on Raze), then
-  // `styx.modes`, `styx.controls`, and `styx.set_preview` whenever `styx-orion-bridge` is present.
-  $effect(() => {
-    const camName = styxCameraName;
-    const prevAct = previewActionName;
-    const hasList = actionNames.has("styx.list");
-    const key = `${boardId}|${camName}|${hasList}|${hasStyxControls}|${hasStyxModes}|${prevAct}`;
-    if (!online || !boardId || (!hasList && !hasStyxControls && !hasStyxModes && !prevAct) || styxLoadedFor === key) return;
-    styxLoadedFor = key;
-    const camSnap = untrack(() => activeCamera);
-    const actSnap = untrack(() => actionNames);
-    void (async () => {
-      const targetId = await resolveStyxCameraId(boardId, camSnap, actSnap);
-      resolvedStyxId = targetId;
-      if (prevAct) {
-        try {
-          const raw = await call<string>("board.action", {
-            id: boardId,
-            action: prevAct,
-            args: JSON.stringify({ camera: targetId }),
-          });
-          const parsed = tryJson(raw);
-          if (parsed && typeof parsed === "object") {
-            if (typeof parsed.fps_milli === "number") {
-              const fps = Math.round(parsed.fps_milli / 1000);
-              if (fps >= 120) previewFpsCap = 120;
-              else if (fps >= 60) previewFpsCap = 60;
-              else if (fps >= 30) previewFpsCap = 30;
-              else if (fps >= 15) previewFpsCap = 15;
-              else previewFpsCap = 5;
-            }
-            if (typeof parsed.max_width === "number") {
-              previewMaxWidth = parsed.max_width >= 1000 ? 1280 : parsed.max_width >= 560 ? 640 : 480;
-            }
-            if (typeof parsed.quality === "number") {
-              previewQuality = Math.max(1, Math.min(100, Math.round(parsed.quality)));
-            }
-          }
-        } catch {
-          // Optional preview query
-        }
-      }
-      if (hasStyxModes) {
-        try {
-          const raw = await call<string>("board.action", { id: boardId, action: "styx.modes", args: targetId });
-          const parsed = tryJson(raw);
-          if (Array.isArray(parsed)) {
-            styxModes = parsed.map((m) => (typeof m === "string" ? m : m?.label ?? m?.id ?? JSON.stringify(m)));
-            if (styxModes[0]) activeMode = styxModes[0];
-          } else if (parsed && Array.isArray(parsed.modes)) {
-            styxModes = parsed.modes.map((m: any) =>
-              typeof m === "string" ? m : `${m.width ?? "?"}×${m.height ?? "?"} @ ${m.fps ?? "?"} FPS${m.format ? ` (${m.format})` : ""}`,
-            );
-            if (styxModes[0]) activeMode = styxModes[0];
-          }
-        } catch {
-          // Optional modes list
-        }
-      }
-      if (hasStyxControls) {
-        try {
-          const raw = await call<string>("board.action", { id: boardId, action: "styx.controls", args: targetId });
-          const parsed = tryJson(raw);
-          const list: any[] = Array.isArray(parsed)
-            ? parsed
-            : Array.isArray(parsed?.controls)
-              ? parsed.controls
-              : parsed && typeof parsed === "object"
-                ? Object.entries(parsed).map(([name, val]) =>
-                    typeof val === "object" && val !== null ? { name, ...val } : { name, value: val },
-                  )
-                : [];
-          const known = new Set([
-            "ae", "exposure", "ae_exposure_max_us", "ev", "gain", "ae_gain_max", "frame_rate", "flicker",
-            "awb", "red_gain", "blue_gain", "colour_temperature", "color_temperature", "brightness",
-            "contrast", "saturation", "sharpness", "h_flip", "v_flip", "test_pattern",
-          ]);
-          const extras: DynControl[] = [];
-          for (const c of list) {
-            const name = String(c.name ?? c.id ?? "").toLowerCase();
-            const v = c.value ?? c.current;
-            if (!name) continue;
-            if (name === "ae" && typeof v === "boolean") aeEnabled = v;
-            else if (name === "exposure" && typeof v === "number") exposureUs = v;
-            else if (name === "ae_exposure_max_us" && typeof v === "number") aeMaxExposureUs = v;
-            else if (name === "ev" && typeof v === "number") evComp = v;
-            else if (name === "gain" && typeof v === "number") analogGain = v;
-            else if (name === "ae_gain_max" && typeof v === "number") aeMaxGain = v;
-            else if (name === "frame_rate" && typeof v === "number") frameRate = v;
-            else if (name === "flicker" && v != null) flicker = String(v);
-            else if (name === "awb" && typeof v === "boolean") awbEnabled = v;
-            else if (name === "red_gain" && typeof v === "number") redGain = v;
-            else if (name === "blue_gain" && typeof v === "number") blueGain = v;
-            else if ((name === "colour_temperature" || name === "color_temperature") && typeof v === "number") colorTempK = v;
-            else if (name === "brightness" && typeof v === "number") brightness = v;
-            else if (name === "contrast" && typeof v === "number") contrast = v;
-            else if (name === "saturation" && typeof v === "number") saturation = v;
-            else if (name === "sharpness" && typeof v === "number") sharpness = v;
-            else if (name === "h_flip" && typeof v === "boolean") hFlip = v;
-            else if (name === "v_flip" && typeof v === "boolean") vFlip = v;
-            else if (name === "test_pattern" && v != null) testPattern = String(v);
-            else if (!known.has(name) && v !== undefined) {
-              extras.push({
-                name,
-                value: v,
-                min: typeof c.min === "number" ? c.min : undefined,
-                max: typeof c.max === "number" ? c.max : undefined,
-                step: typeof c.step === "number" ? c.step : undefined,
-                range_text: typeof c.range_text === "string" ? c.range_text : undefined,
-                kind: typeof v === "boolean" ? "bool" : typeof v === "number" ? "number" : "text",
-              });
-            }
-          }
-          styxExtraControls = extras;
-        } catch {
-          // Optional live controls query
-        }
-      }
-    })();
   });
 
   function tryJson(raw: string): any {
@@ -253,6 +296,182 @@
       return null;
     }
   }
+
+  function humanizeName(name: string): string {
+    return name
+      .replace(/[_-]+/g, " ")
+      .replace(/\b\w/g, (ch) => ch.toUpperCase());
+  }
+
+  // Query real Styx camera id, modes, and controls using exact JSON `{"camera":"<id>"}`.
+  $effect(() => {
+    const cam = activeCamera;
+    const isOnline = online;
+    const camKey = cam ? `${boardId}|${cam.id}|${styxCameraName}` : "";
+    if (!isOnline || !boardId || !cam || styxLoadedFor === camKey) return;
+    const mayHaveStyx = untrack(() => hasStyxControls || hasStyxModes || hasStyxPreview);
+    if (!mayHaveStyx) {
+      styxModes = [];
+      styxStandardControls = [];
+      styxDeviceControls = [];
+      styxLoaded = false;
+      return;
+    }
+    styxLoadedFor = camKey;
+    styxLoading = true;
+    const actSnap = untrack(() => actionNames);
+    const prevAct = untrack(() => previewActionName);
+
+    void (async () => {
+      try {
+        const targetId = await resolveStyxCameraId(boardId, cam, actSnap);
+        resolvedStyxId = targetId;
+        const camArg = JSON.stringify({ camera: targetId });
+
+        // 1. Live preview config
+        if (prevAct) {
+          try {
+            const raw = await call<string>("board.action", {
+              id: boardId,
+              action: prevAct,
+              args: camArg,
+            });
+            const parsed = tryJson(raw);
+            if (parsed && typeof parsed === "object") {
+              if (typeof parsed.fps_milli === "number") {
+                const fps = Math.round(parsed.fps_milli / 1000);
+                if (fps >= 120) previewFpsCap = 0;
+                else if (fps >= 60) previewFpsCap = 60;
+                else if (fps >= 30) previewFpsCap = 30;
+                else if (fps >= 15) previewFpsCap = 15;
+                else previewFpsCap = 5;
+              }
+              if (typeof parsed.max_width === "number") {
+                previewMaxWidth = parsed.max_width >= 1000 ? 1280 : parsed.max_width >= 560 ? 640 : 480;
+              }
+              if (typeof parsed.quality === "number") {
+                previewQuality = Math.max(1, Math.min(100, Math.round(parsed.quality)));
+              }
+            }
+          } catch {
+            // Optional preview state query
+          }
+        }
+
+        // 2. Real sensor modes (`styx.modes`)
+        try {
+          const raw = await call<string>("board.action", {
+            id: boardId,
+            action: "styx.modes",
+            args: camArg,
+          });
+          const parsed = tryJson(raw);
+          const rawModes: any[] = Array.isArray(parsed)
+            ? parsed
+            : Array.isArray(parsed?.modes)
+              ? parsed.modes
+              : [];
+          const mapped: StyxMode[] = rawModes.map((m, idx) => {
+            const width = Number(m.width ?? 0);
+            const height = Number(m.height ?? 0);
+            const maxFpsMilli = Number(m.max_fps_milli ?? (m.fps ? m.fps * 1000 : 0));
+            const fpsText = maxFpsMilli > 0 ? `${(maxFpsMilli / 1000).toFixed(maxFpsMilli % 1000 === 0 ? 0 : 1)} FPS` : "";
+            const fmt = String(m.format ?? "");
+            const bits = typeof m.bits === "number" ? `${m.bits}-bit` : "";
+            const label =
+              typeof m === "string"
+                ? m
+                : `${width}×${height}${fpsText ? ` @ ${fpsText}` : ""}${fmt ? ` (${fmt}${bits ? ` ${bits}` : ""})` : ""}`;
+            return {
+              index: typeof m.index === "number" ? m.index : idx,
+              width,
+              height,
+              max_fps_milli: maxFpsMilli,
+              bits: typeof m.bits === "number" ? m.bits : undefined,
+              format: fmt,
+              current: Boolean(m.current),
+              label,
+            };
+          });
+          styxModes = mapped;
+          const cur = mapped.find((m) => m.current) ?? mapped[0];
+          if (cur) activeModeIndex = cur.index;
+        } catch {
+          styxModes = [];
+        }
+
+        // 3. Real Styx standard + device controls (`styx.controls`)
+        try {
+          const raw = await call<string>("board.action", {
+            id: boardId,
+            action: "styx.controls",
+            args: camArg,
+          });
+          const parsed = tryJson(raw);
+          const stdList: StyxStandardControl[] = [];
+          const devList: StyxDeviceControl[] = [];
+
+          if (parsed && Array.isArray(parsed.standard)) {
+            for (const c of parsed.standard) {
+              const name = String(c.name ?? "").trim();
+              if (!name) continue;
+              const valObj = c.value;
+              const kind = (valObj && typeof valObj === "object" ? String(valObj.kind ?? "manual") : typeof valObj === "boolean" ? "flag" : typeof valObj === "number" ? "manual" : "text") as StyxStandardControl["valueKind"];
+              const rawVal = valObj && typeof valObj === "object" ? (valObj.value ?? c.effective ?? c.default ?? 0) : valObj;
+              const min = c.range?.kind === "range" && typeof c.range.min === "number" ? c.range.min : undefined;
+              const max = c.range?.kind === "range" && typeof c.range.max === "number" ? c.range.max : undefined;
+              const span = min !== undefined && max !== undefined ? Math.abs(max - min) : 100;
+              const step = span <= 5 ? 0.05 : span <= 40 ? 0.2 : span <= 200 ? 1 : span <= 5000 ? 10 : 50;
+              stdList.push({
+                name,
+                label: humanizeName(name),
+                valueKind: kind,
+                value: kind === "flag" ? Boolean(rawVal) : kind === "text" ? String(rawVal ?? "") : Number(rawVal ?? 0),
+                auto: kind === "auto" ? true : typeof c.auto === "boolean" ? c.auto : undefined,
+                unit: String(c.unit ?? ""),
+                min,
+                max,
+                step,
+                range_text: typeof c.range_text === "string" ? c.range_text : undefined,
+                access: String(c.access ?? "rw"),
+              });
+            }
+          }
+
+          if (parsed && Array.isArray(parsed.device)) {
+            for (const d of parsed.device) {
+              const idNum = Number(d.id);
+              const name = String(d.name ?? "").trim();
+              if (!Number.isFinite(idNum) || !name) continue;
+              const kind = (d.kind === "menu" || d.kind === "bool" ? d.kind : "range") as StyxDeviceControl["kind"];
+              devList.push({
+                id: idNum,
+                name,
+                kind,
+                min: typeof d.min === "number" ? d.min : undefined,
+                max: typeof d.max === "number" ? d.max : undefined,
+                step: typeof d.step === "number" && d.step > 0 ? d.step : 1,
+                value: kind === "bool" ? Boolean(d.value) : Number(d.value ?? d.default ?? 0),
+                menu: Array.isArray(d.menu)
+                  ? d.menu.map((opt: any) => ({ value: Number(opt.value), label: String(opt.label ?? opt.value) }))
+                  : undefined,
+              });
+            }
+          }
+
+          styxStandardControls = stdList;
+          styxDeviceControls = devList;
+          styxLoaded = stdList.length > 0 || devList.length > 0 || styxModes.length > 0;
+        } catch {
+          styxStandardControls = [];
+          styxDeviceControls = [];
+          styxLoaded = styxModes.length > 0;
+        }
+      } finally {
+        styxLoading = false;
+      }
+    })();
+  });
 
   async function pushPreview(patch: { fps_milli?: number; max_width?: number; quality?: number }) {
     if (!online || !previewActionName) return;
@@ -286,52 +505,80 @@
     void pushPreview({ max_width: w });
   }
 
-  async function pushControl(control: string, value: number | boolean | string) {
-    if (!online || !hasStyxControls) return;
+  async function pushStandardControl(ctl: StyxStandardControl, nextVal: number | boolean | string) {
+    if (!online) return;
     try {
+      const valPayload =
+        typeof nextVal === "boolean"
+          ? nextVal
+          : typeof nextVal === "number"
+            ? nextVal
+            : nextVal;
       await call("board.action", {
         id: boardId,
         action: "styx.set_control",
-        args: JSON.stringify({ camera: styxTargetId, control, value }),
+        args: JSON.stringify({ camera: styxTargetId, name: ctl.name, value: valPayload }),
       });
-      note = { tone: "ok", text: `Updated ${styxTargetId}.${control} = ${String(value)}` };
+      note = { tone: "ok", text: `Updated ${ctl.label} = ${String(nextVal)}${ctl.unit ? ` ${ctl.unit}` : ""}` };
     } catch (e) {
       note = { tone: "err", text: e instanceof Error ? e.message : String(e) };
     }
   }
 
-  async function switchMode(nextMode: string) {
-    activeMode = nextMode;
-    if (!online || !hasStyxModes) return;
+  async function pushDeviceControl(ctl: StyxDeviceControl, nextVal: number | boolean) {
+    if (!online) return;
+    try {
+      const numeric = typeof nextVal === "boolean" ? (nextVal ? 1 : 0) : nextVal;
+      await call("board.action", {
+        id: boardId,
+        action: "styx.set_control",
+        args: JSON.stringify({ camera: styxTargetId, id: ctl.id, value: numeric }),
+      });
+      note = { tone: "ok", text: `Updated ${ctl.name} = ${String(nextVal)}` };
+    } catch (e) {
+      note = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  async function switchMode(modeIdx: number) {
+    activeModeIndex = modeIdx;
+    const chosen = styxModes.find((m) => m.index === modeIdx);
+    if (!online || !chosen) return;
     try {
       await call("board.action", {
         id: boardId,
         action: "styx.switch_mode",
-        args: JSON.stringify({ camera: styxTargetId, mode: nextMode }),
+        args: JSON.stringify({
+          camera: styxTargetId,
+          width: chosen.width,
+          height: chosen.height,
+          fps_milli: chosen.max_fps_milli || undefined,
+          format: chosen.format || undefined,
+        }),
       });
-      note = { tone: "ok", text: `Switched ${styxTargetId} mode → ${nextMode}` };
+      note = { tone: "ok", text: `Switched ${styxTargetId} → ${chosen.label}` };
     } catch (e) {
       note = { tone: "err", text: e instanceof Error ? e.message : String(e) };
     }
   }
 
   async function toggleRecord() {
-    if (!online) return;
+    if (!online || !activeCamera) return;
     if (hasStyxRecord) {
       try {
         await call("board.action", {
           id: boardId,
           action: recording ? "styx.record.stop" : "styx.record.start",
-          args: styxTargetId,
+          args: JSON.stringify({ camera: styxTargetId }),
         });
         recording = !recording;
-        note = { tone: "ok", text: recording ? `Recording ${styxTargetId} on board…` : "Recording stopped and saved on board." };
+        note = {
+          tone: "ok",
+          text: recording ? `Recording ${styxTargetId} on board…` : "Recording stopped and saved on board.",
+        };
       } catch (e) {
         note = { tone: "err", text: e instanceof Error ? e.message : String(e) };
       }
-    } else {
-      recording = !recording;
-      note = { tone: "info", text: recording ? "Capture recording armed (awaiting Styx record service)." : "Recording stopped." };
     }
   }
 
@@ -345,81 +592,120 @@
 </script>
 
 <div class="cam-workspace" data-workspace="cameras">
-  <!-- Generous, Unobstructed Live Video Stage with Auto-Height Wrapping Header (ZERO clipped buttons!) -->
+  <!-- Generous, Unobstructed Live Video Stage with Auto-Height Wrapping Header -->
   <section class="panel fill cam-main" style="min-height:0">
     <div class="cam-ph">
       <div class="cam-ph-left">
         <h2>Live Camera</h2>
         <span class="chip {camStatus === 'live' ? 'ok' : camStatus === 'error' ? 'err' : 'neu'} mono">
           <span class="dot {camStatus === 'live' ? 'ok pulse' : camStatus === 'error' ? 'err' : 'off'}"></span>
-          {paused ? "Paused" : camStatus === "live" ? (streamFps > 0 ? `Live · ${streamFps} fps` : "Live") : cameras.length === 0 ? "No stream" : "Connecting…"}
+          {#if cameras.length === 0}
+            No cameras detected
+          {:else if paused}
+            Paused
+          {:else if camStatus === "live"}
+            {usingDirectMjpeg
+              ? effectiveFps > 0
+                ? `Direct MJPEG · ${effectiveFps} fps`
+                : "Direct MJPEG"
+              : effectiveFps > 0
+                ? `Live · ${effectiveFps} fps`
+                : "Live"}
+          {:else if camStatus === "error"}
+            Stream error
+          {:else}
+            Connecting…
+          {/if}
         </span>
         {#if naturalRes}
           <span class="chip neu mono">{naturalRes}</span>
         {/if}
-        {#if hasStyxControls || hasStyxPreview}
+        {#if bandwidthText}
+          <span class="chip info mono" data-stream-bandwidth>{bandwidthText}</span>
+        {/if}
+        {#if styxLoaded}
           <span class="chip ok mono">Styx Live</span>
         {/if}
       </div>
 
-      <div class="cam-ph-acts">
-        {#if cameras.length > 1}
-          {#each cameras as cam (cam.id)}
+      {#if cameras.length > 0}
+        <div class="cam-ph-acts">
+          {#if cameras.length > 1}
+            {#each cameras as cam (cam.id)}
+              <button
+                type="button"
+                class="btn sm {activeCamera?.id === cam.id ? 'pri' : 'quiet'}"
+                onclick={() => {
+                  selectedCamId = cam.id;
+                  camSrc = null;
+                  naturalRes = "";
+                  bytesPerSec = 0;
+                  streamFps = 0;
+                  styxLoadedFor = "";
+                }}
+              >
+                {cam.name}
+              </button>
+            {/each}
+          {/if}
+          <select
+            class="sel mono cam-mini-sel"
+            aria-label="Stream FPS limit"
+            title="Live preview FPS limiter"
+            value={previewFpsCap}
+            onchange={(e) =>
+              selectPreviewFps(
+                Number((e.currentTarget as HTMLSelectElement).value) as 0 | 120 | 60 | 30 | 15 | 5,
+              )}
+          >
+            <option value={0}>Uncapped (Max FPS)</option>
+            <option value={120}>120 FPS</option>
+            <option value={60}>60 FPS</option>
+            <option value={30}>30 FPS</option>
+            <option value={15}>15 FPS</option>
+            <option value={5}>5 FPS</option>
+          </select>
+          <button type="button" class="btn sm quiet" disabled={!activeCamera} onclick={() => (paused = !paused)}>
+            <Icon name={paused ? "play" : "pause"} />{paused ? "Resume" : "Pause"}
+          </button>
+          <button type="button" class="btn sm quiet" disabled={!camSrc} onclick={saveSnapshot}>
+            <Icon name="download" />Snapshot
+          </button>
+          <button
+            type="button"
+            class="btn sm"
+            disabled={!activeCamera}
+            data-stream-popout
+            onclick={() =>
+              activeCamera &&
+              openPopoutStream(boardId, activeCamera.id, `${activeCamera.name} — Atlas Live Stream`)}
+          >
+            <Icon name="external" />Pop-out
+          </button>
+          {#if hasStyxRecord}
             <button
               type="button"
-              class="btn sm {activeCamera?.id === cam.id ? 'pri' : 'quiet'}"
-              onclick={() => {
-                selectedCamId = cam.id;
-                camSrc = null;
-                naturalRes = "";
-              }}
+              class="btn sm {recording ? 'danger' : ''}"
+              disabled={!online}
+              onclick={toggleRecord}
             >
-              {cam.name}
+              {recording ? "■ Stop" : "● Rec"}
             </button>
-          {/each}
-        {/if}
-        <select
-          class="sel mono cam-mini-sel"
-          aria-label="Stream FPS limit"
-          title="Live preview FPS limiter (live styx.set_preview)"
-          value={previewFpsCap}
-          onchange={(e) => selectPreviewFps(Number((e.currentTarget as HTMLSelectElement).value) as 0 | 120 | 60 | 30 | 15 | 5)}
-        >
-          <option value={0}>Uncapped</option>
-          <option value={120}>120 FPS</option>
-          <option value={60}>60 FPS</option>
-          <option value={30}>30 FPS</option>
-          <option value={15}>15 FPS</option>
-          <option value={5}>5 FPS</option>
-        </select>
-        <button type="button" class="btn sm quiet" disabled={!activeCamera} onclick={() => (paused = !paused)}>
-          <Icon name={paused ? "play" : "pause"} />{paused ? "Resume" : "Pause"}
-        </button>
-        <button type="button" class="btn sm quiet" disabled={!camSrc} onclick={saveSnapshot}>
-          <Icon name="download" />Snapshot
-        </button>
-        <button
-          type="button"
-          class="btn sm"
-          disabled={!activeCamera}
-          data-stream-popout
-          onclick={() => activeCamera && openPopoutStream(boardId, activeCamera.id, `${activeCamera.name} — Atlas Live Stream`)}
-        >
-          <Icon name="external" />Pop-out
-        </button>
-        <button
-          type="button"
-          class="btn sm {recording ? 'danger' : ''}"
-          disabled={!online}
-          onclick={toggleRecord}
-        >
-          {recording ? "■ Stop" : "● Rec"}
-        </button>
-      </div>
+          {/if}
+        </div>
+      {/if}
     </div>
 
     <div class="cam-stage">
-      {#if camSrc}
+      {#if cameras.length === 0}
+        <div class="empty-box" data-no-cameras>
+          <Icon name="camera" sm={false} />
+          <div style="font-weight:600;color:var(--fg)">No cameras detected</div>
+          <div class="faint" style="max-width:340px">
+            This board has not reported any connected camera sensors or MJPEG video streams over Orion.
+          </div>
+        </div>
+      {:else if camSrc}
         <img
           class="cam-img"
           src={camSrc}
@@ -427,16 +713,21 @@
           onload={(e) => {
             const img = e.currentTarget as HTMLImageElement;
             if (img.naturalWidth > 0) naturalRes = `${img.naturalWidth}×${img.naturalHeight}`;
+            if (usingDirectMjpeg) camStatus = "live";
+          }}
+          onerror={() => {
+            if (usingDirectMjpeg) {
+              // Transparently fall back to `board.camera.frame` RPC stream when direct MJPEG isn't served.
+              directFailedFor = mjpegKey;
+              usingDirectMjpeg = false;
+              camSrc = null;
+            }
           }}
         />
       {:else}
         <div class="empty-box">
           <Icon name="camera" sm={false} />
-          <div>
-            {cameras.length > 0
-              ? `Connecting to ${activeCamera?.name ?? "camera"}…`
-              : "No camera streams discovered on this board yet."}
-          </div>
+          <div>Connecting to {activeCamera?.name ?? "camera"}…</div>
         </div>
       {/if}
     </div>
@@ -450,342 +741,232 @@
         {/if}
       </span>
       <span class="sp"></span>
-      {#if frameBytes > 0}
-        <span>{(frameBytes / 1024).toFixed(1)} KB/frame</span>
+      {#if bandwidthText}
+        <span>{bandwidthText}</span>
+      {/if}
+      {#if effectiveFrameBytes > 0}
+        <span>· {(effectiveFrameBytes / 1024).toFixed(1)} KB/frame</span>
+      {/if}
+      {#if styxPreviewStats?.encodeUs}
+        <span>· encode {(styxPreviewStats.encodeUs / 1000).toFixed(1)} ms</span>
       {/if}
     </div>
   </section>
 
-  <!-- Studio Camera & ISP Controls Panel -->
+  <!-- Studio Camera & ISP Controls Panel (100% Real Hardware Truth — Zero Invented Controls!) -->
   <aside class="panel fill cam-side" style="min-height:0">
     <div class="ph">
       <h2>Camera &amp; ISP Studio</h2>
       <span class="sp"></span>
-      <span class="chip neu mono" title={styxTargetId}>{styxTargetId}</span>
+      {#if activeCamera}
+        <span class="chip neu mono" title={styxTargetId}>{styxTargetId}</span>
+      {/if}
     </div>
     <div class="pb ctl-scroll">
       {#if note}
         <Notice tone={note.tone} text={note.text} ondismiss={() => (note = null)} />
       {/if}
 
-      <!-- Collapsible Group 1: Capture & Live Preview Stream -->
-      <details class="grp-fold" open>
-        <summary class="grp-sum">
-          <Icon name="gauge" />
-          <span>Capture &amp; Stream</span>
-          <HelpTip text="Controls both the hardware sensor capture mode and the live JPEG preview stream without dropping subscribers." />
-        </summary>
-        <div class="grp-body">
-          <label class="field-lbl">
-            <span>Sensor Capture Mode</span>
-            <select
-              class="sel mono"
-              aria-label="Sensor capture mode"
-              value={activeMode}
-              onchange={(e) => switchMode((e.currentTarget as HTMLSelectElement).value)}
-            >
-              {#if styxModes.length > 0}
-                {#each styxModes as m (m)}
-                  <option value={m}>{m}</option>
-                {/each}
-              {:else}
-                <option value="1280×800 @ 120 FPS (Y8)">1280×800 @ 120 FPS (Y8)</option>
-                <option value="1280×800 @ 60 FPS (NV12)">1280×800 @ 60 FPS (NV12)</option>
-                <option value="640×400 @ 120 FPS (NV12)">640×400 @ 120 FPS (NV12)</option>
-                <option value="1920×1080 @ 30 FPS (RGB)">1920×1080 @ 30 FPS (RGB)</option>
-              {/if}
-            </select>
-          </label>
-
-          <div class="row-sel">
-            <span>Preview Width <HelpTip text="Live preview max width pushed via styx.set_preview (16..1920 px)." /></span>
-            <div class="seg-mini">
-              {#each [480, 640, 1280] as w (w)}
-                <button
-                  type="button"
-                  class="btn sm {previewMaxWidth === w ? 'pri' : 'quiet'}"
-                  onclick={() => selectPreviewWidth(w as 1280 | 640 | 480)}
-                >{w}p</button>
-              {/each}
-            </div>
-          </div>
-
-          <StudioControl
-            label="Preview Quality"
-            icon="aperture"
-            help="JPEG encoder quality for live Orion preview frames (1..100). Lower reduces radio bandwidth."
-            bind:value={previewQuality}
-            min={10}
-            max={100}
-            step={5}
-            unit="%"
-            onchange={(v) => void pushPreview({ quality: v })}
-          />
-
-          <StudioControl
-            label="Sensor FPS Cap"
-            icon="activity"
-            help="Target camera sensor frame rate. Higher FPS improves motion tracking; lower allows longer exposure."
-            bind:value={frameRate}
-            min={10}
-            max={120}
-            step={5}
-            unit="fps"
-            onchange={(v) => void pushControl("frame_rate", v)}
-          />
+      {#if cameras.length === 0}
+        <div class="empty-box" style="margin:auto;padding:20px" data-no-camera-controls>
+          <Icon name="camera" sm={false} />
+          <div>No camera controls available.</div>
+          <div class="faint" style="font-size:11px">Connect a camera sensor to inspect real capture modes and ISP controls.</div>
         </div>
-      </details>
-
-      <!-- Collapsible Group 2: Exposure & 3A -->
-      <details class="grp-fold" open>
-        <summary class="grp-sum">
-          <Icon name="sun" />
-          <span>Exposure &amp; Auto-Exposure (3A)</span>
-          <HelpTip text="For crisp AprilTag tracking at speed, disable Auto Exposure and set a short manual exposure (800–2500 µs) with moderate gain." />
-        </summary>
-        <div class="grp-body">
-          <label class="chk">
-            <input type="checkbox" bind:checked={aeEnabled} onchange={() => pushControl("ae", aeEnabled)} />
-            <span>Auto Exposure (AE)</span>
-          </label>
-          <StudioControl
-            label="Manual Exposure"
-            help="Shutter integration time in microseconds. Shorter times freeze motion blur on fast swerve robots."
-            bind:value={exposureUs}
-            min={50}
-            max={20000}
-            step={50}
-            unit="µs"
-            disabled={aeEnabled}
-            disabledReason="Turn off Auto Exposure"
-            onchange={(v) => void pushControl("exposure", v)}
-          />
-          <StudioControl
-            label="AE Max Exposure"
-            help="Ceiling shutter time when Auto Exposure is active."
-            bind:value={aeMaxExposureUs}
-            min={500}
-            max={33000}
-            step={250}
-            unit="µs"
-            disabled={!aeEnabled}
-            disabledReason="Auto Exposure is off"
-            onchange={(v) => void pushControl("ae_exposure_max_us", v)}
-          />
-          <StudioControl
-            label="Exposure Bias (EV)"
-            help="Shifts target brightness in stops relative to metering."
-            bind:value={evComp}
-            min={-3}
-            max={3}
-            step={0.1}
-            decimals={1}
-            prefix="+"
-            unit="EV"
-            onchange={(v) => void pushControl("ev", v)}
-          />
-          <StudioControl
-            label="Analog Gain"
-            help="Sensor amplification multiplier. Raising gain brightens dark scenes at the cost of sensor noise."
-            bind:value={analogGain}
-            min={1}
-            max={16}
-            step={0.2}
-            decimals={1}
-            unit="×"
-            disabled={aeEnabled}
-            disabledReason="Turn off Auto Exposure"
-            onchange={(v) => void pushControl("gain", v)}
-          />
-          <StudioControl
-            label="AE Max Gain"
-            help="Maximum gain allowed for Auto Exposure."
-            bind:value={aeMaxGain}
-            min={1}
-            max={16}
-            step={0.5}
-            decimals={1}
-            unit="×"
-            disabled={!aeEnabled}
-            disabledReason="Auto Exposure is off"
-            onchange={(v) => void pushControl("ae_gain_max", v)}
-          />
-          <label class="row-sel">
-            <span>Anti-Flicker</span>
-            <select class="sel mono" bind:value={flicker} onchange={() => pushControl("flicker", flicker)}>
-              <option value="off">Off</option>
-              <option value="50hz">50 Hz</option>
-              <option value="60hz">60 Hz</option>
-            </select>
-          </label>
-        </div>
-      </details>
-
-      <!-- Collapsible Group 3: White Balance & Image Tuning -->
-      <details class="grp-fold">
-        <summary class="grp-sum">
-          <Icon name="palette" />
-          <span>White Balance &amp; Image Tuning</span>
-          <HelpTip text="Lock White Balance under arena LED lighting so color pipelines stay consistent across matches." />
-        </summary>
-        <div class="grp-body">
-          <label class="chk">
-            <input type="checkbox" bind:checked={awbEnabled} onchange={() => pushControl("awb", awbEnabled)} />
-            <span>Auto White Balance (AWB)</span>
-          </label>
-          <StudioControl
-            label="Red Gain"
-            bind:value={redGain}
-            min={0.5}
-            max={2.5}
-            step={0.02}
-            decimals={2}
-            unit="×"
-            disabled={awbEnabled}
-            disabledReason="Turn off Auto WB"
-            onchange={(v) => void pushControl("red_gain", v)}
-          />
-          <StudioControl
-            label="Blue Gain"
-            bind:value={blueGain}
-            min={0.5}
-            max={2.5}
-            step={0.02}
-            decimals={2}
-            unit="×"
-            disabled={awbEnabled}
-            disabledReason="Turn off Auto WB"
-            onchange={(v) => void pushControl("blue_gain", v)}
-          />
-          <StudioControl
-            label="Color Temp"
-            bind:value={colorTempK}
-            min={2600}
-            max={8500}
-            step={100}
-            unit="K"
-            onchange={(v) => void pushControl("colour_temperature", v)}
-          />
-          <StudioControl
-            label="Brightness"
-            bind:value={brightness}
-            min={-1}
-            max={1}
-            step={0.05}
-            decimals={2}
-            onchange={(v) => void pushControl("brightness", v)}
-          />
-          <StudioControl
-            label="Contrast"
-            bind:value={contrast}
-            min={0.2}
-            max={2.0}
-            step={0.05}
-            decimals={2}
-            unit="×"
-            onchange={(v) => void pushControl("contrast", v)}
-          />
-          <StudioControl
-            label="Saturation"
-            bind:value={saturation}
-            min={0}
-            max={2.0}
-            step={0.05}
-            decimals={2}
-            unit="×"
-            onchange={(v) => void pushControl("saturation", v)}
-          />
-          <StudioControl
-            label="Sharpness"
-            bind:value={sharpness}
-            min={0}
-            max={2.5}
-            step={0.05}
-            decimals={2}
-            unit="×"
-            onchange={(v) => void pushControl("sharpness", v)}
-          />
-        </div>
-      </details>
-
-      <!-- Collapsible Group 4: Sensor Orientation & Diagnostics -->
-      <details class="grp-fold">
-        <summary class="grp-sum">
-          <Icon name="sliders" />
-          <span>Orientation &amp; Diagnostics</span>
-        </summary>
-        <div class="grp-body">
-          <div class="flip-row">
-            <label class="chk">
-              <input type="checkbox" bind:checked={hFlip} onchange={() => pushControl("h_flip", hFlip)} />
-              <span>Horizontal Flip</span>
-            </label>
-            <label class="chk">
-              <input type="checkbox" bind:checked={vFlip} onchange={() => pushControl("v_flip", vFlip)} />
-              <span>Vertical Flip</span>
-            </label>
-          </div>
-          <label class="row-sel">
-            <span>Test Pattern</span>
-            <select class="sel mono" bind:value={testPattern} onchange={() => pushControl("test_pattern", testPattern)}>
-              <option value="off">Off (Live Sensor)</option>
-              <option value="color_bars">Color Bars</option>
-              <option value="solid">Solid Color</option>
-            </select>
-          </label>
-        </div>
-      </details>
-
-      {#if styxExtraControls.length > 0}
-        <details class="grp-fold">
+      {:else}
+        <!-- Group 1: Live Stream & Sensor Modes (only shows modes actually advertised by Styx!) -->
+        <details class="grp-fold" open>
           <summary class="grp-sum">
-            <Icon name="chip" />
-            <span>Additional Styx Controls ({styxExtraControls.length})</span>
+            <span class="fold-chev" aria-hidden="true">▸</span>
+            <Icon name="gauge" />
+            <span>Capture &amp; Stream</span>
+            <span class="sp"></span>
+            <HelpTip text="Controls live preview bandwidth and real sensor capture modes reported by Styx." />
           </summary>
           <div class="grp-body">
-            {#each styxExtraControls as c (c.name)}
-              {#if c.kind === "bool"}
-                <label class="chk">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(c.value)}
-                    onchange={(e) => {
-                      c.value = (e.currentTarget as HTMLInputElement).checked;
-                      void pushControl(c.name, c.value);
-                    }}
-                  />
-                  <span class="mono">{c.name}</span>
-                </label>
-              {:else if c.kind === "number"}
-                <StudioControl
-                  label={c.name}
-                  value={Number(c.value)}
-                  min={c.min ?? 0}
-                  max={c.max ?? 100}
-                  step={c.step ?? 1}
-                  decimals={(c.step ?? 1) < 1 ? 2 : 0}
-                  onchange={(v) => {
-                    c.value = v;
-                    void pushControl(c.name, v);
-                  }}
-                />
-              {:else}
-                <label class="row-sel">
-                  <span class="mono">{c.name}</span>
-                  <input
-                    class="inp mono"
-                    style="width:120px"
-                    value={String(c.value)}
-                    onchange={(e) => {
-                      c.value = (e.currentTarget as HTMLInputElement).value;
-                      void pushControl(c.name, c.value);
-                    }}
-                  />
-                </label>
-              {/if}
-            {/each}
+            {#if styxModes.length > 0}
+              <label class="field-lbl">
+                <span>Sensor Capture Mode ({styxModes.length} modes)</span>
+                <select
+                  class="sel mono"
+                  aria-label="Sensor capture mode"
+                  value={activeModeIndex}
+                  onchange={(e) => switchMode(Number((e.currentTarget as HTMLSelectElement).value))}
+                >
+                  {#each styxModes as m (m.index)}
+                    <option value={m.index}>{m.label}</option>
+                  {/each}
+                </select>
+              </label>
+            {/if}
+
+            {#if hasStyxPreview}
+              <div class="row-sel">
+                <span>Preview Width <HelpTip text="Live preview max width pushed via styx.set_preview (16..1920 px)." /></span>
+                <div class="seg-mini">
+                  {#each [480, 640, 1280] as w (w)}
+                    <button
+                      type="button"
+                      class="btn sm {previewMaxWidth === w ? 'pri' : 'quiet'}"
+                      onclick={() => selectPreviewWidth(w as 1280 | 640 | 480)}
+                    >{w}p</button>
+                  {/each}
+                </div>
+              </div>
+
+              <StudioControl
+                label="Preview Quality"
+                icon="aperture"
+                help="JPEG encoder quality for live Orion preview frames (1..100). Lower reduces network bandwidth."
+                bind:value={previewQuality}
+                min={10}
+                max={100}
+                step={5}
+                unit="%"
+                onchange={(v) => void pushPreview({ quality: v })}
+              />
+            {:else if activeCamera?.kind === "http"}
+              <div class="faint" style="font-size:11px;line-height:1.45">
+                Streaming direct HTTP MJPEG from <code>{activeCamera.url}</code>. Sensor exposure and pipeline settings are managed by this board's web interface.
+              </div>
+            {/if}
           </div>
         </details>
+
+        {#if styxLoading}
+          <div class="faint" style="padding:10px;font-size:11px">Reading live controls from Styx…</div>
+        {/if}
+
+        <!-- Group 2: Dynamic Standard Styx Controls (Exposure, Gain, White Balance, etc.) -->
+        {#if styxStandardControls.length > 0}
+          <details class="grp-fold" open>
+            <summary class="grp-sum">
+              <span class="fold-chev" aria-hidden="true">▸</span>
+              <Icon name="sun" />
+              <span>Standard ISP Controls ({styxStandardControls.length})</span>
+              <span class="sp"></span>
+              <HelpTip text="Live controls reported directly by styx.controls on this camera sensor." />
+            </summary>
+            <div class="grp-body">
+              {#each styxStandardControls as ctl (ctl.name)}
+                {#if ctl.valueKind === "flag"}
+                  <label class="chk">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(ctl.value)}
+                      disabled={ctl.access === "ro"}
+                      onchange={(e) => {
+                        const v = (e.currentTarget as HTMLInputElement).checked;
+                        ctl.value = v;
+                        void pushStandardControl(ctl, v);
+                      }}
+                    />
+                    <span>{ctl.label}</span>
+                  </label>
+                {:else if ctl.valueKind === "text"}
+                  <label class="row-sel">
+                    <span>{ctl.label}</span>
+                    <input
+                      class="inp mono"
+                      style="width:128px"
+                      disabled={ctl.access === "ro"}
+                      value={String(ctl.value)}
+                      onchange={(e) => {
+                        const v = (e.currentTarget as HTMLInputElement).value;
+                        ctl.value = v;
+                        void pushStandardControl(ctl, v);
+                      }}
+                    />
+                  </label>
+                {:else}
+                  <StudioControl
+                    label={ctl.label}
+                    help={ctl.range_text ? `Range: ${ctl.range_text}` : undefined}
+                    value={Number(ctl.value)}
+                    min={ctl.min ?? 0}
+                    max={ctl.max ?? Math.max(100, Number(ctl.value) * 2)}
+                    step={ctl.step}
+                    decimals={ctl.step < 1 ? 2 : 0}
+                    unit={ctl.unit}
+                    disabled={ctl.access === "ro"}
+                    disabledReason={ctl.access === "ro" ? "Read-only sensor metric" : undefined}
+                    onchange={(v) => {
+                      ctl.value = v;
+                      void pushStandardControl(ctl, v);
+                    }}
+                  />
+                {/if}
+              {/each}
+            </div>
+          </details>
+        {/if}
+
+        <!-- Group 3: Dynamic Hardware / V4L2 Device Controls reported by Styx -->
+        {#if styxDeviceControls.length > 0}
+          <details class="grp-fold" open>
+            <summary class="grp-sum">
+              <span class="fold-chev" aria-hidden="true">▸</span>
+              <Icon name="sliders" />
+              <span>Sensor Hardware Controls ({styxDeviceControls.length})</span>
+              <span class="sp"></span>
+              <HelpTip text="Hardware-specific V4L2 / sensor registers exposed by this camera driver." />
+            </summary>
+            <div class="grp-body">
+              {#each styxDeviceControls as dctl (dctl.id)}
+                {#if dctl.kind === "bool"}
+                  <label class="chk">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(dctl.value)}
+                      onchange={(e) => {
+                        const v = (e.currentTarget as HTMLInputElement).checked;
+                        dctl.value = v;
+                        void pushDeviceControl(dctl, v);
+                      }}
+                    />
+                    <span>{dctl.name}</span>
+                  </label>
+                {:else if dctl.kind === "menu" && dctl.menu && dctl.menu.length > 0}
+                  <label class="row-sel">
+                    <span>{dctl.name}</span>
+                    <select
+                      class="sel mono"
+                      value={Number(dctl.value)}
+                      onchange={(e) => {
+                        const v = Number((e.currentTarget as HTMLSelectElement).value);
+                        dctl.value = v;
+                        void pushDeviceControl(dctl, v);
+                      }}
+                    >
+                      {#each dctl.menu as opt (opt.value)}
+                        <option value={opt.value}>{opt.label}</option>
+                      {/each}
+                    </select>
+                  </label>
+                {:else}
+                  <StudioControl
+                    label={dctl.name}
+                    value={Number(dctl.value)}
+                    min={dctl.min ?? 0}
+                    max={dctl.max ?? 100}
+                    step={dctl.step}
+                    decimals={dctl.step < 1 ? 2 : 0}
+                    onchange={(v) => {
+                      dctl.value = v;
+                      void pushDeviceControl(dctl, v);
+                    }}
+                  />
+                {/if}
+              {/each}
+            </div>
+          </details>
+        {/if}
+
+        {#if !styxLoading && styxStandardControls.length === 0 && styxDeviceControls.length === 0 && styxModes.length === 0}
+          <div class="note info" style="font-size:11px;line-height:1.45">
+            This camera stream does not expose Styx ISP controls over Orion. Live preview, snapshot, and pop-out streaming remain active.
+          </div>
+        {/if}
       {/if}
     </div>
   </aside>
@@ -796,7 +977,7 @@
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 336px;
+    grid-template-columns: minmax(0, 1fr) 340px;
     gap: 10px;
     overflow: hidden;
   }
@@ -811,7 +992,6 @@
     flex-direction: column;
     min-width: 0;
   }
-  /* Auto-height wrapping header so wrapped controls NEVER clip or hide behind the stream! */
   .cam-ph {
     display: flex;
     align-items: center;
@@ -852,7 +1032,7 @@
   .cam-stage {
     flex: 1;
     min-height: 150px;
-    background: #050608;
+    background: var(--bg);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -906,6 +1086,20 @@
   .grp-sum::-webkit-details-marker {
     display: none;
   }
+  .fold-chev {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    font-size: 12px;
+    color: var(--fg-muted);
+    transition: transform 140ms ease, color 140ms ease;
+    transform: rotate(0deg);
+  }
+  .grp-fold[open] > .grp-sum .fold-chev {
+    transform: rotate(90deg);
+    color: var(--accent-text);
+  }
   .grp-body {
     display: flex;
     flex-direction: column;
@@ -933,11 +1127,6 @@
     color: var(--fg);
     cursor: pointer;
   }
-  .flip-row {
-    display: flex;
-    gap: 14px;
-    flex-wrap: wrap;
-  }
   .row-sel {
     display: flex;
     align-items: center;
@@ -946,5 +1135,7 @@
     font-size: 11.5px;
     color: var(--fg-muted);
   }
-  .sp { flex: 1; }
+  .sp {
+    flex: 1;
+  }
 </style>
