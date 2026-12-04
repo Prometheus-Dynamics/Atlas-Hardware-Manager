@@ -1,0 +1,682 @@
+//! Controller package, product, and gateway-board management (F6).
+//!
+//! Bridges `atlas-controller` (pure-Rust SSH `.ipk` install/remove), `atlas-controller-info`
+//! (Orion `NodeFacts` and resources), `atlas-controller-products` (catalog `.ipk` offers), and
+//! `atlas-controller-reach` (boards in USB boot behind a controller gateway) into async
+//! `controller.*` calls for the desktop app.
+//!
+//! In `Mode::Sim`, an in-memory controller model backs every call deterministically so click tests
+//! exercise the entire install -> products -> boards-behind -> remove flow without touching any
+//! network or hardware.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use atlas_controller::{Installer, Offer, SshAuth, SshInstaller, SshTarget, package};
+use atlas_types::DeviceKey;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::call::{CallError, CallResult, args};
+use crate::core::{Core, Mode};
+
+/// Default package name for the base controller gateway bundle.
+const DEFAULT_PACKAGE: &str = "controller-orion";
+
+/// One product package row returned to the UI.
+#[derive(Clone, Debug, Serialize)]
+pub struct ProductRow {
+    pub name: String,
+    pub version: String,
+    pub arch: String,
+    pub size: u64,
+    pub signed: bool,
+    pub description: Option<String>,
+    pub installed_version: Option<String>,
+    pub offer: String,
+}
+
+/// One board in USB boot behind a controller gateway.
+#[derive(Clone, Debug, Serialize)]
+pub struct BehindRow {
+    pub port: String,
+    pub serial: Option<String>,
+    pub models: Vec<String>,
+}
+
+/// Snapshot of one controller's Orion/package/products/gateway state.
+#[derive(Clone, Debug, Serialize)]
+pub struct ControllerStatus {
+    pub id: String,
+    pub host: String,
+    pub package_available: bool,
+    pub orion_installed: bool,
+    pub orion_version: Option<String>,
+    pub orion_reachable: bool,
+    pub gateway: bool,
+    pub node: Option<NodeRow>,
+    pub resources: Vec<ResourceRow>,
+    pub products: Vec<ProductRow>,
+    pub boards_behind: Vec<BehindRow>,
+    pub ssh_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct NodeRow {
+    pub name: String,
+    pub state: Option<String>,
+    pub clock: Option<String>,
+    pub recovery_why: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ResourceRow {
+    pub name: String,
+    pub kind: String,
+    pub state: String,
+}
+
+/// Simulated state per controller id (used only in `Mode::Sim`).
+#[derive(Clone, Debug)]
+struct SimState {
+    orion_installed: bool,
+    orion_version: String,
+    installed_products: BTreeMap<String, String>,
+    flashed_ports: Vec<String>,
+}
+
+impl Default for SimState {
+    fn default() -> Self {
+        Self {
+            orion_installed: false,
+            orion_version: "2026.1.0".into(),
+            installed_products: BTreeMap::new(),
+            flashed_ports: Vec::new(),
+        }
+    }
+}
+
+/// Shared controller state owned by [`Core`].
+#[derive(Debug, Default)]
+pub struct Controllers {
+    sim: Mutex<BTreeMap<String, SimState>>,
+}
+
+impl Controllers {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn sim_status(&self, id: &str, host: &str) -> ControllerStatus {
+        let map = self.sim.lock().unwrap_or_else(|e| e.into_inner());
+        let state = map.get(id).cloned().unwrap_or_default();
+        let catalog = [
+            (
+                "controller-vision-bridge",
+                "1.2.0",
+                "aarch64",
+                1_482_240u64,
+                true,
+                "Routes camera telemetry and vision topics to the robot network.",
+            ),
+            (
+                "controller-can-monitor",
+                "0.9.4",
+                "aarch64",
+                642_048u64,
+                true,
+                "Publishes bus utilization and fault counters over Orion.",
+            ),
+            (
+                "controller-diag-tools",
+                "0.4.1",
+                "all",
+                128_512u64,
+                false,
+                "Optional field diagnostic utilities for bench testing.",
+            ),
+        ];
+        let products = catalog
+            .into_iter()
+            .map(|(name, ver, arch, size, signed, desc)| {
+                let installed_version = state.installed_products.get(name).cloned();
+                let offer = match installed_version.as_deref() {
+                    None => "install",
+                    Some(cur) if cur == ver => "current",
+                    Some(_) => "update",
+                };
+                ProductRow {
+                    name: name.into(),
+                    version: ver.into(),
+                    arch: arch.into(),
+                    size,
+                    signed,
+                    description: Some(desc.into()),
+                    installed_version,
+                    offer: offer.into(),
+                }
+            })
+            .collect();
+        let (node, resources, boards_behind) = if state.orion_installed {
+            (
+                Some(NodeRow {
+                    name: format!("controller-{host}"),
+                    state: Some("running".into()),
+                    clock: Some("synced".into()),
+                    recovery_why: None,
+                }),
+                vec![
+                    ResourceRow {
+                        name: "gateway".into(),
+                        kind: "atlas.gateway".into(),
+                        state: "ready".into(),
+                    },
+                    ResourceRow {
+                        name: "usb-boot.1-1".into(),
+                        kind: "atlas.usb-boot".into(),
+                        state: "ready".into(),
+                    },
+                ],
+                vec![BehindRow {
+                    port: "1-1".into(),
+                    serial: Some("sim-001".into()),
+                    models: vec!["Compute board".into()],
+                }],
+            )
+        } else {
+            (None, Vec::new(), Vec::new())
+        };
+        ControllerStatus {
+            id: id.into(),
+            host: host.into(),
+            package_available: true,
+            orion_installed: state.orion_installed,
+            orion_version: state.orion_installed.then_some(state.orion_version),
+            orion_reachable: state.orion_installed,
+            gateway: state.orion_installed,
+            node,
+            resources,
+            products,
+            boards_behind,
+            ssh_error: None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct StatusArgs {
+    id: String,
+    #[serde(default)]
+    user: Option<String>,
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default)]
+    key: Option<String>,
+    #[serde(default)]
+    catalog_dir: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct InstallArgs {
+    id: String,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    user: Option<String>,
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default)]
+    key: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RemoveArgs {
+    id: String,
+    #[serde(default)]
+    package: Option<String>,
+    #[serde(default)]
+    user: Option<String>,
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default)]
+    key: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ProductArgs {
+    id: String,
+    name: String,
+    #[serde(default)]
+    catalog_dir: Option<String>,
+    #[serde(default)]
+    user: Option<String>,
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default)]
+    key: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct FlashBehindArgs {
+    id: String,
+    port: String,
+    #[serde(default)]
+    path: Option<String>,
+}
+
+fn host_of(core: &Core, id: &str) -> Result<String, CallError> {
+    let key = DeviceKey::parse(id)
+        .ok_or_else(|| CallError(format!("`{id}` is not a valid device key")))?;
+    let address = core
+        .with_inventory(|inv| inv.get(&key).map(|rec| rec.identity.address.clone()))
+        .ok_or_else(|| CallError(format!("unknown controller `{id}`")))?;
+    let stripped = address
+        .split_once("://")
+        .map_or(address.as_str(), |(_, rest)| rest);
+    let host = stripped.split(':').next().unwrap_or(stripped).trim();
+    if host.is_empty() {
+        return Err(CallError(format!(
+            "controller `{id}` has no reachable address"
+        )));
+    }
+    Ok(host.to_owned())
+}
+
+fn build_ssh(
+    host: &str,
+    package_name: &str,
+    user: Option<String>,
+    password: Option<String>,
+    key: Option<String>,
+) -> SshInstaller {
+    let login = user
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or_else(|| "admin".into());
+    let mut target = SshTarget::new(host, login, package_name);
+    target.auth = if let Some(k) = key.filter(|k| !k.trim().is_empty()) {
+        SshAuth::PublicKey(PathBuf::from(k))
+    } else if let Some(p) = password {
+        SshAuth::Password(p)
+    } else {
+        SshAuth::DefaultKeys {
+            fallback_password: Some(String::new()),
+        }
+    };
+    SshInstaller::new(target)
+}
+
+fn default_catalog_dir(explicit: Option<String>) -> Option<PathBuf> {
+    explicit
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("ATLAS_CONTROLLER_CATALOG").map(PathBuf::from))
+}
+
+fn offer_word(offer: &Offer) -> &'static str {
+    match offer {
+        Offer::Install { .. } => "install",
+        Offer::Update { .. } => "update",
+        Offer::Current { .. } => "current",
+    }
+}
+
+/// Routes `controller.*` calls.
+pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
+    match name {
+        "controller.status" => {
+            let a: StatusArgs = args(name, arguments)?;
+            let host = host_of(core, &a.id)?;
+            if *core.mode() == Mode::Sim {
+                let status = core.controllers().sim_status(&a.id, &host);
+                return serde_json::to_value(status).map_err(|e| CallError(e.to_string()));
+            }
+            let status = real_status(
+                &a.id,
+                &host,
+                a.user,
+                a.password,
+                a.key,
+                default_catalog_dir(a.catalog_dir),
+            )
+            .await;
+            serde_json::to_value(status).map_err(|e| CallError(e.to_string()))
+        }
+        "controller.install" => {
+            let a: InstallArgs = args(name, arguments)?;
+            let host = host_of(core, &a.id)?;
+            core.log()
+                .breadcrumb(&format!("controller install on {} ({host})", a.id));
+            if *core.mode() == Mode::Sim {
+                let mut map = core
+                    .controllers()
+                    .sim
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let entry = map.entry(a.id.clone()).or_default();
+                entry.orion_installed = true;
+                drop(map);
+                let status = core.controllers().sim_status(&a.id, &host);
+                return serde_json::to_value(status).map_err(|e| CallError(e.to_string()));
+            }
+            let path = match a.path.filter(|p| !p.trim().is_empty()) {
+                Some(p) => PathBuf::from(p),
+                None => {
+                    let picker = core.boards().picker().ok_or_else(|| {
+                        CallError("this build has no file picker for controller packages".into())
+                    })?;
+                    let picked = tokio::task::spawn_blocking(move || {
+                        picker.pick("Choose a controller package (.ipk)", &["ipk"])
+                    })
+                    .await
+                    .map_err(|e| CallError(e.to_string()))?;
+                    let Some(p) = picked else {
+                        return Ok(Value::Null);
+                    };
+                    p
+                }
+            };
+            let pkg = tokio::task::spawn_blocking(move || package::load_any(&path))
+                .await
+                .map_err(|e| CallError(e.to_string()))?
+                .map_err(|e| CallError(e.to_string()))?;
+            let installer = build_ssh(&host, &pkg.name, a.user, a.password, a.key);
+            let installed = installer
+                .install(&pkg)
+                .await
+                .map_err(|e| CallError(e.to_string()))?;
+            Ok(json!({
+                "installed": true,
+                "name": installed.name,
+                "version": installed.version,
+                "host": host,
+            }))
+        }
+        "controller.remove" => {
+            let a: RemoveArgs = args(name, arguments)?;
+            let host = host_of(core, &a.id)?;
+            core.log()
+                .breadcrumb(&format!("controller remove on {} ({host})", a.id));
+            if *core.mode() == Mode::Sim {
+                let mut map = core
+                    .controllers()
+                    .sim
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let entry = map.entry(a.id.clone()).or_default();
+                entry.orion_installed = false;
+                entry.installed_products.clear();
+                drop(map);
+                let status = core.controllers().sim_status(&a.id, &host);
+                return serde_json::to_value(status).map_err(|e| CallError(e.to_string()));
+            }
+            let pkg_name = a.package.unwrap_or_else(|| DEFAULT_PACKAGE.to_owned());
+            let installer = build_ssh(&host, &pkg_name, a.user, a.password, a.key);
+            installer
+                .remove()
+                .await
+                .map_err(|e| CallError(e.to_string()))?;
+            Ok(json!({ "removed": true, "package": pkg_name }))
+        }
+        "controller.install_product" => {
+            let a: ProductArgs = args(name, arguments)?;
+            let host = host_of(core, &a.id)?;
+            core.log().breadcrumb(&format!(
+                "controller install product {} on {}",
+                a.name, a.id
+            ));
+            if *core.mode() == Mode::Sim {
+                let mut map = core
+                    .controllers()
+                    .sim
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let entry = map.entry(a.id.clone()).or_default();
+                if !entry.orion_installed {
+                    return Err(CallError(
+                        "Install Orion on this controller before installing product packages."
+                            .into(),
+                    ));
+                }
+                let ver = match a.name.as_str() {
+                    "controller-vision-bridge" => "1.2.0",
+                    "controller-can-monitor" => "0.9.4",
+                    "controller-diag-tools" => "0.4.1",
+                    _ => "1.0.0",
+                };
+                if core.settings().security && a.name == "controller-diag-tools" {
+                    return Err(CallError(
+                        "refusing unsigned package controller-diag-tools 0.4.1: security requires a signature"
+                            .into(),
+                    ));
+                }
+                entry
+                    .installed_products
+                    .insert(a.name.clone(), ver.to_owned());
+                drop(map);
+                let status = core.controllers().sim_status(&a.id, &host);
+                return serde_json::to_value(status).map_err(|e| CallError(e.to_string()));
+            }
+            let dir = default_catalog_dir(a.catalog_dir).ok_or_else(|| {
+                CallError("No controller product catalog directory is configured.".into())
+            })?;
+            let entries =
+                tokio::task::spawn_blocking(move || atlas_controller_products::scan_catalog(&dir))
+                    .await
+                    .map_err(|e| CallError(e.to_string()))?
+                    .map_err(|e| CallError(e.to_string()))?;
+            let entry = entries
+                .into_iter()
+                .find(|e| e.package.name == a.name)
+                .ok_or_else(|| CallError(format!("product `{}` not found in catalog", a.name)))?;
+            let installer = build_ssh(&host, &entry.package.name, a.user, a.password, a.key);
+            let installed =
+                atlas_controller_products::install(&installer, &entry, core.settings().security)
+                    .await
+                    .map_err(|e| CallError(e.to_string()))?;
+            Ok(json!({
+                "installed": true,
+                "name": installed.name,
+                "version": installed.version,
+            }))
+        }
+        "controller.remove_product" => {
+            let a: ProductArgs = args(name, arguments)?;
+            let host = host_of(core, &a.id)?;
+            core.log()
+                .breadcrumb(&format!("controller remove product {} on {}", a.name, a.id));
+            if *core.mode() == Mode::Sim {
+                let mut map = core
+                    .controllers()
+                    .sim
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let entry = map.entry(a.id.clone()).or_default();
+                entry.installed_products.remove(&a.name);
+                drop(map);
+                let status = core.controllers().sim_status(&a.id, &host);
+                return serde_json::to_value(status).map_err(|e| CallError(e.to_string()));
+            }
+            let installer = build_ssh(&host, &a.name, a.user, a.password, a.key);
+            atlas_controller_products::remove(&installer)
+                .await
+                .map_err(|e| CallError(e.to_string()))?;
+            Ok(json!({ "removed": true, "name": a.name }))
+        }
+        "controller.flash_behind" => {
+            let a: FlashBehindArgs = args(name, arguments)?;
+            let host = host_of(core, &a.id)?;
+            core.log()
+                .breadcrumb(&format!("controller flash behind {} port {}", a.id, a.port));
+            if *core.mode() == Mode::Sim {
+                let mut map = core
+                    .controllers()
+                    .sim
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let entry = map.entry(a.id.clone()).or_default();
+                if !entry.orion_installed {
+                    return Err(CallError(
+                        "Orion must be installed on the controller to flash boards behind it."
+                            .into(),
+                    ));
+                }
+                entry.flashed_ports.push(a.port.clone());
+                return Ok(json!({
+                    "ok": true,
+                    "port": a.port,
+                    "detail": format!("Flashed board on controller USB port {}", a.port),
+                }));
+            }
+            let image_path = match a.path.filter(|p| !p.trim().is_empty()) {
+                Some(p) => PathBuf::from(p),
+                None => {
+                    let picker = core.boards().picker().ok_or_else(|| {
+                        CallError("this build has no file picker for board images".into())
+                    })?;
+                    let picked = tokio::task::spawn_blocking(move || {
+                        picker.pick(
+                            "Choose an image to flash behind this controller",
+                            &["flash", "xz", "img"],
+                        )
+                    })
+                    .await
+                    .map_err(|e| CallError(e.to_string()))?;
+                    let Some(p) = picked else {
+                        return Ok(Value::Null);
+                    };
+                    p
+                }
+            };
+            let orion_addr = format!("orion+tcp://{host}:9200");
+            let port = a.port.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                let addr: orion::Address = orion_addr
+                    .parse()
+                    .map_err(|e| format!("bad Orion address `{orion_addr}`: {e}"))?;
+                let client =
+                    orion::Orion::connect_once(&addr, "atlas-app", orion::Options::default())
+                        .map_err(|e| format!("could not connect to controller Orion node: {e}"))?;
+                let finished = atlas_controller_reach::flash_behind(
+                    &client,
+                    &port,
+                    &image_path,
+                    std::time::Duration::from_secs(300),
+                    |_, _| {},
+                    |_| {},
+                )
+                .map_err(|e| e.to_string())?;
+                Ok::<_, String>(json!({
+                    "ok": true,
+                    "port": port,
+                    "detail": if finished.detail.is_empty() {
+                        format!("Flashed board on controller USB port {port}")
+                    } else {
+                        finished.detail
+                    },
+                }))
+            })
+            .await
+            .map_err(|e| CallError(e.to_string()))?
+            .map_err(CallError)?;
+            Ok(result)
+        }
+        _ => Err(CallError(format!("no call named `{name}` in this build"))),
+    }
+}
+
+async fn real_status(
+    id: &str,
+    host: &str,
+    user: Option<String>,
+    password: Option<String>,
+    key: Option<String>,
+    catalog_dir: Option<PathBuf>,
+) -> ControllerStatus {
+    let installer = build_ssh(host, DEFAULT_PACKAGE, user, password, key);
+    let (orion_installed, orion_version, ssh_error) = match installer.installed().await {
+        Ok(Some(inst)) => (true, Some(inst.version), None),
+        Ok(None) => (false, None, None),
+        Err(err) => (false, None, Some(err.to_string())),
+    };
+
+    let mut products = Vec::new();
+    if let Some(dir) = catalog_dir
+        && let Ok(entries) =
+            tokio::task::spawn_blocking(move || atlas_controller_products::scan_catalog(&dir))
+                .await
+                .unwrap_or(Ok(Vec::new()))
+    {
+        let installed_list = installer.list_installed("").await.unwrap_or_default();
+        let offers = atlas_controller_products::offers(&entries, &installed_list);
+        for offer in offers {
+            products.push(ProductRow {
+                name: offer.entry.package.name,
+                version: offer.entry.package.version,
+                arch: offer.entry.package.arch,
+                size: offer.entry.size,
+                signed: offer.entry.signed,
+                description: offer.entry.description,
+                installed_version: offer.installed.map(|i| i.version),
+                offer: offer_word(&offer.offer).into(),
+            });
+        }
+    }
+
+    let orion_addr = format!("orion+tcp://{host}:9200");
+    let orion_info = tokio::task::spawn_blocking(move || {
+        let addr: orion::Address = orion_addr.parse().ok()?;
+        let client =
+            orion::Orion::connect_once(&addr, "atlas-app", orion::Options::default()).ok()?;
+        atlas_controller_info::read(&client).ok()
+    })
+    .await
+    .ok()
+    .flatten();
+
+    let (orion_reachable, gateway, node, resources, boards_behind) = match orion_info {
+        Some(desc) => (
+            true,
+            desc.gateway,
+            Some(NodeRow {
+                name: desc.node.name,
+                state: desc.node.state,
+                clock: desc.node.clock,
+                recovery_why: desc.node.recovery_why,
+            }),
+            desc.resources
+                .into_iter()
+                .map(|r| ResourceRow {
+                    name: r.name,
+                    kind: r.kind,
+                    state: r.state.to_owned(),
+                })
+                .collect(),
+            desc.boards
+                .into_iter()
+                .map(|b| BehindRow {
+                    port: b.port,
+                    serial: b.serial,
+                    models: b.models,
+                })
+                .collect(),
+        ),
+        None => (false, false, None, Vec::new(), Vec::new()),
+    };
+
+    ControllerStatus {
+        id: id.into(),
+        host: host.into(),
+        package_available: true,
+        orion_installed: orion_installed || orion_reachable,
+        orion_version,
+        orion_reachable,
+        gateway,
+        node,
+        resources,
+        products,
+        boards_behind,
+        ssh_error,
+    }
+}

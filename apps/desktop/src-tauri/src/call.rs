@@ -71,6 +71,37 @@ async fn route(core: &Core, name: &str, arguments: Value) -> CallResult {
             core.resume_scan();
             Ok(Value::Null)
         }
+        "scan.now" => {
+            core.log().breadcrumb("scan requested now");
+            core.scan_now();
+            Ok(Value::Null)
+        }
+        "window.open_terminal" => {
+            #[derive(serde::Deserialize)]
+            struct OpenTerm {
+                id: String,
+                #[serde(default)]
+                title: Option<String>,
+            }
+            let OpenTerm { id, title } = args(name, arguments)?;
+            let safe: String = id
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect();
+            let label = format!("term-{safe}");
+            let title = title.unwrap_or_else(|| format!("Atlas Terminal — {id}"));
+            let encoded = id
+                .replace('%', "%25")
+                .replace(':', "%3A")
+                .replace('/', "%2F")
+                .replace(' ', "%20");
+            let hash = format!("#/terminal/{encoded}");
+            let opened = core
+                .window_launcher()
+                .open_window(&label, &title, &hash)
+                .map_err(CallError)?;
+            Ok(json!({ "opened": opened, "fallback": !opened, "hash": hash }))
+        }
         "settings.set" => {
             let settings: Settings = args(name, arguments)?;
             core.log().breadcrumb("settings changed");
@@ -108,6 +139,9 @@ async fn route(core: &Core, name: &str, arguments: Value) -> CallResult {
         _ if name.starts_with("update.") => crate::update::call(core, name, arguments).await,
         _ if name.starts_with("support.") => crate::support::call(core, name, arguments).await,
         _ if name.starts_with("robot.") => crate::robot::call(core, name, arguments).await,
+        _ if name.starts_with("controller.") => {
+            crate::controller::call(core, name, arguments).await
+        }
         _ if name.starts_with("board.") => crate::board::call(core, name, arguments).await,
         _ if name.starts_with("esp.") => crate::esp::call(core, name, arguments).await,
         _ if name.starts_with("flash.") || name.starts_with("disk.") => {

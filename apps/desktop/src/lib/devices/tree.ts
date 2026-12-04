@@ -1,24 +1,17 @@
-// The inventory as the tree and the list group it (docs/mockups/devices.html): a robot with its
-// own devices and the boards behind its controller, the boards on this computer, removable
-// disks, and what is offline. One record per board, whatever links it is seen on.
+// Clean device grouping for the sidebar and unified Devices view: Controllers, Boards,
+// Removable disks, and Offline. One record per device, no Robot wrapper section.
 
 import type { Device, Inventory } from "../api/types";
-import { nameOf, pageOf } from "./state";
-
-export type RobotEntry = {
-  device: Device;
-  /** 0 for the robot's own devices, 1 for a board reached through one of them. */
-  depth: number;
-  page: ReturnType<typeof pageOf>;
-};
-
-export type RobotGroup = { name: string; entries: RobotEntry[] };
+import { nameOf } from "./state";
 
 export type Groups = {
-  robots: RobotGroup[];
-  /** Online boards that are in no robot. */
+  /** Online robot controllers (e.g. SystemCore). */
+  controllers: Device[];
+  /** Online boards, MCUs, and boot-ROM devices. */
   boards: Device[];
+  /** Removable disks for direct image writes. */
   disks: Device[];
+  /** Offline devices remembered from previous scans. */
   offline: Device[];
 };
 
@@ -35,24 +28,16 @@ export function gatewayOf(device: Device): string | undefined {
 export function tree(inventory: Inventory): Groups {
   const devices = [...inventory.devices].sort(byName);
   const online = devices.filter((device) => device.presence === "online");
-  const robots: RobotGroup[] = [];
-  const names = new Set([...inventory.robots.map((robot) => robot.name), ...devices.flatMap((d) => (d.robot ? [d.robot] : []))]);
-  for (const name of [...names].sort((a, b) => a.localeCompare(b))) {
-    // The controller first, then the robot's other devices by name.
-    const members = devices.filter((device) => device.robot === name).sort((a, b) => Number(b.role === "controller") - Number(a.role === "controller"));
-    const entries: RobotEntry[] = [];
-    const behind = (parent: Device) => members.filter((device) => gatewayOf(device) === parent.id);
-    for (const device of members.filter((member) => gatewayOf(member) === undefined || !members.some((m) => m.id === gatewayOf(member)))) {
-      entries.push({ device, depth: 0, page: pageOf(device) });
-      for (const child of behind(device)) entries.push({ device: child, depth: 1, page: pageOf(child) });
-    }
-    robots.push({ name, entries });
-  }
-  const loose = online.filter((device) => device.robot === null);
-  return {
-    robots,
-    boards: loose.filter((device) => device.identity.state !== "removable-disk"),
-    disks: loose.filter((device) => device.identity.state === "removable-disk"),
-    offline: devices.filter((device) => device.presence === "offline" && device.robot === null),
-  };
+  const controllers = online.filter((device) => device.role === "controller");
+  const disks = online.filter((device) => device.identity.state === "removable-disk");
+  const boards = online.filter(
+    (device) =>
+      device.role !== "controller" &&
+      device.identity.state !== "removable-disk" &&
+      device.identity.state !== "robot-device",
+  );
+  const offline = devices.filter(
+    (device) => device.presence === "offline" && device.identity.state !== "robot-device",
+  );
+  return { controllers, boards, disks, offline };
 }

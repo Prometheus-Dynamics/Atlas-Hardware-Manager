@@ -1,12 +1,12 @@
 // Where the person is. The route lives in the URL's hash, so Back works and a page can be
-// opened directly. A route is a page name and the rest of the path (a device id, a robot name).
+// opened directly (including popped-out terminal windows at `#/terminal/<id>`).
 
 import { breadcrumb } from "./app.svelte";
 
-export type PageName = "devices" | "board" | "flash" | "disk" | "mcu" | "robot" | "systemcore" | "settings";
+export type PageName = "devices" | "board" | "flash" | "disk" | "mcu" | "systemcore" | "settings" | "terminal";
 export type Route = { page: PageName; arg: string };
 
-const PAGES: PageName[] = ["devices", "board", "flash", "disk", "mcu", "robot", "systemcore", "settings"];
+const PAGES: PageName[] = ["devices", "board", "flash", "disk", "mcu", "systemcore", "settings", "terminal"];
 
 function parse(hash: string): Route {
   const [, page = "", ...rest] = hash.replace(/^#/, "").split("/");

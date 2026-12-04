@@ -46,7 +46,7 @@ pub struct TeamAnswer {
 
 /// The SystemCore at `ip`, as its team API says it is.
 async fn read(net: &RobotNet, ip: Ipv4Addr) -> Result<Identity, DriverError> {
-    if net.open(ip, ORION_PORT).await {
+    if !SYSTEMCORE_USB_ADDRS.contains(&ip) && net.open(ip, ORION_PORT).await {
         return Err(DriverError::Incompatible(format!(
             "{ip} runs Orion, so the board driver owns it"
         )));
@@ -122,6 +122,12 @@ async fn discover(net: &RobotNet, link: &Link) -> Vec<Candidate> {
         .filter(|(_, open)| *open)
         .map(|(ip, _)| *ip)
         .collect();
+    if link.kind == LinkKind::UsbNetwork {
+        return answering
+            .into_iter()
+            .map(|ip| network::candidate(&link.id, SYSTEMCORE_FAMILY, ip))
+            .collect();
+    }
     let orion: Vec<(Ipv4Addr, u16)> = answering.iter().map(|ip| (*ip, ORION_PORT)).collect();
     answering
         .into_iter()
@@ -307,5 +313,32 @@ mod tests {
         let found = driver.discover(&link).await.unwrap();
         let addresses: Vec<&str> = found.iter().map(|c| c.address.as_str()).collect();
         assert_eq!(addresses, ["10.63.90.2"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn usb_gadget_unit_is_discovered_even_when_port_9200_accepts_tcp() {
+        let usb = Ipv4Addr::new(172, 27, 0, 1);
+        let fake = Fake::new()
+            .open(usb, SYSTEMCORE_API_PORT)
+            .open(usb, ORION_PORT)
+            .page(
+                usb,
+                SYSTEMCORE_API_PORT,
+                SYSTEMCORE_TEAM_PATH,
+                200,
+                None,
+                TEAM,
+            );
+        let driver = SystemcoreDriver::new(RobotNet::new(fake.reach(), Arc::new(BTreeSet::new())));
+        let link = Link {
+            id: LinkId::new("usb-network"),
+            kind: LinkKind::UsbNetwork,
+            label: "USB network".into(),
+        };
+        let found = driver.discover(&link).await.unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].address, "172.27.0.1");
+        let id = driver.identify(&found[0]).await.unwrap();
+        assert_eq!(id.key.to_string(), "systemcore:6390");
     }
 }

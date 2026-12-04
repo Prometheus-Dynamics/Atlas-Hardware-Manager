@@ -437,7 +437,7 @@ fn rpi_boards(parts: &mut Parts, lemnos_flasher: Option<&std::path::Path>) -> Re
         .map(|&(vendor, product, chip)| atlas_rpi::BootRom {
             usb: atlas_usb::UsbId { vendor, product },
             chip,
-            model: rom_model(catalog, vendor, product, chip),
+            model: rom_model(chip),
         })
         .collect();
     let bus: Arc<dyn atlas_usb::UsbBus> = Arc::new(atlas_usb::NusbBus::new());
@@ -532,31 +532,13 @@ fn rpi_boards(parts: &mut Parts, lemnos_flasher: Option<&std::path::Path>) -> Re
     Ok(())
 }
 
-/// What a boot ROM is shown as: the one catalog board with its id, or its SoC's boot ROM when
-/// several boards share it.
+/// Generic silicon boot-ROM USB IDs (such as Broadcom `0a5c:2712`) are shared across many
+/// distinct products (e.g., controllers, cameras, and dev boards). Never guess a specific board
+/// name from a boot-ROM USB ID; always label it by chip family so the user selects the right
+/// target image explicitly.
 #[cfg(target_os = "linux")]
-fn rom_model(
-    catalog: &atlas_catalog::Catalog,
-    vendor: u16,
-    product: u16,
-    chip: atlas_rpiboot::Chip,
-) -> String {
-    let boards: Vec<&str> = catalog
-        .boards
-        .iter()
-        .filter(|board| {
-            board.usb.iter().any(|usb| {
-                usb.state == atlas_catalog::UsbState::Download
-                    && usb.vid == vendor
-                    && usb.pid == Some(product)
-            })
-        })
-        .map(|board| board.display_name.as_str())
-        .collect();
-    match boards.as_slice() {
-        [one] => (*one).to_owned(),
-        _ => format!("{} board", chip.label()),
-    }
+fn rom_model(chip: atlas_rpiboot::Chip) -> String {
+    format!("Bootloader Device ({})", chip.label())
 }
 
 #[cfg(test)]
@@ -597,6 +579,11 @@ mod tests {
             !atlas_gadget_linux::ids::Ids::from_catalog(catalog)
                 .roms
                 .is_empty()
+        );
+        // Generic silicon boot-ROM USB IDs must never guess a specific board/product name.
+        assert_eq!(
+            rom_model(atlas_rpiboot::Chip::Bcm2712),
+            "Bootloader Device (BCM2712)"
         );
     }
 

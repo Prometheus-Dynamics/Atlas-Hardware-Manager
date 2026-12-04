@@ -10,6 +10,22 @@ pub trait Opener: Send + Sync {
     fn open(&self, target: &str) -> Result<(), String>;
 }
 
+/// Opens a secondary native app window (for example a popped-out terminal) when running inside
+/// Tauri. Headless/browser builds return `Ok(false)` so the UI falls back to `window.open`.
+pub trait WindowLauncher: Send + Sync {
+    fn open_window(&self, label: &str, title: &str, hash: &str) -> Result<bool, String>;
+}
+
+/// Default launcher when no native window host is attached (UI bridge / tests).
+#[derive(Debug, Default)]
+pub struct NoWindowLauncher;
+
+impl WindowLauncher for NoWindowLauncher {
+    fn open_window(&self, _label: &str, _title: &str, _hash: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+}
+
 /// The opener of a build with no window: it opens nothing and remembers what was asked.
 #[derive(Debug, Default)]
 pub struct Remembered {

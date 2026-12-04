@@ -1500,7 +1500,6 @@ fn detect_stream(path: &Path) -> Result<Stream, String> {
 }
 
 async fn pick_image(core: &Core) -> CallResult {
-    let flashes = core.flashes().clone();
     let picker = core.boards().picker();
     let picked = tokio::task::spawn_blocking(move || {
         picker.and_then(|picker| picker.pick("Choose a first-flash image", &["flash", "xz", "img"]))
@@ -1510,6 +1509,11 @@ async fn pick_image(core: &Core) -> CallResult {
     let Some(path) = picked else {
         return Ok(Value::Bool(false));
     };
+    load_image_path(core, path).await
+}
+
+async fn load_image_path(core: &Core, path: PathBuf) -> CallResult {
+    let flashes = core.flashes().clone();
     let file = file_name(&path);
     let bytes = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
     let shown = path.display().to_string();
@@ -1820,6 +1824,8 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
     let flashes = core.flashes();
     match name {
         "flash.pick_image" => pick_image(core).await,
+        "flash.releases" => fetch_releases(core, arguments).await,
+        "flash.download_release" => download_release(core, arguments).await,
         "flash.clear_image" => {
             lock(&flashes.shared.state).image = None;
             flashes.shared.dirty.notify_one();
@@ -1903,6 +1909,245 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         }
         _ => Err(CallError(format!("no call named `{name}` in this build"))),
     }
+}
+
+/// Default GitHub releases repository for OS images (overrideable via `ATLAS_RELEASE_REPO` or call arg).
+const DEFAULT_RELEASE_REPO: &str = "Prometheus-Dynamics/Atlas-Hardware-Manager";
+
+#[derive(Deserialize)]
+struct ReleasesArgs {
+    #[serde(default)]
+    repo: Option<String>,
+    #[serde(default)]
+    channel: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DownloadReleaseArgs {
+    url: String,
+    name: String,
+    #[serde(default)]
+    board_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct GhRelease {
+    tag_name: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    published_at: Option<String>,
+    #[serde(default)]
+    html_url: Option<String>,
+    #[serde(default)]
+    assets: Vec<GhAsset>,
+}
+
+#[derive(Deserialize)]
+struct GhAsset {
+    name: String,
+    size: u64,
+    browser_download_url: String,
+}
+
+fn is_image_asset(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".flash")
+        || lower.ends_with(".img.xz")
+        || lower.ends_with(".bundle")
+        || lower.ends_with(".tar")
+}
+
+async fn fetch_releases(core: &Core, arguments: Value) -> CallResult {
+    let parsed: ReleasesArgs = if arguments.is_null() {
+        ReleasesArgs {
+            repo: None,
+            channel: None,
+        }
+    } else {
+        args("flash.releases", arguments)?
+    };
+    let channel = parsed
+        .channel
+        .filter(|c| !c.trim().is_empty())
+        .unwrap_or_else(|| core.settings().channel);
+    let repo = parsed
+        .repo
+        .filter(|r| !r.trim().is_empty())
+        .or_else(|| std::env::var("ATLAS_RELEASE_REPO").ok())
+        .unwrap_or_else(|| DEFAULT_RELEASE_REPO.to_owned());
+
+    if *core.mode() == crate::core::Mode::Sim {
+        return Ok(json!({
+            "repo": repo,
+            "channel": channel,
+            "releases": [
+                {
+                    "tag": "v2026.1.0-dev.1884",
+                    "name": "Board OS 2026.1.0 (dev.1884)",
+                    "prerelease": channel != "stable",
+                    "published_at": "2026-12-03T20:50:00Z",
+                    "notes": "Lean all-stack baseline OS release with signed A/B slot bundle, live telemetry, and updated runtime services.",
+                    "html_url": format!("https://github.com/{repo}/releases/tag/v2026.1.0-dev.1884"),
+                    "assets": [
+                        {
+                            "name": "board-os-2026.1.0-dev.1884.flash",
+                            "size": 36_938_320u64,
+                            "url": "sim://release/board-os-2026.1.0-dev.1884.flash",
+                        }
+                    ]
+                }
+            ]
+        }));
+    }
+
+    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=10");
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .user_agent(format!("atlas-app/{}", crate::VERSION))
+        .build()
+        .map_err(|e| CallError(format!("HTTP client error: {e}")))?;
+    let resp = client
+        .get(&url)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| CallError(format!("Could not reach GitHub Releases ({repo}): {e}")))?;
+    if !resp.status().is_success() {
+        return Err(CallError(format!(
+            "GitHub Releases ({repo}) returned HTTP {}",
+            resp.status()
+        )));
+    }
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| CallError(format!("Failed reading release list: {e}")))?;
+    let raw: Vec<GhRelease> = serde_json::from_str(&body)
+        .map_err(|e| CallError(format!("Could not parse GitHub Releases JSON: {e}")))?;
+
+    let releases: Vec<Value> = raw
+        .into_iter()
+        .filter(|rel| channel != "stable" || !rel.prerelease)
+        .map(|rel| {
+            let assets: Vec<Value> = rel
+                .assets
+                .into_iter()
+                .filter(|a| is_image_asset(&a.name))
+                .map(|a| {
+                    json!({
+                        "name": a.name,
+                        "size": a.size,
+                        "url": a.browser_download_url,
+                    })
+                })
+                .collect();
+            json!({
+                "tag": rel.tag_name,
+                "name": rel.name.unwrap_or_else(|| rel.tag_name.clone()),
+                "prerelease": rel.prerelease,
+                "published_at": rel.published_at,
+                "notes": rel.body.unwrap_or_default(),
+                "html_url": rel.html_url,
+                "assets": assets,
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "repo": repo,
+        "channel": channel,
+        "releases": releases,
+    }))
+}
+
+async fn download_release(core: &Core, arguments: Value) -> CallResult {
+    let parsed: DownloadReleaseArgs = args("flash.download_release", arguments)?;
+    let safe_name: String = parsed
+        .name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if safe_name.is_empty() {
+        return Err(CallError("release asset name is empty".into()));
+    }
+    core.log()
+        .breadcrumb(&format!("download release asset {safe_name}"));
+
+    if *core.mode() == crate::core::Mode::Sim {
+        if let Some(board_id) = parsed.board_id.filter(|s| !s.trim().is_empty()) {
+            return Ok(json!({
+                "ok": true,
+                "simulated": true,
+                "name": safe_name,
+                "board_id": board_id,
+                "detail": format!("Downloaded {safe_name} (simulated release) ready to install."),
+            }));
+        }
+        return Ok(json!({
+            "ok": true,
+            "simulated": true,
+            "name": safe_name,
+            "detail": format!("Downloaded {safe_name} (simulated release)."),
+        }));
+    }
+
+    if !(parsed.url.starts_with("https://") || parsed.url.starts_with("http://")) {
+        return Err(CallError("release URL must be http(s)".into()));
+    }
+    let dir = core
+        .dirs()
+        .map(|d| d.state.join("releases"))
+        .unwrap_or_else(|| std::env::temp_dir().join("atlas-releases"));
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| CallError(format!("could not create release cache dir: {e}")))?;
+    let dest = dir.join(&safe_name);
+    let tmp = dir.join(format!("{safe_name}.part"));
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(300))
+        .user_agent(format!("atlas-app/{}", crate::VERSION))
+        .build()
+        .map_err(|e| CallError(format!("HTTP client error: {e}")))?;
+    let resp = client
+        .get(&parsed.url)
+        .send()
+        .await
+        .map_err(|e| CallError(format!("Download failed: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(CallError(format!(
+            "Download returned HTTP {}",
+            resp.status()
+        )));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| CallError(format!("Download read failed: {e}")))?;
+    let len = bytes.len() as u64;
+    std::fs::write(&tmp, &bytes).map_err(|e| CallError(format!("Failed writing release: {e}")))?;
+    std::fs::rename(&tmp, &dest)
+        .map_err(|e| CallError(format!("Failed finalizing release file: {e}")))?;
+
+    if parsed.board_id.as_deref().unwrap_or("").is_empty() {
+        let _ = load_image_path(core, dest.clone()).await?;
+    }
+    Ok(json!({
+        "ok": true,
+        "path": dest.display().to_string(),
+        "name": safe_name,
+        "bytes": len,
+    }))
 }
 
 #[cfg(test)]

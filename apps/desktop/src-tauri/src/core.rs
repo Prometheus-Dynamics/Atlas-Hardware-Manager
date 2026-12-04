@@ -176,6 +176,7 @@ struct Inner {
     scan: Mutex<Option<ScanControl>>,
     sessions: Option<Arc<atlas_session::Sessions>>,
     boards: crate::board::Boards,
+    controllers: crate::controller::Controllers,
     esp: crate::esp::EspManager,
     flashes: crate::flash::Flashes,
     app_update: crate::update::Updates,
@@ -183,6 +184,7 @@ struct Inner {
     /// What nothing-opened-yet falls back to, and what a test reads.
     remembered: Arc<crate::open::Remembered>,
     opener: Mutex<Option<Arc<dyn crate::open::Opener>>>,
+    window_launcher: Mutex<Option<Arc<dyn crate::open::WindowLauncher>>>,
     #[cfg(feature = "sim")]
     sim: Option<crate::sim::World>,
 }
@@ -405,12 +407,14 @@ impl Core {
                 scan: Mutex::new(None),
                 sessions,
                 boards,
+                controllers: crate::controller::Controllers::new(),
                 esp,
                 flashes,
                 app_update,
                 trust,
                 remembered: Arc::new(crate::open::Remembered::default()),
                 opener: Mutex::new(None),
+                window_launcher: Mutex::new(None),
                 #[cfg(feature = "sim")]
                 sim,
                 timing,
@@ -499,6 +503,24 @@ impl Core {
     #[must_use]
     pub fn boards(&self) -> &crate::board::Boards {
         &self.inner.boards
+    }
+
+    /// The controller package and gateway state (F6).
+    #[must_use]
+    pub fn controllers(&self) -> &crate::controller::Controllers {
+        &self.inner.controllers
+    }
+
+    /// What opens secondary native windows (e.g. popped-out terminal) when running inside Tauri.
+    #[must_use]
+    pub fn window_launcher(&self) -> Arc<dyn crate::open::WindowLauncher> {
+        lock(&self.inner.window_launcher)
+            .clone()
+            .unwrap_or_else(|| Arc::new(crate::open::NoWindowLauncher))
+    }
+
+    pub fn set_window_launcher(&self, launcher: Arc<dyn crate::open::WindowLauncher>) {
+        *lock(&self.inner.window_launcher) = Some(launcher);
     }
 
     /// The trusted keys and the record of signature checks.
@@ -686,6 +708,17 @@ impl Core {
     pub fn resume_scan(&self) {
         if let Some(control) = lock(&self.inner.scan).as_ref() {
             control.resume_all();
+        }
+    }
+
+    /// Triggers an immediate discovery pass across every registered driver family without leaving
+    /// the scanner paused.
+    pub fn scan_now(&self) {
+        if let Some(control) = lock(&self.inner.scan).as_ref() {
+            control.resume_all();
+            for family in self.inner.registry.families() {
+                control.ask_again(family);
+            }
         }
     }
 

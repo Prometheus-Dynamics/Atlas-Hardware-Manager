@@ -173,12 +173,17 @@ fn app_url_of(record: &DeviceRecord, ip: Option<&str>) -> Option<String> {
 impl DeviceView {
     #[must_use]
     pub fn of(record: &DeviceRecord, health: Health) -> Self {
-        let catalog_board = record.identity.model.as_deref().and_then(|model| {
-            atlas_catalog::embedded()
-                .boards
-                .iter()
-                .find(|board| board.model == model)
-        });
+        // Never guess a specific product name for a generic silicon boot-ROM device.
+        let catalog_board = if record.identity.state == atlas_types::DeviceState::BootRom {
+            None
+        } else {
+            record.identity.model.as_deref().and_then(|model| {
+                atlas_catalog::embedded()
+                    .boards
+                    .iter()
+                    .find(|board| board.model == model)
+            })
+        };
         let ip = resolved_ip(record);
         let mdns_host = mdns_host_of(record, catalog_board);
         let app_url = app_url_of(record, ip.as_deref());

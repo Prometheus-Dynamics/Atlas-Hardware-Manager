@@ -84,6 +84,9 @@ pub fn run() {
             core.boards()
                 .set_picker(std::sync::Arc::new(Dialog(app.handle().clone())));
             core.set_opener(std::sync::Arc::new(SystemOpener));
+            core.set_window_launcher(std::sync::Arc::new(TauriWindowLauncher(
+                app.handle().clone(),
+            )));
             app.manage(core);
             Ok(())
         })
@@ -147,5 +150,26 @@ impl crate::open::Opener for SystemOpener {
             tauri_plugin_opener::open_path(target, None::<&str>)
         };
         opened.map_err(|error| format!("{target} could not be opened: {error}"))
+    }
+}
+
+/// Opens a secondary native WebviewWindow inside the Tauri app (e.g. a popped-out terminal).
+struct TauriWindowLauncher(tauri::AppHandle);
+
+impl crate::open::WindowLauncher for TauriWindowLauncher {
+    fn open_window(&self, label: &str, title: &str, hash: &str) -> Result<bool, String> {
+        if let Some(existing) = self.0.get_webview_window(label) {
+            let _ = existing.unminimize();
+            let _ = existing.set_focus();
+            return Ok(true);
+        }
+        let url_str = format!("index.html{hash}");
+        tauri::WebviewWindowBuilder::new(&self.0, label, tauri::WebviewUrl::App(url_str.into()))
+            .title(title)
+            .inner_size(880.0, 540.0)
+            .min_inner_size(560.0, 360.0)
+            .build()
+            .map_err(|error| format!("could not open window `{label}`: {error}"))?;
+        Ok(true)
     }
 }

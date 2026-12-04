@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  // The mockups' icons, path for path (docs/mockups). 24 px grid, drawn as strokes.
+  // Crisp 24 px stroke icons for Atlas desktop and web UI.
   export const ICONS = {
     chip: "M7 7h10v10H7z M10 4v3 M14 4v3 M10 17v3 M14 17v3 M4 10h3 M4 14h3 M17 10h3 M17 14h3",
     robot: "M5 8h14v11H5z M12 4v4 M9 13h.01 M15 13h.01 M9 16h6",
@@ -17,6 +17,14 @@
     stop: "M7 7h10v10H7z",
     bundle: "M4 4h16v16H4z M8 9h8 M8 13h8 M8 17h5",
     plug: "M12 3v12 M9 6l3-3 3 3 M7 12h10 M6 16h3v3 M15 16h3v3",
+    external: "M14 4h6v6 M10 14L20 4 M20 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5",
+    terminal: "M4 5h16v14H4z M8 10l3 2.5L8 15 M13 15h4",
+    cube: "M12 3l8 4.5v9L12 21l-8-4.5v-9z M12 12l8-4.5 M12 12v9 M12 12L4 7.5",
+    activity: "M3 12h4l3-7 4 14 3-7h4",
+    shield: "M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z",
+    check: "M5 13l4 4L19 7",
+    camera: "M4 8h3l2-2h6l2 2h3v11H4z M12 11a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
+    controller: "M4 7h16v10H4z M8 12h4 M10 10v4 M16 11h.01 M16 13h.01",
   } as const;
   export type IconName = keyof typeof ICONS;
 </script>

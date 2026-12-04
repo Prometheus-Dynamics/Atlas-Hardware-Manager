@@ -1135,20 +1135,31 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             )
         }
         // Asks for the OS image (the same .img.xz a first flash writes) and installs its slot as a job.
+        // Accepts an optional explicit `path` (e.g. from a downloaded release) or opens the file picker.
         // Answers null when no file was chosen.
         "board.slots.install" => {
-            let OnBoard { id } = args(name, arguments)?;
+            #[derive(Deserialize)]
+            struct InstallArgs {
+                id: String,
+                #[serde(default)]
+                path: Option<String>,
+            }
+            let InstallArgs { id, path } = args(name, arguments)?;
             let target = target(core, &id)?;
             let handle = connected(core, &target)?;
-            let picker = lock(&core.boards().picker).clone();
-            let Some(picker) = picker else {
-                return Err(CallError("this build has no way to choose a file".into()));
+            let chosen = if let Some(explicit) = path.filter(|p| !p.trim().is_empty()) {
+                Some(PathBuf::from(explicit))
+            } else {
+                let picker = lock(&core.boards().picker).clone();
+                let Some(picker) = picker else {
+                    return Err(CallError("this build has no way to choose a file".into()));
+                };
+                tokio::task::spawn_blocking(move || {
+                    picker.pick("Choose an OS image to install", &["flash", "xz", "img"])
+                })
+                .await
+                .map_err(|error| CallError(error.to_string()))?
             };
-            let chosen = tokio::task::spawn_blocking(move || {
-                picker.pick("Choose an OS image to install", &["flash", "xz", "img"])
-            })
-            .await
-            .map_err(|error| CallError(error.to_string()))?;
             let Some(path) = chosen else {
                 return Ok(Value::Null);
             };

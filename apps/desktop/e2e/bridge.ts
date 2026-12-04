@@ -199,12 +199,8 @@ export const DEMO = {
  *  the device list, not of the tree; its robot is. */
 export async function demoSettled(page: Page) {
   const side = page.locator("aside.side");
-  // The first settle waits on the tree's own state, with a bound that holds at this PC's usual load (about 140 on
-  // 32 cores during a gate): the app's first snapshot, after a held or refused start, can take longer than the usual
-  // 8 s wait there. When it does stop, it says the load and what the tree showed.
   await settles(page, "the demo tree's six records", () => expect(side.locator("a.nav .dot")).toHaveCount(6, { timeout: SETTLE_MS }));
-  await expect(side.locator(".sec")).toHaveText(["Devices", "Offline", "Disks", "Tools"]);
-  await expect(side.getByText("Practice field", { exact: true })).toBeVisible();
+  await expect(side.locator(".sec")).toHaveText(["Devices", "Controllers", "Offline", "Disks", "Tools"]);
   for (const record of Object.values(DEMO)) {
     if (record !== DEMO.radio) await expect(side.getByText(record.name, { exact: true })).toBeVisible();
   }

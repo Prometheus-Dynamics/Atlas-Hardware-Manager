@@ -1,9 +1,8 @@
 <script lang="ts">
-  // Flash a board (docs/mockups/flash.html, flash-failed.html): the steps on the left, and on the
-  // right the image, the board in its boot ROM and the flash's log, or the failing step with its
-  // manual off. The steps are the flash flow's own (crates/core/flash-flow), the engine `atlas
-  // flash` runs too: nothing is drawn as done that the flow did not do. A family with no storage
-  // gadget or flasher image in this build is refused at step 4, and the page says so.
+  // Unified Flash & Update screen: handles both USB Boot-ROM first-flash and running-board OTA
+  // slot updates from one screen, with (a) GitHub Release channel + changelog + one-click download
+  // & install, (b) local .flash / .img.xz / .bundle file picker, and (c) animated staged progress
+  // (Transfer -> Verify -> Reboot -> Reconnect).
   import Page from "../ui/Page.svelte";
   import Icon from "../ui/Icon.svelte";
   import Skel from "../ui/Skel.svelte";
@@ -11,423 +10,529 @@
   import { app, breadcrumb, inventory, settings, topic } from "../stores/app.svelte";
   import { go } from "../stores/route.svelte";
   import { clock, dayTime, size } from "../ui/format";
-  import { isUsbSerialMcu, nameOf } from "../devices/state";
-  import { recentWord, signatureWords, type FlashLine, type FlashView, type FlowStep, type StepKey } from "./types";
+  import { nameOf, stateOf } from "../devices/state";
+  import type { BoardView } from "../board/types";
+  import { recentWord, signatureWords, type FlashView, type FlowStep, type StepKey } from "./types";
 
-  let { id }: { id: string } = $props();
+  let { id = "" }: { id?: string } = $props();
+
+  type ReleaseAsset = { name: string; size: number; url: string };
+  type ReleaseItem = {
+    tag: string;
+    name: string;
+    prerelease: boolean;
+    published_at: string | null;
+    notes: string;
+    html_url: string | null;
+    assets: ReleaseAsset[];
+  };
 
   const flash = $derived(topic<FlashView>("flash"));
   const image = $derived(flash?.image ?? null);
   const run = $derived(flash?.run ?? null);
   const flow = $derived(run?.flow ?? null);
-  const roms = $derived(inventory().devices.filter((d) => d.presence === "online" && d.identity.state === "boot-rom"));
-  const usbSerialMcus = $derived(inventory().devices.filter((d) => d.presence === "online" && isUsbSerialMcu(d)));
-  /** The board this page is about: the one it was opened for, the one being flashed, or the only
-   *  one there is. With several and none named, the person chooses. */
-  const board = $derived(roms.find((d) => d.id === id) ?? roms.find((d) => d.id === run?.device) ?? (id === "" && roms.length === 1 ? roms[0] : undefined));
-  const rom = $derived(flash?.roms.find((r) => (board?.id ?? run?.device ?? "").startsWith(`${r.family}:`)));
-  const port = $derived(board?.identity.address ?? run?.port ?? "");
 
-  const active = $derived(run !== null && ["queued", "running"].includes(run.status));
-  const booted = $derived(run?.status === "booted");
-  const ready = $derived(image?.state === "ready" && board !== undefined && rom !== undefined && !active);
-  /** The board left its boot ROM for the flash (it runs the flasher, or its new image). */
-  const away = $derived(board === undefined && run !== null);
+  const allDevices = $derived(inventory().devices);
+  const roms = $derived(allDevices.filter((d) => d.presence === "online" && d.identity.state === "boot-rom"));
+  const runningBoards = $derived(
+    allDevices.filter((d) => d.presence === "online" && (d.identity.state === "running" || d.identity.state === "recovery")),
+  );
+  const targets = $derived([...runningBoards, ...roms]);
 
-  /** The step that waits: failing and trying again, stopped by hand, or refused. */
-  const waiting = $derived(active ? flow?.steps.find((s) => s.state === "retrying" || s.state === "stopped" || s.state === "refused") : undefined);
-  /** A flash that ended without booting, with what it ended on. */
-  const ended = $derived(run !== null && ["refused", "failed", "unknown", "interrupted"].includes(run.status));
-  const failing = $derived(waiting !== undefined || ended);
-  const stopped = $derived(waiting?.state === "stopped");
+  let pickedTargetId = $state("");
+  const targetId = $derived(pickedTargetId || id || run?.device || targets[0]?.id || "");
+  const targetDevice = $derived(targets.find((d) => d.id === targetId) ?? allDevices.find((d) => d.id === targetId));
+  const isOta = $derived(
+    targetDevice !== undefined &&
+      (targetDevice.identity.state === "running" || targetDevice.identity.state === "recovery"),
+  );
+  const romBoard = $derived(!isOta ? roms.find((d) => d.id === targetId) ?? (roms.length === 1 ? roms[0] : undefined) : undefined);
+  const rom = $derived(flash?.roms.find((r) => (romBoard?.id ?? run?.device ?? "").startsWith(`${r.family}:`)));
 
-  let busy = $state(false);
-  /** The support bundle's file, once one was made from here. */
-  let bundled = $state("");
-  async function bundle() {
+  // Keep running board's topic open while updating it so live OTA install progress streams in.
+  const otaBoard = $derived(isOta && targetDevice ? topic<BoardView>(`board:${targetDevice.id}`) : undefined);
+  const otaInstall = $derived(otaBoard?.install);
+  $effect(() => {
+    if (!isOta || !targetDevice) return;
+    const openId = targetDevice.id;
+    const ask = () => void call("board.open", { id: openId }).catch(() => {});
+    ask();
+    const timer = setInterval(ask, 3000);
+    return () => {
+      clearInterval(timer);
+      void call("board.close", { id: openId }).catch(() => {});
+    };
+  });
+
+  // Source mode: GitHub Releases vs Local File
+  let sourceTab = $state<"releases" | "local">("releases");
+  let releases = $state<ReleaseItem[]>([]);
+  let releaseRepo = $state("");
+  let releasesLoading = $state(false);
+  let releasesError = $state("");
+  let downloadBusy = $state("");
+  let downloadMsg = $state("");
+
+  async function loadReleases() {
+    releasesLoading = true;
+    releasesError = "";
     try {
-      const made = await call<{ path: string }>("support.make_bundle");
-      bundled = `Support bundle written to ${made.path}`;
-    } catch (error) {
-      bundled = error instanceof Error ? error.message : String(error);
+      const res = await call<{ repo: string; channel: string; releases: ReleaseItem[] }>("flash.releases", {
+        channel: settings()?.channel,
+      });
+      releaseRepo = res.repo;
+      releases = res.releases ?? [];
+    } catch (e) {
+      releasesError = e instanceof Error ? e.message : String(e);
+    } finally {
+      releasesLoading = false;
     }
   }
 
+  $effect(() => {
+    if (app.ready && releases.length === 0 && !releasesLoading && !releasesError) {
+      void loadReleases();
+    }
+  });
+
+  const currentVersion = $derived(targetDevice?.default_version ?? targetDevice?.identity.versions["os"] ?? "");
+  const latestRelease = $derived(releases[0]);
+  const updateAvailable = $derived(
+    Boolean(latestRelease && (!currentVersion || !latestRelease.tag.includes(currentVersion))),
+  );
+
+  // Staged 4-phase progress model: Transfer -> Verify -> Reboot -> Reconnect
+  type PhaseState = "pend" | "cur" | "done" | "fail";
+  const stages = $derived.by((): { key: string; label: string; state: PhaseState }[] => {
+    if (isOta && otaInstall) {
+      const s = otaInstall.stage;
+      if (s === "done")
+        return [
+          { key: "transfer", label: "Transfer", state: "done" },
+          { key: "verify", label: "Verify", state: "done" },
+          { key: "reboot", label: "Reboot", state: "done" },
+          { key: "reconnect", label: "Reconnect", state: "done" },
+        ];
+      if (s === "failed" || s === "cancelled")
+        return [
+          { key: "transfer", label: "Transfer", state: "fail" },
+          { key: "verify", label: "Verify", state: "pend" },
+          { key: "reboot", label: "Reboot", state: "pend" },
+          { key: "reconnect", label: "Reconnect", state: "pend" },
+        ];
+      if (s === "installing" || s === "unknown")
+        return [
+          { key: "transfer", label: "Transfer", state: "done" },
+          { key: "verify", label: "Verify", state: "cur" },
+          { key: "reboot", label: "Reboot", state: "pend" },
+          { key: "reconnect", label: "Reconnect", state: "pend" },
+        ];
+      return [
+        { key: "transfer", label: "Transfer", state: "cur" },
+        { key: "verify", label: "Verify", state: "pend" },
+        { key: "reboot", label: "Reboot", state: "pend" },
+        { key: "reconnect", label: "Reconnect", state: "pend" },
+      ];
+    }
+    if (flow) {
+      const stepOf = (k: StepKey) => flow.steps.find((s) => s.key === k)?.state ?? "pending";
+      const map = (s: FlowStep["state"]): PhaseState =>
+        s === "done" ? "done" : s === "running" ? "cur" : s === "retrying" || s === "refused" || s === "stopped" ? "fail" : "pend";
+      const write = stepOf("write");
+      const boot = stepOf("boot");
+      return [
+        { key: "transfer", label: "Transfer", state: map(stepOf("loader") === "done" && stepOf("flasher") === "done" ? write : stepOf("loader")) },
+        { key: "verify", label: "Verify", state: write === "done" ? "done" : write === "running" ? "cur" : "pend" },
+        { key: "reboot", label: "Reboot", state: boot === "done" ? "done" : write === "done" ? "cur" : "pend" },
+        { key: "reconnect", label: "Reconnect", state: map(boot) },
+      ];
+    }
+    return [
+      { key: "transfer", label: "Transfer", state: "pend" },
+      { key: "verify", label: "Verify", state: "pend" },
+      { key: "reboot", label: "Reboot", state: "pend" },
+      { key: "reconnect", label: "Reconnect", state: "pend" },
+    ];
+  });
+
+  // Boot-ROM actions
+  const active = $derived(run !== null && ["queued", "running"].includes(run.status));
+  const booted = $derived(run?.status === "booted");
+  const readyToFlash = $derived(!isOta && image?.state === "ready" && romBoard !== undefined && rom !== undefined && !active);
+  const waiting = $derived(active ? flow?.steps.find((s) => s.state === "retrying" || s.state === "stopped" || s.state === "refused") : undefined);
+  const ended = $derived(run !== null && ["refused", "failed", "unknown", "interrupted"].includes(run.status));
+
+  let busy = $state(false);
   async function ask(name: string, args?: unknown) {
     if (busy) return;
     busy = true;
     breadcrumb(name);
     try {
       await call(name, args);
-    } catch {
-      // The core has logged it; the page shows the state the core is in.
+    } catch (e) {
+      downloadMsg = e instanceof Error ? e.message : String(e);
     } finally {
       busy = false;
     }
   }
-  const start = async () => {
-    if (!board) return;
+
+  async function startBootRomFlash() {
+    if (!romBoard) return;
     if (run) await call("flash.dismiss").catch(() => {});
-    await ask("flash.start", { id: board.id });
-  };
+    await ask("flash.start", { id: romBoard.id });
+  }
 
-  // ----- the six steps ----------------------------------------------------------------------
-  type Step = { key: StepKey; state: "done" | "cur" | "pend" | "fail"; title: string; detail: string };
-  const TITLES: Record<StepKey, string> = {
-    image: "Pick image",
-    board: "Board in boot ROM",
-    loader: "Loader sent",
-    flasher: "Flasher image running",
-    write: "Write and verify",
-    boot: "First boot",
-  };
-  /** A step's name in the failure panel's title and the header's chip. */
-  const SHORT: Record<StepKey, string> = { image: "Image", board: "Board", loader: "Loader", flasher: "Flasher", write: "Write", boot: "First boot" };
-  const tries = (n: number) => `${n} ${n === 1 ? "try" : "tries"}`;
-  const percent = (done: number, total: number) => (total > 0 ? Math.floor((100 * done) / total) : 0);
-  const fromFlow = (step: FlowStep): Step => {
-    const title = TITLES[step.key];
-    switch (step.state) {
-      case "done":
-        return { key: step.key, state: "done", title, detail: step.detail };
-      case "running":
-        return {
-          key: step.key,
-          state: "cur",
-          title,
-          detail: step.progress ? `${step.progress.phase} · ${percent(step.progress.done, step.progress.total)}%` : `${step.detail}${step.attempt > 1 ? ` · try ${step.attempt}` : ""}`,
-        };
-      case "retrying":
-        return { key: step.key, state: "fail", title, detail: `${tries(step.attempt)} so far, trying again` };
-      case "stopped":
-        return { key: step.key, state: "fail", title, detail: `stopped by hand after ${tries(step.attempt)}` };
-      case "refused":
-        return { key: step.key, state: "fail", title, detail: step.error };
-      case "cancelled":
-        return { key: step.key, state: "pend", title, detail: "cancelled here" };
-      default:
-        return { key: step.key, state: "pend", title, detail: "not started" };
+  async function pickLocalAndInstall() {
+    if (isOta && targetDevice) {
+      await ask("board.slots.install", { id: targetDevice.id });
+    } else {
+      await ask("flash.pick_image");
     }
-  };
-  const steps = $derived.by((): Step[] => {
-    if (flow) return flow.steps.map(fromFlow);
-    const out: Step[] = [];
-    if (image?.state === "ready") out.push({ key: "image", state: "done", title: TITLES.image, detail: `${image.file} · ${size(image.bytes)}` });
-    else if (image?.state === "refused") out.push({ key: "image", state: "fail", title: TITLES.image, detail: "not a first-flash image" });
-    else out.push({ key: "image", state: "cur", title: TITLES.image, detail: image ? "reading the slot out of the image" : "no image chosen yet" });
-    const imageDone = image?.state === "ready";
-    if (board) out.push({ key: "board", state: "done", title: TITLES.board, detail: `${rom?.label ?? "Boot ROM"} · USB ${port}` });
-    else
-      out.push({
-        key: "board",
-        state: imageDone ? "cur" : "pend",
-        title: TITLES.board,
-        detail: roms.length > 1 ? `${roms.length} boards in boot ROM, choose one` : "waiting for a board in its boot ROM",
+  }
+
+  async function downloadAndInstall(asset: ReleaseAsset) {
+    if (downloadBusy) return;
+    downloadBusy = asset.name;
+    downloadMsg = "";
+    breadcrumb(`download release ${asset.name}`);
+    try {
+      const res = await call<{ ok: boolean; path?: string; simulated?: boolean; detail?: string }>("flash.download_release", {
+        url: asset.url,
+        name: asset.name,
+        board_id: isOta ? targetDevice?.id : undefined,
       });
-    out.push({ key: "loader", state: imageDone && board ? "cur" : "pend", title: TITLES.loader, detail: imageDone && board ? "ready to send" : "not started" });
-    out.push({ key: "flasher", state: "pend", title: TITLES.flasher, detail: rom && !rom.flasher ? "none in this build for this family" : "not started" });
-    out.push({ key: "write", state: "pend", title: TITLES.write, detail: "not started" });
-    out.push({ key: "boot", state: "pend", title: TITLES.boot, detail: "not started" });
-    return out;
-  });
-
-  // ----- the failure panel ------------------------------------------------------------------
-  /** The step a flash that ended without booting ended on. */
-  const endedAt = $derived(flow?.end && flow.end.end !== "booted" ? flow.end.step : ([...(flow?.steps ?? [])].reverse().find((s) => s.state !== "pending")?.key ?? "image"));
-  const failedAt = $derived<StepKey>(waiting?.key ?? endedAt);
-  const waitLeft = $derived(waiting?.state === "retrying" && run ? Math.max(0, run.flow_started_ms + waiting.retry_at_ms - app.now) : 0);
-  const waited = $derived(waiting?.state === "retrying" && waiting.retry_in_ms > 0 ? Math.min(100, Math.round(100 * (1 - waitLeft / waiting.retry_in_ms))) : 0);
-  const lastError = $derived(waiting && "error" in waiting ? waiting.error : (run?.error ?? ""));
-  const secs = (ms: number) => {
-    const s = ms / 1000;
-    return `${s >= 10 || Number.isInteger(s) ? Math.round(s) : s.toFixed(1)} s`;
-  };
-  /** What is true of the board where the flash failed. */
-  const where = (key: StepKey) =>
-    key === "write"
-      ? "The image is not on the board as it was chosen: Retry writes all of it again."
-      : key === "boot"
-        ? "The image is written and was read back whole. Atlas keeps looking for the board running it."
-        : "Nothing was written. The board is still safe to flash.";
-  const note = $derived(
-    stopped
-      ? `Stopped by hand. ${where(failedAt)}`
-      : waiting?.state === "refused"
-        ? `Refused: this does not change by itself. ${where(failedAt)}`
-        : waiting?.state === "retrying"
-          ? `Trying again by itself. ${where(failedAt)}`
-          : `The flash ended here and is not tried again on its own. ${where(failedAt)}`,
-  );
-
-  /** The flow's lines and the app's, newest first, each at its wall-clock time. */
-  const lines = $derived.by((): FlashLine[] => {
-    if (!run) return [];
-    const level = (text: string): FlashLine["level"] => (/^try \d+: /.test(text) || text.startsWith("err: ") ? "err" : text.startsWith("warn: ") ? "warn" : "info");
-    const strip = (text: string) => text.replace(/^(warn|err): /, "");
-    const fromFlow = (flow?.log ?? []).map((line) => ({ at_ms: run.flow_started_ms + line.at_ms, level: level(line.text), text: strip(line.text) }));
-    return [...run.log, ...fromFlow].sort((a, b) => b.at_ms - a.at_ms);
-  });
-  /** The three newest flashes; the block keeps three rows' height however many there are. */
-  const recent = $derived((flash?.recent ?? []).slice(0, 3));
-  /** An image packed with xz (the one OS image, `.flash`, or an `.img.xz`): its size is the packed one. */
-  const compressed = (file: string) => /\.(flash|xz)$/i.test(file);
-  /** The folder a chosen file is in, said beside its name. */
-  const folder = (path: string) => path.replace(/[\\/][^\\/]*$/, "") || "/";
+      if (res.simulated) {
+        downloadMsg = res.detail ?? `Downloaded ${asset.name}.`;
+        if (isOta && targetDevice) {
+          await call("board.slots.install", { id: targetDevice.id }).catch(() => {});
+        }
+      } else if (res.path && isOta && targetDevice) {
+        downloadMsg = `Starting OTA install of ${asset.name} on ${nameOf(targetDevice)}…`;
+        await call("board.slots.install", { id: targetDevice.id, path: res.path });
+      } else if (res.path) {
+        downloadMsg = `Loaded ${asset.name}. Ready to flash.`;
+        sourceTab = "local";
+      }
+    } catch (e) {
+      downloadMsg = e instanceof Error ? e.message : String(e);
+    } finally {
+      downloadBusy = "";
+    }
+  }
 </script>
 
-<Page title="Flash a board" crumb="Atlas /" grid="grid-template-columns:260px minmax(0,1fr); grid-template-rows:minmax(0,1fr);">
-  {#snippet chips()}
-    {#if board || run}
-      <span class="chip acc"><span class="dot acc"></span>{rom?.label ?? run?.family ?? "Boot ROM"}</span>
-      <span class="chip neu">{board ? nameOf(board) : run?.name}</span>
-    {/if}
-    {#if run && failing}
-      <span class="chip {stopped ? 'off' : 'err'}" data-flash-chip="failed">{stopped ? "stopped" : "failed"} at {SHORT[failedAt].toLowerCase()}</span>
-    {:else if booted && flow?.end?.end === "booted"}
-      <span class="chip ok" data-flash-chip="booted">runs {flow.end.slot}</span>
-    {/if}
-  {/snippet}
-  {#snippet actions()}
-    {#if usbSerialMcus.length > 0}
-      <button class="btn quiet" onclick={() => go("mcu", usbSerialMcus[0]?.id ?? "")}>
-        <Icon name="chip" />USB-Serial MCUs ({usbSerialMcus.length})
-      </button>
-    {/if}
-    {#if active}
-      <button disabled={!!busy} class="btn quiet" onclick={() => ask("flash.cancel")}>Cancel</button>
-    {:else if ready}
-      {#if run}<button disabled={!!busy} class="btn quiet" onclick={() => ask("flash.dismiss")}>Clear</button>{/if}
-      <button disabled={!!busy} class="btn pri" onclick={start}><Icon name="bolt" />{run ? "Flash again" : "Flash"}</button>
-    {:else if run}
-      <button disabled={!!busy} class="btn quiet" onclick={() => ask("flash.dismiss")}>Clear</button>
-    {/if}
-  {/snippet}
+{#if !app.ready}
+  <Page title="Flash & Update" crumb="Atlas /" grid="grid-template-columns:minmax(0,1.25fr) minmax(0,0.95fr); grid-template-rows:minmax(0,1fr);">
+    <section class="panel"><div class="ph"><h2>Release &amp; image source</h2></div><div class="pb"><Skel rows={5} row="" style="height:26px" /></div></section>
+    <section class="panel"><div class="ph"><h2>Progress &amp; log</h2></div><div class="pb"><Skel rows={5} row="" style="height:22px" /></div></section>
+  </Page>
+{:else}
+  <Page
+    title="Flash & Update"
+    crumb={targetDevice ? `Devices / ${nameOf(targetDevice)} /` : "Atlas /"}
+    grid="grid-template-rows:auto minmax(0,1fr); grid-template-columns:minmax(0,1.22fr) minmax(0,0.98fr);"
+  >
+    {#snippet chips()}
+      {#if targetDevice}
+        {@const st = stateOf(targetDevice)}
+        <span class="chip {st.tone}"><span class="dot {st.dot}"></span>{nameOf(targetDevice)} · {isOta ? "OTA slot update" : "USB Boot ROM"}</span>
+      {:else}
+        <span class="chip neu">Select a board or plug one in</span>
+      {/if}
+      {#if updateAvailable && latestRelease}
+        <span class="chip acc" data-update-badge><span class="dot acc pulse"></span>Update available: {latestRelease.tag}</span>
+      {/if}
+    {/snippet}
 
-  <section class="panel" data-panel="steps">
-    <div class="ph"><h2>Steps</h2></div>
-    <div class="pb" style="padding:6px 12px">
-      {#if !app.ready}<Skel rows={6} row="" style="height:42px;display:flex;align-items:center" />{/if}
-      {#each app.ready ? steps : [] as step, index (step.key)}
-        <div class="step {step.state}" data-step={step.key} data-state={step.state}>
-          <div class="mark">{#if step.state === "done"}&#10003;{:else if step.state === "fail"}!{:else}{index + 1}{/if}</div>
-          <div style="min-width:0">
-            <div class="st">{step.title}</div>
-            <!-- In full: a long detail (a refusal, a file name) wraps instead of being cut. -->
-            <div class="sd" style="white-space:normal;overflow-wrap:anywhere">{step.detail}</div>
+    {#snippet actions()}
+      {#if targetDevice && isOta}
+        <button class="btn quiet" onclick={() => go("board", targetDevice.id)}>Back to board</button>
+      {/if}
+      {#if !isOta && active}
+        <button class="btn danger" onclick={() => ask("flash.cancel")}>Cancel flash</button>
+      {:else if !isOta && readyToFlash}
+        <button class="btn pri" data-flash-start disabled={busy} onclick={startBootRomFlash}><Icon name="bolt" />Flash board</button>
+      {/if}
+    {/snippet}
+
+    <!-- Animated Staged Progress Bar -->
+    <section class="panel" style="grid-column:1/-1" data-panel="stages">
+      <div class="ph">
+        <h2>Target &amp; Update Pipeline</h2>
+        <select
+          class="sel"
+          aria-label="Target device"
+          value={targetId}
+          onchange={(e) => (pickedTargetId = e.currentTarget.value)}
+        >
+          {#if targets.length === 0}
+            <option value="">No board connected</option>
+          {:else}
+            {#each targets as d (d.id)}
+              <option value={d.id}>
+                {nameOf(d)} ({d.identity.state === "boot-rom" ? "USB Bootloader" : `Running ${d.default_version ?? d.identity.versions["os"] ?? ""}`.trim()})
+              </option>
+            {/each}
+          {/if}
+        </select>
+        <span class="grow"></span>
+        {#if otaInstall && !otaInstall.final}
+          <span class="chip acc"><span class="dot spin"></span>{otaInstall.stage} · {Math.round(otaInstall.percent ?? 0)}%</span>
+        {:else if booted}
+          <span class="chip ok"><span class="dot ok"></span>Booted &amp; verified</span>
+        {:else if active}
+          <span class="chip acc"><span class="dot spin"></span>Flashing…</span>
+        {/if}
+      </div>
+      <div class="stages" data-stage-track>
+        {#each stages as st, i (st.key)}
+          <div class="stage-pill {st.state}" data-stage={st.key} data-stage-state={st.state}>
+            {#if st.state === "done"}
+              <Icon name="check" />
+            {:else if st.state === "cur"}
+              <span class="dot spin"></span>
+            {:else if st.state === "fail"}
+              <span class="dot err"></span>
+            {:else}
+              <span class="mono faint">{i + 1}</span>
+            {/if}
+            <span>{st.label}</span>
           </div>
+        {/each}
+      </div>
+      {#if !isOta && romBoard}
+        <div class="note warn" style="margin:0 12px 10px" data-bootloader-notice>
+          <b>Generic USB Bootloader ({romBoard.identity.attributes["soc"] ?? "Boot ROM"}):</b>
+          multiple boards share this silicon USB ID. Confirm the target hardware and select the exact product image before flashing.
         </div>
-      {/each}
-    </div>
-    <div class="subhead"><h2 class="up" style="margin:0;color:var(--fg-muted)">Recent flashes here</h2></div>
-    <div style="padding:2px 10px;flex:none" data-panel="recent">
-      {#each recent as done (done.at_ms + done.name)}
-        {@const word = recentWord(done)}
-        <div class="tr" style="grid-template-columns:minmax(0,1fr) 88px;min-height:24px;font-size:11px">
-          <div><b>{done.name}</b> <span class="faint">{dayTime(done.at_ms, app.now)}</span></div>
-          <div><span class="chip {word.tone}">{#if word.tone !== "off"}<span class="dot {word.tone}"></span>{/if}{word.word}</span></div>
+      {/if}
+    </section>
+
+    <!-- Left Column: Source Picker (GitHub Releases vs Local File) -->
+    <section class="panel fill" data-panel="source">
+      <div class="ph">
+        <h2>Image source</h2>
+        <div class="seg">
+          <button type="button" class:on={sourceTab === "releases"} data-tab="releases" onclick={() => (sourceTab = "releases")}>GitHub Releases</button>
+          <button type="button" class:on={sourceTab === "local"} data-tab="local" onclick={() => (sourceTab = "local")}>Local file</button>
+        </div>
+        <span class="grow"></span>
+        {#if sourceTab === "releases"}
+          <button class="btn sm quiet" disabled={releasesLoading} onclick={loadReleases}>
+            <Icon name="retry" />{releasesLoading ? "Checking…" : "Refresh"}
+          </button>
+        {/if}
+      </div>
+
+      {#if sourceTab === "releases"}
+        <div class="rows" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px" data-releases-pane>
+          {#if downloadMsg}
+            <div class="note info" data-download-msg>{downloadMsg}</div>
+          {/if}
+          {#if releasesError}
+            <div class="note warn">{releasesError}</div>
+          {/if}
+          {#if releasesLoading && releases.length === 0}
+            <Skel rows={4} row="" style="height:28px" />
+          {:else if releases.length === 0}
+            <div class="empty-box" style="margin:0">
+              <div>No GitHub releases found for <span class="mono">{releaseRepo || "this channel"}</span>.</div>
+              <button class="btn sm" onclick={() => (sourceTab = "local")}>Use a local .flash file instead</button>
+            </div>
+          {:else}
+            {#each releases as rel (rel.tag)}
+              <div class="rel-card" data-release={rel.tag}>
+                <div class="rel-head">
+                  <b>{rel.name || rel.tag}</b>
+                  <span class="chip {rel.prerelease ? 'info' : 'ok'}">{rel.tag}</span>
+                  {#if rel === latestRelease && updateAvailable}
+                    <span class="chip acc">Update available</span>
+                  {/if}
+                  <span class="sp"></span>
+                  {#if rel.published_at}
+                    <span class="faint mono">{rel.published_at.slice(0, 10)}</span>
+                  {/if}
+                </div>
+                {#if rel.notes}
+                  <div class="rel-notes muted">{rel.notes}</div>
+                {/if}
+                <div class="rel-assets">
+                  {#each rel.assets as asset (asset.name)}
+                    <div class="asset-row">
+                      <Icon name="file" />
+                      <span class="mono ell">{asset.name}</span>
+                      <span class="faint mono">{size(asset.size)}</span>
+                      <span class="sp"></span>
+                      <button
+                        class="btn sm pri"
+                        data-download-asset={asset.name}
+                        disabled={Boolean(downloadBusy) || (!targetDevice && isOta)}
+                        onclick={() => downloadAndInstall(asset)}
+                      >
+                        <Icon name="download" />
+                        {downloadBusy === asset.name ? "Downloading…" : isOta ? "Download & Install" : "Download & Load"}
+                      </button>
+                    </div>
+                  {:else}
+                    <div class="faint" style="font-size:11px">No `.flash`, `.img.xz`, or `.bundle` assets attached.</div>
+                  {/each}
+                </div>
+              </div>
+            {/each}
+          {/if}
         </div>
       {:else}
-        {#if app.ready}
-          <div class="tr faint" style="grid-template-columns:minmax(0,1fr);min-height:24px;font-size:11px;border-bottom:0"><div>None yet on this computer.</div></div>
-        {:else}
-          <Skel rows={1} style="min-height:24px;border-bottom:0" />
-        {/if}
-      {/each}
-      <!-- Rows kept for flashes not made yet, so the block is as tall with one as with three. -->
-      {#each { length: 3 - Math.max(1, recent.length) } as _, i (i)}
-        <div class="tr" style="grid-template-columns:minmax(0,1fr) 88px;min-height:24px;font-size:11px;visibility:hidden;border-bottom:0" aria-hidden="true"><div>·</div></div>
-      {/each}
-    </div>
-  </section>
+        <div class="pb fill" style="gap:10px" data-local-pane>
+          <div class="local-box">
+            <Icon name="bolt" sm={false} />
+            <div style="font-weight:600;color:var(--fg)">
+              {isOta ? "Install local OS image via OTA" : "Choose a local first-flash image"}
+            </div>
+            <div class="muted" style="max-width:380px">
+              Supports signed `.flash`, `.img.xz`, and `.bundle` images. Atlas verifies the board target and signature before writing.
+            </div>
+            <button class="btn pri" data-pick-local disabled={busy} onclick={pickLocalAndInstall}>
+              <Icon name="folder" />{isOta ? "Choose image & install…" : "Choose image…"}
+            </button>
+          </div>
 
-  {#if run && failing}
-    {@const state = waiting?.state ?? "ended"}
-    <div style="display:grid;grid-template-rows:auto minmax(0,1fr);gap:8px;min-height:0;min-width:0">
-      <section class="panel" data-panel="failure" data-status={state} data-failed-step={failedAt}>
-        <div class="ph">
-          <h2>{SHORT[failedAt]} {stopped ? "stopped" : state === "refused" ? "refused" : "failed"}</h2><span class="grow"></span>
-          {#if state === "retrying"}
-            <span class="chip err"><span class="dot err"></span>Retrying</span>
-          {:else if state === "stopped"}
-            <span class="chip off"><span class="dot off"></span>Stopped</span>
-          {:else if state === "refused"}
-            <span class="chip err"><span class="dot err"></span>Refused</span>
-          {:else}
-            <span class="chip err"><span class="dot err"></span>Failed</span>
-          {/if}
-        </div>
-        <div class="pb" style="display:flex;flex-direction:column;gap:8px">
-          <div class="note" class:err={!stopped} style="white-space:normal" data-note="failure">{note}</div>
-          <dl class="kv">
-            {#if waiting && "attempt" in waiting}
-              <dt>Attempts</dt><dd>{waiting.attempt} so far, never gives up on its own</dd>
-            {/if}
-            <dt>Last error</dt><dd style="white-space:normal;overflow-wrap:anywhere" data-last-error>{lastError}</dd>
-            {#if waiting?.state === "retrying"}
-              <dt>Backoff</dt><dd>{secs(waiting.retry_in_ms)}, capped at {secs(flash?.backoff_cap_ms ?? 0)} between tries</dd>
-              <dt>Next try</dt><dd class="num">in {Math.ceil(waitLeft / 1000)} s</dd>
-            {:else if waiting}
-              <dt>Backoff</dt><dd>{stopped ? "stopped by hand" : "none: it waits for you"}</dd>
-              <dt>Next try</dt><dd>not until you press Retry</dd>
-            {/if}
-          </dl>
-          <div class="bar err" style="height:4px"><i style="width:{waiting?.state === 'retrying' ? waited : 0}%"></i></div>
-          <div style="display:flex;gap:6px;align-items:center;flex-wrap:nowrap">
-            {#if waiting?.state === "retrying"}
-              <button disabled={!!busy} class="btn sm pri" onclick={() => ask("flash.retry")}><Icon name="retry" />Retry now</button>
-              <button disabled={!!busy} class="btn sm" onclick={() => ask("flash.stop")}><Icon name="stop" />Stop retrying</button>
-            {:else if waiting}
-              <button disabled={!!busy} class="btn sm pri" onclick={() => ask("flash.retry")}><Icon name="retry" />Retry</button>
-            {:else if board && rom && image?.state === "ready"}
-              <button disabled={!!busy} class="btn sm pri" onclick={start}><Icon name="retry" />Start again</button>
-            {/if}
-            <span class="sp"></span>
-            <button disabled={!!busy} class="btn sm quiet" onclick={bundle}><Icon name="bundle" />Make support bundle</button>
-          </div>
-          <!-- Where the bundle was written, in full. -->
-          <div class="faint" style="font-size:11px;white-space:normal;overflow-wrap:anywhere" data-bundled>
-            {bundled ||
-              (state === "retrying"
-                ? "Stop retrying is a manual off. Nothing starts again until you press Retry."
-                : waiting
-                  ? "Nothing starts again until you press Retry."
-                  : "Nothing is tried again on its own.")}
-          </div>
-        </div>
-      </section>
-      <section class="panel" data-panel="log">
-        <div class="ph"><h2>Log</h2><span class="grow"></span><span class="kicker">this flash only</span></div>
-        <div class="pb lines">
-          {#each lines as line, index (index)}
-            <div class="ln"><span class="t">{clock(line.at_ms)}</span><span class="lv-{line.level}">{line.level}</span><span>{line.text}</span></div>
-          {/each}
-        </div>
-      </section>
-    </div>
-  {:else}
-    <div style="display:grid;grid-template-rows:auto auto minmax(0,1fr);gap:8px;min-height:0;min-width:0">
-      <section class="panel" data-panel="image" data-image={image?.state ?? "none"}>
-        <div class="ph">
-          <h2>Image</h2><span class="grow"></span><span class="chip neu">first-flash image</span>
-          <!-- Always in its place: it cannot be pressed while a flash is running. -->
-          <button class="btn sm" class:pri={app.ready && !active && image?.state !== "ready"} disabled={!app.ready || active || !!busy} onclick={() => ask("flash.pick_image")}><Icon name="folder" />{image ? "Choose another…" : "Choose image…"}</button>
-        </div>
-        <div class="pb">
-          <!-- The same four rows in every state, so the panels below never move. A refused file's
-               reason takes the place of the three rows that have nothing to say about it. -->
-          <dl class="kv" style="grid-template-rows:repeat(4,auto)">
-            <dt style="grid-area:1/1">File</dt>
-            <dd style="grid-area:1/2" data-file>
-              {#if !app.ready}
-                <div class="ph-skel" style="width:40%;margin-top:3px"></div>
-                <div class="faint" style="font-size:10.5px;visibility:hidden" aria-hidden="true">·</div>
-              {:else if image}
-                <div class="ell" data-file-name>{image.file}</div>
-                <div class="faint ell" style="font-size:10.5px" data-file-folder>{folder(image.path)}</div>
+          {#if image}
+            <div class="note {image.state === 'refused' ? 'err' : image.state === 'ready' ? 'ok' : 'info'}" data-picked-image>
+              {#if image.state === "ready"}
+                <b>{image.file}</b> · {size(image.bytes)} · {image.board} · {signatureWords(image, settings()?.security ?? false)}
+                {#if !isOta && readyToFlash}
+                  <div style="margin-top:6px">
+                    <button class="btn sm pri" onclick={startBootRomFlash}><Icon name="bolt" />Start flash now</button>
+                  </div>
+                {/if}
+              {:else if image.state === "refused"}
+                Refused: {image.words}
               {:else}
-                <div data-file-name>none chosen yet</div>
-                <div class="faint" style="font-size:10.5px;visibility:hidden" aria-hidden="true">·</div>
-              {/if}
-            </dd>
-            {#if image?.state === "refused"}
-              <dt style="grid-area:2/1;visibility:hidden">Size</dt>
-              <dt style="grid-area:3/1;visibility:hidden">Built for</dt>
-              <dt style="grid-area:4/1;visibility:hidden">Signature</dt>
-              <dd class="note err" style="grid-area:2/1/5/-1;white-space:normal;overflow:hidden" data-refused>{image.words}</dd>
-            {:else}
-              <dt style="grid-area:2/1">Size</dt>
-              <dd style="grid-area:2/2">
-                {#if image?.state === "ready"}{size(image.bytes)} {compressed(image.file) ? "compressed" : "file"}, {size(image.raw_bytes)} written{:else if image}{size(image.bytes)}{image.state === "reading" ? " · reading" : ""}{:else}·{/if}
-              </dd>
-              <dt style="grid-area:3/1">Built for</dt><dd style="grid-area:3/2" data-built-for>{image?.state === "ready" ? `${image.board}${image.slots.length ? ` · ${image.slots.length === 1 ? "slot" : "slots"} ${image.slots.join(", ")}` : ""}` : "·"}</dd>
-              <dt style="grid-area:4/1">Signature</dt><dd style="grid-area:4/2">{signatureWords(image, settings()?.security ?? false)}</dd>
-            {/if}
-          </dl>
-        </div>
-      </section>
-      <section class="panel" data-panel="board">
-        <div class="ph">
-          <h2>Board</h2><span class="grow"></span>
-          {#if !app.ready}
-            <span class="chip info"><span class="dot info"></span>Scanning</span>
-          {:else if board}
-            <span class="chip acc"><span class="dot acc"></span>found in boot ROM</span>
-          {:else if away}
-            <span class="chip info"><span class="dot info"></span>being flashed</span>
-          {:else}
-            <span class="chip info"><span class="dot spin"></span>Looking on USB</span>
-          {/if}
-        </div>
-        {#if !app.ready}
-          <div class="pb"><Skel rows={4} row="" style="height:18px;display:flex;align-items:center" /><div class="note" style="margin-top:8px;visibility:hidden">·</div></div>
-        {:else if board || away}
-          <div class="pb" data-board={board ? "found" : "away"}>
-            <dl class="kv">
-              <dt>Found on</dt><dd>USB {port}{board ? ` · boot ID ${board.identity.attributes["usb-id"] ?? board.identity.attributes["usb"] ?? "not reported"}` : ""}</dd>
-              <dt>Family</dt><dd>{rom?.label ?? board?.identity.model ?? run?.family ?? "boot ROM"}{board ? "" : " · left its boot ROM for the flash"}</dd>
-              <dt>Loader</dt><dd style="white-space:normal;overflow-wrap:anywhere" data-loader>{rom?.loader ?? "none in this build for this family"}</dd>
-              <dt>Flasher image</dt><dd style="white-space:normal;overflow-wrap:anywhere" data-flasher>{rom?.flasher ?? "none in this build for this family"}</dd>
-            </dl>
-            <div class="note" class:warn={rom !== undefined && !rom.flasher} class:ok={booted} style="margin-top:8px" data-note="limit">
-              {#if booted && flow?.end?.end === "booted"}
-                Flashed: {flow.end.words}.
-              {:else if rom && !rom.flasher}
-                This build sends the loader and stops at the flasher: it has no storage gadget or flasher image for this family. Nothing is written to the board.
-              {:else}
-                {rom?.note ?? "The flash starts the board's storage gadget, writes the image and reads all of it back, then restarts the board and waits for it to run the new slot."}
+                Reading {image.file}…
               {/if}
             </div>
+          {/if}
+        </div>
+      {/if}
+    </section>
+
+    <!-- Right Column: Live Progress, Failure Controls, and Activity Log -->
+    <section class="panel fill" data-panel="progress">
+      <div class="ph">
+        <h2>Status &amp; transfer log</h2>
+        <span class="grow"></span>
+        {#if waiting}
+          <button class="btn sm pri" onclick={() => ask("flash.retry")}><Icon name="retry" />Retry now</button>
+          {#if waiting.state === "retrying"}
+            <button class="btn sm" onclick={() => ask("flash.stop")}><Icon name="stop" />Stop retrying</button>
+          {/if}
+        {/if}
+        {#if ended || booted}
+          <button class="btn sm quiet" onclick={() => ask("flash.dismiss")}>Clear</button>
+        {/if}
+      </div>
+
+      <div class="pb fill" style="gap:8px">
+        {#if isOta && otaInstall}
+          <div class="note {otaInstall.stage === 'failed' ? 'err' : otaInstall.stage === 'done' ? 'ok' : 'acc'}" data-ota-progress>
+            <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
+              <b>{otaInstall.title}</b>
+              <span class="chip neu">{otaInstall.stage}</span>
+              <span class="sp"></span>
+              {#if !otaInstall.final}
+                <button class="btn sm quiet" onclick={() => targetDevice && call("board.slots.install.cancel", { id: targetDevice.id })}>Cancel</button>
+              {/if}
+            </div>
+            {#if otaInstall.percent !== null && !otaInstall.final}
+              <div class="bar"><i style="width:{otaInstall.percent}%"></i></div>
+            {/if}
+            <div class="faint" style="margin-top:4px">{otaInstall.busy ?? otaInstall.detail}</div>
           </div>
-        {:else if roms.length > 1}
-          <div class="pb flush tbl">
-            {#each roms as candidate (candidate.id)}
-              <div class="tr link" role="button" tabindex="0" data-choose={candidate.id} style="grid-template-columns:minmax(0,1fr) 150px;min-height:26px" onclick={() => go("flash", candidate.id)} onkeydown={(e) => e.key === "Enter" && go("flash", candidate.id)}>
-                <div><b>{nameOf(candidate)}</b> <span class="faint">USB {candidate.identity.address}</span></div>
-                <div><span class="chip acc"><span class="dot acc"></span>Boot ROM, waiting</span></div>
+        {/if}
+
+        {#if run}
+          <div class="rows lines" style="flex:1;min-height:0;background:var(--inset);padding:8px 10px;border-radius:4px;border:1px solid var(--hairline)">
+            {#each run.log as line, i (i)}
+              <div class="ln">
+                <span class="t">{clock(line.at_ms)}</span>
+                <span class="lv-{line.level}">{line.level}</span>
+                <span>{line.text}</span>
               </div>
+            {:else}
+              <div class="faint">Waiting for flash progress…</div>
             {/each}
           </div>
         {:else}
-          <!-- The same rows as for a board that was found, so the panel keeps its height and the log below does not move. -->
-          <div class="pb" data-board="none">
-            <dl class="kv">
-              <dt>Found on</dt><dd class="faint">·</dd>
-              <dt>Family</dt><dd class="faint">·</dd>
-              <dt>Loader</dt><dd class="faint">·</dd>
-              <dt>Flasher image</dt><dd class="faint">·</dd>
-            </dl>
-            <div class="note" style="margin-top:8px">
-              No board is in its boot ROM. Plug one in over USB with its boot button held; it shows up here as soon as it does, and Atlas keeps looking.
+          <div class="empty-box" style="margin:0">
+            <div style="font-weight:600;color:var(--fg)">Ready</div>
+            <div class="muted" style="max-width:340px">
+              Pick a GitHub release or a local `.flash` file on the left. Transfer, signature verification, reboot, and reconnection progress stream live here.
             </div>
           </div>
         {/if}
-      </section>
-      <section class="panel" data-panel="sent">
-        <div class="ph"><h2>Log</h2><span class="grow"></span><span class="kicker">this flash only</span></div>
-        <div class="pb" style="display:flex;flex-direction:column;gap:8px">
-          {#if flow?.loaded || flow?.written}
-            <dl class="kv">
-              {#each flow?.loaded?.facts ?? [] as [label, value] (label)}
-                <dt>{label}</dt><dd>{value}</dd>
-              {/each}
-              {#if flow?.written}
-                <dt>Written</dt><dd style="white-space:normal;overflow-wrap:anywhere" data-written>{size(flow.written.written)}, read back whole · {flow.written.signature}</dd>
-              {/if}
-            </dl>
-          {/if}
-          {#if run}
-            <div class="lines" style="flex:1;min-height:0">
-              {#each lines as line, index (index)}
-                <div class="ln"><span class="t">{clock(line.at_ms)}</span><span class="lv-{line.level}">{line.level}</span><span>{line.text}</span></div>
-              {/each}
-            </div>
-          {:else if app.ready}
-            <div class="faint" style="font-size:11px">Nothing has been sent yet.</div>
-          {:else}
-            <Skel rows={2} row="" style="height:17px;display:flex;align-items:center" />
-          {/if}
-        </div>
-      </section>
-    </div>
-  {/if}
-</Page>
+
+        {#if (flash?.recent.length ?? 0) > 0}
+          <div style="border-top:1px solid var(--hairline);padding-top:6px">
+            <div class="up faint" style="margin-bottom:4px">Recent flashes</div>
+            {#each (flash?.recent ?? []).slice(0, 3) as rec, i (i)}
+              <div style="display:flex;gap:8px;font-size:11px;padding:2px 0">
+                <b class="ell">{rec.name}</b>
+                <span class="sp"></span>
+                <span class="muted">{recentWord(rec).word} · {dayTime(rec.at_ms, app.now)}</span>
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
+    </section>
+  </Page>
+{/if}
+
+<style>
+  .rel-card {
+    border: 1px solid var(--glass-border);
+    border-radius: 6px;
+    background: var(--inset);
+    padding: 9px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .rel-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .rel-notes {
+    font-size: 11px;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    max-height: 76px;
+    overflow-y: auto;
+  }
+  .rel-assets {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    border-top: 1px solid var(--hairline);
+    padding-top: 6px;
+  }
+  .asset-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11px;
+  }
+  .local-box {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    gap: 8px;
+    padding: 20px 14px;
+    border: 1px dashed var(--glass-border-strong);
+    border-radius: 6px;
+    background: var(--inset);
+  }
+</style>
