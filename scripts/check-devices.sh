@@ -1064,6 +1064,9 @@ erofs_rule() {  # <devices dir> <plans dir>: plans hold <product dir name>.json
     fam=$(product_family "$p")
     named+="$fam "
     if [[ -z $fam ]]; then
+      if grep -qE '^recipe = "ipk' "$p" && ! grep -qE '^os[[:space:]]*=' "$p"; then
+        out+="NOTE products/$pname: package-only product (no OS/kernel); erofs rule skipped"$'\n'; continue
+      fi
       out+="FAIL products/$pname: its board names no family, so its kernel cannot be checked"$'\n'; rc=1; continue
     fi
     pj=$plans/$pname.json
@@ -2302,9 +2305,15 @@ fi
 # gaia validate stops at the first bad file and names its file and key, so each file gets its own
 # run and every bad file is reported. The kind comes from the directory the file sits in.
 validate_file() {  # <kind> <file>
-  # A product's recipe names are checked against the locked Gaia's recipes/ (validate --recipes).
+  # A product's recipe names are checked against its own recipes/ when present (e.g. ipk packages), else locked Gaia's recipes/.
   local recipes_arg=()
-  if [[ $1 == product && -d $recipes ]]; then recipes_arg=(--recipes "$recipes"); fi
+  if [[ $1 == product ]]; then
+    if [[ -d $(dirname "$2")/recipes ]]; then
+      recipes_arg=(--recipes "$(dirname "$2")/recipes")
+    elif [[ -d $recipes ]]; then
+      recipes_arg=(--recipes "$recipes")
+    fi
+  fi
   if "$gaia" validate "$2" --kind "$1" ${recipes_arg[@]+"${recipes_arg[@]}"} >"$outs" 2>&1; then
     cat "$outs"
   else
@@ -2496,7 +2505,9 @@ for product in $(find products -mindepth 2 -maxdepth 2 -name product.toml 2>/dev
   mapfile -t slot_args < <(slot_settings_args "$view/$product" "$CHECK_VERSION")
   if [[ ${#slot_args[@]} -gt 0 ]]; then plan_args+=("${slot_args[@]}"); fi
   pjson=$plans/$(basename "$pdir").json
-  if "$gaia" plan "$product" --lock "$committed" --recipes "$recipes" "${tool_args[@]}" ${plan_args[@]+"${plan_args[@]}"} --json >"$pjson" 2>"$outs"; then
+  prod_recipes=$recipes
+  [[ -d $pdir/recipes ]] && prod_recipes=$pdir/recipes
+  if "$gaia" plan "$product" --lock "$committed" --recipes "$prod_recipes" "${tool_args[@]}" ${plan_args[@]+"${plan_args[@]}"} --json >"$pjson" 2>"$outs"; then
     echo "check-devices: ok $product: planned, not built (gaia plan; this repo holds no build record)"
     # The hand-merge rule (raze-app-example, 2026-11-29): an extending product with merged-by-hand.toml beside it (the
     # same product written out whole) is planned a second time from that file, with the same lock and arguments, and

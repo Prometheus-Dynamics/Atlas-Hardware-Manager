@@ -62,6 +62,10 @@ fi
 fail=0
 for product in $(find "$repo/devices/products" -mindepth 2 -maxdepth 2 -name product.toml | sort); do
   pdir=$(dirname "$product"); pname=$(basename "$pdir")
+  if grep -qE '^recipe = "ipk' "$product" && ! grep -qE '^os[[:space:]]*=' "$product"; then
+    echo "check-config-only: NOTE products/$pname: package-only product (no Buildroot OS); skipped"
+    continue
+  fi
   input_args=()
   if grep -rqs 'input = "bench-key"' "$pdir"; then input_args=(--input "bench-key=$pub"); fi
   # pc-key (the zero-3e-bench product): the throwaway key, comment removed by pc-key-strip.sh as build-product does.
@@ -75,7 +79,9 @@ for product in $(find "$repo/devices/products" -mindepth 2 -maxdepth 2 -name pro
   if [[ ${#slot_args[@]} -gt 0 ]]; then setting_args=("${slot_args[@]}"); fi
   out=$scratch/$pname.out
   start=$SECONDS
-  if "$gaia" build "$product" --recipes "$recipes" ${input_args[@]+"${input_args[@]}"} ${setting_args[@]+"${setting_args[@]}"} "${tool_args[@]}" --config-only >"$out" 2>&1; then
+  prod_recipes=$recipes
+  [[ -d $pdir/recipes ]] && prod_recipes=$pdir/recipes
+  if "$gaia" build "$product" --recipes "$prod_recipes" ${input_args[@]+"${input_args[@]}"} ${setting_args[@]+"${setting_args[@]}"} "${tool_args[@]}" --config-only >"$out" 2>&1; then
     echo "check-config-only: ok products/$pname: configuration resolved, nothing compiled ($((SECONDS - start)) s)"
   else
     fail=1

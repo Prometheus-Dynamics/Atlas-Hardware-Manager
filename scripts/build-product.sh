@@ -115,6 +115,7 @@ gaia=${GAIA_BIN:-$dir/bin/gaia}
 gaia_line=$("$gaia" --version 2>&1 | head -1 || true)
 [[ $gaia_line == *"($commit)"* ]] || die "$gaia prints '$gaia_line', not the commit devices/gaia.lock names ($commit)"
 recipes=$dir/src/recipes
+[[ -d $(dirname "$product")/recipes ]] && recipes=$(dirname "$product")/recipes
 [[ -d $recipes ]] || die "no recipes at $recipes: run scripts/check-devices.sh first (it fetches Gaia's checkout)"
 
 export GAIA_STORE=${GAIA_STORE:-${XDG_CACHE_HOME:-$HOME/.cache}/atlas/gaia-store}

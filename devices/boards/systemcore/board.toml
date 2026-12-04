@@ -1,9 +1,8 @@
 # WPILib's SystemCore (the FRC robot controller, Limelight OS): an aarch64 Linux device whose software is installed as
-# .ipk packages with opkg, so its one description is the target only (Gaia's packages example says the same). Ported as B8
-# (data only; workstream D, sc-e, writes the SystemCore code that reads it). Recognition is in app/app.json (port 4800,
-# keyed by team). Its SoC, RAM and storage are not in the dev record and are not guessed here: none is needed for an
-# .ipk. The .ipk products (ruling (a): one per program) are NOT written: the pinned Gaia has no `ipk`
-# recipe, so they cannot validate at faee5c67. Open question to the coordinator.
+# .ipk packages with opkg, so its one description is the target only (Gaia's packages example says the same).
+# Recognition is on port 4800 (/api/team), keyed by team. Its SoC, RAM and storage are not needed for an .ipk.
+# Built by devices/products/systemcore-package using Gaia's gaia.package.ipk node (one .ipk per program:
+# systemcore-orion, systemcore-lemnos, and systemcore-config).
 version = 1
 name = "systemcore"
 description = "WPILib SystemCore (aarch64, Linux, opkg)"
