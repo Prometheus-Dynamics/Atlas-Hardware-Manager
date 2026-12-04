@@ -23,6 +23,14 @@ atlas rollback <device> [--json]
 
 # Restart a running board into USB boot (no boot button, no SSH)
 atlas usb-boot <device> [--json]
+
+# Manage a SystemCore controller (pure-Rust russh bootstrap + Orion queries)
+atlas controller status <host> [--json]
+atlas controller install <host> [--user root] [--password ...] [--catalog <dir>]
+atlas controller remove <host> [--user root] [--password ...]
+atlas controller products <host> [--catalog <dir>] [--json]
+atlas controller boards <host> [--json]
+atlas controller flash <host> --port <port> --image <image.flash>
 ```
 
 **Exit codes (`slots`, `last-boot`, `rollback`, `usb-boot`):**

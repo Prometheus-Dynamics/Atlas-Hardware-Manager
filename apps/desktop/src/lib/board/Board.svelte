@@ -10,6 +10,10 @@
   import Skel from "../ui/Skel.svelte";
   import HardwareCharts from "./HardwareCharts.svelte";
   import TerminalPane from "./TerminalPane.svelte";
+  import PipelinesWorkspace from "../vision/PipelinesWorkspace.svelte";
+  import CamerasWorkspace from "../vision/CamerasWorkspace.svelte";
+  import FieldCalWorkspace from "../vision/FieldCalWorkspace.svelte";
+  import OrionTopicsWorkspace from "../vision/OrionTopicsWorkspace.svelte";
   import { call } from "../api/client";
   import { app, breadcrumb, inventory, scan, topic } from "../stores/app.svelte";
   import { go } from "../stores/route.svelte";
@@ -342,6 +346,29 @@
     });
   });
 
+  // ----- mission control workspaces (1-6 keyboard shortcuts) --------------------------------
+  type Workspace = "overview" | "pipelines" | "cameras" | "field" | "hardware" | "orion";
+  let workspace = $state<Workspace>("overview");
+  const WORKSPACES: { id: Workspace; label: string; kbd: string }[] = [
+    { id: "overview", label: "Overview", kbd: "1" },
+    { id: "pipelines", label: "Pipelines", kbd: "2" },
+    { id: "cameras", label: "Cameras", kbd: "3" },
+    { id: "field", label: "3D Field & Cal", kbd: "4" },
+    { id: "hardware", label: "Hardware & IMU", kbd: "5" },
+    { id: "orion", label: "Orion & NT4", kbd: "6" },
+  ];
+
+  $effect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT")) return;
+      const found = WORKSPACES.find((w) => w.kbd === e.key);
+      if (found) workspace = found.id;
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
   // ----- dock tabs -------------------------------------------------------------------------
   type Tab = "logs" | "hardware" | "files" | "camera" | "term";
   let tab = $state<Tab>("logs");
@@ -621,7 +648,9 @@
   <Page
     title={nameOf(device)}
     crumb="Devices /"
-    grid="grid-template-rows:auto minmax(0,1fr); grid-template-columns:minmax(0,0.92fr) minmax(0,1.28fr);"
+    grid={workspace === "overview"
+      ? "grid-template-rows:auto auto minmax(0,1fr); grid-template-columns:minmax(0,0.92fr) minmax(0,1.28fr);"
+      : "grid-template-rows:auto minmax(0,1fr); grid-template-columns:minmax(0,1fr);"}
   >
     {#snippet chips()}
       {#if rebootPhase === "rebooting"}
@@ -659,6 +688,41 @@
       </button>
     {/snippet}
 
+    <!-- Unified Mission Control Workspace Switcher -->
+    <nav class="ws-bar" style="grid-column:1/-1" aria-label="Device workspaces" data-workspace-bar>
+      {#each WORKSPACES as ws (ws.id)}
+        <button
+          type="button"
+          class="ws-tab"
+          class:on={workspace === ws.id}
+          data-ws={ws.id}
+          onclick={() => (workspace = ws.id)}
+        >
+          <span>{ws.label}</span>
+          <span class="ws-kbd mono">{ws.kbd}</span>
+        </button>
+      {/each}
+    </nav>
+
+    {#if workspace === "pipelines"}
+      <PipelinesWorkspace boardName={nameOf(device)} {online} hardware={board?.hardware ?? []} />
+    {:else if workspace === "cameras"}
+      <CamerasWorkspace boardId={id} {online} {cameras} />
+    {:else if workspace === "field"}
+      <FieldCalWorkspace boardId={id} boardName={nameOf(device)} />
+    {:else if workspace === "hardware"}
+      <section class="panel fill" style="min-height:0">
+        <HardwareCharts boardId={id} hardware={board?.hardware ?? []} stale={Boolean(stale)} />
+      </section>
+    {:else if workspace === "orion"}
+      <OrionTopicsWorkspace
+        boardName={nameOf(device)}
+        ip={device.ip}
+        mdns={device.mdns_host}
+        hardware={board?.hardware ?? []}
+        actions={board?.actions ?? []}
+      />
+    {:else}
     <!-- Top Vitals Strip + Metadata + Primary "Open Web UI" -->
     <section class="panel" style="grid-column:1/-1" data-panel="readings">
       <div class="ph">
@@ -921,7 +985,7 @@
             {#if !online}
               <div class="empty-box"><div>{unread}</div></div>
             {:else}
-              <HardwareCharts hardware={board?.hardware ?? []} stale={Boolean(stale)} />
+              <HardwareCharts boardId={id} hardware={board?.hardware ?? []} stale={Boolean(stale)} />
             {/if}
           </div>
         {:else if tab === "files"}
@@ -1055,10 +1119,55 @@
         {/if}
       </div>
     </section>
+    {/if}
   </Page>
 {/if}
 
 <style>
+  .ws-bar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px;
+    border-radius: 6px;
+    border: 1px solid var(--glass-border);
+    background: var(--glass);
+    overflow-x: auto;
+    flex: none;
+  }
+  .ws-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 11px;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--fg-muted);
+    font-size: 11.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+  }
+  .ws-tab:hover {
+    color: var(--fg);
+    background: var(--glass-hover);
+  }
+  .ws-tab.on {
+    color: var(--accent-text);
+    background: var(--accent-tint);
+    border-color: var(--accent);
+    font-weight: 600;
+  }
+  .ws-kbd {
+    font-size: 9.5px;
+    opacity: 0.6;
+    padding: 0 4px;
+    border-radius: 3px;
+    border: 1px solid var(--glass-border-strong);
+  }
   .board-meta {
     display: flex;
     align-items: center;

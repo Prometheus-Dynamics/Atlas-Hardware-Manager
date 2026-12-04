@@ -12,6 +12,7 @@ test("every device is grouped cleanly without a Robot section and Watching statu
   await expect(app.locator(".tr.g")).toHaveText([
     "Controllers",
     "Boards & sensors",
+    "Bootloader devices",
     "Removable disks",
     "Offline",
   ]);

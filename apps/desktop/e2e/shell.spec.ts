@@ -15,13 +15,14 @@ test("the simulated devices arrive by events and fill the clean sidebar tree (no
     "All devices",
     "sc-practice",
     "bench-a",
-    "bench-b",
     "bench-c",
+    "bench-b",
     "old-bench",
     "SD card 64 GB",
     "Flash & Update",
     "Settings",
   ]);
+  await expect(side).toContainText("Bootloaders");
   await expect(side).not.toContainText("Practice field");
 });
 

@@ -17,6 +17,38 @@ export const app = $state({
 
 const topics = $state<Record<string, unknown>>({});
 
+export type FastTelemetry = {
+  ts_ms: number;
+  live: boolean;
+  imu: {
+    quat: [number, number, number, number] | null;
+    accel: [number, number, number] | null;
+    gyro: [number, number, number] | null;
+    euler: [number, number, number] | null;
+  };
+  scalars: Record<string, number>;
+};
+
+const fastLatest = new Map<string, FastTelemetry>();
+const fastSubs = new Map<string, Set<(frame: FastTelemetry) => void>>();
+
+/** Subscribe to 20 Hz non-reactive hardware/IMU frames (zero Svelte DOM churn). */
+export function subscribeFast(boardId: string, fn: (frame: FastTelemetry) => void): () => void {
+  const key = `board_fast:${boardId}`;
+  let set = fastSubs.get(key);
+  if (!set) {
+    set = new Set();
+    fastSubs.set(key, set);
+  }
+  set.add(fn);
+  const existing = fastLatest.get(key);
+  if (existing) fn(existing);
+  return () => {
+    set?.delete(fn);
+    if (set && set.size === 0) fastSubs.delete(key);
+  };
+}
+
 export function topic<T>(name: string): T | undefined {
   return topics[name] as T | undefined;
 }
@@ -38,13 +70,33 @@ function onSnapshot(snapshot: Snapshot) {
   app.version = snapshot.version;
   app.mode = snapshot.mode;
   for (const name of Object.keys(topics)) if (!(name in snapshot.topics)) delete topics[name];
-  Object.assign(topics, snapshot.topics);
+  for (const [name, data] of Object.entries(snapshot.topics)) {
+    if (name.startsWith("board_fast:")) {
+      if (data && typeof data === "object") {
+        const frame = data as FastTelemetry;
+        fastLatest.set(name, frame);
+        fastSubs.get(name)?.forEach((fn) => fn(frame));
+      }
+    } else {
+      topics[name] = data;
+    }
+  }
   app.ready = true;
   app.unreachable = "";
   applyTheme();
 }
 
 function onUpdate(update: Update) {
+  if (update.topic.startsWith("board_fast:")) {
+    if (update.data === null) {
+      fastLatest.delete(update.topic);
+    } else {
+      const frame = update.data as FastTelemetry;
+      fastLatest.set(update.topic, frame);
+      fastSubs.get(update.topic)?.forEach((fn) => fn(frame));
+    }
+    return;
+  }
   if (update.data === null) delete topics[update.topic];
   else topics[update.topic] = update.data;
   if (update.topic === "settings") applyTheme();

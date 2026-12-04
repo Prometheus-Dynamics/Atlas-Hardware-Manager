@@ -1,0 +1,142 @@
+// IMU attitude math & Mahony sensor fusion filter: converts raw Orion IMU quaternion,
+// accelerometer + gyroscope, or Euler degrees into the 3D case orientation quaternion.
+// Ported from HeliOS's hardware-verified Raze Gen 1 IMU frame mapping.
+
+/** Unit quaternion [w, x, y, z]: board frame to world frame (z up). */
+export type Quat = [number, number, number, number];
+
+const KP = 2;
+const MAX_DT = 0.1;
+const G_BAND: [number, number] = [6, 13.6];
+
+/** Case frame in IMU frame (measured on Raze hardware: lens -z, power terminal +x). */
+export const CASE_IN_IMU: Quat = [0, Math.SQRT1_2, -Math.SQRT1_2, 0];
+
+export function normalize(q: Quat): Quat {
+  const n = Math.hypot(q[0], q[1], q[2], q[3]) || 1;
+  return [q[0] / n, q[1] / n, q[2] / n, q[3] / n];
+}
+
+export function multiply(a: Quat, b: Quat): Quat {
+  return [
+    a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+    a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+    a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+    a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
+  ];
+}
+
+/** Smooth spherical linear interpolation between unit quaternions a and b. */
+export function slerp(a: Quat, b: Quat, t: number): Quat {
+  let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+  let bx = b[1],
+    by = b[2],
+    bz = b[3],
+    bw = b[0];
+  if (dot < 0) {
+    dot = -dot;
+    bw = -bw;
+    bx = -bx;
+    by = -by;
+    bz = -bz;
+  }
+  if (dot > 0.9995) {
+    return normalize([
+      a[0] + t * (bw - a[0]),
+      a[1] + t * (bx - a[1]),
+      a[2] + t * (by - a[2]),
+      a[3] + t * (bz - a[3]),
+    ]);
+  }
+  const theta0 = Math.acos(Math.max(-1, Math.min(1, dot)));
+  const sin0 = Math.sin(theta0);
+  const s0 = Math.sin((1 - t) * theta0) / sin0;
+  const s1 = Math.sin(t * theta0) / sin0;
+  return normalize([
+    s0 * a[0] + s1 * bw,
+    s0 * a[1] + s1 * bx,
+    s0 * a[2] + s1 * by,
+    s0 * a[3] + s1 * bz,
+  ]);
+}
+
+/** Tilt quaternion aligning measured gravity vector (ax, ay, az) with world +z. */
+export function fromGravity(ax: number, ay: number, az: number): Quat {
+  const n = Math.hypot(ax, ay, az) || 1;
+  const [x, y, z] = [ax / n, ay / n, az / n];
+  const half = Math.acos(Math.max(-1, Math.min(1, z))) / 2;
+  const s = Math.hypot(x, y);
+  if (s < 1e-9) return z >= 0 ? [1, 0, 0, 0] : [0, 1, 0, 0];
+  const k = Math.sin(half) / s;
+  return normalize([Math.cos(half), y * k, -x * k, 0]);
+}
+
+/** Construct unit quaternion from ZYX Euler angles in degrees. */
+export function fromEulerDeg(rollDeg: number, pitchDeg: number, yawDeg: number): Quat {
+  const r = (rollDeg * Math.PI) / 360;
+  const p = (pitchDeg * Math.PI) / 360;
+  const y = (yawDeg * Math.PI) / 360;
+  const cr = Math.cos(r),
+    sr = Math.sin(r);
+  const cp = Math.cos(p),
+    sp = Math.sin(p);
+  const cy = Math.cos(y),
+    sy = Math.sin(y);
+  return normalize([
+    cr * cp * cy + sr * sp * sy,
+    sr * cp * cy - cr * sp * sy,
+    cr * sp * cy + sr * cp * sy,
+    cr * cp * sy - sr * sp * cy,
+  ]);
+}
+
+/** One Mahony fusion step (gyro rad/s, accel m/s², dt s). */
+export function mahonyStep(
+  q: Quat,
+  gyro: [number, number, number],
+  accel: [number, number, number],
+  dt: number,
+): Quat {
+  const clampedDt = Math.max(0, Math.min(MAX_DT, dt));
+  let [gx, gy, gz] = gyro;
+  const [w, x, y, z] = q;
+  const an = Math.hypot(accel[0], accel[1], accel[2]);
+  if (an > G_BAND[0] && an < G_BAND[1]) {
+    const [ax, ay, az] = [accel[0] / an, accel[1] / an, accel[2] / an];
+    const vx = 2 * (x * z - w * y);
+    const vy = 2 * (w * x + y * z);
+    const vz = w * w - x * x - y * y + z * z;
+    gx += KP * (ay * vz - az * vy);
+    gy += KP * (az * vx - ax * vz);
+    gz += KP * (ax * vy - ay * vx);
+  }
+  const h = 0.5 * clampedDt;
+  return normalize([
+    w + h * (-x * gx - y * gy - z * gz),
+    x + h * (w * gx + y * gz - z * gy),
+    y + h * (w * gy - x * gz + z * gx),
+    z + h * (w * gz + x * gy - y * gx),
+  ]);
+}
+
+/** Roll, pitch, yaw in degrees (ZYX). */
+export function euler(q: Quat): { roll: number; pitch: number; yaw: number } {
+  const [w, x, y, z] = q;
+  const deg = 180 / Math.PI;
+  return {
+    roll: Math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y)) * deg,
+    pitch: Math.asin(Math.max(-1, Math.min(1, 2 * (w * y - z * x)))) * deg,
+    yaw: Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)) * deg,
+  };
+}
+
+/** Rotation about world z that zeroes current yaw heading. */
+export function headingOffset(q: Quat): Quat {
+  const half = (-euler(q).yaw * Math.PI) / 360;
+  return [Math.cos(half), 0, 0, Math.sin(half)];
+}
+
+/** Transform IMU frame quaternion to 3D case frame quaternion. */
+export function caseOrientation(q: Quat): Quat {
+  return multiply(q, CASE_IN_IMU);
+}

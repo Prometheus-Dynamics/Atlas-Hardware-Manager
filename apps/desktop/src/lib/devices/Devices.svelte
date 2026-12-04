@@ -25,6 +25,7 @@
     return [
       { title: "Controllers", rows: t.controllers },
       { title: "Boards & sensors", rows: t.boards },
+      { title: "Bootloader devices", rows: t.bootloaders },
       { title: "Removable disks", rows: t.disks },
       { title: "Offline", rows: t.offline },
     ].filter((group) => group.rows.length > 0);

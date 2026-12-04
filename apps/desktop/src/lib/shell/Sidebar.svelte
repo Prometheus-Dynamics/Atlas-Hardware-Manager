@@ -1,7 +1,10 @@
 <script lang="ts">
-  // Unified navigation rail: All devices, Controllers, Boards, Offline, Disks, and Tools.
-  // No Robot wrapper section — every device is first-class and capability-driven.
+  // Unified Mission Control navigation rail: Fleet overview, Controllers, Vision & Boards,
+  // Bootloader Devices (separated cleanly so generic silicon boot-ROMs are never mistaken for
+  // running boards), Offline, Disks, and Tools. Automatically hides desktop-only USB/Disk
+  // controls when compiled in Web Mode (`VITE_ATLAS_MODE=web`).
   import Icon from "../ui/Icon.svelte";
+  import { HAS_DESKTOP_TOOLS } from "../api/mode";
   import { app, inventory } from "../stores/app.svelte";
   import { href, route } from "../stores/route.svelte";
   import { nameOf, pageOf, stateOf } from "../devices/state";
@@ -10,7 +13,10 @@
   const groups = $derived(tree(inventory()));
   const shortVersion = $derived(app.version.split("+")[0] ?? "");
   const totalVisible = $derived(
-    groups.controllers.length + groups.boards.length + groups.disks.length + groups.offline.length,
+    groups.controllers.length +
+      groups.boards.length +
+      (HAS_DESKTOP_TOOLS ? groups.bootloaders.length + groups.disks.length : 0) +
+      groups.offline.length,
   );
   const on = (page: string, arg = "") => page !== "flash" && route.page === page && (arg === "" || route.arg === arg);
 </script>
@@ -48,12 +54,24 @@
       {/each}
     {/if}
 
-    {#each groups.boards as device (device.id)}
-      {@const state = stateOf(device)}
-      <a class="nav" class:on={on(pageOf(device), device.id)} href={href(pageOf(device), device.id)} style="--d:1">
-        <span class="dot {state.dot}"></span><span class="t">{nameOf(device)}</span>
-      </a>
-    {/each}
+    {#if groups.boards.length > 0}
+      <div class="sec up">Boards &amp; Sensors</div>
+      {#each groups.boards as device (device.id)}
+        {@const state = stateOf(device)}
+        <a class="nav" class:on={on(pageOf(device), device.id)} href={href(pageOf(device), device.id)} style="--d:1">
+          <span class="dot {state.dot}"></span><span class="t">{nameOf(device)}</span>
+        </a>
+      {/each}
+    {/if}
+
+    {#if HAS_DESKTOP_TOOLS && groups.bootloaders.length > 0}
+      <div class="sec up">Bootloaders</div>
+      {#each groups.bootloaders as device (device.id)}
+        <a class="nav" class:on={on("flash", device.id)} href={href("flash", device.id)} style="--d:1">
+          <span class="dot acc"></span><span class="t">{nameOf(device)}</span>
+        </a>
+      {/each}
+    {/if}
 
     {#if groups.offline.length > 0}
       <div class="sec up">Offline</div>
@@ -64,7 +82,7 @@
       {/each}
     {/if}
 
-    {#if groups.disks.length > 0}
+    {#if HAS_DESKTOP_TOOLS && groups.disks.length > 0}
       <div class="sec up">Disks</div>
       {#each groups.disks as device (device.id)}
         <a class="nav" class:on={on("disk", device.id)} href={href("disk", device.id)} style="--d:1">
@@ -75,9 +93,11 @@
   </div>
 
   <div class="sec up">Tools</div>
-  <a class="nav" class:on={route.page === "flash"} href={href("flash")} style="--d:0">
-    <Icon name="bolt" /><span class="t">Flash &amp; Update</span>
-  </a>
+  {#if HAS_DESKTOP_TOOLS}
+    <a class="nav" class:on={route.page === "flash"} href={href("flash")} style="--d:0">
+      <Icon name="bolt" /><span class="t">Flash &amp; Update</span>
+    </a>
+  {/if}
   <a class="nav" class:on={route.page === "settings"} href={href("settings")} style="--d:0">
     <Icon name="gear" /><span class="t">Settings</span>
   </a>

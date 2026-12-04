@@ -68,14 +68,37 @@ test("Logs tab shows live board logs with wall/boot time and Last Boots is compa
   await expect(boots).toHaveAttribute("open", "");
 });
 
-test("Hardware tab displays live SVG charts and interactive 3D IMU orientation viewer", async ({ app, bridge }) => {
+test("Hardware tab displays live Canvas charts and 3D CAD IMU orientation viewer", async ({ app, bridge }) => {
   await openBoard(app, bridge);
   await app.locator('[data-panel="dock"] .tabbar').getByText("Hardware").click();
   await expect(app.locator("[data-panel-hardware]")).toBeVisible();
   await expect(app.locator("[data-hw-charts] [data-chart]").first()).toBeVisible();
-  await expect(app.locator("[data-imu-viewer] canvas")).toBeVisible();
+  await expect(app.locator("[data-imu-viewer] canvas")).toBeVisible(SETTLE);
   await expect(app.locator("[data-imu-viewer]")).toContainText("Roll");
   await expect(app.locator("[data-imu-viewer]")).toContainText("Pitch");
+});
+
+test("Mission Control workspace bar switches cleanly across Pipelines, Cameras, 3D Field, Hardware & IMU, and Orion & NT4", async ({ app, bridge }) => {
+  await openBoard(app, bridge);
+  await app.locator('[data-ws="pipelines"]').click();
+  await expect(app.locator('[data-workspace="pipelines"]')).toBeVisible();
+  await expect(app.locator('[data-workspace="pipelines"]')).toContainText("Daedalus");
+
+  await app.locator('[data-ws="cameras"]').click();
+  await expect(app.locator('[data-workspace="cameras"]')).toBeVisible();
+
+  await app.locator('[data-ws="field"]').click();
+  await expect(app.locator('[data-workspace="field"]')).toBeVisible();
+
+  await app.locator('[data-ws="hardware"]').click();
+  await expect(app.locator("[data-imu-viewer]")).toBeVisible();
+
+  await app.locator('[data-ws="orion"]').click();
+  await expect(app.locator('[data-workspace="orion"]')).toBeVisible();
+  await expect(app.locator('[data-workspace="orion"]')).toContainText("Live Orion");
+
+  await app.locator('[data-ws="overview"]').click();
+  await expect(app.locator('[data-panel="readings"]')).toBeVisible();
 });
 
 test("Files tab renders two-column tree and file inspector", async ({ app, bridge }) => {

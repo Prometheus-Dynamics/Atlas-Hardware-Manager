@@ -200,7 +200,15 @@ export const DEMO = {
 export async function demoSettled(page: Page) {
   const side = page.locator("aside.side");
   await settles(page, "the demo tree's six records", () => expect(side.locator("a.nav .dot")).toHaveCount(6, { timeout: SETTLE_MS }));
-  await expect(side.locator(".sec")).toHaveText(["Devices", "Controllers", "Offline", "Disks", "Tools"]);
+  await expect(side.locator(".sec")).toHaveText([
+    "Devices",
+    "Controllers",
+    "Boards & Sensors",
+    "Bootloaders",
+    "Offline",
+    "Disks",
+    "Tools",
+  ]);
   for (const record of Object.values(DEMO)) {
     if (record !== DEMO.radio) await expect(side.getByText(record.name, { exact: true })).toBeVisible();
   }

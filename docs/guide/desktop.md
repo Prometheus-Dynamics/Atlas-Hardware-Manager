@@ -1,59 +1,64 @@
-# Atlas Desktop App Guide
+# Atlas Desktop & Unified Web UI Guide
 
-The Atlas Desktop App (`apps/desktop`, Tauri 2 + SvelteKit) is non-blocking by design: every scan, reading, camera frame, and flash job runs asynchronously in Rust and streams updates to the UI via events.
+The Atlas app (`apps/desktop`, Tauri 2 + Svelte 5) is the unified Mission Control UI and device manager for Razes/cameras, SystemCores, non-camera sensors, ESP32s, and USB bootloader devices. Every scan, telemetry stream, camera frame, controller call, and flash job runs asynchronously in Rust and streams updates via events.
 
 ## Launching & Building
 
 ```bash
-# Development (with simulated nodes available via ATLAS_SIM=1)
-cd apps/desktop && pnpm tauri dev
+# Development (with simulated devices via ATLAS_SIM=demo)
+cd apps/desktop && bun run app:sim
 
-# Standalone production binary (Linux, Windows, or macOS)
+# Native Desktop release binary (full speed, recommended for live bench use)
+cd apps/desktop && bun run build
 cargo build -p atlas-app --features custom-protocol --release
+
+# Embedded Web Mode bundle (served directly from a board on :5800; hides desktop-only USB/disk tools)
+cd apps/desktop && bun run build:web
 ```
 
-## Left Rail & Device Inventory
+## Unified Left Rail & Device Discovery
 
-- **Instant startup:** Opens immediately with the last saved inventory while background USB-NCM, mDNS (`_orion._tcp.local.`), and USB boot-ROM scans run.
-- **Connection badges:** Each board row displays its friendly name, current state (`Ready`, `Faulted`, `Flasher`, `USB boot`, `Offline`), and resolved IP when connected over USB-NCM or LAN.
+- **Instant startup:** Opens immediately with the last saved inventory while background USB-NCM, mDNS (`_orion._tcp.local.`), SystemCore USB (`172.27.0.1` / `172.26.0.1`), ESP32 USB-serial, and USB boot-ROM watchers run.
+- **Calm status + manual scan:** The header shows a calm `Watching · USB & network` indicator with an explicit **Scan now** button.
+- **Clean grouping, zero mislabeling:** Devices are grouped under **Controllers**, **Boards & Sensors**, **Bootloaders**, **Offline**, and **Disks**. Generic silicon USB boot-ROM IDs (e.g., Broadcom `0a5c:2712`) are always labeled **`Bootloader Device (<chip>)`** — never guessed as a specific product — so you always choose the exact target image explicitly.
 - **No false faults:** Standard Orion nodes without Lemnos appear normally and offer Orion logs, files, actions, and topics without showing a Lemnos error.
 
-## Board Page
+## Unified Board & Vision Studio Workspaces
 
-Selecting a connected board opens its tabbed Board page with a top **Observability Strip** (`data-board-info`):
+Selecting a running board opens its **Mission Control Workspace Bar** (keyboard shortcuts `1`–`6`):
 
-- **Identity & network:** Friendly name, board serial, copyable resolved IP, copyable mDNS hostname (`*.local`), and live aggregate `lemnos.health` status pill.
-- **App shortcut:** One-click **Open app** button launches the board's web application URL (`app.url` if published by the board, otherwise `http://<ip>:5800` for boards serving a web UI on port 5800) in the system browser.
+1. **Overview (`1`):**
+   - **Uncluttered Vitals Strip:** CPU %, Temperature, Memory, Power, and Camera FPS with live sparklines.
+   - **Identity & Network Strip:** Copyable IP, copyable mDNS (`*.local`), Serial, and a primary **Open Web UI** button.
+   - **Animated Controls:** Locate and Reboot with live state transitions (`Rebooting…` -> `Offline` -> `Reconnecting…` -> `Back online`).
+   - **OS A/B Slots & Compact Last Boots:** Install / Update (routes directly to unified Flash & Update), Pin/Unpin, Trial, Confirm, Rollback, Set default, Remove, and collapsible boot history.
+   - **Dock (`Logs | Hardware | Files | Camera | Terminal`):** Live Logs (with automatic activity/health/boot fallback), two-column File Explorer (directory tree + preview/edit/save/download/backup), and a scrollable Orion Terminal with Ctrl+C, ↑/↓ history, auto-resize, and **Pop-out Window** (`#/terminal/<id>`).
+2. **Pipelines (`2`):** Interactive **Daedalus / Eidos** vision node graph studio with presets, draggable DAG nodes, per-stage frame budget bar, and node parameter inspector.
+3. **Cameras (`3`):** Live **Styx** camera feed viewer + ISP controls (sensor mode, exposure, gain, white balance, recording).
+4. **3D Field & Cal (`4`):** 60 FPS Field Pose & AprilTag frustum view + camera extrinsics/intrinsics calibration.
+5. **Hardware & IMU (`5`):**
+   - **Real 3D CAD IMU Viewer:** Renders `/models/raze-case.glb` (or a generic Sensor Module frame) via Three.js WebGL with `OrbitControls`, `RoomEnvironment` PBR lighting, `Zero yaw`, and smooth 60 FPS SLERP driven by 20 Hz `board_fast:<id>` Orion telemetry (zero Svelte DOM churn).
+   - **60 FPS Canvas Strip-Charts:** Hardware telemetry charts rendered directly on HTML5 Canvas.
+   - **Lemnos Hardware Table:** Full device health, bus, contract, and status inventory.
+6. **Orion & NT4 (`6`):** Live searchable Orion topic & action tree (click to copy) + FRC Team / NT4 Server IP bridge settings.
 
-### Tabs
+## SystemCore Controller Management (`F6`)
 
-1. **Overview / Hardware:**
-   - **System stats (`system.stats/1`):** Automatically synthesizes clear **CPU %** (with 1m/5m/15m load averages and uptime) and **Memory** (used/total GiB and percentage) tiles from Lemnos's `system.stats/1` topic.
-   - **Sensors & peripherals:** Live readings with units, limits, and device health badges; clicking a device opens its live detail view.
-2. **Slots:**
-   - Lists installed slots, active running slot, default slot, and last-boot reason.
-   - Supports one-click **Install** (push `.flash` or `.bundle`), **Trial**, **Confirm**, **Rollback**, and **Remove** (reversible actions need no modal confirmation; destructive confirmations stay inline without shifting layout).
-3. **Actions & Logs:**
-   - Trigger board-declared Orion/Lemnos actions with live progress and cancellation.
-   - Stream live board logs and download diagnostic files.
-4. **Camera (`F4`):**
-   - Automatically detects camera preview topics (`FieldType::Bytes` under `lemnos.*`, `camera.*`, or `styx.*`) or published HTTP stream URLs.
-   - Renders on-demand frames (JPEG, PNG, or WebP, capped at 1 MiB per frame) directly in the Board dock without saturating the USB link.
+Selecting a SystemCore opens its live controller page:
+- **Orion & Gateway lifecycle:** One-click install and remove over pure-Rust `russh` SSH bootstrap (never shells out to `ssh`/`scp`), with inline confirmation and live `NodeFacts` / resource inventory.
+- **Product Catalog (`.ipk`):** Lists available and installed controller packages (`systemcore-orion`, `systemcore-lemnos`, `systemcore-config`) with one-click install/remove.
+- **Boards Behind Controller:** Shows boards discovered through the controller's gateway with direct **Flash** support.
 
-## Flash Page
+## Unified Flash & Update
 
-- Detects boards in USB boot ROM (e.g., BCM2712 `0a5c:2712`) or running the flasher.
-- Runs the same `atlas-flash-flow` engine as the CLI: boots the RAM flasher or storage gadget, streams and verifies `.img` / `.img.xz` / `.flash` images, and watches for the board's first boot back into Orion.
-- Never silently gives up on transient failures: retries with bounded backoff (capped at 5–10 s), keeps a manual stop button in reach, and shows an explicit **Retry now** control.
-
-## Robot & NetworkTables (`NT4`)
-
-- Add a robot by team number or host address to see its roboRIO, radio, and attached vision/coprocessor boards grouped under one robot view.
-- Built-in NetworkTables 4 viewer and optional local NT4 test server (powered by Orion's `orion-nt4`) let you inspect and edit topics without a roboRIO.
+Handles both **running-board OTA slot updates** and **USB Boot-ROM first-flash** from one screen:
+- **GitHub Releases tab:** Shows latest channel release with `Update available` badge, release notes, and one-click download & install.
+- **Local file tab:** Pick local `.flash`, `.img.xz`, or `.img` images with signature verification.
+- **4-stage animated pipeline:** `Transfer` -> `Verify` -> `Reboot` -> `Reconnect`.
 
 ## Settings
 
-- **Security switch:** Off by default for FRC bench convenience; when enabled, unsigned images are refused before any write.
-- **Signing keys:** Add or remove trusted public keys (inline confirmation, no layout jump).
-- **Retention & theme:** Configure `keep-last-N` slot policy, release channel, and Light/Dark theme (persisted across restarts).
-- **Support bundle:** Exports a single local archive containing app logs, breadcrumbs, failed-call history, and non-secret state for bug reports.
+- **Security & Trusted Keys:** Toggle signature enforcement and manage trusted Ed25519 keys.
+- **Release Channels & Slots:** Configure `stable` / `beta` / `nightly`, default `keep-last-N`, and Atlas self-updates.
+- **Signature Verification Log:** Audit trail of verified and refused bundles.
+- **Appearance & Diagnostics:** Dark/Light theme and one-click support bundle export.

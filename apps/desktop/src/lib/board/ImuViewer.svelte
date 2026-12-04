@@ -1,273 +1,510 @@
 <script lang="ts">
-  // Zero-dependency 3D IMU orientation viewer driven by live board telemetry.
-  // Accepts explicit Euler (roll/pitch/yaw), quaternion (qw/qx/qy/qz), or derives live tilt
-  // directly from accelerometer (accel_x/y/z) and gyro readings. Supports pointer orbit drag.
+  // Real 3D WebGL IMU Orientation Viewer: loads the actual CAD `raze-case.glb` (or a generic
+  // sensor frame for non-camera hardware) via Three.js with RoomEnvironment lighting, PBR
+  // materials, coated glass lens, soft shadow floor, OrbitControls, and smooth 60 FPS SLERP
+  // driven directly by 20 Hz `subscribeFast` Orion IMU telemetry (zero Svelte DOM re-renders!).
+  // Falls back cleanly to a 2D projected wireframe canvas when WebGL is unavailable (headless CI).
+  import { onMount } from "svelte";
+  import { subscribeFast, type FastTelemetry } from "../stores/app.svelte";
   import type { BoardDevice } from "./types";
+  import {
+    type Quat,
+    caseOrientation,
+    euler,
+    fromEulerDeg,
+    fromGravity,
+    headingOffset,
+    mahonyStep,
+    multiply,
+    normalize,
+    slerp,
+  } from "./attitude";
 
-  let { hardware = [] }: { hardware: BoardDevice[] } = $props();
+  let {
+    boardId = "",
+    hardware = [],
+  }: {
+    boardId?: string;
+    hardware?: BoardDevice[];
+  } = $props();
 
-  type Vec3 = [number, number, number];
-  const vecSub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-  const vecDot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-  const vecCross = (a: Vec3, b: Vec3): Vec3 => [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-  ];
-  const vecNorm = (a: Vec3): Vec3 => {
-    const l = Math.hypot(a[0], a[1], a[2]) || 1;
-    return [a[0] / l, a[1] / l, a[2] / l];
-  };
-  const rotXYZ = (p: Vec3, r: number, pt: number, y: number): Vec3 => {
-    let [x, yy, z] = p;
-    const cr = Math.cos(r), sr = Math.sin(r);
-    [yy, z] = [yy * cr - z * sr, yy * sr + z * cr];
-    const cp = Math.cos(pt), sp = Math.sin(pt);
-    [x, z] = [x * cp + z * sp, -x * sp + z * cp];
-    const cy = Math.cos(y), sy = Math.sin(y);
-    [x, yy] = [x * cy - yy * sy, x * sy + yy * cy];
-    return [x, yy, z];
-  };
+  let modelKind = $state<"raze-case" | "sensor-frame">("raze-case");
+  let webglFailed = $state(false);
+  let hasLiveSignal = $state(false);
+  let rateHz = $state(0);
 
-  // Extract live orientation in radians from hardware readings.
-  const imu = $derived.by(() => {
-    const vals = new Map<string, number>();
-    let source = "";
+  let hostEl = $state<HTMLDivElement | null>(null);
+  let fallbackCanvas = $state<HTMLCanvasElement | null>(null);
+  let rollEl = $state<HTMLElement | null>(null);
+  let pitchEl = $state<HTMLElement | null>(null);
+  let yawEl = $state<HTMLElement | null>(null);
+
+  // Mutable high-frequency state outside Svelte reactivity so 20-60 Hz updates cost zero DOM diffs.
+  let targetQuat: Quat = [1, 0, 0, 0];
+  let displayQuat: Quat = [1, 0, 0, 0];
+  let yawZero: Quat = [1, 0, 0, 0];
+  let rawQuat: Quat = [1, 0, 0, 0];
+  let lastSampleMs = 0;
+  let sampleTimes: number[] = [];
+  let resetOrbitFn: (() => void) | null = null;
+  let switchModelFn: ((kind: "raze-case" | "sensor-frame") => void) | null = null;
+
+  function ingestImu(imu: FastTelemetry["imu"], tsMs: number) {
+    let next: Quat | null = null;
+    if (imu.quat) {
+      next = normalize(imu.quat);
+    } else if (imu.euler) {
+      next = fromEulerDeg(imu.euler[0], imu.euler[1], imu.euler[2]);
+    } else if (imu.accel && imu.gyro) {
+      const dt = lastSampleMs > 0 ? (tsMs - lastSampleMs) / 1000 : 0.05;
+      next = lastSampleMs === 0 ? fromGravity(imu.accel[0], imu.accel[1], imu.accel[2]) : mahonyStep(rawQuat, imu.gyro, imu.accel, dt);
+    } else if (imu.accel) {
+      next = fromGravity(imu.accel[0], imu.accel[1], imu.accel[2]);
+    }
+    if (!next) return;
+    rawQuat = next;
+    targetQuat = multiply(yawZero, caseOrientation(next));
+    lastSampleMs = tsMs;
+    hasLiveSignal = true;
+    const now = performance.now();
+    sampleTimes.push(now);
+    while (sampleTimes.length > 0 && now - (sampleTimes[0] ?? now) > 1500) sampleTimes.shift();
+    if (sampleTimes.length >= 2) {
+      const first = sampleTimes[0] ?? now;
+      const last = sampleTimes[sampleTimes.length - 1] ?? now;
+      const span = (last - first) / 1000;
+      rateHz = span > 0.05 ? Math.round((sampleTimes.length - 1) / span) : 0;
+    }
+  }
+
+  // Fallback feed from 1 Hz `hardware` prop (used in sim or before first fast frame).
+  $effect(() => {
+    const flat: Record<string, number> = {};
     for (const dev of hardware) {
-      if (dev.state === "off") continue;
       for (const r of dev.readings) {
-        if (r.number === null) continue;
-        const k = r.name.toLowerCase();
-        if (!vals.has(k)) vals.set(k, r.number);
-        if (
-          !source &&
-          (k.includes("accel") || k.includes("gyro") || k === "roll" || k === "pitch" || k === "yaw" || k === "quat_w")
-        ) {
-          source = dev.shown.replace(/^lemnos\./, "");
-        }
+        if (r.number !== null) flat[r.name.toLowerCase()] = r.number;
       }
     }
-    const get = (...keys: string[]) => {
-      for (const k of keys) {
-        const v = vals.get(k);
-        if (v !== undefined) return v;
-      }
-      return undefined;
-    };
-
-    const qw = get("quat_w", "qw"), qx = get("quat_x", "qx"), qy = get("quat_y", "qy"), qz = get("quat_z", "qz");
-    if (qw !== undefined && qx !== undefined && qy !== undefined && qz !== undefined) {
-      const sinr = 2 * (qw * qx + qy * qz);
-      const cosr = 1 - 2 * (qx * qx + qy * qy);
-      const sinp = Math.max(-1, Math.min(1, 2 * (qw * qy - qz * qx)));
-      const siny = 2 * (qw * qz + qx * qy);
-      const cosy = 1 - 2 * (qy * qy + qz * qz);
-      return {
-        live: true,
-        source: source || "imu",
-        roll: Math.atan2(sinr, cosr),
-        pitch: Math.asin(sinp),
-        yaw: Math.atan2(siny, cosy),
-        ax: get("accel_x", "ax"),
-        ay: get("accel_y", "ay"),
-        az: get("accel_z", "az"),
-      };
+    const q =
+      flat["qw"] !== undefined && flat["qx"] !== undefined && flat["qy"] !== undefined && flat["qz"] !== undefined
+        ? ([flat["qw"], flat["qx"], flat["qy"], flat["qz"]] as Quat)
+        : null;
+    const a =
+      flat["accel_x"] !== undefined || flat["accel_y"] !== undefined || flat["accel_z"] !== undefined
+        ? ([flat["accel_x"] ?? 0, flat["accel_y"] ?? 0, flat["accel_z"] ?? 9.81] as [number, number, number])
+        : null;
+    const g =
+      flat["gyro_x"] !== undefined && flat["gyro_y"] !== undefined && flat["gyro_z"] !== undefined
+        ? ([flat["gyro_x"], flat["gyro_y"], flat["gyro_z"]] as [number, number, number])
+        : null;
+    const e =
+      flat["roll"] !== undefined || flat["pitch"] !== undefined || flat["yaw"] !== undefined
+        ? ([flat["roll"] ?? 0, flat["pitch"] ?? 0, flat["yaw"] ?? 0] as [number, number, number])
+        : null;
+    if (q || a || e) {
+      ingestImu({ quat: q, accel: a, gyro: g, euler: e }, Date.now());
     }
-
-    const r = get("roll", "roll_rad"), p = get("pitch", "pitch_rad"), y = get("yaw", "yaw_rad");
-    if (r !== undefined || p !== undefined || y !== undefined) {
-      const toRad = (v: number) => (Math.abs(v) > 6.5 ? (v * Math.PI) / 180 : v);
-      return {
-        live: true,
-        source: source || "imu",
-        roll: toRad(r ?? 0),
-        pitch: toRad(p ?? 0),
-        yaw: toRad(y ?? 0),
-        ax: get("accel_x", "ax"),
-        ay: get("accel_y", "ay"),
-        az: get("accel_z", "az"),
-      };
-    }
-
-    const ax = get("accel_x", "ax", "acc_x");
-    const ay = get("accel_y", "ay", "acc_y");
-    const az = get("accel_z", "az", "acc_z");
-    if (ax !== undefined && ay !== undefined && az !== undefined) {
-      const roll = Math.atan2(ay, az || 0.0001);
-      const pitch = Math.atan2(-ax, Math.hypot(ay, az) || 0.0001);
-      const gz = get("gyro_z", "gz") ?? 0;
-      return { live: true, source: source || "accelerometer", roll, pitch, yaw: gz * 0.25, ax, ay, az };
-    }
-    return { live: false, source: "", roll: 0, pitch: 0, yaw: 0, ax: undefined, ay: undefined, az: undefined };
   });
 
-  let canvas = $state<HTMLCanvasElement | null>(null);
-  let camYaw = $state(0.68);
-  let camPitch = $state(0.46);
-  let dragging = $state(false);
-  let lastPt = { x: 0, y: 0 };
-
-  function down(e: PointerEvent) {
-    dragging = true;
-    lastPt = { x: e.clientX, y: e.clientY };
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-  }
-  function move(e: PointerEvent) {
-    if (!dragging) return;
-    camYaw -= (e.clientX - lastPt.x) * 0.01;
-    camPitch = Math.max(-1.25, Math.min(1.35, camPitch + (e.clientY - lastPt.y) * 0.01));
-    lastPt = { x: e.clientX, y: e.clientY };
-  }
-  function up() {
-    dragging = false;
-  }
+  // Direct 20 Hz subscription (bypasses Svelte reactive tree completely).
+  $effect(() => {
+    if (!boardId) return;
+    return subscribeFast(boardId, (frame) => {
+      ingestImu(frame.imu, frame.ts_ms);
+    });
+  });
 
   $effect(() => {
-    const el = canvas;
-    if (!el) return;
-    const { roll, pitch, yaw, live } = imu;
-    const cy = camYaw;
-    const cp = camPitch;
-
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const rect = el.getBoundingClientRect();
-    const W = Math.max(200, Math.floor(rect.width));
-    const H = Math.max(140, Math.floor(rect.height));
-    if (el.width !== W * dpr || el.height !== H * dpr) {
-      el.width = W * dpr;
-      el.height = H * dpr;
-    }
-    const ctx = el.getContext("2d");
-    if (!ctx) return;
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, W, H);
-
-    const style = getComputedStyle(document.documentElement);
-    const colAccent = style.getPropertyValue("--accent").trim() || "#22d3ee";
-    const colOk = style.getPropertyValue("--ok").trim() || "#10b981";
-    const colErr = style.getPropertyValue("--err").trim() || "#f43f5e";
-    const colInfo = style.getPropertyValue("--info").trim() || "#38bdf8";
-    const colMuted = style.getPropertyValue("--fg-faint").trim() || "#64748b";
-    const colPanel = style.getPropertyValue("--glass-strong").trim() || "#1f293b";
-
-    const dist = 3.4;
-    const camPos: Vec3 = [dist * Math.cos(cp) * Math.cos(cy), dist * Math.cos(cp) * Math.sin(cy), dist * Math.sin(cp)];
-    const fwd = vecNorm(vecSub([0, 0, 0], camPos));
-    const right = vecNorm(vecCross(fwd, [0, 0, 1]));
-    const up = vecNorm(vecCross(right, fwd));
-    const fov = (46 * Math.PI) / 180;
-    const f = (W * 0.5) / Math.tan(fov * 0.5);
-
-    const proj = (p: Vec3) => {
-      const rel = vecSub(p, camPos);
-      const z = vecDot(rel, fwd);
-      return { x: W * 0.5 + (vecDot(rel, right) / z) * f, y: H * 0.5 - (vecDot(rel, up) / z) * f, z };
-    };
-
-    // Ground horizon grid
-    ctx.strokeStyle = "rgba(148,163,184,0.16)";
-    ctx.lineWidth = 1;
-    const gZ = -0.65;
-    for (let i = -3; i <= 3; i++) {
-      const a = proj([i * 0.45, -1.35, gZ]);
-      const b = proj([i * 0.45, 1.35, gZ]);
-      ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(b.x, b.y);
-      ctx.stroke();
-      const c = proj([-1.35, i * 0.45, gZ]);
-      const d = proj([1.35, i * 0.45, gZ]);
-      ctx.beginPath();
-      ctx.moveTo(c.x, c.y);
-      ctx.lineTo(d.x, d.y);
-      ctx.stroke();
-    }
-
-    const xf = (p: Vec3) => rotXYZ(p, roll, pitch, yaw);
-
-    // 3D Compute Board + Camera Lens Box (painter's algorithm)
-    const makeBox = (cx: number, cy0: number, cz: number, hx: number, hy: number, hz: number, topFill: string, sideFill: string) => {
-      const raw: Vec3[] = [
-        [cx - hx, cy0 - hy, cz - hz], [cx + hx, cy0 - hy, cz - hz], [cx + hx, cy0 + hy, cz - hz], [cx - hx, cy0 + hy, cz - hz],
-        [cx - hx, cy0 - hy, cz + hz], [cx + hx, cy0 - hy, cz + hz], [cx + hx, cy0 + hy, cz + hz], [cx - hx, cy0 + hy, cz + hz],
-      ];
-      const v = raw.map(xf);
-      const defs: [number[], string][] = [
-        [[4, 5, 6, 7], topFill],
-        [[0, 3, 2, 1], sideFill],
-        [[0, 1, 5, 4], sideFill],
-        [[2, 3, 7, 6], sideFill],
-        [[1, 2, 6, 5], sideFill],
-        [[3, 0, 4, 7], sideFill],
-      ];
-      return defs.map(([idx, fill]) => {
-        const pts = idx.map((i) => proj(v[i] ?? [0, 0, 0]));
-        const depth = pts.reduce((s, p) => s + p.z, 0) / pts.length;
-        return { pts, fill, depth };
-      });
-    };
-
-    const faces = [
-      ...makeBox(0, 0, 0, 0.72, 0.52, 0.08, live ? "rgba(34,211,238,0.28)" : colPanel, "rgba(30,41,59,0.88)"),
-      ...makeBox(0.54, 0, 0.16, 0.2, 0.2, 0.12, "rgba(16,185,129,0.34)", "rgba(15,23,42,0.92)"),
-    ].sort((a, b) => b.depth - a.depth);
-
-    for (const face of faces) {
-      ctx.beginPath();
-      face.pts.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
-      ctx.closePath();
-      ctx.fillStyle = face.fill;
-      ctx.fill();
-      ctx.strokeStyle = live ? colAccent : colMuted;
-      ctx.lineWidth = 1.1;
-      ctx.stroke();
-    }
-
-    // Oriented XYZ Axes
-    const origin = proj(xf([0, 0, 0]));
-    const axes: [Vec3, string, string][] = [
-      [[1.15, 0, 0], colErr, "X"],
-      [[0, 0.95, 0], colOk, "Y"],
-      [[0, 0, 0.85], colInfo, "Z"],
-    ];
-    ctx.font = "600 10px ui-monospace, monospace";
-    for (const [tip, color, label] of axes) {
-      const end = proj(xf(tip));
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 1.8;
-      ctx.beginPath();
-      ctx.moveTo(origin.x, origin.y);
-      ctx.lineTo(end.x, end.y);
-      ctx.stroke();
-      ctx.fillStyle = color;
-      ctx.fillText(label, end.x + 4, end.y + 3);
-    }
+    switchModelFn?.(modelKind);
   });
 
-  const deg = (r: number) => `${((r * 180) / Math.PI).toFixed(1)}°`;
+  function zeroHeading() {
+    yawZero = headingOffset(caseOrientation(rawQuat));
+    targetQuat = multiply(yawZero, caseOrientation(rawQuat));
+  }
+
+  function resetView() {
+    yawZero = [1, 0, 0, 0];
+    targetQuat = caseOrientation(rawQuat);
+    resetOrbitFn?.();
+  }
+
+  onMount(() => {
+    let gone = false;
+    let stopThree = () => {};
+    let hudTimer = 0;
+
+    // Update numeric Roll / Pitch / Yaw readout smoothly at 10 Hz via direct textContent.
+    hudTimer = window.setInterval(() => {
+      const ang = euler(displayQuat);
+      if (rollEl) rollEl.textContent = `${ang.roll.toFixed(1)}°`;
+      if (pitchEl) pitchEl.textContent = `${ang.pitch.toFixed(1)}°`;
+      if (yawEl) yawEl.textContent = `${ang.yaw.toFixed(1)}°`;
+    }, 100);
+
+    void (async () => {
+      try {
+        const THREE = await import("three");
+        const { GLTFLoader } = await import("three/examples/jsm/loaders/GLTFLoader.js");
+        const { RoomEnvironment } = await import("three/examples/jsm/environments/RoomEnvironment.js");
+        const { toCreasedNormals } = await import("three/examples/jsm/utils/BufferGeometryUtils.js");
+        const { OrbitControls } = await import("three/examples/jsm/controls/OrbitControls.js");
+        if (gone || !hostEl) return;
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
+        renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.08;
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        hostEl.appendChild(renderer.domElement);
+
+        const scene = new THREE.Scene();
+        const teardown: (() => void)[] = [];
+        let freed = false;
+        stopThree = () => {
+          if (freed) return;
+          freed = true;
+          for (const undo of teardown.splice(0)) undo();
+          scene.traverse((node) => {
+            const mesh = node as InstanceType<typeof THREE.Mesh>;
+            mesh.geometry?.dispose();
+            for (const mat of [mesh.material ?? []].flat()) mat.dispose();
+          });
+          renderer.dispose();
+          renderer.forceContextLoss();
+          renderer.domElement.remove();
+        };
+
+        const pmrem = new THREE.PMREMGenerator(renderer);
+        const environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+        teardown.push(() => {
+          environment.dispose();
+          pmrem.dispose();
+        });
+        scene.environment = environment;
+        scene.environmentIntensity = 0.9;
+
+        const camera = new THREE.PerspectiveCamera(32, 1, 0.005, 1.5);
+        const VIEW_FROM = new THREE.Vector3(0.075, 0.07, 0.11).normalize();
+        const FIT_RADIUS = 0.042;
+
+        scene.add(new THREE.HemisphereLight(0xe6ecf5, 0x15181d, 0.4));
+        const key = new THREE.DirectionalLight(0xffffff, 2.5);
+        key.position.set(0.12, 0.3, 0.16);
+        key.castShadow = true;
+        key.shadow.mapSize.set(1024, 1024);
+        key.shadow.camera.near = 0.05;
+        key.shadow.camera.far = 0.8;
+        key.shadow.camera.left = key.shadow.camera.bottom = -0.07;
+        key.shadow.camera.right = key.shadow.camera.top = 0.07;
+        key.shadow.bias = -0.0004;
+        key.shadow.normalBias = 0.0008;
+        key.shadow.radius = 4;
+        scene.add(key);
+
+        const rim = new THREE.DirectionalLight(0x22d3ee, 1.35);
+        rim.position.set(-0.5, 0.25, -0.45);
+        scene.add(rim);
+
+        const fill = new THREE.DirectionalLight(0xffe2c4, 0.45);
+        fill.position.set(-0.4, -0.1, 0.4);
+        scene.add(fill);
+
+        const floor = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.45, 0.45),
+          new THREE.ShadowMaterial({ opacity: 0.35 }),
+        );
+        floor.rotation.x = -Math.PI / 2;
+        floor.position.y = -0.042;
+        floor.receiveShadow = true;
+        scene.add(floor);
+
+        // Subtle reference grid on the floor plane.
+        const grid = new THREE.GridHelper(0.18, 12, 0x22d3ee, 0x1e293b);
+        grid.position.y = -0.0425;
+        (grid.material as InstanceType<typeof THREE.Material>).transparent = true;
+        (grid.material as InstanceType<typeof THREE.Material>).opacity = 0.28;
+        scene.add(grid);
+
+        const board = new THREE.Group();
+        const world = new THREE.Group();
+        world.quaternion.setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+        world.add(board);
+        scene.add(world);
+
+        // Coordinate axes: X red, Y green, Z cyan/blue (lens forward).
+        board.add(new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 0.052, 0xf43f5e, 0.008, 0.005));
+        board.add(new THREE.ArrowHelper(new THREE.Vector3(0, 1, 0), new THREE.Vector3(), 0.052, 0x10b981, 0.008, 0.005));
+        board.add(new THREE.ArrowHelper(new THREE.Vector3(0, 0, 1), new THREE.Vector3(), 0.052, 0x22d3ee, 0.008, 0.005));
+
+        // Model group 1: Real CAD raze-case.glb + optical lens assembly.
+        const caseGroup = new THREE.Group();
+        board.add(caseGroup);
+
+        // Model group 2: Generic sensor module frame (for non-camera IMUs).
+        const sensorGroup = new THREE.Group();
+        sensorGroup.visible = false;
+        const pcbMesh = new THREE.Mesh(
+          new THREE.BoxGeometry(0.055, 0.042, 0.012),
+          new THREE.MeshPhysicalMaterial({ color: 0x1e293b, roughness: 0.4, metalness: 0.25, clearcoat: 0.3 }),
+        );
+        pcbMesh.castShadow = true;
+        pcbMesh.receiveShadow = true;
+        const chipMesh = new THREE.Mesh(
+          new THREE.BoxGeometry(0.016, 0.016, 0.005),
+          new THREE.MeshStandardMaterial({ color: 0x22d3ee, roughness: 0.3, metalness: 0.8 }),
+        );
+        chipMesh.position.z = 0.007;
+        sensorGroup.add(pcbMesh, chipMesh);
+        board.add(sensorGroup);
+
+        switchModelFn = (kind) => {
+          caseGroup.visible = kind === "raze-case";
+          sensorGroup.visible = kind === "sensor-frame";
+        };
+        switchModelFn(modelKind);
+
+        const MATERIALS: Record<string, InstanceType<typeof THREE.MeshStandardMaterial>> = {
+          TOP: new THREE.MeshPhysicalMaterial({ color: 0x4a5059, roughness: 0.46, metalness: 0, clearcoat: 0.28, clearcoatRoughness: 0.48 }),
+          BOTTOM: new THREE.MeshPhysicalMaterial({ color: 0x3a3f47, roughness: 0.55, metalness: 0, clearcoat: 0.15, clearcoatRoughness: 0.6 }),
+          HEATSINK: new THREE.MeshStandardMaterial({ color: 0xb4bcc6, roughness: 0.26, metalness: 0.95 }),
+          DIFFUSER: new THREE.MeshStandardMaterial({
+            color: 0xf2f4f7,
+            roughness: 0.38,
+            transparent: true,
+            opacity: 0.88,
+            emissive: new THREE.Color(0x22d3ee),
+            emissiveIntensity: 0.5,
+          }),
+          BUTTON: new THREE.MeshStandardMaterial({ color: 0x4a505a, roughness: 0.55 }),
+        };
+
+        try {
+          const gltf = await new GLTFLoader().loadAsync("/models/raze-case.glb");
+          if (gone) return;
+          gltf.scene.traverse((node) => {
+            const mesh = node as InstanceType<typeof THREE.Mesh>;
+            if (mesh.isMesh) {
+              mesh.geometry = toCreasedNormals(mesh.geometry, Math.PI / 6);
+              const own = MATERIALS[mesh.name] ?? MATERIALS[mesh.parent?.name ?? ""];
+              if (own) mesh.material = own;
+              else {
+                const loaded = mesh.material as InstanceType<typeof THREE.MeshStandardMaterial>;
+                if (loaded) loaded.flatShading = false;
+              }
+              mesh.castShadow = true;
+              mesh.receiveShadow = true;
+              const part = mesh.name || mesh.parent?.name || "";
+              if (part === "TOP" || part === "BOTTOM") {
+                mesh.add(
+                  new THREE.LineSegments(
+                    new THREE.EdgesGeometry(mesh.geometry, 35),
+                    new THREE.LineBasicMaterial({ color: 0x0b0d10, transparent: true, opacity: 0.55 }),
+                  ),
+                );
+              }
+            }
+          });
+          caseGroup.add(gltf.scene);
+
+          // Precision optical lens assembly on the front face.
+          const front = new THREE.Box3().setFromObject(gltf.scene).max.z;
+          const lens = new THREE.Group();
+          const barrel = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.0047, 0.0049, 0.004, 48, 1, true),
+            new THREE.MeshStandardMaterial({ color: 0x5b616b, roughness: 0.35, metalness: 0.9, side: THREE.DoubleSide }),
+          );
+          const bezel = new THREE.Mesh(
+            new THREE.TorusGeometry(0.0043, 0.00055, 12, 48),
+            new THREE.MeshStandardMaterial({ color: 0x8b929c, roughness: 0.25, metalness: 0.95 }),
+          );
+          bezel.rotation.x = Math.PI / 2;
+          bezel.position.y = 0.002;
+          const iris = new THREE.Mesh(
+            new THREE.CircleGeometry(0.0039, 48),
+            new THREE.MeshStandardMaterial({ color: 0x1b2a48, roughness: 0.3, metalness: 0.5, emissive: 0x0a1430, emissiveIntensity: 0.6 }),
+          );
+          iris.rotation.x = -Math.PI / 2;
+          iris.position.y = 0.0008;
+          const pupil = new THREE.Mesh(
+            new THREE.CircleGeometry(0.0017, 32),
+            new THREE.MeshStandardMaterial({ color: 0x050608, roughness: 0.2 }),
+          );
+          pupil.rotation.x = -Math.PI / 2;
+          pupil.position.y = 0.00085;
+          const glass = new THREE.Mesh(
+            new THREE.SphereGeometry(0.0042, 48, 12, 0, Math.PI * 2, 0, Math.PI / 5),
+            new THREE.MeshPhysicalMaterial({
+              color: 0x9fb4d8,
+              roughness: 0.04,
+              metalness: 0,
+              transparent: true,
+              opacity: 0.28,
+              clearcoat: 1,
+              clearcoatRoughness: 0.03,
+              envMapIntensity: 2.2,
+            }),
+          );
+          glass.scale.y = 0.35;
+          glass.position.y = 0.0006;
+          lens.add(barrel, bezel, iris, pupil, glass);
+          lens.rotation.x = Math.PI / 2;
+          lens.position.set(0, 0, front - 0.0021);
+          caseGroup.add(lens);
+        } catch {
+          // If model file isn't reachable, smoothly show generic sensor frame instead of blank scene.
+          caseGroup.visible = false;
+          sensorGroup.visible = true;
+        }
+
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.12;
+        controls.enablePan = false;
+        controls.rotateSpeed = 0.85;
+        controls.target.set(0, 0, 0);
+
+        let fit = 0.12;
+        let moved = false;
+        controls.addEventListener("start", () => (moved = true));
+        const home = () => {
+          moved = false;
+          camera.position.copy(VIEW_FROM).multiplyScalar(fit);
+          camera.lookAt(0, 0, 0);
+          controls.update();
+        };
+        resetOrbitFn = home;
+        renderer.domElement.addEventListener("dblclick", home);
+        renderer.domElement.style.cursor = "grab";
+
+        const resize = () => {
+          if (!hostEl) return;
+          const w = Math.max(1, hostEl.clientWidth);
+          const h = Math.max(1, hostEl.clientHeight);
+          renderer.setSize(w, h, false);
+          camera.aspect = w / h;
+          const vertical = (camera.fov * Math.PI) / 180;
+          const horizontal = 2 * Math.atan(Math.tan(vertical / 2) * camera.aspect);
+          const before = fit;
+          fit = FIT_RADIUS / Math.sin(Math.min(vertical, horizontal) / 2);
+          controls.minDistance = fit * 0.45;
+          controls.maxDistance = fit * 3;
+          if (moved) camera.position.multiplyScalar(fit / before);
+          else camera.position.copy(VIEW_FROM).multiplyScalar(fit);
+          camera.lookAt(0, 0, 0);
+          camera.updateProjectionMatrix();
+          controls.update();
+        };
+        const ro = new ResizeObserver(resize);
+        ro.observe(hostEl);
+        resize();
+
+        const qThree = new THREE.Quaternion();
+        let raf = 0;
+        let inView = true;
+        const stepLoop = () => {
+          // Smooth 60 FPS SLERP toward the latest 20 Hz Orion IMU quaternion.
+          displayQuat = slerp(displayQuat, targetQuat, 0.28);
+          qThree.set(displayQuat[1], displayQuat[2], displayQuat[3], displayQuat[0]);
+          board.quaternion.copy(qThree);
+          controls.update();
+          renderer.render(scene, camera);
+          raf = requestAnimationFrame(stepLoop);
+        };
+        const syncRun = () => {
+          const want = inView && !document.hidden;
+          if (want && !raf) raf = requestAnimationFrame(stepLoop);
+          else if (!want && raf) {
+            cancelAnimationFrame(raf);
+            raf = 0;
+          }
+        };
+        const io = new IntersectionObserver(([entry]) => {
+          inView = entry?.isIntersecting ?? true;
+          syncRun();
+        });
+        io.observe(hostEl);
+        document.addEventListener("visibilitychange", syncRun);
+        syncRun();
+
+        teardown.push(() => {
+          cancelAnimationFrame(raf);
+          ro.disconnect();
+          io.disconnect();
+          document.removeEventListener("visibilitychange", syncRun);
+          renderer.domElement.removeEventListener("dblclick", home);
+          controls.dispose();
+        });
+      } catch {
+        if (!gone) webglFailed = true;
+      }
+    })();
+
+    return () => {
+      gone = true;
+      clearInterval(hudTimer);
+      stopThree();
+    };
+  });
+
+  // Minimal 2D wireframe fallback when WebGL isn't available (e.g. headless CI without GPU).
+  $effect(() => {
+    if (!webglFailed || !fallbackCanvas) return;
+    const ctx = fallbackCanvas.getContext("2d");
+    if (!ctx) return;
+    let raf = 0;
+    const draw2d = () => {
+      if (!fallbackCanvas) return;
+      displayQuat = slerp(displayQuat, targetQuat, 0.28);
+      const w = fallbackCanvas.width;
+      const h = fallbackCanvas.height;
+      ctx.clearRect(0, 0, w, h);
+      const ang = euler(displayQuat);
+      ctx.save();
+      ctx.translate(w / 2, h / 2);
+      ctx.rotate((ang.roll * Math.PI) / 180);
+      ctx.strokeStyle = "#22d3ee";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(-48, -32, 96, 64);
+      ctx.fillStyle = "rgba(34,211,238,0.12)";
+      ctx.fillRect(-48, -32, 96, 64);
+      ctx.restore();
+      raf = requestAnimationFrame(draw2d);
+    };
+    raf = requestAnimationFrame(draw2d);
+    return () => cancelAnimationFrame(raf);
+  });
 </script>
 
 <div class="imu-card" data-imu-viewer>
   <div class="imu-head">
-    <span class="up muted">3D Orientation</span>
-    <span class="chip {imu.live ? 'ok' : 'neu'}">
-      {#if imu.live}<span class="dot ok pulse"></span>{imu.source}{:else}Reference frame{/if}
+    <b>3D IMU Orientation</b>
+    <span class="chip {hasLiveSignal ? 'ok' : 'neu'}">
+      {#if hasLiveSignal}<span class="dot ok pulse"></span>Live{rateHz > 0 ? ` · ${rateHz} Hz` : ""}{:else}Standby{/if}
     </span>
     <span class="sp"></span>
-    <button type="button" class="btn sm quiet" onclick={() => { camYaw = 0.68; camPitch = 0.46; }}>Reset view</button>
+    <select class="sel" aria-label="3D model" bind:value={modelKind} style="height:22px;font-size:10.5px">
+      <option value="raze-case">Raze Case (CAD)</option>
+      <option value="sensor-frame">Sensor Module</option>
+    </select>
+    <button type="button" class="btn sm quiet" onclick={zeroHeading} title="Zero yaw heading">Zero yaw</button>
+    <button type="button" class="btn sm quiet" onclick={resetView} title="Reset camera orbit (or double-click)">Reset</button>
   </div>
+
   <div class="imu-stage">
-    <canvas bind:this={canvas} onpointerdown={down} onpointermove={move} onpointerup={up} onpointercancel={up}></canvas>
-  </div>
-  <div class="imu-foot mono">
-    <span>Roll <b>{deg(imu.roll)}</b></span>
-    <span>Pitch <b>{deg(imu.pitch)}</b></span>
-    <span>Yaw <b>{deg(imu.yaw)}</b></span>
-    {#if imu.ax !== undefined && imu.ay !== undefined && imu.az !== undefined}
-      <span class="faint">a=({imu.ax.toFixed(2)}, {imu.ay.toFixed(2)}, {imu.az.toFixed(2)})</span>
-    {:else if !imu.live}
-      <span class="faint">No live IMU stream</span>
+    {#if webglFailed}
+      <canvas bind:this={fallbackCanvas} width="320" height="220" class="fallback-canvas"></canvas>
+    {:else}
+      <div class="three-host" bind:this={hostEl}></div>
     {/if}
+    <div class="imu-hint faint">Drag to orbit · Scroll to zoom · Double-click to reset</div>
+  </div>
+
+  <div class="imu-readouts mono">
+    <div><span class="faint">Roll</span><b bind:this={rollEl}>0.0°</b></div>
+    <div><span class="faint">Pitch</span><b bind:this={pitchEl}>0.0°</b></div>
+    <div><span class="faint">Yaw</span><b bind:this={yawEl}>0.0°</b></div>
   </div>
 </div>
 
@@ -275,46 +512,68 @@
   .imu-card {
     display: flex;
     flex-direction: column;
-    border: 1px solid var(--hairline);
+    border: 1px solid var(--glass-border);
     border-radius: 6px;
     background: var(--inset);
-    min-height: 195px;
     overflow: hidden;
+    min-width: 0;
   }
   .imu-head {
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 6px 8px;
+    padding: 6px 10px;
     border-bottom: 1px solid var(--hairline);
-    background: var(--glass);
+    font-size: 11px;
+    flex-wrap: wrap;
   }
   .imu-stage {
-    flex: 1;
-    min-height: 132px;
     position: relative;
+    width: 100%;
+    height: 230px;
+    background: radial-gradient(circle at 50% 42%, var(--accent-tint), transparent 72%);
   }
-  .imu-stage canvas {
+  .three-host {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+  .three-host :global(canvas) {
+    position: absolute;
+    inset: 0;
     width: 100%;
     height: 100%;
     display: block;
-    cursor: grab;
     touch-action: none;
   }
-  .imu-stage canvas:active {
-    cursor: grabbing;
+  .fallback-canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
   }
-  .imu-foot {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px;
-    padding: 5px 8px;
+  .imu-hint {
+    position: absolute;
+    bottom: 6px;
+    right: 8px;
+    font-size: 9.5px;
+    pointer-events: none;
+    opacity: 0.7;
+  }
+  .imu-readouts {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
     border-top: 1px solid var(--hairline);
-    font-size: 10.5px;
-    color: var(--fg-muted);
-    background: var(--glass);
+    font-size: 11px;
   }
-  .imu-foot b {
-    color: var(--fg);
+  .imu-readouts > div {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 5px 10px;
+    border-right: 1px solid var(--hairline);
+  }
+  .imu-readouts > div:last-child {
+    border-right: 0;
   }
 </style>

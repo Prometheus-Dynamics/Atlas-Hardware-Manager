@@ -39,8 +39,10 @@ use tokio::sync::{Notify, watch};
 use crate::call::{CallError, CallResult, args};
 use crate::core::{Core, now_ms};
 
-/// How often an open board is read.
+/// How often an open board publishes a full metadata/slots/logs view.
 const READ_EVERY: Duration = Duration::from_secs(1);
+/// How often an open real board publishes fast live IMU + sensor telemetry (20 Hz) between full reads.
+const READ_FAST: Duration = Duration::from_millis(50);
 /// The next read while a read says topics' first samples are due (`Snapshot::first_samples_due`):
 /// a board just opened shows its readings as they arrive, not a whole [`READ_EVERY`] later.
 const READ_SOON: Duration = Duration::from_millis(100);
@@ -55,6 +57,13 @@ const LOG_LINES: usize = 120;
 #[must_use]
 pub fn topic(id: &str) -> String {
     format!("board:{id}")
+}
+
+/// The high-rate live telemetry topic (20 Hz IMU + scalars) that feeds WebGL & Canvas charts
+/// without forcing full-page reactive DOM updates.
+#[must_use]
+pub fn fast_topic(id: &str) -> String {
+    format!("board_fast:{id}")
 }
 
 /// Asks the person for a file. The window opens the system's file dialog; a build without a
@@ -265,6 +274,108 @@ impl History {
 
 fn reported<T: Clone + Into<Value>>(value: &Reported<T>) -> Value {
     value.get().cloned().map_or(Value::Null, Into::into)
+}
+
+/// Lightweight high-rate telemetry frame (IMU quaternion/accel/gyro/euler + numeric scalars)
+/// extracted directly from a live Orion `Snapshot` with zero extra RPCs.
+fn fast_json(snapshot: &Snapshot) -> Value {
+    let mut quat: Option<[f64; 4]> = None;
+    let mut accel: Option<[f64; 3]> = None;
+    let mut gyro: Option<[f64; 3]> = None;
+    let mut euler: Option<[f64; 3]> = None;
+    let (mut qw, mut qx, mut qy, mut qz) = (None, None, None, None);
+    let (mut ax, mut ay, mut az) = (None, None, None);
+    let (mut gx, mut gy, mut gz) = (None, None, None);
+    let (mut roll, mut pitch, mut yaw) = (None, None, None);
+    let mut scalars = serde_json::Map::new();
+
+    for device in &snapshot.devices {
+        for reading in &device.readings {
+            let key = format!("{}:{}", device.name, reading.name);
+            let lo = reading.name.to_ascii_lowercase();
+            match &reading.value {
+                Some(Scalar::Number(v)) => {
+                    if v.is_finite() {
+                        scalars.insert(key, json!(*v));
+                        match lo.as_str() {
+                            "qw" | "quat_w" | "orientation_w" => qw = Some(*v),
+                            "qx" | "quat_x" | "orientation_x" => qx = Some(*v),
+                            "qy" | "quat_y" | "orientation_y" => qy = Some(*v),
+                            "qz" | "quat_z" | "orientation_z" => qz = Some(*v),
+                            "accel_x" | "ax" | "linear_accel_x" => ax = Some(*v),
+                            "accel_y" | "ay" | "linear_accel_y" => ay = Some(*v),
+                            "accel_z" | "az" | "linear_accel_z" => az = Some(*v),
+                            "gyro_x" | "gx" | "angular_vel_x" => gx = Some(*v),
+                            "gyro_y" | "gy" | "angular_vel_y" => gy = Some(*v),
+                            "gyro_z" | "gz" | "angular_vel_z" => gz = Some(*v),
+                            "roll" | "roll_deg" => roll = Some(*v),
+                            "pitch" | "pitch_deg" => pitch = Some(*v),
+                            "yaw" | "yaw_deg" | "heading" => yaw = Some(*v),
+                            _ => {}
+                        }
+                    }
+                }
+                Some(Scalar::Numbers(nums)) => {
+                    if nums.len() >= 4
+                        && (lo.contains("quat") || lo == "orientation" || lo == "q")
+                        && nums.iter().take(4).all(|n| n.is_finite())
+                    {
+                        quat = Some([nums[0], nums[1], nums[2], nums[3]]);
+                    } else if nums.len() >= 3
+                        && lo.contains("accel")
+                        && nums.iter().take(3).all(|n| n.is_finite())
+                    {
+                        accel = Some([nums[0], nums[1], nums[2]]);
+                    } else if nums.len() >= 3
+                        && (lo.contains("gyro") || lo.contains("angular"))
+                        && nums.iter().take(3).all(|n| n.is_finite())
+                    {
+                        gyro = Some([nums[0], nums[1], nums[2]]);
+                    } else if nums.len() >= 3
+                        && (lo.contains("euler") || lo.contains("rpy"))
+                        && nums.iter().take(3).all(|n| n.is_finite())
+                    {
+                        euler = Some([nums[0], nums[1], nums[2]]);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if quat.is_none()
+        && let (Some(w), Some(x), Some(y), Some(z)) = (qw, qx, qy, qz)
+    {
+        quat = Some([w, x, y, z]);
+    }
+    if accel.is_none()
+        && let (Some(x), Some(y), Some(z)) = (ax, ay, az)
+    {
+        accel = Some([x, y, z]);
+    }
+    if gyro.is_none()
+        && let (Some(x), Some(y), Some(z)) = (gx, gy, gz)
+    {
+        gyro = Some([x, y, z]);
+    }
+    if euler.is_none() && (roll.is_some() || pitch.is_some() || yaw.is_some()) {
+        euler = Some([
+            roll.unwrap_or(0.0),
+            pitch.unwrap_or(0.0),
+            yaw.unwrap_or(0.0),
+        ]);
+    }
+
+    json!({
+        "ts_ms": now_ms(),
+        "live": snapshot.connection == Connection::Live,
+        "imu": {
+            "quat": quat,
+            "accel": accel,
+            "gyro": gyro,
+            "euler": euler,
+        },
+        "scalars": Value::Object(scalars),
+    })
 }
 
 fn hardware_json(snapshot: &Snapshot, history: &mut History, live: bool) -> Value {
@@ -739,6 +850,7 @@ async fn read(core: Core, first: Target) {
             let snapshot = reader.snapshot().await;
             soon = snapshot.first_samples_due;
             let live = snapshot.connection == Connection::Live;
+            core.publish(&fast_topic(&id), fast_json(&snapshot));
             view["connection"] = match &snapshot.connection {
                 Connection::Live => json!({ "live": true }),
                 Connection::Stale { since, reason } => json!({
@@ -851,11 +963,39 @@ async fn read(core: Core, first: Target) {
         if !soon {
             tick += 1;
         }
-        tokio::select! {
-            () = tokio::time::sleep(if soon { READ_SOON } else { READ_EVERY }) => {}
-            () = dirty.notified() => { slots = Value::Null; }
+        let wait = if soon { READ_SOON } else { READ_EVERY };
+        if *core.mode() == crate::core::Mode::Real && !soon {
+            // Stream 20 Hz lightweight hardware/IMU snapshots from Orion's live subscriber ring
+            // while waiting for the next 1 Hz full metadata/slots cycle.
+            let deadline = Instant::now() + wait;
+            let fast_key = fast_topic(&id);
+            let mut woke = false;
+            while Instant::now() < deadline {
+                let step = READ_FAST.min(deadline.saturating_duration_since(Instant::now()));
+                tokio::select! {
+                    () = tokio::time::sleep(step) => {
+                        let reader = lock(&core.boards().hardware).get(&read_at).cloned();
+                        if let Some(reader) = reader {
+                            let snap = reader.snapshot().await;
+                            core.publish(&fast_key, fast_json(&snap));
+                        }
+                    }
+                    () = dirty.notified() => {
+                        slots = Value::Null;
+                        woke = true;
+                        break;
+                    }
+                }
+            }
+            let _ = woke;
+        } else {
+            tokio::select! {
+                () = tokio::time::sleep(wait) => {}
+                () = dirty.notified() => { slots = Value::Null; }
+            }
         }
     }
+    core.retire(&fast_topic(&id));
     core.retire(&topic);
 }
 
