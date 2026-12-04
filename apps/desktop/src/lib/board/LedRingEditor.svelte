@@ -657,9 +657,10 @@
 
 <style>
   .led-studio {
+    flex: none;
     border: 1px solid var(--hairline);
-    border-radius: var(--r-lg);
-    background: var(--surface);
+    border-radius: 8px;
+    background: var(--glass);
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -676,7 +677,7 @@
     align-items: center;
     gap: 5px;
     font-size: 11px;
-    color: var(--ink-2);
+    color: var(--fg-muted);
     cursor: pointer;
   }
   .led-top {
@@ -697,7 +698,7 @@
     justify-content: center;
     background: var(--inset);
     border: 1px solid var(--hairline);
-    border-radius: var(--r-lg);
+    border-radius: 8px;
     padding: 8px;
     user-select: none;
     touch-action: none;
@@ -721,11 +722,11 @@
   .ring-center-title {
     font-size: 11px;
     font-weight: 600;
-    fill: var(--ink);
+    fill: var(--fg);
   }
   .ring-center-sub {
     font-size: 9.5px;
-    fill: var(--ink-3);
+    fill: var(--fg-faint);
   }
   .led-controls {
     display: flex;
@@ -743,7 +744,7 @@
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.04em;
-    color: var(--ink-3);
+    color: var(--fg-faint);
     display: inline-flex;
     align-items: center;
     gap: 5px;
@@ -763,7 +764,7 @@
     width: 28px;
     height: 24px;
     padding: 0;
-    border: 1px solid var(--border);
+    border: 1px solid var(--glass-border-strong);
     border-radius: 5px;
     background: transparent;
     cursor: pointer;
@@ -776,13 +777,13 @@
     border-radius: 5px;
     border: 1px solid var(--hairline);
     background: var(--inset);
-    color: var(--ink-2);
+    color: var(--fg-muted);
     font-size: 10.5px;
     cursor: pointer;
   }
   .swatch-chip:hover {
     border-color: var(--accent);
-    color: var(--ink);
+    color: var(--fg);
   }
   .sw-dot {
     width: 10px;
@@ -807,7 +808,7 @@
     flex-direction: column;
     gap: 3px;
     font-size: 10.5px;
-    color: var(--ink-3);
+    color: var(--fg-faint);
   }
   .timeline-dock {
     border-top: 1px solid var(--hairline);
@@ -835,8 +836,8 @@
     gap: 4px;
     min-height: 54px;
     padding: 4px;
-    border-radius: var(--r);
-    border: 1px solid var(--border);
+    border-radius: 5px;
+    border: 1px solid var(--glass-border-strong);
     background: var(--bg);
     overflow-x: auto;
   }
@@ -844,8 +845,8 @@
     position: relative;
     min-width: 96px;
     border-radius: 5px;
-    border: 1px solid var(--border);
-    background: var(--surface);
+    border: 1px solid var(--glass-border-strong);
+    background: var(--glass);
     padding: 5px 10px 6px 8px;
     display: flex;
     flex-direction: column;
@@ -877,7 +878,7 @@
     height: 16px;
     border: none;
     background: transparent;
-    color: var(--ink-3);
+    color: var(--fg-faint);
     cursor: pointer;
     font-size: 13px;
     line-height: 1;

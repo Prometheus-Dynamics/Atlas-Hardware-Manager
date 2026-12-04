@@ -24,6 +24,10 @@
   <div class="app solo">
     {#key route.arg}<StreamWindow arg={route.arg} />{/key}
   </div>
+{:else if route.page === "dashboard-win"}
+  <div class="app solo">
+    <ElasticDashboard solo={true} />
+  </div>
 {:else}
   <div class="app">
     <Sidebar />

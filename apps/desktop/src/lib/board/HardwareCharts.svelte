@@ -467,11 +467,11 @@
   </div>
 
   <!-- Section 2: Interactive LED Ring Studio + USB Power & System Controls -->
-  {#if detectedRing}
+  {#if detectedRing || isRaze}
     <LedRingEditor
       {boardId}
-      resource={detectedRing.resource}
-      pixelCount={detectedRing.pixel_count}
+      resource={detectedRing?.resource ?? "lemnos.ring"}
+      pixelCount={detectedRing?.pixel_count ?? 16}
       {online}
       {productName}
       onNotice={(tone, text) => (notice = { tone, text })}

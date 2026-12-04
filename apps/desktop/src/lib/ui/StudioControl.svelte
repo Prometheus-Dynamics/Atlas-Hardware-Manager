@@ -161,7 +161,7 @@
     justify-content: space-between;
     gap: 6px;
     font-size: 11.5px;
-    color: var(--ink-2);
+    color: var(--fg-muted);
   }
   .sc-lbl {
     display: inline-flex;
@@ -171,15 +171,15 @@
   }
   .sc-ico {
     display: inline-flex;
-    color: var(--ink-3);
-    opacity: 0.85;
+    color: var(--fg-faint);
+    opacity: 0.9;
   }
   .sc-val {
     padding: 1px 6px;
     border-radius: 4px;
-    border: 1px solid transparent;
+    border: 1px solid var(--glass-border);
     background: var(--inset);
-    color: var(--ink);
+    color: var(--fg);
     font-size: 11px;
     font-weight: 600;
     cursor: text;
@@ -187,7 +187,7 @@
   }
   .sc-val:hover:not(:disabled) {
     border-color: var(--accent);
-    background: var(--surface);
+    background: var(--glass-strong);
   }
   .sc-val:disabled {
     cursor: not-allowed;
@@ -198,7 +198,7 @@
     border-radius: 4px;
     border: 1px solid var(--accent);
     background: var(--bg);
-    color: var(--ink);
+    color: var(--fg);
     font-size: 11px;
     text-align: right;
     outline: none;
@@ -210,34 +210,34 @@
   }
   .sc-range {
     width: 100%;
-    height: 4px;
+    height: 5px;
     border-radius: 99px;
     appearance: none;
     background: linear-gradient(
       to right,
       var(--accent) 0%,
       var(--accent) var(--sc-pct),
-      var(--border) var(--sc-pct),
-      var(--border) 100%
+      var(--glass-border-strong) var(--sc-pct),
+      var(--glass-border-strong) 100%
     );
     cursor: pointer;
   }
   .sc-range:disabled {
     cursor: not-allowed;
-    background: var(--border);
+    background: var(--glass-border);
   }
   .sc-range::-webkit-slider-thumb {
     appearance: none;
     width: 13px;
     height: 13px;
     border-radius: 50%;
-    background: var(--ink);
+    background: var(--fg);
     border: 2px solid var(--accent);
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
   }
   .sc-range:disabled::-webkit-slider-thumb {
-    border-color: var(--ink-3);
-    background: var(--ink-3);
+    border-color: var(--fg-faint);
+    background: var(--fg-faint);
   }
   .sc-bounds {
     display: flex;
@@ -245,7 +245,7 @@
     align-items: center;
     gap: 6px;
     font-size: 9.5px;
-    color: var(--ink-3);
+    color: var(--fg-faint);
   }
   .sc-reason {
     font-family: inherit;

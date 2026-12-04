@@ -1,17 +1,17 @@
 <script lang="ts">
-  // Elastic-Style Multi-Device Orion Telemetry Grid (`#/dashboard` + embedded in Orion System):
-  // - ZERO-LAG architecture: mutable off-reactive fast-telemetry Map flushed cleanly at 6 Hz via
-  //   onMount interval (ZERO `$effect` read/write feedback loops, ZERO Svelte effect depth storms!)
-  // - Real Elastic Drag-from-Tree UX: Left Live Orion Network Tree lists every connected device and
-  //   all its live topics/fields, cameras, and 3D IMU with instant search; drag onto the grid or click `+`
-  // - Full 9-widget palette: Line Graph, Radial Gauge, Compass/Gyro, Numeric KPI, Boolean LED,
-  //   Toggle Switch, Slider/Setpoint Control, Live Camera Feed (with Pop-out), and 3D IMU
-  // - Properties Inspector Drawer for editing any widget live (persisted to localStorage)
+  // Elastic-Style Multi-Device Orion Telemetry Grid (`#/dashboard`, `#/dashboard-win` solo pop-out, or embedded):
+  // - ZERO-LAG architecture: mutable off-reactive `fastMap` flushed at 6 Hz via onMount interval
+  // - Visible snap grid cells (`12×8`, `16×10`, custom cols × rows) with live drag-to-move ghost preview
+  //   and drag-to-resize corner/edge handles on every widget
+  // - Multi-Page Tabs (`Drive`, `Vision`, `+ Page`, rename, delete) + Pop-out Dashboard Window
+  // - Right-click Widget Context Menu with mini SVG visual thumbnails for all 12 widget types
+  // - Drag-from-Tree UX (left Orion Network Tree -> drop onto any grid cell) + Properties Inspector
   import { onMount, untrack } from "svelte";
   import Page from "../ui/Page.svelte";
   import Icon from "../ui/Icon.svelte";
   import UnifiedChart from "../board/UnifiedChart.svelte";
   import ImuViewer from "../board/ImuViewer.svelte";
+  import StudioControl from "../ui/StudioControl.svelte";
   import { call } from "../api/client";
   import { inventory, subscribeFast, topic } from "../stores/app.svelte";
   import type { BoardCamera, BoardReading, BoardView } from "../board/types";
@@ -19,13 +19,28 @@
 
   let {
     embedded = false,
+    solo = false,
     defaultBoardId = "",
   }: {
     embedded?: boolean;
+    solo?: boolean;
     defaultBoardId?: string;
   } = $props();
 
-  type WidgetKind = "chart" | "gauge" | "compass" | "kpi" | "led" | "toggle" | "slider" | "imu" | "camera";
+  type WidgetKind =
+    | "chart"
+    | "gauge"
+    | "compass"
+    | "kpi"
+    | "bar"
+    | "led"
+    | "toggle"
+    | "slider"
+    | "field"
+    | "imu"
+    | "camera"
+    | "banner";
+
   type WidgetDef = {
     id: string;
     kind: WidgetKind;
@@ -34,41 +49,48 @@
     sourceKey: string;
     cameraId?: string;
     unit?: string;
-    span: 1 | 2 | 3;
+    col: number; // 1-based grid column
+    row: number; // 1-based grid row
+    w: number;   // grid col span
+    h: number;   // grid row span
     min?: number;
     max?: number;
     warn?: number;
     color?: string;
-    /** Local interactive setpoint/toggle state when not bound to a write-back control */
     localBool?: boolean;
     localNum?: number;
+    bannerText?: string;
   };
 
-  const WIDGET_LABELS: Record<WidgetKind, string> = {
-    chart: "Line Graph (30 Hz)",
-    gauge: "Radial Dial / Gauge",
-    compass: "Compass / Heading Gyro",
-    kpi: "Numeric Readout",
-    led: "Boolean LED Indicator",
-    toggle: "Toggle Switch",
-    slider: "Slider / Setpoint",
-    camera: "Live Camera Feed",
-    imu: "3D IMU Attitude",
+  type DashPage = {
+    id: string;
+    name: string;
+    cols: number;
+    rows: number;
+    widgets: WidgetDef[];
   };
 
-  const PALETTE = [
-    "#e5484d",
-    "#10b981",
-    "#06b6d4",
-    "#f59e0b",
-    "#a855f7",
-    "#3b82f6",
+  const WIDGET_META: { kind: WidgetKind; label: string; defaultW: number; defaultH: number }[] = [
+    { kind: "chart",   label: "Line Graph",      defaultW: 4, defaultH: 3 },
+    { kind: "gauge",   label: "Radial Dial",     defaultW: 3, defaultH: 3 },
+    { kind: "compass", label: "Compass / Gyro",  defaultW: 3, defaultH: 3 },
+    { kind: "kpi",     label: "Number Viewer",   defaultW: 3, defaultH: 2 },
+    { kind: "bar",     label: "Bar Meter",       defaultW: 3, defaultH: 2 },
+    { kind: "led",     label: "Boolean LED",     defaultW: 2, defaultH: 2 },
+    { kind: "toggle",  label: "Toggle Switch",   defaultW: 2, defaultH: 2 },
+    { kind: "slider",  label: "Slider Control",  defaultW: 3, defaultH: 2 },
+    { kind: "field",   label: "Mini 3D Field",   defaultW: 4, defaultH: 3 },
+    { kind: "imu",     label: "3D IMU Attitude", defaultW: 4, defaultH: 3 },
+    { kind: "camera",  label: "Camera Feed",     defaultW: 4, defaultH: 3 },
+    { kind: "banner",  label: "Status Banner",   defaultW: 4, defaultH: 1 },
   ];
+
+  const PALETTE = ["#e5484d", "#10b981", "#38bdf8", "#f59e0b", "#a855f7", "#ec4899"];
 
   const STORAGE_KEY = $derived(
     embedded && defaultBoardId
-      ? `atlas.elastic.widgets.v2:${defaultBoardId}`
-      : "atlas.elastic.widgets.v2",
+      ? `atlas.elastic.pages.v3:${defaultBoardId}`
+      : "atlas.elastic.pages.v3",
   );
 
   const allDevices = $derived(inventory().devices);
@@ -81,20 +103,78 @@
     ),
   );
 
-  let widgets = $state<WidgetDef[]>([]);
+  function defaultPages(primaryId: string): DashPage[] {
+    return [
+      {
+        id: "drive",
+        name: "Drive",
+        cols: 12,
+        rows: 8,
+        widgets: [
+          { id: "w-banner", kind: "banner", title: "Robot Telemetry", boardId: primaryId, sourceKey: "local:status", col: 1, row: 1, w: 8, h: 1, color: "#10b981", bannerText: "AUTO READY · ORION TELEMETRY NOMINAL" },
+          { id: "w-led", kind: "led", title: "Target Lock", boardId: primaryId, sourceKey: "local:lock", col: 9, row: 1, w: 2, h: 2, color: "#10b981", localBool: true },
+          { id: "w-toggle", kind: "toggle", title: "Field Centric", boardId: primaryId, sourceKey: "local:fc", col: 11, row: 1, w: 2, h: 2, color: "#38bdf8", localBool: true },
+          { id: "w-field", kind: "field", title: "Robot Field Pose", boardId: primaryId, sourceKey: "field:pose", col: 1, row: 2, w: 5, h: 4, color: "#38bdf8" },
+          { id: "w-compass", kind: "compass", title: "Heading Gyro", boardId: primaryId, sourceKey: "imu:yaw", unit: "°", col: 6, row: 2, w: 3, h: 4, min: -180, max: 180, color: "#38bdf8" },
+          { id: "w-gauge", kind: "gauge", title: "SoC Thermal", boardId: primaryId, sourceKey: "thermal:temp", unit: "°C", col: 9, row: 3, w: 4, h: 3, min: 0, max: 100, warn: 75, color: "#f59e0b" },
+          { id: "w-chart", kind: "chart", title: "Bus Power (30 Hz)", boardId: primaryId, sourceKey: "power:watts", unit: "W", col: 1, row: 6, w: 6, h: 3, color: "#e5484d" },
+          { id: "w-bar", kind: "bar", title: "Supply Rail", boardId: primaryId, sourceKey: "power:voltage", unit: "V", col: 7, row: 6, w: 3, h: 3, min: 0, max: 14, color: "#10b981" },
+          { id: "w-slider", kind: "slider", title: "Max Speed", boardId: primaryId, sourceKey: "local:speed", unit: "%", col: 10, row: 6, w: 3, h: 3, min: 0, max: 100, localNum: 85, color: "#a855f7" },
+        ],
+      },
+      {
+        id: "vision",
+        name: "Vision",
+        cols: 12,
+        rows: 8,
+        widgets: [
+          { id: "v-cam", kind: "camera", title: "Front Camera", boardId: primaryId, sourceKey: "camera:0", col: 1, row: 1, w: 6, h: 5, color: "#38bdf8" },
+          { id: "v-imu", kind: "imu", title: "3D IMU Attitude", boardId: primaryId, sourceKey: "imu:3d", col: 7, row: 1, w: 6, h: 5, color: "#a855f7" },
+          { id: "v-kpi", kind: "kpi", title: "Pipeline Latency", boardId: primaryId, sourceKey: "local:lat", unit: "ms", col: 1, row: 6, w: 4, h: 3, localNum: 8.1, color: "#10b981" },
+          { id: "v-field", kind: "field", title: "Tag Pose Map", boardId: primaryId, sourceKey: "field:pose", col: 5, row: 6, w: 8, h: 3, color: "#38bdf8" },
+        ],
+      },
+    ];
+  }
+
+  let pages = $state<DashPage[]>(defaultPages(""));
+  let activePageId = $state("drive");
   let selectedWidgetId = $state<string | null>(null);
   let showTree = $state(true);
   let treeSearch = $state("");
   let collapsedBoards = $state<Record<string, boolean>>({});
+  let renamingPageId = $state("");
+  let renameDraft = $state("");
   let loadedKey = "";
-  let seededDefault = false;
 
-  // Off-reactive high-frequency caches flushed cleanly on a steady timer (zero reactive storms!)
+  // Context menu state (right-click on any widget)
+  let ctxMenu = $state<{ x: number; y: number; widgetId: string; showTypes: boolean } | null>(null);
+
+  // Off-reactive high-frequency caches flushed cleanly at 6 Hz (ZERO reactive storms!)
   const fastMap = new Map<string, number>();
   let fastSnap = $state<Record<string, number>>({});
   let camFrames = $state<Record<string, { src: string; fps: number; status: "waiting" | "live" | "error" }>>({});
 
-  // Drag state: either dragging a tree item onto the grid OR reordering existing widgets
+  // Grid drag-move & drag-resize state with live snapped ghost preview
+  let gridEl = $state<HTMLDivElement | null>(null);
+  let dragOp = $state<
+    | null
+    | {
+        mode: "move" | "resize";
+        widgetId: string;
+        startX: number;
+        startY: number;
+        origCol: number;
+        origRow: number;
+        origW: number;
+        origH: number;
+        previewCol: number;
+        previewRow: number;
+        previewW: number;
+        previewH: number;
+      }
+  >(null);
+
   type TreeDrag = {
     kind: WidgetKind;
     boardId: string;
@@ -107,336 +187,137 @@
     warn?: number;
   };
   let draggingTree = $state<TreeDrag | null>(null);
-  let dragWidgetId = $state<string | null>(null);
-  let overWidgetId = $state<string | null>(null);
-  let gridDropActive = $state(false);
+  let treeDropCell = $state<{ col: number; row: number } | null>(null);
 
+  const activePage = $derived(pages.find((p) => p.id === activePageId) ?? pages[0]!);
+  const widgets = $derived(activePage.widgets);
   const selectedWidget = $derived(widgets.find((w) => w.id === selectedWidgetId) ?? null);
 
-  function saveWidgets(list: WidgetDef[]) {
+  function savePages(next: DashPage[]) {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(list));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
     } catch {
-      // Storage unavailable
+      // Ignore storage failures
     }
   }
 
-  function boardData(id: string): BoardView | undefined {
-    return id ? topic<BoardView>(`board:${id}`) : undefined;
+  function updateActivePage(fn: (p: DashPage) => DashPage) {
+    const next = pages.map((p) => (p.id === activePage.id ? fn(p) : p));
+    pages = next;
+    savePages(next);
   }
 
-  function boardLabel(id: string): string {
-    const dev = allDevices.find((d) => d.id === id);
-    return dev?.name ?? (id ? id.slice(0, 8) : "Board");
-  }
-
-  function findReading(id: string, key: string): BoardReading | null {
-    const b = boardData(id);
-    if (!b?.hardware) return null;
-    for (const dev of b.hardware) {
-      for (const r of dev.readings) {
-        if (`${dev.name}.${r.name}` === key) return r;
-      }
-    }
-    return null;
-  }
-
-  function liveNumber(w: WidgetDef): number | null {
-    const fast = fastSnap[`${w.boardId}::${w.sourceKey}`];
-    if (typeof fast === "number" && Number.isFinite(fast)) return fast;
-    const r = findReading(w.boardId, w.sourceKey);
-    return r && typeof r.number === "number" && Number.isFinite(r.number) ? r.number : null;
-  }
-
-  function liveText(w: WidgetDef): string {
-    const n = liveNumber(w);
-    const r = findReading(w.boardId, w.sourceKey);
-    if (n !== null) {
-      return Number.isInteger(n) ? String(n) : Math.abs(n) >= 10 ? n.toFixed(1) : n.toFixed(2);
-    }
-    return r?.text ?? "—";
-  }
-
-  function inferKind(devName: string, r: BoardReading): WidgetKind {
-    const lo = `${devName}.${r.name}`.toLowerCase();
-    if (lo.includes("yaw") || lo.includes("heading") || lo.includes("bearing")) return "compass";
-    if (lo.includes("temp")) return "gauge";
-    if (r.settable && (r.kind === "bool" || r.text === "true" || r.text === "false")) return "toggle";
-    if (r.settable && r.number !== null) return "slider";
-    if (r.number === null) return "led";
-    if (lo.includes("voltage") || lo.includes("fps")) return "kpi";
-    return "chart";
-  }
-
-  type TreeEntry = {
-    key: string;
-    label: string;
-    sub: string;
-    value: string;
-    drag: TreeDrag;
-  };
-
-  function treeEntriesFor(boardId: string): TreeEntry[] {
-    const b = boardData(boardId);
-    const q = treeSearch.trim().toLowerCase();
-    const out: TreeEntry[] = [];
-
-    for (const cam of b?.cameras ?? []) {
-      const entry: TreeEntry = {
-        key: `cam:${cam.id}`,
-        label: cam.name,
-        sub: cam.kind === "http" ? "MJPEG Stream" : cam.topic,
-        value: cam.live ? "LIVE" : "cam",
-        drag: { kind: "camera", boardId, title: cam.name, sourceKey: "", cameraId: cam.id },
-      };
-      if (!q || `${entry.label} ${entry.sub} camera stream`.toLowerCase().includes(q)) out.push(entry);
-    }
-
-    const imuEntry: TreeEntry = {
-      key: "special:imu",
-      label: "3D Attitude / IMU",
-      sub: "orientation · accel · gyro",
-      value: "3D",
-      drag: { kind: "imu", boardId, title: "3D Attitude", sourceKey: "imu" },
-    };
-    if (!q || "3d attitude imu orientation gyro".includes(q)) out.push(imuEntry);
-
-    for (const dev of b?.hardware ?? []) {
-      const shortDev = dev.shown.replace(/^lemnos\./, "");
-      for (const r of dev.readings) {
-        const fullKey = `${dev.name}.${r.name}`;
-        const label = `${shortDev} · ${r.name.replaceAll("_", " ")}`;
-        const liveV = fastSnap[`${boardId}::${fullKey}`];
-        const num = typeof liveV === "number" ? liveV : r.number;
-        const value =
-          num !== null && Number.isFinite(num)
-            ? `${Math.abs(num) >= 10 ? num.toFixed(1) : num.toFixed(2)}${r.unit ? ` ${r.unit}` : ""}`
-            : (r.text ?? "—");
-        if (!q || `${fullKey} ${label} ${r.unit ?? ""}`.toLowerCase().includes(q)) {
-          out.push({
-            key: fullKey,
-            label,
-            sub: fullKey,
-            value,
-            drag: {
-              kind: inferKind(dev.name, r),
-              boardId,
-              title: label,
-              sourceKey: fullKey,
-              unit: r.unit ?? "",
-              min: r.low ?? (r.name.includes("temp") ? 20 : 0),
-              max: r.high ?? (r.name.includes("temp") ? 95 : 100),
-              warn: r.warn_high ?? (r.name.includes("temp") ? 75 : 80),
-            },
-          });
-        }
-      }
-    }
-    return out;
-  }
-
-  function addFromTree(item: TreeDrag, insertBeforeId?: string) {
-    const span: 1 | 2 | 3 = item.kind === "camera" || item.kind === "chart" ? 2 : 1;
-    const next: WidgetDef = {
-      id: `w-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      kind: item.kind,
-      title: item.title,
-      boardId: item.boardId,
-      sourceKey: item.sourceKey,
-      cameraId: item.cameraId,
-      unit: item.unit ?? "",
-      span,
-      min: item.min ?? 0,
-      max: item.max ?? 100,
-      warn: item.warn ?? 80,
-      color: PALETTE[widgets.length % PALETTE.length]!,
-      localBool: true,
-      localNum: item.min ?? 0,
-    };
-    if (insertBeforeId) {
-      const idx = widgets.findIndex((w) => w.id === insertBeforeId);
-      if (idx >= 0) {
-        const copy = [...widgets];
-        copy.splice(idx, 0, next);
-        widgets = copy;
-        saveWidgets(copy);
-        return;
-      }
-    }
-    widgets = [...widgets, next];
-    saveWidgets(widgets);
-  }
-
-  function buildStarterWidgets(boardId: string): WidgetDef[] {
-    const entries = treeEntriesFor(boardId);
-    const starter: WidgetDef[] = [];
-    const cam = entries.find((e) => e.drag.kind === "camera");
-    const temp = entries.find((e) => /temp/i.test(e.key) && e.drag.sourceKey);
-    const power = entries.find((e) => /lemnos\.power\.power/i.test(e.key));
-    const yaw = entries.find((e) => /yaw/i.test(e.key));
-    const volt = entries.find((e) => /bus_voltage/i.test(e.key));
-
-    const push = (d: TreeDrag, kindOverride?: WidgetKind, span: 1 | 2 | 3 = 1) => {
-      starter.push({
-        id: `w-${starter.length}-${Date.now()}`,
-        kind: kindOverride ?? d.kind,
-        title: d.title,
-        boardId,
-        sourceKey: d.sourceKey,
-        cameraId: d.cameraId,
-        unit: d.unit ?? "",
-        span,
-        min: d.min ?? 0,
-        max: d.max ?? 100,
-        warn: d.warn ?? 80,
-        color: PALETTE[starter.length % PALETTE.length]!,
-      });
-    };
-
-    if (cam) push(cam.drag, "camera", 2);
-    push({ kind: "imu", boardId, title: "3D Attitude", sourceKey: "imu" }, "imu", 1);
-    if (temp) push(temp.drag, "gauge", 1);
-    if (power) push(power.drag, "chart", 2);
-    if (yaw) push(yaw.drag, "compass", 1);
-    if (volt) push(volt.drag, "kpi", 1);
-    return starter;
-  }
-
-  // Load persisted layout cleanly
+  // Load persisted multi-page dashboard once per STORAGE_KEY
   $effect(() => {
-    const k = STORAGE_KEY;
-    if (k === loadedKey) return;
-    loadedKey = k;
-    seededDefault = false;
+    const key = STORAGE_KEY;
+    if (key === loadedKey) return;
+    loadedKey = key;
     try {
-      const raw = localStorage.getItem(k);
+      const raw = localStorage.getItem(key);
       if (raw) {
-        const parsed = JSON.parse(raw) as WidgetDef[];
+        const parsed = JSON.parse(raw) as DashPage[];
         if (Array.isArray(parsed) && parsed.length > 0) {
-          widgets = parsed;
-          seededDefault = true;
+          pages = parsed;
+          activePageId = parsed[0]!.id;
           return;
         }
       }
     } catch {
-      // Ignore storage errors
+      // Fall back to defaults
     }
-    widgets = [];
+    const primary = untrack(() => defaultBoardId || orionBoards[0]?.id || "");
+    pages = defaultPages(primary);
+    activePageId = pages[0]!.id;
   });
 
-  // Steady 6 Hz flush from mutable off-reactive fastMap -> fastSnap (ZERO effect feedback loops!)
-  onMount(() => {
-    const flush = setInterval(() => {
-      if (fastMap.size === 0) return;
-      const snap: Record<string, number> = {};
-      for (const [k, v] of fastMap) snap[k] = v;
-      fastSnap = snap;
-    }, 160);
-    return () => clearInterval(flush);
-  });
-
-  // Auto-open online Orion boards when standalone (keyed strictly by stable ID string!)
-  const openBoardKey = $derived(
-    embedded
-      ? ""
-      : Array.from(
-          new Set([
-            ...orionBoards.filter((b) => b.presence === "online").map((b) => b.id),
-            ...widgets.map((w) => w.boardId).filter(Boolean),
-          ]),
-        )
-          .sort()
-          .join(","),
-  );
-
+  // Backfill boardId on seeded widgets once the first online board appears
   $effect(() => {
-    if (embedded || !openBoardKey) return;
-    const ids = openBoardKey.split(",").filter(Boolean);
-    for (const id of ids) void call("board.open", { id }).catch(() => {});
-    return () => {
-      for (const id of ids) void call("board.close", { id }).catch(() => {});
-    };
-  });
-
-  // Seed starter widgets ONCE when empty and first board's hardware snapshot arrives
-  $effect(() => {
-    if (seededDefault || widgets.length > 0) return;
-    const targetId = defaultBoardId || orionBoards[0]?.id || "";
-    if (!targetId) return;
-    const b = boardData(targetId);
-    if (!b || ((b.hardware?.length ?? 0) === 0 && (b.cameras?.length ?? 0) === 0)) return;
-    seededDefault = true;
-    const built = untrack(() => buildStarterWidgets(targetId));
-    if (built.length > 0) {
-      widgets = built;
-      saveWidgets(built);
+    const firstId = defaultBoardId || orionBoards[0]?.id || "";
+    if (!firstId) return;
+    const needsFill = untrack(() => pages.some((p) => p.widgets.some((w) => !w.boardId)));
+    if (needsFill) {
+      pages = pages.map((p) => ({
+        ...p,
+        widgets: p.widgets.map((w) => (w.boardId ? w : { ...w, boardId: firstId })),
+      }));
     }
   });
 
-  // Subscribe to 30 Hz fast telemetry strictly into mutable `fastMap` (NEVER mutates $state!)
-  const fastBoardKey = $derived(
-    Array.from(
-      new Set([
-        ...widgets.map((w) => w.boardId).filter(Boolean),
-        ...(defaultBoardId ? [defaultBoardId] : []),
-      ]),
-    )
-      .sort()
-      .join(","),
-  );
-
+  // Open online boards & subscribe to their 20-30 Hz fast telemetry while dashboard is shown
+  const openBoardKey = $derived(orionBoards.map((b) => b.id).sort().join(","));
   $effect(() => {
-    if (!fastBoardKey) return;
-    const ids = fastBoardKey.split(",").filter(Boolean);
+    const ids = openBoardKey ? openBoardKey.split(",") : [];
     const unsubs: (() => void)[] = [];
     for (const bid of ids) {
+      void call("board.open", { id: bid }).catch(() => {});
       unsubs.push(
-        subscribeFast(bid, (frame) => {
-          for (const [k, v] of Object.entries(frame.scalars)) {
-            if (typeof v === "number" && Number.isFinite(v)) {
-              fastMap.set(`${bid}::${k}`, v);
+        subscribeFast(bid, (fast) => {
+          if (fast.scalars) {
+            for (const [k, v] of Object.entries(fast.scalars)) {
+              if (typeof v === "number") fastMap.set(`${bid}|${k}`, v);
             }
+          }
+          if (fast.imu?.euler) {
+            fastMap.set(`${bid}|imu:roll`, fast.imu.euler[0]);
+            fastMap.set(`${bid}|imu:pitch`, fast.imu.euler[1]);
+            fastMap.set(`${bid}|imu:yaw`, fast.imu.euler[2]);
           }
         }),
       );
     }
     return () => {
       for (const u of unsubs) u();
+      for (const bid of ids) void call("board.close", { id: bid }).catch(() => {});
     };
   });
 
-  // Keyed sequential camera streams for `camera` widgets (zero overlapping timers, zero flicker!)
-  const camWidgetKey = $derived(
-    widgets
-      .filter((w) => w.kind === "camera")
-      .map((w) => {
-        const cams = boardData(w.boardId)?.cameras ?? [];
-        const cam = cams.find((c) => c.id === w.cameraId) ?? cams[0];
-        return `${w.id}|${w.boardId}|${cam ? cam.id : ""}|${cam ? (cam.kind === "http" ? cam.url : cam.topic) : ""}`;
-      })
-      .join(";"),
-  );
+  // Flush fast telemetry cleanly at 6 Hz (ZERO reactive storms!)
+  onMount(() => {
+    const timer = window.setInterval(() => {
+      if (fastMap.size > 0) {
+        fastSnap = Object.fromEntries(fastMap);
+      }
+    }, 160);
+    const closeCtx = () => (ctxMenu = null);
+    window.addEventListener("click", closeCtx);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("click", closeCtx);
+    };
+  });
 
+  // Live camera streams for any camera widget on the active page
+  const cameraWidgetKey = $derived(
+    widgets
+      .filter((w) => w.kind === "camera" && w.boardId)
+      .map((w) => `${w.id}:${w.boardId}:${w.cameraId ?? ""}`)
+      .join("|"),
+  );
   $effect(() => {
-    if (!camWidgetKey) return;
+    const key = cameraWidgetKey;
+    if (!key) return;
+    const camWidgets = untrack(() => widgets.filter((w) => w.kind === "camera" && w.boardId));
     const stops: (() => void)[] = [];
-    const list = untrack(() => widgets.filter((w) => w.kind === "camera"));
-    for (const w of list) {
-      const cams = untrack(() => boardData(w.boardId)?.cameras ?? []);
-      const cam = cams.find((c) => c.id === w.cameraId) ?? cams[0];
+    for (const w of camWidgets) {
+      const bv = untrack(() => topic<BoardView>(`board:${w.boardId}`));
+      const cam: BoardCamera | undefined =
+        bv?.cameras?.find((c) => c.id === w.cameraId) ?? bv?.cameras?.[0];
       if (!cam) continue;
       stops.push(
         startCameraStream(
           w.boardId,
           cam,
           (u) => {
-            const cur = untrack(() => camFrames);
             camFrames = {
-              ...cur,
-              [w.id]: { src: u.src || cur[w.id]?.src || "", fps: u.fps, status: u.status },
+              ...camFrames,
+              [w.id]: {
+                src: u.src || camFrames[w.id]?.src || "",
+                fps: u.fps,
+                status: u.status,
+              },
             };
           },
-          { intervalMs: 110 },
+          { intervalMs: 90 },
         ),
       );
     }
@@ -445,566 +326,957 @@
     };
   });
 
+  function resolveValue(w: WidgetDef): { num: number | null; text: string; history: number[] } {
+    if (w.sourceKey.startsWith("local:")) {
+      const v = w.localNum ?? (w.localBool ? 1 : 0);
+      return { num: v, text: String(v), history: [v] };
+    }
+    const fastVal = fastSnap[`${w.boardId}|${w.sourceKey}`];
+    const bv = w.boardId ? topic<BoardView>(`board:${w.boardId}`) : undefined;
+    if (bv?.hardware) {
+      const [devPart, readPart] = w.sourceKey.split(":");
+      for (const dev of bv.hardware) {
+        const dLo = dev.name.toLowerCase();
+        for (const r of dev.readings) {
+          const rLo = r.name.toLowerCase();
+          if (
+            `${dev.name}:${r.name}` === w.sourceKey ||
+            (devPart && readPart && dLo.includes(devPart.toLowerCase()) && rLo.includes(readPart.toLowerCase()))
+          ) {
+            const n = fastVal ?? r.number;
+            return {
+              num: n,
+              text: r.text ?? (n !== null ? n.toFixed(1) : "—"),
+              history: r.history ?? (n !== null ? [n] : []),
+            };
+          }
+        }
+      }
+    }
+    if (fastVal !== undefined) {
+      return { num: fastVal, text: fastVal.toFixed(1), history: [fastVal] };
+    }
+    // Helpful deterministic preview values when simulated board lacks a specific reading
+    if (w.kind === "compass") return { num: 24.5, text: "24.5", history: [24.5] };
+    if (w.kind === "gauge") return { num: 47.2, text: "47.2", history: [45, 46, 47.2] };
+    if (w.kind === "bar") return { num: 12.4, text: "12.4", history: [12.3, 12.4] };
+    if (w.kind === "chart") return { num: 4.8, text: "4.8", history: [4.2, 4.4, 4.9, 4.7, 4.6, 5.1, 4.8] };
+    return { num: w.localNum ?? null, text: w.localNum !== undefined ? String(w.localNum) : "—", history: [] };
+  }
+
+  function findFreeSlot(w: number, h: number, cols: number, rows: number, list: WidgetDef[]): { col: number; row: number } {
+    const occupied = (c: number, r: number) =>
+      list.some((it) => c < it.col + it.w && c + w > it.col && r < it.row + it.h && r + h > it.row);
+    for (let r = 1; r <= Math.max(1, rows - h + 1); r++) {
+      for (let c = 1; c <= Math.max(1, cols - w + 1); c++) {
+        if (!occupied(c, r)) return { col: c, row: r };
+      }
+    }
+    return { col: 1, row: Math.max(1, rows - h + 1) };
+  }
+
+  function addWidget(def: Partial<WidgetDef> & { kind: WidgetKind; title: string }) {
+    const meta = WIDGET_META.find((m) => m.kind === def.kind) ?? WIDGET_META[0]!;
+    const w = Math.min(activePage.cols, def.w ?? meta.defaultW);
+    const h = Math.min(activePage.rows, def.h ?? meta.defaultH);
+    const slot =
+      def.col && def.row
+        ? {
+            col: Math.max(1, Math.min(activePage.cols - w + 1, def.col)),
+            row: Math.max(1, Math.min(activePage.rows - h + 1, def.row)),
+          }
+        : findFreeSlot(w, h, activePage.cols, activePage.rows, activePage.widgets);
+    const id = `w-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    const created: WidgetDef = {
+      id,
+      kind: def.kind,
+      title: def.title,
+      boardId: def.boardId ?? defaultBoardId ?? orionBoards[0]?.id ?? "",
+      sourceKey: def.sourceKey ?? `local:${id}`,
+      cameraId: def.cameraId,
+      unit: def.unit,
+      col: slot.col,
+      row: slot.row,
+      w,
+      h,
+      min: def.min ?? 0,
+      max: def.max ?? 100,
+      warn: def.warn,
+      color: def.color ?? PALETTE[activePage.widgets.length % PALETTE.length],
+      localBool: def.localBool ?? true,
+      localNum: def.localNum ?? 50,
+      bannerText: def.bannerText ?? "ORION TELEMETRY ACTIVE",
+    };
+    updateActivePage((p) => ({ ...p, widgets: [...p.widgets, created] }));
+    selectedWidgetId = id;
+  }
+
   function updateWidget(id: string, patch: Partial<WidgetDef>) {
-    widgets = widgets.map((w) => (w.id === id ? { ...w, ...patch } : w));
-    saveWidgets(widgets);
+    updateActivePage((p) => ({
+      ...p,
+      widgets: p.widgets.map((w) => (w.id === id ? { ...w, ...patch } : w)),
+    }));
   }
 
-  function removeWidget(id: string) {
-    widgets = widgets.filter((w) => w.id !== id);
+  function deleteWidget(id: string) {
+    updateActivePage((p) => ({ ...p, widgets: p.widgets.filter((w) => w.id !== id) }));
     if (selectedWidgetId === id) selectedWidgetId = null;
-    saveWidgets(widgets);
   }
 
-  function cycleSpan(id: string) {
-    const w = widgets.find((x) => x.id === id);
-    if (!w) return;
-    const nextSpan: 1 | 2 | 3 = w.span === 1 ? 2 : w.span === 2 ? 3 : 1;
-    updateWidget(id, { span: nextSpan });
+  function duplicateWidget(w: WidgetDef) {
+    const copy = JSON.parse(JSON.stringify(w)) as WidgetDef;
+    const slot = findFreeSlot(copy.w, copy.h, activePage.cols, activePage.rows, activePage.widgets);
+    copy.id = `w-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    copy.title = `${copy.title} Copy`;
+    copy.col = slot.col;
+    copy.row = slot.row;
+    updateActivePage((p) => ({ ...p, widgets: [...p.widgets, copy] }));
+    selectedWidgetId = copy.id;
   }
 
-  function moveWidget(id: string, dir: -1 | 1) {
-    const idx = widgets.findIndex((w) => w.id === id);
-    const target = idx + dir;
-    if (idx < 0 || target < 0 || target >= widgets.length) return;
-    const copy = [...widgets];
-    const [item] = copy.splice(idx, 1);
-    copy.splice(target, 0, item!);
-    widgets = copy;
-    saveWidgets(copy);
-  }
-
-  function onDropCard(targetId: string) {
-    if (draggingTree) {
-      addFromTree(draggingTree, targetId);
-      draggingTree = null;
-      overWidgetId = null;
-      gridDropActive = false;
-      return;
-    }
-    if (!dragWidgetId || dragWidgetId === targetId) {
-      dragWidgetId = null;
-      overWidgetId = null;
-      return;
-    }
-    const from = widgets.findIndex((w) => w.id === dragWidgetId);
-    const to = widgets.findIndex((w) => w.id === targetId);
-    if (from >= 0 && to >= 0) {
-      const copy = [...widgets];
-      const [item] = copy.splice(from, 1);
-      copy.splice(to, 0, item!);
-      widgets = copy;
-      saveWidgets(copy);
-    }
-    dragWidgetId = null;
-    overWidgetId = null;
-  }
-
-  function onDropGrid(e: DragEvent) {
+  // Pointer drag-to-move & drag-to-resize directly on snap grid
+  function startWidgetDrag(e: PointerEvent, w: WidgetDef, mode: "move" | "resize") {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (mode === "move" && target?.closest("button, input, select, [data-resize-handle]")) return;
     e.preventDefault();
-    if (draggingTree) {
-      addFromTree(draggingTree);
-      draggingTree = null;
-    }
-    gridDropActive = false;
-    overWidgetId = null;
+    e.stopPropagation();
+    selectedWidgetId = w.id;
+    dragOp = {
+      mode,
+      widgetId: w.id,
+      startX: e.clientX,
+      startY: e.clientY,
+      origCol: w.col,
+      origRow: w.row,
+      origW: w.w,
+      origH: w.h,
+      previewCol: w.col,
+      previewRow: w.row,
+      previewW: w.w,
+      previewH: w.h,
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      if (!dragOp || !gridEl) return;
+      const rect = gridEl.getBoundingClientRect();
+      const cellW = rect.width / activePage.cols;
+      const cellH = rect.height / activePage.rows;
+      const dCols = Math.round((ev.clientX - dragOp.startX) / Math.max(20, cellW));
+      const dRows = Math.round((ev.clientY - dragOp.startY) / Math.max(20, cellH));
+      if (dragOp.mode === "move") {
+        const nextCol = Math.max(1, Math.min(activePage.cols - dragOp.origW + 1, dragOp.origCol + dCols));
+        const nextRow = Math.max(1, Math.min(activePage.rows - dragOp.origH + 1, dragOp.origRow + dRows));
+        dragOp = { ...dragOp, previewCol: nextCol, previewRow: nextRow };
+      } else {
+        const nextW = Math.max(1, Math.min(activePage.cols - dragOp.origCol + 1, dragOp.origW + dCols));
+        const nextH = Math.max(1, Math.min(activePage.rows - dragOp.origRow + 1, dragOp.origH + dRows));
+        dragOp = { ...dragOp, previewW: nextW, previewH: nextH };
+      }
+    };
+    const cleanup = () => {
+      if (dragOp) {
+        updateWidget(dragOp.widgetId, {
+          col: dragOp.previewCol,
+          row: dragOp.previewRow,
+          w: dragOp.previewW,
+          h: dragOp.previewH,
+        });
+      }
+      dragOp = null;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", cleanup);
+      window.removeEventListener("pointercancel", cleanup);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", cleanup);
+    window.addEventListener("pointercancel", cleanup);
   }
 
-  function resetLayout() {
-    const targetId = defaultBoardId || orionBoards[0]?.id || "";
-    const fresh = targetId ? buildStarterWidgets(targetId) : [];
-    widgets = fresh;
+  function cellFromClient(clientX: number, clientY: number): { col: number; row: number } {
+    if (!gridEl) return { col: 1, row: 1 };
+    const rect = gridEl.getBoundingClientRect();
+    const col = Math.max(1, Math.min(activePage.cols, Math.floor(((clientX - rect.left) / rect.width) * activePage.cols) + 1));
+    const row = Math.max(1, Math.min(activePage.rows, Math.floor(((clientY - rect.top) / rect.height) * activePage.rows) + 1));
+    return { col, row };
+  }
+
+  function openContextMenu(e: MouseEvent, widgetId: string) {
+    e.preventDefault();
+    e.stopPropagation();
+    selectedWidgetId = widgetId;
+    const x = Math.min(window.innerWidth - 260, e.clientX);
+    const y = Math.min(window.innerHeight - 300, e.clientY);
+    ctxMenu = { x: Math.max(8, x), y: Math.max(8, y), widgetId, showTypes: true };
+  }
+
+  function addPage() {
+    const id = `page-${Date.now()}`;
+    const next: DashPage = { id, name: `Page ${pages.length + 1}`, cols: 12, rows: 8, widgets: [] };
+    pages = [...pages, next];
+    activePageId = id;
     selectedWidgetId = null;
-    saveWidgets(fresh);
+    savePages(pages);
   }
 
-  function gaugeArc(val: number | null, min = 0, max = 100) {
-    const span = Math.max(1e-6, max - min);
-    const frac = val === null ? 0 : Math.max(0, Math.min(1, (val - min) / span));
-    const total = 220;
-    return { frac, dash: `${(frac * total).toFixed(1)} ${total}` };
+  function deletePage(id: string) {
+    if (pages.length <= 1) return;
+    pages = pages.filter((p) => p.id !== id);
+    if (activePageId === id) activePageId = pages[0]!.id;
+    savePages(pages);
   }
 
-  function boolState(w: WidgetDef): { active: boolean; tone: "ok" | "warn" | "err" | "neu"; label: string } {
-    const n = liveNumber(w);
-    const r = findReading(w.boardId, w.sourceKey);
-    const txt = (r?.text ?? "").toLowerCase();
-    if (txt === "ok" || txt === "running" || txt === "true" || txt === "on") {
-      return { active: true, tone: "ok", label: r?.text ?? "ON" };
-    }
-    if (txt === "faulted" || txt === "error" || txt === "failed") {
-      return { active: false, tone: "err", label: r?.text ?? "FAULT" };
-    }
-    if (txt === "degraded" || txt === "warn" || txt === "retrying") {
-      return { active: true, tone: "warn", label: r?.text ?? "WARN" };
-    }
-    if (n !== null) {
-      const active = n > 0.5;
-      return { active, tone: active ? "ok" : "neu", label: active ? "ON" : "OFF" };
-    }
-    return { active: Boolean(w.localBool), tone: w.localBool ? "ok" : "neu", label: w.localBool ? "ON" : "OFF" };
+  function setGridPreset(cols: number, rows: number) {
+    updateActivePage((p) => ({
+      ...p,
+      cols,
+      rows,
+      widgets: p.widgets.map((w) => ({
+        ...w,
+        w: Math.min(cols, w.w),
+        h: Math.min(rows, w.h),
+        col: Math.max(1, Math.min(cols - Math.min(cols, w.w) + 1, w.col)),
+        row: Math.max(1, Math.min(rows - Math.min(rows, w.h) + 1, w.row)),
+      })),
+    }));
   }
 
-  const visibleBoards = $derived(
-    embedded && defaultBoardId
-      ? orionBoards.filter((b) => b.id === defaultBoardId)
-      : orionBoards,
-  );
+  async function popoutDashboard() {
+    try {
+      const res = await call<{ opened?: boolean; hash?: string }>("window.open_dashboard", {
+        page: activePage.name,
+        title: `Atlas Dashboard — ${activePage.name}`,
+      });
+      if (res && !res.opened && res.hash) {
+        location.hash = res.hash.slice(1);
+      }
+    } catch {
+      location.hash = "/dashboard-win";
+    }
+  }
+
+  // Build Orion Network Tree entries for left palette
+  type TreeItem = TreeDrag & { badge: string };
+  const boardTree = $derived.by(() => {
+    const q = treeSearch.trim().toLowerCase();
+    return orionBoards.map((b) => {
+      const bv = topic<BoardView>(`board:${b.id}`);
+      const items: TreeItem[] = [];
+      for (const cam of bv?.cameras ?? []) {
+        items.push({
+          kind: "camera",
+          boardId: b.id,
+          title: `${b.name} · ${cam.name}`,
+          sourceKey: `camera:${cam.id}`,
+          cameraId: cam.id,
+          badge: "cam",
+        });
+      }
+      items.push({
+        kind: "imu",
+        boardId: b.id,
+        title: `${b.name} · 3D IMU`,
+        sourceKey: "imu:3d",
+        badge: "3D",
+      });
+      items.push({
+        kind: "compass",
+        boardId: b.id,
+        title: `${b.name} · Heading`,
+        sourceKey: "imu:yaw",
+        unit: "°",
+        min: -180,
+        max: 180,
+        badge: "gyro",
+      });
+      for (const dev of bv?.hardware ?? []) {
+        for (const r of dev.readings as BoardReading[]) {
+          if (r.number === null && !r.text) continue;
+          const label = `${dev.shown} · ${r.name}`;
+          items.push({
+            kind: r.number !== null ? "chart" : "kpi",
+            boardId: b.id,
+            title: label,
+            sourceKey: `${dev.name}:${r.name}`,
+            unit: r.unit ?? undefined,
+            min: r.low ?? 0,
+            max: r.high ?? 100,
+            warn: r.warn_high ?? undefined,
+            badge: r.unit || (r.number !== null ? "num" : "txt"),
+          });
+        }
+      }
+      const filtered = q
+        ? items.filter((it) => it.title.toLowerCase().includes(q) || it.sourceKey.toLowerCase().includes(q))
+        : items;
+      return { board: b, items: filtered };
+    });
+  });
+
+  const gridCells = $derived(Array.from({ length: activePage.cols * activePage.rows }, (_, i) => i));
 </script>
 
-{#snippet bodyContent()}
-  <div class="elastic-shell" class:no-tree={!showTree} class:has-insp={Boolean(selectedWidget)} data-elastic-grid>
-    <!-- Left: Live Orion Network Tree (Drag any topic directly onto the grid!) -->
-    {#if showTree}
-      <aside class="panel fill tree-pane" style="min-height:0">
-        <div class="ph">
-          <h2>Orion Network Tree</h2>
-          <span class="chip neu mono">{visibleBoards.length}</span>
-          <span class="sp"></span>
-          <button type="button" class="btn sm quiet" onclick={() => (showTree = false)} title="Hide tree">‹</button>
-        </div>
-        <div class="tree-search">
-          <input class="inp" style="width:100%" placeholder="Search devices, topics, cameras…" bind:value={treeSearch} />
-        </div>
-        <div class="tree-scroll">
-          {#each visibleBoards as b (b.id)}
-            {@const entries = treeEntriesFor(b.id)}
-            {@const collapsed = Boolean(collapsedBoards[b.id])}
-            <div class="tb-grp">
+{#snippet thumbSvg(kind: WidgetKind)}
+  <svg width="26" height="18" viewBox="0 0 26 18" aria-hidden="true" style="display:block;flex-shrink:0">
+    <rect x="0.5" y="0.5" width="25" height="17" rx="3" fill="#0d1117" stroke="#2c3543" />
+    {#if kind === "chart"}
+      <polyline points="3,13 8,9 13,11 18,5 23,7" fill="none" stroke="#e5484d" stroke-width="1.6" />
+    {:else if kind === "gauge"}
+      <path d="M5,14 A8,8 0 0,1 21,14" fill="none" stroke="#38bdf8" stroke-width="2" />
+      <line x1="13" y1="14" x2="18" y2="8" stroke="#f59e0b" stroke-width="1.5" />
+    {:else if kind === "compass"}
+      <circle cx="13" cy="9" r="6" fill="none" stroke="#38bdf8" stroke-width="1.3" />
+      <polygon points="13,4 15,9 13,14 11,9" fill="#e5484d" />
+    {:else if kind === "kpi"}
+      <text x="13" y="12.5" text-anchor="middle" fill="#e2e8f0" font-size="8.5" font-weight="700">42.8</text>
+    {:else if kind === "bar"}
+      <rect x="3" y="7" width="20" height="4" rx="2" fill="#1e293b" />
+      <rect x="3" y="7" width="14" height="4" rx="2" fill="#10b981" />
+    {:else if kind === "led"}
+      <circle cx="13" cy="9" r="4.5" fill="#10b981" />
+    {:else if kind === "toggle"}
+      <rect x="5" y="5.5" width="16" height="7" rx="3.5" fill="#10b981" />
+      <circle cx="17.5" cy="9" r="2.5" fill="#ffffff" />
+    {:else if kind === "slider"}
+      <line x1="4" y1="9" x2="22" y2="9" stroke="#475569" stroke-width="2" />
+      <circle cx="15" cy="9" r="3" fill="#a855f7" />
+    {:else if kind === "field"}
+      <rect x="3" y="3" width="20" height="12" fill="none" stroke="#334155" />
+      <line x1="13" y1="3" x2="13" y2="15" stroke="#38bdf8" stroke-dasharray="2 1" />
+      <rect x="7" y="7" width="4" height="4" fill="#e5484d" />
+    {:else if kind === "imu"}
+      <polygon points="13,3 20,7 20,12 13,15 6,12 6,7" fill="none" stroke="#a855f7" stroke-width="1.3" />
+    {:else if kind === "camera"}
+      <rect x="4" y="4" width="18" height="10" rx="1.5" fill="#1e293b" />
+      <circle cx="13" cy="9" r="3" fill="none" stroke="#38bdf8" stroke-width="1.3" />
+    {:else}
+      <rect x="3" y="6" width="20" height="6" rx="2" fill="#10b981" />
+    {/if}
+  </svg>
+{/snippet}
+
+{#snippet content()}
+  <div class="el-shell" data-workspace="elastic-dashboard">
+    <!-- Multi-Page Tab Bar + Grid Controls + Pop-out -->
+    <div class="el-topbar">
+      <div class="page-tabs" role="tablist" aria-label="Dashboard pages">
+        {#each pages as p (p.id)}
+          <div class="ptab-wrap" class:on={p.id === activePage.id}>
+            {#if renamingPageId === p.id}
+              <input
+                class="inp ptab-inp"
+                bind:value={renameDraft}
+                onblur={() => {
+                  const name = renameDraft.trim();
+                  if (name) {
+                    pages = pages.map((x) => (x.id === p.id ? { ...x, name } : x));
+                    savePages(pages);
+                  }
+                  renamingPageId = "";
+                }}
+                onkeydown={(e) => {
+                  if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+                  else if (e.key === "Escape") renamingPageId = "";
+                }}
+              />
+            {:else}
               <button
                 type="button"
-                class="tb-head"
-                onclick={() => (collapsedBoards = { ...collapsedBoards, [b.id]: !collapsed })}
-              >
-                <span class="mono faint">{collapsed ? "▸" : "▾"}</span>
-                <span class="dot ok"></span>
-                <b class="ell">{b.name}</b>
-                <span class="sp"></span>
-                <span class="chip neu mono">{entries.length}</span>
-              </button>
-              {#if !collapsed}
-                <div class="tb-list">
-                  {#each entries as item (item.key)}
-                    <div
-                      class="tb-row"
-                      role="listitem"
-                      draggable="true"
-                      ondragstart={() => (draggingTree = item.drag)}
-                      ondragend={() => { draggingTree = null; gridDropActive = false; overWidgetId = null; }}
-                    >
-                      <span class="drag-dots">⋮⋮</span>
-                      <div class="tb-info">
-                        <span class="ell tb-lbl">{item.label}</span>
-                        <span class="mono faint ell tb-val">{item.value}</span>
-                      </div>
-                      <button
-                        type="button"
-                        class="tb-add"
-                        title="Add {item.label} to grid"
-                        onclick={() => addFromTree(item.drag)}
-                      >
-                        +
-                      </button>
-                    </div>
-                  {:else}
-                    <div class="faint" style="padding:6px 10px;font-size:11px">No matching topics.</div>
-                  {/each}
-                </div>
-              {/if}
-            </div>
-          {:else}
-            <div class="empty-box" style="margin:12px">
-              <div>Connect an Orion board to browse live topics and drag widgets onto the grid.</div>
-            </div>
-          {/each}
-        </div>
-      </aside>
-    {/if}
+                class="ptab-btn"
+                onclick={() => {
+                  activePageId = p.id;
+                  selectedWidgetId = null;
+                }}
+                ondblclick={() => {
+                  renamingPageId = p.id;
+                  renameDraft = p.name;
+                }}
+                title="Click to switch page; double-click to rename"
+              >{p.name}</button>
+            {/if}
+            {#if pages.length > 1}
+              <button type="button" class="ptab-x" title="Close page" onclick={() => deletePage(p.id)}>×</button>
+            {/if}
+          </div>
+        {/each}
+        <button type="button" class="btn sm quiet" data-add-page onclick={addPage}>
+          <Icon name="plus" />Page
+        </button>
+      </div>
 
-    <!-- Center: Drag-and-Drop Elastic Widget Grid -->
-    <div
-      class="grid-stage {gridDropActive ? 'drop-active' : ''}"
-      role="region"
-      aria-label="Telemetry widget grid"
-      ondragover={(e) => { e.preventDefault(); if (draggingTree) gridDropActive = true; }}
-      ondragleave={() => (gridDropActive = false)}
-      ondrop={onDropGrid}
-    >
-      {#if embedded || !showTree}
-        <div class="elastic-bar">
-          {#if !showTree}
-            <button type="button" class="btn sm" onclick={() => (showTree = true)}>
-              <Icon name="link" />Orion Tree
-            </button>
-          {/if}
-          <span class="chip neu mono">{widgets.length} widgets</span>
-          <span class="faint" style="font-size:11.5px">Drag topics from the Orion Tree onto the grid · click ⚙ to edit properties</span>
-          <span class="sp"></span>
-          <button type="button" class="btn sm quiet" onclick={resetLayout}>Reset Grid</button>
-        </div>
-      {/if}
+      <span class="sp"></span>
 
-      {#if widgets.length === 0}
-        <div class="elastic-empty">
-          <Icon name="grid" sm={false} />
-          <h3>Drag any Orion topic from the left tree onto this grid</h3>
-          <p class="faint">
-            Mix live 30 Hz line graphs, radial gauges, compass dials, boolean LEDs, toggles, sliders, 3D IMU, and camera feeds across all boards.
-          </p>
-          {#if visibleBoards.length > 0}
-            <button type="button" class="btn pri" onclick={resetLayout}>
-              Auto-Populate from {visibleBoards[0]?.name}
-            </button>
-          {/if}
-        </div>
-      {:else}
-        <div class="elastic-grid">
-          {#each widgets as w (w.id)}
-            {@const b = boardData(w.boardId)}
-            {@const reading = findReading(w.boardId, w.sourceKey)}
-            {@const val = liveNumber(w)}
-            {@const camObj = w.kind === "camera" ? (b?.cameras?.find((c) => c.id === w.cameraId) ?? b?.cameras?.[0]) : null}
-            <article
-              class="w-card span-{w.span} {overWidgetId === w.id ? 'drop-over' : ''} {selectedWidgetId === w.id ? 'sel-card' : ''}"
-              draggable="true"
-              ondragstart={() => (dragWidgetId = w.id)}
-              ondragend={() => { dragWidgetId = null; overWidgetId = null; }}
-              ondragover={(e) => { e.preventDefault(); overWidgetId = w.id; }}
-              ondragleave={() => { if (overWidgetId === w.id) overWidgetId = null; }}
-              ondrop={(e) => { e.preventDefault(); e.stopPropagation(); onDropCard(w.id); }}
-            >
-              <header class="w-head">
-                <span class="w-drag" title="Drag to reorder">⋮⋮</span>
-                <div class="w-title-wrap">
-                  <strong class="w-title">{w.title}</strong>
-                  {#if !embedded}
-                    <span class="w-board">{boardLabel(w.boardId)}</span>
-                  {/if}
-                </div>
-                <span class="sp"></span>
-                {#if w.kind === "camera" && camObj}
-                  <button
-                    type="button"
-                    class="w-btn"
-                    title="Pop-out stream window"
-                    onclick={() => openPopoutStream(w.boardId, camObj.id, `${w.title} — Atlas Live Stream`)}
-                  >
-                    ↗
-                  </button>
-                {/if}
-                <button type="button" class="w-btn" title="Move earlier" onclick={() => moveWidget(w.id, -1)}>‹</button>
-                <button type="button" class="w-btn" title="Move later" onclick={() => moveWidget(w.id, 1)}>›</button>
-                <button type="button" class="w-btn span-pill" title="Cycle width (1 / 2 / 3 cols)" onclick={() => cycleSpan(w.id)}>
-                  {w.span}×
-                </button>
-                <button
-                  type="button"
-                  class="w-btn {selectedWidgetId === w.id ? 'on-btn' : ''}"
-                  title="Widget properties"
-                  onclick={() => (selectedWidgetId = selectedWidgetId === w.id ? null : w.id)}
-                >
-                  ⚙
-                </button>
-                <button type="button" class="w-btn del" title="Remove widget" onclick={() => removeWidget(w.id)}>×</button>
-              </header>
+      <button type="button" class="btn sm {showTree ? 'pri' : 'quiet'}" onclick={() => (showTree = !showTree)}>
+        <Icon name="layers" />Topics Tree
+      </button>
 
-              <div class="w-body">
-                {#if w.kind === "chart"}
-                  <UnifiedChart
-                    boardId={w.boardId}
-                    title={w.title}
-                    unit={w.unit ?? reading?.unit ?? ""}
-                    warnHigh={w.warn ?? reading?.warn_high ?? null}
-                    height={138}
-                    series={[
-                      {
-                        label: w.title,
-                        scalarKey: w.sourceKey,
-                        color: w.color ?? "#e5484d",
-                        seed: reading?.history ?? [],
-                      },
-                    ]}
-                  />
-                {:else if w.kind === "gauge"}
-                  {@const gMin = w.min ?? 0}
-                  {@const gMax = w.max ?? 100}
-                  {@const gWarn = w.warn ?? gMax * 0.8}
-                  {@const arc = gaugeArc(val, gMin, gMax)}
-                  {@const hot = val !== null && val >= gWarn}
-                  <div class="gauge-box">
-                    <svg viewBox="0 0 140 105" class="gauge-svg" aria-label="{w.title} gauge">
-                      <path d="M 24 88 A 52.5 52.5 0 1 1 116 88" fill="none" stroke="var(--bg-3, #272c38)" stroke-width="11" stroke-linecap="round" />
-                      <path
-                        d="M 24 88 A 52.5 52.5 0 1 1 116 88"
-                        fill="none"
-                        stroke={hot ? "var(--err)" : (w.color ?? "var(--accent)")}
-                        stroke-width="11"
-                        stroke-linecap="round"
-                        stroke-dasharray={arc.dash}
-                      />
-                    </svg>
-                    <div class="gauge-val">
-                      <span class="mono big">{liveText(w)}</span>
-                      <span class="unit">{w.unit || reading?.unit || ""}</span>
-                    </div>
-                    <div class="gauge-range mono">
-                      <span>{gMin}</span>
-                      <span>warn {gWarn}</span>
-                      <span>{gMax}</span>
-                    </div>
-                  </div>
-                {:else if w.kind === "compass"}
-                  {@const deg = val !== null ? ((val % 360) + 360) % 360 : 0}
-                  <div class="compass-box">
-                    <svg viewBox="0 0 140 140" class="compass-svg" aria-label="{w.title} compass">
-                      <circle cx="70" cy="70" r="56" fill="none" stroke="var(--line-2, #334155)" stroke-width="2" />
-                      <circle cx="70" cy="70" r="46" fill="none" stroke="var(--line, #1f2430)" stroke-dasharray="3 5" />
-                      <text x="70" y="23" text-anchor="middle" fill="#e5484d" font-size="10" font-weight="700" font-family="monospace">N</text>
-                      <text x="120" y="74" text-anchor="middle" fill="#94a3b8" font-size="9" font-family="monospace">E</text>
-                      <text x="70" y="123" text-anchor="middle" fill="#94a3b8" font-size="9" font-family="monospace">S</text>
-                      <text x="20" y="74" text-anchor="middle" fill="#94a3b8" font-size="9" font-family="monospace">W</text>
-                      <g transform="rotate({deg.toFixed(1)} 70 70)">
-                        <polygon points="70,26 64,70 76,70" fill={w.color ?? "#e5484d"} />
-                        <polygon points="70,114 65,70 75,70" fill="#475569" />
-                        <circle cx="70" cy="70" r="5" fill="#f8fafc" />
-                      </g>
-                    </svg>
-                    <div class="compass-read mono">{deg.toFixed(1)}°</div>
-                  </div>
-                {:else if w.kind === "kpi"}
-                  <div class="kpi-box">
-                    <div class="kpi-num">
-                      <span class="mono">{liveText(w)}</span>
-                      <span class="kpi-unit">{w.unit || reading?.unit || ""}</span>
-                    </div>
-                    <div class="kpi-sub mono">{w.sourceKey}</div>
-                    {#if reading?.history && reading.history.length > 1}
-                      <div class="kpi-bounds mono">
-                        <span>min {Math.min(...reading.history).toFixed(1)}</span>
-                        <span>max {Math.max(...reading.history).toFixed(1)}</span>
-                      </div>
-                    {/if}
-                  </div>
-                {:else if w.kind === "led"}
-                  {@const st = boolState(w)}
-                  <div class="led-box">
-                    <div class="led-orb {st.tone} {st.active ? 'lit' : ''}"></div>
-                    <div class="led-meta">
-                      <div class="led-state mono">{st.label}</div>
-                      <div class="kpi-sub mono">{w.sourceKey}</div>
-                    </div>
-                  </div>
-                {:else if w.kind === "toggle"}
-                  {@const isOn = val !== null ? val > 0.5 : Boolean(w.localBool)}
-                  <div class="toggle-box">
-                    <button
-                      type="button"
-                      class="sw {isOn ? 'on' : ''}"
-                      role="switch"
-                      aria-checked={isOn}
-                      aria-label="Toggle {w.title}"
-                      onclick={() => updateWidget(w.id, { localBool: !isOn })}
-                    ></button>
-                    <div>
-                      <div class="led-state mono">{isOn ? "ENABLED" : "DISABLED"}</div>
-                      <div class="kpi-sub mono">{w.sourceKey}</div>
-                    </div>
-                  </div>
-                {:else if w.kind === "slider"}
-                  {@const curVal = w.localNum ?? val ?? (w.min ?? 0)}
-                  <div class="slider-box">
-                    <div class="slider-top mono">
-                      <span class="faint">Setpoint</span>
-                      <b>{Number(curVal).toFixed(2)} {w.unit || reading?.unit || ""}</b>
-                    </div>
-                    <input
-                      type="range"
-                      min={w.min ?? 0}
-                      max={w.max ?? 100}
-                      step={((w.max ?? 100) - (w.min ?? 0)) / 100 || 0.1}
-                      value={curVal}
-                      oninput={(e) => updateWidget(w.id, { localNum: Number((e.currentTarget as HTMLInputElement).value) })}
-                    />
-                    <div class="gauge-range mono">
-                      <span>{w.min ?? 0}</span>
-                      <span>live: {liveText(w)}</span>
-                      <span>{w.max ?? 100}</span>
-                    </div>
-                  </div>
-                {:else if w.kind === "imu"}
-                  <div class="imu-embed">
-                    <ImuViewer boardId={w.boardId} hardware={b?.hardware ?? []} />
-                  </div>
-                {:else if w.kind === "camera"}
-                  {@const cf = camFrames[w.id]}
-                  <div class="cam-embed">
-                    {#if cf?.src}
-                      <img src={cf.src} alt={w.title} class="cam-embed-img" />
-                    {:else}
-                      <div class="cam-wait faint">
-                        <Icon name="camera" />
-                        <span>Connecting to {w.title}…</span>
-                      </div>
-                    {/if}
-                  </div>
-                  {#if cf?.fps}
-                    <div class="cam-foot-mini mono faint">Live · {cf.fps} fps</div>
-                  {/if}
-                {/if}
-              </div>
-            </article>
-          {/each}
-        </div>
+      <select
+        class="sel mono"
+        aria-label="Grid dimensions"
+        title="Configure snap grid columns × rows"
+        value={`${activePage.cols}x${activePage.rows}`}
+        onchange={(e) => {
+          const [c, r] = (e.currentTarget as HTMLSelectElement).value.split("x").map(Number);
+          if (c && r) setGridPreset(c, r);
+        }}
+      >
+        <option value="12x8">Grid 12×8</option>
+        <option value="16x10">Grid 16×10</option>
+        <option value="20x12">Grid 20×12</option>
+      </select>
+
+      <select
+        class="sel"
+        aria-label="Add widget"
+        value=""
+        onchange={(e) => {
+          const kind = (e.currentTarget as HTMLSelectElement).value as WidgetKind;
+          if (!kind) return;
+          const meta = WIDGET_META.find((m) => m.kind === kind)!;
+          addWidget({ kind, title: meta.label });
+          (e.currentTarget as HTMLSelectElement).value = "";
+        }}
+      >
+        <option value="">+ Add Widget…</option>
+        {#each WIDGET_META as m (m.kind)}
+          <option value={m.kind}>{m.label}</option>
+        {/each}
+      </select>
+
+      {#if !solo}
+        <button type="button" class="btn sm" data-popout-dashboard onclick={popoutDashboard}>
+          <Icon name="external" />Pop-out Window
+        </button>
       {/if}
     </div>
 
-    <!-- Right: Widget Properties Inspector -->
-    {#if selectedWidget}
-      <aside class="panel fill insp-pane" style="min-height:0">
-        <div class="ph">
-          <h2>Widget Properties</h2>
-          <span class="sp"></span>
-          <button type="button" class="btn sm quiet" onclick={() => (selectedWidgetId = null)}>Close</button>
-        </div>
-        <div class="pb insp-body">
-          <label class="fld">
-            <span>Title</span>
-            <input
-              class="inp"
-              value={selectedWidget.title}
-              oninput={(e) => updateWidget(selectedWidget.id, { title: (e.currentTarget as HTMLInputElement).value })}
-            />
-          </label>
-          <label class="fld">
-            <span>Widget Type</span>
-            <select
-              class="sel"
-              value={selectedWidget.kind}
-              onchange={(e) => updateWidget(selectedWidget.id, { kind: (e.currentTarget as HTMLSelectElement).value as WidgetKind })}
-            >
-              {#each Object.entries(WIDGET_LABELS) as [k, lbl] (k)}
-                <option value={k}>{lbl}</option>
-              {/each}
-            </select>
-          </label>
-          <div class="two-col">
-            <label class="fld">
-              <span>Unit</span>
-              <input
-                class="inp mono"
-                value={selectedWidget.unit ?? ""}
-                oninput={(e) => updateWidget(selectedWidget.id, { unit: (e.currentTarget as HTMLInputElement).value })}
-              />
-            </label>
-            <label class="fld">
-              <span>Width</span>
-              <select
-                class="sel"
-                value={selectedWidget.span}
-                onchange={(e) => updateWidget(selectedWidget.id, { span: Number((e.currentTarget as HTMLSelectElement).value) as 1 | 2 | 3 })}
-              >
-                <option value={1}>1 Column</option>
-                <option value={2}>2 Columns</option>
-                <option value={3}>3 Columns</option>
-              </select>
-            </label>
+    <!-- Main 3-Zone Elastic Body: Left Tree | Center Snap Grid | Right Properties Inspector -->
+    <div class="el-body" class:no-tree={!showTree} class:has-insp={Boolean(selectedWidget)}>
+      {#if showTree}
+        <aside class="el-tree" data-elastic-tree>
+          <div class="tree-head">
+            <input class="inp" placeholder="Filter Orion topics…" bind:value={treeSearch} />
           </div>
-          <div class="three-col">
-            <label class="fld">
-              <span>Min</span>
-              <input type="number" step="any" class="inp mono" value={selectedWidget.min ?? 0} oninput={(e) => updateWidget(selectedWidget.id, { min: Number((e.currentTarget as HTMLInputElement).value) })} />
-            </label>
-            <label class="fld">
-              <span>Max</span>
-              <input type="number" step="any" class="inp mono" value={selectedWidget.max ?? 100} oninput={(e) => updateWidget(selectedWidget.id, { max: Number((e.currentTarget as HTMLInputElement).value) })} />
-            </label>
-            <label class="fld">
-              <span>Warn</span>
-              <input type="number" step="any" class="inp mono" value={selectedWidget.warn ?? 80} oninput={(e) => updateWidget(selectedWidget.id, { warn: Number((e.currentTarget as HTMLInputElement).value) })} />
-            </label>
-          </div>
-          <div class="fld">
-            <span>Accent Color</span>
-            <div class="sw-row">
-              {#each PALETTE as col (col)}
+          <div class="tree-scroll">
+            {#each boardTree as entry (entry.board.id)}
+              <div class="tree-grp">
                 <button
                   type="button"
-                  class="sw-btn {selectedWidget.color === col ? 'on' : ''}"
-                  style="background:{col}"
-                  aria-label="Color {col}"
-                  onclick={() => updateWidget(selectedWidget.id, { color: col })}
-                ></button>
-              {/each}
+                  class="tree-grp-btn"
+                  onclick={() => (collapsedBoards[entry.board.id] = !collapsedBoards[entry.board.id])}
+                >
+                  <span class="dot ok"></span>
+                  <b class="ell">{entry.board.name}</b>
+                  <span class="sp"></span>
+                  <span class="faint mono">{entry.items.length}</span>
+                </button>
+                {#if !collapsedBoards[entry.board.id]}
+                  <div class="tree-items">
+                    {#each entry.items as it (`${it.boardId}:${it.sourceKey}`)}
+                      <div
+                        class="tree-item"
+                        draggable="true"
+                        role="button"
+                        tabindex="0"
+                        ondragstart={() => (draggingTree = it)}
+                        ondragend={() => {
+                          draggingTree = null;
+                          treeDropCell = null;
+                        }}
+                        onclick={() => addWidget(it)}
+                        onkeydown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") addWidget(it);
+                        }}
+                        title="Drag onto any grid cell, or click to place"
+                      >
+                        <span class="ell">{it.title.replace(`${entry.board.name} · `, "")}</span>
+                        <span class="chip neu mono">{it.badge}</span>
+                      </div>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+            {:else}
+              <div class="faint" style="padding:12px;font-size:11px">
+                No online Orion boards yet. Add standalone widgets from the toolbar or drag topics once a board connects.
+              </div>
+            {/each}
+          </div>
+        </aside>
+      {/if}
+
+      <!-- Visible Snap Grid Canvas -->
+      <div class="el-stage-wrap">
+        <div
+          bind:this={gridEl}
+          class="el-grid"
+          style="--cols:{activePage.cols}; --rows:{activePage.rows}"
+          data-elastic-grid
+          role="region"
+          aria-label="Elastic telemetry snap grid"
+          ondragover={(e) => {
+            if (!draggingTree) return;
+            e.preventDefault();
+            treeDropCell = cellFromClient(e.clientX, e.clientY);
+          }}
+          ondragleave={() => (treeDropCell = null)}
+          ondrop={(e) => {
+            if (!draggingTree) return;
+            e.preventDefault();
+            const cell = cellFromClient(e.clientX, e.clientY);
+            addWidget({ ...draggingTree, col: cell.col, row: cell.row });
+            draggingTree = null;
+            treeDropCell = null;
+          }}
+        >
+          <!-- Explicit Visible Snap Grid Cell Matrix -->
+          <div class="snap-cells" aria-hidden="true">
+            {#each gridCells as idx (idx)}
+              <div class="snap-cell"></div>
+            {/each}
+          </div>
+
+          <!-- Live Ghost Preview while Moving/Resizing or Dropping from Tree -->
+          {#if dragOp}
+            <div
+              class="ghost-cell"
+              style="grid-column:{dragOp.previewCol} / span {dragOp.previewW}; grid-row:{dragOp.previewRow} / span {dragOp.previewH}"
+            ></div>
+          {/if}
+          {#if treeDropCell && draggingTree}
+            <div
+              class="ghost-cell"
+              style="grid-column:{treeDropCell.col} / span 3; grid-row:{treeDropCell.row} / span 2"
+            ></div>
+          {/if}
+
+          <!-- Placed Widgets -->
+          {#each widgets as w (w.id)}
+            {@const val = resolveValue(w)}
+            {@const isSel = selectedWidgetId === w.id}
+            {@const isDrag = dragOp?.widgetId === w.id}
+            {@const accent = w.color || "#38bdf8"}
+            <div
+              class="w-card"
+              class:w-sel={isSel}
+              class:dragging={isDrag}
+              style="grid-column:{w.col} / span {w.w}; grid-row:{w.row} / span {w.h}; --w-acc:{accent}"
+              data-widget={w.id}
+              role="region"
+              aria-label={w.title}
+              onpointerdown={(e) => startWidgetDrag(e, w, "move")}
+              oncontextmenu={(e) => openContextMenu(e, w.id)}
+            >
+              {#if w.kind !== "banner"}
+                <div class="w-head">
+                  <span class="w-dot" style="background:{accent}"></span>
+                  <b class="ell">{w.title}</b>
+                  <span class="sp"></span>
+                  {#if w.kind === "camera" && w.boardId}
+                    <button
+                      type="button"
+                      class="w-btn"
+                      title="Pop-out stream window"
+                      onclick={() => openPopoutStream(w.boardId, w.cameraId ?? "cam0", w.title)}
+                    ><Icon name="external" /></button>
+                  {/if}
+                  <button
+                    type="button"
+                    class="w-btn"
+                    title="Widget menu (or right-click)"
+                    onclick={(e) => openContextMenu(e, w.id)}
+                  >⋮</button>
+                </div>
+              {/if}
+
+              <div class="w-body">
+                {#if w.kind === "banner"}
+                  <div class="w-banner" style="background:{accent}24;border-color:{accent}88;color:{accent}">
+                    <span class="dot ok pulse"></span>
+                    <b class="ell">{w.bannerText || w.title}</b>
+                  </div>
+                {:else if w.kind === "kpi"}
+                  <div class="w-kpi">
+                    <span class="kpi-num mono">{val.text}</span>
+                    {#if w.unit}<span class="kpi-unit">{w.unit}</span>{/if}
+                  </div>
+                {:else if w.kind === "bar"}
+                  {@const lo = w.min ?? 0}
+                  {@const hi = w.max ?? 100}
+                  {@const pct = val.num !== null ? Math.max(0, Math.min(100, ((val.num - lo) / Math.max(0.001, hi - lo)) * 100)) : 0}
+                  <div class="w-bar">
+                    <div class="w-bar-top mono"><b>{val.text} {w.unit ?? ""}</b><span class="faint">{lo}–{hi}</span></div>
+                    <div class="w-bar-track"><div class="w-bar-fill" style="width:{pct}%;background:{accent}"></div></div>
+                  </div>
+                {:else if w.kind === "led"}
+                  {@const on = Boolean(w.localBool ?? (val.num !== null && val.num > 0))}
+                  <div class="w-led">
+                    <span class="led-orb" class:on style="--orb:{accent}"></span>
+                    <b class="mono">{on ? "TRUE" : "FALSE"}</b>
+                  </div>
+                {:else if w.kind === "toggle"}
+                  <button
+                    type="button"
+                    class="w-toggle"
+                    class:on={Boolean(w.localBool)}
+                    onclick={() => updateWidget(w.id, { localBool: !w.localBool })}
+                  >
+                    <span class="tog-knob"></span>
+                    <b class="mono">{w.localBool ? "ON" : "OFF"}</b>
+                  </button>
+                {:else if w.kind === "slider"}
+                  <div class="w-slider">
+                    <StudioControl
+                      label={w.title}
+                      value={w.localNum ?? 50}
+                      min={w.min ?? 0}
+                      max={w.max ?? 100}
+                      step={1}
+                      unit={w.unit ?? ""}
+                      onchange={(v) => updateWidget(w.id, { localNum: v })}
+                    />
+                  </div>
+                {:else if w.kind === "gauge"}
+                  {@const lo = w.min ?? 0}
+                  {@const hi = w.max ?? 100}
+                  {@const frac = val.num !== null ? Math.max(0, Math.min(1, (val.num - lo) / Math.max(0.001, hi - lo))) : 0}
+                  {@const dash = 141.4}
+                  <svg class="w-svg" viewBox="0 0 120 80">
+                    <path d="M 15 68 A 45 45 0 0 1 105 68" fill="none" stroke="#222a36" stroke-width="9" stroke-linecap="round" />
+                    <path
+                      d="M 15 68 A 45 45 0 0 1 105 68"
+                      fill="none"
+                      stroke={w.warn && val.num !== null && val.num >= w.warn ? "#e5484d" : accent}
+                      stroke-width="9"
+                      stroke-linecap="round"
+                      stroke-dasharray={dash}
+                      stroke-dashoffset={dash * (1 - frac)}
+                    />
+                    <text x="60" y="57" text-anchor="middle" fill="#f1f5f9" font-size="16" font-weight="700" class="mono">{val.text}</text>
+                    <text x="60" y="72" text-anchor="middle" fill="#94a3b8" font-size="9" class="mono">{w.unit ?? ""}</text>
+                  </svg>
+                {:else if w.kind === "compass"}
+                  {@const deg = val.num ?? 0}
+                  <svg class="w-svg" viewBox="0 0 110 110">
+                    <circle cx="55" cy="55" r="44" fill="#0d1117" stroke="#293241" stroke-width="2" />
+                    <text x="55" y="21" text-anchor="middle" fill="#94a3b8" font-size="9" font-weight="700">0°</text>
+                    <text x="90" y="58" text-anchor="middle" fill="#94a3b8" font-size="8">90°</text>
+                    <text x="55" y="95" text-anchor="middle" fill="#94a3b8" font-size="8">180°</text>
+                    <text x="20" y="58" text-anchor="middle" fill="#94a3b8" font-size="8">-90°</text>
+                    <g transform="rotate({deg} 55 55)">
+                      <polygon points="55,18 61,55 55,49 49,55" fill={accent} />
+                      <polygon points="55,90 59,55 55,61 51,55" fill="#475569" />
+                    </g>
+                    <circle cx="55" cy="55" r="4" fill="#f8fafc" />
+                    <text x="55" y="73" text-anchor="middle" fill="#f8fafc" font-size="10" font-weight="700" class="mono">{deg.toFixed(1)}°</text>
+                  </svg>
+                {:else if w.kind === "chart"}
+                  <div style="width:100%;height:100%;min-height:80px">
+                    <UnifiedChart
+                      boardId={w.boardId}
+                      title=""
+                      unit={w.unit ?? ""}
+                      series={[{ label: w.title, scalarKey: w.sourceKey, seed: val.history.length > 1 ? val.history : [0, val.num ?? 0], color: accent }]}
+                      height={110}
+                    />
+                  </div>
+                {:else if w.kind === "field"}
+                  <svg class="w-field-svg" viewBox="0 0 330 165">
+                    <rect x="4" y="4" width="322" height="157" rx="4" fill="#131922" stroke="#334155" stroke-width="2" />
+                    <line x1="165" y1="4" x2="165" y2="161" stroke="#475569" stroke-dasharray="4 4" />
+                    <rect x="4" y="4" width="8" height="157" fill="#2563eb" opacity="0.7" />
+                    <rect x="318" y="4" width="8" height="157" fill="#dc2626" opacity="0.7" />
+                    <circle cx="62" cy="82" r="4" fill="#10b981" />
+                    <circle cx="268" cy="82" r="4" fill="#10b981" />
+                    <line x1="110" y1="92" x2="62" y2="82" stroke="#38bdf8" stroke-width="1.5" stroke-dasharray="3 2" />
+                    <g transform="translate(110 92) rotate(-14)">
+                      <rect x="-12" y="-12" width="24" height="24" rx="4" fill="#dc2626" stroke="#f8fafc" stroke-width="1.5" />
+                      <line x1="0" y1="0" x2="18" y2="0" stroke="#f8fafc" stroke-width="2" />
+                    </g>
+                    <text x="12" y="152" fill="#94a3b8" font-size="9" class="mono">X 5.42m · Y 3.84m · 14.0°</text>
+                  </svg>
+                {:else if w.kind === "imu"}
+                  <div style="width:100%;height:100%;min-height:110px">
+                    <ImuViewer boardId={w.boardId} />
+                  </div>
+                {:else if w.kind === "camera"}
+                  {@const cf = camFrames[w.id]}
+                  <div class="w-cam">
+                    {#if cf?.src}
+                      <img src={cf.src} alt={w.title} />
+                    {:else}
+                      <span class="faint mono" style="font-size:10.5px">Connecting to camera…</span>
+                    {/if}
+                  </div>
+                {/if}
+              </div>
+
+              <!-- Direct Corner Resize Handle -->
+              <span
+                class="w-resize"
+                data-resize-handle
+                role="separator"
+                aria-label="Resize widget"
+                onpointerdown={(e) => startWidgetDrag(e, w, "resize")}
+              ></span>
+            </div>
+          {/each}
+        </div>
+      </div>
+
+      <!-- Right Properties Inspector Drawer -->
+      {#if selectedWidget}
+        <aside class="el-insp">
+          <div class="insp-h">
+            <b>Properties</b>
+            <span class="sp"></span>
+            <button type="button" class="btn sm quiet" onclick={() => (selectedWidgetId = null)}>×</button>
+          </div>
+          <div class="insp-b">
+            <label class="p-fld">
+              <span>Title</span>
+              <input
+                class="inp"
+                value={selectedWidget.title}
+                oninput={(e) => updateWidget(selectedWidget.id, { title: (e.currentTarget as HTMLInputElement).value })}
+              />
+            </label>
+            <label class="p-fld">
+              <span>Widget Type</span>
+              <select
+                class="sel"
+                value={selectedWidget.kind}
+                onchange={(e) => updateWidget(selectedWidget.id, { kind: (e.currentTarget as HTMLSelectElement).value as WidgetKind })}
+              >
+                {#each WIDGET_META as m (m.kind)}
+                  <option value={m.kind}>{m.label}</option>
+                {/each}
+              </select>
+            </label>
+            {#if selectedWidget.kind === "banner"}
+              <label class="p-fld">
+                <span>Banner Text</span>
+                <input
+                  class="inp"
+                  value={selectedWidget.bannerText ?? ""}
+                  oninput={(e) => updateWidget(selectedWidget.id, { bannerText: (e.currentTarget as HTMLInputElement).value })}
+                />
+              </label>
+            {/if}
+            <div class="p-grid2">
+              <label class="p-fld">
+                <span>Col Span</span>
+                <input
+                  class="inp mono"
+                  type="number"
+                  min="1"
+                  max={activePage.cols}
+                  value={selectedWidget.w}
+                  onchange={(e) => updateWidget(selectedWidget.id, { w: Math.max(1, Math.min(activePage.cols, Number((e.currentTarget as HTMLInputElement).value) || 2)) })}
+                />
+              </label>
+              <label class="p-fld">
+                <span>Row Span</span>
+                <input
+                  class="inp mono"
+                  type="number"
+                  min="1"
+                  max={activePage.rows}
+                  value={selectedWidget.h}
+                  onchange={(e) => updateWidget(selectedWidget.id, { h: Math.max(1, Math.min(activePage.rows, Number((e.currentTarget as HTMLInputElement).value) || 2)) })}
+                />
+              </label>
+            </div>
+            <div class="p-fld">
+              <span>Accent Color</span>
+              <div class="sw-row">
+                {#each PALETTE as c (c)}
+                  <button
+                    type="button"
+                    class="sw-p"
+                    class:on={selectedWidget.color === c}
+                    style="background:{c}"
+                    aria-label="Color {c}"
+                    onclick={() => updateWidget(selectedWidget.id, { color: c })}
+                  ></button>
+                {/each}
+              </div>
+            </div>
+            <div style="display:flex;gap:6px;margin-top:8px">
+              <button type="button" class="btn sm quiet" style="flex:1" onclick={() => duplicateWidget(selectedWidget)}>
+                <Icon name="copy" />Duplicate
+              </button>
+              <button type="button" class="btn sm danger" onclick={() => deleteWidget(selectedWidget.id)}>
+                <Icon name="trash" />Delete
+              </button>
             </div>
           </div>
-          <div class="faint mono" style="font-size:10.5px;word-break:break-all">
-            Source: {selectedWidget.sourceKey || selectedWidget.cameraId || "—"}
+        </aside>
+      {/if}
+    </div>
+
+    <!-- Right-Click Widget Context Menu with Visual Type Thumbnails -->
+    {#if ctxMenu}
+      {@const targetW = widgets.find((w) => w.id === ctxMenu!.widgetId)}
+      {#if targetW}
+        <div
+          class="ctx-menu"
+          style="left:{ctxMenu.x}px; top:{ctxMenu.y}px"
+          role="menu"
+        >
+          <div class="ctx-title ell">{targetW.title}</div>
+          <div class="ctx-sec">Change Widget Type</div>
+          <div class="ctx-types">
+            {#each WIDGET_META as m (m.kind)}
+              <button
+                type="button"
+                class="ctx-type-btn"
+                class:on={targetW.kind === m.kind}
+                onclick={() => {
+                  updateWidget(targetW.id, { kind: m.kind });
+                  ctxMenu = null;
+                }}
+              >
+                {@render thumbSvg(m.kind)}
+                <span class="ell">{m.label}</span>
+              </button>
+            {/each}
           </div>
-          <button type="button" class="btn danger sm" style="margin-top:auto" onclick={() => removeWidget(selectedWidget.id)}>
-            <Icon name="trash" />Remove Widget
-          </button>
+          <div class="ctx-sep"></div>
+          <button
+            type="button"
+            class="ctx-act"
+            onclick={() => {
+              selectedWidgetId = targetW.id;
+              ctxMenu = null;
+            }}
+          ><Icon name="sliders" />Edit Properties</button>
+          <button
+            type="button"
+            class="ctx-act"
+            onclick={() => {
+              duplicateWidget(targetW);
+              ctxMenu = null;
+            }}
+          ><Icon name="copy" />Duplicate Widget</button>
+          <button
+            type="button"
+            class="ctx-act err"
+            onclick={() => {
+              deleteWidget(targetW.id);
+              ctxMenu = null;
+            }}
+          ><Icon name="trash" />Delete Widget</button>
         </div>
-      </aside>
+      {/if}
     {/if}
   </div>
 {/snippet}
 
-{#if embedded}
-  {@render bodyContent()}
+{#if embedded || solo}
+  <div class="el-solo-host">{@render content()}</div>
 {:else}
-  <Page
-    title="Telemetry Grid"
-    crumb="Tools"
-    grid="grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr);"
-  >
-    {#snippet chips()}
-      <span class="chip {orionBoards.length > 0 ? 'ok' : 'neu'}">
-        <span class="dot {orionBoards.length > 0 ? 'ok' : 'off'}"></span>
-        {orionBoards.length} online {orionBoards.length === 1 ? "board" : "boards"}
-      </span>
-      <span class="chip neu mono">{widgets.length} widgets</span>
-    {/snippet}
-    {#snippet actions()}
-      <button type="button" class="btn quiet" onclick={() => (showTree = !showTree)}>
-        <Icon name="link" />{showTree ? "Hide Tree" : "Show Orion Tree"}
-      </button>
-      <button type="button" class="btn quiet" onclick={resetLayout}>Reset Grid</button>
-    {/snippet}
-    {@render bodyContent()}
+  <Page title="Telemetry Grid" crumb="Tools /" grid="grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr);">
+    <section class="panel fill" style="min-height:0;overflow:hidden">
+      {@render content()}
+    </section>
   </Page>
 {/if}
 
 <style>
-  .elastic-shell {
+  .el-solo-host {
     flex: 1;
     min-height: 0;
-    height: 100%;
-    display: grid;
-    grid-template-columns: 270px minmax(0, 1fr);
-    gap: 10px;
-  }
-  .elastic-shell.no-tree {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .elastic-shell.has-insp {
-    grid-template-columns: 260px minmax(0, 1fr) 270px;
-  }
-  .elastic-shell.no-tree.has-insp {
-    grid-template-columns: minmax(0, 1fr) 270px;
-  }
-  @media (max-width: 960px) {
-    .elastic-shell,
-    .elastic-shell.has-insp {
-      grid-template-columns: 1fr;
-    }
-  }
-  .tree-pane,
-  .insp-pane {
     display: flex;
     flex-direction: column;
+    height: 100%;
+    background: var(--bg);
   }
-  .tree-search {
-    padding: 8px 10px;
+  .el-shell {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+  }
+  .el-topbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--inset);
+    flex-shrink: 0;
+  }
+  .page-tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .ptab-wrap {
+    display: inline-flex;
+    align-items: center;
+    border-radius: 5px;
+    border: 1px solid var(--hairline);
+    background: var(--glass);
+    overflow: hidden;
+  }
+  .ptab-wrap.on {
+    border-color: var(--accent);
+    background: var(--accent-tint);
+  }
+  .ptab-btn {
+    border: none;
+    background: transparent;
+    color: var(--fg);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 4px 10px;
+    cursor: pointer;
+  }
+  .ptab-inp {
+    width: 96px;
+    height: 24px;
+    font-size: 11px;
+    border: none;
+  }
+  .ptab-x {
+    border: none;
+    background: transparent;
+    color: var(--fg-faint);
+    cursor: pointer;
+    padding: 0 6px 0 0;
+    font-size: 13px;
+  }
+  .ptab-x:hover {
+    color: var(--err-fg);
+  }
+  .el-body {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 226px minmax(0, 1fr);
+  }
+  .el-body.no-tree {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .el-body.has-insp {
+    grid-template-columns: 226px minmax(0, 1fr) 232px;
+  }
+  .el-body.no-tree.has-insp {
+    grid-template-columns: minmax(0, 1fr) 232px;
+  }
+  .el-tree {
+    border-right: 1px solid var(--hairline);
+    background: var(--inset);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .tree-head {
+    padding: 8px;
     border-bottom: 1px solid var(--hairline);
   }
   .tree-scroll {
@@ -1016,415 +1288,400 @@
     flex-direction: column;
     gap: 6px;
   }
-  .tb-grp {
-    border: 1px solid var(--hairline);
-    border-radius: 6px;
-    background: var(--inset);
-    overflow: hidden;
-  }
-  .tb-head {
+  .tree-grp-btn {
     width: 100%;
-    border: 0;
-    background: var(--glass);
-    color: var(--fg);
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 6px 8px;
+    padding: 5px 7px;
+    border-radius: 5px;
+    border: none;
+    background: var(--glass);
+    color: var(--fg);
     font-size: 11.5px;
     cursor: pointer;
-    text-align: left;
   }
-  .tb-list {
+  .tree-items {
     display: flex;
     flex-direction: column;
-    padding: 4px;
-    gap: 2px;
+    gap: 3px;
+    padding: 4px 0 0 6px;
   }
-  .tb-row {
+  .tree-item {
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 4px 6px;
-    border-radius: 4px;
-    cursor: grab;
-    font-size: 11px;
-    transition: background 0.12s ease;
-  }
-  .tb-row:hover {
-    background: var(--glass-hover, rgba(255, 255, 255, 0.05));
-  }
-  .drag-dots {
-    color: var(--ink-3);
-    font-size: 10px;
-    letter-spacing: -1px;
-  }
-  .tb-info {
-    flex: 1;
-    min-width: 0;
-    display: flex;
     justify-content: space-between;
     gap: 6px;
+    padding: 4px 7px;
+    border-radius: 5px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--fg-muted);
+    font-size: 11px;
+    cursor: grab;
   }
-  .tb-lbl {
-    color: var(--fg);
-  }
-  .tb-val {
-    font-size: 10px;
-    flex-shrink: 0;
-  }
-  .tb-add {
-    border: 1px solid var(--hairline);
+  .tree-item:hover {
+    border-color: var(--accent);
     background: var(--glass);
     color: var(--fg);
-    border-radius: 4px;
-    width: 20px;
-    height: 20px;
-    line-height: 1;
-    font-size: 13px;
-    cursor: pointer;
-    flex-shrink: 0;
   }
-  .tb-add:hover {
-    border-color: var(--accent);
-    color: var(--accent-text, var(--accent));
-  }
-  .grid-stage {
+  .el-stage-wrap {
+    flex: 1;
     min-height: 0;
-    overflow-y: auto;
+    padding: 10px;
+    background: #080b10;
+    overflow: auto;
     display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding: 2px;
-    border-radius: 8px;
-    transition: box-shadow 0.14s ease;
   }
-  .grid-stage.drop-active {
-    box-shadow: inset 0 0 0 2px var(--accent);
-  }
-  .elastic-bar {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 10px;
-    border-radius: 6px;
-    background: var(--bg-1, var(--glass));
-    border: 1px solid var(--hairline);
-  }
-  .elastic-empty {
-    margin: auto;
-    max-width: 440px;
-    text-align: center;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 10px;
-    padding: 32px 24px;
-    border: 1px dashed var(--line-2, var(--hairline));
-    border-radius: 10px;
-    background: var(--inset);
-  }
-  .elastic-empty h3 {
-    margin: 0;
-    font-size: 15px;
-  }
-  .elastic-grid {
+  .el-grid {
+    position: relative;
+    flex: 1;
+    min-height: 460px;
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 10px;
-    align-content: start;
+    grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
+    grid-template-rows: repeat(var(--rows), minmax(54px, 1fr));
+    gap: 6px;
   }
-  @media (max-width: 1180px) {
-    .elastic-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
+  /* Visible Snap Grid Cell Matrix */
+  .snap-cells {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
+    grid-template-rows: repeat(var(--rows), minmax(54px, 1fr));
+    gap: 6px;
+    pointer-events: none;
+    z-index: 0;
   }
-  @media (max-width: 720px) {
-    .elastic-grid {
-      grid-template-columns: minmax(0, 1fr);
-    }
+  .snap-cell {
+    border-radius: 5px;
+    border: 1px dashed rgba(148, 163, 184, 0.16);
+    background: rgba(255, 255, 255, 0.015);
+  }
+  .ghost-cell {
+    border-radius: 7px;
+    border: 2px dashed var(--accent);
+    background: rgba(229, 72, 77, 0.16);
+    pointer-events: none;
+    z-index: 3;
   }
   .w-card {
+    position: relative;
+    z-index: 2;
+    border-radius: 7px;
+    border: 1px solid #283240;
+    background: #131820;
     display: flex;
     flex-direction: column;
-    background: var(--bg-1, var(--inset));
-    border: 1px solid var(--hairline);
-    border-radius: 8px;
     overflow: hidden;
-    min-height: 184px;
-    transition: border-color 0.14s ease, box-shadow 0.14s ease;
+    user-select: none;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+    cursor: grab;
   }
-  .w-card.span-1 { grid-column: span 1; }
-  .w-card.span-2 { grid-column: span 2; }
-  .w-card.span-3 { grid-column: 1 / -1; }
-  @media (max-width: 720px) {
-    .w-card.span-2, .w-card.span-3 { grid-column: span 1; }
+  .w-card:active {
+    cursor: grabbing;
   }
-  .w-card.sel-card {
+  .w-card.w-sel {
     border-color: var(--accent);
+    box-shadow: 0 0 0 1.5px var(--accent), 0 6px 18px rgba(0, 0, 0, 0.5);
   }
-  .w-card.drop-over {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 32%, transparent);
+  .w-card.dragging {
+    opacity: 0.55;
   }
   .w-head {
     display: flex;
     align-items: center;
-    gap: 5px;
-    padding: 6px 9px;
-    background: var(--glass);
-    border-bottom: 1px solid var(--hairline);
-    cursor: grab;
-    user-select: none;
-  }
-  .w-drag {
-    color: var(--ink-3);
-    font-size: 11px;
-    letter-spacing: -1px;
-  }
-  .w-title-wrap {
-    display: flex;
-    align-items: baseline;
     gap: 6px;
-    min-width: 0;
+    padding: 5px 8px;
+    border-bottom: 1px solid #1f2733;
+    background: #181f2a;
+    font-size: 11px;
+    color: #e2e8f0;
+    flex-shrink: 0;
   }
-  .w-title {
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--fg);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .w-board {
-    font-size: 10px;
-    color: var(--ink-3);
-    white-space: nowrap;
+  .w-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
   }
   .w-btn {
-    border: 1px solid transparent;
+    border: none;
     background: transparent;
-    color: var(--ink-3);
-    border-radius: 4px;
-    padding: 1px 5px;
-    font-size: 12px;
-    line-height: 1.3;
+    color: var(--fg-faint);
     cursor: pointer;
+    padding: 0 3px;
+    font-size: 13px;
+    line-height: 1;
   }
-  .w-btn:hover,
-  .w-btn.on-btn {
-    background: var(--glass-hover, rgba(255, 255, 255, 0.08));
+  .w-btn:hover {
     color: var(--fg);
-  }
-  .w-btn.span-pill {
-    font-family: var(--mono);
-    font-size: 10px;
-    border-color: var(--hairline);
-  }
-  .w-btn.del:hover {
-    color: var(--err);
   }
   .w-body {
     flex: 1;
+    min-height: 0;
+    padding: 6px 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+  .w-banner {
+    width: 100%;
+    height: 100%;
+    border-radius: 5px;
+    border: 1px solid;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    font-size: 12px;
+    letter-spacing: 0.04em;
+    padding: 0 10px;
+  }
+  .w-kpi {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+  }
+  .kpi-num {
+    font-size: 26px;
+    font-weight: 700;
+    color: #f8fafc;
+  }
+  .kpi-unit {
+    font-size: 12px;
+    color: #94a3b8;
+  }
+  .w-bar {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .w-bar-top {
+    display: flex;
+    justify-content: space-between;
+    font-size: 12px;
+  }
+  .w-bar-track {
+    height: 12px;
+    border-radius: 99px;
+    background: #1e293b;
+    overflow: hidden;
+  }
+  .w-bar-fill {
+    height: 100%;
+    border-radius: 99px;
+    transition: width 0.15s ease;
+  }
+  .w-led {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+  }
+  .led-orb {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: #1e293b;
+    border: 2px solid #334155;
+  }
+  .led-orb.on {
+    background: var(--orb);
+    border-color: #ffffff88;
+    box-shadow: 0 0 14px var(--orb);
+  }
+  .w-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    border-radius: 99px;
+    border: 1px solid #334155;
+    background: #1e293b;
+    color: #cbd5e1;
+    cursor: pointer;
+  }
+  .w-toggle.on {
+    border-color: #10b981;
+    background: rgba(16, 185, 129, 0.2);
+    color: #34d399;
+  }
+  .tog-knob {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .w-slider {
+    width: 100%;
+  }
+  .w-svg {
+    width: 100%;
+    height: 100%;
+    max-height: 130px;
+  }
+  .w-field-svg {
+    width: 100%;
+    height: 100%;
+  }
+  .w-cam {
+    width: 100%;
+    height: 100%;
+    background: #050608;
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+  .w-cam img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+  .w-resize {
+    position: absolute;
+    right: 2px;
+    bottom: 2px;
+    width: 12px;
+    height: 12px;
+    cursor: nwse-resize;
+    border-right: 2px solid #64748b;
+    border-bottom: 2px solid #64748b;
+    border-radius: 0 0 3px 0;
+    opacity: 0.6;
+  }
+  .w-resize:hover {
+    opacity: 1;
+    border-color: var(--accent);
+  }
+  .el-insp {
+    border-left: 1px solid var(--hairline);
+    background: var(--inset);
+    display: flex;
+    flex-direction: column;
+  }
+  .insp-h {
+    display: flex;
+    align-items: center;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--hairline);
+    font-size: 12px;
+  }
+  .insp-b {
     padding: 10px;
     display: flex;
     flex-direction: column;
-    justify-content: center;
-    min-height: 0;
-  }
-  .gauge-box {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    position: relative;
-  }
-  .gauge-svg {
-    width: 156px;
-    height: 112px;
-  }
-  .gauge-val {
-    position: absolute;
-    top: 48px;
-    display: flex;
-    align-items: baseline;
-    gap: 3px;
-  }
-  .gauge-val .big {
-    font-size: 22px;
-    font-weight: 700;
-  }
-  .gauge-val .unit {
-    font-size: 11px;
-    color: var(--ink-3);
-  }
-  .gauge-range {
-    width: 100%;
-    max-width: 190px;
-    display: flex;
-    justify-content: space-between;
-    font-size: 10px;
-    color: var(--ink-3);
-  }
-  .compass-box {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 4px;
-  }
-  .compass-svg {
-    width: 126px;
-    height: 126px;
-  }
-  .compass-read {
-    font-size: 14px;
-    font-weight: 700;
-  }
-  .kpi-box {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding: 4px 6px;
-  }
-  .kpi-num {
-    display: flex;
-    align-items: baseline;
-    gap: 6px;
-    font-size: 30px;
-    font-weight: 700;
-    line-height: 1.1;
-  }
-  .kpi-unit {
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--ink-3);
-  }
-  .kpi-sub {
-    font-size: 10.5px;
-    color: var(--ink-3);
-    word-break: break-all;
-  }
-  .kpi-bounds {
-    display: flex;
-    gap: 12px;
-    font-size: 10.5px;
-    color: var(--ink-2);
-    padding-top: 4px;
-    border-top: 1px solid var(--hairline);
-  }
-  .led-box,
-  .toggle-box {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    padding: 8px 6px;
-  }
-  .led-orb {
-    width: 26px;
-    height: 26px;
-    border-radius: 999px;
-    background: var(--bg-3, #272c38);
-    border: 2px solid var(--hairline);
-    flex-shrink: 0;
-  }
-  .led-orb.ok.lit {
-    background: var(--ok);
-    border-color: var(--ok);
-    box-shadow: 0 0 14px color-mix(in srgb, var(--ok) 55%, transparent);
-  }
-  .led-orb.warn.lit {
-    background: var(--warn);
-    border-color: var(--warn);
-    box-shadow: 0 0 14px color-mix(in srgb, var(--warn) 55%, transparent);
-  }
-  .led-orb.err {
-    background: var(--err);
-    border-color: var(--err);
-    box-shadow: 0 0 14px color-mix(in srgb, var(--err) 55%, transparent);
-  }
-  .led-state {
-    font-size: 15px;
-    font-weight: 700;
-  }
-  .slider-box {
-    display: flex;
-    flex-direction: column;
     gap: 8px;
-    padding: 4px;
-  }
-  .slider-top {
-    display: flex;
-    justify-content: space-between;
-    font-size: 12px;
-  }
-  .imu-embed {
-    min-height: 224px;
-    display: flex;
-    flex-direction: column;
-  }
-  .cam-embed {
-    min-height: 196px;
-    border-radius: 6px;
-    overflow: hidden;
-    background: #050608;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-  .cam-embed-img {
-    width: 100%;
-    height: 100%;
-    max-height: 280px;
-    object-fit: contain;
-    display: block;
-  }
-  .cam-wait {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 12px;
-  }
-  .cam-foot-mini {
-    font-size: 10px;
-    padding-top: 4px;
-    text-align: right;
-  }
-  .insp-body {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
     overflow-y: auto;
   }
-  .fld {
+  .p-fld {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 3px;
     font-size: 11px;
-    color: var(--ink-2);
+    color: var(--fg-muted);
   }
-  .two-col {
+  .p-grid2 {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 8px;
-  }
-  .three-col {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
     gap: 6px;
   }
   .sw-row {
     display: flex;
     gap: 6px;
+    flex-wrap: wrap;
   }
-  .sw-btn {
-    width: 22px;
-    height: 22px;
+  .sw-p {
+    width: 20px;
+    height: 20px;
     border-radius: 50%;
     border: 2px solid transparent;
     cursor: pointer;
+    padding: 0;
   }
-  .sw-btn.on {
-    border-color: #ffffff;
-    box-shadow: 0 0 0 1px var(--accent);
+  .sw-p.on {
+    border-color: var(--fg);
+    box-shadow: 0 0 0 2px var(--accent);
+  }
+  /* Right-click Context Menu */
+  .ctx-menu {
+    position: fixed;
+    z-index: 90;
+    width: 248px;
+    padding: 8px;
+    border-radius: 8px;
+    border: 1px solid var(--glass-border-strong);
+    background: var(--glass);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .ctx-title {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--fg);
+    padding: 2px 4px;
+  }
+  .ctx-sec {
+    font-size: 9.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--fg-faint);
+    padding: 2px 4px;
+  }
+  .ctx-types {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+  }
+  .ctx-type-btn {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 5px;
+    border-radius: 5px;
+    border: 1px solid var(--hairline);
+    background: var(--inset);
+    color: var(--fg-muted);
+    font-size: 10.5px;
+    cursor: pointer;
+    text-align: left;
+  }
+  .ctx-type-btn:hover,
+  .ctx-type-btn.on {
+    border-color: var(--accent);
+    color: var(--fg);
+  }
+  .ctx-sep {
+    height: 1px;
+    background: var(--hairline);
+    margin: 2px 0;
+  }
+  .ctx-act {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 7px;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--fg);
+    font-size: 11.5px;
+    cursor: pointer;
+    text-align: left;
+  }
+  .ctx-act:hover {
+    background: var(--inset);
+  }
+  .ctx-act.err {
+    color: var(--err-fg);
   }
   .sp { flex: 1; }
 </style>

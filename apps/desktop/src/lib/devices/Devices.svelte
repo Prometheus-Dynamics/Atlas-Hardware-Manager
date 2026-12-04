@@ -675,9 +675,9 @@
     width: 20px;
     height: 20px;
     border-radius: 50%;
-    border: 2px solid var(--border);
-    background: var(--surface);
-    color: var(--ink-2);
+    border: 2px solid var(--glass-border-strong);
+    background: var(--glass);
+    color: var(--fg-muted);
     font-size: 11px;
     line-height: 1;
     cursor: pointer;
@@ -687,7 +687,7 @@
     padding: 0;
   }
   .sw-btn.on {
-    border-color: var(--ink);
+    border-color: var(--fg);
     box-shadow: 0 0 0 2px var(--accent);
   }
   .log-drawer {

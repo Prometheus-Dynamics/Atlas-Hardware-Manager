@@ -94,8 +94,8 @@ test("Workbench bar switches cleanly across Pipelines, Cameras, 3D Field, Calibr
 
   await app.locator('[data-ws="calibration"]').click();
   await expect(app.locator('[data-workspace="calibration"]')).toBeVisible();
-  await app.locator('[data-workspace="calibration"]').getByRole("tab", { name: /Intrinsics & Capture/i }).click();
-  await app.locator('[data-workspace="calibration"]').getByRole("button", { name: /Print \/ Customize Board/i }).click();
+  await app.locator('[data-workspace="calibration"]').getByRole("tab", { name: /Capture/i }).click();
+  await app.locator('[data-workspace="calibration"]').getByRole("button", { name: /Print \/ Board/i }).click();
   await expect(app.getByRole("dialog", { name: /Print calibration target/i })).toContainText("Print 100%");
   await app.getByRole("dialog", { name: /Print calibration target/i }).getByRole("button", { name: /Close/i }).click();
 
@@ -130,6 +130,14 @@ test("Files tab renders two-column tree and file inspector", async ({ app, bridg
   await app.locator("[data-file-save]").click();
   await expect(app.locator("[data-files-msg]")).toContainText("Saved config.toml", SETTLE);
   await expect(app.locator("[data-file-preview]")).toContainText("rate = 240");
+
+  // Virtual `/` root shows all exposed Orion roots and lets you click right back into a root!
+  await app.locator("[data-files-root-slash]").click();
+  await expect(app.getByLabel("Current board path")).toHaveValue("/");
+  const rootFolder = app.locator('[data-file-entry="app"]');
+  await expect(rootFolder).toBeVisible(SETTLE);
+  await rootFolder.click();
+  await expect(app.locator('[data-file-entry="config.toml"]')).toBeVisible(SETTLE);
 });
 
 test("Terminal tab handles Orion shell open/refusal and standalone Pop-out Window route", async ({ app, bridge }) => {

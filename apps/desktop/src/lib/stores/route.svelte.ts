@@ -6,6 +6,7 @@ import { breadcrumb } from "./app.svelte";
 export type PageName =
   | "devices"
   | "dashboard"
+  | "dashboard-win"
   | "color"
   | "board"
   | "flash"
@@ -21,6 +22,7 @@ export type Route = { page: PageName; arg: string };
 const PAGES: PageName[] = [
   "devices",
   "dashboard",
+  "dashboard-win",
   "color",
   "board",
   "flash",
@@ -34,8 +36,10 @@ const PAGES: PageName[] = [
 ];
 
 function parse(hash: string): Route {
-  const [, page = "", ...rest] = hash.replace(/^#/, "").split("/");
-  const arg = decodeURIComponent(rest.join("/"));
+  const clean = hash.replace(/^#/, "");
+  const [pathPart = "", queryPart = ""] = clean.split("?");
+  const [, page = "", ...rest] = pathPart.split("/");
+  const arg = decodeURIComponent(rest.join("/") || queryPart);
   return PAGES.includes(page as PageName) ? { page: page as PageName, arg } : { page: "devices", arg: "" };
 }
 

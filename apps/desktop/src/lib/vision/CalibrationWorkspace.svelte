@@ -12,6 +12,7 @@
   import Icon from "../ui/Icon.svelte";
   import Notice from "../ui/Notice.svelte";
   import PrefsControls from "../ui/PrefsControls.svelte";
+  import HelpTip from "../ui/HelpTip.svelte";
   import { metersToUnit, prefs, unitToMeters } from "../stores/prefs.svelte";
   import type { BoardCamera } from "../board/types";
   import { tag36h11Matrix } from "./tag36h11";
@@ -166,6 +167,15 @@
     { id: 4, capturedAt: "00:12", corners: 44, reprojPx: 0.22, cx: 0.24, cy: 0.74, tiltDeg: -16, imgUrl: null },
   ]);
   let livePreviewUrl = $state<string | null>(null);
+  let calibRes = $state("1280×800");
+  const CALIB_RESOLUTIONS = ["1280×800", "1920×1080", "640×400", "640×480"] as const;
+  function setCalibRes(res: string) {
+    calibRes = res;
+    const [w, h] = res.split("×").map(Number);
+    if (w && h) {
+      solved = { ...solved, width: w, height: h, cx: Number((w / 2).toFixed(1)), cy: Number((h / 2).toFixed(1)) };
+    }
+  }
   let solved = $state({
     width: 1280,
     height: 800,
@@ -668,27 +678,70 @@
 
         const makeTeamTex = (num: string) => {
           const c = document.createElement("canvas");
-          c.width = 512;
-          c.height = 176;
+          c.width = 640;
+          c.height = 200;
           const ctx = c.getContext("2d")!;
           ctx.clearRect(0, 0, c.width, c.height);
-          // Bold FRC Athletic / Varsity Block Stencil lettering filling the bumper cleanly!
-          const text = (num || "6390").trim();
-          ctx.font = "900 132px 'Impact', 'Arial Black', 'Oswald', 'Roboto Condensed', system-ui, sans-serif";
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.lineJoin = "miter";
-          // Deep crisp outline + bold varsity fill
-          ctx.strokeStyle = "rgba(10, 12, 18, 0.55)";
-          ctx.lineWidth = 10;
-          ctx.strokeText(text, c.width / 2, c.height / 2 + 6);
-          ctx.fillStyle = "#ffffff";
-          ctx.fillText(text, c.width / 2, c.height / 2 + 4);
-          // Subtle inner stencil bridge stripe for authentic FRC athletic bumper look
-          ctx.globalCompositeOperation = "source-atop";
-          ctx.fillStyle = "rgba(255, 255, 255, 0.14)";
-          ctx.fillRect(0, c.height * 0.48, c.width, 4);
-          ctx.globalCompositeOperation = "source-over";
+          // Sleek Saved-by-Zero / Eurostile-inspired tall vertical athletic chamfered bumper numerals
+          const text = (num || "6390").trim().toUpperCase();
+          const digits = text.split("");
+          // Draw bespoke crisp chamfered tall vertical athletic glyphs for 0-9 (deterministic across all OSes!)
+          const GLYPHS: Record<string, [number, number][]> = {
+            "0": [[0.18,0],[0.82,0],[1,0.16],[1,0.84],[0.82,1],[0.18,1],[0,0.84],[0,0.16],[0.18,0]],
+            "1": [[0.32,0.14],[0.55,0],[0.55,1],[0.24,1],[0.82,1]],
+            "2": [[0.06,0.16],[0.22,0],[0.82,0],[0.98,0.15],[0.98,0.4],[0.82,0.52],[0.18,0.52],[0.02,0.66],[0.02,1],[0.98,1]],
+            "3": [[0.06,0.14],[0.22,0],[0.82,0],[0.98,0.15],[0.98,0.38],[0.82,0.5],[0.36,0.5],[0.82,0.5],[0.98,0.62],[0.98,0.85],[0.82,1],[0.22,1],[0.06,0.86]],
+            "4": [[0.14,0],[0.14,0.52],[0.96,0.52],[0.76,0.52],[0.76,0],[0.76,1]],
+            "5": [[0.94,0],[0.1,0],[0.1,0.46],[0.82,0.46],[0.98,0.6],[0.98,0.86],[0.82,1],[0.2,1],[0.04,0.86]],
+            "6": [[0.92,0.12],[0.78,0],[0.22,0],[0.04,0.16],[0.04,0.84],[0.22,1],[0.82,1],[0.98,0.84],[0.98,0.6],[0.82,0.46],[0.04,0.46]],
+            "7": [[0.04,0],[0.98,0],[0.98,0.14],[0.42,1]],
+            "8": [[0.22,0],[0.78,0],[0.96,0.15],[0.96,0.38],[0.8,0.5],[0.2,0.5],[0.04,0.38],[0.04,0.15],[0.22,0],[0.2,0.5],[0.04,0.62],[0.04,0.85],[0.22,1],[0.78,1],[0.96,0.85],[0.96,0.62],[0.8,0.5]],
+            "9": [[0.96,0.52],[0.2,0.52],[0.04,0.38],[0.04,0.15],[0.22,0],[0.8,0],[0.96,0.15],[0.96,0.84],[0.8,1],[0.2,1],[0.08,0.88]],
+          };
+          const allVector = digits.length > 0 && digits.every((ch) => Boolean(GLYPHS[ch]));
+          if (allVector) {
+            const gh = 152;
+            const gw = Math.min(108, Math.floor((c.width - 72) / Math.max(1, digits.length) - 22));
+            const gap = 26;
+            const totalW = digits.length * gw + (digits.length - 1) * gap;
+            const startX = (c.width - totalW) / 2;
+            const startY = (c.height - gh) / 2;
+            ctx.save();
+            ctx.transform(1, 0, -0.07, 1, 10, 0); // subtle forward athletic slant
+            ctx.lineCap = "square";
+            ctx.lineJoin = "miter";
+            // Subtle dark edge shadow + crisp bright vinyl white stroke
+            for (const [stroke, w] of [["rgba(8,10,16,0.55)", 26], ["#ffffff", 19]] as const) {
+              ctx.strokeStyle = stroke;
+              ctx.lineWidth = w;
+              digits.forEach((ch, idx) => {
+                const pts = GLYPHS[ch]!;
+                const ox = startX + idx * (gw + gap);
+                ctx.beginPath();
+                pts.forEach(([px, py], i) => {
+                  const x = ox + px * gw;
+                  const y = startY + py * gh;
+                  if (i === 0) ctx.moveTo(x, y);
+                  else ctx.lineTo(x, y);
+                });
+                ctx.stroke();
+              });
+            }
+            ctx.restore();
+          } else {
+            ctx.save();
+            ctx.translate(c.width / 2, c.height / 2 + 4);
+            ctx.scale(0.82, 1.24);
+            ctx.font = "900 124px 'Eurostile', 'Microgramma', 'Barlow Condensed', 'Roboto Condensed', sans-serif";
+            ctx.textAlign = "center";
+            ctx.textBaseline = "middle";
+            ctx.strokeStyle = "rgba(8, 10, 16, 0.55)";
+            ctx.lineWidth = 8;
+            ctx.strokeText(text, 0, 0);
+            ctx.fillStyle = "#ffffff";
+            ctx.fillText(text, 0, 0);
+            ctx.restore();
+          }
           const tex = new THREE.CanvasTexture(c);
           tex.colorSpace = THREE.SRGBColorSpace;
           tex.anisotropy = 4;
@@ -785,8 +838,8 @@
             polygonOffset: true,
             polygonOffsetFactor: -1,
           });
-          const dW = Math.min(0.42, chassisW * 0.58);
-          const dH = Math.min(0.118, bH * 0.84);
+          const dW = Math.min(0.48, chassisW * 0.66);
+          const dH = Math.min(0.132, bH * 0.90);
           const decalGeo = new THREE.PlaneGeometry(dW, dH);
           const decalY = 0.055 + bH * 0.5;
           const makeDecal = (x: number, z: number, ry: number) => {
@@ -1020,17 +1073,33 @@
     {/if}
   </div>
 
-  <!-- Prominent Workbench Sub-Navigation Bar -->
-  <div class="cal-subbar" role="tablist" aria-label="Calibration section">
+  <!-- Non-Intrusive 4-Step Calibration Flow Rail -->
+  <div class="cal-subbar" role="tablist" aria-label="Calibration flow" data-calib-flow>
     <button type="button" role="tab" aria-selected={subTab === "mount"} class="cal-tab" class:on={subTab === "mount"} onclick={() => (subTab = "mount")}>
-      <Icon name="cube" /><span>3D Robot Mount</span>
+      <span class="step-num">1</span><Icon name="cube" /><span>Mount</span>
     </button>
-    <button type="button" role="tab" aria-selected={subTab === "capture"} class="cal-tab" class:on={subTab === "capture"} onclick={() => (subTab = "capture")}>
-      <Icon name="camera" /><span>Intrinsics &amp; Capture</span>
+    <span class="step-arr">→</span>
+    <button
+      type="button"
+      class="cal-tab"
+      class:on={showPrintModal}
+      onclick={() => {
+        subTab = "capture";
+        showPrintModal = true;
+      }}
+    >
+      <span class="step-num">2</span><Icon name="printer" /><span>Board &amp; Resolution</span>
     </button>
+    <span class="step-arr">→</span>
+    <button type="button" role="tab" aria-selected={subTab === "capture"} class="cal-tab" class:on={subTab === "capture" && !showPrintModal} onclick={() => (subTab = "capture")}>
+      <span class="step-num">3</span><Icon name="camera" /><span>Capture ({frames.length})</span>
+    </button>
+    <span class="step-arr">→</span>
     <button type="button" role="tab" aria-selected={subTab === "maps"} class="cal-tab" class:on={subTab === "maps"} onclick={() => (subTab = "maps")}>
-      <Icon name="eye" /><span>Distortion &amp; Diagnostics</span>
+      <span class="step-num">4</span><Icon name="eye" /><span>Distortion &amp; Verify</span>
     </button>
+    <span class="sp"></span>
+    <HelpTip text="Follow steps 1 → 4: set your camera's 3D robot mount offset, configure & print your calibration target, capture 12+ varied frames across the lens, then inspect RMS & Brown-Conrady distortion." />
   </div>
 
   {#if notice}
@@ -1180,9 +1249,20 @@
             <option value="aprilgrid">AprilGrid</option>
             <option value="checkerboard">Checkerboard</option>
           </select>
+          <select
+            class="sel mono"
+            aria-label="Calibration resolution"
+            title="Camera resolution for intrinsics calibration"
+            value={calibRes}
+            onchange={(e) => setCalibRes((e.currentTarget as HTMLSelectElement).value)}
+          >
+            {#each CALIB_RESOLUTIONS as r (r)}
+              <option value={r}>{r}</option>
+            {/each}
+          </select>
           <span class="chip neu mono">{boardCols}×{boardRows} · {squareMm}mm</span>
           <button type="button" class="btn cal-cta" onclick={() => (showPrintModal = true)}>
-            <Icon name="printer" />Print / Customize Board
+            <Icon name="printer" />Print / Board
           </button>
           <span class="sp"></span>
           {#if cameras[0]}
@@ -1257,6 +1337,7 @@
       <div class="map-card">
         <div class="map-head">
           <b>2D Distortion Heatmap &amp; Vector Field</b>
+          <HelpTip text="Visualizes Brown-Conrady lens distortion across the sensor. White arrows show pixel displacement direction; lower corner peak means flatter optics." />
           <span class="chip acc mono">Peak {maxDistPx} px</span>
           <span class="sp"></span>
           <span class="faint mono" style="font-size:10px">Brown-Conrady ({solved.width}×{solved.height})</span>
@@ -1621,17 +1702,40 @@
   .cap-preview {
     position: relative;
     flex: 1;
-    min-height: 0;
-    background: var(--inset);
+    min-height: 360px;
+    background: #050608;
     display: flex;
     align-items: center;
     justify-content: center;
     overflow: hidden;
   }
   .cap-img {
-    max-width: 100%;
-    max-height: 100%;
+    width: 100%;
+    height: 100%;
     object-fit: contain;
+    display: block;
+  }
+  .step-num {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: var(--inset);
+    border: 1px solid var(--border);
+    font-size: 9.5px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .cal-tab.on .step-num {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #ffffff;
+  }
+  .step-arr {
+    color: var(--ink-3);
+    font-size: 11px;
+    user-select: none;
   }
   .cap-placeholder {
     display: flex;

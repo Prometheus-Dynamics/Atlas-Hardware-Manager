@@ -38,9 +38,9 @@
     width: 15px;
     height: 15px;
     border-radius: 50%;
-    border: 1px solid var(--border);
+    border: 1px solid var(--glass-border-strong);
     background: var(--inset);
-    color: var(--ink-3);
+    color: var(--fg-muted);
     font-size: 9.5px;
     font-weight: 700;
     line-height: 1;
@@ -54,7 +54,7 @@
   .ht-btn:hover,
   .ht-btn:focus-visible {
     border-color: var(--accent);
-    color: var(--ink);
+    color: var(--fg);
     outline: none;
   }
   .ht-pop {
@@ -63,11 +63,11 @@
     z-index: 60;
     width: 215px;
     padding: 7px 9px;
-    border-radius: var(--r);
-    background: var(--surface);
-    border: 1px solid var(--border-2);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48);
-    color: var(--ink);
+    border-radius: 6px;
+    background: var(--glass-strong);
+    border: 1px solid var(--glass-border-strong);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+    color: var(--fg);
     font-size: 11px;
     font-weight: 400;
     line-height: 1.4;

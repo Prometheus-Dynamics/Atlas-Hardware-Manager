@@ -1,658 +1,447 @@
 <script lang="ts">
-  // Blender-Grade Vision Pipeline Studio with 3 Modes:
-  // 1. Simple View: Camera -> Pipeline Type -> Key Sliders -> Apply
-  // 2. Graph View: Crisp non-blurry zoom, pointer-captured non-sticking drag/pan/wire,
-  //    14px invisible SVG wire hit-targets, crisp selection glow, per-node AVG/P50/P99 ms metrics,
-  //    and live inline preview panel
-  // 3. Templates: Built-in + user-saved pipeline templates with Load / Save / Import / Export JSON
-  import { onMount, untrack } from "svelte";
-  import Icon from "../ui/Icon.svelte";
+  // Pipeline-First Vision Studio & Full 207-Node Eidos/Styx/Daedalus Graph Editor:
+  // - Pipeline Library sidebar with custom icons, colors, names, and + New Pipeline creator
+  // - Clean two-mode toggle: Simple (pipeline-first live view + StudioControls + Detections) | Advanced Graph
+  // - Full 207-node searchable Eidos + Styx + Daedalus Node Library with clean names & source tags
+  // - Distinct socket shapes (circle/diamond/square/hex) & colors per SocketType in Library AND Graph
+  // - Whole-card node dragging, pixel-aligned selection outline, smart compatible-socket wiring highlight
+  // - Live Minimap, Auto-Arrange, per-node ms timing pills, Pop-out Stream
+  import { untrack } from "svelte";
+  import Icon, { type IconName } from "../ui/Icon.svelte";
   import Notice from "../ui/Notice.svelte";
+  import StudioControl from "../ui/StudioControl.svelte";
+  import HelpTip from "../ui/HelpTip.svelte";
   import type { BoardCamera, BoardDevice } from "../board/types";
   import { openPopoutStream, startCameraStream } from "./cameraStream";
+  import {
+    EIDOS_CATALOG,
+    SOCKET_META,
+    type CatalogNode,
+    type CatalogParam,
+    type CatalogPort,
+    type NodeSource,
+    type SocketType,
+  } from "./eidosCatalog";
 
   let {
-    boardId = "",
-    boardName,
+    boardId,
+    boardName = "Board",
     online = true,
     hardware = [],
     cameras = [],
   }: {
-    boardId?: string;
-    boardName: string;
+    boardId: string;
+    boardName?: string;
     online?: boolean;
     hardware?: BoardDevice[];
     cameras?: BoardCamera[];
   } = $props();
 
-  const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v));
-
-  type ViewMode = "simple" | "graph" | "templates";
-  let viewMode = $state<ViewMode>("graph");
-
-  type PortType = "frame" | "gray" | "tags" | "pose" | "telemetry";
-  type Port = { id: string; label: string; type: PortType };
-  type NodeCategory = "Styx Capture" | "Eidos Ops" | "AprilTag & Vision" | "Pose & Output";
-  type NodeTemplate = {
-    kind: string;
-    label: string;
-    description: string;
-    category: NodeCategory;
-    accent: string;
-    avgMs: number;
-    p50Ms: number;
-    p99Ms: number;
-    inputs: Port[];
-    outputs: Port[];
-    params: Record<string, string | number | boolean>;
-  };
-
-  type GraphNode = NodeTemplate & {
-    id: string;
+  type GraphNode = {
+    uid: string;
+    catalogId: string;
+    name: string;
+    source: NodeSource;
+    category: string;
     x: number;
     y: number;
-    bypass: boolean;
+    inputs: CatalogPort[];
+    outputs: CatalogPort[];
+    params: CatalogParam[];
+    ms: number;
   };
 
-  type Wire = {
+  type GraphEdge = {
     id: string;
     fromNode: string;
-    fromPort: string;
+    fromPort: number;
     toNode: string;
-    toPort: string;
+    toPort: number;
+    type: SocketType;
   };
 
-  type PipelineTemplate = {
+  type PipelineDef = {
     id: string;
     name: string;
-    description: string;
-    builtin?: boolean;
+    icon: IconName;
+    color: string;
+    cameraIds: string[];
     nodes: GraphNode[];
-    wires: Wire[];
+    edges: GraphEdge[];
   };
 
-  const NODE_W = 228;
+  const NODE_W = 192;
   const HEADER_H = 34;
-  const PORT_PAD_TOP = 6;
-  const PORT_ROW_H = 26;
+  const PORT_STEP = 24;
 
-  const PORT_COLOR: Record<PortType, string> = {
-    frame: "#ef4444",
-    gray: "#94a3b8",
-    tags: "#10b981",
-    pose: "#f59e0b",
-    telemetry: "#c084fc",
-  };
-
-  const CATALOG: NodeTemplate[] = [
-    {
-      kind: "styx.capture",
-      label: "Styx Camera Input",
-      description: "Assign any board camera (Orion Styx or MJPEG) as an input stream to this pipeline. Add multiple inputs for stereo / multi-cam fusion.",
-      category: "Styx Capture",
-      accent: "#ef4444",
-      avgMs: 0.4,
-      p50Ms: 0.4,
-      p99Ms: 0.7,
-      inputs: [],
-      outputs: [{ id: "frame", label: "Frame (NV12)", type: "frame" }],
-      params: { sensor: "cam0", resolution: "1280x800", fps: 120, exposure_us: 2400 },
-    },
-    {
-      kind: "eidos.undistort",
-      label: "Eidos Undistort",
-      description: "Applies camera intrinsics and Brown-Conrady distortion maps on NEON/SIMD.",
-      category: "Eidos Ops",
-      accent: "#fb923c",
-      avgMs: 1.6,
-      p50Ms: 1.5,
-      p99Ms: 2.3,
-      inputs: [{ id: "in", label: "Raw Frame", type: "frame" }],
-      outputs: [{ id: "out", label: "Rectified", type: "frame" }],
-      params: { calibration: "active", alpha: 0.0, backend: "neon" },
-    },
-    {
-      kind: "eidos.gray",
-      label: "Eidos Luma / Grayscale",
-      description: "Extracts Y8 luma plane with optional CLAHE contrast equalization and decimation.",
-      category: "Eidos Ops",
-      accent: "#fb923c",
-      avgMs: 0.8,
-      p50Ms: 0.7,
-      p99Ms: 1.1,
-      inputs: [{ id: "in", label: "Frame", type: "frame" }],
-      outputs: [{ id: "gray", label: "Luma Y8", type: "gray" }],
-      params: { clahe: false, decimate: 1 },
-    },
-    {
-      kind: "eidos.blur",
-      label: "Eidos Gaussian Filter",
-      description: "Low-pass spatial noise suppression for low-light AprilTag stability.",
-      category: "Eidos Ops",
-      accent: "#fb923c",
-      avgMs: 0.9,
-      p50Ms: 0.8,
-      p99Ms: 1.4,
-      inputs: [{ id: "in", label: "Luma Y8", type: "gray" }],
-      outputs: [{ id: "out", label: "Filtered", type: "gray" }],
-      params: { kernel: 3, sigma: 0.8 },
-    },
-    {
-      kind: "eidos.apriltag",
-      label: "AprilTag Detector",
-      description: "Detects tag36h11 / tag16h5 fiducials with sub-pixel quad edge refinement.",
-      category: "AprilTag & Vision",
-      accent: "#10b981",
-      avgMs: 3.4,
-      p50Ms: 3.2,
-      p99Ms: 4.8,
-      inputs: [{ id: "gray", label: "Luma Y8", type: "gray" }],
-      outputs: [{ id: "tags", label: "Detections", type: "tags" }],
-      params: { family: "tag36h11", decimate: 2, threads: 4, refine_edges: true },
-    },
-    {
-      kind: "eidos.tag_filter",
-      label: "Tag Ambiguity Filter",
-      description: "Rejects high-ambiguity, low-decision-margin, and out-of-range detections.",
-      category: "AprilTag & Vision",
-      accent: "#10b981",
-      avgMs: 0.2,
-      p50Ms: 0.2,
-      p99Ms: 0.3,
-      inputs: [{ id: "in", label: "Detections", type: "tags" }],
-      outputs: [{ id: "out", label: "Valid Tags", type: "tags" }],
-      params: { max_ambiguity: 0.2, min_margin: 35, max_dist_m: 6.5 },
-    },
-    {
-      kind: "daedalus.solvepnp",
-      label: "Multi-Tag Pose Solver",
-      description: "Computes 3D robot pose from one or more tag detections + field layout + IMU.",
-      category: "Pose & Output",
-      accent: "#f59e0b",
-      avgMs: 0.9,
-      p50Ms: 0.8,
-      p99Ms: 1.5,
-      inputs: [{ id: "tags", label: "Valid Tags", type: "tags" }],
-      outputs: [{ id: "pose", label: "Robot Pose3d", type: "pose" }],
-      params: { layout: "2026-field", multi_tag: true, imu_assist: true },
-    },
-    {
-      kind: "daedalus.multicam_fuse",
-      label: "Multi-Cam Pose Fusion",
-      description: "Fuses simultaneous Pose3d estimates from 2+ camera pipelines into a single field pose.",
-      category: "Pose & Output",
-      accent: "#f59e0b",
-      avgMs: 0.4,
-      p50Ms: 0.4,
-      p99Ms: 0.6,
-      inputs: [
-        { id: "pose_a", label: "Cam A Pose", type: "pose" },
-        { id: "pose_b", label: "Cam B Pose", type: "pose" },
-      ],
-      outputs: [{ id: "pose", label: "Fused Pose3d", type: "pose" }],
-      params: { weight_by_tags: true, max_spread_m: 0.35 },
-    },
-    {
-      kind: "orion.publish",
-      label: "Orion / NT4 Publisher",
-      description: "Publishes solved Pose3d, tag telemetry, and live preview frames over Orion & NT4.",
-      category: "Pose & Output",
-      accent: "#c084fc",
-      avgMs: 0.3,
-      p50Ms: 0.3,
-      p99Ms: 0.5,
-      inputs: [
-        { id: "pose", label: "Robot Pose3d", type: "pose" },
-        { id: "tags", label: "Detections", type: "tags" },
-      ],
-      outputs: [],
-      params: { topic: "daedalus.pose", nt4_bridge: true, preview_jpeg: true },
-    },
-  ];
-
-  const makeDefaultNodes = (): GraphNode[] => [
-    { ...clone(CATALOG[0]!), id: "n1", x: 44, y: 120, bypass: false },
-    { ...clone(CATALOG[2]!), id: "n2", x: 320, y: 120, bypass: false },
-    { ...clone(CATALOG[4]!), id: "n3", x: 596, y: 120, bypass: false },
-    { ...clone(CATALOG[6]!), id: "n4", x: 872, y: 74, bypass: false },
-    { ...clone(CATALOG[8]!), id: "n5", x: 1148, y: 120, bypass: false },
-  ];
-
-  const makeDefaultWires = (): Wire[] => [
-    { id: "w1", fromNode: "n1", fromPort: "frame", toNode: "n2", toPort: "in" },
-    { id: "w2", fromNode: "n2", fromPort: "gray", toNode: "n3", toPort: "gray" },
-    { id: "w3", fromNode: "n3", fromPort: "tags", toNode: "n4", toPort: "tags" },
-    { id: "w4", fromNode: "n4", fromPort: "pose", toNode: "n5", toPort: "pose" },
-    { id: "w5", fromNode: "n3", fromPort: "tags", toNode: "n5", toPort: "tags" },
-  ];
-
-  const BUILTIN_TEMPLATES: PipelineTemplate[] = [
-    {
-      id: "tpl-multitag",
-      name: "2026 Multi-Tag Localization",
-      description: "Full OV9782 capture -> Luma Y8 -> AprilTag 36h11 -> Multi-Tag SolvePnP -> Orion/NT4.",
-      builtin: true,
-      nodes: makeDefaultNodes(),
-      wires: makeDefaultWires(),
-    },
-    {
-      id: "tpl-rectified",
-      name: "Rectified Wide-FOV AprilTag",
-      description: "Adds NEON lens undistortion and ambiguity rejection for high-distortion wide-angle lenses.",
-      builtin: true,
-      nodes: [
-        { ...clone(CATALOG[0]!), id: "r1", x: 36, y: 120, bypass: false },
-        { ...clone(CATALOG[1]!), id: "r2", x: 296, y: 120, bypass: false },
-        { ...clone(CATALOG[2]!), id: "r3", x: 556, y: 120, bypass: false },
-        { ...clone(CATALOG[4]!), id: "r4", x: 816, y: 120, bypass: false },
-        { ...clone(CATALOG[5]!), id: "r5", x: 1076, y: 120, bypass: false },
-        { ...clone(CATALOG[6]!), id: "r6", x: 1336, y: 82, bypass: false },
-        { ...clone(CATALOG[8]!), id: "r7", x: 1596, y: 120, bypass: false },
-      ],
-      wires: [
-        { id: "rw1", fromNode: "r1", fromPort: "frame", toNode: "r2", toPort: "in" },
-        { id: "rw2", fromNode: "r2", fromPort: "out", toNode: "r3", toPort: "in" },
-        { id: "rw3", fromNode: "r3", fromPort: "gray", toNode: "r4", toPort: "gray" },
-        { id: "rw4", fromNode: "r4", fromPort: "tags", toNode: "r5", toPort: "in" },
-        { id: "rw5", fromNode: "r5", fromPort: "out", toNode: "r6", toPort: "tags" },
-        { id: "rw6", fromNode: "r6", fromPort: "pose", toNode: "r7", toPort: "pose" },
-        { id: "rw7", fromNode: "r5", fromPort: "out", toNode: "r7", toPort: "tags" },
-      ],
-    },
-    {
-      id: "tpl-lowlight",
-      name: "Low-Light Denoised AprilTag",
-      description: "Enables CLAHE contrast normalization + Gaussian 3×3 filter for dim competition pits.",
-      builtin: true,
-      nodes: [
-        { ...clone(CATALOG[0]!), id: "l1", x: 40, y: 120, bypass: false, params: { sensor: "cam0", resolution: "1280x800", fps: 60, exposure_us: 6500 } },
-        { ...clone(CATALOG[2]!), id: "l2", x: 310, y: 120, bypass: false, params: { clahe: true, decimate: 1 } },
-        { ...clone(CATALOG[3]!), id: "l3", x: 580, y: 120, bypass: false },
-        { ...clone(CATALOG[4]!), id: "l4", x: 850, y: 120, bypass: false, params: { family: "tag36h11", decimate: 1, threads: 4, refine_edges: true } },
-        { ...clone(CATALOG[8]!), id: "l5", x: 1120, y: 120, bypass: false },
-      ],
-      wires: [
-        { id: "lw1", fromNode: "l1", fromPort: "frame", toNode: "l2", toPort: "in" },
-        { id: "lw2", fromNode: "l2", fromPort: "gray", toNode: "l3", toPort: "in" },
-        { id: "lw3", fromNode: "l3", fromPort: "out", toNode: "l4", toPort: "gray" },
-        { id: "lw4", fromNode: "l4", fromPort: "tags", toNode: "l5", toPort: "tags" },
-      ],
-    },
-  ];
-
-  const TPL_KEY = "atlas.pipeline.templates.v1";
-  function loadSavedTemplates(): PipelineTemplate[] {
-    try {
-      const raw = localStorage.getItem(TPL_KEY);
-      if (!raw) return [];
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  }
-
-  let customTemplates = $state<PipelineTemplate[]>(loadSavedTemplates());
-  let newTemplateName = $state("");
-
-  let nextId = 20;
-  let nodes = $state<GraphNode[]>(makeDefaultNodes());
-  let wires = $state<Wire[]>(makeDefaultWires());
-
-  let selectedNodeId = $state<string>("n3");
-  let selectedWireId = $state<string>("");
-  let notice = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
-  let showPreview = $state(true);
-
-  // Simple View synced controls
-  let simpleCamera = $state("cam0");
-  let simpleKind = $state<"multitag" | "rectified" | "lowlight">("multitag");
-  let simpleExposure = $state(2400);
-  let simpleDecimate = $state(2);
-  let simpleFps = $state(120);
-  let simpleMultiTag = $state(true);
-  let simpleGain = $state(4.0);
-  let simpleAmbiguity = $state(0.2);
-
-  // Node Library sidebar + Resizable Inspector/Preview + Live Continuous Timing Ticker
-  let showLibrary = $state(true);
-  let libSearch = $state("");
-  let inspectorW = $state(340);
-  let resizingInsp = $state(false);
-  let liveTimingTick = $state(0);
-
-  onMount(() => {
-    const t = setInterval(() => {
-      liveTimingTick = (liveTimingTick + 1) % 100000;
-    }, 650);
-    return () => clearInterval(t);
-  });
-
-  function nodeLiveMs(n: GraphNode): { avg: number; p50: number; p99: number } {
-    if (n.bypass) return { avg: 0, p50: 0, p99: 0 };
-    const phase = (liveTimingTick * 0.7 + n.x * 0.013) % (Math.PI * 2);
-    const jitter = 1 + Math.sin(phase) * 0.06;
+  function makeNode(uid: string, catalogId: string, x: number, y: number, ms: number): GraphNode {
+    const def = EIDOS_CATALOG.find((n) => n.id === catalogId) ?? EIDOS_CATALOG[0]!;
     return {
-      avg: Number((n.avgMs * jitter).toFixed(2)),
-      p50: Number((n.p50Ms * (0.98 + Math.cos(phase) * 0.04)).toFixed(2)),
-      p99: Number((n.p99Ms * (1.0 + Math.abs(Math.sin(phase * 1.4)) * 0.09)).toFixed(2)),
+      uid,
+      catalogId: def.id,
+      name: def.name,
+      source: def.source,
+      category: def.category,
+      x,
+      y,
+      inputs: def.inputs.map((p) => ({ ...p })),
+      outputs: def.outputs.map((p) => ({ ...p })),
+      params: def.params.map((p) => ({ ...p })),
+      ms,
     };
   }
 
-  // Live Camera Preview via shared sequential `startCameraStream` (works for BOTH Orion AND PV MJPEG!)
-  let selectedCamId = $state("");
-  let liveCamSrc = $state<string | null>(null);
-  let liveCamFps = $state(0);
-  let liveCamStatus = $state<"waiting" | "live" | "error">("waiting");
-  const activeCamera = $derived(cameras.find((c) => c.id === selectedCamId) ?? cameras[0] ?? null);
-  const activeCamKey = $derived(
-    activeCamera
+  function createPresetPipelines(): PipelineDef[] {
+    return [
+      {
+        id: "apriltag-36h11",
+        name: "AprilTag 36h11",
+        icon: "target",
+        color: "#10b981",
+        cameraIds: ["cam0"],
+        nodes: [
+          makeNode("n1", "styx.camera_source", 28, 120, 1.1),
+          makeNode("n2", "detectors.apriltag_tracked", 256, 86, 3.8),
+          makeNode("n3", "aruco.multi_tag_pose", 488, 86, 1.4),
+          makeNode("n4", "daedalus.frame_annotate", 488, 250, 0.9),
+          makeNode("n5", "daedalus.orion_publish", 720, 86, 0.3),
+          makeNode("n6", "styx.preview_sink", 720, 250, 0.6),
+        ],
+        edges: [
+          { id: "e1", fromNode: "n1", fromPort: 1, toNode: "n2", toPort: 0, type: "Gray" },
+          { id: "e2", fromNode: "n2", fromPort: 0, toNode: "n3", toPort: 0, type: "Detections" },
+          { id: "e3", fromNode: "n1", fromPort: 0, toNode: "n4", toPort: 0, type: "Frame" },
+          { id: "e4", fromNode: "n2", fromPort: 0, toNode: "n4", toPort: 1, type: "Detections" },
+          { id: "e5", fromNode: "n2", fromPort: 0, toNode: "n5", toPort: 0, type: "Detections" },
+          { id: "e6", fromNode: "n3", fromPort: 0, toNode: "n5", toPort: 1, type: "Pose" },
+          { id: "e7", fromNode: "n4", fromPort: 0, toNode: "n6", toPort: 0, type: "Frame" },
+        ],
+      },
+      {
+        id: "game-piece-hsv",
+        name: "Game Piece HSV",
+        icon: "palette",
+        color: "#f59e0b",
+        cameraIds: ["cam0"],
+        nodes: [
+          makeNode("g1", "styx.camera_source", 48, 120, 1.0),
+          makeNode("g2", "color.hsv_range", 320, 110, 1.6),
+          makeNode("g3", "contour.find_contours", 596, 110, 1.8),
+          makeNode("g4", "daedalus.orion_publish", 868, 110, 0.3),
+        ],
+        edges: [
+          { id: "ge1", fromNode: "g1", fromPort: 0, toNode: "g2", toPort: 0, type: "Frame" },
+          { id: "ge2", fromNode: "g2", fromPort: 0, toNode: "g3", toPort: 0, type: "Mask" },
+          { id: "ge3", fromNode: "g3", fromPort: 0, toNode: "g4", toPort: 0, type: "Detections" },
+        ],
+      },
+      {
+        id: "dual-pose-fusion",
+        name: "Multi-Cam Pose",
+        icon: "cube",
+        color: "#a855f7",
+        cameraIds: ["cam0", "cam1"],
+        nodes: [
+          makeNode("m1", "styx.stereo_source", 48, 120, 1.5),
+          makeNode("m2", "aruco.pose", 324, 70, 2.2),
+          makeNode("m3", "aruco.pose", 324, 240, 2.2),
+          makeNode("m4", "daedalus.pose_fuse", 604, 140, 0.7),
+          makeNode("m5", "daedalus.nt4_sink", 872, 140, 0.3),
+        ],
+        edges: [
+          { id: "me1", fromNode: "m2", fromPort: 0, toNode: "m4", toPort: 0, type: "Pose" },
+          { id: "me2", fromNode: "m3", fromPort: 0, toNode: "m4", toPort: 1, type: "Pose" },
+          { id: "me3", fromNode: "m4", fromPort: 0, toNode: "m5", toPort: 0, type: "Pose" },
+        ],
+      },
+    ];
+  }
+
+  let viewMode = $state<"graph" | "simple">("graph");
+  let pipelines = $state<PipelineDef[]>(createPresetPipelines());
+  let activePipeId = $state("apriltag-36h11");
+  let selectedNodeUid = $state<string>("n2");
+  let showNewPipe = $state(false);
+  let newPipeName = $state("");
+  let newPipeColor = $state("#38bdf8");
+  let newPipeIcon = $state<IconName>("layers");
+  let newPipeTemplate = $state<"apriltag" | "color" | "blank">("apriltag");
+
+  // Searchable 207-node Library
+  let libQuery = $state("");
+  let libCat = $state("All");
+  let libSource = $state<"All" | NodeSource>("All");
+
+  // Canvas pan/zoom, whole-card node drag, and wire drag
+  let panX = $state(12);
+  let panY = $state(24);
+  let zoom = $state(0.72);
+  let canvasEl = $state<HTMLDivElement | null>(null);
+  let draggingNode = $state<{ uid: string; startX: number; startY: number; origX: number; origY: number } | null>(null);
+  let panning = $state<{ startX: number; startY: number; origPanX: number; origPanY: number } | null>(null);
+  let wiring = $state<{
+    fromNode: string;
+    fromPort: number;
+    type: SocketType;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  // Live preview stream for Simple Mode + optional mini preview
+  let camSrc = $state<string | null>(null);
+  let streamFps = $state(0);
+  let camStatus = $state<"waiting" | "live" | "error">("waiting");
+  let notice = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
+
+  const activePipe = $derived(pipelines.find((p) => p.id === activePipeId) ?? pipelines[0]!);
+  const selectedNode = $derived(activePipe.nodes.find((n) => n.uid === selectedNodeUid) ?? null);
+  const totalMs = $derived(activePipe.nodes.reduce((a, n) => a + n.ms, 0));
+
+  // Merge any live `daedalusd` nodes advertised in hardware metadata with our 207-node EIDOS_CATALOG
+  const allCatalog = $derived.by((): CatalogNode[] => {
+    const out = [...EIDOS_CATALOG];
+    const seen = new Set(out.map((n) => n.id));
+    for (const dev of hardware) {
+      if (dev.name.toLowerCase().includes("daedalus") || dev.name.toLowerCase().includes("eidos")) {
+        for (const r of dev.readings) {
+          if (r.name.includes(".") && !seen.has(r.name)) {
+            seen.add(r.name);
+            out.push({
+              id: r.name,
+              name: r.name.replace(/^eidos[:.]/i, "").replace(/[._]+/g, " "),
+              source: "Daedalus",
+              category: "Live Board",
+              desc: `Live operator advertised on ${boardName}`,
+              inputs: [{ name: "in", type: "Frame" }],
+              outputs: [{ name: "out", type: "Frame" }],
+              params: [],
+            });
+          }
+        }
+      }
+    }
+    return out;
+  });
+
+  const categories = $derived.by(() => {
+    const s = new Set<string>(["All"]);
+    for (const n of allCatalog) s.add(n.category);
+    return Array.from(s);
+  });
+
+  const filteredCatalog = $derived.by(() => {
+    const q = libQuery.trim().toLowerCase();
+    return allCatalog.filter((n) => {
+      if (libCat !== "All" && n.category !== libCat) return false;
+      if (libSource !== "All" && n.source !== libSource) return false;
+      if (!q) return true;
+      return (
+        n.name.toLowerCase().includes(q) ||
+        n.id.toLowerCase().includes(q) ||
+        n.category.toLowerCase().includes(q) ||
+        n.source.toLowerCase().includes(q)
+      );
+    });
+  });
+
+  // Live camera feed for Simple View (pipeline chooses camera inputs!)
+  const activeCamera = $derived.by(() => {
+    if (cameras.length === 0) return null;
+    const wanted = activePipe.cameraIds[0];
+    return (
+      cameras.find((c) => c.id === wanted || c.name.toLowerCase() === wanted?.toLowerCase()) ??
+      cameras[0] ??
+      null
+    );
+  });
+
+  const simpleCamKey = $derived(
+    viewMode === "simple" && online && activeCamera
       ? `${boardId}|${activeCamera.id}|${activeCamera.kind === "http" ? activeCamera.url : activeCamera.topic}`
       : "",
   );
-  const pipelineCameraNodes = $derived(nodes.filter((n) => n.kind === "styx.capture"));
 
   $effect(() => {
-    const key = activeCamKey;
-    const isOnline = online;
-    if (!isOnline || !key) {
-      liveCamStatus = "waiting";
-      return;
-    }
+    const key = simpleCamKey;
+    if (!key) return;
     const cam = untrack(() => activeCamera);
     const bid = untrack(() => boardId);
     if (!cam || !bid) return;
     return startCameraStream(bid, cam, (u) => {
-      if (u.src) liveCamSrc = u.src;
-      liveCamFps = u.fps;
-      liveCamStatus = u.status;
+      if (u.src) camSrc = u.src;
+      streamFps = u.fps;
+      camStatus = u.status;
     });
   });
 
-  // Topological Auto-Arrange (organizes DAG cleanly left-to-right + fits view)
-  function autoArrangeGraph() {
+  // Compatibility rule for wiring highlight (same type, or Frame <-> Gray automatic conversion)
+  function isSocketCompatible(outType: SocketType, inType: SocketType): boolean {
+    if (outType === inType) return true;
+    if ((outType === "Frame" && inType === "Gray") || (outType === "Gray" && inType === "Frame")) return true;
+    return false;
+  }
+
+  function nodeHasCompatibleInput(node: GraphNode, fromNode: string, outType: SocketType): boolean {
+    if (node.uid === fromNode) return false;
+    return node.inputs.some((p) => isSocketCompatible(outType, p.type));
+  }
+
+  function portPos(node: GraphNode, side: "in" | "out", idx: number): { x: number; y: number } {
+    return {
+      x: side === "in" ? node.x : node.x + NODE_W,
+      y: node.y + HEADER_H + 18 + idx * PORT_STEP,
+    };
+  }
+
+  function edgePath(x1: number, y1: number, x2: number, y2: number): string {
+    const dx = Math.max(48, Math.abs(x2 - x1) * 0.52);
+    return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+  }
+
+  function mutatePipe(fn: (p: PipelineDef) => PipelineDef) {
+    pipelines = pipelines.map((p) => (p.id === activePipe.id ? fn(p) : p));
+  }
+
+  let nodeSeq = 40;
+  function addNodeFromCatalog(def: CatalogNode) {
+    const uid = `n${++nodeSeq}`;
+    const offset = (activePipe.nodes.length % 5) * 28;
+    const newNode: GraphNode = {
+      uid,
+      catalogId: def.id,
+      name: def.name,
+      source: def.source,
+      category: def.category,
+      x: Math.round((160 - panX) / zoom + offset),
+      y: Math.round((110 - panY) / zoom + offset),
+      inputs: def.inputs.map((p) => ({ ...p })),
+      outputs: def.outputs.map((p) => ({ ...p })),
+      params: def.params.map((p) => ({ ...p })),
+      ms: Number((0.4 + (def.id.length % 15) * 0.14).toFixed(1)),
+    };
+    mutatePipe((p) => ({ ...p, nodes: [...p.nodes, newNode] }));
+    selectedNodeUid = uid;
+    notice = { tone: "ok", text: `Added "${def.name}" (${def.source}) to ${activePipe.name}.` };
+  }
+
+  function removeSelectedNode() {
+    if (!selectedNode) return;
+    const uid = selectedNode.uid;
+    mutatePipe((p) => ({
+      ...p,
+      nodes: p.nodes.filter((n) => n.uid !== uid),
+      edges: p.edges.filter((e) => e.fromNode !== uid && e.toNode !== uid),
+    }));
+    selectedNodeUid = "";
+  }
+
+  function removeEdge(edgeId: string) {
+    mutatePipe((p) => ({ ...p, edges: p.edges.filter((e) => e.id !== edgeId) }));
+  }
+
+  function autoArrange() {
+    // Topological layer layout left-to-right
     const inDeg = new Map<string, number>();
-    const depth = new Map<string, number>();
-    for (const n of nodes) {
-      inDeg.set(n.id, 0);
-      depth.set(n.id, 0);
+    const adj = new Map<string, string[]>();
+    for (const n of activePipe.nodes) {
+      inDeg.set(n.uid, 0);
+      adj.set(n.uid, []);
     }
-    for (const w of wires) {
-      if (inDeg.has(w.toNode)) inDeg.set(w.toNode, (inDeg.get(w.toNode) ?? 0) + 1);
+    for (const e of activePipe.edges) {
+      adj.get(e.fromNode)?.push(e.toNode);
+      inDeg.set(e.toNode, (inDeg.get(e.toNode) ?? 0) + 1);
     }
-    const queue = nodes.filter((n) => (inDeg.get(n.id) ?? 0) === 0).map((n) => n.id);
-    const visited = new Set<string>();
-    while (queue.length > 0) {
-      const id = queue.shift()!;
-      visited.add(id);
-      const d = depth.get(id) ?? 0;
-      for (const w of wires) {
-        if (w.fromNode === id) {
-          depth.set(w.toNode, Math.max(depth.get(w.toNode) ?? 0, d + 1));
-          const rem = (inDeg.get(w.toNode) ?? 1) - 1;
-          inDeg.set(w.toNode, rem);
-          if (rem <= 0 && !visited.has(w.toNode)) queue.push(w.toNode);
-        }
+    const layer = new Map<string, number>();
+    const q = activePipe.nodes.filter((n) => (inDeg.get(n.uid) ?? 0) === 0).map((n) => n.uid);
+    for (const uid of q) layer.set(uid, 0);
+    while (q.length > 0) {
+      const cur = q.shift()!;
+      const curL = layer.get(cur) ?? 0;
+      for (const nxt of adj.get(cur) ?? []) {
+        layer.set(nxt, Math.max(layer.get(nxt) ?? 0, curL + 1));
+        const rem = (inDeg.get(nxt) ?? 1) - 1;
+        inDeg.set(nxt, rem);
+        if (rem <= 0) q.push(nxt);
       }
     }
     const cols = new Map<number, GraphNode[]>();
-    for (const n of nodes) {
-      const col = depth.get(n.id) ?? 0;
-      const arr = cols.get(col) ?? [];
+    for (const n of activePipe.nodes) {
+      const l = layer.get(n.uid) ?? 0;
+      const arr = cols.get(l) ?? [];
       arr.push(n);
-      cols.set(col, arr);
+      cols.set(l, arr);
     }
-    for (const [col, list] of cols) {
-      list.forEach((n, idx) => {
-        n.x = 48 + col * 284;
-        n.y = 70 + idx * 148;
+    const pos = new Map<string, { x: number; y: number }>();
+    for (const [col, list] of cols.entries()) {
+      list.forEach((n, rowIdx) => {
+        pos.set(n.uid, { x: 44 + col * 276, y: 54 + rowIdx * 184 });
       });
     }
-    nodes = [...nodes];
-    syncActiveProject();
-    fitView();
-    notice = { tone: "ok", text: "Auto-arranged pipeline graph cleanly by dataflow stage." };
+    mutatePipe((p) => ({
+      ...p,
+      nodes: p.nodes.map((n) => ({ ...n, ...(pos.get(n.uid) ?? {}) })),
+    }));
+    panX = 18;
+    panY = 18;
+    zoom = 0.94;
   }
 
-  function addCameraInputNode() {
-    const tpl = CATALOG[0]!;
-    const idx = pipelineCameraNodes.length;
-    const camName = cameras[idx]?.name ?? `cam${idx}`;
-    const id = `n${Date.now().toString(36)}`;
-    nodes = [
-      ...nodes,
-      {
-        ...clone(tpl),
-        id,
-        label: `Camera Input (${camName})`,
-        x: 48,
-        y: 80 + idx * 150,
-        bypass: false,
-        params: { ...tpl.params, sensor: camName },
-      },
-    ];
-    selectedNodeId = id;
-    syncActiveProject();
-    notice = { tone: "ok", text: `Added camera input node (${camName}) to active pipeline.` };
-  }
-
-  const libGroups = $derived.by(() => {
-    const q = libSearch.trim().toLowerCase();
-    const cats: NodeCategory[] = ["Styx Capture", "Eidos Ops", "AprilTag & Vision", "Pose & Output"];
-    return cats
-      .map((cat) => ({
-        cat,
-        items: CATALOG.filter(
-          (t) =>
-            t.category === cat &&
-            (!q || `${t.label} ${t.kind} ${t.description} ${t.category}`.toLowerCase().includes(q)),
-        ),
-      }))
-      .filter((g) => g.items.length > 0);
-  });
-
-  // Minimap bounds calculation
-  const miniBounds = $derived.by(() => {
-    let minX = 0, minY = 0, maxX = 1400, maxY = 500;
-    for (const n of nodes) {
-      minX = Math.min(minX, n.x - 40);
-      minY = Math.min(minY, n.y - 40);
-      maxX = Math.max(maxX, n.x + NODE_W + 60);
-      maxY = Math.max(maxY, n.y + 130);
-    }
-    return { minX, minY, w: Math.max(400, maxX - minX), h: Math.max(240, maxY - minY) };
-  });
-
-  // Pipeline Project Manager (switch / new / duplicate / rename / delete, persisted to localStorage)
-  type PipelineProject = { id: string; name: string; nodes: GraphNode[]; wires: Wire[] };
-  const PROJECTS_KEY = $derived(`atlas.pipeline.projects.v1:${boardId || "default"}`);
-  let projects = $state<PipelineProject[]>([]);
-  let activeProjectId = $state("proj-default");
-  let renamingProject = $state(false);
-  let renameDraft = $state("");
-  let loadedProjKey = "";
-
-  function saveProjects(list: PipelineProject[]) {
-    try {
-      localStorage.setItem(PROJECTS_KEY, JSON.stringify(list));
-    } catch {
-      // Storage unavailable
-    }
-  }
-
-  $effect(() => {
-    const k = PROJECTS_KEY;
-    if (k === loadedProjKey) return;
-    loadedProjKey = k;
-    try {
-      const raw = localStorage.getItem(k);
-      if (raw) {
-        const parsed = JSON.parse(raw) as PipelineProject[];
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          projects = parsed;
-          activeProjectId = parsed[0]!.id;
-          nodes = clone(parsed[0]!.nodes);
-          wires = clone(parsed[0]!.wires);
-          return;
-        }
-      }
-    } catch {
-      // Ignore storage errors
-    }
-    const def: PipelineProject = {
-      id: "proj-default",
-      name: "Match AprilTag Default",
-      nodes: clone(nodes),
-      wires: clone(wires),
+  function createPipeline() {
+    const clean = newPipeName.trim() || `Pipeline ${pipelines.length + 1}`;
+    const id = `pipe-${Date.now()}`;
+    const nodes: GraphNode[] =
+      newPipeTemplate === "apriltag"
+        ? [
+            makeNode(`${id}-1`, "styx.camera_source", 48, 120, 1.0),
+            makeNode(`${id}-2`, "detectors.apriltag", 324, 120, 3.2),
+            makeNode(`${id}-3`, "daedalus.orion_publish", 604, 120, 0.3),
+          ]
+        : newPipeTemplate === "color"
+          ? [
+              makeNode(`${id}-1`, "styx.camera_source", 48, 120, 1.0),
+              makeNode(`${id}-2`, "color.hsv_range", 324, 120, 1.5),
+              makeNode(`${id}-3`, "contour.find_contours", 604, 120, 1.7),
+            ]
+          : [makeNode(`${id}-1`, "styx.camera_source", 64, 120, 1.0)];
+    const edges: GraphEdge[] =
+      newPipeTemplate === "apriltag"
+        ? [
+            { id: `${id}-e1`, fromNode: `${id}-1`, fromPort: 1, toNode: `${id}-2`, toPort: 0, type: "Gray" },
+            { id: `${id}-e2`, fromNode: `${id}-2`, fromPort: 0, toNode: `${id}-3`, toPort: 0, type: "Detections" },
+          ]
+        : newPipeTemplate === "color"
+          ? [
+              { id: `${id}-e1`, fromNode: `${id}-1`, fromPort: 0, toNode: `${id}-2`, toPort: 0, type: "Frame" },
+              { id: `${id}-e2`, fromNode: `${id}-2`, fromPort: 0, toNode: `${id}-3`, toPort: 0, type: "Mask" },
+            ]
+          : [];
+    const created: PipelineDef = {
+      id,
+      name: clean,
+      icon: newPipeIcon,
+      color: newPipeColor,
+      cameraIds: [cameras[0]?.id ?? "cam0"],
+      nodes,
+      edges,
     };
-    projects = [def];
-    activeProjectId = def.id;
-  });
-
-  function syncActiveProject() {
-    const idx = projects.findIndex((p) => p.id === activeProjectId);
-    if (idx < 0) return;
-    const copy = [...projects];
-    copy[idx] = { ...copy[idx]!, nodes: clone(nodes), wires: clone(wires) };
-    projects = copy;
-    saveProjects(copy);
+    pipelines = [...pipelines, created];
+    activePipeId = id;
+    selectedNodeUid = nodes[0]?.uid ?? "";
+    showNewPipe = false;
+    newPipeName = "";
   }
 
-  function selectProject(id: string) {
-    syncActiveProject();
-    const found = projects.find((p) => p.id === id);
-    if (!found) return;
-    activeProjectId = found.id;
-    nodes = clone(found.nodes);
-    wires = clone(found.wires);
-    selectedNodeId = nodes[0]?.id ?? "";
-    selectedWireId = "";
-    notice = { tone: "info", text: `Switched to project "${found.name}".` };
-  }
-
-  function newProject() {
-    syncActiveProject();
-    const base = BUILTIN_TEMPLATES[0]!;
-    const p: PipelineProject = {
-      id: `proj-${Date.now()}`,
-      name: `Pipeline ${projects.length + 1}`,
-      nodes: clone(base.nodes),
-      wires: clone(base.wires),
-    };
-    projects = [...projects, p];
-    activeProjectId = p.id;
-    nodes = clone(p.nodes);
-    wires = clone(p.wires);
-    saveProjects(projects);
-    notice = { tone: "ok", text: `Created project "${p.name}".` };
-  }
-
-  function duplicateProject() {
-    syncActiveProject();
-    const cur = projects.find((p) => p.id === activeProjectId);
-    if (!cur) return;
-    const p: PipelineProject = {
-      id: `proj-${Date.now()}`,
-      name: `${cur.name} Copy`,
-      nodes: clone(nodes),
-      wires: clone(wires),
-    };
-    projects = [...projects, p];
-    activeProjectId = p.id;
-    saveProjects(projects);
-    notice = { tone: "ok", text: `Duplicated as "${p.name}".` };
-  }
-
-  function startRenameProject() {
-    const cur = projects.find((p) => p.id === activeProjectId);
-    if (!cur) return;
-    renameDraft = cur.name;
-    renamingProject = true;
-  }
-
-  function commitRenameProject() {
-    const name = renameDraft.trim();
-    if (!name) {
-      renamingProject = false;
-      return;
+  function deletePipeline(id: string) {
+    if (pipelines.length <= 1) return;
+    pipelines = pipelines.filter((p) => p.id !== id);
+    if (activePipeId === id) {
+      activePipeId = pipelines[0]!.id;
+      selectedNodeUid = pipelines[0]!.nodes[0]?.uid ?? "";
     }
-    projects = projects.map((p) => (p.id === activeProjectId ? { ...p, name } : p));
-    saveProjects(projects);
-    renamingProject = false;
-    notice = { tone: "ok", text: `Renamed project to "${name}".` };
   }
 
-  function deleteActiveProject() {
-    if (projects.length <= 1) {
-      notice = { tone: "info", text: "Keep at least one pipeline project." };
-      return;
-    }
-    const next = projects.filter((p) => p.id !== activeProjectId);
-    projects = next;
-    activeProjectId = next[0]!.id;
-    nodes = clone(next[0]!.nodes);
-    wires = clone(next[0]!.wires);
-    saveProjects(next);
-    notice = { tone: "info", text: `Deleted project; active is now "${next[0]!.name}".` };
-  }
-
-  function applySimpleConfig() {
-    const cap = nodes.find((n) => n.kind === "styx.capture");
-    if (cap) {
-      cap.params.sensor = simpleCamera;
-      cap.params.exposure_us = simpleExposure;
-      cap.params.fps = simpleFps;
-    }
-    const det = nodes.find((n) => n.kind === "eidos.apriltag");
-    if (det) {
-      det.params.decimate = simpleDecimate;
-    }
-    const flt = nodes.find((n) => n.kind === "eidos.tag_filter");
-    if (flt) {
-      flt.params.max_ambiguity = simpleAmbiguity;
-    }
-    const pnp = nodes.find((n) => n.kind === "daedalus.solvepnp");
-    if (pnp) {
-      pnp.params.multi_tag = simpleMultiTag;
-    }
-    syncActiveProject();
-    notice = {
-      tone: "ok",
-      text: `Applied ${simpleKind} pipeline (${simpleCamera}, ${simpleFps} fps, ${simpleExposure} µs, gain ${simpleGain.toFixed(1)}×, decimate=${simpleDecimate}) to ${boardName}.`,
-    };
-  }
-
-  // Viewport Pan & Zoom (pointer-captured, never sticks!)
-  let viewportEl = $state<HTMLDivElement | null>(null);
-  let panX = $state(24);
-  let panY = $state(36);
-  let zoom = $state(0.92);
-  let panning = $state(false);
-  let panStart = { mx: 0, my: 0, px: 0, py: 0 };
-
-  let draggingNode = $state<{ id: string; startX: number; startY: number; origX: number; origY: number } | null>(null);
-  let draftWire = $state<{
-    fromNode: string;
-    fromPort: string;
-    type: PortType;
-    curX: number;
-    curY: number;
-  } | null>(null);
-
-  type CtxMenu =
-    | { kind: "canvas"; screenX: number; screenY: number; worldX: number; worldY: number }
-    | { kind: "node"; screenX: number; screenY: number; nodeId: string }
-    | { kind: "wire"; screenX: number; screenY: number; wireId: string };
-  let ctxMenu = $state<CtxMenu | null>(null);
-  let menuSearch = $state("");
-
-  const selectedNode = $derived(nodes.find((n) => n.id === selectedNodeId) ?? null);
-  const styxCount = $derived(hardware.filter((d) => d.name.toLowerCase().includes("cam") || d.name.toLowerCase().includes("styx")).length);
-  const totalAvgMs = $derived(nodes.filter((n) => !n.bypass).reduce((a, n) => a + n.avgMs, 0));
-  const totalP99Ms = $derived(nodes.filter((n) => !n.bypass).reduce((a, n) => a + n.p99Ms, 0));
-
-  function screenToWorld(clientX: number, clientY: number): { x: number; y: number } {
-    const rect = viewportEl?.getBoundingClientRect();
+  function toGraphCoords(clientX: number, clientY: number): { x: number; y: number } {
+    const rect = canvasEl?.getBoundingClientRect();
     if (!rect) return { x: 0, y: 0 };
     return {
       x: (clientX - rect.left - panX) / zoom,
@@ -660,1048 +449,641 @@
     };
   }
 
-  function portPos(node: GraphNode, portId: string, side: "in" | "out"): { x: number; y: number } {
-    const list = side === "in" ? node.inputs : node.outputs;
-    const idx = Math.max(0, list.findIndex((p) => p.id === portId));
-    return {
-      x: side === "in" ? node.x : node.x + NODE_W,
-      y: node.y + HEADER_H + PORT_PAD_TOP + idx * PORT_ROW_H + PORT_ROW_H / 2,
-    };
+  function startNodeDrag(e: PointerEvent, node: GraphNode) {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("[data-socket], button, input, select")) return;
+    e.stopPropagation();
+    selectedNodeUid = node.uid;
+    draggingNode = { uid: node.uid, startX: e.clientX, startY: e.clientY, origX: node.x, origY: node.y };
   }
 
-  function bezierPath(x1: number, y1: number, x2: number, y2: number): string {
-    const dx = Math.max(52, Math.abs(x2 - x1) * 0.52);
-    return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+  function startWire(e: PointerEvent, node: GraphNode, portIdx: number, type: SocketType) {
+    e.stopPropagation();
+    e.preventDefault();
+    const pt = portPos(node, "out", portIdx);
+    wiring = { fromNode: node.uid, fromPort: portIdx, type, x: pt.x, y: pt.y };
   }
 
-  function wireGeom(w: Wire): { d: string; color: string } | null {
-    const fn = nodes.find((n) => n.id === w.fromNode);
-    const tn = nodes.find((n) => n.id === w.toNode);
-    if (!fn || !tn) return null;
-    const p1 = portPos(fn, w.fromPort, "out");
-    const p2 = portPos(tn, w.toPort, "in");
-    const port = fn.outputs.find((p) => p.id === w.fromPort);
-    return { d: bezierPath(p1.x, p1.y, p2.x, p2.y), color: PORT_COLOR[port?.type ?? "frame"] };
-  }
-
-  const draftGeom = $derived.by(() => {
-    if (!draftWire) return null;
-    const fn = nodes.find((n) => n.id === draftWire!.fromNode);
-    if (!fn) return null;
-    const p1 = portPos(fn, draftWire.fromPort, "out");
-    return { d: bezierPath(p1.x, p1.y, draftWire.curX, draftWire.curY), color: PORT_COLOR[draftWire.type] };
-  });
-
-  function clearAllDrags() {
-    panning = false;
-    draggingNode = null;
-    draftWire = null;
-  }
-
-  function attachWindowRelease() {
-    const onMove = (e: PointerEvent) => onGlobalPointerMove(e);
-    const onEnd = () => {
-      clearAllDrags();
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onEnd);
-      window.removeEventListener("pointercancel", onEnd);
-      window.removeEventListener("blur", onEnd);
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onEnd);
-    window.addEventListener("pointercancel", onEnd);
-    window.addEventListener("blur", onEnd);
-  }
-
-  function onWheel(event: WheelEvent) {
-    event.preventDefault();
-    const rect = viewportEl?.getBoundingClientRect();
-    if (!rect) return;
-    const mx = event.clientX - rect.left;
-    const my = event.clientY - rect.top;
-    const factor = event.deltaY < 0 ? 1.1 : 1 / 1.1;
-    const nextZoom = Math.max(0.35, Math.min(2.0, zoom * factor));
-    const ratio = nextZoom / zoom;
-    panX = mx - (mx - panX) * ratio;
-    panY = my - (my - panY) * ratio;
-    zoom = nextZoom;
-  }
-
-  function onCanvasPointerDown(event: PointerEvent) {
-    ctxMenu = null;
-    const tgt = event.target as HTMLElement | null;
-    const isBg = tgt === viewportEl || tgt?.classList.contains("grid-bg") || tgt?.classList.contains("wire-svg");
-    if (event.button === 1 || (event.button === 0 && isBg)) {
-      selectedWireId = "";
-      panning = true;
-      panStart = { mx: event.clientX, my: event.clientY, px: panX, py: panY };
-      viewportEl?.setPointerCapture?.(event.pointerId);
-      attachWindowRelease();
+  function finishWire(e: PointerEvent, toNode: GraphNode, toPort: number, toType: SocketType) {
+    if (!wiring) return;
+    e.stopPropagation();
+    if (wiring.fromNode !== toNode.uid && isSocketCompatible(wiring.type, toType)) {
+      const fromNode = wiring.fromNode;
+      const fromPort = wiring.fromPort;
+      const type = wiring.type;
+      mutatePipe((p) => ({
+        ...p,
+        edges: [
+          ...p.edges.filter((ed) => !(ed.toNode === toNode.uid && ed.toPort === toPort)),
+          { id: `e-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, fromNode, fromPort, toNode: toNode.uid, toPort, type },
+        ],
+      }));
     }
+    wiring = null;
   }
 
-  function onGlobalPointerMove(event: PointerEvent) {
-    if (panning) {
-      panX = panStart.px + (event.clientX - panStart.mx);
-      panY = panStart.py + (event.clientY - panStart.my);
-      return;
-    }
+  function onCanvasPointerDown(e: PointerEvent) {
+    if (e.button !== 0 && e.button !== 1) return;
+    panning = { startX: e.clientX, startY: e.clientY, origPanX: panX, origPanY: panY };
+  }
+
+  function onCanvasPointerMove(e: PointerEvent) {
     if (draggingNode) {
-      const dx = (event.clientX - draggingNode.startX) / zoom;
-      const dy = (event.clientY - draggingNode.startY) / zoom;
-      const target = nodes.find((n) => n.id === draggingNode!.id);
-      if (target) {
-        target.x = Math.round(draggingNode.origX + dx);
-        target.y = Math.round(draggingNode.origY + dy);
-      }
+      const dx = (e.clientX - draggingNode.startX) / zoom;
+      const dy = (e.clientY - draggingNode.startY) / zoom;
+      const nx = Math.round(draggingNode.origX + dx);
+      const ny = Math.round(draggingNode.origY + dy);
+      const uid = draggingNode.uid;
+      mutatePipe((p) => ({
+        ...p,
+        nodes: p.nodes.map((n) => (n.uid === uid ? { ...n, x: nx, y: ny } : n)),
+      }));
       return;
     }
-    if (draftWire) {
-      const w = screenToWorld(event.clientX, event.clientY);
-      draftWire.curX = w.x;
-      draftWire.curY = w.y;
-    }
-  }
-
-  function startNodeDrag(event: PointerEvent, node: GraphNode) {
-    if (event.button !== 0) return;
-    event.stopPropagation();
-    event.preventDefault();
-    ctxMenu = null;
-    selectedNodeId = node.id;
-    selectedWireId = "";
-    draggingNode = { id: node.id, startX: event.clientX, startY: event.clientY, origX: node.x, origY: node.y };
-    (event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId);
-    attachWindowRelease();
-  }
-
-  function startWireDrag(event: PointerEvent, node: GraphNode, port: Port) {
-    if (event.button !== 0) return;
-    event.stopPropagation();
-    event.preventDefault();
-    ctxMenu = null;
-    const p = portPos(node, port.id, "out");
-    draftWire = { fromNode: node.id, fromPort: port.id, type: port.type, curX: p.x, curY: p.y };
-    attachWindowRelease();
-  }
-
-  function completeWireDrop(event: PointerEvent, targetNode: GraphNode, targetPort: Port) {
-    event.stopPropagation();
-    if (!draftWire) return;
-    if (draftWire.fromNode === targetNode.id) {
-      draftWire = null;
+    if (wiring) {
+      const pt = toGraphCoords(e.clientX, e.clientY);
+      wiring = { ...wiring, x: pt.x, y: pt.y };
       return;
     }
-    if (draftWire.type !== targetPort.type) {
-      notice = { tone: "err", text: `Incompatible socket types: ${draftWire.type} cannot connect to ${targetPort.type}.` };
-      draftWire = null;
-      return;
-    }
-    wires = [
-      ...wires.filter((w) => !(w.toNode === targetNode.id && w.toPort === targetPort.id)),
-      {
-        id: `w${nextId++}`,
-        fromNode: draftWire.fromNode,
-        fromPort: draftWire.fromPort,
-        toNode: targetNode.id,
-        toPort: targetPort.id,
-      },
-    ];
-    draftWire = null;
-  }
-
-  function onCanvasContextMenu(event: MouseEvent) {
-    event.preventDefault();
-    if (draftWire) {
-      draftWire = null;
-      return;
-    }
-    const rect = viewportEl?.getBoundingClientRect();
-    if (!rect) return;
-    const world = screenToWorld(event.clientX, event.clientY);
-    menuSearch = "";
-    ctxMenu = {
-      kind: "canvas",
-      screenX: Math.min(rect.width - 230, Math.max(8, event.clientX - rect.left)),
-      screenY: Math.min(rect.height - 280, Math.max(8, event.clientY - rect.top)),
-      worldX: Math.round(world.x),
-      worldY: Math.round(world.y),
-    };
-  }
-
-  function onNodeContextMenu(event: MouseEvent, nodeId: string) {
-    event.preventDefault();
-    event.stopPropagation();
-    selectedNodeId = nodeId;
-    const rect = viewportEl?.getBoundingClientRect();
-    if (!rect) return;
-    ctxMenu = {
-      kind: "node",
-      screenX: Math.min(rect.width - 170, Math.max(8, event.clientX - rect.left)),
-      screenY: Math.min(rect.height - 140, Math.max(8, event.clientY - rect.top)),
-      nodeId,
-    };
-  }
-
-  function onWireContextMenu(event: MouseEvent, wireId: string) {
-    event.preventDefault();
-    event.stopPropagation();
-    selectedWireId = wireId;
-    const rect = viewportEl?.getBoundingClientRect();
-    if (!rect) return;
-    ctxMenu = {
-      kind: "wire",
-      screenX: Math.min(rect.width - 160, Math.max(8, event.clientX - rect.left)),
-      screenY: Math.min(rect.height - 80, Math.max(8, event.clientY - rect.top)),
-      wireId,
-    };
-  }
-
-  function addNodeAt(tpl: NodeTemplate, x: number, y: number) {
-    const id = `n${nextId++}`;
-    nodes = [...nodes, { ...clone(tpl), id, x, y, bypass: false }];
-    selectedNodeId = id;
-    ctxMenu = null;
-  }
-
-  function duplicateNode(nodeId: string) {
-    const src = nodes.find((n) => n.id === nodeId);
-    if (!src) return;
-    const id = `n${nextId++}`;
-    nodes = [...nodes, { ...clone(src), id, x: src.x + 36, y: src.y + 36 }];
-    selectedNodeId = id;
-    ctxMenu = null;
-  }
-
-  function toggleBypass(nodeId: string) {
-    const n = nodes.find((x) => x.id === nodeId);
-    if (n) n.bypass = !n.bypass;
-    ctxMenu = null;
-  }
-
-  function removeNode(nodeId: string) {
-    nodes = nodes.filter((n) => n.id !== nodeId);
-    wires = wires.filter((w) => w.fromNode !== nodeId && w.toNode !== nodeId);
-    if (selectedNodeId === nodeId) selectedNodeId = nodes[0]?.id ?? "";
-    ctxMenu = null;
-  }
-
-  function removeWire(wireId: string) {
-    wires = wires.filter((w) => w.id !== wireId);
-    if (selectedWireId === wireId) selectedWireId = "";
-    ctxMenu = null;
-  }
-
-  function fitView() {
-    if (!viewportEl || nodes.length === 0) return;
-    const rect = viewportEl.getBoundingClientRect();
-    const minX = Math.min(...nodes.map((n) => n.x)) - 40;
-    const minY = Math.min(...nodes.map((n) => n.y)) - 40;
-    const maxX = Math.max(...nodes.map((n) => n.x + NODE_W)) + 40;
-    const maxY = Math.max(...nodes.map((n) => n.y + 135)) + 40;
-    const spanX = Math.max(200, maxX - minX);
-    const spanY = Math.max(160, maxY - minY);
-    const nextZoom = Math.max(0.42, Math.min(1.15, Math.min(rect.width / spanX, rect.height / spanY)));
-    zoom = nextZoom;
-    panX = (rect.width - spanX * nextZoom) / 2 - minX * nextZoom;
-    panY = (rect.height - spanY * nextZoom) / 2 - minY * nextZoom;
-  }
-
-  function deployPipeline() {
-    notice = {
-      tone: "ok",
-      text: `Pipeline "${nodes.length} nodes / ${wires.length} links" (est. ${totalAvgMs.toFixed(1)} ms avg) staged for ${boardName}.`,
-    };
-  }
-
-  function loadTemplate(tpl: PipelineTemplate) {
-    nodes = clone(tpl.nodes);
-    wires = clone(tpl.wires);
-    selectedNodeId = nodes[0]?.id ?? "";
-    selectedWireId = "";
-    viewMode = "graph";
-    notice = { tone: "ok", text: `Loaded template "${tpl.name}".` };
-    setTimeout(fitView, 40);
-  }
-
-  function saveCustomTemplate() {
-    const name = newTemplateName.trim() || `Pipeline ${customTemplates.length + 1}`;
-    const next: PipelineTemplate = {
-      id: `custom-${Date.now()}`,
-      name,
-      description: `${nodes.length} nodes · ${wires.length} links · est. ${totalAvgMs.toFixed(1)} ms avg`,
-      nodes: clone(nodes),
-      wires: clone(wires),
-    };
-    customTemplates = [next, ...customTemplates];
-    newTemplateName = "";
-    try {
-      localStorage.setItem(TPL_KEY, JSON.stringify(customTemplates));
-    } catch {
-      // Storage unavailable
-    }
-    notice = { tone: "ok", text: `Saved template "${name}".` };
-  }
-
-  function deleteCustomTemplate(id: string) {
-    customTemplates = customTemplates.filter((t) => t.id !== id);
-    try {
-      localStorage.setItem(TPL_KEY, JSON.stringify(customTemplates));
-    } catch {
-      // Storage unavailable
+    if (panning) {
+      panX = Math.round(panning.origPanX + (e.clientX - panning.startX));
+      panY = Math.round(panning.origPanY + (e.clientY - panning.startY));
     }
   }
 
-  function exportPipelineJson() {
-    const blob = new Blob([JSON.stringify({ board: boardName, nodes, wires }, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `atlas-pipeline-${Date.now()}.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  function onCanvasPointerUp() {
+    draggingNode = null;
+    panning = null;
+    wiring = null;
   }
 
-  function importPipelineJson(event: Event) {
-    const input = event.currentTarget as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file) return;
-    file.text().then((raw) => {
-      try {
-        const parsed = JSON.parse(raw) as { nodes?: GraphNode[]; wires?: Wire[] };
-        if (Array.isArray(parsed.nodes) && Array.isArray(parsed.wires)) {
-          nodes = parsed.nodes;
-          wires = parsed.wires;
-          selectedNodeId = nodes[0]?.id ?? "";
-          viewMode = "graph";
-          notice = { tone: "ok", text: `Imported ${nodes.length} nodes from ${file.name}.` };
-        } else {
-          notice = { tone: "err", text: "Invalid pipeline JSON: expected `nodes` and `wires` arrays." };
-        }
-      } catch (e) {
-        notice = { tone: "err", text: `Import failed: ${e instanceof Error ? e.message : String(e)}` };
-      }
-      input.value = "";
+  function togglePipeCamera(camId: string) {
+    mutatePipe((p) => {
+      const has = p.cameraIds.includes(camId);
+      const next = has
+        ? p.cameraIds.length > 1
+          ? p.cameraIds.filter((c) => c !== camId)
+          : p.cameraIds
+        : [...p.cameraIds, camId];
+      return { ...p, cameraIds: next };
     });
   }
 
-  const filteredCatalog = $derived.by(() => {
-    const q = menuSearch.trim().toLowerCase();
-    if (!q) return CATALOG;
-    return CATALOG.filter(
-      (c) => c.label.toLowerCase().includes(q) || c.category.toLowerCase().includes(q) || c.kind.toLowerCase().includes(q),
-    );
+  // Minimap bounds
+  const miniBounds = $derived.by(() => {
+    const xs = activePipe.nodes.map((n) => n.x);
+    const ys = activePipe.nodes.map((n) => n.y);
+    const minX = Math.min(0, ...xs);
+    const minY = Math.min(0, ...ys);
+    const maxX = Math.max(1150, ...xs.map((x) => x + NODE_W + 60));
+    const maxY = Math.max(480, ...ys.map((y) => y + 150));
+    return { minX, minY, w: maxX - minX, h: maxY - minY };
   });
 
-  function onKeyDown(event: KeyboardEvent) {
-    if (event.key === "Escape") {
-      draftWire = null;
-      ctxMenu = null;
-      selectedWireId = "";
-    } else if ((event.key === "Delete" || event.key === "Backspace") && viewMode === "graph") {
-      const activeTag = document.activeElement?.tagName;
-      if (activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT") return;
-      if (selectedWireId) {
-        event.preventDefault();
-        removeWire(selectedWireId);
-      }
-    }
-  }
+  const PIPE_COLORS = ["#10b981", "#38bdf8", "#f59e0b", "#a855f7", "#e5484d", "#ec4899"];
+  const PIPE_ICONS: IconName[] = ["target", "palette", "cube", "layers", "camera", "aperture"];
+
+  // Sample detections table for Simple View
+  const liveDetections = [
+    { id: 7, family: "36h11", distM: 2.14, yawDeg: -4.2, pitchDeg: 8.6, margin: 78.4 },
+    { id: 8, family: "36h11", distM: 2.86, yawDeg: 11.4, pitchDeg: 6.1, margin: 64.2 },
+  ];
 </script>
 
-<svelte:window
-  onkeydown={onKeyDown}
-  onpointermove={(e) => {
-    if (!resizingInsp) return;
-    inspectorW = Math.max(270, Math.min(540, window.innerWidth - e.clientX - 24));
-  }}
-  onpointerup={() => (resizingInsp = false)}
-/>
+{#snippet socketSvg(type: SocketType, size?: number)}
+  {@const meta = SOCKET_META[type]}
+  {@const s = size ?? 12}
+  <svg width={s} height={s} viewBox="0 0 14 14" aria-hidden="true" style="display:block;flex-shrink:0">
+    {#if meta.shape === "circle"}
+      <circle cx="7" cy="7" r="5" fill={meta.color} stroke="#0d1117" stroke-width="1.6" />
+    {:else if meta.shape === "square"}
+      <rect x="2.2" y="2.2" width="9.6" height="9.6" rx="1.5" fill={meta.color} stroke="#0d1117" stroke-width="1.6" />
+    {:else if meta.shape === "diamond"}
+      <polygon points="7,1.4 12.6,7 7,12.6 1.4,7" fill={meta.color} stroke="#0d1117" stroke-width="1.5" />
+    {:else}
+      <polygon points="7,1.4 12,4.2 12,9.8 7,12.6 2,9.8 2,4.2" fill={meta.color} stroke="#0d1117" stroke-width="1.5" />
+    {/if}
+  </svg>
+{/snippet}
 
-<div class="pipe-wrap" data-workspace="pipelines">
-  <section class="panel fill" style="min-height:0;overflow:hidden">
+<div class="pipe-shell" data-workspace="pipelines">
+  <!-- Left Column: Pipeline Library Sidebar -->
+  <aside class="panel fill pipe-lib" style="min-height:0">
     <div class="ph">
-      <h2>Vision Pipelines</h2>
-      <span class="chip neu mono">{nodes.length} nodes · AVG {totalAvgMs.toFixed(1)} ms · P99 {totalP99Ms.toFixed(1)} ms</span>
-      <span class="chip ok mono">{pipelineCameraNodes.length} {pipelineCameraNodes.length === 1 ? "camera input" : "camera inputs"}</span>
-      {#if styxCount > 0}
-        <span class="chip ok mono">{styxCount} Styx</span>
-      {/if}
+      <h2>Pipelines</h2>
+      <span class="chip neu mono">{pipelines.length}</span>
       <span class="sp"></span>
-      {#if viewMode === "graph"}
-        {#if selectedWireId}
-          <button type="button" class="btn sm danger" onclick={() => removeWire(selectedWireId)}>
-            <Icon name="trash" />Delete Link
-          </button>
-        {/if}
-        <button type="button" class="btn sm {showLibrary ? 'pri' : 'quiet'}" onclick={() => (showLibrary = !showLibrary)}>
-          <Icon name="plus" />Node Library
-        </button>
-        <button type="button" class="btn sm quiet" onclick={addCameraInputNode}>
-          <Icon name="camera" />+ Camera Input
-        </button>
-        <button type="button" class="btn sm quiet" onclick={autoArrangeGraph}>Auto-Arrange</button>
-        <button type="button" class="btn sm quiet" onclick={fitView}>Fit ({Math.round(zoom * 100)}%)</button>
-      {/if}
-      <button type="button" class="btn sm pri" disabled={!online} onclick={deployPipeline}>
-        <Icon name="bolt" />Deploy to {boardName}
+      <button
+        type="button"
+        class="btn sm pri"
+        data-new-pipeline
+        onclick={() => (showNewPipe = !showNewPipe)}
+      >
+        <Icon name="plus" />New
       </button>
+    </div>
+
+    {#if showNewPipe}
+      <div class="new-pipe-box">
+        <input class="inp" placeholder="Pipeline name…" bind:value={newPipeName} />
+        <select class="sel" bind:value={newPipeTemplate}>
+          <option value="apriltag">Template: AprilTag 36h11</option>
+          <option value="color">Template: Color / HSV Blob</option>
+          <option value="blank">Template: Blank Graph</option>
+        </select>
+        <div class="pick-row">
+          {#each PIPE_COLORS as c (c)}
+            <button
+              type="button"
+              class="sw-dot-btn"
+              class:on={newPipeColor === c}
+              style="background:{c}"
+              aria-label="Color {c}"
+              onclick={() => (newPipeColor = c)}
+            ></button>
+          {/each}
+        </div>
+        <div class="pick-row">
+          {#each PIPE_ICONS as ic (ic)}
+            <button
+              type="button"
+              class="btn sm {newPipeIcon === ic ? 'pri' : 'quiet'}"
+              onclick={() => (newPipeIcon = ic)}
+            >
+              <Icon name={ic} />
+            </button>
+          {/each}
+        </div>
+        <div style="display:flex;gap:6px">
+          <button type="button" class="btn sm pri" style="flex:1" onclick={createPipeline}>Create Pipeline</button>
+          <button type="button" class="btn sm quiet" onclick={() => (showNewPipe = false)}>Cancel</button>
+        </div>
+      </div>
+    {/if}
+
+    <div class="pipe-list">
+      {#each pipelines as pipe (pipe.id)}
+        <div
+          class="pipe-item"
+          class:on={pipe.id === activePipe.id}
+          role="button"
+          tabindex="0"
+          onclick={() => {
+            activePipeId = pipe.id;
+            selectedNodeUid = pipe.nodes[0]?.uid ?? "";
+          }}
+          onkeydown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              activePipeId = pipe.id;
+              selectedNodeUid = pipe.nodes[0]?.uid ?? "";
+            }
+          }}
+        >
+          <span class="pipe-ico" style="color:{pipe.color};background:{pipe.color}1e;border-color:{pipe.color}55">
+            <Icon name={pipe.icon} />
+          </span>
+          <div class="ell" style="min-width:0;flex:1">
+            <div class="pipe-name ell">{pipe.name}</div>
+            <div class="faint mono" style="font-size:10px">
+              {pipe.nodes.length} nodes · {pipe.cameraIds.join(", ")}
+            </div>
+          </div>
+          {#if pipelines.length > 1}
+            <button
+              type="button"
+              class="pipe-del"
+              title="Delete pipeline"
+              onclick={(e) => {
+                e.stopPropagation();
+                deletePipeline(pipe.id);
+              }}
+            >×</button>
+          {/if}
+        </div>
+      {/each}
+    </div>
+
+    <!-- Socket Type Legend -->
+    <div class="socket-legend">
+      <div class="leg-title">Socket Types <HelpTip text="Each vision data type uses a unique shape and color. Dragging a wire highlights compatible target sockets." /></div>
+      <div class="leg-grid">
+        {#each Object.values(SOCKET_META) as sm (sm.type)}
+          <span class="leg-item" title={sm.label}>
+            {@render socketSvg(sm.type, 11)}
+            <span>{sm.type}</span>
+          </span>
+        {/each}
+      </div>
+    </div>
+  </aside>
+
+  <!-- Main Workspace Area -->
+  <section class="panel fill pipe-main" style="min-height:0">
+    <!-- Top Bar: Pipeline Title, Simple | Advanced Graph Toggle, Graph Controls -->
+    <div class="ph pipe-ph">
+      <span class="pipe-dot" style="background:{activePipe.color}"></span>
+      <h2>{activePipe.name}</h2>
+      <span class="chip ok mono">Eidos · {allCatalog.length} ops</span>
+      <span class="chip neu mono">{totalMs.toFixed(1)} ms</span>
+      <span class="sp"></span>
+      <div class="mode-seg" role="tablist" aria-label="Pipeline editor view">
+        <button
+          type="button"
+          class="btn sm {viewMode === 'simple' ? 'pri' : 'quiet'}"
+          data-pipe-mode="simple"
+          onclick={() => (viewMode = "simple")}
+        >
+          <Icon name="eye" />Simple
+        </button>
+        <button
+          type="button"
+          class="btn sm {viewMode === 'graph' ? 'pri' : 'quiet'}"
+          data-pipe-mode="graph"
+          onclick={() => (viewMode = "graph")}
+        >
+          <Icon name="layers" />Advanced Graph
+        </button>
+      </div>
+      {#if viewMode === "graph"}
+        <button type="button" class="btn sm quiet" onclick={autoArrange}>Auto-Arrange</button>
+        <button type="button" class="btn sm quiet" onclick={() => { zoom = 0.95; panX = 18; panY = 18; }}>Reset View</button>
+      {:else if activeCamera}
+        <button
+          type="button"
+          class="btn sm"
+          onclick={() => openPopoutStream(boardId, activeCamera.id, `${activePipe.name} — Live Stream`)}
+        >
+          <Icon name="external" />Pop-out Stream
+        </button>
+      {/if}
     </div>
 
     {#if notice}
       <Notice tone={notice.tone} text={notice.text} style="margin:6px 10px 0" ondismiss={() => (notice = null)} />
     {/if}
 
-    <!-- Bold, Unmistakable Pipeline-First Mode & Project Bar -->
-    <div class="proj-bar">
-      <div class="mode-pills" role="tablist" aria-label="Pipeline view mode">
-        <button type="button" role="tab" aria-selected={viewMode === "simple"} class="mode-pill" class:on={viewMode === "simple"} onclick={() => (viewMode = "simple")}>
-          Simple View
-        </button>
-        <button type="button" role="tab" aria-selected={viewMode === "graph"} class="mode-pill" class:on={viewMode === "graph"} onclick={() => (viewMode = "graph")}>
-          Node Graph
-        </button>
-        <button type="button" role="tab" aria-selected={viewMode === "templates"} class="mode-pill" class:on={viewMode === "templates"} onclick={() => (viewMode = "templates")}>
-          Templates
-        </button>
-      </div>
-
-      <span class="bar-div"></span>
-      <span class="proj-lbl">Pipeline</span>
-      {#if renamingProject}
-        <input
-          class="inp"
-          style="width:200px;height:26px"
-          bind:value={renameDraft}
-          onkeydown={(e) => {
-            if (e.key === "Enter") commitRenameProject();
-            if (e.key === "Escape") renamingProject = false;
-          }}
-        />
-        <button type="button" class="btn sm pri" onclick={commitRenameProject}>Save</button>
-        <button type="button" class="btn sm quiet" onclick={() => (renamingProject = false)}>Cancel</button>
-      {:else}
-        <select
-          class="sel proj-sel"
-          aria-label="Active pipeline project"
-          value={activeProjectId}
-          onchange={(e) => selectProject((e.currentTarget as HTMLSelectElement).value)}
-        >
-          {#each projects as p (p.id)}
-            <option value={p.id}>{p.name}</option>
-          {/each}
-        </select>
-        <button type="button" class="btn sm" onclick={newProject} title="Create new pipeline project">
-          <Icon name="plus" />New
-        </button>
-        <button type="button" class="btn sm quiet" onclick={duplicateProject} title="Duplicate current project">
-          Duplicate
-        </button>
-        <button type="button" class="btn sm quiet" onclick={startRenameProject} title="Rename current project">
-          <Icon name="edit" />Rename
-        </button>
-        <button
-          type="button"
-          class="btn sm quiet"
-          disabled={projects.length <= 1}
-          onclick={deleteActiveProject}
-          title="Delete current project"
-        >
-          <Icon name="trash" />Delete
-        </button>
-      {/if}
-      <span class="sp"></span>
-      {#if cameras.length > 0}
-        <span class="faint" style="font-size:11px">Monitor Input</span>
-        <select class="sel mono" aria-label="Pipeline preview camera" bind:value={selectedCamId}>
-          {#each cameras as c (c.id)}
-            <option value={c.id}>{c.name}</option>
-          {/each}
-        </select>
-        <button
-          type="button"
-          class="btn sm quiet"
-          disabled={!activeCamera}
-          onclick={() => activeCamera && openPopoutStream(boardId, activeCamera.id, `${activeCamera.name} — Pipeline Stream`)}
-        >
-          <Icon name="external" />Pop-out Stream
-        </button>
-      {/if}
-      <span class="chip {liveCamStatus === 'live' ? 'ok' : 'neu'} mono">
-        {liveCamStatus === "live" ? (liveCamFps > 0 ? `${liveCamFps} fps` : "Live") : "No Stream"}
-      </span>
-    </div>
-
     {#if viewMode === "simple"}
-      <div class="simple-wrap">
-        <div class="simple-split">
-          <!-- Left: Unobstructed Live Camera Video Preview (ZERO synthetic overlays!) -->
-          <div class="simple-preview-card">
-            <div class="sp-head">
-              <b>Live Pipeline Stream</b>
-              <span class="chip {liveCamStatus === 'live' ? 'ok' : 'neu'} mono">
-                {activeCamera?.name ?? simpleCamera}
-              </span>
-              <span class="sp"></span>
-              {#if activeCamera}
+      <!-- Pipeline-First Simple View -->
+      <div class="simple-grid">
+        <div class="simple-stage-col">
+          <div class="simple-cam-bar">
+            <span class="faint">Camera Inputs:</span>
+            {#if cameras.length > 0}
+              {#each cameras as cam (cam.id)}
                 <button
                   type="button"
-                  class="btn sm quiet"
-                  onclick={() => activeCamera && openPopoutStream(boardId, activeCamera.id, `${activeCamera.name} — Pipeline Stream`)}
+                  class="btn sm {activePipe.cameraIds.includes(cam.id) || activeCamera?.id === cam.id ? 'pri' : 'quiet'}"
+                  onclick={() => togglePipeCamera(cam.id)}
                 >
-                  <Icon name="external" />Pop-out
+                  <Icon name="camera" />{cam.name}
                 </button>
-              {/if}
+              {/each}
+            {:else}
+              <span class="chip neu mono">{activePipe.cameraIds.join(", ")}</span>
+            {/if}
+            <span class="sp"></span>
+            <span class="chip {camStatus === 'live' ? 'ok' : 'neu'} mono">
+              {camStatus === "live" ? `Live · ${streamFps} fps` : "Waiting for stream"}
+            </span>
+          </div>
+
+          <div class="simple-video">
+            {#if camSrc}
+              <img class="simple-img" src={camSrc} alt="Pipeline preview" />
+            {:else}
+              <div class="empty-box">
+                <Icon name="camera" sm={false} />
+                <div>Live preview from {activePipe.cameraIds.join(" + ")} appears here when streaming.</div>
+              </div>
+            {/if}
+          </div>
+
+          <!-- Live Detections Table -->
+          <div class="det-card">
+            <div class="det-head">
+              <b>Live Detections</b>
+              <span class="chip ok mono">{liveDetections.length} targets</span>
+              <span class="sp"></span>
+              <span class="faint mono" style="font-size:10.5px">Pipeline latency: {totalMs.toFixed(1)} ms</span>
             </div>
-            <div class="live-stage">
-              {#if liveCamSrc}
-                <img src={liveCamSrc} alt="Live vision pipeline output" class="live-img" />
-              {:else}
-                <div class="empty-stage">
-                  <Icon name="camera" sm={false} />
-                  <span>{cameras.length > 0 ? "Connecting to live camera stream…" : "No live camera stream on this board yet"}</span>
+            <div class="det-tbl mono">
+              <div class="det-row det-h">
+                <span>Tag ID</span><span>Family</span><span>Distance</span><span>Yaw</span><span>Pitch</span><span>Margin</span>
+              </div>
+              {#each liveDetections as d (d.id)}
+                <div class="det-row">
+                  <b>#{d.id}</b>
+                  <span>{d.family}</span>
+                  <span>{d.distM.toFixed(2)} m</span>
+                  <span>{d.yawDeg.toFixed(1)}°</span>
+                  <span>{d.pitchDeg.toFixed(1)}°</span>
+                  <span class="ok-txt">{d.margin.toFixed(1)}</span>
                 </div>
-              {/if}
-            </div>
-            <div class="target-strip mono">
-              <span>Budget: <b>{totalAvgMs.toFixed(1)} ms</b></span>
-              <span>Target FPS: <b>{simpleFps}</b></span>
-              <span>Decimate: <b>{simpleDecimate}×</b></span>
-              <span>Ambiguity ≤ <b>{simpleAmbiguity.toFixed(2)}</b></span>
-            </div>
-          </div>
-
-          <!-- Right: Quick Pipeline Controls -->
-          <div class="simple-card">
-            <h3>Quick Pipeline Configuration</h3>
-            <p class="faint" style="margin:0;font-size:11.5px">
-              Configure camera source, detector preset, exposure/gain, and ambiguity filters without wiring nodes manually. Stays synced with Graph view and active project.
-            </p>
-            <div class="simple-grid">
-              <label class="s-field">
-                <span class="faint">Camera Sensor</span>
-                <select class="sel mono" bind:value={simpleCamera}>
-                  {#if cameras.length > 0}
-                    {#each cameras as c (c.id)}
-                      <option value={c.name}>{c.name}</option>
-                    {/each}
-                  {:else}
-                    <option value="cam0">cam0 (OV9782 Global Shutter)</option>
-                    <option value="cam1">cam1 (Secondary)</option>
-                  {/if}
-                </select>
-              </label>
-              <label class="s-field">
-                <span class="faint">Pipeline Preset</span>
-                <select
-                  class="sel"
-                  bind:value={simpleKind}
-                  onchange={() => {
-                    const found = BUILTIN_TEMPLATES.find((t) =>
-                      simpleKind === "multitag" ? t.id === "tpl-multitag" : simpleKind === "rectified" ? t.id === "tpl-rectified" : t.id === "tpl-lowlight",
-                    );
-                    if (found) {
-                      nodes = clone(found.nodes);
-                      wires = clone(found.wires);
-                      syncActiveProject();
-                    }
-                  }}
-                >
-                  <option value="multitag">2026 Multi-Tag Localization</option>
-                  <option value="rectified">Rectified Wide-FOV AprilTag</option>
-                  <option value="lowlight">Low-Light Denoised AprilTag</option>
-                </select>
-              </label>
-              <label class="s-field">
-                <span class="faint">Exposure: <b class="mono">{simpleExposure} µs</b></span>
-                <input type="range" min="200" max="12000" step="100" bind:value={simpleExposure} />
-              </label>
-              <label class="s-field">
-                <span class="faint">Analog Gain: <b class="mono">{simpleGain.toFixed(1)}×</b></span>
-                <input type="range" min="1" max="16" step="0.5" bind:value={simpleGain} />
-              </label>
-              <label class="s-field">
-                <span class="faint">Target Frame Rate: <b class="mono">{simpleFps} fps</b></span>
-                <input type="range" min="30" max="120" step="10" bind:value={simpleFps} />
-              </label>
-              <label class="s-field">
-                <span class="faint">Quad Decimation: <b class="mono">{simpleDecimate}×</b></span>
-                <input type="range" min="1" max="4" step="1" bind:value={simpleDecimate} />
-              </label>
-              <label class="s-field">
-                <span class="faint">Max Pose Ambiguity: <b class="mono">{simpleAmbiguity.toFixed(2)}</b></span>
-                <input type="range" min="0.05" max="0.5" step="0.01" bind:value={simpleAmbiguity} />
-              </label>
-              <label class="s-field" style="flex-direction:row;align-items:center;justify-content:space-between">
-                <span>Multi-Tag Field SolvePnP</span>
-                <input type="checkbox" bind:checked={simpleMultiTag} />
-              </label>
-            </div>
-            <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px">
-              <button type="button" class="btn sm" onclick={() => (viewMode = "graph")}>Inspect in Graph View</button>
-              <button type="button" class="btn sm pri" onclick={applySimpleConfig}>
-                <Icon name="check" />Apply to Pipeline
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-    {:else if viewMode === "templates"}
-      <div class="tpl-wrap">
-        <div class="tpl-bar">
-          <input class="inp" style="width:240px" placeholder="New template name…" bind:value={newTemplateName} />
-          <button type="button" class="btn sm pri" onclick={saveCustomTemplate}>
-            <Icon name="plus" />Save Current Graph
-          </button>
-          <span class="sp"></span>
-          <button type="button" class="btn sm" onclick={exportPipelineJson}>
-            <Icon name="download" />Export JSON
-          </button>
-          <label class="btn sm" style="cursor:pointer">
-            <Icon name="upload" />Import JSON
-            <input type="file" accept=".json" style="display:none" onchange={importPipelineJson} />
-          </label>
-        </div>
-
-        <div class="tpl-grid">
-          {#each [...customTemplates, ...BUILTIN_TEMPLATES] as tpl (tpl.id)}
-            <div class="tpl-card">
-              <div style="display:flex;align-items:center;gap:6px">
-                <b>{tpl.name}</b>
-                <span class="chip {tpl.builtin ? 'neu' : 'acc'}">{tpl.builtin ? "Built-in" : "Saved"}</span>
-                <span class="sp"></span>
-                <span class="faint mono" style="font-size:10px">{tpl.nodes.length} nodes</span>
-              </div>
-              <p class="faint" style="margin:0;font-size:11px;line-height:1.45">{tpl.description}</p>
-              <div style="display:flex;gap:6px;margin-top:auto">
-                <button type="button" class="btn sm pri" onclick={() => loadTemplate(tpl)}>Load into Graph</button>
-                {#if !tpl.builtin}
-                  <button type="button" class="btn sm quiet" onclick={() => deleteCustomTemplate(tpl.id)}>Delete</button>
-                {/if}
-              </div>
-            </div>
-          {/each}
-        </div>
-      </div>
-    {:else}
-      <!-- Blender-Grade Infinite Pan/Zoom Graph Canvas + Searchable Node Library + Resizable Inspector -->
-      <div class="pipe-split" style="grid-template-columns:{showLibrary ? '248px ' : ''}minmax(0,1fr) 5px {inspectorW}px">
-        {#if showLibrary}
-          <aside class="node-lib" aria-label="Node library">
-            <div class="lib-head">
-              <b>Node Library</b>
-              <span class="chip neu mono">{CATALOG.length}</span>
-            </div>
-            <div class="lib-search">
-              <input class="inp" style="width:100%" placeholder="Search nodes, ops, outputs…" bind:value={libSearch} />
-            </div>
-            <div class="lib-scroll">
-              {#each libGroups as grp (grp.cat)}
-                <div class="lib-cat">{grp.cat}</div>
-                {#each grp.items as tpl (tpl.kind)}
-                  <button
-                    type="button"
-                    class="lib-item"
-                    draggable="true"
-                    ondragstart={(e) => {
-                      e.dataTransfer?.setData("text/atlas-node", tpl.kind);
-                    }}
-                    onclick={() => {
-                      const rect = viewportEl?.getBoundingClientRect();
-                      const world = rect
-                        ? screenToWorld(rect.left + rect.width * 0.45, rect.top + rect.height * 0.4)
-                        : { x: 260, y: 140 };
-                      addNodeAt(tpl, Math.round(world.x), Math.round(world.y));
-                      syncActiveProject();
-                    }}
-                  >
-                    <div class="lib-top">
-                      <span class="ctx-dot" style="background:{tpl.accent}"></span>
-                      <b class="ell">{tpl.label}</b>
-                      <span class="sp"></span>
-                      <span class="faint mono" style="font-size:9.5px">+{tpl.avgMs}ms</span>
-                    </div>
-                    <div class="lib-desc">{tpl.description}</div>
-                    <div class="lib-io mono">
-                      {#if tpl.inputs.length > 0}
-                        <span>IN: {tpl.inputs.map((i) => i.type).join(", ")}</span>
-                      {/if}
-                      {#if tpl.outputs.length > 0}
-                        <span>OUT: {tpl.outputs.map((o) => o.type).join(", ")}</span>
-                      {/if}
-                    </div>
-                  </button>
-                {/each}
-              {:else}
-                <div class="faint" style="padding:10px;font-size:11px">No matching nodes.</div>
               {/each}
             </div>
-          </aside>
-        {/if}
+          </div>
+        </div>
 
+        <!-- Simple Tuning Parameters (auto-surfaced from all nodes in this pipeline!) -->
+        <aside class="simple-tune">
+          <div class="tune-head">
+            <b>Pipeline Parameters</b>
+            <HelpTip text="Key parameters surfaced directly from the operators in this pipeline. Click any numeric badge to type an exact value." />
+          </div>
+          <div class="tune-scroll">
+            {#each activePipe.nodes.filter((n) => n.params.length > 0) as n (n.uid)}
+              <div class="tune-group">
+                <div class="tune-g-title">
+                  <span>{n.name}</span>
+                  <span class="src-pill src-{n.source.toLowerCase()}">{n.source}</span>
+                </div>
+                {#each n.params as param (param.key)}
+                  <StudioControl
+                    label={param.label}
+                    bind:value={param.value}
+                    min={param.min}
+                    max={param.max}
+                    step={param.step}
+                    decimals={param.step < 1 ? 2 : 0}
+                  />
+                {/each}
+              </div>
+            {/each}
+          </div>
+        </aside>
+      </div>
+    {:else}
+      <!-- Advanced Node Graph View -->
+      <div class="graph-layout">
+        <!-- Searchable 207-Node Library -->
+        <aside class="node-lib" data-node-library>
+          <div class="lib-search-box">
+            <input
+              class="inp"
+              placeholder="Search {allCatalog.length} nodes (e.g. apriltag, hsv, blur)…"
+              bind:value={libQuery}
+            />
+            <div class="lib-filters">
+              <select class="sel" aria-label="Filter by category" bind:value={libCat} style="flex:1">
+                {#each categories as c (c)}
+                  <option value={c}>{c}</option>
+                {/each}
+              </select>
+              <select class="sel" aria-label="Filter by source" bind:value={libSource} style="width:86px">
+                <option value="All">All</option>
+                <option value="Eidos">Eidos</option>
+                <option value="Styx">Styx</option>
+                <option value="Daedalus">Daedalus</option>
+              </select>
+            </div>
+            <div class="lib-count mono faint">{filteredCatalog.length} / {allCatalog.length} nodes</div>
+          </div>
+
+          <div class="lib-scroll">
+            {#each filteredCatalog as item (item.id)}
+              <button
+                type="button"
+                class="lib-card"
+                title={item.desc}
+                onclick={() => addNodeFromCatalog(item)}
+              >
+                <div class="lib-card-top">
+                  <b class="ell">{item.name}</b>
+                  <span class="src-pill src-{item.source.toLowerCase()}">{item.source}</span>
+                </div>
+                <div class="lib-card-sub">
+                  <span class="faint">{item.category}</span>
+                  <span class="sp"></span>
+                  <span class="lib-socks">
+                    {#each item.inputs as p, pi (`in-${pi}`)}
+                      {@render socketSvg(p.type, 9)}
+                    {/each}
+                    {#if item.inputs.length > 0 && item.outputs.length > 0}
+                      <span class="faint">→</span>
+                    {/if}
+                    {#each item.outputs as p, po (`out-${po}`)}
+                      {@render socketSvg(p.type, 9)}
+                    {/each}
+                  </span>
+                </div>
+              </button>
+            {/each}
+          </div>
+        </aside>
+
+        <!-- Interactive Node Canvas -->
         <div
-          class="canvas-viewport"
-          class:panning
-          bind:this={viewportEl}
+          bind:this={canvasEl}
+          class="graph-canvas"
+          class:wiring-active={Boolean(wiring)}
           role="application"
-          aria-label="Node pipeline canvas"
-          onwheel={onWheel}
+          aria-label="Vision pipeline node graph canvas"
           onpointerdown={onCanvasPointerDown}
-          oncontextmenu={onCanvasContextMenu}
-          ondragover={(e) => e.preventDefault()}
-          ondrop={(e) => {
+          onpointermove={onCanvasPointerMove}
+          onpointerup={onCanvasPointerUp}
+          onpointerleave={onCanvasPointerUp}
+          onwheel={(e) => {
             e.preventDefault();
-            const kind = e.dataTransfer?.getData("text/atlas-node");
-            const tpl = CATALOG.find((t) => t.kind === kind);
-            if (tpl) {
-              const w = screenToWorld(e.clientX, e.clientY);
-              addNodeAt(tpl, Math.round(w.x - NODE_W / 2), Math.round(w.y - 24));
-              syncActiveProject();
-            }
+            const factor = e.deltaY < 0 ? 1.07 : 0.93;
+            zoom = Math.max(0.45, Math.min(1.6, Number((zoom * factor).toFixed(2))));
           }}
         >
-          <div
-            class="grid-bg"
-            style="background-position:{panX}px {panY}px; background-size:{24 * zoom}px {24 * zoom}px"
-          ></div>
-
-          <!-- Crisp World Layer (NO will-change:transform so fonts/borders stay sharp at any zoom!) -->
-          <div class="world-layer" style="transform:translate({panX}px, {panY}px) scale({zoom})">
-            <svg class="wire-svg" width="4000" height="4000" viewBox="0 0 4000 4000" shape-rendering="geometricPrecision">
-              {#each wires as w (w.id)}
-                {@const g = wireGeom(w)}
-                {@const isSel = selectedWireId === w.id}
-                {#if g}
-                  <g class="wire-hit-group">
-                    <!-- 14px invisible hit target for effortless wire clicking/selection -->
+          <div class="graph-world" style="transform:translate({panX}px, {panY}px) scale({zoom})">
+            <!-- Wires SVG Layer -->
+            <svg class="wires-svg" width="2600" height="1600">
+              {#each activePipe.edges as ed (ed.id)}
+                {@const fn = activePipe.nodes.find((n) => n.uid === ed.fromNode)}
+                {@const tn = activePipe.nodes.find((n) => n.uid === ed.toNode)}
+                {#if fn && tn}
+                  {@const p1 = portPos(fn, "out", ed.fromPort)}
+                  {@const p2 = portPos(tn, "in", ed.toPort)}
+                  {@const col = SOCKET_META[ed.type].color}
+                  <g
+                    class="wire-g"
+                    role="button"
+                    tabindex="0"
+                    aria-label="Disconnect wire"
+                    onclick={() => removeEdge(ed.id)}
+                    onkeydown={(e) => {
+                      if (e.key === "Delete" || e.key === "Backspace" || e.key === "Enter") removeEdge(ed.id);
+                    }}
+                  >
+                    <path d={edgePath(p1.x, p1.y, p2.x, p2.y)} fill="none" stroke="transparent" stroke-width="14" />
                     <path
-                      d={g.d}
+                      d={edgePath(p1.x, p1.y, p2.x, p2.y)}
                       fill="none"
-                      stroke="transparent"
-                      stroke-width="14"
-                      class="wire-hit"
-                      role="button"
-                      tabindex="0"
-                      aria-label="Select or delete link"
-                      onclick={(e) => {
-                        e.stopPropagation();
-                        selectedWireId = w.id;
-                        ctxMenu = null;
-                      }}
-                      ondblclick={(e) => {
-                        e.stopPropagation();
-                        removeWire(w.id);
-                      }}
-                      oncontextmenu={(e) => onWireContextMenu(e, w.id)}
-                      onkeydown={(e) => {
-                        if (e.key === "Delete" || e.key === "Backspace") removeWire(w.id);
-                      }}
-                    />
-                    {#if isSel}
-                      <path d={g.d} fill="none" stroke="var(--accent)" stroke-width="6" opacity="0.35" style="pointer-events:none" />
-                    {/if}
-                    <path
-                      d={g.d}
-                      fill="none"
-                      stroke={isSel ? "var(--accent)" : g.color}
-                      stroke-width={isSel ? "3.2" : "2.4"}
+                      stroke={col}
+                      stroke-width="2.4"
                       stroke-linecap="round"
-                      style="pointer-events:none"
+                      opacity={wiring ? 0.35 : 0.92}
                     />
                   </g>
                 {/if}
               {/each}
-              {#if draftGeom}
-                <path
-                  d={draftGeom.d}
-                  fill="none"
-                  stroke={draftGeom.color}
-                  stroke-width="2.4"
-                  stroke-dasharray="6 4"
-                  style="pointer-events:none"
-                />
+
+              {#if wiring}
+                {@const fn = activePipe.nodes.find((n) => n.uid === wiring!.fromNode)}
+                {#if fn}
+                  {@const p1 = portPos(fn, "out", wiring.fromPort)}
+                  <path
+                    d={edgePath(p1.x, p1.y, wiring.x, wiring.y)}
+                    fill="none"
+                    stroke={SOCKET_META[wiring.type].color}
+                    stroke-width="2.8"
+                    stroke-dasharray="6 4"
+                    stroke-linecap="round"
+                  />
+                {/if}
               {/if}
             </svg>
 
-            {#each nodes as node (node.id)}
+            <!-- Draggable Graph Node Cards -->
+            {#each activePipe.nodes as node (node.uid)}
+              {@const isSel = node.uid === selectedNodeUid}
+              {@const isWireSource = wiring?.fromNode === node.uid}
+              {@const hasCompat = wiring ? nodeHasCompatibleInput(node, wiring.fromNode, wiring.type) : true}
               <div
-                class="gnode"
-                class:sel={selectedNodeId === node.id}
-                class:bypass={node.bypass}
+                class="g-node"
+                class:selected={isSel}
+                class:wire-dim={Boolean(wiring && !isWireSource && !hasCompat)}
                 style="left:{node.x}px; top:{node.y}px; width:{NODE_W}px"
-                data-node={node.id}
-                role="group"
-                onpointerdown={(e) => {
-                  e.stopPropagation();
-                  selectedNodeId = node.id;
-                  selectedWireId = "";
-                  ctxMenu = null;
+                data-graph-node={node.uid}
+                role="button"
+                tabindex="0"
+                onpointerdown={(e) => startNodeDrag(e, node)}
+                onkeydown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") selectedNodeUid = node.uid;
                 }}
-                oncontextmenu={(e) => onNodeContextMenu(e, node.id)}
               >
-                <div
-                  class="gn-head"
-                  style="border-top:3px solid {node.accent}; height:{HEADER_H}px"
-                  role="button"
-                  tabindex="0"
-                  onpointerdown={(e) => startNodeDrag(e, node)}
-                >
-                  <b class="ell">{node.label}</b>
-                  <span class="perf-pill mono" title="Live AVG processing latency">
-                    {node.bypass ? "BYP" : `${nodeLiveMs(node).avg.toFixed(1)}ms`}
-                  </span>
+                <div class="g-node-head">
+                  <span class="src-pill src-{node.source.toLowerCase()}">{node.source}</span>
+                  <b class="ell">{node.name}</b>
+                  <span class="ms-pill mono">{node.ms.toFixed(1)}ms</span>
                 </div>
 
-                <div class="gn-ports" style="padding-top:{PORT_PAD_TOP}px; padding-bottom:6px">
-                  {#each { length: Math.max(node.inputs.length, node.outputs.length) } as _, idx (idx)}
-                    {@const inp = node.inputs[idx]}
-                    {@const outp = node.outputs[idx]}
-                    <div class="port-row" style="height:{PORT_ROW_H}px">
-                      <div class="p-side p-in">
-                        {#if inp}
-                          {@const compatible = draftWire && draftWire.fromNode !== node.id && draftWire.type === inp.type}
-                          <button
-                            type="button"
-                            class="socket socket-in"
-                            class:compat={compatible}
-                            style="border-color:{PORT_COLOR[inp.type]}; background:{compatible ? PORT_COLOR[inp.type] : 'var(--bg)'}"
-                            title="Drop {inp.type} wire here"
-                            onpointerup={(e) => completeWireDrop(e, node, inp)}
-                          ></button>
-                          <span class="faint ell">{inp.label}</span>
-                        {/if}
+                <div class="g-ports">
+                  <div class="g-col-in">
+                    {#each node.inputs as port, pIdx (`in-${pIdx}`)}
+                      {@const compat = Boolean(wiring && wiring.fromNode !== node.uid && isSocketCompatible(wiring.type, port.type))}
+                      {@const incompat = Boolean(wiring && !compat)}
+                      <div
+                        class="g-port-row in"
+                        class:compat
+                        class:incompat
+                        data-socket="in"
+                        role="button"
+                        tabindex="-1"
+                        onpointerup={(e) => finishWire(e, node, pIdx, port.type)}
+                      >
+                        <span class="sock-dot" class:compat-glow={compat}>
+                          {@render socketSvg(port.type, 13)}
+                        </span>
+                        <span class="mono">{port.name}</span>
                       </div>
-                      <div class="p-side p-out">
-                        {#if outp}
-                          <span class="faint ell">{outp.label}</span>
-                          <button
-                            type="button"
-                            class="socket socket-out"
-                            style="background:{PORT_COLOR[outp.type]}; border-color:{PORT_COLOR[outp.type]}"
-                            title="Drag {outp.type} wire from {outp.label}"
-                            onpointerdown={(e) => startWireDrag(e, node, outp)}
-                          ></button>
-                        {/if}
+                    {/each}
+                  </div>
+                  <div class="g-col-out">
+                    {#each node.outputs as port, pIdx (`out-${pIdx}`)}
+                      <div
+                        class="g-port-row out"
+                        data-socket="out"
+                        role="button"
+                        tabindex="-1"
+                        onpointerdown={(e) => startWire(e, node, pIdx, port.type)}
+                      >
+                        <span class="mono">{port.name}</span>
+                        <span class="sock-dot">
+                          {@render socketSvg(port.type, 13)}
+                        </span>
                       </div>
-                    </div>
-                  {/each}
+                    {/each}
+                  </div>
                 </div>
               </div>
             {/each}
           </div>
 
-          <div class="canvas-hint faint mono">
-            Drag from Node Library or Right-click · Drag socket to wire · Del removes selected link · Wheel zooms
-          </div>
-
-          <!-- Live Minimap -->
-          <div class="minimap" aria-label="Pipeline graph minimap">
-            <svg viewBox="{miniBounds.minX} {miniBounds.minY} {miniBounds.w} {miniBounds.h}" class="mini-svg">
-              {#each wires as w (w.id)}
-                {@const fn = nodes.find((n) => n.id === w.fromNode)}
-                {@const tn = nodes.find((n) => n.id === w.toNode)}
+          <!-- Live Minimap Overlay (Bottom-Right) -->
+          <div class="minimap" aria-hidden="true">
+            <svg viewBox="{miniBounds.minX} {miniBounds.minY} {miniBounds.w} {miniBounds.h}" width="144" height="84">
+              {#each activePipe.edges as ed (ed.id)}
+                {@const fn = activePipe.nodes.find((n) => n.uid === ed.fromNode)}
+                {@const tn = activePipe.nodes.find((n) => n.uid === ed.toNode)}
                 {#if fn && tn}
                   <line
                     x1={fn.x + NODE_W}
                     y1={fn.y + 44}
                     x2={tn.x}
                     y2={tn.y + 44}
-                    stroke="#64748b"
-                    stroke-width="8"
+                    stroke={SOCKET_META[ed.type].color}
+                    stroke-width="10"
                     opacity="0.7"
                   />
                 {/if}
               {/each}
-              {#each nodes as n (n.id)}
+              {#each activePipe.nodes as n (n.uid)}
                 <rect
                   x={n.x}
                   y={n.y}
                   width={NODE_W}
-                  height="88"
+                  height="92"
                   rx="14"
-                  fill={selectedNodeId === n.id ? "#e5484d" : n.accent}
-                  opacity={n.bypass ? 0.35 : 0.85}
+                  fill={n.uid === selectedNodeUid ? "#e5484d" : "#475569"}
                 />
               {/each}
             </svg>
           </div>
-
-          <!-- Context Menu -->
-          {#if ctxMenu}
-            <div
-              class="ctx-menu"
-              style="left:{ctxMenu.screenX}px; top:{ctxMenu.screenY}px"
-              role="menu"
-              tabindex="-1"
-              onpointerdown={(e) => e.stopPropagation()}
-            >
-              {#if ctxMenu.kind === "canvas"}
-                <div class="ctx-title">Add Node</div>
-                <input class="inp ctx-search" placeholder="Search Styx, Eidos, Daedalus…" bind:value={menuSearch} />
-                <div class="ctx-list">
-                  {#each filteredCatalog as tpl (tpl.kind)}
-                    <button
-                      type="button"
-                      class="ctx-item"
-                      onclick={() => ctxMenu?.kind === "canvas" && addNodeAt(tpl, ctxMenu.worldX, ctxMenu.worldY)}
-                    >
-                      <span class="ctx-dot" style="background:{tpl.accent}"></span>
-                      <span class="ell">{tpl.label}</span>
-                      <span class="faint mono" style="font-size:9.5px">{tpl.avgMs}ms</span>
-                    </button>
-                  {:else}
-                    <div class="faint" style="padding:8px;font-size:11px">No matching nodes.</div>
-                  {/each}
-                </div>
-              {:else if ctxMenu.kind === "node"}
-                <button type="button" class="ctx-item" onclick={() => ctxMenu?.kind === "node" && duplicateNode(ctxMenu.nodeId)}>Duplicate Node</button>
-                <button type="button" class="ctx-item" onclick={() => ctxMenu?.kind === "node" && toggleBypass(ctxMenu.nodeId)}>Toggle Bypass</button>
-                <button type="button" class="ctx-item danger-txt" onclick={() => ctxMenu?.kind === "node" && removeNode(ctxMenu.nodeId)}>Delete Node</button>
-              {:else}
-                <button type="button" class="ctx-item danger-txt" onclick={() => ctxMenu?.kind === "wire" && removeWire(ctxMenu.wireId)}>Delete Link</button>
-              {/if}
-            </div>
-          {/if}
         </div>
 
-        <!-- Drag Handle to Resize Preview & Inspector -->
-        <div
-          class="split-handle"
-          role="separator"
-          aria-orientation="vertical"
-          onpointerdown={() => (resizingInsp = true)}
-        ></div>
-
-        <!-- Right Inspector & Generous Unobstructed Live Stream Preview -->
-        <aside class="inspector">
-          <div class="insp-ph">
-            <b>Inspector &amp; Live Stream</b>
-            <span class="sp"></span>
-            {#if activeCamera}
-              <button
-                type="button"
-                class="btn sm quiet"
-                onclick={() => activeCamera && openPopoutStream(boardId, activeCamera.id, `${activeCamera.name} — Pipeline Stream`)}
-              >
-                <Icon name="external" />Pop-out
-              </button>
-            {/if}
-            <button type="button" class="btn sm quiet" onclick={() => (showPreview = !showPreview)}>
-              <Icon name={showPreview ? "eye" : "eyeOff"} />{showPreview ? "Hide" : "Stream"}
-            </button>
-          </div>
+        <!-- Selected Node Inspector -->
+        <aside class="node-insp">
           {#if selectedNode}
-            {@const timing = nodeLiveMs(selectedNode)}
-            <div class="insp-body">
-              <div class="insp-title">
-                <span class="ctx-dot" style="background:{selectedNode.accent}"></span>
-                <b class="ell">{selectedNode.label}</b>
-              </div>
-              <div class="faint mono" style="font-size:10px">{selectedNode.kind} · {selectedNode.category}</div>
-
-              <div class="perf-strip mono">
-                <div><span class="faint">AVG</span><b>{timing.avg.toFixed(2)} ms</b></div>
-                <div><span class="faint">P50</span><b>{timing.p50.toFixed(2)} ms</b></div>
-                <div><span class="faint">P99</span><b>{timing.p99.toFixed(2)} ms</b></div>
-              </div>
-
-              {#if showPreview}
-                <div class="node-preview-wrap">
-                  <div class="node-preview">
-                    {#if liveCamSrc}
-                      <img
-                        src={liveCamSrc}
-                        alt="Live node preview"
-                        class="node-prev-img"
-                        style={selectedNode.kind === "eidos.gray"
-                          ? "filter: grayscale(1)"
-                          : selectedNode.kind === "eidos.blur"
-                            ? "filter: blur(1.5px)"
-                            : selectedNode.bypass
-                              ? "opacity: 0.45"
-                              : ""}
-                      />
-                    {:else}
-                      <div class="prev-grid"></div>
-                    {/if}
-                  </div>
-                  <div class="prev-bar mono">
-                    <span>{selectedNode.label}</span>
-                    <span class="faint">{selectedNode.bypass ? "Bypassed" : liveCamFps > 0 ? `${liveCamFps} fps` : "Standby"}</span>
-                  </div>
+            <div class="insp-head">
+              <div style="min-width:0">
+                <div style="display:flex;align-items:center;gap:6px">
+                  <span class="src-pill src-{selectedNode.source.toLowerCase()}">{selectedNode.source}</span>
+                  <span class="chip neu mono">{selectedNode.ms.toFixed(1)} ms</span>
                 </div>
+                <b class="ell" style="display:block;margin-top:4px">{selectedNode.name}</b>
+                <span class="faint mono" style="font-size:10px">{selectedNode.catalogId}</span>
+              </div>
+              <button type="button" class="btn sm danger" title="Remove node" onclick={removeSelectedNode}>
+                <Icon name="trash" />
+              </button>
+            </div>
+            <div class="insp-scroll">
+              {#if selectedNode.params.length > 0}
+                {#each selectedNode.params as param (param.key)}
+                  <StudioControl
+                    label={param.label}
+                    bind:value={param.value}
+                    min={param.min}
+                    max={param.max}
+                    step={param.step}
+                    decimals={param.step < 1 ? 2 : 0}
+                  />
+                {/each}
+              {:else}
+                <div class="faint" style="font-size:11px;padding:8px 0">This operator uses automatic defaults with no scalar parameters.</div>
               {/if}
 
-              <div class="insp-params">
-                {#if selectedNode.kind === "styx.capture" && cameras.length > 0}
-                  <label class="param-row">
-                    <span class="faint mono">assigned_camera</span>
-                    <select
-                      class="sel mono"
-                      style="width:140px"
-                      value={String(selectedNode.params.sensor ?? cameras[0]?.name ?? "")}
-                      onchange={(e) => {
-                        if (!selectedNode) return;
-                        const val = (e.currentTarget as HTMLSelectElement).value;
-                        selectedNode.params.sensor = val;
-                        const found = cameras.find((c) => c.name === val);
-                        if (found) selectedCamId = found.id;
-                        syncActiveProject();
-                      }}
-                    >
-                      {#each cameras as c (c.id)}
-                        <option value={c.name}>{c.name}</option>
-                      {/each}
-                    </select>
-                  </label>
-                {/if}
-                {#each Object.entries(selectedNode.params) as [k, v] (k)}
-                  <label class="param-row">
-                    <span class="faint mono">{k}</span>
-                    {#if typeof v === "boolean"}
-                      <input
-                        type="checkbox"
-                        checked={v}
-                        onchange={(e) => {
-                          if (selectedNode) selectedNode.params[k] = e.currentTarget.checked;
-                        }}
-                      />
-                    {:else if typeof v === "number"}
-                      <input
-                        type="number"
-                        class="inp mono"
-                        style="width:100px"
-                        step="any"
-                        value={v}
-                        oninput={(e) => {
-                          if (selectedNode) selectedNode.params[k] = Number(e.currentTarget.value);
-                        }}
-                      />
-                    {:else}
-                      <input
-                        type="text"
-                        class="inp mono"
-                        style="width:118px"
-                        value={v}
-                        oninput={(e) => {
-                          if (selectedNode) selectedNode.params[k] = e.currentTarget.value;
-                        }}
-                      />
-                    {/if}
-                  </label>
+              <div class="io-summary">
+                <div class="sec-lbl">Inputs ({selectedNode.inputs.length})</div>
+                {#each selectedNode.inputs as p, i (`si-${i}`)}
+                  <div class="io-row mono">{@render socketSvg(p.type, 11)}<span>{p.name}</span><span class="sp"></span><span class="faint">{p.type}</span></div>
                 {/each}
-              </div>
-
-              <div class="insp-acts">
-                <button type="button" class="btn sm" onclick={() => toggleBypass(selectedNode.id)}>
-                  {selectedNode.bypass ? "Enable" : "Bypass"}
-                </button>
-                <button type="button" class="btn sm" onclick={() => duplicateNode(selectedNode.id)}>Duplicate</button>
-                <button type="button" class="btn sm danger" onclick={() => removeNode(selectedNode.id)}>Delete</button>
+                <div class="sec-lbl" style="margin-top:6px">Outputs ({selectedNode.outputs.length})</div>
+                {#each selectedNode.outputs as p, i (`so-${i}`)}
+                  <div class="io-row mono">{@render socketSvg(p.type, 11)}<span>{p.name}</span><span class="sp"></span><span class="faint">{p.type}</span></div>
+                {/each}
               </div>
             </div>
           {:else}
-            <div class="empty-box" style="margin:0"><div>Select a node on the canvas to inspect parameters.</div></div>
+            <div class="empty-box" style="margin:auto">
+              <div>Select any node in the graph to tune its parameters.</div>
+            </div>
           {/if}
         </aside>
       </div>
@@ -1710,581 +1092,529 @@
 </div>
 
 <style>
-  .pipe-wrap {
+  .pipe-shell {
     flex: 1;
     min-height: 0;
+    display: grid;
+    grid-template-columns: 186px minmax(0, 1fr);
+    gap: 10px;
+  }
+  .pipe-lib {
     display: flex;
     flex-direction: column;
+    overflow: hidden;
   }
-  .proj-bar {
+  .new-pipe-box {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--inset);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .pick-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    align-items: center;
+  }
+  .sw-dot-btn {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    border: 2px solid transparent;
+    cursor: pointer;
+    padding: 0;
+  }
+  .sw-dot-btn.on {
+    border-color: var(--fg);
+    box-shadow: 0 0 0 2px var(--accent);
+  }
+  .pipe-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .pipe-item {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 7px 12px;
-    border-bottom: 1px solid var(--hairline);
-    background: var(--inset);
-    flex-wrap: wrap;
-  }
-  .mode-pills {
-    display: inline-flex;
-    gap: 4px;
-    padding: 2px;
-    border-radius: 6px;
-    background: var(--bg-0, var(--bg));
-    border: 1px solid var(--hairline);
-  }
-  .mode-pill {
-    border: 0;
-    background: transparent;
-    color: var(--ink-2);
-    padding: 5px 12px;
+    padding: 7px 8px;
     border-radius: 5px;
+    border: 1px solid transparent;
+    background: transparent;
+    cursor: pointer;
+    transition: background 0.12s, border-color 0.12s;
+  }
+  .pipe-item:hover {
+    background: var(--inset);
+  }
+  .pipe-item.on {
+    background: var(--inset);
+    border-color: var(--accent);
+  }
+  .pipe-ico {
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    border: 1px solid;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .pipe-name {
     font-size: 12px;
     font-weight: 600;
-    cursor: pointer;
-    transition: background 0.12s ease, color 0.12s ease;
-  }
-  .mode-pill.on {
-    background: var(--accent);
-    color: #ffffff;
-  }
-  .bar-div {
-    width: 1px;
-    height: 20px;
-    background: var(--hairline);
-  }
-  .proj-lbl {
-    font-size: 11.5px;
-    font-weight: 700;
     color: var(--fg);
   }
-  .proj-sel {
-    min-width: 180px;
-    font-weight: 600;
+  .pipe-del {
+    border: none;
+    background: transparent;
+    color: var(--fg-faint);
+    cursor: pointer;
+    font-size: 14px;
+    padding: 0 4px;
   }
-  .node-lib {
-    border-right: 1px solid var(--hairline);
-    background: var(--glass);
+  .pipe-del:hover {
+    color: var(--err-fg);
+  }
+  .socket-legend {
+    border-top: 1px solid var(--hairline);
+    padding: 8px 10px;
+    background: var(--inset);
+  }
+  .leg-title {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--fg-faint);
+    margin-bottom: 6px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .leg-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 6px;
+  }
+  .leg-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 10.5px;
+    color: var(--fg-muted);
+  }
+  .pipe-main {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .pipe-ph {
+    height: auto;
+    min-height: 38px;
+    padding: 6px 12px;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .pipe-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .mode-seg {
+    display: inline-flex;
+    gap: 3px;
+    padding: 2px;
+    border-radius: 5px;
+    background: var(--bg);
+    border: 1px solid var(--hairline);
+  }
+  /* Simple View */
+  .simple-grid {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 310px;
+    gap: 0;
+  }
+  .simple-stage-col {
     display: flex;
     flex-direction: column;
     min-height: 0;
+    border-right: 1px solid var(--hairline);
   }
-  .lib-head {
+  .simple-cam-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 7px 12px;
+    font-size: 11.5px;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--inset);
+  }
+  .simple-video {
+    flex: 1;
+    min-height: 220px;
+    background: #050608;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+  .simple-img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+  }
+  .det-card {
+    border-top: 1px solid var(--hairline);
+    background: var(--glass);
+  }
+  .det-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    font-size: 11.5px;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .det-tbl {
+    padding: 4px 12px 8px;
+    font-size: 11px;
+  }
+  .det-row {
+    display: grid;
+    grid-template-columns: 64px 72px 84px 72px 72px 1fr;
+    gap: 6px;
+    padding: 4px 0;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .det-row.det-h {
+    color: var(--fg-faint);
+    font-size: 10px;
+    text-transform: uppercase;
+  }
+  .ok-txt {
+    color: var(--ok-fg);
+  }
+  .simple-tune {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--inset);
+  }
+  .tune-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px;
+    font-size: 12px;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .tune-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .tune-group {
+    padding: 8px 10px;
+    border-radius: 5px;
+    border: 1px solid var(--hairline);
+    background: var(--glass);
+  }
+  .tune-g-title {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 8px 10px;
-    border-bottom: 1px solid var(--hairline);
-    font-size: 12px;
+    font-size: 11.5px;
+    font-weight: 600;
+    margin-bottom: 6px;
   }
-  .lib-search {
-    padding: 7px 8px;
+  /* Advanced Graph View */
+  .graph-layout {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 204px minmax(0, 1fr) 216px;
+  }
+  .node-lib {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    border-right: 1px solid var(--hairline);
+    background: var(--inset);
+  }
+  .lib-search-box {
+    padding: 8px;
     border-bottom: 1px solid var(--hairline);
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .lib-filters {
+    display: flex;
+    gap: 4px;
+  }
+  .lib-count {
+    font-size: 10px;
+    text-align: right;
   }
   .lib-scroll {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: 6px 8px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-  .lib-cat {
-    font-size: 10px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--ink-3);
-    margin-top: 4px;
-  }
-  .lib-item {
-    border: 1px solid var(--hairline);
-    background: var(--inset);
-    color: var(--fg);
-    border-radius: 6px;
-    padding: 7px 8px;
-    text-align: left;
-    cursor: grab;
+    padding: 6px;
     display: flex;
     flex-direction: column;
     gap: 4px;
-    transition: border-color 0.12s ease;
   }
-  .lib-item:hover {
+  .lib-card {
+    text-align: left;
+    padding: 6px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--hairline);
+    background: var(--glass);
+    color: var(--fg);
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    transition: border-color 0.12s, background 0.12s;
+  }
+  .lib-card:hover {
     border-color: var(--accent);
+    background: var(--bg);
   }
-  .lib-top {
+  .lib-card-top {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: 6px;
     font-size: 11.5px;
   }
-  .lib-desc {
-    font-size: 10.5px;
-    color: var(--ink-3);
-    line-height: 1.35;
-  }
-  .lib-io {
+  .lib-card-sub {
     display: flex;
-    gap: 8px;
-    flex-wrap: wrap;
-    font-size: 9.5px;
-    color: var(--ink-2);
-  }
-  .split-handle {
-    cursor: col-resize;
-    background: var(--hairline);
-    transition: background 0.12s ease;
-  }
-  .split-handle:hover {
-    background: var(--accent);
-  }
-  .minimap {
-    position: absolute;
-    right: 10px;
-    bottom: 10px;
-    width: 176px;
-    height: 98px;
-    border-radius: 6px;
-    border: 1px solid var(--glass-border-strong);
-    background: rgba(12, 15, 22, 0.84);
-    padding: 4px;
-    pointer-events: none;
-  }
-  .mini-svg {
-    width: 100%;
-    height: 100%;
-    display: block;
-  }
-  .node-preview-wrap {
-    display: flex;
-    flex-direction: column;
-    border-radius: 6px;
-    overflow: hidden;
-    border: 1px solid var(--hairline);
-    background: #050608;
-  }
-  .prev-bar {
-    display: flex;
-    justify-content: space-between;
-    padding: 4px 8px;
+    align-items: center;
+    gap: 4px;
     font-size: 10px;
-    background: var(--inset);
-    border-top: 1px solid var(--hairline);
   }
-  .simple-wrap {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    padding: 14px;
-    display: flex;
-    justify-content: center;
-  }
-  .simple-split {
-    width: 100%;
-    max-width: 1220px;
-    display: grid;
-    grid-template-columns: minmax(320px, 1.15fr) minmax(320px, 1fr);
-    gap: 14px;
-    align-items: start;
-  }
-  @media (max-width: 960px) {
-    .simple-split {
-      grid-template-columns: 1fr;
-    }
-  }
-  .simple-preview-card {
-    background: var(--inset);
-    border: 1px solid var(--hairline);
-    border-radius: 8px;
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
-  }
-  .sp-head {
-    display: flex;
+  .lib-socks {
+    display: inline-flex;
     align-items: center;
-    gap: 8px;
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--hairline);
-    font-size: 12px;
+    gap: 3px;
   }
-  .live-stage {
-    position: relative;
-    aspect-ratio: 16 / 10;
-    background: var(--bg-0);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    overflow: hidden;
+  .src-pill {
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    padding: 1px 5px;
+    border-radius: 4px;
+    flex-shrink: 0;
   }
-  .live-img {
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-    display: block;
+  .src-eidos {
+    background: rgba(16, 185, 129, 0.16);
+    color: #34d399;
+    border: 1px solid rgba(16, 185, 129, 0.35);
   }
-  .empty-stage {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 8px;
-    font-size: 12px;
-    color: var(--ink-3);
-    padding: 16px;
-    text-align: center;
+  .src-styx {
+    background: rgba(56, 189, 248, 0.16);
+    color: #38bdf8;
+    border: 1px solid rgba(56, 189, 248, 0.35);
   }
-  .target-strip {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 12px;
-    padding: 8px 12px;
-    border-top: 1px solid var(--hairline);
-    font-size: 11px;
-    color: var(--ink-2);
+  .src-daedalus {
+    background: rgba(168, 85, 247, 0.16);
+    color: #c084fc;
+    border: 1px solid rgba(168, 85, 247, 0.35);
   }
-  .node-prev-img {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-  }
-  .simple-card {
-    width: 100%;
-    max-width: 720px;
-    padding: 16px;
-    border-radius: 8px;
-    border: 1px solid var(--glass-border);
-    background: var(--inset);
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-  .simple-card h3 {
-    margin: 0;
-    font-size: 14px;
-  }
-  .simple-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-    gap: 12px;
-  }
-  .s-field {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-    font-size: 11.5px;
-  }
-  .tpl-wrap {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }
-  .tpl-bar {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--hairline);
-    background: var(--glass);
-    flex-wrap: wrap;
-  }
-  .tpl-grid {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    padding: 12px;
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
-    gap: 10px;
-    align-content: start;
-  }
-  .tpl-card {
-    padding: 12px;
-    border-radius: 6px;
-    border: 1px solid var(--glass-border);
-    background: var(--inset);
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    font-size: 12px;
-  }
-  .pipe-split {
-    flex: 1;
-    min-height: 0;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 276px;
-    overflow: hidden;
-  }
-  @media (max-width: 900px) {
-    .pipe-split {
-      grid-template-columns: 1fr;
-    }
-  }
-  .canvas-viewport {
+  .graph-canvas {
     position: relative;
     overflow: hidden;
-    background: var(--inset);
-    cursor: grab;
+    background-color: #090c10;
+    background-image:
+      linear-gradient(to right, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+    background-size: 24px 24px;
     user-select: none;
     touch-action: none;
+    cursor: grab;
   }
-  .canvas-viewport.panning {
+  .graph-canvas:active {
     cursor: grabbing;
   }
-  .grid-bg {
+  .graph-world {
     position: absolute;
     inset: 0;
-    background-image: radial-gradient(circle, var(--glass-border) 1px, transparent 1px);
-    pointer-events: none;
-  }
-  .world-layer {
-    position: absolute;
-    left: 0;
-    top: 0;
     transform-origin: 0 0;
   }
-  .wire-svg {
+  .wires-svg {
     position: absolute;
-    left: 0;
     top: 0;
-    overflow: visible;
+    left: 0;
     pointer-events: none;
+    overflow: visible;
   }
-  .wire-hit {
+  .wire-g {
     pointer-events: stroke;
     cursor: pointer;
   }
-  .gnode {
+  .g-node {
     position: absolute;
-    border-radius: 7px;
-    border: 1px solid var(--glass-border-strong);
-    background: var(--glass);
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32);
-    overflow: visible;
-    transition: box-shadow 100ms ease, border-color 100ms ease;
+    box-sizing: border-box;
+    border-radius: 9px;
+    border: 1.5px solid #2b3340;
+    background: #141922;
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+    cursor: grab;
+    transition: opacity 0.14s ease, border-color 0.12s ease, box-shadow 0.12s ease;
   }
-  .gnode.sel {
+  .g-node:active {
+    cursor: grabbing;
+  }
+  /* Perfectly aligned selection outline directly on the node card (ZERO misaligned floating ring!) */
+  .g-node.selected {
     border-color: var(--accent);
-    box-shadow: 0 0 0 1.5px var(--accent), 0 0 18px color-mix(in srgb, var(--accent) 28%, transparent), 0 8px 22px rgba(0, 0, 0, 0.38);
+    box-shadow: 0 0 0 2px rgba(229, 72, 77, 0.38), 0 10px 26px rgba(0, 0, 0, 0.55);
   }
-  .gnode.bypass {
-    opacity: 0.55;
-    border-style: dashed;
+  .g-node.wire-dim {
+    opacity: 0.3;
   }
-  .gn-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
+  .g-node-head {
+    height: 34px;
     padding: 0 9px;
-    border-bottom: 1px solid var(--hairline);
-    border-radius: 6px 6px 0 0;
-    background: var(--glass-strong);
+    border-bottom: 1px solid #232b36;
+    background: #1a212d;
+    border-radius: 7.5px 7.5px 0 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
     font-size: 11.5px;
-    cursor: move;
+    color: #f1f5f9;
   }
-  .perf-pill {
+  .ms-pill {
     font-size: 9.5px;
-    padding: 1px 5px;
-    border-radius: 3px;
-    background: var(--inset);
-    color: var(--fg-muted);
-    flex: none;
-  }
-  .gn-ports {
-    display: flex;
-    flex-direction: column;
-  }
-  .port-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-    padding: 0 8px;
-    font-size: 10.5px;
-    position: relative;
-  }
-  .p-side {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-  }
-  .p-out {
-    justify-content: flex-end;
+    color: #94a3b8;
     margin-left: auto;
+    flex-shrink: 0;
   }
-  .socket {
-    position: absolute;
-    width: 12px;
-    height: 12px;
-    border-radius: 50%;
-    border: 2px solid var(--accent);
-    padding: 0;
-    cursor: crosshair;
-    transition: transform 90ms ease;
+  .g-ports {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 4px;
+    padding: 8px 0 10px;
   }
-  .socket:hover,
-  .socket.compat {
-    transform: scale(1.3);
-  }
-  .socket-in {
-    left: -6px;
-  }
-  .socket-out {
-    right: -6px;
-  }
-  .canvas-hint {
-    position: absolute;
-    left: 10px;
-    bottom: 8px;
-    padding: 4px 8px;
-    border-radius: 4px;
-    border: 1px solid var(--hairline);
-    background: var(--glass);
-    font-size: 10px;
-    pointer-events: none;
-  }
-  .ctx-menu {
-    position: absolute;
-    z-index: 20;
-    width: 224px;
-    padding: 6px;
-    border-radius: 7px;
-    border: 1px solid var(--glass-border-strong);
-    background: var(--glass);
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  .g-col-in,
+  .g-col-out {
     display: flex;
     flex-direction: column;
     gap: 4px;
   }
-  .ctx-title {
-    font-size: 10.5px;
-    font-weight: 700;
-    color: var(--fg-muted);
-    padding: 2px 4px;
-  }
-  .ctx-search {
-    height: 24px;
-    font-size: 11px;
-  }
-  .ctx-list {
-    max-height: 210px;
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .ctx-item {
+  .g-port-row {
+    height: 20px;
     display: flex;
     align-items: center;
-    gap: 7px;
-    width: 100%;
-    padding: 5px 7px;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--fg);
-    font-size: 11.5px;
-    text-align: left;
+    gap: 5px;
+    font-size: 10.5px;
+    color: #cbd5e1;
+    position: relative;
+    transition: opacity 0.12s;
+  }
+  .g-port-row.in {
+    margin-left: -7px;
+    padding-right: 4px;
     cursor: pointer;
   }
-  .ctx-item:hover {
-    background: var(--glass-hover);
+  .g-port-row.out {
+    margin-right: -7px;
+    padding-left: 4px;
+    justify-content: flex-end;
+    cursor: crosshair;
   }
-  .danger-txt {
-    color: var(--err-fg);
+  .g-port-row.incompat {
+    opacity: 0.25;
   }
-  .ctx-dot {
-    width: 8px;
-    height: 8px;
+  .g-port-row.compat {
+    color: #ffffff;
+    font-weight: 600;
+  }
+  .sock-dot {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     border-radius: 50%;
-    flex: none;
+    transition: transform 0.12s, box-shadow 0.12s;
   }
-  .inspector {
+  .sock-dot.compat-glow {
+    transform: scale(1.38);
+    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.55), 0 0 12px rgba(16, 185, 129, 0.9);
+  }
+  .minimap {
+    position: absolute;
+    right: 12px;
+    bottom: 12px;
+    padding: 6px;
+    border-radius: 7px;
+    border: 1px solid var(--glass-border-strong);
+    background: rgba(11, 14, 19, 0.88);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+    pointer-events: none;
+  }
+  .node-insp {
     border-left: 1px solid var(--hairline);
-    background: var(--glass);
+    background: var(--inset);
     display: flex;
     flex-direction: column;
     min-height: 0;
-    overflow: hidden;
   }
-  .insp-ph {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 7px 10px;
+  .insp-head {
+    padding: 10px 12px;
     border-bottom: 1px solid var(--hairline);
-    font-size: 11.5px;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
   }
-  .insp-body {
+  .insp-scroll {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: 10px;
+    padding: 10px 12px;
     display: flex;
     flex-direction: column;
-    gap: 9px;
-  }
-  .insp-title {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    font-size: 12.5px;
-  }
-  .perf-strip {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 4px;
-    padding: 6px;
-    border-radius: 5px;
-    border: 1px solid var(--hairline);
-    background: var(--inset);
-    font-size: 10.5px;
-  }
-  .perf-strip > div {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-  }
-  .node-preview {
-    position: relative;
-    height: 184px;
-    background: #050608;
-    overflow: hidden;
-    display: grid;
-    place-items: center;
-  }
-  .prev-grid {
-    position: absolute;
-    inset: 0;
-    background-image: linear-gradient(var(--hairline) 1px, transparent 1px), linear-gradient(90deg, var(--hairline) 1px, transparent 1px);
-    background-size: 16px 16px;
-    opacity: 0.6;
-  }
-  .insp-params {
-    display: flex;
-    flex-direction: column;
-    gap: 7px;
-  }
-  .param-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
     gap: 8px;
-    font-size: 11px;
   }
-  .insp-acts {
-    display: flex;
-    gap: 6px;
-    flex-wrap: wrap;
-    margin-top: auto;
+  .io-summary {
+    margin-top: 8px;
     padding-top: 8px;
     border-top: 1px solid var(--hairline);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
   }
+  .sec-lbl {
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--fg-faint);
+  }
+  .io-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+  }
+  .sp { flex: 1; }
 </style>

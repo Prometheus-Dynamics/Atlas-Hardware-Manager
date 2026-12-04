@@ -833,7 +833,7 @@
     margin: 0;
     font-size: 12px;
     font-weight: 600;
-    color: var(--ink);
+    color: var(--fg);
   }
   .cam-ph-acts {
     display: flex;
@@ -845,7 +845,7 @@
   .cam-mini-sel {
     height: 24px;
     font-size: 11px;
-    padding: 0 6px;
+    padding: 0 24px 0 8px;
   }
   .cam-stage {
     flex: 1;
@@ -868,7 +868,7 @@
     gap: 8px;
     padding: 5px 12px;
     font-size: 11px;
-    color: var(--ink-3);
+    color: var(--fg-faint);
     border-top: 1px solid var(--hairline);
     background: var(--inset);
     flex-shrink: 0;
@@ -883,7 +883,7 @@
   }
   .grp-fold {
     border: 1px solid var(--hairline);
-    border-radius: var(--r);
+    border-radius: 5px;
     background: var(--inset);
     padding: 0 10px;
   }
@@ -896,7 +896,7 @@
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.04em;
-    color: var(--ink-2);
+    color: var(--fg-muted);
     cursor: pointer;
     user-select: none;
     list-style: none;
@@ -917,7 +917,7 @@
     flex-direction: column;
     gap: 4px;
     font-size: 11px;
-    color: var(--ink-2);
+    color: var(--fg-muted);
   }
   .seg-mini {
     display: flex;
@@ -928,7 +928,7 @@
     align-items: center;
     gap: 7px;
     font-size: 12px;
-    color: var(--ink);
+    color: var(--fg);
     cursor: pointer;
   }
   .flip-row {
@@ -942,7 +942,7 @@
     justify-content: space-between;
     gap: 8px;
     font-size: 11.5px;
-    color: var(--ink-2);
+    color: var(--fg-muted);
   }
   .sp { flex: 1; }
 </style>
