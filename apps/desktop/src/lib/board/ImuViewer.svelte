@@ -52,10 +52,24 @@
   let displayQuat: Quat = caseOrientation([1, 0, 0, 0]);
   let yawZero: Quat = [1, 0, 0, 0];
   let rawQuat: Quat = [1, 0, 0, 0];
+  let latestGyro: [number, number, number] | null = null;
+  let lastSamplePerfMs = 0;
   let lastSampleMs = 0;
   let fastStreamActive = false;
   let sampleTimes: number[] = [];
   let resetOrbitFn: (() => void) | null = null;
+
+  function predictQuat(base: Quat, gyro: [number, number, number] | null, ageSec: number): Quat {
+    if (!gyro || ageSec <= 0) return base;
+    // Cap dead-reckoning lookahead so stale packets never spin away.
+    const dt = Math.min(0.18, ageSec);
+    const [gx, gy, gz] = gyro;
+    const speedSq = gx * gx + gy * gy + gz * gz;
+    if (speedSq < 1e-5) return base;
+    const half = 0.5 * dt;
+    const dq: Quat = normalize([1, gx * half, gy * half, gz * half]);
+    return normalize(multiply(base, dq));
+  }
 
   function ingestImu(imu: FastTelemetry["imu"], tsMs: number) {
     let next: Quat | null = null;
@@ -81,10 +95,12 @@
     }
     if (!next) return;
     rawQuat = next;
+    latestGyro = imu.gyro ?? latestGyro;
     // Apply hardware CASE_IN_IMU transform (case frame -> IMU frame -> world frame), then user yaw zero.
     const worldCase = isRaze ? caseOrientation(next) : next;
     targetQuat = multiply(yawZero, worldCase);
     lastSampleMs = tsMs;
+    lastSamplePerfMs = performance.now();
     hasLiveSignal = true;
 
     const now = performance.now();
@@ -437,9 +453,14 @@
         const stepLoop = (now: number) => {
           const dt = Math.min(0.05, Math.max(0.001, (now - lastFrameTime) / 1000));
           lastFrameTime = now;
-          // Crisp frame-rate-independent SLERP (~99% settled within 150ms, zero sluggish lag)
-          const alpha = 1 - Math.exp(-28 * dt);
-          displayQuat = slerp(displayQuat, targetQuat, alpha);
+          // Continuous gyro dead-reckoning between Orion packets + critically damped 60 FPS SLERP
+          // eliminates visible stepping on both 4 Hz and 30 Hz boards.
+          const ageSec = lastSamplePerfMs > 0 ? (now - lastSamplePerfMs) / 1000 : 0;
+          const predictedRaw = predictQuat(rawQuat, latestGyro, ageSec);
+          const predictedWorld = isRaze ? caseOrientation(predictedRaw) : predictedRaw;
+          const goal = hasLiveSignal ? multiply(yawZero, predictedWorld) : targetQuat;
+          const alpha = 1 - Math.exp(-22 * dt);
+          displayQuat = slerp(displayQuat, goal, alpha);
           qThree.set(displayQuat[1], displayQuat[2], displayQuat[3], displayQuat[0]);
           board.quaternion.copy(qThree);
           controls.update();
@@ -551,6 +572,7 @@
   .imu-card {
     display: flex;
     flex-direction: column;
+    height: 100%;
     border: 1px solid var(--glass-border);
     border-radius: 6px;
     background: var(--inset);
@@ -568,7 +590,8 @@
   .imu-stage {
     position: relative;
     width: 100%;
-    height: 274px;
+    flex: 1 1 360px;
+    min-height: 360px;
     background: radial-gradient(circle at 50% 42%, var(--accent-tint), transparent 72%);
   }
   .three-host {

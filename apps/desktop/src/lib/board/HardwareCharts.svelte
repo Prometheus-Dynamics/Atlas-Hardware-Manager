@@ -1,15 +1,15 @@
 <script lang="ts">
   // Unified Hardware Screen:
-  // - 3D Orientation Viewer + Unified Interactive Canvas Charts (X/Y/Z with Combined/Split + hover tooltip)
-  // - Grouped Interactive Hardware Controls: USB-A & USB-C Power ON/OFF switches, LED Ring color/mode & Locate,
-  //   IMU Calibration, and System Controls (invoking real Orion actions!)
-  // - System & Environmental Telemetry (strictly non-config real-time sensors via the same UnifiedChart)
-  // - Collapsible compact Lemnos Device Health table (no raw dump cluttering the main view)
+  // - Full-height 3D Orientation Viewer + constant-height multi-axis UnifiedCharts (Accel/Gyro/Mag)
+  // - Interactive 16-Pixel RGBW LED Ring Studio (`pixels/1`) + real USB-A/USB-C Power Switches (`power-switch/1`)
+  // - Cohesive Power IC (INA238) card, structured Memory breakdown card, combined Load (1m/5m/15m) chart
+  // - Strictly excludes useless static/monotonic graphs (`pixels`, `uptime_s`, config registers)
   import { call } from "../api/client";
   import Icon from "../ui/Icon.svelte";
   import Notice from "../ui/Notice.svelte";
-  import type { BoardAction, BoardDevice, BoardReading } from "./types";
+  import type { BoardAction, BoardDevice, BoardReading, BoardRing } from "./types";
   import ImuViewer from "./ImuViewer.svelte";
+  import LedRingEditor from "./LedRingEditor.svelte";
   import UnifiedChart, { type ChartSeries } from "./UnifiedChart.svelte";
 
   let {
@@ -18,6 +18,7 @@
     online = true,
     hardware = [],
     actions = [],
+    ring = null,
     stale = false,
   }: {
     boardId?: string;
@@ -25,13 +26,12 @@
     online?: boolean;
     hardware?: BoardDevice[];
     actions?: BoardAction[];
+    ring?: BoardRing | null;
     stale?: boolean;
   } = $props();
 
   let busy = $state("");
   let notice = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
-  let ringColor = $state("#e5484d");
-  let ringMode = $state("solid");
 
   async function invoke(label: string, action: string, args?: string | string[]) {
     if (!boardId || !online || busy) return;
@@ -47,7 +47,21 @@
     }
   }
 
-  // Strictly exclude camera/driver configuration registers from time-series sensor charts.
+  // Strictly exclude camera/driver configuration registers AND static/monotonic useless plots.
+  const EXCLUDED_READINGS = new Set([
+    "pixels",
+    "pixel_count",
+    "uptime_s",
+    "uptime",
+    "roll",
+    "pitch",
+    "yaw",
+    "qw",
+    "qx",
+    "qy",
+    "qz",
+  ]);
+
   const CONFIG_PATTERNS = [
     "exposure",
     "frame_length",
@@ -74,56 +88,94 @@
     "orientation.",
     "confidence",
     "disturbance",
+    "mem_",
   ];
 
-  function isConfigSetting(r: BoardReading): boolean {
+  function isExcludedChart(r: BoardReading): boolean {
     if (r.item === "control" || r.item === "action" || r.settable === true) return true;
     const lo = r.name.toLowerCase();
+    if (EXCLUDED_READINGS.has(lo)) return true;
     return CONFIG_PATTERNS.some((p) => lo.includes(p));
   }
 
-  // Detect interactive hardware controls from Orion devices & published actions.
+  // Detect addressable LED ring from `board.ring` or hardware contracts (`pixels/1`).
+  const detectedRing = $derived.by((): BoardRing | null => {
+    if (ring) return ring;
+    for (const dev of hardware) {
+      const tag = (dev.contracts ?? []).find((c) => c.startsWith("pixels/"));
+      if (!tag) continue;
+      const px = dev.readings.find((r) => r.name.toLowerCase() === "pixels" || r.name.toLowerCase() === "pixel_count");
+      return {
+        resource: dev.name,
+        contract: tag,
+        pixel_count: px?.number && px.number >= 1 ? Math.round(px.number) : 16,
+      };
+    }
+    return null;
+  });
+
+  // Detect USB-A / USB-C `power-switch/1` controls.
   type PowerControl = {
     id: string;
     label: string;
     isOn: boolean | null;
     detail: string;
-    onAction?: string;
-    offAction?: string;
-    setAction?: string;
+    hasPowerSwitchContract: boolean;
   };
 
   const usbControls = $derived.by((): PowerControl[] => {
     const out: PowerControl[] = [];
     for (const dev of hardware) {
       const lo = dev.name.toLowerCase();
-      if (!lo.includes("usb") || !lo.includes("power")) continue;
-      const label = lo.includes("usb-a") || lo.includes("usb_a")
-        ? "USB-A Port Power"
-        : lo.includes("usb-c") || lo.includes("usb_c")
-          ? "USB-C Port Power"
-          : dev.shown.replace(/^lemnos\./, "");
-      const sw = dev.readings.find((r) => r.text === "on" || r.text === "off" || r.name.includes("enabled") || r.name.includes("power"));
-      const isOn = sw?.text === "on" ? true : sw?.text === "off" ? false : sw?.number !== null && sw?.number !== undefined ? sw.number > 0 : dev.state === "running";
-      const matchActs = actions.filter((a) => a.name.toLowerCase().includes(dev.name.toLowerCase().replace(/^lemnos\./, "")));
-      const onAction = matchActs.find((a) => /\b(on|enable)\b/i.test(a.name))?.name;
-      const offAction = matchActs.find((a) => /\b(off|disable)\b/i.test(a.name))?.name;
-      const setAction = matchActs.find((a) => /\b(set|toggle|power)\b/i.test(a.name))?.name ?? matchActs[0]?.name;
+      const hasSwitch = (dev.contracts ?? []).some((c) => c.startsWith("power-switch/"));
+      if (!hasSwitch && !(lo.includes("usb") && lo.includes("power"))) continue;
+      const label =
+        lo.includes("usb-a") || lo.includes("usb_a")
+          ? "USB-A Port Power"
+          : lo.includes("usb-c") || lo.includes("usb_c")
+            ? "USB-C Port Power"
+            : dev.shown.replace(/^lemnos\./, "");
+      const sw = dev.readings.find(
+        (r) => r.text === "on" || r.text === "off" || r.name === "on" || r.name.includes("enabled") || r.name.includes("power"),
+      );
+      const isOn =
+        sw?.text === "on"
+          ? true
+          : sw?.text === "off"
+            ? false
+            : sw?.number !== null && sw?.number !== undefined
+              ? sw.number > 0
+              : dev.state === "running";
       const volts = dev.readings.find((r) => (r.unit ?? "").toLowerCase() === "v")?.number;
       const amps = dev.readings.find((r) => (r.unit ?? "").toLowerCase() === "a")?.number;
       const detail =
         volts !== null && volts !== undefined
           ? `${volts.toFixed(2)} V${amps !== null && amps !== undefined ? ` · ${amps.toFixed(2)} A` : ""}`
           : dev.health ?? dev.state ?? "ready";
-      out.push({ id: dev.name, label, isOn, detail, onAction, offAction, setAction });
+      out.push({ id: dev.name, label, isOn, detail, hasPowerSwitchContract: hasSwitch });
     }
     return out;
   });
 
-  const locateAction = $derived(actions.find((a) => a.name === "locate" || a.name.endsWith(".locate"))?.name ?? null);
-  const ringSetAction = $derived(
-    actions.find((a) => a.name.toLowerCase().includes("ring") && !a.name.toLowerCase().includes("locate"))?.name ?? null,
-  );
+  async function toggleUsbPower(ctrl: PowerControl) {
+    if (!boardId || !online || busy) return;
+    const wantOn = !ctrl.isOn;
+    busy = ctrl.id;
+    notice = null;
+    try {
+      const reply = await call<string>("board.power_switch.set", {
+        id: boardId,
+        resource: ctrl.id,
+        on: wantOn,
+      });
+      notice = { tone: "ok", text: `${ctrl.label}: ${reply || (wantOn ? "turned on" : "turned off")}.` };
+    } catch (e) {
+      notice = { tone: "err", text: `${ctrl.label}: ${e instanceof Error ? e.message : String(e)}` };
+    } finally {
+      busy = "";
+    }
+  }
+
   const imuCalAction = $derived(
     actions.find((a) => {
       const lo = a.name.toLowerCase();
@@ -132,33 +184,121 @@
   );
   const rebootAction = $derived(actions.find((a) => a.name === "system.reboot.reboot")?.name ?? null);
 
-  async function toggleUsbPower(ctrl: PowerControl) {
-    const wantOn = !ctrl.isOn;
-    if (wantOn && ctrl.onAction) {
-      await invoke(`${ctrl.label} ON`, ctrl.onAction);
-    } else if (!wantOn && ctrl.offAction) {
-      await invoke(`${ctrl.label} OFF`, ctrl.offAction);
-    } else if (ctrl.setAction) {
-      await invoke(`${ctrl.label} ${wantOn ? "ON" : "OFF"}`, ctrl.setAction, wantOn ? "on" : "off");
-    } else {
-      notice = { tone: "info", text: `${ctrl.label} is reported read-only by this board's Orion action catalog.` };
-    }
-  }
+  // Structured Power IC card (`lemnos.power` / INA238 / power-monitor)
+  const powerIc = $derived.by(() => {
+    const dev = hardware.find((d) => {
+      const lo = d.name.toLowerCase();
+      return (
+        (lo.includes("power") && !lo.includes("usb")) ||
+        (d.contracts ?? []).some((c) => c.startsWith("power/"))
+      );
+    });
+    if (!dev) return null;
+    const find = (names: string[], unit?: string) =>
+      dev.readings.find(
+        (r) =>
+          names.some((n) => r.name.toLowerCase().includes(n)) ||
+          (unit && (r.unit ?? "").toLowerCase() === unit.toLowerCase()),
+      );
+    const voltage = find(["voltage", "bus_v"], "v");
+    const current = find(["current"], "a");
+    const power = find(["power"], "w");
+    const shunt = find(["shunt"]);
+    const temp = find(["temp", "die"]);
 
-  async function applyRing() {
-    if (ringSetAction) {
-      await invoke("LED Ring", ringSetAction, [ringMode, ringColor.replace("#", "")]);
-    } else if (locateAction) {
-      await invoke("Locate LED Ring", locateAction);
+    const series: ChartSeries[] = [];
+    if (power) {
+      series.push({
+        label: "Power (W)",
+        scalarKey: `${dev.name}:${power.name}`,
+        color: "#ef4444",
+        seed: power.history.length > 0 ? power.history : power.number !== null ? [power.number] : [],
+      });
     }
-  }
+    if (voltage) {
+      series.push({
+        label: "Voltage (V)",
+        scalarKey: `${dev.name}:${voltage.name}`,
+        color: "#38bdf8",
+        seed: voltage.history.length > 0 ? voltage.history : voltage.number !== null ? [voltage.number] : [],
+      });
+    }
+    if (current) {
+      series.push({
+        label: "Current (A)",
+        scalarKey: `${dev.name}:${current.name}`,
+        color: "#f59e0b",
+        seed: current.history.length > 0 ? current.history : current.number !== null ? [current.number] : [],
+      });
+    }
+    return {
+      device: dev,
+      voltage: voltage?.number ?? null,
+      current: current?.number ?? null,
+      power: power?.number ?? null,
+      shunt: shunt?.number ?? null,
+      shuntUnit: shunt?.unit ?? "mV",
+      temp: temp?.number ?? null,
+      series,
+    };
+  });
+
+  // Structured Memory card (from `system.stats/1` readings)
+  const memoryInfo = $derived.by(() => {
+    const statsDev = hardware.find(
+      (d) => (d.contracts ?? []).includes("system.stats/1") || d.readings.some((r) => r.name === "mem_total_kib"),
+    );
+    if (!statsDev) return null;
+    const val = (name: string) => statsDev.readings.find((r) => r.name === name)?.number ?? null;
+    const total = val("mem_total_kib");
+    const avail = val("mem_available_kib");
+    if (!total || total <= 0 || avail === null) return null;
+    const free = val("mem_free_kib") ?? avail;
+    const cached = val("mem_cached_kib") ?? Math.max(0, avail - free);
+    const buffers = val("mem_buffers_kib") ?? 0;
+    const used = Math.max(0, total - avail);
+    const pctUsed = Math.min(100, Math.round((used / total) * 100));
+    const pctCached = Math.min(100 - pctUsed, Math.round(((cached + buffers) / total) * 100));
+    const fmtMem = (kib: number) =>
+      kib >= 1024 * 1024 ? `${(kib / (1024 * 1024)).toFixed(2)} GiB` : `${Math.round(kib / 1024)} MiB`;
+    return {
+      totalStr: fmtMem(total),
+      usedStr: fmtMem(used),
+      cachedStr: fmtMem(cached + buffers),
+      availStr: fmtMem(avail),
+      pctUsed,
+      pctCached,
+    };
+  });
+
+  // Compact System Uptime readout (instead of an ugly rising uptime_s chart)
+  const uptimeDisplay = $derived.by(() => {
+    for (const dev of hardware) {
+      const up = dev.readings.find((r) => r.name === "uptime_s" || r.name === "uptime");
+      if (up?.number !== null && up?.number !== undefined) {
+        const s = Math.max(0, Math.floor(up.number));
+        const d = Math.floor(s / 86400);
+        const h = Math.floor((s % 86400) / 3600);
+        const m = Math.floor((s % 3600) / 60);
+        return d > 0 ? `${d}d ${h}h ${m}m` : h > 0 ? `${h}h ${m}m` : `${m}m ${s % 60}s`;
+      }
+    }
+    return null;
+  });
 
   type ChartGroup = { id: string; title: string; unit: string; series: ChartSeries[]; warnHigh?: number | null };
 
   const grouped = $derived.by(() => {
     const consumed = new Set<string>();
     const imuCharts: ChartGroup[] = [];
-    const axisColors = ["#ef4444", "#10b981", "#f59e0b"];
+    const axisColors = ["#ef4444", "#10b981", "#38bdf8"];
+
+    // Mark Power IC readings as consumed so they don't duplicate below.
+    if (powerIc) {
+      for (const r of powerIc.device.readings) {
+        consumed.add(`${powerIc.device.name}:${r.name}`);
+      }
+    }
 
     const collectTriad = (
       id: string,
@@ -215,16 +355,41 @@
       return null;
     });
 
-    const PALETTE = ["#ef4444", "#10b981", "#f59e0b", "#c084fc", "#fb923c", "#fb7185"];
     const systemCharts: ChartGroup[] = [];
+
+    // Combine System Load (1m / 5m / 15m) into ONE unified multi-series chart.
+    const loadSeries: ChartSeries[] = [];
+    const loadDefs: [string, string, string][] = [
+      ["load_1m", "1m", "#ef4444"],
+      ["load_5m", "5m", "#f59e0b"],
+      ["load_15m", "15m", "#38bdf8"],
+    ];
+    for (const dev of hardware) {
+      for (const [name, label, color] of loadDefs) {
+        const r = dev.readings.find((x) => x.name === name);
+        if (r && (r.number !== null || r.history.length > 0)) {
+          const key = `${dev.name}:${r.name}`;
+          consumed.add(key);
+          loadSeries.push({
+            label,
+            scalarKey: key,
+            color,
+            seed: r.history.length > 0 ? r.history : r.number !== null ? [r.number] : [],
+          });
+        }
+      }
+    }
+    if (loadSeries.length > 0) {
+      systemCharts.push({ id: "system-load", title: "System Load Average", unit: "", series: loadSeries });
+    }
+
+    const PALETTE = ["#ef4444", "#10b981", "#f59e0b", "#38bdf8", "#c084fc", "#fb923c"];
     for (const dev of hardware) {
       const devLabel = dev.shown.replace(/^lemnos\./, "");
       for (const r of dev.readings) {
         if (r.number === null && r.history.length === 0) continue;
         const key = `${dev.name}:${r.name}`;
-        if (consumed.has(key) || isConfigSetting(r)) continue;
-        const lo = r.name.toLowerCase();
-        if (lo === "roll" || lo === "pitch" || lo === "yaw" || lo === "qw" || lo === "qx" || lo === "qy" || lo === "qz") continue;
+        if (consumed.has(key) || isExcludedChart(r)) continue;
         const color = PALETTE[systemCharts.length % PALETTE.length]!;
         systemCharts.push({
           id: key,
@@ -260,7 +425,7 @@
     <Notice tone={notice.tone} text={notice.text} ondismiss={() => (notice = null)} />
   {/if}
 
-  <!-- Section 1: 3D IMU Orientation + Unified Interactive Multi-Axis Charts -->
+  <!-- Section 1: Stretched 3D IMU Orientation + Constant-Height Multi-Axis Charts -->
   <div class="hw-imu-grid">
     <ImuViewer
       {boardId}
@@ -289,9 +454,19 @@
     </div>
   </div>
 
-  <!-- Section 2: Interactive Hardware Controls (USB Power, LED Ring, Locate, System) -->
-  <div class="hw-controls-grid" data-hw-controls>
-    <!-- USB Port Power Card -->
+  <!-- Section 2: Interactive LED Ring Studio + USB Power & System Controls -->
+  {#if detectedRing}
+    <LedRingEditor
+      {boardId}
+      resource={detectedRing.resource}
+      pixelCount={detectedRing.pixel_count}
+      {online}
+      onNotice={(tone, text) => (notice = { tone, text })}
+    />
+  {/if}
+
+  <div class="hw-cards-grid" data-hw-controls>
+    <!-- USB Port Power Switches (`power-switch/1`) -->
     <div class="ctrl-card">
       <div class="hw-subhead">
         <Icon name="plug" /><b>USB Port Power</b>
@@ -321,55 +496,35 @@
       </div>
     </div>
 
-    <!-- LED Ring & Locate Card -->
-    <div class="ctrl-card">
-      <div class="hw-subhead">
-        <Icon name="locate" /><b>LED Ring &amp; Locate</b>
-        <span class="sp"></span>
-        {#if locateAction}
-          <button
-            type="button"
-            class="btn sm pri"
-            disabled={!online || !!busy}
-            onclick={() => invoke("Locate Board", locateAction)}
-          >
-            <Icon name="locate" />{busy === locateAction ? "Flashing…" : "Locate Flash"}
-          </button>
-        {/if}
-      </div>
-      <div class="ctrl-body">
-        <div class="ring-row">
-          <label class="ring-pick">
-            <span class="faint">Color</span>
-            <input type="color" bind:value={ringColor} />
-          </label>
-          <select class="sel" bind:value={ringMode}>
-            <option value="solid">Solid</option>
-            <option value="pulse">Pulse</option>
-            <option value="rainbow">Rainbow</option>
-            <option value="off">Off</option>
-          </select>
-          <button
-            type="button"
-            class="btn sm"
-            disabled={!online || !!busy || (!ringSetAction && !locateAction)}
-            onclick={applyRing}
-          >
-            Apply Ring
-          </button>
+    <!-- Structured Memory Card -->
+    {#if memoryInfo}
+      <div class="ctrl-card" data-memory-card>
+        <div class="hw-subhead">
+          <Icon name="chip" /><b>System Memory</b>
+          <span class="sp"></span>
+          <span class="chip {memoryInfo.pctUsed >= 85 ? 'warn' : 'ok'} mono">{memoryInfo.pctUsed}% used</span>
         </div>
-        <div class="faint" style="font-size:10.5px">
-          {ringSetAction ? `Connected to ${ringSetAction}` : locateAction ? "Board exposes Locate flash; direct color override awaits ring action." : "No LED ring controls advertised."}
+        <div class="ctrl-body">
+          <div class="mem-bar" aria-label="Memory utilization bar">
+            <span class="mem-used" style="width:{memoryInfo.pctUsed}%"></span>
+            <span class="mem-cached" style="width:{memoryInfo.pctCached}%"></span>
+          </div>
+          <div class="mem-grid mono">
+            <div><span class="faint">Used</span><b>{memoryInfo.usedStr}</b></div>
+            <div><span class="faint">Cached</span><span>{memoryInfo.cachedStr}</span></div>
+            <div><span class="faint">Available</span><span>{memoryInfo.availStr}</span></div>
+            <div><span class="faint">Total</span><span>{memoryInfo.totalStr}</span></div>
+          </div>
         </div>
       </div>
-    </div>
+    {/if}
 
-    <!-- System & Calibration Controls Card -->
+    <!-- System Summary & Quick Actions Card -->
     <div class="ctrl-card">
       <div class="hw-subhead">
         <Icon name="sliders" /><b>Board Controls</b>
         <span class="sp"></span>
-        <span class="chip neu">{hardware.length} drivers</span>
+        {#if uptimeDisplay}<span class="chip neu mono">Up {uptimeDisplay}</span>{/if}
       </div>
       <div class="ctrl-body" style="flex-direction:row;flex-wrap:wrap;gap:6px;align-items:center">
         {#if imuCalAction}
@@ -383,18 +538,41 @@
           </button>
         {/if}
         {#if !imuCalAction && !rebootAction}
-          <span class="faint" style="font-size:11px">Board offers {actions.length} Orion actions (see Orion &amp; NT4 runner).</span>
+          <span class="faint" style="font-size:11px">{hardware.length} Lemnos drivers active · {actions.length} Orion actions.</span>
         {/if}
       </div>
     </div>
   </div>
 
-  <!-- Section 3: System & Environmental Telemetry (same UnifiedChart style!) -->
+  <!-- Section 3: Cohesive Power IC Card (INA238 bus voltage, current, power, shunt, die temp) -->
+  {#if powerIc}
+    <div class="hw-section" data-power-ic>
+      <div class="hw-subhead">
+        <Icon name="bolt" /><b>Power IC Telemetry</b>
+        <span class="chip neu mono">{powerIc.device.shown.replace(/^lemnos\./, "")}</span>
+        <span class="sp"></span>
+        <div class="pwr-kpis mono">
+          {#if powerIc.voltage !== null}<span><small class="faint">Bus</small> <b>{powerIc.voltage.toFixed(2)} V</b></span>{/if}
+          {#if powerIc.current !== null}<span><small class="faint">Current</small> <b>{powerIc.current.toFixed(2)} A</b></span>{/if}
+          {#if powerIc.power !== null}<span><small class="faint">Power</small> <b>{powerIc.power.toFixed(2)} W</b></span>{/if}
+          {#if powerIc.shunt !== null}<span><small class="faint">Shunt</small> <b>{powerIc.shunt.toFixed(2)} {powerIc.shuntUnit}</b></span>{/if}
+          {#if powerIc.temp !== null}<span><small class="faint">Die</small> <b>{powerIc.temp.toFixed(1)} °C</b></span>{/if}
+        </div>
+      </div>
+      {#if powerIc.series.length > 0}
+        <div style="padding:10px">
+          <UnifiedChart {boardId} title="Power Rail (W / V / A)" series={powerIc.series} height={114} />
+        </div>
+      {/if}
+    </div>
+  {/if}
+
+  <!-- Section 4: System & Environmental Telemetry (combined Load 1m/5m/15m + CPU + Thermal) -->
   {#if grouped.imuCharts.length > 0 && grouped.systemCharts.length > 0}
     <div class="hw-section">
       <div class="hw-subhead">
         <b>System &amp; Environmental Telemetry</b>
-        <span class="chip neu">{grouped.systemCharts.length} live sensors</span>
+        <span class="chip neu">{grouped.systemCharts.length} live charts</span>
       </div>
       <div class="sys-grid" style="padding:10px">
         {#each grouped.systemCharts as spec (spec.id)}
@@ -442,9 +620,9 @@
   }
   .hw-imu-grid {
     display: grid;
-    grid-template-columns: minmax(300px, 0.92fr) minmax(0, 1.48fr);
+    grid-template-columns: minmax(320px, 0.96fr) minmax(0, 1.44fr);
     gap: 12px;
-    align-items: start;
+    align-items: stretch;
   }
   @media (max-width: 980px) {
     .hw-imu-grid {
@@ -457,9 +635,9 @@
     gap: 8px;
     min-width: 0;
   }
-  .hw-controls-grid {
+  .hw-cards-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
     gap: 10px;
   }
   .ctrl-card {
@@ -483,26 +661,39 @@
     gap: 10px;
     font-size: 11.5px;
   }
-  .ring-row {
+  .mem-bar {
+    height: 8px;
+    border-radius: 4px;
+    background: var(--glass-strong);
+    overflow: hidden;
     display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
   }
-  .ring-pick {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
+  .mem-used {
+    background: var(--accent);
+    height: 100%;
+  }
+  .mem-cached {
+    background: var(--info);
+    opacity: 0.65;
+    height: 100%;
+  }
+  .mem-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 12px;
     font-size: 11px;
   }
-  .ring-pick input[type="color"] {
-    width: 26px;
-    height: 22px;
-    padding: 0;
-    border: 1px solid var(--hairline);
-    border-radius: 4px;
-    background: transparent;
-    cursor: pointer;
+  .mem-grid > div {
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .pwr-kpis {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 11px;
+    flex-wrap: wrap;
   }
   .hw-section {
     border: 1px solid var(--glass-border);
@@ -519,10 +710,11 @@
     border-bottom: 1px solid var(--hairline);
     background: var(--glass);
     font-size: 11.5px;
+    flex-wrap: wrap;
   }
   .sys-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
     gap: 8px;
   }
   .hw-table {

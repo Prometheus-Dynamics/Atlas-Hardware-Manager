@@ -20,7 +20,7 @@
     unit = "",
     series,
     warnHigh = null,
-    height = 104,
+    height = 114,
   }: {
     boardId?: string;
     title: string;
@@ -302,7 +302,8 @@
         const cssW = Math.max(120, canvas.clientWidth);
         const visible = series.filter((s) => !hidden[s.scalarKey]);
         const lanes = splitMode && visible.length > 1 ? visible.length : 1;
-        const cssH = splitMode && lanes > 1 ? lanes * 62 : height;
+        // Keep constant canvas height across Combined <-> Split so toggling never jumps layout.
+        const cssH = height;
         if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
           canvas.width = Math.round(cssW * dpr);
           canvas.height = Math.round(cssH * dpr);
@@ -313,21 +314,21 @@
           ctx.clearRect(0, 0, cssW, cssH);
           const padL = 38;
           const padR = 8;
-          const padT = 8;
-          const padB = 8;
+          const padT = 6;
+          const padB = 6;
           const plotW = Math.max(1, cssW - padL - padR);
 
           if (lanes > 1) {
-            const laneGap = 8;
-            const laneH = (cssH - padT - padB - laneGap * (lanes - 1)) / lanes;
+            const laneGap = 4;
+            const laneH = Math.max(18, (cssH - padT - padB - laneGap * (lanes - 1)) / lanes);
             visible.forEach((s, idx) => {
               const ly = padT + idx * (laneH + laneGap);
-              drawLane(ctx, [s], padL, ly, plotW, laneH, true);
+              drawLane(ctx, [s], padL, ly, plotW, laneH, laneH >= 28);
               ctx.fillStyle = s.color;
-              ctx.font = "600 9.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+              ctx.font = "600 9px ui-monospace, SFMono-Regular, Menlo, monospace";
               ctx.textAlign = "left";
               ctx.textBaseline = "top";
-              ctx.fillText(s.label, padL + 4, ly + 2);
+              ctx.fillText(s.label, padL + 4, ly + 1);
             });
           } else {
             drawLane(ctx, visible, padL, padT, plotW, Math.max(10, cssH - padT - padB), true);
@@ -357,8 +358,7 @@
     };
   });
 
-  const visibleCount = $derived(series.filter((s) => !hidden[s.scalarKey]).length);
-  const canvasHeight = $derived(splitMode && visibleCount > 1 ? visibleCount * 62 : height);
+  const canvasHeight = $derived(height);
 </script>
 
 <div class="uchart" data-chart data-unified-chart={title}>

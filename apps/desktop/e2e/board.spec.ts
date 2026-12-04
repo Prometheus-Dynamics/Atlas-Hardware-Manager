@@ -65,7 +65,7 @@ test("Dedicated Board Logs tab shows live logs with unit & severity filters, and
 
   // OS & Slots tab holds A/B slots and Last Boots disclosure.
   await app.locator('[data-ws="slots"]').click();
-  const boots = app.locator("details[data-boots]");
+  const boots = app.locator("[data-boots]");
   await expect(boots).toBeVisible();
 });
 
@@ -94,8 +94,10 @@ test("Workbench bar switches cleanly across Pipelines, Cameras, 3D Field, Calibr
 
   await app.locator('[data-ws="calibration"]').click();
   await expect(app.locator('[data-workspace="calibration"]')).toBeVisible();
-  await app.locator('[data-workspace="calibration"]').getByRole("button", { name: /Printable Board/i }).click();
-  await expect(app.locator('[data-workspace="calibration"]')).toContainText("Print 100%");
+  await app.locator('[data-workspace="calibration"]').getByRole("button", { name: /Intrinsics & Capture/i }).click();
+  await app.locator('[data-workspace="calibration"]').getByRole("button", { name: /Print \/ Customize Board/i }).click();
+  await expect(app.getByRole("dialog", { name: /Print calibration target/i })).toContainText("Print 100%");
+  await app.getByRole("dialog", { name: /Print calibration target/i }).getByRole("button", { name: /Close/i }).click();
 
   await app.locator('[data-ws="hardware"]').click();
   await expect(app.locator("[data-imu-viewer]")).toBeVisible();
@@ -146,14 +148,14 @@ test("Terminal tab handles Orion shell open/refusal and standalone Pop-out Windo
   await expect(app.locator("aside.side")).toHaveCount(0);
 });
 
-test("Slots pin, unpin, set default, and Install / Update routes to unified Flash & Update page", async ({ app, bridge }) => {
+test("Slots favorite, unfavorite, set default, and Install / Update routes to unified Flash & Update page", async ({ app, bridge }) => {
   await openBoard(app, bridge);
   await app.locator('[data-ws="slots"]').click();
   await expect(app.locator("[data-slot]")).toHaveCount(4);
-  await slotCall(app, bridge, "slot-3", "Pin", "board.slots.pin");
-  await expect(slot(app, "slot-3")).toContainText("Pinned");
-  await slotCall(app, bridge, "slot-3", "Unpin", "board.slots.unpin");
-  await expect(slot(app, "slot-3")).not.toContainText("Pinned");
+  await slotCall(app, bridge, "slot-3", "Favorite", "board.slots.pin");
+  await expect(slot(app, "slot-3")).toContainText("Favorited");
+  await slotCall(app, bridge, "slot-3", "Favorited", "board.slots.unpin");
+  await expect(slot(app, "slot-3")).not.toContainText("Favorited");
 
   await app.locator("[data-slots-install]").click();
   await expect(app.locator("header.top h1")).toHaveText("Flash & Update");

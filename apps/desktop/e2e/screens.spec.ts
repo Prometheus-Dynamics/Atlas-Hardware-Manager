@@ -231,7 +231,7 @@ export const SCREENS: Screen[] = [
       await boardRead(page);
       for (const line of ["boot: slot-4 confirmed as default", "system: reboot requested from Atlas", "warn: camera: 2 frames dropped in the last 60 s", "boot: trial boot of slot-3, waiting for confirm", "update: slot-5: writing started"])
         await bridge.call("sim.node", { log: line });
-      await page.locator('[data-slot="slot-3"]').getByRole("button", { name: "Trial" }).click();
+      await page.locator('[data-slot="slot-3"]').getByRole("button", { name: "Boot into" }).click();
       await expect(page.locator('[data-slot="slot-3"] .chip.warn')).toBeVisible();
       await bridge.call("sim.node", { hold_installs: true });
       await bridge.call("sim.pick_os_image", { slot: "slot-5", version: "2026.11.14" });

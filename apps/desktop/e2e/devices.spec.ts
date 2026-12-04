@@ -16,28 +16,25 @@ test("every device is grouped cleanly without a Robot section and Watching statu
     "Removable disks",
     "Offline",
   ]);
-  await expect(app.locator('[data-scan="on"]')).toContainText("Watching · USB & network");
-  await expect(app.locator('[data-scan="on"] .dot.spin')).toHaveCount(0);
-
-  // Scan now button works and settles back to calm Watching.
+  // No redundant Watching chip; Scan now & Pause/Resume work cleanly.
+  await expect(app.locator('[data-scan="on"]')).toHaveCount(0);
   await app.locator("[data-scan-now]").click();
-  await expect(app.locator('[data-scan="on"]')).toContainText("Watching · USB & network");
 
   // Pause & Resume toggle works cleanly.
   await app.getByRole("button", { name: "Pause" }).click();
-  await expect(app.locator('[data-scan="off"]')).toContainText("Paused");
+  await expect(app.locator('[data-scan="off"]')).toContainText("Scan paused");
   await app.getByRole("button", { name: "Resume" }).click();
-  await expect(app.locator('[data-scan="on"]')).toContainText("Watching · USB & network");
+  await expect(app.locator('[data-scan="off"]')).toHaveCount(0);
 
-  // Running board, controller, boot-ROM, disk, and offline rows all show expected product badges & state chips.
-  await expect(row(app, DEMO.running).locator(".chip.ok")).toHaveText("Online");
+  // Running board, controller, boot-ROM, disk, and offline rows show inline state badges & product chips.
+  await expect(row(app, DEMO.running).locator(".state-inline.ok")).toHaveText("Online");
   await expect(row(app, DEMO.controller).locator("[data-product-badge]")).toHaveText("SystemCore");
-  await expect(row(app, DEMO.controller).locator(".chip.warn").last()).toHaveText("Needs Orion");
+  await expect(row(app, DEMO.controller).locator(".state-inline.warn")).toHaveText("Needs Orion");
   await expect(row(app, DEMO.bootRom).locator("[data-product-badge]")).toHaveText("Bootloader");
-  await expect(row(app, DEMO.bootRom).locator(".chip.acc").last()).toHaveText("Boot ROM, waiting");
+  await expect(row(app, DEMO.bootRom).locator(".state-inline.acc")).toHaveText("Boot ROM, waiting");
   await expect(row(app, DEMO.bootRom).getByRole("button", { name: "Flash" })).toBeVisible();
-  await expect(row(app, DEMO.disk).locator(".chip.info")).toHaveText("Removable disk");
-  await expect(row(app, DEMO.offline).locator(".chip.off")).toHaveText("Offline");
+  await expect(row(app, DEMO.disk).locator(".state-inline")).toHaveText("Removable disk");
+  await expect(row(app, DEMO.offline).locator(".state-inline")).toHaveText("Offline");
 });
 
 test("clicking any device row opens its unified screen", async ({ app }) => {

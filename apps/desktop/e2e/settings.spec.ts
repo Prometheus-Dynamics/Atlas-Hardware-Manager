@@ -62,8 +62,10 @@ test("trusted key can be added, inspected, and removed, and support bundle write
   await sec.getByRole("button", { name: "Confirm remove" }).click();
   await expect(sec.locator("[data-key]")).toHaveCount(1);
 
-  await app.getByRole("button", { name: "Export support bundle" }).click();
+  await app.getByRole("button", { name: "Text bundle" }).click();
   await expect(app.locator("[data-bundle]")).toContainText("Bundle written", SETTLE);
+  await app.getByRole("button", { name: "Export Diagnostics (.zip)" }).click();
+  await expect(app.locator('[data-panel="diagnostics"]')).toContainText("Diagnostics archive", SETTLE);
 });
 
 for (const size of SIZES) {

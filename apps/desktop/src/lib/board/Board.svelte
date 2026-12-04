@@ -950,6 +950,7 @@
           {online}
           hardware={board?.hardware ?? []}
           actions={board?.actions ?? []}
+          ring={board?.ring ?? null}
           stale={Boolean(stale)}
         />
       </section>
