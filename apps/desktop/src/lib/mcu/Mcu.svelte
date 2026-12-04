@@ -62,11 +62,12 @@
   const lines = $derived(watch?.lines ?? []);
   const isTinyUsbNcm = $derived(matchedPort?.vid === 0x303a && matchedPort?.pid === 0x4001);
 
-  // Parse `full-v1` 1 Hz `[MCU]` telemetry lines as live fallback/enrichment (strictly NO `min`!).
+  // Parse EVERY live 1 Hz telemetry line robustly (case-insensitive, supports both `us` -> ms and `ms`,
+  // `fps=92.4` and `92.4FPS`, `heap_used=123KB`/`KiB`/bytes, strictly NO `min`!).
   const parsedLineTelemetry = $derived.by(() => {
-    let fpsHistory: number[] = [];
-    let avgHistory: number[] = [];
-    let latest: {
+    type ParsedTick = {
+      seq: number;
+      ts_ms: number;
       board?: string;
       chip?: string;
       fw?: string;
@@ -77,40 +78,105 @@
       p99?: number;
       max?: number;
       tags?: number;
-      heap_used_kib?: number;
-      heap_free_kib?: number;
+      heap_used_bytes?: number;
+      heap_free_bytes?: number;
       temp_c?: number;
       uptime?: string;
-    } | null = null;
+    };
+    const fpsHistory: number[] = [];
+    const avgHistory: number[] = [];
+    let latest: ParsedTick | null = null;
+
+    const parseDurationMs = (raw?: string): number | undefined => {
+      if (!raw) return undefined;
+      const m = /^([0-9]+(?:\.[0-9]+)?)(us|µs|ms|s)?$/i.exec(raw.trim());
+      if (!m) return undefined;
+      const val = Number(m[1]);
+      if (!Number.isFinite(val)) return undefined;
+      const unit = (m[2] ?? "ms").toLowerCase();
+      if (unit === "us" || unit === "µs") return val / 1000;
+      if (unit === "s") return val * 1000;
+      return val;
+    };
+
+    const parseBytes = (raw?: string): number | undefined => {
+      if (!raw) return undefined;
+      const m = /^([0-9]+(?:\.[0-9]+)?)(b|kb|kib|k|mb|mib|m)?$/i.exec(raw.trim());
+      if (!m) return undefined;
+      const val = Number(m[1]);
+      if (!Number.isFinite(val)) return undefined;
+      const unit = (m[2] ?? "").toLowerCase();
+      if (unit === "mb" || unit === "mib" || unit === "m") return val * 1024 * 1024;
+      if (unit === "kb" || unit === "kib" || unit === "k") return val * 1024;
+      // Plain numeric `heap_used=312` in `[MCU]` lines is in KiB if < 4096, bytes otherwise.
+      if (!unit && val < 4096) return val * 1024;
+      return val;
+    };
+
     for (const ln of lines) {
-      if (!ln.line.includes("[MCU]")) continue;
-      const getNum = (key: string) => {
-        const m = new RegExp(`\\b${key}=([0-9.]+)`).exec(ln.line);
-        return m ? Number(m[1]) : undefined;
-      };
-      const getStr = (key: string) => {
-        const m = new RegExp(`\\b${key}=([^\\s]+)`).exec(ln.line);
+      const text = ln.line;
+      const getToken = (key: string) => {
+        const m = new RegExp(`\\b${key}=([^\\s,;|()\\[\\]]+)`, "i").exec(text);
         return m ? m[1] : undefined;
       };
-      const fps = getNum("fps");
-      const avg = getNum("avg");
-      if (fps !== undefined && Number.isFinite(fps)) fpsHistory.push(fps);
-      if (avg !== undefined && Number.isFinite(avg)) avgHistory.push(avg);
+      let fpsRaw = getToken("fps");
+      let fps = fpsRaw !== undefined ? Number(fpsRaw.replace(/fps$/i, "")) : undefined;
+      if (fps === undefined || !Number.isFinite(fps)) {
+        const m = /\b([0-9]+(?:\.[0-9]+)?)\s*fps\b/i.exec(text);
+        if (m) fps = Number(m[1]);
+      }
+      if (fps !== undefined && !Number.isFinite(fps)) fps = undefined;
+
+      const avg = parseDurationMs(getToken("avg"));
+      const p50 = parseDurationMs(getToken("p50"));
+      const p90 = parseDurationMs(getToken("p90"));
+      const p99 = parseDurationMs(getToken("p99"));
+      const max = parseDurationMs(getToken("max"));
+      const tagsRaw = getToken("tags");
+      const tags = tagsRaw !== undefined && Number.isFinite(Number(tagsRaw)) ? Number(tagsRaw) : undefined;
+      const heapUsed = parseBytes(getToken("heap_used"));
+      const heapFree = parseBytes(getToken("heap_free") ?? getToken("free_heap") ?? getToken("heap"));
+      const tempRaw = getToken("temp") ?? getToken("temp_c");
+      const tempM = tempRaw ? /^(-?[0-9]+(?:\.[0-9]+)?)/.exec(tempRaw) : null;
+      const temp = tempM ? Number(tempM[1]) : undefined;
+      const uptime = getToken("uptime");
+      const board = getToken("board");
+      const chip = getToken("chip");
+      const fw = getToken("fw") ?? getToken("firmware");
+
+      const hasAny =
+        fps !== undefined ||
+        avg !== undefined ||
+        p50 !== undefined ||
+        p90 !== undefined ||
+        p99 !== undefined ||
+        max !== undefined ||
+        tags !== undefined ||
+        heapUsed !== undefined ||
+        heapFree !== undefined ||
+        temp !== undefined;
+      if (!hasAny) continue;
+
+      if (fps !== undefined) fpsHistory.push(fps);
+      if (avg !== undefined) avgHistory.push(avg);
+      const prev = latest as ParsedTick | null;
       latest = {
-        board: getStr("board"),
-        chip: getStr("chip"),
-        fw: getStr("fw"),
-        fps,
-        avg,
-        p50: getNum("p50"),
-        p90: getNum("p90"),
-        p99: getNum("p99"),
-        max: getNum("max"),
-        tags: getNum("tags"),
-        heap_used_kib: getNum("heap_used"),
-        heap_free_kib: getNum("heap_free"),
-        temp_c: getNum("temp"),
-        uptime: getStr("uptime"),
+        seq: ln.seq,
+        ts_ms: ln.ts_ms,
+        board: board ?? prev?.board,
+        chip: chip ?? prev?.chip,
+        fw: fw ?? prev?.fw,
+        fps: fps ?? prev?.fps,
+        avg: avg ?? prev?.avg,
+        p50: p50 ?? prev?.p50,
+        p90: p90 ?? prev?.p90,
+        p99: p99 ?? prev?.p99,
+        max: max ?? prev?.max,
+        tags: tags ?? prev?.tags,
+        heap_used_bytes: heapUsed ?? prev?.heap_used_bytes,
+        heap_free_bytes: heapFree ?? prev?.heap_free_bytes,
+        temp_c: temp ?? prev?.temp_c,
+        uptime: uptime ?? prev?.uptime,
       };
     }
     return {
@@ -120,25 +186,28 @@
     };
   });
 
+  // Always prefer the live latest 1 Hz tick (`p`) over the cumulative 200-line soak summary (`t`)
+  // so FPS and AVG/P50/P90/P99/MAX reflect every single new second immediately!
   const telemetry = $derived.by(() => {
     const t = watch?.telemetry;
     const p = parsedLineTelemetry.latest;
     if (!t && !p) return null;
     return {
-      board: t?.board ?? p?.board,
-      chip: t?.chip ?? p?.chip,
-      fw: t?.fw ?? p?.fw,
-      samples: t?.samples ?? parsedLineTelemetry.fpsHistory.length,
-      fps_latest: t?.fps_latest ?? p?.fps,
-      avg_ms: t?.avg_ms ?? p?.avg,
-      p50_ms: t?.p50_ms ?? p?.p50,
-      p90_ms: t?.p90_ms ?? p?.p90,
-      p99_ms: t?.p99_ms ?? p?.p99,
-      max_ms: t?.max_ms ?? p?.max,
-      tags_latest: t?.tags_latest ?? p?.tags,
-      heap_used_bytes: t?.heap_used_bytes ?? (p?.heap_used_kib !== undefined ? p.heap_used_kib * 1024 : undefined),
-      heap_free_bytes: t?.heap_free_bytes ?? (p?.heap_free_kib !== undefined ? p.heap_free_kib * 1024 : undefined),
-      temp_c: t?.temp_c ?? p?.temp_c,
+      seq: p?.seq,
+      board: p?.board ?? t?.board,
+      chip: p?.chip ?? t?.chip,
+      fw: p?.fw ?? t?.fw,
+      samples: Math.max(t?.samples ?? 0, parsedLineTelemetry.fpsHistory.length),
+      fps_latest: p?.fps ?? t?.fps_latest,
+      avg_ms: p?.avg ?? t?.avg_ms,
+      p50_ms: p?.p50 ?? t?.p50_ms,
+      p90_ms: p?.p90 ?? t?.p90_ms,
+      p99_ms: p?.p99 ?? t?.p99_ms,
+      max_ms: p?.max ?? t?.max_ms,
+      tags_latest: p?.tags ?? t?.tags_latest,
+      heap_used_bytes: p?.heap_used_bytes ?? t?.heap_used_bytes,
+      heap_free_bytes: p?.heap_free_bytes ?? t?.heap_free_bytes,
+      temp_c: p?.temp_c ?? t?.temp_c,
       uptime: p?.uptime,
     };
   });
@@ -416,7 +485,10 @@
         <div class="lbl">Frame Rate</div>
         <div class="val">{telemetry?.fps_latest !== undefined ? telemetry.fps_latest.toFixed(1) : "—"} <small>fps</small></div>
         <div class="foot">
-          {telemetry?.tags_latest !== undefined ? `Tags: ${telemetry.tags_latest}` : telemetry?.samples ? `${telemetry.samples} samples` : "Waiting for live [MCU] stream"}
+          {[
+            telemetry?.tags_latest !== undefined ? `Tags: ${telemetry.tags_latest}` : "",
+            telemetry?.seq !== undefined ? `Tick #${telemetry.seq}` : telemetry?.samples ? `${telemetry.samples} samples` : "",
+          ].filter(Boolean).join(" · ") || "Waiting for live [MCU] stream"}
         </div>
         {#if parsedLineTelemetry.fpsHistory.length > 1}
           <Spark values={parsedLineTelemetry.fpsHistory} series={1} />
@@ -425,11 +497,11 @@
       <div class="tile">
         <div class="lbl">Latency AVG / P50</div>
         <div class="val">
-          {telemetry?.avg_ms !== undefined ? telemetry.avg_ms.toFixed(1) : "—"}
-          <small>/ {telemetry?.p50_ms !== undefined ? telemetry.p50_ms.toFixed(1) : "—"} ms</small>
+          {telemetry?.avg_ms !== undefined ? telemetry.avg_ms.toFixed(2) : "—"}
+          <small>/ {telemetry?.p50_ms !== undefined ? telemetry.p50_ms.toFixed(2) : "—"} ms</small>
         </div>
         <div class="foot">
-          P90 {telemetry?.p90_ms !== undefined ? `${telemetry.p90_ms.toFixed(1)}` : "—"} · P99 {telemetry?.p99_ms !== undefined ? `${telemetry.p99_ms.toFixed(1)}` : "—"} · MAX {telemetry?.max_ms !== undefined ? `${telemetry.max_ms.toFixed(1)} ms` : "—"}
+          P90 {telemetry?.p90_ms !== undefined ? `${telemetry.p90_ms.toFixed(2)}` : "—"} · P99 {telemetry?.p99_ms !== undefined ? `${telemetry.p99_ms.toFixed(2)}` : "—"} · MAX {telemetry?.max_ms !== undefined ? `${telemetry.max_ms.toFixed(2)} ms` : "—"}
         </div>
         {#if parsedLineTelemetry.avgHistory.length > 1}
           <Spark values={parsedLineTelemetry.avgHistory} series={2} />

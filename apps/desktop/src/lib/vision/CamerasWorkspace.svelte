@@ -12,6 +12,7 @@
   import StudioControl from "../ui/StudioControl.svelte";
   import HelpTip from "../ui/HelpTip.svelte";
   import { call } from "../api/client";
+  import { IS_WEB_MODE } from "../api/mode";
   import type { BoardAction, BoardCamera } from "../board/types";
   import {
     directMjpegUrl,
@@ -38,6 +39,10 @@
   let selectedCamId = $state("");
   let paused = $state(false);
   let camSrc = $state<string | null>(null);
+  let frozenSrc = $state<string | null>(null);
+  let camImgEl = $state<HTMLImageElement | null>(null);
+  let streamNonce = $state(0);
+  let savingSnapshot = $state(false);
   let camStatus = $state<"waiting" | "live" | "error">("waiting");
   let streamFps = $state(0);
   let frameBytes = $state(0);
@@ -142,9 +147,10 @@
 
   const activeCamKey = $derived(
     activeCamera
-      ? `${boardId}|${activeCamera.id}|${activeCamera.kind === "http" ? activeCamera.url : activeCamera.topic}|${previewFpsCap}|${useDirectNow ? "direct" : "poll"}`
+      ? `${boardId}|${activeCamera.id}|${activeCamera.kind === "http" ? activeCamera.url : activeCamera.topic}|${previewFpsCap}|${useDirectNow ? "direct" : "poll"}|${streamNonce}`
       : "",
   );
+  const displaySrc = $derived(paused ? frozenSrc : camSrc);
 
   // Format bandwidth cleanly as MB/s + Mbps (preferring live Styx 560386af telemetry when available)
   const effectiveBytesPerSec = $derived(
@@ -246,6 +252,10 @@
     const cap = previewFpsCap;
     if (!isOnline || !key || isPaused) {
       usingDirectMjpeg = false;
+      if (isPaused) {
+        // Detach live MJPEG URL immediately so the browser closes the TCP stream on Pause.
+        camSrc = null;
+      }
       return;
     }
     const cam = untrack(() => activeCamera);
@@ -254,7 +264,8 @@
 
     if (direct && directUrl) {
       usingDirectMjpeg = true;
-      camSrc = directUrl;
+      const sep = directUrl.includes("?") ? "&" : "?";
+      camSrc = streamNonce > 0 ? `${directUrl}${sep}_t=${streamNonce}` : directUrl;
       camStatus = "waiting";
       // Probe one frame size in background once to estimate direct MJPEG bandwidth if frameBytes is 0.
       void call<{ bytes?: number } | null>(
@@ -582,94 +593,206 @@
     }
   }
 
-  function saveSnapshot() {
-    if (!camSrc) return;
-    const a = document.createElement("a");
-    a.href = camSrc;
-    a.download = `atlas-${styxCameraName}-${Date.now()}.jpg`;
-    a.click();
+  function selectCamera(camId: string) {
+    selectedCamId = camId;
+    paused = false;
+    frozenSrc = null;
+    camSrc = null;
+    naturalRes = "";
+    bytesPerSec = 0;
+    streamFps = 0;
+    styxPreviewStats = null;
+    styxLoadedFor = "";
+    streamNonce += 1;
+  }
+
+  function captureImgToDataUrl(img: HTMLImageElement | null): string | null {
+    if (!img || !img.complete || img.naturalWidth <= 0 || img.naturalHeight <= 0) return null;
+    try {
+      const c = document.createElement("canvas");
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      const ctx = c.getContext("2d");
+      if (!ctx) return null;
+      ctx.drawImage(img, 0, 0);
+      return c.toDataURL("image/jpeg", 0.92);
+    } catch {
+      return null;
+    }
+  }
+
+  function togglePause() {
+    if (!activeCamera) return;
+    if (!paused) {
+      // Capture current frame immediately before detaching live MJPEG stream!
+      if (camSrc && camSrc.startsWith("data:")) {
+        frozenSrc = camSrc;
+      } else {
+        const snap = captureImgToDataUrl(camImgEl);
+        if (snap) {
+          frozenSrc = snap;
+        } else {
+          // Cross-origin direct MJPEG stream: fetch single exact JPEG frame in background while immediately detaching live stream.
+          const cam = activeCamera;
+          const bid = boardId;
+          void call<{ mime?: string; data_base64?: string } | null>(
+            "board.camera.frame",
+            cam.kind === "http" ? { id: bid, url: cam.url } : { id: bid, topic: cam.topic, field: cam.field },
+          )
+            .then((res) => {
+              if (paused && res?.data_base64) {
+                frozenSrc = `data:${res.mime ?? "image/jpeg"};base64,${res.data_base64}`;
+              }
+            })
+            .catch(() => {});
+        }
+      }
+      paused = true;
+      camSrc = null;
+    } else {
+      frozenSrc = null;
+      streamNonce += 1;
+      paused = false;
+    }
+  }
+
+  async function saveSnapshot() {
+    if (!activeCamera || savingSnapshot) return;
+    savingSnapshot = true;
+    const filename = `atlas-${styxCameraName}-${Date.now()}.jpg`;
+    const activeDataUrl =
+      (paused ? frozenSrc : camSrc)?.startsWith("data:")
+        ? (paused ? frozenSrc : camSrc)
+        : captureImgToDataUrl(camImgEl);
+
+    try {
+      if (!IS_WEB_MODE) {
+        // Desktop Tauri mode: ALWAYS save via Rust RPC — NEVER navigate `<a href="data:...">` inside WebView!
+        const payload = activeDataUrl
+          ? { filename, data_base64: activeDataUrl }
+          : activeCamera.kind === "http"
+            ? { filename, url: activeCamera.url }
+            : { filename, board_id: boardId, topic: activeCamera.topic, field: activeCamera.field };
+        const res = await call<{ path: string; display_path?: string; bytes: number }>(
+          "camera.snapshot.save",
+          payload,
+        );
+        const shownPath = res.display_path || res.path;
+        note = {
+          tone: "ok",
+          text: `Saved snapshot to ${shownPath} (${(res.bytes / 1024).toFixed(1)} KB)`,
+        };
+      } else {
+        // Pure browser web mode: safe Blob download (never navigate directly to MJPEG stream URL).
+        let dataUrl = activeDataUrl;
+        if (!dataUrl) {
+          const frame = await call<{ mime?: string; data_base64?: string } | null>(
+            "board.camera.frame",
+            activeCamera.kind === "http"
+              ? { id: boardId, url: activeCamera.url }
+              : { id: boardId, topic: activeCamera.topic, field: activeCamera.field },
+          );
+          if (frame?.data_base64) {
+            dataUrl = `data:${frame.mime ?? "image/jpeg"};base64,${frame.data_base64}`;
+          }
+        }
+        if (!dataUrl) throw new Error("No camera frame available to save.");
+        const resp = await fetch(dataUrl);
+        const blob = await resp.blob();
+        const blobUrl = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = blobUrl;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 4000);
+        note = { tone: "ok", text: `Downloaded snapshot ${filename}` };
+      }
+    } catch (e) {
+      note = { tone: "err", text: `Snapshot failed: ${e instanceof Error ? e.message : String(e)}` };
+    } finally {
+      savingSnapshot = false;
+    }
   }
 </script>
 
 <div class="cam-workspace" data-workspace="cameras">
-  <!-- Generous, Unobstructed Live Video Stage with Auto-Height Wrapping Header -->
+  <!-- Generous, Unobstructed Live Video Stage with 3 Balanced Header Groups -->
   <section class="panel fill cam-main" style="min-height:0">
     <div class="cam-ph">
-      <div class="cam-ph-left">
-        <h2>Live Camera</h2>
-        <span class="chip {camStatus === 'live' ? 'ok' : camStatus === 'error' ? 'err' : 'neu'} mono">
-          <span class="dot {camStatus === 'live' ? 'ok pulse' : camStatus === 'error' ? 'err' : 'off'}"></span>
-          {#if cameras.length === 0}
-            No cameras detected
-          {:else if paused}
-            Paused
-          {:else if camStatus === "live"}
-            {usingDirectMjpeg
-              ? effectiveFps > 0
-                ? `Direct MJPEG · ${effectiveFps} fps`
-                : "Direct MJPEG"
-              : effectiveFps > 0
-                ? `Live · ${effectiveFps} fps`
-                : "Live"}
-          {:else if camStatus === "error"}
-            Stream error
-          {:else}
-            Connecting…
+      <!-- Group 1: Scalable Camera Dropdown + Status Dot -->
+      <div class="cam-ph-group cam-ph-left">
+        {#if cameras.length > 0}
+          <span
+            class="dot {paused ? 'warn' : camStatus === 'live' ? 'ok pulse' : camStatus === 'error' ? 'err' : 'off'}"
+            title={paused ? "Stream paused" : camStatus === "live" ? "Live stream" : camStatus}
+          ></span>
+          <select
+            class="sel cam-picker"
+            aria-label="Select camera"
+            data-camera-select
+            value={activeCamera?.id ?? ""}
+            onchange={(e) => selectCamera((e.currentTarget as HTMLSelectElement).value)}
+          >
+            {#each cameras as cam (cam.id)}
+              <option value={cam.id}>
+                {cam.name}{activeCamera?.id === cam.id && naturalRes ? ` · ${naturalRes}` : ""}
+              </option>
+            {/each}
+          </select>
+          {#if cameras.length > 1}
+            <span class="chip neu mono" title="{cameras.length} cameras connected">{cameras.length} cams</span>
           {/if}
-        </span>
-        {#if naturalRes}
-          <span class="chip neu mono">{naturalRes}</span>
-        {/if}
-        {#if bandwidthText}
-          <span class="chip info mono" data-stream-bandwidth>{bandwidthText}</span>
-        {/if}
-        {#if styxLoaded}
-          <span class="chip ok mono">Styx Live</span>
+        {:else}
+          <h2>Live Camera</h2>
+          <span class="chip neu mono">
+            <span class="dot off"></span>No cameras detected
+          </span>
         {/if}
       </div>
 
+      <!-- Group 2: Live FPS · Resolution · Bandwidth (MB/s & Mbps) -->
       {#if cameras.length > 0}
-        <div class="cam-ph-acts">
-          {#if cameras.length > 1}
-            {#each cameras as cam (cam.id)}
-              <button
-                type="button"
-                class="btn sm {activeCamera?.id === cam.id ? 'pri' : 'quiet'}"
-                onclick={() => {
-                  selectedCamId = cam.id;
-                  camSrc = null;
-                  naturalRes = "";
-                  bytesPerSec = 0;
-                  streamFps = 0;
-                  styxLoadedFor = "";
-                }}
-              >
-                {cam.name}
-              </button>
-            {/each}
+        <div class="cam-ph-group cam-ph-telemetry" data-stream-telemetry>
+          <span class="chip {paused ? 'warn' : camStatus === 'live' ? 'ok' : camStatus === 'error' ? 'err' : 'neu'} mono">
+            {#if paused}
+              Paused
+            {:else if camStatus === "live"}
+              {effectiveFps > 0 ? `${effectiveFps} fps` : usingDirectMjpeg ? "MJPEG" : "Live"}
+            {:else if camStatus === "error"}
+              Stream error
+            {:else}
+              Connecting…
+            {/if}
+          </span>
+          {#if naturalRes}
+            <span class="chip neu mono">{naturalRes}</span>
           {/if}
-          <select
-            class="sel mono cam-mini-sel"
-            aria-label="Stream FPS limit"
-            title="Live preview FPS limiter"
-            value={previewFpsCap}
-            onchange={(e) =>
-              selectPreviewFps(
-                Number((e.currentTarget as HTMLSelectElement).value) as 0 | 120 | 60 | 30 | 15 | 5,
-              )}
+          {#if bandwidthText}
+            <span class="chip info mono" data-stream-bandwidth>{bandwidthText}</span>
+          {/if}
+        </div>
+
+        <!-- Group 3: Pause | Snapshot | Pop-out | Rec -->
+        <div class="cam-ph-group cam-ph-acts">
+          <button
+            type="button"
+            class="btn sm {paused ? 'pri' : 'quiet'}"
+            disabled={!activeCamera}
+            data-stream-pause
+            onclick={togglePause}
           >
-            <option value={0}>Uncapped (Max FPS)</option>
-            <option value={120}>120 FPS</option>
-            <option value={60}>60 FPS</option>
-            <option value={30}>30 FPS</option>
-            <option value={15}>15 FPS</option>
-            <option value={5}>5 FPS</option>
-          </select>
-          <button type="button" class="btn sm quiet" disabled={!activeCamera} onclick={() => (paused = !paused)}>
             <Icon name={paused ? "play" : "pause"} />{paused ? "Resume" : "Pause"}
           </button>
-          <button type="button" class="btn sm quiet" disabled={!camSrc} onclick={saveSnapshot}>
-            <Icon name="download" />Snapshot
+          <button
+            type="button"
+            class="btn sm quiet"
+            disabled={!activeCamera || (!displaySrc && camStatus !== "live") || savingSnapshot}
+            data-stream-snapshot
+            onclick={saveSnapshot}
+          >
+            <Icon name="download" />{savingSnapshot ? "Saving…" : "Snapshot"}
           </button>
           <button
             type="button"
@@ -705,18 +828,19 @@
             This board has not reported any connected camera sensors or MJPEG video streams over Orion.
           </div>
         </div>
-      {:else if camSrc}
+      {:else if displaySrc}
         <img
+          bind:this={camImgEl}
           class="cam-img"
-          src={camSrc}
+          src={displaySrc}
           alt="Live feed from {activeCamera?.name ?? 'camera'}"
           onload={(e) => {
             const img = e.currentTarget as HTMLImageElement;
             if (img.naturalWidth > 0) naturalRes = `${img.naturalWidth}×${img.naturalHeight}`;
-            if (usingDirectMjpeg) camStatus = "live";
+            if (!paused && usingDirectMjpeg) camStatus = "live";
           }}
           onerror={() => {
-            if (usingDirectMjpeg) {
+            if (!paused && usingDirectMjpeg) {
               // Transparently fall back to `board.camera.frame` RPC stream when direct MJPEG isn't served.
               directFailedFor = mjpegKey;
               usingDirectMjpeg = false;
@@ -724,6 +848,14 @@
             }
           }}
         />
+      {:else if paused}
+        <div class="empty-box" data-stream-paused-box>
+          <Icon name="pause" sm={false} />
+          <div style="font-weight:600;color:var(--fg)">Stream paused</div>
+          <button type="button" class="btn sm pri" onclick={togglePause}>
+            <Icon name="play" />Resume live stream
+          </button>
+        </div>
       {:else}
         <div class="empty-box">
           <Icon name="camera" sm={false} />
@@ -801,6 +933,26 @@
             {/if}
 
             {#if hasStyxPreview}
+              <label class="row-sel">
+                <span>Preview FPS Limit <HelpTip text="Caps the live preview stream rate pushed via styx.set_preview (0 = uncapped direct MJPEG)." /></span>
+                <select
+                  class="sel mono cam-mini-sel"
+                  aria-label="Stream FPS limit"
+                  value={previewFpsCap}
+                  onchange={(e) =>
+                    selectPreviewFps(
+                      Number((e.currentTarget as HTMLSelectElement).value) as 0 | 120 | 60 | 30 | 15 | 5,
+                    )}
+                >
+                  <option value={0}>Uncapped (Max FPS)</option>
+                  <option value={120}>120 FPS</option>
+                  <option value={60}>60 FPS</option>
+                  <option value={30}>30 FPS</option>
+                  <option value={15}>15 FPS</option>
+                  <option value={5}>5 FPS</option>
+                </select>
+              </label>
+
               <div class="row-sel">
                 <span>Preview Width <HelpTip text="Live preview max width pushed via styx.set_preview (16..1920 px)." /></span>
                 <div class="seg-mini">
@@ -997,19 +1149,22 @@
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
-    gap: 6px 10px;
-    min-height: 36px;
+    gap: 6px 12px;
+    min-height: 38px;
     padding: 6px 12px;
     border-bottom: 1px solid var(--hairline);
     background: var(--inset);
     flex-shrink: 0;
   }
-  .cam-ph-left {
+  .cam-ph-group {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
     gap: 6px;
     min-width: 0;
+  }
+  .cam-ph-left {
+    flex: 0 1 auto;
   }
   .cam-ph-left h2 {
     margin: 0;
@@ -1017,12 +1172,21 @@
     font-weight: 600;
     color: var(--fg);
   }
+  .cam-picker {
+    height: 24px;
+    max-width: 240px;
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 0 24px 0 8px;
+  }
+  .cam-ph-telemetry {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
   .cam-ph-acts {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
+    flex: 0 0 auto;
+    justify-content: flex-end;
     gap: 5px;
-    min-width: 0;
   }
   .cam-mini-sel {
     height: 24px;

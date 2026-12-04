@@ -285,6 +285,24 @@
     align-items: center;
     gap: 7px;
     font-size: 12px;
+    min-width: 0;
+  }
+  .solo-top .dot {
+    flex: none;
+    flex-shrink: 0;
+    margin-left: 1px;
+  }
+  :global(.side .nav) {
+    overflow: visible;
+  }
+  :global(.side .nav > .dot) {
+    flex: none;
+    flex-shrink: 0;
+    margin: 0 1px;
+  }
+  :global(.side .brand > .dot) {
+    flex: none;
+    flex-shrink: 0;
   }
   .solo-sub {
     font-size: 10px;

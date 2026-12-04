@@ -62,8 +62,12 @@ pub struct HardwareDeviceRow {
     pub name: String,
     pub shown: String,
     pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bus: Option<String>,
     pub state: Option<String>,
     pub health: Option<String>,
+    #[serde(default)]
+    pub contracts: Vec<String>,
     pub readings: Vec<HardwareReadingRow>,
 }
 
@@ -192,7 +196,7 @@ impl Controllers {
             Err(_) => return Vec::new(),
         };
         if snap.first_samples_due || snap.devices.is_empty() {
-            tokio::time::sleep(Duration::from_millis(220)).await;
+            tokio::time::sleep(Duration::from_millis(420)).await;
             if let Ok(next) = tokio::time::timeout(Duration::from_secs(2), reader.snapshot()).await
             {
                 snap = next;
@@ -200,13 +204,19 @@ impl Controllers {
         }
         snap.devices
             .iter()
-            .filter(|d| d.listed)
+            .filter(|d| d.listed || !d.readings.is_empty())
             .map(|dev| HardwareDeviceRow {
                 name: dev.name.clone(),
                 shown: dev.shown_name().to_owned(),
                 kind: dev.kind.get().cloned(),
+                bus: dev.bus.get().cloned(),
                 state: dev.state.get().map(|s| format!("{s:?}").to_lowercase()),
                 health: dev.health.get().cloned(),
+                contracts: dev
+                    .contracts
+                    .iter()
+                    .filter_map(|c| c.tag.get().cloned())
+                    .collect(),
                 readings: dev
                     .readings
                     .iter()
@@ -320,8 +330,10 @@ impl Controllers {
                         name: "lemnos.cpu".into(),
                         shown: "CPU".into(),
                         kind: Some("cpu".into()),
+                        bus: Some("soc".into()),
                         state: Some("running".into()),
                         health: Some("ok".into()),
+                        contracts: vec!["system.stats/1".into()],
                         readings: vec![
                             HardwareReadingRow {
                                 name: "usage".into(),
@@ -332,6 +344,18 @@ impl Controllers {
                             HardwareReadingRow {
                                 name: "load_1m".into(),
                                 number: Some(0.42),
+                                text: None,
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "load_5m".into(),
+                                number: Some(0.38),
+                                text: None,
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "load_15m".into(),
+                                number: Some(0.31),
                                 text: None,
                                 unit: None,
                             },
@@ -347,12 +371,20 @@ impl Controllers {
                         name: "lemnos.memory".into(),
                         shown: "Memory".into(),
                         kind: Some("memory".into()),
+                        bus: Some("soc".into()),
                         state: Some("running".into()),
                         health: Some("ok".into()),
+                        contracts: vec!["system.stats/1".into()],
                         readings: vec![
                             HardwareReadingRow {
                                 name: "used_mb".into(),
                                 number: Some(512.0),
+                                text: None,
+                                unit: Some("MiB".into()),
+                            },
+                            HardwareReadingRow {
+                                name: "cached_mb".into(),
+                                number: Some(284.0),
                                 text: None,
                                 unit: Some("MiB".into()),
                             },
@@ -368,8 +400,10 @@ impl Controllers {
                         name: "lemnos.thermal".into(),
                         shown: "Thermal".into(),
                         kind: Some("thermal".into()),
+                        bus: Some("thermal".into()),
                         state: Some("running".into()),
                         health: Some("ok".into()),
+                        contracts: vec!["thermal/1".into()],
                         readings: vec![HardwareReadingRow {
                             name: "soc_temp".into(),
                             number: Some(46.2),
@@ -381,8 +415,10 @@ impl Controllers {
                         name: "lemnos.storage".into(),
                         shown: "Storage /".into(),
                         kind: Some("storage".into()),
+                        bus: Some("mmcblk0".into()),
                         state: Some("running".into()),
                         health: Some("ok".into()),
+                        contracts: vec!["storage/1".into()],
                         readings: vec![HardwareReadingRow {
                             name: "used_pct".into(),
                             number: Some(34.0),
@@ -394,8 +430,10 @@ impl Controllers {
                         name: "lemnos.net".into(),
                         shown: "Network".into(),
                         kind: Some("network".into()),
+                        bus: Some("netdev".into()),
                         state: Some("running".into()),
                         health: Some("ok".into()),
+                        contracts: vec!["network/1".into()],
                         readings: vec![
                             HardwareReadingRow {
                                 name: "eth0".into(),
@@ -421,8 +459,10 @@ impl Controllers {
                         name: "lemnos.usb".into(),
                         shown: "USB Topology".into(),
                         kind: Some("usb".into()),
+                        bus: Some("usb".into()),
                         state: Some("running".into()),
                         health: Some("ok".into()),
+                        contracts: vec!["usb/1".into()],
                         readings: vec![HardwareReadingRow {
                             name: "devices".into(),
                             number: Some(2.0),
@@ -726,6 +766,50 @@ fn offer_word(offer: &Offer) -> &'static str {
 /// Routes `controller.*` calls.
 pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
     match name {
+        "controller.hardware" => {
+            #[derive(Deserialize)]
+            struct HwArgs {
+                id: String,
+            }
+            let a: HwArgs = args(name, arguments)?;
+            let host = host_of(core, &a.id)?;
+            let now_ms = crate::core::now_ms();
+            if *core.mode() == Mode::Sim {
+                let mut status = core.controllers().sim_status(&a.id, &host);
+                // Add subtle realistic live oscillation in sim mode so sparklines animate smoothly.
+                let phase = (now_ms as f64 / 1500.0).sin();
+                for dev in &mut status.hardware {
+                    for r in &mut dev.readings {
+                        if let Some(n) = r.number.as_mut() {
+                            match r.name.as_str() {
+                                "usage" => {
+                                    *n = ((*n + phase * 4.5).clamp(4.0, 96.0) * 10.0).round() / 10.0
+                                }
+                                "load_1m" => {
+                                    *n = ((*n + phase * 0.12).max(0.05) * 100.0).round() / 100.0
+                                }
+                                "soc_temp" => *n = ((*n + phase * 1.1) * 10.0).round() / 10.0,
+                                "used_mb" => *n = (*n + phase * 24.0).clamp(256.0, 1800.0).round(),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                return Ok(json!({
+                    "id": a.id,
+                    "host": host,
+                    "hardware": status.hardware,
+                    "ts_ms": now_ms,
+                }));
+            }
+            let hardware = core.controllers().read_hardware(core, &host).await;
+            Ok(json!({
+                "id": a.id,
+                "host": host,
+                "hardware": hardware,
+                "ts_ms": now_ms,
+            }))
+        }
         "controller.status" => {
             let a: StatusArgs = args(name, arguments)?;
             let host = host_of(core, &a.id)?;

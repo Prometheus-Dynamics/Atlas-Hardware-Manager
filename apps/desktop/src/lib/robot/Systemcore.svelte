@@ -8,6 +8,7 @@
   import Icon from "../ui/Icon.svelte";
   import Skel from "../ui/Skel.svelte";
   import Notice from "../ui/Notice.svelte";
+  import Spark from "../ui/Spark.svelte";
   import { call } from "../api/client";
   import { IS_WEB_MODE } from "../api/mode";
   import { app, breadcrumb, inventory } from "../stores/app.svelte";
@@ -38,8 +39,10 @@
     name: string;
     shown: string;
     kind: string | null;
+    bus?: string | null;
     state: string | null;
     health: string | null;
+    contracts?: string[];
     readings: HardwareReading[];
   };
   type ControllerStatus = {
@@ -62,6 +65,12 @@
   const teamNum = $derived(device?.identity.attributes["team"] ?? device?.serial ?? id.split(":")[1] ?? "—");
 
   let status = $state<ControllerStatus | null>(null);
+  let liveHardware = $state<HardwareDevice[]>([]);
+  let hwLastTs = $state<number>(0);
+  let cpuHist = $state<number[]>([]);
+  let tempHist = $state<number[]>([]);
+  let memHist = $state<number[]>([]);
+  let storageHist = $state<number[]>([]);
   let loading = $state(false);
   let busy = $state("");
   let notice = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
@@ -73,17 +82,169 @@
   let sshKey = $state("");
   let catalogDir = $state("");
 
+  function extractVitals(devs: HardwareDevice[]) {
+    const findNum = (devPred: (d: HardwareDevice) => boolean, names: string[], unitHint?: string): number | null => {
+      for (const d of devs) {
+        if (!devPred(d)) continue;
+        for (const n of names) {
+          const r = d.readings.find((x) => x.number !== null && x.name.toLowerCase().includes(n));
+          if (r && r.number !== null) return r.number;
+        }
+        if (unitHint) {
+          const r = d.readings.find((x) => x.number !== null && (x.unit ?? "").toLowerCase().includes(unitHint));
+          if (r && r.number !== null) return r.number;
+        }
+      }
+      return null;
+    };
+    const findText = (devPred: (d: HardwareDevice) => boolean, names: string[]): string | null => {
+      for (const d of devs) {
+        if (!devPred(d)) continue;
+        for (const n of names) {
+          const r = d.readings.find((x) => x.text !== null && x.name.toLowerCase().includes(n));
+          if (r && r.text !== null) return r.text;
+        }
+      }
+      return null;
+    };
+    const anyDev = () => true;
+    const isCpu = (d: HardwareDevice) =>
+      `${d.name} ${d.kind ?? ""}`.toLowerCase().includes("cpu") ||
+      (d.contracts ?? []).includes("system.stats/1");
+    const isMem = (d: HardwareDevice) =>
+      `${d.name} ${d.kind ?? ""}`.toLowerCase().includes("mem") ||
+      (d.contracts ?? []).includes("system.stats/1");
+    const isTherm = (d: HardwareDevice) =>
+      `${d.name} ${d.kind ?? ""}`.toLowerCase().includes("therm") ||
+      `${d.name} ${d.kind ?? ""}`.toLowerCase().includes("temp") ||
+      (d.contracts ?? []).some((c) => c.startsWith("thermal/"));
+    const isStorage = (d: HardwareDevice) =>
+      `${d.name} ${d.kind ?? ""}`.toLowerCase().includes("stor") ||
+      `${d.name} ${d.kind ?? ""}`.toLowerCase().includes("disk") ||
+      `${d.name} ${d.kind ?? ""}`.toLowerCase().includes("fs");
+
+    const cpuPct = findNum(isCpu, ["usage", "cpu_pct", "cpu_usage", "util"]);
+    const load1 = findNum(anyDev, ["load_1m", "load1"]);
+    const load5 = findNum(anyDev, ["load_5m", "load5"]);
+    const load15 = findNum(anyDev, ["load_15m", "load15"]);
+    const throttled = findText(isCpu, ["throttl"]);
+
+    const tempC = findNum(isTherm, ["soc_temp", "cpu_temp", "temp", "celsius"], "°c") ?? findNum(anyDev, ["soc_temp", "cpu_temp"]);
+
+    // Support both `mem_total_kib`/`mem_available_kib` (system.stats/1) AND `used_mb`/`total_mb`!
+    const totalKib = findNum(isMem, ["mem_total_kib"]);
+    const availKib = findNum(isMem, ["mem_available_kib"]);
+    const cachedKib = findNum(isMem, ["mem_cached_kib"]);
+    const buffersKib = findNum(isMem, ["mem_buffers_kib"]) ?? 0;
+    const usedMb = findNum(isMem, ["used_mb", "mem_used_mb", "used_mib"]);
+    const cachedMb = findNum(isMem, ["cached_mb", "mem_cached_mb"]);
+    const totalMb = findNum(isMem, ["total_mb", "mem_total_mb", "total_mib"]);
+
+    let memTotalGb: number | null = null;
+    let memUsedGb: number | null = null;
+    let memCachedGb: number | null = null;
+    let memAvailGb: number | null = null;
+    let memPct: number | null = null;
+    let memCachedPct = 0;
+
+    if (totalKib !== null && totalKib > 0 && availKib !== null) {
+      const usedKib = Math.max(0, totalKib - availKib);
+      const cacheKib = (cachedKib ?? 0) + buffersKib;
+      memTotalGb = totalKib / (1024 * 1024);
+      memUsedGb = usedKib / (1024 * 1024);
+      memCachedGb = cacheKib / (1024 * 1024);
+      memAvailGb = availKib / (1024 * 1024);
+      memPct = Math.min(100, Math.max(0, (usedKib / totalKib) * 100));
+      memCachedPct = Math.min(100 - memPct, Math.max(0, (cacheKib / totalKib) * 100));
+    } else if (totalMb !== null && totalMb > 0 && usedMb !== null) {
+      memTotalGb = totalMb / 1024;
+      memUsedGb = usedMb / 1024;
+      memCachedGb = cachedMb !== null ? cachedMb / 1024 : 0;
+      memAvailGb = Math.max(0, totalMb - usedMb) / 1024;
+      memPct = Math.min(100, Math.max(0, (usedMb / totalMb) * 100));
+      memCachedPct = cachedMb !== null ? Math.min(100 - memPct, Math.max(0, (cachedMb / totalMb) * 100)) : 0;
+    }
+
+    const storagePct = findNum(isStorage, ["used_pct", "use_pct", "percent", "usage"], "%");
+    const storageFreeGb = findNum(isStorage, ["free_gb", "avail_gb", "free_gib"]);
+    const storageTotalGb = findNum(isStorage, ["total_gb", "size_gb", "total_gib"]);
+
+    // Network interfaces (`eth0`, `usb0`, `can0`, etc.)
+    const netIfaces: { name: string; detail: string; up: boolean }[] = [];
+    for (const d of devs) {
+      const lo = `${d.name} ${d.kind ?? ""}`.toLowerCase();
+      if (!lo.includes("net") && !lo.includes("eth") && !lo.includes("can") && !lo.includes("iface")) continue;
+      for (const r of d.readings) {
+        const val = fmtReading(r);
+        const up = !/\b(down|off|disconnected|no-carrier)\b/i.test(val);
+        netIfaces.push({ name: r.name, detail: val, up });
+      }
+    }
+
+    // USB device count / entries
+    let usbCount: number | null = null;
+    const usbDetails: { name: string; value: string }[] = [];
+    for (const d of devs) {
+      const lo = `${d.name} ${d.kind ?? ""}`.toLowerCase();
+      if (!lo.includes("usb")) continue;
+      for (const r of d.readings) {
+        if (r.number !== null && (r.name.toLowerCase().includes("device") || r.name.toLowerCase().includes("count"))) {
+          usbCount = Math.round(r.number);
+        }
+        usbDetails.push({ name: r.name, value: fmtReading(r) });
+      }
+    }
+
+    return {
+      cpuPct,
+      load1,
+      load5,
+      load15,
+      throttled,
+      tempC,
+      memTotalGb,
+      memUsedGb,
+      memCachedGb,
+      memAvailGb,
+      memPct,
+      memCachedPct,
+      storagePct,
+      storageFreeGb,
+      storageTotalGb,
+      netIfaces,
+      usbCount,
+      usbDetails,
+    };
+  }
+
+  function recordHardwareSample(devs: HardwareDevice[], tsMs: number) {
+    if (devs.length === 0) return;
+    liveHardware = devs;
+    hwLastTs = tsMs || Date.now();
+    const v = extractVitals(devs);
+    const push = (arr: number[], val: number | null) =>
+      val !== null && Number.isFinite(val) ? [...arr, val].slice(-60) : arr;
+    cpuHist = push(cpuHist, v.cpuPct);
+    tempHist = push(tempHist, v.tempC);
+    memHist = push(memHist, v.memPct);
+    storageHist = push(storageHist, v.storagePct);
+  }
+
   async function refresh() {
     if (!device) return;
     loading = true;
     try {
-      status = await call<ControllerStatus>("controller.status", {
+      const next = await call<ControllerStatus>("controller.status", {
         id,
         user: sshUser.trim() || undefined,
         password: sshPassword || undefined,
         key: sshKey.trim() || undefined,
         catalog_dir: catalogDir.trim() || undefined,
       });
+      status = next;
+      if (next.hardware && next.hardware.length > 0) {
+        recordHardwareSample(next.hardware, Date.now());
+      }
     } catch (e) {
       notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
     } finally {
@@ -92,9 +253,44 @@
   }
 
   $effect(() => {
+    void id;
+    liveHardware = [];
+    cpuHist = [];
+    tempHist = [];
+    memHist = [];
+    storageHist = [];
+    hwLastTs = 0;
+  });
+
+  $effect(() => {
     if (app.ready && device) {
       void refresh();
     }
+  });
+
+  // Live 1.5s Lemnos hardware telemetry polling while Orion is reachable on SystemCore.
+  $effect(() => {
+    const ready = app.ready && Boolean(device) && hasOrion;
+    const ctrlId = id;
+    if (!ready || !ctrlId) return;
+    let alive = true;
+    const poll = async () => {
+      try {
+        const res = await call<{ hardware?: HardwareDevice[]; ts_ms?: number }>("controller.hardware", { id: ctrlId });
+        if (!alive) return;
+        if (res?.hardware && res.hardware.length > 0) {
+          recordHardwareSample(res.hardware, res.ts_ms ?? Date.now());
+        }
+      } catch {
+        // Keep last live readings on transient network hiccup
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 1500);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
   });
 
   async function installOrion() {
@@ -199,7 +395,16 @@
     (status?.products ?? []).filter((p) => !p.name.startsWith("systemcore-")),
   );
   const bundleNeedsUpdate = $derived(coreBundleProducts.some((p) => p.offer !== "current"));
-  const hwDevices = $derived(status?.hardware ?? []);
+  const hwDevices = $derived(liveHardware.length > 0 ? liveHardware : (status?.hardware ?? []));
+  const vitals = $derived(extractVitals(hwDevices));
+
+  function devTone(dev: HardwareDevice): "ok" | "warn" | "err" | "neu" {
+    const h = (dev.health ?? "").toLowerCase();
+    if (h === "ok" || h === "healthy") return "ok";
+    if (h === "degraded" || h === "warn") return "warn";
+    if (h) return "err";
+    return dev.state === "running" ? "ok" : "neu";
+  }
 
   function fmtReading(r: HardwareReading): string {
     if (r.text !== null && r.text !== undefined) return r.text;
@@ -229,9 +434,7 @@
     title={nameOf(device)}
     crumb="Controllers /"
     grid={hasOrion
-      ? hwDevices.length > 0
-        ? "grid-template-rows:auto auto minmax(0,1fr); grid-template-columns:minmax(0,1fr) minmax(0,1fr);"
-        : "grid-template-rows:auto minmax(0,1fr); grid-template-columns:minmax(0,1fr) minmax(0,1fr);"
+      ? "grid-template-rows:minmax(0,1fr); grid-template-columns:minmax(0,1fr);"
       : "grid-template-rows:auto minmax(0,1fr); grid-template-columns:minmax(0,1fr);"}
   >
     {#snippet chips()}
@@ -270,6 +473,7 @@
       {/if}
     {/snippet}
 
+    {#if !hasOrion}
     <!-- Top Vitals & Controller Identity Card -->
     <section class="panel" style="grid-column:1/-1" data-panel="controller-summary">
       <div class="ph">
@@ -340,8 +544,7 @@
       </details>
     </section>
 
-    {#if !hasOrion}
-      <!-- Clean, Honest Setup Prompt when Orion is Not Installed (ZERO dimmed fake data!) -->
+    <!-- Clean, Honest Setup Prompt when Orion is Not Installed (ZERO dimmed fake data!) -->
       <section class="panel fill" data-panel="controller-setup">
         <div class="ph">
           <h2>Orion &amp; Gateway Setup</h2>
@@ -375,40 +578,277 @@
         </div>
       </section>
     {:else}
-      <!-- Full-width Live SystemCore Hardware Vitals (when Lemnos telemetry answers over Orion) -->
-      {#if hwDevices.length > 0}
-        <section class="panel" style="grid-column:1/-1" data-panel="controller-hardware">
-          <div class="ph">
-            <h2>Live Controller Hardware Telemetry</h2>
-            <span class="chip ok mono">{hwDevices.length} Lemnos devices</span>
-            <span class="grow"></span>
-            <span class="faint mono" style="font-size:10.5px">via lemnosd · lemnos-orion</span>
+      <div class="sc-scroll">
+      <!-- Top Vitals & Controller Identity Card -->
+      <section class="panel sc-block" data-panel="controller-summary">
+        <div class="ph">
+          <h2>Controller Overview</h2>
+          <span class="chip neu">SystemCore</span>
+          <span class="grow"></span>
+          {#if !IS_WEB_MODE && hasOrion && (status?.host || device.ip)}
+            <button
+              type="button"
+              class="btn sm pri"
+              data-open-atlas-web
+              onclick={() => call("board.open_url", { url: `http://${status?.host ?? device.ip}:5808` }).catch(() => {})}
+            >
+              <Icon name="external" />Open Atlas Web UI (:5808)
+            </button>
+          {/if}
+          {#if device.ip}
+            <button type="button" class="btn sm quiet" onclick={() => call("board.open_url", { url: `http://${device.ip}:4800` }).catch(() => {})}>
+              <Icon name="external" />Open Controller Web
+            </button>
+          {/if}
+        </div>
+        <div class="pb flush tiles">
+          <div class="tile">
+            <div class="lbl">Team Number</div>
+            <div class="val mono">{teamNum}</div>
+            <div class="foot">FRC Robot Controller</div>
           </div>
-          <div class="pb hw-grid">
-            {#each hwDevices as dev (dev.name)}
-              <div class="hw-card">
-                <div class="hw-head">
-                  <b>{dev.shown}</b>
-                  <span class="chip {dev.health === 'ok' || dev.state === 'running' ? 'ok' : 'neu'} mono">
-                    {dev.health ?? dev.state ?? "live"}
-                  </span>
+          <div class="tile">
+            <div class="lbl">Address</div>
+            <div class="val mono" style="font-size:15px">{status?.host ?? device.ip ?? device.identity.address}</div>
+            <div class="foot">USB / Ethernet · SSH :22</div>
+          </div>
+          <div class="tile">
+            <div class="lbl">Orion &amp; Gateway</div>
+            <div class="val" style="font-size:15px">{checkingInitial ? "Checking…" : "Running"}</div>
+            <div class="foot">{status?.node?.name ?? "Orion :9200 active"}</div>
+          </div>
+          <div class="tile">
+            <div class="lbl">Packages &amp; Boards</div>
+            <div class="val mono" style="font-size:15px">
+              {status?.products.length ?? 0} pkgs · {status?.boards_behind.length ?? 0} boards
+            </div>
+            <div class="foot">{status?.resources.length ?? 0} Orion resources</div>
+          </div>
+        </div>
+
+        {#if notice}
+          <div data-controller-notice>
+            <Notice
+              tone={notice.tone}
+              text={notice.text}
+              spinning={busy === "install"}
+              style="margin:8px 12px"
+              ondismiss={() => (notice = null)}
+            />
+          </div>
+        {/if}
+
+        <details class="ssh-fold">
+          <summary class="faint">SSH credentials &amp; package catalog (automatic by default)</summary>
+          <div class="ssh-grid">
+            <input class="inp mono" placeholder="SSH user (auto: systemcore / admin / root)" bind:value={sshUser} />
+            <input class="inp mono" type="password" placeholder="SSH password (optional)" bind:value={sshPassword} />
+            <input class="inp mono" placeholder="Private key path (optional)" bind:value={sshKey} />
+            <input class="inp mono" placeholder="Product .ipk catalog dir (auto-detected)" bind:value={catalogDir} />
+          </div>
+        </details>
+      </section>
+
+      <!-- Full-width Raze-Style Live Controller Vitals + Sparklines + Structured Hardware Cards -->
+      <section class="panel sc-block" data-panel="controller-hardware">
+        <div class="ph">
+          <h2>Live Controller Hardware</h2>
+          <span class="chip {hwDevices.length > 0 ? 'ok' : 'neu'} mono">
+            {#if hwDevices.length > 0}
+              <span class="dot ok pulse"></span>{hwDevices.length} Lemnos sensors
+            {:else}
+              <span class="dot spin"></span>Subscribing to Lemnos…
+            {/if}
+          </span>
+          <span class="grow"></span>
+          {#if hwLastTs > 0}
+            <span class="faint mono" style="font-size:10.5px">Live 1.5 s · lemnosd</span>
+          {/if}
+        </div>
+
+        {#if hwDevices.length === 0}
+          <div class="pb"><Skel rows={2} row="" style="height:36px" /></div>
+        {:else}
+          <!-- Live Vitals Tile Strip with Sparklines (matching Raze Board Overview!) -->
+          <div class="pb flush tiles" data-controller-vitals>
+            <div class="tile">
+              <div class="lbl">CPU Usage</div>
+              <div class="val">
+                {vitals.cpuPct !== null ? vitals.cpuPct.toFixed(1) : "—"}<small>%</small>
+              </div>
+              <div class="foot">
+                {[
+                  vitals.load1 !== null ? `Load ${vitals.load1.toFixed(2)}` : "",
+                  vitals.load5 !== null ? vitals.load5.toFixed(2) : "",
+                  vitals.throttled ? `Throttle ${vitals.throttled}` : "",
+                ].filter(Boolean).join(" · ") || "Controller SoC"}
+              </div>
+              {#if cpuHist.length > 1}
+                <Spark values={cpuHist} series={1} />
+              {/if}
+            </div>
+
+            <div class="tile">
+              <div class="lbl">SoC Temp</div>
+              <div class="val">
+                {vitals.tempC !== null ? vitals.tempC.toFixed(1) : "—"}<small> °C</small>
+              </div>
+              <div class="foot">
+                {vitals.tempC !== null ? (vitals.tempC >= 75 ? "Thermal warning" : "Nominal thermal") : "Thermal sensor"}
+              </div>
+              {#if tempHist.length > 1}
+                <Spark values={tempHist} series={3} />
+              {/if}
+            </div>
+
+            <div class="tile">
+              <div class="lbl">Memory</div>
+              <div class="val">
+                {vitals.memUsedGb !== null ? vitals.memUsedGb.toFixed(2) : "—"}
+                <small>{vitals.memTotalGb !== null ? `/ ${vitals.memTotalGb.toFixed(1)} GiB` : "GiB"}</small>
+              </div>
+              <div class="foot">
+                {vitals.memPct !== null ? `${Math.round(vitals.memPct)}% used` : "RAM"}
+                {vitals.memAvailGb !== null ? ` · ${vitals.memAvailGb.toFixed(2)} GiB free` : ""}
+              </div>
+              {#if memHist.length > 1}
+                <Spark values={memHist} series={2} />
+              {/if}
+            </div>
+
+            <div class="tile">
+              <div class="lbl">Storage /</div>
+              <div class="val">
+                {vitals.storagePct !== null ? Math.round(vitals.storagePct) : "—"}<small>%</small>
+              </div>
+              <div class="foot">
+                {vitals.storageFreeGb !== null && vitals.storageTotalGb !== null
+                  ? `${vitals.storageFreeGb.toFixed(1)} / ${vitals.storageTotalGb.toFixed(1)} GB free`
+                  : "Root filesystem"}
+              </div>
+              {#if storageHist.length > 1}
+                <Spark values={storageHist} series={4} />
+              {/if}
+            </div>
+
+            <div class="tile">
+              <div class="lbl">Network &amp; USB</div>
+              <div class="val" style="font-size:15px">
+                {vitals.netIfaces.filter((n) => n.up).length}/{vitals.netIfaces.length || 0} links
+              </div>
+              <div class="foot">
+                {vitals.usbCount !== null ? `${vitals.usbCount} USB ${vitals.usbCount === 1 ? "device" : "devices"}` : "Ethernet · USB · CAN"}
+              </div>
+            </div>
+          </div>
+
+          <!-- Structured Hardware Cards Grid (matching HardwareCharts.svelte!) -->
+          <div class="pb sc-hw-cards">
+            <!-- System Memory Breakdown Card -->
+            {#if vitals.memPct !== null && vitals.memTotalGb !== null}
+              <div class="sc-card">
+                <div class="sc-card-head">
+                  <Icon name="chip" /><b>System Memory</b>
+                  <span class="sp"></span>
+                  <span class="chip {vitals.memPct >= 85 ? 'warn' : 'ok'} mono">{Math.round(vitals.memPct)}% used</span>
                 </div>
-                <div class="hw-readings">
-                  {#each dev.readings.slice(0, 6) as r (r.name)}
-                    <div class="hw-row">
-                      <span class="faint mono">{r.name}</span>
-                      <span class="mono">{fmtReading(r)}</span>
+                <div class="sc-card-body">
+                  <div class="mem-bar" aria-label="Controller memory utilization">
+                    <span class="mem-used" style="width:{Math.round(vitals.memPct)}%"></span>
+                    <span class="mem-cached" style="width:{Math.round(vitals.memCachedPct)}%"></span>
+                  </div>
+                  <div class="mem-grid mono">
+                    <div><span class="faint">Used</span><b>{vitals.memUsedGb?.toFixed(2)} GiB</b></div>
+                    <div><span class="faint">Cached</span><span>{(vitals.memCachedGb ?? 0).toFixed(2)} GiB</span></div>
+                    <div><span class="faint">Available</span><span>{(vitals.memAvailGb ?? 0).toFixed(2)} GiB</span></div>
+                    <div><span class="faint">Total</span><span>{vitals.memTotalGb.toFixed(2)} GiB</span></div>
+                  </div>
+                </div>
+              </div>
+            {/if}
+
+            <!-- Network Interfaces Card (eth0 / usb0 / can0) -->
+            {#if vitals.netIfaces.length > 0}
+              <div class="sc-card">
+                <div class="sc-card-head">
+                  <Icon name="link" /><b>Network &amp; Bus Links</b>
+                  <span class="sp"></span>
+                  <span class="chip neu mono">{vitals.netIfaces.length} ifaces</span>
+                </div>
+                <div class="sc-card-body">
+                  {#each vitals.netIfaces as iface (iface.name)}
+                    <div class="sc-kv-row">
+                      <span style="display:inline-flex;align-items:center;gap:6px">
+                        <span class="dot {iface.up ? 'ok' : 'off'}"></span>
+                        <b class="mono">{iface.name}</b>
+                      </span>
+                      <span class="mono faint ell">{iface.detail}</span>
                     </div>
                   {/each}
                 </div>
               </div>
-            {/each}
-          </div>
-        </section>
-      {/if}
+            {/if}
 
+            <!-- Storage & USB Topology Card -->
+            <div class="sc-card">
+              <div class="sc-card-head">
+                <Icon name="drive" /><b>Storage &amp; USB</b>
+                <span class="sp"></span>
+                {#if vitals.usbCount !== null}
+                  <span class="chip info mono">{vitals.usbCount} USB</span>
+                {/if}
+              </div>
+              <div class="sc-card-body">
+                {#if vitals.storagePct !== null}
+                  <div class="sc-kv-row">
+                    <span>Root Partition (/)</span>
+                    <b class="mono">{Math.round(vitals.storagePct)}% used</b>
+                  </div>
+                  <div class="mem-bar" aria-label="Storage utilization">
+                    <span class="mem-used" style="width:{Math.min(100, Math.round(vitals.storagePct))}%"></span>
+                  </div>
+                {/if}
+                {#each vitals.usbDetails.slice(0, 4) as u (u.name)}
+                  <div class="sc-kv-row">
+                    <span class="faint mono">{u.name}</span>
+                    <span class="mono ell">{u.value}</span>
+                  </div>
+                {:else}
+                  <div class="faint" style="font-size:11px">USB topology monitored by Lemnos.</div>
+                {/each}
+              </div>
+            </div>
+          </div>
+
+          <!-- Expandable Compact Driver Diagnostics (matching HardwareCharts.svelte) -->
+          <details class="sc-diag-fold">
+            <summary class="faint">
+              <b>Hardware Driver Diagnostics</b>
+              <span class="chip neu mono">{hwDevices.length} drivers</span>
+              <span class="sp"></span>
+              <span style="font-size:10.5px">Click to inspect all raw readings</span>
+            </summary>
+            <div class="sc-diag-table">
+              {#each hwDevices as dev (dev.name)}
+                <div class="sc-diag-row">
+                  <span class="dot {devTone(dev) === 'neu' ? 'off' : devTone(dev)}"></span>
+                  <b class="ell">{dev.shown}</b>
+                  <span class="faint mono ell">{dev.bus ?? dev.kind ?? "—"}</span>
+                  <span class="chip {devTone(dev)}">{dev.health ?? dev.state ?? "live"}</span>
+                  <span class="faint mono ell">
+                    {dev.readings.map((r) => `${r.name}: ${fmtReading(r)}`).join(" · ") || "nominal"}
+                  </span>
+                </div>
+              {/each}
+            </div>
+          </details>
+        {/if}
+      </section>
+
+      <!-- Bottom 2-column Grid: Orion Resources & Products + Boards Behind Gateway -->
+      <div class="sc-two-col">
       <!-- Left: Orion Resources & Products (.ipk) -->
-      <section class="panel fill" data-panel="controller-products">
+      <section class="panel" data-panel="controller-products">
         <div class="ph">
           <h2>Orion Resources &amp; Extensions</h2>
           <span class="grow"></span>
@@ -483,7 +923,7 @@
       </section>
 
       <!-- Right: Boards Behind Gateway -->
-      <section class="panel fill" data-panel="controller-behind">
+      <section class="panel" data-panel="controller-behind">
         <div class="ph">
           <h2>Boards Behind Controller Gateway</h2>
           <span class="grow"></span>
@@ -512,11 +952,36 @@
           {/each}
         </div>
       </section>
+      </div>
+      </div>
     {/if}
   </Page>
 {/if}
 
 <style>
+  .sc-scroll {
+    min-height: 0;
+    height: 100%;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-right: 2px;
+  }
+  .sc-block {
+    flex: none;
+  }
+  .sc-two-col {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    flex: none;
+  }
+  @media (max-width: 960px) {
+    .sc-two-col {
+      grid-template-columns: 1fr;
+    }
+  }
   .ssh-fold {
     border-top: 1px solid var(--hairline);
     padding: 6px 12px;
@@ -589,37 +1054,106 @@
     border: 1px solid var(--hairline);
     background: var(--inset);
   }
-  .hw-grid {
+  .sc-hw-cards {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
-    gap: 8px;
+    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    gap: 10px;
+    border-top: 1px solid var(--hairline);
   }
-  .hw-card {
-    padding: 8px 10px;
+  .sc-card {
+    border: 1px solid var(--glass-border);
     border-radius: 6px;
-    border: 1px solid var(--hairline);
     background: var(--inset);
+    overflow: hidden;
     display: flex;
     flex-direction: column;
-    gap: 6px;
   }
-  .hw-head {
+  .sc-card-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--glass);
+    font-size: 11.5px;
+  }
+  .sc-card-body {
+    padding: 9px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .sc-kv-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
-    font-size: 12px;
-  }
-  .hw-readings {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-  }
-  .hw-row {
-    display: flex;
-    justify-content: space-between;
     gap: 8px;
     font-size: 11px;
+    min-width: 0;
+  }
+  .mem-bar {
+    height: 8px;
+    border-radius: 4px;
+    background: var(--glass-strong);
+    overflow: hidden;
+    display: flex;
+  }
+  .mem-used {
+    background: var(--accent);
+    height: 100%;
+  }
+  .mem-cached {
+    background: var(--info);
+    opacity: 0.65;
+    height: 100%;
+  }
+  .mem-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 12px;
+    font-size: 11px;
+  }
+  .mem-grid > div {
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+  }
+  .sc-diag-fold {
+    border-top: 1px solid var(--hairline);
+    background: var(--inset);
+  }
+  .sc-diag-fold summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 12px;
+    cursor: pointer;
+    user-select: none;
+    list-style: none;
+    font-size: 11px;
+  }
+  .sc-diag-fold summary::-webkit-details-marker {
+    display: none;
+  }
+  .sc-diag-table {
+    border-top: 1px solid var(--hairline);
+    display: flex;
+    flex-direction: column;
+  }
+  .sc-diag-row {
+    display: grid;
+    grid-template-columns: 12px minmax(110px, 0.8fr) minmax(64px, 0.45fr) 76px minmax(0, 1.8fr);
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--hairline);
+    font-size: 11px;
+  }
+  .sc-diag-row:last-child {
+    border-bottom: 0;
+  }
+  .sp {
+    flex: 1;
   }
   .adv-pkgs {
     margin-top: 6px;

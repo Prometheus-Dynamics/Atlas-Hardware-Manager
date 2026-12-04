@@ -220,6 +220,7 @@ async fn route(core: &Core, name: &str, arguments: Value) -> CallResult {
             core.log().breadcrumb(&format!("forgot device {id}"));
             Ok(json!({ "id": id, "forgotten": removed }))
         }
+        "camera.snapshot.save" => crate::board::save_snapshot(core, arguments).await,
         _ if name.starts_with("local_server.") => {
             crate::local_server::call(core, name, arguments).await
         }

@@ -2922,6 +2922,177 @@ pub(crate) fn wake_readers(core: &Core) {
     }
 }
 
+/// Saves a camera snapshot directly to disk (`~/Pictures/Atlas/` or fallback `~/Downloads/Atlas/`)
+/// so the desktop WebView never navigates to a `data:` / `blob:` / MJPEG URL.
+pub async fn save_snapshot(core: &Core, arguments: Value) -> CallResult {
+    use base64::Engine as _;
+
+    #[derive(Deserialize)]
+    struct SnapshotReq {
+        #[serde(default)]
+        filename: Option<String>,
+        #[serde(default)]
+        data_base64: Option<String>,
+        #[serde(default)]
+        bytes: Option<Vec<u8>>,
+        #[serde(default)]
+        board_id: Option<String>,
+        #[serde(default)]
+        topic: Option<String>,
+        #[serde(default)]
+        field: Option<String>,
+        #[serde(default)]
+        url: Option<String>,
+    }
+
+    let req: SnapshotReq = args("camera.snapshot.save", arguments)?;
+    let (img_bytes, default_ext): (Vec<u8>, &str) = if let Some(raw) = req.bytes
+        && !raw.is_empty()
+    {
+        (raw, "jpg")
+    } else if let Some(b64_raw) = req.data_base64.filter(|s| !s.trim().is_empty()) {
+        let trimmed = b64_raw.trim();
+        let (ext, b64) = if let Some((header, payload)) = trimmed.split_once(",")
+            && header.starts_with("data:")
+        {
+            let ext = if header.contains("image/png") {
+                "png"
+            } else if header.contains("image/webp") {
+                "webp"
+            } else {
+                "jpg"
+            };
+            (ext, payload)
+        } else {
+            ("jpg", trimmed)
+        };
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(b64.trim())
+            .map_err(|e| CallError(format!("invalid snapshot image encoding: {e}")))?;
+        (decoded, ext)
+    } else if let Some(http_url) = req.url.filter(|u| !u.trim().is_empty()) {
+        let jpeg = fetch_http_mjpeg_frame(http_url.trim())
+            .await
+            .map_err(CallError)?;
+        (jpeg, "jpg")
+    } else if let (Some(bid), Some(topic), Some(field)) = (
+        req.board_id.filter(|s| !s.trim().is_empty()),
+        req.topic.filter(|s| !s.trim().is_empty()),
+        req.field.filter(|s| !s.trim().is_empty()),
+    ) {
+        let target = target(core, &bid)?;
+        let handle = connected(core, &target)?;
+        let reader = Arc::clone(
+            lock(&core.boards().hardware)
+                .entry(target.address.clone())
+                .or_insert_with(|| Arc::new(Hardware::new(handle.clone(), target.link.clone()))),
+        );
+        let raw = reader
+            .read_frame(&topic, &field)
+            .await
+            .map_err(CallError)?
+            .ok_or_else(|| CallError(format!("no live frame available on {topic}.{field}")))?;
+        let (mime, img) = extract_image_payload(&raw)
+            .ok_or_else(|| CallError(format!("frame on {topic}.{field} is not an image")))?;
+        let ext = if mime == "image/png" {
+            "png"
+        } else if mime == "image/webp" {
+            "webp"
+        } else {
+            "jpg"
+        };
+        (img.to_vec(), ext)
+    } else {
+        return Err(CallError(
+            "camera.snapshot.save requires `data_base64`, `bytes`, `url`, or `board_id`+`topic`+`field`"
+                .into(),
+        ));
+    };
+
+    if img_bytes.is_empty() {
+        return Err(CallError("snapshot image is empty".into()));
+    }
+
+    let raw_name = req
+        .filename
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("atlas-snapshot-{}.{default_ext}", now_ms()));
+    let mut safe: String = raw_name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    while safe.starts_with('.') {
+        safe.remove(0);
+    }
+    if safe.is_empty() {
+        safe = format!("atlas-snapshot-{}.{default_ext}", now_ms());
+    }
+    let lower = safe.to_ascii_lowercase();
+    if !lower.ends_with(".jpg")
+        && !lower.ends_with(".jpeg")
+        && !lower.ends_with(".png")
+        && !lower.ends_with(".webp")
+    {
+        safe.push('.');
+        safe.push_str(default_ext);
+    }
+
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let out_dir = if let Some(pic) = std::env::var_os("XDG_PICTURES_DIR")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+    {
+        pic.join("Atlas")
+    } else if let Some(ref h) = home {
+        let pictures = h.join("Pictures");
+        if pictures.is_dir() || std::fs::create_dir_all(&pictures).is_ok() {
+            pictures.join("Atlas")
+        } else {
+            h.join("Downloads").join("Atlas")
+        }
+    } else {
+        core.dirs().map_or_else(
+            || std::env::temp_dir().join("atlas-snapshots"),
+            |d| d.data.join("snapshots"),
+        )
+    };
+
+    let dest = out_dir.join(&safe);
+    let bytes_len = img_bytes.len();
+    let dest_bg = dest.clone();
+    tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        if let Some(parent) = dest_bg.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&dest_bg, &img_bytes)
+    })
+    .await
+    .map_err(|e| CallError(format!("snapshot save task failed: {e}")))?
+    .map_err(|e| CallError(format!("could not write snapshot {}: {e}", dest.display())))?;
+
+    let full_path = dest.display().to_string();
+    let display_path = home
+        .as_deref()
+        .and_then(|h| dest.strip_prefix(h).ok())
+        .map_or_else(|| full_path.clone(), |rel| format!("~/{}", rel.display()));
+
+    core.log().breadcrumb(&format!(
+        "saved camera snapshot {display_path} ({bytes_len} B)"
+    ));
+
+    Ok(json!({
+        "path": full_path,
+        "display_path": display_path,
+        "bytes": bytes_len,
+    }))
+}
+
 #[cfg(all(test, feature = "sim"))]
 mod tests {
     use crate::paths::Dirs;
@@ -2963,5 +3134,26 @@ mod tests {
             atlas_files::JOB_STEP_TIMEOUT
         );
         assert!(atlas_files::JOB_STEP_TIMEOUT > atlas_files::BOARD_COMMIT_CEILING);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn camera_snapshot_save_decodes_data_url_to_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(Options::new(Some(Dirs::under(dir.path())), Mode::Sim)).await;
+        // Minimal valid JPEG SOI+EOI bytes base64-encoded inside a data URL.
+        let res = super::save_snapshot(
+            &core,
+            serde_json::json!({
+                "filename": "../../cam0-test.jpg",
+                "data_base64": "data:image/jpeg;base64,/9j/2Q=="
+            }),
+        )
+        .await
+        .expect("snapshot save succeeds");
+        let path = res["path"].as_str().expect("path string");
+        assert_eq!(res["bytes"].as_u64(), Some(4));
+        let written = std::fs::read(path).expect("snapshot file written");
+        assert_eq!(written, [0xFF, 0xD8, 0xFF, 0xD9]);
+        let _ = std::fs::remove_file(path);
     }
 }

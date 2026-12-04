@@ -87,6 +87,9 @@ pub fn run() {
             core.set_window_launcher(std::sync::Arc::new(TauriWindowLauncher(
                 app.handle().clone(),
             )));
+            if let Some(main_win) = app.get_webview_window("main") {
+                let _ = main_win.set_icon(tauri::include_image!("icons/icon.png"));
+            }
             app.manage(core);
             Ok(())
         })
@@ -164,12 +167,17 @@ impl crate::open::WindowLauncher for TauriWindowLauncher {
             return Ok(true);
         }
         let url_str = format!("index.html{hash}");
-        tauri::WebviewWindowBuilder::new(&self.0, label, tauri::WebviewUrl::App(url_str.into()))
-            .title(title)
-            .inner_size(880.0, 540.0)
-            .min_inner_size(560.0, 360.0)
-            .build()
-            .map_err(|error| format!("could not open window `{label}`: {error}"))?;
+        let win = tauri::WebviewWindowBuilder::new(
+            &self.0,
+            label,
+            tauri::WebviewUrl::App(url_str.into()),
+        )
+        .title(title)
+        .inner_size(880.0, 540.0)
+        .min_inner_size(560.0, 360.0)
+        .build()
+        .map_err(|error| format!("could not open window `{label}`: {error}"))?;
+        let _ = win.set_icon(tauri::include_image!("icons/icon.png"));
         Ok(true)
     }
 }

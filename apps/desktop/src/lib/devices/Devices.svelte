@@ -567,11 +567,16 @@
   }
   .tr.dev {
     cursor: pointer;
-    min-height: 46px;
-    padding-top: 6px;
-    padding-bottom: 6px;
+    min-height: 48px;
+    padding-top: 7px;
+    padding-bottom: 7px;
     border-left: 2px solid transparent;
     transition: background 110ms ease, border-color 110ms ease;
+  }
+  /* Override `.tr > * { overflow: hidden }` from atlas.css on `.dev-cell` so the status dot badge
+     sitting on the corner of `.dev-ico` is never clipped horizontally or vertically. */
+  .tr.dev > .dev-cell {
+    overflow: visible;
   }
   .tr.dev:hover {
     background: var(--glass-hover);
@@ -622,11 +627,13 @@
     align-items: center;
     gap: 10px;
     min-width: 0;
+    overflow: visible;
   }
   .dev-ico {
     position: relative;
     width: 30px;
     height: 30px;
+    margin: 2px 3px 2px 0;
     border-radius: 6px;
     display: grid;
     place-items: center;
@@ -634,6 +641,7 @@
     border: 1px solid var(--hairline);
     color: var(--fg-muted);
     flex: none;
+    overflow: visible;
   }
   .dev-ico.ok {
     border-color: var(--glass-border-strong);
@@ -644,10 +652,12 @@
   }
   .ico-dot {
     position: absolute;
-    right: -2px;
-    bottom: -2px;
+    right: -3px;
+    bottom: -3px;
     width: 8px;
     height: 8px;
+    border-radius: 50%;
+    z-index: 2;
     box-shadow: 0 0 0 2px var(--glass);
   }
   .dev-name-row {
