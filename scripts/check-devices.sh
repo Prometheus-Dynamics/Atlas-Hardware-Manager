@@ -2033,6 +2033,13 @@ if ! command -v bwrap >/dev/null 2>&1; then
   tool_args+=(--tool "bwrap=$stand_in_dir/bwrap")
   echo "check-devices: NOTE bwrap is not installed; planning uses a stand-in (a build of a Rust component needs bubblewrap)"
 fi
+if ! command -v podman >/dev/null 2>&1; then
+  stand_in_dir=${stand_in_dir:-$(mktemp -d)}
+  printf '#!/bin/sh\necho "podman stand-in: planning only" >&2\nexit 1\n' > "$stand_in_dir/podman"
+  chmod +x "$stand_in_dir/podman"
+  tool_args+=(--tool "podman=$stand_in_dir/podman")
+  echo "check-devices: NOTE podman is not installed; planning uses a stand-in (a build with a Dockerfile root needs podman)"
+fi
 
 # ---- which commands: validate when gaia has it (and plan always), else plan ----
 

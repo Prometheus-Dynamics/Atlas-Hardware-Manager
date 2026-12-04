@@ -58,6 +58,10 @@ if ! command -v bwrap >/dev/null 2>&1; then
   printf '#!/bin/sh\necho "bwrap stand-in: config only" >&2\nexit 1\n' > "$scratch/bwrap"
   chmod +x "$scratch/bwrap"; tool_args+=(--tool "bwrap=$scratch/bwrap")
 fi
+if ! command -v podman >/dev/null 2>&1; then
+  printf '#!/bin/sh\necho "podman stand-in: config only" >&2\nexit 1\n' > "$scratch/podman"
+  chmod +x "$scratch/podman"; tool_args+=(--tool "podman=$scratch/podman")
+fi
 
 fail=0
 for product in $(find "$repo/devices/products" -mindepth 2 -maxdepth 2 -name product.toml | sort); do
