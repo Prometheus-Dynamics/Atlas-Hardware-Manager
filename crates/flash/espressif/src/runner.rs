@@ -132,11 +132,12 @@ impl Default for SubprocessRunner {
 }
 
 impl SubprocessRunner {
-    /// Looks up `espflash` on `PATH`.
+    /// Looks up `espflash` on `PATH`, falling back to `$HOME/.cargo/bin/espflash` when launched
+    /// from a desktop environment that does not inherit the user's interactive shell `PATH`.
     #[must_use]
     pub fn new() -> Self {
         Self {
-            program: PathBuf::from("espflash"),
+            program: resolve_espflash_program(),
         }
     }
 
@@ -145,6 +146,36 @@ impl SubprocessRunner {
     pub fn with_program(program: PathBuf) -> Self {
         Self { program }
     }
+
+    /// Resolved executable path used by this runner.
+    #[must_use]
+    pub fn program(&self) -> &Path {
+        &self.program
+    }
+}
+
+fn resolve_espflash_program() -> PathBuf {
+    let exe = if cfg!(windows) {
+        "espflash.exe"
+    } else {
+        "espflash"
+    };
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            let candidate = dir.join(exe);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    if let Some(home) = home {
+        let cargo_bin = PathBuf::from(home).join(".cargo").join("bin").join(exe);
+        if cargo_bin.is_file() {
+            return cargo_bin;
+        }
+    }
+    PathBuf::from(exe)
 }
 
 impl EspflashRunner for SubprocessRunner {

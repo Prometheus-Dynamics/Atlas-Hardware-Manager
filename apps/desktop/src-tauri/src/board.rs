@@ -13,6 +13,8 @@
 //! What a library does not have is not made up here: the page says it is not in this build.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::fmt::Write as _;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -21,17 +23,19 @@ use atlas_actions::{
     Action, ActionError, BoardActions, Reported as ActionReported, Restart, Route, follow_restart,
     restart_in_doubt,
 };
+use atlas_board_data::{BoardData, EntryKind};
 use atlas_board_slots::{
     BoardSlots, Follower, InstallRequest, SlotError, SlotInstalls, Source, TrialStart,
 };
 use atlas_jobs::JobId;
 use atlas_session::lemnos::actions::REBOOT_REBOOT as REBOOT_ACTION;
-use atlas_session::{Handle, Presence};
+use atlas_session::{Handle, Presence, SessionError, lemnos};
 use atlas_slots::{Resolution, SlotList, Stage, TrialLast};
 use atlas_topics::description::DescriptionState;
 use atlas_topics::{Connection, Hardware, Reported, Scalar, Snapshot};
 use atlas_types::{CapabilityKind, CapabilitySet, DeviceKey, LinkId, Reading as Granted};
-use orion::Address;
+use orion::actions::{ActionCall, Outcome};
+use orion::{Address, ClientError, Error as OrionError};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, watch};
@@ -692,17 +696,74 @@ fn cameras_json(snapshot: &Snapshot) -> Value {
     Value::Array(cameras)
 }
 
-/// Detects an image MIME type from raw frame magic bytes (JPEG, PNG, WebP).
-fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
-    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        Some("image/jpeg")
-    } else if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
-        Some("image/png")
-    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        Some("image/webp")
-    } else {
-        None
+/// Discovers an addressable pixel ring/strip (`pixels/1`) from the live snapshot, returning its
+/// resource name, contract tag, and reported pixel count (defaulting to 16).
+fn ring_json(snapshot: &Snapshot) -> Value {
+    for device in &snapshot.devices {
+        if !device.listed {
+            continue;
+        }
+        let contract = device
+            .contracts
+            .iter()
+            .filter_map(|c| c.tag.get())
+            .find(|tag| tag.starts_with("pixels/"));
+        let Some(tag) = contract else {
+            continue;
+        };
+        let pixel_count = device
+            .readings
+            .iter()
+            .find_map(|r| {
+                let lo = r.name.to_ascii_lowercase();
+                if matches!(lo.as_str(), "pixels" | "pixel_count" | "count" | "leds")
+                    && let Some(Scalar::Number(v)) = r.value
+                    && v.is_finite()
+                    && v >= 1.0
+                {
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    return Some((v.round() as usize).clamp(1, 256));
+                }
+                None
+            })
+            .unwrap_or(16);
+        return json!({
+            "resource": device.name,
+            "contract": tag,
+            "pixel_count": pixel_count,
+        });
     }
+    Value::Null
+}
+
+/// Detects an image MIME type and returns the sliced image bytes, unwrapping Styx `SPV1`
+/// preview envelopes (fixed header followed by JFIF JPEG / PNG / WebP payload) when present.
+fn extract_image_payload(bytes: &[u8]) -> Option<(&'static str, &[u8])> {
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some(("image/jpeg", bytes));
+    }
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Some(("image/png", bytes));
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some(("image/webp", bytes));
+    }
+    if bytes.starts_with(b"SPV1") {
+        let search_end = bytes.len().min(64);
+        for offset in 4..search_end {
+            let tail = &bytes[offset..];
+            if tail.starts_with(&[0xFF, 0xD8, 0xFF]) {
+                return Some(("image/jpeg", tail));
+            }
+            if tail.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+                return Some(("image/png", tail));
+            }
+            if tail.len() >= 12 && &tail[0..4] == b"RIFF" && &tail[8..12] == b"WEBP" {
+                return Some(("image/webp", tail));
+            }
+        }
+    }
+    None
 }
 
 /// The board's boot history for the page, oldest first, each entry's fields as the board wrote them
@@ -968,6 +1029,9 @@ async fn read(core: Core, first: Target) {
             view["hardware"] = hardware_json(&snapshot, &mut history, live);
             view["health"] = health_json(&snapshot);
             view["cameras"] = cameras_json(&snapshot);
+            let ring = ring_json(&snapshot);
+            let has_ring = !ring.is_null();
+            view["ring"] = ring;
             view["logs"] = Value::Array(
                 snapshot
                     .logs
@@ -996,6 +1060,10 @@ async fn read(core: Core, first: Target) {
                     }
                 }
             }
+            let has_locate_action = catalog
+                .as_deref()
+                .is_some_and(|list| list.iter().any(|a| a.name == "locate"));
+            view["can_locate"] = json!(has_locate_action || has_ring);
             view["actions"] = catalog.as_deref().map_or(Value::Null, actions_json);
 
             // Slots: every other read, and at once after a call that changed them.
@@ -1516,22 +1584,122 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             let bytes = reader.read_frame(&topic, &field).await.map_err(CallError)?;
             match bytes {
                 Some(data) => {
-                    let mime = sniff_image_mime(&data).ok_or_else(|| {
+                    let (mime, img) = extract_image_payload(&data).ok_or_else(|| {
                         CallError(format!(
-                            "camera frame on {topic} ({} bytes) is not a JPEG, PNG, or WebP image",
+                            "camera frame on {topic} ({} bytes) is not a JPEG, PNG, WebP, or SPV1 image",
                             data.len()
                         ))
                     })?;
-                    let encoded = base64::engine::general_purpose::STANDARD.encode(&data);
+                    let encoded = base64::engine::general_purpose::STANDARD.encode(img);
                     Ok(json!({
                         "mime": mime,
                         "data_base64": encoded,
-                        "bytes": data.len(),
+                        "bytes": img.len(),
                         "at_ms": now_ms(),
                     }))
                 }
                 None => Ok(Value::Null),
             }
+        }
+        "board.locate" => {
+            let OnBoard { id } = args(name, arguments)?;
+            let target = target(core, &id)?;
+            let handle = connected(core, &target)?;
+            core.log().breadcrumb(&format!("locate on {id}"));
+            let result = run_locate(handle).await;
+            finish(core, &id, "locate", result)
+        }
+        "board.ring.set" => {
+            #[derive(Deserialize)]
+            struct RingSetArgs {
+                id: String,
+                pixels: Vec<[u8; 4]>,
+                #[serde(default)]
+                resource: Option<String>,
+            }
+            let RingSetArgs {
+                id,
+                pixels,
+                resource,
+            } = args(name, arguments)?;
+            if pixels.is_empty() || pixels.len() > 256 {
+                return Err(CallError(
+                    "pixels must contain between 1 and 256 RGBW entries".into(),
+                ));
+            }
+            let target = target(core, &id)?;
+            let handle = connected(core, &target)?;
+            let res = match resource {
+                Some(r) if !r.trim().is_empty() => r,
+                _ => find_contract_resource(&handle, "pixels/1")
+                    .await
+                    .map_err(CallError)?
+                    .ok_or_else(|| {
+                        CallError("this board has no addressable LED ring (pixels/1)".into())
+                    })?,
+            };
+            let count = pixels.len();
+            send_ring_pixels(&handle, &res, &pixels)
+                .await
+                .map_err(CallError)?;
+            Ok(json!({ "ok": true, "resource": res, "count": count }))
+        }
+        "board.power_switch.set" => {
+            #[derive(Deserialize)]
+            struct PowerSwitchArgs {
+                id: String,
+                resource: String,
+                on: bool,
+            }
+            let PowerSwitchArgs { id, resource, on } = args(name, arguments)?;
+            if !resource.starts_with(lemnos::RESOURCE_PREFIX) {
+                return Err(CallError(format!(
+                    "`{resource}` is not a Lemnos device resource"
+                )));
+            }
+            let target = target(core, &id)?;
+            let handle = connected(core, &target)?;
+            core.log().breadcrumb(&format!(
+                "power_switch {resource} -> {} on {id}",
+                if on { "on" } else { "off" }
+            ));
+            let arg = if on {
+                b"true".as_slice()
+            } else {
+                b"false".as_slice()
+            };
+            let result = call_device_method(&handle, &resource, "power-switch/1", "set", arg)
+                .await
+                .map(|_| {
+                    if on {
+                        "turned on".to_owned()
+                    } else {
+                        "turned off".to_owned()
+                    }
+                });
+            finish(
+                core,
+                &id,
+                &format!(
+                    "{} {}",
+                    resource.trim_start_matches(lemnos::RESOURCE_PREFIX),
+                    if on { "on" } else { "off" }
+                ),
+                result,
+            )
+        }
+        "board.logs.fetch" => {
+            #[derive(Deserialize)]
+            struct LogsFetchArgs {
+                id: String,
+                #[serde(default)]
+                limit: Option<usize>,
+            }
+            let LogsFetchArgs { id, limit } = args(name, arguments)?;
+            let target = target(core, &id)?;
+            let handle = connected(core, &target)?;
+            let max_lines = limit.unwrap_or(300).clamp(20, 2000);
+            fetch_root_logs(handle, max_lines).await.map_err(CallError)
         }
         _ if name.starts_with("board.files.") => {
             crate::board_files::call(core, name, arguments).await
@@ -1540,6 +1708,327 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             crate::board_terminal::call(core, name, arguments).await
         }
         _ => Err(CallError(format!("no call named `{name}` in this build"))),
+    }
+}
+
+/// Lemnos `pixels/1` accepts up to 64 bytes per `set` call (14 RGBW LEDs = 56 bytes).
+const MAX_PIXELS_PER_CALL: usize = 14;
+
+/// Calls a single Lemnos contract method directly on `resource` (`lemnos.<device>`).
+async fn call_device_method(
+    handle: &Handle,
+    resource: &str,
+    contract: &str,
+    method: &str,
+    words: &[u8],
+) -> Result<Vec<u8>, String> {
+    let call = lemnos::method_call(resource, contract, method, words)?;
+    let call_wait = handle.call_wait();
+    let wait = call_wait
+        .saturating_sub(atlas_session::ANSWER_MARGIN)
+        .max(call_wait / 2)
+        .min(atlas_session::BRIDGE_RUN_WAIT);
+    enum Reply {
+        Ok(Vec<u8>),
+        Err(String),
+    }
+    let answered = handle
+        .with_bridge(move |orion| {
+            let mut run = orion.run(&ActionCall {
+                name: &call.name,
+                target: call.target.clone(),
+                args: &call.args,
+                deadline_ms: 0,
+                detached: false,
+            })?;
+            match run.finish(wait) {
+                Ok(finished) => match finished.outcome {
+                    Outcome::Succeeded => Ok(Reply::Ok(finished.output)),
+                    other => {
+                        let detail = finished.detail.trim();
+                        if detail.is_empty() {
+                            Ok(Reply::Err(format!("board returned {other:?}")))
+                        } else {
+                            Ok(Reply::Err(detail.to_owned()))
+                        }
+                    }
+                },
+                Err(error) if error.is_busy() => Err(OrionError::Client(error)),
+                Err(ClientError::Refused { detail, error }) => {
+                    Ok(Reply::Err(if detail.is_empty() {
+                        format!("{error:?}")
+                    } else {
+                        detail
+                    }))
+                }
+                Err(ClientError::Io(err)) if err.kind() == ErrorKind::TimedOut => {
+                    let _ = run.cancel();
+                    Ok(Reply::Err(format!(
+                        "board did not answer within {} s",
+                        wait.as_secs()
+                    )))
+                }
+                Err(error) => Err(OrionError::Client(error)),
+            }
+        })
+        .await;
+    match answered {
+        Ok(Reply::Ok(bytes)) => Ok(bytes),
+        Ok(Reply::Err(reason)) => Err(reason),
+        Err(SessionError::Gone(reason)) => Err(reason),
+        Err(SessionError::Failed(failure)) => Err(failure.to_string()),
+    }
+}
+
+/// Finds the device resource (`lemnos.<device>`) on this board that implements `contract`.
+async fn find_contract_resource(handle: &Handle, contract: &str) -> Result<Option<String>, String> {
+    let session = handle.session();
+    let wanted = contract.to_owned();
+    let lookup = handle
+        .with_client(move |orion| lemnos::resource_cached(orion, session, &wanted))
+        .await
+        .map_err(|error| match error {
+            SessionError::Gone(reason) => reason,
+            SessionError::Failed(failure) => failure.to_string(),
+        })?;
+    match lookup {
+        lemnos::Lookup::Found(resource) => Ok(Some(resource)),
+        lemnos::Lookup::NoContract | lemnos::Lookup::NoDevices => Ok(None),
+        lemnos::Lookup::NotYet(words) => Err(words),
+        lemnos::Lookup::Unanswered(failure) => Err(failure.to_string()),
+    }
+}
+
+/// Writes an RGBW frame to a `pixels/1` resource in 14-LED chunks and calls `show`.
+async fn send_ring_pixels(
+    handle: &Handle,
+    resource: &str,
+    pixels: &[[u8; 4]],
+) -> Result<(), String> {
+    for (chunk_idx, chunk) in pixels.chunks(MAX_PIXELS_PER_CALL).enumerate() {
+        let offset = chunk_idx * MAX_PIXELS_PER_CALL;
+        let mut payload = String::with_capacity(8 + chunk.len() * 8);
+        let _ = write!(payload, "{offset} ");
+        for [r, g, b, w] in chunk {
+            let _ = write!(payload, "{r:02x}{g:02x}{b:02x}{w:02x}");
+        }
+        call_device_method(handle, resource, "pixels/1", "set", payload.as_bytes()).await?;
+    }
+    call_device_method(handle, resource, "pixels/1", "show", &[]).await?;
+    Ok(())
+}
+
+/// Runs locate on a board: prefers a board-provided `locate` action (simulated boards / custom
+/// handlers), otherwise flashes the board's `pixels/1` LED ring 3 times and clears it.
+async fn run_locate(handle: Handle) -> Result<String, String> {
+    let actions = BoardActions::new(handle.clone());
+    if let Ok(catalog) = actions.catalog().await
+        && let Some(entry) = catalog.get("locate")
+    {
+        let done = actions
+            .run(entry, &[])
+            .await
+            .map_err(|e| action_words(&e))?;
+        let out = String::from_utf8_lossy(&done.output).trim().to_owned();
+        return Ok(if out.is_empty() {
+            if done.detail.is_empty() {
+                "flashed locate signal".to_owned()
+            } else {
+                done.detail
+            }
+        } else {
+            out
+        });
+    }
+    let Some(resource) = find_contract_resource(&handle, "pixels/1").await? else {
+        return Err("this board has no locate indicator or LED ring".to_owned());
+    };
+    let count = call_device_method(&handle, &resource, "pixels/1", "pixel_count", &[])
+        .await
+        .ok()
+        .and_then(|bytes| String::from_utf8_lossy(&bytes).trim().parse::<usize>().ok())
+        .map_or(16, |n| n.clamp(1, 256));
+    let crimson = vec![[255_u8, 24, 24, 32]; count];
+    let bright = vec![[255_u8, 255, 255, 160]; count];
+    let off = vec![[0_u8, 0, 0, 0]; count];
+    for _ in 0..3 {
+        send_ring_pixels(&handle, &resource, &crimson).await?;
+        tokio::time::sleep(Duration::from_millis(160)).await;
+        send_ring_pixels(&handle, &resource, &bright).await?;
+        tokio::time::sleep(Duration::from_millis(110)).await;
+        send_ring_pixels(&handle, &resource, &off).await?;
+        tokio::time::sleep(Duration::from_millis(120)).await;
+    }
+    Ok(format!(
+        "flashed {} ({count} LEDs)",
+        resource.trim_start_matches(lemnos::RESOURCE_PREFIX)
+    ))
+}
+
+/// Reads plain-text `.log` / `.txt` files exposed under Orion `logs` and `app` file roots.
+async fn fetch_root_logs(handle: Handle, limit: usize) -> Result<Value, String> {
+    let data = BoardData::new(handle);
+    let roots = match data.roots().await {
+        Ok(roots) => roots,
+        Err(err) => {
+            let msg = err.to_string();
+            if msg.to_ascii_lowercase().contains("not offered")
+                || msg.to_ascii_lowercase().contains("unknown action")
+            {
+                return Ok(json!({
+                    "entries": [],
+                    "roots_checked": [],
+                    "files_read": [],
+                }));
+            }
+            return Err(msg);
+        }
+    };
+    let mut roots_checked = Vec::new();
+    let mut files_read = Vec::new();
+    let mut entries = Vec::new();
+
+    for root in roots {
+        let lo = root.name.to_ascii_lowercase();
+        if lo != "logs" && lo != "app" {
+            continue;
+        }
+        roots_checked.push(root.name.clone());
+        let Ok(top) = data.list(&root.name, "").await else {
+            continue;
+        };
+        let mut candidates: Vec<String> = Vec::new();
+        for item in &top {
+            if item.kind == EntryKind::File && is_log_filename(&item.name) {
+                candidates.push(item.name.clone());
+            } else if item.kind == EntryKind::Dir && candidates.len() < 12 {
+                let dir_lo = item.name.to_ascii_lowercase();
+                if (dir_lo.contains("log")
+                    || dir_lo.contains("photon")
+                    || dir_lo.contains("helios")
+                    || dir_lo.contains("styx")
+                    || dir_lo.contains("daedalus"))
+                    && let Ok(sub) = data.list(&root.name, &item.name).await
+                {
+                    for child in sub {
+                        if child.kind == EntryKind::File && is_log_filename(&child.name) {
+                            candidates.push(format!("{}/{}", item.name, child.name));
+                        }
+                    }
+                }
+            }
+        }
+        for rel in candidates.into_iter().take(6) {
+            let Ok(text) = data.read_text(&root.name, &rel, 64 * 1024).await else {
+                continue;
+            };
+            let source = format!("{}/{rel}", root.name);
+            files_read.push(source.clone());
+            let file_unit = infer_unit_from_name(&rel);
+            let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+            let start = lines.len().saturating_sub(limit);
+            for line in &lines[start..] {
+                let unit = infer_unit_from_line(line).unwrap_or_else(|| file_unit.clone());
+                let level = infer_log_level(line);
+                entries.push(json!({
+                    "source": source,
+                    "unit": unit,
+                    "level": level,
+                    "text": line.trim_end(),
+                }));
+            }
+        }
+    }
+    if entries.len() > limit {
+        let keep_from = entries.len() - limit;
+        entries.drain(0..keep_from);
+    }
+    Ok(json!({
+        "entries": entries,
+        "roots_checked": roots_checked,
+        "files_read": files_read,
+    }))
+}
+
+fn is_log_filename(name: &str) -> bool {
+    let lo = name.to_ascii_lowercase();
+    lo.ends_with(".log")
+        || lo.ends_with(".txt")
+        || lo.ends_with(".out")
+        || lo.ends_with(".err")
+        || lo.contains("log")
+}
+
+fn infer_unit_from_name(path: &str) -> String {
+    let lo = path.to_ascii_lowercase();
+    for unit in [
+        "photonvision",
+        "lemnosd",
+        "styx-service",
+        "daedalusd",
+        "orion-comm",
+        "helios-api",
+        "systemd",
+        "kernel",
+    ] {
+        if lo.contains(unit) {
+            return unit.to_owned();
+        }
+    }
+    if lo.contains("photon") {
+        return "photonvision".to_owned();
+    }
+    if lo.contains("styx") {
+        return "styx-service".to_owned();
+    }
+    if lo.contains("daedalus") {
+        return "daedalusd".to_owned();
+    }
+    if lo.contains("orion") {
+        return "orion-comm".to_owned();
+    }
+    if lo.contains("helios") {
+        return "helios-api".to_owned();
+    }
+    if lo.contains("dmesg") || lo.contains("kern") {
+        return "kernel".to_owned();
+    }
+    path.rsplit('/')
+        .next()
+        .unwrap_or(path)
+        .split('.')
+        .next()
+        .unwrap_or("system")
+        .to_owned()
+}
+
+fn infer_unit_from_line(line: &str) -> Option<String> {
+    let lo = line.to_ascii_lowercase();
+    for unit in [
+        "lemnosd",
+        "styx-service",
+        "daedalusd",
+        "photonvision",
+        "orion-comm",
+        "helios-api",
+        "systemd",
+        "kernel",
+    ] {
+        if lo.contains(unit) {
+            return Some(unit.to_owned());
+        }
+    }
+    None
+}
+
+fn infer_log_level(line: &str) -> &'static str {
+    let up = line.to_ascii_uppercase();
+    if up.contains("ERROR") || up.contains("FATAL") || up.contains("PANIC") || up.contains("CRIT") {
+        "ERROR"
+    } else if up.contains("WARN") {
+        "WARN"
+    } else {
+        "INFO"
     }
 }
 
@@ -1563,6 +2052,22 @@ mod tests {
     fn an_install_row_is_titled_by_the_images_version() {
         assert_eq!(super::install_title(Some("2026.11.14")), "2026.11.14");
         assert_eq!(super::install_title(None), "New slot");
+    }
+
+    #[test]
+    fn extract_image_payload_unwraps_raw_and_spv1_jpeg() {
+        let raw = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
+        assert_eq!(
+            super::extract_image_payload(&raw),
+            Some(("image/jpeg", raw.as_slice()))
+        );
+        let mut spv1 = b"SPV1\x00\x02\x80\x01\x90\x00\x00\x00".to_vec();
+        spv1.extend_from_slice(&raw);
+        assert_eq!(
+            super::extract_image_payload(&spv1),
+            Some(("image/jpeg", raw.as_slice()))
+        );
+        assert_eq!(super::extract_image_payload(b"SPV1notanimage"), None);
     }
 
     /// The board page's slot installs run with the jobs' timing, whose step bound lets a push run
