@@ -180,6 +180,7 @@ pub(crate) struct Target {
     address: String,
     link: LinkId,
     family: String,
+    product: String,
     capabilities: CapabilitySet,
 }
 
@@ -190,6 +191,13 @@ pub(crate) fn target(core: &Core, id: &str) -> Result<Target, CallError> {
         let record = inventory
             .get(&key)
             .ok_or_else(|| CallError(format!("no device {id}")))?;
+        let product = record
+            .identity
+            .versions
+            .get("product")
+            .or_else(|| record.identity.versions.get("slot"))
+            .cloned()
+            .unwrap_or_default();
         Ok(Target {
             id: id.to_owned(),
             key: record.key.clone(),
@@ -200,6 +208,7 @@ pub(crate) fn target(core: &Core, id: &str) -> Result<Target, CallError> {
                 .family()
                 .map(|family| family.as_str().to_owned())
                 .unwrap_or_default(),
+            product,
             capabilities: record.capabilities.clone(),
         })
     })
@@ -696,6 +705,88 @@ fn cameras_json(snapshot: &Snapshot) -> Value {
     Value::Array(cameras)
 }
 
+/// Probes live PhotonVision MJPEG stream ports (1181..=1184) on a PhotonVision board so
+/// Cameras, Pipelines, and Calibration show live video alongside Orion preview topics.
+async fn probe_pv_mjpeg_streams(address: &str, product: &str) -> Vec<Value> {
+    let prod_lo = product.to_ascii_lowercase();
+    if !prod_lo.contains("photonvision") && !prod_lo.contains("pv20") {
+        return Vec::new();
+    }
+    let host = address
+        .split_once("://")
+        .map_or(address, |(_, rest)| rest)
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .trim();
+    if host.is_empty() || host.parse::<std::net::IpAddr>().is_err() {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    for (idx, port) in [1181_u16, 1182, 1183, 1184].into_iter().enumerate() {
+        let sock_addr = format!("{host}:{port}");
+        let ok = tokio::task::spawn_blocking(move || {
+            use std::net::{SocketAddr, TcpStream};
+            let Ok(sa) = sock_addr.parse::<SocketAddr>() else {
+                return false;
+            };
+            TcpStream::connect_timeout(&sa, Duration::from_millis(200)).is_ok()
+        })
+        .await
+        .unwrap_or(false);
+        if ok {
+            let label = if idx % 2 == 0 {
+                format!("PV Camera {} (Input)", idx / 2 + 1)
+            } else {
+                format!("PV Camera {} (Processed)", idx / 2 + 1)
+            };
+            found.push(json!({
+                "id": format!("http:pv:{port}"),
+                "name": label,
+                "kind": "http",
+                "url": format!("http://{host}:{port}/stream.mjpg"),
+                "live": true,
+            }));
+        }
+    }
+    found
+}
+
+/// Computes the capability-based list of service units actually present on this board
+/// (strictly derived from live Orion devices, topics, and product identity — never guessed).
+fn board_units_json(snapshot: &Snapshot, product: &str) -> Value {
+    let mut units: Vec<&'static str> = vec!["systemd", "kernel", "orion-comm"];
+    if !snapshot.devices.is_empty() {
+        units.push("lemnosd");
+    }
+    let prod_lo = product.to_ascii_lowercase();
+    let has_styx = snapshot
+        .camera_topics
+        .iter()
+        .any(|t| t.topic.starts_with("styx."))
+        || snapshot
+            .devices
+            .iter()
+            .any(|d| d.name.to_ascii_lowercase().contains("styx"));
+    let has_daedalus = snapshot.devices.iter().any(|d| {
+        let lo = d.name.to_ascii_lowercase();
+        lo.contains("daedalus") || lo.contains("eidos")
+    }) || prod_lo.contains("helios");
+    if has_styx {
+        units.push("styx-service");
+    }
+    if has_daedalus {
+        units.push("daedalusd");
+    }
+    if prod_lo.contains("helios") {
+        units.push("helios-api");
+    }
+    if prod_lo.contains("photonvision") || prod_lo.contains("pv20") {
+        units.push("photonvision");
+    }
+    Value::Array(units.into_iter().map(|u| json!(u)).collect())
+}
+
 /// Discovers an addressable pixel ring/strip (`pixels/1`) from the live snapshot, returning its
 /// resource name, contract tag, and reported pixel count (defaulting to 16).
 fn ring_json(snapshot: &Snapshot) -> Value {
@@ -952,6 +1043,7 @@ async fn read(core: Core, first: Target) {
     let mut read_at = String::new();
     let mut catalog: Option<Vec<Action>> = None;
     let mut slots: Value = Value::Null;
+    let mut pv_cameras: Option<Vec<Value>> = None;
     let mut tick: u64 = 0;
     loop {
         // Set by a read whose topics' first samples are on their way: the next read comes soon.
@@ -1028,7 +1120,15 @@ async fn read(core: Core, first: Target) {
             };
             view["hardware"] = hardware_json(&snapshot, &mut history, live);
             view["health"] = health_json(&snapshot);
-            view["cameras"] = cameras_json(&snapshot);
+            if pv_cameras.is_none() && *core.mode() == crate::core::Mode::Real {
+                pv_cameras = Some(probe_pv_mjpeg_streams(&target.address, &target.product).await);
+            }
+            let mut cams = cameras_json(&snapshot);
+            if let (Some(arr), Some(extra)) = (cams.as_array_mut(), pv_cameras.as_ref()) {
+                arr.extend(extra.iter().cloned());
+            }
+            view["cameras"] = cams;
+            view["units"] = board_units_json(&snapshot, &target.product);
             let ring = ring_json(&snapshot);
             let has_ring = !ring.is_null();
             view["ring"] = ring;
@@ -1848,16 +1948,18 @@ async fn run_locate(handle: Handle) -> Result<String, String> {
         .ok()
         .and_then(|bytes| String::from_utf8_lossy(&bytes).trim().parse::<usize>().ok())
         .map_or(16, |n| n.clamp(1, 256));
-    let crimson = vec![[255_u8, 24, 24, 32]; count];
-    let bright = vec![[255_u8, 255, 255, 160]; count];
+    let crimson = vec![[255_u8, 16, 16, 40]; count];
+    let bright = vec![[255_u8, 255, 255, 220]; count];
     let off = vec![[0_u8, 0, 0, 0]; count];
-    for _ in 0..3 {
+    // Sustained 10-step high-cadence alternating burst (~2.2 s) so Locate visibly takes over
+    // even on boards where an app-level LED daemon periodically refreshes the ring.
+    for _ in 0..5 {
         send_ring_pixels(&handle, &resource, &crimson).await?;
-        tokio::time::sleep(Duration::from_millis(160)).await;
+        tokio::time::sleep(Duration::from_millis(140)).await;
         send_ring_pixels(&handle, &resource, &bright).await?;
-        tokio::time::sleep(Duration::from_millis(110)).await;
-        send_ring_pixels(&handle, &resource, &off).await?;
         tokio::time::sleep(Duration::from_millis(120)).await;
+        send_ring_pixels(&handle, &resource, &off).await?;
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
     Ok(format!(
         "flashed {} ({count} LEDs)",

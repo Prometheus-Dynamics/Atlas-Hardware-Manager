@@ -25,7 +25,7 @@ use atlas_session::lemnos as session_lemnos;
 use atlas_types::{Identity, LemnosState, LinkId};
 use orion::Orion;
 use orion::provider::ResourceState;
-use orion::topics::{FieldId, FieldType, Next, Status, Subscriber};
+use orion::topics::{FieldId, FieldType, Next, Status, Subscriber, TopicsUnder, Under};
 use orion::types::NodeName;
 use orion_msg_topics::Declare;
 use orion_wire::Decode;
@@ -102,6 +102,10 @@ struct Live {
     identity: Option<Identity>,
     /// Each topic's subscriber, with when it was subscribed.
     topics: BTreeMap<String, (Subscriber, Instant)>,
+    /// Live prefix watches for standalone camera/vision topics published without a resource
+    /// (e.g. `styx.cam0.preview` from `styx-service`).
+    preview_watches: Vec<TopicsUnder>,
+    preview_watches_init: bool,
     logs: Option<Subscriber>,
     /// The board's `orion.time`, for its clock (see [`BoardClock`]). A board that does not
     /// publish it is waited for, as Orion's subscribe does.
@@ -262,25 +266,77 @@ impl Live {
                 description,
             });
         }
-        // Also discover standalone camera / vision preview resources (e.g. `camera.*`, `styx.*`).
+        // Also discover standalone camera / vision preview resources AND standalone preview topics
+        // (e.g. `styx.cam0.preview` published by `styx-service` without declaring a `styx.*` resource).
+        let mut seen_cam_topics: BTreeSet<(String, String)> = camera_topics
+            .iter()
+            .map(|c| (c.topic.clone(), c.field.clone()))
+            .collect();
+        let mut standalone_candidates: BTreeSet<(String, String)> = BTreeSet::new();
         for prefix in ["camera.", "styx."] {
             for resource in orion.resources(prefix)? {
                 for name in &resource.topics {
-                    if !self.topics.contains_key(name) {
-                        let subscriber = orion.subscribe(name)?;
-                        self.topics
-                            .insert(name.clone(), (subscriber, Instant::now()));
-                    }
-                    if let Some((subscriber, _)) = self.topics.get_mut(name) {
-                        let (topic, bytes_fields) = read_topic(name, subscriber);
-                        for field in bytes_fields {
-                            camera_topics.push(CameraTopic {
-                                topic: name.clone(),
-                                field,
-                                resource: resource.name.clone(),
-                                live: topic.live == TopicLive::Live,
-                            });
-                        }
+                    standalone_candidates.insert((name.clone(), resource.name.clone()));
+                }
+            }
+        }
+        if !self.preview_watches_init {
+            self.preview_watches_init = true;
+            for prefix in ["styx.", "camera."] {
+                if let Ok(watch) = orion.watch(prefix) {
+                    self.preview_watches.push(watch);
+                }
+            }
+        }
+        for watch in &mut self.preview_watches {
+            // Advance up to 64 notifications per read so newly declared topics appear immediately.
+            for _ in 0..64 {
+                match watch.next() {
+                    Under::Empty => break,
+                    Under::Appeared(_)
+                    | Under::Gone(_)
+                    | Under::Sample(_, _)
+                    | Under::Lost(_, _) => {}
+                }
+            }
+            for name in watch.names() {
+                if name.ends_with(".preview") || name.contains("preview") || name.contains("frame")
+                {
+                    let res = name.strip_suffix(".preview").unwrap_or(name).to_owned();
+                    standalone_candidates.insert((name.to_owned(), res));
+                }
+            }
+        }
+        // Fallback for nodes below Orion level 9 (no TopicWatch): infer `styx.<cam>.preview`
+        // whenever a Lemnos camera sensor resource (`lemnos.cam0-sensor`, `lemnos.cam0`) is present.
+        for res_name in &listed {
+            if let Some(stem) = res_name.strip_prefix(RESOURCE_PREFIX)
+                && stem.starts_with("cam")
+            {
+                let cam_id = stem.split('-').next().unwrap_or(stem);
+                if !cam_id.is_empty() {
+                    standalone_candidates
+                        .insert((format!("styx.{cam_id}.preview"), format!("styx.{cam_id}")));
+                }
+            }
+        }
+        for (name, res_name) in standalone_candidates {
+            if !self.topics.contains_key(&name)
+                && let Ok(subscriber) = orion.subscribe(&name)
+            {
+                self.topics
+                    .insert(name.clone(), (subscriber, Instant::now()));
+            }
+            if let Some((subscriber, _)) = self.topics.get_mut(&name) {
+                let (topic, bytes_fields) = read_topic(&name, subscriber);
+                for field in bytes_fields {
+                    if seen_cam_topics.insert((name.clone(), field.clone())) {
+                        camera_topics.push(CameraTopic {
+                            topic: name.clone(),
+                            field,
+                            resource: res_name.clone(),
+                            live: topic.live == TopicLive::Live,
+                        });
                     }
                 }
             }

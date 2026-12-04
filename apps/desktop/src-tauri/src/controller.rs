@@ -743,29 +743,48 @@ async fn real_status(
     key: Option<String>,
     catalog_dir: Option<PathBuf>,
 ) -> ControllerStatus {
-    let mut installed_list = Vec::new();
-    let mut ssh_error = None;
-    let mut ssh_ok = false;
-    for login in candidate_users(id, user) {
-        let installer = build_ssh(
-            host,
-            DEFAULT_PACKAGE,
-            Some(login),
-            password.clone(),
-            key.clone(),
-        );
-        match installer.list_installed("").await {
-            Ok(list) => {
-                installed_list = list;
-                ssh_error = None;
-                ssh_ok = true;
-                break;
-            }
-            Err(err) => {
-                ssh_error = Some(err.to_string());
+    // Run Orion live TCP check and SSH package/product inspection IN PARALLEL so controllers
+    // already running Orion report live immediately instead of stalling behind SSH retries.
+    let orion_addr = format!("orion+tcp://{host}:9200");
+    let orion_fut = async move {
+        tokio::task::spawn_blocking(move || {
+            let addr: orion::Address = orion_addr.parse().ok()?;
+            let client =
+                orion::Orion::connect_once(&addr, "atlas-app", orion::Options::default()).ok()?;
+            atlas_controller_info::read(&client).ok()
+        })
+        .await
+        .ok()
+        .flatten()
+    };
+
+    let ssh_fut = async {
+        let mut installed_list = Vec::new();
+        let mut ssh_error = None;
+        for login in candidate_users(id, user) {
+            let installer = build_ssh(
+                host,
+                DEFAULT_PACKAGE,
+                Some(login),
+                password.clone(),
+                key.clone(),
+            );
+            match installer.list_installed("").await {
+                Ok(list) => {
+                    installed_list = list;
+                    ssh_error = None;
+                    break;
+                }
+                Err(err) => {
+                    ssh_error = Some(err.to_string());
+                }
             }
         }
-    }
+        (installed_list, ssh_error)
+    };
+
+    let (orion_info, (installed_list, ssh_error)) = tokio::join!(orion_fut, ssh_fut);
+
     let orion_pkg = installed_list.iter().find(|p| is_orion_package(&p.name));
     let orion_installed = orion_pkg.is_some();
     let orion_version = orion_pkg.map(|p| p.version.clone());
@@ -791,18 +810,6 @@ async fn real_status(
             });
         }
     }
-    let _ = ssh_ok;
-
-    let orion_addr = format!("orion+tcp://{host}:9200");
-    let orion_info = tokio::task::spawn_blocking(move || {
-        let addr: orion::Address = orion_addr.parse().ok()?;
-        let client =
-            orion::Orion::connect_once(&addr, "atlas-app", orion::Options::default()).ok()?;
-        atlas_controller_info::read(&client).ok()
-    })
-    .await
-    .ok()
-    .flatten();
 
     let (orion_reachable, gateway, node, resources, boards_behind) = match orion_info {
         Some(desc) => (
