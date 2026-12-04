@@ -19,6 +19,8 @@ test("the simulated devices arrive by events and fill the clean sidebar tree (no
     "bench-b",
     "old-bench",
     "SD card 64 GB",
+    "Telemetry Grid",
+    "Color Calibration",
     "Atlas Logs",
     "Settings",
   ]);
@@ -39,6 +41,10 @@ test("a board that goes away moves to Offline, and comes back", async ({ app, br
 test("the tree leads to each screen and back works", async ({ app }) => {
   const side = app.locator("aside.side");
   await expect(side.locator("a.nav.on")).toContainText("All devices");
+  await side.getByText("Telemetry Grid").click();
+  await expect(app.locator("header.top h1")).toHaveText("Telemetry Grid");
+  await side.getByText("Color Calibration").click();
+  await expect(app.locator("header.top h1")).toHaveText("Color Calibration");
   await side.getByText("Settings").click();
   await expect(app.locator("header.top h1")).toHaveText("Settings");
   await side.getByText("Atlas Logs").click();

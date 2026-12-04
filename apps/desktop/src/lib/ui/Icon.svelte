@@ -45,6 +45,8 @@
     minimize: "M9 4v5H4 M15 9V4h5 M15 20v-5h5 M4 15h5v5",
     sun: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z M12 2v2 M12 20v2 M4.9 4.9l1.4 1.4 M17.7 17.7l1.4 1.4 M2 12h2 M20 12h2 M4.9 19.1l1.4-1.4 M17.7 6.3l1.4-1.4",
     arrowUp: "M12 19V5 M5 12l7-7 7 7",
+    grid: "M4 4h7v7H4z M13 4h7v7h-7z M4 13h7v7H4z M13 13h7v7h-7z",
+    palette: "M12 3a9 9 0 1 0 0 18h1.5a2.5 2.5 0 0 0 0-5H12a2 2 0 0 1-2-2 2 2 0 0 1 2-2h6a3 3 0 0 0 3-3 9 9 0 0 0-9-6z M7.5 10.5h.01 M10.5 7.5h.01 M14.5 7.5h.01",
   } as const;
   export type IconName = keyof typeof ICONS;
 </script>

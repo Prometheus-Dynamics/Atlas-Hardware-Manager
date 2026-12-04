@@ -93,6 +93,12 @@
   </div>
 
   <div class="sec up">Tools</div>
+  <a class="nav" class:on={route.page === "dashboard"} href={href("dashboard")} style="--d:0">
+    <Icon name="grid" /><span class="t">Telemetry Grid</span>
+  </a>
+  <a class="nav" class:on={route.page === "color"} href={href("color")} style="--d:0">
+    <Icon name="palette" /><span class="t">Color Calibration</span>
+  </a>
   <a class="nav" class:on={route.page === "logs"} href={href("logs")} style="--d:0">
     <Icon name="log" /><span class="t">Atlas Logs</span>
   </a>

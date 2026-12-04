@@ -255,6 +255,7 @@
         const THREE = await import("three");
         const { OrbitControls } = await import("three/examples/jsm/controls/OrbitControls.js");
         const { GLTFLoader } = await import("three/examples/jsm/loaders/GLTFLoader.js");
+        const { RoomEnvironment } = await import("three/examples/jsm/environments/RoomEnvironment.js");
         if (gone || !hostEl) return;
 
         const dprFor = (q: Quality3D) => (q === "low" ? 1 : q === "medium" ? 1.5 : 2);
@@ -273,6 +274,9 @@
 
         const scene = new THREE.Scene();
         scene.fog = new THREE.Fog(0x181c24, 28, 62);
+        const pmrem = new THREE.PMREMGenerator(renderer);
+        const highEnvTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+        pmrem.dispose();
 
         const camera = new THREE.PerspectiveCamera(46, 1, 0.08, 95);
         camera.position.set(FIELD_L * 0.5, 11.2, FIELD_W + 7.2);
@@ -284,8 +288,10 @@
         controls.maxPolarAngle = Math.PI * 0.49;
 
         // Bright, balanced 3-point + hemisphere arena lighting
-        scene.add(new THREE.AmbientLight(0xf1f5f9, 0.55));
-        scene.add(new THREE.HemisphereLight(0xf8fafc, 0x263042, 1.05));
+        const ambLight = new THREE.AmbientLight(0xf1f5f9, 0.55);
+        scene.add(ambLight);
+        const hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x263042, 1.05);
+        scene.add(hemiLight);
         const sun = new THREE.DirectionalLight(0xffffff, 1.9);
         sun.position.set(FIELD_L * 0.45, 18, FIELD_W * 0.5 + 6);
         sun.castShadow = prefs.quality3d !== "low";
@@ -305,11 +311,54 @@
         floorTex.colorSpace = THREE.SRGBColorSpace;
         floorTex.anisotropy = 4;
         const carpetMat = new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.85, metalness: 0.04 });
-        const carpet = new THREE.Mesh(new THREE.PlaneGeometry(FIELD_L, FIELD_W), carpetMat);
+        const lowCarpetMat = new THREE.MeshBasicMaterial({ color: 0x2b323e });
+        const carpet = new THREE.Mesh(
+          new THREE.PlaneGeometry(FIELD_L, FIELD_W),
+          carpetMat as InstanceType<typeof THREE.Material>,
+        );
         carpet.rotation.x = -Math.PI / 2;
         carpet.position.set(FIELD_L / 2, 0, FIELD_W / 2);
         carpet.receiveShadow = true;
         scene.add(carpet);
+
+        const applyQuality = (q: Quality3D) => {
+          renderer.setPixelRatio(Math.min(dprFor(q), window.devicePixelRatio || 1));
+          renderer.shadowMap.enabled = q !== "low";
+          renderer.shadowMap.needsUpdate = true;
+          sun.castShadow = q !== "low";
+          if (q === "low") {
+            scene.environment = null;
+            carpet.material = lowCarpetMat;
+            ambLight.intensity = 1.05;
+            hemiLight.intensity = 0.4;
+            sun.intensity = 0.9;
+            rim.intensity = 0;
+            renderer.toneMappingExposure = 1.05;
+          } else if (q === "medium") {
+            scene.environment = null;
+            carpet.material = carpetMat;
+            ambLight.intensity = 0.55;
+            hemiLight.intensity = 1.05;
+            sun.intensity = 1.85;
+            rim.intensity = 0.65;
+            sun.shadow.mapSize.set(1024, 1024);
+            sun.shadow.map?.dispose();
+            sun.shadow.map = null;
+            renderer.toneMappingExposure = 1.2;
+          } else {
+            scene.environment = highEnvTex;
+            carpet.material = carpetMat;
+            ambLight.intensity = 0.45;
+            hemiLight.intensity = 1.15;
+            sun.intensity = 2.25;
+            rim.intensity = 1.15;
+            sun.shadow.mapSize.set(2048, 2048);
+            sun.shadow.map?.dispose();
+            sun.shadow.map = null;
+            renderer.toneMappingExposure = 1.32;
+          }
+        };
+        applyQuality(prefs.quality3d);
 
         applyFloorImageFn = (url: string) => {
           const loader = new THREE.TextureLoader();
@@ -349,20 +398,45 @@
         wBot.position.set(FIELD_L / 2, 0.225, FIELD_W + 0.03);
         scene.add(wBlue, wRed, wTop, wBot);
 
-        // Dynamic AprilTag Group (supports swapping WPILib layouts live!)
+        // Dynamic AprilTag Group (supports swapping WPILib layouts live + detected highlight frames & ID badges!)
         const tagsGroup = new THREE.Group();
         scene.add(tagsGroup);
         let tagTextures: InstanceType<typeof THREE.CanvasTexture>[] = [];
+        const tagMeta = new Map<
+          number,
+          { pos: InstanceType<typeof THREE.Vector3>; frame: InstanceType<typeof THREE.LineSegments>; badge: InstanceType<typeof THREE.Sprite> }
+        >();
         const postGeo = new THREE.CylinderGeometry(0.024, 0.024, 1, 8);
         const postMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.45, metalness: 0.65 });
         const plateGeo = new THREE.PlaneGeometry(0.21, 0.21);
         const backGeo = new THREE.BoxGeometry(0.22, 0.22, 0.015);
         const backMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.6 });
+        const hiFrameGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(0.27, 0.27, 0.04));
+
+        const makeTagBadgeTex = (id: number) => {
+          const c = document.createElement("canvas");
+          c.width = 128;
+          c.height = 56;
+          const ctx = c.getContext("2d")!;
+          ctx.fillStyle = "rgba(16, 185, 129, 0.92)";
+          ctx.beginPath();
+          ctx.roundRect(4, 4, 120, 48, 12);
+          ctx.fill();
+          ctx.fillStyle = "#042014";
+          ctx.font = "700 26px ui-monospace, monospace";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(`TAG ${id}`, 64, 29);
+          const tex = new THREE.CanvasTexture(c);
+          tex.colorSpace = THREE.SRGBColorSpace;
+          return tex;
+        };
 
         const buildTags = (list: TagDef[]) => {
           while (tagsGroup.children.length > 0) tagsGroup.remove(tagsGroup.children[0]!);
           for (const t of tagTextures) t.dispose();
           tagTextures = [];
+          tagMeta.clear();
           const postInst = new THREE.InstancedMesh(postGeo, postMat, list.length);
           const dummy = new THREE.Object3D();
           list.forEach((t, idx) => {
@@ -386,14 +460,39 @@
             const plate = new THREE.Mesh(plateGeo, new THREE.MeshBasicMaterial({ map: tex }));
             plate.position.z = 0.009;
             const backing = new THREE.Mesh(backGeo, backMat);
-            tagNode.add(backing, plate);
+            const hiFrame = new THREE.LineSegments(
+              hiFrameGeo,
+              new THREE.LineBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.95 }),
+            );
+            hiFrame.visible = false;
+            const badgeTex = makeTagBadgeTex(t.id);
+            tagTextures.push(badgeTex);
+            const badge = new THREE.Sprite(new THREE.SpriteMaterial({ map: badgeTex, transparent: true, depthTest: false }));
+            badge.position.set(0, 0.28, 0);
+            badge.scale.set(0.42, 0.18, 1);
+            badge.visible = false;
+            tagNode.add(backing, plate, hiFrame, badge);
             tagsGroup.add(tagNode);
+            tagMeta.set(t.id, { pos: new THREE.Vector3(t.x, t.z, zWorld), frame: hiFrame, badge });
           });
           postInst.instanceMatrix.needsUpdate = true;
           tagsGroup.add(postInst);
         };
         buildTags(tags);
         rebuildTagsFn = buildTags;
+
+        // Laser sightlines from each camera mount to detected AprilTags
+        const MAX_RAYS = 24;
+        const rayPositions = new Float32Array(MAX_RAYS * 2 * 3);
+        const rayGeo = new THREE.BufferGeometry();
+        rayGeo.setAttribute("position", new THREE.BufferAttribute(rayPositions, 3));
+        rayGeo.setDrawRange(0, 0);
+        const sightlines = new THREE.LineSegments(
+          rayGeo,
+          new THREE.LineBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.85 }),
+        );
+        sightlines.frustumCulled = false;
+        scene.add(sightlines);
 
         // Swerve Robot Chassis with Rounded Bumpers + Mounted `raze-case.glb` Cameras
         const robot = new THREE.Group();
@@ -496,14 +595,14 @@
             new THREE.MeshBasicMaterial({
               color: 0xe5484d,
               transparent: true,
-              opacity: 0.14,
+              opacity: 0.055,
               side: THREE.DoubleSide,
               depthWrite: false,
             }),
           );
           const frustumLines = new THREE.LineSegments(
             frustumEdgesGeo,
-            new THREE.LineBasicMaterial({ color: 0xff7b80, transparent: true, opacity: 0.55 }),
+            new THREE.LineBasicMaterial({ color: 0xff7b80, transparent: true, opacity: 0.22 }),
           );
           frustumGrp.add(frustumMesh, frustumLines);
           mount.add(frustumGrp);
@@ -548,9 +647,7 @@
 
           if (lastQuality !== prefs.quality3d) {
             lastQuality = prefs.quality3d;
-            renderer.setPixelRatio(Math.min(dprFor(lastQuality), window.devicePixelRatio || 1));
-            renderer.shadowMap.enabled = lastQuality !== "low";
-            sun.castShadow = lastQuality !== "low";
+            applyQuality(lastQuality);
           }
 
           const t = now * 0.00035;
@@ -559,10 +656,48 @@
           const heading = liveImuYaw !== 0 ? liveImuYaw : (Math.atan2(Math.cos(t * 1.3) * 1.3, -Math.sin(t)) * 180) / Math.PI;
           robot.position.set(rx, 0, FIELD_W - ry);
           robot.rotation.y = (heading * Math.PI) / 180;
+          robot.updateMatrixWorld(true);
 
           for (const [cid, grp] of frustums) {
             grp.visible = prefs.showFrustums && camView !== cid;
           }
+
+          // Compute live camera-to-tag sightlines & detected tag highlights
+          const seenIds = new Set<number>();
+          let rayCount = 0;
+          const toTag = new THREE.Vector3();
+          for (const [, anchor] of camAnchors) {
+            anchor.getWorldPosition(tmpCamPos);
+            anchor.getWorldQuaternion(tmpQuat);
+            tmpCamDir.set(0, 0, 1).applyQuaternion(tmpQuat).normalize();
+            for (const [tid, meta] of tagMeta) {
+              toTag.subVectors(meta.pos, tmpCamPos);
+              const dist = toTag.length();
+              if (dist > 0.3 && dist < 7.2) {
+                toTag.divideScalar(dist);
+                if (tmpCamDir.dot(toTag) > 0.72) {
+                  seenIds.add(tid);
+                  if (rayCount < MAX_RAYS) {
+                    const base = rayCount * 6;
+                    rayPositions[base] = tmpCamPos.x;
+                    rayPositions[base + 1] = tmpCamPos.y;
+                    rayPositions[base + 2] = tmpCamPos.z;
+                    rayPositions[base + 3] = meta.pos.x;
+                    rayPositions[base + 4] = meta.pos.y;
+                    rayPositions[base + 5] = meta.pos.z;
+                    rayCount++;
+                  }
+                }
+              }
+            }
+          }
+          for (const [tid, meta] of tagMeta) {
+            const det = seenIds.has(tid);
+            meta.frame.visible = det;
+            meta.badge.visible = det;
+          }
+          rayGeo.attributes.position!.needsUpdate = true;
+          rayGeo.setDrawRange(0, rayCount * 2);
 
           if (camView === "cam0" || camView === "cam1") {
             const anchor = camAnchors.get(camView);
@@ -594,7 +729,7 @@
           frames++;
           if (now - fpsTimer >= 600) {
             fps = Math.round((frames * 1000) / (now - fpsTimer));
-            pose = { x: rx, y: ry, headingDeg: Math.round(heading), visibleTags: pose.visibleTags };
+            pose = { x: rx, y: ry, headingDeg: Math.round(heading), visibleTags: Array.from(seenIds).sort((a, b) => a - b) };
             frames = 0;
             fpsTimer = now;
           }
@@ -607,6 +742,8 @@
           ro.disconnect();
           controls.dispose();
           floorTex.dispose();
+          highEnvTex.dispose();
+          lowCarpetMat.dispose();
           for (const tex of tagTextures) tex.dispose();
           scene.traverse((node) => {
             const m = node as InstanceType<typeof THREE.Mesh>;
@@ -661,21 +798,52 @@
   </div>
 
   {#if showAssets}
-    <div class="asset-bar">
-      <label class="btn sm" style="cursor:pointer">
-        <Icon name="upload" />Load Field .glb
-        <input type="file" accept=".glb,.gltf" style="display:none" onchange={handleGlbUpload} />
-      </label>
-      <label class="btn sm" style="cursor:pointer">
-        <Icon name="upload" />Load Floor Map (.png/.jpg)
-        <input type="file" accept="image/png,image/jpeg,image/webp" style="display:none" onchange={handleFloorMapUpload} />
-      </label>
-      <label class="btn sm" style="cursor:pointer">
-        <Icon name="upload" />Load AprilTag Layout (.json)
-        <input type="file" accept=".json" style="display:none" onchange={handleTagJsonUpload} />
-      </label>
-      <span class="sp"></span>
-      <span class="faint mono" style="font-size:10.5px">Layout: {activeLayoutName}</span>
+    <!-- Field Assets Modal (never shifts or shrinks the 3D viewport!) -->
+    <div
+      class="asset-modal-bg"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Custom 3D Field Assets"
+      tabindex="-1"
+      onclick={(e) => { if (e.target === e.currentTarget) showAssets = false; }}
+      onkeydown={(e) => { if (e.key === "Escape") showAssets = false; }}
+    >
+      <div class="asset-modal">
+        <div class="ph">
+          <h2>Field Assets &amp; AprilTag Layout</h2>
+          <span class="sp"></span>
+          <button type="button" class="btn sm quiet" onclick={() => (showAssets = false)}>Close</button>
+        </div>
+        <div class="asset-modal-body">
+          <div class="faint" style="font-size:12px">
+            Active layout: <b class="mono">{activeLayoutName}</b> ({tags.length} tags)
+          </div>
+          <label class="asset-drop">
+            <Icon name="upload" />
+            <div>
+              <b>Custom 3D Field Model (.glb / .gltf)</b>
+              <div class="faint">Overlay an official CAD field mesh on the arena floor</div>
+            </div>
+            <input type="file" accept=".glb,.gltf" style="display:none" onchange={handleGlbUpload} />
+          </label>
+          <label class="asset-drop">
+            <Icon name="upload" />
+            <div>
+              <b>Custom Field Floor Map (.png / .jpg / .webp)</b>
+              <div class="faint">Replace the top-down arena carpet texture</div>
+            </div>
+            <input type="file" accept="image/png,image/jpeg,image/webp" style="display:none" onchange={handleFloorMapUpload} />
+          </label>
+          <label class="asset-drop">
+            <Icon name="upload" />
+            <div>
+              <b>WPILib AprilTag Layout (.json)</b>
+              <div class="faint">Load official seasonal tag poses &amp; orientations</div>
+            </div>
+            <input type="file" accept=".json" style="display:none" onchange={handleTagJsonUpload} />
+          </label>
+        </div>
+      </div>
     </div>
   {/if}
 
@@ -691,7 +859,10 @@
     {:else}
       <div class="three-host" bind:this={hostEl}></div>
       <div class="field-hud mono">
-        <div><b>{boardName}</b> · tag36h11 ({tags.length} tags)</div>
+        <div>
+          <b>{boardName}</b> · tag36h11 ({tags.length} tags) ·
+          <span style="color:var(--ok)">{pose.visibleTags.length > 0 ? `Tracking IDs: ${pose.visibleTags.join(", ")}` : "Scanning…"}</span>
+        </div>
         <div class="faint">
           {camView === "cam0" || camView === "cam1" ? "Camera POV (active frustum auto-hidden)" : "Drag: Orbit · Scroll: Zoom · Right-drag: Pan"}
         </div>
@@ -701,14 +872,46 @@
 </section>
 
 <style>
-  .asset-bar {
+  .asset-modal-bg {
+    position: fixed;
+    inset: 0;
+    z-index: 95;
+    background: rgba(0, 0, 0, 0.56);
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 6px 12px;
-    border-bottom: 1px solid var(--hairline);
+    justify-content: center;
+    padding: 16px;
+  }
+  .asset-modal {
+    width: 100%;
+    max-width: 460px;
+    background: var(--bg-1, var(--surface));
+    border: 1px solid var(--line-2, var(--hairline));
+    border-radius: 10px;
+    overflow: hidden;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+  }
+  .asset-modal-body {
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .asset-drop {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 7px;
+    border: 1px dashed var(--line-2, var(--hairline));
     background: var(--inset);
-    flex-wrap: wrap;
+    cursor: pointer;
+    font-size: 12px;
+    transition: border-color 0.14s ease, background 0.14s ease;
+  }
+  .asset-drop:hover {
+    border-color: var(--accent);
+    background: var(--bg-2, var(--surface));
   }
   .field-stage {
     position: relative;

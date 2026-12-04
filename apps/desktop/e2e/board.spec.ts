@@ -57,7 +57,7 @@ test("Dedicated Board Logs tab shows live logs with unit & severity filters, and
   await app.locator('[data-ws="logs"]').click();
   await expect(app.locator('[data-panel="board-logs"]')).toBeVisible();
   await simNode(bridge, { log: "lemnosd: camera frame loop started" });
-  const lines = app.locator('[data-panel="board-logs"] .lines .ln');
+  const lines = app.locator('[data-panel="board-logs"] .log-scroll .log-ln');
   await expect(lines.first()).toContainText("camera frame loop started");
   await simNode(bridge, { log: "warn: 2 frames dropped" });
   await expect(lines.first()).toContainText("2 frames dropped");
@@ -94,7 +94,7 @@ test("Workbench bar switches cleanly across Pipelines, Cameras, 3D Field, Calibr
 
   await app.locator('[data-ws="calibration"]').click();
   await expect(app.locator('[data-workspace="calibration"]')).toBeVisible();
-  await app.locator('[data-workspace="calibration"]').getByRole("button", { name: /Intrinsics & Capture/i }).click();
+  await app.locator('[data-workspace="calibration"]').getByRole("tab", { name: /Intrinsics & Capture/i }).click();
   await app.locator('[data-workspace="calibration"]').getByRole("button", { name: /Print \/ Customize Board/i }).click();
   await expect(app.getByRole("dialog", { name: /Print calibration target/i })).toContainText("Print 100%");
   await app.getByRole("dialog", { name: /Print calibration target/i }).getByRole("button", { name: /Close/i }).click();
@@ -119,7 +119,7 @@ test("Workbench bar switches cleanly across Pipelines, Cameras, 3D Field, Calibr
 test("Files tab renders two-column tree and file inspector", async ({ app, bridge }) => {
   await openBoard(app, bridge);
   await bridge.call("sim.enable_file_roots", {});
-  await app.locator('[data-panel="dock"] .tabbar').getByText("Files").click();
+  await app.locator('[data-ws="files"]').click();
   await expect(app.locator("[data-panel-files]")).toBeVisible();
   const cfg = app.locator('[data-file-entry="config.toml"]');
   await expect(cfg).toBeVisible(SETTLE);
@@ -134,7 +134,7 @@ test("Files tab renders two-column tree and file inspector", async ({ app, bridg
 
 test("Terminal tab handles Orion shell open/refusal and standalone Pop-out Window route", async ({ app, bridge }) => {
   await openBoard(app, bridge);
-  await app.locator('[data-panel="dock"] .tabbar').getByText("Terminal").click();
+  await app.locator('[data-ws="terminal"]').click();
   await expect(app.locator('[data-term="closed"]')).toBeVisible();
   await expect(app.locator("[data-term-popout]")).toBeVisible();
 

@@ -981,7 +981,7 @@
     </nav>
 
     {#if workspace === "pipelines"}
-      <PipelinesWorkspace boardName={nameOf(device)} {online} hardware={board?.hardware ?? []} />
+      <PipelinesWorkspace boardId={id} boardName={nameOf(device)} {online} hardware={board?.hardware ?? []} {cameras} />
     {:else if workspace === "cameras"}
       <CamerasWorkspace boardId={id} {online} {cameras} />
     {:else if workspace === "field"}

@@ -4,6 +4,7 @@
   // - Right: Structured Action Invocation Form with call history + NT4 Bridge config (synced with prefs.defaultTeam)
   import Icon from "../ui/Icon.svelte";
   import Notice from "../ui/Notice.svelte";
+  import ElasticDashboard from "../dashboard/ElasticDashboard.svelte";
   import { call } from "../api/client";
   import { prefs, setPref } from "../stores/prefs.svelte";
   import type { BoardAction, BoardDevice } from "../board/types";
@@ -26,6 +27,7 @@
     actions?: BoardAction[];
   } = $props();
 
+  let viewMode = $state<"subsystems" | "elastic">("subsystems");
   let filter = $state("");
   let copied = $state("");
   let pinnedPaths = $state<string[]>([]);
@@ -179,7 +181,32 @@
   }
 </script>
 
-<div class="orion-wrap" data-workspace="orion">
+<div class="orion-shell" data-workspace="orion">
+  <div class="orion-modebar">
+    <button
+      type="button"
+      class="btn sm {viewMode === 'subsystems' ? 'pri' : 'quiet'}"
+      onclick={() => (viewMode = "subsystems")}
+    >
+      <Icon name="link" />Subsystems &amp; Watchlist
+    </button>
+    <button
+      type="button"
+      class="btn sm {viewMode === 'elastic' ? 'pri' : 'quiet'}"
+      onclick={() => (viewMode = "elastic")}
+    >
+      <Icon name="grid" />Elastic Grid
+    </button>
+    <span class="sp"></span>
+    <span class="faint mono" style="font-size:11px">{boardName}{ip ? ` · ${ip}` : ""}</span>
+  </div>
+
+  {#if viewMode === "elastic"}
+    <div class="orion-elastic">
+      <ElasticDashboard embedded={true} defaultBoardId={boardId} />
+    </div>
+  {:else}
+<div class="orion-wrap">
   <!-- Left: Searchable Subsystem Tree + Pinned Watchlist -->
   <section class="panel fill" style="min-height:0">
     <div class="ph">
@@ -425,8 +452,32 @@
     </section>
   </div>
 </div>
+  {/if}
+</div>
 
 <style>
+  .orion-shell {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .orion-modebar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    border-radius: 7px;
+    background: var(--bg-1, var(--surface));
+    border: 1px solid var(--hairline);
+  }
+  .orion-elastic {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
   .orion-wrap {
     flex: 1;
     min-height: 0;

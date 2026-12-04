@@ -2,6 +2,8 @@
   // Unified shell: Sidebar + active screen, or solo full-viewport popped-out Terminal window.
   import Sidebar from "./lib/shell/Sidebar.svelte";
   import Devices from "./lib/devices/Devices.svelte";
+  import ElasticDashboard from "./lib/dashboard/ElasticDashboard.svelte";
+  import ColorCalibration from "./lib/vision/ColorCalibration.svelte";
   import Board from "./lib/board/Board.svelte";
   import Flash from "./lib/flash/Flash.svelte";
   import Disk from "./lib/flash/Disk.svelte";
@@ -22,6 +24,10 @@
     <Sidebar />
     {#if route.page === "devices"}
       <Devices />
+    {:else if route.page === "dashboard"}
+      <ElasticDashboard />
+    {:else if route.page === "color"}
+      <ColorCalibration />
     {:else if route.page === "board"}
       {#key route.arg}<Board id={route.arg} />{/key}
     {:else if route.page === "flash"}

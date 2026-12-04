@@ -33,7 +33,6 @@
   // ----- 1. 3D Robot Mount Studio (with Auto-Save & TransformControls) ---------------------
   const MOUNT_KEY = $derived(`atlas.calib.mount.v2:${boardId || "default"}`);
   type MountState = {
-    teamNumber: string;
     bumperColor: "red" | "blue";
     chassisL: number;
     chassisW: number;
@@ -47,7 +46,8 @@
     yawDeg: number;
   };
 
-  let teamNumber = $state(String(prefs.defaultTeam));
+  // Automatically synced with global team number preference / NT4 (no manual duplicate box!)
+  const teamNumber = $derived(String(prefs.defaultTeam));
   let bumperColor = $state<"red" | "blue">("red");
   let chassisL = $state(0.76);
   let chassisW = $state(0.76);
@@ -71,7 +71,6 @@
       const raw = localStorage.getItem(key);
       if (raw) {
         const p = JSON.parse(raw) as Partial<MountState>;
-        if (typeof p.teamNumber === "string") teamNumber = p.teamNumber;
         if (p.bumperColor === "red" || p.bumperColor === "blue") bumperColor = p.bumperColor;
         if (typeof p.chassisL === "number") chassisL = p.chassisL;
         if (typeof p.chassisW === "number") chassisW = p.chassisW;
@@ -91,7 +90,6 @@
 
   function persistMount() {
     const payload: MountState = {
-      teamNumber,
       bumperColor,
       chassisL,
       chassisW,
@@ -113,7 +111,6 @@
   }
 
   $effect(() => {
-    void teamNumber;
     void bumperColor;
     void chassisL;
     void chassisW;
@@ -145,7 +142,8 @@
   let isGizmoDragging = false;
 
   $effect(() => {
-    setGizmoModeFn?.(gizmoMode);
+    const m = gizmoMode;
+    setGizmoModeFn?.(m);
   });
 
   // ----- 2. Unified Intrinsics Capture & Print Board Modal ---------------------------------
@@ -182,28 +180,36 @@
     k3: -0.0031,
   });
 
-  // Poll live camera preview when on Capture tab
+  // Poll live camera preview when on Capture tab (supports BOTH Orion topics and HTTP MJPEG!)
   $effect(() => {
     if (subTab !== "capture" || !boardId) return;
-    const topicCam = cameras.find((c) => c.kind === "topic");
-    if (!topicCam || topicCam.kind !== "topic") return;
+    const cam = cameras[0];
+    if (!cam) {
+      livePreviewUrl = null;
+      return;
+    }
+    if (cam.kind === "http") {
+      livePreviewUrl = cam.url;
+      return;
+    }
     let alive = true;
     const poll = async () => {
       try {
-        const res = await call<{ mime: string; data_base64: string } | null>("board.camera.frame", {
+        const res = await call<{ mime: string; data_base64?: string; data?: string } | null>("board.camera.frame", {
           id: boardId,
-          topic: topicCam.topic,
-          field: topicCam.field,
+          topic: cam.topic,
+          field: cam.field,
         });
-        if (alive && res?.data_base64) {
-          livePreviewUrl = `data:${res.mime};base64,${res.data_base64}`;
+        const b64 = res?.data_base64 ?? res?.data;
+        if (alive && b64) {
+          livePreviewUrl = `data:${res!.mime};base64,${b64}`;
         }
       } catch {
         // Ignore transient preview miss
       }
     };
     void poll();
-    const timer = setInterval(poll, 250);
+    const timer = setInterval(poll, 160);
     return () => {
       alive = false;
       clearInterval(timer);
@@ -338,11 +344,17 @@
     const parts: string[] = [
       `<svg xmlns="http://www.w3.org/2000/svg" width="${pw}mm" height="${ph}mm" viewBox="0 0 ${pw} ${ph}">`,
       `<rect x="0" y="0" width="${pw}" height="${ph}" fill="#ffffff"/>`,
-      // Prometheus / HeliOS Branded Header
-      `<rect x="10" y="5.5" width="3.5" height="6.5" rx="0.8" fill="#dc2626"/>`,
-      `<text x="16" y="10.2" font-family="sans-serif" font-weight="800" font-size="4.4" fill="#111827">PROMETHEUS · HELIOS / ATLAS CALIBRATION TARGET</text>`,
-      `<text x="${pw - 10}" y="10.2" font-family="monospace" font-size="3.4" text-anchor="end" fill="#4b5563">${pattern.toUpperCase()} ${boardCols}×${boardRows} · sq=${squareMm}mm · tag=${markerMm}mm</text>`,
-      `<line x1="10" y1="13.5" x2="${pw - 10}" y2="13.5" stroke="#e5e7eb" stroke-width="0.4"/>`,
+      // Prometheus / HeliOS Geometric Flame-Hex Emblem + Branded Header
+      `<g transform="translate(10, 4.4)">`,
+      `<polygon points="4.2,0 8.0,2.2 8.0,6.6 4.2,8.8 0.4,6.6 0.4,2.2" fill="#111827"/>`,
+      `<path d="M4.2 1.4 C5.4 3.0 6.3 4.0 6.1 5.4 C5.9 6.6 5.1 7.3 4.2 7.4 C3.3 7.3 2.5 6.6 2.3 5.4 C2.1 4.1 3.1 3.1 4.2 1.4 Z" fill="#dc2626"/>`,
+      `<path d="M4.2 3.7 C4.8 4.6 5.1 5.2 5.0 5.9 C4.9 6.5 4.6 6.8 4.2 6.8 C3.8 6.8 3.5 6.5 3.4 5.9 C3.3 5.2 3.6 4.6 4.2 3.7 Z" fill="#fef08a"/>`,
+      `</g>`,
+      `<text x="20.5" y="9.1" font-family="sans-serif" font-weight="800" font-size="4.3" fill="#111827">PROMETHEUS · HELIOS / ATLAS</text>`,
+      `<text x="20.5" y="12.3" font-family="monospace" font-size="2.7" fill="#6b7280">PRECISION OPTICAL CALIBRATION TARGET · TEAM ${teamNumber}</text>`,
+      `<text x="${pw - 10}" y="9.2" font-family="monospace" font-size="3.4" font-weight="700" text-anchor="end" fill="#111827">${pattern.toUpperCase()} ${boardCols}×${boardRows}</text>`,
+      `<text x="${pw - 10}" y="12.4" font-family="monospace" font-size="2.8" text-anchor="end" fill="#4b5563">sq=${squareMm}mm (${(squareMm / 25.4).toFixed(3)}in) · tag=${markerMm}mm · ${paper.toUpperCase()}</text>`,
+      `<line x1="10" y1="14.2" x2="${pw - 10}" y2="14.2" stroke="#d1d5db" stroke-width="0.4"/>`,
     ];
 
     let tagId = 0;
@@ -387,20 +399,34 @@
       }
     }
 
-    // Physical Verification Ruler (0 - 50 - 100 mm)
-    const rulerX = ox;
-    const rulerY = ph - 11;
-    const rulerLen = Math.min(100, Math.floor(boardWmm / 10) * 10);
-    parts.push(`<line x1="${rulerX}" y1="${rulerY}" x2="${rulerX + rulerLen}" y2="${rulerY}" stroke="#0a0a0c" stroke-width="0.6"/>`);
-    for (let mm = 0; mm <= rulerLen; mm += 10) {
-      const tickH = mm % 50 === 0 ? 4.4 : 2.2;
-      parts.push(`<line x1="${rulerX + mm}" y1="${rulerY - tickH}" x2="${rulerX + mm}" y2="${rulerY}" stroke="#0a0a0c" stroke-width="0.5"/>`);
+    // Dual Physical Verification Ruler: Millimeters (0-100mm) on top + Inches (0-4 in) on bottom!
+    const rulerX = 12;
+    const rulerY = ph - 10.5;
+    const mmLen = 100;
+    parts.push(`<line x1="${rulerX}" y1="${rulerY}" x2="${rulerX + mmLen}" y2="${rulerY}" stroke="#0a0a0c" stroke-width="0.55"/>`);
+    for (let mm = 0; mm <= mmLen; mm += 5) {
+      const tickH = mm % 50 === 0 ? 4.2 : mm % 10 === 0 ? 2.6 : 1.5;
+      parts.push(`<line x1="${rulerX + mm}" y1="${rulerY - tickH}" x2="${rulerX + mm}" y2="${rulerY}" stroke="#0a0a0c" stroke-width="0.4"/>`);
       if (mm % 50 === 0) {
-        parts.push(`<text x="${rulerX + mm}" y="${rulerY + 3.8}" font-family="monospace" font-size="3.2" text-anchor="middle" fill="#111">${mm}mm</text>`);
+        parts.push(`<text x="${rulerX + mm}" y="${rulerY - 4.9}" font-family="monospace" font-size="2.8" text-anchor="middle" fill="#111">${mm}mm</text>`);
+      }
+    }
+    const inStart = rulerX + mmLen + 14;
+    const inCount = 4;
+    const inLen = inCount * 25.4;
+    if (inStart + inLen <= pw - 12) {
+      parts.push(`<line x1="${inStart}" y1="${rulerY}" x2="${inStart + inLen}" y2="${rulerY}" stroke="#0a0a0c" stroke-width="0.55"/>`);
+      for (let q = 0; q <= inCount * 4; q++) {
+        const ix = inStart + q * (25.4 / 4);
+        const tickH = q % 4 === 0 ? 4.2 : q % 2 === 0 ? 2.6 : 1.5;
+        parts.push(`<line x1="${ix.toFixed(2)}" y1="${rulerY - tickH}" x2="${ix.toFixed(2)}" y2="${rulerY}" stroke="#0a0a0c" stroke-width="0.4"/>`);
+        if (q % 4 === 0) {
+          parts.push(`<text x="${ix.toFixed(2)}" y="${rulerY - 4.9}" font-family="monospace" font-size="2.8" text-anchor="middle" fill="#111">${q / 4}in</text>`);
+        }
       }
     }
     parts.push(
-      `<text x="${pw - 10}" y="${rulerY + 1}" font-family="monospace" font-size="3.2" text-anchor="end" fill="#111">VERIFY 100mm RULER · PRINT AT 100% SCALE (NO FIT-TO-PAGE)</text>`,
+      `<text x="${rulerX}" y="${ph - 4.8}" font-family="monospace" font-size="2.9" fill="#111">VERIFY 100 mm &amp; 4 in RULERS · PRINT AT 100% SCALE (DISABLE FIT-TO-PAGE)</text>`,
     );
     parts.push(`</svg>`);
     return parts.join("");
@@ -441,19 +467,42 @@
     img.src = url;
   }
 
+  // Print directly via in-window @media print sheet — works reliably in Tauri with ZERO pop-up blocking!
   function printBoardPdf() {
-    const win = window.open("", "_blank", "width=920,height=720");
-    if (!win) {
-      notice = { tone: "info", text: "Pop-up blocked — use Export SVG or Export PNG to print at 100% scale." };
-      return;
-    }
-    win.document.write(
-      `<!doctype html><html><head><title>Prometheus Calibration Target</title><style>@page{size:${paperDim.wMm}mm ${paperDim.hMm}mm;margin:0}body{margin:0;padding:0;display:flex;justify-content:center;align-items:center}svg{width:${paperDim.wMm}mm;height:${paperDim.hMm}mm;display:block}</style></head><body>${boardSvgMarkup}<` +
-        `script>window.onload=()=>window.print()<` +
-        `/script></body></html>`,
-    );
-    win.document.close();
+    window.print();
   }
+
+  // Radial distortion curve points (normalized radius r in [0..1] vs pixel shift Δr)
+  const radialCurvePoints = $derived.by(() => {
+    const pts: { r: number; dr: number }[] = [];
+    const maxR = Math.hypot(solved.width / 2, solved.height / 2);
+    const f = Math.max(1, (solved.fx + solved.fy) / 2);
+    for (let i = 0; i <= 24; i++) {
+      const frac = i / 24;
+      const rn = (frac * maxR) / f;
+      const r2 = rn * rn;
+      const r4 = r2 * r2;
+      const r6 = r4 * r2;
+      const dr = (solved.k1 * r2 + solved.k2 * r4 + solved.k3 * r6) * rn * f;
+      pts.push({ r: frac, dr });
+    }
+    return pts;
+  });
+
+  const radialCurvePath = $derived.by(() => {
+    const maxAbs = Math.max(1, ...radialCurvePoints.map((p) => Math.abs(p.dr)));
+    return radialCurvePoints
+      .map((p, i) => {
+        const x = 32 + p.r * 276;
+        const y = 92 - (p.dr / maxAbs) * 68;
+        return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(" ");
+  });
+
+  const radialMaxAbs = $derived(
+    Number(Math.max(0.5, ...radialCurvePoints.map((p) => Math.abs(p.dr))).toFixed(1)),
+  );
 
   // ----- 3. Real Computed 2D Distortion Heatmap + Vector Field Canvas ----------------------
   let distCanvas = $state<HTMLCanvasElement | null>(null);
@@ -610,17 +659,44 @@
         const robotGroup = new THREE.Group();
         scene.add(robotGroup);
 
-        const makeTeamTex = (num: string, colorHex: string) => {
+        // Procedural Cordura fabric weave canvas texture for realistic FRC bumpers
+        const makeFabricBumpTex = () => {
+          const c = document.createElement("canvas");
+          c.width = 128;
+          c.height = 128;
+          const ctx = c.getContext("2d")!;
+          ctx.fillStyle = "#808080";
+          ctx.fillRect(0, 0, 128, 128);
+          for (let y = 0; y < 128; y += 4) {
+            for (let x = 0; x < 128; x += 4) {
+              const odd = ((x + y) / 4) % 2 === 0;
+              ctx.fillStyle = odd ? "#9c9c9c" : "#666666";
+              ctx.fillRect(x, y, 2, 4);
+              ctx.fillStyle = odd ? "#747474" : "#929292";
+              ctx.fillRect(x + 2, y, 2, 4);
+            }
+          }
+          const tex = new THREE.CanvasTexture(c);
+          tex.wrapS = THREE.RepeatWrapping;
+          tex.wrapT = THREE.RepeatWrapping;
+          tex.repeat.set(16, 16);
+          return tex;
+        };
+        const fabricBump = makeFabricBumpTex();
+
+        const makeTeamTex = (num: string) => {
           const c = document.createElement("canvas");
           c.width = 512;
           c.height = 160;
           const ctx = c.getContext("2d")!;
-          ctx.fillStyle = colorHex;
-          ctx.fillRect(0, 0, c.width, c.height);
-          ctx.fillStyle = "#ffffff";
-          ctx.font = "800 96px Inter, system-ui, sans-serif";
+          ctx.clearRect(0, 0, c.width, c.height);
+          // Subtle embossed stitch shadow + crisp white vinyl team lettering (transparent bg!)
+          ctx.font = "800 88px Inter, system-ui, sans-serif";
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
+          ctx.fillStyle = "rgba(0, 0, 0, 0.32)";
+          ctx.fillText(num || "6390", c.width / 2 + 3, c.height / 2 + 7);
+          ctx.fillStyle = "rgba(255, 255, 255, 0.94)";
           ctx.fillText(num || "6390", c.width / 2, c.height / 2 + 4);
           const tex = new THREE.CanvasTexture(c);
           tex.colorSpace = THREE.SRGBColorSpace;
@@ -671,40 +747,55 @@
           }
           teamTex?.dispose();
 
-          const colHex = bumperColor === "red" ? "#dc2626" : "#2563eb";
-          const colInt = bumperColor === "red" ? 0xdc2626 : 0x2563eb;
+          const colInt = bumperColor === "red" ? 0xb91c1c : 0x1d4ed8;
           const bL = chassisL + 0.14;
           const bW = chassisW + 0.14;
           const bH = Math.max(0.08, Math.min(0.22, bumperH));
           const frameY = 0.095;
 
-          const aluMat = new THREE.MeshStandardMaterial({ color: 0xb8c4d4, roughness: 0.32, metalness: 0.85 });
-          const darkAluMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.45, metalness: 0.7 });
-          const wheelMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.88, metalness: 0.08 });
-          const accentMat = new THREE.MeshStandardMaterial({ color: 0xe5484d, roughness: 0.35, metalness: 0.65 });
+          const aluMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.24, metalness: 0.88 });
+          const darkAluMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.42, metalness: 0.78 });
+          const wheelMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.9, metalness: 0.06 });
+          const accentMat = new THREE.MeshStandardMaterial({ color: 0xe5484d, roughness: 0.32, metalness: 0.72 });
 
-          // 1. Hollow Rounded Perimeter Bumpers (true FRC ring bumper around the frame!)
-          const outer = roundedRectShape(bL, bW, 0.08);
+          // 1. Hollow Rounded Fabric-Textured Perimeter Bumpers (true FRC Cordura bumper ring!)
+          const outer = roundedRectShape(bL, bW, 0.085);
           outer.holes.push(roundedHolePath(chassisL - 0.01, chassisW - 0.01, 0.02));
           const bGeo = new THREE.ExtrudeGeometry(outer, {
             depth: bH,
             bevelEnabled: true,
-            bevelThickness: 0.014,
-            bevelSize: 0.014,
-            bevelSegments: 3,
+            bevelThickness: 0.016,
+            bevelSize: 0.016,
+            bevelSegments: 4,
           });
           bGeo.rotateX(Math.PI / 2);
-          const bumper = new THREE.Mesh(bGeo, new THREE.MeshStandardMaterial({ color: colInt, roughness: 0.55, metalness: 0.06 }));
+          const bumper = new THREE.Mesh(
+            bGeo,
+            new THREE.MeshStandardMaterial({
+              color: colInt,
+              roughness: 0.84,
+              metalness: 0.02,
+              bumpMap: fabricBump,
+              bumpScale: 0.004,
+            }),
+          );
           bumper.position.y = 0.055 + bH;
           bumper.castShadow = true;
           bumper.receiveShadow = true;
           robotGroup.add(bumper);
 
-          // High-DPI Team # Decals on all 4 sides
-          teamTex = makeTeamTex(teamNumber, colHex);
-          const decalMat = new THREE.MeshBasicMaterial({ map: teamTex });
-          const dW = Math.min(0.36, chassisW * 0.52);
-          const dH = Math.min(0.11, bH * 0.76);
+          // Subtle Embossed Vinyl Team # Decals fitted cleanly on all 4 fabric bumper faces
+          teamTex = makeTeamTex(teamNumber);
+          const decalMat = new THREE.MeshStandardMaterial({
+            map: teamTex,
+            transparent: true,
+            roughness: 0.62,
+            metalness: 0.02,
+            polygonOffset: true,
+            polygonOffsetFactor: -1,
+          });
+          const dW = Math.min(0.32, chassisW * 0.46);
+          const dH = Math.min(0.095, bH * 0.66);
           const decalGeo = new THREE.PlaneGeometry(dW, dH);
           const decalY = 0.055 + bH * 0.5;
           const makeDecal = (x: number, z: number, ry: number) => {
@@ -714,15 +805,15 @@
             return m;
           };
           robotGroup.add(
-            makeDecal(bL / 2 + 0.016, 0, Math.PI / 2),
-            makeDecal(-bL / 2 - 0.016, 0, -Math.PI / 2),
-            makeDecal(0, bW / 2 + 0.016, 0),
-            makeDecal(0, -bW / 2 - 0.016, Math.PI),
+            makeDecal(bL / 2 + 0.018, 0, Math.PI / 2),
+            makeDecal(-bL / 2 - 0.018, 0, -Math.PI / 2),
+            makeDecal(0, bW / 2 + 0.018, 0),
+            makeDecal(0, -bW / 2 - 0.018, Math.PI),
           );
 
-          // 2. Anodized 2x1" Aluminum Perimeter Frame Rails + Recessed Bellypan
-          const railThick = 0.025;
-          const railH = 0.05;
+          // 2. Clean Brushed-Aluminum 2x1" Perimeter Frame Rails + Recessed Bellypan (NO cluttered interior boxes!)
+          const railThick = 0.028;
+          const railH = 0.052;
           const railFront = new THREE.Mesh(new THREE.BoxGeometry(railThick, railH, chassisW), aluMat);
           railFront.position.set(chassisL / 2 - railThick / 2, frameY, 0);
           const railBack = railFront.clone();
@@ -731,18 +822,18 @@
           railLeft.position.set(0, frameY, -chassisW / 2 + railThick / 2);
           const railRight = railLeft.clone();
           railRight.position.z = chassisW / 2 - railThick / 2;
-          const bellypan = new THREE.Mesh(new THREE.BoxGeometry(chassisL - 0.05, 0.01, chassisW - 0.05), darkAluMat);
-          bellypan.position.y = frameY - 0.02;
+          const bellypan = new THREE.Mesh(new THREE.BoxGeometry(chassisL - 0.05, 0.008, chassisW - 0.05), darkAluMat);
+          bellypan.position.y = frameY - 0.022;
           bellypan.receiveShadow = true;
           robotGroup.add(railFront, railBack, railLeft, railRight, bellypan);
 
-          // 3. 4 Corner Swerve Drive Modules (treaded wheels + billet housings + red steer rings)
+          // 3. 4 Corner Swerve Drive Modules (clean machined aluminum pods + treaded wheels)
           const halfWbX = Math.min(chassisL / 2 - 0.075, wheelbase / 2);
           const halfWbZ = Math.min(chassisW / 2 - 0.075, wheelbase / 2);
           const wheelGeo = new THREE.CylinderGeometry(0.05, 0.05, 0.038, 24);
           wheelGeo.rotateX(Math.PI / 2);
-          const motorGeo = new THREE.CylinderGeometry(0.03, 0.03, 0.075, 16);
-          const ringGeo = new THREE.CylinderGeometry(0.056, 0.056, 0.012, 20);
+          const motorGeo = new THREE.CylinderGeometry(0.028, 0.028, 0.068, 16);
+          const ringGeo = new THREE.CylinderGeometry(0.054, 0.054, 0.012, 20);
           for (const sx of [-1, 1]) {
             for (const sz of [-1, 1]) {
               const mod = new THREE.Group();
@@ -751,37 +842,18 @@
               wheel.position.y = 0.05;
               wheel.castShadow = true;
               const steerRing = new THREE.Mesh(ringGeo, accentMat);
-              steerRing.position.y = frameY + 0.028;
+              steerRing.position.y = frameY + 0.026;
               const driveMotor = new THREE.Mesh(motorGeo, aluMat);
-              driveMotor.position.set(0, frameY + 0.072, 0);
+              driveMotor.position.set(0, frameY + 0.064, 0);
               driveMotor.castShadow = true;
               mod.add(wheel, steerRing, driveMotor);
               robotGroup.add(mod);
             }
           }
 
-          // 4. Internal Electronics Deck (Battery + SystemCore + PDH)
-          const battery = new THREE.Mesh(
-            new THREE.BoxGeometry(0.18, 0.14, 0.09),
-            new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.55, metalness: 0.25 }),
-          );
-          battery.position.set(-0.08, frameY + 0.06, 0);
-          battery.castShadow = true;
-          const sysCore = new THREE.Mesh(
-            new THREE.BoxGeometry(0.14, 0.035, 0.14),
-            new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.35, metalness: 0.65 }),
-          );
-          sysCore.position.set(0.12, frameY + 0.02, 0.06);
-          const pdh = new THREE.Mesh(
-            new THREE.BoxGeometry(0.16, 0.032, 0.08),
-            new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.4, metalness: 0.5 }),
-          );
-          pdh.position.set(0.11, frameY + 0.02, -0.10);
-          robotGroup.add(battery, sysCore, pdh);
-
           // Forward (+X) heading arrow on chassis
           robotGroup.add(
-            new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, frameY + 0.06, 0), chassisL * 0.55, 0x10b981, 0.09, 0.055),
+            new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, frameY + 0.035, 0), chassisL * 0.48, 0x10b981, 0.08, 0.05),
           );
         };
         rebuildChassis();
@@ -825,24 +897,17 @@
         coneGeo.translate(0, 0, coneDepth / 2);
         const cone = new THREE.Mesh(
           coneGeo,
-          new THREE.MeshBasicMaterial({ color: 0xe5484d, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false }),
+          new THREE.MeshBasicMaterial({ color: 0xe5484d, transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false }),
         );
         const coneEdges = new THREE.LineSegments(
           new THREE.EdgesGeometry(coneGeo),
-          new THREE.LineBasicMaterial({ color: 0xff7b80, transparent: true, opacity: 0.7 }),
+          new THREE.LineBasicMaterial({ color: 0xff7b80, transparent: true, opacity: 0.36 }),
         );
         camVisual.add(cone, coneEdges);
         camMount.add(camVisual);
         scene.add(camMount);
 
-        // Dynamic anodized mounting stanchion post from robot deck up to camera
-        const postMesh = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.011, 0.014, 1, 14),
-          new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.35, metalness: 0.8 }),
-        );
-        scene.add(postMesh);
-
-        // Interactive 3D TransformControls Gizmo (two-way synced with numeric inputs!)
+        // Interactive 3D TransformControls Gizmo (two-way synced with numeric inputs & Rotate/Move buttons!)
         const tCtrl = new TransformControls(camera, renderer.domElement);
         tCtrl.setMode(gizmoMode);
         tCtrl.setSize(0.75);
@@ -885,6 +950,10 @@
         const loop = () => {
           if (gone) return;
           rebuildChassis();
+          // Always keep TransformControls mode locked to reactive gizmoMode (fixes Rotate button!)
+          if (tCtrl.mode !== gizmoMode) {
+            tCtrl.setMode(gizmoMode);
+          }
           if (!isGizmoDragging) {
             camMount.position.set(mountX, mountZ, -mountY);
             camMount.rotation.order = "YXZ";
@@ -892,9 +961,6 @@
             camMount.rotation.x = (pitchDeg * Math.PI) / 180;
             camMount.rotation.z = (rollDeg * Math.PI) / 180;
           }
-          const postH = Math.max(0.02, camMount.position.y - 0.1);
-          postMesh.scale.set(1, postH, 1);
-          postMesh.position.set(camMount.position.x, 0.1 + postH / 2, camMount.position.z);
           controls.update();
           renderer.render(scene, camera);
           raf = requestAnimationFrame(loop);
@@ -909,6 +975,7 @@
           tCtrl.dispose();
           controls.dispose();
           teamTex?.dispose();
+          fabricBump.dispose();
           envTex.dispose();
           pmrem.dispose();
           scene.traverse((node) => {
@@ -945,11 +1012,6 @@
 <section class="panel fill" style="min-height:0;overflow:hidden" data-workspace="calibration">
   <div class="ph" style="flex-wrap:wrap">
     <h2>Calibration &amp; Robot Mount Studio</h2>
-    <div class="seg" role="tablist" aria-label="Calibration section">
-      <button type="button" class:on={subTab === "mount"} onclick={() => (subTab = "mount")}>3D Robot Mount</button>
-      <button type="button" class:on={subTab === "capture"} onclick={() => (subTab = "capture")}>Intrinsics &amp; Capture</button>
-      <button type="button" class:on={subTab === "maps"} onclick={() => (subTab = "maps")}>Distortion &amp; Diagnostics</button>
-    </div>
     <span class="sp"></span>
     {#if subTab === "mount"}
       <span class="chip {saveStatus === 'saved' ? 'ok' : 'warn'} mono">
@@ -965,6 +1027,19 @@
         <Icon name="download" />Export JSON
       </button>
     {/if}
+  </div>
+
+  <!-- Prominent Workbench Sub-Navigation Bar -->
+  <div class="cal-subbar" role="tablist" aria-label="Calibration section">
+    <button type="button" role="tab" aria-selected={subTab === "mount"} class="cal-tab" class:on={subTab === "mount"} onclick={() => (subTab = "mount")}>
+      <Icon name="cube" /><span>3D Robot Mount</span>
+    </button>
+    <button type="button" role="tab" aria-selected={subTab === "capture"} class="cal-tab" class:on={subTab === "capture"} onclick={() => (subTab = "capture")}>
+      <Icon name="camera" /><span>Intrinsics &amp; Capture</span>
+    </button>
+    <button type="button" role="tab" aria-selected={subTab === "maps"} class="cal-tab" class:on={subTab === "maps"} onclick={() => (subTab = "maps")}>
+      <Icon name="eye" /><span>Distortion &amp; Diagnostics</span>
+    </button>
   </div>
 
   {#if notice}
@@ -997,17 +1072,16 @@
 
       <aside class="mount-form">
         <div class="form-sec">
-          <b>FRC Swerve Robot Chassis</b>
+          <div style="display:flex;align-items:center;justify-content:space-between">
+            <b>FRC Swerve Robot Chassis</b>
+            <span class="chip neu mono">Team {teamNumber}</span>
+          </div>
           <div class="num-grid">
-            <label class="nf">
-              <span class="faint">Team #</span>
-              <input class="inp mono" bind:value={teamNumber} maxlength="5" />
-            </label>
-            <div class="nf">
+            <div class="nf" style="grid-column:1 / -1">
               <span class="faint">Alliance Bumpers</span>
               <div class="seg">
-                <button type="button" class:on={bumperColor === "red"} onclick={() => (bumperColor = "red")}>Red</button>
-                <button type="button" class:on={bumperColor === "blue"} onclick={() => (bumperColor = "blue")}>Blue</button>
+                <button type="button" class:on={bumperColor === "red"} onclick={() => (bumperColor = "red")}>Red Alliance</button>
+                <button type="button" class:on={bumperColor === "blue"} onclick={() => (bumperColor = "blue")}>Blue Alliance</button>
               </div>
             </div>
             <label class="nf">
@@ -1213,9 +1287,53 @@
           <div><span class="faint">p1 / p2 / k3</span><b>{solved.p1.toFixed(4)} / {solved.p2.toFixed(4)} / {solved.k3.toFixed(4)}</b></div>
         </div>
       </div>
+
+      <!-- Radial Distortion Profile Curve -->
+      <div class="map-card">
+        <div class="map-head">
+          <b>Radial Distortion Profile (Δr vs Radius)</b>
+          <span class="chip neu mono">±{radialMaxAbs} px</span>
+        </div>
+        <svg viewBox="0 0 320 184" class="map-svg" aria-label="Radial distortion curve">
+          <line x1="32" y1="92" x2="308" y2="92" stroke="var(--hairline)" stroke-dasharray="3 3" />
+          <line x1="32" y1="16" x2="32" y2="164" stroke="var(--hairline)" />
+          <path d={radialCurvePath} fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linecap="round" />
+          <text x="6" y="24" fill="var(--ink-3)" font-size="9" font-family="monospace">+{radialMaxAbs}</text>
+          <text x="12" y="95" fill="var(--ink-3)" font-size="9" font-family="monospace">0</text>
+          <text x="6" y="164" fill="var(--ink-3)" font-size="9" font-family="monospace">-{radialMaxAbs}</text>
+          <text x="32" y="178" fill="var(--ink-3)" font-size="9" font-family="monospace">Center (r=0)</text>
+          <text x="242" y="178" fill="var(--ink-3)" font-size="9" font-family="monospace">Corner (r=1.0)</text>
+        </svg>
+      </div>
+
+      <!-- Per-Frame Reprojection Error Bar Chart -->
+      <div class="map-card">
+        <div class="map-head">
+          <b>Per-Frame Reprojection Error (px)</b>
+          <span class="chip ok mono">{frames.length} frames</span>
+        </div>
+        <div class="reproj-bars">
+          {#each frames as f (f.id)}
+            {@const pct = Math.min(100, (f.reprojPx / 0.5) * 100)}
+            <div class="rb-row mono">
+              <span class="faint">#{f.id}</span>
+              <div class="rb-track">
+                <div class="rb-fill {f.reprojPx > 0.35 ? 'warn' : 'ok'}" style="width:{pct}%"></div>
+              </div>
+              <b>{f.reprojPx.toFixed(2)} px</b>
+            </div>
+          {/each}
+        </div>
+      </div>
     </div>
   {/if}
 </section>
+
+<!-- Hidden In-Window Print Sheet (rendered ONLY during window.print() via @media print — zero pop-ups!) -->
+<div class="print-only-sheet" aria-hidden="true">
+  <!-- eslint-disable-next-line svelte/no-at-html-tags -->
+  {@html boardSvgMarkup}
+</div>
 
 <!-- Inline Prometheus / HeliOS Branded Print Calibration Target Modal -->
 {#if showPrintModal}
@@ -1269,7 +1387,7 @@
             <label class="nf"><span class="faint">Marker (mm)</span><input type="number" class="inp mono" min="6" max={squareMm - 2} bind:value={markerMm} /></label>
           </div>
           <div class="faint" style="font-size:11px;line-height:1.45">
-            Includes Prometheus / HeliOS header and a physical <b>0–50–100 mm</b> verification ruler. Print at <b>100% scale</b> with fit-to-page disabled.
+            Includes Prometheus / HeliOS flame emblem and dual <b>0–100 mm</b> &amp; <b>0–4 in</b> verification rulers. Prints directly at <b>100% scale</b> with fit-to-page disabled.
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:auto">
             <button type="button" class="btn sm" onclick={downloadBoardSvg}><Icon name="download" />Export SVG</button>
@@ -1287,6 +1405,85 @@
 {/if}
 
 <style>
+  .cal-subbar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 12px;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--inset);
+  }
+  .cal-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 14px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--ink-2);
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+  }
+  .cal-tab:hover {
+    background: var(--glass);
+    color: var(--ink);
+  }
+  .cal-tab.on {
+    background: color-mix(in srgb, var(--accent) 16%, var(--glass));
+    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+    color: var(--ink);
+  }
+  .reproj-bars {
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .rb-row {
+    display: grid;
+    grid-template-columns: 32px minmax(0, 1fr) 54px;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+  }
+  .rb-track {
+    height: 8px;
+    border-radius: 4px;
+    background: var(--bg-0, var(--bg));
+    overflow: hidden;
+  }
+  .rb-fill {
+    height: 100%;
+    border-radius: 4px;
+    background: var(--ok);
+  }
+  .rb-fill.warn {
+    background: var(--warn);
+  }
+  .print-only-sheet {
+    display: none;
+  }
+  @media print {
+    :global(body *) {
+      visibility: hidden !important;
+    }
+    .print-only-sheet,
+    .print-only-sheet :global(*) {
+      visibility: visible !important;
+    }
+    .print-only-sheet {
+      display: block !important;
+      position: fixed !important;
+      inset: 0 !important;
+      background: #ffffff !important;
+      z-index: 99999 !important;
+      margin: 0 !important;
+      padding: 0 !important;
+    }
+  }
   .mount-split {
     flex: 1;
     min-height: 0;

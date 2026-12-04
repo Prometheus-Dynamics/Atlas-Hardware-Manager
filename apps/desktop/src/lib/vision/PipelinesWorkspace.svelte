@@ -7,17 +7,24 @@
   // 3. Templates: Built-in + user-saved pipeline templates with Load / Save / Import / Export JSON
   import Icon from "../ui/Icon.svelte";
   import Notice from "../ui/Notice.svelte";
-  import type { BoardDevice } from "../board/types";
+  import { call } from "../api/client";
+  import type { BoardCamera, BoardDevice } from "../board/types";
 
   let {
+    boardId = "",
     boardName,
     online = true,
     hardware = [],
+    cameras = [],
   }: {
+    boardId?: string;
     boardName: string;
     online?: boolean;
     hardware?: BoardDevice[];
+    cameras?: BoardCamera[];
   } = $props();
+
+  const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v));
 
   type ViewMode = "simple" | "graph" | "templates";
   let viewMode = $state<ViewMode>("graph");
@@ -178,11 +185,11 @@
   ];
 
   const makeDefaultNodes = (): GraphNode[] => [
-    { ...structuredClone(CATALOG[0]!), id: "n1", x: 44, y: 120, bypass: false },
-    { ...structuredClone(CATALOG[2]!), id: "n2", x: 320, y: 120, bypass: false },
-    { ...structuredClone(CATALOG[4]!), id: "n3", x: 596, y: 120, bypass: false },
-    { ...structuredClone(CATALOG[6]!), id: "n4", x: 872, y: 74, bypass: false },
-    { ...structuredClone(CATALOG[7]!), id: "n5", x: 1148, y: 120, bypass: false },
+    { ...clone(CATALOG[0]!), id: "n1", x: 44, y: 120, bypass: false },
+    { ...clone(CATALOG[2]!), id: "n2", x: 320, y: 120, bypass: false },
+    { ...clone(CATALOG[4]!), id: "n3", x: 596, y: 120, bypass: false },
+    { ...clone(CATALOG[6]!), id: "n4", x: 872, y: 74, bypass: false },
+    { ...clone(CATALOG[7]!), id: "n5", x: 1148, y: 120, bypass: false },
   ];
 
   const makeDefaultWires = (): Wire[] => [
@@ -208,13 +215,13 @@
       description: "Adds NEON lens undistortion and ambiguity rejection for high-distortion wide-angle lenses.",
       builtin: true,
       nodes: [
-        { ...structuredClone(CATALOG[0]!), id: "r1", x: 36, y: 120, bypass: false },
-        { ...structuredClone(CATALOG[1]!), id: "r2", x: 296, y: 120, bypass: false },
-        { ...structuredClone(CATALOG[2]!), id: "r3", x: 556, y: 120, bypass: false },
-        { ...structuredClone(CATALOG[4]!), id: "r4", x: 816, y: 120, bypass: false },
-        { ...structuredClone(CATALOG[5]!), id: "r5", x: 1076, y: 120, bypass: false },
-        { ...structuredClone(CATALOG[6]!), id: "r6", x: 1336, y: 82, bypass: false },
-        { ...structuredClone(CATALOG[7]!), id: "r7", x: 1596, y: 120, bypass: false },
+        { ...clone(CATALOG[0]!), id: "r1", x: 36, y: 120, bypass: false },
+        { ...clone(CATALOG[1]!), id: "r2", x: 296, y: 120, bypass: false },
+        { ...clone(CATALOG[2]!), id: "r3", x: 556, y: 120, bypass: false },
+        { ...clone(CATALOG[4]!), id: "r4", x: 816, y: 120, bypass: false },
+        { ...clone(CATALOG[5]!), id: "r5", x: 1076, y: 120, bypass: false },
+        { ...clone(CATALOG[6]!), id: "r6", x: 1336, y: 82, bypass: false },
+        { ...clone(CATALOG[7]!), id: "r7", x: 1596, y: 120, bypass: false },
       ],
       wires: [
         { id: "rw1", fromNode: "r1", fromPort: "frame", toNode: "r2", toPort: "in" },
@@ -232,11 +239,11 @@
       description: "Enables CLAHE contrast normalization + Gaussian 3×3 filter for dim competition pits.",
       builtin: true,
       nodes: [
-        { ...structuredClone(CATALOG[0]!), id: "l1", x: 40, y: 120, bypass: false, params: { sensor: "cam0", resolution: "1280x800", fps: 60, exposure_us: 6500 } },
-        { ...structuredClone(CATALOG[2]!), id: "l2", x: 310, y: 120, bypass: false, params: { clahe: true, decimate: 1 } },
-        { ...structuredClone(CATALOG[3]!), id: "l3", x: 580, y: 120, bypass: false },
-        { ...structuredClone(CATALOG[4]!), id: "l4", x: 850, y: 120, bypass: false, params: { family: "tag36h11", decimate: 1, threads: 4, refine_edges: true } },
-        { ...structuredClone(CATALOG[7]!), id: "l5", x: 1120, y: 120, bypass: false },
+        { ...clone(CATALOG[0]!), id: "l1", x: 40, y: 120, bypass: false, params: { sensor: "cam0", resolution: "1280x800", fps: 60, exposure_us: 6500 } },
+        { ...clone(CATALOG[2]!), id: "l2", x: 310, y: 120, bypass: false, params: { clahe: true, decimate: 1 } },
+        { ...clone(CATALOG[3]!), id: "l3", x: 580, y: 120, bypass: false },
+        { ...clone(CATALOG[4]!), id: "l4", x: 850, y: 120, bypass: false, params: { family: "tag36h11", decimate: 1, threads: 4, refine_edges: true } },
+        { ...clone(CATALOG[7]!), id: "l5", x: 1120, y: 120, bypass: false },
       ],
       wires: [
         { id: "lw1", fromNode: "l1", fromPort: "frame", toNode: "l2", toPort: "in" },
@@ -278,6 +285,191 @@
   let simpleDecimate = $state(2);
   let simpleFps = $state(120);
   let simpleMultiTag = $state(true);
+  let simpleGain = $state(4.0);
+  let simpleAmbiguity = $state(0.2);
+  let showTagOverlay = $state(true);
+
+  // Live Camera Preview for both Simple View and Graph View
+  let selectedCamId = $state("");
+  let liveCamSrc = $state<string | null>(null);
+  let liveCamFps = $state(0);
+  let liveCamStatus = $state<"waiting" | "live" | "error">("waiting");
+  const activeCamera = $derived(cameras.find((c) => c.id === selectedCamId) ?? cameras[0] ?? null);
+
+  $effect(() => {
+    if (!online || !boardId || !activeCamera) {
+      liveCamSrc = null;
+      liveCamStatus = "waiting";
+      return;
+    }
+    if (activeCamera.kind === "http") {
+      liveCamSrc = activeCamera.url;
+      liveCamStatus = "live";
+      return;
+    }
+    let alive = true;
+    let lastAt = 0;
+    const tick = async () => {
+      try {
+        const frame = await call<{ mime: string; data_base64?: string; data?: string } | null>(
+          "board.camera.frame",
+          { id: boardId, topic: activeCamera.topic, field: activeCamera.field },
+        );
+        if (!alive) return;
+        const b64 = frame?.data_base64 ?? frame?.data;
+        if (b64) {
+          liveCamSrc = `data:${frame!.mime};base64,${b64}`;
+          liveCamStatus = "live";
+          const now = performance.now();
+          if (lastAt > 0 && now - lastAt > 15) {
+            liveCamFps = Math.round(1000 / (now - lastAt));
+          }
+          lastAt = now;
+        }
+      } catch {
+        if (alive) liveCamStatus = "error";
+      }
+    };
+    void tick();
+    const timer = setInterval(tick, 120);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  });
+
+  // Pipeline Project Manager (switch / new / duplicate / rename / delete, persisted to localStorage)
+  type PipelineProject = { id: string; name: string; nodes: GraphNode[]; wires: Wire[] };
+  const PROJECTS_KEY = $derived(`atlas.pipeline.projects.v1:${boardId || "default"}`);
+  let projects = $state<PipelineProject[]>([]);
+  let activeProjectId = $state("proj-default");
+  let renamingProject = $state(false);
+  let renameDraft = $state("");
+  let loadedProjKey = "";
+
+  function saveProjects(list: PipelineProject[]) {
+    try {
+      localStorage.setItem(PROJECTS_KEY, JSON.stringify(list));
+    } catch {
+      // Storage unavailable
+    }
+  }
+
+  $effect(() => {
+    const k = PROJECTS_KEY;
+    if (k === loadedProjKey) return;
+    loadedProjKey = k;
+    try {
+      const raw = localStorage.getItem(k);
+      if (raw) {
+        const parsed = JSON.parse(raw) as PipelineProject[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          projects = parsed;
+          activeProjectId = parsed[0]!.id;
+          nodes = clone(parsed[0]!.nodes);
+          wires = clone(parsed[0]!.wires);
+          return;
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    const def: PipelineProject = {
+      id: "proj-default",
+      name: "Match AprilTag Default",
+      nodes: clone(nodes),
+      wires: clone(wires),
+    };
+    projects = [def];
+    activeProjectId = def.id;
+  });
+
+  function syncActiveProject() {
+    const idx = projects.findIndex((p) => p.id === activeProjectId);
+    if (idx < 0) return;
+    const copy = [...projects];
+    copy[idx] = { ...copy[idx]!, nodes: clone(nodes), wires: clone(wires) };
+    projects = copy;
+    saveProjects(copy);
+  }
+
+  function selectProject(id: string) {
+    syncActiveProject();
+    const found = projects.find((p) => p.id === id);
+    if (!found) return;
+    activeProjectId = found.id;
+    nodes = clone(found.nodes);
+    wires = clone(found.wires);
+    selectedNodeId = nodes[0]?.id ?? "";
+    selectedWireId = "";
+    notice = { tone: "info", text: `Switched to project "${found.name}".` };
+  }
+
+  function newProject() {
+    syncActiveProject();
+    const base = BUILTIN_TEMPLATES[0]!;
+    const p: PipelineProject = {
+      id: `proj-${Date.now()}`,
+      name: `Pipeline ${projects.length + 1}`,
+      nodes: clone(base.nodes),
+      wires: clone(base.wires),
+    };
+    projects = [...projects, p];
+    activeProjectId = p.id;
+    nodes = clone(p.nodes);
+    wires = clone(p.wires);
+    saveProjects(projects);
+    notice = { tone: "ok", text: `Created project "${p.name}".` };
+  }
+
+  function duplicateProject() {
+    syncActiveProject();
+    const cur = projects.find((p) => p.id === activeProjectId);
+    if (!cur) return;
+    const p: PipelineProject = {
+      id: `proj-${Date.now()}`,
+      name: `${cur.name} Copy`,
+      nodes: clone(nodes),
+      wires: clone(wires),
+    };
+    projects = [...projects, p];
+    activeProjectId = p.id;
+    saveProjects(projects);
+    notice = { tone: "ok", text: `Duplicated as "${p.name}".` };
+  }
+
+  function startRenameProject() {
+    const cur = projects.find((p) => p.id === activeProjectId);
+    if (!cur) return;
+    renameDraft = cur.name;
+    renamingProject = true;
+  }
+
+  function commitRenameProject() {
+    const name = renameDraft.trim();
+    if (!name) {
+      renamingProject = false;
+      return;
+    }
+    projects = projects.map((p) => (p.id === activeProjectId ? { ...p, name } : p));
+    saveProjects(projects);
+    renamingProject = false;
+    notice = { tone: "ok", text: `Renamed project to "${name}".` };
+  }
+
+  function deleteActiveProject() {
+    if (projects.length <= 1) {
+      notice = { tone: "info", text: "Keep at least one pipeline project." };
+      return;
+    }
+    const next = projects.filter((p) => p.id !== activeProjectId);
+    projects = next;
+    activeProjectId = next[0]!.id;
+    nodes = clone(next[0]!.nodes);
+    wires = clone(next[0]!.wires);
+    saveProjects(next);
+    notice = { tone: "info", text: `Deleted project; active is now "${next[0]!.name}".` };
+  }
 
   function applySimpleConfig() {
     const cap = nodes.find((n) => n.kind === "styx.capture");
@@ -290,13 +482,18 @@
     if (det) {
       det.params.decimate = simpleDecimate;
     }
+    const flt = nodes.find((n) => n.kind === "eidos.tag_filter");
+    if (flt) {
+      flt.params.max_ambiguity = simpleAmbiguity;
+    }
     const pnp = nodes.find((n) => n.kind === "daedalus.solvepnp");
     if (pnp) {
       pnp.params.multi_tag = simpleMultiTag;
     }
+    syncActiveProject();
     notice = {
       tone: "ok",
-      text: `Applied ${simpleKind} pipeline (${simpleCamera}, ${simpleFps} fps, ${simpleExposure} µs, decimate=${simpleDecimate}) to ${boardName}.`,
+      text: `Applied ${simpleKind} pipeline (${simpleCamera}, ${simpleFps} fps, ${simpleExposure} µs, gain ${simpleGain.toFixed(1)}×, decimate=${simpleDecimate}) to ${boardName}.`,
     };
   }
 
@@ -537,7 +734,7 @@
 
   function addNodeAt(tpl: NodeTemplate, x: number, y: number) {
     const id = `n${nextId++}`;
-    nodes = [...nodes, { ...structuredClone(tpl), id, x, y, bypass: false }];
+    nodes = [...nodes, { ...clone(tpl), id, x, y, bypass: false }];
     selectedNodeId = id;
     ctxMenu = null;
   }
@@ -546,7 +743,7 @@
     const src = nodes.find((n) => n.id === nodeId);
     if (!src) return;
     const id = `n${nextId++}`;
-    nodes = [...nodes, { ...structuredClone(src), id, x: src.x + 36, y: src.y + 36 }];
+    nodes = [...nodes, { ...clone(src), id, x: src.x + 36, y: src.y + 36 }];
     selectedNodeId = id;
     ctxMenu = null;
   }
@@ -593,8 +790,8 @@
   }
 
   function loadTemplate(tpl: PipelineTemplate) {
-    nodes = structuredClone(tpl.nodes);
-    wires = structuredClone(tpl.wires);
+    nodes = clone(tpl.nodes);
+    wires = clone(tpl.wires);
     selectedNodeId = nodes[0]?.id ?? "";
     selectedWireId = "";
     viewMode = "graph";
@@ -608,8 +805,8 @@
       id: `custom-${Date.now()}`,
       name,
       description: `${nodes.length} nodes · ${wires.length} links · est. ${totalAvgMs.toFixed(1)} ms avg`,
-      nodes: structuredClone(nodes),
-      wires: structuredClone(wires),
+      nodes: clone(nodes),
+      wires: clone(wires),
     };
     customTemplates = [next, ...customTemplates];
     newTemplateName = "";
@@ -735,63 +932,180 @@
       <Notice tone={notice.tone} text={notice.text} style="margin:6px 10px 0" ondismiss={() => (notice = null)} />
     {/if}
 
+    <!-- Pipeline Project Manager Bar -->
+    <div class="proj-bar">
+      <span class="faint" style="font-size:11px;font-weight:600">Project</span>
+      {#if renamingProject}
+        <input
+          class="inp"
+          style="width:200px;height:24px"
+          bind:value={renameDraft}
+          onkeydown={(e) => {
+            if (e.key === "Enter") commitRenameProject();
+            if (e.key === "Escape") renamingProject = false;
+          }}
+        />
+        <button type="button" class="btn sm pri" onclick={commitRenameProject}>Save</button>
+        <button type="button" class="btn sm quiet" onclick={() => (renamingProject = false)}>Cancel</button>
+      {:else}
+        <select
+          class="sel"
+          aria-label="Active pipeline project"
+          value={activeProjectId}
+          onchange={(e) => selectProject((e.currentTarget as HTMLSelectElement).value)}
+        >
+          {#each projects as p (p.id)}
+            <option value={p.id}>{p.name}</option>
+          {/each}
+        </select>
+        <button type="button" class="btn sm quiet" onclick={newProject} title="Create new pipeline project">
+          <Icon name="plus" />New
+        </button>
+        <button type="button" class="btn sm quiet" onclick={duplicateProject} title="Duplicate current project">
+          Duplicate
+        </button>
+        <button type="button" class="btn sm quiet" onclick={startRenameProject} title="Rename current project">
+          <Icon name="edit" />Rename
+        </button>
+        <button
+          type="button"
+          class="btn sm quiet"
+          disabled={projects.length <= 1}
+          onclick={deleteActiveProject}
+          title="Delete current project"
+        >
+          <Icon name="trash" />Delete
+        </button>
+      {/if}
+      <span class="sp"></span>
+      {#if cameras.length > 0}
+        <span class="faint" style="font-size:11px">Camera</span>
+        <select class="sel mono" aria-label="Pipeline preview camera" bind:value={selectedCamId}>
+          {#each cameras as c (c.id)}
+            <option value={c.id}>{c.name}</option>
+          {/each}
+        </select>
+      {/if}
+      <span class="chip {liveCamStatus === 'live' ? 'ok' : 'neu'} mono">
+        {liveCamStatus === "live" ? (liveCamFps > 0 ? `Stream ${liveCamFps} fps` : "Stream Live") : "No Stream"}
+      </span>
+    </div>
+
     {#if viewMode === "simple"}
       <div class="simple-wrap">
-        <div class="simple-card">
-          <h3>Quick Pipeline Configuration</h3>
-          <p class="faint" style="margin:0;font-size:11.5px">
-            Configure camera source, detector preset, and key parameters without wiring nodes manually. Changes stay synced with the Graph view.
-          </p>
-          <div class="simple-grid">
-            <label class="s-field">
-              <span class="faint">Camera Sensor</span>
-              <select class="sel mono" bind:value={simpleCamera}>
-                <option value="cam0">cam0 (OV9782 Global Shutter)</option>
-                <option value="cam1">cam1 (Secondary)</option>
-              </select>
-            </label>
-            <label class="s-field">
-              <span class="faint">Pipeline Preset</span>
-              <select
-                class="sel"
-                bind:value={simpleKind}
-                onchange={() => {
-                  const found = BUILTIN_TEMPLATES.find((t) =>
-                    simpleKind === "multitag" ? t.id === "tpl-multitag" : simpleKind === "rectified" ? t.id === "tpl-rectified" : t.id === "tpl-lowlight",
-                  );
-                  if (found) {
-                    nodes = structuredClone(found.nodes);
-                    wires = structuredClone(found.wires);
-                  }
-                }}
-              >
-                <option value="multitag">2026 Multi-Tag Localization</option>
-                <option value="rectified">Rectified Wide-FOV AprilTag</option>
-                <option value="lowlight">Low-Light Denoised AprilTag</option>
-              </select>
-            </label>
-            <label class="s-field">
-              <span class="faint">Exposure: <b class="mono">{simpleExposure} µs</b></span>
-              <input type="range" min="200" max="12000" step="100" bind:value={simpleExposure} />
-            </label>
-            <label class="s-field">
-              <span class="faint">Target Frame Rate: <b class="mono">{simpleFps} fps</b></span>
-              <input type="range" min="30" max="120" step="10" bind:value={simpleFps} />
-            </label>
-            <label class="s-field">
-              <span class="faint">Quad Decimation: <b class="mono">{simpleDecimate}×</b></span>
-              <input type="range" min="1" max="4" step="1" bind:value={simpleDecimate} />
-            </label>
-            <label class="s-field" style="flex-direction:row;align-items:center;justify-content:space-between">
-              <span>Multi-Tag Field SolvePnP</span>
-              <input type="checkbox" bind:checked={simpleMultiTag} />
-            </label>
+        <div class="simple-split">
+          <!-- Left: Live Camera Video Preview + Overlay -->
+          <div class="simple-preview-card">
+            <div class="sp-head">
+              <b>Live Pipeline Output</b>
+              <span class="chip {liveCamStatus === 'live' ? 'ok' : 'neu'} mono">
+                {activeCamera?.name ?? simpleCamera}
+              </span>
+              <span class="sp"></span>
+              <label class="ov-toggle">
+                <input type="checkbox" bind:checked={showTagOverlay} />
+                <span>Overlay</span>
+              </label>
+            </div>
+            <div class="live-stage">
+              {#if liveCamSrc}
+                <img src={liveCamSrc} alt="Live vision pipeline output" class="live-img" />
+              {:else}
+                <div class="empty-stage">
+                  <Icon name="camera" sm={false} />
+                  <span>{cameras.length > 0 ? "Waiting for live Orion/MJPEG frame…" : "No live camera stream on this board yet"}</span>
+                </div>
+              {/if}
+              {#if showTagOverlay}
+                <svg class="tag-ov" viewBox="0 0 640 400" preserveAspectRatio="none" aria-hidden="true">
+                  <line x1="320" y1="0" x2="320" y2="400" stroke="rgba(255,255,255,0.16)" stroke-dasharray="4 4" />
+                  <line x1="0" y1="200" x2="640" y2="200" stroke="rgba(255,255,255,0.16)" stroke-dasharray="4 4" />
+                  <rect x="218" y="128" width="84" height="84" fill="none" stroke="#10b981" stroke-width="2.5" rx="3" />
+                  <rect x="218" y="106" width="84" height="20" fill="rgba(16,185,129,0.88)" rx="2" />
+                  <text x="224" y="120" fill="#08110c" font-size="11" font-family="monospace" font-weight="700">ID 7 · 1.8m</text>
+                </svg>
+              {/if}
+            </div>
+            <div class="target-strip mono">
+              <span>Budget: <b>{totalAvgMs.toFixed(1)} ms</b></span>
+              <span>Target FPS: <b>{simpleFps}</b></span>
+              <span>Decimate: <b>{simpleDecimate}×</b></span>
+              <span>Ambiguity ≤ <b>{simpleAmbiguity.toFixed(2)}</b></span>
+            </div>
           </div>
-          <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px">
-            <button type="button" class="btn sm" onclick={() => (viewMode = "graph")}>Inspect in Graph View</button>
-            <button type="button" class="btn sm pri" onclick={applySimpleConfig}>
-              <Icon name="check" />Apply to Pipeline
-            </button>
+
+          <!-- Right: Quick Pipeline Controls -->
+          <div class="simple-card">
+            <h3>Quick Pipeline Configuration</h3>
+            <p class="faint" style="margin:0;font-size:11.5px">
+              Configure camera source, detector preset, exposure/gain, and ambiguity filters without wiring nodes manually. Stays synced with Graph view and active project.
+            </p>
+            <div class="simple-grid">
+              <label class="s-field">
+                <span class="faint">Camera Sensor</span>
+                <select class="sel mono" bind:value={simpleCamera}>
+                  {#if cameras.length > 0}
+                    {#each cameras as c (c.id)}
+                      <option value={c.name}>{c.name}</option>
+                    {/each}
+                  {:else}
+                    <option value="cam0">cam0 (OV9782 Global Shutter)</option>
+                    <option value="cam1">cam1 (Secondary)</option>
+                  {/if}
+                </select>
+              </label>
+              <label class="s-field">
+                <span class="faint">Pipeline Preset</span>
+                <select
+                  class="sel"
+                  bind:value={simpleKind}
+                  onchange={() => {
+                    const found = BUILTIN_TEMPLATES.find((t) =>
+                      simpleKind === "multitag" ? t.id === "tpl-multitag" : simpleKind === "rectified" ? t.id === "tpl-rectified" : t.id === "tpl-lowlight",
+                    );
+                    if (found) {
+                      nodes = clone(found.nodes);
+                      wires = clone(found.wires);
+                      syncActiveProject();
+                    }
+                  }}
+                >
+                  <option value="multitag">2026 Multi-Tag Localization</option>
+                  <option value="rectified">Rectified Wide-FOV AprilTag</option>
+                  <option value="lowlight">Low-Light Denoised AprilTag</option>
+                </select>
+              </label>
+              <label class="s-field">
+                <span class="faint">Exposure: <b class="mono">{simpleExposure} µs</b></span>
+                <input type="range" min="200" max="12000" step="100" bind:value={simpleExposure} />
+              </label>
+              <label class="s-field">
+                <span class="faint">Analog Gain: <b class="mono">{simpleGain.toFixed(1)}×</b></span>
+                <input type="range" min="1" max="16" step="0.5" bind:value={simpleGain} />
+              </label>
+              <label class="s-field">
+                <span class="faint">Target Frame Rate: <b class="mono">{simpleFps} fps</b></span>
+                <input type="range" min="30" max="120" step="10" bind:value={simpleFps} />
+              </label>
+              <label class="s-field">
+                <span class="faint">Quad Decimation: <b class="mono">{simpleDecimate}×</b></span>
+                <input type="range" min="1" max="4" step="1" bind:value={simpleDecimate} />
+              </label>
+              <label class="s-field">
+                <span class="faint">Max Pose Ambiguity: <b class="mono">{simpleAmbiguity.toFixed(2)}</b></span>
+                <input type="range" min="0.05" max="0.5" step="0.01" bind:value={simpleAmbiguity} />
+              </label>
+              <label class="s-field" style="flex-direction:row;align-items:center;justify-content:space-between">
+                <span>Multi-Tag Field SolvePnP</span>
+                <input type="checkbox" bind:checked={simpleMultiTag} />
+              </label>
+            </div>
+            <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px">
+              <button type="button" class="btn sm" onclick={() => (viewMode = "graph")}>Inspect in Graph View</button>
+              <button type="button" class="btn sm pri" onclick={applySimpleConfig}>
+                <Icon name="check" />Apply to Pipeline
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -1042,10 +1356,25 @@
 
               {#if showPreview}
                 <div class="node-preview">
-                  <div class="prev-grid"></div>
+                  {#if liveCamSrc}
+                    <img
+                      src={liveCamSrc}
+                      alt="Live node preview"
+                      class="node-prev-img"
+                      style={selectedNode.kind === "eidos.gray"
+                        ? "filter: grayscale(1)"
+                        : selectedNode.kind === "eidos.blur"
+                          ? "filter: blur(1.5px)"
+                          : selectedNode.bypass
+                            ? "opacity: 0.45"
+                            : ""}
+                    />
+                  {:else}
+                    <div class="prev-grid"></div>
+                  {/if}
                   <div class="prev-tag mono">
                     <span>{selectedNode.label}</span>
-                    <small class="faint">{selectedNode.bypass ? "Bypassed" : "Active stage"}</small>
+                    <small class="faint">{selectedNode.bypass ? "Bypassed" : liveCamSrc ? "Live frame" : "Active stage"}</small>
                   </div>
                 </div>
               {/if}
@@ -1112,14 +1441,107 @@
     display: flex;
     flex-direction: column;
   }
+  .proj-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--inset);
+    flex-wrap: wrap;
+  }
   .simple-wrap {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: 16px;
+    padding: 14px;
     display: flex;
     justify-content: center;
-    align-items: flex-start;
+  }
+  .simple-split {
+    width: 100%;
+    max-width: 1220px;
+    display: grid;
+    grid-template-columns: minmax(320px, 1.15fr) minmax(320px, 1fr);
+    gap: 14px;
+    align-items: start;
+  }
+  @media (max-width: 960px) {
+    .simple-split {
+      grid-template-columns: 1fr;
+    }
+  }
+  .simple-preview-card {
+    background: var(--inset);
+    border: 1px solid var(--hairline);
+    border-radius: 8px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .sp-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--hairline);
+    font-size: 12px;
+  }
+  .ov-toggle {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    color: var(--ink-2);
+    cursor: pointer;
+  }
+  .live-stage {
+    position: relative;
+    aspect-ratio: 16 / 10;
+    background: var(--bg-0);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+  .live-img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+  }
+  .empty-stage {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--ink-3);
+    padding: 16px;
+    text-align: center;
+  }
+  .tag-ov {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+  .target-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 8px 12px;
+    border-top: 1px solid var(--hairline);
+    font-size: 11px;
+    color: var(--ink-2);
+  }
+  .node-prev-img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
   }
   .simple-card {
     width: 100%;
