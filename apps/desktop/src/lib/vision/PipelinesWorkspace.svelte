@@ -158,6 +158,12 @@
   }
 
   let viewMode = $state<"graph" | "simple">("graph");
+  let showPipeLib = $state(typeof window !== "undefined" ? window.innerWidth >= 1220 : true);
+  let showNodeLib = $state(typeof window !== "undefined" ? window.innerWidth >= 1120 : true);
+  let showInspector = $state(true);
+  const graphGridStyle = $derived(
+    `grid-template-columns: ${showNodeLib ? "204px " : ""}minmax(0, 1fr)${showInspector ? " 216px" : ""}`,
+  );
   let pipelines = $state<PipelineDef[]>(createPresetPipelines());
   let activePipeId = $state("apriltag-36h11");
   let selectedNodeUid = $state<string>("n2");
@@ -567,8 +573,13 @@
   </svg>
 {/snippet}
 
-<div class="pipe-shell" data-workspace="pipelines">
+<div
+  class="pipe-shell"
+  class:no-lib={!showPipeLib}
+  data-workspace="pipelines"
+>
   <!-- Left Column: Pipeline Library Sidebar -->
+  {#if showPipeLib}
   <aside class="panel fill pipe-lib" style="min-height:0">
     <div class="ph">
       <h2>Pipelines</h2>
@@ -678,11 +689,20 @@
       </div>
     </div>
   </aside>
+  {/if}
 
   <!-- Main Workspace Area -->
   <section class="panel fill pipe-main" style="min-height:0">
-    <!-- Top Bar: Pipeline Title, Simple | Advanced Graph Toggle, Graph Controls -->
+    <!-- Top Bar: Pipeline Title, Simple | Advanced Graph Toggle, Collapsible Drawers & Graph Controls -->
     <div class="ph pipe-ph">
+      <button
+        type="button"
+        class="btn sm {showPipeLib ? '' : 'quiet'}"
+        title="Toggle Pipelines sidebar"
+        onclick={() => (showPipeLib = !showPipeLib)}
+      >
+        <Icon name="layers" />Pipelines
+      </button>
       <span class="pipe-dot" style="background:{activePipe.color}"></span>
       <h2>{activePipe.name}</h2>
       <span class="chip ok mono">Eidos · {allCatalog.length} ops</span>
@@ -707,6 +727,22 @@
         </button>
       </div>
       {#if viewMode === "graph"}
+        <button
+          type="button"
+          class="btn sm {showNodeLib ? '' : 'quiet'}"
+          title="Toggle 207-node Eidos/Styx/Daedalus library"
+          onclick={() => (showNodeLib = !showNodeLib)}
+        >
+          Nodes
+        </button>
+        <button
+          type="button"
+          class="btn sm {showInspector ? '' : 'quiet'}"
+          title="Toggle selected node parameter inspector"
+          onclick={() => (showInspector = !showInspector)}
+        >
+          Inspector
+        </button>
         <button type="button" class="btn sm quiet" onclick={autoArrange}>Auto-Arrange</button>
         <button type="button" class="btn sm quiet" onclick={() => { zoom = 0.95; panX = 18; panY = 18; }}>Reset View</button>
       {:else if activeCamera}
@@ -816,8 +852,9 @@
       </div>
     {:else}
       <!-- Advanced Node Graph View -->
-      <div class="graph-layout">
+      <div class="graph-layout" style={graphGridStyle}>
         <!-- Searchable 207-Node Library -->
+        {#if showNodeLib}
         <aside class="node-lib" data-node-library>
           <div class="lib-search-box">
             <input
@@ -872,6 +909,7 @@
             {/each}
           </div>
         </aside>
+        {/if}
 
         <!-- Interactive Node Canvas -->
         <div
@@ -1038,6 +1076,7 @@
         </div>
 
         <!-- Selected Node Inspector -->
+        {#if showInspector}
         <aside class="node-insp">
           {#if selectedNode}
             <div class="insp-head">
@@ -1086,6 +1125,7 @@
             </div>
           {/if}
         </aside>
+        {/if}
       </div>
     {/if}
   </section>
@@ -1096,8 +1136,11 @@
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: 186px minmax(0, 1fr);
+    grid-template-columns: 204px minmax(0, 1fr);
     gap: 10px;
+  }
+  .pipe-shell.no-lib {
+    grid-template-columns: minmax(0, 1fr);
   }
   .pipe-lib {
     display: flex;
@@ -1243,6 +1286,16 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr) 310px;
     gap: 0;
+  }
+  @media (max-width: 1020px) {
+    .simple-grid {
+      grid-template-columns: minmax(0, 1fr);
+      overflow-y: auto;
+    }
+    .simple-stage-col {
+      border-right: 0;
+      border-bottom: 1px solid var(--hairline);
+    }
   }
   .simple-stage-col {
     display: flex;

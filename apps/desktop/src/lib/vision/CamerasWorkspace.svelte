@@ -12,7 +12,7 @@
   import HelpTip from "../ui/HelpTip.svelte";
   import { call } from "../api/client";
   import type { BoardAction, BoardCamera } from "../board/types";
-  import { openPopoutStream, startCameraStream } from "./cameraStream";
+  import { fallbackStyxCameraName, openPopoutStream, resolveStyxCameraId, startCameraStream } from "./cameraStream";
 
   let {
     boardId,
@@ -79,14 +79,9 @@
   let note = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
 
   const activeCamera = $derived(cameras.find((c) => c.id === selectedCamId) ?? cameras[0] ?? null);
-  const styxCameraName = $derived.by(() => {
-    if (!activeCamera) return "cam0";
-    if (activeCamera.kind === "topic") {
-      const m = /^styx\.([^.]+)\./.exec(activeCamera.topic);
-      if (m?.[1]) return m[1];
-    }
-    return activeCamera.name.replace(/\s+/g, "").toLowerCase() || "cam0";
-  });
+  const styxCameraName = $derived(fallbackStyxCameraName(activeCamera));
+  let resolvedStyxId = $state("");
+  const styxTargetId = $derived(resolvedStyxId || styxCameraName);
 
   const activeCamKey = $derived(
     activeCamera
@@ -130,20 +125,26 @@
     );
   });
 
-  // Query live `styx.modes`, `styx.controls`, and `styx.set_preview` whenever `styx-orion-bridge` is present
+  // Query `styx.list` first (resolving exact id like `"lemnos:cam0-sensor"` on Raze), then
+  // `styx.modes`, `styx.controls`, and `styx.set_preview` whenever `styx-orion-bridge` is present.
   $effect(() => {
     const camName = styxCameraName;
     const prevAct = previewActionName;
-    const key = `${boardId}|${camName}|${hasStyxControls}|${hasStyxModes}|${prevAct}`;
-    if (!online || !boardId || (!hasStyxControls && !hasStyxModes && !prevAct) || styxLoadedFor === key) return;
+    const hasList = actionNames.has("styx.list");
+    const key = `${boardId}|${camName}|${hasList}|${hasStyxControls}|${hasStyxModes}|${prevAct}`;
+    if (!online || !boardId || (!hasList && !hasStyxControls && !hasStyxModes && !prevAct) || styxLoadedFor === key) return;
     styxLoadedFor = key;
+    const camSnap = untrack(() => activeCamera);
+    const actSnap = untrack(() => actionNames);
     void (async () => {
+      const targetId = await resolveStyxCameraId(boardId, camSnap, actSnap);
+      resolvedStyxId = targetId;
       if (prevAct) {
         try {
           const raw = await call<string>("board.action", {
             id: boardId,
             action: prevAct,
-            args: JSON.stringify({ camera: camName }),
+            args: JSON.stringify({ camera: targetId }),
           });
           const parsed = tryJson(raw);
           if (parsed && typeof parsed === "object") {
@@ -168,7 +169,7 @@
       }
       if (hasStyxModes) {
         try {
-          const raw = await call<string>("board.action", { id: boardId, action: "styx.modes", args: camName });
+          const raw = await call<string>("board.action", { id: boardId, action: "styx.modes", args: targetId });
           const parsed = tryJson(raw);
           if (Array.isArray(parsed)) {
             styxModes = parsed.map((m) => (typeof m === "string" ? m : m?.label ?? m?.id ?? JSON.stringify(m)));
@@ -185,7 +186,7 @@
       }
       if (hasStyxControls) {
         try {
-          const raw = await call<string>("board.action", { id: boardId, action: "styx.controls", args: camName });
+          const raw = await call<string>("board.action", { id: boardId, action: "styx.controls", args: targetId });
           const parsed = tryJson(raw);
           const list: any[] = Array.isArray(parsed)
             ? parsed
@@ -259,7 +260,7 @@
       await call("board.action", {
         id: boardId,
         action: previewActionName,
-        args: JSON.stringify({ camera: styxCameraName, ...patch }),
+        args: JSON.stringify({ camera: styxTargetId, ...patch }),
       });
       const summary = [
         patch.fps_milli !== undefined ? `${Math.round(patch.fps_milli / 1000)} fps` : "",
@@ -268,7 +269,7 @@
       ]
         .filter(Boolean)
         .join(" · ");
-      note = { tone: "ok", text: `Live preview updated (${styxCameraName}: ${summary})` };
+      note = { tone: "ok", text: `Live preview updated (${styxTargetId}: ${summary})` };
     } catch (e) {
       note = { tone: "err", text: e instanceof Error ? e.message : String(e) };
     }
@@ -291,9 +292,9 @@
       await call("board.action", {
         id: boardId,
         action: "styx.set_control",
-        args: JSON.stringify({ camera: styxCameraName, control, value }),
+        args: JSON.stringify({ camera: styxTargetId, control, value }),
       });
-      note = { tone: "ok", text: `Updated ${styxCameraName}.${control} = ${String(value)}` };
+      note = { tone: "ok", text: `Updated ${styxTargetId}.${control} = ${String(value)}` };
     } catch (e) {
       note = { tone: "err", text: e instanceof Error ? e.message : String(e) };
     }
@@ -306,9 +307,9 @@
       await call("board.action", {
         id: boardId,
         action: "styx.switch_mode",
-        args: JSON.stringify({ camera: styxCameraName, mode: nextMode }),
+        args: JSON.stringify({ camera: styxTargetId, mode: nextMode }),
       });
-      note = { tone: "ok", text: `Switched ${styxCameraName} mode → ${nextMode}` };
+      note = { tone: "ok", text: `Switched ${styxTargetId} mode → ${nextMode}` };
     } catch (e) {
       note = { tone: "err", text: e instanceof Error ? e.message : String(e) };
     }
@@ -321,10 +322,10 @@
         await call("board.action", {
           id: boardId,
           action: recording ? "styx.record.stop" : "styx.record.start",
-          args: styxCameraName,
+          args: styxTargetId,
         });
         recording = !recording;
-        note = { tone: "ok", text: recording ? `Recording ${styxCameraName} on board…` : "Recording stopped and saved on board." };
+        note = { tone: "ok", text: recording ? `Recording ${styxTargetId} on board…` : "Recording stopped and saved on board." };
       } catch (e) {
         note = { tone: "err", text: e instanceof Error ? e.message : String(e) };
       }
@@ -460,7 +461,7 @@
     <div class="ph">
       <h2>Camera &amp; ISP Studio</h2>
       <span class="sp"></span>
-      <span class="chip neu mono">{styxCameraName}</span>
+      <span class="chip neu mono" title={styxTargetId}>{styxTargetId}</span>
     </div>
     <div class="pb ctl-scroll">
       {#if note}
@@ -797,11 +798,12 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr) 336px;
     gap: 10px;
+    overflow: hidden;
   }
-  @media (max-width: 960px) {
+  @media (max-width: 1020px) {
     .cam-workspace {
       grid-template-columns: minmax(0, 1fr);
-      grid-template-rows: minmax(320px, 1fr) minmax(240px, auto);
+      grid-template-rows: minmax(200px, 1fr) minmax(220px, 0.92fr);
     }
   }
   .cam-main {
@@ -849,7 +851,7 @@
   }
   .cam-stage {
     flex: 1;
-    min-height: 260px;
+    min-height: 150px;
     background: #050608;
     display: flex;
     align-items: center;

@@ -7,6 +7,7 @@
   import Icon from "../ui/Icon.svelte";
   import Notice from "../ui/Notice.svelte";
   import { call } from "../api/client";
+  import { IS_WEB_MODE } from "../api/mode";
   import { clock, size } from "../ui/format";
 
   type LogEntry = { ts_ms: number | null; kind: string; text: string };
@@ -132,7 +133,9 @@
     <button type="button" class="btn pri" disabled={exporting} onclick={exportZip}>
       <Icon name="bundle" />{exporting ? "Exporting…" : "Export Diagnostics (.zip)"}
     </button>
-    <button type="button" class="btn quiet" onclick={openFolder}><Icon name="folder" />Folder</button>
+    {#if !IS_WEB_MODE}
+      <button type="button" class="btn quiet" onclick={openFolder}><Icon name="folder" />Folder</button>
+    {/if}
   {/snippet}
 
   <section class="panel fill" data-panel="atlas-logs">

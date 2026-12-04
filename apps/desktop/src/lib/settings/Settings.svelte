@@ -10,6 +10,7 @@
   import Notice from "../ui/Notice.svelte";
   import PrefsControls from "../ui/PrefsControls.svelte";
   import { call } from "../api/client";
+  import { IS_WEB_MODE } from "../api/mode";
   import type { Settings } from "../api/types";
   import { app, breadcrumb, logUiError, settings, topic } from "../stores/app.svelte";
   import { prefs, setPref } from "../stores/prefs.svelte";
@@ -409,16 +410,19 @@
     </div>
     <div class="pb fill" style="gap:10px;overflow-y:auto">
       <div class="sub-card">
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+        <div style="display:flex;align-items:center;gap:6px">
           <b>Atlas Logs &amp; Diagnostics</b>
           {#if info}<span class="chip neu mono">{size(info.log_bytes)}</span>{/if}
-          <span class="sp"></span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
           <button class="btn sm" onclick={() => go("logs")}><Icon name="log" />View Atlas Logs</button>
           <button class="btn sm pri" disabled={exportingZip} onclick={exportDiagZip}>
             <Icon name="bundle" />{exportingZip ? "Exporting…" : "Export Diagnostics (.zip)"}
           </button>
           <button class="btn sm quiet" onclick={makeBundle}>Text bundle</button>
-          <button class="btn sm quiet" onclick={() => open("support.open_log_folder")}><Icon name="folder" />Folder</button>
+          {#if !IS_WEB_MODE}
+            <button class="btn sm quiet" onclick={() => open("support.open_log_folder")}><Icon name="folder" />Folder</button>
+          {/if}
         </div>
         {#if info?.log_path}
           <div class="mono faint ell" style="font-size:10.5px">{info.log_path}</div>
@@ -485,7 +489,7 @@
     gap: 12px;
     align-items: stretch;
   }
-  @media (max-width: 880px) {
+  @media (max-width: 1080px) {
     .settings-grid {
       grid-template-columns: 1fr;
     }

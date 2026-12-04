@@ -1515,7 +1515,8 @@
   .cal-subbar {
     display: flex;
     align-items: center;
-    gap: 6px;
+    flex-wrap: wrap;
+    gap: 4px 6px;
     padding: 7px 12px;
     border-bottom: 1px solid var(--hairline);
     background: var(--inset);
@@ -1531,8 +1532,17 @@
     color: var(--ink-2);
     font-size: 12.5px;
     font-weight: 600;
+    white-space: nowrap;
+    flex-shrink: 0;
     cursor: pointer;
     transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+  }
+  @media (max-width: 1120px) {
+    .cal-tab {
+      padding: 5px 10px;
+      gap: 5px;
+      font-size: 11.5px;
+    }
   }
   .cal-tab:hover {
     background: var(--glass);

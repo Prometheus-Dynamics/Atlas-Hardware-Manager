@@ -604,16 +604,21 @@
   .imu-head {
     display: flex;
     align-items: center;
-    gap: 6px;
+    flex-wrap: wrap;
+    gap: 5px 6px;
     padding: 6px 10px;
     border-bottom: 1px solid var(--hairline);
     font-size: 11px;
+    flex: none;
+  }
+  .imu-head b {
+    white-space: nowrap;
   }
   .imu-stage {
     position: relative;
     width: 100%;
-    flex: 1 1 360px;
-    min-height: 360px;
+    flex: 1 1 180px;
+    min-height: 160px;
     background: radial-gradient(circle at 50% 42%, var(--accent-tint), transparent 72%);
   }
   .three-host {
@@ -647,14 +652,17 @@
     display: grid;
     grid-template-columns: repeat(3, 1fr);
     border-top: 1px solid var(--hairline);
-    font-size: 11px;
+    font-size: 10.5px;
+    flex: none;
   }
   .imu-readouts > div {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 5px 10px;
+    gap: 5px;
+    padding: 5px 8px;
     border-right: 1px solid var(--hairline);
+    min-width: 0;
   }
   .imu-readouts > div:last-child {
     border-right: 0;

@@ -9,6 +9,7 @@
   import Skel from "../ui/Skel.svelte";
   import Notice from "../ui/Notice.svelte";
   import { call } from "../api/client";
+  import { IS_WEB_MODE } from "../api/mode";
   import type { ActivityLine, Device } from "../api/types";
   import { app, breadcrumb, inventory, scan } from "../stores/app.svelte";
   import { go } from "../stores/route.svelte";
@@ -20,13 +21,13 @@
   const ONE = "grid-template-columns:minmax(0,1fr)";
 
   // User-resizable column widths (px).
-  let colProduct = $state(148);
-  let colVersion = $state(210);
-  let colActions = $state(168);
+  let colProduct = $state(132);
+  let colVersion = $state(176);
+  let colActions = $state(164);
   let draggingCol = $state<"" | "product" | "version" | "actions">("");
 
   const gridStyle = $derived(
-    `grid-template-columns: minmax(260px, 1fr) ${colProduct}px ${colVersion}px ${colActions}px`,
+    `--col-prod:${colProduct}px;--col-ver:${colVersion}px;--col-acts:${colActions}px`,
   );
 
   function startColResize(event: PointerEvent, which: "product" | "version" | "actions") {
@@ -304,7 +305,7 @@
         </div>
       {:else}
         <div class="pb flush tbl fill">
-          <div class="tr h res-head" style={gridStyle}>
+          <div class="tr h res-head dev-grid" style={gridStyle}>
             <div class="hc">Device &amp; Connection</div>
             <div class="hc">
               <span
@@ -354,7 +355,7 @@
                     ? `Last seen ${when(device.last_seen_ms, app.now)}`
                     : [device.ip ?? kindOf(device), ...reached].filter(Boolean).join(" · ") || device.identity.address || device.id}
                 <div
-                  class="tr dev"
+                  class="tr dev dev-grid"
                   class:off={device.presence === "offline"}
                   class:warnrow={state.tone === "warn"}
                   class:errrow={state.tone === "err"}
@@ -389,8 +390,8 @@
                       <div class="faint ell mono" style="font-size:10px">{subLine}</div>
                     </div>
                   </div>
-                  <div>
-                    <span class="chip {badge.tone}" data-product-badge>{badge.label}</span>
+                  <div style="min-width:0;overflow:hidden">
+                    <span class="chip {badge.tone}" style="max-width:100%" data-product-badge><span class="ell">{badge.label}</span></span>
                   </div>
                   <div class="mono faint ver-cell" title={version}>{version}</div>
                   <div class="dev-acts">
@@ -419,7 +420,7 @@
                           <Icon name="locate" />{locatingId === device.id ? "Flashing…" : "Locate"}
                         </button>
                       {/if}
-                      {#if device.presence === "online" && device.app_url}
+                      {#if !IS_WEB_MODE && device.presence === "online" && device.app_url}
                         <button
                           type="button"
                           class="btn sm quiet"
@@ -524,6 +525,14 @@
 {/if}
 
 <style>
+  .dev-grid {
+    grid-template-columns: minmax(210px, 1fr) var(--col-prod, 132px) var(--col-ver, 176px) var(--col-acts, 164px);
+  }
+  @media (max-width: 1120px) {
+    .dev-grid {
+      grid-template-columns: minmax(156px, 1.4fr) 124px 102px minmax(136px, auto);
+    }
+  }
   .tr.dev {
     cursor: pointer;
     min-height: 46px;

@@ -13,7 +13,29 @@
   import Settings from "./lib/settings/Settings.svelte";
   import TerminalWindow from "./lib/board/TerminalWindow.svelte";
   import StreamWindow from "./lib/vision/StreamWindow.svelte";
-  import { route } from "./lib/stores/route.svelte";
+  import { IS_WEB_MODE } from "./lib/api/mode";
+  import { app, inventory } from "./lib/stores/app.svelte";
+  import { go, route } from "./lib/stores/route.svelte";
+
+  // In On-Board Web Mode (`dist-web/` served on :5800), auto-open the single online board on
+  // initial landing so operators go straight to live controls (still allowing "All devices").
+  let webAutoOpened = $state(false);
+  $effect(() => {
+    if (!IS_WEB_MODE || webAutoOpened || !app.ready) return;
+    const h = location.hash;
+    const atDefaultLanding = route.page === "devices" && (h === "" || h === "#" || h === "#/" || h === "#/devices");
+    if (!atDefaultLanding) {
+      webAutoOpened = true;
+      return;
+    }
+    const onlineBoards = inventory().devices.filter(
+      (d) => d.presence === "online" && d.identity.state === "running" && d.role !== "controller",
+    );
+    if (onlineBoards.length === 1) {
+      webAutoOpened = true;
+      go("board", onlineBoards[0]!.id);
+    }
+  });
 </script>
 
 {#if route.page === "terminal"}

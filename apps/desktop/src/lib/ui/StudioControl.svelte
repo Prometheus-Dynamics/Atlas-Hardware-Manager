@@ -182,12 +182,19 @@
     color: var(--fg);
     font-size: 11px;
     font-weight: 600;
+    white-space: nowrap;
+    flex-shrink: 0;
     cursor: text;
     transition: border-color 0.12s, background 0.12s;
   }
   .sc-val:hover:not(:disabled) {
     border-color: var(--accent);
     background: var(--glass-strong);
+  }
+  .sc-val:focus-visible,
+  .sc-range:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
   }
   .sc-val:disabled {
     cursor: not-allowed;

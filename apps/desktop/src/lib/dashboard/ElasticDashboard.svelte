@@ -13,6 +13,7 @@
   import ImuViewer from "../board/ImuViewer.svelte";
   import StudioControl from "../ui/StudioControl.svelte";
   import { call } from "../api/client";
+  import { IS_WEB_MODE } from "../api/mode";
   import { inventory, subscribeFast, topic } from "../stores/app.svelte";
   import type { BoardCamera, BoardReading, BoardView } from "../board/types";
   import { openPopoutStream, startCameraStream } from "../vision/cameraStream";
@@ -140,7 +141,7 @@
   let pages = $state<DashPage[]>(defaultPages(""));
   let activePageId = $state("drive");
   let selectedWidgetId = $state<string | null>(null);
-  let showTree = $state(true);
+  let showTree = $state(typeof window !== "undefined" ? window.innerWidth >= 1160 : true);
   let treeSearch = $state("");
   let collapsedBoards = $state<Record<string, boolean>>({});
   let renamingPageId = $state("");
@@ -542,16 +543,37 @@
   }
 
   async function popoutDashboard() {
+    const fallbackHash = "#/dashboard-win";
+    if (IS_WEB_MODE) {
+      const w = window.open(
+        `${location.origin}${location.pathname}${fallbackHash}`,
+        `atlas-dash-${activePage.id}`,
+        "width=1180,height=740",
+      );
+      if (!w) location.hash = fallbackHash.slice(1);
+      return;
+    }
     try {
-      const res = await call<{ opened?: boolean; hash?: string }>("window.open_dashboard", {
+      const res = await call<{ opened?: boolean; fallback?: boolean; hash?: string }>("window.open_dashboard", {
         page: activePage.name,
         title: `Atlas Dashboard — ${activePage.name}`,
       });
-      if (res && !res.opened && res.hash) {
-        location.hash = res.hash.slice(1);
+      if (res && (!res.opened || res.fallback)) {
+        const targetHash = res.hash ?? fallbackHash;
+        const w = window.open(
+          `${location.origin}${location.pathname}${targetHash}`,
+          `atlas-dash-${activePage.id}`,
+          "width=1180,height=740",
+        );
+        if (!w) location.hash = targetHash.slice(1);
       }
     } catch {
-      location.hash = "/dashboard-win";
+      const w = window.open(
+        `${location.origin}${location.pathname}${fallbackHash}`,
+        `atlas-dash-${activePage.id}`,
+        "width=1180,height=740",
+      );
+      if (!w) location.hash = fallbackHash.slice(1);
     }
   }
 

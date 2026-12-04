@@ -4,7 +4,7 @@
   // Standalone Flash & Update is removed from Tools — users flash from inside a device or by
   // selecting a Bootloader entry directly.
   import Icon from "../ui/Icon.svelte";
-  import { HAS_DESKTOP_TOOLS } from "../api/mode";
+  import { HAS_DESKTOP_TOOLS, IS_WEB_MODE } from "../api/mode";
   import { app, inventory } from "../stores/app.svelte";
   import { href, route } from "../stores/route.svelte";
   import { nameOf, pageOf, stateOf } from "../devices/state";
@@ -26,7 +26,11 @@
   <div class="brand">
     <span class="dot acc"></span>
     <b>Atlas</b>
-    <span class="ell">{shortVersion}</span>
+    {#if IS_WEB_MODE}
+      <span class="web-pill" title="Connected directly to on-board web server">On-Board Web</span>
+    {:else}
+      <span class="ell">{shortVersion}</span>
+    {/if}
   </div>
 
   <div class="rows" style="flex:0 1 auto" data-tree>
@@ -109,3 +113,18 @@
     <Icon name="gear" /><span class="t">Settings</span>
   </a>
 </aside>
+
+<style>
+  .web-pill {
+    margin-left: auto;
+    padding: 1px 6px;
+    border-radius: 99px;
+    border: 1px solid var(--glass-border-strong);
+    background: var(--accent-tint);
+    color: var(--accent-text);
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    white-space: nowrap;
+  }
+</style>

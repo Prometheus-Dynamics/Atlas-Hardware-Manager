@@ -18,6 +18,7 @@
   import CalibrationWorkspace from "../vision/CalibrationWorkspace.svelte";
   import OrionTopicsWorkspace from "../vision/OrionTopicsWorkspace.svelte";
   import { call } from "../api/client";
+  import { IS_WEB_MODE } from "../api/mode";
   import { app, breadcrumb, inventory, scan, topic } from "../stores/app.svelte";
   import { go } from "../stores/route.svelte";
   import { clock, dayTime, eventTime, size } from "../ui/format";
@@ -982,7 +983,7 @@
       {/if}
       {#if runningSlot}<span class="chip neu">{slotName(runningSlot.id, true)}</span>{/if}
       {#if device.identity.versions["os"]}<span class="chip neu">{device.identity.versions["product"] ?? ""} {device.identity.versions["os"]}</span>{/if}
-      {#each reach as r (r)}<span class="chip neu">{r}</span>{/each}
+      {#each reach as r, idx (r)}<span class="chip neu" class:hide-narrow={idx > 0}>{r}</span>{/each}
     {/snippet}
 
     {#snippet actions()}
@@ -1182,7 +1183,7 @@
                   <button
                     type="button"
                     class="file-item"
-                    class:sel={selectedFile?.path === entry.path}
+                    class:file-selected={selectedFile?.path === entry.path}
                     data-file-entry={entry.name}
                     data-file-kind={entry.kind}
                     onclick={() => {
@@ -1571,7 +1572,7 @@
               </button>
             </span>
           {/if}
-          {#if online && webUiUrl}
+          {#if !IS_WEB_MODE && online && webUiUrl}
             <button type="button" class="btn sm pri" data-open-web-ui data-board-app-url={webUiUrl} onclick={openWebUi}>
               <Icon name="external" />Open Web UI
             </button>
@@ -1631,6 +1632,22 @@
     overflow-x: auto;
     flex: none;
   }
+  @media (max-width: 1180px) {
+    .hide-narrow {
+      display: none;
+    }
+    .ws-bar {
+      flex-wrap: wrap;
+      overflow-x: visible;
+      gap: 3px;
+    }
+    .ws-tab {
+      height: 24px;
+      padding: 0 8px;
+      gap: 5px;
+      font-size: 11px;
+    }
+  }
   .ws-tab {
     display: inline-flex;
     align-items: center;
@@ -1651,6 +1668,10 @@
     color: var(--fg);
     background: var(--glass-hover);
   }
+  .ws-tab:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+  }
   .ws-tab.on {
     color: var(--accent-text);
     background: var(--accent-tint);
@@ -1660,20 +1681,19 @@
   .board-meta {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 5px 12px;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    padding: 6px 12px;
     border-top: 1px solid var(--hairline);
     font-size: 11px;
     min-height: 32px;
     min-width: 0;
-    overflow: hidden;
-    white-space: nowrap;
     background: var(--inset);
   }
   .meta-item {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 6px;
     min-width: 0;
   }
   .subbar {
@@ -1702,9 +1722,14 @@
     grid-template-columns: minmax(0, 1.55fr) minmax(260px, 0.85fr);
     overflow: hidden;
   }
-  @media (max-width: 900px) {
+  @media (max-width: 1080px) {
     .slots-grid {
       grid-template-columns: 1fr;
+      overflow-y: auto;
+    }
+    .slots-main {
+      border-right: 0;
+      border-bottom: 1px solid var(--hairline);
     }
   }
   .slots-main {
@@ -1911,12 +1936,12 @@
     color: var(--fg);
     text-align: left;
     font-size: 11.5px;
-    cursor: default;
+    cursor: pointer;
   }
   .file-item:hover {
     background: var(--glass-hover);
   }
-  .file-item.sel {
+  .file-item.file-selected {
     background: var(--accent-tint);
     color: var(--accent-text);
   }

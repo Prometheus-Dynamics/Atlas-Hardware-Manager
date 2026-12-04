@@ -4,25 +4,60 @@
 
 #app { display: contents; }
 
-/* A link that is a row or a button keeps the arrow pointer, as every control does. */
-a.nav, a.btn { cursor: default; }
+/* Interactive affordances: pointer cursor, crisp hover tints, active press & accessible focus rings. */
+a.nav, a.btn { cursor: pointer; transition: background 110ms ease, color 110ms ease, border-color 110ms ease; }
 a.btn { text-decoration: none; }
+a.nav:hover:not(.on) { background: var(--glass-hover); color: var(--fg); }
+a.nav:focus-visible, a.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* Real controls take the mockup's look. */
-button.btn { font-family: inherit; line-height: 1; margin: 0; }
+button.btn {
+  font-family: inherit;
+  line-height: 1;
+  margin: 0;
+  cursor: pointer;
+  transition: background 110ms ease, border-color 110ms ease, color 110ms ease, filter 110ms ease;
+}
+button.btn:disabled { cursor: not-allowed; }
+button.btn:hover:not(:disabled):not(.pri):not(.danger) {
+  background: var(--glass-hover);
+  border-color: var(--glass-border-strong);
+  color: var(--fg);
+}
+button.btn.quiet:hover:not(:disabled) {
+  background: var(--glass-hover);
+  color: var(--fg);
+}
+button.btn.pri:hover:not(:disabled) { filter: brightness(1.08); }
 button.btn:active:not(:disabled) { background: var(--accent-tint-strong); border-color: var(--accent); }
 button.btn.pri:active:not(:disabled) { background: var(--accent); filter: brightness(0.94); }
+button.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.seg button {
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease;
+}
+.seg button:hover:not(.on) { background: var(--glass-hover); color: var(--fg); }
+.seg button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+
 /* A select draws its own arrow: WebKitGTK's native one does not fit a 20 px control and clips
    the value. */
 select.sel {
   font: inherit; color: var(--fg); appearance: none; -webkit-appearance: none; padding: 0 18px 0 7px; line-height: 18px;
+  cursor: pointer;
+  transition: border-color 110ms ease, background-color 110ms ease;
   background-image: linear-gradient(45deg, transparent 50%, var(--fg-muted) 50%), linear-gradient(135deg, var(--fg-muted) 50%, transparent 50%);
   background-position: right 9px center, right 5px center; background-size: 4px 4px; background-repeat: no-repeat;
 }
-input.inp { color: var(--fg); }
+select.sel:hover:not(:disabled) { border-color: var(--glass-border-strong); }
+select.sel:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+input.inp { color: var(--fg); transition: border-color 110ms ease; }
+input.inp:hover:not(:disabled) { border-color: var(--glass-border-strong); }
+input.inp:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; border-color: var(--accent); }
 input.inp::placeholder { color: var(--fg-faint); }
-button.sw { border: 0; padding: 0; cursor: default; }
-button.rowbtn { all: unset; display: contents; cursor: default; }
+button.sw { border: 0; padding: 0; cursor: pointer; }
+button.sw:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button.rowbtn { all: unset; display: contents; cursor: pointer; }
 
 /* Rows that open something show the hover tint the states page gives a hovered row. */
 .tr.link:hover { background: var(--glass-hover); }
@@ -35,7 +70,7 @@ body { user-select: none; -webkit-user-select: none; }
 /* A list that holds more records than its panel shows scrolls inside the panel; the page itself
    never does. The header row stays where it is. */
 .rows { flex: 1; min-height: 0; min-width: 0; overflow-x: hidden; overflow-y: auto; scrollbar-width: thin; }
-.tr.link { cursor: default; }
+.tr.link { cursor: pointer; }
 .tr.link:focus-visible { outline-offset: -2px; }
 
 /* Words that change in place keep the width of their longest form (named in `data-widest`), so

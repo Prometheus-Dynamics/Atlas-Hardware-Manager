@@ -16,7 +16,7 @@
   import { inventory, topic } from "../stores/app.svelte";
   import { nameOf } from "../devices/state";
   import type { BoardCamera, BoardView } from "../board/types";
-  import { openPopoutStream, startCameraStream } from "./cameraStream";
+  import { fallbackStyxCameraName, openPopoutStream, resolveStyxCameraId, startCameraStream } from "./cameraStream";
 
   type ChartKind = "macbeth24" | "nano" | "passport" | "spyder";
   const CHARTS: Record<ChartKind, { label: string; cols: number; rows: number; refNeutralIdx: number }> = {
@@ -79,16 +79,25 @@
   const boardTopic = $derived(activeEntry?.bv);
   const cameras = $derived<BoardCamera[]>(activeEntry?.cameras ?? []);
   const activeCamera = $derived(cameras.find((c) => c.id === selectedCamId) ?? cameras[0] ?? null);
-  const hasStyxSetControl = $derived(
-    (boardTopic?.actions ?? []).some((a) => a.name === "styx.set_control"),
-  );
-  const styxCameraName = $derived.by(() => {
-    if (!activeCamera) return "cam0";
-    if (activeCamera.kind === "topic") {
-      const m = /^styx\.([^.]+)\./.exec(activeCamera.topic);
-      if (m?.[1]) return m[1];
-    }
-    return "cam0";
+  const actionNames = $derived(new Set((boardTopic?.actions ?? []).map((a) => a.name)));
+  const hasStyxSetControl = $derived(actionNames.has("styx.set_control"));
+  const styxCameraName = $derived(fallbackStyxCameraName(activeCamera));
+  let resolvedStyxId = $state("");
+  const styxTargetId = $derived(resolvedStyxId || styxCameraName);
+  let resolvedForKey = "";
+
+  $effect(() => {
+    const bid = selectedBoardId;
+    const stem = styxCameraName;
+    const hasList = actionNames.has("styx.list");
+    const key = `${bid}|${stem}|${hasList}`;
+    if (!bid || !hasList || resolvedForKey === key) return;
+    resolvedForKey = key;
+    const camSnap = untrack(() => activeCamera);
+    const actSnap = untrack(() => actionNames);
+    void resolveStyxCameraId(bid, camSnap, actSnap).then((id) => {
+      resolvedStyxId = id;
+    });
   });
 
   // Primitive stream key — ZERO flicker on unrelated topic updates!
@@ -356,10 +365,10 @@
           await call("board.action", {
             id: selectedBoardId,
             action: "styx.set_control",
-            args: JSON.stringify({ camera: styxCameraName, control, value }),
+            args: JSON.stringify({ camera: styxTargetId, control, value }),
           });
         }
-        notice = { tone: "ok", text: `Pushed live WB & ISP calibration to ${styxCameraName} via styx.set_control.` };
+        notice = { tone: "ok", text: `Pushed live WB & ISP calibration to ${styxTargetId} via styx.set_control.` };
       } else {
         notice = { tone: "info", text: "Calibration ready (select a Styx camera board to push live ISP gains)." };
       }
@@ -399,7 +408,7 @@
 <Page
   title="Color Calibration"
   crumb="Tools /"
-  grid="grid-template-columns:minmax(0,1fr) 340px; grid-template-rows:minmax(0,1fr);"
+  grid="grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr);"
 >
   {#snippet chips()}
     <span class="chip {camStatus === 'live' ? 'ok' : 'neu'} mono">
@@ -430,6 +439,7 @@
     </button>
   {/snippet}
 
+  <div class="cc-grid">
   <!-- Left: Clean Board + Camera Picker, Box ROI Tool Bar, & Unobstructed Live Video Stage -->
   <section class="panel fill cc-main" style="min-height:0" data-workspace="color-calibration">
     <div class="cc-ph">
@@ -710,9 +720,24 @@
       </details>
     </div>
   </aside>
+  </div>
 </Page>
 
 <style>
+  .cc-grid {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 332px;
+    gap: 10px;
+    overflow: hidden;
+  }
+  @media (max-width: 1040px) {
+    .cc-grid {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: minmax(210px, 1fr) minmax(220px, 0.92fr);
+    }
+  }
   .cc-main {
     display: flex;
     flex-direction: column;
@@ -744,7 +769,7 @@
   .cc-stage {
     position: relative;
     flex: 1;
-    min-height: 360px;
+    min-height: 160px;
     background: #050608;
     display: flex;
     align-items: center;
