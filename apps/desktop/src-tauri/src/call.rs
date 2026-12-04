@@ -102,6 +102,41 @@ async fn route(core: &Core, name: &str, arguments: Value) -> CallResult {
                 .map_err(CallError)?;
             Ok(json!({ "opened": opened, "fallback": !opened, "hash": hash }))
         }
+        "window.open_stream" => {
+            #[derive(serde::Deserialize)]
+            struct OpenStream {
+                id: String,
+                #[serde(default)]
+                cam: Option<String>,
+                #[serde(default)]
+                title: Option<String>,
+            }
+            let OpenStream { id, cam, title } = args(name, arguments)?;
+            let safe: String = format!("{}-{}", id, cam.as_deref().unwrap_or("cam0"))
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect();
+            let label = format!("stream-{safe}");
+            let title = title.unwrap_or_else(|| format!("Atlas Live Stream — {id}"));
+            let enc = |s: &str| {
+                s.replace('%', "%25")
+                    .replace(':', "%3A")
+                    .replace('/', "%2F")
+                    .replace(' ', "%20")
+                    .replace('?', "%3F")
+                    .replace('&', "%26")
+                    .replace('=', "%3D")
+            };
+            let hash = match cam.filter(|c| !c.is_empty()) {
+                Some(c) => format!("#/stream/{}/{}", enc(&id), enc(&c)),
+                None => format!("#/stream/{}", enc(&id)),
+            };
+            let opened = core
+                .window_launcher()
+                .open_window(&label, &title, &hash)
+                .map_err(CallError)?;
+            Ok(json!({ "opened": opened, "fallback": !opened, "hash": hash }))
+        }
         "settings.set" => {
             let settings: Settings = args(name, arguments)?;
             core.log().breadcrumb("settings changed");

@@ -634,11 +634,20 @@ impl Core {
         }
     }
 
+    /// Re-publishes the inventory topic (e.g. after a controller's live Orion status changes).
+    pub fn refresh_inventory(&self) {
+        self.publish_inventory();
+    }
+
     fn publish_inventory(&self) {
         let mut view = self.with_inventory(|inventory| InventoryView::of(inventory, now_ms()));
         let defaults = self.inner.boards.defaults();
+        let ready_map = self.inner.controllers.orion_ready_snapshot();
         for device in &mut view.devices {
             device.default_version = defaults.get(&device.id).cloned();
+            if device.role == Some("controller") {
+                device.orion_ready = ready_map.get(&device.id).copied();
+            }
         }
         self.publish_as(topic::INVENTORY, &view);
     }
@@ -668,8 +677,27 @@ impl Core {
     }
 
     fn inventory_changed(&self) {
-        self.with_inventory(|inventory| self.inner.teams.follow(inventory));
+        let controllers_to_probe: Vec<(String, String)> = self.with_inventory(|inventory| {
+            self.inner.teams.follow(inventory);
+            if *self.mode() != Mode::Real {
+                return Vec::new();
+            }
+            inventory
+                .all()
+                .iter()
+                .filter(|r| {
+                    r.presence == Presence::Online
+                        && r.key
+                            .family()
+                            .is_some_and(|f| f.as_str() == atlas_robot::SYSTEMCORE_FAMILY)
+                })
+                .map(|r| (r.key.to_string(), r.identity.address.clone()))
+                .collect()
+        });
         self.publish_inventory();
+        for (id, address) in controllers_to_probe {
+            crate::controller::probe_orion_in_background(self.clone(), id, address);
+        }
         self.inner.save_wanted.notify_one();
     }
 

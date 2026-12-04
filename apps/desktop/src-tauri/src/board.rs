@@ -827,6 +827,86 @@ fn ring_json(snapshot: &Snapshot) -> Value {
     Value::Null
 }
 
+/// Fetches a single JPEG frame from a board HTTP MJPEG (`multipart/x-mixed-replace`) or
+/// snapshot endpoint (e.g. `http://172.31.12.81:1181/stream.mjpg`), stopping as soon as the
+/// first complete `FF D8 FF ... FF D9` JPEG image arrives.
+async fn fetch_http_mjpeg_frame(url: &str) -> Result<Vec<u8>, String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let rest = url
+        .strip_prefix("http://")
+        .ok_or_else(|| format!("only http:// board camera streams are supported ({url})"))?;
+    let (host_port, path_part) = match rest.split_once('/') {
+        Some((hp, p)) => (hp, format!("/{p}")),
+        None => (rest, "/".to_owned()),
+    };
+    let connect_addr = if host_port.contains(':') {
+        host_port.to_owned()
+    } else {
+        format!("{host_port}:80")
+    };
+    let mut stream = tokio::time::timeout(
+        Duration::from_millis(1200),
+        tokio::net::TcpStream::connect(&connect_addr),
+    )
+    .await
+    .map_err(|_| format!("timed out connecting to {connect_addr}"))?
+    .map_err(|e| format!("could not connect to {connect_addr}: {e}"))?;
+
+    let req = format!(
+        "GET {path_part} HTTP/1.1\r\nHost: {host_port}\r\nUser-Agent: atlas\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+    );
+    stream
+        .write_all(req.as_bytes())
+        .await
+        .map_err(|e| format!("failed sending HTTP request to {connect_addr}: {e}"))?;
+
+    let mut buf: Vec<u8> = Vec::with_capacity(64 * 1024);
+    let mut chunk = [0u8; 8192];
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(2500);
+    let mut soi: Option<usize> = None;
+
+    while buf.len() < 2 * 1024 * 1024 {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if rem.is_zero() {
+            break;
+        }
+        let n = match tokio::time::timeout(rem, stream.read(&mut chunk)).await {
+            Ok(Ok(0)) => break,
+            Ok(Ok(n)) => n,
+            Ok(Err(e)) => return Err(format!("HTTP read error from {connect_addr}: {e}")),
+            Err(_) => break,
+        };
+        let prev_len = buf.len();
+        buf.extend_from_slice(&chunk[..n]);
+
+        if soi.is_none() {
+            let search_from = prev_len.saturating_sub(2);
+            if let Some(pos) = buf[search_from..]
+                .windows(3)
+                .position(|w| w == [0xFF, 0xD8, 0xFF])
+            {
+                soi = Some(search_from + pos);
+            }
+        }
+        if let Some(start) = soi {
+            let search_from = prev_len.max(start + 3).saturating_sub(1);
+            if let Some(pos) = buf[search_from..]
+                .windows(2)
+                .position(|w| w == [0xFF, 0xD9])
+            {
+                let end = search_from + pos + 2;
+                return Ok(buf[start..end].to_vec());
+            }
+        }
+    }
+    if let Some(start) = soi
+        && buf.len() > start + 256
+    {
+        return Ok(buf[start..].to_vec());
+    }
+    Err(format!("no JPEG frame received from {url}"))
+}
+
 /// Detects an image MIME type and returns the sliced image bytes, unwrapping Styx `SPV1`
 /// preview envelopes (fixed header followed by JFIF JPEG / PNG / WebP payload) when present.
 fn extract_image_payload(bytes: &[u8]) -> Option<(&'static str, &[u8])> {
@@ -1666,12 +1746,33 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             use base64::Engine as _;
             #[derive(Deserialize)]
             struct FrameReq {
+                #[serde(default)]
                 id: String,
+                #[serde(default)]
                 topic: String,
                 #[serde(default)]
                 field: String,
+                #[serde(default)]
+                url: Option<String>,
             }
-            let FrameReq { id, topic, field } = args(name, arguments)?;
+            let FrameReq {
+                id,
+                topic,
+                field,
+                url,
+            } = args(name, arguments)?;
+            if let Some(http_url) = url.filter(|u| !u.trim().is_empty()) {
+                let jpeg = fetch_http_mjpeg_frame(http_url.trim())
+                    .await
+                    .map_err(CallError)?;
+                let encoded = base64::engine::general_purpose::STANDARD.encode(&jpeg);
+                return Ok(json!({
+                    "mime": "image/jpeg",
+                    "data_base64": encoded,
+                    "bytes": jpeg.len(),
+                    "at_ms": now_ms(),
+                }));
+            }
             let target = target(core, &id)?;
             let handle = connected(core, &target)?;
             let reader = Arc::clone(
@@ -2059,6 +2160,12 @@ fn is_log_filename(name: &str) -> bool {
         || lo.ends_with(".out")
         || lo.ends_with(".err")
         || lo.contains("log")
+        || lo.contains("dmesg")
+        || lo.contains("kern")
+        || lo.contains("messages")
+        || lo.contains("syslog")
+        || lo.contains("boot")
+        || lo.contains("journal")
 }
 
 fn infer_unit_from_name(path: &str) -> String {
@@ -2119,6 +2226,23 @@ fn infer_unit_from_line(line: &str) -> Option<String> {
         if lo.contains(unit) {
             return Some(unit.to_owned());
         }
+    }
+    // Linux dmesg / kernel ring buffer lines (e.g. `[   12.345678] rkisp ...`, `dmesg`, `v4l2`, `usb 1-1:`)
+    let trimmed = line.trim_start();
+    if trimmed.starts_with('[')
+        && let Some(close) = trimmed.find(']')
+        && close > 2
+        && close < 16
+        && trimmed[1..close]
+            .trim()
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == '.')
+    {
+        return Some("kernel".to_owned());
+    }
+    if lo.contains("dmesg") || lo.contains("rkisp") || lo.contains("mmcblk") || lo.contains("v4l2")
+    {
+        return Some("kernel".to_owned());
     }
     None
 }

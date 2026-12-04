@@ -57,6 +57,10 @@ pub struct DeviceView {
     /// `controller` for a robot's controller that does not run Orion yet (the robot drivers'
     /// SystemCore): the one robot device Atlas offers something for.
     pub role: Option<&'static str>,
+    /// Live Orion readiness for a controller (`Some(true)` once Orion answers or is installed,
+    /// `Some(false)` when verified absent, `None` while still probing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orion_ready: Option<bool>,
     /// The version of the board's default slot, when a slot list has been read for it. The
     /// device list has none of its own: the board page's slot work fills it (F4).
     pub default_version: Option<String>,
@@ -207,6 +211,7 @@ impl DeviceView {
                 .family()
                 .is_some_and(|family| family.as_str() == atlas_robot::SYSTEMCORE_FAMILY)
                 .then_some("controller"),
+            orion_ready: None,
             default_version: None,
             serial: record.key.serial().map(|s| s.as_str().to_owned()),
             ip,

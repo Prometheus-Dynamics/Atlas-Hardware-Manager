@@ -9,7 +9,7 @@
 //! exercise the entire install -> products -> boards-behind -> remove flow without touching any
 //! network or hardware.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -101,12 +101,45 @@ impl Default for SimState {
 #[derive(Debug, Default)]
 pub struct Controllers {
     sim: Mutex<BTreeMap<String, SimState>>,
+    orion_ready: Mutex<BTreeMap<String, bool>>,
+    probing: Mutex<BTreeSet<String>>,
 }
 
 impl Controllers {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Snapshot of known live Orion readiness per controller id.
+    #[must_use]
+    pub fn orion_ready_snapshot(&self) -> BTreeMap<String, bool> {
+        self.orion_ready
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Updates cached Orion readiness and returns whether the value changed.
+    pub fn set_orion_ready(&self, id: &str, ready: bool) -> bool {
+        let mut map = self.orion_ready.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = map.insert(id.to_owned(), ready);
+        prev != Some(ready)
+    }
+
+    fn claim_probe(&self, id: &str) -> bool {
+        let map = self.orion_ready.lock().unwrap_or_else(|e| e.into_inner());
+        if map.contains_key(id) {
+            return false;
+        }
+        drop(map);
+        let mut probing = self.probing.lock().unwrap_or_else(|e| e.into_inner());
+        probing.insert(id.to_owned())
+    }
+
+    fn finish_probe(&self, id: &str) {
+        let mut probing = self.probing.lock().unwrap_or_else(|e| e.into_inner());
+        probing.remove(id);
     }
 
     fn sim_status(&self, id: &str, host: &str) -> ControllerStatus {
@@ -303,8 +336,92 @@ fn candidate_users(id: &str, explicit: Option<String>) -> Vec<String> {
     users
 }
 
+/// Spawns a non-blocking TCP + Orion check for a newly discovered controller so `Devices`
+/// and `Sidebar` reflect live Orion readiness immediately without showing a stale "Needs Orion" badge.
+pub fn probe_orion_in_background(core: Core, id: String, address: String) {
+    if !core.controllers().claim_probe(&id) {
+        return;
+    }
+    let stripped = address
+        .split_once("://")
+        .map_or(address.as_str(), |(_, rest)| rest);
+    let host = stripped
+        .split(':')
+        .next()
+        .unwrap_or(stripped)
+        .trim()
+        .to_owned();
+    if host.is_empty() {
+        core.controllers().finish_probe(&id);
+        return;
+    }
+    tokio::spawn(async move {
+        let sock_addr = format!("{host}:9200");
+        let tcp_open = tokio::time::timeout(
+            std::time::Duration::from_millis(600),
+            tokio::net::TcpStream::connect(&sock_addr),
+        )
+        .await
+        .is_ok_and(|res| res.is_ok());
+        let ready = if tcp_open {
+            let orion_addr = format!("orion+tcp://{host}:9200");
+            tokio::task::spawn_blocking(move || {
+                let Ok(addr) = orion_addr.parse::<orion::Address>() else {
+                    return false;
+                };
+                orion::Orion::connect_once(&addr, "atlas-probe", orion::Options::default()).is_ok()
+            })
+            .await
+            .unwrap_or(false)
+        } else {
+            false
+        };
+        let changed = core.controllers().set_orion_ready(&id, ready);
+        core.controllers().finish_probe(&id);
+        if changed {
+            core.refresh_inventory();
+        }
+    });
+}
+
 fn is_orion_package(name: &str) -> bool {
     name == DEFAULT_PACKAGE || name == "orion" || name.ends_with("-orion")
+}
+
+fn is_bundle_package(name: &str) -> bool {
+    is_orion_package(name)
+        || name.starts_with("systemcore-")
+        || name.starts_with("controller-")
+        || name.ends_with("-lemnos")
+        || name.ends_with("-config")
+}
+
+/// Resolves ALL bundle `.ipk` packages in the catalog directory ordered for 1-click unified
+/// SystemCore install: Orion first, then Lemnos telemetry, then Config, then any extras.
+fn resolve_bundle_ipks(catalog_dir: Option<&std::path::Path>) -> Vec<PathBuf> {
+    let Some(dir) = catalog_dir else {
+        return Vec::new();
+    };
+    let Ok(mut entries) = atlas_controller_products::scan_catalog(dir) else {
+        return Vec::new();
+    };
+    let rank = |name: &str| -> u8 {
+        if is_orion_package(name) {
+            0
+        } else if name.contains("lemnos") {
+            1
+        } else if name.contains("config") {
+            2
+        } else {
+            3
+        }
+    };
+    entries.sort_by(|a, b| {
+        rank(&a.package.name)
+            .cmp(&rank(&b.package.name))
+            .then_with(|| a.package.name.cmp(&b.package.name))
+    });
+    entries.into_iter().map(|e| e.path).collect()
 }
 
 fn build_ssh(
@@ -387,6 +504,12 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             let host = host_of(core, &a.id)?;
             if *core.mode() == Mode::Sim {
                 let status = core.controllers().sim_status(&a.id, &host);
+                if core
+                    .controllers()
+                    .set_orion_ready(&a.id, status.orion_reachable || status.orion_installed)
+                {
+                    core.refresh_inventory();
+                }
                 return serde_json::to_value(status).map_err(|e| CallError(e.to_string()));
             }
             let status = real_status(
@@ -398,6 +521,12 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 default_catalog_dir(a.catalog_dir),
             )
             .await;
+            if core
+                .controllers()
+                .set_orion_ready(&a.id, status.orion_reachable || status.orion_installed)
+            {
+                core.refresh_inventory();
+            }
             serde_json::to_value(status).map_err(|e| CallError(e.to_string()))
         }
         "controller.install" => {
@@ -414,52 +543,82 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 let entry = map.entry(a.id.clone()).or_default();
                 entry.orion_installed = true;
                 drop(map);
+                if core.controllers().set_orion_ready(&a.id, true) {
+                    core.refresh_inventory();
+                }
                 let status = core.controllers().sim_status(&a.id, &host);
                 return serde_json::to_value(status).map_err(|e| CallError(e.to_string()));
             }
             let catalog_dir = default_catalog_dir(None);
-            let path = match a.path.filter(|p| !p.trim().is_empty()) {
-                Some(p) => PathBuf::from(p),
-                None => match auto_resolve_orion_ipk(catalog_dir.as_deref()) {
-                    Some(found) => found,
-                    None => {
-                        return Err(CallError(
-                            "No built-in controller Orion package (.ipk) found in catalog; set ATLAS_CONTROLLER_CATALOG or place packages in ~/.local/share/atlas/controller-packages.".into(),
-                        ));
-                    }
-                },
-            };
-            let pkg = tokio::task::spawn_blocking(move || package::load_any(&path))
-                .await
-                .map_err(|e| CallError(e.to_string()))?
-                .map_err(|e| CallError(e.to_string()))?;
-            let mut last_err = None;
-            let mut installed_ok = None;
-            for login in candidate_users(&a.id, a.user) {
-                let installer = build_ssh(
-                    &host,
-                    &pkg.name,
-                    Some(login),
-                    a.password.clone(),
-                    a.key.clone(),
-                );
-                match installer.install(&pkg).await {
-                    Ok(inst) => {
-                        installed_ok = Some(inst);
-                        break;
-                    }
-                    Err(err) => {
-                        last_err = Some(err.to_string());
+            let paths: Vec<PathBuf> = match a.path.filter(|p| !p.trim().is_empty()) {
+                Some(p) => vec![PathBuf::from(p)],
+                None => {
+                    let bundle = resolve_bundle_ipks(catalog_dir.as_deref());
+                    if bundle.is_empty() {
+                        match auto_resolve_orion_ipk(catalog_dir.as_deref()) {
+                            Some(found) => vec![found],
+                            None => {
+                                return Err(CallError(
+                                    "No built-in controller bundle (.ipk) found in catalog; set ATLAS_CONTROLLER_CATALOG or place packages in ~/.local/share/atlas/controller-packages.".into(),
+                                ));
+                            }
+                        }
+                    } else {
+                        bundle
                     }
                 }
+            };
+            let mut installed_names = Vec::new();
+            let mut primary_version = String::new();
+            let logins = candidate_users(&a.id, a.user);
+            let mut working_login: Option<String> = None;
+            for path in paths {
+                let pkg = tokio::task::spawn_blocking(move || package::load_any(&path))
+                    .await
+                    .map_err(|e| CallError(e.to_string()))?
+                    .map_err(|e| CallError(e.to_string()))?;
+                let try_logins: Vec<String> = match &working_login {
+                    Some(l) => vec![l.clone()],
+                    None => logins.clone(),
+                };
+                let mut last_err = None;
+                let mut installed_ok = None;
+                for login in try_logins {
+                    let installer = build_ssh(
+                        &host,
+                        &pkg.name,
+                        Some(login.clone()),
+                        a.password.clone(),
+                        a.key.clone(),
+                    );
+                    match installer.install(&pkg).await {
+                        Ok(inst) => {
+                            working_login = Some(login);
+                            installed_ok = Some(inst);
+                            break;
+                        }
+                        Err(err) => {
+                            last_err = Some(err.to_string());
+                        }
+                    }
+                }
+                let inst = installed_ok.ok_or_else(|| {
+                    CallError(last_err.unwrap_or_else(|| {
+                        format!("controller SSH install failed for {}", pkg.name)
+                    }))
+                })?;
+                if primary_version.is_empty() || is_orion_package(&inst.name) {
+                    primary_version = inst.version.clone();
+                }
+                installed_names.push(format!("{} {}", inst.name, inst.version));
             }
-            let installed = installed_ok.ok_or_else(|| {
-                CallError(last_err.unwrap_or_else(|| "controller SSH install failed".into()))
-            })?;
+            core.controllers().set_orion_ready(&a.id, true);
+            core.refresh_inventory();
             Ok(json!({
                 "installed": true,
-                "name": installed.name,
-                "version": installed.version,
+                "name": installed_names.join(", "),
+                "packages": installed_names,
+                "version": primary_version,
                 "host": host,
             }))
         }
@@ -478,11 +637,14 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 entry.orion_installed = false;
                 entry.installed_products.clear();
                 drop(map);
+                if core.controllers().set_orion_ready(&a.id, false) {
+                    core.refresh_inventory();
+                }
                 let status = core.controllers().sim_status(&a.id, &host);
                 return serde_json::to_value(status).map_err(|e| CallError(e.to_string()));
             }
             let mut last_err = None;
-            let mut removed_name = None;
+            let mut removed_all: Vec<String> = Vec::new();
             for login in candidate_users(&a.id, a.user) {
                 let probe = build_ssh(
                     &host,
@@ -491,37 +653,70 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                     a.password.clone(),
                     a.key.clone(),
                 );
-                let pkg_name = if let Some(explicit) = a.package.clone() {
-                    explicit
+                let to_remove: Vec<String> = if let Some(explicit) = a.package.clone() {
+                    vec![explicit]
                 } else if let Ok(list) = probe.list_installed("").await {
-                    list.into_iter()
-                        .find(|p| is_orion_package(&p.name))
+                    let mut pkgs: Vec<String> = list
+                        .into_iter()
+                        .filter(|p| is_bundle_package(&p.name))
                         .map(|p| p.name)
-                        .unwrap_or_else(|| DEFAULT_PACKAGE.to_owned())
-                } else {
-                    DEFAULT_PACKAGE.to_owned()
-                };
-                let installer = build_ssh(
-                    &host,
-                    &pkg_name,
-                    Some(login),
-                    a.password.clone(),
-                    a.key.clone(),
-                );
-                match installer.remove().await {
-                    Ok(()) => {
-                        removed_name = Some(pkg_name);
-                        break;
+                        .collect();
+                    // Remove reverse-dependency order: config -> lemnos -> extras -> orion
+                    let rev_rank = |n: &str| -> u8 {
+                        if n.contains("config") {
+                            0
+                        } else if n.contains("lemnos") {
+                            1
+                        } else if is_orion_package(n) {
+                            3
+                        } else {
+                            2
+                        }
+                    };
+                    pkgs.sort_by_key(|n| rev_rank(n));
+                    if pkgs.is_empty() {
+                        vec![DEFAULT_PACKAGE.to_owned()]
+                    } else {
+                        pkgs
                     }
-                    Err(err) => {
-                        last_err = Some(err.to_string());
+                } else {
+                    vec![DEFAULT_PACKAGE.to_owned()]
+                };
+                let mut ok_any = false;
+                for pkg_name in to_remove {
+                    let installer = build_ssh(
+                        &host,
+                        &pkg_name,
+                        Some(login.clone()),
+                        a.password.clone(),
+                        a.key.clone(),
+                    );
+                    match installer.remove().await {
+                        Ok(()) => {
+                            removed_all.push(pkg_name);
+                            ok_any = true;
+                        }
+                        Err(err) => {
+                            last_err = Some(err.to_string());
+                        }
                     }
                 }
+                if ok_any {
+                    break;
+                }
             }
-            let pkg_name = removed_name.ok_or_else(|| {
-                CallError(last_err.unwrap_or_else(|| "controller SSH remove failed".into()))
-            })?;
-            Ok(json!({ "removed": true, "package": pkg_name }))
+            if removed_all.is_empty() {
+                return Err(CallError(
+                    last_err.unwrap_or_else(|| "controller SSH remove failed".into()),
+                ));
+            }
+            core.controllers().set_orion_ready(&a.id, false);
+            core.refresh_inventory();
+            Ok(json!({
+                "removed": true,
+                "package": removed_all.join(", "),
+                "packages": removed_all,
+            }))
         }
         "controller.install_product" => {
             let a: ProductArgs = args(name, arguments)?;

@@ -399,6 +399,25 @@ pub fn probe_board(
     }
     let out = runner.run(&args)?;
     if !out.success() {
+        // TinyUSB CDC-NCM / USB-OTG ports (`0x303a:0x4001`) can refuse DTR/RTS `default-reset`
+        // with an I/O error; fall back to `usb-reset` automatically before failing.
+        let combined_lo = out.combined().to_ascii_lowercase();
+        if opts.before == ResetBefore::DefaultReset
+            && port.vid == crate::port::ESPRESSIF_VID
+            && (port.pid == 0x4001 || combined_lo.contains("i/o error"))
+        {
+            let mut retry_args = args.clone();
+            if let Some(pos) = retry_args.iter().position(|a| a == "--before")
+                && let Some(val) = retry_args.get_mut(pos + 1)
+            {
+                *val = ResetBefore::UsbReset.as_flag().to_owned();
+                if let Ok(retry_out) = runner.run(&retry_args)
+                    && retry_out.success()
+                {
+                    return parse_board_info(&retry_out.combined());
+                }
+            }
+        }
         return Err(map_command_error("board-info", &out));
     }
     parse_board_info(&out.combined())
