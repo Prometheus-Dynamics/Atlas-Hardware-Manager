@@ -52,14 +52,16 @@
 
   type EspTopic = { devices?: Record<string, EspDeviceView> };
   const espState = $derived(topic<EspTopic>("esp"));
+  let activeWatchTopic = $state("");
   const deviceView = $derived(espDeviceKey ? espState?.devices?.[espDeviceKey] : undefined);
   const lastOp = $derived(deviceView?.last_op);
 
-  const watchKey = $derived(espDeviceKey ? `esp-watch:${espDeviceKey}` : "");
+  const watchKey = $derived(activeWatchTopic || (espDeviceKey ? `esp-watch:${espDeviceKey}` : ""));
   const watch = $derived(watchKey ? topic<EspWatchSnapshot>(watchKey) : undefined);
   const watching = $derived(watch?.status === "watching");
   const telemetry = $derived(watch?.telemetry ?? null);
   const lines = $derived(watch?.lines ?? []);
+  const isTinyUsbNcm = $derived(matchedPort?.vid === 0x303a && matchedPort?.pid === 0x4001);
 
   // Build single unambiguous selector payload for `esp.*` RPC calls.
   function targetSelector(): { device?: string; port?: string } {
@@ -109,17 +111,23 @@
     void refreshAll();
   });
 
+  $effect(() => {
+    void id;
+    activeWatchTopic = "";
+  });
+
   async function toggleWatch() {
     if (!activePortPath || busy) return;
     busy = "watch";
     notice = null;
     try {
       if (watching) {
-        await call("esp.watch.stop", { device: espDeviceKey });
+        await call("esp.watch.stop", { device: espDeviceKey || watch?.device });
         breadcrumb(`esp.watch.stop ${espDeviceKey}`);
       } else {
-        await call("esp.watch.start", { ...targetSelector(), baud });
-        breadcrumb(`esp.watch.start ${espDeviceKey || activePortPath}`);
+        const res = await call<{ topic?: string; port?: string }>("esp.watch.start", { ...targetSelector(), baud });
+        if (res?.topic) activeWatchTopic = res.topic;
+        breadcrumb(`esp.watch.start ${res?.topic ?? espDeviceKey ?? activePortPath}`);
       }
     } catch (e) {
       notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
@@ -307,7 +315,7 @@
     {#if lastOp?.error && lastOpDismissed !== lastOp.op}
       <Notice
         tone="err"
-        text={`${lastOp.kind} failed: ${lastOp.error}`}
+        text={`${lastOp.kind} failed: ${lastOp.error}${lastOp.needs_manual_boot ? " — Hold BOOT, tap RESET, release BOOT, and retry." : ""}`}
         style="margin:8px 12px 0"
         ondismiss={() => (lastOpDismissed = lastOp.op)}
       />
@@ -342,9 +350,16 @@
               <div>{ln.line}</div>
             {:else}
               <div class="faint">
-                {watch?.error
-                  ? `Watch error: ${watch.error}`
-                  : 'Press "Start watching" to read non-resetting serial logs and live [MCU] FPS/latency/heap/temp telemetry.'}
+                {#if watch?.error}
+                  Watch error: {watch.error}
+                {:else if watching}
+                  Listening on {activePortPath} ({baud} baud) — waiting for serial output…
+                  {#if isTinyUsbNcm}
+                    This TinyUSB CDC-NCM port (303a:4001) only prints on explicit firmware log output; use its USB-JTAG/Serial port for continuous [MCU] telemetry, or hold BOOT + tap RESET before probing.
+                  {/if}
+                {:else}
+                  Press "Start watching" to read non-resetting serial logs and live [MCU] FPS/latency/heap/temp telemetry.
+                {/if}
               </div>
             {/each}
           </div>
@@ -478,7 +493,7 @@
               <div><span class="faint">Chip</span><b>{lastOp.board.chip}</b></div>
               <div><span class="faint">Revision</span><span>{lastOp.board.revision ?? "—"}</span></div>
               <div><span class="faint">Flash size</span><span>{lastOp.board.flash_size ?? "—"}</span></div>
-              <div><span class="faint">Crystal</span><span>{lastOp.board.crystal_frequency ?? "—"}</span></div>
+              <div><span class="faint">Crystal</span><span>{lastOp.board.crystal_freq ?? lastOp.board.crystal_frequency ?? "—"}</span></div>
               <div><span class="faint">MAC</span><span>{lastOp.board.mac ?? "—"}</span></div>
               <div><span class="faint">Features</span><span>{lastOp.board.features ?? "—"}</span></div>
             </div>

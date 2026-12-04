@@ -1,15 +1,17 @@
 <script lang="ts">
   // Dedicated Atlas Application Logs viewer (`#/logs`): live tail of Atlas's own log file via
-  // `support.logs` with level filtering, search, pause/resume, copy, export, and folder shortcut.
+  // `support.logs` with level filtering, search, pause/resume, copy, download, and 1-click
+  // Diagnostics Bundle (.zip) export via `support.export_diagnostics`.
   import { onMount } from "svelte";
   import Page from "../ui/Page.svelte";
   import Icon from "../ui/Icon.svelte";
   import Notice from "../ui/Notice.svelte";
   import { call } from "../api/client";
-  import { clock } from "../ui/format";
+  import { clock, size } from "../ui/format";
 
   type LogEntry = { ts_ms: number | null; kind: string; text: string };
   type LogsAnswer = { path: string | null; total_lines: number; lines: LogEntry[] };
+  type DiagArchive = { path: string; bytes: number; files: { name: string; bytes: number }[] };
 
   let entries = $state<LogEntry[]>([]);
   let logPath = $state<string | null>(null);
@@ -19,6 +21,7 @@
   let search = $state("");
   let notice = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
   let loading = $state(false);
+  let exporting = $state(false);
 
   function entryTone(kind: string): "err" | "warn" | "info" {
     const k = kind.toUpperCase();
@@ -86,6 +89,22 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  async function exportZip() {
+    if (exporting) return;
+    exporting = true;
+    try {
+      const arch = await call<DiagArchive>("support.export_diagnostics", {});
+      notice = {
+        tone: "ok",
+        text: `Diagnostics bundle (${size(arch.bytes)}, ${arch.files.length} files) saved to ${arch.path}`,
+      };
+    } catch (e) {
+      notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+    } finally {
+      exporting = false;
+    }
+  }
+
   async function openFolder() {
     try {
       await call("support.open_log_folder");
@@ -110,7 +129,10 @@
     <button type="button" class="btn quiet" onclick={refresh}><Icon name="retry" />Refresh</button>
     <button type="button" class="btn quiet" onclick={copyLogs}>Copy</button>
     <button type="button" class="btn quiet" onclick={downloadLogs}><Icon name="download" />Download</button>
-    <button type="button" class="btn" onclick={openFolder}><Icon name="folder" />Log Folder</button>
+    <button type="button" class="btn pri" disabled={exporting} onclick={exportZip}>
+      <Icon name="bundle" />{exporting ? "Exporting…" : "Export Diagnostics (.zip)"}
+    </button>
+    <button type="button" class="btn quiet" onclick={openFolder}><Icon name="folder" />Folder</button>
   {/snippet}
 
   <section class="panel fill" data-panel="atlas-logs">

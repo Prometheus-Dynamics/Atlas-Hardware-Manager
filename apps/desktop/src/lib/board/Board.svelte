@@ -58,6 +58,7 @@
   const runningSlot = $derived(list?.slots.find((slot) => slot.running));
   const offered = $derived(online && board?.actions ? board.actions : undefined);
   const locate = $derived(offered?.find((a) => a.name === "locate" && a.direct));
+  const canLocate = $derived(online && Boolean(board?.can_locate || locate));
   const reboot = $derived(offered?.find((a) => a.name === "system.reboot.reboot" && a.direct));
   const said = $derived(board?.said);
   const results = $derived(
@@ -112,12 +113,12 @@
   }
 
   async function triggerLocate() {
-    if (!locate || busy) return;
+    if (!canLocate || busy) return;
     locating = true;
-    await run("locate", "board.action", { action: locate.name });
+    await run("locate", "board.locate", {});
     setTimeout(() => {
       locating = false;
-    }, 6000);
+    }, 3500);
   }
 
   // ----- uncluttered top vitals strip ------------------------------------------------------
@@ -395,13 +396,26 @@
   const unread = $derived(!online ? "Board is offline." : "");
 
   // ----- Dedicated Board Logs tab ----------------------------------------------------------
-  type UnitFilter = "all" | "lemnosd" | "styx-service" | "daedalusd" | "photonvision";
+  type UnitFilter =
+    | "all"
+    | "systemd"
+    | "kernel"
+    | "lemnosd"
+    | "styx-service"
+    | "daedalusd"
+    | "photonvision"
+    | "orion-comm"
+    | "helios-api";
   const LOG_UNITS: { id: UnitFilter; label: string }[] = [
-    { id: "all", label: "All Units" },
+    { id: "all", label: "All" },
+    { id: "systemd", label: "systemd" },
+    { id: "kernel", label: "kernel" },
     { id: "lemnosd", label: "lemnosd" },
     { id: "styx-service", label: "styx-service" },
     { id: "daedalusd", label: "daedalusd" },
     { id: "photonvision", label: "photonvision" },
+    { id: "orion-comm", label: "orion-comm" },
+    { id: "helios-api", label: "helios-api" },
   ];
   let logUnit = $state<UnitFilter>("all");
   let logFilter = $state<"all" | "warn" | "err">("all");
@@ -410,6 +424,53 @@
   let clearedAtMs = $state(0);
   let frozenLogs = $state<LogRow[] | null>(null);
   let clockNoticeDismissed = $state(false);
+  let rootLogEntries = $state<{ source: string; unit: string; level: string; text: string }[]>([]);
+  let rootLogFiles = $state<string[]>([]);
+  let rootLogsFetching = $state(false);
+  let boardLogsNotice = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
+  let exportingDiag = $state(false);
+
+  async function fetchRootLogs() {
+    if (!online || rootLogsFetching) return;
+    rootLogsFetching = true;
+    try {
+      const res = await call<{
+        entries?: { source: string; unit: string; level: string; text: string }[];
+        files_read?: string[];
+      }>("board.logs.fetch", { id, limit: 300 });
+      rootLogEntries = res.entries ?? [];
+      rootLogFiles = res.files_read ?? [];
+    } catch {
+      // Board may not expose logs/app file roots; topic logs & activity remain visible.
+    } finally {
+      rootLogsFetching = false;
+    }
+  }
+
+  $effect(() => {
+    if (workspace === "logs" && online) {
+      void fetchRootLogs();
+    }
+  });
+
+  async function exportBoardDiagnostics() {
+    if (exportingDiag) return;
+    exportingDiag = true;
+    try {
+      const arch = await call<{ path: string; bytes: number; files: { name: string }[] }>(
+        "support.export_diagnostics",
+        { id },
+      );
+      boardLogsNotice = {
+        tone: "ok",
+        text: `Diagnostics bundle (${size(arch.bytes)}, ${arch.files.length} files) saved to ${arch.path}`,
+      };
+    } catch (e) {
+      boardLogsNotice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+    } finally {
+      exportingDiag = false;
+    }
+  }
 
   const rawLogs = $derived(board?.logs ?? []);
   const MIN_VALID_EPOCH_MS = Date.UTC(2025, 0, 1);
@@ -417,7 +478,15 @@
     rawLogs.some((l) => l.wall_ms === null || l.wall_ms < MIN_VALID_EPOCH_MS),
   );
 
-  type LogRow = { key: string; time: string; level: "info" | "warn" | "err" | "ok"; text: string; isResult?: boolean; ts?: number };
+  type LogRow = {
+    key: string;
+    time: string;
+    unit?: string;
+    level: "info" | "warn" | "err" | "ok";
+    text: string;
+    isResult?: boolean;
+    ts?: number;
+  };
   const fmtBootMs = (ms: number) => {
     const s = Math.floor(ms / 1000);
     const h = Math.floor(s / 3600);
@@ -439,6 +508,7 @@
       out.push({
         key: `res-${r.at_ms}-${r.message}`,
         time: eventTime(r.at_ms, app.now),
+        unit: "lemnosd",
         level: r.kind === "action" ? "ok" : "err",
         text: r.message,
         isResult: true,
@@ -457,11 +527,25 @@
           ts: line.wall_ms ?? undefined,
         });
       });
-    } else {
+    }
+    if (!clearedAtMs && rootLogEntries.length > 0) {
+      rootLogEntries.forEach((entry, i) => {
+        const lvl = entry.level === "ERROR" ? "err" : entry.level === "WARN" ? "warn" : "info";
+        out.push({
+          key: `root-${i}-${entry.source}`,
+          time: entry.source,
+          unit: entry.unit,
+          level: lvl,
+          text: entry.text,
+        });
+      });
+    }
+    if (rawLogs.length === 0) {
       if (boardHealth && boardHealth.total_count > 0 && !clearedAtMs) {
         out.push({
           key: "health-summary",
           time: "live",
+          unit: "lemnosd",
           level: boardHealth.status === "ok" ? "ok" : boardHealth.status === "faulted" ? "err" : "warn",
           text:
             boardHealth.status === "ok"
@@ -475,6 +559,7 @@
         out.push({
           key: `act-${act.at_ms}-${act.message}`,
           time: eventTime(act.at_ms, app.now),
+          unit: "orion-comm",
           level: act.level,
           text: act.message,
           ts: act.at_ms,
@@ -485,6 +570,7 @@
           out.push({
             key: `boot-${b.n}`,
             time: b.time,
+            unit: "systemd",
             level: b.outcome === "fell-back" ? "warn" : "info",
             text: `Boot #${b.n}: ${b.slot} (${b.outcome}${b.reset ? `, reset: ${b.reset}` : ""})`,
           });
@@ -502,13 +588,18 @@
       if (logFilter === "err" && row.level !== "err") return false;
       if (logUnit !== "all") {
         const lo = row.text.toLowerCase();
+        const u = (row.unit ?? "").toLowerCase();
         const matchUnit =
+          u === logUnit ||
           lo.includes(logUnit) ||
           (logUnit === "styx-service" && lo.includes("styx")) ||
-          (logUnit === "daedalusd" && (lo.includes("daedalus") || lo.includes("eidos")));
+          (logUnit === "daedalusd" && (lo.includes("daedalus") || lo.includes("eidos"))) ||
+          (logUnit === "orion-comm" && lo.includes("orion")) ||
+          (logUnit === "helios-api" && lo.includes("helios")) ||
+          (logUnit === "kernel" && (lo.includes("kernel") || lo.includes("dmesg") || lo.includes("linux")));
         if (!matchUnit) return false;
       }
-      if (q && !row.text.toLowerCase().includes(q)) return false;
+      if (q && !row.text.toLowerCase().includes(q) && !(row.unit ?? "").toLowerCase().includes(q)) return false;
       return true;
     });
   });
@@ -555,7 +646,31 @@
   let filesMsg = $state<{ tone: "ok" | "err" | "info" | "warn"; text: string } | null>(null);
   let filesLoading = $state(false);
   let fileDialog = $state<null | { kind: "mkdir" | "rename" | "delete"; value: string }>(null);
+  let pathInput = $state("");
   const activeRootWritable = $derived(fileRoots.find((r) => r.name === activeRoot)?.writable ?? false);
+  const pathCrumbs = $derived(activeDir ? activeDir.split("/").filter(Boolean) : []);
+
+  $effect(() => {
+    pathInput = activeRoot ? `/${activeRoot}${activeDir ? `/${activeDir}` : ""}` : "";
+  });
+
+  async function navigatePathInput() {
+    const cleaned = pathInput.trim().replace(/^\/+|\/+$/g, "");
+    if (!cleaned) {
+      if (activeRoot) await loadDir(activeRoot, "");
+      return;
+    }
+    const [first, ...rest] = cleaned.split("/");
+    const matchedRoot = fileRoots.find((r) => r.name === first);
+    selectedFile = null;
+    filePreview = null;
+    fileDialog = null;
+    if (matchedRoot) {
+      await loadDir(matchedRoot.name, rest.join("/"));
+    } else if (activeRoot) {
+      await loadDir(activeRoot, cleaned);
+    }
+  }
 
   function joinFilePath(dir: string, name: string): string {
     return dir ? `${dir}/${name}` : name;
@@ -792,7 +907,7 @@
         <span class="chip warn" data-board-busy><span class="dot warn"></span>Busy · {board.busy.for_s} s</span>
         <button class="btn sm" data-busy-stop onclick={() => call("board.busy.stop", { id }).catch(() => {})}>Stop</button>
       {/if}
-      <button class="btn" class:dis={!locate} disabled={!locate || !!busy} onclick={triggerLocate}>
+      <button class="btn" class:dis={!canLocate} disabled={!canLocate || !!busy} onclick={triggerLocate}>
         <Icon name="locate" />{locating ? "Locating…" : "Locate"}
       </button>
       <button class="btn" class:dis={!reboot} disabled={!reboot || !!busy} onclick={triggerReboot}>
@@ -844,7 +959,13 @@
         <div class="ph">
           <h2>Board Service Logs</h2>
           <span class="chip neu mono">{shownLogs.length} lines</span>
+          {#if rootLogFiles.length > 0}
+            <span class="chip ok mono">{rootLogFiles.length} root {rootLogFiles.length === 1 ? "file" : "files"}</span>
+          {/if}
           <span class="grow"></span>
+          <button type="button" class="btn sm quiet" disabled={!online || rootLogsFetching} onclick={fetchRootLogs}>
+            <Icon name="retry" />{rootLogsFetching ? "Reading…" : "Refresh"}
+          </button>
           <button type="button" class="btn sm quiet" onclick={togglePauseLogs}>
             <Icon name={logsPaused ? "play" : "pause"} />{logsPaused ? "Resume" : "Pause"}
           </button>
@@ -860,6 +981,19 @@
           <button type="button" class="btn sm quiet" disabled={shownLogs.length === 0} onclick={downloadBoardLogs}>
             <Icon name="download" />Download
           </button>
+          <button type="button" class="btn sm pri" disabled={exportingDiag} onclick={exportBoardDiagnostics}>
+            <Icon name="bundle" />{exportingDiag ? "Exporting…" : "Export Diagnostics (.zip)"}
+          </button>
+          <button
+            type="button"
+            class="btn sm"
+            onclick={() => {
+              workspace = "overview";
+              tab = "term";
+            }}
+          >
+            <Icon name="terminal" />Open Terminal
+          </button>
         </div>
         <div class="subbar" style="flex-wrap:wrap">
           <div class="seg" role="radiogroup" aria-label="Service unit filter">
@@ -873,8 +1007,16 @@
             <button type="button" class:on={logFilter === "err"} onclick={() => (logFilter = "err")}>Errors</button>
           </div>
           <span class="sp"></span>
-          <input class="inp" style="width:220px;height:22px" placeholder="Search logs…" bind:value={logSearch} />
+          <input class="inp" style="width:210px;height:22px" placeholder="Search logs…" bind:value={logSearch} />
         </div>
+        {#if boardLogsNotice}
+          <Notice
+            tone={boardLogsNotice.tone}
+            text={boardLogsNotice.text}
+            style="margin:6px 10px 0"
+            ondismiss={() => (boardLogsNotice = null)}
+          />
+        {/if}
         {#if clockUnset && !clockNoticeDismissed}
           <Notice
             tone="info"
@@ -882,11 +1024,19 @@
             style="margin:6px 10px 0"
             ondismiss={() => (clockNoticeDismissed = true)}
           />
+        {:else if online && rawLogs.length === 0 && rootLogFiles.length === 0}
+          <Notice
+            tone="info"
+            text="This board does not yet stream live journald/dmesg topics over Orion. Showing health, Orion events, and boot history — use Open Terminal for interactive journalctl."
+            dismissible={false}
+            style="margin:6px 10px 0"
+          />
         {/if}
         <div class="pb lines" style="flex:1;min-height:0">
           {#each shownLogs as row (row.key)}
             <div class="ln" data-result={row.isResult ? row.level : undefined}>
               <span class="t">{row.time}</span>
+              {#if row.unit}<span class="unit-tag mono">{row.unit}</span>{/if}
               <span class="lv-{row.level}">{row.level}</span>
               <span>{row.text}</span>
             </div>
@@ -896,7 +1046,7 @@
         </div>
       </section>
     {:else if workspace === "slots"}
-      <!-- Dedicated OS & Slots Workspace (moved out of Overview) -->
+      <!-- Dedicated OS & Slots Workspace: Slots + Side-by-Side Last Boots card -->
       <section class="panel fill" style="min-height:0" data-panel="slots">
         <div class="ph">
           <h2>OS Slots &amp; Boot History</h2>
@@ -907,118 +1057,141 @@
           </button>
         </div>
         {#if list && online}
-          <div class="fill" style="flex:1;min-height:0">
-            <div class="rows" style="flex:1 1 auto">
-              {#if install && install.stage !== "done"}
-                <div class="slot tall {install.final ? '' : 'write'}" data-install={install.stage}>
-                  <div style="min-width:0">
-                    <div class="l1">
-                      <b class="ell">{install.title}</b>
-                      <span class="chip {install.stage === 'failed' ? 'err' : install.final ? 'neu' : 'acc'}">
-                        {#if !install.final}<span class="dot spin"></span>{:else if install.stage === "failed"}<span class="dot err"></span>{/if}{STAGE[install.stage]}
-                      </span>
-                    </div>
-                    {#if install.final}
-                      <div class="l2 {install.stage === 'failed' ? 'err' : ''}" style="white-space:normal" data-install-detail>{install.detail || "Nothing was installed."}</div>
-                    {:else}
-                      <div class="l2">
-                        <div class="bar"><i style="width:{install.percent ?? 0}%"></i></div>
-                        <div class="ell" style="margin-top:3px">{installLine()}</div>
-                      </div>
-                    {/if}
-                  </div>
-                  <div class="acts">
-                    {#if install.final}
-                      <button disabled={!!busy} class="btn sm" onclick={() => run("dismiss", "board.slots.install.dismiss", {})}>Dismiss</button>
-                    {:else}
-                      <button disabled={!!busy} class="btn sm quiet" onclick={() => run("cancel", "board.slots.install.cancel", {})}>Cancel</button>
-                    {/if}
-                  </div>
-                </div>
-              {/if}
-              {#each list.slots as slot (slot.id)}
-                {#if removing === slot.id}
-                  <div class="slot tall confirm" data-slot={slot.id}>
-                    <div style="min-width:0">
-                      <div class="l1"><b>Remove {slotName(slot.id)}?</b></div>
-                      <div class="l2">{slot.version} · this cannot be undone</div>
-                    </div>
-                    <div class="acts">
-                      <button class="btn sm" onclick={() => (removing = "")}>Cancel</button>
-                      <button class="btn sm danger" onclick={async () => { await run("remove", "board.slots.remove", { slot: slot.id }); removing = ""; }}>Remove slot</button>
-                    </div>
-                  </div>
-                {:else}
-                  <div class="slot tall {slot.trial ? 'trial' : slot.default && !fallback(slot) ? 'dflt' : ''}" data-slot={slot.id}>
+          <div class="slots-grid">
+            <div class="slots-main">
+              <div class="rows" style="flex:1 1 auto">
+                {#if install && install.stage !== "done"}
+                  <div class="slot tall {install.final ? '' : 'write'}" data-install={install.stage}>
                     <div style="min-width:0">
                       <div class="l1">
-                        <b class="ell">{slotName(slot.id, true)} · {slot.version}</b>
-                        {#if slot.trial}
-                          <span class="chip warn"><span class="dot warn"></span>{slot.running ? "Trial" : "Trial pending"}</span>
-                        {:else if slot.running}
-                          <span class="chip ok"><span class="dot ok"></span>Running</span>
-                        {/if}
-                        {#if fallback(slot)}<span class="chip neu">Fallback</span>
-                        {:else if slot.default && !slot.trial}<span class="chip neu">Default</span>{/if}
-                        {#if slot.pinned}<span class="chip neu">Pinned</span>{/if}
-                        {#if slot.failed}<span class="chip err"><span class="dot err"></span>Failed</span>{/if}
+                        <b class="ell">{install.title}</b>
+                        <span class="chip {install.stage === 'failed' ? 'err' : install.final ? 'neu' : 'acc'}">
+                          {#if !install.final}<span class="dot spin"></span>{:else if install.stage === "failed"}<span class="dot err"></span>{/if}{STAGE[install.stage]}
+                        </span>
                       </div>
-                      {#if refusedSlot === slot.id && said}
-                        <div class="l2 err" style="white-space:normal" data-refused>{said.what.replace(` ${slot.id}`, "")} refused: {said.words}</div>
+                      {#if install.final}
+                        <div class="l2 {install.stage === 'failed' ? 'err' : ''}" style="white-space:normal" data-install-detail>{install.detail || "Nothing was installed."}</div>
                       {:else}
-                        <div class="l2 {slot.failed ? 'err' : ''}">{slotDetail(slot)}</div>
+                        <div class="l2">
+                          <div class="bar"><i style="width:{install.percent ?? 0}%"></i></div>
+                          <div class="ell" style="margin-top:3px">{installLine()}</div>
+                        </div>
                       {/if}
                     </div>
                     <div class="acts">
-                      {#if slot.trial && slot.running}
-                        <button disabled={!!busy} class="btn sm pri" onclick={() => run("confirm", "board.slots.confirm", { slot: slot.id })}>Confirm</button>
-                        <button disabled={!!busy} class="btn sm" onclick={() => run("rollback", "board.slots.rollback", { slot: slot.id })}>Roll back</button>
-                      {/if}
-                      {#if slot.pinned}
-                        <button disabled={!!busy} class="btn sm" onclick={() => run("unpin", "board.slots.unpin", { slot: slot.id })}>Unpin</button>
+                      {#if install.final}
+                        <button disabled={!!busy} class="btn sm" onclick={() => run("dismiss", "board.slots.install.dismiss", {})}>Dismiss</button>
                       {:else}
-                        <button disabled={!!busy} class="btn sm" onclick={() => run("pin", "board.slots.pin", { slot: slot.id })}><Icon name="pin" />Pin</button>
-                      {/if}
-                      {#if !slot.running && !slot.trial && !list.trial_slot}
-                        <button disabled={!!busy} class="btn sm" onclick={() => run("trial", "board.slots.trial", { slot: slot.id })}>Trial</button>
-                      {/if}
-                      {#if !slot.default && !slot.trial}
-                        <button disabled={!!busy} class="btn sm" onclick={() => run("default", "board.slots.default", { slot: slot.id })}>Set default</button>
-                      {/if}
-                      {#if removable(slot)}
-                        <button class="btn sm" onclick={() => (removing = slot.id)}>Remove</button>
+                        <button disabled={!!busy} class="btn sm quiet" onclick={() => run("cancel", "board.slots.install.cancel", {})}>Cancel</button>
                       {/if}
                     </div>
                   </div>
                 {/if}
-              {/each}
+                {#each list.slots as slot (slot.id)}
+                  {#if removing === slot.id}
+                    <div class="slot tall confirm" data-slot={slot.id}>
+                      <div style="min-width:0">
+                        <div class="l1"><b>Remove {slotName(slot.id)}?</b></div>
+                        <div class="l2">{slot.version} · this cannot be undone</div>
+                      </div>
+                      <div class="acts">
+                        <button class="btn sm" onclick={() => (removing = "")}>Cancel</button>
+                        <button class="btn sm danger" onclick={async () => { await run("remove", "board.slots.remove", { slot: slot.id }); removing = ""; }}>Remove slot</button>
+                      </div>
+                    </div>
+                  {:else}
+                    <div class="slot tall {slot.trial ? 'trial' : slot.default && !fallback(slot) ? 'dflt' : ''}" data-slot={slot.id}>
+                      <div style="min-width:0">
+                        <div class="l1">
+                          <b class="ell">{slotName(slot.id, true)} · {slot.version}</b>
+                          {#if slot.trial}
+                            <span class="chip warn"><span class="dot warn"></span>{slot.running ? "Trial" : "Boot pending"}</span>
+                          {:else if slot.running}
+                            <span class="chip ok"><span class="dot ok"></span>Running</span>
+                          {/if}
+                          {#if fallback(slot)}<span class="chip neu">Fallback</span>
+                          {:else if slot.default && !slot.trial}<span class="chip neu">Default</span>{/if}
+                          {#if slot.pinned}<span class="chip warn">Favorited</span>{/if}
+                          {#if slot.failed}<span class="chip err"><span class="dot err"></span>Failed</span>{/if}
+                        </div>
+                        {#if refusedSlot === slot.id && said}
+                          <div class="l2 err" style="white-space:normal" data-refused>{said.what.replace(` ${slot.id}`, "")} refused: {said.words}</div>
+                        {:else}
+                          <div class="l2 {slot.failed ? 'err' : ''}">{slotDetail(slot)}</div>
+                        {/if}
+                      </div>
+                      <div class="acts">
+                        {#if slot.trial && slot.running}
+                          <button disabled={!!busy} class="btn sm pri" onclick={() => run("confirm", "board.slots.confirm", { slot: slot.id })}>Confirm</button>
+                          <button disabled={!!busy} class="btn sm" onclick={() => run("rollback", "board.slots.rollback", { slot: slot.id })}>Roll back</button>
+                        {/if}
+                        {#if slot.pinned}
+                          <button
+                            disabled={!!busy}
+                            class="btn sm fav-on"
+                            title="Remove from favorites (allows pruning)"
+                            onclick={() => run("unpin", "board.slots.unpin", { slot: slot.id })}
+                          >
+                            <Icon name="star" />Favorited
+                          </button>
+                        {:else}
+                          <button
+                            disabled={!!busy}
+                            class="btn sm"
+                            title="Favorite slot to keep it protected from pruning"
+                            onclick={() => run("pin", "board.slots.pin", { slot: slot.id })}
+                          >
+                            <Icon name="star" />Favorite
+                          </button>
+                        {/if}
+                        {#if !slot.running && !slot.trial && !list.trial_slot}
+                          <button
+                            disabled={!!busy}
+                            class="btn sm"
+                            title="Reboot once into this slot with automatic fallback if unhealthy"
+                            onclick={() => run("trial", "board.slots.trial", { slot: slot.id })}
+                          >
+                            Boot into
+                          </button>
+                        {/if}
+                        {#if !slot.default && !slot.trial}
+                          <button disabled={!!busy} class="btn sm" onclick={() => run("default", "board.slots.default", { slot: slot.id })}>Set as default</button>
+                        {/if}
+                        {#if removable(slot)}
+                          <button class="btn sm" onclick={() => (removing = slot.id)}>Remove</button>
+                        {/if}
+                      </div>
+                    </div>
+                  {/if}
+                {/each}
+              </div>
+
+              <div class="keep">
+                Keep last
+                <select class="sel" aria-label="Keep last" value={list.keep} onchange={(event) => run("keep", "board.slots.keep", { keep: Number(event.currentTarget.value) })}>
+                  {#each keeps as n (n)}<option value={n}>{n}</option>{/each}
+                </select>
+                · favorited &amp; default stay protected
+              </div>
             </div>
 
-            <div class="keep">
-              Keep last
-              <select class="sel" aria-label="Keep last" value={list.keep} onchange={(event) => run("keep", "board.slots.keep", { keep: Number(event.currentTarget.value) })}>
-                {#each keeps as n (n)}<option value={n}>{n}</option>{/each}
-              </select>
-              · pinned &amp; default stay
-            </div>
-
-            <details class="boots-disclosure" open data-boots>
-              <summary class="boots-toggle">
-                <span class="up muted">Last boots</span>
-                <span class="chip neu">{boots.length}</span>
-              </summary>
-              <div class="boots-body">
+            <aside class="boots-card" data-boots>
+              <div class="boots-card-head">
+                <b>Last Boots</b>
+                <span class="chip neu mono">{boots.length}</span>
+              </div>
+              <div class="boots-card-body">
                 {#each boots as boot (boot.n)}
                   <div class="boot-row mono">
                     <span class="faint">{boot.time}</span>
-                    <span>{boot.slot}</span>
+                    <b>{boot.slot}</b>
                     <span class="muted ell">{boot.outcome}{boot.reset ? ` · ${boot.reset}` : ""}</span>
                   </div>
                 {:else}
-                  <div class="faint" style="padding:6px 10px;font-size:11px">No boot history reported yet.</div>
+                  <div class="faint" style="padding:12px;font-size:11px">No boot history reported yet.</div>
                 {/each}
               </div>
-            </details>
+            </aside>
           </div>
         {:else if reading}
           <div class="pb"><Skel rows={4} row="" style="height:34px" /></div>
@@ -1140,28 +1313,41 @@
               {:else if filesOffered === false}
                 <div class="empty-box"><div>This board does not expose Orion file roots.</div></div>
               {:else}
-                <div class="subbar">
+                <div class="subbar" style="flex-wrap:wrap">
                   {#each fileRoots as r (r.name)}
                     <button type="button" class="btn sm {activeRoot === r.name ? 'pri' : 'quiet'}" onclick={() => { selectedFile = null; filePreview = null; fileDialog = null; void loadDir(r.name, ""); }}>
                       {r.name}
                     </button>
                   {/each}
-                  {#if activeDir}
-                    <button
-                      type="button"
-                      class="btn sm quiet"
-                      onclick={() => {
-                        const up = activeDir.split("/").slice(0, -1).join("/");
-                        selectedFile = null;
-                        filePreview = null;
-                        fileDialog = null;
-                        void loadDir(activeRoot, up);
-                      }}
-                    >
-                      ↑ Up
-                    </button>
-                  {/if}
-                  <span class="mono faint ell">/{activeRoot}{activeDir ? `/${activeDir}` : ""}</span>
+                  <button
+                    type="button"
+                    class="btn sm quiet"
+                    disabled={!activeDir}
+                    title="Go up one folder"
+                    onclick={() => {
+                      const up = activeDir.split("/").slice(0, -1).join("/");
+                      selectedFile = null;
+                      filePreview = null;
+                      fileDialog = null;
+                      void loadDir(activeRoot, up);
+                    }}
+                  >
+                    <Icon name="arrowUp" />Up
+                  </button>
+                  <form
+                    class="path-form"
+                    onsubmit={(e) => {
+                      e.preventDefault();
+                      void navigatePathInput();
+                    }}
+                  >
+                    <input
+                      class="inp mono path-inp"
+                      aria-label="Current board path"
+                      bind:value={pathInput}
+                      placeholder="/root/path"
+                    />
+                  </form>
                   <span class="sp"></span>
                   {#if activeRootWritable}
                     <button type="button" class="btn sm" onclick={uploadFile} title="Upload local file into current folder">
@@ -1174,6 +1360,27 @@
                   <button type="button" class="btn sm quiet" onclick={backupFiles}><Icon name="download" />Backup</button>
                   <button type="button" class="btn sm quiet" onclick={() => loadRoots()} title="Refresh files"><Icon name="retry" /></button>
                 </div>
+                {#if activeRoot && pathCrumbs.length > 0}
+                  <div class="crumb-strip mono">
+                    <button type="button" class="crumb-btn" onclick={() => { selectedFile = null; filePreview = null; void loadDir(activeRoot, ""); }}>
+                      /{activeRoot}
+                    </button>
+                    {#each pathCrumbs as seg, idx (idx)}
+                      <span class="faint">/</span>
+                      <button
+                        type="button"
+                        class="crumb-btn"
+                        onclick={() => {
+                          selectedFile = null;
+                          filePreview = null;
+                          void loadDir(activeRoot, pathCrumbs.slice(0, idx + 1).join("/"));
+                        }}
+                      >
+                        {seg}
+                      </button>
+                    {/each}
+                  </div>
+                {/if}
 
                 {#if fileDialog}
                   <div class="file-inline-bar">
@@ -1362,31 +1569,100 @@
     background: var(--accent-tint);
     font-size: 11px;
   }
-  .boots-disclosure {
-    border-top: 1px solid var(--hairline);
-    background: var(--inset);
-    flex: none;
+  .slots-grid {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1.55fr) minmax(260px, 0.85fr);
+    overflow: hidden;
   }
-  .boots-toggle {
+  @media (max-width: 900px) {
+    .slots-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+  .slots-main {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+    border-right: 1px solid var(--hairline);
+  }
+  .boots-card {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--inset);
+  }
+  .boots-card-head {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: 8px;
-    padding: 6px 12px;
-    cursor: pointer;
-    list-style: none;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--glass);
+    font-size: 11.5px;
+    flex: none;
   }
-  .boots-body {
-    max-height: 180px;
+  .boots-card-body {
+    flex: 1;
+    min-height: 0;
     overflow-y: auto;
-    border-top: 1px solid var(--hairline);
   }
   .boot-row {
     display: grid;
     grid-template-columns: 74px 72px minmax(0, 1fr);
     gap: 8px;
-    padding: 4px 12px;
+    padding: 6px 12px;
     font-size: 10.5px;
     border-bottom: 1px solid var(--hairline);
+  }
+  .fav-on {
+    border-color: var(--warn);
+    background: var(--warn-bg);
+    color: var(--warn-fg);
+  }
+  .unit-tag {
+    padding: 0 5px;
+    border-radius: 3px;
+    background: var(--neutral-bg);
+    color: var(--fg-muted);
+    font-size: 10px;
+    flex: none;
+  }
+  .path-form {
+    flex: 1 1 200px;
+    min-width: 140px;
+    max-width: 420px;
+  }
+  .path-inp {
+    width: 100%;
+    height: 22px;
+    font-size: 11px;
+  }
+  .crumb-strip {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 10px;
+    font-size: 10.5px;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--inset);
+    flex-wrap: wrap;
+  }
+  .crumb-btn {
+    border: 0;
+    background: transparent;
+    color: var(--fg-muted);
+    font: inherit;
+    padding: 1px 4px;
+    border-radius: 3px;
+    cursor: pointer;
+  }
+  .crumb-btn:hover {
+    background: var(--glass-hover);
+    color: var(--fg);
   }
   .files-split {
     flex: 1;

@@ -88,11 +88,12 @@ export type EspWatchSnapshot = {
 export type EspBoardInfo = {
   chip: string;
   revision: string | null;
-  crystal_frequency: string | null;
+  crystal_freq?: string | null;
+  crystal_frequency?: string | null;
   flash_size: string | null;
   features: string | null;
   mac: string | null;
-  raw_output: string;
+  raw_output?: string;
 };
 
 export type EspFlashOutcome = {

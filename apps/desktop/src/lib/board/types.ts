@@ -123,6 +123,12 @@ export type Install = {
   total: number | null;
 };
 
+export type BoardRing = {
+  resource: string;
+  contract: string;
+  pixel_count: number;
+};
+
 export type BoardView = {
   id: string;
   reach: "orion" | "none";
@@ -134,6 +140,8 @@ export type BoardView = {
   hardware?: BoardDevice[];
   health?: BoardHealth;
   cameras?: BoardCamera[];
+  ring?: BoardRing | null;
+  can_locate?: boolean;
   /** A line's wall time when the board's clock is set (`wall_ms`), and always its time since the board started. */
   logs?: { wall_ms: number | null; boot_ms: number; text: string }[];
   logs_missed?: number;

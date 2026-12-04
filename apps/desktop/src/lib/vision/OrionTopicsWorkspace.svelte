@@ -1,12 +1,11 @@
 <script lang="ts">
-  // Human-friendly Orion & NT4 System panel:
-  // - Subsystem cards with search/filter across resources, readings, and actions
-  // - Interactive Orion Actions Runner: pick any action, pass optional arguments, invoke live
-  //   over `board.action`, and inspect the board's live response
-  // - Clean FRC Team # & NT4 Bridge configuration card
+  // Mission Control Orion & NT4 System panel:
+  // - Left: Searchable Orion subsystem tree + Pinned Watchlist + 1-click copy path/value
+  // - Right: Structured Action Invocation Form with call history + NT4 Bridge config (synced with prefs.defaultTeam)
   import Icon from "../ui/Icon.svelte";
   import Notice from "../ui/Notice.svelte";
   import { call } from "../api/client";
+  import { prefs, setPref } from "../stores/prefs.svelte";
   import type { BoardAction, BoardDevice } from "../board/types";
 
   let {
@@ -29,16 +28,21 @@
 
   let filter = $state("");
   let copied = $state("");
-  let nt4Team = $state(6390);
-  let nt4Server = $state("10.63.90.2");
+  let pinnedPaths = $state<string[]>([]);
+  let collapsedSubs = $state<Record<string, boolean>>({});
+
+  let nt4Team = $state(prefs.defaultTeam);
+  let nt4Server = $state(`10.${Math.floor(prefs.defaultTeam / 100)}.${prefs.defaultTeam % 100}.2`);
   let nt4Mode = $state<"client" | "local">("client");
   let nt4Note = $state("");
 
-  // Interactive Orion Actions Runner state
+  // Structured Orion Action Invocation Form + history
   let selectedAction = $state("");
   let actionArgs = $state("");
   let runningAction = $state(false);
-  let actionResult = $state<{ ok: boolean; action: string; output: string } | null>(null);
+  type CallRecord = { id: number; at: string; ok: boolean; action: string; args: string; output: string };
+  let history = $state<CallRecord[]>([]);
+  let callSeq = 0;
 
   $effect(() => {
     if (!selectedAction && actions.length > 0) {
@@ -51,20 +55,30 @@
   async function runOrionAction() {
     if (!boardId || !selectedAction || !online || runningAction) return;
     runningAction = true;
-    actionResult = null;
+    const argsStr = actionArgs.trim();
+    const at = new Date().toLocaleTimeString([], { hour12: false });
     try {
       const out = await call<string>("board.action", {
         id: boardId,
         action: selectedAction,
-        args: actionArgs.trim() ? actionArgs.trim() : undefined,
+        args: argsStr ? argsStr : undefined,
       });
-      actionResult = { ok: true, action: selectedAction, output: out || "Succeeded (no output)" };
+      history = [
+        { id: ++callSeq, at, ok: true, action: selectedAction, args: argsStr, output: out || "Succeeded (no output)" },
+        ...history.slice(0, 9),
+      ];
     } catch (e) {
-      actionResult = {
-        ok: false,
-        action: selectedAction,
-        output: e instanceof Error ? e.message : String(e),
-      };
+      history = [
+        {
+          id: ++callSeq,
+          at,
+          ok: false,
+          action: selectedAction,
+          args: argsStr,
+          output: e instanceof Error ? e.message : String(e),
+        },
+        ...history.slice(0, 9),
+      ];
     } finally {
       runningAction = false;
     }
@@ -82,15 +96,46 @@
     return raw.replaceAll("_", " ").replaceAll(".", " · ");
   }
 
+  type TopicRow = { path: string; sub: string; label: string; value: string };
+
+  const allItems = $derived.by((): TopicRow[] => {
+    const out: TopicRow[] = [];
+    for (const dev of hardware) {
+      const sub = dev.shown.replace(/^lemnos\./, "");
+      for (const r of dev.readings) {
+        out.push({
+          path: `${dev.name}.${r.name}`,
+          sub,
+          label: prettyName(r.name),
+          value: fmtValue(r.number, r.text, r.unit),
+        });
+      }
+    }
+    return out;
+  });
+
+  const pinnedItems = $derived(
+    pinnedPaths
+      .map((p) => allItems.find((i) => i.path === p))
+      .filter((x): x is TopicRow => Boolean(x)),
+  );
+
   const deviceCards = $derived.by(() => {
     const q = filter.trim().toLowerCase();
     return hardware
       .map((dev) => {
         const title = dev.shown.replace(/^lemnos\./, "");
         const items = dev.readings
-          .filter((r) => !q || title.toLowerCase().includes(q) || r.name.toLowerCase().includes(q) || (r.text ?? "").toLowerCase().includes(q))
+          .filter(
+            (r) =>
+              !q ||
+              title.toLowerCase().includes(q) ||
+              r.name.toLowerCase().includes(q) ||
+              (r.text ?? "").toLowerCase().includes(q),
+          )
           .map((r) => ({
             path: `${dev.name}.${r.name}`,
+            sub: title,
             label: prettyName(r.name),
             value: fmtValue(r.number, r.text, r.unit),
           }));
@@ -116,41 +161,118 @@
     );
   });
 
-  function copyPath(p: string) {
-    navigator.clipboard?.writeText(p).catch(() => {});
-    copied = p;
+  function togglePin(path: string, event: MouseEvent) {
+    event.stopPropagation();
+    if (pinnedPaths.includes(path)) {
+      pinnedPaths = pinnedPaths.filter((p) => p !== path);
+    } else {
+      pinnedPaths = [...pinnedPaths, path];
+    }
+  }
+
+  function copyText(key: string, val: string) {
+    navigator.clipboard?.writeText(val).catch(() => {});
+    copied = key;
     setTimeout(() => {
-      if (copied === p) copied = "";
+      if (copied === key) copied = "";
     }, 1200);
   }
 </script>
 
 <div class="orion-wrap" data-workspace="orion">
-  <!-- Left: Human-Friendly Subsystem & Topic Cards -->
+  <!-- Left: Searchable Subsystem Tree + Pinned Watchlist -->
   <section class="panel fill" style="min-height:0">
     <div class="ph">
-      <h2>Live Orion Subsystems &amp; Topics</h2>
+      <h2>Orion Subsystems &amp; Watchlist</h2>
       <span class="chip ok mono">{deviceCards.length} subsystems</span>
+      <span class="chip neu mono">{allItems.length} topics</span>
       <span class="sp"></span>
-      <input class="inp" style="width:220px;height:22px" placeholder="Search resources, topics, actions…" bind:value={filter} />
+      <input
+        class="inp"
+        style="width:230px;height:22px"
+        placeholder="Filter resources, topics, actions…"
+        bind:value={filter}
+      />
     </div>
     <div class="cards-scroll">
-      {#each deviceCards as card (card.id)}
-        <div class="sub-card">
+      <!-- Pinned Watchlist -->
+      {#if pinnedItems.length > 0}
+        <div class="sub-card watch-card">
           <div class="sub-head">
-            <b>{card.title}</b>
-            <span class="chip {card.health === 'ok' || card.health === 'running' ? 'ok' : card.health === 'degraded' ? 'warn' : 'neu'}">{card.health}</span>
+            <Icon name="star" />
+            <b>Pinned Watchlist</b>
+            <span class="chip acc mono">{pinnedItems.length}</span>
             <span class="sp"></span>
-            <span class="faint mono" style="font-size:10px">{card.contracts.slice(0, 2).join(" · ")}</span>
+            <button type="button" class="btn sm quiet" onclick={() => (pinnedPaths = [])}>Clear</button>
           </div>
           <div class="sub-grid">
-            {#each card.items as item (item.path)}
-              <button type="button" class="kv-pill" title="Click to copy {item.path}" onclick={() => copyPath(item.path)}>
-                <span class="faint ell">{item.label}</span>
-                <b class="mono ell">{copied === item.path ? "Copied" : item.value}</b>
-              </button>
+            {#each pinnedItems as item (item.path)}
+              <div class="kv-pill pinned">
+                <button
+                  type="button"
+                  class="kv-main"
+                  title="Click to copy {item.path} = {item.value}"
+                  onclick={() => copyText(item.path, `${item.path}=${item.value}`)}
+                >
+                  <span class="faint ell">{item.sub} · {item.label}</span>
+                  <b class="mono ell">{copied === item.path ? "Copied" : item.value}</b>
+                </button>
+                <button
+                  type="button"
+                  class="pin-btn on"
+                  title="Unpin from watchlist"
+                  onclick={(e) => togglePin(item.path, e)}
+                >
+                  <Icon name="star" />
+                </button>
+              </div>
             {/each}
           </div>
+        </div>
+      {/if}
+
+      {#each deviceCards as card (card.id)}
+        {@const collapsed = Boolean(collapsedSubs[card.id])}
+        <div class="sub-card">
+          <button
+            type="button"
+            class="sub-head sub-toggle"
+            onclick={() => (collapsedSubs = { ...collapsedSubs, [card.id]: !collapsed })}
+          >
+            <span class="faint mono" style="width:10px">{collapsed ? "▸" : "▾"}</span>
+            <b>{card.title}</b>
+            <span class="chip {card.health === 'ok' || card.health === 'running' ? 'ok' : card.health === 'degraded' ? 'warn' : 'neu'}">{card.health}</span>
+            <span class="chip neu mono">{card.items.length}</span>
+            <span class="sp"></span>
+            <span class="faint mono" style="font-size:10px">{card.contracts.slice(0, 2).join(" · ")}</span>
+          </button>
+          {#if !collapsed}
+            <div class="sub-grid">
+              {#each card.items as item (item.path)}
+                {@const isPinned = pinnedPaths.includes(item.path)}
+                <div class="kv-pill">
+                  <button
+                    type="button"
+                    class="kv-main"
+                    title="Click to copy {item.path}"
+                    onclick={() => copyText(item.path, item.path)}
+                  >
+                    <span class="faint ell">{item.label}</span>
+                    <b class="mono ell">{copied === item.path ? "Copied" : item.value}</b>
+                  </button>
+                  <button
+                    type="button"
+                    class="pin-btn"
+                    class:on={isPinned}
+                    title={isPinned ? "Unpin from watchlist" : "Pin to live watchlist"}
+                    onclick={(e) => togglePin(item.path, e)}
+                  >
+                    <Icon name="star" />
+                  </button>
+                </div>
+              {/each}
+            </div>
+          {/if}
         </div>
       {:else}
         <div class="empty-box"><div>No Orion topics match "{filter}".</div></div>
@@ -162,13 +284,13 @@
             <b>Published Orion Actions</b>
             <span class="chip neu">{filteredActions.length}</span>
             <span class="sp"></span>
-            <span class="faint" style="font-size:10px">Click an action to load into Runner</span>
+            <span class="faint" style="font-size:10px">Click to load into Invocation Form</span>
           </div>
           <div class="sub-grid">
             {#each filteredActions as act (act.name)}
               <button
                 type="button"
-                class="kv-pill"
+                class="act-pill"
                 class:sel-act={selectedAction === act.name}
                 title={act.description ?? act.name}
                 onclick={() => (selectedAction = act.name)}
@@ -183,11 +305,11 @@
     </div>
   </section>
 
-  <!-- Right Column: Interactive Actions Runner + NT4 Bridge -->
+  <!-- Right Column: Structured Action Invocation Form + NT4 Bridge -->
   <div class="right-col">
     <section class="panel" data-panel="orion-runner">
       <div class="ph">
-        <h2>Interactive Actions Runner</h2>
+        <h2>Action Invocation</h2>
         <span class="chip neu mono">{actions.length} offered</span>
       </div>
       <div class="pb" style="gap:8px">
@@ -207,7 +329,7 @@
           </div>
 
           <div class="ctrl">
-            <span>Arguments (space-separated words or JSON, optional)</span>
+            <span>Arguments (space-separated words or JSON)</span>
             <div style="display:flex;gap:6px">
               <input
                 type="text"
@@ -230,12 +352,16 @@
             </div>
           </div>
 
-          {#if actionResult}
-            <Notice
-              tone={actionResult.ok ? "ok" : "err"}
-              text={`${actionResult.action}: ${actionResult.output}`}
-              ondismiss={() => (actionResult = null)}
-            />
+          {#if history.length > 0}
+            <div class="hist-box mono">
+              {#each history as rec (rec.id)}
+                <div class="hist-row" class:err={!rec.ok}>
+                  <span class="faint">{rec.at}</span>
+                  <span class="ell"><b>{rec.action}</b>{rec.args ? ` ${rec.args}` : ""}</span>
+                  <span class="ell {rec.ok ? 'ok-txt' : 'err-txt'}" title={rec.output}>{rec.output}</span>
+                </div>
+              {/each}
+            </div>
           {/if}
         {/if}
       </div>
@@ -288,7 +414,10 @@
           type="button"
           class="btn pri"
           style="margin-top:auto"
-          onclick={() => (nt4Note = `Applied NT4 ${nt4Mode} config: Team ${nt4Team} (${nt4Server}:5810) on ${boardName}.`)}
+          onclick={() => {
+            setPref("defaultTeam", nt4Team);
+            nt4Note = `Saved NT4 ${nt4Mode} config: Team ${nt4Team} (${nt4Server}:5810) on ${boardName}.`;
+          }}
         >
           <Icon name="check" />Save NT4 settings
         </button>
@@ -302,7 +431,7 @@
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: minmax(0, 1.65fr) minmax(290px, 0.95fr);
+    grid-template-columns: minmax(0, 1.65fr) minmax(300px, 0.95fr);
     gap: 10px;
   }
   .right-col {
@@ -323,58 +452,147 @@
     padding: 10px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
   }
   .sub-card {
-    border: 1px solid var(--glass-border);
+    border: 1px solid var(--hairline);
     border-radius: 6px;
     background: var(--inset);
-    overflow: hidden;
-    flex: none;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .watch-card {
+    border-color: var(--accent);
+    background: var(--glass);
   }
   .sub-head {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 6px 10px;
-    border-bottom: 1px solid var(--hairline);
-    background: var(--glass);
-    font-size: 11.5px;
+    gap: 7px;
+    font-size: 12px;
+  }
+  .sub-toggle {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    padding: 0;
+    text-align: left;
+    cursor: pointer;
   }
   .sub-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
-    gap: 6px;
-    padding: 8px;
+    grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+    gap: 5px;
   }
   .kv-pill {
     display: flex;
     align-items: center;
+    gap: 4px;
+    padding: 4px 6px 4px 8px;
+    border-radius: 4px;
+    border: 1px solid var(--hairline);
+    background: var(--glass);
+    font-size: 11px;
+    min-width: 0;
+  }
+  .kv-pill.pinned {
+    border-color: var(--accent);
+    background: var(--accent-tint);
+  }
+  .kv-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 6px 8px;
-    border-radius: 5px;
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    padding: 0;
+    cursor: pointer;
+    text-align: left;
+    font: inherit;
+  }
+  .pin-btn {
+    width: 20px;
+    height: 20px;
+    border: 0;
+    border-radius: 3px;
+    background: transparent;
+    color: var(--fg-faint);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    flex: none;
+  }
+  .pin-btn:hover {
+    color: var(--fg);
+    background: var(--glass-hover);
+  }
+  .pin-btn.on {
+    color: var(--warn-fg);
+  }
+  .act-pill {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 8px;
+    border-radius: 4px;
     border: 1px solid var(--hairline);
     background: var(--glass);
     color: var(--fg);
     font-size: 11px;
     cursor: pointer;
     min-width: 0;
+    text-align: left;
   }
-  .kv-pill:hover,
-  .kv-pill.sel-act {
+  .act-pill:hover {
+    border-color: var(--accent);
+    background: var(--glass-hover);
+  }
+  .act-pill.sel-act {
     border-color: var(--accent);
     background: var(--accent-tint);
+    color: var(--accent-text);
+  }
+  .hist-box {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    max-height: 120px;
+    overflow-y: auto;
+    padding: 6px 8px;
+    border-radius: 5px;
+    border: 1px solid var(--hairline);
+    background: var(--inset);
+    font-size: 10.5px;
+  }
+  .hist-row {
+    display: grid;
+    grid-template-columns: 56px minmax(0, 0.9fr) minmax(0, 1.1fr);
+    gap: 6px;
+    align-items: center;
+  }
+  .ok-txt {
+    color: var(--ok-fg);
+  }
+  .err-txt {
+    color: var(--err-fg);
   }
   .kv-box {
     display: flex;
     flex-direction: column;
     gap: 5px;
-    padding: 9px 10px;
+    padding: 8px 10px;
     border-radius: 6px;
     border: 1px solid var(--hairline);
     background: var(--inset);
-    font-size: 10.5px;
+    font-size: 11px;
   }
   .kv-box > div {
     display: flex;
@@ -384,7 +602,7 @@
   .ctrl {
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 4px;
     font-size: 11px;
   }
 </style>

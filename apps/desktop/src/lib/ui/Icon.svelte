@@ -40,6 +40,11 @@
     eyeOff: "M3 3l18 18 M10.6 10.6a3 3 0 0 0 4.2 4.2 M9.9 5.2A10 10 0 0 1 22 12s-1.5 2.3-4 4 M6.5 6.5C4 8.2 2 12 2 12s4 6 10 6c1.4 0 2.7-.3 3.9-.8",
     sliders: "M4 6h16 M4 12h16 M4 18h16 M9 4v4 M15 10v4 M8 16v4",
     printer: "M6 9V4h12v5 M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2 M6 14h12v6H6z",
+    star: "M12 3l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.8 6.2 20.9l1.1-6.5L2.6 9.8l6.5-.9z",
+    maximize: "M4 9V4h5 M15 4h5v5 M20 15v5h-5 M9 20H4v-5",
+    minimize: "M9 4v5H4 M15 9V4h5 M15 20v-5h5 M4 15h5v5",
+    sun: "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z M12 2v2 M12 20v2 M4.9 4.9l1.4 1.4 M17.7 17.7l1.4 1.4 M2 12h2 M20 12h2 M4.9 19.1l1.4-1.4 M17.7 6.3l1.4-1.4",
+    arrowUp: "M12 19V5 M5 12l7-7 7 7",
   } as const;
   export type IconName = keyof typeof ICONS;
 </script>

@@ -115,10 +115,30 @@ export function breadcrumb(message: string) {
   call("log.breadcrumb", { message }).catch(() => {});
 }
 
+let reportingConsoleError = false;
+
 export async function start() {
   setInterval(() => (app.now = Date.now()), 1000);
   window.addEventListener("error", (event) => logUiError("window", event.error ?? event.message));
   window.addEventListener("unhandledrejection", (event) => logUiError("promise", event.reason));
+  const origConsoleError = console.error.bind(console);
+  console.error = (...args: unknown[]) => {
+    origConsoleError(...args);
+    if (!reportingConsoleError) {
+      reportingConsoleError = true;
+      try {
+        const text = args
+          .map((a) => (a instanceof Error ? a.message : typeof a === "string" ? a : JSON.stringify(a)))
+          .join(" ")
+          .slice(0, 600);
+        if (text) logUiError("console.error", text);
+      } catch {
+        // Ignore serialization failures.
+      } finally {
+        reportingConsoleError = false;
+      }
+    }
+  };
   // Failure rule: keep trying, at most five seconds apart.
   let wait = 250;
   for (;;) {

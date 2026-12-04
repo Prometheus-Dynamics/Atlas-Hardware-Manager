@@ -1,17 +1,18 @@
 <script lang="ts">
-  // Compact, information-dense Settings screen with zero wasted space:
-  // - Appearance, Telemetry & 3D Render Quality (Low / Medium / High) synced with 3D Field & Calibration
+  // Compact, information-dense Settings screen with shared synced PrefsControls:
+  // - Appearance, Units (mm/m/in), 3D Quality, FPS Cap, Telemetry Rate, Default Team # & Auto-Save
   // - Security & Trusted Keys + Recent Signature Checks
   // - Release Channels, Keep-Last Slots & Atlas Updates
-  // - Diagnostics, Atlas App Logs shortcut, Keyboard Shortcuts & About
+  // - Diagnostics (.zip + text), Atlas App Logs shortcut, Keyboard Shortcuts & About
   import Page from "../ui/Page.svelte";
   import Icon from "../ui/Icon.svelte";
   import Skel from "../ui/Skel.svelte";
   import Notice from "../ui/Notice.svelte";
+  import PrefsControls from "../ui/PrefsControls.svelte";
   import { call } from "../api/client";
   import type { Settings } from "../api/types";
   import { app, breadcrumb, logUiError, settings, topic } from "../stores/app.svelte";
-  import { prefs, setPref, type Quality3D } from "../stores/prefs.svelte";
+  import { prefs, setPref } from "../stores/prefs.svelte";
   import { go } from "../stores/route.svelte";
   import { eventTime, size, when } from "../ui/format";
   import { purposeWord, shortFingerprint, type Bundle, type SupportInfo, type Trust, type TrustedKey, type Update } from "./types";
@@ -21,11 +22,6 @@
   const KEEP = [1, 2, 3, 4, 5, 6, 7, 8, 9];
   const CHANNELS = ["dev", "beta", "stable"] as const;
   const THEMES = ["system", "dark", "light"] as const;
-  const QUALITIES: { id: Quality3D; label: string; hint: string }[] = [
-    { id: "low", label: "Low", hint: "1x DPR, no shadows (max FPS)" },
-    { id: "medium", label: "Medium", hint: "1.5x DPR, clean PBR" },
-    { id: "high", label: "High", hint: "2x DPR, full shadows & AA" },
-  ];
 
   const current = $derived(settings());
   const trust = $derived(topic<Trust>("trust") ?? { keys: [], problems: [], checks: [] });
@@ -103,6 +99,9 @@
 
   let info = $state<SupportInfo | null>(null);
   let bundle = $state<Bundle | null>(null);
+  let diagZip = $state<{ path: string; bytes: number; files: { name: string }[] } | null>(null);
+  let exportingZip = $state(false);
+
   const readInfo = () =>
     call<SupportInfo>("support.info")
       .then((answer) => (info = answer))
@@ -121,6 +120,20 @@
     }
   }
 
+  async function exportDiagZip() {
+    if (exportingZip) return;
+    exportingZip = true;
+    said = null;
+    try {
+      diagZip = await call<{ path: string; bytes: number; files: { name: string }[] }>("support.export_diagnostics", {});
+      void readInfo();
+    } catch (error) {
+      said = { where: "support", words: words(error) };
+    } finally {
+      exportingZip = false;
+    }
+  }
+
   async function open(name: string) {
     said = null;
     try {
@@ -136,17 +149,17 @@
   crumb="Atlas /"
   grid="grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); grid-template-rows:auto minmax(0,1fr);"
 >
-  <!-- Top Left: Appearance, 3D Quality & Telemetry -->
+  <!-- Top Left: Appearance, Units, 3D Quality & Telemetry (synced across all workspaces) -->
   <section class="panel" data-panel="appearance">
     <div class="ph">
-      <h2>Appearance, 3D Quality &amp; Telemetry</h2>
-      <span class="chip neu">Instant save</span>
+      <h2>Appearance, Units &amp; 3D Studio</h2>
+      <span class="chip neu">Synced live</span>
     </div>
-    <div class="pb" style="gap:10px">
+    <div class="pb" style="gap:9px">
       <div class="set-row">
         <div>
           <b>Theme</b>
-          <div class="faint" style="font-size:11px">Warm Prometheus crimson-slate workspace palette.</div>
+          <div class="faint" style="font-size:11px">Crisp slate workspace with crimson accents.</div>
         </div>
         <div class="seg" role="radiogroup" aria-label="Theme">
           {#each THEMES as th (th)}
@@ -159,33 +172,57 @@
 
       <div class="set-row">
         <div>
-          <b>3D Viewport Quality</b>
-          <div class="faint" style="font-size:11px">Controls DPR, shadows, and AA in 3D Field, IMU &amp; Calibration ({QUALITIES.find((q) => q.id === prefs.quality3d)?.hint}).</div>
+          <b>Dimension Units</b>
+          <div class="faint" style="font-size:11px">Synced with Calibration &amp; Robot Mount Studio.</div>
         </div>
-        <div class="seg" role="radiogroup" aria-label="3D Quality">
-          {#each QUALITIES as q (q.id)}
-            <button type="button" class:on={prefs.quality3d === q.id} data-quality-3d={q.id} onclick={() => setPref("quality3d", q.id)}>
-              {q.label}
-            </button>
-          {/each}
-        </div>
+        <PrefsControls showUnits={true} />
       </div>
 
       <div class="set-row">
         <div>
-          <b>Dimension Units</b>
-          <div class="faint" style="font-size:11px">Camera mount offsets &amp; robot chassis dimensions.</div>
+          <b>3D Quality &amp; FPS Cap</b>
+          <div class="faint" style="font-size:11px">Controls DPR, shadows, and render cap in 3D Field, IMU &amp; Calibration.</div>
         </div>
-        <div class="seg" role="radiogroup" aria-label="Units">
-          <button type="button" class:on={prefs.unitLength === "m"} onclick={() => setPref("unitLength", "m")}>Meters (m)</button>
-          <button type="button" class:on={prefs.unitLength === "in"} onclick={() => setPref("unitLength", "in")}>Inches (in)</button>
+        <PrefsControls showQuality={true} showFps={true} />
+      </div>
+
+      <div class="set-row">
+        <div>
+          <b>Telemetry Rate</b>
+          <div class="faint" style="font-size:11px">Target live chart and IMU refresh cadence.</div>
+        </div>
+        <PrefsControls showHz={true} />
+      </div>
+
+      <div class="set-row">
+        <div>
+          <b>Default FRC Team # &amp; Auto-Save Mounts</b>
+          <div class="faint" style="font-size:11px">Pre-fills NT4 Team # and saves camera poses automatically.</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px">
+          <input
+            type="number"
+            class="inp mono"
+            style="width:82px;height:24px"
+            aria-label="Default FRC Team Number"
+            value={prefs.defaultTeam}
+            onchange={(e) => setPref("defaultTeam", Math.max(1, Math.min(25599, Number(e.currentTarget.value) || 6390)))}
+          />
+          <button
+            type="button"
+            class="sw {prefs.autoSaveMounts ? 'on' : ''}"
+            role="switch"
+            aria-checked={prefs.autoSaveMounts}
+            aria-label="Auto-save camera mounts"
+            onclick={() => setPref("autoSaveMounts", !prefs.autoSaveMounts)}
+          ></button>
         </div>
       </div>
 
       <div class="set-row">
         <div>
           <b>Show Camera FOV Frustums in 3D Field</b>
-          <div class="faint" style="font-size:11px">Active camera's own cone hides automatically in Camera POV.</div>
+          <div class="faint" style="font-size:11px">Active camera cone hides automatically in Camera POV.</div>
         </div>
         <button
           type="button"
@@ -355,16 +392,26 @@
     </div>
     <div class="pb fill" style="gap:10px;overflow-y:auto">
       <div class="sub-card">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <b>Atlas Application Logs</b>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          <b>Atlas Logs &amp; Diagnostics</b>
           {#if info}<span class="chip neu mono">{size(info.log_bytes)}</span>{/if}
           <span class="sp"></span>
-          <button class="btn sm pri" onclick={() => go("logs")}><Icon name="log" />View Atlas Logs</button>
-          <button class="btn sm" onclick={makeBundle}><Icon name="bundle" />Export support bundle</button>
+          <button class="btn sm" onclick={() => go("logs")}><Icon name="log" />View Atlas Logs</button>
+          <button class="btn sm pri" disabled={exportingZip} onclick={exportDiagZip}>
+            <Icon name="bundle" />{exportingZip ? "Exporting…" : "Export Diagnostics (.zip)"}
+          </button>
+          <button class="btn sm quiet" onclick={makeBundle}>Text bundle</button>
           <button class="btn sm quiet" onclick={() => open("support.open_log_folder")}><Icon name="folder" />Folder</button>
         </div>
         {#if info?.log_path}
           <div class="mono faint ell" style="font-size:10.5px">{info.log_path}</div>
+        {/if}
+        {#if diagZip}
+          <Notice
+            tone="ok"
+            text={`Diagnostics archive (${size(diagZip.bytes)}, ${diagZip.files.length} files): ${diagZip.path}`}
+            ondismiss={() => (diagZip = null)}
+          />
         {/if}
         {#if bundle}
           <div data-bundle>
@@ -383,9 +430,10 @@
       <div class="sub-card">
         <b>Keyboard &amp; Viewport Shortcuts</b>
         <div class="shortcut-grid mono">
-          <div><span class="faint">Pipelines Canvas</span><span>Right-click: Add Node · Wheel: Zoom</span></div>
+          <div><span class="faint">Pipelines Graph</span><span>Right-click: Add Node · Wheel: Zoom · Del: Remove</span></div>
           <div><span class="faint">Pipelines Pan</span><span>Drag background or Middle-drag</span></div>
           <div><span class="faint">3D IMU / Field</span><span>Drag: Orbit · Double-click: Reset</span></div>
+          <div><span class="faint">Robot Mount Gizmo</span><span>T: Translate · R: Rotate</span></div>
           <div><span class="faint">Board Terminal</span><span>Ctrl+C: SIGINT · Ctrl+L: Clear</span></div>
         </div>
       </div>

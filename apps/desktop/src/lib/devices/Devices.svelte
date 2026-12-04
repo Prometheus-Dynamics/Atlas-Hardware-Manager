@@ -1,9 +1,9 @@
 <script lang="ts">
   // Unified Fleet / All Devices view:
-  // - Merged Device + Reachability column (larger crisp device icon, name, IP/USB/mDNS subtitle)
-  // - User-resizable column dividers (`onpointerdown` drag handles) + auto-fit so Version never clips
-  // - Quick Locate + Web UI actions directly on online boards; Flash on bootloaders
-  // - On-demand System Log drawer & dismissible notices
+  // - Single clean status display next to device icon (no duplicate State column, no Watching chip)
+  // - Smooth pointer-captured column width dragging on right-edge grips
+  // - Real `board.locate` action (only shown on boards that support locate / pixels/1 ring)
+  // - Resizable & expandable System Log drawer
   import Page from "../ui/Page.svelte";
   import Icon from "../ui/Icon.svelte";
   import Skel from "../ui/Skel.svelte";
@@ -18,38 +18,81 @@
 
   const ONE = "grid-template-columns:minmax(0,1fr)";
 
-  // User-resizable column widths (px for fixed columns, minmax for Device & Actions).
-  let colProduct = $state(138);
-  let colState = $state(152);
-  let colVersion = $state(182);
-  let colActions = $state(164);
+  // User-resizable column widths (px).
+  let colProduct = $state(148);
+  let colVersion = $state(210);
+  let colActions = $state(168);
+  let draggingCol = $state<"" | "product" | "version" | "actions">("");
 
   const gridStyle = $derived(
-    `grid-template-columns: minmax(220px, 1fr) ${colProduct}px ${colState}px ${colVersion}px ${colActions}px`,
+    `grid-template-columns: minmax(260px, 1fr) ${colProduct}px ${colVersion}px ${colActions}px`,
   );
 
-  function startResize(event: PointerEvent, which: "product" | "state" | "version" | "actions") {
+  function startColResize(event: PointerEvent, which: "product" | "version" | "actions") {
     event.preventDefault();
     event.stopPropagation();
+    const target = event.currentTarget as HTMLElement | null;
+    target?.setPointerCapture?.(event.pointerId);
+    draggingCol = which;
     const startX = event.clientX;
-    const startW =
-      which === "product" ? colProduct : which === "state" ? colState : which === "version" ? colVersion : colActions;
+    const startW = which === "product" ? colProduct : which === "version" ? colVersion : colActions;
     const onMove = (e: PointerEvent) => {
-      // Dragging the left divider of a right-hand column shrinks/grows that column intuitively.
       const dx = e.clientX - startX;
-      const next = Math.max(96, Math.min(340, startW - dx));
+      // Left edge of a right-hand column: moving left widens that column, moving right narrows it.
+      const next = Math.max(104, Math.min(380, Math.round(startW - dx)));
       if (which === "product") colProduct = next;
-      else if (which === "state") colState = next;
       else if (which === "version") colVersion = next;
       else colActions = next;
     };
-    const onUp = () => {
+    const cleanup = () => {
+      draggingCol = "";
       window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointerup", cleanup);
+      window.removeEventListener("pointercancel", cleanup);
+      window.removeEventListener("blur", cleanup);
     };
     window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointerup", cleanup);
+    window.addEventListener("pointercancel", cleanup);
+    window.addEventListener("blur", cleanup);
   }
+
+  // Resizable & expandable System Log drawer
+  let showActivity = $state(false);
+  let logExpanded = $state(false);
+  let logHeight = $state(190);
+  let draggingLog = $state(false);
+
+  function startLogResize(event: PointerEvent) {
+    event.preventDefault();
+    const target = event.currentTarget as HTMLElement | null;
+    target?.setPointerCapture?.(event.pointerId);
+    draggingLog = true;
+    const startY = event.clientY;
+    const startH = logHeight;
+    const onMove = (e: PointerEvent) => {
+      const dy = startY - e.clientY;
+      logHeight = Math.max(110, Math.min(540, Math.round(startH + dy)));
+      logExpanded = false;
+    };
+    const cleanup = () => {
+      draggingLog = false;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", cleanup);
+      window.removeEventListener("pointercancel", cleanup);
+      window.removeEventListener("blur", cleanup);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", cleanup);
+    window.addEventListener("pointercancel", cleanup);
+    window.addEventListener("blur", cleanup);
+  }
+
+  const pageGrid = $derived.by(() => {
+    if (!showActivity) return ONE;
+    if (logExpanded) return "grid-template-rows: minmax(140px, 0.42fr) minmax(240px, 0.58fr); grid-template-columns: minmax(0,1fr);";
+    return `grid-template-rows: minmax(0,1fr) ${logHeight}px; grid-template-columns: minmax(0,1fr);`;
+  });
 
   type Group = { title: string; rows: Device[] };
 
@@ -108,13 +151,13 @@
   }
 
   function supportsLocate(device: Device): boolean {
-    return (
-      device.presence === "online" &&
-      device.role !== "controller" &&
-      device.identity.state !== "boot-rom" &&
-      device.identity.state !== "removable-disk" &&
-      !isUsbSerialMcu(device)
-    );
+    if (device.presence !== "online") return false;
+    if (device.role === "controller") return false;
+    if (device.identity.state === "boot-rom" || device.identity.state === "removable-disk") return false;
+    if (isUsbSerialMcu(device)) return false;
+    const idLo = device.id.toLowerCase();
+    const modelLo = (device.model_name ?? device.identity.model ?? "").toLowerCase();
+    return idLo.startsWith("raze:") || idLo.startsWith("simulated:") || modelLo.includes("raze");
   }
 
   let locatingId = $state("");
@@ -126,18 +169,17 @@
     locatingId = device.id;
     breadcrumb(`locate ${device.id} from devices`);
     try {
-      await call("board.action", { id: device.id, action: "locate" });
-      notice = { tone: "ok", text: `Locate flash sent to ${nameOf(device)}.` };
+      const reply = await call<string>("board.locate", { id: device.id });
+      notice = { tone: "ok", text: `${nameOf(device)}: ${reply || "Locate flash sent."}` };
     } catch (e) {
       notice = { tone: "err", text: `${nameOf(device)}: ${e instanceof Error ? e.message : String(e)}` };
     } finally {
       setTimeout(() => {
         if (locatingId === device.id) locatingId = "";
-      }, 2200);
+      }, 1400);
     }
   }
 
-  let showActivity = $state(false);
   const events = $derived.by(() => {
     const label = (text: string) =>
       links.reduce((out, link) => out.replace(new RegExp(`(^|\\s)${link.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[\\s,])`, "g"), `$1${link.label}`), text);
@@ -146,7 +188,7 @@
       level: "warn",
       text: `Looking on ${problem.label} is failing (${problem.error}). ${problem.next}.`,
     }));
-    const happened = all.activity.slice(0, 20).map((line: ActivityLine) => ({
+    const happened = all.activity.slice(0, 40).map((line: ActivityLine) => ({
       time: eventTime(line.at_ms, app.now),
       level: line.level,
       text: `${nameById(line.device) ?? line.name}: ${label(line.message)}`,
@@ -195,15 +237,10 @@
         <span class="chip warn" data-failing><span class="dot warn"></span>{count(failing.length, "link")} not answering</span>
       {/if}
       {#if paused}
-        <span class="chip neu" data-scan="off"><span class="dot off"></span>Paused</span>
-      {:else}
-        <span class="chip ok" data-scan="on">
-          <span class="dot ok {scanningNow ? 'pulse' : ''}"></span>
-          {scanningNow ? "Scanning…" : "Watching · USB & network"}
-        </span>
+        <span class="chip warn" data-scan="off"><span class="dot warn"></span>Scan paused</span>
       {/if}
       <button type="button" class="btn sm" data-scan-now disabled={paused || scanningNow} onclick={scanNow}>
-        <Icon name="retry" />Scan now
+        <Icon name="retry" />{scanningNow ? "Scanning…" : "Scan now"}
       </button>
       <button type="button" class="btn sm quiet" onclick={toggleScan}>{paused ? "Resume" : "Pause"}</button>
       <button type="button" class="btn sm {showActivity ? 'pri' : 'quiet'}" data-activity-toggle onclick={() => (showActivity = !showActivity)}>
@@ -227,11 +264,7 @@
     </section>
   </Page>
 {:else}
-  <Page
-    title="Devices"
-    crumb=""
-    grid={showActivity ? "grid-template-rows: minmax(0,1fr) 170px; grid-template-columns: minmax(0,1fr);" : ONE}
-  >
+  <Page title="Devices" crumb="" grid={pageGrid}>
     {#snippet chips()}
       {#if app.ready}
         <span class="chip neu">{count(visibleCount, "device")}</span>
@@ -263,19 +296,36 @@
           <div class="tr h res-head" style={gridStyle}>
             <div class="hc">Device &amp; Connection</div>
             <div class="hc">
-              <span class="col-grip" role="separator" aria-orientation="vertical" onpointerdown={(e) => startResize(e, "product")}></span>
+              <span
+                class="col-grip"
+                class:active={draggingCol === "product"}
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize OS/Product column"
+                onpointerdown={(e) => startColResize(e, "product")}
+              ></span>
               OS / Product
             </div>
             <div class="hc">
-              <span class="col-grip" role="separator" aria-orientation="vertical" onpointerdown={(e) => startResize(e, "state")}></span>
-              State
-            </div>
-            <div class="hc">
-              <span class="col-grip" role="separator" aria-orientation="vertical" onpointerdown={(e) => startResize(e, "version")}></span>
+              <span
+                class="col-grip"
+                class:active={draggingCol === "version"}
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize Version column"
+                onpointerdown={(e) => startColResize(e, "version")}
+              ></span>
               Version
             </div>
             <div class="hc" style="justify-content:flex-end">
-              <span class="col-grip" role="separator" aria-orientation="vertical" onpointerdown={(e) => startResize(e, "actions")}></span>
+              <span
+                class="col-grip"
+                class:active={draggingCol === "actions"}
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize Actions column"
+                onpointerdown={(e) => startColResize(e, "actions")}
+              ></span>
               Actions
             </div>
           </div>
@@ -313,16 +363,16 @@
                       <Icon name={iconOf(device)} sm={false} />
                       <span class="ico-dot dot {state.dot}"></span>
                     </span>
-                    <div class="ell">
-                      <div class="dev-name ell">{nameOf(device)}</div>
+                    <div class="ell" style="min-width:0">
+                      <div class="dev-name-row">
+                        <span class="dev-name ell">{nameOf(device)}</span>
+                        <span class="state-inline {state.tone}">{state.word}</span>
+                      </div>
                       <div class="faint ell mono" style="font-size:10px">{subLine}</div>
                     </div>
                   </div>
                   <div>
                     <span class="chip {badge.tone}" data-product-badge>{badge.label}</span>
-                  </div>
-                  <div>
-                    <span class="chip {state.tone}"><span class="dot {state.dot}"></span>{state.word}</span>
                   </div>
                   <div class="mono faint ver-cell" title={version}>{version}</div>
                   <div class="dev-acts">
@@ -335,11 +385,11 @@
                         <button
                           type="button"
                           class="btn sm quiet"
-                          title="Flash status ring to locate board"
+                          title="Flash LED ring to physically locate board"
                           disabled={locatingId === device.id}
                           onclick={(e) => locateDevice(e, device)}
                         >
-                          <Icon name="locate" />{locatingId === device.id ? "…" : "Locate"}
+                          <Icon name="locate" />{locatingId === device.id ? "Flashing…" : "Locate"}
                         </button>
                       {/if}
                       {#if device.presence === "online" && device.app_url}
@@ -366,11 +416,27 @@
     </section>
 
     {#if showActivity}
-      <section class="panel fill" data-panel="activity">
+      <section class="panel fill log-drawer" data-panel="activity">
+        <div
+          class="drawer-resizer"
+          class:active={draggingLog}
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Resize System Log drawer"
+          onpointerdown={startLogResize}
+        ></div>
         <div class="ph">
           <h2>System Log</h2>
           <span class="chip neu">{events.length} events</span>
           <span class="grow"></span>
+          <button
+            type="button"
+            class="btn sm quiet"
+            title={logExpanded ? "Restore drawer height" : "Expand drawer"}
+            onclick={() => (logExpanded = !logExpanded)}
+          >
+            <Icon name={logExpanded ? "minimize" : "maximize"} />{logExpanded ? "Restore" : "Expand"}
+          </button>
           <button type="button" class="btn sm quiet" onclick={() => go("logs")}>Open Full Atlas Logs</button>
           <button type="button" class="btn sm quiet" onclick={() => (showActivity = false)}>Hide</button>
         </div>
@@ -405,15 +471,29 @@
   }
   .col-grip {
     position: absolute;
-    left: -6px;
-    top: 2px;
-    bottom: 2px;
-    width: 8px;
+    left: -8px;
+    top: -4px;
+    bottom: -4px;
+    width: 14px;
     cursor: col-resize;
-    border-left: 1px solid transparent;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 4;
+    touch-action: none;
   }
-  .col-grip:hover {
-    border-left-color: var(--accent);
+  .col-grip::after {
+    content: "";
+    width: 2px;
+    height: 14px;
+    border-radius: 1px;
+    background: var(--hairline);
+    transition: background 100ms ease, height 100ms ease;
+  }
+  .col-grip:hover::after,
+  .col-grip.active::after {
+    background: var(--accent);
+    height: 100%;
   }
   .dev-cell {
     display: flex;
@@ -434,7 +514,7 @@
     flex: none;
   }
   .dev-ico.ok {
-    border-color: var(--ok-border, var(--hairline));
+    border-color: var(--glass-border-strong);
     color: var(--fg);
   }
   .dev-ico.acc {
@@ -448,9 +528,40 @@
     height: 8px;
     box-shadow: 0 0 0 2px var(--glass);
   }
+  .dev-name-row {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
   .dev-name {
     font-weight: 600;
     color: var(--fg);
+  }
+  .state-inline {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 99px;
+    background: var(--neutral-bg);
+    color: var(--fg-muted);
+    flex: none;
+  }
+  .state-inline.ok {
+    background: var(--ok-bg);
+    color: var(--ok-fg);
+  }
+  .state-inline.warn {
+    background: var(--warn-bg);
+    color: var(--warn-fg);
+  }
+  .state-inline.err {
+    background: var(--err-bg);
+    color: var(--err-fg);
+  }
+  .state-inline.acc {
+    background: var(--accent-tint);
+    color: var(--accent-text);
   }
   .ver-cell {
     overflow: hidden;
@@ -463,5 +574,35 @@
     align-items: center;
     justify-content: flex-end;
     gap: 5px;
+  }
+  .log-drawer {
+    position: relative;
+  }
+  .drawer-resizer {
+    position: absolute;
+    top: -4px;
+    left: 0;
+    right: 0;
+    height: 8px;
+    cursor: row-resize;
+    z-index: 6;
+    touch-action: none;
+  }
+  .drawer-resizer::after {
+    content: "";
+    position: absolute;
+    top: 3px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 44px;
+    height: 3px;
+    border-radius: 2px;
+    background: var(--glass-border-strong);
+    transition: background 120ms ease, width 120ms ease;
+  }
+  .drawer-resizer:hover::after,
+  .drawer-resizer.active::after {
+    background: var(--accent);
+    width: 72px;
   }
 </style>
