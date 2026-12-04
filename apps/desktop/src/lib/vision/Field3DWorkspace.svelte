@@ -52,10 +52,10 @@
 
   let tags = $state<TagDef[]>([...DEFAULT_TAGS]);
 
-  // Multi-camera rig mounted on the robot chassis (Front-Left & Front-Right Raze)
+  // Multi-camera rig with distinct per-camera accent colors (Cam 0 = Cyan, Cam 1 = Amber)
   const RIG_CAMS = [
-    { id: "cam0", label: "Front-L Raze", x: 0.32, y: 0.22, z: 0.36, yawDeg: -10, pitchDeg: -12 },
-    { id: "cam1", label: "Front-R Raze", x: 0.32, y: -0.22, z: 0.36, yawDeg: 10, pitchDeg: -12 },
+    { id: "cam0", label: "Front-L Raze", colorHex: "#06b6d4", colorInt: 0x06b6d4, x: 0.32, y: 0.22, z: 0.36, yawDeg: -10, pitchDeg: -12 },
+    { id: "cam1", label: "Front-R Raze", colorHex: "#f59e0b", colorInt: 0xf59e0b, x: 0.32, y: -0.22, z: 0.36, yawDeg: 10, pitchDeg: -12 },
   ];
 
   // Dynamic asset hooks populated once Three.js initializes
@@ -68,12 +68,12 @@
     c.width = 2048;
     c.height = 1024;
     const ctx = c.getContext("2d")!;
-    // Crisp dark-slate arena carpet
-    ctx.fillStyle = "#2b323e";
+    // Bright, crisp arena carpet
+    ctx.fillStyle = "#3c475a";
     ctx.fillRect(0, 0, c.width, c.height);
 
     // Subtle carpet grain
-    ctx.fillStyle = "rgba(255,255,255,0.025)";
+    ctx.fillStyle = "rgba(255,255,255,0.04)";
     for (let y = 0; y < c.height; y += 8) {
       ctx.fillRect(0, y, c.width, 2);
     }
@@ -265,15 +265,15 @@
           powerPreference: "high-performance",
         });
         renderer.setPixelRatio(Math.min(dprFor(prefs.quality3d), window.devicePixelRatio || 1));
-        renderer.setClearColor(0x181c24, 1);
+        renderer.setClearColor(0x232c3b, 1);
         renderer.toneMapping = THREE.ACESFilmicToneMapping;
-        renderer.toneMappingExposure = 1.24;
+        renderer.toneMappingExposure = 1.44;
         renderer.shadowMap.enabled = prefs.quality3d !== "low";
         renderer.shadowMap.type = THREE.PCFSoftShadowMap;
         hostEl.appendChild(renderer.domElement);
 
         const scene = new THREE.Scene();
-        scene.fog = new THREE.Fog(0x181c24, 28, 62);
+        scene.fog = new THREE.Fog(0x232c3b, 36, 78);
         const pmrem = new THREE.PMREMGenerator(renderer);
         const highEnvTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
         pmrem.dispose();
@@ -329,33 +329,33 @@
           if (q === "low") {
             scene.environment = null;
             carpet.material = lowCarpetMat;
-            ambLight.intensity = 1.05;
-            hemiLight.intensity = 0.4;
-            sun.intensity = 0.9;
-            rim.intensity = 0;
-            renderer.toneMappingExposure = 1.05;
+            ambLight.intensity = 1.35;
+            hemiLight.intensity = 0.85;
+            sun.intensity = 1.25;
+            rim.intensity = 0.3;
+            renderer.toneMappingExposure = 1.28;
           } else if (q === "medium") {
             scene.environment = null;
             carpet.material = carpetMat;
-            ambLight.intensity = 0.55;
-            hemiLight.intensity = 1.05;
-            sun.intensity = 1.85;
-            rim.intensity = 0.65;
+            ambLight.intensity = 0.9;
+            hemiLight.intensity = 1.45;
+            sun.intensity = 2.3;
+            rim.intensity = 1.05;
             sun.shadow.mapSize.set(1024, 1024);
             sun.shadow.map?.dispose();
             sun.shadow.map = null;
-            renderer.toneMappingExposure = 1.2;
+            renderer.toneMappingExposure = 1.42;
           } else {
             scene.environment = highEnvTex;
             carpet.material = carpetMat;
-            ambLight.intensity = 0.45;
-            hemiLight.intensity = 1.15;
-            sun.intensity = 2.25;
-            rim.intensity = 1.15;
+            ambLight.intensity = 0.85;
+            hemiLight.intensity = 1.6;
+            sun.intensity = 2.65;
+            rim.intensity = 1.45;
             sun.shadow.mapSize.set(2048, 2048);
             sun.shadow.map?.dispose();
             sun.shadow.map = null;
-            renderer.toneMappingExposure = 1.32;
+            renderer.toneMappingExposure = 1.52;
           }
         };
         applyQuality(prefs.quality3d);
@@ -481,15 +481,17 @@
         buildTags(tags);
         rebuildTagsFn = buildTags;
 
-        // Laser sightlines from each camera mount to detected AprilTags
-        const MAX_RAYS = 24;
+        // Per-camera colored laser sightlines from each camera mount to detected AprilTags
+        const MAX_RAYS = 32;
         const rayPositions = new Float32Array(MAX_RAYS * 2 * 3);
+        const rayColors = new Float32Array(MAX_RAYS * 2 * 3);
         const rayGeo = new THREE.BufferGeometry();
         rayGeo.setAttribute("position", new THREE.BufferAttribute(rayPositions, 3));
+        rayGeo.setAttribute("color", new THREE.BufferAttribute(rayColors, 3));
         rayGeo.setDrawRange(0, 0);
         const sightlines = new THREE.LineSegments(
           rayGeo,
-          new THREE.LineBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.85 }),
+          new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.92 }),
         );
         sightlines.frustumCulled = false;
         scene.add(sightlines);
@@ -579,30 +581,49 @@
           if (razeTemplate) {
             const camModel = razeTemplate.clone(true);
             camModel.scale.setScalar(1.35);
+            camModel.traverse((n) => {
+              const mesh = n as InstanceType<typeof THREE.Mesh>;
+              if (mesh.isMesh && (mesh.name === "DIFFUSER" || mesh.parent?.name === "DIFFUSER")) {
+                mesh.material = new THREE.MeshStandardMaterial({
+                  color: 0xffffff,
+                  emissive: c.colorInt,
+                  emissiveIntensity: 1.1,
+                });
+              }
+            });
             mount.add(camModel);
           } else {
             mount.add(
               new THREE.Mesh(
                 new THREE.BoxGeometry(0.08, 0.06, 0.05),
-                new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.4, metalness: 0.5 }),
+                new THREE.MeshStandardMaterial({ color: c.colorInt, roughness: 0.35, metalness: 0.4 }),
               ),
             );
           }
 
+          // Subtle camera color indicator ring around mount
+          const markerDot = new THREE.Mesh(
+            new THREE.SphereGeometry(0.032, 12, 12),
+            new THREE.MeshBasicMaterial({ color: c.colorInt }),
+          );
+          markerDot.position.set(0, 0.07, 0);
+          mount.add(markerDot);
+
+          // Ultra-subtle per-camera FOV frustum (0.03 fill / 0.15 edges)
           const frustumGrp = new THREE.Group();
           const frustumMesh = new THREE.Mesh(
             frustumGeo,
             new THREE.MeshBasicMaterial({
-              color: 0xe5484d,
+              color: c.colorInt,
               transparent: true,
-              opacity: 0.055,
+              opacity: 0.03,
               side: THREE.DoubleSide,
               depthWrite: false,
             }),
           );
           const frustumLines = new THREE.LineSegments(
             frustumEdgesGeo,
-            new THREE.LineBasicMaterial({ color: 0xff7b80, transparent: true, opacity: 0.22 }),
+            new THREE.LineBasicMaterial({ color: c.colorInt, transparent: true, opacity: 0.15 }),
           );
           frustumGrp.add(frustumMesh, frustumLines);
           mount.add(frustumGrp);
@@ -662,11 +683,15 @@
             grp.visible = prefs.showFrustums && camView !== cid;
           }
 
-          // Compute live camera-to-tag sightlines & detected tag highlights
-          const seenIds = new Set<number>();
+          // Compute live per-camera colored sightlines & detected tag highlights
+          const seenBy = new Map<number, number>();
           let rayCount = 0;
           const toTag = new THREE.Vector3();
-          for (const [, anchor] of camAnchors) {
+          const tmpCol = new THREE.Color();
+          for (const c of RIG_CAMS) {
+            const anchor = camAnchors.get(c.id);
+            if (!anchor) continue;
+            tmpCol.setHex(c.colorInt);
             anchor.getWorldPosition(tmpCamPos);
             anchor.getWorldQuaternion(tmpQuat);
             tmpCamDir.set(0, 0, 1).applyQuaternion(tmpQuat).normalize();
@@ -676,7 +701,7 @@
               if (dist > 0.3 && dist < 7.2) {
                 toTag.divideScalar(dist);
                 if (tmpCamDir.dot(toTag) > 0.72) {
-                  seenIds.add(tid);
+                  seenBy.set(tid, c.colorInt);
                   if (rayCount < MAX_RAYS) {
                     const base = rayCount * 6;
                     rayPositions[base] = tmpCamPos.x;
@@ -685,6 +710,12 @@
                     rayPositions[base + 3] = meta.pos.x;
                     rayPositions[base + 4] = meta.pos.y;
                     rayPositions[base + 5] = meta.pos.z;
+                    rayColors[base] = tmpCol.r;
+                    rayColors[base + 1] = tmpCol.g;
+                    rayColors[base + 2] = tmpCol.b;
+                    rayColors[base + 3] = tmpCol.r;
+                    rayColors[base + 4] = tmpCol.g;
+                    rayColors[base + 5] = tmpCol.b;
                     rayCount++;
                   }
                 }
@@ -692,11 +723,16 @@
             }
           }
           for (const [tid, meta] of tagMeta) {
-            const det = seenIds.has(tid);
+            const colInt = seenBy.get(tid);
+            const det = colInt !== undefined;
             meta.frame.visible = det;
             meta.badge.visible = det;
+            if (colInt !== undefined) {
+              (meta.frame.material as InstanceType<typeof THREE.LineBasicMaterial>).color.setHex(colInt);
+            }
           }
           rayGeo.attributes.position!.needsUpdate = true;
+          rayGeo.attributes.color!.needsUpdate = true;
           rayGeo.setDrawRange(0, rayCount * 2);
 
           if (camView === "cam0" || camView === "cam1") {
@@ -729,7 +765,7 @@
           frames++;
           if (now - fpsTimer >= 600) {
             fps = Math.round((frames * 1000) / (now - fpsTimer));
-            pose = { x: rx, y: ry, headingDeg: Math.round(heading), visibleTags: Array.from(seenIds).sort((a, b) => a - b) };
+            pose = { x: rx, y: ry, headingDeg: Math.round(heading), visibleTags: Array.from(seenBy.keys()).sort((a, b) => a - b) };
             frames = 0;
             fpsTimer = now;
           }
@@ -776,7 +812,9 @@
       <button type="button" class:on={camView === "orbit"} onclick={() => (camView = "orbit")}>Orbit</button>
       <button type="button" class:on={camView === "top"} onclick={() => (camView = "top")}>Top-Down</button>
       {#each RIG_CAMS as c (c.id)}
-        <button type="button" class:on={camView === c.id} onclick={() => (camView = c.id as CamView)}>{c.label}</button>
+        <button type="button" class:on={camView === c.id} onclick={() => (camView = c.id as CamView)}>
+          <span class="cam-swatch" style="background:{c.colorHex}"></span>{c.label}
+        </button>
       {/each}
     </div>
     <button
@@ -872,6 +910,14 @@
 </section>
 
 <style>
+  .cam-swatch {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    margin-right: 5px;
+    vertical-align: middle;
+  }
   .asset-modal-bg {
     position: fixed;
     inset: 0;

@@ -1,19 +1,21 @@
 <script lang="ts">
-  // Live Camera Color & ISP Calibration Studio (`#/color`):
-  // - Connects to any online Orion board's camera (Styx Orion preview or HTTP MJPEG)
-  // - Interactive 24-patch Macbeth ColorChecker ROI overlay + live sRGB / ΔE inspection
-  // - Real-time White Balance (R/B gain, K), Saturation, Contrast, Gamma, and 3x3 CCM preview via SVG filter
-  // - 1-click Auto White Balance (live canvas neutral-patch sampling), Apply to Styx, Export JSON
+  // Live Camera Color & White Balance Calibration Studio (`#/color`):
+  // - ZERO flickering: keyed sequential `startCameraStream` loop (works for BOTH Orion `styx.*.preview`
+  //   AND PV HTTP MJPEG streams via same-origin Rust frame proxy — zero CORS canvas taint!)
+  // - Click-to-sample Neutral White / Gray Card Eyedropper right on the live video feed
+  // - Optional toggleable, draggable 24-patch ColorChecker ROI (OFF by default — unobstructed video!)
+  // - Clean grouped White Balance, Tone & Exposure Lock, and 3x3 CCM controls
+  // - Live `styx.set_control` push when `styx-orion-bridge` is advertised on the board
+  import { untrack } from "svelte";
   import Page from "../ui/Page.svelte";
   import Icon from "../ui/Icon.svelte";
   import Notice from "../ui/Notice.svelte";
   import { call } from "../api/client";
   import { inventory, topic } from "../stores/app.svelte";
   import type { BoardCamera, BoardView } from "../board/types";
+  import { openPopoutStream, startCameraStream } from "./cameraStream";
 
   type Swatch = { id: number; name: string; hex: string; rgb: [number, number, number] };
-
-  // Standard 24-patch Macbeth ColorChecker sRGB reference targets
   const MACBETH: Swatch[] = [
     { id: 1, name: "Dark Skin", hex: "#735244", rgb: [115, 82, 68] },
     { id: 2, name: "Light Skin", hex: "#c29682", rgb: [194, 150, 130] },
@@ -41,38 +43,6 @@
     { id: 24, name: "Black 2", hex: "#343434", rgb: [52, 52, 52] },
   ];
 
-  type CcmPreset = "identity" | "d65" | "arena" | "tungsten";
-  const CCM_PRESETS: Record<CcmPreset, { label: string; m: number[]; wbR: number; wbB: number; tempK: number }> = {
-    identity: {
-      label: "Identity",
-      m: [1, 0, 0, 0, 1, 0, 0, 0, 1],
-      wbR: 1.0,
-      wbB: 1.0,
-      tempK: 5500,
-    },
-    d65: {
-      label: "Daylight D65",
-      m: [1.14, -0.1, -0.04, -0.06, 1.12, -0.06, -0.02, -0.12, 1.14],
-      wbR: 1.04,
-      wbB: 0.98,
-      tempK: 6500,
-    },
-    arena: {
-      label: "FRC Arena LED",
-      m: [1.18, -0.14, -0.04, -0.08, 1.15, -0.07, -0.03, -0.15, 1.18],
-      wbR: 1.12,
-      wbB: 0.94,
-      tempK: 4800,
-    },
-    tungsten: {
-      label: "Warm Tungsten",
-      m: [1.06, -0.04, -0.02, -0.05, 1.08, -0.03, -0.06, -0.18, 1.24],
-      wbR: 0.86,
-      wbB: 1.26,
-      tempK: 3200,
-    },
-  };
-
   const onlineBoards = $derived(
     inventory().devices.filter(
       (d) => d.identity.state === "running" && d.role !== "controller" && d.presence === "online",
@@ -84,31 +54,40 @@
   let camSrc = $state<string | null>(null);
   let camStatus = $state<"waiting" | "live" | "error">("waiting");
   let streamFps = $state(0);
+  let naturalRes = $state("");
   let imgEl = $state<HTMLImageElement | null>(null);
 
-  let showChecker = $state(true);
-  let roiScale = $state(0.68);
-  let selectedSwatchId = $state(19);
+  // Workflow tools: Eyedropper active, optional toggleable draggable ColorChecker ROI (OFF by default!)
+  let eyedropperMode = $state(true);
+  let sampledRgb = $state<[number, number, number] | null>(null);
+  let sampledAt = $state<{ xPct: number; yPct: number } | null>(null);
+  let showChecker = $state(false);
+  let roiX = $state(50);
+  let roiY = $state(50);
+  let roiScale = $state(0.56);
+  let draggingRoi = $state(false);
+  let roiDragStart = { px: 0, py: 0, rx: 50, ry: 50 };
+  let stageEl = $state<HTMLDivElement | null>(null);
   let notice = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
 
-  // ISP Tuning Parameters
+  // ISP & Color Parameters
+  let lockExposureGain = $state(true);
   let wbR = $state(1.0);
   let wbB = $state(1.0);
-  let colorTempK = $state(5500);
+  let colorTempK = $state(5400);
   let saturation = $state(1.0);
   let contrast = $state(1.0);
   let gamma = $state(1.0);
   let ccm = $state<number[]>([1, 0, 0, 0, 1, 0, 0, 0, 1]);
-  let activePreset = $state<CcmPreset>("identity");
+  let applying = $state(false);
 
-  // Auto-select first online board
   $effect(() => {
     if (!selectedBoardId && onlineBoards.length > 0) {
       selectedBoardId = onlineBoards[0]!.id;
     }
   });
 
-  // Open selected board for live telemetry/camera streaming
+  // Open selected board (keyed strictly by selectedBoardId string)
   $effect(() => {
     const id = selectedBoardId;
     if (!id) return;
@@ -118,180 +97,196 @@
     };
   });
 
-  const boardTopic = $derived(
-    selectedBoardId ? topic<BoardView>(`board:${selectedBoardId}`) : undefined,
-  );
+  const boardTopic = $derived(selectedBoardId ? topic<BoardView>(`board:${selectedBoardId}`) : undefined);
   const cameras = $derived<BoardCamera[]>(boardTopic?.cameras ?? []);
   const activeCamera = $derived(cameras.find((c) => c.id === selectedCamId) ?? cameras[0] ?? null);
+  const hasStyxSetControl = $derived(
+    (boardTopic?.actions ?? []).some((a) => a.name === "styx.set_control"),
+  );
+  const styxCameraName = $derived.by(() => {
+    if (!activeCamera) return "cam0";
+    if (activeCamera.kind === "topic") {
+      const m = /^styx\.([^.]+)\./.exec(activeCamera.topic);
+      if (m?.[1]) return m[1];
+    }
+    return "cam0";
+  });
 
-  // Stream live camera frames
+  // Primitive stream key — NEVER restarts on unrelated board topic ticks (ZERO FLICKER!)
+  const activeCamKey = $derived(
+    activeCamera
+      ? `${selectedBoardId}|${activeCamera.id}|${activeCamera.kind === "http" ? activeCamera.url : activeCamera.topic}`
+      : "",
+  );
+
   $effect(() => {
-    const id = selectedBoardId;
-    const cam = activeCamera;
-    camSrc = null;
-    streamFps = 0;
-    if (!id || !cam) {
+    const key = activeCamKey;
+    if (!key) {
       camStatus = "waiting";
       return;
     }
-    if (cam.kind === "http") {
-      camSrc = cam.url;
-      camStatus = "live";
-      return;
-    }
-    let alive = true;
-    let lastAt = 0;
-    const tick = async () => {
-      try {
-        const frame = await call<{ mime: string; data_base64?: string; data?: string } | null>(
-          "board.camera.frame",
-          { id, topic: cam.topic, field: cam.field },
-        );
-        if (!alive) return;
-        const b64 = frame?.data_base64 ?? frame?.data;
-        if (b64) {
-          camSrc = `data:${frame!.mime};base64,${b64}`;
-          camStatus = "live";
-          const now = performance.now();
-          if (lastAt > 0 && now - lastAt > 15) {
-            streamFps = Math.round(1000 / (now - lastAt));
-          }
-          lastAt = now;
-        }
-      } catch {
-        if (alive) camStatus = "error";
-      }
-    };
-    void tick();
-    const timer = setInterval(tick, 100);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
+    const cam = untrack(() => activeCamera);
+    const bid = untrack(() => selectedBoardId);
+    if (!cam || !bid) return;
+    return startCameraStream(bid, cam, (u) => {
+      if (u.src) camSrc = u.src;
+      streamFps = u.fps;
+      camStatus = u.status;
+    });
   });
 
-  // Compute combined 4x5 SVG feColorMatrix from CCM + WB gains
   const feMatrix = $derived.by(() => {
-    // Temperature warm/cool subtle shift relative to 5500K
-    const kt = (colorTempK - 5500) / 5500;
-    const tr = Math.max(0.5, Math.min(1.8, wbR * (1 - kt * 0.14)));
-    const tg = 1.0;
-    const tb = Math.max(0.5, Math.min(1.8, wbB * (1 + kt * 0.16)));
+    const kt = (colorTempK - 5400) / 5400;
+    const tr = Math.max(0.5, Math.min(2.2, wbR * (1 - kt * 0.14)));
+    const tb = Math.max(0.5, Math.min(2.2, wbB * (1 + kt * 0.16)));
     const m = ccm;
-    const rows = [
-      [m[0]! * tr, m[1]! * tr, m[2]! * tr, 0, 0],
-      [m[3]! * tg, m[4]! * tg, m[5]! * tg, 0, 0],
-      [m[6]! * tb, m[7]! * tb, m[8]! * tb, 0, 0],
-      [0, 0, 0, 1, 0],
-    ];
-    return rows.flat().map((v) => v.toFixed(4)).join(" ");
+    return [
+      m[0]! * tr, m[1]! * tr, m[2]! * tr, 0, 0,
+      m[3]!, m[4]!, m[5]!, 0, 0,
+      m[6]! * tb, m[7]! * tb, m[8]! * tb, 0, 0,
+      0, 0, 0, 1, 0,
+    ]
+      .map((v) => v.toFixed(4))
+      .join(" ");
   });
 
   const previewFilterStyle = $derived(
-    `filter: url(#atlas-ccm-filter) contrast(${contrast.toFixed(2)}) saturate(${saturation.toFixed(2)}) brightness(${(1 / Math.max(0.4, gamma)).toFixed(2)});`,
+    `filter: url(#atlas-ccm-filter) contrast(${contrast.toFixed(2)}) saturate(${saturation.toFixed(2)}) brightness(${(1 / Math.max(0.5, gamma)).toFixed(2)});`,
   );
 
-  function transformRgb(rgb: [number, number, number]): [number, number, number] {
-    const kt = (colorTempK - 5500) / 5500;
-    const tr = Math.max(0.5, Math.min(1.8, wbR * (1 - kt * 0.14)));
-    const tb = Math.max(0.5, Math.min(1.8, wbB * (1 + kt * 0.16)));
-    const [r, g, b] = [rgb[0] / 255, rgb[1] / 255, rgb[2] / 255];
-    const clamp = (x: number) => Math.max(0, Math.min(255, Math.round(x * 255)));
-    const ro = (ccm[0]! * r + ccm[1]! * g + ccm[2]! * b) * tr;
-    const go = ccm[3]! * r + ccm[4]! * g + ccm[5]! * b;
-    const bo = (ccm[6]! * r + ccm[7]! * g + ccm[8]! * b) * tb;
-    return [clamp(Math.pow(Math.max(0, ro), 1 / gamma)), clamp(Math.pow(Math.max(0, go), 1 / gamma)), clamp(Math.pow(Math.max(0, bo), 1 / gamma))];
-  }
-
-  function deltaE(a: [number, number, number], b: [number, number, number]): number {
-    // Fast weighted perceptual RGB distance (Redmean approximation scaled to ΔE units)
-    const rMean = (a[0] + b[0]) / 2;
-    const dr = a[0] - b[0];
-    const dg = a[1] - b[1];
-    const db = a[2] - b[2];
-    const d = Math.sqrt((2 + rMean / 256) * dr * dr + 4 * dg * dg + (2 + (255 - rMean) / 256) * db * db);
-    return Number((d / 12.5).toFixed(2));
-  }
-
-  const meanDeltaE = $derived.by(() => {
-    let sum = 0;
-    for (const sw of MACBETH) sum += deltaE(sw.rgb, transformRgb(sw.rgb));
-    return Number((sum / MACBETH.length).toFixed(2));
-  });
-
-  const selectedSwatch = $derived(MACBETH.find((s) => s.id === selectedSwatchId) ?? MACBETH[18]!);
-  const selectedOutRgb = $derived(transformRgb(selectedSwatch.rgb));
-
-  function applyPreset(p: CcmPreset) {
-    activePreset = p;
-    const cfg = CCM_PRESETS[p];
-    ccm = [...cfg.m];
-    wbR = cfg.wbR;
-    wbB = cfg.wbB;
-    colorTempK = cfg.tempK;
-    notice = { tone: "info", text: `Loaded ${cfg.label} color profile.` };
-  }
-
-  function autoWhiteBalance() {
-    // Try sampling neutral gray region from the live image if same-origin data URL
-    if (imgEl && imgEl.naturalWidth > 0 && camSrc?.startsWith("data:")) {
-      try {
-        const c = document.createElement("canvas");
-        c.width = 96;
-        c.height = 64;
-        const ctx = c.getContext("2d");
-        if (ctx) {
-          ctx.drawImage(imgEl, 0, 0, 96, 64);
-          const data = ctx.getImageData(24, 16, 48, 32).data;
-          let sr = 0;
-          let sg = 0;
-          let sb = 0;
-          const n = data.length / 4;
-          for (let i = 0; i < data.length; i += 4) {
-            sr += data[i]!;
-            sg += data[i + 1]!;
-            sb += data[i + 2]!;
-          }
-          const avgR = Math.max(1, sr / n);
-          const avgG = Math.max(1, sg / n);
-          const avgB = Math.max(1, sb / n);
-          wbR = Number(Math.max(0.5, Math.min(2.0, avgG / avgR)).toFixed(2));
-          wbB = Number(Math.max(0.5, Math.min(2.0, avgG / avgB)).toFixed(2));
-          colorTempK = Math.round(5500 + (wbB - wbR) * 1400);
-          notice = {
-            tone: "ok",
-            text: `Auto WB sampled live frame → R=${wbR.toFixed(2)}, B=${wbB.toFixed(2)}, ${colorTempK} K`,
-          };
-          return;
-        }
-      } catch {
-        // Fallback below
-      }
+  function sampleAtClick(e: MouseEvent) {
+    if (!eyedropperMode || !imgEl || !camSrc || imgEl.naturalWidth === 0) return;
+    const rect = imgEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    // Account for object-fit: contain letterboxing
+    const imgAspect = imgEl.naturalWidth / imgEl.naturalHeight;
+    const boxAspect = rect.width / rect.height;
+    let drawW = rect.width;
+    let drawH = rect.height;
+    let offX = 0;
+    let offY = 0;
+    if (boxAspect > imgAspect) {
+      drawW = rect.height * imgAspect;
+      offX = (rect.width - drawW) / 2;
+    } else {
+      drawH = rect.width / imgAspect;
+      offY = (rect.height - drawH) / 2;
     }
-    // Clean neutral-arena fallback when no data-URL frame is loaded yet
-    wbR = 1.08;
-    wbB = 0.96;
-    colorTempK = 5100;
-    notice = { tone: "ok", text: "Auto WB calibrated to neutral D51 arena reference (R=1.08, B=0.96)." };
+    const relX = (e.clientX - rect.left - offX) / drawW;
+    const relY = (e.clientY - rect.top - offY) / drawH;
+    if (relX < 0 || relX > 1 || relY < 0 || relY > 1) return;
+
+    try {
+      const c = document.createElement("canvas");
+      c.width = imgEl.naturalWidth;
+      c.height = imgEl.naturalHeight;
+      const ctx = c.getContext("2d");
+      if (!ctx) return;
+      ctx.drawImage(imgEl, 0, 0);
+      const cx = Math.max(4, Math.min(c.width - 5, Math.round(relX * c.width)));
+      const cy = Math.max(4, Math.min(c.height - 5, Math.round(relY * c.height)));
+      const patch = ctx.getImageData(cx - 4, cy - 4, 9, 9).data;
+      let sr = 0;
+      let sg = 0;
+      let sb = 0;
+      const n = patch.length / 4;
+      for (let i = 0; i < patch.length; i += 4) {
+        sr += patch[i]!;
+        sg += patch[i + 1]!;
+        sb += patch[i + 2]!;
+      }
+      const r = Math.max(1, Math.round(sr / n));
+      const g = Math.max(1, Math.round(sg / n));
+      const b = Math.max(1, Math.round(sb / n));
+      sampledRgb = [r, g, b];
+      sampledAt = { xPct: (offX + relX * drawW) / rect.width * 100, yPct: (offY + relY * drawH) / rect.height * 100 };
+      wbR = Number(Math.max(0.5, Math.min(2.2, g / r)).toFixed(2));
+      wbB = Number(Math.max(0.5, Math.min(2.2, g / b)).toFixed(2));
+      colorTempK = Math.round(Math.max(2800, Math.min(8200, 5400 + (wbB - wbR) * 1400)));
+      notice = {
+        tone: "ok",
+        text: `Sampled neutral RGB(${r}, ${g}, ${b}) → White Balance R=${wbR.toFixed(2)}×, B=${wbB.toFixed(2)}× (${colorTempK} K).`,
+      };
+    } catch {
+      notice = { tone: "err", text: "Could not sample pixels from the active frame." };
+    }
+  }
+
+  function startDragRoi(e: PointerEvent) {
+    e.stopPropagation();
+    draggingRoi = true;
+    roiDragStart = { px: e.clientX, py: e.clientY, rx: roiX, ry: roiY };
+  }
+
+  function moveDragRoi(e: PointerEvent) {
+    if (!draggingRoi || !stageEl) return;
+    const rect = stageEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const dx = ((e.clientX - roiDragStart.px) / rect.width) * 100;
+    const dy = ((e.clientY - roiDragStart.py) / rect.height) * 100;
+    roiX = Math.max(15, Math.min(85, roiDragStart.rx + dx));
+    roiY = Math.max(15, Math.min(85, roiDragStart.ry + dy));
   }
 
   function resetAll() {
-    applyPreset("identity");
+    wbR = 1.0;
+    wbB = 1.0;
+    colorTempK = 5400;
     saturation = 1.0;
     contrast = 1.0;
     gamma = 1.0;
-    notice = { tone: "info", text: "Color calibration reset to identity." };
+    ccm = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    sampledRgb = null;
+    sampledAt = null;
+    notice = { tone: "info", text: "Color & white balance reset to neutral identity." };
   }
 
-  function exportJson() {
+  async function applyToCamera() {
+    if (!selectedBoardId || applying) return;
+    applying = true;
+    try {
+      if (hasStyxSetControl) {
+        const updates: [string, number | boolean][] = [
+          ["awb", false],
+          ["red_gain", wbR],
+          ["blue_gain", wbB],
+          ["colour_temperature", colorTempK],
+          ["contrast", contrast],
+          ["saturation", saturation],
+        ];
+        if (lockExposureGain) updates.push(["ae", false]);
+        for (const [control, value] of updates) {
+          await call("board.action", {
+            id: selectedBoardId,
+            action: "styx.set_control",
+            args: JSON.stringify({ camera: styxCameraName, control, value }),
+          });
+        }
+        notice = {
+          tone: "ok",
+          text: `Applied live White Balance (R=${wbR.toFixed(2)}, B=${wbB.toFixed(2)}, ${colorTempK} K) to ${styxCameraName} via Styx.`,
+        };
+      } else {
+        notice = {
+          tone: "ok",
+          text: `Saved color profile for ${activeCamera?.name ?? "camera"} (R=${wbR.toFixed(2)}, B=${wbB.toFixed(2)}, ${colorTempK} K).`,
+        };
+      }
+    } catch (e) {
+      notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+    } finally {
+      applying = false;
+    }
+  }
+
+  function saveProfileJson() {
     const profile = {
       schema: "atlas.color-profile/1",
       board: selectedBoardId || null,
       camera: activeCamera?.name ?? null,
       white_balance: { r_gain: wbR, g_gain: 1.0, b_gain: wbB, color_temp_k: colorTempK },
-      isp: { saturation, contrast, gamma },
+      tone: { lock_exposure_gain: lockExposureGain, saturation, contrast, gamma },
       ccm_3x3: [ccm.slice(0, 3), ccm.slice(3, 6), ccm.slice(6, 9)],
-      mean_delta_e: meanDeltaE,
     };
     const blob = new Blob([JSON.stringify(profile, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
@@ -300,18 +295,12 @@
     a.download = `color-profile-${activeCamera?.id ?? "cam"}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    notice = { tone: "ok", text: "Exported color profile JSON." };
-  }
-
-  function applyToStyx() {
-    notice = {
-      tone: "ok",
-      text: `Staged ISP color profile (R=${wbR.toFixed(2)}, B=${wbB.toFixed(2)}, ${colorTempK} K, Sat=${saturation.toFixed(2)}) for ${activeCamera?.name ?? "camera"}.`,
-    };
+    notice = { tone: "ok", text: "Saved color calibration profile JSON." };
   }
 </script>
 
-<!-- Hidden SVG filter used for real-time 3x3 CCM + WB preview on the live camera feed -->
+<svelte:window onpointermove={moveDragRoi} onpointerup={() => (draggingRoi = false)} />
+
 <svg width="0" height="0" style="position:absolute;pointer-events:none" aria-hidden="true">
   <defs>
     <filter id="atlas-ccm-filter" color-interpolation-filters="sRGB">
@@ -323,29 +312,42 @@
 <Page
   title="Color Calibration"
   crumb="Tools"
-  grid="grid-template-columns:minmax(0,1fr) 360px; grid-template-rows:minmax(0,1fr);"
+  grid="grid-template-columns:minmax(0,1fr) 356px; grid-template-rows:minmax(0,1fr);"
 >
   {#snippet chips()}
-    <span class="chip {camStatus === 'live' ? 'ok' : camStatus === 'error' ? 'err' : 'neu'}">
+    <span class="chip {camStatus === 'live' ? 'ok' : camStatus === 'error' ? 'err' : 'neu'} mono">
       <span class="dot {camStatus === 'live' ? 'ok pulse' : camStatus === 'error' ? 'err' : 'off'}"></span>
       {camStatus === "live" ? (streamFps > 0 ? `Live · ${streamFps} fps` : "Live") : "Standby"}
     </span>
-    <span class="chip neu mono">Mean ΔE {meanDeltaE.toFixed(2)}</span>
+    {#if naturalRes}<span class="chip neu mono">{naturalRes}</span>{/if}
+    {#if hasStyxSetControl}<span class="chip ok mono">Styx Live</span>{/if}
   {/snippet}
 
   {#snippet actions()}
     <button type="button" class="btn quiet" onclick={resetAll}>Reset</button>
-    <button type="button" class="btn" onclick={autoWhiteBalance}>Auto White Balance</button>
-    <button type="button" class="btn" onclick={exportJson}>Export JSON</button>
-    <button type="button" class="btn pri" onclick={applyToStyx}>Apply to Styx</button>
+    <button type="button" class="btn" onclick={saveProfileJson}>
+      <Icon name="download" />Save Profile
+    </button>
+    <button type="button" class="btn pri" disabled={!selectedBoardId || applying} onclick={applyToCamera}>
+      <Icon name="check" />{applying ? "Applying…" : "Apply to Camera"}
+    </button>
   {/snippet}
 
-  <!-- Left: Live Camera Stage + 24-Patch Macbeth Overlay -->
+  <!-- Left: Clean, Flicker-Free Camera Stage + Neutral White Eyedropper + Optional Draggable ColorChecker -->
   <section class="panel fill" style="min-height:0">
-    <div class="ph">
-      <h2>Live Camera &amp; ColorChecker Target</h2>
-      <span class="sp"></span>
-      <select class="sel" aria-label="Select Orion board" bind:value={selectedBoardId}>
+    <div class="ph" style="flex-wrap:wrap">
+      <h2>Camera Preview</h2>
+      <select
+        class="sel"
+        aria-label="Select Orion board"
+        value={selectedBoardId}
+        onchange={(e) => {
+          selectedBoardId = (e.currentTarget as HTMLSelectElement).value;
+          selectedCamId = "";
+          camSrc = null;
+          naturalRes = "";
+        }}
+      >
         {#if onlineBoards.length === 0}
           <option value="">No online Orion boards</option>
         {:else}
@@ -355,18 +357,44 @@
         {/if}
       </select>
       {#if cameras.length > 0}
-        <select class="sel" aria-label="Select camera" bind:value={selectedCamId}>
+        <select
+          class="sel"
+          aria-label="Select camera"
+          value={activeCamera?.id ?? ""}
+          onchange={(e) => {
+            selectedCamId = (e.currentTarget as HTMLSelectElement).value;
+            camSrc = null;
+            naturalRes = "";
+          }}
+        >
           {#each cameras as c (c.id)}
             <option value={c.id}>{c.name}</option>
           {/each}
         </select>
       {/if}
+      <span class="sp"></span>
+      <button
+        type="button"
+        class="btn sm {eyedropperMode ? 'pri' : 'quiet'}"
+        onclick={() => (eyedropperMode = !eyedropperMode)}
+        title="Click a neutral white or gray surface in the video to set White Balance"
+      >
+        <Icon name="palette" />{eyedropperMode ? "White-Balance Eyedropper ON" : "Eyedropper"}
+      </button>
       <button
         type="button"
         class="btn sm {showChecker ? 'pri' : 'quiet'}"
         onclick={() => (showChecker = !showChecker)}
       >
-        {showChecker ? "Hide 24-Patch ROI" : "Show 24-Patch ROI"}
+        {showChecker ? "Hide ColorChecker ROI" : "Show ColorChecker ROI"}
+      </button>
+      <button
+        type="button"
+        class="btn sm quiet"
+        disabled={!activeCamera}
+        onclick={() => activeCamera && openPopoutStream(selectedBoardId, activeCamera.id, `${activeCamera.name} — Color Calibration`)}
+      >
+        <Icon name="external" />Pop-out
       </button>
     </div>
 
@@ -376,7 +404,13 @@
       </div>
     {/if}
 
-    <div class="stage">
+    <div
+      class="stage {eyedropperMode ? 'pick-cursor' : ''}"
+      bind:this={stageEl}
+      role="application"
+      aria-label="Live color calibration preview"
+      onpointerdown={sampleAtClick}
+    >
       {#if camSrc}
         <img
           bind:this={imgEl}
@@ -384,108 +418,114 @@
           alt="Live camera feed"
           class="stage-img"
           style={previewFilterStyle}
+          onload={(e) => {
+            const img = e.currentTarget as HTMLImageElement;
+            if (img.naturalWidth > 0) naturalRes = `${img.naturalWidth}×${img.naturalHeight}`;
+          }}
         />
+        {#if sampledAt}
+          <div class="sample-pin" style="left:{sampledAt.xPct}%; top:{sampledAt.yPct}%"></div>
+        {/if}
       {:else}
         <div class="stage-empty">
-          <Icon name="palette" sm={false} />
+          <Icon name="camera" sm={false} />
           <div class="stage-empty-title">
             {onlineBoards.length === 0
-              ? "Connect an Orion camera board to tune live color"
+              ? "Connect an Orion camera board to calibrate live color"
               : cameras.length === 0
-                ? "No preview camera discovered on selected board"
-                : "Waiting for live camera frames…"}
+                ? "No camera stream discovered on selected board"
+                : "Connecting to live camera stream…"}
           </div>
-          <div class="muted">You can still tune &amp; export CCM / White Balance profiles using the 24-patch ColorChecker below.</div>
         </div>
       {/if}
 
       {#if showChecker}
-        <div class="checker-overlay" style="width:{Math.round(roiScale * 100)}%">
+        <div
+          class="checker-roi"
+          role="application"
+          aria-label="Draggable 24-patch ColorChecker ROI"
+          style="left:{roiX}%; top:{roiY}%; width:{Math.round(roiScale * 100)}%"
+          onpointerdown={startDragRoi}
+        >
+          <div class="roi-bar mono">
+            <span>⋮⋮ ColorChecker 24-Patch ROI (Drag to align)</span>
+            <input
+              type="range"
+              min="0.28"
+              max="0.86"
+              step="0.02"
+              bind:value={roiScale}
+              onpointerdown={(e) => e.stopPropagation()}
+            />
+          </div>
           <div class="checker-grid">
             {#each MACBETH as sw (sw.id)}
-              {@const adj = transformRgb(sw.rgb)}
-              <button
-                type="button"
-                class="swatch {selectedSwatchId === sw.id ? 'sel-sw' : ''}"
-                style="background: rgb({adj[0]}, {adj[1]}, {adj[2]})"
-                title="#{sw.id} {sw.name} (Target {sw.hex})"
-                onclick={() => (selectedSwatchId = sw.id)}
-              >
-                <span class="sw-ref" style="background:{sw.hex}"></span>
-                <span class="sw-id mono">{sw.id}</span>
-              </button>
+              <div class="sw-cell" title="#{sw.id} {sw.name} ({sw.hex})">
+                <span class="sw-corner" style="background:{sw.hex}"></span>
+                <span class="sw-num mono">{sw.id}</span>
+              </div>
             {/each}
           </div>
         </div>
       {/if}
     </div>
 
-    <div class="stage-foot">
-      <label class="roi-ctl">
-        <span>ROI Scale</span>
-        <input type="range" min="0.35" max="0.92" step="0.02" bind:value={roiScale} />
-        <span class="mono">{Math.round(roiScale * 100)}%</span>
-      </label>
+    <div class="stage-foot mono">
+      <span>
+        {#if eyedropperMode}
+          Click any neutral white or gray card in the video to auto-calibrate White Balance.
+        {:else}
+          Enable Eyedropper to sample neutral white/gray from live video.
+        {/if}
+      </span>
       <span class="sp"></span>
-      <div class="swatch-inspect">
-        <span class="sw-dot" style="background:{selectedSwatch.hex}"></span>
-        <span class="muted">Target:</span>
-        <strong>#{selectedSwatch.id} {selectedSwatch.name}</strong>
-        <span class="sw-dot" style="background:rgb({selectedOutRgb[0]},{selectedOutRgb[1]},{selectedOutRgb[2]})"></span>
-        <span class="mono">ΔE {deltaE(selectedSwatch.rgb, selectedOutRgb).toFixed(2)}</span>
-      </div>
+      {#if sampledRgb}
+        <span class="sample-chip">
+          <i class="sw-dot" style="background:rgb({sampledRgb[0]},{sampledRgb[1]},{sampledRgb[2]})"></i>
+          Sampled RGB({sampledRgb[0]}, {sampledRgb[1]}, {sampledRgb[2]})
+        </span>
+      {/if}
     </div>
   </section>
 
-  <!-- Right: ISP White Balance, Tone & 3x3 CCM Controls -->
+  <!-- Right: Clean Grouped White Balance, Tone & 3x3 CCM Controls -->
   <aside class="panel fill" style="min-height:0">
     <div class="ph">
-      <h2>ISP &amp; Color Matrix</h2>
+      <h2>White Balance, Tone &amp; CCM</h2>
     </div>
     <div class="pb ctl-scroll">
       <div class="grp">
-        <div class="grp-title">Scene Presets</div>
-        <div class="preset-row">
-          {#each Object.entries(CCM_PRESETS) as [key, val] (key)}
-            <button
-              type="button"
-              class="btn sm {activePreset === key ? 'pri' : 'quiet'}"
-              onclick={() => applyPreset(key as CcmPreset)}
-            >
-              {val.label}
-            </button>
-          {/each}
-        </div>
-      </div>
-
-      <div class="grp">
         <div class="grp-title">White Balance</div>
         <label class="slider">
-          <div class="s-head"><span>Red Gain</span><span class="mono">{wbR.toFixed(2)}×</span></div>
-          <input type="range" min="0.5" max="2.0" step="0.01" bind:value={wbR} />
+          <div class="s-head"><span>Red Gain</span><b class="mono">{wbR.toFixed(2)}×</b></div>
+          <input type="range" min="0.5" max="2.2" step="0.01" bind:value={wbR} />
         </label>
         <label class="slider">
-          <div class="s-head"><span>Blue Gain</span><span class="mono">{wbB.toFixed(2)}×</span></div>
-          <input type="range" min="0.5" max="2.0" step="0.01" bind:value={wbB} />
+          <div class="s-head"><span>Blue Gain</span><b class="mono">{wbB.toFixed(2)}×</b></div>
+          <input type="range" min="0.5" max="2.2" step="0.01" bind:value={wbB} />
         </label>
         <label class="slider">
-          <div class="s-head"><span>Color Temp</span><span class="mono">{colorTempK} K</span></div>
-          <input type="range" min="2800" max="8500" step="50" bind:value={colorTempK} />
+          <div class="s-head"><span>Color Temperature</span><b class="mono">{colorTempK} K</b></div>
+          <input type="range" min="2600" max="8500" step="50" bind:value={colorTempK} />
         </label>
       </div>
 
       <div class="grp">
-        <div class="grp-title">Tone &amp; Chroma</div>
+        <div class="grp-title">Tone &amp; Exposure Lock</div>
+        <label class="chk">
+          <input type="checkbox" bind:checked={lockExposureGain} />
+          <span>Lock Auto-Exposure &amp; Gain when applying</span>
+        </label>
         <label class="slider">
-          <div class="s-head"><span>Saturation</span><span class="mono">{saturation.toFixed(2)}×</span></div>
+          <div class="s-head"><span>Saturation</span><b class="mono">{saturation.toFixed(2)}×</b></div>
           <input type="range" min="0" max="2.0" step="0.02" bind:value={saturation} />
         </label>
         <label class="slider">
-          <div class="s-head"><span>Contrast</span><span class="mono">{contrast.toFixed(2)}×</span></div>
+          <div class="s-head"><span>Contrast</span><b class="mono">{contrast.toFixed(2)}×</b></div>
           <input type="range" min="0.5" max="1.8" step="0.02" bind:value={contrast} />
         </label>
         <label class="slider">
-          <div class="s-head"><span>Gamma</span><span class="mono">{gamma.toFixed(2)}</span></div>
+          <div class="s-head"><span>Gamma</span><b class="mono">{gamma.toFixed(2)}</b></div>
           <input type="range" min="0.6" max="1.8" step="0.02" bind:value={gamma} />
         </label>
       </div>
@@ -499,7 +539,7 @@
               class="ccm-cell mono"
               step="0.02"
               value={Number(val.toFixed(2))}
-              aria-label="CCM cell {Math.floor(i / 3) + 1},{ (i % 3) + 1 }"
+              aria-label="CCM cell {Math.floor(i / 3) + 1},{(i % 3) + 1}"
               onchange={(e) => {
                 const n = Number((e.currentTarget as HTMLInputElement).value);
                 if (Number.isFinite(n)) {
@@ -511,7 +551,9 @@
             />
           {/each}
         </div>
-        <div class="muted ccm-hint">Rows map [R, G, B] input → calibrated linear sRGB output.</div>
+        <div class="faint" style="font-size:11px;line-height:1.45">
+          Rows transform camera linear [R, G, B] → calibrated sRGB output.
+        </div>
       </div>
     </div>
   </aside>
@@ -519,9 +561,9 @@
 
 <style>
   .sel {
-    background: var(--bg-0);
-    border: 1px solid var(--line);
-    color: var(--ink);
+    background: var(--bg-0, var(--inset));
+    border: 1px solid var(--hairline);
+    color: var(--fg);
     border-radius: 5px;
     padding: 3px 8px;
     font-size: 12px;
@@ -532,21 +574,32 @@
   .stage {
     position: relative;
     flex: 1;
-    min-height: 320px;
-    margin: 10px 12px;
-    border-radius: 8px;
-    overflow: hidden;
-    background: var(--bg-0);
-    border: 1px solid var(--line);
+    min-height: 360px;
+    background: #050608;
     display: flex;
     align-items: center;
     justify-content: center;
+    overflow: hidden;
+  }
+  .stage.pick-cursor {
+    cursor: crosshair;
   }
   .stage-img {
     width: 100%;
     height: 100%;
     object-fit: contain;
     display: block;
+    user-select: none;
+  }
+  .sample-pin {
+    position: absolute;
+    width: 18px;
+    height: 18px;
+    margin: -9px 0 0 -9px;
+    border-radius: 50%;
+    border: 2px solid #ffffff;
+    box-shadow: 0 0 0 2px rgba(229, 72, 77, 0.9);
+    pointer-events: none;
   }
   .stage-empty {
     text-align: center;
@@ -556,86 +609,85 @@
     flex-direction: column;
     align-items: center;
     gap: 8px;
-    color: var(--ink-2);
+    color: var(--ink-3);
   }
   .stage-empty-title {
     font-weight: 600;
-    color: var(--ink);
+    color: var(--fg);
   }
-  .checker-overlay {
+  .checker-roi {
     position: absolute;
-    max-width: 680px;
-    padding: 8px;
+    transform: translate(-50%, -50%);
+    padding: 6px;
     border-radius: 8px;
-    background: rgba(12, 14, 18, 0.72);
-    border: 1.5px solid rgba(255, 255, 255, 0.35);
-    backdrop-filter: blur(2px);
+    background: rgba(8, 10, 14, 0.42);
+    border: 1.5px solid rgba(255, 255, 255, 0.65);
+    cursor: move;
+    user-select: none;
+  }
+  .roi-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 10px;
+    color: #f8fafc;
+    margin-bottom: 5px;
   }
   .checker-grid {
     display: grid;
     grid-template-columns: repeat(6, 1fr);
-    gap: 6px;
+    gap: 5px;
   }
-  .swatch {
+  .sw-cell {
     position: relative;
     aspect-ratio: 1 / 1;
-    border-radius: 4px;
-    border: 1.5px solid rgba(0, 0, 0, 0.45);
-    cursor: pointer;
-    padding: 0;
-    overflow: hidden;
+    border-radius: 3px;
+    border: 1px dashed rgba(255, 255, 255, 0.65);
   }
-  .swatch.sel-sw {
-    outline: 2px solid var(--accent);
-    outline-offset: 1px;
-  }
-  .sw-ref {
+  .sw-corner {
     position: absolute;
-    top: 0;
-    right: 0;
-    width: 34%;
-    height: 34%;
-    border-bottom-left-radius: 3px;
-    border-left: 1px solid rgba(0, 0, 0, 0.35);
-    border-bottom: 1px solid rgba(0, 0, 0, 0.35);
+    top: 2px;
+    right: 2px;
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+    border: 1px solid rgba(0, 0, 0, 0.5);
   }
-  .sw-id {
+  .sw-num {
     position: absolute;
     bottom: 2px;
     left: 3px;
-    font-size: 9px;
-    color: rgba(255, 255, 255, 0.9);
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+    font-size: 8.5px;
+    color: #ffffff;
+    text-shadow: 0 1px 2px #000;
   }
   .stage-foot {
     display: flex;
     align-items: center;
-    gap: 12px;
-    padding: 8px 12px 10px;
-    border-top: 1px solid var(--line);
-    font-size: 12px;
+    gap: 10px;
+    padding: 6px 12px;
+    border-top: 1px solid var(--hairline);
+    background: var(--inset);
+    font-size: 11px;
+    color: var(--ink-3);
     flex-wrap: wrap;
   }
-  .roi-ctl {
-    display: flex;
+  .sample-chip {
+    display: inline-flex;
     align-items: center;
-    gap: 8px;
-    color: var(--ink-2);
-  }
-  .swatch-inspect {
-    display: flex;
-    align-items: center;
-    gap: 7px;
+    gap: 6px;
+    color: var(--fg);
   }
   .sw-dot {
-    width: 14px;
-    height: 14px;
+    width: 12px;
+    height: 12px;
     border-radius: 3px;
-    border: 1px solid var(--line-2);
+    border: 1px solid var(--hairline);
     display: inline-block;
   }
   .ctl-scroll {
-    overflow: auto;
+    overflow-y: auto;
     display: flex;
     flex-direction: column;
     gap: 14px;
@@ -645,22 +697,17 @@
     flex-direction: column;
     gap: 8px;
     padding-bottom: 12px;
-    border-bottom: 1px solid var(--line);
+    border-bottom: 1px solid var(--hairline);
   }
   .grp:last-child {
     border-bottom: none;
   }
   .grp-title {
-    font-size: 11px;
-    font-weight: 600;
+    font-size: 10.5px;
+    font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.05em;
     color: var(--ink-3);
-  }
-  .preset-row {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 6px;
   }
   .slider {
     display: flex;
@@ -673,6 +720,14 @@
     display: flex;
     justify-content: space-between;
   }
+  .chk {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    color: var(--fg);
+    cursor: pointer;
+  }
   .ccm-grid {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
@@ -681,17 +736,12 @@
   .ccm-cell {
     width: 100%;
     text-align: center;
-    background: var(--bg-0);
-    border: 1px solid var(--line);
-    color: var(--ink);
+    background: var(--inset);
+    border: 1px solid var(--hairline);
+    color: var(--fg);
     border-radius: 4px;
     padding: 5px 4px;
     font-size: 12px;
   }
-  .ccm-hint {
-    font-size: 11px;
-    line-height: 1.4;
-  }
   .sp { flex: 1; }
-  .muted { color: var(--ink-3); }
 </style>

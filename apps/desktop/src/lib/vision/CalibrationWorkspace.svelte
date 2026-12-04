@@ -8,13 +8,14 @@
   //    branded sheet with 0-50-100 mm ruler) + Live Camera Preview + Import PhotonVision/OpenCV JSON + Solve.
   // 3. Distortion & Diagnostics: Real computed 2D Brown-Conrady distortion heatmap + vector field Canvas
   //    from (k1, k2, p1, p2, k3) + Corner Coverage map + Export JSON.
+  import { untrack } from "svelte";
   import Icon from "../ui/Icon.svelte";
   import Notice from "../ui/Notice.svelte";
   import PrefsControls from "../ui/PrefsControls.svelte";
-  import { call } from "../api/client";
   import { metersToUnit, prefs, unitToMeters } from "../stores/prefs.svelte";
   import type { BoardCamera } from "../board/types";
   import { tag36h11Matrix } from "./tag36h11";
+  import { openPopoutStream, startCameraStream } from "./cameraStream";
 
   let {
     boardId = "",
@@ -180,40 +181,21 @@
     k3: -0.0031,
   });
 
-  // Poll live camera preview when on Capture tab (supports BOTH Orion topics and HTTP MJPEG!)
+  // Poll live camera preview when on Capture tab via flicker-free `startCameraStream` (Orion + PV MJPEG!)
+  const captureCamKey = $derived(
+    subTab === "capture" && boardId && cameras[0]
+      ? `${boardId}|${cameras[0].id}|${cameras[0].kind === "http" ? cameras[0].url : cameras[0].topic}`
+      : "",
+  );
   $effect(() => {
-    if (subTab !== "capture" || !boardId) return;
-    const cam = cameras[0];
-    if (!cam) {
-      livePreviewUrl = null;
-      return;
-    }
-    if (cam.kind === "http") {
-      livePreviewUrl = cam.url;
-      return;
-    }
-    let alive = true;
-    const poll = async () => {
-      try {
-        const res = await call<{ mime: string; data_base64?: string; data?: string } | null>("board.camera.frame", {
-          id: boardId,
-          topic: cam.topic,
-          field: cam.field,
-        });
-        const b64 = res?.data_base64 ?? res?.data;
-        if (alive && b64) {
-          livePreviewUrl = `data:${res!.mime};base64,${b64}`;
-        }
-      } catch {
-        // Ignore transient preview miss
-      }
-    };
-    void poll();
-    const timer = setInterval(poll, 160);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
+    const key = captureCamKey;
+    if (!key) return;
+    const cam = untrack(() => cameras[0]);
+    const bid = untrack(() => boardId);
+    if (!cam || !bid) return;
+    return startCameraStream(bid, cam, (u) => {
+      if (u.src) livePreviewUrl = u.src;
+    });
   });
 
   function captureFrame() {
@@ -687,17 +669,26 @@
         const makeTeamTex = (num: string) => {
           const c = document.createElement("canvas");
           c.width = 512;
-          c.height = 160;
+          c.height = 176;
           const ctx = c.getContext("2d")!;
           ctx.clearRect(0, 0, c.width, c.height);
-          // Subtle embossed stitch shadow + crisp white vinyl team lettering (transparent bg!)
-          ctx.font = "800 88px Inter, system-ui, sans-serif";
+          // Bold FRC Athletic / Varsity Block Stencil lettering filling the bumper cleanly!
+          const text = (num || "6390").trim();
+          ctx.font = "900 132px 'Impact', 'Arial Black', 'Oswald', 'Roboto Condensed', system-ui, sans-serif";
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
-          ctx.fillStyle = "rgba(0, 0, 0, 0.32)";
-          ctx.fillText(num || "6390", c.width / 2 + 3, c.height / 2 + 7);
-          ctx.fillStyle = "rgba(255, 255, 255, 0.94)";
-          ctx.fillText(num || "6390", c.width / 2, c.height / 2 + 4);
+          ctx.lineJoin = "miter";
+          // Deep crisp outline + bold varsity fill
+          ctx.strokeStyle = "rgba(10, 12, 18, 0.55)";
+          ctx.lineWidth = 10;
+          ctx.strokeText(text, c.width / 2, c.height / 2 + 6);
+          ctx.fillStyle = "#ffffff";
+          ctx.fillText(text, c.width / 2, c.height / 2 + 4);
+          // Subtle inner stencil bridge stripe for authentic FRC athletic bumper look
+          ctx.globalCompositeOperation = "source-atop";
+          ctx.fillStyle = "rgba(255, 255, 255, 0.14)";
+          ctx.fillRect(0, c.height * 0.48, c.width, 4);
+          ctx.globalCompositeOperation = "source-over";
           const tex = new THREE.CanvasTexture(c);
           tex.colorSpace = THREE.SRGBColorSpace;
           tex.anisotropy = 4;
@@ -794,8 +785,8 @@
             polygonOffset: true,
             polygonOffsetFactor: -1,
           });
-          const dW = Math.min(0.32, chassisW * 0.46);
-          const dH = Math.min(0.095, bH * 0.66);
+          const dW = Math.min(0.42, chassisW * 0.58);
+          const dH = Math.min(0.118, bH * 0.84);
           const decalGeo = new THREE.PlaneGeometry(dW, dH);
           const decalY = 0.055 + bH * 0.5;
           const makeDecal = (x: number, z: number, ry: number) => {
@@ -1180,7 +1171,7 @@
       </aside>
     </div>
   {:else if subTab === "capture"}
-    <!-- Unified Intrinsics & Capture Workflow (Pattern Config + Print Board Modal + Live Capture) -->
+    <!-- Unified Intrinsics & Capture Workflow (Prominent Action Bar + Unobstructed Live Preview) -->
     <div class="cap-split">
       <div class="cap-main">
         <div class="cap-bar">
@@ -1189,13 +1180,26 @@
             <option value="aprilgrid">AprilGrid</option>
             <option value="checkerboard">Checkerboard</option>
           </select>
-          <span class="faint mono" style="font-size:11px">{boardCols}×{boardRows} · {squareMm}mm sq</span>
-          <button type="button" class="btn sm" onclick={() => (showPrintModal = true)}>
+          <span class="chip neu mono">{boardCols}×{boardRows} · {squareMm}mm</span>
+          <button type="button" class="btn cal-cta" onclick={() => (showPrintModal = true)}>
             <Icon name="printer" />Print / Customize Board
           </button>
           <span class="sp"></span>
-          <button type="button" class="btn sm" onclick={captureFrame}><Icon name="camera" />Capture Frame</button>
-          <button type="button" class="btn sm pri" onclick={solveIntrinsics}><Icon name="check" />Solve Intrinsics</button>
+          {#if cameras[0]}
+            <button
+              type="button"
+              class="btn quiet"
+              onclick={() => cameras[0] && openPopoutStream(boardId, cameras[0].id, `${cameras[0].name} — Calibration Feed`)}
+            >
+              <Icon name="external" />Pop-out
+            </button>
+          {/if}
+          <button type="button" class="btn cal-cta" onclick={captureFrame}>
+            <Icon name="camera" />Capture Frame ({frames.length})
+          </button>
+          <button type="button" class="btn pri cal-cta" onclick={solveIntrinsics}>
+            <Icon name="check" />Run Calibration
+          </button>
         </div>
         <div class="cap-preview">
           {#if livePreviewUrl}
@@ -1203,13 +1207,15 @@
           {:else}
             <div class="cap-placeholder">
               <Icon name="camera" sm={false} />
-              <div>Live camera preview appears here when an Orion camera preview topic is streaming.</div>
-              <div class="faint" style="font-size:11px">Click <b>Capture Frame</b> to record calibration poses across all image corners.</div>
+              <div>Live camera preview appears here when an Orion or MJPEG stream is running.</div>
+              <div class="faint" style="font-size:11px">Hold your printed calibration target at varied angles and click <b>Capture Frame</b>.</div>
             </div>
           {/if}
-          <div class="cap-overlay mono">
-            {pattern.toUpperCase()} {boardCols}×{boardRows} ({squareMm}mm) · {frames.length} frames · RMS {solved.rmsPx} px
-          </div>
+        </div>
+        <div class="cap-foot mono">
+          <span>{pattern.toUpperCase()} {boardCols}×{boardRows} ({squareMm}mm)</span>
+          <span class="sp"></span>
+          <span>{frames.length} captured frames · RMS {solved.rmsPx} px</span>
         </div>
       </div>
 
@@ -1271,12 +1277,14 @@
           <span class="chip ok mono">RMS {solved.rmsPx} px</span>
         </div>
         <svg viewBox="0 0 320 200" class="map-svg">
-          <rect x="8" y="8" width="304" height="184" rx="4" fill="var(--bg)" stroke="var(--hairline)" />
-          <line x1="160" y1="8" x2="160" y2="192" stroke="var(--hairline)" stroke-dasharray="3 3" />
-          <line x1="8" y1="100" x2="312" y2="100" stroke="var(--hairline)" stroke-dasharray="3 3" />
+          <rect x="8" y="8" width="304" height="184" rx="4" fill="#0f141d" stroke="#334155" />
+          <line x1="160" y1="8" x2="160" y2="192" stroke="#334155" stroke-dasharray="3 3" />
+          <line x1="8" y1="100" x2="312" y2="100" stroke="#334155" stroke-dasharray="3 3" />
+          <text x="16" y="22" fill="#cbd5e1" font-size="9.5" font-family="monospace">Sensor Coverage ({solved.width}×{solved.height})</text>
           {#each frames as f (f.id)}
-            <circle cx={8 + f.cx * 304} cy={8 + f.cy * 184} r="14" fill="var(--ok)" opacity="0.22" />
-            <circle cx={8 + f.cx * 304} cy={8 + f.cy * 184} r="4.5" fill="var(--ok)" />
+            <circle cx={8 + f.cx * 304} cy={8 + f.cy * 184} r="14" fill="#10b981" opacity="0.24" />
+            <circle cx={8 + f.cx * 304} cy={8 + f.cy * 184} r="4.5" fill="#10b981" />
+            <text x={14 + f.cx * 304} y={11 + f.cy * 184} fill="#e2e8f0" font-size="8.5" font-family="monospace">#{f.id}</text>
           {/each}
         </svg>
 
@@ -1288,21 +1296,23 @@
         </div>
       </div>
 
-      <!-- Radial Distortion Profile Curve -->
+      <!-- Radial Distortion Profile Curve (Crisp High-Contrast Labels on Dark Plot!) -->
       <div class="map-card">
         <div class="map-head">
           <b>Radial Distortion Profile (Δr vs Radius)</b>
           <span class="chip neu mono">±{radialMaxAbs} px</span>
         </div>
-        <svg viewBox="0 0 320 184" class="map-svg" aria-label="Radial distortion curve">
-          <line x1="32" y1="92" x2="308" y2="92" stroke="var(--hairline)" stroke-dasharray="3 3" />
-          <line x1="32" y1="16" x2="32" y2="164" stroke="var(--hairline)" />
-          <path d={radialCurvePath} fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linecap="round" />
-          <text x="6" y="24" fill="var(--ink-3)" font-size="9" font-family="monospace">+{radialMaxAbs}</text>
-          <text x="12" y="95" fill="var(--ink-3)" font-size="9" font-family="monospace">0</text>
-          <text x="6" y="164" fill="var(--ink-3)" font-size="9" font-family="monospace">-{radialMaxAbs}</text>
-          <text x="32" y="178" fill="var(--ink-3)" font-size="9" font-family="monospace">Center (r=0)</text>
-          <text x="242" y="178" fill="var(--ink-3)" font-size="9" font-family="monospace">Corner (r=1.0)</text>
+        <svg viewBox="0 0 320 188" class="map-svg" aria-label="Radial distortion curve">
+          <rect x="30" y="10" width="280" height="156" rx="4" fill="#0f141d" stroke="#334155" />
+          <line x1="30" y1="88" x2="310" y2="88" stroke="#475569" stroke-dasharray="3 3" />
+          <line x1="170" y1="10" x2="170" y2="166" stroke="#1e293b" stroke-dasharray="3 3" />
+          <path d={radialCurvePath} fill="none" stroke="#f87171" stroke-width="2.6" stroke-linecap="round" />
+          <text x="26" y="22" text-anchor="end" fill="#e2e8f0" font-size="9.5" font-family="monospace">+{radialMaxAbs}</text>
+          <text x="26" y="91" text-anchor="end" fill="#cbd5e1" font-size="9.5" font-family="monospace">0</text>
+          <text x="26" y="162" text-anchor="end" fill="#e2e8f0" font-size="9.5" font-family="monospace">-{radialMaxAbs}</text>
+          <text x="34" y="180" fill="#cbd5e1" font-size="9.5" font-family="monospace">Center (r=0)</text>
+          <text x="170" y="180" text-anchor="middle" fill="#94a3b8" font-size="9" font-family="monospace">r=0.5</text>
+          <text x="308" y="180" text-anchor="end" fill="#cbd5e1" font-size="9.5" font-family="monospace">Corner (r=1.0)</text>
         </svg>
       </div>
 
@@ -1405,6 +1415,22 @@
 {/if}
 
 <style>
+  .cal-cta {
+    height: 34px;
+    padding: 0 14px;
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+  .cap-foot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 12px;
+    border-top: 1px solid var(--hairline);
+    background: var(--inset);
+    font-size: 11px;
+    color: var(--ink-3);
+  }
   .cal-subbar {
     display: flex;
     align-items: center;
@@ -1616,16 +1642,6 @@
     color: var(--fg-muted);
     padding: 20px;
     font-size: 12px;
-  }
-  .cap-overlay {
-    position: absolute;
-    left: 10px;
-    bottom: 10px;
-    padding: 4px 8px;
-    border-radius: 4px;
-    background: var(--glass-strong);
-    border: 1px solid var(--glass-border);
-    font-size: 10.5px;
   }
   .cap-gallery {
     border-left: 1px solid var(--hairline);

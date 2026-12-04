@@ -385,7 +385,7 @@ pub fn probe_orion_in_background(core: Core, id: String, address: String) {
 }
 
 fn is_orion_package(name: &str) -> bool {
-    name == DEFAULT_PACKAGE || name == "orion" || name.ends_with("-orion")
+    name == DEFAULT_PACKAGE || name == "orion" || name == "systemcore-orion"
 }
 
 fn is_bundle_package(name: &str) -> bool {
@@ -393,11 +393,13 @@ fn is_bundle_package(name: &str) -> bool {
         || name.starts_with("systemcore-")
         || name.starts_with("controller-")
         || name.ends_with("-lemnos")
+        || name.ends_with("-lemnosd")
+        || name.ends_with("-lemnos-orion")
         || name.ends_with("-config")
 }
 
 /// Resolves ALL bundle `.ipk` packages in the catalog directory ordered for 1-click unified
-/// SystemCore install: Orion first, then Lemnos telemetry, then Config, then any extras.
+/// SystemCore install: orion -> lemnos -> lemnosd -> lemnos-orion -> config -> extras.
 fn resolve_bundle_ipks(catalog_dir: Option<&std::path::Path>) -> Vec<PathBuf> {
     let Some(dir) = catalog_dir else {
         return Vec::new();
@@ -408,12 +410,16 @@ fn resolve_bundle_ipks(catalog_dir: Option<&std::path::Path>) -> Vec<PathBuf> {
     let rank = |name: &str| -> u8 {
         if is_orion_package(name) {
             0
-        } else if name.contains("lemnos") {
+        } else if name.ends_with("-lemnos") || name == "lemnos" {
             1
-        } else if name.contains("config") {
+        } else if name.contains("lemnosd") {
             2
-        } else {
+        } else if name.contains("lemnos-orion") {
             3
+        } else if name.contains("config") {
+            4
+        } else {
+            5
         }
     };
     entries.sort_by(|a, b| {
