@@ -36,12 +36,12 @@ use atlas_topics::{Connection, Hardware, Reported, Scalar, Snapshot};
 use atlas_types::{CapabilityKind, CapabilitySet, DeviceKey, LinkId, Reading as Granted};
 use orion::actions::{ActionCall, Outcome};
 use orion::{Address, ClientError, Error as OrionError};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, watch};
 
 use crate::call::{CallError, CallResult, args};
-use crate::core::{Core, now_ms};
+use crate::core::{Core, Mode, now_ms};
 
 /// How often an open board publishes a full metadata/slots/logs view.
 const READ_EVERY: Duration = Duration::from_secs(1);
@@ -120,6 +120,43 @@ struct Open {
     install: Option<Following>,
 }
 
+/// Stored per-board NT4 bridge settings (backed by live Orion in Sim / on-board `helios-api`,
+/// and cached locally when the desktop Orion crate precedes protocol level 12 `nt4_config`).
+#[derive(Clone, Debug, Serialize)]
+struct Nt4Config {
+    server: Option<String>,
+    listen: Option<String>,
+    name: String,
+    period_ms: u32,
+    max_payload: u32,
+    publish: Vec<String>,
+    accept: Vec<String>,
+    connected: bool,
+    status: String,
+    supported: bool,
+}
+
+impl Nt4Config {
+    fn defaults_for(board_name: &str, supported: bool) -> Self {
+        Self {
+            server: Some("10.63.90.2".to_owned()),
+            listen: None,
+            name: board_name.to_owned(),
+            period_ms: 20,
+            max_payload: 65_536,
+            publish: vec!["lemnos.*".to_owned(), "styx.*".to_owned()],
+            accept: vec!["robot.*".to_owned()],
+            connected: supported,
+            status: if supported {
+                "connected".to_owned()
+            } else {
+                "Orion NT4 live hot-reload is served directly on-board (:5800) or requires Orion >= protocol 12.".to_owned()
+            },
+            supported,
+        }
+    }
+}
+
 /// The state the board pages share. Held by the core.
 pub struct Boards {
     open: Mutex<BTreeMap<String, Open>>,
@@ -131,6 +168,10 @@ pub struct Boards {
     hardware: Mutex<BTreeMap<String, Arc<Hardware>>>,
     /// The version of each board's default slot, as last read: the device list's Default column.
     defaults: Mutex<BTreeMap<String, String>>,
+    /// Per-board NT4 configuration cache (live in `Mode::Sim`).
+    nt4: Mutex<BTreeMap<String, Nt4Config>>,
+    /// Per-board simulated hostname overrides (used only in `Mode::Sim`).
+    sim_hostnames: Mutex<BTreeMap<String, String>>,
 }
 
 impl std::fmt::Debug for Boards {
@@ -153,6 +194,8 @@ impl Boards {
             picker: Mutex::new(None),
             hardware: Mutex::new(BTreeMap::new()),
             defaults: Mutex::new(BTreeMap::new()),
+            nt4: Mutex::new(BTreeMap::new()),
+            sim_hostnames: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -212,6 +255,19 @@ pub(crate) fn target(core: &Core, id: &str) -> Result<Target, CallError> {
             capabilities: record.capabilities.clone(),
         })
     })
+}
+
+/// Friendly hostname/name fallback for a board target.
+fn board_display_name(core: &Core, target: &Target) -> String {
+    core.with_inventory(|inv| {
+        inv.get(&target.key).and_then(|rec| {
+            rec.label
+                .clone()
+                .or_else(|| rec.identity.name.clone())
+                .filter(|s| !s.trim().is_empty())
+        })
+    })
+    .unwrap_or_else(|| target.id.clone())
 }
 
 /// The session the scan keeps with this board, when it is an Orion node the scan has reached.
@@ -1901,6 +1957,197 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             let handle = connected(core, &target)?;
             let max_lines = limit.unwrap_or(300).clamp(20, 2000);
             fetch_root_logs(handle, max_lines).await.map_err(CallError)
+        }
+        "board.nt4.get" => {
+            let OnBoard { id } = args(name, arguments)?;
+            let target = target(core, &id)?;
+            let is_sim = *core.mode() == Mode::Sim;
+            let board_name = board_display_name(core, &target);
+            let cfg = {
+                let mut map = lock(&core.boards().nt4);
+                map.entry(id.clone())
+                    .or_insert_with(|| Nt4Config::defaults_for(&board_name, is_sim))
+                    .clone()
+            };
+            serde_json::to_value(cfg).map_err(|e| CallError(e.to_string()))
+        }
+        "board.nt4.set" => {
+            #[derive(Deserialize)]
+            struct Nt4SetArgs {
+                id: String,
+                #[serde(default)]
+                server: Option<String>,
+                #[serde(default)]
+                listen: Option<String>,
+                #[serde(default)]
+                team: Option<u32>,
+                #[serde(default)]
+                name: Option<String>,
+                #[serde(default)]
+                period_ms: Option<u32>,
+                #[serde(default)]
+                max_payload: Option<u32>,
+                #[serde(default)]
+                publish: Option<Vec<String>>,
+                #[serde(default)]
+                accept: Option<Vec<String>>,
+            }
+            let a: Nt4SetArgs = args(name, arguments)?;
+            let target = target(core, &a.id)?;
+            let is_sim = *core.mode() == Mode::Sim;
+            let board_name = board_display_name(core, &target);
+            core.log().breadcrumb(&format!("board.nt4.set on {}", a.id));
+            let cfg = {
+                let mut map = lock(&core.boards().nt4);
+                let entry = map
+                    .entry(a.id.clone())
+                    .or_insert_with(|| Nt4Config::defaults_for(&board_name, is_sim));
+                if let Some(srv) = a.server {
+                    let t = srv.trim().to_owned();
+                    entry.server = if t.is_empty() { None } else { Some(t) };
+                } else if let Some(team) = a.team {
+                    entry.server = Some(format!("10.{}.{}.2", team / 100, team % 100));
+                }
+                if let Some(l) = a.listen {
+                    let t = l.trim().to_owned();
+                    entry.listen = if t.is_empty() { None } else { Some(t) };
+                }
+                if let Some(n) = a.name {
+                    let t = n.trim().to_owned();
+                    if !t.is_empty() {
+                        entry.name = t;
+                    }
+                }
+                if let Some(p) = a.period_ms {
+                    entry.period_ms = p.clamp(5, 5000);
+                }
+                if let Some(m) = a.max_payload {
+                    entry.max_payload = m.clamp(256, 4_194_304);
+                }
+                if let Some(pub_rules) = a.publish {
+                    entry.publish = pub_rules
+                        .into_iter()
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                }
+                if let Some(acc_rules) = a.accept {
+                    entry.accept = acc_rules
+                        .into_iter()
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                }
+                entry.supported = is_sim;
+                entry.connected = is_sim && entry.server.is_some();
+                entry.status = if is_sim {
+                    if entry.server.is_some() {
+                        "applied live".to_owned()
+                    } else {
+                        "disabled".to_owned()
+                    }
+                } else {
+                    "Saved locally; live Orion NT4 hot-reload is served directly via On-Board Web (:5800).".to_owned()
+                };
+                entry.clone()
+            };
+            serde_json::to_value(cfg).map_err(|e| CallError(e.to_string()))
+        }
+        "board.nt4.reset" => {
+            let OnBoard { id } = args(name, arguments)?;
+            let target = target(core, &id)?;
+            let is_sim = *core.mode() == Mode::Sim;
+            let board_name = board_display_name(core, &target);
+            core.log().breadcrumb(&format!("board.nt4.reset on {id}"));
+            let cfg = Nt4Config::defaults_for(&board_name, is_sim);
+            lock(&core.boards().nt4).insert(id, cfg.clone());
+            serde_json::to_value(cfg).map_err(|e| CallError(e.to_string()))
+        }
+        "board.hostname.get" => {
+            let OnBoard { id } = args(name, arguments)?;
+            let target = target(core, &id)?;
+            let default_name = board_display_name(core, &target);
+            if *core.mode() == Mode::Sim {
+                let current = lock(&core.boards().sim_hostnames)
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_else(|| default_name.clone());
+                return Ok(json!({
+                    "hostname": current,
+                    "default_hostname": default_name,
+                    "supported": true,
+                }));
+            }
+            let handle = connected(core, &target)?;
+            let ans = handle
+                .with_bridge(|orion| orion.host_name())
+                .await
+                .map_err(|e| e.to_string());
+            match ans {
+                Ok(now) => Ok(json!({
+                    "hostname": now.name,
+                    "default_hostname": now.default,
+                    "said": now.said,
+                    "supported": true,
+                })),
+                Err(_) => Ok(json!({
+                    "hostname": default_name,
+                    "default_hostname": default_name,
+                    "supported": false,
+                })),
+            }
+        }
+        "board.hostname.set" => {
+            #[derive(Deserialize)]
+            struct HostnameSetArgs {
+                id: String,
+                #[serde(default)]
+                name: Option<String>,
+            }
+            let HostnameSetArgs {
+                id,
+                name: next_name,
+            } = args(name, arguments)?;
+            let target = target(core, &id)?;
+            let default_name = board_display_name(core, &target);
+            let cleaned = next_name
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            core.log().breadcrumb(&format!(
+                "board.hostname.set {} -> {:?}",
+                id,
+                cleaned.as_deref().unwrap_or("<default>")
+            ));
+            if *core.mode() == Mode::Sim {
+                let final_name = match cleaned {
+                    Some(n) => {
+                        lock(&core.boards().sim_hostnames).insert(id, n.clone());
+                        n
+                    }
+                    None => {
+                        lock(&core.boards().sim_hostnames).remove(&id);
+                        default_name.clone()
+                    }
+                };
+                return Ok(json!({
+                    "hostname": final_name,
+                    "default_hostname": default_name,
+                    "said": "",
+                    "supported": true,
+                }));
+            }
+            let handle = connected(core, &target)?;
+            let requested = cleaned.unwrap_or_default();
+            let now = handle
+                .with_bridge(move |orion| orion.set_host_name(Some(requested.as_str())))
+                .await
+                .map_err(|e| CallError(e.to_string()))?;
+            Ok(json!({
+                "hostname": now.name,
+                "default_hostname": now.default,
+                "said": now.said,
+                "supported": true,
+            }))
         }
         _ if name.starts_with("board.files.") => {
             crate::board_files::call(core, name, arguments).await

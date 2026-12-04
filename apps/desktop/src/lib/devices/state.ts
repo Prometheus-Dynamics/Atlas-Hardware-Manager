@@ -112,6 +112,15 @@ export function kindOf(device: Device): string {
 
 const LIVE_MS = 150_000;
 
+function isLocalSocketAddress(address: string, linkId: string): boolean {
+  return (
+    linkId === "local-orion" ||
+    address.startsWith("unix:") ||
+    address.startsWith("orion+unix://") ||
+    address.includes("/run/orion/")
+  );
+}
+
 function host(address: string): string {
   const found = /^[a-z+]+:\/\/([^:/]+)/.exec(address);
   return found?.[1] ?? address;
@@ -124,6 +133,9 @@ function linkWord(
   hasEthernetHost: boolean,
   names: (id: string) => string | undefined,
 ): string {
+  if (isLocalSocketAddress(sighting.address, sighting.link)) {
+    return "Local Board";
+  }
   const label = links.find((link) => link.id === sighting.link)?.label ?? sighting.link;
   switch (sighting.kind.kind) {
     case "usb-network": {
@@ -132,8 +144,11 @@ function linkWord(
     }
     case "usb-serial":
       return label;
-    case "ethernet":
-      return alone ? `network ${host(sighting.address)}` : host(sighting.address);
+    case "ethernet": {
+      const h = host(sighting.address);
+      if (h.startsWith("unix:") || h.includes("/run/orion/")) return "Local Board";
+      return alone ? `network ${h}` : h;
+    }
     case "usb-boot":
       return `${label} ${sighting.address} · boot ROM`;
     case "local-disk":

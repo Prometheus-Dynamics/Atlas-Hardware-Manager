@@ -7,6 +7,16 @@
   import ElasticDashboard from "../dashboard/ElasticDashboard.svelte";
   import { call } from "../api/client";
   import { prefs, setPref } from "../stores/prefs.svelte";
+  import {
+    getBoardNt4,
+    joinRules,
+    parseTeamFromServer,
+    resetBoardNt4,
+    setBoardNt4,
+    splitRules,
+    teamToServer,
+    type Nt4Config,
+  } from "../board/nt4";
   import type { BoardAction, BoardDevice } from "../board/types";
 
   let {
@@ -34,9 +44,78 @@
   let collapsedSubs = $state<Record<string, boolean>>({});
 
   let nt4Team = $state(prefs.defaultTeam);
-  let nt4Server = $state(`10.${Math.floor(prefs.defaultTeam / 100)}.${prefs.defaultTeam % 100}.2`);
-  let nt4Mode = $state<"client" | "local">("client");
-  let nt4Note = $state("");
+  let nt4Server = $state(teamToServer(prefs.defaultTeam));
+  let nt4Name = $state("");
+  let nt4PeriodMs = $state(20);
+  let nt4PublishText = $state("lemnos.*, styx.*");
+  let nt4AcceptText = $state("robot.*");
+  let nt4State = $state<Nt4Config | null>(null);
+  let nt4Saving = $state(false);
+  let nt4Note = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
+  let nt4LoadedFor = "";
+
+  function applyNt4(cfg: Nt4Config) {
+    nt4State = cfg;
+    nt4Server = cfg.server ?? "";
+    const parsed = parseTeamFromServer(cfg.server);
+    if (parsed !== null) nt4Team = parsed;
+    nt4Name = cfg.name ?? "";
+    nt4PeriodMs = cfg.period_ms ?? 20;
+    nt4PublishText = joinRules(cfg.publish);
+    nt4AcceptText = joinRules(cfg.accept);
+  }
+
+  $effect(() => {
+    const bid = boardId;
+    if (!bid || !online || nt4LoadedFor === bid) return;
+    nt4LoadedFor = bid;
+    void getBoardNt4(bid)
+      .then((cfg) => applyNt4(cfg))
+      .catch(() => {});
+  });
+
+  async function applyNt4Live() {
+    if (!boardId || nt4Saving) return;
+    nt4Saving = true;
+    nt4Note = null;
+    try {
+      const updated = await setBoardNt4(boardId, {
+        server: nt4Server.trim(),
+        team: nt4Team,
+        name: nt4Name.trim() || boardName,
+        period_ms: Math.max(5, Math.min(5000, Number(nt4PeriodMs) || 20)),
+        publish: splitRules(nt4PublishText),
+        accept: splitRules(nt4AcceptText),
+      });
+      applyNt4(updated);
+      setPref("defaultTeam", nt4Team);
+      nt4Note = {
+        tone: updated.supported ? "ok" : "info",
+        text: updated.supported
+          ? `Applied NT4 live on ${boardName} (${updated.server || "disabled"}, ${updated.period_ms} ms).`
+          : updated.status || `Saved NT4 settings for ${boardName}.`,
+      };
+    } catch (e) {
+      nt4Note = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+    } finally {
+      nt4Saving = false;
+    }
+  }
+
+  async function resetNt4Live() {
+    if (!boardId || nt4Saving) return;
+    nt4Saving = true;
+    nt4Note = null;
+    try {
+      const updated = await resetBoardNt4(boardId);
+      applyNt4(updated);
+      nt4Note = { tone: "ok", text: `Reset NT4 settings on ${boardName} to defaults.` };
+    } catch (e) {
+      nt4Note = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+    } finally {
+      nt4Saving = false;
+    }
+  }
 
   // Structured Orion Action Invocation Form + history
   let selectedAction = $state("");
@@ -397,57 +476,79 @@
     <section class="panel fill" style="min-height:0">
       <div class="ph">
         <h2>NetworkTables 4 (NT4) Bridge</h2>
-        <span class="chip acc mono">Team {nt4Team}</span>
+        <span class="chip {nt4State?.connected ? 'ok' : 'acc'} mono">Team {nt4Team}</span>
       </div>
-      <div class="pb fill" style="gap:9px;overflow-y:auto">
+      <div class="pb fill" style="gap:8px;overflow-y:auto">
         <div class="kv-box mono">
-          <div><span class="faint">Orion Endpoint</span><span>{ip ? `orion+tcp://${ip}:9200` : "USB / mDNS"}</span></div>
+          <div><span class="faint">Orion Endpoint</span><span>{ip ? `orion+tcp://${ip}:9200` : "Local Board"}</span></div>
           <div><span class="faint">mDNS Host</span><span>{mdns ?? "—"}</span></div>
           <div><span class="faint">Node</span><span>{boardName}</span></div>
         </div>
 
-        <div class="ctrl">
-          <span>NT4 Mode</span>
-          <div class="seg">
-            <button type="button" class:on={nt4Mode === "client"} onclick={() => (nt4Mode = "client")}>Robot Client</button>
-            <button type="button" class:on={nt4Mode === "local"} onclick={() => (nt4Mode = "local")}>Local Bench Server</button>
+        <div style="display:grid;grid-template-columns:1fr 1.3fr;gap:6px">
+          <div class="ctrl">
+            <span>FRC Team #</span>
+            <input
+              type="number"
+              class="inp mono"
+              bind:value={nt4Team}
+              oninput={() => {
+                if (nt4Team > 0 && nt4Team <= 25599) {
+                  nt4Server = teamToServer(nt4Team);
+                }
+              }}
+            />
+          </div>
+          <div class="ctrl">
+            <span>NT4 Server</span>
+            <input type="text" class="inp mono" placeholder="10.63.90.2" bind:value={nt4Server} />
+          </div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:1.3fr 0.7fr;gap:6px">
+          <div class="ctrl">
+            <span>Identity Name</span>
+            <input type="text" class="inp mono" placeholder={boardName} bind:value={nt4Name} />
+          </div>
+          <div class="ctrl">
+            <span>Period (ms)</span>
+            <input type="number" class="inp mono" min="5" max="5000" step="5" bind:value={nt4PeriodMs} />
           </div>
         </div>
 
         <div class="ctrl">
-          <span>FRC Team Number</span>
-          <input
-            type="number"
-            class="inp mono"
-            bind:value={nt4Team}
-            oninput={() => {
-              const hi = Math.floor(nt4Team / 100);
-              const lo = nt4Team % 100;
-              nt4Server = `10.${hi}.${lo}.2`;
-            }}
-          />
+          <span>Publish Rules</span>
+          <input type="text" class="inp mono" placeholder="lemnos.*, styx.*" bind:value={nt4PublishText} />
         </div>
 
         <div class="ctrl">
-          <span>NT4 Server Address</span>
-          <input type="text" class="inp mono" bind:value={nt4Server} />
+          <span>Accept Rules</span>
+          <input type="text" class="inp mono" placeholder="robot.*" bind:value={nt4AcceptText} />
         </div>
 
         {#if nt4Note}
-          <Notice tone="ok" text={nt4Note} ondismiss={() => (nt4Note = "")} />
+          <Notice tone={nt4Note.tone} text={nt4Note.text} ondismiss={() => (nt4Note = null)} />
         {/if}
 
-        <button
-          type="button"
-          class="btn pri"
-          style="margin-top:auto"
-          onclick={() => {
-            setPref("defaultTeam", nt4Team);
-            nt4Note = `Saved NT4 ${nt4Mode} config: Team ${nt4Team} (${nt4Server}:5810) on ${boardName}.`;
-          }}
-        >
-          <Icon name="check" />Save NT4 settings
-        </button>
+        <div style="display:flex;gap:6px;margin-top:auto">
+          <button
+            type="button"
+            class="btn pri"
+            style="flex:1"
+            disabled={!online || nt4Saving}
+            onclick={applyNt4Live}
+          >
+            <Icon name="check" />{nt4Saving ? "Applying…" : "Apply Live"}
+          </button>
+          <button
+            type="button"
+            class="btn quiet"
+            disabled={!online || nt4Saving}
+            onclick={resetNt4Live}
+          >
+            Reset
+          </button>
+        </div>
       </div>
     </section>
   </div>
@@ -469,8 +570,9 @@
     gap: 6px;
     padding: 6px 10px;
     border-radius: 7px;
-    background: var(--bg-1, var(--surface));
+    background: var(--glass);
     border: 1px solid var(--hairline);
+    flex: none;
   }
   .orion-elastic {
     flex: 1;
@@ -484,6 +586,7 @@
     display: grid;
     grid-template-columns: minmax(0, 1.65fr) minmax(300px, 0.95fr);
     gap: 10px;
+    overflow: hidden;
   }
   .right-col {
     display: flex;
@@ -491,9 +594,13 @@
     gap: 10px;
     min-height: 0;
   }
-  @media (max-width: 960px) {
+  @media (max-width: 1020px) {
     .orion-wrap {
       grid-template-columns: 1fr;
+      overflow-y: auto;
+    }
+    .orion-wrap > section {
+      max-height: 320px;
     }
   }
   .cards-scroll {

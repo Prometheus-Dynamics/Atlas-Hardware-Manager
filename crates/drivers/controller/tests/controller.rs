@@ -233,6 +233,7 @@ Architecture: aarch64
         "lemnosd.service",
         "lemnos-orion.service",
         "atlas-gateway.service",
+        "helios-api.service",
     ] {
         assert!(cmd.contains(unit), "missing unit {unit} in {cmd}");
     }

@@ -9,6 +9,7 @@
   import Skel from "../ui/Skel.svelte";
   import Notice from "../ui/Notice.svelte";
   import { call } from "../api/client";
+  import { IS_WEB_MODE } from "../api/mode";
   import { app, breadcrumb, inventory } from "../stores/app.svelte";
   import { nameOf, stateOf } from "../devices/state";
 
@@ -275,6 +276,16 @@
         <h2>Controller Overview</h2>
         <span class="chip neu">SystemCore</span>
         <span class="grow"></span>
+        {#if !IS_WEB_MODE && hasOrion && (status?.host || device.ip)}
+          <button
+            type="button"
+            class="btn sm pri"
+            data-open-atlas-web
+            onclick={() => call("board.open_url", { url: `http://${status?.host ?? device.ip}:5808` }).catch(() => {})}
+          >
+            <Icon name="external" />Open Atlas Web UI (:5808)
+          </button>
+        {/if}
         {#if device.ip}
           <button type="button" class="btn sm quiet" onclick={() => call("board.open_url", { url: `http://${device.ip}:4800` }).catch(() => {})}>
             <Icon name="external" />Open Controller Web
@@ -345,9 +356,9 @@
               controller `.ipk` product packages, and USB-connected coprocessors (like Raze cameras) directly inside Atlas.
             </p>
             <ul class="setup-list faint">
-              <li>Installs the complete 5-package SystemCore bundle (<code>orion</code>, <code>lemnos</code>, <code>lemnosd</code>, <code>lemnos-orion</code>, <code>config</code>) in one atomic <code>opkg install</code> over pure-Rust SSH (never reflashes SystemCore OS).</li>
-              <li>Runs <code>systemd-sysusers</code> and automatically enables &amp; starts <code>orion-comm</code>, <code>orion-node</code>, <code>lemnosd</code>, <code>lemnos-orion</code>, and <code>atlas-gateway</code>.</li>
-              <li>Unlocks live SystemCore CPU/RAM/thermal/network/USB telemetry and USB-attached coprocessor management.</li>
+              <li>Installs the complete SystemCore bundle (<code>orion</code>, <code>lemnos</code>, <code>lemnosd</code>, <code>lemnos-orion</code>, <code>config</code>, plus Atlas On-Board Web UI <code>:5808</code> when present) in one atomic <code>opkg install</code> over pure-Rust SSH (never reflashes SystemCore OS).</li>
+              <li>Runs <code>systemd-sysusers</code> and automatically enables &amp; starts <code>orion-comm</code>, <code>orion-node</code>, <code>lemnosd</code>, <code>lemnos-orion</code>, <code>atlas-gateway</code>, and <code>helios-api</code>.</li>
+              <li>Unlocks live SystemCore CPU/RAM/thermal/network/USB telemetry, browser Fleet Hub at <code>:5808</code>, and USB-attached coprocessor management.</li>
             </ul>
             {#if status?.ssh_error}
               <Notice tone="warn" text={`SSH probe note: ${status.ssh_error}`} dismissible={false} />

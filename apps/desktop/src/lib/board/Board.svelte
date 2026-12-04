@@ -20,9 +20,10 @@
   import { call } from "../api/client";
   import { IS_WEB_MODE } from "../api/mode";
   import { app, breadcrumb, inventory, scan, topic } from "../stores/app.svelte";
-  import { go } from "../stores/route.svelte";
+  import { go, route } from "../stores/route.svelte";
   import { clock, dayTime, eventTime, size } from "../ui/format";
-  import { nameOf, reachedBy, stateOf } from "../devices/state";
+  import { nameOf, pageOf, reachedBy, stateOf } from "../devices/state";
+  import { tree } from "../devices/tree";
   import type { BoardCamera, BoardReading, BoardView, Slot } from "./types";
 
   let { id }: { id: string } = $props();
@@ -180,7 +181,11 @@
       const load1 = statVal("load_1m");
       const up = statVal("uptime_s");
       if (cpu && cpu.number !== null) {
-        const scale = cpu.number <= 1.0 && (cpu.high === null || cpu.high <= 1.0) ? 100 : 1;
+        // Lemnos `system-stats` emits `cpu_busy` as a 0.0..=1.0 fraction even when describe reports
+        // `high = 1000` (permille) and empty/`1` unit. Scale fractions cleanly to 0..100%.
+        const unitLo = (cpu.unit ?? "").trim().toLowerCase();
+        const isFractionUnit = unitLo === "" || unitLo === "1" || unitLo === "ratio" || unitLo === "fraction";
+        const scale = cpu.number <= 1.0 && (isFractionUnit || cpu.high === null || cpu.high <= 1.0) ? 100 : 1;
         const pct = Math.max(0, Math.min(100, cpu.number * scale));
         const parts: string[] = [];
         if (load1 && load1.number !== null) parts.push(`load ${load1.number.toFixed(2)}`);
@@ -330,15 +335,37 @@
   const fallback = (slot: Slot) => slot.default && !slot.running && !slot.trial && Boolean(list?.trial_slot);
   const removable = (slot: Slot) => !slot.running && !slot.default && !slot.trial && !slot.pinned && (list?.slots.length ?? 0) > 1;
   const keeps = $derived([...new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, list?.keep ?? 3])].filter((n) => n > 0).sort((a, b) => a - b));
+  function shortSlotLabel(slot: string): string {
+    const basic = slotName(slot);
+    if (basic.length <= 16) return basic;
+    // Compact long Gaia slot IDs like `helios-raze-2026.1.0-dev.1067-0ae6f3bd` -> `dev.1067-0ae6f3bd`
+    const parts = basic.split("-").filter(Boolean);
+    if (parts.length >= 2) {
+      const tail = parts.slice(-2).join("-");
+      if (tail.length <= 20) return tail;
+    }
+    return basic.slice(-16);
+  }
   const bootsRead = $derived(board?.slots?.state === "ok" ? board.slots : undefined);
   const boots = $derived.by(() => {
     const raw = [...(bootsRead?.boots ?? [])].reverse().slice(0, 12);
     return raw.map((b) => {
       const year = Number(b.utc.slice(0, 4));
       const t = year >= 2000 ? dayTime(Date.parse(b.utc), app.now) : `boot #${b.n}`;
-      return { n: b.n, time: t, slot: slotName(b.slot), outcome: b.outcome, reset: b.reset };
+      return { n: b.n, time: t, slot: shortSlotLabel(b.slot), rawSlot: slotName(b.slot), outcome: b.outcome, reset: b.reset };
     });
   });
+
+  // In standalone On-Board Web Mode (1 single board, no peer fleet), the Sidebar acts as the
+  // board's primary navigation rail, so we hide the duplicate horizontal `.ws-bar`.
+  const fleetGroups = $derived(tree(inventory()));
+  const isStandaloneWeb = $derived(
+    IS_WEB_MODE &&
+      fleetGroups.controllers.length === 0 &&
+      fleetGroups.offline.length === 0 &&
+      fleetGroups.boards.length === 1 &&
+      pageOf(fleetGroups.boards[0]!) === "board",
+  );
 
   // ----- capability-gated workbench tabs ---------------------------------------------------
   type Workspace =
@@ -355,6 +382,23 @@
     | "orion";
   type WsIcon = "chip" | "bolt" | "camera" | "locate" | "gear" | "activity" | "folder" | "terminal" | "log" | "drive" | "link";
   let workspace = $state<Workspace>("overview");
+
+  // Keep `workspace` synced when navigating via Sidebar `?tab=` links in standalone Web Mode.
+  $effect(() => {
+    const t = route.tab as Workspace;
+    if (route.page === "board" && route.arg === id && t && workspaces.some((w) => w.id === t)) {
+      workspace = t;
+    } else if (route.page === "board" && route.arg === id && route.tab === "" && isStandaloneWeb) {
+      workspace = "overview";
+    }
+  });
+
+  function selectWorkspace(next: Workspace) {
+    workspace = next;
+    if (isStandaloneWeb) {
+      go("board", id, next);
+    }
+  }
 
   const productStr = $derived(
     (device?.identity.versions["product"] ?? device?.identity.versions["slot"] ?? "").toLowerCase(),
@@ -962,9 +1006,13 @@
   <Page
     title={nameOf(device)}
     crumb="Devices /"
-    grid={workspace === "overview"
-      ? "grid-template-rows:auto auto minmax(0,1fr); grid-template-columns:minmax(0,1fr);"
-      : "grid-template-rows:auto minmax(0,1fr); grid-template-columns:minmax(0,1fr);"}
+    grid={isStandaloneWeb
+      ? workspace === "overview"
+        ? "grid-template-rows:auto minmax(0,1fr); grid-template-columns:minmax(0,1fr);"
+        : "grid-template-rows:minmax(0,1fr); grid-template-columns:minmax(0,1fr);"
+      : workspace === "overview"
+        ? "grid-template-rows:auto auto minmax(0,1fr); grid-template-columns:minmax(0,1fr);"
+        : "grid-template-rows:auto minmax(0,1fr); grid-template-columns:minmax(0,1fr);"}
   >
     {#snippet chips()}
       {#if rebootPhase === "rebooting"}
@@ -997,12 +1045,15 @@
       <button class="btn" class:dis={!reboot} disabled={!reboot || !!busy} onclick={triggerReboot}>
         <Icon name="power" />{rebootPhase === "rebooting" ? "Rebooting…" : "Reboot"}
       </button>
-      <button class="btn pri" data-open-update onclick={() => go("flash", id)}>
-        <Icon name="bolt" />Update
-      </button>
+      {#if !IS_WEB_MODE}
+        <button class="btn pri" data-open-update onclick={() => go("flash", id)}>
+          <Icon name="bolt" />Update
+        </button>
+      {/if}
     {/snippet}
 
-    <!-- Icon-led Capability-Gated Workbench Bar -->
+    <!-- Icon-led Capability-Gated Workbench Bar (hidden in single-board Web Cockpit where Sidebar navigates tabs) -->
+    {#if !isStandaloneWeb}
     <nav class="ws-bar" aria-label="Device workspaces" data-workspace-bar>
       {#each workspaces as ws (ws.id)}
         <button
@@ -1010,13 +1061,14 @@
           class="ws-tab"
           class:on={workspace === ws.id}
           data-ws={ws.id}
-          onclick={() => (workspace = ws.id)}
+          onclick={() => selectWorkspace(ws.id)}
         >
           <Icon name={ws.icon} />
           <span>{ws.label}</span>
         </button>
       {/each}
     </nav>
+    {/if}
 
     {#if workspace === "pipelines"}
       <PipelinesWorkspace boardId={id} boardName={nameOf(device)} {online} hardware={board?.hardware ?? []} {cameras} />
@@ -1350,9 +1402,13 @@
           <h2>OS Slots &amp; Boot History</h2>
           {#if list && online}<span class="chip neu">{list.slots.length + (installing ? 1 : 0)} kept</span>{/if}
           <span class="grow"></span>
-          <button class="btn sm pri" disabled={!online || installing || !!busy} data-slots-install onclick={() => go("flash", id)}>
-            <Icon name="plus" />Install / Update OS
-          </button>
+          {#if IS_WEB_MODE}
+            <span class="chip neu" title="OS image flashing & slot uploads run from Atlas Desktop">Install OS updates via Atlas Desktop</span>
+          {:else}
+            <button class="btn sm pri" disabled={!online || installing || !!busy} data-slots-install onclick={() => go("flash", id)}>
+              <Icon name="plus" />Install / Update OS
+            </button>
+          {/if}
         </div>
         {#if list && online}
           <div class="slots-grid">
@@ -1483,7 +1539,7 @@
                   {@const bTone = boot.outcome === "confirmed" ? "ok" : boot.outcome === "on-trial" ? "warn" : boot.outcome === "fell-back" ? "err" : "neu"}
                   <div class="boot-row mono">
                     <span class="faint ell">{boot.time}</span>
-                    <b class="ell">{boot.slot}</b>
+                    <b class="ell" title={boot.rawSlot}>{boot.slot}</b>
                     <span class="boot-out">
                       <span class="chip {bTone}">{boot.outcome}</span>
                       {#if boot.reset}<span class="faint ell">{boot.reset}</span>{/if}
@@ -1763,7 +1819,7 @@
   }
   .boot-row {
     display: grid;
-    grid-template-columns: 76px 64px minmax(0, 1fr);
+    grid-template-columns: 74px minmax(96px, 1.15fr) minmax(0, 1fr);
     align-items: center;
     gap: 8px;
     padding: 6px 12px;

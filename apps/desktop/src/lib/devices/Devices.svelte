@@ -9,7 +9,7 @@
   import Skel from "../ui/Skel.svelte";
   import Notice from "../ui/Notice.svelte";
   import { call } from "../api/client";
-  import { IS_WEB_MODE } from "../api/mode";
+  import { HAS_DESKTOP_TOOLS, IS_WEB_MODE } from "../api/mode";
   import type { ActivityLine, Device } from "../api/types";
   import { app, breadcrumb, inventory, scan } from "../stores/app.svelte";
   import { go } from "../stores/route.svelte";
@@ -104,8 +104,12 @@
     return [
       { title: "Controllers", rows: t.controllers },
       { title: "Boards & sensors", rows: t.boards },
-      { title: "Bootloader devices", rows: t.bootloaders },
-      { title: "Removable disks", rows: t.disks },
+      ...(HAS_DESKTOP_TOOLS
+        ? [
+            { title: "Bootloader devices", rows: t.bootloaders },
+            { title: "Removable disks", rows: t.disks },
+          ]
+        : []),
       { title: "Offline", rows: t.offline },
     ].filter((group) => group.rows.length > 0);
   });

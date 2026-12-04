@@ -17,8 +17,9 @@
   import { app, inventory } from "./lib/stores/app.svelte";
   import { go, route } from "./lib/stores/route.svelte";
 
-  // In On-Board Web Mode (`dist-web/` served on :5800), auto-open the single online board on
-  // initial landing so operators go straight to live controls (still allowing "All devices").
+  // Adaptive On-Board Web Mode (`dist-web/` on :5800):
+  // - Single standalone board (1 board, no peer fleet): auto-open straight into its Board Cockpit.
+  // - Multi-device Fleet Hub (2+ devices / controllers): land on All Devices so the full fleet is visible.
   let webAutoOpened = $state(false);
   $effect(() => {
     if (!IS_WEB_MODE || webAutoOpened || !app.ready) return;
@@ -28,12 +29,16 @@
       webAutoOpened = true;
       return;
     }
-    const onlineBoards = inventory().devices.filter(
+    const devices = inventory().devices;
+    const onlineBoards = devices.filter(
       (d) => d.presence === "online" && d.identity.state === "running" && d.role !== "controller",
     );
-    if (onlineBoards.length === 1) {
+    const nonTools = devices.filter(
+      (d) => d.identity.state !== "boot-rom" && d.identity.state !== "removable-disk",
+    );
+    if (nonTools.length === 1 && onlineBoards.length === 1) {
       webAutoOpened = true;
-      go("board", onlineBoards[0]!.id);
+      go("board", onlineBoards[0]!.id, "overview");
     }
   });
 </script>

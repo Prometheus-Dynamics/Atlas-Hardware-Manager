@@ -611,10 +611,12 @@ fn is_bundle_package(name: &str) -> bool {
         || name.ends_with("-lemnosd")
         || name.ends_with("-lemnos-orion")
         || name.ends_with("-config")
+        || name.contains("helios-ui")
+        || name.contains("helios-api")
 }
 
 /// Resolves ALL bundle `.ipk` packages in the catalog directory ordered for 1-click unified
-/// SystemCore install: orion -> lemnos -> lemnosd -> lemnos-orion -> config -> extras.
+/// SystemCore install: orion -> lemnos -> lemnosd -> lemnos-orion -> config -> helios-ui -> helios-api -> extras.
 fn resolve_bundle_ipks(catalog_dir: Option<&std::path::Path>) -> Vec<PathBuf> {
     let Some(dir) = catalog_dir else {
         return Vec::new();
@@ -633,8 +635,12 @@ fn resolve_bundle_ipks(catalog_dir: Option<&std::path::Path>) -> Vec<PathBuf> {
             3
         } else if name.contains("config") {
             4
-        } else {
+        } else if name.contains("helios-ui") {
             5
+        } else if name.contains("helios-api") {
+            6
+        } else {
+            7
         }
     };
     entries.sort_by(|a, b| {
@@ -893,16 +899,18 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                         .filter(|p| is_bundle_package(&p.name))
                         .map(|p| p.name)
                         .collect();
-                    // Remove reverse-dependency order: config -> lemnos -> extras -> orion
+                    // Remove reverse-dependency order: helios-api/ui -> config -> lemnos -> extras -> orion
                     let rev_rank = |n: &str| -> u8 {
-                        if n.contains("config") {
+                        if n.contains("helios-api") || n.contains("helios-ui") {
                             0
-                        } else if n.contains("lemnos") {
+                        } else if n.contains("config") {
                             1
-                        } else if is_orion_package(n) {
-                            3
-                        } else {
+                        } else if n.contains("lemnos") {
                             2
+                        } else if is_orion_package(n) {
+                            4
+                        } else {
+                            3
                         }
                     };
                     pkgs.sort_by_key(|n| rev_rank(n));

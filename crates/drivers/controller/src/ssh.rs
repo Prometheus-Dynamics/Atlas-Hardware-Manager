@@ -375,13 +375,14 @@ pub fn parse_opkg_list_installed(stdout: &str, prefix: &str) -> Vec<Installed> {
     out
 }
 
-/// Systemd units activated after installing controller packages (`orion` + `lemnos` + gateway).
+/// Systemd units activated after installing controller packages (`orion` + `lemnos` + gateway + web API).
 pub const CONTROLLER_SYSTEMD_UNITS: &[&str] = &[
     "orion-comm.service",
     "orion-node.service",
     "lemnosd.service",
     "lemnos-orion.service",
     "atlas-gateway.service",
+    "helios-api.service",
 ];
 
 /// Builds the remote shell command that installs one or more staged `.ipk` payloads in a single

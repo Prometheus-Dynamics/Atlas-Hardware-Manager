@@ -8,13 +8,28 @@
   import Icon from "../ui/Icon.svelte";
   import Skel from "../ui/Skel.svelte";
   import Notice from "../ui/Notice.svelte";
+  import HelpTip from "../ui/HelpTip.svelte";
   import PrefsControls from "../ui/PrefsControls.svelte";
   import { call } from "../api/client";
   import { IS_WEB_MODE } from "../api/mode";
   import type { Settings } from "../api/types";
-  import { app, breadcrumb, logUiError, settings, topic } from "../stores/app.svelte";
+  import { app, breadcrumb, inventory, logUiError, settings, topic } from "../stores/app.svelte";
   import { prefs, setPref } from "../stores/prefs.svelte";
   import { go } from "../stores/route.svelte";
+  import { nameOf } from "../devices/state";
+  import {
+    getBoardHostname,
+    getBoardNt4,
+    joinRules,
+    parseTeamFromServer,
+    resetBoardNt4,
+    setBoardHostname,
+    setBoardNt4,
+    splitRules,
+    teamToServer,
+    type HostnameInfo,
+    type Nt4Config,
+  } from "../board/nt4";
   import { eventTime, size, when } from "../ui/format";
   import { purposeWord, shortFingerprint, type Bundle, type SupportInfo, type Trust, type TrustedKey, type Update } from "./types";
 
@@ -143,6 +158,146 @@
       said = { where: "support", words: words(error) };
     }
   }
+
+  // ----- Live Orion, NetworkTables 4 (NT4) & Device Identity (directly in Settings!) --------
+  const onlineBoards = $derived(
+    inventory().devices.filter(
+      (d) => d.presence === "online" && d.identity.state === "running" && d.role !== "controller",
+    ),
+  );
+  let targetBoardId = $state("");
+  const activeBoard = $derived(
+    onlineBoards.find((b) => b.id === targetBoardId) ?? onlineBoards[0] ?? null,
+  );
+  $effect(() => {
+    if (!targetBoardId && onlineBoards.length > 0) {
+      targetBoardId = onlineBoards[0]!.id;
+    } else if (targetBoardId && onlineBoards.length > 0 && !onlineBoards.some((b) => b.id === targetBoardId)) {
+      targetBoardId = onlineBoards[0]!.id;
+    }
+  });
+
+  let nt4Loading = $state(false);
+  let nt4Saving = $state(false);
+  let nt4State = $state<Nt4Config | null>(null);
+  let nt4Team = $state(prefs.defaultTeam);
+  let nt4Server = $state(teamToServer(prefs.defaultTeam));
+  let nt4Name = $state("");
+  let nt4PeriodMs = $state(20);
+  let nt4PublishText = $state("lemnos.*, styx.*");
+  let nt4AcceptText = $state("robot.*");
+  let nt4Note = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
+
+  let hostInfo = $state<HostnameInfo | null>(null);
+  let hostDraft = $state("");
+  let hostSaving = $state(false);
+  let loadedBoardId = "";
+
+  function applyNt4ToForm(cfg: Nt4Config) {
+    nt4State = cfg;
+    nt4Server = cfg.server ?? "";
+    const parsedTeam = parseTeamFromServer(cfg.server);
+    if (parsedTeam !== null) nt4Team = parsedTeam;
+    nt4Name = cfg.name ?? "";
+    nt4PeriodMs = cfg.period_ms ?? 20;
+    nt4PublishText = joinRules(cfg.publish);
+    nt4AcceptText = joinRules(cfg.accept);
+  }
+
+  async function loadBoardOrionConfig(boardId: string) {
+    if (!boardId) return;
+    nt4Loading = true;
+    nt4Note = null;
+    try {
+      const [cfgRes, hostRes] = await Promise.allSettled([
+        getBoardNt4(boardId),
+        getBoardHostname(boardId),
+      ]);
+      if (cfgRes.status === "fulfilled" && cfgRes.value) {
+        applyNt4ToForm(cfgRes.value);
+      }
+      if (hostRes.status === "fulfilled" && hostRes.value) {
+        hostInfo = hostRes.value;
+        hostDraft = hostRes.value.hostname ?? "";
+      }
+    } finally {
+      nt4Loading = false;
+    }
+  }
+
+  $effect(() => {
+    const bid = activeBoard?.id ?? "";
+    if (!bid || bid === loadedBoardId) return;
+    loadedBoardId = bid;
+    void loadBoardOrionConfig(bid);
+  });
+
+  async function saveNt4Live() {
+    if (!activeBoard || nt4Saving) return;
+    nt4Saving = true;
+    nt4Note = null;
+    breadcrumb(`settings apply NT4 on ${activeBoard.id}`);
+    try {
+      const updated = await setBoardNt4(activeBoard.id, {
+        server: nt4Server.trim(),
+        team: nt4Team,
+        name: nt4Name.trim() || nameOf(activeBoard),
+        period_ms: Math.max(5, Math.min(5000, Number(nt4PeriodMs) || 20)),
+        publish: splitRules(nt4PublishText),
+        accept: splitRules(nt4AcceptText),
+      });
+      applyNt4ToForm(updated);
+      setPref("defaultTeam", nt4Team);
+      nt4Note = {
+        tone: updated.supported ? "ok" : "info",
+        text: updated.supported
+          ? `Applied NT4 settings live on ${nameOf(activeBoard)} (${updated.server || "disabled"}, ${updated.period_ms} ms) — no restart required.`
+          : updated.status || `Saved NT4 defaults for ${nameOf(activeBoard)}.`,
+      };
+    } catch (error) {
+      nt4Note = { tone: "err", text: words(error) };
+    } finally {
+      nt4Saving = false;
+    }
+  }
+
+  async function resetNt4Live() {
+    if (!activeBoard || nt4Saving) return;
+    nt4Saving = true;
+    nt4Note = null;
+    breadcrumb(`settings reset NT4 on ${activeBoard.id}`);
+    try {
+      const updated = await resetBoardNt4(activeBoard.id);
+      applyNt4ToForm(updated);
+      nt4Note = { tone: "ok", text: `Reset NT4 settings on ${nameOf(activeBoard)} to defaults.` };
+    } catch (error) {
+      nt4Note = { tone: "err", text: words(error) };
+    } finally {
+      nt4Saving = false;
+    }
+  }
+
+  async function saveHostname(resetToDefault = false) {
+    if (!activeBoard || hostSaving) return;
+    hostSaving = true;
+    nt4Note = null;
+    breadcrumb(`settings ${resetToDefault ? "reset" : "set"} hostname on ${activeBoard.id}`);
+    try {
+      const res = await setBoardHostname(activeBoard.id, resetToDefault ? null : hostDraft.trim() || null);
+      hostInfo = res;
+      hostDraft = res.hostname;
+      nt4Note = {
+        tone: "ok",
+        text: res.said
+          ? `Hostname: ${res.hostname}.local (${res.said})`
+          : `Board hostname updated to ${res.hostname}.local.`,
+      };
+    } catch (error) {
+      nt4Note = { tone: "err", text: words(error) };
+    } finally {
+      hostSaving = false;
+    }
+  }
 </script>
 
 <Page
@@ -152,6 +307,217 @@
 >
   <div class="settings-shell">
     <div class="settings-grid">
+      <!-- Top Full-Width Card: Live Orion, NetworkTables 4 (NT4) & Device Identity -->
+      <section class="panel" style="grid-column:1/-1" data-panel="orion-nt4">
+        <div class="ph">
+          <h2>Orion, NetworkTables (NT4) &amp; Device Identity</h2>
+          {#if activeBoard}
+            {#if nt4State?.connected}
+              <span class="chip ok"><span class="dot ok pulse"></span>NT4 Live</span>
+            {:else if nt4State?.supported}
+              <span class="chip info">NT4 Ready</span>
+            {:else}
+              <span class="chip neu">Local Defaults</span>
+            {/if}
+          {/if}
+          <span class="grow"></span>
+          {#if onlineBoards.length > 1}
+            <label class="board-pick-lbl">
+              <span class="faint">Board</span>
+              <select
+                class="sel mono"
+                aria-label="Target board for Orion and NT4 settings"
+                bind:value={targetBoardId}
+              >
+                {#each onlineBoards as b (b.id)}
+                  <option value={b.id}>{nameOf(b)}{b.ip ? ` (${b.ip})` : ""}</option>
+                {/each}
+              </select>
+            </label>
+          {:else if activeBoard}
+            <span class="chip neu mono">{nameOf(activeBoard)}{activeBoard.ip ? ` · ${activeBoard.ip}` : ""}</span>
+          {/if}
+          {#if activeBoard}
+            <button
+              type="button"
+              class="btn sm quiet"
+              disabled={nt4Loading}
+              onclick={() => activeBoard && loadBoardOrionConfig(activeBoard.id)}
+            >
+              <Icon name="retry" />Refresh
+            </button>
+          {/if}
+        </div>
+        <div class="pb" style="gap:10px">
+          {#if !activeBoard}
+            <div class="faint" style="font-size:11.5px">
+              Connect an online Orion board to configure live NetworkTables 4 (NT4) and mDNS hostname settings here.
+            </div>
+          {:else}
+            {#if nt4Note}
+              <Notice tone={nt4Note.tone} text={nt4Note.text} ondismiss={() => (nt4Note = null)} />
+            {/if}
+            <div class="orion-set-grid">
+              <!-- Left: Live NetworkTables 4 (NT4) Bridge -->
+              <div class="sub-card">
+                <div style="display:flex;align-items:center;gap:6px">
+                  <b>NetworkTables 4 (NT4) Bridge</b>
+                  <HelpTip text="Applies live to the board's Orion NT4 bridge without restarting Orion or dropping camera streams." />
+                  <span class="sp"></span>
+                  {#if nt4State?.status}
+                    <span class="faint mono ell" style="font-size:10px;max-width:220px" title={nt4State.status}>{nt4State.status}</span>
+                  {/if}
+                </div>
+
+                <div class="nt4-fields">
+                  <label class="nf">
+                    <span class="faint">FRC Team #</span>
+                    <input
+                      type="number"
+                      class="inp mono"
+                      min="1"
+                      max="25599"
+                      aria-label="NT4 FRC Team Number"
+                      bind:value={nt4Team}
+                      oninput={() => {
+                        if (nt4Team > 0 && nt4Team <= 25599) {
+                          nt4Server = teamToServer(nt4Team);
+                        }
+                      }}
+                    />
+                  </label>
+                  <label class="nf">
+                    <span class="faint">NT4 Server Address</span>
+                    <input
+                      type="text"
+                      class="inp mono"
+                      placeholder="10.63.90.2 (blank to disable)"
+                      aria-label="NT4 Server Address"
+                      bind:value={nt4Server}
+                    />
+                  </label>
+                  <label class="nf">
+                    <span class="faint">NT4 Identity Name</span>
+                    <input
+                      type="text"
+                      class="inp mono"
+                      placeholder={nameOf(activeBoard)}
+                      aria-label="NT4 Identity Name"
+                      bind:value={nt4Name}
+                    />
+                  </label>
+                  <label class="nf">
+                    <span class="faint">Publish Period (ms)</span>
+                    <input
+                      type="number"
+                      class="inp mono"
+                      min="5"
+                      max="5000"
+                      step="5"
+                      aria-label="NT4 Publish Period ms"
+                      bind:value={nt4PeriodMs}
+                    />
+                  </label>
+                  <label class="nf">
+                    <span class="faint">Publish Rules <HelpTip text="Comma-separated Orion topic prefixes published to NetworkTables (e.g. lemnos.*, styx.*)." /></span>
+                    <input
+                      type="text"
+                      class="inp mono"
+                      placeholder="lemnos.*, styx.*"
+                      aria-label="NT4 Publish Rules"
+                      bind:value={nt4PublishText}
+                    />
+                  </label>
+                  <label class="nf">
+                    <span class="faint">Accept Rules <HelpTip text="Comma-separated NT4 topics mirrored back into Orion (e.g. robot.*)." /></span>
+                    <input
+                      type="text"
+                      class="inp mono"
+                      placeholder="robot.*"
+                      aria-label="NT4 Accept Rules"
+                      bind:value={nt4AcceptText}
+                    />
+                  </label>
+                </div>
+
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px">
+                  <button
+                    type="button"
+                    class="btn sm pri"
+                    data-nt4-apply
+                    disabled={nt4Saving || nt4Loading}
+                    onclick={saveNt4Live}
+                  >
+                    <Icon name="check" />{nt4Saving ? "Applying…" : "Apply Live (No Restart)"}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn sm quiet"
+                    data-nt4-reset
+                    disabled={nt4Saving || nt4Loading}
+                    onclick={resetNt4Live}
+                  >
+                    Reset to Defaults
+                  </button>
+                </div>
+              </div>
+
+              <!-- Right: Device Identity & mDNS Hostname -->
+              <div class="sub-card">
+                <div style="display:flex;align-items:center;gap:6px">
+                  <b>Device Identity &amp; mDNS Hostname</b>
+                  <HelpTip text="Updates the board's hostname and *.local mDNS advertisement over Orion." />
+                </div>
+
+                <label class="nf">
+                  <span class="faint">Board Hostname (*.local)</span>
+                  <div style="display:flex;align-items:center;gap:6px">
+                    <input
+                      type="text"
+                      class="inp mono"
+                      style="flex:1"
+                      placeholder={hostInfo?.default_hostname ?? nameOf(activeBoard)}
+                      aria-label="Board Hostname"
+                      bind:value={hostDraft}
+                      onkeydown={(e) => {
+                        if (e.key === "Enter") void saveHostname(false);
+                      }}
+                    />
+                    <span class="faint mono" style="font-size:11px">.local</span>
+                  </div>
+                </label>
+
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                  <button
+                    type="button"
+                    class="btn sm pri"
+                    data-hostname-apply
+                    disabled={hostSaving || nt4Loading}
+                    onclick={() => saveHostname(false)}
+                  >
+                    <Icon name="check" />{hostSaving ? "Saving…" : "Apply Hostname"}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn sm quiet"
+                    disabled={hostSaving || nt4Loading}
+                    onclick={() => saveHostname(true)}
+                  >
+                    Reset Default
+                  </button>
+                </div>
+
+                <div class="id-kv mono">
+                  <div><span class="faint">Orion Endpoint</span><span>{activeBoard.ip ? `orion+tcp://${activeBoard.ip}:9200` : "Local Board"}</span></div>
+                  <div><span class="faint">Active mDNS</span><span>{hostInfo?.hostname ? `${hostInfo.hostname}.local` : activeBoard.mdns_host ?? "—"}</span></div>
+                  <div><span class="faint">Image Default</span><span>{hostInfo?.default_hostname ? `${hostInfo.default_hostname}.local` : "—"}</span></div>
+                </div>
+              </div>
+            </div>
+          {/if}
+        </div>
+      </section>
+
       <!-- Top Left: Appearance, Units, 3D Quality & Telemetry (synced across all workspaces) -->
   <section class="panel" data-panel="appearance">
     <div class="ph">
@@ -518,6 +884,53 @@
     font-size: 10.5px;
   }
   .shortcut-grid > div {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .board-pick-lbl {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+  }
+  .orion-set-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.45fr) minmax(260px, 0.95fr);
+    gap: 10px;
+    align-items: stretch;
+  }
+  @media (max-width: 960px) {
+    .orion-set-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+  .nt4-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  @media (max-width: 680px) {
+    .nt4-fields {
+      grid-template-columns: 1fr;
+    }
+  }
+  .nf {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 11px;
+  }
+  .id-kv {
+    margin-top: auto;
+    padding-top: 8px;
+    border-top: 1px solid var(--hairline);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 10.5px;
+  }
+  .id-kv > div {
     display: flex;
     justify-content: space-between;
     gap: 8px;

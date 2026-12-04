@@ -3,13 +3,14 @@
   // Bootloader Devices, Offline, Disks, and Tools (Atlas Logs + Settings).
   // Standalone Flash & Update is removed from Tools — users flash from inside a device or by
   // selecting a Bootloader entry directly.
-  import Icon from "../ui/Icon.svelte";
+  import Icon, { type IconName } from "../ui/Icon.svelte";
   import { HAS_DESKTOP_TOOLS, IS_WEB_MODE } from "../api/mode";
-  import { app, inventory } from "../stores/app.svelte";
+  import { app, inventory, topic } from "../stores/app.svelte";
   import { href, route } from "../stores/route.svelte";
   import { nameOf, pageOf, stateOf } from "../devices/state";
   import { customColorOf } from "../devices/prefs.svelte";
   import { tree } from "../devices/tree";
+  import type { BoardView } from "../board/types";
 
   const groups = $derived(tree(inventory()));
   const shortVersion = $derived(app.version.split("+")[0] ?? "");
@@ -19,7 +20,61 @@
       (HAS_DESKTOP_TOOLS ? groups.bootloaders.length + groups.disks.length : 0) +
       groups.offline.length,
   );
+  const fleetCount = $derived(
+    groups.controllers.length + groups.boards.length + groups.offline.length,
+  );
+  // Adaptive On-Board Web Mode:
+  // - Single standalone board (`fleetCount === 1` and it's a running board): focused Single-Device Cockpit
+  //   with direct board sections in the sidebar (no duplicated 11-tab bar on the board page).
+  // - Multi-device fleet (`fleetCount >= 2` or controllers present): full Atlas Fleet Hub sidebar.
+  const soloBoard = $derived(
+    IS_WEB_MODE &&
+      groups.controllers.length === 0 &&
+      groups.offline.length === 0 &&
+      groups.boards.length === 1 &&
+      pageOf(groups.boards[0]!) === "board"
+      ? groups.boards[0]!
+      : null,
+  );
+  const soloView = $derived(soloBoard ? topic<BoardView>(`board:${soloBoard.id}`) : undefined);
+  const soloHasVision = $derived.by(() => {
+    if (!soloBoard) return false;
+    const prod = (soloBoard.identity.versions["product"] ?? soloBoard.identity.versions["slot"] ?? "").toLowerCase();
+    if (prod.includes("photonvision") || prod.includes("pv20")) return false;
+    return (
+      prod.includes("helios") ||
+      prod.includes("demo-os") ||
+      soloBoard.id.startsWith("simulated:") ||
+      (soloView?.hardware ?? []).some((d) => {
+        const n = d.name.toLowerCase();
+        return n.includes("daedalus") || n.includes("eidos") || n.includes("styx");
+      })
+    );
+  });
+  const soloSections = $derived.by((): { id: string; label: string; icon: IconName }[] => {
+    const out: { id: string; label: string; icon: IconName }[] = [
+      { id: "overview", label: "Overview", icon: "chip" },
+    ];
+    if (soloHasVision) out.push({ id: "pipelines", label: "Pipelines", icon: "bolt" });
+    out.push({ id: "cameras", label: "Cameras", icon: "camera" });
+    if (soloHasVision) {
+      out.push({ id: "field", label: "3D Field", icon: "locate" });
+      out.push({ id: "calibration", label: "Calibration", icon: "gear" });
+    }
+    out.push({ id: "hardware", label: "Hardware", icon: "activity" });
+    out.push({ id: "files", label: "Files", icon: "folder" });
+    out.push({ id: "terminal", label: "Terminal", icon: "terminal" });
+    out.push({ id: "logs", label: "Logs", icon: "log" });
+    out.push({ id: "slots", label: "OS & Slots", icon: "drive" });
+    out.push({ id: "orion", label: "Orion & NT4", icon: "link" });
+    return out;
+  });
   const on = (page: string, arg = "") => route.page === page && (arg === "" || route.arg === arg);
+  const onSoloTab = (tab: string) =>
+    soloBoard !== null &&
+    route.page === "board" &&
+    route.arg === soloBoard.id &&
+    (route.tab || "overview") === tab;
 </script>
 
 <aside class="side">
@@ -27,12 +82,42 @@
     <span class="dot acc"></span>
     <b>Atlas</b>
     {#if IS_WEB_MODE}
-      <span class="web-pill" title="Connected directly to on-board web server">On-Board Web</span>
+      <span class="web-pill" title={soloBoard ? "Direct single-board cockpit" : "Multi-device Orion web hub"}>
+        {soloBoard ? "On-Board" : fleetCount >= 2 ? "Fleet Hub" : "On-Board Web"}
+      </span>
     {:else}
       <span class="ell">{shortVersion}</span>
     {/if}
   </div>
 
+  {#if soloBoard}
+    {@const soloState = stateOf(soloBoard)}
+    {@const soloVer = soloBoard.default_version ?? soloBoard.identity.versions["os"] ?? ""}
+    <div class="rows" style="flex:0 1 auto" data-tree data-solo-cockpit>
+      <a class="solo-card" href={href("board", soloBoard.id, "overview")}>
+        <div class="solo-top">
+          <span class="dot {soloState.dot} {soloState.tone === 'ok' ? 'pulse' : ''}"></span>
+          <b class="ell">{nameOf(soloBoard)}</b>
+        </div>
+        <div class="solo-sub faint mono ell">
+          {[soloVer, soloBoard.ip ?? "Local Board"].filter(Boolean).join(" · ")}
+        </div>
+      </a>
+
+      <div class="sec up">Board</div>
+      {#each soloSections as sec (sec.id)}
+        <a
+          class="nav"
+          class:on={onSoloTab(sec.id)}
+          href={href("board", soloBoard.id, sec.id)}
+          data-solo-nav={sec.id}
+          style="--d:0"
+        >
+          <Icon name={sec.icon} /><span class="t">{sec.label}</span>
+        </a>
+      {/each}
+    </div>
+  {:else}
   <div class="rows" style="flex:0 1 auto" data-tree>
     <div class="sec up">Devices</div>
     <a class="nav" class:on={route.page === "devices"} href={href("devices")} style="--d:0">
@@ -98,6 +183,7 @@
       {/each}
     {/if}
   </div>
+  {/if}
 
   <div class="sec up">Tools</div>
   <a class="nav" class:on={route.page === "dashboard"} href={href("dashboard")} style="--d:0">
@@ -112,6 +198,15 @@
   <a class="nav" class:on={route.page === "settings"} href={href("settings")} style="--d:0">
     <Icon name="gear" /><span class="t">Settings</span>
   </a>
+
+  {#if soloBoard}
+    <div class="solo-foot">
+      <a class="nav" class:on={route.page === "devices"} href={href("devices")} style="--d:0">
+        <Icon name="chip" /><span class="t">Network Devices</span>
+        <span class="meta num">{fleetCount}</span>
+      </a>
+    </div>
+  {/if}
 </aside>
 
 <style>
@@ -126,5 +221,37 @@
     font-weight: 600;
     letter-spacing: 0.02em;
     white-space: nowrap;
+  }
+  .solo-card {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    margin: 6px 8px 2px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--glass-border);
+    background: var(--inset);
+    text-decoration: none;
+    color: var(--fg);
+    transition: border-color 110ms ease, background 110ms ease;
+  }
+  .solo-card:hover {
+    border-color: var(--accent);
+    background: var(--glass-hover);
+  }
+  .solo-top {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+  }
+  .solo-sub {
+    font-size: 10px;
+    padding-left: 14px;
+  }
+  .solo-foot {
+    margin-top: auto;
+    padding-top: 6px;
+    border-top: 1px solid var(--hairline);
   }
 </style>
