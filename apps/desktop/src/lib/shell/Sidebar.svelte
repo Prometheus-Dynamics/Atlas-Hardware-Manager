@@ -1,8 +1,8 @@
 <script lang="ts">
-  // Unified Mission Control navigation rail: Fleet overview, Controllers, Vision & Boards,
-  // Bootloader Devices (separated cleanly so generic silicon boot-ROMs are never mistaken for
-  // running boards), Offline, Disks, and Tools. Automatically hides desktop-only USB/Disk
-  // controls when compiled in Web Mode (`VITE_ATLAS_MODE=web`).
+  // Unified Mission Control navigation rail: Fleet overview, Controllers, Boards & Sensors,
+  // Bootloader Devices, Offline, Disks, and Tools (Atlas Logs + Settings).
+  // Standalone Flash & Update is removed from Tools — users flash from inside a device or by
+  // selecting a Bootloader entry directly.
   import Icon from "../ui/Icon.svelte";
   import { HAS_DESKTOP_TOOLS } from "../api/mode";
   import { app, inventory } from "../stores/app.svelte";
@@ -18,7 +18,7 @@
       (HAS_DESKTOP_TOOLS ? groups.bootloaders.length + groups.disks.length : 0) +
       groups.offline.length,
   );
-  const on = (page: string, arg = "") => page !== "flash" && route.page === page && (arg === "" || route.arg === arg);
+  const on = (page: string, arg = "") => route.page === page && (arg === "" || route.arg === arg);
 </script>
 
 <aside class="side">
@@ -93,11 +93,9 @@
   </div>
 
   <div class="sec up">Tools</div>
-  {#if HAS_DESKTOP_TOOLS}
-    <a class="nav" class:on={route.page === "flash"} href={href("flash")} style="--d:0">
-      <Icon name="bolt" /><span class="t">Flash &amp; Update</span>
-    </a>
-  {/if}
+  <a class="nav" class:on={route.page === "logs"} href={href("logs")} style="--d:0">
+    <Icon name="log" /><span class="t">Atlas Logs</span>
+  </a>
   <a class="nav" class:on={route.page === "settings"} href={href("settings")} style="--d:0">
     <Icon name="gear" /><span class="t">Settings</span>
   </a>

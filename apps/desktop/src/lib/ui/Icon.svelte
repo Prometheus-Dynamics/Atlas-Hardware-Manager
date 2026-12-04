@@ -28,6 +28,18 @@
     link: "M10 13a5 5 0 0 0 7.5.5l2.5-2.5a5 5 0 0 0-7-7L11.5 5.5 M14 11a5 5 0 0 0-7.5-.5L4 13a5 5 0 0 0 7 7l1.5-1.5",
     lock: "M6 11h12v9H6z M8 11V7a4 4 0 0 1 8 0v4",
     drive: "M4 7h16v10H4z M8 13h.01 M12 13h4",
+    x: "M6 6l12 12 M18 6L6 18",
+    upload: "M12 15V4 M8 8l4-4 4 4 M5 20h14",
+    trash: "M4 7h16 M9 7V4h6v3 M7 7l1 13h8l1-13",
+    edit: "M4 20h4l10-10-4-4L4 16z M13 7l4 4",
+    folderPlus: "M3 6h6l2 2h10v11H3z M12 11v6 M9 14h6",
+    search: "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14z M20 20l-4-4",
+    play: "M7 5l12 7-12 7z",
+    pause: "M7 5h3v14H7z M14 5h3v14h-3z",
+    eye: "M2 12s4-6 10-6 10 6 10 6-4 6-10 6S2 12 2 12z M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
+    eyeOff: "M3 3l18 18 M10.6 10.6a3 3 0 0 0 4.2 4.2 M9.9 5.2A10 10 0 0 1 22 12s-1.5 2.3-4 4 M6.5 6.5C4 8.2 2 12 2 12s4 6 10 6c1.4 0 2.7-.3 3.9-.8",
+    sliders: "M4 6h16 M4 12h16 M4 18h16 M9 4v4 M15 10v4 M8 16v4",
+    printer: "M6 9V4h12v5 M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2 M6 14h12v6H6z",
   } as const;
   export type IconName = keyof typeof ICONS;
 </script>

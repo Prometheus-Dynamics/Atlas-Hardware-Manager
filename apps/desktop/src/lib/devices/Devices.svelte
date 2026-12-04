@@ -1,10 +1,13 @@
 <script lang="ts">
-  // Unified Fleet / All Devices view: prominent OS/Product badges (HeliOS next, PhotonVision,
-  // raze-bench, SystemCore, ESP32, Bootloader), device type icons, calm live Watching status +
-  // Scan now, and on-demand Activity Log drawer (instead of cluttering the bottom).
+  // Unified Fleet / All Devices view:
+  // - Merged Device + Reachability column (larger crisp device icon, name, IP/USB/mDNS subtitle)
+  // - User-resizable column dividers (`onpointerdown` drag handles) + auto-fit so Version never clips
+  // - Quick Locate + Web UI actions directly on online boards; Flash on bootloaders
+  // - On-demand System Log drawer & dismissible notices
   import Page from "../ui/Page.svelte";
   import Icon from "../ui/Icon.svelte";
   import Skel from "../ui/Skel.svelte";
+  import Notice from "../ui/Notice.svelte";
   import { call } from "../api/client";
   import type { ActivityLine, Device } from "../api/types";
   import { app, breadcrumb, inventory, scan } from "../stores/app.svelte";
@@ -13,8 +16,40 @@
   import { argOf, canFlash, isUsbSerialMcu, kindOf, nameOf, pageOf, reachedBy, stateOf } from "./state";
   import { tree } from "./tree";
 
-  const COLUMNS = "grid-template-columns: minmax(0,1.55fr) 136px 158px minmax(0,1.25fr) 104px 72px";
   const ONE = "grid-template-columns:minmax(0,1fr)";
+
+  // User-resizable column widths (px for fixed columns, minmax for Device & Actions).
+  let colProduct = $state(138);
+  let colState = $state(152);
+  let colVersion = $state(182);
+  let colActions = $state(164);
+
+  const gridStyle = $derived(
+    `grid-template-columns: minmax(220px, 1fr) ${colProduct}px ${colState}px ${colVersion}px ${colActions}px`,
+  );
+
+  function startResize(event: PointerEvent, which: "product" | "state" | "version" | "actions") {
+    event.preventDefault();
+    event.stopPropagation();
+    const startX = event.clientX;
+    const startW =
+      which === "product" ? colProduct : which === "state" ? colState : which === "version" ? colVersion : colActions;
+    const onMove = (e: PointerEvent) => {
+      // Dragging the left divider of a right-hand column shrinks/grows that column intuitively.
+      const dx = e.clientX - startX;
+      const next = Math.max(96, Math.min(340, startW - dx));
+      if (which === "product") colProduct = next;
+      else if (which === "state") colState = next;
+      else if (which === "version") colVersion = next;
+      else colActions = next;
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  }
 
   type Group = { title: string; rows: Device[] };
 
@@ -47,7 +82,6 @@
     })),
   );
 
-  /** Prominent OS / Product badge so PhotonVision vs HeliOS next vs SystemCore vs ESP32 is unmistakable. */
   function productBadge(device: Device): { label: string; tone: "acc" | "info" | "ok" | "warn" | "neu" } {
     if (device.role === "controller") return { label: "SystemCore", tone: "warn" };
     if (device.identity.state === "boot-rom") return { label: "Bootloader", tone: "acc" };
@@ -71,6 +105,36 @@
       return "camera";
     }
     return "chip";
+  }
+
+  function supportsLocate(device: Device): boolean {
+    return (
+      device.presence === "online" &&
+      device.role !== "controller" &&
+      device.identity.state !== "boot-rom" &&
+      device.identity.state !== "removable-disk" &&
+      !isUsbSerialMcu(device)
+    );
+  }
+
+  let locatingId = $state("");
+  let notice = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
+
+  async function locateDevice(event: MouseEvent, device: Device) {
+    event.stopPropagation();
+    if (locatingId) return;
+    locatingId = device.id;
+    breadcrumb(`locate ${device.id} from devices`);
+    try {
+      await call("board.action", { id: device.id, action: "locate" });
+      notice = { tone: "ok", text: `Locate flash sent to ${nameOf(device)}.` };
+    } catch (e) {
+      notice = { tone: "err", text: `${nameOf(device)}: ${e instanceof Error ? e.message : String(e)}` };
+    } finally {
+      setTimeout(() => {
+        if (locatingId === device.id) locatingId = "";
+      }, 2200);
+    }
   }
 
   let showActivity = $state(false);
@@ -176,6 +240,9 @@
 
     <section class="panel fill" data-panel="devices">
       {@render header()}
+      {#if notice}
+        <Notice tone={notice.tone} text={notice.text} style="margin:8px 12px 0" ondismiss={() => (notice = null)} />
+      {/if}
       {#if !app.ready}
         <div class="pb"><Skel rows={6} row="" style="height:26px" /></div>
       {:else if visibleCount === 0}
@@ -193,13 +260,24 @@
         </div>
       {:else}
         <div class="pb flush tbl fill">
-          <div class="tr h" style={COLUMNS}>
-            <div>Device</div>
-            <div>OS / Product</div>
-            <div>State</div>
-            <div>Reachable by</div>
-            <div>Version</div>
-            <div></div>
+          <div class="tr h res-head" style={gridStyle}>
+            <div class="hc">Device &amp; Connection</div>
+            <div class="hc">
+              <span class="col-grip" role="separator" aria-orientation="vertical" onpointerdown={(e) => startResize(e, "product")}></span>
+              OS / Product
+            </div>
+            <div class="hc">
+              <span class="col-grip" role="separator" aria-orientation="vertical" onpointerdown={(e) => startResize(e, "state")}></span>
+              State
+            </div>
+            <div class="hc">
+              <span class="col-grip" role="separator" aria-orientation="vertical" onpointerdown={(e) => startResize(e, "version")}></span>
+              Version
+            </div>
+            <div class="hc" style="justify-content:flex-end">
+              <span class="col-grip" role="separator" aria-orientation="vertical" onpointerdown={(e) => startResize(e, "actions")}></span>
+              Actions
+            </div>
           </div>
           <div class="rows">
             {#each groups as group (group.title)}
@@ -209,12 +287,16 @@
                 {@const badge = productBadge(device)}
                 {@const reached = reachedBy(device, links, nameById)}
                 {@const version = device.default_version ?? device.identity.versions["os"] ?? device.identity.versions["firmware"] ?? "—"}
+                {@const subLine =
+                  device.presence === "offline"
+                    ? `Last seen ${when(device.last_seen_ms, app.now)}`
+                    : [device.ip ?? kindOf(device), ...reached].filter(Boolean).join(" · ") || device.identity.address || device.id}
                 <div
                   class="tr dev"
                   class:off={device.presence === "offline"}
                   class:warnrow={state.tone === "warn"}
                   class:errrow={state.tone === "err"}
-                  style={COLUMNS}
+                  style={gridStyle}
                   data-device={device.id}
                   role="button"
                   tabindex="0"
@@ -227,12 +309,13 @@
                   }}
                 >
                   <div class="dev-cell">
-                    <span class="dev-ico"><Icon name={iconOf(device)} /></span>
+                    <span class="dev-ico" class:ok={state.tone === "ok"} class:acc={state.tone === "acc"} class:warn={state.tone === "warn"}>
+                      <Icon name={iconOf(device)} sm={false} />
+                      <span class="ico-dot dot {state.dot}"></span>
+                    </span>
                     <div class="ell">
                       <div class="dev-name ell">{nameOf(device)}</div>
-                      <div class="faint ell" style="font-size:10px">
-                        {device.ip ?? kindOf(device) ?? device.serial ?? device.id}
-                      </div>
+                      <div class="faint ell mono" style="font-size:10px">{subLine}</div>
                     </div>
                   </div>
                   <div>
@@ -241,30 +324,37 @@
                   <div>
                     <span class="chip {state.tone}"><span class="dot {state.dot}"></span>{state.word}</span>
                   </div>
-                  <div class="ell faint">
-                    {#if device.presence === "offline"}
-                      last seen {when(device.last_seen_ms, app.now)}
-                    {:else}
-                      {reached.join(" · ") || device.identity.address || "—"}
-                    {/if}
-                  </div>
-                  <div class="mono faint ell">{version}</div>
-                  <div style="justify-content:flex-end">
+                  <div class="mono faint ver-cell" title={version}>{version}</div>
+                  <div class="dev-acts">
                     {#if canFlash(device)}
                       <button type="button" class="btn sm pri" onclick={(e) => flash(e, device)}>
                         <Icon name="bolt" />Flash
                       </button>
-                    {:else if device.presence === "online" && device.app_url}
-                      <button
-                        type="button"
-                        class="btn sm quiet"
-                        onclick={(e) => {
-                          e.stopPropagation();
-                          void call("open.url", { url: device.app_url }).catch(() => {});
-                        }}
-                      >
-                        Web UI
-                      </button>
+                    {:else}
+                      {#if supportsLocate(device)}
+                        <button
+                          type="button"
+                          class="btn sm quiet"
+                          title="Flash status ring to locate board"
+                          disabled={locatingId === device.id}
+                          onclick={(e) => locateDevice(e, device)}
+                        >
+                          <Icon name="locate" />{locatingId === device.id ? "…" : "Locate"}
+                        </button>
+                      {/if}
+                      {#if device.presence === "online" && device.app_url}
+                        <button
+                          type="button"
+                          class="btn sm quiet"
+                          title="Open device web UI"
+                          onclick={(e) => {
+                            e.stopPropagation();
+                            void call("board.open_url", { id: device.id, url: device.app_url }).catch(() => {});
+                          }}
+                        >
+                          <Icon name="external" />Web UI
+                        </button>
+                      {/if}
                     {/if}
                   </div>
                 </div>
@@ -278,19 +368,21 @@
     {#if showActivity}
       <section class="panel fill" data-panel="activity">
         <div class="ph">
-          <h2>System Activity Log</h2>
+          <h2>System Log</h2>
+          <span class="chip neu">{events.length} events</span>
           <span class="grow"></span>
+          <button type="button" class="btn sm quiet" onclick={() => go("logs")}>Open Full Atlas Logs</button>
           <button type="button" class="btn sm quiet" onclick={() => (showActivity = false)}>Hide</button>
         </div>
         <div class="pb lines" style="flex:1;min-height:0">
-          {#each events as ev, i (i)}
+          {#each events as event, i (`${i}-${event.text}`)}
             <div class="ln">
-              <span class="t">{ev.time}</span>
-              <span class="lv-{ev.level}">{ev.level}</span>
-              <span>{ev.text}</span>
+              <span class="t">{event.time}</span>
+              <span class="lv-{event.level}">{event.level}</span>
+              <span>{event.text}</span>
             </div>
           {:else}
-            <div class="faint" style="font-size:11px">No recent discovery or action events yet.</div>
+            <div class="faint" style="padding:10px 0">No device events recorded yet.</div>
           {/each}
         </div>
       </section>
@@ -300,30 +392,76 @@
 
 <style>
   .tr.dev {
-    height: 44px;
     cursor: pointer;
+    min-height: 46px;
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+  .hc {
+    position: relative;
+    display: flex;
+    align-items: center;
+    user-select: none;
+  }
+  .col-grip {
+    position: absolute;
+    left: -6px;
+    top: 2px;
+    bottom: 2px;
+    width: 8px;
+    cursor: col-resize;
+    border-left: 1px solid transparent;
+  }
+  .col-grip:hover {
+    border-left-color: var(--accent);
   }
   .dev-cell {
     display: flex;
     align-items: center;
-    gap: 9px;
+    gap: 10px;
     min-width: 0;
   }
   .dev-ico {
-    width: 28px;
-    height: 28px;
+    position: relative;
+    width: 30px;
+    height: 30px;
     border-radius: 6px;
-    border: 1px solid var(--glass-border);
+    display: grid;
+    place-items: center;
     background: var(--inset);
-    color: var(--accent-text);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
+    border: 1px solid var(--hairline);
+    color: var(--fg-muted);
     flex: none;
+  }
+  .dev-ico.ok {
+    border-color: var(--ok-border, var(--hairline));
+    color: var(--fg);
+  }
+  .dev-ico.acc {
+    color: var(--accent-text);
+  }
+  .ico-dot {
+    position: absolute;
+    right: -2px;
+    bottom: -2px;
+    width: 8px;
+    height: 8px;
+    box-shadow: 0 0 0 2px var(--glass);
   }
   .dev-name {
     font-weight: 600;
-    font-size: 12px;
     color: var(--fg);
+  }
+  .ver-cell {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+  }
+  .dev-acts {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 5px;
   }
 </style>

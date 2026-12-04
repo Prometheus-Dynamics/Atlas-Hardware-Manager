@@ -1,13 +1,14 @@
 <script lang="ts">
-  // Fresh-slate Board page: uncluttered top vitals (CPU, Temp, Memory, Power, Camera FPS — zero
-  // Current/Exposure/Frame length), primary "Open Web UI" action, animated Reboot/Locate states,
-  // clean Slots + compact collapsible Last Boots, and a capability-driven dock:
-  // Logs (never dead empty), Hardware (live graphs + 3D IMU), Files (tree + inspector),
-  // Camera (when reported), and Terminal (fixed scroll + Pop-out Window).
+  // Unified Board Screen:
+  // - Overview: Vitals (CPU, Temp, Memory, Power, FPS — no "updated X s ago", Stale chip only when stale),
+  //   Metadata + Open Web UI, and spacious File Explorer (Upload/Download/New Folder/Rename/Delete/Edit/Backup) + Terminal
+  // - Dedicated Workbench Tabs: Overview, Pipelines, Cameras, 3D Field, Calibration, Hardware, Logs, OS & Slots, Orion & NT4
+  // - All notices dismissible
   import Page from "../ui/Page.svelte";
   import Icon from "../ui/Icon.svelte";
   import Spark from "../ui/Spark.svelte";
   import Skel from "../ui/Skel.svelte";
+  import Notice from "../ui/Notice.svelte";
   import HardwareCharts from "./HardwareCharts.svelte";
   import TerminalPane from "./TerminalPane.svelte";
   import PipelinesWorkspace from "../vision/PipelinesWorkspace.svelte";
@@ -73,7 +74,6 @@
     return n ? `${heading ? "Slot" : "slot"} ${n[1]}` : slot;
   };
 
-  // Animated Reboot lifecycle: idle -> rebooting -> offline -> reconnecting -> online
   let rebootPhase = $state<"idle" | "rebooting" | "offline" | "reconnecting" | "online">("idle");
   let locating = $state(false);
   let busy = $state("");
@@ -121,8 +121,6 @@
   }
 
   // ----- uncluttered top vitals strip ------------------------------------------------------
-  // Strictly CPU, Temperature, Memory, Power (+ Camera FPS when present).
-  // Explicitly excludes Current, Exposure, Frame length, Gain.
   const EXCLUDED_VITALS = new Set(["current", "exposure", "exposure_us", "frame_length", "gain", "analog_gain", "gain_milli"]);
 
   type Tile = {
@@ -253,7 +251,6 @@
     const fps = pick(["fps", "camera_fps", "frame_rate"], ["fps", "Hz"]);
     if (fps && out.length < 5) { used.add(fps); out.push(toTile(fps)); }
 
-    // For non-camera / simulated sensor boards without CPU/Mem/Power, fill cleanly up to 4 non-excluded tiles.
     if (!cpuTile && !memTile && !power) {
       for (const raw of all) {
         if (out.length >= 4) break;
@@ -289,14 +286,7 @@
     await call("board.open_url", { id, url: webUiUrl }).catch(() => {});
   }
 
-  let now = $state(Date.now());
-  $effect(() => {
-    const timer = setInterval(() => (now = Date.now()), 250);
-    return () => clearInterval(timer);
-  });
-  const updated = $derived(board ? Math.max(0, (now - board.read_ms) / 1000).toFixed(1) : "0.0");
-
-  // ----- slots & compact collapsible Last Boots --------------------------------------------
+  // ----- slots & Last Boots (dedicated OS & Slots tab) ------------------------------------
   let removing = $state("");
   const install = $derived(board?.install);
   const installing = $derived(install !== undefined && !install.final);
@@ -339,7 +329,7 @@
   const keeps = $derived([...new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, list?.keep ?? 3])].filter((n) => n > 0).sort((a, b) => a - b));
   const bootsRead = $derived(board?.slots?.state === "ok" ? board.slots : undefined);
   const boots = $derived.by(() => {
-    const raw = [...(bootsRead?.boots ?? [])].reverse().slice(0, 8);
+    const raw = [...(bootsRead?.boots ?? [])].reverse().slice(0, 12);
     return raw.map((b) => {
       const year = Number(b.utc.slice(0, 4));
       const t = year >= 2000 ? dayTime(Date.parse(b.utc), app.now) : `boot #${b.n}`;
@@ -347,9 +337,9 @@
     });
   });
 
-  // ----- capability-gated icon-led workbench tabs (NO 1-2-3-4-5-6 tutorial numbers!) -------
-  type Workspace = "overview" | "pipelines" | "cameras" | "field" | "calibration" | "hardware" | "orion";
-  type WsIcon = "chip" | "bolt" | "camera" | "locate" | "gear" | "activity" | "link";
+  // ----- capability-gated workbench tabs ---------------------------------------------------
+  type Workspace = "overview" | "pipelines" | "cameras" | "field" | "calibration" | "hardware" | "logs" | "slots" | "orion";
+  type WsIcon = "chip" | "bolt" | "camera" | "locate" | "gear" | "activity" | "log" | "drive" | "link";
   let workspace = $state<Workspace>("overview");
 
   const productStr = $derived(
@@ -362,8 +352,6 @@
       (device?.model_name ?? "").toLowerCase().includes("raze") ||
       (device?.id ?? "").toLowerCase().startsWith("simulated:"),
   );
-  // Vision Studio (Daedalus/Eidos Pipelines, 3D Field, Calibration) is strictly gated to HeliOS /
-  // Daedalus boards (never shown on PhotonVision boards!).
   const hasVisionStudio = $derived(
     !isPhotonVision &&
       (productStr.includes("helios") ||
@@ -387,33 +375,49 @@
       out.push({ id: "field", label: "3D Field", icon: "locate" });
       out.push({ id: "calibration", label: "Calibration", icon: "gear" });
     }
-    out.push({ id: "hardware", label: "Hardware & IMU", icon: "activity" });
+    out.push({ id: "hardware", label: "Hardware", icon: "activity" });
+    out.push({ id: "logs", label: "Logs", icon: "log" });
+    out.push({ id: "slots", label: "OS & Slots", icon: "drive" });
     out.push({ id: "orion", label: isPhotonVision ? "Orion & System" : "Orion & NT4", icon: "link" });
     return out;
   });
 
-  // Snap back to Overview if switching to a board that doesn't offer the active workspace.
   $effect(() => {
     if (!workspaces.some((w) => w.id === workspace)) {
       workspace = "overview";
     }
   });
 
-  // ----- overview dock tabs (Hardware is on its own dedicated Hardware & IMU page!) --------
-  type Tab = "logs" | "files" | "term";
-  let tab = $state<Tab>("logs");
+  // ----- overview dock (Files + Terminal) --------------------------------------------------
+  type Tab = "files" | "term";
+  let tab = $state<Tab>("files");
   const cameras = $derived<BoardCamera[]>(board?.cameras ?? []);
   const unread = $derived(!online ? "Board is offline." : "");
 
-  // ----- logs (Orion log stream + unsynced-clock annotation + activity/health/boot fallback)
-  let logFilter = $state<"all" | "warn">("all");
+  // ----- Dedicated Board Logs tab ----------------------------------------------------------
+  type UnitFilter = "all" | "lemnosd" | "styx-service" | "daedalusd" | "photonvision";
+  const LOG_UNITS: { id: UnitFilter; label: string }[] = [
+    { id: "all", label: "All Units" },
+    { id: "lemnosd", label: "lemnosd" },
+    { id: "styx-service", label: "styx-service" },
+    { id: "daedalusd", label: "daedalusd" },
+    { id: "photonvision", label: "photonvision" },
+  ];
+  let logUnit = $state<UnitFilter>("all");
+  let logFilter = $state<"all" | "warn" | "err">("all");
+  let logSearch = $state("");
+  let logsPaused = $state(false);
+  let clearedAtMs = $state(0);
+  let frozenLogs = $state<LogRow[] | null>(null);
+  let clockNoticeDismissed = $state(false);
+
   const rawLogs = $derived(board?.logs ?? []);
   const MIN_VALID_EPOCH_MS = Date.UTC(2025, 0, 1);
   const clockUnset = $derived(
     rawLogs.some((l) => l.wall_ms === null || l.wall_ms < MIN_VALID_EPOCH_MS),
   );
 
-  type LogRow = { key: string; time: string; level: "info" | "warn" | "err" | "ok"; text: string; isResult?: boolean };
+  type LogRow = { key: string; time: string; level: "info" | "warn" | "err" | "ok"; text: string; isResult?: boolean; ts?: number };
   const fmtBootMs = (ms: number) => {
     const s = Math.floor(ms / 1000);
     const h = Math.floor(s / 3600);
@@ -428,30 +432,33 @@
     return "info";
   };
 
-  const logRows = $derived.by((): LogRow[] => {
+  const liveLogRows = $derived.by((): LogRow[] => {
     const out: LogRow[] = [];
     for (const r of results) {
+      if (clearedAtMs && r.at_ms < clearedAtMs) continue;
       out.push({
         key: `res-${r.at_ms}-${r.message}`,
         time: eventTime(r.at_ms, app.now),
         level: r.kind === "action" ? "ok" : "err",
         text: r.message,
         isResult: true,
+        ts: r.at_ms,
       });
     }
     if (rawLogs.length > 0) {
       rawLogs.forEach((line, i) => {
         const hasValidWall = line.wall_ms !== null && line.wall_ms >= MIN_VALID_EPOCH_MS;
+        if (clearedAtMs && hasValidWall && line.wall_ms! < clearedAtMs) return;
         out.push({
           key: `log-${i}-${line.boot_ms}`,
           time: hasValidWall ? clock(line.wall_ms!) : fmtBootMs(line.boot_ms),
           level: levelOf(line.text),
           text: line.text,
+          ts: line.wall_ms ?? undefined,
         });
       });
     } else {
-      // Fallback when the board doesn't publish a `logs` topic: surface live health, boots & Atlas activity so Logs is never dead empty.
-      if (boardHealth && boardHealth.total_count > 0) {
+      if (boardHealth && boardHealth.total_count > 0 && !clearedAtMs) {
         out.push({
           key: "health-summary",
           time: "live",
@@ -464,26 +471,75 @@
       }
       for (const act of boardActivity) {
         if (act.kind === "action" || act.kind === "action-failed") continue;
+        if (clearedAtMs && act.at_ms < clearedAtMs) continue;
         out.push({
           key: `act-${act.at_ms}-${act.message}`,
           time: eventTime(act.at_ms, app.now),
           level: act.level,
           text: act.message,
+          ts: act.at_ms,
         });
       }
-      for (const b of boots.slice(0, 4)) {
-        out.push({
-          key: `boot-${b.n}`,
-          time: b.time,
-          level: b.outcome === "fell-back" ? "warn" : "info",
-          text: `Boot #${b.n}: ${b.slot} (${b.outcome}${b.reset ? `, reset: ${b.reset}` : ""})`,
-        });
+      if (!clearedAtMs) {
+        for (const b of boots.slice(0, 4)) {
+          out.push({
+            key: `boot-${b.n}`,
+            time: b.time,
+            level: b.outcome === "fell-back" ? "warn" : "info",
+            text: `Boot #${b.n}: ${b.slot} (${b.outcome}${b.reset ? `, reset: ${b.reset}` : ""})`,
+          });
+        }
       }
     }
-    return logFilter === "warn" ? out.filter((r) => r.level === "warn" || r.level === "err") : out;
+    return out;
   });
 
-  // ----- redesigned two-column File Explorer (Tree left + Inspector right) -----------------
+  const shownLogs = $derived.by(() => {
+    const base = logsPaused && frozenLogs ? frozenLogs : liveLogRows;
+    const q = logSearch.trim().toLowerCase();
+    return base.filter((row) => {
+      if (logFilter === "warn" && row.level !== "warn" && row.level !== "err") return false;
+      if (logFilter === "err" && row.level !== "err") return false;
+      if (logUnit !== "all") {
+        const lo = row.text.toLowerCase();
+        const matchUnit =
+          lo.includes(logUnit) ||
+          (logUnit === "styx-service" && lo.includes("styx")) ||
+          (logUnit === "daedalusd" && (lo.includes("daedalus") || lo.includes("eidos")));
+        if (!matchUnit) return false;
+      }
+      if (q && !row.text.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  });
+
+  function togglePauseLogs() {
+    if (!logsPaused) {
+      frozenLogs = [...liveLogRows];
+      logsPaused = true;
+    } else {
+      frozenLogs = null;
+      logsPaused = false;
+    }
+  }
+
+  function clearLogs() {
+    clearedAtMs = Date.now();
+    if (logsPaused) frozenLogs = [];
+  }
+
+  function downloadBoardLogs() {
+    const content = shownLogs.map((l) => `${l.time} [${l.level}] ${l.text}`).join("\n") + "\n";
+    const blob = new Blob([content], { type: "text/plain" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${(device ? nameOf(device) : id).replace(/[^a-z0-9-_]+/gi, "_")}-logs.log`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  // ----- Full-Featured File Explorer (Upload, Download, Mkdir, Rename, Delete, Edit, Backup)
   type FileRoot = { name: string; writable: boolean };
   type RawFileEntry = { name: string; kind: string; size: number; mtime: number | null; too_long?: boolean };
   type FileEntry = { name: string; path: string; kind: "dir" | "file"; size: number; mtime: number | null };
@@ -496,18 +552,30 @@
   let filePreview = $state<{ text: string; truncated: boolean; binary: boolean } | null>(null);
   let editMode = $state(false);
   let editText = $state("");
-  let filesMsg = $state("");
+  let filesMsg = $state<{ tone: "ok" | "err" | "info" | "warn"; text: string } | null>(null);
   let filesLoading = $state(false);
+  let fileDialog = $state<null | { kind: "mkdir" | "rename" | "delete"; value: string }>(null);
   const activeRootWritable = $derived(fileRoots.find((r) => r.name === activeRoot)?.writable ?? false);
 
   function joinFilePath(dir: string, name: string): string {
     return dir ? `${dir}/${name}` : name;
   }
 
+  function friendlyFileError(raw: string, path = ""): string {
+    const lo = raw.toLowerCase();
+    if (lo.includes("permission") && (path.endsWith(".journal") || path.endsWith(".journal~") || activeRoot === "logs")) {
+      return "This systemd binary journal is owned by root on the board and cannot be opened as plain text. Use the Board Logs tab to read service logs.";
+    }
+    if (lo.includes("exceeding the")) {
+      return `${raw} — use Download to inspect large or binary files locally.`;
+    }
+    return raw;
+  }
+
   async function loadRoots() {
     if (!online) return;
     filesLoading = true;
-    filesMsg = "";
+    filesMsg = null;
     try {
       const res = await call<{ offered: boolean; roots: FileRoot[] }>("board.files.roots", { id });
       filesOffered = res.offered;
@@ -521,7 +589,7 @@
       }
       if (activeRoot) await loadDir(activeRoot, activeDir);
     } catch (e) {
-      filesMsg = e instanceof Error ? e.message : String(e);
+      filesMsg = { tone: "err", text: e instanceof Error ? e.message : String(e) };
     } finally {
       filesLoading = false;
     }
@@ -529,7 +597,7 @@
 
   async function loadDir(root: string, path: string) {
     filesLoading = true;
-    filesMsg = "";
+    filesMsg = null;
     try {
       const res = await call<{ entries: RawFileEntry[] }>("board.files.list", { id, root, path });
       fileEntries = (res.entries ?? []).map((e) => ({
@@ -542,7 +610,7 @@
       activeRoot = root;
       activeDir = path;
     } catch (e) {
-      filesMsg = e instanceof Error ? e.message : String(e);
+      filesMsg = { tone: "err", text: friendlyFileError(e instanceof Error ? e.message : String(e), path) };
     } finally {
       filesLoading = false;
     }
@@ -553,12 +621,14 @@
       selectedFile = null;
       filePreview = null;
       editMode = false;
+      fileDialog = null;
       await loadDir(activeRoot, entry.path);
       return;
     }
     selectedFile = entry;
     editMode = false;
-    filesMsg = "";
+    fileDialog = null;
+    filesMsg = null;
     try {
       const res = await call<{ text?: string; binary?: boolean; truncated?: boolean }>("board.files.read", {
         id,
@@ -572,8 +642,11 @@
       };
       editText = res.text ?? "";
     } catch (e) {
-      filePreview = null;
-      filesMsg = e instanceof Error ? e.message : String(e);
+      filePreview = { text: "", truncated: false, binary: true };
+      filesMsg = {
+        tone: "warn",
+        text: friendlyFileError(e instanceof Error ? e.message : String(e), entry.path),
+      };
     }
   }
 
@@ -583,9 +656,56 @@
       await call("board.files.write", { id, root: activeRoot, path: selectedFile.path, text: editText });
       filePreview = { text: editText, truncated: false, binary: false };
       editMode = false;
-      filesMsg = `Saved ${selectedFile.name}.`;
+      filesMsg = { tone: "ok", text: `Saved ${selectedFile.name}.` };
     } catch (e) {
-      filesMsg = e instanceof Error ? e.message : String(e);
+      filesMsg = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  async function uploadFile() {
+    if (!activeRoot || !activeRootWritable) return;
+    try {
+      const res = await call<{ name?: string; bytes?: number } | null>("board.files.upload", {
+        id,
+        root: activeRoot,
+        dir: activeDir,
+      });
+      if (res) {
+        filesMsg = { tone: "ok", text: `Uploaded ${res.name ?? "file"} (${size(res.bytes ?? 0)}).` };
+        await loadDir(activeRoot, activeDir);
+      }
+    } catch (e) {
+      filesMsg = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  async function submitFileDialog() {
+    if (!fileDialog) return;
+    const { kind, value } = fileDialog;
+    const trimmed = value.trim();
+    try {
+      if (kind === "mkdir") {
+        if (!trimmed) return;
+        await call("board.files.mkdir", { id, root: activeRoot, path: joinFilePath(activeDir, trimmed) });
+        filesMsg = { tone: "ok", text: `Created folder ${trimmed}.` };
+      } else if (kind === "rename" && selectedFile) {
+        if (!trimmed || trimmed === selectedFile.name) return;
+        const parent = selectedFile.path.includes("/") ? selectedFile.path.slice(0, selectedFile.path.lastIndexOf("/")) : "";
+        const nextPath = joinFilePath(parent, trimmed);
+        await call("board.files.rename", { id, root: activeRoot, from: selectedFile.path, to: nextPath, replace: false });
+        filesMsg = { tone: "ok", text: `Renamed to ${trimmed}.` };
+        selectedFile = null;
+        filePreview = null;
+      } else if (kind === "delete" && selectedFile) {
+        await call("board.files.remove", { id, root: activeRoot, path: selectedFile.path });
+        filesMsg = { tone: "ok", text: `Deleted ${selectedFile.name}.` };
+        selectedFile = null;
+        filePreview = null;
+      }
+      fileDialog = null;
+      await loadDir(activeRoot, activeDir);
+    } catch (e) {
+      filesMsg = { tone: "err", text: e instanceof Error ? e.message : String(e) };
     }
   }
 
@@ -593,23 +713,23 @@
     if (!selectedFile) return;
     try {
       const res = await call<{ path?: string }>("board.files.download", { id, root: activeRoot, path: selectedFile.path });
-      filesMsg = res?.path ? `Downloaded to ${res.path}` : `Downloaded ${selectedFile.name}`;
+      filesMsg = { tone: "ok", text: res?.path ? `Downloaded to ${res.path}` : `Downloaded ${selectedFile.name}` };
     } catch (e) {
-      filesMsg = e instanceof Error ? e.message : String(e);
+      filesMsg = { tone: "err", text: e instanceof Error ? e.message : String(e) };
     }
   }
 
   async function backupFiles() {
     try {
       const res = await call<{ path?: string }>("board.files.backup", { id });
-      filesMsg = res?.path ? `Backup saved to ${res.path}` : "Backup completed.";
+      filesMsg = { tone: "ok", text: res?.path ? `Backup saved to ${res.path}` : "Backup completed." };
     } catch (e) {
-      filesMsg = e instanceof Error ? e.message : String(e);
+      filesMsg = { tone: "err", text: e instanceof Error ? e.message : String(e) };
     }
   }
 
   $effect(() => {
-    if (tab === "files" && online && filesOffered === null) {
+    if (workspace === "overview" && tab === "files" && online && filesOffered === null) {
       void loadRoots();
     }
   });
@@ -624,13 +744,12 @@
 {/snippet}
 
 {#if !app.ready}
-  <Page title="Board" crumb="Devices /" grid="grid-template-rows:134px minmax(0,1fr); grid-template-columns:minmax(0,0.92fr) minmax(0,1.25fr);">
-    <section class="panel" style="grid-column:1/-1">
+  <Page title="Board" crumb="Devices /" grid="grid-template-rows:134px minmax(0,1fr); grid-template-columns:minmax(0,1fr);">
+    <section class="panel">
       <div class="ph"><h2>Vitals</h2></div>
       <div class="pb flush tiles">{#each { length: 4 } as _, i (i)}{@render loadingTile()}{/each}</div>
     </section>
-    <section class="panel"><div class="ph"><h2>Slots</h2></div><div class="pb"><Skel rows={4} row="" style="height:26px" /></div></section>
-    <section class="panel"><div class="ph"><h2>Board Console</h2></div><div class="pb"><Skel rows={5} row="" style="height:18px" /></div></section>
+    <section class="panel"><div class="ph"><h2>Board Console</h2></div><div class="pb"><Skel rows={5} row="" style="height:22px" /></div></section>
   </Page>
 {:else if !device}
   <Page title="Board" crumb="Devices /" grid="grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr);">
@@ -645,7 +764,7 @@
     title={nameOf(device)}
     crumb="Devices /"
     grid={workspace === "overview"
-      ? "grid-template-rows:auto auto minmax(0,1fr); grid-template-columns:minmax(0,0.92fr) minmax(0,1.28fr);"
+      ? "grid-template-rows:auto auto minmax(0,1fr); grid-template-columns:minmax(0,1fr);"
       : "grid-template-rows:auto minmax(0,1fr); grid-template-columns:minmax(0,1fr);"}
   >
     {#snippet chips()}
@@ -685,7 +804,7 @@
     {/snippet}
 
     <!-- Icon-led Capability-Gated Workbench Bar -->
-    <nav class="ws-bar" style="grid-column:1/-1" aria-label="Device workspaces" data-workspace-bar>
+    <nav class="ws-bar" aria-label="Device workspaces" data-workspace-bar>
       {#each workspaces as ws (ws.id)}
         <button
           type="button"
@@ -707,378 +826,462 @@
     {:else if workspace === "field"}
       <Field3DWorkspace boardId={id} boardName={nameOf(device)} />
     {:else if workspace === "calibration"}
-      <CalibrationWorkspace boardName={nameOf(device)} />
+      <CalibrationWorkspace boardId={id} boardName={nameOf(device)} {cameras} />
     {:else if workspace === "hardware"}
       <section class="panel fill" style="min-height:0;overflow:hidden">
-        <HardwareCharts boardId={id} {isRaze} hardware={board?.hardware ?? []} stale={Boolean(stale)} />
+        <HardwareCharts
+          boardId={id}
+          {isRaze}
+          {online}
+          hardware={board?.hardware ?? []}
+          actions={board?.actions ?? []}
+          stale={Boolean(stale)}
+        />
+      </section>
+    {:else if workspace === "logs"}
+      <!-- Dedicated Board Logs Workspace -->
+      <section class="panel fill" style="min-height:0" data-panel="board-logs">
+        <div class="ph">
+          <h2>Board Service Logs</h2>
+          <span class="chip neu mono">{shownLogs.length} lines</span>
+          <span class="grow"></span>
+          <button type="button" class="btn sm quiet" onclick={togglePauseLogs}>
+            <Icon name={logsPaused ? "play" : "pause"} />{logsPaused ? "Resume" : "Pause"}
+          </button>
+          <button type="button" class="btn sm quiet" onclick={clearLogs}>Clear</button>
+          <button
+            type="button"
+            class="btn sm quiet"
+            disabled={shownLogs.length === 0}
+            onclick={() => copyText("logs", shownLogs.map((l) => `${l.time} [${l.level}] ${l.text}`).join("\n"))}
+          >
+            {copied === "logs" ? "Copied" : "Copy"}
+          </button>
+          <button type="button" class="btn sm quiet" disabled={shownLogs.length === 0} onclick={downloadBoardLogs}>
+            <Icon name="download" />Download
+          </button>
+        </div>
+        <div class="subbar" style="flex-wrap:wrap">
+          <div class="seg" role="radiogroup" aria-label="Service unit filter">
+            {#each LOG_UNITS as u (u.id)}
+              <button type="button" class:on={logUnit === u.id} onclick={() => (logUnit = u.id)}>{u.label}</button>
+            {/each}
+          </div>
+          <div class="seg" role="radiogroup" aria-label="Severity filter">
+            <button type="button" class:on={logFilter === "all"} onclick={() => (logFilter = "all")}>All</button>
+            <button type="button" class:on={logFilter === "warn"} onclick={() => (logFilter = "warn")}>Warn &amp; Err</button>
+            <button type="button" class:on={logFilter === "err"} onclick={() => (logFilter = "err")}>Errors</button>
+          </div>
+          <span class="sp"></span>
+          <input class="inp" style="width:220px;height:22px" placeholder="Search logs…" bind:value={logSearch} />
+        </div>
+        {#if clockUnset && !clockNoticeDismissed}
+          <Notice
+            tone="info"
+            text="Board RTC is not yet synced — timestamps show relative boot time instead of wall clock."
+            style="margin:6px 10px 0"
+            ondismiss={() => (clockNoticeDismissed = true)}
+          />
+        {/if}
+        <div class="pb lines" style="flex:1;min-height:0">
+          {#each shownLogs as row (row.key)}
+            <div class="ln" data-result={row.isResult ? row.level : undefined}>
+              <span class="t">{row.time}</span>
+              <span class="lv-{row.level}">{row.level}</span>
+              <span>{row.text}</span>
+            </div>
+          {:else}
+            <div class="empty-box" style="margin:0">{unread || "No log lines match the active filter."}</div>
+          {/each}
+        </div>
+      </section>
+    {:else if workspace === "slots"}
+      <!-- Dedicated OS & Slots Workspace (moved out of Overview) -->
+      <section class="panel fill" style="min-height:0" data-panel="slots">
+        <div class="ph">
+          <h2>OS Slots &amp; Boot History</h2>
+          {#if list && online}<span class="chip neu">{list.slots.length + (installing ? 1 : 0)} kept</span>{/if}
+          <span class="grow"></span>
+          <button class="btn sm pri" disabled={!online || installing || !!busy} data-slots-install onclick={() => go("flash", id)}>
+            <Icon name="plus" />Install / Update OS
+          </button>
+        </div>
+        {#if list && online}
+          <div class="fill" style="flex:1;min-height:0">
+            <div class="rows" style="flex:1 1 auto">
+              {#if install && install.stage !== "done"}
+                <div class="slot tall {install.final ? '' : 'write'}" data-install={install.stage}>
+                  <div style="min-width:0">
+                    <div class="l1">
+                      <b class="ell">{install.title}</b>
+                      <span class="chip {install.stage === 'failed' ? 'err' : install.final ? 'neu' : 'acc'}">
+                        {#if !install.final}<span class="dot spin"></span>{:else if install.stage === "failed"}<span class="dot err"></span>{/if}{STAGE[install.stage]}
+                      </span>
+                    </div>
+                    {#if install.final}
+                      <div class="l2 {install.stage === 'failed' ? 'err' : ''}" style="white-space:normal" data-install-detail>{install.detail || "Nothing was installed."}</div>
+                    {:else}
+                      <div class="l2">
+                        <div class="bar"><i style="width:{install.percent ?? 0}%"></i></div>
+                        <div class="ell" style="margin-top:3px">{installLine()}</div>
+                      </div>
+                    {/if}
+                  </div>
+                  <div class="acts">
+                    {#if install.final}
+                      <button disabled={!!busy} class="btn sm" onclick={() => run("dismiss", "board.slots.install.dismiss", {})}>Dismiss</button>
+                    {:else}
+                      <button disabled={!!busy} class="btn sm quiet" onclick={() => run("cancel", "board.slots.install.cancel", {})}>Cancel</button>
+                    {/if}
+                  </div>
+                </div>
+              {/if}
+              {#each list.slots as slot (slot.id)}
+                {#if removing === slot.id}
+                  <div class="slot tall confirm" data-slot={slot.id}>
+                    <div style="min-width:0">
+                      <div class="l1"><b>Remove {slotName(slot.id)}?</b></div>
+                      <div class="l2">{slot.version} · this cannot be undone</div>
+                    </div>
+                    <div class="acts">
+                      <button class="btn sm" onclick={() => (removing = "")}>Cancel</button>
+                      <button class="btn sm danger" onclick={async () => { await run("remove", "board.slots.remove", { slot: slot.id }); removing = ""; }}>Remove slot</button>
+                    </div>
+                  </div>
+                {:else}
+                  <div class="slot tall {slot.trial ? 'trial' : slot.default && !fallback(slot) ? 'dflt' : ''}" data-slot={slot.id}>
+                    <div style="min-width:0">
+                      <div class="l1">
+                        <b class="ell">{slotName(slot.id, true)} · {slot.version}</b>
+                        {#if slot.trial}
+                          <span class="chip warn"><span class="dot warn"></span>{slot.running ? "Trial" : "Trial pending"}</span>
+                        {:else if slot.running}
+                          <span class="chip ok"><span class="dot ok"></span>Running</span>
+                        {/if}
+                        {#if fallback(slot)}<span class="chip neu">Fallback</span>
+                        {:else if slot.default && !slot.trial}<span class="chip neu">Default</span>{/if}
+                        {#if slot.pinned}<span class="chip neu">Pinned</span>{/if}
+                        {#if slot.failed}<span class="chip err"><span class="dot err"></span>Failed</span>{/if}
+                      </div>
+                      {#if refusedSlot === slot.id && said}
+                        <div class="l2 err" style="white-space:normal" data-refused>{said.what.replace(` ${slot.id}`, "")} refused: {said.words}</div>
+                      {:else}
+                        <div class="l2 {slot.failed ? 'err' : ''}">{slotDetail(slot)}</div>
+                      {/if}
+                    </div>
+                    <div class="acts">
+                      {#if slot.trial && slot.running}
+                        <button disabled={!!busy} class="btn sm pri" onclick={() => run("confirm", "board.slots.confirm", { slot: slot.id })}>Confirm</button>
+                        <button disabled={!!busy} class="btn sm" onclick={() => run("rollback", "board.slots.rollback", { slot: slot.id })}>Roll back</button>
+                      {/if}
+                      {#if slot.pinned}
+                        <button disabled={!!busy} class="btn sm" onclick={() => run("unpin", "board.slots.unpin", { slot: slot.id })}>Unpin</button>
+                      {:else}
+                        <button disabled={!!busy} class="btn sm" onclick={() => run("pin", "board.slots.pin", { slot: slot.id })}><Icon name="pin" />Pin</button>
+                      {/if}
+                      {#if !slot.running && !slot.trial && !list.trial_slot}
+                        <button disabled={!!busy} class="btn sm" onclick={() => run("trial", "board.slots.trial", { slot: slot.id })}>Trial</button>
+                      {/if}
+                      {#if !slot.default && !slot.trial}
+                        <button disabled={!!busy} class="btn sm" onclick={() => run("default", "board.slots.default", { slot: slot.id })}>Set default</button>
+                      {/if}
+                      {#if removable(slot)}
+                        <button class="btn sm" onclick={() => (removing = slot.id)}>Remove</button>
+                      {/if}
+                    </div>
+                  </div>
+                {/if}
+              {/each}
+            </div>
+
+            <div class="keep">
+              Keep last
+              <select class="sel" aria-label="Keep last" value={list.keep} onchange={(event) => run("keep", "board.slots.keep", { keep: Number(event.currentTarget.value) })}>
+                {#each keeps as n (n)}<option value={n}>{n}</option>{/each}
+              </select>
+              · pinned &amp; default stay
+            </div>
+
+            <details class="boots-disclosure" open data-boots>
+              <summary class="boots-toggle">
+                <span class="up muted">Last boots</span>
+                <span class="chip neu">{boots.length}</span>
+              </summary>
+              <div class="boots-body">
+                {#each boots as boot (boot.n)}
+                  <div class="boot-row mono">
+                    <span class="faint">{boot.time}</span>
+                    <span>{boot.slot}</span>
+                    <span class="muted ell">{boot.outcome}{boot.reset ? ` · ${boot.reset}` : ""}</span>
+                  </div>
+                {:else}
+                  <div class="faint" style="padding:6px 10px;font-size:11px">No boot history reported yet.</div>
+                {/each}
+              </div>
+            </details>
+          </div>
+        {:else if reading}
+          <div class="pb"><Skel rows={4} row="" style="height:34px" /></div>
+        {:else}
+          <div class="empty-box"><div>{unread || "This board does not expose A/B OS slots."}</div></div>
+        {/if}
       </section>
     {:else if workspace === "orion"}
       <OrionTopicsWorkspace
+        boardId={id}
         boardName={nameOf(device)}
         ip={device.ip}
         mdns={device.mdns_host}
+        {online}
         hardware={board?.hardware ?? []}
         actions={board?.actions ?? []}
       />
     {:else}
-    <!-- Top Vitals Strip + Metadata + Primary "Open Web UI" -->
-    <section class="panel" style="grid-column:1/-1" data-panel="readings">
-      <div class="ph">
-        <h2>Vitals</h2>
-        {#if !online}<span class="kicker">offline · waiting for reconnection</span>
-        {:else if stale}<span class="kicker ell" data-stale>{stale.reason}</span>
-        {:else if tiles.length > 0}<span class="kicker">live · last 60 s</span>{/if}
-        <span class="grow"></span>
-        {#if stale && online}
-          <span class="chip warn"><span class="dot warn"></span>Stale · last read shown</span>
-        {:else if online && board?.connection?.live}
-          <span class="faint mono">updated {updated} s ago</span>
-        {/if}
-      </div>
-
-      {#if tiles.length > 0 && online}
-        <div class="pb flush tiles">
-          {#each tiles as tile, i (tile.key)}
-            <div class="tile" data-reading={tile.name}>
-              <div class="lbl">{tile.label}</div>
-              <div class="val" style={tile.over ? "color:var(--err-fg)" : ""}>{tile.valueText} <small>{tile.unitText}</small></div>
-              <div class="foot">{tile.footText}</div>
-              <Spark values={tile.history} series={stale ? "offline" : i + 1} />
-            </div>
-          {/each}
+      <!-- Overview: Vitals + Metadata (NO "updated X s ago", NO Slots clutter) -->
+      <section class="panel" data-panel="readings">
+        <div class="ph">
+          <h2>Vitals</h2>
+          {#if !online}<span class="kicker">offline · waiting for reconnection</span>
+          {:else if stale}<span class="kicker ell" data-stale>{stale.reason}</span>
+          {:else if tiles.length > 0}<span class="kicker">live · last 60 s</span>{/if}
+          <span class="grow"></span>
+          {#if stale && online}
+            <span class="chip warn" data-stale-chip><span class="dot warn"></span>Stale · last read shown</span>
+          {/if}
         </div>
-      {:else if online && reading}
-        <div class="pb flush tiles" data-tiles="loading">
-          {#each { length: 4 } as _, i (i)}{@render loadingTile()}{/each}
-        </div>
-      {:else}
-        <div class="pb flush" style="padding:10px 12px" data-tiles={online ? "none" : "offline"}>
-          <div class="faint">{unread || "This board reports no vitals readings yet."}</div>
-        </div>
-      {/if}
 
-      <div class="board-meta" data-board-info>
-        {#if online && boardHealth && boardHealth.total_count > 0}
-          {@const tone = boardHealth.status === "ok" ? "ok" : boardHealth.status === "degraded" ? "warn" : boardHealth.status === "faulted" ? "err" : "neu"}
-          <span class="chip {tone}" data-board-health={boardHealth.status}>
-            <span class="dot {tone}"></span>
-            {boardHealth.status === "ok" ? `Health OK (${boardHealth.ok_count}/${boardHealth.total_count})` : `${boardHealth.status}: ${boardHealth.issues.map((i) => i.device).slice(0, 2).join(", ")}`}
-          </span>
-        {/if}
-        {#if device.ip}
-          <span class="meta-item">
-            <span class="faint">IP</span>
-            <span class="mono" data-board-ip>{device.ip}</span>
-            <button type="button" class="btn sm quiet" onclick={() => device.ip && copyText("ip", device.ip)}>
-              {copied === "ip" ? "Copied" : "Copy IP"}
-            </button>
-          </span>
-        {/if}
-        {#if device.mdns_host}
-          <span class="meta-item ell">
-            <span class="faint">mDNS</span>
-            <span class="mono ell" data-board-mdns>{device.mdns_host}</span>
-            <button type="button" class="btn sm quiet" onclick={() => device.mdns_host && copyText("mdns", device.mdns_host)}>
-              {copied === "mdns" ? "Copied" : "Copy mDNS"}
-            </button>
-          </span>
-        {/if}
-        {#if online && webUiUrl}
-          <button type="button" class="btn sm pri" data-open-web-ui data-board-app-url={webUiUrl} onclick={openWebUi}>
-            <Icon name="external" />Open Web UI
-          </button>
-        {/if}
-        <span class="grow"></span>
-        {#if device.serial}
-          <span class="meta-item ell">
-            <span class="faint">Serial</span>
-            <span class="mono faint ell" data-board-serial>{device.serial}</span>
-          </span>
-        {/if}
-      </div>
-    </section>
-
-    <!-- Left Column: Slots + Compact Collapsible Last Boots -->
-    <section class="panel fill" style="min-height:0" data-panel="slots">
-      <div class="ph">
-        <h2>OS Slots</h2>
-        {#if list && online}<span class="chip neu">{list.slots.length + (installing ? 1 : 0)} kept</span>{/if}
-        <span class="grow"></span>
-        <button class="btn sm pri" disabled={!online || installing || !!busy} data-slots-install onclick={() => go("flash", id)}>
-          <Icon name="plus" />Install / Update
-        </button>
-      </div>
-      {#if list && online}
-        <div class="fill" style="flex:1;min-height:0">
-          <div class="rows" style="flex:1 1 auto">
-            {#if install && install.stage !== "done"}
-              <div class="slot tall {install.final ? '' : 'write'}" data-install={install.stage}>
-                <div style="min-width:0">
-                  <div class="l1">
-                    <b class="ell">{install.title}</b>
-                    <span class="chip {install.stage === 'failed' ? 'err' : install.final ? 'neu' : 'acc'}">
-                      {#if !install.final}<span class="dot spin"></span>{:else if install.stage === "failed"}<span class="dot err"></span>{/if}{STAGE[install.stage]}
-                    </span>
-                  </div>
-                  {#if install.final}
-                    <div class="l2 {install.stage === 'failed' ? 'err' : ''}" style="white-space:normal" data-install-detail>{install.detail || "Nothing was installed."}</div>
-                  {:else}
-                    <div class="l2">
-                      <div class="bar"><i style="width:{install.percent ?? 0}%"></i></div>
-                      <div class="ell" style="margin-top:3px">{installLine()}</div>
-                    </div>
-                  {/if}
-                </div>
-                <div class="acts">
-                  {#if install.final}
-                    <button disabled={!!busy} class="btn sm" onclick={() => run("dismiss", "board.slots.install.dismiss", {})}>Dismiss</button>
-                  {:else}
-                    <button disabled={!!busy} class="btn sm quiet" onclick={() => run("cancel", "board.slots.install.cancel", {})}>Cancel</button>
-                  {/if}
-                </div>
+        {#if tiles.length > 0 && online}
+          <div class="pb flush tiles">
+            {#each tiles as tile, i (tile.key)}
+              <div class="tile" data-reading={tile.name}>
+                <div class="lbl">{tile.label}</div>
+                <div class="val" style={tile.over ? "color:var(--err-fg)" : ""}>{tile.valueText} <small>{tile.unitText}</small></div>
+                <div class="foot">{tile.footText}</div>
+                <Spark values={tile.history} series={stale ? "offline" : i + 1} />
               </div>
-            {/if}
-            {#each list.slots as slot (slot.id)}
-              {#if removing === slot.id}
-                <div class="slot tall confirm" data-slot={slot.id}>
-                  <div style="min-width:0">
-                    <div class="l1"><b>Remove {slotName(slot.id)}?</b></div>
-                    <div class="l2">{slot.version} · this cannot be undone</div>
-                  </div>
-                  <div class="acts">
-                    <button class="btn sm" onclick={() => (removing = "")}>Cancel</button>
-                    <button class="btn sm danger" onclick={async () => { await run("remove", "board.slots.remove", { slot: slot.id }); removing = ""; }}>Remove slot</button>
-                  </div>
-                </div>
-              {:else}
-                <div class="slot tall {slot.trial ? 'trial' : slot.default && !fallback(slot) ? 'dflt' : ''}" data-slot={slot.id}>
-                  <div style="min-width:0">
-                    <div class="l1">
-                      <b class="ell">{slotName(slot.id, true)} · {slot.version}</b>
-                      {#if slot.trial}
-                        <span class="chip warn"><span class="dot warn"></span>{slot.running ? "Trial" : "Trial pending"}</span>
-                      {:else if slot.running}
-                        <span class="chip ok"><span class="dot ok"></span>Running</span>
-                      {/if}
-                      {#if fallback(slot)}<span class="chip neu">Fallback</span>
-                      {:else if slot.default && !slot.trial}<span class="chip neu">Default</span>{/if}
-                      {#if slot.pinned}<span class="chip neu">Pinned</span>{/if}
-                      {#if slot.failed}<span class="chip err"><span class="dot err"></span>Failed</span>{/if}
-                    </div>
-                    {#if refusedSlot === slot.id && said}
-                      <div class="l2 err" style="white-space:normal" data-refused>{said.what.replace(` ${slot.id}`, "")} refused: {said.words}</div>
-                    {:else}
-                      <div class="l2 {slot.failed ? 'err' : ''}">{slotDetail(slot)}</div>
-                    {/if}
-                  </div>
-                  <div class="acts">
-                    {#if slot.trial && slot.running}
-                      <button disabled={!!busy} class="btn sm pri" onclick={() => run("confirm", "board.slots.confirm", { slot: slot.id })}>Confirm</button>
-                      <button disabled={!!busy} class="btn sm" onclick={() => run("rollback", "board.slots.rollback", { slot: slot.id })}>Roll back</button>
-                    {/if}
-                    {#if slot.pinned}
-                      <button disabled={!!busy} class="btn sm" onclick={() => run("unpin", "board.slots.unpin", { slot: slot.id })}>Unpin</button>
-                    {:else}
-                      <button disabled={!!busy} class="btn sm" onclick={() => run("pin", "board.slots.pin", { slot: slot.id })}><Icon name="pin" />Pin</button>
-                    {/if}
-                    {#if !slot.running && !slot.trial && !list.trial_slot}
-                      <button disabled={!!busy} class="btn sm" onclick={() => run("trial", "board.slots.trial", { slot: slot.id })}>Trial</button>
-                    {/if}
-                    {#if !slot.default && !slot.trial}
-                      <button disabled={!!busy} class="btn sm" onclick={() => run("default", "board.slots.default", { slot: slot.id })}>Set default</button>
-                    {/if}
-                    {#if removable(slot)}
-                      <button class="btn sm" onclick={() => (removing = slot.id)}>Remove</button>
-                    {/if}
-                  </div>
-                </div>
-              {/if}
             {/each}
           </div>
-
-          <div class="keep">
-            Keep last
-            <select class="sel" aria-label="Keep last" value={list.keep} onchange={(event) => run("keep", "board.slots.keep", { keep: Number(event.currentTarget.value) })}>
-              {#each keeps as n (n)}<option value={n}>{n}</option>{/each}
-            </select>
-            · pinned &amp; default stay
-          </div>
-
-          <!-- Compact collapsible Last Boots disclosure tucked out of main space -->
-          <details class="boots-disclosure" data-boots>
-            <summary class="boots-toggle">
-              <span class="up muted">Last boots</span>
-              <span class="chip neu">{boots.length}</span>
-            </summary>
-            <div class="boots-body">
-              {#each boots as boot (boot.n)}
-                <div class="boot-row mono">
-                  <span class="faint">{boot.time}</span>
-                  <span>{boot.slot}</span>
-                  <span class="muted ell">{boot.outcome}{boot.reset ? ` · ${boot.reset}` : ""}</span>
-                </div>
-              {:else}
-                <div class="faint" style="padding:6px 10px;font-size:11px">No boot history reported yet.</div>
-              {/each}
-            </div>
-          </details>
-        </div>
-      {:else if reading}
-        <div class="pb"><Skel rows={4} row="" style="height:34px" /></div>
-      {:else}
-        <div class="empty-box"><div>{unread || "This board does not expose A/B OS slots."}</div></div>
-      {/if}
-    </section>
-
-    <!-- Right Column: Capability-Driven Dock (Logs, Hardware + 3D IMU, Files, Camera, Terminal) -->
-    <section class="panel fill" style="min-height:0" data-panel="dock">
-      <div class="tabbar">
-        <button type="button" class:on={tab === "logs"} onclick={() => (tab = "logs")}><Icon name="log" />Logs</button>
-        <button type="button" class:on={tab === "files"} onclick={() => (tab = "files")}><Icon name="folder" />Files</button>
-        <button type="button" class:on={tab === "term"} onclick={() => (tab = "term")}><Icon name="terminal" />Terminal</button>
-      </div>
-
-      <div class="panes">
-        {#if tab === "logs"}
-          <div class="pane" style="display:flex">
-            <div class="subbar">
-              <div class="seg">
-                <button type="button" class:on={logFilter === "all"} onclick={() => (logFilter = "all")}>All ({logRows.length})</button>
-                <button type="button" class:on={logFilter === "warn"} onclick={() => (logFilter = "warn")}>Warnings &amp; Errors</button>
-              </div>
-              {#if rawLogs.length === 0 && online}
-                <span class="chip neu">Activity &amp; health</span>
-              {/if}
-              <span class="sp"></span>
-              <button
-                type="button"
-                class="btn sm quiet"
-                disabled={logRows.length === 0}
-                onclick={() => copyText("logs", logRows.map((l) => `${l.time} [${l.level}] ${l.text}`).join("\n"))}
-              >
-                {copied === "logs" ? "Copied" : "Copy"}
-              </button>
-            </div>
-            {#if clockUnset}
-              <div class="note info" style="margin:6px 10px 0" data-clock-unset>
-                Board RTC is not yet synced — timestamps show relative boot time instead of build epoch.
-              </div>
-            {/if}
-            <div class="pb lines" style="flex:1;min-height:0">
-              {#each logRows as row (row.key)}
-                <div class="ln" data-result={row.isResult ? row.level : undefined}>
-                  <span class="t">{row.time}</span>
-                  <span class="lv-{row.level}">{row.level}</span>
-                  <span>{row.text}</span>
-                </div>
-              {:else}
-                <div class="empty-box" style="margin:0">{unread || "Waiting for live service logs and board activity…"}</div>
-              {/each}
-            </div>
-          </div>
-        {:else if tab === "files"}
-          <div class="pane" style="display:flex" data-panel-files>
-            {#if !online}
-              <div class="empty-box"><div>{unread}</div></div>
-            {:else if filesOffered === false}
-              <div class="empty-box"><div>This board does not expose Orion file roots.</div></div>
-            {:else}
-              <div class="subbar">
-                {#each fileRoots as r (r.name)}
-                  <button type="button" class="btn sm {activeRoot === r.name ? 'pri' : 'quiet'}" onclick={() => { selectedFile = null; filePreview = null; void loadDir(r.name, ""); }}>
-                    {r.name}
-                  </button>
-                {/each}
-                {#if activeDir}
-                  <button
-                    type="button"
-                    class="btn sm quiet"
-                    onclick={() => {
-                      const up = activeDir.split("/").slice(0, -1).join("/");
-                      selectedFile = null;
-                      filePreview = null;
-                      void loadDir(activeRoot, up);
-                    }}
-                  >
-                    ↑ Up
-                  </button>
-                {/if}
-                <span class="mono faint ell">/{activeRoot}{activeDir ? `/${activeDir}` : ""}</span>
-                <span class="sp"></span>
-                <button type="button" class="btn sm" onclick={backupFiles}><Icon name="download" />Backup</button>
-                <button type="button" class="btn sm quiet" onclick={() => loadRoots()}><Icon name="retry" /></button>
-              </div>
-              {#if filesMsg}
-                <div class="note info" style="margin:6px 10px 0" data-files-msg>{filesMsg}</div>
-              {/if}
-              <div class="files-split">
-                <!-- Left: Directory Tree -->
-                <div class="files-tree">
-                  {#if filesLoading && fileEntries.length === 0}
-                    <div style="padding:10px"><Skel rows={5} row="" style="height:20px" /></div>
-                  {:else}
-                    {#each fileEntries as entry (entry.path)}
-                      <button
-                        type="button"
-                        class="file-item"
-                        class:sel={selectedFile?.path === entry.path}
-                        data-file-entry={entry.name}
-                        data-file-kind={entry.kind}
-                        onclick={() => inspectFile(entry)}
-                      >
-                        <Icon name={entry.kind === "dir" ? "folder" : "file"} />
-                        <span class="ell">{entry.name}{entry.kind === "dir" ? "/" : ""}</span>
-                        {#if entry.kind === "file"}<span class="faint mono">{size(entry.size)}</span>{/if}
-                      </button>
-                    {:else}
-                      <div class="faint" style="padding:12px;font-size:11px">Empty directory.</div>
-                    {/each}
-                  {/if}
-                </div>
-                <!-- Right: File Inspector -->
-                <div class="files-inspector">
-                  {#if selectedFile}
-                    <div class="insp-head">
-                      <b class="ell">{selectedFile.name}</b>
-                      <span class="chip neu mono">{size(selectedFile.size)}</span>
-                      {#if !activeRootWritable}<span class="chip neu">Read-only</span>{/if}
-                      <span class="sp"></span>
-                      <button type="button" class="btn sm" onclick={downloadFile}><Icon name="download" />Download</button>
-                      {#if filePreview && !filePreview.binary && !filePreview.truncated && activeRootWritable}
-                        {#if editMode}
-                          <button type="button" class="btn sm pri" data-file-save onclick={saveFile}>Save</button>
-                          <button type="button" class="btn sm quiet" onclick={() => (editMode = false)}>Cancel</button>
-                        {:else}
-                          <button type="button" class="btn sm" data-file-edit onclick={() => (editMode = true)}>Edit</button>
-                        {/if}
-                      {/if}
-                    </div>
-                    {#if !filePreview}
-                      <div class="empty-box"><div>Loading preview…</div></div>
-                    {:else if filePreview.binary}
-                      <div class="empty-box"><div>Binary file ({size(selectedFile.size)}). Use Download to inspect locally.</div></div>
-                    {:else if editMode}
-                      <textarea class="file-editor mono" data-file-editor bind:value={editText}></textarea>
-                    {:else}
-                      <pre class="file-pre mono" data-file-preview>{filePreview.text}</pre>
-                    {/if}
-                  {:else}
-                    <div class="empty-box">
-                      <Icon name="file" sm={false} />
-                      <div>Select a file from the tree to inspect, edit, or download.</div>
-                    </div>
-                  {/if}
-                </div>
-              </div>
-            {/if}
+        {:else if online && reading}
+          <div class="pb flush tiles" data-tiles="loading">
+            {#each { length: 4 } as _, i (i)}{@render loadingTile()}{/each}
           </div>
         {:else}
-          <div class="pane" style="display:flex">
-            <TerminalPane {id} boardName={nameOf(device)} {online} allowPopout={true} />
+          <div class="pb flush" style="padding:10px 12px" data-tiles={online ? "none" : "offline"}>
+            <div class="faint">{unread || "This board reports no vitals readings yet."}</div>
           </div>
         {/if}
-      </div>
-    </section>
+
+        <div class="board-meta" data-board-info>
+          {#if online && boardHealth && boardHealth.total_count > 0}
+            {@const tone = boardHealth.status === "ok" ? "ok" : boardHealth.status === "degraded" ? "warn" : boardHealth.status === "faulted" ? "err" : "neu"}
+            <span class="chip {tone}" data-board-health={boardHealth.status}>
+              <span class="dot {tone}"></span>
+              {boardHealth.status === "ok" ? `Health OK (${boardHealth.ok_count}/${boardHealth.total_count})` : `${boardHealth.status}: ${boardHealth.issues.map((i) => i.device).slice(0, 2).join(", ")}`}
+            </span>
+          {/if}
+          {#if device.ip}
+            <span class="meta-item">
+              <span class="faint">IP</span>
+              <span class="mono" data-board-ip>{device.ip}</span>
+              <button type="button" class="btn sm quiet" onclick={() => device.ip && copyText("ip", device.ip)}>
+                {copied === "ip" ? "Copied" : "Copy IP"}
+              </button>
+            </span>
+          {/if}
+          {#if device.mdns_host}
+            <span class="meta-item ell">
+              <span class="faint">mDNS</span>
+              <span class="mono ell" data-board-mdns>{device.mdns_host}</span>
+              <button type="button" class="btn sm quiet" onclick={() => device.mdns_host && copyText("mdns", device.mdns_host)}>
+                {copied === "mdns" ? "Copied" : "Copy mDNS"}
+              </button>
+            </span>
+          {/if}
+          {#if online && webUiUrl}
+            <button type="button" class="btn sm pri" data-open-web-ui data-board-app-url={webUiUrl} onclick={openWebUi}>
+              <Icon name="external" />Open Web UI
+            </button>
+          {/if}
+          <span class="grow"></span>
+          {#if device.serial}
+            <span class="meta-item ell">
+              <span class="faint">Serial</span>
+              <span class="mono faint ell" data-board-serial>{device.serial}</span>
+            </span>
+          {/if}
+        </div>
+      </section>
+
+      <!-- Spacious Full-Width Overview Dock: File Explorer + Terminal -->
+      <section class="panel fill" style="min-height:0" data-panel="dock">
+        <div class="tabbar">
+          <button
+            type="button"
+            class:on={tab === "files"}
+            onclick={() => {
+              tab = "files";
+              if (online && (!filesOffered || fileEntries.length === 0)) void loadRoots();
+            }}
+          >
+            <Icon name="folder" />Files
+          </button>
+          <button type="button" class:on={tab === "term"} onclick={() => (tab = "term")}><Icon name="terminal" />Terminal</button>
+          <span class="sp"></span>
+          <button type="button" class="btn sm quiet" style="margin:4px 8px" onclick={() => (workspace = "logs")}>
+            <Icon name="log" />View Board Logs
+          </button>
+        </div>
+
+        <div class="panes">
+          {#if tab === "files"}
+            <div class="pane" style="display:flex" data-panel-files>
+              {#if !online}
+                <div class="empty-box"><div>{unread}</div></div>
+              {:else if filesOffered === false}
+                <div class="empty-box"><div>This board does not expose Orion file roots.</div></div>
+              {:else}
+                <div class="subbar">
+                  {#each fileRoots as r (r.name)}
+                    <button type="button" class="btn sm {activeRoot === r.name ? 'pri' : 'quiet'}" onclick={() => { selectedFile = null; filePreview = null; fileDialog = null; void loadDir(r.name, ""); }}>
+                      {r.name}
+                    </button>
+                  {/each}
+                  {#if activeDir}
+                    <button
+                      type="button"
+                      class="btn sm quiet"
+                      onclick={() => {
+                        const up = activeDir.split("/").slice(0, -1).join("/");
+                        selectedFile = null;
+                        filePreview = null;
+                        fileDialog = null;
+                        void loadDir(activeRoot, up);
+                      }}
+                    >
+                      ↑ Up
+                    </button>
+                  {/if}
+                  <span class="mono faint ell">/{activeRoot}{activeDir ? `/${activeDir}` : ""}</span>
+                  <span class="sp"></span>
+                  {#if activeRootWritable}
+                    <button type="button" class="btn sm" onclick={uploadFile} title="Upload local file into current folder">
+                      <Icon name="upload" />Upload
+                    </button>
+                    <button type="button" class="btn sm quiet" onclick={() => (fileDialog = { kind: "mkdir", value: "" })} title="Create new folder">
+                      <Icon name="folderPlus" />New Folder
+                    </button>
+                  {/if}
+                  <button type="button" class="btn sm quiet" onclick={backupFiles}><Icon name="download" />Backup</button>
+                  <button type="button" class="btn sm quiet" onclick={() => loadRoots()} title="Refresh files"><Icon name="retry" /></button>
+                </div>
+
+                {#if fileDialog}
+                  <div class="file-inline-bar">
+                    {#if fileDialog.kind === "mkdir"}
+                      <span class="faint">New folder in /{activeRoot}{activeDir ? `/${activeDir}` : ""}:</span>
+                      <input class="inp mono" style="width:200px" placeholder="folder-name" bind:value={fileDialog.value} onkeydown={(e) => e.key === "Enter" && submitFileDialog()} />
+                      <button type="button" class="btn sm pri" onclick={submitFileDialog}>Create</button>
+                    {:else if fileDialog.kind === "rename" && selectedFile}
+                      <span class="faint">Rename <b>{selectedFile.name}</b> to:</span>
+                      <input class="inp mono" style="width:220px" bind:value={fileDialog.value} onkeydown={(e) => e.key === "Enter" && submitFileDialog()} />
+                      <button type="button" class="btn sm pri" onclick={submitFileDialog}>Rename</button>
+                    {:else if fileDialog.kind === "delete" && selectedFile}
+                      <span>Delete <b>{selectedFile.name}</b> permanently?</span>
+                      <button type="button" class="btn sm danger" onclick={submitFileDialog}>Confirm Delete</button>
+                    {/if}
+                    <button type="button" class="btn sm quiet" onclick={() => (fileDialog = null)}>Cancel</button>
+                  </div>
+                {/if}
+
+                {#if filesMsg}
+                  <div data-files-msg>
+                    <Notice
+                      tone={filesMsg.tone}
+                      text={filesMsg.text}
+                      style="margin:6px 10px 0"
+                      ondismiss={() => (filesMsg = null)}
+                    />
+                  </div>
+                {/if}
+
+                <div class="files-split">
+                  <!-- Left: Directory Tree -->
+                  <div class="files-tree">
+                    {#if filesLoading && fileEntries.length === 0}
+                      <div style="padding:10px"><Skel rows={5} row="" style="height:20px" /></div>
+                    {:else}
+                      {#each fileEntries as entry (entry.path)}
+                        <button
+                          type="button"
+                          class="file-item"
+                          class:sel={selectedFile?.path === entry.path}
+                          data-file-entry={entry.name}
+                          data-file-kind={entry.kind}
+                          onclick={() => inspectFile(entry)}
+                        >
+                          <Icon name={entry.kind === "dir" ? "folder" : "file"} />
+                          <span class="ell">{entry.name}{entry.kind === "dir" ? "/" : ""}</span>
+                          {#if entry.kind === "file"}<span class="faint mono">{size(entry.size)}</span>{/if}
+                        </button>
+                      {:else}
+                        <div class="faint" style="padding:12px;font-size:11px">Empty directory.</div>
+                      {/each}
+                    {/if}
+                  </div>
+                  <!-- Right: File Inspector -->
+                  <div class="files-inspector">
+                    {#if selectedFile}
+                      <div class="insp-head">
+                        <b class="ell">{selectedFile.name}</b>
+                        <span class="chip neu mono">{size(selectedFile.size)}</span>
+                        {#if !activeRootWritable}<span class="chip neu">Read-only</span>{/if}
+                        <span class="sp"></span>
+                        <button type="button" class="btn sm" onclick={downloadFile}><Icon name="download" />Download</button>
+                        {#if activeRootWritable}
+                          <button type="button" class="btn sm quiet" onclick={() => (fileDialog = { kind: "rename", value: selectedFile?.name ?? "" })}>
+                            <Icon name="edit" />Rename
+                          </button>
+                          <button type="button" class="btn sm quiet" onclick={() => (fileDialog = { kind: "delete", value: "" })}>
+                            <Icon name="trash" />Delete
+                          </button>
+                        {/if}
+                        {#if filePreview && !filePreview.binary && !filePreview.truncated && activeRootWritable}
+                          {#if editMode}
+                            <button type="button" class="btn sm pri" data-file-save onclick={saveFile}>Save</button>
+                            <button type="button" class="btn sm quiet" onclick={() => (editMode = false)}>Cancel</button>
+                          {:else}
+                            <button type="button" class="btn sm" data-file-edit onclick={() => (editMode = true)}>Edit</button>
+                          {/if}
+                        {/if}
+                      </div>
+                      {#if !filePreview}
+                        <div class="empty-box"><div>Loading preview…</div></div>
+                      {:else if filePreview.binary}
+                        <div class="empty-box">
+                          <div>Binary or restricted file ({size(selectedFile.size)}). Use Download to inspect locally, or open Board Logs for system journals.</div>
+                        </div>
+                      {:else if editMode}
+                        <textarea class="file-editor mono" data-file-editor bind:value={editText}></textarea>
+                      {:else}
+                        <pre class="file-pre mono" data-file-preview>{filePreview.text}</pre>
+                      {/if}
+                    {:else}
+                      <div class="empty-box">
+                        <Icon name="file" sm={false} />
+                        <div>Select a file from the tree to inspect, edit, rename, delete, or download.</div>
+                      </div>
+                    {/if}
+                  </div>
+                </div>
+              {/if}
+            </div>
+          {:else}
+            <div class="pane" style="display:flex">
+              <TerminalPane {id} boardName={nameOf(device)} {online} allowPopout={true} />
+            </div>
+          {/if}
+        </div>
+      </section>
     {/if}
   </Page>
 {/if}
@@ -1150,6 +1353,15 @@
     flex: none;
     min-width: 0;
   }
+  .file-inline-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--accent-tint);
+    font-size: 11px;
+  }
   .boots-disclosure {
     border-top: 1px solid var(--hairline);
     background: var(--inset);
@@ -1164,7 +1376,7 @@
     list-style: none;
   }
   .boots-body {
-    max-height: 120px;
+    max-height: 180px;
     overflow-y: auto;
     border-top: 1px solid var(--hairline);
   }
@@ -1180,7 +1392,7 @@
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: minmax(160px, 0.44fr) minmax(0, 1fr);
+    grid-template-columns: minmax(210px, 0.36fr) minmax(0, 1fr);
     overflow: hidden;
   }
   .files-tree {

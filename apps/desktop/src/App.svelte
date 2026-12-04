@@ -7,6 +7,7 @@
   import Disk from "./lib/flash/Disk.svelte";
   import Mcu from "./lib/mcu/Mcu.svelte";
   import Systemcore from "./lib/robot/Systemcore.svelte";
+  import AppLogs from "./lib/settings/AppLogs.svelte";
   import Settings from "./lib/settings/Settings.svelte";
   import TerminalWindow from "./lib/board/TerminalWindow.svelte";
   import { route } from "./lib/stores/route.svelte";
@@ -31,6 +32,8 @@
       {#key route.arg}<Mcu id={route.arg} />{/key}
     {:else if route.page === "systemcore"}
       {#key route.arg}<Systemcore id={route.arg} />{/key}
+    {:else if route.page === "logs"}
+      <AppLogs />
     {:else}
       <Settings />
     {/if}

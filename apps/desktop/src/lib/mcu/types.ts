@@ -40,6 +40,22 @@ export type EspTelemetrySummary = {
   p90_ms?: number;
   p99_ms?: number;
   max_ms?: number;
+  tags_latest?: number;
+  heap_used_bytes?: number;
+  heap_free_bytes?: number;
+  temp_c?: number;
+  board?: string;
+  chip?: string;
+  fw?: string;
+};
+
+export type EspFirmwareProfile = {
+  name: string;
+  path: string;
+  kind: "manifest" | "bin";
+  chip: string | null;
+  size: number;
+  source: string;
 };
 
 export type EspCaptureRecord = {

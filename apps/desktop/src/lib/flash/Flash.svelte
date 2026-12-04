@@ -6,6 +6,7 @@
   import Page from "../ui/Page.svelte";
   import Icon from "../ui/Icon.svelte";
   import Skel from "../ui/Skel.svelte";
+  import Notice from "../ui/Notice.svelte";
   import { call } from "../api/client";
   import { app, breadcrumb, inventory, settings, topic } from "../stores/app.svelte";
   import { go } from "../stores/route.svelte";
@@ -339,10 +340,12 @@
       {#if sourceTab === "releases"}
         <div class="rows" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px" data-releases-pane>
           {#if downloadMsg}
-            <div class="note info" data-download-msg>{downloadMsg}</div>
+            <div data-download-msg>
+              <Notice tone="info" text={downloadMsg} ondismiss={() => (downloadMsg = "")} />
+            </div>
           {/if}
           {#if releasesError}
-            <div class="note warn">{releasesError}</div>
+            <Notice tone="warn" text={releasesError} ondismiss={() => (releasesError = "")} />
           {/if}
           {#if releasesLoading && releases.length === 0}
             <Skel rows={4} row="" style="height:28px" />
