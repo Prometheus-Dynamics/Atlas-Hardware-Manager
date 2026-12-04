@@ -19,7 +19,7 @@ test("the simulated devices arrive by events and fill the clean sidebar tree (no
     "bench-b",
     "old-bench",
     "SD card 64 GB",
-    "Flash & Update",
+    "Atlas Logs",
     "Settings",
   ]);
   await expect(side).toContainText("Bootloaders");
@@ -41,8 +41,8 @@ test("the tree leads to each screen and back works", async ({ app }) => {
   await expect(side.locator("a.nav.on")).toContainText("All devices");
   await side.getByText("Settings").click();
   await expect(app.locator("header.top h1")).toHaveText("Settings");
-  await side.getByText("Flash & Update").click();
-  await expect(app.locator("header.top h1")).toHaveText("Flash & Update");
+  await side.getByText("Atlas Logs").click();
+  await expect(app.locator("header.top h1")).toHaveText("Atlas Logs");
   await app.goBack();
   await expect(app.locator("header.top h1")).toHaveText("Settings");
   await side.getByText("All devices").click();

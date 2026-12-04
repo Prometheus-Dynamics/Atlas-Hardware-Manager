@@ -5,7 +5,7 @@ import { DEMO, SETTLE, SIZES, demoSettled, expect, expectNoOverflow, test } from
 
 test("unified Flash & Update offers GitHub Releases with Update available badge and 4-stage progress bar", async ({ app }) => {
   await demoSettled(app);
-  await app.locator("aside.side").getByText("Flash & Update").click();
+  await app.locator("aside.side").getByText(DEMO.bootRom.name, { exact: true }).click();
   await expect(app.locator("header.top h1")).toHaveText("Flash & Update");
 
   // 4-stage animated pipeline visible.
@@ -41,7 +41,7 @@ for (const size of SIZES) {
   test(`flash & update screen does not overflow at ${size.width}x${size.height}`, async ({ app }) => {
     await app.setViewportSize(size);
     await demoSettled(app);
-    await app.locator("aside.side").getByText("Flash & Update").click();
+    await app.locator("aside.side").getByText(DEMO.bootRom.name, { exact: true }).click();
     await expect(app.locator("[data-stage-track]")).toBeVisible();
     await expectNoOverflow(app);
   });

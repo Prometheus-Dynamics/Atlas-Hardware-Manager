@@ -7,6 +7,7 @@
   //   with `CASE_IN_IMU = [0, √½, -√½, 0]` and smooth 60 FPS SLERP (zero Svelte DOM churn).
   import { onMount } from "svelte";
   import { subscribeFast, type FastTelemetry } from "../stores/app.svelte";
+  import { prefs } from "../stores/prefs.svelte";
   import type { BoardDevice } from "./types";
   import {
     type Quat,
@@ -25,16 +26,20 @@
     boardId = "",
     isRaze = true,
     hardware = [],
+    onCalibrate,
+    calibrating = false,
   }: {
     boardId?: string;
     isRaze?: boolean;
     hardware?: BoardDevice[];
+    onCalibrate?: () => void;
+    calibrating?: boolean;
   } = $props();
 
   let webglFailed = $state(false);
   let hasLiveSignal = $state(false);
   let rateHz = $state(0);
-  let sourceKind = $state<"fused" | "mahony" | "euler" | "standby">("standby");
+  let sourceKind = $state<"fused" | "euler" | "mahony" | "standby">("standby");
 
   let hostEl = $state<HTMLDivElement | null>(null);
   let fallbackCanvas = $state<HTMLCanvasElement | null>(null);
@@ -42,31 +47,34 @@
   let pitchEl = $state<HTMLElement | null>(null);
   let yawEl = $state<HTMLElement | null>(null);
 
-  // Mutable high-frequency state outside Svelte reactivity so 20-60 Hz updates cost zero DOM diffs.
+  // Mutable high-frequency state outside Svelte reactivity so 30-60 Hz updates cost zero DOM diffs.
   let targetQuat: Quat = caseOrientation([1, 0, 0, 0]);
   let displayQuat: Quat = caseOrientation([1, 0, 0, 0]);
   let yawZero: Quat = [1, 0, 0, 0];
   let rawQuat: Quat = [1, 0, 0, 0];
   let lastSampleMs = 0;
+  let fastStreamActive = false;
   let sampleTimes: number[] = [];
   let resetOrbitFn: (() => void) | null = null;
 
   function ingestImu(imu: FastTelemetry["imu"], tsMs: number) {
     let next: Quat | null = null;
     if (imu.quat) {
-      // Lemnos `orientation/1` fused quaternion (IMU frame -> world z-up).
+      // Priority 1: Lemnos `orientation/1` fused quaternion (IMU frame -> world z-up).
       next = normalize(imu.quat);
       sourceKind = "fused";
+    } else if (imu.euler) {
+      // Priority 2: Board-fused Euler angles (`lemnos.orientation` roll/pitch/yaw -> zero drift!).
+      next = fromEulerDeg(imu.euler[0], imu.euler[1], imu.euler[2]);
+      sourceKind = imu.euler_fused ? "fused" : "euler";
     } else if (imu.accel && imu.gyro) {
-      const dt = lastSampleMs > 0 ? (tsMs - lastSampleMs) / 1000 : 0.05;
+      // Priority 3: Fallback client-side Mahony ONLY when board publishes neither quat nor Euler.
+      const dt = lastSampleMs > 0 ? (tsMs - lastSampleMs) / 1000 : 0.033;
       next =
         lastSampleMs === 0
           ? fromGravity(imu.accel[0], imu.accel[1], imu.accel[2])
           : mahonyStep(rawQuat, imu.gyro, imu.accel, dt);
       sourceKind = "mahony";
-    } else if (imu.euler) {
-      next = fromEulerDeg(imu.euler[0], imu.euler[1], imu.euler[2]);
-      sourceKind = "euler";
     } else if (imu.accel) {
       next = fromGravity(imu.accel[0], imu.accel[1], imu.accel[2]);
       sourceKind = "mahony";
@@ -90,9 +98,10 @@
     }
   }
 
-  // Fallback feed from 1 Hz `hardware` prop (handles Lemnos `quaternion.*`, `acceleration.*`,
-  // `angular_rate.*`, and `roll`/`pitch`/`yaw` with automatic rad->deg conversion).
+  // Fallback feed from 1 Hz `hardware` prop — ONLY used until `board_fast:<id>` arrives so 1 Hz
+  // updates never interfere with or clobber the 30 Hz live stream.
   $effect(() => {
+    if (fastStreamActive) return;
     const flat: Record<string, { v: number; unit: string }> = {};
     for (const dev of hardware) {
       for (const r of dev.readings) {
@@ -121,7 +130,8 @@
     const gx = pick("angular_rate.x", "gyro_x", "gyro.x", "gx");
     const gy = pick("angular_rate.y", "gyro_y", "gyro.y", "gy");
     const gz = pick("angular_rate.z", "gyro_z", "gyro.z", "gz");
-    const g = gx && gy && gz ? ([gx.v, gy.v, gz.v] as [number, number, number]) : null;
+    const gScale = gx?.unit.includes("deg") || gx?.unit.includes("°") ? Math.PI / 180 : 1;
+    const g = gx && gy && gz ? ([gx.v * gScale, gy.v * gScale, gz.v * gScale] as [number, number, number]) : null;
 
     const r = pick("roll", "roll_rad", "roll_deg", "orientation.roll");
     const p = pick("pitch", "pitch_rad", "pitch_deg", "orientation.pitch");
@@ -137,10 +147,14 @@
     }
   });
 
-  // Direct 20 Hz subscription (bypasses Svelte reactive tree completely).
+  // Direct 30 Hz subscription (bypasses Svelte reactive tree completely).
   $effect(() => {
     if (!boardId) return;
+    fastStreamActive = false;
     return subscribeFast(boardId, (frame) => {
+      if (frame.imu.quat || frame.imu.euler || frame.imu.accel) {
+        fastStreamActive = true;
+      }
       ingestImu(frame.imu, frame.ts_ms);
     });
   });
@@ -178,11 +192,12 @@
         const { OrbitControls } = await import("three/examples/jsm/controls/OrbitControls.js");
         if (gone || !hostEl) return;
 
-        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
-        renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+        const dprCap = prefs.quality3d === "low" ? 1 : prefs.quality3d === "medium" ? 1.5 : 2;
+        const renderer = new THREE.WebGLRenderer({ antialias: prefs.quality3d !== "low", alpha: true, powerPreference: "high-performance" });
+        renderer.setPixelRatio(Math.min(dprCap, window.devicePixelRatio || 1));
         renderer.toneMapping = THREE.ACESFilmicToneMapping;
         renderer.toneMappingExposure = 1.08;
-        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.enabled = prefs.quality3d !== "low";
         renderer.shadowMap.type = THREE.PCFSoftShadowMap;
         hostEl.appendChild(renderer.domElement);
 
@@ -418,8 +433,13 @@
         const qThree = new THREE.Quaternion();
         let raf = 0;
         let inView = true;
-        const stepLoop = () => {
-          displayQuat = slerp(displayQuat, targetQuat, 0.32);
+        let lastFrameTime = performance.now();
+        const stepLoop = (now: number) => {
+          const dt = Math.min(0.05, Math.max(0.001, (now - lastFrameTime) / 1000));
+          lastFrameTime = now;
+          // Crisp frame-rate-independent SLERP (~99% settled within 150ms, zero sluggish lag)
+          const alpha = 1 - Math.exp(-28 * dt);
+          displayQuat = slerp(displayQuat, targetQuat, alpha);
           qThree.set(displayQuat[1], displayQuat[2], displayQuat[3], displayQuat[0]);
           board.quaternion.copy(qThree);
           controls.update();
@@ -502,6 +522,11 @@
       {/if}
     </span>
     <span class="sp"></span>
+    {#if onCalibrate}
+      <button type="button" class="btn sm" disabled={calibrating} onclick={onCalibrate} title="Recalibrate board IMU bias">
+        {calibrating ? "Calibrating…" : "Calibrate IMU"}
+      </button>
+    {/if}
     <button type="button" class="btn sm quiet" onclick={zeroHeading} title="Zero yaw heading">Zero yaw</button>
     <button type="button" class="btn sm quiet" onclick={resetView} title="Reset camera orbit (or double-click)">Reset</button>
   </div>

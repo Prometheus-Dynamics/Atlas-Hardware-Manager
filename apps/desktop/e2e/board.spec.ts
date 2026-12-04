@@ -52,33 +52,35 @@ test("top bar, uncluttered vitals, Open Web UI, and Reboot transition work clean
   expect(await bridge.call("sim.node", { runs: "lemnos.reboot.call" })).toBe(beforeRuns + 1);
 });
 
-test("Logs tab shows live board logs with wall/boot time and Last Boots is compact collapsible", async ({ app, bridge }) => {
+test("Dedicated Board Logs tab shows live logs with unit & severity filters, and OS & Slots holds Last Boots", async ({ app, bridge }) => {
   await openBoard(app, bridge);
-  await simNode(bridge, { log: "camera: frame loop started" });
-  const lines = app.locator('[data-panel="dock"] .lines .ln');
-  await expect(lines.first()).toContainText("camera: frame loop started");
+  await app.locator('[data-ws="logs"]').click();
+  await expect(app.locator('[data-panel="board-logs"]')).toBeVisible();
+  await simNode(bridge, { log: "lemnosd: camera frame loop started" });
+  const lines = app.locator('[data-panel="board-logs"] .lines .ln');
+  await expect(lines.first()).toContainText("camera frame loop started");
   await simNode(bridge, { log: "warn: 2 frames dropped" });
   await expect(lines.first()).toContainText("2 frames dropped");
   await expect(lines.first().locator(".lv-warn")).toHaveText("warn");
 
-  // Compact Last Boots disclosure is collapsed by default and opens on click.
+  // OS & Slots tab holds A/B slots and Last Boots disclosure.
+  await app.locator('[data-ws="slots"]').click();
   const boots = app.locator("details[data-boots]");
-  await expect(boots).not.toHaveAttribute("open");
-  await boots.locator("summary").click();
-  await expect(boots).toHaveAttribute("open", "");
+  await expect(boots).toBeVisible();
 });
 
-test("Hardware & IMU workspace displays grouped Canvas charts and 3D CAD IMU orientation viewer", async ({ app, bridge }) => {
+test("Hardware workspace displays unified interactive Canvas charts, controls, and 3D CAD IMU viewer", async ({ app, bridge }) => {
   await openBoard(app, bridge);
   await app.locator('[data-ws="hardware"]').click();
   await expect(app.locator("[data-panel-hardware]")).toBeVisible();
+  await expect(app.locator("[data-hw-controls]")).toBeVisible();
   await expect(app.locator("[data-hw-charts] [data-chart]").first()).toBeVisible();
   await expect(app.locator("[data-imu-viewer] canvas")).toBeVisible(SETTLE);
   await expect(app.locator("[data-imu-viewer]")).toContainText("Roll");
   await expect(app.locator("[data-imu-viewer]")).toContainText("Pitch");
 });
 
-test("Workbench bar switches cleanly across Pipelines, Cameras, 3D Field, Calibration, Hardware & IMU, and Orion & NT4", async ({ app, bridge }) => {
+test("Workbench bar switches cleanly across Pipelines, Cameras, 3D Field, Calibration, Hardware, Logs, OS & Slots, and Orion & NT4", async ({ app, bridge }) => {
   await openBoard(app, bridge);
   await app.locator('[data-ws="pipelines"]').click();
   await expect(app.locator('[data-workspace="pipelines"]')).toBeVisible();
@@ -92,13 +94,21 @@ test("Workbench bar switches cleanly across Pipelines, Cameras, 3D Field, Calibr
 
   await app.locator('[data-ws="calibration"]').click();
   await expect(app.locator('[data-workspace="calibration"]')).toBeVisible();
+  await app.locator('[data-workspace="calibration"]').getByRole("button", { name: /Printable Board/i }).click();
+  await expect(app.locator('[data-workspace="calibration"]')).toContainText("Print 100%");
 
   await app.locator('[data-ws="hardware"]').click();
   await expect(app.locator("[data-imu-viewer]")).toBeVisible();
 
+  await app.locator('[data-ws="logs"]').click();
+  await expect(app.locator('[data-panel="board-logs"]')).toBeVisible();
+
+  await app.locator('[data-ws="slots"]').click();
+  await expect(app.locator('[data-panel="slots"]')).toBeVisible();
+
   await app.locator('[data-ws="orion"]').click();
   await expect(app.locator('[data-workspace="orion"]')).toBeVisible();
-  await expect(app.locator('[data-workspace="orion"]')).toContainText("Live Orion");
+  await expect(app.locator('[data-panel="orion-runner"]')).toBeVisible();
 
   await app.locator('[data-ws="overview"]').click();
   await expect(app.locator('[data-panel="readings"]')).toBeVisible();
@@ -138,6 +148,7 @@ test("Terminal tab handles Orion shell open/refusal and standalone Pop-out Windo
 
 test("Slots pin, unpin, set default, and Install / Update routes to unified Flash & Update page", async ({ app, bridge }) => {
   await openBoard(app, bridge);
+  await app.locator('[data-ws="slots"]').click();
   await expect(app.locator("[data-slot]")).toHaveCount(4);
   await slotCall(app, bridge, "slot-3", "Pin", "board.slots.pin");
   await expect(slot(app, "slot-3")).toContainText("Pinned");

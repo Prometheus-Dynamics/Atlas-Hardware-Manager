@@ -3,17 +3,18 @@
 // boards behind controller, inline-confirmed Orion removal, and zero overflow across all 3 sizes.
 import { DEMO, SIZES, demoSettled, expect, expectNoOverflow, test } from "./bridge";
 
-test("F6 controller screen shows gated overlays, installs Orion one-click, manages products & gateway boards, and removes Orion cleanly", async ({ app }) => {
+test("F6 controller screen shows clean Orion setup, installs Orion one-click, manages products & gateway boards, and removes Orion cleanly", async ({ app }) => {
   await demoSettled(app);
   await app.locator("aside.side").getByText(DEMO.controller.name, { exact: true }).click();
   await expect(app.locator("header.top h1")).toHaveText(DEMO.controller.name);
   await expect(app.locator('[data-orion-state="absent"]')).toBeVisible();
-  await expect(app.locator("[data-gate-overlay]")).toHaveCount(2);
+  await expect(app.locator('[data-panel="controller-setup"]')).toBeVisible();
+  await expect(app.locator('[data-panel="controller-products"]')).toHaveCount(0);
 
   // One-click Install Orion (zero file picker!) unlocks live resources, products, and gateway boards.
   await app.locator("[data-controller-install]").click();
   await expect(app.locator('[data-orion-state="installed"]')).toBeVisible();
-  await expect(app.locator("[data-gate-overlay]")).toHaveCount(0);
+  await expect(app.locator('[data-panel="controller-setup"]')).toHaveCount(0);
   await expect(app.locator('[data-panel="controller-products"]')).toContainText("gateway");
   await expect(app.locator('[data-behind-board="1-1"]')).toBeVisible();
 
@@ -33,7 +34,7 @@ test("F6 controller screen shows gated overlays, installs Orion one-click, manag
   await expect(app.locator("[data-controller-remove-confirm]")).toBeVisible();
   await app.locator("[data-controller-remove-confirm]").click();
   await expect(app.locator('[data-orion-state="absent"]')).toBeVisible();
-  await expect(app.locator("[data-gate-overlay]")).toHaveCount(2);
+  await expect(app.locator('[data-panel="controller-setup"]')).toBeVisible();
 });
 
 test("unknown controller id shows clean empty state", async ({ app }) => {
