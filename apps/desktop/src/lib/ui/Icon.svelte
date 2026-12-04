@@ -25,6 +25,9 @@
     check: "M5 13l4 4L19 7",
     camera: "M4 8h3l2-2h6l2 2h3v11H4z M12 11a3 3 0 1 0 0 6 3 3 0 0 0 0-6z",
     controller: "M4 7h16v10H4z M8 12h4 M10 10v4 M16 11h.01 M16 13h.01",
+    link: "M10 13a5 5 0 0 0 7.5.5l2.5-2.5a5 5 0 0 0-7-7L11.5 5.5 M14 11a5 5 0 0 0-7.5-.5L4 13a5 5 0 0 0 7 7l1.5-1.5",
+    lock: "M6 11h12v9H6z M8 11V7a4 4 0 0 1 8 0v4",
+    drive: "M4 7h16v10H4z M8 13h.01 M12 13h4",
   } as const;
   export type IconName = keyof typeof ICONS;
 </script>

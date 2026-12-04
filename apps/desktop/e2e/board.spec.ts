@@ -68,9 +68,9 @@ test("Logs tab shows live board logs with wall/boot time and Last Boots is compa
   await expect(boots).toHaveAttribute("open", "");
 });
 
-test("Hardware tab displays live Canvas charts and 3D CAD IMU orientation viewer", async ({ app, bridge }) => {
+test("Hardware & IMU workspace displays grouped Canvas charts and 3D CAD IMU orientation viewer", async ({ app, bridge }) => {
   await openBoard(app, bridge);
-  await app.locator('[data-panel="dock"] .tabbar').getByText("Hardware").click();
+  await app.locator('[data-ws="hardware"]').click();
   await expect(app.locator("[data-panel-hardware]")).toBeVisible();
   await expect(app.locator("[data-hw-charts] [data-chart]").first()).toBeVisible();
   await expect(app.locator("[data-imu-viewer] canvas")).toBeVisible(SETTLE);
@@ -78,17 +78,20 @@ test("Hardware tab displays live Canvas charts and 3D CAD IMU orientation viewer
   await expect(app.locator("[data-imu-viewer]")).toContainText("Pitch");
 });
 
-test("Mission Control workspace bar switches cleanly across Pipelines, Cameras, 3D Field, Hardware & IMU, and Orion & NT4", async ({ app, bridge }) => {
+test("Workbench bar switches cleanly across Pipelines, Cameras, 3D Field, Calibration, Hardware & IMU, and Orion & NT4", async ({ app, bridge }) => {
   await openBoard(app, bridge);
   await app.locator('[data-ws="pipelines"]').click();
   await expect(app.locator('[data-workspace="pipelines"]')).toBeVisible();
-  await expect(app.locator('[data-workspace="pipelines"]')).toContainText("Daedalus");
+  await expect(app.locator('[data-workspace="pipelines"]')).toContainText("Eidos");
 
   await app.locator('[data-ws="cameras"]').click();
   await expect(app.locator('[data-workspace="cameras"]')).toBeVisible();
 
   await app.locator('[data-ws="field"]').click();
   await expect(app.locator('[data-workspace="field"]')).toBeVisible();
+
+  await app.locator('[data-ws="calibration"]').click();
+  await expect(app.locator('[data-workspace="calibration"]')).toBeVisible();
 
   await app.locator('[data-ws="hardware"]').click();
   await expect(app.locator("[data-imu-viewer]")).toBeVisible();
@@ -150,7 +153,7 @@ for (const size of SIZES) {
     await app.setViewportSize(size);
     await openBoard(app, bridge);
     await expectNoOverflow(app);
-    await app.locator('[data-panel="dock"] .tabbar').getByText("Hardware").click();
+    await app.locator('[data-ws="hardware"]').click();
     await expect(app.locator("[data-imu-viewer]")).toBeVisible();
     await expectNoOverflow(app);
   });

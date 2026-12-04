@@ -277,15 +277,15 @@
     </div>
   </section>
 
-  <!-- Right Bottom: Appearance, Diagnostics & About -->
+  <!-- Right Bottom: Appearance, Discovery, Clock Sync & Diagnostics -->
   <section class="panel fill" data-panel="support">
-    <div class="ph"><h2>Appearance &amp; Diagnostics</h2><span class="grow"></span><span class="chip neu">{app.mode}</span></div>
-    <div class="pb fill" style="gap:10px">
+    <div class="ph"><h2>Workspace, Discovery &amp; Diagnostics</h2><span class="grow"></span><span class="chip neu">{app.mode}</span></div>
+    <div class="pb fill" style="gap:9px;overflow-y:auto">
       {#if current}
         <div class="set-row">
           <div>
-            <b>Theme</b>
-            <div class="faint" style="font-size:11px">Precision dark or crisp light interface.</div>
+            <b>Appearance theme</b>
+            <div class="faint" style="font-size:11px">Warm crimson-slate dark or crisp light theme.</div>
           </div>
           <div class="seg" role="radiogroup" aria-label="Theme">
             {#each THEMES as t (t)}
@@ -295,11 +295,20 @@
         </div>
       {/if}
 
+      <div class="env-grid mono">
+        <div><span class="faint">USB-NCM Discovery</span><span>172.31.0.0/16 · serial-hash-v1</span></div>
+        <div><span class="faint">Controller USB</span><span>172.27.0.1 / 172.26.0.1</span></div>
+        <div><span class="faint">mDNS Service</span><span>_orion._tcp.local. (port 9200)</span></div>
+        <div><span class="faint">Telemetry Rate</span><span>20 Hz fast Orion · 60 FPS WebGL/Canvas</span></div>
+        <div><span class="faint">Controller Catalog</span><span>Auto-resolved (.ipk)</span></div>
+        <div><span class="faint">Host Clock Sync</span><span>Automatic via orion.time</span></div>
+      </div>
+
       <div style="border-top:1px solid var(--hairline);padding-top:8px;display:flex;flex-direction:column;gap:6px">
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-          <button class="btn" onclick={makeBundle}><Icon name="bundle" />Export support bundle</button>
-          <button class="btn quiet" onclick={() => open("support.open_log")}>Open log</button>
-          <button class="btn quiet" onclick={() => open("support.open_folder")}>Logs folder</button>
+          <button type="button" class="btn" onclick={makeBundle}><Icon name="bundle" />Export support bundle</button>
+          <button type="button" class="btn quiet" onclick={() => open("support.open_log")}>Open log</button>
+          <button type="button" class="btn quiet" onclick={() => open("support.open_folder")}>Logs folder</button>
         </div>
         {#if bundle}
           <div class="note ok" data-bundle>Bundle written to <span class="mono">{bundle.path}</span> ({size(bundle.bytes)})</div>
@@ -323,5 +332,20 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
+  }
+  .env-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 5px 12px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--hairline);
+    background: var(--inset);
+    font-size: 10.5px;
+  }
+  .env-grid > div {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
   }
 </style>

@@ -284,19 +284,31 @@
           <span class="chip acc"><span class="dot spin"></span>Flashing…</span>
         {/if}
       </div>
-      <div class="stages" data-stage-track>
+      <div class="docker-stages" data-stage-track>
         {#each stages as st, i (st.key)}
-          <div class="stage-pill {st.state}" data-stage={st.key} data-stage-state={st.state}>
-            {#if st.state === "done"}
-              <Icon name="check" />
-            {:else if st.state === "cur"}
-              <span class="dot spin"></span>
-            {:else if st.state === "fail"}
-              <span class="dot err"></span>
-            {:else}
-              <span class="mono faint">{i + 1}</span>
-            {/if}
-            <span>{st.label}</span>
+          {@const runStep = flow?.steps.find((s) => s.state === "running")}
+          {@const runPct = runStep && runStep.state === "running" && runStep.progress && runStep.progress.total > 0 ? Math.round((runStep.progress.done / runStep.progress.total) * 100) : undefined}
+          {@const pct = st.state === "done" ? 100 : st.state === "cur" ? Math.max(12, Math.round(otaInstall?.percent ?? runPct ?? 55)) : 0}
+          <div class="dstage {st.state}" data-stage={st.key} data-stage-state={st.state}>
+            <div class="dstage-head">
+              {#if st.state === "done"}
+                <span class="dico ok"><Icon name="check" /></span>
+              {:else if st.state === "cur"}
+                <span class="dot spin"></span>
+              {:else if st.state === "fail"}
+                <span class="dot err"></span>
+              {:else}
+                <span class="dico"><Icon name={st.key === "transfer" ? "download" : st.key === "verify" ? "lock" : st.key === "reboot" ? "power" : "link"} /></span>
+              {/if}
+              <b>{st.label}</b>
+              <span class="sp"></span>
+              <span class="mono faint" style="font-size:10px">
+                {st.state === "done" ? "Done" : st.state === "cur" ? `${pct}%` : st.state === "fail" ? "Failed" : `Step ${i + 1}`}
+              </span>
+            </div>
+            <div class="dstage-bar">
+              <div class="dstage-fill {st.state}" style="width:{pct}%"></div>
+            </div>
           </div>
         {/each}
       </div>
@@ -489,6 +501,73 @@
 {/if}
 
 <style>
+  .docker-stages {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    padding: 8px 12px 10px;
+  }
+  @media (max-width: 720px) {
+    .docker-stages {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  .dstage {
+    border: 1px solid var(--glass-border);
+    border-radius: 6px;
+    background: var(--inset);
+    padding: 7px 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    transition: border-color 180ms ease, background 180ms ease;
+  }
+  .dstage.cur {
+    border-color: var(--accent);
+    background: var(--accent-tint);
+  }
+  .dstage.done {
+    border-color: var(--ok);
+  }
+  .dstage.fail {
+    border-color: var(--err);
+    background: var(--err-bg);
+  }
+  .dstage-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+  }
+  .dico {
+    display: inline-flex;
+    color: var(--fg-muted);
+  }
+  .dico.ok {
+    color: var(--ok-fg);
+  }
+  .dstage-bar {
+    height: 4px;
+    border-radius: 99px;
+    background: var(--hairline);
+    overflow: hidden;
+  }
+  .dstage-fill {
+    height: 100%;
+    border-radius: 99px;
+    background: var(--fg-faint);
+    transition: width 320ms ease;
+  }
+  .dstage-fill.cur {
+    background: var(--accent);
+    animation: pulse-live 1.4s ease-in-out infinite;
+  }
+  .dstage-fill.done {
+    background: var(--ok);
+  }
+  .dstage-fill.fail {
+    background: var(--err);
+  }
   .rel-card {
     border: 1px solid var(--glass-border);
     border-radius: 6px;

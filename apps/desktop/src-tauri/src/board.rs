@@ -276,41 +276,85 @@ fn reported<T: Clone + Into<Value>>(value: &Reported<T>) -> Value {
     value.get().cloned().map_or(Value::Null, Into::into)
 }
 
-/// Lightweight high-rate telemetry frame (IMU quaternion/accel/gyro/euler + numeric scalars)
+/// Lightweight high-rate telemetry frame (IMU quaternion/accel/gyro/mag/euler + numeric scalars)
 /// extracted directly from a live Orion `Snapshot` with zero extra RPCs.
+/// Matches Lemnos `orientation/1` (`quaternion.{w,x,y,z}`, `roll`/`pitch`/`yaw` in rad or deg),
+/// `imu` (`acceleration.{x,y,z}`, `angular_rate.{x,y,z}`), and `magnetometer` (`magnetic_field.{x,y,z}`).
 fn fast_json(snapshot: &Snapshot) -> Value {
     let mut quat: Option<[f64; 4]> = None;
     let mut accel: Option<[f64; 3]> = None;
     let mut gyro: Option<[f64; 3]> = None;
-    let mut euler: Option<[f64; 3]> = None;
+    let mut mag: Option<[f64; 3]> = None;
+    let mut euler_deg: Option<[f64; 3]> = None;
     let (mut qw, mut qx, mut qy, mut qz) = (None, None, None, None);
     let (mut ax, mut ay, mut az) = (None, None, None);
     let (mut gx, mut gy, mut gz) = (None, None, None);
+    let (mut mx, mut my, mut mz) = (None, None, None);
     let (mut roll, mut pitch, mut yaw) = (None, None, None);
+    let mut euler_is_rad = false;
     let mut scalars = serde_json::Map::new();
 
     for device in &snapshot.devices {
         for reading in &device.readings {
             let key = format!("{}:{}", device.name, reading.name);
             let lo = reading.name.to_ascii_lowercase();
+            let unit_lo = reading
+                .unit
+                .get()
+                .map(|u| u.to_ascii_lowercase())
+                .unwrap_or_default();
             match &reading.value {
                 Some(Scalar::Number(v)) => {
                     if v.is_finite() {
                         scalars.insert(key, json!(*v));
                         match lo.as_str() {
-                            "qw" | "quat_w" | "orientation_w" => qw = Some(*v),
-                            "qx" | "quat_x" | "orientation_x" => qx = Some(*v),
-                            "qy" | "quat_y" | "orientation_y" => qy = Some(*v),
-                            "qz" | "quat_z" | "orientation_z" => qz = Some(*v),
-                            "accel_x" | "ax" | "linear_accel_x" => ax = Some(*v),
-                            "accel_y" | "ay" | "linear_accel_y" => ay = Some(*v),
-                            "accel_z" | "az" | "linear_accel_z" => az = Some(*v),
-                            "gyro_x" | "gx" | "angular_vel_x" => gx = Some(*v),
-                            "gyro_y" | "gy" | "angular_vel_y" => gy = Some(*v),
-                            "gyro_z" | "gz" | "angular_vel_z" => gz = Some(*v),
-                            "roll" | "roll_deg" => roll = Some(*v),
-                            "pitch" | "pitch_deg" => pitch = Some(*v),
-                            "yaw" | "yaw_deg" | "heading" => yaw = Some(*v),
+                            "quaternion.w" | "qw" | "quat_w" | "orientation_w"
+                            | "orientation.w" => qw = Some(*v),
+                            "quaternion.x" | "qx" | "quat_x" | "orientation_x"
+                            | "orientation.x" => qx = Some(*v),
+                            "quaternion.y" | "qy" | "quat_y" | "orientation_y"
+                            | "orientation.y" => qy = Some(*v),
+                            "quaternion.z" | "qz" | "quat_z" | "orientation_z"
+                            | "orientation.z" => qz = Some(*v),
+                            "acceleration.x" | "accel_x" | "accel.x" | "ax" | "linear_accel_x" => {
+                                ax = Some(*v);
+                            }
+                            "acceleration.y" | "accel_y" | "accel.y" | "ay" | "linear_accel_y" => {
+                                ay = Some(*v);
+                            }
+                            "acceleration.z" | "accel_z" | "accel.z" | "az" | "linear_accel_z" => {
+                                az = Some(*v);
+                            }
+                            "angular_rate.x" | "gyro_x" | "gyro.x" | "gx" | "angular_vel_x" => {
+                                gx = Some(*v);
+                            }
+                            "angular_rate.y" | "gyro_y" | "gyro.y" | "gy" | "angular_vel_y" => {
+                                gy = Some(*v);
+                            }
+                            "angular_rate.z" | "gyro_z" | "gyro.z" | "gz" | "angular_vel_z" => {
+                                gz = Some(*v);
+                            }
+                            "magnetic_field.x" | "mag_x" | "mag.x" | "mx" => mx = Some(*v),
+                            "magnetic_field.y" | "mag_y" | "mag.y" | "my" => my = Some(*v),
+                            "magnetic_field.z" | "mag_z" | "mag.z" | "mz" => mz = Some(*v),
+                            "roll" | "roll_rad" | "roll_deg" | "orientation.roll" => {
+                                roll = Some(*v);
+                                if unit_lo.contains("rad") || lo.ends_with("_rad") {
+                                    euler_is_rad = true;
+                                }
+                            }
+                            "pitch" | "pitch_rad" | "pitch_deg" | "orientation.pitch" => {
+                                pitch = Some(*v);
+                                if unit_lo.contains("rad") || lo.ends_with("_rad") {
+                                    euler_is_rad = true;
+                                }
+                            }
+                            "yaw" | "yaw_rad" | "yaw_deg" | "heading" | "orientation.yaw" => {
+                                yaw = Some(*v);
+                                if unit_lo.contains("rad") || lo.ends_with("_rad") {
+                                    euler_is_rad = true;
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -332,10 +376,20 @@ fn fast_json(snapshot: &Snapshot) -> Value {
                     {
                         gyro = Some([nums[0], nums[1], nums[2]]);
                     } else if nums.len() >= 3
+                        && lo.contains("mag")
+                        && nums.iter().take(3).all(|n| n.is_finite())
+                    {
+                        mag = Some([nums[0], nums[1], nums[2]]);
+                    } else if nums.len() >= 3
                         && (lo.contains("euler") || lo.contains("rpy"))
                         && nums.iter().take(3).all(|n| n.is_finite())
                     {
-                        euler = Some([nums[0], nums[1], nums[2]]);
+                        let scale = if unit_lo.contains("rad") {
+                            180.0 / std::f64::consts::PI
+                        } else {
+                            1.0
+                        };
+                        euler_deg = Some([nums[0] * scale, nums[1] * scale, nums[2] * scale]);
                     }
                 }
                 _ => {}
@@ -357,11 +411,21 @@ fn fast_json(snapshot: &Snapshot) -> Value {
     {
         gyro = Some([x, y, z]);
     }
-    if euler.is_none() && (roll.is_some() || pitch.is_some() || yaw.is_some()) {
-        euler = Some([
-            roll.unwrap_or(0.0),
-            pitch.unwrap_or(0.0),
-            yaw.unwrap_or(0.0),
+    if mag.is_none()
+        && let (Some(x), Some(y), Some(z)) = (mx, my, mz)
+    {
+        mag = Some([x, y, z]);
+    }
+    if euler_deg.is_none() && (roll.is_some() || pitch.is_some() || yaw.is_some()) {
+        let scale = if euler_is_rad {
+            180.0 / std::f64::consts::PI
+        } else {
+            1.0
+        };
+        euler_deg = Some([
+            roll.unwrap_or(0.0) * scale,
+            pitch.unwrap_or(0.0) * scale,
+            yaw.unwrap_or(0.0) * scale,
         ]);
     }
 
@@ -372,7 +436,8 @@ fn fast_json(snapshot: &Snapshot) -> Value {
             "quat": quat,
             "accel": accel,
             "gyro": gyro,
-            "euler": euler,
+            "mag": mag,
+            "euler": euler_deg,
         },
         "scalars": Value::Object(scalars),
     })

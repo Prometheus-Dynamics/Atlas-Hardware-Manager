@@ -1,21 +1,20 @@
 <script lang="ts">
-  // Unified Devices overview: Controllers, Boards, Removable disks, and Offline devices.
-  // Calm live watching status + explicit "Scan now" button (never a stuck spinning scanner).
+  // Unified Fleet / All Devices view: prominent OS/Product badges (HeliOS next, PhotonVision,
+  // raze-bench, SystemCore, ESP32, Bootloader), device type icons, calm live Watching status +
+  // Scan now, and on-demand Activity Log drawer (instead of cluttering the bottom).
   import Page from "../ui/Page.svelte";
   import Icon from "../ui/Icon.svelte";
   import Skel from "../ui/Skel.svelte";
   import { call } from "../api/client";
   import type { ActivityLine, Device } from "../api/types";
   import { app, breadcrumb, inventory, scan } from "../stores/app.svelte";
-  import { go, href } from "../stores/route.svelte";
+  import { go } from "../stores/route.svelte";
   import { count, eventTime, when } from "../ui/format";
-  import { argOf, canFlash, kindOf, nameOf, pageOf, reachedBy, stateOf } from "./state";
+  import { argOf, canFlash, isUsbSerialMcu, kindOf, nameOf, pageOf, reachedBy, stateOf } from "./state";
   import { tree } from "./tree";
 
-  const COLUMNS = "grid-template-columns: minmax(0,1.55fr) 172px minmax(0,1.35fr) 110px 72px";
+  const COLUMNS = "grid-template-columns: minmax(0,1.55fr) 136px 158px minmax(0,1.25fr) 104px 72px";
   const ONE = "grid-template-columns:minmax(0,1fr)";
-  const LIST = "grid-template-rows: minmax(0,1fr) 144px; grid-template-columns: minmax(0,1fr);";
-  const EVENT_LINES = 6;
 
   type Group = { title: string; rows: Device[] };
 
@@ -48,21 +47,33 @@
     })),
   );
 
-  function told(activity: ActivityLine[]): ActivityLine[] {
-    const out: ActivityLine[] = [];
-    const merged = new Set<ActivityLine>();
-    const kept = activity.filter((line) => line.message !== `renamed to ${nameById(line.device) ?? line.name}`);
-    kept.forEach((line, index) => {
-      if (merged.has(line)) return;
-      const before = line.message.startsWith("now followed over ") ? kept.slice(index + 1).find((older) => older.device === line.device) : undefined;
-      if (before?.message.startsWith("found on ")) {
-        merged.add(before);
-        out.push({ ...line, message: `${before.message}, ${line.message}` });
-      } else out.push(line);
-    });
-    return out;
+  /** Prominent OS / Product badge so PhotonVision vs HeliOS next vs SystemCore vs ESP32 is unmistakable. */
+  function productBadge(device: Device): { label: string; tone: "acc" | "info" | "ok" | "warn" | "neu" } {
+    if (device.role === "controller") return { label: "SystemCore", tone: "warn" };
+    if (device.identity.state === "boot-rom") return { label: "Bootloader", tone: "acc" };
+    if (device.identity.state === "removable-disk") return { label: "Storage Disk", tone: "neu" };
+    if (isUsbSerialMcu(device)) return { label: "ESP32 MCU", tone: "info" };
+    const prod = (device.identity.versions["product"] ?? device.identity.versions["slot"] ?? "").toLowerCase();
+    if (prod.includes("photonvision") || prod.includes("pv20")) return { label: "PhotonVision", tone: "info" };
+    if (prod.includes("helios")) return { label: "HeliOS next", tone: "acc" };
+    if (prod.includes("bench")) return { label: "raze-bench", tone: "ok" };
+    if (prod) return { label: device.identity.versions["product"] ?? prod, tone: "neu" };
+    return { label: device.model_name ?? device.identity.model ?? "Orion Node", tone: "neu" };
   }
 
+  function iconOf(device: Device): "camera" | "chip" | "bolt" | "drive" | "terminal" | "link" {
+    if (device.role === "controller") return "link";
+    if (device.identity.state === "boot-rom") return "bolt";
+    if (device.identity.state === "removable-disk") return "drive";
+    if (isUsbSerialMcu(device)) return "terminal";
+    const prod = (device.identity.versions["product"] ?? "").toLowerCase();
+    if (prod.includes("helios") || prod.includes("photon") || (device.identity.model ?? "").toLowerCase().includes("raze")) {
+      return "camera";
+    }
+    return "chip";
+  }
+
+  let showActivity = $state(false);
   const events = $derived.by(() => {
     const label = (text: string) =>
       links.reduce((out, link) => out.replace(new RegExp(`(^|\\s)${link.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[\\s,])`, "g"), `$1${link.label}`), text);
@@ -71,12 +82,12 @@
       level: "warn",
       text: `Looking on ${problem.label} is failing (${problem.error}). ${problem.next}.`,
     }));
-    const happened = told(all.activity).map((line) => ({
+    const happened = all.activity.slice(0, 20).map((line: ActivityLine) => ({
       time: eventTime(line.at_ms, app.now),
       level: line.level,
       text: `${nameById(line.device) ?? line.name}: ${label(line.message)}`,
     }));
-    return [...now, ...happened].slice(0, EVENT_LINES);
+    return [...now, ...happened];
   });
 
   function open(device: Device) {
@@ -119,159 +130,200 @@
       {#if failing.length > 0}
         <span class="chip warn" data-failing><span class="dot warn"></span>{count(failing.length, "link")} not answering</span>
       {/if}
-      <button class="btn sm" data-scan-now disabled={scanningNow} onclick={scanNow}>
-        <Icon name="retry" />{scanningNow ? "Scanning…" : "Scan now"}
+      {#if paused}
+        <span class="chip neu" data-scan="off"><span class="dot off"></span>Paused</span>
+      {:else}
+        <span class="chip ok" data-scan="on">
+          <span class="dot ok {scanningNow ? 'pulse' : ''}"></span>
+          {scanningNow ? "Scanning…" : "Watching · USB & network"}
+        </span>
+      {/if}
+      <button type="button" class="btn sm" data-scan-now disabled={paused || scanningNow} onclick={scanNow}>
+        <Icon name="retry" />Scan now
       </button>
-      <button class="btn sm quiet" style="width:58px;justify-content:center" onclick={toggleScan}>
-        {paused ? "Resume" : "Pause"}
+      <button type="button" class="btn sm quiet" onclick={toggleScan}>{paused ? "Resume" : "Pause"}</button>
+      <button type="button" class="btn sm {showActivity ? 'pri' : 'quiet'}" data-activity-toggle onclick={() => (showActivity = !showActivity)}>
+        <Icon name="log" />System Log
       </button>
-      <span class="chip {paused ? 'off' : scanningNow || !firstRoundDone ? 'info' : 'ok'}" data-scan={paused ? "off" : "on"}>
-        {#if paused}
-          <span class="dot off"></span>Paused
-        {:else if scanningNow || !firstRoundDone}
-          <span class="dot spin"></span>Scanning…
-        {:else}
-          <span class="dot ok pulse"></span>Watching · USB &amp; network
-        {/if}
-      </span>
     {/if}
   </div>
 {/snippet}
 
-{#if !app.ready}
-  <Page title="Devices" crumb="Atlas /" grid={LIST}>
-    <section class="panel">
+{#if app.unreachable}
+  <Page title="Devices" crumb="" grid={ONE}>
+    <section class="panel" data-panel="unreachable">
       {@render header()}
-      <div class="pb flush tbl" style="padding:0;display:flex;flex-direction:column">
-        <div class="tr h" style="{COLUMNS};flex:none">
-          <div>Device</div>
-          <div>State</div>
-          <div>Reached by</div>
-          <div>Version</div>
-          <div>Seen</div>
-        </div>
-        <div class="rows"><Skel rows={4} columns={COLUMNS} cells={3} row="tr dev" /></div>
-      </div>
-    </section>
-    <section class="panel">
-      <div class="ph"><h2>Recent activity</h2><span class="grow"></span><span class="kicker">newest first</span></div>
-      <div class="pb"><Skel rows={3} row="" style="height:17px;display:flex;align-items:center" /></div>
-    </section>
-  </Page>
-{:else if visibleCount === 0}
-  <Page title="Devices" crumb="Atlas /" grid="grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr);">
-    <section class="panel">
-      {@render header()}
-      <div class="pb" style="display:flex;min-height:0;padding:0">
-        <div class="empty-box">
-          <Icon name="plug" sm={false} />
-          <div style="font-size:14px;font-weight:600;color:var(--fg)">No devices connected yet</div>
-          <div style="max-width:440px">
-            {#if paused}
-              Discovery is paused. Press Resume or Scan now to check USB and the local network.
-            {:else}
-              Plug in a board, controller, or sensor over USB, or join its network. Boards in boot ROM appear immediately and Atlas watches continuously while you work.
-            {/if}
-          </div>
-          {#each failing as problem (problem.link)}
-            <div class="note warn" style="max-width:520px;text-align:left" data-link={problem.link}>
-              <b>{problem.label}</b> is not answering: {problem.error}. {problem.next}.
-            </div>
-          {/each}
-          <div style="display:flex;gap:8px;margin-top:6px">
-            <button class="btn" onclick={scanNow}><Icon name="retry" />Scan now</button>
-            <a class="btn pri" href={href("flash")}><Icon name="bolt" />Flash &amp; Update</a>
+      <div class="pb" style="display:flex;min-height:0">
+        <div class="empty-box" style="margin:auto">
+          <div class="note err" style="max-width:440px">
+            Atlas cannot reach its own core ({app.unreachable}). Keeping watch — this page will reconnect automatically.
           </div>
         </div>
       </div>
     </section>
   </Page>
 {:else}
-  <Page title="Devices" crumb="Atlas /" grid={LIST}>
-    <section class="panel">
+  <Page
+    title="Devices"
+    crumb=""
+    grid={showActivity ? "grid-template-rows: minmax(0,1fr) 170px; grid-template-columns: minmax(0,1fr);" : ONE}
+  >
+    {#snippet chips()}
+      {#if app.ready}
+        <span class="chip neu">{count(visibleCount, "device")}</span>
+      {/if}
+    {/snippet}
+
+    <section class="panel fill" data-panel="devices">
       {@render header()}
-      <div class="pb flush tbl" style="padding:0;display:flex;flex-direction:column">
-        <div class="tr h" style="{COLUMNS};flex:none">
-          <div>Device</div>
-          <div>State</div>
-          <div>Reached by</div>
-          <div>Version</div>
-          <div>Seen</div>
+      {#if !app.ready}
+        <div class="pb"><Skel rows={6} row="" style="height:26px" /></div>
+      {:else if visibleCount === 0}
+        <div class="pb" style="display:flex;min-height:0">
+          <div class="empty-box" style="margin:auto" data-empty>
+            <Icon name="chip" sm={false} />
+            <div>
+              {paused
+                ? "Discovery is paused. Click Resume or Scan now to look for USB and network devices."
+                : firstRoundDone
+                  ? "No devices found yet. Plug in a Raze, SystemCore, ESP32, or bootloader device over USB or Ethernet."
+                  : "Looking for devices on USB and local network…"}
+            </div>
+          </div>
         </div>
-        <div class="rows">
-          {#if failing.length > 0}
-            <div class="tr g" style={ONE}><div>Not answering · devices on these links are shown as last seen</div></div>
-            {#each failing as problem (problem.link)}
-              <div class="tr warnrow" style="grid-template-columns:160px minmax(0,1fr) auto;min-height:30px" data-link={problem.link}>
-                <div class="swrap"><span class="dot warn"></span><b>{problem.label}</b></div>
-                <div class="muted">{problem.error}</div>
-                <div class="faint">{problem.next}</div>
-              </div>
+      {:else}
+        <div class="pb flush tbl fill">
+          <div class="tr h" style={COLUMNS}>
+            <div>Device</div>
+            <div>OS / Product</div>
+            <div>State</div>
+            <div>Reachable by</div>
+            <div>Version</div>
+            <div></div>
+          </div>
+          <div class="rows">
+            {#each groups as group (group.title)}
+              <div class="tr g">{group.title}</div>
+              {#each group.rows as device (device.id)}
+                {@const state = stateOf(device)}
+                {@const badge = productBadge(device)}
+                {@const reached = reachedBy(device, links, nameById)}
+                {@const version = device.default_version ?? device.identity.versions["os"] ?? device.identity.versions["firmware"] ?? "—"}
+                <div
+                  class="tr dev"
+                  class:off={device.presence === "offline"}
+                  class:warnrow={state.tone === "warn"}
+                  class:errrow={state.tone === "err"}
+                  style={COLUMNS}
+                  data-device={device.id}
+                  role="button"
+                  tabindex="0"
+                  onclick={() => open(device)}
+                  onkeydown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      open(device);
+                    }
+                  }}
+                >
+                  <div class="dev-cell">
+                    <span class="dev-ico"><Icon name={iconOf(device)} /></span>
+                    <div class="ell">
+                      <div class="dev-name ell">{nameOf(device)}</div>
+                      <div class="faint ell" style="font-size:10px">
+                        {device.ip ?? kindOf(device) ?? device.serial ?? device.id}
+                      </div>
+                    </div>
+                  </div>
+                  <div>
+                    <span class="chip {badge.tone}" data-product-badge>{badge.label}</span>
+                  </div>
+                  <div>
+                    <span class="chip {state.tone}"><span class="dot {state.dot}"></span>{state.word}</span>
+                  </div>
+                  <div class="ell faint">
+                    {#if device.presence === "offline"}
+                      last seen {when(device.last_seen_ms, app.now)}
+                    {:else}
+                      {reached.join(" · ") || device.identity.address || "—"}
+                    {/if}
+                  </div>
+                  <div class="mono faint ell">{version}</div>
+                  <div style="justify-content:flex-end">
+                    {#if canFlash(device)}
+                      <button type="button" class="btn sm pri" onclick={(e) => flash(e, device)}>
+                        <Icon name="bolt" />Flash
+                      </button>
+                    {:else if device.presence === "online" && device.app_url}
+                      <button
+                        type="button"
+                        class="btn sm quiet"
+                        onclick={(e) => {
+                          e.stopPropagation();
+                          void call("open.url", { url: device.app_url }).catch(() => {});
+                        }}
+                      >
+                        Web UI
+                      </button>
+                    {/if}
+                  </div>
+                </div>
+              {/each}
             {/each}
-          {/if}
-          {#each groups as group (group.title)}
-            <div class="tr g" style={ONE}><div>{group.title}</div></div>
-            {#each group.rows as device (device.id)}
-              {@const state = stateOf(device)}
-              {@const kind = kindOf(device)}
-              {@const reach = reachedBy(device, links, nameById)}
-              <div
-                class="tr dev link"
-                class:dim={device.presence === "offline"}
-                class:warnrow={state.tone === "warn" && device.presence === "online"}
-                class:errrow={state.tone === "err"}
-                style={COLUMNS}
-                role="button"
-                tabindex="0"
-                data-device={device.id}
-                onclick={() => open(device)}
-                onkeydown={(event) => {
-                  if (event.key === "Enter" || event.key === " ") {
-                    event.preventDefault();
-                    open(device);
-                  }
-                }}
-              >
-                <div class="name">
-                  <b>{nameOf(device)}</b>
-                  {#if kind}<span class="sub2"> · {kind}</span>{/if}
-                </div>
-                <div>
-                  <span class="chip {state.tone}"><span class="dot {state.dot}"></span>{state.word}</span>
-                </div>
-                <div class="swrap">
-                  {#each reach as word (word)}
-                    <span class="chip neu">{word}</span>
-                  {/each}
-                </div>
-                <div class="mono faint">{device.default_version ?? device.identity.versions["os"] ?? "—"}</div>
-                <div class="acts">
-                  {#if canFlash(device)}
-                    <button class="btn sm pri" onclick={(event) => flash(event, device)}>Flash</button>
-                  {:else}
-                    <span class="faint">{device.presence === "online" ? "now" : when(device.last_seen_ms, app.now)}</span>
-                  {/if}
-                </div>
-              </div>
-            {/each}
-          {/each}
+          </div>
         </div>
-      </div>
+      {/if}
     </section>
 
-    <section class="panel">
-      <div class="ph"><h2>Recent activity</h2><span class="grow"></span><span class="kicker">newest first</span></div>
-      <div class="pb lines">
-        {#each events as event, i (i)}
-          <div class="ln">
-            <span class="t">{event.time}</span>
-            <span class="lv-{event.level}">{event.level}</span>
-            <span>{event.text}</span>
-          </div>
-        {:else}
-          <div class="faint" style="padding:4px 0">No device events recorded yet.</div>
-        {/each}
-      </div>
-    </section>
+    {#if showActivity}
+      <section class="panel fill" data-panel="activity">
+        <div class="ph">
+          <h2>System Activity Log</h2>
+          <span class="grow"></span>
+          <button type="button" class="btn sm quiet" onclick={() => (showActivity = false)}>Hide</button>
+        </div>
+        <div class="pb lines" style="flex:1;min-height:0">
+          {#each events as ev, i (i)}
+            <div class="ln">
+              <span class="t">{ev.time}</span>
+              <span class="lv-{ev.level}">{ev.level}</span>
+              <span>{ev.text}</span>
+            </div>
+          {:else}
+            <div class="faint" style="font-size:11px">No recent discovery or action events yet.</div>
+          {/each}
+        </div>
+      </section>
+    {/if}
   </Page>
 {/if}
+
+<style>
+  .tr.dev {
+    height: 44px;
+    cursor: pointer;
+  }
+  .dev-cell {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+  }
+  .dev-ico {
+    width: 28px;
+    height: 28px;
+    border-radius: 6px;
+    border: 1px solid var(--glass-border);
+    background: var(--inset);
+    color: var(--accent-text);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+  }
+  .dev-name {
+    font-weight: 600;
+    font-size: 12px;
+    color: var(--fg);
+  }
+</style>

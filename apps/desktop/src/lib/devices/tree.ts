@@ -27,6 +27,22 @@ export function gatewayOf(device: Device): string | undefined {
   return via.family !== undefined ? `${via.family}:${via.serial}` : via.node;
 }
 
+/** Extract a normalized board serial token for cross-mode (boot-ROM <-> running) deduplication. */
+function serialOf(device: Device): string {
+  const s = (device.serial ?? device.id.split(":")[1] ?? "").toLowerCase();
+  return s.replace(/[^0-9a-f]/g, "");
+}
+
+function samePhysicalBoard(offlineDev: Device, onlineList: Device[]): boolean {
+  const offSer = serialOf(offlineDev);
+  if (offSer.length < 6) return false;
+  return onlineList.some((on) => {
+    const onSer = serialOf(on);
+    if (onSer.length < 6) return false;
+    return onSer === offSer || onSer.endsWith(offSer) || offSer.endsWith(onSer);
+  });
+}
+
 export function tree(inventory: Inventory): Groups {
   const devices = [...inventory.devices].sort(byName);
   const online = devices.filter((device) => device.presence === "online");
@@ -40,8 +56,19 @@ export function tree(inventory: Inventory): Groups {
       device.identity.state !== "removable-disk" &&
       device.identity.state !== "robot-device",
   );
-  const offline = devices.filter(
-    (device) => device.presence === "offline" && device.identity.state !== "robot-device",
-  );
+  // Never keep stale offline USB boot-ROM ghosts (a bootloader only exists while connected),
+  // and dedupe offline records whose serial (or 8-char suffix) is already online.
+  const seenOfflineSerials = new Set<string>();
+  const offline = devices.filter((device) => {
+    if (device.presence !== "offline") return false;
+    if (device.identity.state === "robot-device" || device.identity.state === "boot-rom") return false;
+    if (samePhysicalBoard(device, online)) return false;
+    const ser = serialOf(device);
+    if (ser.length >= 6) {
+      if (seenOfflineSerials.has(ser)) return false;
+      seenOfflineSerials.add(ser);
+    }
+    return true;
+  });
   return { controllers, boards, bootloaders, disks, offline };
 }

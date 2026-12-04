@@ -12,7 +12,8 @@
   import TerminalPane from "./TerminalPane.svelte";
   import PipelinesWorkspace from "../vision/PipelinesWorkspace.svelte";
   import CamerasWorkspace from "../vision/CamerasWorkspace.svelte";
-  import FieldCalWorkspace from "../vision/FieldCalWorkspace.svelte";
+  import Field3DWorkspace from "../vision/Field3DWorkspace.svelte";
+  import CalibrationWorkspace from "../vision/CalibrationWorkspace.svelte";
   import OrionTopicsWorkspace from "../vision/OrionTopicsWorkspace.svelte";
   import { call } from "../api/client";
   import { app, breadcrumb, inventory, scan, topic } from "../stores/app.svelte";
@@ -346,39 +347,71 @@
     });
   });
 
-  // ----- mission control workspaces (1-6 keyboard shortcuts) --------------------------------
-  type Workspace = "overview" | "pipelines" | "cameras" | "field" | "hardware" | "orion";
+  // ----- capability-gated icon-led workbench tabs (NO 1-2-3-4-5-6 tutorial numbers!) -------
+  type Workspace = "overview" | "pipelines" | "cameras" | "field" | "calibration" | "hardware" | "orion";
+  type WsIcon = "chip" | "bolt" | "camera" | "locate" | "gear" | "activity" | "link";
   let workspace = $state<Workspace>("overview");
-  const WORKSPACES: { id: Workspace; label: string; kbd: string }[] = [
-    { id: "overview", label: "Overview", kbd: "1" },
-    { id: "pipelines", label: "Pipelines", kbd: "2" },
-    { id: "cameras", label: "Cameras", kbd: "3" },
-    { id: "field", label: "3D Field & Cal", kbd: "4" },
-    { id: "hardware", label: "Hardware & IMU", kbd: "5" },
-    { id: "orion", label: "Orion & NT4", kbd: "6" },
-  ];
 
-  $effect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT")) return;
-      const found = WORKSPACES.find((w) => w.kbd === e.key);
-      if (found) workspace = found.id;
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+  const productStr = $derived(
+    (device?.identity.versions["product"] ?? device?.identity.versions["slot"] ?? "").toLowerCase(),
+  );
+  const isPhotonVision = $derived(productStr.includes("photonvision") || productStr.includes("pv20"));
+  const isRaze = $derived(
+    (device?.id ?? "").toLowerCase().startsWith("raze:") ||
+      (device?.identity.model ?? "").toLowerCase().includes("raze") ||
+      (device?.model_name ?? "").toLowerCase().includes("raze") ||
+      (device?.id ?? "").toLowerCase().startsWith("simulated:"),
+  );
+  // Vision Studio (Daedalus/Eidos Pipelines, 3D Field, Calibration) is strictly gated to HeliOS /
+  // Daedalus boards (never shown on PhotonVision boards!).
+  const hasVisionStudio = $derived(
+    !isPhotonVision &&
+      (productStr.includes("helios") ||
+        productStr.includes("demo-os") ||
+        (device?.id ?? "").startsWith("simulated:") ||
+        (board?.hardware ?? []).some((d) => {
+          const n = d.name.toLowerCase();
+          return n.includes("daedalus") || n.includes("eidos") || n.includes("styx");
+        })),
+  );
+
+  const workspaces = $derived.by((): { id: Workspace; label: string; icon: WsIcon }[] => {
+    const out: { id: Workspace; label: string; icon: WsIcon }[] = [
+      { id: "overview", label: "Overview", icon: "chip" },
+    ];
+    if (hasVisionStudio) {
+      out.push({ id: "pipelines", label: "Pipelines", icon: "bolt" });
+    }
+    out.push({ id: "cameras", label: "Cameras", icon: "camera" });
+    if (hasVisionStudio) {
+      out.push({ id: "field", label: "3D Field", icon: "locate" });
+      out.push({ id: "calibration", label: "Calibration", icon: "gear" });
+    }
+    out.push({ id: "hardware", label: "Hardware & IMU", icon: "activity" });
+    out.push({ id: "orion", label: isPhotonVision ? "Orion & System" : "Orion & NT4", icon: "link" });
+    return out;
   });
 
-  // ----- dock tabs -------------------------------------------------------------------------
-  type Tab = "logs" | "hardware" | "files" | "camera" | "term";
+  // Snap back to Overview if switching to a board that doesn't offer the active workspace.
+  $effect(() => {
+    if (!workspaces.some((w) => w.id === workspace)) {
+      workspace = "overview";
+    }
+  });
+
+  // ----- overview dock tabs (Hardware is on its own dedicated Hardware & IMU page!) --------
+  type Tab = "logs" | "files" | "term";
   let tab = $state<Tab>("logs");
   const cameras = $derived<BoardCamera[]>(board?.cameras ?? []);
   const unread = $derived(!online ? "Board is offline." : "");
 
-  // ----- logs (Orion log stream + rich fallback from activity / health / boots) ------------
+  // ----- logs (Orion log stream + unsynced-clock annotation + activity/health/boot fallback)
   let logFilter = $state<"all" | "warn">("all");
   const rawLogs = $derived(board?.logs ?? []);
-  const clockUnset = $derived(rawLogs.some((l) => l.wall_ms === null));
+  const MIN_VALID_EPOCH_MS = Date.UTC(2025, 0, 1);
+  const clockUnset = $derived(
+    rawLogs.some((l) => l.wall_ms === null || l.wall_ms < MIN_VALID_EPOCH_MS),
+  );
 
   type LogRow = { key: string; time: string; level: "info" | "warn" | "err" | "ok"; text: string; isResult?: boolean };
   const fmtBootMs = (ms: number) => {
@@ -408,9 +441,10 @@
     }
     if (rawLogs.length > 0) {
       rawLogs.forEach((line, i) => {
+        const hasValidWall = line.wall_ms !== null && line.wall_ms >= MIN_VALID_EPOCH_MS;
         out.push({
           key: `log-${i}-${line.boot_ms}`,
-          time: line.wall_ms !== null ? clock(line.wall_ms) : fmtBootMs(line.boot_ms),
+          time: hasValidWall ? clock(line.wall_ms!) : fmtBootMs(line.boot_ms),
           level: levelOf(line.text),
           text: line.text,
         });
@@ -579,44 +613,6 @@
       void loadRoots();
     }
   });
-
-  // ----- camera preview (capability-driven) ------------------------------------------------
-  let selectedCameraId = $state("");
-  let camPaused = $state(false);
-  let camSrc = $state<string | null>(null);
-  let camStatus = $state<"waiting" | "live" | "error">("waiting");
-  const activeCamera = $derived(cameras.find((c) => c.id === selectedCameraId) ?? cameras[0]);
-
-  $effect(() => {
-    if (tab !== "camera" || !online || !activeCamera || camPaused) return;
-    if (activeCamera.kind === "http") {
-      camSrc = activeCamera.url;
-      return;
-    }
-    let alive = true;
-    const tick = async () => {
-      try {
-        const frame = await call<{ mime: string; data: string } | null>("board.camera.frame", {
-          id,
-          topic: activeCamera.topic,
-          field: activeCamera.field,
-        });
-        if (!alive) return;
-        if (frame?.data) {
-          camSrc = `data:${frame.mime};base64,${frame.data}`;
-          camStatus = "live";
-        }
-      } catch {
-        if (alive) camStatus = "error";
-      }
-    };
-    void tick();
-    const timer = setInterval(tick, 250);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
-  });
 </script>
 
 {#snippet loadingTile()}
@@ -688,9 +684,9 @@
       </button>
     {/snippet}
 
-    <!-- Unified Mission Control Workspace Switcher -->
+    <!-- Icon-led Capability-Gated Workbench Bar -->
     <nav class="ws-bar" style="grid-column:1/-1" aria-label="Device workspaces" data-workspace-bar>
-      {#each WORKSPACES as ws (ws.id)}
+      {#each workspaces as ws (ws.id)}
         <button
           type="button"
           class="ws-tab"
@@ -698,8 +694,8 @@
           data-ws={ws.id}
           onclick={() => (workspace = ws.id)}
         >
+          <Icon name={ws.icon} />
           <span>{ws.label}</span>
-          <span class="ws-kbd mono">{ws.kbd}</span>
         </button>
       {/each}
     </nav>
@@ -709,10 +705,12 @@
     {:else if workspace === "cameras"}
       <CamerasWorkspace boardId={id} {online} {cameras} />
     {:else if workspace === "field"}
-      <FieldCalWorkspace boardId={id} boardName={nameOf(device)} />
+      <Field3DWorkspace boardId={id} boardName={nameOf(device)} />
+    {:else if workspace === "calibration"}
+      <CalibrationWorkspace boardName={nameOf(device)} />
     {:else if workspace === "hardware"}
-      <section class="panel fill" style="min-height:0">
-        <HardwareCharts boardId={id} hardware={board?.hardware ?? []} stale={Boolean(stale)} />
+      <section class="panel fill" style="min-height:0;overflow:hidden">
+        <HardwareCharts boardId={id} {isRaze} hardware={board?.hardware ?? []} stale={Boolean(stale)} />
       </section>
     {:else if workspace === "orion"}
       <OrionTopicsWorkspace
@@ -936,11 +934,7 @@
     <section class="panel fill" style="min-height:0" data-panel="dock">
       <div class="tabbar">
         <button type="button" class:on={tab === "logs"} onclick={() => (tab = "logs")}><Icon name="log" />Logs</button>
-        <button type="button" class:on={tab === "hardware"} onclick={() => (tab = "hardware")}><Icon name="activity" />Hardware</button>
         <button type="button" class:on={tab === "files"} onclick={() => (tab = "files")}><Icon name="folder" />Files</button>
-        {#if cameras.length > 0}
-          <button type="button" class:on={tab === "camera"} onclick={() => (tab = "camera")}><Icon name="camera" />Camera</button>
-        {/if}
         <button type="button" class:on={tab === "term"} onclick={() => (tab = "term")}><Icon name="terminal" />Terminal</button>
       </div>
 
@@ -966,7 +960,9 @@
               </button>
             </div>
             {#if clockUnset}
-              <div class="note info" style="margin:6px 10px 0" data-clock-unset>Board clock not set: times count from the board's start.</div>
+              <div class="note info" style="margin:6px 10px 0" data-clock-unset>
+                Board RTC is not yet synced — timestamps show relative boot time instead of build epoch.
+              </div>
             {/if}
             <div class="pb lines" style="flex:1;min-height:0">
               {#each logRows as row (row.key)}
@@ -976,17 +972,9 @@
                   <span>{row.text}</span>
                 </div>
               {:else}
-                <div class="empty-box" style="margin:0">{unread || "Waiting for board logs and activity…"}</div>
+                <div class="empty-box" style="margin:0">{unread || "Waiting for live service logs and board activity…"}</div>
               {/each}
             </div>
-          </div>
-        {:else if tab === "hardware"}
-          <div class="pane" style="display:flex">
-            {#if !online}
-              <div class="empty-box"><div>{unread}</div></div>
-            {:else}
-              <HardwareCharts boardId={id} hardware={board?.hardware ?? []} stale={Boolean(stale)} />
-            {/if}
           </div>
         {:else if tab === "files"}
           <div class="pane" style="display:flex" data-panel-files>
@@ -1084,34 +1072,6 @@
               </div>
             {/if}
           </div>
-        {:else if tab === "camera"}
-          <div class="pane" style="display:flex" data-panel-camera>
-            {#if !online || !activeCamera}
-              <div class="empty-box"><div>{unread || "No camera streams published."}</div></div>
-            {:else}
-              <div class="subbar">
-                <span class="chip {camStatus === 'live' ? 'ok' : camStatus === 'error' ? 'err' : 'info'}">
-                  <span class="dot {camStatus === 'live' ? 'ok pulse' : camStatus === 'error' ? 'err' : 'info'}"></span>
-                  {camPaused ? "Paused" : camStatus === "live" ? "Live" : camStatus === "error" ? "Error" : "Waiting"}
-                </span>
-                <span class="mono faint ell">{activeCamera.name}</span>
-                <span class="sp"></span>
-                {#if cameras.length > 1}
-                  {#each cameras as cam (cam.id)}
-                    <button type="button" class="btn sm {activeCamera.id === cam.id ? 'pri' : 'quiet'}" onclick={() => { selectedCameraId = cam.id; camSrc = null; }}>{cam.name}</button>
-                  {/each}
-                {/if}
-                <button type="button" class="btn sm quiet" onclick={() => (camPaused = !camPaused)}>{camPaused ? "Resume" : "Pause"}</button>
-              </div>
-              <div class="cam-stage">
-                {#if camSrc}
-                  <img class="cam-img" src={camSrc} alt="Camera feed from {activeCamera.name}" />
-                {:else}
-                  <div class="empty-box"><div>Waiting for live camera frame…</div></div>
-                {/if}
-              </div>
-            {/if}
-          </div>
         {:else}
           <div class="pane" style="display:flex">
             <TerminalPane {id} boardName={nameOf(device)} {online} allowPopout={true} />
@@ -1160,13 +1120,6 @@
     background: var(--accent-tint);
     border-color: var(--accent);
     font-weight: 600;
-  }
-  .ws-kbd {
-    font-size: 9.5px;
-    opacity: 0.6;
-    padding: 0 4px;
-    border-radius: 3px;
-    border: 1px solid var(--glass-border-strong);
   }
   .board-meta {
     display: flex;
@@ -1294,22 +1247,5 @@
     color: var(--fg);
     font-size: 11px;
     line-height: 1.45;
-  }
-  .cam-stage {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 8px;
-    background: var(--inset);
-    overflow: hidden;
-  }
-  .cam-img {
-    max-width: 100%;
-    max-height: 100%;
-    object-fit: contain;
-    border-radius: 4px;
-    border: 1px solid var(--hairline);
   }
 </style>

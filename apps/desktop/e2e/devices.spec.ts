@@ -29,10 +29,12 @@ test("every device is grouped cleanly without a Robot section and Watching statu
   await app.getByRole("button", { name: "Resume" }).click();
   await expect(app.locator('[data-scan="on"]')).toContainText("Watching · USB & network");
 
-  // Running board, controller, boot-ROM, disk, and offline rows all show expected state chips.
+  // Running board, controller, boot-ROM, disk, and offline rows all show expected product badges & state chips.
   await expect(row(app, DEMO.running).locator(".chip.ok")).toHaveText("Online");
-  await expect(row(app, DEMO.controller).locator(".chip.warn")).toHaveText("Needs Orion");
-  await expect(row(app, DEMO.bootRom).locator(".chip.acc")).toHaveText("Boot ROM, waiting");
+  await expect(row(app, DEMO.controller).locator("[data-product-badge]")).toHaveText("SystemCore");
+  await expect(row(app, DEMO.controller).locator(".chip.warn").last()).toHaveText("Needs Orion");
+  await expect(row(app, DEMO.bootRom).locator("[data-product-badge]")).toHaveText("Bootloader");
+  await expect(row(app, DEMO.bootRom).locator(".chip.acc").last()).toHaveText("Boot ROM, waiting");
   await expect(row(app, DEMO.bootRom).getByRole("button", { name: "Flash" })).toBeVisible();
   await expect(row(app, DEMO.disk).locator(".chip.info")).toHaveText("Removable disk");
   await expect(row(app, DEMO.offline).locator(".chip.off")).toHaveText("Offline");

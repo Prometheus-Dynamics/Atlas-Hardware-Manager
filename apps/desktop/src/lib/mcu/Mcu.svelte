@@ -1,7 +1,8 @@
 <script lang="ts">
-  // Unified ESP32 / USB-Serial MCU screen matching the exact Board.svelte precision dark design
-  // language: clean header chips, vitals strip (FPS / P50 / P99 / port), Serial Console, Flash &
-  // Recover, and Probe & Health tabs.
+  // Unified ESP32 / USB-Serial MCU screen:
+  // - Fixes `esp.ports` response unwrap (`{ ports: [...] }`) so activePort resolves reliably
+  // - Fixes `esp.watch.stop` (`{ device }`) and live async probe/flash status via `topic("esp")`
+  // - Always explains why any control is disabled with clear inline/tooltip feedback
   import { onMount } from "svelte";
   import Page from "../ui/Page.svelte";
   import Icon from "../ui/Icon.svelte";
@@ -11,6 +12,7 @@
   import {
     espDeviceIdForPort,
     formatUsbId,
+    type EspDeviceView,
     type EspHealthReport,
     type EspPort,
     type EspWatchSnapshot,
@@ -27,30 +29,50 @@
   let manifestPath = $state("");
   let busy = $state("");
   let message = $state<{ ok: boolean; text: string } | null>(null);
-  let probeOutput = $state<Record<string, unknown> | null>(null);
 
   const mcuDevices = $derived(inventory().devices.filter(isUsbSerialMcu));
   const device = $derived(mcuDevices.find((d) => d.id === id) ?? inventory().devices.find((d) => d.id === id));
-  const activePort = $derived(
-    ports.find((p) => p.path === selectedPort) ??
-      ports.find((p) => device && espDeviceIdForPort(p) === device.id) ??
-      ports[0],
+
+  // Fall back to the device record's own USB-serial address if `esp.ports` hasn't answered yet.
+  const activePortPath = $derived(
+    selectedPort ||
+      ports.find((p) => device && (espDeviceIdForPort(p) === device.id || p.path === device.identity.address))?.path ||
+      device?.identity.address ||
+      ports[0]?.path ||
+      "",
   );
-  const watchKey = $derived(activePort ? `esp-watch:${espDeviceIdForPort(activePort)}` : "");
+  const activePort = $derived(ports.find((p) => p.path === activePortPath));
+  const espDeviceKey = $derived(
+    device?.id || (activePort ? espDeviceIdForPort(activePort) : ""),
+  );
+
+  // Live ESP32 state pushed by Rust on `esp` and `esp-watch:<device>` topics.
+  type EspTopic = { devices?: Record<string, EspDeviceView> };
+  const espState = $derived(topic<EspTopic>("esp"));
+  const deviceView = $derived(espDeviceKey ? espState?.devices?.[espDeviceKey] : undefined);
+  const lastOp = $derived(deviceView?.last_op);
+
+  const watchKey = $derived(espDeviceKey ? `esp-watch:${espDeviceKey}` : "");
   const watch = $derived(watchKey ? topic<EspWatchSnapshot>(watchKey) : undefined);
   const watching = $derived(watch?.status === "watching");
   const telemetry = $derived(watch?.telemetry ?? null);
   const lines = $derived(watch?.lines ?? []);
 
+  const disabledReason = $derived.by(() => {
+    if (!activePortPath) return "No USB-serial port detected for this MCU. Check USB cable or udev permissions.";
+    if (busy) return `Operation in progress (${busy})…`;
+    return "";
+  });
+
   async function refreshPorts() {
     try {
-      const [p, h] = await Promise.all([
-        call<EspPort[]>("esp.ports"),
+      const [pRes, h] = await Promise.all([
+        call<{ ports?: EspPort[] } | EspPort[]>("esp.ports"),
         call<EspHealthReport>("esp.health").catch(() => null),
       ]);
-      ports = p ?? [];
+      ports = Array.isArray(pRes) ? pRes : (pRes?.ports ?? []);
       health = h;
-      if (!selectedPort && activePort) selectedPort = activePort.path;
+      if (!selectedPort && activePortPath) selectedPort = activePortPath;
     } catch (e) {
       message = { ok: false, text: e instanceof Error ? e.message : String(e) };
     }
@@ -61,16 +83,20 @@
   });
 
   async function toggleWatch() {
-    if (!activePort || busy) return;
+    if (!activePortPath || busy) return;
     busy = "watch";
     message = null;
     try {
       if (watching) {
-        await call("esp.watch.stop", { port: activePort.path });
-        breadcrumb(`esp.watch.stop ${activePort.path}`);
+        await call("esp.watch.stop", { device: espDeviceKey });
+        breadcrumb(`esp.watch.stop ${espDeviceKey}`);
       } else {
-        await call("esp.watch.start", { port: activePort.path, baud });
-        breadcrumb(`esp.watch.start ${activePort.path}`);
+        await call("esp.watch.start", {
+          device: espDeviceKey || undefined,
+          port: activePortPath,
+          baud,
+        });
+        breadcrumb(`esp.watch.start ${activePortPath}`);
       }
     } catch (e) {
       message = { ok: false, text: e instanceof Error ? e.message : String(e) };
@@ -80,12 +106,17 @@
   }
 
   async function runProbe() {
-    if (!activePort || busy) return;
+    if (!activePortPath || busy) return;
     busy = "probe";
-    message = null;
+    message = { ok: true, text: `Probing chip on ${activePortPath}…` };
+    tab = "probe";
     try {
-      probeOutput = await call<Record<string, unknown>>("esp.probe", { port: activePort.path });
-      message = { ok: true, text: `Probed ${activePort.path} successfully.` };
+      await call("esp.probe", {
+        device: espDeviceKey || undefined,
+        port: activePortPath,
+        baud,
+      });
+      message = { ok: true, text: `Probe queued for ${activePortPath}; live results appear below.` };
     } catch (e) {
       message = { ok: false, text: e instanceof Error ? e.message : String(e) };
     } finally {
@@ -94,19 +125,23 @@
   }
 
   async function runFlash(recover = false) {
-    if (!activePort || busy) return;
+    if (!activePortPath || busy) return;
     if (!manifestPath.trim()) {
-      message = { ok: false, text: "Enter a firmware manifest or .bin path to flash." };
+      message = {
+        ok: false,
+        text: "Enter the path to a verified gaia.flash-manifest JSON file before flashing or recovering.",
+      };
       return;
     }
     busy = recover ? "recover" : "flash";
-    message = null;
+    message = { ok: true, text: `${recover ? "Recovery" : "Flash"} starting on ${activePortPath}…` };
     try {
       await call(recover ? "esp.recover" : "esp.flash", {
-        port: activePort.path,
+        device: espDeviceKey || undefined,
+        port: activePortPath,
         manifest: manifestPath.trim(),
       });
-      message = { ok: true, text: `${recover ? "Recovery" : "Flash"} job started on ${activePort.path}.` };
+      message = { ok: true, text: `${recover ? "Recovery" : "Flash"} job running on ${activePortPath}.` };
     } catch (e) {
       message = { ok: false, text: e instanceof Error ? e.message : String(e) };
     } finally {
@@ -117,7 +152,7 @@
 
 <Page
   title={device ? nameOf(device) : activePort?.product ?? "ESP32 MCU"}
-  crumb="Devices / USB-Serial /"
+  crumb="Devices / ESP32 /"
   grid="grid-template-rows:auto minmax(0,1fr); grid-template-columns:minmax(0,1fr);"
 >
   {#snippet chips()}
@@ -125,18 +160,33 @@
       {@const st = stateOf(device)}
       <span class="chip {st.tone}"><span class="dot {st.dot}"></span>{st.word}</span>
     {/if}
+    <span class="chip info">ESP32 MCU</span>
+    {#if activePortPath}
+      <span class="chip neu mono">{activePortPath}</span>
+    {/if}
     {#if activePort}
-      <span class="chip neu mono">{activePort.path}</span>
       <span class="chip neu mono">{formatUsbId(activePort.vid, activePort.pid)}</span>
-    {:else}
-      <span class="chip off">No USB-serial port selected</span>
     {/if}
   {/snippet}
 
   {#snippet actions()}
-    <button class="btn quiet" onclick={refreshPorts}><Icon name="retry" />Refresh</button>
-    <button class="btn" disabled={!activePort || !!busy} onclick={runProbe}><Icon name="activity" />Probe</button>
-    <button class="btn pri" disabled={!activePort || !!busy} onclick={toggleWatch}>
+    <button type="button" class="btn quiet" onclick={refreshPorts}><Icon name="retry" />Refresh</button>
+    <button
+      type="button"
+      class="btn"
+      disabled={!activePortPath || !!busy}
+      title={disabledReason || "Query ESP32 chip revision, flash size, and MAC"}
+      onclick={runProbe}
+    >
+      <Icon name="activity" />{busy === "probe" ? "Probing…" : "Probe"}
+    </button>
+    <button
+      type="button"
+      class="btn pri"
+      disabled={!activePortPath || !!busy}
+      title={disabledReason || "Read non-resetting serial logs & telemetry"}
+      onclick={toggleWatch}
+    >
       <Icon name={watching ? "stop" : "terminal"} />{watching ? "Stop console" : "Open console"}
     </button>
   {/snippet}
@@ -158,19 +208,19 @@
     </div>
     <div class="pb flush tiles">
       <div class="tile">
-        <div class="lbl">Port</div>
-        <div class="val mono" style="font-size:15px">{activePort?.path ?? "—"}</div>
-        <div class="foot">{activePort?.usb_port ?? "USB-Serial"}</div>
+        <div class="lbl">Serial Port</div>
+        <div class="val mono" style="font-size:15px">{activePortPath || "—"}</div>
+        <div class="foot">{activePort?.usb_port ?? device?.identity.attributes["usb-port"] ?? "USB-Serial"}</div>
       </div>
       <div class="tile">
-        <div class="lbl">Serial</div>
-        <div class="val mono" style="font-size:15px">{activePort?.serial ?? "—"}</div>
-        <div class="foot">{activePort ? formatUsbId(activePort.vid, activePort.pid) : "Not connected"}</div>
+        <div class="lbl">Chip / Serial</div>
+        <div class="val mono" style="font-size:14px">{lastOp?.board?.chip ?? activePort?.serial ?? device?.serial ?? "—"}</div>
+        <div class="foot">{lastOp?.board?.flash_size ? `Flash ${lastOp.board.flash_size}` : activePort ? formatUsbId(activePort.vid, activePort.pid) : "Click Probe to inspect chip"}</div>
       </div>
       <div class="tile">
-        <div class="lbl">Frame rate</div>
+        <div class="lbl">Frame Rate</div>
         <div class="val">{telemetry?.fps_latest !== undefined ? telemetry.fps_latest.toFixed(1) : "—"} <small>fps</small></div>
-        <div class="foot">{telemetry?.samples ? `${telemetry.samples} frames` : "Start console for telemetry"}</div>
+        <div class="foot">{telemetry?.samples ? `${telemetry.samples} frames` : "Open console for live FPS"}</div>
       </div>
       <div class="tile">
         <div class="lbl">Latency P50 / P99</div>
@@ -185,13 +235,19 @@
 
   <section class="panel fill" data-panel="mcu-dock">
     <div class="tabbar">
-      <button type="button" class="tab-btn" class:on={tab === "console"} onclick={() => (tab = "console")}><Icon name="terminal" />Serial Console</button>
-      <button type="button" class="tab-btn" class:on={tab === "flash"} onclick={() => (tab = "flash")}><Icon name="bolt" />Flash &amp; Recover</button>
-      <button type="button" class="tab-btn" class:on={tab === "probe"} onclick={() => (tab = "probe")}><Icon name="activity" />Probe &amp; Health</button>
+      <button type="button" class:on={tab === "console"} onclick={() => (tab = "console")}><Icon name="terminal" />Serial Console</button>
+      <button type="button" class:on={tab === "flash"} onclick={() => (tab = "flash")}><Icon name="bolt" />Flash &amp; Recover</button>
+      <button type="button" class:on={tab === "probe"} onclick={() => (tab = "probe")}><Icon name="activity" />Probe &amp; Health</button>
     </div>
 
+    {#if disabledReason}
+      <div class="note warn" style="margin:8px 12px 0">{disabledReason}</div>
+    {/if}
     {#if message}
       <div class="note {message.ok ? 'ok' : 'err'}" style="margin:8px 12px 0">{message.text}</div>
+    {/if}
+    {#if lastOp?.error}
+      <div class="note err" style="margin:8px 12px 0">{lastOp.kind} failed: {lastOp.error}</div>
     {/if}
 
     <div class="panes">
@@ -205,43 +261,85 @@
               <option value={921600}>921600</option>
             </select>
             <span class="sp"></span>
-            <button class="btn sm pri" disabled={!activePort || !!busy} onclick={toggleWatch}>
-              {watching ? "Stop" : "Start watching"}
+            <button
+              type="button"
+              class="btn sm pri"
+              disabled={!activePortPath || !!busy}
+              title={disabledReason || "Start or stop non-resetting serial watch"}
+              onclick={toggleWatch}
+            >
+              {watching ? "Stop watching" : "Start watching"}
             </button>
           </div>
           <div class="term">
             {#each lines as ln (ln.seq)}
               <div>{ln.line}</div>
             {:else}
-              <div class="faint">Press "Start watching" to read non-resetting serial output from this MCU.</div>
+              <div class="faint">
+                {watch?.error
+                  ? `Watch error: ${watch.error}`
+                  : 'Press "Start watching" to read non-resetting serial output and FPS telemetry from this ESP32.'}
+              </div>
             {/each}
           </div>
         </div>
       {:else if tab === "flash"}
-        <div class="pane" style="display:flex;padding:12px;gap:10px">
+        <div class="pane" style="display:flex;padding:12px;gap:10px;overflow-y:auto">
           <div class="muted" style="font-size:11.5px">
-            Flash or recover this ESP32 using a verified `gaia.flash-manifest` JSON or merged firmware binary. Any active serial watch pauses automatically.
+            Flash or recover <b>{activePortPath || "this ESP32"}</b> using a verified <code>gaia.flash-manifest</code> JSON file. Any active serial watch pauses automatically while flashing.
           </div>
-          <div style="display:flex;gap:8px;max-width:620px">
-            <input class="inp mono" bind:value={manifestPath} placeholder="/path/to/flash-manifest.json" />
-            <button class="btn pri" disabled={!activePort || !!busy} onclick={() => runFlash(false)}>
+          <div style="display:flex;gap:8px;max-width:680px;flex-wrap:wrap">
+            <input class="inp mono" style="flex:1;min-width:260px" bind:value={manifestPath} placeholder="/path/to/flash-manifest.json" />
+            <button
+              type="button"
+              class="btn pri"
+              disabled={!activePortPath || !!busy}
+              title={disabledReason || "Verify manifest SHA-256/CRC32C and flash"}
+              onclick={() => runFlash(false)}
+            >
               <Icon name="bolt" />{busy === "flash" ? "Flashing…" : "Flash"}
             </button>
-            <button class="btn" disabled={!activePort || !!busy} onclick={() => runFlash(true)}>Recover</button>
+            <button
+              type="button"
+              class="btn danger"
+              disabled={!activePortPath || !!busy}
+              title={disabledReason || "Full erase + recover flash"}
+              onclick={() => runFlash(true)}
+            >
+              {busy === "recover" ? "Recovering…" : "Erase & Recover"}
+            </button>
           </div>
+          {#if lastOp && (lastOp.kind === "flash" || lastOp.kind === "recover")}
+            <div class="note {lastOp.status === 'succeeded' ? 'ok' : lastOp.status === 'failed' ? 'err' : 'info'}">
+              <b>{lastOp.kind} ({lastOp.status}):</b> {lastOp.flash?.output ?? lastOp.recover?.flash_output ?? lastOp.error ?? "Running…"}
+            </div>
+          {/if}
         </div>
       {:else}
         <div class="pane" style="display:flex;padding:12px;gap:10px;overflow-y:auto">
           {#if health}
             <div class="note {health.espflash_ok ? 'ok' : 'warn'}">
-              Host espflash readiness: {health.espflash_ok ? "ready" : "missing tools"} ({health.espflash_version ?? health.espflash_error ?? "not detected"})
+              <b>Host espflash:</b> {health.espflash_ok ? `ready (${health.espflash_version ?? "detected"})` : `not available (${health.espflash_error ?? "install espflash"})`}
+              · {health.device_count} USB-serial {health.device_count === 1 ? "port" : "ports"} visible ({health.all_accessible ? "all read/write accessible" : "check dialout/udev permissions"}).
             </div>
           {/if}
-          {#if probeOutput}
-            <pre class="mono" style="margin:0;padding:10px;background:var(--inset);border:1px solid var(--hairline);border-radius:4px;overflow:auto">{JSON.stringify(probeOutput, null, 2)}</pre>
+          {#if lastOp?.board}
+            <div class="probe-grid mono">
+              <div><span class="faint">Chip</span><b>{lastOp.board.chip}</b></div>
+              <div><span class="faint">Revision</span><span>{lastOp.board.revision ?? "—"}</span></div>
+              <div><span class="faint">Flash size</span><span>{lastOp.board.flash_size ?? "—"}</span></div>
+              <div><span class="faint">Crystal</span><span>{lastOp.board.crystal_frequency ?? "—"}</span></div>
+              <div><span class="faint">MAC</span><span>{lastOp.board.mac ?? "—"}</span></div>
+              <div><span class="faint">Features</span><span>{lastOp.board.features ?? "—"}</span></div>
+            </div>
+          {:else if lastOp?.kind === "probe" && lastOp.status !== "failed"}
+            <div class="note info"><span class="dot spin"></span>Probing chip on {activePortPath}…</div>
           {:else}
             <div class="empty-box" style="margin:0">
-              <div>Click <b>Probe</b> in the top bar to query chip revision, flash size, and MAC address.</div>
+              <div>Click <b>Probe</b> in the top bar to read chip revision, flash size, crystal frequency, and MAC address.</div>
+              <button type="button" class="btn sm pri" disabled={!activePortPath || !!busy} onclick={runProbe}>
+                <Icon name="activity" />Probe now
+              </button>
             </div>
           {/if}
         </div>
@@ -251,28 +349,6 @@
 </Page>
 
 <style>
-  .tab-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 0 12px;
-    border: 0;
-    border-bottom: 2px solid transparent;
-    margin-bottom: -1px;
-    background: transparent;
-    color: var(--fg-muted);
-    font-size: 11.5px;
-    cursor: default;
-  }
-  .tab-btn:hover {
-    color: var(--fg);
-    background: var(--glass-hover);
-  }
-  .tab-btn.on {
-    color: var(--accent-text);
-    border-bottom-color: var(--accent);
-    font-weight: 600;
-  }
   .mcu-bar {
     display: flex;
     align-items: center;
@@ -281,5 +357,20 @@
     border-bottom: 1px solid var(--hairline);
     background: var(--glass-strong);
     font-size: 11px;
+  }
+  .probe-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--glass-border);
+    border-radius: 6px;
+    background: var(--inset);
+    font-size: 11px;
+  }
+  .probe-grid > div {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
   }
 </style>

@@ -308,10 +308,44 @@ fn build_ssh(
 }
 
 fn default_catalog_dir(explicit: Option<String>) -> Option<PathBuf> {
-    explicit
-        .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("ATLAS_CONTROLLER_CATALOG").map(PathBuf::from))
+    if let Some(p) = explicit.filter(|s| !s.trim().is_empty()).map(PathBuf::from)
+        && p.is_dir()
+    {
+        return Some(p);
+    }
+    if let Some(p) = std::env::var_os("ATLAS_CONTROLLER_CATALOG").map(PathBuf::from)
+        && p.is_dir()
+    {
+        return Some(p);
+    }
+    // Check bundled directories beside the binary, in user data, and in the local Gaia work tree.
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        candidates.push(dir.join("controller-packages"));
+        candidates.push(dir.join("packages"));
+    }
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        candidates.push(home.join(".local/share/atlas/controller-packages"));
+    }
+    candidates.push(PathBuf::from(
+        "/mnt/ssd-samsung/gaia/work/systemcore-package",
+    ));
+    candidates.into_iter().find(|p| p.is_dir())
+}
+
+/// Auto-resolves the primary Orion `.ipk` controller package from the catalog directory so
+/// one-click "Install Orion" never forces a file picker dialog.
+fn auto_resolve_orion_ipk(catalog_dir: Option<&std::path::Path>) -> Option<PathBuf> {
+    let dir = catalog_dir?;
+    let entries = atlas_controller_products::scan_catalog(dir).ok()?;
+    // Prefer the Orion package matching `DEFAULT_PACKAGE` or containing "orion".
+    entries
+        .iter()
+        .find(|e| e.package.name == DEFAULT_PACKAGE || e.package.name.contains("orion"))
+        .or_else(|| entries.first())
+        .map(|e| e.path.clone())
 }
 
 fn offer_word(offer: &Offer) -> &'static str {
@@ -360,22 +394,17 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 let status = core.controllers().sim_status(&a.id, &host);
                 return serde_json::to_value(status).map_err(|e| CallError(e.to_string()));
             }
+            let catalog_dir = default_catalog_dir(None);
             let path = match a.path.filter(|p| !p.trim().is_empty()) {
                 Some(p) => PathBuf::from(p),
-                None => {
-                    let picker = core.boards().picker().ok_or_else(|| {
-                        CallError("this build has no file picker for controller packages".into())
-                    })?;
-                    let picked = tokio::task::spawn_blocking(move || {
-                        picker.pick("Choose a controller package (.ipk)", &["ipk"])
-                    })
-                    .await
-                    .map_err(|e| CallError(e.to_string()))?;
-                    let Some(p) = picked else {
-                        return Ok(Value::Null);
-                    };
-                    p
-                }
+                None => match auto_resolve_orion_ipk(catalog_dir.as_deref()) {
+                    Some(found) => found,
+                    None => {
+                        return Err(CallError(
+                            "No built-in controller Orion package (.ipk) found in catalog; set ATLAS_CONTROLLER_CATALOG or place packages in ~/.local/share/atlas/controller-packages.".into(),
+                        ));
+                    }
+                },
             };
             let pkg = tokio::task::spawn_blocking(move || package::load_any(&path))
                 .await

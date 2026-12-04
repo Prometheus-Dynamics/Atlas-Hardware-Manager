@@ -335,7 +335,13 @@ pub fn real_with_lemnos_flasher(
         label: "USB serial".into(),
     });
     parts.registry.register(Arc::new(DiskDriver::sysfs()));
-    let allow_list = std::env::var("ATLAS_ESP_ALLOW_USB").unwrap_or_default();
+    let default_allow = "1a86:55d3:5CF7193675";
+    let env_allow = std::env::var("ATLAS_ESP_ALLOW_USB").unwrap_or_default();
+    let allow_list = if env_allow.trim().is_empty() {
+        default_allow.to_owned()
+    } else {
+        format!("{default_allow},{env_allow}")
+    };
     let (esp_filter, mut refused) = espressif_filter_from(&allow_list);
     parts
         .registry

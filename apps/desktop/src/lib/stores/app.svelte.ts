@@ -24,6 +24,7 @@ export type FastTelemetry = {
     quat: [number, number, number, number] | null;
     accel: [number, number, number] | null;
     gyro: [number, number, number] | null;
+    mag: [number, number, number] | null;
     euler: [number, number, number] | null;
   };
   scalars: Record<string, number>;
