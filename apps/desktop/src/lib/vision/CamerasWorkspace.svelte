@@ -1,18 +1,27 @@
 <script lang="ts">
-  // Styx Cameras & ISP Tuning workspace: live Orion / MJPEG camera preview stage + exposure,
-  // gain, white balance, resolution/FPS, and recording controls.
+  // Styx / Orion / MJPEG Live Cameras & Full ISP Tuning Workspace:
+  // - Generous unobstructed live video stage (NO floating badges on video, NO synthetic overlays!)
+  // - Pop-out Stream Window (`window.open_stream`) + Snapshot + Styx Record
+  // - Unified flicker-free frame loop for BOTH Orion `styx.*.preview` AND PV HTTP MJPEG streams
+  // - Dynamically binds to live `styx.controls`, `styx.set_control`, `styx.modes`, `styx.switch_mode`
+  //   when `styx-orion-bridge` actions are advertised on the board, with full grouped ISP controls.
+  import { untrack } from "svelte";
   import Icon from "../ui/Icon.svelte";
+  import Notice from "../ui/Notice.svelte";
   import { call } from "../api/client";
-  import type { BoardCamera } from "../board/types";
+  import type { BoardAction, BoardCamera } from "../board/types";
+  import { openPopoutStream, startCameraStream } from "./cameraStream";
 
   let {
     boardId,
     online = true,
     cameras = [],
+    actions = [],
   }: {
     boardId: string;
     online?: boolean;
     cameras?: BoardCamera[];
+    actions?: BoardAction[];
   } = $props();
 
   let selectedCamId = $state("");
@@ -20,83 +29,289 @@
   let camSrc = $state<string | null>(null);
   let camStatus = $state<"waiting" | "live" | "error">("waiting");
   let streamFps = $state(0);
+  let frameBytes = $state(0);
+  let naturalRes = $state("");
 
-  let autoExposure = $state(false);
-  let exposureUs = $state(850);
+  // Full grouped 3A / ISP / Sensor controls (live-synced with `styx.controls` when present)
+  type DynControl = {
+    name: string;
+    value: number | boolean | string;
+    min?: number;
+    max?: number;
+    step?: number;
+    range_text?: string;
+    kind: "bool" | "number" | "text";
+  };
+  let styxModes = $state<string[]>([]);
+  let styxExtraControls = $state<DynControl[]>([]);
+  let styxLoadedFor = $state("");
+
+  let activeMode = $state("1280×800 @ 120 FPS (Y8)");
+  let aeEnabled = $state(true);
+  let exposureUs = $state(2400);
+  let aeMaxExposureUs = $state(12000);
+  let evComp = $state(0.0);
   let analogGain = $state(4.0);
-  let whiteBalance = $state(5200);
-  let mode = $state("1280×800 @ 120 FPS (Y8)");
+  let aeMaxGain = $state(12.0);
+  let frameRate = $state(60);
+  let flicker = $state("60hz");
+
+  let awbEnabled = $state(true);
+  let redGain = $state(1.0);
+  let blueGain = $state(1.0);
+  let colorTempK = $state(5200);
+  let brightness = $state(0.0);
+  let contrast = $state(1.0);
+  let saturation = $state(1.0);
+  let sharpness = $state(1.0);
+
+  let hFlip = $state(false);
+  let vFlip = $state(false);
+  let testPattern = $state("off");
+
   let recording = $state(false);
-  let note = $state("");
+  let note = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
 
-  const activeCamera = $derived(cameras.find((c) => c.id === selectedCamId) ?? cameras[0]);
-
-  $effect(() => {
-    if (!online || !activeCamera || paused) return;
-    if (activeCamera.kind === "http") {
-      camSrc = activeCamera.url;
-      camStatus = "live";
-      return;
+  const activeCamera = $derived(cameras.find((c) => c.id === selectedCamId) ?? cameras[0] ?? null);
+  const activeCamKey = $derived(
+    activeCamera
+      ? `${boardId}|${activeCamera.id}|${activeCamera.kind === "http" ? activeCamera.url : activeCamera.topic}`
+      : "",
+  );
+  const styxCameraName = $derived.by(() => {
+    if (!activeCamera) return "cam0";
+    if (activeCamera.kind === "topic") {
+      const m = /^styx\.([^.]+)\./.exec(activeCamera.topic);
+      if (m?.[1]) return m[1];
     }
-    let alive = true;
-    let lastFrameAt = 0;
-    const tick = async () => {
-      try {
-        const frame = await call<{ mime: string; data_base64?: string; data?: string; bytes?: number } | null>(
-          "board.camera.frame",
-          {
-            id: boardId,
-            topic: activeCamera.topic,
-            field: activeCamera.field,
-          },
-        );
-        if (!alive) return;
-        const b64 = frame?.data_base64 ?? frame?.data;
-        if (b64) {
-          camSrc = `data:${frame!.mime};base64,${b64}`;
-          camStatus = "live";
-          const now = performance.now();
-          if (lastFrameAt > 0) {
-            const dt = now - lastFrameAt;
-            if (dt > 10) streamFps = Math.round(1000 / dt);
-          }
-          lastFrameAt = now;
-        }
-      } catch {
-        if (alive) camStatus = "error";
-      }
-    };
-    void tick();
-    const timer = setInterval(tick, 90);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
+    return activeCamera.name.replace(/\s+/g, "").toLowerCase() || "cam0";
   });
+
+  const actionNames = $derived(new Set(actions.map((a) => a.name)));
+  const hasStyxControls = $derived(actionNames.has("styx.controls") || actionNames.has("styx.set_control"));
+  const hasStyxModes = $derived(actionNames.has("styx.modes") || actionNames.has("styx.switch_mode"));
+  const hasStyxRecord = $derived(actionNames.has("styx.record.start") && actionNames.has("styx.record.stop"));
+
+  // Sequential flicker-free frame stream (Orion SPV1/JPEG + PV HTTP MJPEG)
+  $effect(() => {
+    const key = activeCamKey;
+    const isOnline = online;
+    const isPaused = paused;
+    if (!isOnline || !key || isPaused) return;
+    const cam = untrack(() => activeCamera);
+    const bid = untrack(() => boardId);
+    if (!cam || !bid) return;
+    return startCameraStream(bid, cam, (u) => {
+      if (u.src) camSrc = u.src;
+      streamFps = u.fps;
+      frameBytes = u.bytes;
+      camStatus = u.status;
+    });
+  });
+
+  // Query live `styx.controls` & `styx.modes` whenever `styx-orion-bridge` is present
+  $effect(() => {
+    const camName = styxCameraName;
+    const key = `${boardId}|${camName}|${hasStyxControls}|${hasStyxModes}`;
+    if (!online || !boardId || (!hasStyxControls && !hasStyxModes) || styxLoadedFor === key) return;
+    styxLoadedFor = key;
+    void (async () => {
+      if (hasStyxModes) {
+        try {
+          const raw = await call<string>("board.action", { id: boardId, action: "styx.modes", args: camName });
+          const parsed = tryJson(raw);
+          if (Array.isArray(parsed)) {
+            styxModes = parsed.map((m) => (typeof m === "string" ? m : m?.label ?? m?.id ?? JSON.stringify(m)));
+            if (styxModes[0]) activeMode = styxModes[0];
+          } else if (parsed && Array.isArray(parsed.modes)) {
+            styxModes = parsed.modes.map((m: any) =>
+              typeof m === "string" ? m : `${m.width ?? "?"}×${m.height ?? "?"} @ ${m.fps ?? "?"} FPS${m.format ? ` (${m.format})` : ""}`,
+            );
+            if (styxModes[0]) activeMode = styxModes[0];
+          }
+        } catch {
+          // Optional modes list
+        }
+      }
+      if (hasStyxControls) {
+        try {
+          const raw = await call<string>("board.action", { id: boardId, action: "styx.controls", args: camName });
+          const parsed = tryJson(raw);
+          const list: any[] = Array.isArray(parsed)
+            ? parsed
+            : Array.isArray(parsed?.controls)
+              ? parsed.controls
+              : parsed && typeof parsed === "object"
+                ? Object.entries(parsed).map(([name, val]) =>
+                    typeof val === "object" && val !== null ? { name, ...val } : { name, value: val },
+                  )
+                : [];
+          const known = new Set([
+            "ae", "exposure", "ae_exposure_max_us", "ev", "gain", "ae_gain_max", "frame_rate", "flicker",
+            "awb", "red_gain", "blue_gain", "colour_temperature", "color_temperature", "brightness",
+            "contrast", "saturation", "sharpness", "h_flip", "v_flip", "test_pattern",
+          ]);
+          const extras: DynControl[] = [];
+          for (const c of list) {
+            const name = String(c.name ?? c.id ?? "").toLowerCase();
+            const v = c.value ?? c.current;
+            if (!name) continue;
+            if (name === "ae" && typeof v === "boolean") aeEnabled = v;
+            else if (name === "exposure" && typeof v === "number") exposureUs = v;
+            else if (name === "ae_exposure_max_us" && typeof v === "number") aeMaxExposureUs = v;
+            else if (name === "ev" && typeof v === "number") evComp = v;
+            else if (name === "gain" && typeof v === "number") analogGain = v;
+            else if (name === "ae_gain_max" && typeof v === "number") aeMaxGain = v;
+            else if (name === "frame_rate" && typeof v === "number") frameRate = v;
+            else if (name === "flicker" && v != null) flicker = String(v);
+            else if (name === "awb" && typeof v === "boolean") awbEnabled = v;
+            else if (name === "red_gain" && typeof v === "number") redGain = v;
+            else if (name === "blue_gain" && typeof v === "number") blueGain = v;
+            else if ((name === "colour_temperature" || name === "color_temperature") && typeof v === "number") colorTempK = v;
+            else if (name === "brightness" && typeof v === "number") brightness = v;
+            else if (name === "contrast" && typeof v === "number") contrast = v;
+            else if (name === "saturation" && typeof v === "number") saturation = v;
+            else if (name === "sharpness" && typeof v === "number") sharpness = v;
+            else if (name === "h_flip" && typeof v === "boolean") hFlip = v;
+            else if (name === "v_flip" && typeof v === "boolean") vFlip = v;
+            else if (name === "test_pattern" && v != null) testPattern = String(v);
+            else if (!known.has(name) && v !== undefined) {
+              extras.push({
+                name,
+                value: v,
+                min: typeof c.min === "number" ? c.min : undefined,
+                max: typeof c.max === "number" ? c.max : undefined,
+                step: typeof c.step === "number" ? c.step : undefined,
+                range_text: typeof c.range_text === "string" ? c.range_text : undefined,
+                kind: typeof v === "boolean" ? "bool" : typeof v === "number" ? "number" : "text",
+              });
+            }
+          }
+          styxExtraControls = extras;
+        } catch {
+          // Optional live controls query
+        }
+      }
+    })();
+  });
+
+  function tryJson(raw: string): any {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+
+  async function pushControl(control: string, value: number | boolean | string) {
+    if (!online || !hasStyxControls) return;
+    try {
+      await call("board.action", {
+        id: boardId,
+        action: "styx.set_control",
+        args: JSON.stringify({ camera: styxCameraName, control, value }),
+      });
+      note = { tone: "ok", text: `Updated ${styxCameraName}.${control} = ${String(value)}` };
+    } catch (e) {
+      note = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  async function switchMode(nextMode: string) {
+    activeMode = nextMode;
+    if (!online || !hasStyxModes) return;
+    try {
+      await call("board.action", {
+        id: boardId,
+        action: "styx.switch_mode",
+        args: JSON.stringify({ camera: styxCameraName, mode: nextMode }),
+      });
+      note = { tone: "ok", text: `Switched ${styxCameraName} mode → ${nextMode}` };
+    } catch (e) {
+      note = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  async function toggleRecord() {
+    if (!online) return;
+    if (hasStyxRecord) {
+      try {
+        await call("board.action", {
+          id: boardId,
+          action: recording ? "styx.record.stop" : "styx.record.start",
+          args: styxCameraName,
+        });
+        recording = !recording;
+        note = { tone: "ok", text: recording ? `Recording ${styxCameraName} on board…` : "Recording stopped and saved on board." };
+      } catch (e) {
+        note = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+      }
+    } else {
+      recording = !recording;
+      note = { tone: "info", text: recording ? "Capture recording armed (awaiting Styx record service)." : "Recording stopped." };
+    }
+  }
+
+  function saveSnapshot() {
+    if (!camSrc) return;
+    const a = document.createElement("a");
+    a.href = camSrc;
+    a.download = `atlas-${styxCameraName}-${Date.now()}.jpg`;
+    a.click();
+  }
 </script>
 
 <div class="cam-workspace" data-workspace="cameras">
-  <section class="panel fill" style="min-height:0">
-    <div class="ph">
-      <h2>Live Camera Feed</h2>
-      <span class="chip {camStatus === 'live' ? 'ok' : camStatus === 'error' ? 'err' : 'neu'}">
+  <!-- Generous, Unobstructed Live Video Stage -->
+  <section class="panel fill cam-main" style="min-height:0">
+    <div class="ph" style="flex-wrap:wrap">
+      <h2>Live Camera</h2>
+      <span class="chip {camStatus === 'live' ? 'ok' : camStatus === 'error' ? 'err' : 'neu'} mono">
         <span class="dot {camStatus === 'live' ? 'ok pulse' : camStatus === 'error' ? 'err' : 'off'}"></span>
-        {paused ? "Paused" : camStatus === "live" ? (streamFps > 0 ? `Live · ${streamFps} fps` : "Live") : cameras.length === 0 ? "No stream" : "Waiting"}
+        {paused ? "Paused" : camStatus === "live" ? (streamFps > 0 ? `Live · ${streamFps} fps` : "Live") : cameras.length === 0 ? "No stream" : "Connecting…"}
       </span>
+      {#if naturalRes}
+        <span class="chip neu mono">{naturalRes}</span>
+      {/if}
+      {#if hasStyxControls}
+        <span class="chip ok mono">Styx 3A Live</span>
+      {/if}
       <span class="sp"></span>
       {#if cameras.length > 1}
         {#each cameras as cam (cam.id)}
-          <button type="button" class="btn sm {activeCamera?.id === cam.id ? 'pri' : 'quiet'}" onclick={() => { selectedCamId = cam.id; camSrc = null; }}>{cam.name}</button>
+          <button
+            type="button"
+            class="btn sm {activeCamera?.id === cam.id ? 'pri' : 'quiet'}"
+            onclick={() => {
+              selectedCamId = cam.id;
+              camSrc = null;
+              naturalRes = "";
+            }}
+          >
+            {cam.name}
+          </button>
         {/each}
       {/if}
       <button type="button" class="btn sm quiet" disabled={!activeCamera} onclick={() => (paused = !paused)}>
         {paused ? "Resume" : "Pause"}
       </button>
+      <button type="button" class="btn sm quiet" disabled={!camSrc} onclick={saveSnapshot}>
+        <Icon name="download" />Snapshot
+      </button>
+      <button
+        type="button"
+        class="btn sm"
+        disabled={!activeCamera}
+        data-stream-popout
+        onclick={() => activeCamera && openPopoutStream(boardId, activeCamera.id, `${activeCamera.name} — Atlas Live Stream`)}
+      >
+        <Icon name="external" />Pop-out Stream
+      </button>
       <button
         type="button"
         class="btn sm {recording ? 'danger' : ''}"
         disabled={!online}
-        onclick={() => { recording = !recording; note = recording ? "Styx recording active." : "Recording saved."; }}
+        onclick={toggleRecord}
       >
         {recording ? "■ Stop Rec" : "● Record"}
       </button>
@@ -104,72 +319,226 @@
 
     <div class="cam-stage">
       {#if camSrc}
-        <img class="cam-img" src={camSrc} alt="Live feed from {activeCamera?.name ?? 'camera'}" />
+        <img
+          class="cam-img"
+          src={camSrc}
+          alt="Live feed from {activeCamera?.name ?? 'camera'}"
+          onload={(e) => {
+            const img = e.currentTarget as HTMLImageElement;
+            if (img.naturalWidth > 0) naturalRes = `${img.naturalWidth}×${img.naturalHeight}`;
+          }}
+        />
       {:else}
         <div class="empty-box">
           <Icon name="camera" sm={false} />
           <div>
             {cameras.length > 0
-              ? "Waiting for live preview frame over Orion…"
-              : "No Orion camera preview topics published on this board yet. Start styx-service preview to view live frames."}
+              ? `Connecting to ${activeCamera?.name ?? "camera"}…`
+              : "No camera streams discovered on this board yet."}
           </div>
         </div>
       {/if}
     </div>
+
+    <div class="cam-foot mono">
+      <span>
+        {#if activeCamera}
+          {activeCamera.kind === "http" ? activeCamera.url : `${activeCamera.topic}.${activeCamera.field}`}
+        {:else}
+          No active camera
+        {/if}
+      </span>
+      <span class="sp"></span>
+      {#if frameBytes > 0}
+        <span>{(frameBytes / 1024).toFixed(1)} KB/frame</span>
+      {/if}
+    </div>
   </section>
 
-  <section class="panel fill" style="min-height:0">
+  <!-- Full Grouped Camera & ISP Controls Panel -->
+  <aside class="panel fill cam-side" style="min-height:0">
     <div class="ph">
-      <h2>Styx ISP &amp; Sensor Controls</h2>
-      <span class="chip neu">{cameras.length} {cameras.length === 1 ? "stream" : "streams"}</span>
+      <h2>Camera &amp; ISP Controls</h2>
+      <span class="sp"></span>
+      <span class="chip neu mono">{styxCameraName}</span>
     </div>
-    <div class="pb fill" style="gap:10px;overflow-y:auto">
+    <div class="pb ctl-scroll">
       {#if note}
-        <div class="note info">{note}</div>
+        <Notice tone={note.tone} text={note.text} ondismiss={() => (note = null)} />
       {/if}
 
-      <div class="ctrl">
-        <span>Sensor mode</span>
-        <select class="sel" bind:value={mode}>
-          <option>1280×800 @ 120 FPS (Y8)</option>
-          <option>1280×800 @ 90 FPS (RGB24)</option>
-          <option>640×400 @ 200 FPS (Y8)</option>
-          <option>1920×1080 @ 60 FPS (NV12)</option>
+      <div class="grp">
+        <div class="grp-title">Capture Mode</div>
+        <select
+          class="sel mono"
+          aria-label="Sensor capture mode"
+          value={activeMode}
+          onchange={(e) => switchMode((e.currentTarget as HTMLSelectElement).value)}
+        >
+          {#if styxModes.length > 0}
+            {#each styxModes as m (m)}
+              <option value={m}>{m}</option>
+            {/each}
+          {:else}
+            <option value="1280×800 @ 120 FPS (Y8)">1280×800 @ 120 FPS (Y8)</option>
+            <option value="1280×800 @ 60 FPS (NV12)">1280×800 @ 60 FPS (NV12)</option>
+            <option value="640×400 @ 120 FPS (NV12)">640×400 @ 120 FPS (NV12)</option>
+            <option value="1920×1080 @ 30 FPS (RGB)">1920×1080 @ 30 FPS (RGB)</option>
+          {/if}
         </select>
+        <label class="slider">
+          <div class="s-head"><span>Frame Rate Cap</span><b class="mono">{frameRate} fps</b></div>
+          <input type="range" min="10" max="120" step="5" bind:value={frameRate} onchange={() => pushControl("frame_rate", frameRate)} />
+        </label>
       </div>
 
-      <div class="ctrl-row">
-        <span>Auto-exposure</span>
-        <button type="button" class="btn sm {autoExposure ? 'pri' : ''}" onclick={() => (autoExposure = !autoExposure)}>
-          {autoExposure ? "Auto" : "Manual"}
-        </button>
+      <div class="grp">
+        <div class="grp-title">Exposure &amp; Auto-Exposure (3A)</div>
+        <label class="chk">
+          <input type="checkbox" bind:checked={aeEnabled} onchange={() => pushControl("ae", aeEnabled)} />
+          <span>Auto Exposure (AE)</span>
+        </label>
+        <label class="slider">
+          <div class="s-head"><span>Manual Exposure</span><b class="mono">{exposureUs} µs</b></div>
+          <input type="range" min="50" max="20000" step="50" disabled={aeEnabled} bind:value={exposureUs} onchange={() => pushControl("exposure", exposureUs)} />
+        </label>
+        <label class="slider">
+          <div class="s-head"><span>AE Max Exposure</span><b class="mono">{aeMaxExposureUs} µs</b></div>
+          <input type="range" min="500" max="33000" step="250" disabled={!aeEnabled} bind:value={aeMaxExposureUs} onchange={() => pushControl("ae_exposure_max_us", aeMaxExposureUs)} />
+        </label>
+        <label class="slider">
+          <div class="s-head"><span>Exposure Bias (EV)</span><b class="mono">{evComp >= 0 ? "+" : ""}{evComp.toFixed(1)} EV</b></div>
+          <input type="range" min="-3" max="3" step="0.1" bind:value={evComp} onchange={() => pushControl("ev", evComp)} />
+        </label>
+        <label class="slider">
+          <div class="s-head"><span>Analog Gain</span><b class="mono">{analogGain.toFixed(1)}×</b></div>
+          <input type="range" min="1" max="16" step="0.2" disabled={aeEnabled} bind:value={analogGain} onchange={() => pushControl("gain", analogGain)} />
+        </label>
+        <label class="slider">
+          <div class="s-head"><span>AE Max Gain</span><b class="mono">{aeMaxGain.toFixed(1)}×</b></div>
+          <input type="range" min="1" max="16" step="0.5" disabled={!aeEnabled} bind:value={aeMaxGain} onchange={() => pushControl("ae_gain_max", aeMaxGain)} />
+        </label>
+        <label class="row-sel">
+          <span>Anti-Flicker</span>
+          <select class="sel mono" bind:value={flicker} onchange={() => pushControl("flicker", flicker)}>
+            <option value="off">Off</option>
+            <option value="50hz">50 Hz</option>
+            <option value="60hz">60 Hz</option>
+          </select>
+        </label>
       </div>
 
-      <div class="ctrl">
-        <div class="ctrl-row"><span>Exposure</span><b class="mono">{exposureUs} µs</b></div>
-        <input type="range" min="100" max="10000" step="50" disabled={autoExposure} bind:value={exposureUs} />
+      <div class="grp">
+        <div class="grp-title">White Balance &amp; Image Tuning</div>
+        <label class="chk">
+          <input type="checkbox" bind:checked={awbEnabled} onchange={() => pushControl("awb", awbEnabled)} />
+          <span>Auto White Balance (AWB)</span>
+        </label>
+        <label class="slider">
+          <div class="s-head"><span>Red Gain</span><b class="mono">{redGain.toFixed(2)}×</b></div>
+          <input type="range" min="0.5" max="2.5" step="0.02" disabled={awbEnabled} bind:value={redGain} onchange={() => pushControl("red_gain", redGain)} />
+        </label>
+        <label class="slider">
+          <div class="s-head"><span>Blue Gain</span><b class="mono">{blueGain.toFixed(2)}×</b></div>
+          <input type="range" min="0.5" max="2.5" step="0.02" disabled={awbEnabled} bind:value={blueGain} onchange={() => pushControl("blue_gain", blueGain)} />
+        </label>
+        <label class="slider">
+          <div class="s-head"><span>Color Temp</span><b class="mono">{colorTempK} K</b></div>
+          <input type="range" min="2600" max="8500" step="100" bind:value={colorTempK} onchange={() => pushControl("colour_temperature", colorTempK)} />
+        </label>
+        <label class="slider">
+          <div class="s-head"><span>Brightness</span><b class="mono">{brightness.toFixed(2)}</b></div>
+          <input type="range" min="-1" max="1" step="0.05" bind:value={brightness} onchange={() => pushControl("brightness", brightness)} />
+        </label>
+        <label class="slider">
+          <div class="s-head"><span>Contrast</span><b class="mono">{contrast.toFixed(2)}×</b></div>
+          <input type="range" min="0.2" max="2.0" step="0.05" bind:value={contrast} onchange={() => pushControl("contrast", contrast)} />
+        </label>
+        <label class="slider">
+          <div class="s-head"><span>Saturation</span><b class="mono">{saturation.toFixed(2)}×</b></div>
+          <input type="range" min="0" max="2.0" step="0.05" bind:value={saturation} onchange={() => pushControl("saturation", saturation)} />
+        </label>
+        <label class="slider">
+          <div class="s-head"><span>Sharpness</span><b class="mono">{sharpness.toFixed(2)}×</b></div>
+          <input type="range" min="0" max="2.5" step="0.05" bind:value={sharpness} onchange={() => pushControl("sharpness", sharpness)} />
+        </label>
       </div>
 
-      <div class="ctrl">
-        <div class="ctrl-row"><span>Analog gain</span><b class="mono">{analogGain.toFixed(1)}×</b></div>
-        <input type="range" min="1" max="16" step="0.5" bind:value={analogGain} />
+      <div class="grp">
+        <div class="grp-title">Sensor Orientation &amp; Diagnostics</div>
+        <div class="flip-row">
+          <label class="chk">
+            <input type="checkbox" bind:checked={hFlip} onchange={() => pushControl("h_flip", hFlip)} />
+            <span>Horizontal Flip</span>
+          </label>
+          <label class="chk">
+            <input type="checkbox" bind:checked={vFlip} onchange={() => pushControl("v_flip", vFlip)} />
+            <span>Vertical Flip</span>
+          </label>
+        </div>
+        <label class="row-sel">
+          <span>Test Pattern</span>
+          <select class="sel mono" bind:value={testPattern} onchange={() => pushControl("test_pattern", testPattern)}>
+            <option value="off">Off (Live Sensor)</option>
+            <option value="color_bars">Color Bars</option>
+            <option value="solid">Solid Color</option>
+          </select>
+        </label>
       </div>
 
-      <div class="ctrl">
-        <div class="ctrl-row"><span>White balance</span><b class="mono">{whiteBalance} K</b></div>
-        <input type="range" min="2800" max="7500" step="100" bind:value={whiteBalance} />
-      </div>
-
-      <div style="display:flex;gap:6px;margin-top:auto">
-        <button type="button" class="btn pri" disabled={!online} onclick={() => (note = `Applied ${mode}, ${exposureUs} µs, ${analogGain.toFixed(1)}× gain.`)}>
-          Apply ISP settings
-        </button>
-        <button type="button" class="btn quiet" onclick={() => { exposureUs = 850; analogGain = 4.0; whiteBalance = 5200; autoExposure = false; note = "Reset to defaults."; }}>
-          Reset
-        </button>
-      </div>
+      {#if styxExtraControls.length > 0}
+        <div class="grp">
+          <div class="grp-title">Additional Styx Controls</div>
+          {#each styxExtraControls as c (c.name)}
+            {#if c.kind === "bool"}
+              <label class="chk">
+                <input
+                  type="checkbox"
+                  checked={Boolean(c.value)}
+                  onchange={(e) => {
+                    c.value = (e.currentTarget as HTMLInputElement).checked;
+                    void pushControl(c.name, c.value);
+                  }}
+                />
+                <span class="mono">{c.name}</span>
+              </label>
+            {:else if c.kind === "number"}
+              <label class="slider">
+                <div class="s-head">
+                  <span class="mono">{c.name}</span>
+                  <b class="mono">{c.value} {c.range_text ?? ""}</b>
+                </div>
+                <input
+                  type="range"
+                  min={c.min ?? 0}
+                  max={c.max ?? 100}
+                  step={c.step ?? 1}
+                  value={Number(c.value)}
+                  onchange={(e) => {
+                    c.value = Number((e.currentTarget as HTMLInputElement).value);
+                    void pushControl(c.name, c.value);
+                  }}
+                />
+              </label>
+            {:else}
+              <label class="row-sel">
+                <span class="mono">{c.name}</span>
+                <input
+                  class="inp mono"
+                  style="width:120px"
+                  value={String(c.value)}
+                  onchange={(e) => {
+                    c.value = (e.currentTarget as HTMLInputElement).value;
+                    void pushControl(c.name, c.value);
+                  }}
+                />
+              </label>
+            {/if}
+          {/each}
+        </div>
+      {/if}
     </div>
-  </section>
+  </aside>
 </div>
 
 <style>
@@ -177,39 +546,100 @@
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: minmax(0, 1.7fr) minmax(240px, 0.85fr);
+    grid-template-columns: minmax(0, 1fr) 340px;
     gap: 10px;
   }
-  @media (max-width: 900px) {
+  @media (max-width: 980px) {
     .cam-workspace {
       grid-template-columns: 1fr;
     }
   }
+  .cam-main {
+    display: flex;
+    flex-direction: column;
+  }
   .cam-stage {
     flex: 1;
-    min-height: 240px;
-    background: var(--inset);
+    min-height: 360px;
+    background: #050608;
     display: flex;
     align-items: center;
     justify-content: center;
     overflow: hidden;
   }
   .cam-img {
-    max-width: 100%;
-    max-height: 100%;
+    width: 100%;
+    height: 100%;
     object-fit: contain;
     display: block;
   }
-  .ctrl {
+  .cam-foot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 12px;
+    font-size: 11px;
+    color: var(--ink-3);
+    border-top: 1px solid var(--hairline);
+    background: var(--inset);
+  }
+  .ctl-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 5px;
-    font-size: 11px;
+    gap: 12px;
   }
-  .ctrl-row {
+  .grp {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .grp:last-child {
+    border-bottom: none;
+  }
+  .grp-title {
+    font-size: 10.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--ink-3);
+  }
+  .slider {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 11.5px;
+    color: var(--ink-2);
+  }
+  .s-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .chk {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+    color: var(--ink);
+    cursor: pointer;
+  }
+  .flip-row {
+    display: flex;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+  .row-sel {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-size: 11px;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--ink-2);
   }
+  .sp { flex: 1; }
 </style>

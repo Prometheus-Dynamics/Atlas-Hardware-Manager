@@ -669,7 +669,7 @@
   const pathCrumbs = $derived(activeDir ? activeDir.split("/").filter(Boolean) : []);
 
   $effect(() => {
-    pathInput = activeRoot ? `/${activeRoot}${activeDir ? `/${activeDir}` : ""}` : "";
+    pathInput = activeRoot ? `/${activeRoot}${activeDir ? `/${activeDir}` : ""}` : "/";
   });
 
   async function navigatePathInput() {
@@ -680,7 +680,17 @@
     fileDialog = null;
     filesMsg = null;
     if (!cleaned) {
-      if (activeRoot) await loadDir(activeRoot, "");
+      // Navigating to `/` shows all exposed Orion file roots as top-level clickable folders!
+      activeRoot = "";
+      activeDir = "";
+      fileEntries = fileRoots.map((r) => ({
+        name: r.name,
+        path: r.name,
+        kind: "dir" as const,
+        size: 0,
+        mtime: null,
+      }));
+      pathInput = "/";
       return;
     }
     const [first, ...rest] = cleaned.split("/");
@@ -983,7 +993,7 @@
     {#if workspace === "pipelines"}
       <PipelinesWorkspace boardId={id} boardName={nameOf(device)} {online} hardware={board?.hardware ?? []} {cameras} />
     {:else if workspace === "cameras"}
-      <CamerasWorkspace boardId={id} {online} {cameras} />
+      <CamerasWorkspace boardId={id} {online} {cameras} actions={board?.actions ?? []} />
     {:else if workspace === "field"}
       <Field3DWorkspace boardId={id} boardName={nameOf(device)} />
     {:else if workspace === "calibration"}
@@ -1035,13 +1045,18 @@
             <button
               type="button"
               class="btn sm quiet"
-              disabled={!activeDir}
+              disabled={!activeRoot && !activeDir}
               title="Go up one folder"
               onclick={() => {
-                const up = activeDir.split("/").slice(0, -1).join("/");
                 selectedFile = null;
                 filePreview = null;
                 fileDialog = null;
+                if (!activeDir && activeRoot) {
+                  pathInput = "/";
+                  void navigatePathInput();
+                  return;
+                }
+                const up = activeDir.split("/").slice(0, -1).join("/");
                 void loadDir(activeRoot, up);
               }}
             >
@@ -1135,7 +1150,13 @@
                     class:sel={selectedFile?.path === entry.path}
                     data-file-entry={entry.name}
                     data-file-kind={entry.kind}
-                    onclick={() => inspectFile(entry)}
+                    onclick={() => {
+                      if (!activeRoot && entry.kind === "dir") {
+                        void loadDir(entry.name, "");
+                      } else {
+                        void inspectFile(entry);
+                      }
+                    }}
                   >
                     <Icon name={entry.kind === "dir" ? "folder" : "file"} />
                     <span class="ell">{entry.name}{entry.kind === "dir" ? "/" : ""}</span>
@@ -1530,7 +1551,7 @@
         </div>
       </section>
 
-      <!-- Executive Overview Dashboard: Live 3D IMU + Recent Activity & Quick Actions -->
+      <!-- Executive Overview Dashboard: Live 3D IMU + Expanded Live Board Log -->
       <div class="ov-grid" data-panel="overview-dash">
         <div class="ov-left">
           <ImuViewer boardId={id} {isRaze} hardware={board?.hardware ?? []} />
@@ -1538,41 +1559,15 @@
 
         <section class="panel fill" style="min-height:0">
           <div class="ph">
-            <h2>Recent Activity &amp; Quick Access</h2>
+            <h2>Live Board Log</h2>
             <span class="chip neu mono">{liveLogRows.length} events</span>
             <span class="grow"></span>
             <button type="button" class="btn sm quiet" onclick={() => (workspace = "logs")}>
-              <Icon name="log" />All Logs
-            </button>
-          </div>
-          <div class="ov-quick">
-            <button type="button" class="ov-qbtn" onclick={() => (workspace = "files")}>
-              <Icon name="folder" />
-              <span><b>Files</b><small class="faint">Browse &amp; edit roots</small></span>
-            </button>
-            <button type="button" class="ov-qbtn" onclick={() => (workspace = "terminal")}>
-              <Icon name="terminal" />
-              <span><b>Terminal</b><small class="faint">Interactive shell</small></span>
-            </button>
-            <button type="button" class="ov-qbtn" onclick={() => (workspace = "cameras")}>
-              <Icon name="camera" />
-              <span><b>Cameras</b><small class="faint">{cameras.length} {cameras.length === 1 ? "stream" : "streams"}</small></span>
-            </button>
-            <button type="button" class="ov-qbtn" onclick={() => (workspace = "hardware")}>
-              <Icon name="activity" />
-              <span><b>Hardware</b><small class="faint">{board?.hardware?.length ?? 0} drivers</small></span>
-            </button>
-            <button type="button" class="ov-qbtn" onclick={() => (workspace = "slots")}>
-              <Icon name="drive" />
-              <span><b>OS &amp; Slots</b><small class="faint">{runningSlot ? slotName(runningSlot.id, true) : "Slots"}</small></span>
-            </button>
-            <button type="button" class="ov-qbtn" onclick={() => (workspace = "orion")}>
-              <Icon name="link" />
-              <span><b>Orion &amp; NT4</b><small class="faint">{board?.actions?.length ?? 0} actions</small></span>
+              <Icon name="log" />Full Log View
             </button>
           </div>
           <div class="pb log-scroll" style="flex:1;min-height:0">
-            {#each liveLogRows.slice(0, 14) as row (row.key)}
+            {#each liveLogRows.slice(0, 60) as row (row.key)}
               <div class="log-ln">
                 <span class="log-time mono">{row.time}</span>
                 {#if row.unit}<span class="unit-tag mono">{row.unit}</span>{/if}

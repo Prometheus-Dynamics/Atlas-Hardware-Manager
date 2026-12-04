@@ -56,6 +56,8 @@ export type Device = {
   model_name: string | null;
   /** `controller`: a robot's controller that does not run Orion yet. */
   role: "controller" | null;
+  /** Live Orion readiness for controllers, synced automatically on discovery & install/remove. */
+  orion_ready?: boolean;
   /** The default slot's version, once a slot list was read for the board (F4 fills it). */
   default_version: string | null;
   /** The board's serial (from its `family:serial` key), when known. */

@@ -83,10 +83,10 @@
 
   async function installOrion() {
     busy = "install";
-    notice = { tone: "info", text: "Deploying built-in Orion & Gateway package over SSH…" };
+    notice = { tone: "info", text: "Installing complete SystemCore bundle (Orion + Lemnos Telemetry + Gateway + Config) over SSH…" };
     breadcrumb(`controller.install ${id}`);
     try {
-      const res = await call<ControllerStatus | { installed: boolean; name?: string; version?: string } | null>(
+      const res = await call<ControllerStatus | { installed: boolean; name?: string; packages?: string[]; version?: string } | null>(
         "controller.install",
         {
           id,
@@ -96,7 +96,10 @@
         },
       );
       if (res) {
-        notice = { tone: "ok", text: "Orion & Gateway installed and running on controller." };
+        const pkgSummary = "packages" in res && Array.isArray(res.packages) && res.packages.length > 0
+          ? res.packages.join(", ")
+          : "SystemCore Orion + Lemnos + Gateway bundle";
+        notice = { tone: "ok", text: `Installed and started: ${pkgSummary}.` };
         await refresh();
       }
     } catch (e) {
@@ -112,13 +115,13 @@
     notice = null;
     breadcrumb(`controller.remove ${id}`);
     try {
-      await call("controller.remove", {
+      const res = await call<{ removed?: boolean; package?: string } | null>("controller.remove", {
         id,
         user: sshUser.trim() || undefined,
         password: sshPassword || undefined,
         key: sshKey.trim() || undefined,
       });
-      notice = { tone: "ok", text: "Orion removed from controller." };
+      notice = { tone: "ok", text: `Removed SystemCore bundle${res?.package ? ` (${res.package})` : ""}.` };
       await refresh();
     } catch (e) {
       notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
@@ -167,8 +170,12 @@
     }
   }
 
-  const hasOrion = $derived(Boolean(status?.orion_installed || status?.orion_reachable));
-  const checkingInitial = $derived(loading && status === null);
+  const hasOrion = $derived(
+    status !== null
+      ? Boolean(status.orion_installed || status.orion_reachable)
+      : device?.orion_ready === true,
+  );
+  const checkingInitial = $derived(loading && status === null && device?.orion_ready === undefined);
 </script>
 
 {#if !app.ready}
@@ -211,17 +218,17 @@
       <button type="button" class="btn quiet" disabled={loading || !!busy} onclick={refresh}>
         <Icon name="retry" />Refresh
       </button>
-      {#if checkingInitial}
-        <span class="chip info"><span class="dot spin"></span>Checking Orion…</span>
-      {:else if !hasOrion}
-        <button type="button" class="btn pri" data-controller-install disabled={!!busy} onclick={installOrion}>
-          <Icon name="download" />{busy === "install" ? "Installing Orion…" : "Install Orion"}
-        </button>
-      {:else if confirmRemove}
-        <button type="button" class="btn danger" data-controller-remove-confirm disabled={!!busy} onclick={removeOrion}>Confirm remove</button>
-        <button type="button" class="btn quiet" onclick={() => (confirmRemove = false)}>Cancel</button>
-      {:else}
-        <button type="button" class="btn danger" data-controller-remove disabled={!!busy} onclick={() => (confirmRemove = true)}>Remove Orion</button>
+      {#if !checkingInitial}
+        {#if !hasOrion}
+          <button type="button" class="btn pri" data-controller-install disabled={!!busy} onclick={installOrion}>
+            <Icon name="download" />{busy === "install" ? "Installing Bundle…" : "Install SystemCore Bundle"}
+          </button>
+        {:else if confirmRemove}
+          <button type="button" class="btn danger" data-controller-remove-confirm disabled={!!busy} onclick={removeOrion}>Confirm remove</button>
+          <button type="button" class="btn quiet" onclick={() => (confirmRemove = false)}>Cancel</button>
+        {:else}
+          <button type="button" class="btn danger" data-controller-remove disabled={!!busy} onclick={() => (confirmRemove = true)}>Remove Bundle</button>
+        {/if}
       {/if}
     {/snippet}
 

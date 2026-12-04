@@ -32,12 +32,14 @@
 
   const MAX_SAMPLES = 220;
 
+  type LayoutMode = "combined" | "rows" | "cols";
+
   let canvasEl = $state<HTMLCanvasElement | null>(null);
-  let splitMode = $state(false);
+  let layoutMode = $state<LayoutMode>("combined");
   let hidden = $state<Record<string, boolean>>({});
   let latestVals = $state<Record<string, number | null>>({});
 
-  // Restore & auto-persist per-chart presentation preferences (Combined/Split & series visibility).
+  // Restore & auto-persist per-chart presentation preferences (Combined / Split Rows / Split Cols & series visibility).
   const prefKey = $derived(`atlas.chart.pref.v1:${title.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`);
   let loadedPrefKey = "";
   $effect(() => {
@@ -47,8 +49,12 @@
     try {
       const raw = localStorage.getItem(k);
       if (raw) {
-        const parsed = JSON.parse(raw) as { splitMode?: boolean; hidden?: Record<string, boolean> };
-        if (typeof parsed.splitMode === "boolean") splitMode = parsed.splitMode;
+        const parsed = JSON.parse(raw) as { layoutMode?: LayoutMode; splitMode?: boolean; hidden?: Record<string, boolean> };
+        if (parsed.layoutMode === "combined" || parsed.layoutMode === "rows" || parsed.layoutMode === "cols") {
+          layoutMode = parsed.layoutMode;
+        } else if (typeof parsed.splitMode === "boolean") {
+          layoutMode = parsed.splitMode ? "rows" : "combined";
+        }
         if (parsed.hidden && typeof parsed.hidden === "object") hidden = parsed.hidden;
       }
     } catch {
@@ -57,16 +63,17 @@
   });
   function saveChartPref() {
     try {
-      localStorage.setItem(prefKey, JSON.stringify({ splitMode, hidden }));
+      localStorage.setItem(prefKey, JSON.stringify({ layoutMode, hidden }));
     } catch {
       // Ignore storage errors
     }
   }
 
-  // Interactive hover state
+  // Interactive hover state (viewport-fixed tooltip so it is NEVER clipped by overflow:hidden!)
   let hoverIdx = $state<number | null>(null);
   let hoverX = $state(0);
-  let hoverY = $state(0);
+  let hoverClientX = $state(0);
+  let hoverClientY = $state(0);
   let hoverSnap = $state<{ relSec: number; values: { label: string; color: string; val: number }[] } | null>(null);
 
   // Mutable ring buffers kept outside Svelte reactivity for 60 FPS Canvas drawing.
@@ -168,10 +175,20 @@
     const y = event.clientY - rect.top;
     const padL = 38;
     const padR = 8;
-    const plotW = Math.max(1, rect.width - padL - padR);
-    const frac = Math.max(0, Math.min(1, (x - padL) / plotW));
-
     const visible = series.filter((s) => !hidden[s.scalarKey]);
+    let frac = 0;
+    if (layoutMode === "cols" && visible.length > 1) {
+      const colGap = 10;
+      const colW = Math.max(40, (rect.width - padR - colGap * (visible.length - 1)) / visible.length);
+      const colIdx = Math.min(visible.length - 1, Math.max(0, Math.floor(x / (colW + colGap))));
+      const colStart = colIdx * (colW + colGap) + 32;
+      const innerW = Math.max(1, colW - 36);
+      frac = Math.max(0, Math.min(1, (x - colStart) / innerW));
+    } else {
+      const plotW = Math.max(1, rect.width - padL - padR);
+      frac = Math.max(0, Math.min(1, (x - padL) / plotW));
+    }
+
     let maxLen = 0;
     for (const s of visible) {
       maxLen = Math.max(maxLen, buffers.get(s.scalarKey)?.vals.length ?? 0);
@@ -184,7 +201,8 @@
     const idx = Math.round(frac * (maxLen - 1));
     hoverIdx = idx;
     hoverX = Math.max(padL, Math.min(rect.width - padR, x));
-    hoverY = y;
+    hoverClientX = event.clientX;
+    hoverClientY = event.clientY;
 
     const now = Date.now();
     let sampleTs = now;
@@ -328,7 +346,7 @@
         const dpr = Math.min(2, window.devicePixelRatio || 1);
         const cssW = Math.max(120, canvas.clientWidth);
         const visible = series.filter((s) => !hidden[s.scalarKey]);
-        const lanes = splitMode && visible.length > 1 ? visible.length : 1;
+        const mode = visible.length > 1 ? layoutMode : "combined";
         // Keep constant canvas height across Combined <-> Split so toggling never jumps layout.
         const cssH = height;
         if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
@@ -345,9 +363,9 @@
           const padB = 6;
           const plotW = Math.max(1, cssW - padL - padR);
 
-          if (lanes > 1) {
+          if (mode === "rows") {
             const laneGap = 4;
-            const laneH = Math.max(18, (cssH - padT - padB - laneGap * (lanes - 1)) / lanes);
+            const laneH = Math.max(18, (cssH - padT - padB - laneGap * (visible.length - 1)) / visible.length);
             visible.forEach((s, idx) => {
               const ly = padT + idx * (laneH + laneGap);
               drawLane(ctx, [s], padL, ly, plotW, laneH, laneH >= 28);
@@ -357,12 +375,26 @@
               ctx.textBaseline = "top";
               ctx.fillText(s.label, padL + 4, ly + 1);
             });
+          } else if (mode === "cols") {
+            const colGap = 10;
+            const colW = Math.max(40, (cssW - padR - colGap * (visible.length - 1)) / visible.length);
+            const laneH = Math.max(14, cssH - padT - padB);
+            visible.forEach((s, idx) => {
+              const cx = idx * (colW + colGap) + 32;
+              const cw = Math.max(12, colW - 36);
+              drawLane(ctx, [s], cx, padT, cw, laneH, true);
+              ctx.fillStyle = s.color;
+              ctx.font = "600 9px ui-monospace, SFMono-Regular, Menlo, monospace";
+              ctx.textAlign = "left";
+              ctx.textBaseline = "top";
+              ctx.fillText(s.label, cx + 4, padT + 1);
+            });
           } else {
             drawLane(ctx, visible, padL, padT, plotW, Math.max(10, cssH - padT - padB), true);
           }
 
-          // Vertical interactive hover crosshair
-          if (hoverIdx !== null) {
+          // Vertical interactive hover crosshair (drawn on combined/rows; dots drawn in all modes!)
+          if (hoverIdx !== null && mode !== "cols") {
             ctx.save();
             ctx.setLineDash([3, 3]);
             ctx.strokeStyle = "rgba(240, 224, 226, 0.52)";
@@ -411,8 +443,9 @@
     </div>
     {#if series.length > 1}
       <div class="seg uc-seg">
-        <button type="button" class:on={!splitMode} onclick={() => { splitMode = false; saveChartPref(); }}>Combined</button>
-        <button type="button" class:on={splitMode} onclick={() => { splitMode = true; saveChartPref(); }}>Split</button>
+        <button type="button" class:on={layoutMode === "combined"} onclick={() => { layoutMode = "combined"; saveChartPref(); }}>Combined</button>
+        <button type="button" class:on={layoutMode === "rows"} onclick={() => { layoutMode = "rows"; saveChartPref(); }}>Split Rows</button>
+        <button type="button" class:on={layoutMode === "cols"} onclick={() => { layoutMode = "cols"; saveChartPref(); }}>Split Cols</button>
       </div>
     {/if}
   </div>
@@ -427,9 +460,13 @@
     ></canvas>
 
     {#if hoverSnap && hoverSnap.values.length > 0}
+      {@const vw = typeof window !== "undefined" ? window.innerWidth : 1280}
+      {@const vh = typeof window !== "undefined" ? window.innerHeight : 800}
+      {@const flipLeft = hoverClientX + 190 > vw}
+      {@const flipUp = hoverClientY + 96 > vh}
       <div
         class="uc-tip mono"
-        style="left:{Math.min(Math.max(8, hoverX + 10), 260)}px; top:{Math.max(6, Math.min(hoverY - 12, canvasHeight - 48))}px"
+        style="left:{flipLeft ? Math.max(8, hoverClientX - 178) : hoverClientX + 14}px; top:{flipUp ? Math.max(8, hoverClientY - 84) : hoverClientY + 12}px"
       >
         <div class="faint" style="font-size:9.5px">-{hoverSnap.relSec.toFixed(1)}s</div>
         {#each hoverSnap.values as item (item.label)}
@@ -510,15 +547,16 @@
     cursor: crosshair;
   }
   .uc-tip {
-    position: absolute;
+    position: fixed;
     pointer-events: none;
-    z-index: 4;
-    padding: 5px 8px;
-    border-radius: 5px;
-    border: 1px solid var(--glass-border);
-    background: var(--glass-strong);
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
-    font-size: 10px;
+    z-index: 9999;
+    padding: 6px 9px;
+    border-radius: 6px;
+    border: 1px solid var(--glass-border-strong, var(--glass-border));
+    background: var(--glass-strong, #14171f);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48);
+    font-size: 10.5px;
+    min-width: 148px;
     display: flex;
     flex-direction: column;
     gap: 2px;

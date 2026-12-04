@@ -235,6 +235,21 @@
           onclick={() => setPref("showFrustums", !prefs.showFrustums)}
         ></button>
       </div>
+
+      <div class="set-row">
+        <div>
+          <b>Auto-Reconnect Telemetry Grid &amp; Streams</b>
+          <div class="faint" style="font-size:11px">Automatically resume Orion telemetry widgets and camera feeds after board restarts.</div>
+        </div>
+        <button
+          type="button"
+          class="sw {prefs.autoReconnect ? 'on' : ''}"
+          role="switch"
+          aria-checked={prefs.autoReconnect}
+          aria-label="Auto-reconnect telemetry and streams"
+          onclick={() => setPref("autoReconnect", !prefs.autoReconnect)}
+        ></button>
+      </div>
     </div>
   </section>
 
@@ -460,17 +475,17 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: 4px 2px 12px;
+    padding: 4px 4px 14px;
   }
   .settings-grid {
-    max-width: 980px;
+    max-width: 1280px;
     margin: 0 auto;
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(400px, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px;
-    align-items: start;
+    align-items: stretch;
   }
-  @media (max-width: 520px) {
+  @media (max-width: 880px) {
     .settings-grid {
       grid-template-columns: 1fr;
     }

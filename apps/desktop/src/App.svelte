@@ -12,12 +12,17 @@
   import AppLogs from "./lib/settings/AppLogs.svelte";
   import Settings from "./lib/settings/Settings.svelte";
   import TerminalWindow from "./lib/board/TerminalWindow.svelte";
+  import StreamWindow from "./lib/vision/StreamWindow.svelte";
   import { route } from "./lib/stores/route.svelte";
 </script>
 
 {#if route.page === "terminal"}
   <div class="app solo">
     {#key route.arg}<TerminalWindow id={route.arg} />{/key}
+  </div>
+{:else if route.page === "stream"}
+  <div class="app solo">
+    {#key route.arg}<StreamWindow arg={route.arg} />{/key}
   </div>
 {:else}
   <div class="app">

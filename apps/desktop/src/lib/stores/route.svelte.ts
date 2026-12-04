@@ -14,7 +14,8 @@ export type PageName =
   | "systemcore"
   | "logs"
   | "settings"
-  | "terminal";
+  | "terminal"
+  | "stream";
 export type Route = { page: PageName; arg: string };
 
 const PAGES: PageName[] = [
@@ -29,6 +30,7 @@ const PAGES: PageName[] = [
   "logs",
   "settings",
   "terminal",
+  "stream",
 ];
 
 function parse(hash: string): Route {

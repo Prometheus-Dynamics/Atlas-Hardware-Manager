@@ -22,7 +22,10 @@ export function stateOf(device: Device): StateWord {
     case "removable-disk":
       return { tone: "info", word: "Removable disk", dot: "info" };
     case "robot-device":
-      if (device.role === "controller") return { tone: "warn", word: "Needs Orion", dot: "warn" };
+      if (device.role === "controller") {
+        if (device.orion_ready === true) return { tone: "ok", word: "Orion ready", dot: "ok" };
+        return { tone: "warn", word: "Needs Orion", dot: "warn" };
+      }
       return { tone: "ok", word: "Reporting", dot: "ok" };
   }
 }

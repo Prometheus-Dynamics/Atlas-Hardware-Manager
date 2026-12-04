@@ -291,7 +291,7 @@
   <div class="ring-body">
     <!-- Interactive Circular 16-Pixel SVG Ring -->
     <div class="ring-visual">
-      <svg viewBox="0 0 200 200" class="ring-svg" role="group" aria-label="Interactive LED ring pixels">
+      <svg viewBox="-12 -12 224 224" class="ring-svg" role="group" aria-label="Interactive LED ring pixels">
         <circle cx="100" cy="100" r="76" class="ring-track" />
         <circle cx="100" cy="100" r="46" class="ring-inner" />
         <text x="100" y="96" text-anchor="middle" class="ring-lbl">{count} px</text>
@@ -496,28 +496,29 @@
     border: 1px solid var(--glass-border);
     border-radius: 6px;
     background: var(--inset);
-    overflow: hidden;
     display: flex;
     flex-direction: column;
+    min-height: fit-content;
   }
   .ring-head {
     display: flex;
     align-items: center;
     gap: 7px;
-    padding: 7px 10px;
+    padding: 8px 12px;
     border-bottom: 1px solid var(--hairline);
     background: var(--glass);
     font-size: 11.5px;
     flex-wrap: wrap;
+    border-radius: 6px 6px 0 0;
   }
   .ring-body {
     display: grid;
-    grid-template-columns: 205px minmax(0, 1fr);
-    gap: 12px;
-    padding: 10px 12px;
+    grid-template-columns: 232px minmax(0, 1fr);
+    gap: 16px;
+    padding: 14px 16px;
     align-items: center;
   }
-  @media (max-width: 720px) {
+  @media (max-width: 760px) {
     .ring-body {
       grid-template-columns: 1fr;
     }
@@ -526,11 +527,14 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 8px;
+    justify-content: center;
+    gap: 10px;
+    padding: 4px;
   }
   .ring-svg {
-    width: 186px;
-    height: 186px;
+    width: 210px;
+    height: 210px;
+    overflow: visible;
     user-select: none;
     touch-action: none;
   }

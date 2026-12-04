@@ -62,6 +62,49 @@
   const lines = $derived(watch?.lines ?? []);
   const isTinyUsbNcm = $derived(matchedPort?.vid === 0x303a && matchedPort?.pid === 0x4001);
 
+  // Cache probed chip name per ESP device key so exact chip (e.g. ESP32-S3, ESP32-P4, ESP32-C5) persists!
+  let cachedChip = $state("");
+  $effect(() => {
+    const key = espDeviceKey;
+    if (!key) {
+      cachedChip = "";
+      return;
+    }
+    try {
+      cachedChip = localStorage.getItem(`atlas.esp.chip.v1:${key}`) ?? "";
+    } catch {
+      cachedChip = "";
+    }
+  });
+  $effect(() => {
+    const liveChip = telemetry?.chip || lastOp?.board?.chip || "";
+    const key = espDeviceKey;
+    if (liveChip && key && liveChip !== cachedChip) {
+      cachedChip = liveChip;
+      try {
+        localStorage.setItem(`atlas.esp.chip.v1:${key}`, liveChip);
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  });
+
+  function formatChipLabel(raw: string): string {
+    const m = /esp32[-_]?([a-z][0-9]+)/i.exec(raw);
+    if (m) return `ESP32-${m[1]!.toUpperCase()}`;
+    if (/esp32\b/i.test(raw)) return "ESP32";
+    return raw.toUpperCase();
+  }
+
+  const detectedChip = $derived.by(() => {
+    const direct = telemetry?.chip || lastOp?.board?.chip || cachedChip;
+    if (direct) return `${formatChipLabel(direct)} · Auto-detected`;
+    const fromProduct = `${matchedPort?.product ?? ""} ${device?.identity.model ?? ""} ${device?.name ?? ""}`;
+    const m = /esp32[-_]?([a-z][0-9]+)/i.exec(fromProduct);
+    if (m) return `ESP32-${m[1]!.toUpperCase()} · Auto-detected`;
+    return "ESP32 · Probe to identify";
+  });
+
   // Build single unambiguous selector payload for `esp.*` RPC calls.
   function targetSelector(): { device?: string; port?: string } {
     return espDeviceKey ? { device: espDeviceKey } : { port: activePortPath };
@@ -429,7 +472,7 @@
             <div class="opt-field">
               <span class="faint">Target chip (locked to board)</span>
               <span class="chip info mono" style="height:26px;padding:0 10px" data-locked-chip>
-                <Icon name="lock" />{telemetry?.chip ?? lastOp?.board?.chip ?? "Auto-detect via ROM"}
+                <Icon name="lock" />{detectedChip}
               </span>
             </div>
             <span class="sp"></span>
