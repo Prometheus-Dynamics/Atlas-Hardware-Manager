@@ -367,35 +367,114 @@ async fn run_install(args: &[String], out: &mut dyn Write) -> i32 {
         eprintln!("atlas controller install: --package <file.ipk | dir> is required");
         return 2;
     };
-    let pkg = match package::load_any(&pkg_path) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("atlas controller install: {e}");
+    let packages = if pkg_path.is_dir() && !pkg_path.join("manifest.toml").is_file() {
+        let mut entries = match atlas_controller_products::scan_catalog(&pkg_path) {
+            Ok(list) => list,
+            Err(e) => {
+                eprintln!("atlas controller install: {e}");
+                return 1;
+            }
+        };
+        if entries.is_empty() {
+            eprintln!(
+                "atlas controller install: no .ipk packages found in {}",
+                pkg_path.display()
+            );
             return 1;
         }
+        let rank = |name: &str| -> u8 {
+            if name == "orion" || name.ends_with("-orion") && !name.contains("lemnos") {
+                0
+            } else if name.ends_with("-lemnos") || name == "lemnos" {
+                1
+            } else if name.contains("lemnosd") {
+                2
+            } else if name.contains("lemnos-orion") {
+                3
+            } else if name.contains("config") {
+                4
+            } else if name.contains("helios-ui") {
+                5
+            } else if name.contains("helios-api") {
+                6
+            } else {
+                7
+            }
+        };
+        entries.sort_by(|a, b| {
+            rank(&a.package.name)
+                .cmp(&rank(&b.package.name))
+                .then_with(|| a.package.name.cmp(&b.package.name))
+        });
+        let mut loaded = Vec::with_capacity(entries.len());
+        for entry in entries {
+            match package::load_any(&entry.path) {
+                Ok(p) => loaded.push(p),
+                Err(e) => {
+                    eprintln!("atlas controller install: {}: {e}", entry.path.display());
+                    return 1;
+                }
+            }
+        }
+        loaded
+    } else {
+        match package::load_any(&pkg_path) {
+            Ok(p) => vec![p],
+            Err(e) => {
+                eprintln!("atlas controller install: {e}");
+                return 1;
+            }
+        }
     };
-    let mut target = SshTarget::new(host, &user, &pkg.name);
+    let primary_name = packages
+        .first()
+        .map_or(DEFAULT_PACKAGE, |p| p.name.as_str());
+    let mut target = SshTarget::new(host, &user, primary_name);
     target.auth = build_auth(key, password);
     let installer = SshInstaller::new(target);
-    match installer.install(&pkg).await {
-        Ok(installed) => {
+    let result = if packages.len() > 1 {
+        installer.install_bundle(&packages).await
+    } else {
+        installer.install(&packages[0]).await.map(|one| vec![one])
+    };
+    match result {
+        Ok(installed_list) => {
             if json {
-                let _ = writeln!(
-                    out,
-                    "{}",
-                    serde_json::json!({
-                        "ok": true,
-                        "host": host,
-                        "name": installed.name,
-                        "version": installed.version,
-                    })
-                );
+                if installed_list.len() == 1 {
+                    let installed = &installed_list[0];
+                    let _ = writeln!(
+                        out,
+                        "{}",
+                        serde_json::json!({
+                            "ok": true,
+                            "host": host,
+                            "name": installed.name,
+                            "version": installed.version,
+                        })
+                    );
+                } else {
+                    let pkgs: Vec<_> = installed_list
+                        .iter()
+                        .map(|i| serde_json::json!({ "name": i.name, "version": i.version }))
+                        .collect();
+                    let _ = writeln!(
+                        out,
+                        "{}",
+                        serde_json::json!({
+                            "ok": true,
+                            "host": host,
+                            "packages": pkgs,
+                        })
+                    );
+                }
             } else {
-                let _ = writeln!(
-                    out,
-                    "installed {} {} on {host}",
-                    installed.name, installed.version
-                );
+                for installed in &installed_list {
+                    let _ = writeln!(
+                        out,
+                        "installed {} {} on {host}",
+                        installed.name, installed.version
+                    );
+                }
             }
             0
         }

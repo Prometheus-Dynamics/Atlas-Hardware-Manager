@@ -387,7 +387,8 @@ pub const CONTROLLER_SYSTEMD_UNITS: &[&str] = &[
 
 /// Builds the remote shell command that installs one or more staged `.ipk` payloads in a single
 /// `opkg install` transaction, runs `systemd-sysusers` and `systemctl daemon-reload`, and enables
-/// & starts every installed controller service.
+/// & restarts every installed controller service (so upgrading an already-running package reloads
+/// the new binary immediately).
 #[must_use]
 pub fn build_opkg_install_command(remote_paths: &[String]) -> String {
     let joined = remote_paths.join(" ");
@@ -398,7 +399,8 @@ pub fn build_opkg_install_command(remote_paths: &[String]) -> String {
            sudo -n systemd-sysusers >/dev/null 2>&1 || true; \
            sudo -n systemctl daemon-reload >/dev/null 2>&1 || true; \
            for svc in {units}; do \
-             sudo -n systemctl enable --now \"$svc\" >/dev/null 2>&1 || true; \
+             sudo -n systemctl enable \"$svc\" >/dev/null 2>&1 || true; \
+             sudo -n systemctl restart \"$svc\" >/dev/null 2>&1 || true; \
            done; \
          fi; exit $rc"
     )

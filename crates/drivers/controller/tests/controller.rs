@@ -227,6 +227,8 @@ Architecture: aarch64
     assert!(cmd.contains("opkg install --force-reinstall --force-downgrade /tmp/a.ipk /tmp/b.ipk"));
     assert!(cmd.contains("systemd-sysusers"));
     assert!(cmd.contains("systemctl daemon-reload"));
+    assert!(cmd.contains("systemctl enable \"$svc\""));
+    assert!(cmd.contains("systemctl restart \"$svc\""));
     for unit in [
         "orion-comm.service",
         "orion-node.service",
