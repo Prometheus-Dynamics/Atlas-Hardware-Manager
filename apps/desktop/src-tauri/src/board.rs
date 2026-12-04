@@ -41,8 +41,8 @@ use crate::core::{Core, now_ms};
 
 /// How often an open board publishes a full metadata/slots/logs view.
 const READ_EVERY: Duration = Duration::from_secs(1);
-/// How often an open real board publishes fast live IMU + sensor telemetry (20 Hz) between full reads.
-const READ_FAST: Duration = Duration::from_millis(50);
+/// How often an open real board publishes fast live IMU + sensor telemetry (30 Hz) between full reads.
+const READ_FAST: Duration = Duration::from_millis(33);
 /// The next read while a read says topics' first samples are due (`Snapshot::first_samples_due`):
 /// a board just opened shows its readings as they arrive, not a whole [`READ_EVERY`] later.
 const READ_SOON: Duration = Duration::from_millis(100);
@@ -289,12 +289,21 @@ fn fast_json(snapshot: &Snapshot) -> Value {
     let (mut qw, mut qx, mut qy, mut qz) = (None, None, None, None);
     let (mut ax, mut ay, mut az) = (None, None, None);
     let (mut gx, mut gy, mut gz) = (None, None, None);
+    let mut gyro_is_deg = false;
     let (mut mx, mut my, mut mz) = (None, None, None);
     let (mut roll, mut pitch, mut yaw) = (None, None, None);
     let mut euler_is_rad = false;
+    let mut euler_fused = false;
     let mut scalars = serde_json::Map::new();
 
     for device in &snapshot.devices {
+        let dev_lo = device.name.to_ascii_lowercase();
+        let is_orient_dev = dev_lo.contains("orientation")
+            || dev_lo.contains("attitude")
+            || device
+                .contracts
+                .iter()
+                .any(|c| c.tag.get().is_some_and(|t| t.starts_with("orientation/")));
         for reading in &device.readings {
             let key = format!("{}:{}", device.name, reading.name);
             let lo = reading.name.to_ascii_lowercase();
@@ -327,30 +336,48 @@ fn fast_json(snapshot: &Snapshot) -> Value {
                             }
                             "angular_rate.x" | "gyro_x" | "gyro.x" | "gx" | "angular_vel_x" => {
                                 gx = Some(*v);
+                                if unit_lo.contains("deg") || unit_lo.contains('°') {
+                                    gyro_is_deg = true;
+                                }
                             }
                             "angular_rate.y" | "gyro_y" | "gyro.y" | "gy" | "angular_vel_y" => {
                                 gy = Some(*v);
+                                if unit_lo.contains("deg") || unit_lo.contains('°') {
+                                    gyro_is_deg = true;
+                                }
                             }
                             "angular_rate.z" | "gyro_z" | "gyro.z" | "gz" | "angular_vel_z" => {
                                 gz = Some(*v);
+                                if unit_lo.contains("deg") || unit_lo.contains('°') {
+                                    gyro_is_deg = true;
+                                }
                             }
                             "magnetic_field.x" | "mag_x" | "mag.x" | "mx" => mx = Some(*v),
                             "magnetic_field.y" | "mag_y" | "mag.y" | "my" => my = Some(*v),
                             "magnetic_field.z" | "mag_z" | "mag.z" | "mz" => mz = Some(*v),
                             "roll" | "roll_rad" | "roll_deg" | "orientation.roll" => {
                                 roll = Some(*v);
+                                if is_orient_dev {
+                                    euler_fused = true;
+                                }
                                 if unit_lo.contains("rad") || lo.ends_with("_rad") {
                                     euler_is_rad = true;
                                 }
                             }
                             "pitch" | "pitch_rad" | "pitch_deg" | "orientation.pitch" => {
                                 pitch = Some(*v);
+                                if is_orient_dev {
+                                    euler_fused = true;
+                                }
                                 if unit_lo.contains("rad") || lo.ends_with("_rad") {
                                     euler_is_rad = true;
                                 }
                             }
                             "yaw" | "yaw_rad" | "yaw_deg" | "heading" | "orientation.yaw" => {
                                 yaw = Some(*v);
+                                if is_orient_dev {
+                                    euler_fused = true;
+                                }
                                 if unit_lo.contains("rad") || lo.ends_with("_rad") {
                                     euler_is_rad = true;
                                 }
@@ -374,7 +401,12 @@ fn fast_json(snapshot: &Snapshot) -> Value {
                         && (lo.contains("gyro") || lo.contains("angular"))
                         && nums.iter().take(3).all(|n| n.is_finite())
                     {
-                        gyro = Some([nums[0], nums[1], nums[2]]);
+                        let scale = if unit_lo.contains("deg") || unit_lo.contains('°') {
+                            std::f64::consts::PI / 180.0
+                        } else {
+                            1.0
+                        };
+                        gyro = Some([nums[0] * scale, nums[1] * scale, nums[2] * scale]);
                     } else if nums.len() >= 3
                         && lo.contains("mag")
                         && nums.iter().take(3).all(|n| n.is_finite())
@@ -384,6 +416,9 @@ fn fast_json(snapshot: &Snapshot) -> Value {
                         && (lo.contains("euler") || lo.contains("rpy"))
                         && nums.iter().take(3).all(|n| n.is_finite())
                     {
+                        if is_orient_dev {
+                            euler_fused = true;
+                        }
                         let scale = if unit_lo.contains("rad") {
                             180.0 / std::f64::consts::PI
                         } else {
@@ -409,7 +444,12 @@ fn fast_json(snapshot: &Snapshot) -> Value {
     if gyro.is_none()
         && let (Some(x), Some(y), Some(z)) = (gx, gy, gz)
     {
-        gyro = Some([x, y, z]);
+        let scale = if gyro_is_deg {
+            std::f64::consts::PI / 180.0
+        } else {
+            1.0
+        };
+        gyro = Some([x * scale, y * scale, z * scale]);
     }
     if mag.is_none()
         && let (Some(x), Some(y), Some(z)) = (mx, my, mz)
@@ -438,6 +478,7 @@ fn fast_json(snapshot: &Snapshot) -> Value {
             "gyro": gyro,
             "mag": mag,
             "euler": euler_deg,
+            "euler_fused": euler_fused,
         },
         "scalars": Value::Object(scalars),
     })
@@ -1228,8 +1269,28 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             struct Run {
                 id: String,
                 action: String,
+                #[serde(default)]
+                args: Option<Value>,
             }
-            let Run { id, action } = args(name, arguments)?;
+            let Run {
+                id,
+                action,
+                args: raw_args,
+            } = args(name, arguments)?;
+            let arg_words: Vec<String> = match raw_args {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::String(s)) => s.split_whitespace().map(str::to_owned).collect(),
+                Some(Value::Array(items)) => items
+                    .into_iter()
+                    .filter_map(|v| match v {
+                        Value::String(s) => Some(s),
+                        Value::Number(n) => Some(n.to_string()),
+                        Value::Bool(b) => Some(b.to_string()),
+                        _ => None,
+                    })
+                    .collect(),
+                Some(other) => vec![other.to_string()],
+            };
             let target = target(core, &id)?;
             let actions = BoardActions::new(connected(core, &target)?);
             core.log().breadcrumb(&format!("{action} on {id}"));
@@ -1239,7 +1300,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                     .get(&action)
                     .ok_or_else(|| format!("this board does not offer {action}"))?;
                 let asked = (actions.handle().session(), Instant::now());
-                let done = match actions.run(entry, &[]).await {
+                let done = match actions.run(entry, &arg_words).await {
                     Ok(done) => done,
                     // A restart takes its own answer with it: the board's state decides.
                     Err(error) if action == REBOOT_ACTION && restart_in_doubt(&error) => {

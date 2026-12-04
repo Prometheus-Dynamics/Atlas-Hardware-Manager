@@ -156,7 +156,13 @@ fn parse_bytes(raw: &str) -> Option<u64> {
         return None;
     }
     let lower = first.to_ascii_lowercase();
-    let (num_str, mult) = if let Some(s) = lower.strip_suffix("mb") {
+    let (num_str, mult) = if let Some(s) = lower.strip_suffix("gib") {
+        (s, 1024.0 * 1024.0 * 1024.0)
+    } else if let Some(s) = lower.strip_suffix("mib") {
+        (s, 1024.0 * 1024.0)
+    } else if let Some(s) = lower.strip_suffix("kib") {
+        (s, 1024.0)
+    } else if let Some(s) = lower.strip_suffix("mb") {
         (s, 1024.0 * 1024.0)
     } else if let Some(s) = lower.strip_suffix('m') {
         (s, 1024.0 * 1024.0)
@@ -268,7 +274,7 @@ fn parse_line(line: &str) -> ParsedLine {
                         out.tags = Some(n);
                     }
                 }
-                "heap" | "free_heap" | "heap_bytes" => {
+                "heap" | "free_heap" | "heap_free" | "heap_bytes" => {
                     if let Some(bytes) = parse_bytes(v) {
                         out.heap_bytes = Some(bytes);
                     }

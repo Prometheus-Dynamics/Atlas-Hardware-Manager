@@ -63,6 +63,16 @@ struct OpenFolderArgs {
     path: String,
 }
 
+#[derive(Deserialize)]
+struct UploadArgs {
+    id: String,
+    root: String,
+    #[serde(default)]
+    dir: String,
+    #[serde(default)]
+    local_path: Option<String>,
+}
+
 /// Routes the `board.files.*` calls.
 pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
     match name {
@@ -180,6 +190,53 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 .map_err(|err| CallError(words(&err)))?;
             Ok(json!({
                 "path": dest.display().to_string(),
+                "bytes": xfer.bytes,
+                "sha256": xfer.sha256,
+            }))
+        }
+        "board.files.upload" => {
+            let UploadArgs {
+                id,
+                root,
+                dir,
+                local_path,
+            } = args(name, arguments)?;
+            let data = data_of(core, &id)?;
+            let src = match local_path.filter(|p| !p.trim().is_empty()) {
+                Some(p) => PathBuf::from(p),
+                None => {
+                    let picker = core.boards().picker().ok_or_else(|| {
+                        CallError("this build has no file picker to choose a file to upload".into())
+                    })?;
+                    let picked = tokio::task::spawn_blocking(move || {
+                        picker.pick("Upload file to board", &[])
+                    })
+                    .await
+                    .map_err(|err| CallError(err.to_string()))?;
+                    let Some(chosen) = picked else {
+                        return Ok(Value::Null);
+                    };
+                    chosen
+                }
+            };
+            let fname = src
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .filter(|n| !n.is_empty())
+                .ok_or_else(|| CallError("chosen file has no filename".into()))?;
+            let remote = if dir.trim().is_empty() {
+                fname.clone()
+            } else {
+                format!("{}/{}", dir.trim_end_matches('/'), fname)
+            };
+            let xfer = data
+                .upload_file(&root, &remote, &src)
+                .await
+                .map_err(|err| CallError(words(&err)))?;
+            Ok(json!({
+                "root": root,
+                "path": remote,
+                "name": fname,
                 "bytes": xfer.bytes,
                 "sha256": xfer.sha256,
             }))

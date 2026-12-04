@@ -284,6 +284,29 @@ fn host_of(core: &Core, id: &str) -> Result<String, CallError> {
     Ok(host.to_owned())
 }
 
+fn candidate_users(id: &str, explicit: Option<String>) -> Vec<String> {
+    if let Some(u) = explicit.filter(|s| !s.trim().is_empty()) {
+        return vec![u.trim().to_owned()];
+    }
+    let mut users = Vec::new();
+    if let Some((family, _)) = id.split_once(':') {
+        let fam = family.trim();
+        if !fam.is_empty() {
+            users.push(fam.to_owned());
+        }
+    }
+    for fallback in ["admin", "root"] {
+        if !users.iter().any(|u| u == fallback) {
+            users.push(fallback.to_owned());
+        }
+    }
+    users
+}
+
+fn is_orion_package(name: &str) -> bool {
+    name == DEFAULT_PACKAGE || name == "orion" || name.ends_with("-orion")
+}
+
 fn build_ssh(
     host: &str,
     package_name: &str,
@@ -410,11 +433,29 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 .await
                 .map_err(|e| CallError(e.to_string()))?
                 .map_err(|e| CallError(e.to_string()))?;
-            let installer = build_ssh(&host, &pkg.name, a.user, a.password, a.key);
-            let installed = installer
-                .install(&pkg)
-                .await
-                .map_err(|e| CallError(e.to_string()))?;
+            let mut last_err = None;
+            let mut installed_ok = None;
+            for login in candidate_users(&a.id, a.user) {
+                let installer = build_ssh(
+                    &host,
+                    &pkg.name,
+                    Some(login),
+                    a.password.clone(),
+                    a.key.clone(),
+                );
+                match installer.install(&pkg).await {
+                    Ok(inst) => {
+                        installed_ok = Some(inst);
+                        break;
+                    }
+                    Err(err) => {
+                        last_err = Some(err.to_string());
+                    }
+                }
+            }
+            let installed = installed_ok.ok_or_else(|| {
+                CallError(last_err.unwrap_or_else(|| "controller SSH install failed".into()))
+            })?;
             Ok(json!({
                 "installed": true,
                 "name": installed.name,
@@ -440,12 +481,46 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 let status = core.controllers().sim_status(&a.id, &host);
                 return serde_json::to_value(status).map_err(|e| CallError(e.to_string()));
             }
-            let pkg_name = a.package.unwrap_or_else(|| DEFAULT_PACKAGE.to_owned());
-            let installer = build_ssh(&host, &pkg_name, a.user, a.password, a.key);
-            installer
-                .remove()
-                .await
-                .map_err(|e| CallError(e.to_string()))?;
+            let mut last_err = None;
+            let mut removed_name = None;
+            for login in candidate_users(&a.id, a.user) {
+                let probe = build_ssh(
+                    &host,
+                    DEFAULT_PACKAGE,
+                    Some(login.clone()),
+                    a.password.clone(),
+                    a.key.clone(),
+                );
+                let pkg_name = if let Some(explicit) = a.package.clone() {
+                    explicit
+                } else if let Ok(list) = probe.list_installed("").await {
+                    list.into_iter()
+                        .find(|p| is_orion_package(&p.name))
+                        .map(|p| p.name)
+                        .unwrap_or_else(|| DEFAULT_PACKAGE.to_owned())
+                } else {
+                    DEFAULT_PACKAGE.to_owned()
+                };
+                let installer = build_ssh(
+                    &host,
+                    &pkg_name,
+                    Some(login),
+                    a.password.clone(),
+                    a.key.clone(),
+                );
+                match installer.remove().await {
+                    Ok(()) => {
+                        removed_name = Some(pkg_name);
+                        break;
+                    }
+                    Err(err) => {
+                        last_err = Some(err.to_string());
+                    }
+                }
+            }
+            let pkg_name = removed_name.ok_or_else(|| {
+                CallError(last_err.unwrap_or_else(|| "controller SSH remove failed".into()))
+            })?;
             Ok(json!({ "removed": true, "package": pkg_name }))
         }
         "controller.install_product" => {
@@ -499,11 +574,35 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 .into_iter()
                 .find(|e| e.package.name == a.name)
                 .ok_or_else(|| CallError(format!("product `{}` not found in catalog", a.name)))?;
-            let installer = build_ssh(&host, &entry.package.name, a.user, a.password, a.key);
-            let installed =
-                atlas_controller_products::install(&installer, &entry, core.settings().security)
-                    .await
-                    .map_err(|e| CallError(e.to_string()))?;
+            let mut last_err = None;
+            let mut installed_ok = None;
+            for login in candidate_users(&a.id, a.user) {
+                let installer = build_ssh(
+                    &host,
+                    &entry.package.name,
+                    Some(login),
+                    a.password.clone(),
+                    a.key.clone(),
+                );
+                match atlas_controller_products::install(
+                    &installer,
+                    &entry,
+                    core.settings().security,
+                )
+                .await
+                {
+                    Ok(inst) => {
+                        installed_ok = Some(inst);
+                        break;
+                    }
+                    Err(err) => {
+                        last_err = Some(err.to_string());
+                    }
+                }
+            }
+            let installed = installed_ok.ok_or_else(|| {
+                CallError(last_err.unwrap_or_else(|| "product install failed".into()))
+            })?;
             Ok(json!({
                 "installed": true,
                 "name": installed.name,
@@ -527,10 +626,31 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 let status = core.controllers().sim_status(&a.id, &host);
                 return serde_json::to_value(status).map_err(|e| CallError(e.to_string()));
             }
-            let installer = build_ssh(&host, &a.name, a.user, a.password, a.key);
-            atlas_controller_products::remove(&installer)
-                .await
-                .map_err(|e| CallError(e.to_string()))?;
+            let mut last_err = None;
+            let mut ok = false;
+            for login in candidate_users(&a.id, a.user) {
+                let installer = build_ssh(
+                    &host,
+                    &a.name,
+                    Some(login),
+                    a.password.clone(),
+                    a.key.clone(),
+                );
+                match atlas_controller_products::remove(&installer).await {
+                    Ok(()) => {
+                        ok = true;
+                        break;
+                    }
+                    Err(err) => {
+                        last_err = Some(err.to_string());
+                    }
+                }
+            }
+            if !ok {
+                return Err(CallError(
+                    last_err.unwrap_or_else(|| "product remove failed".into()),
+                ));
+            }
             Ok(json!({ "removed": true, "name": a.name }))
         }
         "controller.flash_behind" => {
@@ -623,12 +743,32 @@ async fn real_status(
     key: Option<String>,
     catalog_dir: Option<PathBuf>,
 ) -> ControllerStatus {
-    let installer = build_ssh(host, DEFAULT_PACKAGE, user, password, key);
-    let (orion_installed, orion_version, ssh_error) = match installer.installed().await {
-        Ok(Some(inst)) => (true, Some(inst.version), None),
-        Ok(None) => (false, None, None),
-        Err(err) => (false, None, Some(err.to_string())),
-    };
+    let mut installed_list = Vec::new();
+    let mut ssh_error = None;
+    let mut ssh_ok = false;
+    for login in candidate_users(id, user) {
+        let installer = build_ssh(
+            host,
+            DEFAULT_PACKAGE,
+            Some(login),
+            password.clone(),
+            key.clone(),
+        );
+        match installer.list_installed("").await {
+            Ok(list) => {
+                installed_list = list;
+                ssh_error = None;
+                ssh_ok = true;
+                break;
+            }
+            Err(err) => {
+                ssh_error = Some(err.to_string());
+            }
+        }
+    }
+    let orion_pkg = installed_list.iter().find(|p| is_orion_package(&p.name));
+    let orion_installed = orion_pkg.is_some();
+    let orion_version = orion_pkg.map(|p| p.version.clone());
 
     let mut products = Vec::new();
     if let Some(dir) = catalog_dir
@@ -637,7 +777,6 @@ async fn real_status(
                 .await
                 .unwrap_or(Ok(Vec::new()))
     {
-        let installed_list = installer.list_installed("").await.unwrap_or_default();
         let offers = atlas_controller_products::offers(&entries, &installed_list);
         for offer in offers {
             products.push(ProductRow {
@@ -652,6 +791,7 @@ async fn real_status(
             });
         }
     }
+    let _ = ssh_ok;
 
     let orion_addr = format!("orion+tcp://{host}:9200");
     let orion_info = tokio::task::spawn_blocking(move || {

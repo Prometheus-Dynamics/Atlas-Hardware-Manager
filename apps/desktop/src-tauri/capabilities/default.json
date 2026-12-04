@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "What the main window may ask of Tauri itself. The app's own work goes through its one `call` command.",
-  "windows": ["main"],
+  "description": "What Atlas windows (main and popped-out terminal windows) may ask of Tauri itself. The app's own work goes through its one `call` command.",
+  "windows": ["*"],
   "permissions": ["core:default"]
 }

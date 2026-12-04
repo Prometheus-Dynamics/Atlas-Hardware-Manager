@@ -111,8 +111,21 @@ impl SshInstaller {
     }
 
     async fn connect(&self) -> Result<client::Handle<HostHandler>, InstallError> {
+        // Prefer battle-tested Curve25519/ECDH/DH KEX over hybrid ML-KEM so OpenSSH 10.x
+        // controllers negotiate cleanly without post-quantum KEX framing resets.
+        let preferred = russh::Preferred {
+            kex: std::borrow::Cow::Borrowed(&[
+                russh::kex::CURVE25519,
+                russh::kex::CURVE25519_PRE_RFC_8731,
+                russh::kex::ECDH_SHA2_NISTP256,
+                russh::kex::ECDH_SHA2_NISTP384,
+                russh::kex::DH_G14_SHA256,
+            ]),
+            ..Default::default()
+        };
         let config = Arc::new(client::Config {
             inactivity_timeout: Some(Duration::from_secs(30)),
+            preferred,
             ..Default::default()
         });
         let handler = HostHandler {

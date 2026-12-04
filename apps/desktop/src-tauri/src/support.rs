@@ -125,10 +125,86 @@ fn make(core: &Core) -> Result<Bundle, String> {
     })
 }
 
+/// One parsed line from Atlas's own log file.
+#[derive(Serialize)]
+struct LogEntry {
+    ts_ms: Option<u64>,
+    kind: String,
+    text: String,
+}
+
+#[derive(Serialize)]
+struct LogsAnswer {
+    path: Option<String>,
+    total_lines: usize,
+    lines: Vec<LogEntry>,
+}
+
+fn read_logs(core: &Core, limit: usize) -> LogsAnswer {
+    core.log().flush();
+    let files = core.log().files();
+    let path = core.log().path().map(|p| p.display().to_string());
+    let mut raw_lines = Vec::new();
+    for file in files.into_iter().rev() {
+        if let Ok(bytes) = std::fs::read(&file) {
+            let text = String::from_utf8_lossy(&bytes);
+            for line in text.lines() {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    raw_lines.push(trimmed.to_owned());
+                }
+            }
+        }
+    }
+    let total_lines = raw_lines.len();
+    let cap = limit.clamp(20, 2000);
+    let tail = raw_lines
+        .into_iter()
+        .rev()
+        .take(cap)
+        .map(|line| {
+            let mut parts = line.splitn(3, ' ');
+            let first = parts.next().unwrap_or("");
+            if let Ok(ts) = first.parse::<u64>() {
+                let kind = parts.next().unwrap_or("INFO").to_owned();
+                let rest = parts.next().unwrap_or("").trim().to_owned();
+                LogEntry {
+                    ts_ms: Some(ts),
+                    kind,
+                    text: rest,
+                }
+            } else {
+                LogEntry {
+                    ts_ms: None,
+                    kind: "INFO".to_owned(),
+                    text: line,
+                }
+            }
+        })
+        .collect();
+    LogsAnswer {
+        path,
+        total_lines,
+        lines: tail,
+    }
+}
+
 /// The `support.*` calls.
-pub async fn call(core: &Core, name: &str, _arguments: Value) -> CallResult {
+pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
     match name {
         "support.info" => answer(&info(core)),
+        "support.logs" => {
+            let limit = arguments
+                .get("limit")
+                .and_then(Value::as_u64)
+                .and_then(|v| usize::try_from(v).ok())
+                .unwrap_or(400);
+            let work = core.clone();
+            let logs = tokio::task::spawn_blocking(move || read_logs(&work, limit))
+                .await
+                .map_err(|error| CallError(error.to_string()))?;
+            answer(&logs)
+        }
         "support.make_bundle" => {
             core.log().breadcrumb("support bundle asked for");
             let work = core.clone();

@@ -1072,33 +1072,51 @@ fn resolve_approved_port(
     serial: Option<&str>,
     port: Option<&str>,
 ) -> Result<(DeviceKey, SerialPortInfo), CallError> {
-    let specified =
-        usize::from(device.is_some()) + usize::from(serial.is_some()) + usize::from(port.is_some());
-    if specified > 1 {
-        return Err(CallError(
-            "pass at most one of `device`, `serial`, or `port`".into(),
-        ));
-    }
+    let device = device.map(str::trim).filter(|s| !s.is_empty());
+    let serial = serial.map(str::trim).filter(|s| !s.is_empty());
+    let port = port.map(str::trim).filter(|s| !s.is_empty());
+
+    let approved = discover_ports(backend.ports.as_ref(), &backend.filter)
+        .map_err(|err| CallError(err.to_string()))?;
+
     let chosen = if let Some(dev_str) = device {
         let wanted = DeviceKey::parse(dev_str)
             .ok_or_else(|| CallError(format!("invalid device key {dev_str:?}")))?;
-        let approved = discover_ports(backend.ports.as_ref(), &backend.filter)
-            .map_err(|err| CallError(err.to_string()))?;
-        approved
+        let found = approved
             .into_iter()
             .find(|p| device_key_for_port(p).ok().as_ref() == Some(&wanted))
             .ok_or_else(|| {
                 CallError(format!(
                     "no approved Espressif USB-serial port matches device {dev_str:?}"
                 ))
-            })?
-    } else {
-        let selector = match (serial, port) {
-            (Some(s), None) => PortSelector::Serial(s.to_owned()),
-            (None, Some(p)) => PortSelector::Path(PathBuf::from(p)),
-            _ => PortSelector::Auto,
-        };
+            })?;
+        if let Some(p_str) = port
+            && found.path != Path::new(p_str)
+        {
+            return Err(CallError(format!(
+                "device {dev_str:?} is on {}, not {p_str:?}",
+                found.path.display()
+            )));
+        }
+        if let Some(s_str) = serial
+            && found.serial.as_deref() != Some(s_str)
+            && found.stable_serial() != s_str
+        {
+            return Err(CallError(format!(
+                "device {dev_str:?} does not match serial {s_str:?}"
+            )));
+        }
+        found
+    } else if let Some(p_str) = port {
+        let selector = PortSelector::Path(PathBuf::from(p_str));
         select_port(backend.ports.as_ref(), &backend.filter, &selector)
+            .map_err(|err| CallError(err.to_string()))?
+    } else if let Some(s_str) = serial {
+        let selector = PortSelector::Serial(s_str.to_owned());
+        select_port(backend.ports.as_ref(), &backend.filter, &selector)
+            .map_err(|err| CallError(err.to_string()))?
+    } else {
+        select_port(backend.ports.as_ref(), &backend.filter, &PortSelector::Auto)
             .map_err(|err| CallError(err.to_string()))?
     };
     let key = device_key_for_port(&chosen)?;
@@ -1278,6 +1296,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "esp.probe" => start_probe(core, arguments).await,
         "esp.flash" => start_flash_or_recover(core, arguments, false).await,
         "esp.recover" => start_flash_or_recover(core, arguments, true).await,
+        "esp.flash_bin" => start_flash_bin(core, arguments).await,
+        "esp.pick_firmware" => pick_firmware(core).await,
+        "esp.firmware_profiles" => list_firmware_profiles(core).await,
         "esp.fleet_verify" => fleet_verify(core, arguments).await,
         "esp.fleet_flash" => start_fleet_flash(core, arguments).await,
         "esp.fleet_capture" => start_fleet_capture(core, arguments).await,
@@ -1532,6 +1553,211 @@ async fn start_flash_or_recover(core: &Core, arguments: Value, recover: bool) ->
             image_path: verified.path,
             chip,
             offset: verified.flash_offset,
+            opts,
+        }
+    };
+    submit_esp_op(core, key, port, spec, Some(verified_json)).await
+}
+
+#[derive(Deserialize)]
+struct FlashBinArgs {
+    #[serde(default)]
+    device: Option<String>,
+    #[serde(default)]
+    serial: Option<String>,
+    #[serde(default)]
+    port: Option<String>,
+    path: PathBuf,
+    #[serde(default)]
+    chip: Option<String>,
+    #[serde(default)]
+    offset: Option<u32>,
+    #[serde(default)]
+    recover: bool,
+    #[serde(default)]
+    baud: Option<u32>,
+    #[serde(default)]
+    before: Option<String>,
+    #[serde(default)]
+    after: Option<String>,
+}
+
+async fn pick_firmware(core: &Core) -> CallResult {
+    let picker = core
+        .boards()
+        .picker()
+        .ok_or_else(|| CallError("this build has no file picker for MCU firmware".into()))?;
+    let chosen = tokio::task::spawn_blocking(move || {
+        picker.pick(
+            "Choose MCU firmware (.bin or flash-manifest.json)",
+            &["bin", "json"],
+        )
+    })
+    .await
+    .map_err(|err| CallError(err.to_string()))?;
+    match chosen {
+        Some(path) => {
+            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let kind = if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+            {
+                "manifest"
+            } else {
+                "bin"
+            };
+            Ok(json!({
+                "path": path.display().to_string(),
+                "name": name,
+                "size": size,
+                "kind": kind,
+            }))
+        }
+        None => Ok(Value::Null),
+    }
+}
+
+async fn list_firmware_profiles(core: &Core) -> CallResult {
+    let data_dir = core.dirs().map(|d| d.data.join("mcu-firmware"));
+    let profiles = tokio::task::spawn_blocking(move || {
+        let mut out = Vec::new();
+        let mut roots: Vec<PathBuf> = Vec::new();
+        if let Some(env_dir) = std::env::var_os("ATLAS_MCU_FIRMWARE_DIR").map(PathBuf::from) {
+            roots.push(env_dir);
+        }
+        if let Some(d) = data_dir {
+            roots.push(d);
+        }
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            roots.push(home.join(".local/share/atlas/mcu-firmware"));
+            roots.push(home.join("Downloads"));
+        }
+        for root in roots {
+            let Ok(entries) = std::fs::read_dir(&root) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+                    continue;
+                };
+                let fname = entry.file_name().to_string_lossy().into_owned();
+                let lower = fname.to_ascii_lowercase();
+                let is_manifest = ext.eq_ignore_ascii_case("json") && lower.contains("manifest");
+                let is_bin = ext.eq_ignore_ascii_case("bin")
+                    && (root.ends_with("mcu-firmware")
+                        || lower.contains("esp")
+                        || lower.contains("mcu")
+                        || lower.contains("merged")
+                        || lower.contains("firmware"));
+                if !is_manifest && !is_bin {
+                    continue;
+                }
+                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                let chip_hint = [
+                    "esp32p4", "esp32s3", "esp32c6", "esp32c5", "esp32c3", "esp32",
+                ]
+                .iter()
+                .find(|c| lower.contains(*c))
+                .copied();
+                out.push(json!({
+                    "name": fname,
+                    "path": path.display().to_string(),
+                    "kind": if is_manifest { "manifest" } else { "bin" },
+                    "chip": chip_hint,
+                    "size": size,
+                    "source": root.display().to_string(),
+                }));
+            }
+        }
+        out.sort_by(|a, b| {
+            a["name"]
+                .as_str()
+                .unwrap_or("")
+                .cmp(b["name"].as_str().unwrap_or(""))
+        });
+        out.truncate(32);
+        out
+    })
+    .await
+    .map_err(|err| CallError(err.to_string()))?;
+    Ok(json!({ "profiles": profiles }))
+}
+
+async fn start_flash_bin(core: &Core, arguments: Value) -> CallResult {
+    let req: FlashBinArgs = args("esp.flash_bin", arguments)?;
+    if !req.path.is_file() {
+        return Err(CallError(format!(
+            "firmware file {} does not exist",
+            req.path.display()
+        )));
+    }
+    let before = parse_reset_before(req.before.as_deref())?;
+    let after = parse_reset_after(req.after.as_deref())?;
+    let shared = Arc::clone(&core.esp().shared);
+    let (key, port) = tokio::task::spawn_blocking(move || {
+        resolve_approved_port(
+            &shared.backend,
+            req.device.as_deref(),
+            req.serial.as_deref(),
+            req.port.as_deref(),
+        )
+    })
+    .await
+    .map_err(|err| CallError(err.to_string()))??;
+
+    let device_id = key.to_string();
+    let inferred_chip = req
+        .chip
+        .filter(|c| !c.trim().is_empty())
+        .or_else(|| {
+            let lower = req.path.to_string_lossy().to_ascii_lowercase();
+            [
+                "esp32p4", "esp32s3", "esp32c6", "esp32c5", "esp32c3", "esp32",
+            ]
+            .iter()
+            .find(|c| lower.contains(*c))
+            .map(|s| (*s).to_owned())
+        })
+        .unwrap_or_else(|| "esp32s3".to_owned());
+
+    let offset = req.offset.unwrap_or(0x0);
+    let opts = FlashOptions {
+        baud: req.baud,
+        before,
+        after,
+    };
+    let size_bytes = std::fs::metadata(&req.path).map(|m| m.len()).unwrap_or(0);
+    let verified_json = json!({
+        "image": req.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        "chip": inferred_chip,
+        "offset": format!("0x{offset:x}"),
+        "format": "raw-bin",
+        "size_bytes": size_bytes,
+    });
+    let spec = if req.recover {
+        OpSpec::Recover {
+            device: device_id,
+            port: port.clone(),
+            image_path: req.path,
+            chip: inferred_chip,
+            offset,
+            opts,
+        }
+    } else {
+        OpSpec::Flash {
+            device: device_id,
+            port: port.clone(),
+            image_path: req.path,
+            chip: inferred_chip,
+            offset,
             opts,
         }
     };

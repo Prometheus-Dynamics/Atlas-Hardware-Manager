@@ -93,6 +93,20 @@ pub struct SoakTelemetrySummary {
     pub p99_ms: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_ms: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags_latest: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heap_used_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heap_free_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temp_c: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fw: Option<String>,
 }
 
 /// Per-board verdict inside [`SoakGateReport`].
@@ -148,6 +162,47 @@ fn parse_duration_ms(raw: &str) -> Option<f64> {
     Some(val * scale)
 }
 
+fn parse_bytes(raw: &str) -> Option<u64> {
+    let first = raw.split('/').next().unwrap_or(raw).trim();
+    if first.is_empty() {
+        return None;
+    }
+    let lower = first.to_ascii_lowercase();
+    let (num_str, mult) = if let Some(s) = lower.strip_suffix("gib") {
+        (s, 1024.0 * 1024.0 * 1024.0)
+    } else if let Some(s) = lower.strip_suffix("mib") {
+        (s, 1024.0 * 1024.0)
+    } else if let Some(s) = lower.strip_suffix("kib") {
+        (s, 1024.0)
+    } else if let Some(s) = lower.strip_suffix("mb") {
+        (s, 1024.0 * 1024.0)
+    } else if let Some(s) = lower.strip_suffix('m') {
+        (s, 1024.0 * 1024.0)
+    } else if let Some(s) = lower.strip_suffix("kb") {
+        (s, 1024.0)
+    } else if let Some(s) = lower.strip_suffix('k') {
+        (s, 1024.0)
+    } else if let Some(s) = lower.strip_suffix('b') {
+        (s, 1.0)
+    } else {
+        (lower.as_str(), 1.0)
+    };
+    let val: f64 = num_str.parse().ok()?;
+    if !val.is_finite() || val < 0.0 {
+        return None;
+    }
+    Some((val * mult).round() as u64)
+}
+
+fn parse_temp_c(raw: &str) -> Option<f64> {
+    let trimmed = raw.trim().trim_end_matches(['c', 'C', '°']).trim();
+    let val: f64 = trimmed.parse().ok()?;
+    if !val.is_finite() {
+        return None;
+    }
+    Some(round2(val))
+}
+
 #[derive(Default)]
 struct LineMetrics {
     fps: Option<f64>,
@@ -156,6 +211,13 @@ struct LineMetrics {
     p90_ms: Option<f64>,
     p99_ms: Option<f64>,
     max_ms: Option<f64>,
+    tags: Option<u32>,
+    heap_used_bytes: Option<u64>,
+    heap_free_bytes: Option<u64>,
+    temp_c: Option<f64>,
+    board: Option<String>,
+    chip: Option<String>,
+    fw: Option<String>,
 }
 
 impl LineMetrics {
@@ -166,6 +228,10 @@ impl LineMetrics {
             || self.p90_ms.is_some()
             || self.p99_ms.is_some()
             || self.max_ms.is_some()
+            || self.tags.is_some()
+            || self.heap_used_bytes.is_some()
+            || self.heap_free_bytes.is_some()
+            || self.temp_c.is_some()
     }
 }
 
@@ -215,6 +281,35 @@ fn parse_telemetry_line(line: &str) -> LineMetrics {
                     if let Some(ms) = parse_duration_ms(v) {
                         m.max_ms = Some(ms);
                     }
+                }
+                "tags" => {
+                    if let Ok(n) = v.parse::<u32>() {
+                        m.tags = Some(n);
+                    }
+                }
+                "heap_used" => {
+                    if let Some(bytes) = parse_bytes(v) {
+                        m.heap_used_bytes = Some(bytes);
+                    }
+                }
+                "heap" | "free_heap" | "heap_free" | "heap_bytes" => {
+                    if let Some(bytes) = parse_bytes(v) {
+                        m.heap_free_bytes = Some(bytes);
+                    }
+                }
+                "temp" | "temp_c" => {
+                    if let Some(c) = parse_temp_c(v) {
+                        m.temp_c = Some(c);
+                    }
+                }
+                "board" if !v.is_empty() => {
+                    m.board = Some(v.to_owned());
+                }
+                "chip" if !v.is_empty() => {
+                    m.chip = Some(v.to_owned());
+                }
+                "fw" | "firmware" if !v.is_empty() => {
+                    m.fw = Some(v.to_owned());
                 }
                 // Strictly ignore `min` and unrelated key=value telemetry tokens.
                 _ => {}
@@ -281,6 +376,13 @@ pub fn summarize_telemetry_lines<'a>(
     let mut p90 = Vec::new();
     let mut p99 = Vec::new();
     let mut max = Vec::new();
+    let mut tags_latest = None;
+    let mut heap_used_bytes = None;
+    let mut heap_free_bytes = None;
+    let mut temp_c = None;
+    let mut board = None;
+    let mut chip = None;
+    let mut fw = None;
 
     for line in lines {
         let m = parse_telemetry_line(line);
@@ -305,6 +407,27 @@ pub fn summarize_telemetry_lines<'a>(
         }
         if let Some(v) = m.max_ms {
             max.push(v);
+        }
+        if let Some(v) = m.tags {
+            tags_latest = Some(v);
+        }
+        if let Some(v) = m.heap_used_bytes {
+            heap_used_bytes = Some(v);
+        }
+        if let Some(v) = m.heap_free_bytes {
+            heap_free_bytes = Some(v);
+        }
+        if let Some(v) = m.temp_c {
+            temp_c = Some(v);
+        }
+        if let Some(v) = m.board {
+            board = Some(v);
+        }
+        if let Some(v) = m.chip {
+            chip = Some(v);
+        }
+        if let Some(v) = m.fw {
+            fw = Some(v);
         }
     }
 
@@ -335,6 +458,13 @@ pub fn summarize_telemetry_lines<'a>(
         p90_ms,
         p99_ms,
         max_ms,
+        tags_latest,
+        heap_used_bytes,
+        heap_free_bytes,
+        temp_c,
+        board,
+        chip,
+        fw,
     })
 }
 
