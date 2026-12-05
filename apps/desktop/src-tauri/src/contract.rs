@@ -206,6 +206,11 @@ pub const READS: &[(&str, &[&str])] = &[
     ),
     ("calibration.frames", &["session", "frame", "result"]),
     ("calibration.capture", &[]),
+    ("calibration.drop_views", &["dropped"]),
+    (
+        "calibration.get",
+        &["camera", "width", "height", "calibration"],
+    ),
     ("calibration.reset", &[]),
     ("calibration.solve", &[]),
     ("calibration.save", &["path"]),

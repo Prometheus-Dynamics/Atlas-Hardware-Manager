@@ -13,6 +13,10 @@ export type FrameUpdate = {
   status: "live" | "waiting" | "error";
   /** Capture to now, from a Styx preview's capture time and the board's clock compared over Orion; null when unknown. */
   latencyMs: number | null;
+  /** A Styx preview's source frame: its capture time (`CLOCK_MONOTONIC` ns of the board, SPV1 bytes 16..24) and the
+   * preview's size; null for a frame with no Styx header. A reader of the same frames (the calibration session)
+   * names them by that time, so its overlay is drawn on its own frame. */
+  source?: { timestampNs: number; width: number; height: number } | null;
 };
 
 /**
@@ -62,7 +66,7 @@ export function startCameraStream(
           data_base64?: string;
           data?: string;
           bytes?: number;
-          preview?: { latency_ms?: number | null } | null;
+          preview?: { latency_ms?: number | null; timestamp_ns?: number; width?: number; height?: number } | null;
         } | null>("board.camera.frame", args);
         if (!alive) break;
         const b64 = res?.data_base64 ?? res?.data;
@@ -87,6 +91,14 @@ export function startCameraStream(
             bytesPerSec: smoothBps,
             status: "live",
             latencyMs: typeof res?.preview?.latency_ms === "number" ? res.preview.latency_ms : null,
+            source:
+              typeof res?.preview?.timestamp_ns === "number"
+                ? {
+                    timestampNs: res.preview.timestamp_ns,
+                    width: res.preview.width ?? 0,
+                    height: res.preview.height ?? 0,
+                  }
+                : null,
           });
         }
       } catch {

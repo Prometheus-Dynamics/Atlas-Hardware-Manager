@@ -1381,6 +1381,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 /// Starts the simulated helios-api again with a pipeline catalog of this many nodes, paged as
                 /// helios-api pages it (atlas-sim-node `helios` `start_with_catalog`).
                 helios_catalog: Option<usize>,
+                /// Puts a calibration target in view of the simulated helios-api's camera (`true`) or takes it
+                /// away (atlas-sim-node `calibration`).
+                calibration_target: Option<bool>,
                 /// How many of the next trial boots do not reach the daemon: the board then runs its
                 /// default with the trial pending, its restart still to come.
                 boots_without_daemon: Option<u32>,
@@ -1439,6 +1442,10 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                         }
                         (None, None) => Ok(()),
                     };
+                    let helios = helios.and_then(|()| {
+                        hook.calibration_target
+                            .map_or(Ok(()), |on| node.set_calibration_target(on))
+                    });
                     match hook.lemnos {
                         Some(true) => node.resume_lemnos(),
                         Some(false) => node.stop_lemnos(),

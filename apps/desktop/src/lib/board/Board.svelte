@@ -1582,7 +1582,7 @@
     {:else if workspace === "field"}
       <Field3DWorkspace boardId={id} boardName={nameOf(device)} />
     {:else if workspace === "calibration"}
-      <Calibration boardId={id} boardName={nameOf(device)} />
+      <Calibration boardId={id} boardName={nameOf(device)} {cameras} />
     {:else if workspace === "hardware"}
       <section class="panel fill" style="min-height:0;overflow:hidden">
         <HardwareCharts

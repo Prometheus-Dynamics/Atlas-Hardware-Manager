@@ -1254,6 +1254,9 @@ async fn fetch_http_mjpeg_frame(url: &str) -> Result<Vec<u8>, String> {
 struct PreviewHeader {
     width: u32,
     height: u32,
+    /// The source frame's capture time, `CLOCK_MONOTONIC` ns of the board: the clock a reader of the same frames
+    /// names them by (Eidos's calibration `frame_json.timestamp_ns`), so an overlay is drawn on its own frame.
+    timestamp_ns: u64,
     /// Previews published before this one.
     sequence: u64,
     /// Frames offered and not published, before this one.
@@ -1297,6 +1300,7 @@ fn read_preview(sample: &[u8]) -> Option<(PreviewHeader, &[u8])> {
     let header = PreviewHeader {
         width: u32_at(8),
         height: u32_at(12),
+        timestamp_ns: u64_at(16),
         sequence: u64_at(24),
         dropped: u64_at(32),
         fps_milli: u32_at(40),
@@ -2509,6 +2513,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                             json!({
                                 "width": header.width,
                                 "height": header.height,
+                                "timestamp_ns": header.timestamp_ns,
                                 "sequence": header.sequence,
                                 "dropped": header.dropped,
                                 "fps_milli": header.fps_milli,
@@ -2928,6 +2933,8 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "board.calibration.start"
         | "board.calibration.frames"
         | "board.calibration.capture"
+        | "board.calibration.drop_views"
+        | "board.calibration.get"
         | "board.calibration.reset"
         | "board.calibration.solve"
         | "board.calibration.save"
@@ -3786,6 +3793,8 @@ mod tests {
             super::PreviewHeader {
                 width: 640,
                 height: 480,
+                // Bytes 16..24, the source frame's capture time (here the bytes that look like a JPEG start).
+                timestamp_ns: u64::from_le_bytes([0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0, 0]),
                 sequence: 7,
                 dropped: 2,
                 fps_milli: 30_000,

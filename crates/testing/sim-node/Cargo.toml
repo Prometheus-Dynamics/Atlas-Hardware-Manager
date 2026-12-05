@@ -29,7 +29,7 @@ orion-device-actions = { git = "https://github.com/Prometheus-Dynamics/Orion.git
 orion-device-core = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "51b190b18ed93654f32ba314942fce95aa3b46fc" }
 orion-device-topics = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "51b190b18ed93654f32ba314942fce95aa3b46fc" }
 # Its port is a pseudo-terminal, as in Orion's own serial-port tests.
-rustix = { version = "1", default-features = false, features = ["std", "pty"] }
+rustix = { version = "1", default-features = false, features = ["std", "pty", "time"] }
 # The comm core for tests: the real server, broker, hello and keys on a real socket, with
 # small stand-ins for node logic. Same commit as the locked `orion` crate.
 orion-stubs = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "51b190b18ed93654f32ba314942fce95aa3b46fc" }

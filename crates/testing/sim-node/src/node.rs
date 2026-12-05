@@ -607,6 +607,18 @@ impl SimNode {
         Ok(())
     }
 
+    /// Puts a calibration target in view of the simulated helios-api's camera, or takes it away.
+    ///
+    /// # Errors
+    ///
+    /// When no simulated helios-api runs.
+    pub fn set_calibration_target(&self, on: bool) -> Result<(), String> {
+        let helios = lock(&self.helios);
+        let helios = helios.as_ref().ok_or("no simulated helios-api runs")?;
+        helios.set_calibration_target(on);
+        Ok(())
+    }
+
     /// Stops the simulated helios-api: its actions go with its session.
     pub fn stop_helios(&self) {
         lock(&self.helios).take();

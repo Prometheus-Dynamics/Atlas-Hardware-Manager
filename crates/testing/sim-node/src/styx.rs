@@ -27,7 +27,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use orion::actions::{ActionDecl, Outcome, Registration, Request};
 use orion::fields;
@@ -62,6 +62,32 @@ const TICK: Duration = Duration::from_millis(20);
 const PREVIEW_FPS_MILLI: u32 = 15_000;
 /// The SPV1 header: version 2, 64 bytes (Styx `crates/tools/preview/src/header.rs`).
 const HEADER_LEN: usize = 64;
+
+/// The board's `CLOCK_MONOTONIC` now, in ns: the clock of a Styx frame's capture time (SPV1 bytes 16..24), and of
+/// Eidos's `frame_json.timestamp_ns`, which names the frame it read.
+#[must_use]
+pub fn monotonic_ns() -> u64 {
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    u64::try_from(now.tv_sec).unwrap_or(0) * 1_000_000_000 + u64::try_from(now.tv_nsec).unwrap_or(0)
+}
+
+/// One frame period of a camera delivering `fps_milli`, in ns.
+#[must_use]
+pub fn frame_period_ns(fps_milli: u32) -> u64 {
+    1_000_000_000_000 / u64::from(fps_milli.max(1))
+}
+
+/// The capture time of the simulated camera frame that `monotonic_ns` falls in: frames are captured on a grid of
+/// one frame period, so a simulated reader of the same camera (the simulated helios-api's calibration session)
+/// names the same frames the previews carry.
+#[must_use]
+pub fn frame_time_ns(monotonic_ns: u64, fps_milli: u32) -> u64 {
+    let period = frame_period_ns(fps_milli);
+    monotonic_ns / period * period
+}
+
+/// The simulated `lemnos:cam0`'s preview rate when none was set, in milli-fps.
+pub const CAM0_FPS_MILLI: u32 = PREVIEW_FPS_MILLI;
 
 /// What the simulated AWB settles on: its temperature, and the red and blue gains there (thousandths of green's).
 const AWB_KELVIN: u32 = 4_600;
@@ -848,8 +874,8 @@ struct Served {
     generation: i64,
     said: String,
     styx: Styx,
-    started: Instant,
-    last_preview: Vec<Instant>,
+    /// Each camera's last preview's capture time (its frame on the grid, see [`frame_time_ns`]).
+    last_preview: Vec<u64>,
     subscribers: Arc<Mutex<Vec<u32>>>,
 }
 
@@ -898,8 +924,7 @@ impl Served {
                     .map_err(|e| e.to_string())?,
             );
         }
-        let now = Instant::now();
-        let last_preview = vec![now; styx.cameras.len()];
+        let last_preview = vec![0; styx.cameras.len()];
         Ok(Self {
             _orion: orion,
             requests: requests.expect("ACTIONS is not empty"),
@@ -908,7 +933,6 @@ impl Served {
             generation: 0,
             said: String::new(),
             styx,
-            started: now,
             last_preview,
             subscribers,
         })
@@ -968,19 +992,20 @@ impl Served {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             self.previews.iter().map(Publisher::subscribers).collect();
-        let monotonic = u64::try_from(self.started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        let now_mono = monotonic_ns();
         let wall = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| {
                 u64::try_from(since.as_nanos()).unwrap_or(u64::MAX)
             });
         for (index, camera) in self.styx.cameras.iter_mut().enumerate() {
-            let every = Duration::from_micros(1_000_000_000 / u64::from(camera.fps_milli.max(1)));
-            if self.last_preview[index].elapsed() < every {
+            // One preview per frame of the camera's grid, stamped with that frame's capture time.
+            let captured = frame_time_ns(now_mono, camera.fps_milli);
+            if self.last_preview[index] == captured {
                 continue;
             }
-            self.last_preview[index] = Instant::now();
-            let sample = preview_sample(camera, monotonic, wall);
+            self.last_preview[index] = captured;
+            let sample = preview_sample(camera, captured, wall);
             self.previews[index].publish(FieldId(0), time, &sample)?;
             camera.sequence += 1;
         }

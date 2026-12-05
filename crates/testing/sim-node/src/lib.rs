@@ -45,6 +45,7 @@
 pub mod access;
 pub mod bridge;
 pub mod bundle;
+pub mod calibration;
 pub mod describe;
 #[cfg(target_os = "linux")]
 pub mod helios;

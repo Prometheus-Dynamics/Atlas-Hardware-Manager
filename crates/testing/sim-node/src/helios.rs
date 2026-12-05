@@ -27,9 +27,9 @@
 //!   and `.stop` start and stop one; `.heatmap` and `.detections` give the running one's step timings ([`STEPS`])
 //!   and its one tag ([`TAG_ID`]), all in helios/api/board.toml's shapes.
 //!
-//! - `calibration.start`, `.frames`, `.capture`, `.reset`, `.stop`: one session at a time, in helios-api's shapes and
-//!   words as Raze #2 gave them (HeliOS dev.1142, 2026-12-05). The simulated camera never sees a target, so every
-//!   frame says `not_detected` and a capture is refused; with no session the calls are refused.
+//! - `calibration.*`: one session at a time, in helios-api's shapes and words as Raze #2 gave them (HeliOS dev.1142,
+//!   2026-12-05), see [`crate::calibration`]. By default the simulated camera sees no target, so every frame says
+//!   `not_detected` and a capture is refused; [`SimHelios::set_calibration_target`] puts one in view.
 //!
 //! The checks and their words are helios-api's (`journal.rs` `Ask::from_args`, `orion_bridge.rs`
 //! `Nt4Request::from_args` and `hostname_request` at HeliOS 4ca583c2). It is a test aid for the
@@ -53,7 +53,7 @@ use serde_json::{Value, json};
 /// The program name it connects as (a board's is `helios-api`).
 pub const PROGRAM: &str = "helios-api";
 /// The calls it offers.
-pub const CALLS: [&str; 19] = [
+pub const CALLS: [&str; 23] = [
     "board.journal",
     "board.journal.units",
     "board.software.restart",
@@ -71,12 +71,16 @@ pub const CALLS: [&str; 19] = [
     "calibration.start",
     "calibration.frames",
     "calibration.capture",
+    "calibration.drop_views",
     "calibration.reset",
+    "calibration.solve",
+    "calibration.save",
+    "calibration.get",
     "calibration.stop",
 ];
 /// The stream a simulated calibration session reads, and its frame size (the simulated camera's).
-pub const CALIBRATION_STREAM: &str = "lemnos_cam0-sim.isp1";
-pub const CALIBRATION_SIZE: (u32, u32) = (160, 120);
+pub const CALIBRATION_STREAM: &str = crate::calibration::STREAM;
+pub const CALIBRATION_SIZE: (u32, u32) = crate::calibration::SIZE;
 /// Why the simulated board has no pipelines: it runs no daedalusd.
 pub const NO_PIPELINES: &str = "daedalusd is not running on the simulated board";
 /// The network name the simulated board has from its image.
@@ -137,9 +141,8 @@ struct Journal {
     active: Option<Active>,
     /// The last run id given.
     runs: u64,
-    /// The running calibration session's id, and the last id given.
-    calibration: Option<String>,
-    calibrations: u64,
+    /// The calibration session and the calibrations saved.
+    calibration: crate::calibration::Calibration,
 }
 
 /// A running pipeline: what `board.pipeline.activate` started (helios-api `pipeline_bridge.rs` `Active`).
@@ -359,75 +362,13 @@ impl Journal {
             catalog: Vec::new(),
             active: None,
             runs: 0,
-            calibration: None,
-            calibrations: 0,
+            calibration: crate::calibration::Calibration::default(),
         }
     }
 
-    /// A calibration call, in helios-api's shapes and words as Raze #2 gave them (HeliOS dev.1142, 2026-12-05). The
-    /// simulated camera never sees a target: every frame says `not_detected`, and a capture is refused.
+    /// A calibration call, in helios-api's shapes and words (see [`crate::calibration`]).
     fn calibrate(&mut self, name: &str, args: &Value) -> Result<Value, String> {
-        const NO_SESSION: &str = "no calibration session is running: calibration.start begins one";
-        let asked = args.get("session").and_then(Value::as_str).unwrap_or("");
-        let socket = format!("/run/styx/cameras/{CALIBRATION_STREAM}.sock");
-        if name == "calibration.start" {
-            if args
-                .get("target")
-                .and_then(|t| t.get("kind"))
-                .and_then(Value::as_str)
-                .is_none()
-            {
-                return Err(
-                    "calibration.start: `target` has no `kind` (chessboard, charuco or tags)"
-                        .to_owned(),
-                );
-            }
-            self.calibrations += 1;
-            let session = format!("cal-{}", self.calibrations);
-            self.calibration = Some(session.clone());
-            let (width, height) = CALIBRATION_SIZE;
-            return Ok(json!({
-                "session": session,
-                "camera": CALIBRATION_STREAM,
-                "socket": socket,
-                "width": width,
-                "height": height,
-                "lens": args.get("lens").and_then(Value::as_str).unwrap_or("auto"),
-                "capture": args.get("capture").and_then(Value::as_str).unwrap_or("manual"),
-            }));
-        }
-        let session = match &self.calibration {
-            Some(session) if asked.is_empty() || asked == session => session.clone(),
-            _ => return Err(NO_SESSION.to_owned()),
-        };
-        match name {
-            "calibration.frames" => {
-                let (width, height) = CALIBRATION_SIZE;
-                let timestamp_ns = u64::try_from(self.started.elapsed().as_nanos()).unwrap_or(u64::MAX);
-                Ok(json!({
-                    "session": session,
-                    "result": Value::Null,
-                    "frame": {
-                        "timestamp_ns": timestamp_ns, "width": width, "height": height,
-                        "capture_mode": "manual", "detected": false, "targets": 0, "corner_count": 0,
-                        "accepted": false, "acceptable": false, "accepted_count": 0, "view_id": Value::Null,
-                        "cells_added": 0, "sharpness": 0.0, "reason": "not_detected", "views": 0,
-                        "coverage": {"grid": 8, "cells": 0, "counts": vec![vec![0; 8]; 8]},
-                        "tilt_spread_deg": 0.0, "solving": false, "boards": [],
-                    },
-                }))
-            }
-            "calibration.capture" => Err(
-                "no calibration target in view (the frame says `not_detected`): capture once calibration.frames shows it detected"
-                    .to_owned(),
-            ),
-            "calibration.reset" => Ok(Value::Null),
-            "calibration.stop" => {
-                self.calibration = None;
-                Ok(json!({"stopped": session, "camera": CALIBRATION_STREAM, "socket": socket}))
-            }
-            other => Err(format!("no call named `{other}`")),
-        }
+        self.calibration.answer(name, args)
     }
 
     /// Whether the board runs daedalusd: a simulated one has a catalog.
@@ -742,6 +683,8 @@ impl Journal {
 pub struct SimHelios {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    /// Whether the simulated camera sees a calibration target.
+    target: Arc<AtomicBool>,
 }
 
 impl SimHelios {
@@ -767,6 +710,8 @@ impl SimHelios {
     ) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
+        let target = Arc::new(AtomicBool::new(false));
+        let in_view = Arc::clone(&target);
         let socket = socket.to_path_buf();
         let resource = resource_name(board_id);
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
@@ -775,7 +720,7 @@ impl SimHelios {
             .spawn(move || match Served::open(&socket, &resource, nodes) {
                 Ok(mut served) => {
                     let _ = ready_tx.send(Ok(()));
-                    served.run(&flag);
+                    served.run(&flag, &in_view);
                 }
                 Err(error) => {
                     let _ = ready_tx.send(Err(error));
@@ -788,7 +733,13 @@ impl SimHelios {
         Ok(Self {
             stop,
             thread: Some(thread),
+            target,
         })
+    }
+
+    /// Puts a calibration target in view of the simulated camera, or takes it away.
+    pub fn set_calibration_target(&self, on: bool) {
+        self.target.store(on, Ordering::SeqCst);
     }
 }
 
@@ -840,8 +791,11 @@ impl Served {
         })
     }
 
-    fn run(&mut self, stop: &AtomicBool) {
+    fn run(&mut self, stop: &AtomicBool, target: &AtomicBool) {
         while !stop.load(Ordering::SeqCst) {
+            self.journal
+                .calibration
+                .set_target(target.load(Ordering::SeqCst));
             match self.requests.wait(TICK) {
                 Ok(Some(Request::Run {
                     call, name, args, ..
