@@ -29,7 +29,7 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(picker).toHaveValue("topic:styx.cam0.preview:preview");
       const img = app.locator(".cam-stage img.cam-img");
       await expect(img).toHaveAttribute("src", /^data:image\/jpeg;base64,/, SETTLE);
-      await expect(app.locator('.cam-ph .chip.neu.mono', { hasText: "160×120" })).toBeVisible();
+      await expect(picker.locator("option").first()).toHaveText("lemnos:cam0 · 160×120", SETTLE);
       // Latency from the preview's capture time (SPV1 v2).
       await expect(app.locator("[data-stream-latency]")).toHaveText(/^\d+ ms$/, SETTLE);
 
@@ -39,7 +39,7 @@ for (const colorScheme of ["light", "dark"] as const) {
       await rotation.selectOption("90");
       await expect(app.locator(".cam-side")).toContainText("Rotation = 90 deg");
       await expect(rotation).toHaveValue("90");
-      await expect(app.locator('.cam-ph .chip.neu.mono', { hasText: "120×160" })).toBeVisible(SETTLE);
+      await expect(picker.locator("option").first()).toHaveText("lemnos:cam0 · 120×160", SETTLE);
       await app.getByLabel("Colour", { exact: true }).selectOption("mono");
       await expect(app.locator(".cam-side")).toContainText("Colour = mono");
 
@@ -59,9 +59,9 @@ for (const colorScheme of ["light", "dark"] as const) {
       await app.locator("[data-stream-pause]").click();
       await expect(app.locator("[data-stream-fps]")).toHaveText("Paused");
       await expect(app.locator("[data-stream-latency]")).toHaveCount(0);
-      await expect(app.locator("[data-stream-bandwidth]")).toHaveCount(0);
       await expect(app.locator("[data-foot-fps]")).toHaveCount(0);
       await expect(app.locator(".cam-foot")).toContainText("Paused");
+      await expect(app.locator(".cam-foot")).not.toContainText("MB/s");
       await app.locator("[data-stream-pause]").click();
       await expect(app.locator("[data-foot-fps]")).toBeVisible(SETTLE);
     });

@@ -1543,9 +1543,6 @@
               </option>
             {/each}
           </select>
-          {#if cameras.length > 1}
-            <span class="chip neu mono" title="{cameras.length} cameras connected">{cameras.length} cams</span>
-          {/if}
         {:else}
           <h2>Live Camera</h2>
           <span class="chip neu mono">
@@ -1554,7 +1551,7 @@
         {/if}
       </div>
 
-      <!-- Group 2: Compact Live FPS · Resolution · Bandwidth (MB/s & Mbps) -->
+      <!-- Group 2: live state and latency. The size is in the picker's label and the rates in the foot line: once each. -->
       {#if cameras.length > 0}
         <div class="cam-ph-group cam-ph-telemetry" data-stream-telemetry>
           <span
@@ -1575,12 +1572,6 @@
           </span>
           {#if !paused && latencyMs !== null}
             <span class="chip neu mono" title="From capture on the board to this screen" data-stream-latency>{Math.round(latencyMs)} ms</span>
-          {/if}
-          {#if naturalRes}
-            <span class="chip neu mono">{naturalRes}</span>
-          {/if}
-          {#if bandwidthText && !paused}
-            <span class="chip info mono" data-stream-bandwidth>{bandwidthText}</span>
           {/if}
         </div>
 
