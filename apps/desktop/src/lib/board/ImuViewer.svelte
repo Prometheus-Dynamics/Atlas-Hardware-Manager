@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { loadThree, loadOrbitControls, loadStudioScene } from "../3d/load";
   // Real 3D WebGL IMU Orientation Viewer:
   // - Loads the CAD `raze-case.glb` + optical lens assembly via Three.js (`RoomEnvironment`, PBR,
   //   soft shadow floor, OrbitControls). No dropdown clutter on Raze boards!
@@ -225,9 +226,9 @@
 
     void (async () => {
       try {
-        const THREE = await import("three");
-        const { OrbitControls } = await import("three/examples/jsm/controls/OrbitControls.js");
-        const { createStudioLighting, disposeStudioObject, loadRazeCameraMesh } = await import("../3d/studioScene");
+        const THREE = await loadThree();
+        const { OrbitControls } = await loadOrbitControls();
+        const { createStudioLighting, disposeStudioObject, loadRazeCameraMesh } = await loadStudioScene();
         if (gone || !hostEl) return;
 
         const dprCap = prefs.quality3d === "low" ? 1 : 1.5;

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { loadThree, loadOrbitControls, loadTransformControls, loadStudioScene } from "../3d/load";
   // Precision Calibration & 3D Robot Mount Studio:
   // 1. 3D Robot Mount Studio: Real FRC Swerve Robot Chassis (aluminum frame, bellypan, 4 swerve modules,
   //    hollow rounded bumpers, Team # decals), FIXED camera FOV frustum (apex at lens!),
@@ -1561,11 +1562,9 @@
 
     void (async () => {
       try {
-        const THREE = await import("three");
-        const { OrbitControls } = await import("three/examples/jsm/controls/OrbitControls.js");
-        const { createStudioLighting, createStudioRobotMesh, disposeStudioObject, loadRazeCameraMesh } = await import(
-          "../3d/studioScene"
-        );
+        const THREE = await loadThree();
+        const { OrbitControls } = await loadOrbitControls();
+        const { createStudioLighting, createStudioRobotMesh, disposeStudioObject, loadRazeCameraMesh } = await loadStudioScene();
         if (gone || !poseHostEl) return;
 
         const renderer = new THREE.WebGLRenderer({
@@ -2165,12 +2164,10 @@
 
     void (async () => {
       try {
-        const THREE = await import("three");
-        const { OrbitControls } = await import("three/examples/jsm/controls/OrbitControls.js");
-        const { TransformControls } = await import("three/examples/jsm/controls/TransformControls.js");
-        const { createStudioLighting, createStudioRobotMesh, disposeStudioObject, loadRazeCameraMesh } = await import(
-          "../3d/studioScene"
-        );
+        const THREE = await loadThree();
+        const { OrbitControls } = await loadOrbitControls();
+        const { TransformControls } = await loadTransformControls();
+        const { createStudioLighting, createStudioRobotMesh, disposeStudioObject, loadRazeCameraMesh } = await loadStudioScene();
         if (gone || !hostEl) return;
 
         const renderer = new THREE.WebGLRenderer({

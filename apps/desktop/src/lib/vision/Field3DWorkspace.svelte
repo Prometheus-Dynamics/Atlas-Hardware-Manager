@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { loadThree, loadOrbitControls, loadTransformControls, loadGltfLoader, loadStudioScene } from "../3d/load";
   // 60 FPS WebGL 3D Localization & Spatial Map Workspace:
   // - Standardized Studio PBR lighting & robot mesh via `studioScene.ts`
   // - Strict Coordinate Spaces:
@@ -828,13 +829,11 @@
 
     void (async () => {
       try {
-        const THREE = await import("three");
-        const { OrbitControls } = await import("three/examples/jsm/controls/OrbitControls.js");
-        const { TransformControls } = await import("three/examples/jsm/controls/TransformControls.js");
-        const { GLTFLoader } = await import("three/examples/jsm/loaders/GLTFLoader.js");
-        const { createStudioLighting, createStudioRobotMesh, disposeStudioObject, loadRazeCameraMesh } = await import(
-          "../3d/studioScene"
-        );
+        const THREE = await loadThree();
+        const { OrbitControls } = await loadOrbitControls();
+        const { TransformControls } = await loadTransformControls();
+        const { GLTFLoader } = await loadGltfLoader();
+        const { createStudioLighting, createStudioRobotMesh, disposeStudioObject, loadRazeCameraMesh } = await loadStudioScene();
         if (gone || !hostEl) return;
 
         const renderer = new THREE.WebGLRenderer({

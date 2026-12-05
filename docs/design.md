@@ -46,6 +46,11 @@ is broken.
 - **Web**: `bun run build:web` writes `dist-web/` with `VITE_ATLAS_MODE=web`. In a browser the UI
   uses the same `call` names over `POST /call` and `GET /updates`, which `helios-api` answers on
   the board. On one board it opens straight on that board; with several it shows the fleet.
+  The web build is also stored in a board's flash. The 3D part (three.js, its controls and loader, the
+  studio scene, the models) is loaded only when a 3D view opens. Two switches make a smaller build:
+  `VITE_ATLAS_3D=off` leaves the 3D part out (the 3D views show their "3D cannot start" state), and
+  `VITE_ATLAS_MODELS=<names>|none` keeps only those models (a view without its model draws its plain
+  stand-in). Every build prints its size (files, raw bytes, gzip -9 bytes per file).
 - **Click tests** use the same web transport against `atlas-ui-bridge`, the real core with
   simulated devices.
 

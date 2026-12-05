@@ -11,7 +11,8 @@
 #      the window, so one slow call would freeze the app.
 #   2. The app's stylesheet is the design language's: apps/desktop/src/styles/atlas.css is
 #      docs/mockups/atlas.css, byte for byte. What the app adds is in app.css, and names no colour.
-#   3. The UI builds and type-checks.
+#   3. The UI's models carry no data the UI never reads (scripts/slim-glb.py --check), and the UI
+#      builds (its size is printed) and type-checks.
 #   4. The app's Rust side passes clippy and its tests with the simulated devices (feature `sim`,
 #      which the workspace steps leave off).
 #   5. The click tests: the built UI in headless Chromium against the UI bridge, which is the real
@@ -36,7 +37,7 @@ while [ $# -gt 0 ]; do
     --screens) screens=$(mkdir -p "$2" && cd "$2" && pwd); shift 2 ;;
     --no-fetch) fetch=0; shift ;;
     --) shift; pw_args=("$@"); break ;;
-    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
     *) echo "ui-gate: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -63,6 +64,14 @@ if grep -nE '#[0-9a-fA-F]{3,8}\b|rgba?\(' $app/src/styles/app.css; then
   exit 1
 fi
 
+stage "the UI's models carry only what the UI reads"
+# The 3D scene computes its own normals, so a stored normal is dead weight in a build that is also stored in a
+# board's flash (scripts/slim-glb.py says why and writes the slim file).
+for model in $app/public/models/*.glb; do
+  [ -e "$model" ] || continue
+  python3 scripts/slim-glb.py --check "$model"
+done
+
 stage "the UI builds and type-checks"
 # The build goes to a scratch directory first and only files whose bytes changed are copied into
 # dist/, so an unchanged UI leaves dist/ untouched: the app crate embeds dist/, and a rewritten
@@ -71,12 +80,14 @@ stage "the UI builds and type-checks"
 # The build and the type-check read only the UI's own sources, so each is skipped when those are
 # what its last pass had: a change to the Rust side alone rebuilt the UI on every run, on the
 # clicks' path (2026-11-27: the build stage 36 s at load 152-186, 1.2 s at load 60).
-ui_key() {  # <path...> under apps/desktop: the key of those files and of bun
-  (cd $app && { bun --version; git ls-files -co --exclude-standard -z -- "$@" | sort -z | xargs -0 -r sha256sum; } | sha256sum | cut -c1-32)
+ui_key() {  # <path...> under apps/desktop: the key of those files, of bun and of the VITE_ variables
+  (cd $app && { bun --version; env | grep '^VITE_' | sort || true; git ls-files -co --exclude-standard -z -- "$@" | sort -z | xargs -0 -r sha256sum; } | sha256sum | cut -c1-32)
 }
 # Everything vite reads: the lockfile (bun install is frozen to it), the page, the package, the
 # sources, the configs, and the files vite would pick up if they were there (public/, .env*,
-# a PostCSS config). The UI reads no environment variable (no import.meta.env, no define).
+# a PostCSS config). The UI reads only VITE_ variables from the environment (VITE_ATLAS_MODE, and the
+# build switches in vite.config.ts); they are in the key, so a build made with a switch set is not kept
+# for one without.
 ui_sources=(bun.lock index.html package.json src svelte.config.js tsconfig.json vite.config.ts public '.env*'
   'postcss.config.*')
 build_key=$(ui_key "${ui_sources[@]}")
@@ -86,7 +97,8 @@ if [ -f "$built/index.html" ] && [ "$(cat "$target/ui-dist.key" 2>/dev/null)" = 
   echo "    the UI's sources are those of its last build: kept ($build_key)"
 else
   rm -f "${target:?}/ui-dist.key"
-  (cd $app && bun run build --outDir "$built" --emptyOutDir >/dev/null)
+  # Only the build's size line is shown (vite.config.ts), so a jump in what the UI weighs is in the log.
+  (cd $app && bun run build --outDir "$built" --emptyOutDir) | sed -n 's/^.* size: /    built UI size: /p'
   [ -f "$built/index.html" ] || { echo "ui-gate: the UI build wrote no index.html into $built" >&2; exit 1; }
   echo "$build_key" >"$target/ui-dist.key"
 fi
