@@ -65,6 +65,8 @@
     products: ProductOffer[];
     boards_behind: BehindBoard[];
     hardware?: HardwareDevice[];
+    /** Why `hardware` is empty when the read could not be made (no session, or the read did not get through). */
+    hardware_error?: string | null;
     ssh_error: string | null;
   };
 
@@ -120,6 +122,8 @@
   let tab = $state<ScTab>("overview");
   let status = $state<ControllerStatus | null>(null);
   let liveHardware = $state<HardwareDevice[]>([]);
+  // The last hardware read's reason for showing nothing (controller.hardware), shown instead of a blank list.
+  let hardwareError = $state<string | null>(null);
   let hwHistories = $state<Record<string, number[]>>({});
   let polledHwTs = $state<number>(0);
   let hwLastTs = $state<number>(0);
@@ -325,6 +329,9 @@
   // Unified merged hardware list combining live Orion `board:<orionBoardId>.hardware` and
   // polled `controller.hardware` so whichever arrives first/fresher populates Vitals,
   // HardwareCharts, CAN Bus, and OrionTopicsWorkspace seamlessly!
+  // Said where the hardware would be, while there is none: why the read shows nothing.
+  const hardwareProblem = $derived(hardwareError ?? status?.hardware_error ?? null);
+
   const boardDevices = $derived.by((): BoardDevice[] => {
     const polled = liveHardware.length > 0 ? liveHardware : (status?.hardware ?? []);
     const orionDevs = orionBoard?.hardware ?? [];
@@ -1053,6 +1060,7 @@
       notice = null;
       confirmRemove = false;
       liveHardware = [];
+      hardwareError = null;
       hwHistories = {};
       cpuHist = [];
       tempHist = [];
@@ -1109,10 +1117,12 @@
       if (cancelled || inFlight) return;
       inFlight = true;
       try {
-        const res = await call<{ hardware?: HardwareDevice[]; ts_ms?: number }>("controller.hardware", {
-          id: ctrlId,
-        });
+        const res = await call<{ hardware?: HardwareDevice[]; hardware_error?: string | null; ts_ms?: number }>(
+          "controller.hardware",
+          { id: ctrlId },
+        );
         if (cancelled) return;
+        hardwareError = res?.hardware_error ?? null;
         if (res?.hardware && res.hardware.length > 0) {
           recordHardwareSample(res.hardware, res.ts_ms ?? Date.now());
         }
@@ -1643,9 +1653,11 @@
           <section class="panel sc-block" data-panel="controller-hardware">
             <div class="ph">
               <h2>Live Vitals</h2>
-              <span class="chip {boardDevices.length > 0 ? 'ok' : 'neu'} mono">
+              <span class="chip {boardDevices.length > 0 ? 'ok' : hardwareProblem ? 'warn' : 'neu'} mono">
                 {#if boardDevices.length > 0}
                   <span class="dot ok pulse"></span>{boardDevices.length} Lemnos sensors
+                {:else if hardwareProblem}
+                  <span class="dot warn"></span>Hardware not read
                 {:else}
                   <span class="dot spin"></span>Subscribing to Lemnos…
                 {/if}
@@ -1662,7 +1674,9 @@
               </button>
             </div>
 
-            {#if boardDevices.length === 0}
+            {#if boardDevices.length === 0 && hardwareProblem}
+              <div class="pb"><div class="note warn" data-hardware-error>{hardwareProblem}</div></div>
+            {:else if boardDevices.length === 0}
               <div class="pb"><Skel rows={2} row="" style="height:36px" /></div>
             {:else}
               <div class="pb flush tiles" data-controller-vitals>
@@ -1841,7 +1855,9 @@
             showRing={false}
             showUsbPower={false}
             showBoardControls={false}
-            emptyText="Install or connect Orion on this controller to stream live hardware telemetry."
+            emptyText={hardwareProblem
+              ? `Hardware not read: ${hardwareProblem}`
+              : "Install or connect Orion on this controller to stream live hardware telemetry."}
           />
         </div>
       {:else if tab === "can"}

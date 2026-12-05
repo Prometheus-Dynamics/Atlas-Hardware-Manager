@@ -1093,6 +1093,18 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 .map_err(|error| CallError(error.to_string()))??;
             Ok(Value::Null)
         }
+        // Makes a controller's hardware read fail with a reason (`null` reads again): the page must say why it is
+        // empty, as a real read that gets no session or does not get through does.
+        "sim.controller_hardware_problem" => {
+            #[derive(Deserialize)]
+            struct Problem {
+                id: String,
+                reason: Option<String>,
+            }
+            let Problem { id, reason } = args(name, arguments)?;
+            core.controllers().set_sim_hardware_problem(&id, reason);
+            Ok(Value::Null)
+        }
         // Queues an OS image holding one slot as the next file the person chooses in a file dialog.
         "sim.pick_os_image" => {
             #[derive(Deserialize)]

@@ -86,6 +86,9 @@ pub struct ControllerStatus {
     pub products: Vec<ProductRow>,
     pub boards_behind: Vec<BehindRow>,
     pub hardware: Vec<HardwareDeviceRow>,
+    /// Why `hardware` is empty when it could not be read: no session to the controller's node, or a read that did
+    /// not get through (the session's own reason). `None` when the read was made, and when it was not asked.
+    pub hardware_error: Option<String>,
     pub ssh_error: Option<String>,
 }
 
@@ -108,6 +111,8 @@ pub struct ResourceRow {
 #[derive(Clone, Debug)]
 struct SimState {
     orion_installed: bool,
+    /// A hardware read made to fail (`sim.controller_hardware_problem`), with the reason the page shows.
+    hardware_problem: Option<String>,
     orion_version: String,
     installed_products: BTreeMap<String, String>,
     flashed_ports: Vec<String>,
@@ -117,6 +122,7 @@ impl Default for SimState {
     fn default() -> Self {
         Self {
             orion_installed: false,
+            hardware_problem: None,
             orion_version: "2026.1.0".into(),
             installed_products: BTreeMap::new(),
             flashed_ports: Vec::new(),
@@ -148,6 +154,12 @@ impl Controllers {
             .clone()
     }
 
+    /// Simulated devices only: makes the hardware read of controller `id` fail with `reason` (`None` reads again).
+    pub fn set_sim_hardware_problem(&self, id: &str, reason: Option<String>) {
+        let mut map = self.sim.lock().unwrap_or_else(|e| e.into_inner());
+        map.entry(id.to_owned()).or_default().hardware_problem = reason;
+    }
+
     /// Updates cached Orion readiness and returns whether the value changed.
     pub fn set_orion_ready(&self, id: &str, ready: bool) -> bool {
         let mut map = self.orion_ready.lock().unwrap_or_else(|e| e.into_inner());
@@ -170,13 +182,30 @@ impl Controllers {
         probing.remove(id);
     }
 
-    async fn read_hardware(&self, core: &Core, host: &str) -> Vec<HardwareDeviceRow> {
-        let Some(sessions) = core.sessions() else {
-            return Vec::new();
-        };
+    /// The controller's Lemnos devices, read over its Orion node at `orion+tcp://<host>:9200`, and why there are
+    /// none when there are none. Nothing here has a time limit of its own: each call the read makes is bounded by the
+    /// session ([`atlas_session::CALL_WAIT`]), and a read that does not get through says why in its snapshot. A cut
+    /// at 1400 ms used to end the first read while it was still describing the devices (16 on a SystemCore), and the
+    /// page stayed empty with no reason (Lemnos read the board healthy, 2026-12-05).
+    async fn read_hardware(
+        &self,
+        core: &Core,
+        host: &str,
+    ) -> (Vec<HardwareDeviceRow>, Option<String>) {
         let addr_str = format!("orion+tcp://{host}:9200");
+        let Some(sessions) = core.sessions() else {
+            return (
+                Vec::new(),
+                Some(format!(
+                    "Atlas keeps no board sessions here, so {addr_str} is not read"
+                )),
+            );
+        };
         let Ok(addr) = addr_str.parse::<orion::Address>() else {
-            return Vec::new();
+            return (
+                Vec::new(),
+                Some(format!("{addr_str} is not an Orion address")),
+            );
         };
         let reader = {
             let mut map = self.hardware.lock().unwrap_or_else(|e| e.into_inner());
@@ -184,29 +213,32 @@ impl Controllers {
                 Arc::clone(existing)
             } else {
                 let Some(handle) = sessions.handle(&addr) else {
-                    return Vec::new();
+                    return (
+                        Vec::new(),
+                        Some(format!(
+                            "no session to {addr_str}: the address is turned off in Atlas"
+                        )),
+                    );
                 };
                 let hw = Arc::new(Hardware::new(handle, LinkId::new("controller")));
                 map.insert(addr_str.clone(), Arc::clone(&hw));
                 hw
             }
         };
-        let mut snap =
-            match tokio::time::timeout(Duration::from_millis(1400), reader.snapshot()).await {
-                Ok(s) => s,
-                Err(_) => return Vec::new(),
-            };
+        let mut snap = reader.snapshot().await;
         if snap.first_samples_due
             || snap.devices.is_empty()
             || snap.devices.iter().all(|d| d.readings.is_empty())
         {
             tokio::time::sleep(Duration::from_millis(420)).await;
-            if let Ok(next) =
-                tokio::time::timeout(Duration::from_millis(1400), reader.snapshot()).await
-            {
-                snap = next;
-            }
+            snap = reader.snapshot().await;
         }
+        let rows = Self::hardware_rows(&snap);
+        let problem = hardware_problem(&addr_str, &snap.connection, rows.len());
+        (rows, problem)
+    }
+
+    fn hardware_rows(snap: &atlas_topics::Snapshot) -> Vec<HardwareDeviceRow> {
         snap.devices
             .iter()
             .filter(|d| d.listed || !d.readings.is_empty())
@@ -814,10 +846,35 @@ impl Controllers {
             resources,
             products,
             boards_behind,
-            hardware,
+            hardware_error: state.hardware_problem.clone(),
+            hardware: if state.hardware_problem.is_some() {
+                Vec::new()
+            } else {
+                hardware
+            },
             ssh_error: None,
         }
     }
+}
+
+/// Why a controller's hardware read shows nothing, when it shows nothing: the read did not get through (the
+/// session's reason), or it did and the node lists no Lemnos device. `None` when there are rows.
+fn hardware_problem(
+    address: &str,
+    connection: &atlas_topics::Connection,
+    rows: usize,
+) -> Option<String> {
+    if rows > 0 {
+        return None;
+    }
+    Some(match connection {
+        atlas_topics::Connection::Stale { reason, .. } => {
+            format!("{address} was not read: {reason}")
+        }
+        atlas_topics::Connection::Live => {
+            format!("{address} answered, and its node lists no Lemnos devices")
+        }
+    })
 }
 
 #[derive(Deserialize)]
@@ -1148,14 +1205,20 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                     "id": a.id,
                     "host": host,
                     "hardware": status.hardware,
+                    "hardware_error": status.hardware_error,
                     "ts_ms": now_ms,
                 }));
             }
-            let hardware = core.controllers().read_hardware(core, &host).await;
+            let (hardware, hardware_error) = core.controllers().read_hardware(core, &host).await;
+            if let Some(why) = &hardware_error {
+                core.log()
+                    .breadcrumb(&format!("controller.hardware {}: {why}", a.id));
+            }
             Ok(json!({
                 "id": a.id,
                 "host": host,
                 "hardware": hardware,
+                "hardware_error": hardware_error,
                 "ts_ms": now_ms,
             }))
         }
@@ -1182,7 +1245,8 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             )
             .await;
             if status.orion_reachable {
-                status.hardware = core.controllers().read_hardware(core, &host).await;
+                (status.hardware, status.hardware_error) =
+                    core.controllers().read_hardware(core, &host).await;
             }
             if core
                 .controllers()
@@ -1722,6 +1786,43 @@ async fn real_status(
         products,
         boards_behind,
         hardware: Vec::new(),
+        hardware_error: None,
         ssh_error,
+    }
+}
+
+#[cfg(test)]
+mod hardware_problem_tests {
+    use std::time::Instant;
+
+    use super::hardware_problem;
+    use atlas_topics::Connection;
+
+    const AT: &str = "orion+tcp://10.99.99.2:9200";
+
+    #[test]
+    fn rows_need_no_reason() {
+        assert_eq!(hardware_problem(AT, &Connection::Live, 3), None);
+        let stale = Connection::Stale {
+            since: Instant::now(),
+            reason: "timed out".into(),
+        };
+        assert_eq!(hardware_problem(AT, &stale, 1), None);
+    }
+
+    #[test]
+    fn an_empty_read_says_why() {
+        let stale = Connection::Stale {
+            since: Instant::now(),
+            reason: "no session: searching".into(),
+        };
+        assert_eq!(
+            hardware_problem(AT, &stale, 0).as_deref(),
+            Some("orion+tcp://10.99.99.2:9200 was not read: no session: searching")
+        );
+        assert_eq!(
+            hardware_problem(AT, &Connection::Live, 0).as_deref(),
+            Some("orion+tcp://10.99.99.2:9200 answered, and its node lists no Lemnos devices")
+        );
     }
 }
