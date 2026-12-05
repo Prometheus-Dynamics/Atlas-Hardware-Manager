@@ -150,7 +150,7 @@ async fn route(core: &Core, name: &str, arguments: Value) -> CallResult {
             } else {
                 args(name, arguments)?
             };
-            let title = title.unwrap_or_else(|| "Atlas Elastic Dashboard".to_owned());
+            let title = title.unwrap_or_else(|| "Atlas Telemetry Grid".to_owned());
             let hash = match page.filter(|p| !p.trim().is_empty()) {
                 Some(p) => {
                     let enc = p

@@ -20,6 +20,8 @@
     unit = "",
     series,
     warnHigh = null,
+    minFloor = null,
+    minSpan = null,
     height = 114,
   }: {
     boardId?: string;
@@ -27,6 +29,8 @@
     unit?: string;
     series: ChartSeries[];
     warnHigh?: number | null;
+    minFloor?: number | null;
+    minSpan?: number | null;
     height?: number;
   } = $props();
 
@@ -70,11 +74,42 @@
   }
 
   // Interactive hover state (viewport-fixed tooltip so it is NEVER clipped by overflow:hidden!)
+  // Tracks `hoverFrac` so hovering steady over a live chart continuously refreshes values & timestamps!
   let hoverIdx = $state<number | null>(null);
+  let hoverFrac = $state<number | null>(null);
   let hoverX = $state(0);
   let hoverClientX = $state(0);
   let hoverClientY = $state(0);
   let hoverSnap = $state<{ relSec: number; values: { label: string; color: string; val: number }[] } | null>(null);
+
+  function recomputeHoverFromFrac(frac: number) {
+    const visible = series.filter((s) => !hidden[s.scalarKey]);
+    let maxLen = 0;
+    for (const s of visible) {
+      maxLen = Math.max(maxLen, buffers.get(s.scalarKey)?.vals.length ?? 0);
+    }
+    if (maxLen < 2) {
+      hoverIdx = null;
+      hoverSnap = null;
+      return;
+    }
+    const idx = Math.round(frac * (maxLen - 1));
+    hoverIdx = idx;
+    const now = Date.now();
+    let sampleTs = now;
+    const vals: { label: string; color: string; val: number }[] = [];
+    for (const s of visible) {
+      const b = buffers.get(s.scalarKey);
+      if (!b || b.vals.length === 0) continue;
+      const localIdx = Math.min(b.vals.length - 1, Math.max(0, idx - (maxLen - b.vals.length)));
+      const val = b.vals[localIdx];
+      if (val !== undefined) {
+        vals.push({ label: s.label, color: s.color, val });
+        sampleTs = b.times[localIdx] ?? sampleTs;
+      }
+    }
+    hoverSnap = { relSec: Math.max(0, (now - sampleTs) / 1000), values: vals };
+  }
 
   // Mutable ring buffers kept outside Svelte reactivity for 60 FPS Canvas drawing.
   type Buf = { vals: number[]; times: number[] };
@@ -140,6 +175,10 @@
             next[s.scalarKey] = b && b.vals.length > 0 ? (b.vals[b.vals.length - 1] ?? null) : null;
           }
           latestVals = next;
+          // Keep hovered tooltip live-updating while pointer rests over the chart!
+          if (hoverFrac !== null) {
+            recomputeHoverFromFrac(hoverFrac);
+          }
         }
       }
     });
@@ -189,39 +228,16 @@
       frac = Math.max(0, Math.min(1, (x - padL) / plotW));
     }
 
-    let maxLen = 0;
-    for (const s of visible) {
-      maxLen = Math.max(maxLen, buffers.get(s.scalarKey)?.vals.length ?? 0);
-    }
-    if (maxLen < 2) {
-      hoverIdx = null;
-      hoverSnap = null;
-      return;
-    }
-    const idx = Math.round(frac * (maxLen - 1));
-    hoverIdx = idx;
+    hoverFrac = frac;
     hoverX = Math.max(padL, Math.min(rect.width - padR, x));
     hoverClientX = event.clientX;
     hoverClientY = event.clientY;
-
-    const now = Date.now();
-    let sampleTs = now;
-    const vals: { label: string; color: string; val: number }[] = [];
-    for (const s of visible) {
-      const b = buffers.get(s.scalarKey);
-      if (!b || b.vals.length === 0) continue;
-      const localIdx = Math.min(b.vals.length - 1, Math.max(0, idx - (maxLen - b.vals.length)));
-      const val = b.vals[localIdx];
-      if (val !== undefined) {
-        vals.push({ label: s.label, color: s.color, val });
-        sampleTs = b.times[localIdx] ?? sampleTs;
-      }
-    }
-    hoverSnap = { relSec: Math.max(0, (now - sampleTs) / 1000), values: vals };
+    recomputeHoverFromFrac(frac);
   }
 
   function clearHover() {
     hoverIdx = null;
+    hoverFrac = null;
     hoverSnap = null;
   }
 
@@ -251,15 +267,15 @@
         }
       }
       if (!Number.isFinite(lo) || !Number.isFinite(hi)) {
-        lo = -1;
-        hi = 1;
+        lo = minFloor !== null ? minFloor : -1;
+        hi = minFloor !== null ? minFloor + (minSpan ?? 1) : 1;
       }
       if (warnHigh !== null && warnHigh > hi) hi = warnHigh;
-      const span = Math.max(1e-3, hi - lo);
-      const pad = span * 0.14;
-      lo -= pad;
-      hi += pad;
-      const range = hi - lo;
+      const baseSpan = Math.max(minSpan ?? 1e-3, hi - lo);
+      const pad = baseSpan * 0.14;
+      lo = minFloor !== null ? Math.max(minFloor, lo - pad) : lo - pad;
+      hi = Math.max(lo + (minSpan ?? 1e-3), hi + pad);
+      const range = Math.max(1e-6, hi - lo);
 
       // Subtle horizontal guide lines + min/max axis labels
       ctx.strokeStyle = "rgba(180, 165, 168, 0.14)";

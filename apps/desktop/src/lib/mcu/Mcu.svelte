@@ -1,33 +1,48 @@
 <script lang="ts">
-  // Unified ESP32 / USB-Serial MCU screen:
-  // - One dedicated page per MCU (no redundant internal port switcher dropdown)
-  // - Live `esp.watch.start` / `esp.probe` passing single unambiguous selector
-  // - Live `[MCU]` telemetry vitals: FPS, AVG/P50/P90/P99/MAX latency, tags, heap used/free, temp
-  // - Flash & Recover with Firmware Profile Picker + Local `.bin` Upload + 5-stage progress
-  // - Dismissible notices everywhere
+  // Unified ESP32 / USB-Serial MCU screen (matching Raze Board tabbed workspace layout):
+  // - Overview · Pipelines · Cameras · Hardware · Console · Firmware
+  // - Live `esp.watch.start` / `esp.probe` / `esp.command` with single unambiguous selector
+  // - Live 1 Hz `[MCU]` telemetry vitals: FPS, AVG/P50/P90/P99/MAX latency (2-decimal ms, strictly NO `min`!),
+  //   tags, heap used/free, die temp, uptime
+  // - Live `[CFG]` CV pipeline control, `[FRAME]` camera/virtual camera viewer + safe `camera.snapshot.save`
+  // - Interactive serial console with auto-scroll & command input bar
+  // - Flash & Recover (profiles + local `.bin`/manifest + locked chip + 5-stage progress) + Probe & Health
   import { onMount, untrack } from "svelte";
   import Page from "../ui/Page.svelte";
-  import Icon from "../ui/Icon.svelte";
+  import Icon, { type IconName } from "../ui/Icon.svelte";
   import Notice from "../ui/Notice.svelte";
   import Spark from "../ui/Spark.svelte";
   import { call } from "../api/client";
+  import { IS_WEB_MODE } from "../api/mode";
   import { breadcrumb, inventory, topic } from "../stores/app.svelte";
   import { isUsbSerialMcu, nameOf, stateOf } from "../devices/state";
   import { size } from "../ui/format";
   import {
     espDeviceIdForPort,
     formatUsbId,
+    type EspCommandResult,
     type EspDeviceView,
     type EspFirmwareProfile,
     type EspHealthReport,
+    type EspParsedConfig,
+    type EspParsedFrame,
     type EspPort,
     type EspWatchSnapshot,
   } from "./types";
 
   let { id = "" }: { id?: string } = $props();
 
-  type Tab = "console" | "flash" | "probe";
-  let tab = $state<Tab>("console");
+  type McuTab = "overview" | "pipelines" | "cameras" | "hardware" | "console" | "firmware";
+  const TABS: { id: McuTab; label: string; icon: IconName }[] = [
+    { id: "overview", label: "Overview", icon: "chip" },
+    { id: "pipelines", label: "Pipelines", icon: "bolt" },
+    { id: "cameras", label: "Cameras", icon: "camera" },
+    { id: "hardware", label: "Hardware", icon: "activity" },
+    { id: "console", label: "Console", icon: "terminal" },
+    { id: "firmware", label: "Firmware", icon: "drive" },
+  ];
+
+  let tab = $state<McuTab>("overview");
   let ports = $state<EspPort[]>([]);
   let health = $state<EspHealthReport | null>(null);
   let profiles = $state<EspFirmwareProfile[]>([]);
@@ -38,6 +53,29 @@
   let busy = $state("");
   let notice = $state<{ tone: "ok" | "err" | "info" | "warn"; text: string } | null>(null);
   let lastOpDismissed = $state("");
+
+  // Interactive CV pipeline controls (synced from `[CFG]` lines without clobbering active user edits).
+  let cfgMode = $state("apriltag");
+  let cfgTagFamily = $state("36h11");
+  let cfgThreshold = $state(45);
+  let cfgDecimate = $state(2.0);
+  let cfgBlur = $state(0.0);
+  let lastSyncedCfgSeq = -1;
+
+  // Camera stream & snapshot state.
+  let streamActive = $state(false);
+  let savingSnapshot = $state(false);
+  let cameraNote = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
+
+  // Console auto-scroll, view clear, and command input bar.
+  let autoScroll = $state(true);
+  let clearedLineSeq = $state(0);
+  let cmdInput = $state("");
+  let sendingCmd = $state(false);
+  let termEl = $state<HTMLDivElement | null>(null);
+  type CmdEcho = { id: number; at: string; command: string; ok: boolean; response: string };
+  let cmdHistory = $state<CmdEcho[]>([]);
+  let cmdSeq = 0;
 
   const mcuDevices = $derived(inventory().devices.filter(isUsbSerialMcu));
   const device = $derived(mcuDevices.find((d) => d.id === id) ?? inventory().devices.find((d) => d.id === id));
@@ -60,10 +98,11 @@
   const watch = $derived(watchKey ? topic<EspWatchSnapshot>(watchKey) : undefined);
   const watching = $derived(watch?.status === "watching");
   const lines = $derived(watch?.lines ?? []);
+  const visibleLines = $derived(clearedLineSeq > 0 ? lines.filter((l) => l.seq > clearedLineSeq) : lines);
   const isTinyUsbNcm = $derived(matchedPort?.vid === 0x303a && matchedPort?.pid === 0x4001);
 
   // Parse EVERY live 1 Hz telemetry line robustly (case-insensitive, supports both `us` -> ms and `ms`,
-  // `fps=92.4` and `92.4FPS`, `heap_used=123KB`/`KiB`/bytes, strictly NO `min`!).
+  // `fps=92.4` and `92.4FPS`, `heap_used=123KB`/`KiB`/bytes, strictly NO `min` latency!).
   const parsedLineTelemetry = $derived.by(() => {
     type ParsedTick = {
       seq: number;
@@ -82,10 +121,15 @@
       heap_free_bytes?: number;
       temp_c?: number;
       uptime?: string;
+      led?: string;
+      imu?: Record<string, string>;
     };
     const fpsHistory: number[] = [];
     const avgHistory: number[] = [];
+    const heapPctHistory: number[] = [];
+    const tempHistory: number[] = [];
     let latest: ParsedTick | null = null;
+    const imuReadings: Record<string, string> = {};
 
     const parseDurationMs = (raw?: string): number | undefined => {
       if (!raw) return undefined;
@@ -143,6 +187,12 @@
       const board = getToken("board");
       const chip = getToken("chip");
       const fw = getToken("fw") ?? getToken("firmware");
+      const led = getToken("led");
+
+      for (const sensorKey of ["imu", "roll", "pitch", "yaw", "accel", "gyro", "sensor", "vbus", "vbat"]) {
+        const v = getToken(sensorKey);
+        if (v !== undefined) imuReadings[sensorKey] = v;
+      }
 
       const hasAny =
         fps !== undefined ||
@@ -154,11 +204,17 @@
         tags !== undefined ||
         heapUsed !== undefined ||
         heapFree !== undefined ||
-        temp !== undefined;
+        temp !== undefined ||
+        led !== undefined;
       if (!hasAny) continue;
 
       if (fps !== undefined) fpsHistory.push(fps);
       if (avg !== undefined) avgHistory.push(avg);
+      if (temp !== undefined) tempHistory.push(temp);
+      if (heapUsed !== undefined && heapFree !== undefined && heapUsed + heapFree > 0) {
+        heapPctHistory.push((heapUsed / (heapUsed + heapFree)) * 100);
+      }
+
       const prev = latest as ParsedTick | null;
       latest = {
         seq: ln.seq,
@@ -177,13 +233,95 @@
         heap_free_bytes: heapFree ?? prev?.heap_free_bytes,
         temp_c: temp ?? prev?.temp_c,
         uptime: uptime ?? prev?.uptime,
+        led: led ?? prev?.led,
+        imu: Object.keys(imuReadings).length > 0 ? { ...imuReadings } : prev?.imu,
       };
     }
     return {
       latest,
       fpsHistory: fpsHistory.slice(-60),
       avgHistory: avgHistory.slice(-60),
+      heapPctHistory: heapPctHistory.slice(-60),
+      tempHistory: tempHistory.slice(-60),
+      imuReadings,
     };
+  });
+
+  // Parse `[CFG] ...` lines from serial watch output.
+  const parsedConfig = $derived.by((): EspParsedConfig => {
+    const raw: Record<string, string> = {};
+    let seq: number | undefined;
+    for (const ln of lines) {
+      if (!/\[CFG\]/i.test(ln.line)) continue;
+      seq = ln.seq;
+      const kvRe = /\b([a-zA-Z0-9_.-]+)=([^\s,;|]+)/g;
+      let m: RegExpExecArray | null;
+      while ((m = kvRe.exec(ln.line)) !== null) {
+        raw[m[1]!.toLowerCase()] = m[2]!;
+      }
+    }
+    const num = (v?: string) => (v !== undefined && Number.isFinite(Number(v)) ? Number(v) : undefined);
+    const streamRaw = raw["stream"];
+    return {
+      mode: raw["mode"] ?? raw["cv_mode"] ?? raw["pipeline"],
+      tag_family: raw["tag_family"] ?? raw["family"],
+      threshold: num(raw["threshold"] ?? raw["thresh"]),
+      decimate: num(raw["decimate"] ?? raw["quad_decimate"]),
+      blur: num(raw["blur"] ?? raw["sigma"]),
+      led: raw["led"],
+      stream: streamRaw !== undefined ? /^(1|true|on)$/i.test(streamRaw) : undefined,
+      seq,
+      raw,
+    };
+  });
+
+  // Sync local Pipelines form controls whenever a newer `[CFG]` line arrives from the MCU.
+  $effect(() => {
+    const cfg = parsedConfig;
+    if (cfg.seq !== undefined && cfg.seq !== lastSyncedCfgSeq) {
+      lastSyncedCfgSeq = cfg.seq;
+      if (cfg.mode) cfgMode = cfg.mode;
+      if (cfg.tag_family) cfgTagFamily = cfg.tag_family;
+      if (cfg.threshold !== undefined) cfgThreshold = cfg.threshold;
+      if (cfg.decimate !== undefined) cfgDecimate = cfg.decimate;
+      if (cfg.blur !== undefined) cfgBlur = cfg.blur;
+      if (cfg.stream !== undefined) streamActive = cfg.stream;
+    }
+  });
+
+  // Parse `[FRAME] ...` lines (both base64 JPEG payloads and metadata-only lines).
+  const parsedCamera = $derived.by(() => {
+    let latest: EspParsedFrame | null = null;
+    let frameCount = 0;
+    for (const ln of lines) {
+      if (!/\[FRAME\]/i.test(ln.line)) continue;
+      frameCount += 1;
+      const text = ln.line;
+      const getToken = (key: string) => {
+        const m = new RegExp(`\\b${key}=([^\\s,;|]+)`, "i").exec(text);
+        return m ? m[1] : undefined;
+      };
+      const num = (v?: string) => (v !== undefined && Number.isFinite(Number(v)) ? Number(v) : undefined);
+      const rawData = getToken("data") ?? getToken("jpeg") ?? getToken("b64") ?? getToken("img");
+      let dataUrl: string | undefined;
+      if (rawData && rawData.length >= 16) {
+        dataUrl = rawData.startsWith("data:") ? rawData : `data:image/jpeg;base64,${rawData}`;
+      }
+      const prevFrame = latest as EspParsedFrame | null;
+      latest = {
+        seq: ln.seq,
+        ts_ms: ln.ts_ms,
+        width: num(getToken("w") ?? getToken("width")),
+        height: num(getToken("h") ?? getToken("height")),
+        tags: num(getToken("tags")),
+        fps: num(getToken("fps")),
+        format: getToken("fmt") ?? getToken("format") ?? (dataUrl ? "JPEG" : undefined),
+        bytes: num(getToken("bytes") ?? getToken("size")),
+        dataUrl: dataUrl ?? prevFrame?.dataUrl,
+        rawLine: text,
+      };
+    }
+    return { latest, frameCount };
   });
 
   // Always prefer the live latest 1 Hz tick (`p`) over the cumulative 200-line soak summary (`t`)
@@ -209,8 +347,20 @@
       heap_free_bytes: p?.heap_free_bytes ?? t?.heap_free_bytes,
       temp_c: p?.temp_c ?? t?.temp_c,
       uptime: p?.uptime,
+      led: p?.led ?? parsedConfig.led,
     };
   });
+
+  const heapTotalBytes = $derived(
+    telemetry?.heap_used_bytes !== undefined && telemetry?.heap_free_bytes !== undefined
+      ? telemetry.heap_used_bytes + telemetry.heap_free_bytes
+      : undefined,
+  );
+  const heapUsedPct = $derived(
+    heapTotalBytes && heapTotalBytes > 0 && telemetry?.heap_used_bytes !== undefined
+      ? Math.min(100, Math.max(0, (telemetry.heap_used_bytes / heapTotalBytes) * 100))
+      : null,
+  );
 
   const needsRomRecovery = $derived(
     Boolean(lastOp?.error && (lastOp.needs_manual_boot || isTinyUsbNcm || /rom|boot|sync|timeout|wedged|busy/i.test(lastOp.error))),
@@ -238,7 +388,7 @@
       try {
         localStorage.setItem(`atlas.esp.chip.v1:${key}`, liveChip);
       } catch {
-        // Ignore storage errors
+        // Ignore storage errors.
       }
     }
   });
@@ -311,6 +461,11 @@
   $effect(() => {
     void id;
     activeWatchTopic = "";
+    tab = "overview";
+    clearedLineSeq = 0;
+    lastSyncedCfgSeq = -1;
+    streamActive = false;
+    cameraNote = null;
   });
 
   // Auto-start DTR/RTS-safe read-only serial watch on page open so live `full-v1` telemetry streams immediately.
@@ -333,6 +488,18 @@
     });
   });
 
+  // Auto-scroll console terminal when new serial lines arrive.
+  $effect(() => {
+    const count = visibleLines.length;
+    const onConsole = tab === "console";
+    const follow = autoScroll;
+    if (onConsole && follow && count > 0 && termEl) {
+      queueMicrotask(() => {
+        if (termEl) termEl.scrollTop = termEl.scrollHeight;
+      });
+    }
+  });
+
   async function toggleWatch() {
     if (!activePortPath || busy) return;
     busy = "watch";
@@ -353,12 +520,108 @@
     }
   }
 
+  async function sendEspCommand(command: string, label?: string): Promise<boolean> {
+    const trimmed = command.trim();
+    if (!trimmed || !activePortPath || sendingCmd) return false;
+    sendingCmd = true;
+    const at = new Date().toLocaleTimeString([], { hour12: false });
+    breadcrumb(`esp.command ${espDeviceKey || activePortPath}: ${trimmed}`);
+    try {
+      const res = await call<EspCommandResult | string | null>("esp.command", {
+        ...targetSelector(),
+        command: trimmed,
+      });
+      const reply =
+        typeof res === "string"
+          ? res
+          : res?.output || res?.response || res?.echo || (res?.lines?.length ? res.lines.join(" | ") : "Sent");
+      cmdHistory = [{ id: ++cmdSeq, at, command: trimmed, ok: true, response: reply }, ...cmdHistory.slice(0, 19)];
+      notice = { tone: "ok", text: `${label ?? trimmed}: ${reply}` };
+      return true;
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      cmdHistory = [{ id: ++cmdSeq, at, command: trimmed, ok: false, response: msg }, ...cmdHistory.slice(0, 19)];
+      notice = { tone: "err", text: `${label ?? trimmed} failed: ${msg}` };
+      return false;
+    } finally {
+      sendingCmd = false;
+    }
+  }
+
+  async function applyAllPipelineSettings() {
+    if (!activePortPath || sendingCmd) return;
+    const commands = [
+      `SET mode=${cfgMode}`,
+      `SET tag_family=${cfgTagFamily}`,
+      `SET threshold=${Math.round(cfgThreshold)}`,
+      `SET decimate=${Number(cfgDecimate).toFixed(1)}`,
+      `SET blur=${Number(cfgBlur).toFixed(1)}`,
+    ];
+    for (const cmd of commands) {
+      const ok = await sendEspCommand(cmd);
+      if (!ok) return;
+    }
+    notice = {
+      tone: "ok",
+      text: `Applied CV pipeline (${cfgMode}, ${cfgTagFamily}, thr=${Math.round(cfgThreshold)}, dec=${Number(cfgDecimate).toFixed(1)}, blur=${Number(cfgBlur).toFixed(1)}).`,
+    };
+  }
+
+  async function toggleCameraStream() {
+    const next = !streamActive;
+    const ok = await sendEspCommand(next ? "STREAM ON" : "STREAM OFF", next ? "Start Stream" : "Stop Stream");
+    if (ok) streamActive = next;
+  }
+
+  async function saveCameraSnapshot() {
+    const frame = parsedCamera.latest;
+    if (!frame?.dataUrl || savingSnapshot) return;
+    savingSnapshot = true;
+    cameraNote = null;
+    const filename = `atlas-mcu-${(espDeviceKey || "esp32").replace(/[^a-z0-9-_]+/gi, "_")}-${Date.now()}.jpg`;
+    try {
+      if (!IS_WEB_MODE) {
+        const res = await call<{ path: string; display_path?: string; bytes: number }>("camera.snapshot.save", {
+          filename,
+          data_base64: frame.dataUrl,
+        });
+        cameraNote = {
+          tone: "ok",
+          text: `Saved snapshot to ${res.display_path || res.path} (${(res.bytes / 1024).toFixed(1)} KB)`,
+        };
+      } else {
+        const resp = await fetch(frame.dataUrl);
+        const blob = await resp.blob();
+        const blobUrl = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = blobUrl;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 4000);
+        cameraNote = { tone: "ok", text: `Downloaded snapshot ${filename}` };
+      }
+    } catch (e) {
+      cameraNote = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+    } finally {
+      savingSnapshot = false;
+    }
+  }
+
+  async function submitConsoleCommand() {
+    const cmd = cmdInput.trim();
+    if (!cmd) return;
+    cmdInput = "";
+    await sendEspCommand(cmd);
+  }
+
   async function runProbe() {
     if (!activePortPath || busy) return;
     busy = "probe";
     lastOpDismissed = "";
     notice = { tone: "info", text: `Probing chip on ${activePortPath}…` };
-    tab = "probe";
+    tab = "firmware";
     try {
       await call("esp.probe", { ...targetSelector(), baud });
       notice = { tone: "ok", text: `Probe queued for ${activePortPath}; results update automatically below.` };
@@ -423,6 +686,11 @@
     if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
     return `${Math.round(bytes / 1024)} KiB`;
   }
+
+  function fmtMs(ms?: number): string {
+    if (ms === undefined || !Number.isFinite(ms)) return "—";
+    return ms.toFixed(2);
+  }
 </script>
 
 <Page
@@ -469,313 +737,1103 @@
     </button>
   {/snippet}
 
-  <section class="panel" data-panel="mcu-vitals">
-    <div class="ph">
-      <h2>MCU Telemetry &amp; Vitals</h2>
-      {#if telemetry?.board}
-        <span class="chip neu mono">{telemetry.board}</span>
-      {/if}
-      <span class="grow"></span>
-      <span class="chip {watching ? 'ok' : 'neu'}">
-        {#if watching}<span class="dot ok pulse"></span>Streaming {baud} baud{:else}Idle{/if}
-      </span>
-    </div>
-    <div class="pb flush tiles mcu-tiles">
-      <div class="tile">
-        <div class="lbl">Frame Rate</div>
-        <div class="val">{telemetry?.fps_latest !== undefined ? telemetry.fps_latest.toFixed(1) : "—"} <small>fps</small></div>
-        <div class="foot">
-          {[
-            telemetry?.tags_latest !== undefined ? `Tags: ${telemetry.tags_latest}` : "",
-            telemetry?.seq !== undefined ? `Tick #${telemetry.seq}` : telemetry?.samples ? `${telemetry.samples} samples` : "",
-          ].filter(Boolean).join(" · ") || "Waiting for live [MCU] stream"}
-        </div>
-        {#if parsedLineTelemetry.fpsHistory.length > 1}
-          <Spark values={parsedLineTelemetry.fpsHistory} series={1} />
+  <!-- Unified Raze-style Workspace Tab Bar -->
+  <nav class="ws-bar tabbar" aria-label="MCU workspaces" data-workspace-bar>
+    {#each TABS as t (t.id)}
+      <button
+        type="button"
+        class="ws-tab"
+        class:on={tab === t.id}
+        data-mcu-tab={t.id}
+        onclick={() => (tab = t.id)}
+      >
+        <Icon name={t.icon} />
+        <span>{t.label}</span>
+        {#if t.id === "console" && watching}
+          <span class="dot ok pulse"></span>
         {/if}
-      </div>
-      <div class="tile">
-        <div class="lbl">Latency AVG / P50</div>
-        <div class="val">
-          {telemetry?.avg_ms !== undefined ? telemetry.avg_ms.toFixed(2) : "—"}
-          <small>/ {telemetry?.p50_ms !== undefined ? telemetry.p50_ms.toFixed(2) : "—"} ms</small>
-        </div>
-        <div class="foot">
-          P90 {telemetry?.p90_ms !== undefined ? `${telemetry.p90_ms.toFixed(2)}` : "—"} · P99 {telemetry?.p99_ms !== undefined ? `${telemetry.p99_ms.toFixed(2)}` : "—"} · MAX {telemetry?.max_ms !== undefined ? `${telemetry.max_ms.toFixed(2)} ms` : "—"}
-        </div>
-        {#if parsedLineTelemetry.avgHistory.length > 1}
-          <Spark values={parsedLineTelemetry.avgHistory} series={2} />
-        {/if}
-      </div>
-      <div class="tile">
-        <div class="lbl">Heap Free / Used</div>
-        <div class="val mono" style="font-size:15px">
-          {fmtKib(telemetry?.heap_free_bytes)}
-          <small>/ {fmtKib(telemetry?.heap_used_bytes)}</small>
-        </div>
-        <div class="foot">
-          {[
-            telemetry?.temp_c !== undefined ? `${telemetry.temp_c.toFixed(1)} °C` : "",
-            telemetry?.uptime ? `up ${telemetry.uptime}` : "",
-          ].filter(Boolean).join(" · ") || activePortPath || "USB-Serial"}
-        </div>
-      </div>
-      <div class="tile">
-        <div class="lbl">Chip &amp; Port</div>
-        <div class="val mono" style="font-size:14px">{detectedChip.split(" · ")[0]}</div>
-        <div class="foot">{lastOp?.board?.flash_size ? `Flash ${lastOp.board.flash_size}` : activePortPath || "Click Probe to inspect"}</div>
-      </div>
-    </div>
-    {#if needsRomRecovery}
-      <div style="padding:0 12px 10px" data-rom-recovery>
-        <div class="note warn" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-          <div style="flex:1;min-width:220px">
-            <b>ROM Bootloader Recovery Required:</b> Hold <b>BOOT</b> and tap <b>RESET</b> to enter ROM loader, then release <b>BOOT</b> and click Retry Probe.
-          </div>
-          <button type="button" class="btn sm pri" disabled={!activePortPath || !!busy} onclick={runProbe}>
-            <Icon name="retry" />Retry Probe
-          </button>
-        </div>
-      </div>
-    {:else if isTinyUsbNcm && !telemetry}
-      <div style="padding:0 12px 10px">
-        <Notice
-          tone="info"
-          dismissible={false}
-          text="USB-ROM / TinyUSB port (303a:4001): if probe fails or the port appears wedged, hold BOOT and tap RESET to enter ROM loader, then retry."
-        />
-      </div>
-    {/if}
-  </section>
+      </button>
+    {/each}
+  </nav>
 
-  <section class="panel fill" data-panel="mcu-dock">
-    <div class="tabbar">
-      <button type="button" class:on={tab === "console"} onclick={() => (tab = "console")}><Icon name="terminal" />Serial Console</button>
-      <button type="button" class:on={tab === "flash"} onclick={() => (tab = "flash")}><Icon name="bolt" />Flash &amp; Recover</button>
-      <button type="button" class:on={tab === "probe"} onclick={() => (tab = "probe")}><Icon name="activity" />Probe &amp; Health</button>
-    </div>
-
+  <!-- Full-Height Workspace Container -->
+  <div class="mcu-workspace">
     {#if disabledReason && !busy}
-      <Notice tone="warn" text={disabledReason} dismissible={false} style="margin:8px 12px 0" />
+      <Notice tone="warn" text={disabledReason} dismissible={false} />
     {/if}
     {#if notice}
-      <Notice tone={notice.tone} text={notice.text} style="margin:8px 12px 0" ondismiss={() => (notice = null)} />
+      <Notice tone={notice.tone} text={notice.text} ondismiss={() => (notice = null)} />
     {/if}
     {#if lastOp?.error && lastOpDismissed !== lastOp.op}
       <Notice
         tone="err"
         text={`${lastOp.kind} failed: ${lastOp.error}${lastOp.needs_manual_boot ? " — Hold BOOT, tap RESET, release BOOT, and retry." : ""}`}
-        style="margin:8px 12px 0"
         ondismiss={() => (lastOpDismissed = lastOp.op)}
       />
     {/if}
 
-    <div class="panes">
-      {#if tab === "console"}
-        <div class="pane" style="display:flex">
-          <div class="mcu-bar">
-            <span class="faint">Baud</span>
-            <select class="sel" bind:value={baud} disabled={watching}>
-              <option value={115200}>115200</option>
-              <option value={460800}>460800</option>
-              <option value={921600}>921600</option>
-            </select>
-            {#if lines.length > 0}
-              <span class="chip neu mono">{lines.length} lines</span>
+    {#if tab === "overview"}
+      <!-- Overview Tab: Live 1 Hz Vitals + Active Pipeline Summary + Recent Serial Stream -->
+      <div class="mcu-scroll">
+        <section class="panel mcu-block" data-panel="mcu-vitals">
+          <div class="ph">
+            <h2>MCU Telemetry &amp; Vitals</h2>
+            {#if telemetry?.board}
+              <span class="chip neu mono">{telemetry.board}</span>
             {/if}
-            <span class="sp"></span>
+            <span class="grow"></span>
+            <span class="chip {watching ? 'ok' : 'neu'}">
+              {#if watching}<span class="dot ok pulse"></span>Streaming {baud} baud{:else}Idle{/if}
+            </span>
+          </div>
+          <div class="pb flush tiles mcu-tiles">
+            <div class="tile">
+              <div class="lbl">Frame Rate</div>
+              <div class="val">{telemetry?.fps_latest !== undefined ? telemetry.fps_latest.toFixed(1) : "—"} <small>fps</small></div>
+              <div class="foot">
+                {[
+                  telemetry?.tags_latest !== undefined ? `Tags: ${telemetry.tags_latest}` : "",
+                  telemetry?.seq !== undefined ? `Tick #${telemetry.seq}` : telemetry?.samples ? `${telemetry.samples} samples` : "",
+                ].filter(Boolean).join(" · ") || "Waiting for live [MCU] stream"}
+              </div>
+              {#if parsedLineTelemetry.fpsHistory.length > 1}
+                <Spark values={parsedLineTelemetry.fpsHistory} series={1} />
+              {/if}
+            </div>
+            <div class="tile">
+              <div class="lbl">Latency AVG / P50</div>
+              <div class="val">
+                {fmtMs(telemetry?.avg_ms)}
+                <small>/ {fmtMs(telemetry?.p50_ms)} ms</small>
+              </div>
+              <div class="foot">
+                P90 {fmtMs(telemetry?.p90_ms)} · P99 {fmtMs(telemetry?.p99_ms)} · MAX {telemetry?.max_ms !== undefined ? `${fmtMs(telemetry.max_ms)} ms` : "—"}
+              </div>
+              {#if parsedLineTelemetry.avgHistory.length > 1}
+                <Spark values={parsedLineTelemetry.avgHistory} series={2} />
+              {/if}
+            </div>
+            <div class="tile">
+              <div class="lbl">Heap Free / Used</div>
+              <div class="val mono" style="font-size:15px">
+                {fmtKib(telemetry?.heap_free_bytes)}
+                <small>/ {fmtKib(telemetry?.heap_used_bytes)}</small>
+              </div>
+              <div class="foot">
+                {[
+                  telemetry?.temp_c !== undefined ? `${telemetry.temp_c.toFixed(1)} °C` : "",
+                  telemetry?.uptime ? `up ${telemetry.uptime}` : "",
+                ].filter(Boolean).join(" · ") || activePortPath || "USB-Serial"}
+              </div>
+            </div>
+            <div class="tile">
+              <div class="lbl">Chip &amp; Port</div>
+              <div class="val mono" style="font-size:14px">{detectedChip.split(" · ")[0]}</div>
+              <div class="foot">
+                {[
+                  lastOp?.board?.flash_size ? `Flash ${lastOp.board.flash_size}` : activePortPath || "Click Probe",
+                  telemetry?.seq !== undefined ? `Tick #${telemetry.seq}` : "",
+                ].filter(Boolean).join(" · ")}
+              </div>
+            </div>
+          </div>
+
+          {#if needsRomRecovery}
+            <div style="padding:0 12px 10px" data-rom-recovery>
+              <div class="note warn" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                <div style="flex:1;min-width:220px">
+                  <b>ROM Bootloader Recovery Required:</b> Hold <b>BOOT</b> and tap <b>RESET</b> to enter ROM loader, then release <b>BOOT</b> and click Retry Probe.
+                </div>
+                <button type="button" class="btn sm pri" disabled={!activePortPath || !!busy} onclick={runProbe}>
+                  <Icon name="retry" />Retry Probe
+                </button>
+              </div>
+            </div>
+          {:else if isTinyUsbNcm && !telemetry}
+            <div style="padding:0 12px 10px">
+              <Notice
+                tone="info"
+                dismissible={false}
+                text="USB-ROM / TinyUSB port (303a:4001): if probe fails or the port appears wedged, hold BOOT and tap RESET to enter ROM loader, then retry."
+              />
+            </div>
+          {/if}
+        </section>
+
+        <!-- Executive Summary Grid: Active Pipeline Config + Recent Serial Lines -->
+        <div class="mcu-two-col">
+          <section class="panel">
+            <div class="ph">
+              <h2>Active Pipeline &amp; Config</h2>
+              <span class="chip {parsedConfig.seq !== undefined ? 'ok' : 'neu'} mono">
+                {parsedConfig.seq !== undefined ? `[CFG] #${parsedConfig.seq}` : "Defaults"}
+              </span>
+              <span class="grow"></span>
+              <button
+                type="button"
+                class="btn sm quiet"
+                disabled={!activePortPath || sendingCmd}
+                onclick={() => sendEspCommand("GET CFG", "Sync Config")}
+              >
+                <Icon name="retry" />Sync Config
+              </button>
+              <button type="button" class="btn sm quiet" onclick={() => (tab = "pipelines")}>Configure</button>
+            </div>
+            <div class="pb" style="display:flex;flex-direction:column;gap:7px">
+              <div class="kv-grid mono">
+                <div><span class="faint">CV Mode</span><b>{parsedConfig.mode ?? cfgMode}</b></div>
+                <div><span class="faint">Tag Family</span><b>{parsedConfig.tag_family ?? cfgTagFamily}</b></div>
+                <div><span class="faint">Threshold</span><b>{parsedConfig.threshold ?? cfgThreshold}</b></div>
+                <div><span class="faint">Decimate</span><b>{(parsedConfig.decimate ?? cfgDecimate).toFixed(1)}</b></div>
+                <div><span class="faint">Blur</span><b>{(parsedConfig.blur ?? cfgBlur).toFixed(1)}</b></div>
+                <div><span class="faint">Status LED</span><b>{telemetry?.led ?? "—"}</b></div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px">
+                <button type="button" class="btn sm" onclick={() => (tab = "cameras")}>
+                  <Icon name="camera" />Open Camera View
+                </button>
+                <button type="button" class="btn sm quiet" onclick={() => (tab = "hardware")}>
+                  <Icon name="activity" />Hardware Details
+                </button>
+                <button type="button" class="btn sm quiet" onclick={() => (tab = "firmware")}>
+                  <Icon name="bolt" />Flash Firmware
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="ph">
+              <h2>Recent Serial Stream</h2>
+              <span class="chip neu mono">{lines.length} lines</span>
+              <span class="grow"></span>
+              <button type="button" class="btn sm quiet" onclick={() => (tab = "console")}>
+                <Icon name="terminal" />Full Console
+              </button>
+            </div>
+            <div class="term" style="max-height:190px">
+              {#each lines.slice(-12) as ln, idx (`ov:${ln.seq}:${idx}`)}
+                <div>{ln.line}</div>
+              {:else}
+                <div class="faint">
+                  {watching ? `Listening on ${activePortPath} (${baud} baud)…` : 'Click "Start watching" to stream live [MCU] telemetry.'}
+                </div>
+              {/each}
+            </div>
+          </section>
+        </div>
+      </div>
+    {:else if tab === "pipelines"}
+      <!-- Pipelines Tab: Live CV Pipeline Controls via `esp.command` -->
+      <div class="mcu-scroll" data-panel="mcu-pipelines">
+        <section class="panel mcu-block">
+          <div class="ph">
+            <h2>MCU CV Pipeline Controls</h2>
+            <span class="chip {parsedConfig.seq !== undefined ? 'ok' : 'neu'} mono">
+              {parsedConfig.seq !== undefined ? `Synced [CFG] #${parsedConfig.seq}` : "Not synced yet"}
+            </span>
+            <span class="grow"></span>
+            <button
+              type="button"
+              class="btn sm quiet"
+              disabled={!activePortPath || sendingCmd}
+              onclick={() => sendEspCommand("GET CFG", "Sync Config")}
+            >
+              <Icon name="retry" />Sync Config (GET CFG)
+            </button>
             <button
               type="button"
               class="btn sm pri"
-              disabled={!activePortPath || !!busy}
-              title={disabledReason || "Start or stop non-resetting serial watch"}
-              onclick={toggleWatch}
+              disabled={!activePortPath || sendingCmd}
+              onclick={applyAllPipelineSettings}
             >
-              {watching ? "Stop watching" : "Start watching"}
+              <Icon name="check" />{sendingCmd ? "Sending…" : "Apply All"}
             </button>
           </div>
-          <div class="term">
-            {#each lines as ln (ln.seq)}
-              <div>{ln.line}</div>
-            {:else}
-              <div class="faint">
-                {#if watch?.error}
-                  Watch error: {watch.error}
-                {:else if watching}
-                  Listening on {activePortPath} ({baud} baud) — waiting for serial output…
-                  {#if isTinyUsbNcm}
-                    This TinyUSB CDC-NCM port (303a:4001) only prints on explicit firmware log output; use its USB-JTAG/Serial port for continuous [MCU] telemetry, or hold BOOT + tap RESET before probing.
-                  {/if}
-                {:else}
-                  Press "Start watching" to read non-resetting serial logs and live [MCU] FPS/latency/heap/temp telemetry.
-                {/if}
+          <div class="pb pipe-grid">
+            <div class="mcu-card">
+              <div class="mcu-card-head">
+                <Icon name="sliders" /><b>Detection Mode &amp; Tag Family</b>
               </div>
-            {/each}
+              <div class="mcu-card-body">
+                <div class="ctrl-row">
+                  <label class="ctrl-lbl" for="mcu-cv-mode">
+                    <span class="faint">CV Mode</span>
+                    <select id="mcu-cv-mode" class="sel" bind:value={cfgMode}>
+                      <option value="apriltag">apriltag</option>
+                      <option value="color">color</option>
+                      <option value="passthrough">passthrough</option>
+                      <option value="idle">idle</option>
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    class="btn sm"
+                    disabled={!activePortPath || sendingCmd}
+                    onclick={() => sendEspCommand(`SET mode=${cfgMode}`, "Set Mode")}
+                  >Set</button>
+                </div>
+
+                <div class="ctrl-row">
+                  <label class="ctrl-lbl" for="mcu-tag-family">
+                    <span class="faint">AprilTag Family</span>
+                    <select id="mcu-tag-family" class="sel" bind:value={cfgTagFamily}>
+                      <option value="36h11">36h11</option>
+                      <option value="16h5">16h5</option>
+                      <option value="25h9">25h9</option>
+                      <option value="36h10">36h10</option>
+                    </select>
+                  </label>
+                  <button
+                    type="button"
+                    class="btn sm"
+                    disabled={!activePortPath || sendingCmd}
+                    onclick={() => sendEspCommand(`SET tag_family=${cfgTagFamily}`, "Set Tag Family")}
+                  >Set</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="mcu-card">
+              <div class="mcu-card-head">
+                <Icon name="gear" /><b>Detector Tuning</b>
+              </div>
+              <div class="mcu-card-body">
+                <div class="ctrl-row">
+                  <div class="ctrl-lbl">
+                    <div class="slider-top">
+                      <span class="faint">Detection Threshold</span>
+                      <b class="mono">{Math.round(cfgThreshold)}</b>
+                    </div>
+                    <input type="range" min="0" max="255" step="1" bind:value={cfgThreshold} />
+                  </div>
+                  <button
+                    type="button"
+                    class="btn sm"
+                    disabled={!activePortPath || sendingCmd}
+                    onclick={() => sendEspCommand(`SET threshold=${Math.round(cfgThreshold)}`, "Set Threshold")}
+                  >Set</button>
+                </div>
+
+                <div class="ctrl-row">
+                  <div class="ctrl-lbl">
+                    <div class="slider-top">
+                      <span class="faint">Quad Decimate</span>
+                      <b class="mono">{Number(cfgDecimate).toFixed(1)}</b>
+                    </div>
+                    <input type="range" min="1" max="4" step="0.5" bind:value={cfgDecimate} />
+                  </div>
+                  <button
+                    type="button"
+                    class="btn sm"
+                    disabled={!activePortPath || sendingCmd}
+                    onclick={() => sendEspCommand(`SET decimate=${Number(cfgDecimate).toFixed(1)}`, "Set Decimate")}
+                  >Set</button>
+                </div>
+
+                <div class="ctrl-row">
+                  <div class="ctrl-lbl">
+                    <div class="slider-top">
+                      <span class="faint">Gaussian Blur</span>
+                      <b class="mono">{Number(cfgBlur).toFixed(1)}</b>
+                    </div>
+                    <input type="range" min="0" max="5" step="0.1" bind:value={cfgBlur} />
+                  </div>
+                  <button
+                    type="button"
+                    class="btn sm"
+                    disabled={!activePortPath || sendingCmd}
+                    onclick={() => sendEspCommand(`SET blur=${Number(cfgBlur).toFixed(1)}`, "Set Blur")}
+                  >Set</button>
+                </div>
+              </div>
+            </div>
           </div>
+        </section>
+
+        <!-- Live [CFG] Echo & Command History -->
+        <div class="mcu-two-col">
+          <section class="panel">
+            <div class="ph">
+              <h2>Reported MCU [CFG] Keys</h2>
+              <span class="chip neu mono">{Object.keys(parsedConfig.raw).length} keys</span>
+            </div>
+            <div class="pb" style="display:flex;flex-direction:column;gap:5px">
+              {#each Object.entries(parsedConfig.raw) as [k, v], idx (`cfg:${k}:${idx}`)}
+                <div class="kv-row mono">
+                  <span class="faint">{k}</span>
+                  <b>{v}</b>
+                </div>
+              {:else}
+                <div class="faint" style="font-size:11px">
+                  No <code>[CFG]</code> line received yet. Click <b>Sync Config (GET CFG)</b> to query the running firmware.
+                </div>
+              {/each}
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="ph">
+              <h2>Recent Command Echo</h2>
+              <span class="chip neu mono">{cmdHistory.length}</span>
+            </div>
+            <div class="pb" style="display:flex;flex-direction:column;gap:5px">
+              {#each cmdHistory.slice(0, 8) as rec (rec.id)}
+                <div class="kv-row mono">
+                  <span style="display:inline-flex;align-items:center;gap:6px;min-width:0">
+                    <span class="dot {rec.ok ? 'ok' : 'err'}"></span>
+                    <b class="ell">{rec.command}</b>
+                  </span>
+                  <span class="faint ell">{rec.response}</span>
+                </div>
+              {:else}
+                <div class="faint" style="font-size:11px">Commands sent via <code>esp.command</code> appear here with their echo.</div>
+              {/each}
+            </div>
+          </section>
         </div>
-      {:else if tab === "flash"}
-        <div class="pane flash-pane">
-          <div class="flash-explainer">
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-              <b>Target: {nameOf(device ?? { id, name: activePortPath } as any)}</b>
-              <span class="chip info mono">{detectedChip}</span>
-              {#if activePortPath}<span class="chip neu mono">{activePortPath}</span>{/if}
-              {#if matchedPort}<span class="chip neu mono">{formatUsbId(matchedPort.vid, matchedPort.pid)}</span>{/if}
-              {#if activeFirmware}
-                <span class="chip ok mono">Firmware: {activeFirmware.name} ({size(activeFirmware.size)})</span>
-              {/if}
-            </div>
-            <p class="muted">
-              Choose a local firmware release profile or pick any compiled <code>.bin</code> image (or verified <code>gaia.flash-manifest.json</code>).
-              Atlas automatically pauses serial watching while writing and resumes afterward. Use <b>Erase &amp; Recover</b> only if the flash partition table is corrupted.
-            </p>
-          </div>
+      </div>
+    {:else if tab === "cameras"}
+      <!-- Cameras Tab: Live OV5647 / Virtual ESP32 Camera Viewer + Safe Snapshot -->
+      <section class="panel fill" style="min-height:0" data-panel="mcu-cameras">
+        <div class="ph">
+          <h2>MCU Camera &amp; Frame Preview</h2>
+          <span class="chip {streamActive ? 'ok' : 'neu'}">
+            {#if streamActive}<span class="dot ok pulse"></span>Streaming{:else}Standby{/if}
+          </span>
+          {#if parsedCamera.frameCount > 0}
+            <span class="chip info mono">{parsedCamera.frameCount} {parsedCamera.frameCount === 1 ? "frame" : "frames"}</span>
+          {/if}
+          <span class="grow"></span>
+          <button
+            type="button"
+            class="btn sm"
+            disabled={!activePortPath || sendingCmd}
+            onclick={() => sendEspCommand("SNAP", "Capture Frame")}
+          >
+            <Icon name="camera" />Capture Frame (SNAP)
+          </button>
+          <button
+            type="button"
+            class="btn sm {streamActive ? 'danger' : 'pri'}"
+            disabled={!activePortPath || sendingCmd}
+            onclick={toggleCameraStream}
+          >
+            <Icon name={streamActive ? "stop" : "play"} />{streamActive ? "Stop Stream" : "Start Stream"}
+          </button>
+          <button
+            type="button"
+            class="btn sm quiet"
+            disabled={!parsedCamera.latest?.dataUrl || savingSnapshot}
+            onclick={saveCameraSnapshot}
+          >
+            <Icon name="download" />{savingSnapshot ? "Saving…" : "Save Snapshot"}
+          </button>
+        </div>
 
-          <div class="flash-grid">
-            <!-- Option A: Firmware Profile Picker -->
-            <div class="flash-card">
-              <div class="fc-head">
-                <b>Firmware Release Profiles</b>
-                <span class="chip neu">{profiles.length} found</span>
+        {#if cameraNote}
+          <Notice tone={cameraNote.tone} text={cameraNote.text} style="margin:8px 12px 0" ondismiss={() => (cameraNote = null)} />
+        {/if}
+
+        <div class="cam-stage">
+          {#if parsedCamera.latest?.dataUrl}
+            <div class="cam-frame-wrap">
+              <img class="cam-img" src={parsedCamera.latest.dataUrl} alt="Live MCU camera frame" />
+              <div class="cam-hud mono">
+                {#if parsedCamera.latest.width && parsedCamera.latest.height}
+                  <span>{parsedCamera.latest.width}×{parsedCamera.latest.height}</span>
+                {/if}
+                {#if parsedCamera.latest.tags !== undefined}
+                  <span>Tags: {parsedCamera.latest.tags}</span>
+                {/if}
+                {#if parsedCamera.latest.fps !== undefined}
+                  <span>{parsedCamera.latest.fps.toFixed(1)} fps</span>
+                {/if}
+                <span>Frame #{parsedCamera.latest.seq}</span>
               </div>
-              {#if profiles.length > 0}
-                <select
-                  class="sel"
-                  style="width:100%"
-                  value={selectedProfile}
-                  onchange={(e) => {
-                    selectedProfile = e.currentTarget.value;
-                    pickedFile = null;
-                  }}
-                >
-                  <option value="">— Select a profile —</option>
-                  {#each profiles as prof (prof.path)}
-                    <option value={prof.path}>
-                      {prof.name} ({prof.chip ?? prof.kind} · {size(prof.size)})
-                    </option>
-                  {/each}
-                </select>
-              {:else}
-                <div class="faint" style="font-size:11px">
-                  No profiles in <code>~/.local/share/atlas/mcu-firmware</code> yet. Drop <code>.bin</code> or manifest files there, or upload a local binary on the right.
-                </div>
-              {/if}
             </div>
-
-            <!-- Option B: Local Binary Picker -->
-            <div class="flash-card">
-              <div class="fc-head">
-                <b>Upload Local Binary (.bin / manifest)</b>
-                <button type="button" class="btn sm" onclick={pickLocalFirmware}>
-                  <Icon name="upload" />Choose File…
-                </button>
+          {:else if parsedCamera.latest}
+            <div class="cam-meta-preview">
+              <div class="cam-meta-badge"><Icon name="camera" sm={false} /></div>
+              <b>Live Frame Metadata Received (No JPEG payload in line)</b>
+              <div class="kv-grid mono" style="max-width:460px;width:100%">
+                <div>
+                  <span class="faint">Resolution</span>
+                  <b>{parsedCamera.latest.width && parsedCamera.latest.height ? `${parsedCamera.latest.width}×${parsedCamera.latest.height}` : "—"}</b>
+                </div>
+                <div>
+                  <span class="faint">Tags Detected</span>
+                  <b>{parsedCamera.latest.tags ?? telemetry?.tags_latest ?? "—"}</b>
+                </div>
+                <div>
+                  <span class="faint">Frame Rate</span>
+                  <b>{parsedCamera.latest.fps !== undefined ? `${parsedCamera.latest.fps.toFixed(1)} fps` : telemetry?.fps_latest !== undefined ? `${telemetry.fps_latest.toFixed(1)} fps` : "—"}</b>
+                </div>
+                <div>
+                  <span class="faint">Format / Seq</span>
+                  <b>{parsedCamera.latest.format ?? "RAW"} · #{parsedCamera.latest.seq}</b>
+                </div>
               </div>
-              {#if pickedFile}
-                <div class="picked-row mono">
-                  <span class="ell"><b>{pickedFile.name}</b></span>
-                  <span class="chip neu">{pickedFile.kind} · {size(pickedFile.size)}</span>
-                </div>
-              {:else}
-                <div class="faint" style="font-size:11px">
-                  Pick any merged <code>.bin</code> firmware image or verified <code>gaia.flash-manifest.json</code> from this computer.
-                </div>
-              {/if}
+              <code class="faint mono cam-raw-line">{parsedCamera.latest.rawLine}</code>
             </div>
-          </div>
+          {:else}
+            <div class="empty-box" style="margin:auto">
+              <Icon name="camera" sm={false} />
+              <div>No <code>[FRAME]</code> lines received from this MCU yet.</div>
+              <div class="faint" style="font-size:11px">
+                Click <b>Capture Frame (SNAP)</b> or <b>Start Stream (STREAM ON)</b> to request frames from the OV5647 or virtual camera.
+              </div>
+            </div>
+          {/if}
+        </div>
 
-          <div class="flash-opts">
-            <div class="opt-field">
-              <span class="faint">Target chip (locked to board)</span>
-              <span class="chip info mono" style="height:26px;padding:0 10px" data-locked-chip>
-                <Icon name="lock" />{detectedChip}
+        <div class="cam-foot mono faint">
+          <span>Source: {detectedChip.split(" · ")[0]} ({activePortPath || "unplugged"})</span>
+          <span class="sp"></span>
+          {#if parsedCamera.latest}
+            <span>
+              Last frame #{parsedCamera.latest.seq}
+              {parsedCamera.latest.width && parsedCamera.latest.height ? ` · ${parsedCamera.latest.width}×${parsedCamera.latest.height}` : ""}
+              {parsedCamera.latest.tags !== undefined ? ` · ${parsedCamera.latest.tags} tags` : ""}
+            </span>
+          {:else}
+            <span>Waiting for [FRAME] stream</span>
+          {/if}
+        </div>
+      </section>
+    {:else if tab === "hardware"}
+      <!-- Hardware Tab: Latency Distribution, Heap Bar, Thermal/Uptime, IMU & Status LED -->
+      <div class="mcu-scroll" data-panel="mcu-hardware">
+        <div class="hw-grid">
+          <!-- Loop Rate & 1 Hz Latency Distribution (Strictly NO `min`!) -->
+          <div class="mcu-card">
+            <div class="mcu-card-head">
+              <Icon name="gauge" /><b>Loop Rate &amp; 1 Hz Latency</b>
+              <span class="sp"></span>
+              <span class="chip {telemetry?.fps_latest !== undefined ? 'ok' : 'neu'} mono">
+                {telemetry?.fps_latest !== undefined ? `${telemetry.fps_latest.toFixed(1)} fps` : "—"}
               </span>
             </div>
-            <span class="sp"></span>
-            <button
-              type="button"
-              class="btn pri"
-              disabled={!activePortPath || !activeFirmware || !!busy}
-              onclick={() => runFlash(false)}
-            >
-              <Icon name="bolt" />{busy === "flash" ? "Flashing…" : "Flash Firmware"}
-            </button>
-            <button
-              type="button"
-              class="btn danger"
-              disabled={!activePortPath || !activeFirmware || !!busy}
-              onclick={() => runFlash(true)}
-            >
-              {busy === "recover" ? "Recovering…" : "Erase & Recover"}
-            </button>
-          </div>
-
-          <details class="adv-box">
-            <summary class="faint" style="cursor:pointer;font-size:11px">Advanced Flash Options (Flash Offset)</summary>
-            <div class="flash-opts" style="margin-top:8px">
-              <label class="opt-field">
-                <span class="faint">Flash offset (hex, default 0x0 for merged .bin)</span>
-                <input class="inp mono" style="width:120px" bind:value={flashOffset} placeholder="0x0" />
-              </label>
-            </div>
-          </details>
-
-          <!-- 5-Stage Flash Progress Strip -->
-          <div class="stage-strip" data-flash-stages>
-            {#each STAGES as stage, idx (stage)}
-              {@const done = flashStageIdx > idx}
-              {@const active = flashStageIdx === idx && lastOp?.status !== "failed"}
-              <div class="stage-step" class:done class:active>
-                <span class="stage-num">{done ? "✓" : idx + 1}</span>
-                <span>{stage}</span>
+            <div class="mcu-card-body">
+              <div class="kv-grid mono">
+                <div><span class="faint">AVG</span><b>{fmtMs(telemetry?.avg_ms)} ms</b></div>
+                <div><span class="faint">P50</span><b>{fmtMs(telemetry?.p50_ms)} ms</b></div>
+                <div><span class="faint">P90</span><b>{fmtMs(telemetry?.p90_ms)} ms</b></div>
+                <div><span class="faint">P99</span><b>{fmtMs(telemetry?.p99_ms)} ms</b></div>
+                <div><span class="faint">MAX</span><b>{fmtMs(telemetry?.max_ms)} ms</b></div>
+                <div><span class="faint">Samples</span><b>{telemetry?.samples ?? 0}</b></div>
               </div>
-            {/each}
+              {#if parsedLineTelemetry.avgHistory.length > 1}
+                <div class="hw-spark"><Spark values={parsedLineTelemetry.avgHistory} series={2} /></div>
+              {/if}
+            </div>
           </div>
 
-          {#if lastOp && (lastOp.kind === "flash" || lastOp.kind === "recover")}
-            <div class="note {lastOp.status === 'done' || lastOp.status === 'succeeded' ? 'ok' : lastOp.status === 'failed' ? 'err' : 'info'}">
-              <b>{lastOp.kind} ({lastOp.status}):</b> {lastOp.flash?.output ?? lastOp.recover?.flash_output ?? lastOp.error ?? "Running…"}
+          <!-- Heap Utilization Bar -->
+          <div class="mcu-card">
+            <div class="mcu-card-head">
+              <Icon name="chip" /><b>Heap Utilization</b>
+              <span class="sp"></span>
+              <span class="chip {heapUsedPct !== null && heapUsedPct >= 85 ? 'warn' : 'ok'} mono">
+                {heapUsedPct !== null ? `${Math.round(heapUsedPct)}% used` : "—"}
+              </span>
             </div>
-          {/if}
+            <div class="mcu-card-body">
+              <div class="mem-bar" aria-label="MCU heap utilization">
+                <span class="mem-used" style="width:{heapUsedPct !== null ? Math.round(heapUsedPct) : 0}%"></span>
+              </div>
+              <div class="kv-grid mono">
+                <div><span class="faint">Used</span><b>{fmtKib(telemetry?.heap_used_bytes)}</b></div>
+                <div><span class="faint">Free</span><b>{fmtKib(telemetry?.heap_free_bytes)}</b></div>
+                <div><span class="faint">Total</span><b>{fmtKib(heapTotalBytes)}</b></div>
+                <div><span class="faint">Port</span><b>{activePortPath || "—"}</b></div>
+              </div>
+              {#if parsedLineTelemetry.heapPctHistory.length > 1}
+                <div class="hw-spark"><Spark values={parsedLineTelemetry.heapPctHistory} series={1} /></div>
+              {/if}
+            </div>
+          </div>
+
+          <!-- Die Temperature & Uptime -->
+          <div class="mcu-card">
+            <div class="mcu-card-head">
+              <Icon name="thermometer" /><b>Die Thermal &amp; Uptime</b>
+              <span class="sp"></span>
+              {#if telemetry?.temp_c !== undefined}
+                <span class="chip {telemetry.temp_c >= 75 ? 'warn' : 'ok'} mono">{telemetry.temp_c.toFixed(1)} °C</span>
+              {:else}
+                <span class="chip neu mono">—</span>
+              {/if}
+            </div>
+            <div class="mcu-card-body">
+              <div class="kv-grid mono">
+                <div><span class="faint">Die Temp</span><b>{telemetry?.temp_c !== undefined ? `${telemetry.temp_c.toFixed(1)} °C` : "—"}</b></div>
+                <div><span class="faint">Uptime</span><b>{telemetry?.uptime ?? "—"}</b></div>
+                <div><span class="faint">Board</span><b>{telemetry?.board ?? "—"}</b></div>
+                <div><span class="faint">Firmware</span><b>{telemetry?.fw ?? "—"}</b></div>
+              </div>
+              {#if parsedLineTelemetry.tempHistory.length > 1}
+                <div class="hw-spark"><Spark values={parsedLineTelemetry.tempHistory} series={3} /></div>
+              {/if}
+            </div>
+          </div>
+
+          <!-- IMU / Sensors & Status LED Control -->
+          <div class="mcu-card">
+            <div class="mcu-card-head">
+              <Icon name="locate" /><b>Status LED &amp; Sensors</b>
+              <span class="sp"></span>
+              {#if telemetry?.led}
+                <span class="chip info mono">LED {telemetry.led}</span>
+              {/if}
+            </div>
+            <div class="mcu-card-body">
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <button
+                  type="button"
+                  class="btn sm"
+                  disabled={!activePortPath || sendingCmd}
+                  onclick={() => sendEspCommand("SET led=on", "LED On")}
+                >LED On</button>
+                <button
+                  type="button"
+                  class="btn sm quiet"
+                  disabled={!activePortPath || sendingCmd}
+                  onclick={() => sendEspCommand("SET led=off", "LED Off")}
+                >LED Off</button>
+                <button
+                  type="button"
+                  class="btn sm pri"
+                  disabled={!activePortPath || sendingCmd}
+                  onclick={() => sendEspCommand("LED BLINK", "LED Blink")}
+                ><Icon name="sun" />Blink LED</button>
+              </div>
+              {#if Object.keys(parsedLineTelemetry.imuReadings).length > 0}
+                <div class="kv-grid mono" style="margin-top:4px">
+                  {#each Object.entries(parsedLineTelemetry.imuReadings) as [sk, sv], idx (`imu:${sk}:${idx}`)}
+                    <div><span class="faint">{sk}</span><b>{sv}</b></div>
+                  {/each}
+                </div>
+              {:else}
+                <div class="faint" style="font-size:11px">
+                  No IMU or auxiliary sensor fields reported in the serial telemetry stream.
+                </div>
+              {/if}
+            </div>
+          </div>
         </div>
-      {:else}
-        <div class="pane" style="display:flex;padding:12px;gap:10px;overflow-y:auto">
-          {#if health}
-            <div class="note {health.espflash_ok ? 'ok' : 'warn'}">
-              <b>Host espflash:</b> {health.espflash_ok ? `ready (${health.espflash_version ?? "detected"})` : `not available (${health.espflash_error ?? "install espflash"})`}
-              · {health.device_count} USB-serial {health.device_count === 1 ? "port" : "ports"} visible ({health.all_accessible ? "all read/write accessible" : "check dialout/udev permissions"}).
-            </div>
+      </div>
+    {:else if tab === "console"}
+      <!-- Console Tab: Live Serial Console + Auto-Scroll + Command Input Bar -->
+      <section class="panel fill" style="min-height:0" data-panel="mcu-console">
+        <div class="mcu-bar">
+          <span class="faint">Baud</span>
+          <select class="sel" bind:value={baud} disabled={watching}>
+            <option value={115200}>115200</option>
+            <option value={460800}>460800</option>
+            <option value={921600}>921600</option>
+          </select>
+          {#if visibleLines.length > 0}
+            <span class="chip neu mono">{visibleLines.length} lines</span>
           {/if}
-          {#if isTinyUsbNcm}
-            <div class="note info">
-              <b>TinyUSB CDC-NCM port ({activePortPath}, 303a:4001):</b> This USB interface does not auto-reset into ROM download mode. Hold <b>BOOT</b>, tap <b>RESET</b>, release <b>BOOT</b>, then click <b>Probe now</b> — or switch to the board's USB-JTAG/Serial port (`303a:1001`).
-            </div>
-          {/if}
-          {#if lastOp?.board}
-            <div class="probe-grid mono">
-              <div><span class="faint">Chip</span><b>{lastOp.board.chip}</b></div>
-              <div><span class="faint">Revision</span><span>{lastOp.board.revision ?? "—"}</span></div>
-              <div><span class="faint">Flash size</span><span>{lastOp.board.flash_size ?? "—"}</span></div>
-              <div><span class="faint">Crystal</span><span>{lastOp.board.crystal_freq ?? lastOp.board.crystal_frequency ?? "—"}</span></div>
-              <div><span class="faint">MAC</span><span>{lastOp.board.mac ?? "—"}</span></div>
-              <div><span class="faint">Features</span><span>{lastOp.board.features ?? "—"}</span></div>
-            </div>
-          {:else if lastOp?.kind === "probe" && lastOp.status !== "failed"}
-            <div class="note info"><span class="dot spin"></span>Probing chip on {activePortPath}…</div>
+          <label class="auto-scroll-lbl">
+            <input type="checkbox" bind:checked={autoScroll} />
+            <span class="faint">Auto-scroll</span>
+          </label>
+          <span class="sp"></span>
+          <button
+            type="button"
+            class="btn sm quiet"
+            disabled={visibleLines.length === 0}
+            onclick={() => (clearedLineSeq = lines[lines.length - 1]?.seq ?? clearedLineSeq)}
+          >Clear</button>
+          <button
+            type="button"
+            class="btn sm pri"
+            disabled={!activePortPath || !!busy}
+            title={disabledReason || "Start or stop non-resetting serial watch"}
+            onclick={toggleWatch}
+          >
+            {watching ? "Stop watching" : "Start watching"}
+          </button>
+        </div>
+
+        <div class="term" bind:this={termEl}>
+          {#each visibleLines as ln, idx (`ln:${ln.seq}:${idx}`)}
+            <div>{ln.line}</div>
           {:else}
-            <div class="empty-box" style="margin:0">
-              <div>Click <b>Probe</b> to inspect chip revision, flash size, crystal frequency, and MAC address.</div>
-              <button type="button" class="btn sm pri" disabled={!activePortPath || !!busy} onclick={runProbe}>
-                <Icon name="activity" />Probe now
+            <div class="faint">
+              {#if watch?.error}
+                Watch error: {watch.error}
+              {:else if watching}
+                Listening on {activePortPath} ({baud} baud) — waiting for serial output…
+                {#if isTinyUsbNcm}
+                  This TinyUSB CDC-NCM port (303a:4001) only prints on explicit firmware log output; use its USB-JTAG/Serial port for continuous [MCU] telemetry, or hold BOOT + tap RESET before probing.
+                {/if}
+              {:else}
+                Press "Start watching" to read non-resetting serial logs and live [MCU] FPS/latency/heap/temp telemetry.
+              {/if}
+            </div>
+          {/each}
+        </div>
+
+        <!-- Serial Command Input Bar -->
+        <form
+          class="cmd-bar"
+          onsubmit={(e) => {
+            e.preventDefault();
+            void submitConsoleCommand();
+          }}
+        >
+          <input
+            class="inp mono cmd-inp"
+            bind:value={cmdInput}
+            disabled={!activePortPath || sendingCmd}
+            placeholder="Send serial command via esp.command (e.g. GET CFG, SNAP, SET mode=apriltag, LED BLINK)…"
+          />
+          <button
+            type="button"
+            class="btn sm quiet"
+            disabled={!activePortPath || sendingCmd}
+            onclick={() => sendEspCommand("GET CFG", "GET CFG")}
+          >GET CFG</button>
+          <button
+            type="button"
+            class="btn sm quiet"
+            disabled={!activePortPath || sendingCmd}
+            onclick={() => sendEspCommand("SNAP", "SNAP")}
+          >SNAP</button>
+          <button type="submit" class="btn sm pri" disabled={!activePortPath || sendingCmd || !cmdInput.trim()}>
+            <Icon name="terminal" />{sendingCmd ? "Sending…" : "Send"}
+          </button>
+        </form>
+      </section>
+    {:else}
+      <!-- Firmware Tab: Flash & Recover + Probe & Health -->
+      <div class="mcu-scroll" data-panel="mcu-firmware">
+        <section class="panel mcu-block">
+          <div class="ph">
+            <h2>Flash &amp; Recover</h2>
+            <span class="chip info mono">{detectedChip}</span>
+            <span class="grow"></span>
+            {#if activeFirmware}
+              <span class="chip ok mono">{activeFirmware.name} ({size(activeFirmware.size)})</span>
+            {/if}
+          </div>
+          <div class="flash-pane">
+            <div class="flash-explainer">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <b>Target: {device ? nameOf(device) : activePortPath || "ESP32 MCU"}</b>
+                {#if activePortPath}<span class="chip neu mono">{activePortPath}</span>{/if}
+                {#if matchedPort}<span class="chip neu mono">{formatUsbId(matchedPort.vid, matchedPort.pid)}</span>{/if}
+              </div>
+              <p class="muted">
+                Choose a local firmware release profile or pick any compiled <code>.bin</code> image (or verified <code>gaia.flash-manifest.json</code>).
+                Atlas automatically pauses serial watching while writing and resumes afterward. Use <b>Erase &amp; Recover</b> only if the flash partition table is corrupted.
+              </p>
+            </div>
+
+            <div class="flash-grid">
+              <div class="flash-card">
+                <div class="fc-head">
+                  <b>Firmware Release Profiles</b>
+                  <span class="chip neu">{profiles.length} found</span>
+                </div>
+                {#if profiles.length > 0}
+                  <select
+                    class="sel"
+                    style="width:100%"
+                    value={selectedProfile}
+                    onchange={(e) => {
+                      selectedProfile = e.currentTarget.value;
+                      pickedFile = null;
+                    }}
+                  >
+                    <option value="">— Select a profile —</option>
+                    {#each profiles as prof, idx (`${prof.path}:${idx}`)}
+                      <option value={prof.path}>
+                        {prof.name} ({prof.chip ?? prof.kind} · {size(prof.size)})
+                      </option>
+                    {/each}
+                  </select>
+                {:else}
+                  <div class="faint" style="font-size:11px">
+                    No profiles in <code>~/.local/share/atlas/mcu-firmware</code> yet. Drop <code>.bin</code> or manifest files there, or upload a local binary on the right.
+                  </div>
+                {/if}
+              </div>
+
+              <div class="flash-card">
+                <div class="fc-head">
+                  <b>Upload Local Binary (.bin / manifest)</b>
+                  <button type="button" class="btn sm" onclick={pickLocalFirmware}>
+                    <Icon name="upload" />Choose File…
+                  </button>
+                </div>
+                {#if pickedFile}
+                  <div class="picked-row mono">
+                    <span class="ell"><b>{pickedFile.name}</b></span>
+                    <span class="chip neu">{pickedFile.kind} · {size(pickedFile.size)}</span>
+                  </div>
+                {:else}
+                  <div class="faint" style="font-size:11px">
+                    Pick any merged <code>.bin</code> firmware image or verified <code>gaia.flash-manifest.json</code> from this computer.
+                  </div>
+                {/if}
+              </div>
+            </div>
+
+            <div class="flash-opts">
+              <div class="opt-field">
+                <span class="faint">Target chip (locked to board)</span>
+                <span class="chip info mono" style="height:26px;padding:0 10px" data-locked-chip>
+                  <Icon name="lock" />{detectedChip}
+                </span>
+              </div>
+              <span class="sp"></span>
+              <button
+                type="button"
+                class="btn pri"
+                disabled={!activePortPath || !activeFirmware || !!busy}
+                onclick={() => runFlash(false)}
+              >
+                <Icon name="bolt" />{busy === "flash" ? "Flashing…" : "Flash Firmware"}
+              </button>
+              <button
+                type="button"
+                class="btn danger"
+                disabled={!activePortPath || !activeFirmware || !!busy}
+                onclick={() => runFlash(true)}
+              >
+                {busy === "recover" ? "Recovering…" : "Erase & Recover"}
               </button>
             </div>
-          {/if}
-        </div>
-      {/if}
-    </div>
-  </section>
+
+            <details class="adv-box">
+              <summary class="faint" style="cursor:pointer;font-size:11px">Advanced Flash Options (Flash Offset)</summary>
+              <div class="flash-opts" style="margin-top:8px">
+                <label class="opt-field">
+                  <span class="faint">Flash offset (hex, default 0x0 for merged .bin)</span>
+                  <input class="inp mono" style="width:120px" bind:value={flashOffset} placeholder="0x0" />
+                </label>
+              </div>
+            </details>
+
+            <!-- 5-Stage Flash Progress Strip -->
+            <div class="stage-strip" data-flash-stages>
+              {#each STAGES as stage, idx (stage)}
+                {@const done = flashStageIdx > idx}
+                {@const active = flashStageIdx === idx && lastOp?.status !== "failed"}
+                <div class="stage-step" class:done class:active>
+                  <span class="stage-num">{done ? "✓" : idx + 1}</span>
+                  <span>{stage}</span>
+                </div>
+              {/each}
+            </div>
+
+            {#if lastOp && (lastOp.kind === "flash" || lastOp.kind === "recover")}
+              <div class="note {lastOp.status === 'done' || lastOp.status === 'succeeded' ? 'ok' : lastOp.status === 'failed' ? 'err' : 'info'}">
+                <b>{lastOp.kind} ({lastOp.status}):</b> {lastOp.flash?.output ?? lastOp.recover?.flash_output ?? lastOp.error ?? "Running…"}
+              </div>
+            {/if}
+          </div>
+        </section>
+
+        <!-- Probe & Host Health Section -->
+        <section class="panel mcu-block" data-panel="mcu-probe">
+          <div class="ph">
+            <h2>Probe &amp; Host Health</h2>
+            <span class="grow"></span>
+            <button type="button" class="btn sm pri" disabled={!activePortPath || !!busy} onclick={runProbe}>
+              <Icon name="activity" />{busy === "probe" ? "Probing…" : "Probe Chip"}
+            </button>
+          </div>
+          <div class="pb" style="display:flex;flex-direction:column;gap:10px">
+            {#if health}
+              <div class="note {health.espflash_ok ? 'ok' : 'warn'}">
+                <b>Host espflash:</b> {health.espflash_ok ? `ready (${health.espflash_version ?? "detected"})` : `not available (${health.espflash_error ?? "install espflash"})`}
+                · {health.device_count} USB-serial {health.device_count === 1 ? "port" : "ports"} visible ({health.all_accessible ? "all read/write accessible" : "check dialout/udev permissions"}).
+              </div>
+            {/if}
+            {#if isTinyUsbNcm}
+              <div class="note info">
+                <b>TinyUSB CDC-NCM port ({activePortPath}, 303a:4001):</b> This USB interface does not auto-reset into ROM download mode. Hold <b>BOOT</b>, tap <b>RESET</b>, release <b>BOOT</b>, then click <b>Probe Chip</b> — or switch to the board's USB-JTAG/Serial port (<code>303a:1001</code>).
+              </div>
+            {/if}
+            {#if lastOp?.board}
+              <div class="probe-grid mono">
+                <div><span class="faint">Chip</span><b>{lastOp.board.chip}</b></div>
+                <div><span class="faint">Revision</span><span>{lastOp.board.revision ?? "—"}</span></div>
+                <div><span class="faint">Flash size</span><span>{lastOp.board.flash_size ?? "—"}</span></div>
+                <div><span class="faint">Crystal</span><span>{lastOp.board.crystal_freq ?? lastOp.board.crystal_frequency ?? "—"}</span></div>
+                <div><span class="faint">MAC</span><span>{lastOp.board.mac ?? "—"}</span></div>
+                <div><span class="faint">Features</span><span>{lastOp.board.features ?? "—"}</span></div>
+              </div>
+            {:else if lastOp?.kind === "probe" && lastOp.status !== "failed"}
+              <div class="note info"><span class="dot spin"></span>Probing chip on {activePortPath}…</div>
+            {:else}
+              <div class="empty-box" style="margin:0">
+                <div>Click <b>Probe Chip</b> to inspect chip revision, flash size, crystal frequency, and MAC address.</div>
+              </div>
+            {/if}
+          </div>
+        </section>
+      </div>
+    {/if}
+  </div>
 </Page>
 
 <style>
+  .ws-bar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px;
+    height: auto;
+    border-radius: 6px;
+    border: 1px solid var(--glass-border);
+    background: var(--glass);
+    overflow-x: auto;
+    flex: none;
+  }
+  .ws-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 11px;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--fg-muted);
+    font-size: 11.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    margin-bottom: 0;
+    transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+  }
+  .ws-tab:hover {
+    color: var(--fg);
+    background: var(--glass-hover);
+  }
+  .ws-tab:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+  }
+  .ws-tab.on {
+    color: var(--accent-text);
+    background: var(--accent-tint);
+    border-color: var(--accent);
+    font-weight: 600;
+  }
+  .mcu-workspace {
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    overflow: hidden;
+  }
+  .mcu-scroll {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-right: 2px;
+  }
+  .mcu-block {
+    flex: none;
+  }
+  .mcu-two-col {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    flex: none;
+  }
+  .pipe-grid,
+  .hw-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 10px;
+  }
+  @media (max-width: 960px) {
+    .mcu-two-col {
+      grid-template-columns: 1fr;
+    }
+  }
+  .mcu-card {
+    border: 1px solid var(--glass-border);
+    border-radius: 6px;
+    background: var(--inset);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .mcu-card-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--glass);
+    font-size: 11.5px;
+    min-width: 0;
+  }
+  .mcu-card-body {
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    min-width: 0;
+  }
+  .kv-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 12px;
+    font-size: 11px;
+  }
+  .kv-grid > div {
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 5px 8px;
+    border-radius: 4px;
+    background: var(--glass);
+    border: 1px solid var(--hairline);
+    min-width: 0;
+  }
+  .kv-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 8px;
+    border-radius: 4px;
+    background: var(--inset);
+    border: 1px solid var(--hairline);
+    font-size: 11px;
+    min-width: 0;
+  }
+  .ctrl-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 8px;
+    min-width: 0;
+  }
+  .ctrl-lbl {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 11px;
+  }
+  .slider-top {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .mem-bar {
+    height: 8px;
+    border-radius: 4px;
+    background: var(--glass-strong);
+    overflow: hidden;
+    display: flex;
+  }
+  .mem-used {
+    background: var(--accent);
+    height: 100%;
+  }
+  .hw-spark {
+    height: 36px;
+    width: 100%;
+  }
+  .hw-spark :global(svg.spark) {
+    display: block;
+    width: 100%;
+    height: 36px;
+  }
+  .cam-stage {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 12px;
+    background: var(--inset);
+    overflow: auto;
+  }
+  .cam-frame-wrap {
+    position: relative;
+    max-width: 100%;
+    max-height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+  }
+  .cam-img {
+    max-width: 100%;
+    max-height: calc(100vh - 280px);
+    border-radius: 6px;
+    border: 1px solid var(--glass-border);
+    object-fit: contain;
+    background: #000;
+  }
+  .cam-hud {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 4px 10px;
+    border-radius: 4px;
+    border: 1px solid var(--hairline);
+    background: var(--glass);
+    font-size: 11px;
+    color: var(--fg);
+  }
+  .cam-meta-preview {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    padding: 20px;
+    border-radius: 8px;
+    border: 1px solid var(--glass-border);
+    background: var(--glass);
+    max-width: 560px;
+    width: 100%;
+    text-align: center;
+  }
+  .cam-meta-badge {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    display: grid;
+    place-items: center;
+    background: var(--accent-tint);
+    color: var(--accent-text);
+  }
+  .cam-raw-line {
+    font-size: 10.5px;
+    word-break: break-all;
+    max-width: 100%;
+  }
+  .cam-foot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    border-top: 1px solid var(--hairline);
+    background: var(--glass);
+    font-size: 10.5px;
+    flex: none;
+  }
   .mcu-bar {
     display: flex;
     align-items: center;
@@ -784,13 +1842,35 @@
     border-bottom: 1px solid var(--hairline);
     background: var(--glass-strong);
     font-size: 11px;
+    flex: none;
+  }
+  .auto-scroll-lbl {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .cmd-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 10px;
+    border-top: 1px solid var(--hairline);
+    background: var(--glass-strong);
+    flex: none;
+  }
+  .cmd-inp {
+    flex: 1;
+    min-width: 0;
+    height: 26px;
+    font-size: 11.5px;
   }
   .flash-pane {
     display: flex;
     flex-direction: column;
     padding: 12px;
     gap: 12px;
-    overflow-y: auto;
   }
   .flash-explainer {
     padding: 10px 12px;
@@ -898,5 +1978,8 @@
     border-radius: 5px;
     border: 1px solid var(--hairline);
     background: var(--inset);
+  }
+  .sp {
+    flex: 1;
   }
 </style>

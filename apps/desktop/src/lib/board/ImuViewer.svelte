@@ -226,87 +226,48 @@
     void (async () => {
       try {
         const THREE = await import("three");
-        const { GLTFLoader } = await import("three/examples/jsm/loaders/GLTFLoader.js");
-        const { RoomEnvironment } = await import("three/examples/jsm/environments/RoomEnvironment.js");
-        const { toCreasedNormals } = await import("three/examples/jsm/utils/BufferGeometryUtils.js");
         const { OrbitControls } = await import("three/examples/jsm/controls/OrbitControls.js");
+        const { createStudioLighting, disposeStudioObject, loadRazeCameraMesh } = await import("../3d/studioScene");
         if (gone || !hostEl) return;
 
-        const dprCap = prefs.quality3d === "low" ? 1 : prefs.quality3d === "medium" ? 1.5 : 2;
+        const dprCap = prefs.quality3d === "low" ? 1 : 1.5;
         const renderer = new THREE.WebGLRenderer({ antialias: prefs.quality3d !== "low", alpha: true, powerPreference: "high-performance" });
-        renderer.setPixelRatio(Math.min(dprCap, window.devicePixelRatio || 1));
-        renderer.toneMapping = THREE.ACESFilmicToneMapping;
-        renderer.toneMappingExposure = 1.08;
-        renderer.shadowMap.enabled = prefs.quality3d !== "low";
-        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
         hostEl.appendChild(renderer.domElement);
 
         const scene = new THREE.Scene();
         const teardown: (() => void)[] = [];
         let freed = false;
+
+        const studio = createStudioLighting(scene, renderer, {
+          scale: 0.12,
+          groundY: -0.042,
+          center: [0, 0, 0],
+          quality: prefs.quality3d,
+          exposure: 1.08,
+          envIntensity: 0.9,
+          showGround: true,
+          groundSize: 0.45,
+          shadowExtent: 0.075,
+          shadowMapSize: 1024,
+          shadowOpacity: 0.38,
+          gridOpacity: 0.36,
+          maxPixelRatio: dprCap,
+        });
+        teardown.push(() => studio.dispose());
+
         stopThree = () => {
           if (freed) return;
           freed = true;
           for (const undo of teardown.splice(0)) undo();
-          scene.traverse((node) => {
-            const mesh = node as InstanceType<typeof THREE.Mesh>;
-            mesh.geometry?.dispose();
-            for (const mat of [mesh.material ?? []].flat()) mat.dispose();
-          });
+          disposeStudioObject(scene);
           renderer.dispose();
           renderer.forceContextLoss();
           renderer.domElement.remove();
         };
 
-        const pmrem = new THREE.PMREMGenerator(renderer);
-        const environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-        teardown.push(() => {
-          environment.dispose();
-          pmrem.dispose();
-        });
-        scene.environment = environment;
-        scene.environmentIntensity = 0.9;
-
         const camera = new THREE.PerspectiveCamera(32, 1, 0.005, 1.5);
         const VIEW_FROM = new THREE.Vector3(0.075, 0.07, 0.11).normalize();
         const FIT_RADIUS = 0.042;
-
-        scene.add(new THREE.HemisphereLight(0xf6ecee, 0x171214, 0.42));
-        const key = new THREE.DirectionalLight(0xffffff, 2.5);
-        key.position.set(0.12, 0.3, 0.16);
-        key.castShadow = true;
-        key.shadow.mapSize.set(1024, 1024);
-        key.shadow.camera.near = 0.05;
-        key.shadow.camera.far = 0.8;
-        key.shadow.camera.left = key.shadow.camera.bottom = -0.07;
-        key.shadow.camera.right = key.shadow.camera.top = 0.07;
-        key.shadow.bias = -0.0004;
-        key.shadow.normalBias = 0.0008;
-        key.shadow.radius = 4;
-        scene.add(key);
-
-        const rim = new THREE.DirectionalLight(0xff8085, 1.2);
-        rim.position.set(-0.5, 0.25, -0.45);
-        scene.add(rim);
-
-        const fill = new THREE.DirectionalLight(0xffe2c4, 0.45);
-        fill.position.set(-0.4, -0.1, 0.4);
-        scene.add(fill);
-
-        const floor = new THREE.Mesh(
-          new THREE.PlaneGeometry(0.45, 0.45),
-          new THREE.ShadowMaterial({ opacity: 0.38 }),
-        );
-        floor.rotation.x = -Math.PI / 2;
-        floor.position.y = -0.042;
-        floor.receiveShadow = true;
-        scene.add(floor);
-
-        const grid = new THREE.GridHelper(0.18, 12, 0xe5484d, 0x2d2427);
-        grid.position.y = -0.0425;
-        (grid.material as InstanceType<typeof THREE.Material>).transparent = true;
-        (grid.material as InstanceType<typeof THREE.Material>).opacity = 0.32;
-        scene.add(grid);
 
         // World z-up mapped onto Three.js y-up via -90° about X (exact match with hardware frame).
         const board = new THREE.Group();
@@ -318,21 +279,6 @@
         board.add(new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 0.052, 0xef4444, 0.008, 0.005));
         board.add(new THREE.ArrowHelper(new THREE.Vector3(0, 1, 0), new THREE.Vector3(), 0.052, 0x10b981, 0.008, 0.005));
         board.add(new THREE.ArrowHelper(new THREE.Vector3(0, 0, 1), new THREE.Vector3(), 0.052, 0xf59e0b, 0.008, 0.005));
-
-        const MATERIALS: Record<string, InstanceType<typeof THREE.MeshStandardMaterial>> = {
-          TOP: new THREE.MeshPhysicalMaterial({ color: 0x4a4649, roughness: 0.46, metalness: 0, clearcoat: 0.28, clearcoatRoughness: 0.48 }),
-          BOTTOM: new THREE.MeshPhysicalMaterial({ color: 0x383437, roughness: 0.55, metalness: 0, clearcoat: 0.15, clearcoatRoughness: 0.6 }),
-          HEATSINK: new THREE.MeshStandardMaterial({ color: 0xb9b4b6, roughness: 0.26, metalness: 0.95 }),
-          DIFFUSER: new THREE.MeshStandardMaterial({
-            color: 0xf6f1f2,
-            roughness: 0.38,
-            transparent: true,
-            opacity: 0.88,
-            emissive: new THREE.Color(0xe5484d),
-            emissiveIntensity: 0.5,
-          }),
-          BUTTON: new THREE.MeshStandardMaterial({ color: 0x4a4649, roughness: 0.55 }),
-        };
 
         const addSensorFallback = () => {
           const pcb = new THREE.Mesh(
@@ -350,80 +296,14 @@
         };
 
         if (isRaze) {
-          try {
-            const gltf = await new GLTFLoader().loadAsync("/models/raze-case.glb");
-            if (gone) return;
-            gltf.scene.traverse((node) => {
-              const mesh = node as InstanceType<typeof THREE.Mesh>;
-              if (mesh.isMesh) {
-                mesh.geometry = toCreasedNormals(mesh.geometry, Math.PI / 6);
-                const own = MATERIALS[mesh.name] ?? MATERIALS[mesh.parent?.name ?? ""];
-                if (own) mesh.material = own;
-                else {
-                  const loaded = mesh.material as InstanceType<typeof THREE.MeshStandardMaterial>;
-                  if (loaded) loaded.flatShading = false;
-                }
-                mesh.castShadow = true;
-                mesh.receiveShadow = true;
-                const part = mesh.name || mesh.parent?.name || "";
-                if (part === "TOP" || part === "BOTTOM") {
-                  mesh.add(
-                    new THREE.LineSegments(
-                      new THREE.EdgesGeometry(mesh.geometry, 35),
-                      new THREE.LineBasicMaterial({ color: 0x0b090a, transparent: true, opacity: 0.55 }),
-                    ),
-                  );
-                }
-              }
-            });
-            board.add(gltf.scene);
-
-            const front = new THREE.Box3().setFromObject(gltf.scene).max.z;
-            const lens = new THREE.Group();
-            const barrel = new THREE.Mesh(
-              new THREE.CylinderGeometry(0.0047, 0.0049, 0.004, 48, 1, true),
-              new THREE.MeshStandardMaterial({ color: 0x5b5659, roughness: 0.35, metalness: 0.9, side: THREE.DoubleSide }),
-            );
-            const bezel = new THREE.Mesh(
-              new THREE.TorusGeometry(0.0043, 0.00055, 12, 48),
-              new THREE.MeshStandardMaterial({ color: 0x8f898c, roughness: 0.25, metalness: 0.95 }),
-            );
-            bezel.rotation.x = Math.PI / 2;
-            bezel.position.y = 0.002;
-            const iris = new THREE.Mesh(
-              new THREE.CircleGeometry(0.0039, 48),
-              new THREE.MeshStandardMaterial({ color: 0x261822, roughness: 0.3, metalness: 0.5, emissive: 0x1a0b12, emissiveIntensity: 0.6 }),
-            );
-            iris.rotation.x = -Math.PI / 2;
-            iris.position.y = 0.0008;
-            const pupil = new THREE.Mesh(
-              new THREE.CircleGeometry(0.0017, 32),
-              new THREE.MeshStandardMaterial({ color: 0x050405, roughness: 0.2 }),
-            );
-            pupil.rotation.x = -Math.PI / 2;
-            pupil.position.y = 0.00085;
-            const glass = new THREE.Mesh(
-              new THREE.SphereGeometry(0.0042, 48, 12, 0, Math.PI * 2, 0, Math.PI / 5),
-              new THREE.MeshPhysicalMaterial({
-                color: 0xd8b4b8,
-                roughness: 0.04,
-                metalness: 0,
-                transparent: true,
-                opacity: 0.28,
-                clearcoat: 1,
-                clearcoatRoughness: 0.03,
-                envMapIntensity: 2.2,
-              }),
-            );
-            glass.scale.y = 0.35;
-            glass.position.y = 0.0006;
-            lens.add(barrel, bezel, iris, pupil, glass);
-            lens.rotation.x = Math.PI / 2;
-            lens.position.set(0, 0, front - 0.0021);
-            board.add(lens);
-          } catch {
-            addSensorFallback();
-          }
+          const razeMesh = await loadRazeCameraMesh({
+            includeLensAssembly: true,
+            edgeLines: true,
+            diffuserColor: 0xe5484d,
+            diffuserIntensity: 0.5,
+          });
+          if (gone) return;
+          board.add(razeMesh);
         } else {
           addSensorFallback();
         }

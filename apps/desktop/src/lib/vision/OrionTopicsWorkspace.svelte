@@ -274,7 +274,7 @@
       class="btn sm {viewMode === 'elastic' ? 'pri' : 'quiet'}"
       onclick={() => (viewMode = "elastic")}
     >
-      <Icon name="grid" />Elastic Grid
+      <Icon name="grid" />Telemetry Grid
     </button>
     <span class="sp"></span>
     <span class="faint mono" style="font-size:11px">{boardName}{ip ? ` · ${ip}` : ""}</span>

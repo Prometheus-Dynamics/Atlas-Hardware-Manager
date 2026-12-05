@@ -12,11 +12,25 @@ use serde::{Deserialize, Serialize};
 /// The smallest and largest keep-last-N the app offers.
 pub const KEEP_RANGE: std::ops::RangeInclusive<u32> = 1..=9;
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_subscribed() -> Vec<String> {
+    vec!["dev".into(), "beta".into(), "stable".into()]
+}
+
+fn is_default_subscribed(v: &[String]) -> bool {
+    v.len() == 3 && v[0] == "dev" && v[1] == "beta" && v[2] == "stable"
+}
+
 /// A user-defined release channel & feed URL alongside the built-in `dev`/`beta`/`stable` channels.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomChannel {
     pub name: String,
     pub url: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
 }
 
 /// Everything the Settings page changes.
@@ -29,6 +43,12 @@ pub struct Settings {
     pub security: bool,
     /// The release channel the app updates itself from.
     pub channel: String,
+    /// Official Prometheus Dynamics built-in release tracks subscribed to (`dev`, `beta`, `stable`).
+    #[serde(
+        default = "default_subscribed",
+        skip_serializing_if = "is_default_subscribed"
+    )]
+    pub subscribed_channels: Vec<String>,
     /// `system`, `light` or `dark`.
     pub theme: String,
     /// The address of the signed release feed Atlas updates itself from. Empty: the one the
@@ -47,6 +67,7 @@ impl Default for Settings {
             keep_last: 3,
             security: false,
             channel: "dev".into(),
+            subscribed_channels: default_subscribed(),
             theme: "system".into(),
             update_feed: String::new(),
             custom_channels: Vec::new(),
@@ -80,10 +101,15 @@ impl Settings {
             ch.url = ch.url.trim().to_owned();
             !ch.name.is_empty() && (ch.url.starts_with("https://") || ch.url.starts_with("http://"))
         });
+        self.subscribed_channels
+            .retain(|c| ["dev", "beta", "stable"].contains(&c.as_str()));
+        if self.subscribed_channels.is_empty() {
+            self.subscribed_channels = vec!["stable".into()];
+        }
         let known_custom = self
             .custom_channels
             .iter()
-            .any(|ch| ch.name == self.channel);
+            .any(|ch| ch.enabled && ch.name == self.channel);
         if !["dev", "beta", "stable"].contains(&self.channel.as_str()) && !known_custom {
             self.channel = defaults.channel;
         }
@@ -150,6 +176,7 @@ mod tests {
             keep_last: 0,
             theme: "sepia".into(),
             channel: "nightly".into(),
+            subscribed_channels: vec!["bogus".into()],
             security: true,
             update_feed: "ftp://example.invalid/feed".into(),
             custom_channels: Vec::new(),

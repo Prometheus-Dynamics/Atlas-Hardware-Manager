@@ -49,7 +49,7 @@
     }
   }
 
-  // Strictly exclude camera/driver configuration registers AND static/monotonic useless plots.
+  // Strictly exclude camera/driver configuration registers, static/monotonic plots, AND raw kernel CPU tick counters.
   const EXCLUDED_READINGS = new Set([
     "pixels",
     "pixel_count",
@@ -62,6 +62,14 @@
     "qx",
     "qy",
     "qz",
+    "cpu_idle_ticks",
+    "cpu_system_ticks",
+    "cpu_user_ticks",
+    "cpu_total_ticks",
+    "cpu_iowait_ticks",
+    "cpu_nice_ticks",
+    "cpu_irq_ticks",
+    "cpu_softirq_ticks",
   ]);
 
   const CONFIG_PATTERNS = [
@@ -96,7 +104,7 @@
   function isExcludedChart(r: BoardReading): boolean {
     if (r.item === "control" || r.item === "action" || r.settable === true) return true;
     const lo = r.name.toLowerCase();
-    if (EXCLUDED_READINGS.has(lo)) return true;
+    if (EXCLUDED_READINGS.has(lo) || lo.endsWith("_ticks")) return true;
     return CONFIG_PATTERNS.some((p) => lo.includes(p));
   }
 
@@ -298,7 +306,15 @@
     return null;
   });
 
-  type ChartGroup = { id: string; title: string; unit: string; series: ChartSeries[]; warnHigh?: number | null };
+  type ChartGroup = {
+    id: string;
+    title: string;
+    unit: string;
+    series: ChartSeries[];
+    warnHigh?: number | null;
+    minFloor?: number | null;
+    minSpan?: number | null;
+  };
 
   const grouped = $derived.by(() => {
     const consumed = new Set<string>();
@@ -392,7 +408,14 @@
       }
     }
     if (loadSeries.length > 0) {
-      systemCharts.push({ id: "system-load", title: "System Load Average", unit: "", series: loadSeries });
+      systemCharts.push({
+        id: "system-load",
+        title: "System Load Average",
+        unit: "",
+        series: loadSeries,
+        minFloor: 0,
+        minSpan: 0.5,
+      });
     }
 
     const PALETTE = ["#ef4444", "#10b981", "#f59e0b", "#38bdf8", "#c084fc", "#fb923c"];
@@ -455,7 +478,15 @@
       {:else if grouped.systemCharts.length > 0}
         <div class="sys-grid">
           {#each grouped.systemCharts.slice(0, 6) as spec (spec.id)}
-            <UnifiedChart {boardId} title={spec.title} unit={spec.unit} series={spec.series} warnHigh={spec.warnHigh} />
+            <UnifiedChart
+              {boardId}
+              title={spec.title}
+              unit={spec.unit}
+              series={spec.series}
+              warnHigh={spec.warnHigh}
+              minFloor={spec.minFloor ?? null}
+              minSpan={spec.minSpan ?? null}
+            />
           {/each}
         </div>
       {:else}
@@ -636,7 +667,15 @@
       </div>
       <div class="sys-grid" style="padding:10px">
         {#each grouped.systemCharts as spec (spec.id)}
-          <UnifiedChart {boardId} title={spec.title} unit={spec.unit} series={spec.series} warnHigh={spec.warnHigh} />
+          <UnifiedChart
+            {boardId}
+            title={spec.title}
+            unit={spec.unit}
+            series={spec.series}
+            warnHigh={spec.warnHigh}
+            minFloor={spec.minFloor ?? null}
+            minSpan={spec.minSpan ?? null}
+          />
         {/each}
       </div>
     </div>

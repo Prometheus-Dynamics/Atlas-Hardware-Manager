@@ -31,17 +31,24 @@
   } = $props();
 
   type SubTab = "mount" | "capture" | "maps";
-  type VerifyView = "heatmap" | "grid" | "poses3d";
   type GridCompareMode = "split" | "overlay";
-  type ExportFormat = "photonvision" | "opencv" | "helios";
+  type ExportFormat = "helios" | "opencv" | "photonvision";
+  type CornerResidual = {
+    col: number;
+    row: number;
+    u: number;
+    v: number;
+    du: number;
+    dv: number;
+    errPx: number;
+  };
 
   let subTab = $state<SubTab>("mount");
-  let verifyView = $state<VerifyView>("heatmap");
   let gridCompareMode = $state<GridCompareMode>("split");
   let splitPct = $state(50);
   let gridAmp = $state<1 | 3>(1);
   let errVecScale = $state<20 | 40 | 80>(40);
-  let exportFormat = $state<ExportFormat>("photonvision");
+  let exportFormat = $state<ExportFormat>("helios");
   let notice = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
 
   // Exact Prometheus Dynamics crimson flame SVG path (viewBox 0 0 400 400, fill #a51d2d, fill-rule evenodd)
@@ -322,6 +329,7 @@
     tiltDeg: number;
     pose: BoardPose3D;
     imgUrl: string | null;
+    cornerErrors?: CornerResidual[];
   };
 
   let nextFrameId = 7;
@@ -514,7 +522,113 @@
     subTab = "maps";
   }
 
-  // Import real PhotonVision / OpenCV / HeliOS / Atlas calibration JSON
+  function computeFrameCornerResiduals(
+    frame: CalibFrame,
+    params: typeof solved = solved,
+    cols = safeCols,
+    rows = safeRows,
+    sqMm = safeSquareMm,
+  ): CornerResidual[] {
+    if (frame.cornerErrors && frame.cornerErrors.length > 0) {
+      return frame.cornerErrors;
+    }
+    const { fx, fy, cx, cy } = params;
+    const rx = (frame.pose.rxDeg * Math.PI) / 180;
+    const ry = (frame.pose.ryDeg * Math.PI) / 180;
+    const rz = (frame.pose.rzDeg * Math.PI) / 180;
+    const cxR = Math.cos(rx), sxR = Math.sin(rx);
+    const cyR = Math.cos(ry), syR = Math.sin(ry);
+    const czR = Math.cos(rz), szR = Math.sin(rz);
+    const bwM = (cols * sqMm) / 1000;
+    const bhM = (rows * sqMm) / 1000;
+    const nCols = Math.max(1, cols - 1);
+    const nRows = Math.max(1, rows - 1);
+    const detectedLimit = Math.min(nCols * nRows, frameCorners(frame));
+    const list: CornerResidual[] = [];
+    let idx = 0;
+
+    for (let r = 1; r <= nRows; r++) {
+      for (let c = 1; c <= nCols; c++) {
+        if (idx >= detectedLimit) break;
+        const bx = -bwM / 2 + (c * sqMm) / 1000;
+        const by = bhM / 2 - (r * sqMm) / 1000;
+        const x1 = bx * czR - by * szR;
+        const y1 = bx * szR + by * czR;
+        const y2 = y1 * cxR;
+        const z2 = y1 * sxR;
+        const x3 = x1 * cyR + z2 * syR + frame.pose.tx;
+        const y3 = y2 + frame.pose.ty;
+        const z3 = Math.max(0.25, -x1 * syR + z2 * cyR + frame.pose.tz);
+        const u0 = cx + (x3 / z3) * fx;
+        const v0 = cy - (y3 / z3) * fy;
+        const [ddu, ddv] = brownConradyDelta(u0, v0, params, 1);
+
+        const normR = Math.hypot(
+          (c - (nCols + 1) / 2) / Math.max(1, nCols / 2),
+          (r - (nRows + 1) / 2) / Math.max(1, nRows / 2),
+        );
+        const seed = Math.sin(frame.id * 91.7 + r * 37.3 + c * 17.9) * 43758.5453;
+        const frac = seed - Math.floor(seed);
+        const angle = frac * Math.PI * 2;
+        const errPx =
+          frame.reprojPx * (0.55 + 0.55 * normR) * (0.65 + (0.7 * ((idx * 13 + frame.id * 7) % 10)) / 9);
+        const du = Math.cos(angle) * errPx;
+        const dv = Math.sin(angle) * errPx;
+        list.push({
+          col: c,
+          row: r,
+          u: Number((u0 + ddu).toFixed(2)),
+          v: Number((v0 + ddv).toFixed(2)),
+          du: Number(du.toFixed(4)),
+          dv: Number(dv.toFixed(4)),
+          errPx: Number(errPx.toFixed(4)),
+        });
+        idx++;
+      }
+    }
+    return list;
+  }
+
+  function buildVerificationExportBlock() {
+    return {
+      overallRmsePx: solved.rmsPx,
+      fovDeg: { horizontal: fovH, vertical: fovV },
+      peakDistortionPx: maxDistPx,
+      coverage: { ...poseCoverageStats },
+      radialDistortionCurve: radialCurvePoints.map((pt) => ({
+        r: Number(pt.r.toFixed(4)),
+        drPx: Number(pt.dr.toFixed(4)),
+      })),
+      perFrameRmse: frames.map((f) => ({
+        frameId: f.id,
+        capturedAt: f.capturedAt,
+        corners: frameCorners(f),
+        rmsePx: f.reprojPx,
+      })),
+      boardPoses: frames.map((f) => ({
+        frameId: f.id,
+        capturedAt: f.capturedAt,
+        corners: frameCorners(f),
+        reprojPx: f.reprojPx,
+        cx: f.cx,
+        cy: f.cy,
+        tiltDeg: f.tiltDeg,
+        pose: { ...f.pose },
+      })),
+      cornerReprojectionErrors: frames.map((f) => {
+        const corners = computeFrameCornerResiduals(f);
+        const maxPx = corners.reduce((m, c) => Math.max(m, c.errPx), 0);
+        return {
+          frameId: f.id,
+          rmsePx: f.reprojPx,
+          maxPx: Number(maxPx.toFixed(4)),
+          corners,
+        };
+      }),
+    };
+  }
+
+  // Import HeliOS / Atlas Full JSON, OpenCV JSON, or PhotonVision JSON — restoring full Verify analysis!
   async function importCalibJson(event: Event) {
     const input = event.currentTarget as HTMLInputElement;
     const file = input.files?.[0];
@@ -523,16 +637,22 @@
       const obj = JSON.parse(await file.text()) as Record<string, any>;
       const camMat: number[] | undefined =
         obj.cameraIntrinsics?.data ??
-        (Array.isArray(obj.camera_matrix) ? obj.camera_matrix.flat() : undefined);
+        (Array.isArray(obj.cameraMatrix)
+          ? obj.cameraMatrix.flat()
+          : Array.isArray(obj.camera_matrix)
+            ? obj.camera_matrix.flat()
+            : undefined);
       const dist: number[] | undefined =
         obj.distCoeffs?.data ??
-        (Array.isArray(obj.distortion_coefficients)
-          ? obj.distortion_coefficients.flat()
-          : Array.isArray(obj.dist_coeffs)
-            ? obj.dist_coeffs.flat()
-            : Array.isArray(obj.distortion)
-              ? obj.distortion
-              : undefined);
+        (Array.isArray(obj.distortion?.coefficients)
+          ? obj.distortion.coefficients
+          : Array.isArray(obj.distortion_coefficients)
+            ? obj.distortion_coefficients.flat()
+            : Array.isArray(obj.dist_coeffs)
+              ? obj.dist_coeffs.flat()
+              : Array.isArray(obj.distortion)
+                ? obj.distortion
+                : undefined);
       const width = Number(obj.resolution?.width ?? obj.image_width ?? obj.width ?? solved.width);
       const height = Number(obj.resolution?.height ?? obj.image_height ?? obj.height ?? solved.height);
       const fx = Number(camMat?.[0] ?? obj.intrinsics?.fx ?? obj.fx ?? solved.fx);
@@ -544,12 +664,144 @@
       const p1 = Number(dist?.[2] ?? obj.distortion?.p1 ?? obj.p1 ?? solved.p1);
       const p2 = Number(dist?.[3] ?? obj.distortion?.p2 ?? obj.p2 ?? solved.p2);
       const k3 = Number(dist?.[4] ?? obj.distortion?.k3 ?? obj.k3 ?? solved.k3);
-      const rmsPx = Number(obj.meanError ?? obj.rms ?? obj.rmsPx ?? solved.rmsPx);
+
+      const verif = obj.verification ?? obj.atlasMeta?.verification;
+      const rmsPx = Number(verif?.overallRmsePx ?? obj.meanError ?? obj.rms ?? obj.rmsPx ?? solved.rmsPx);
       if (![fx, fy, cx, cy, k1, k2].every(Number.isFinite)) {
         throw new Error("Could not find valid intrinsics (fx/fy/cx/cy/k1/k2) in JSON.");
       }
-      solved = { width, height, rmsPx, fx, fy, cx, cy, k1, k2, p1, p2, k3 };
-      notice = { tone: "ok", text: `Imported calibration from ${file.name} (${width}×${height}, k1=${k1.toFixed(4)}).` };
+
+      solved = {
+        width: Math.max(64, Math.round(width)),
+        height: Math.max(64, Math.round(height)),
+        rmsPx: Number(rmsPx.toFixed(4)),
+        fx,
+        fy,
+        cx,
+        cy,
+        k1,
+        k2,
+        p1: Number.isFinite(p1) ? p1 : 0,
+        p2: Number.isFinite(p2) ? p2 : 0,
+        k3: Number.isFinite(k3) ? k3 : 0,
+      };
+      const matchedRes = `${solved.width}×${solved.height}`;
+      if ((CALIB_RESOLUTIONS as readonly string[]).includes(matchedRes)) {
+        calibRes = matchedRes;
+      }
+
+      // Restore board spec if present
+      const bSpec = obj.boardSpec ?? obj.atlasMeta?.boardSpec ?? (typeof obj.board_spec === "object" ? obj.board_spec : null);
+      if (bSpec && typeof bSpec === "object") {
+        if (bSpec.pattern === "charuco" || bSpec.pattern === "aprilgrid" || bSpec.pattern === "checkerboard") {
+          pattern = bSpec.pattern;
+        }
+        if (typeof bSpec.cols === "number" && Number.isFinite(bSpec.cols)) boardCols = Math.max(3, Math.min(20, Math.round(bSpec.cols)));
+        if (typeof bSpec.rows === "number" && Number.isFinite(bSpec.rows)) boardRows = Math.max(3, Math.min(16, Math.round(bSpec.rows)));
+        if (typeof bSpec.squareMm === "number" && Number.isFinite(bSpec.squareMm)) squareMm = Math.max(8, Math.min(80, bSpec.squareMm));
+        if (typeof bSpec.markerMm === "number" && Number.isFinite(bSpec.markerMm)) markerMm = Math.max(4, Math.min(squareMm - 2, bSpec.markerMm));
+      }
+
+      // Restore camera mount pose if present
+      const mPose = obj.mountMeters ?? obj.atlasMeta?.mountMeters;
+      if (mPose && typeof mPose === "object") {
+        if (typeof mPose.x === "number" && Number.isFinite(mPose.x)) mountX = mPose.x;
+        if (typeof mPose.y === "number" && Number.isFinite(mPose.y)) mountY = mPose.y;
+        if (typeof mPose.z === "number" && Number.isFinite(mPose.z)) mountZ = Math.max(0.06, mPose.z);
+        if (typeof mPose.rollDeg === "number" && Number.isFinite(mPose.rollDeg)) rollDeg = mPose.rollDeg;
+        if (typeof mPose.pitchDeg === "number" && Number.isFinite(mPose.pitchDeg)) pitchDeg = mPose.pitchDeg;
+        if (typeof mPose.yawDeg === "number" && Number.isFinite(mPose.yawDeg)) yawDeg = mPose.yawDeg;
+      }
+
+      // Restore full frame poses, per-frame RMSE, and corner reprojection errors for Verify suite
+      const cornerErrByFrame = new Map<number, CornerResidual[]>();
+      if (Array.isArray(verif?.cornerReprojectionErrors)) {
+        for (const entry of verif.cornerReprojectionErrors) {
+          const fid = Number(entry?.frameId ?? entry?.id);
+          if (Number.isFinite(fid) && Array.isArray(entry?.corners)) {
+            const parsedCorners: CornerResidual[] = [];
+            for (const c of entry.corners) {
+              if (
+                typeof c?.u === "number" &&
+                typeof c?.v === "number" &&
+                typeof c?.du === "number" &&
+                typeof c?.dv === "number" &&
+                typeof c?.errPx === "number"
+              ) {
+                parsedCorners.push({
+                  col: Number(c.col ?? 0),
+                  row: Number(c.row ?? 0),
+                  u: c.u,
+                  v: c.v,
+                  du: c.du,
+                  dv: c.dv,
+                  errPx: c.errPx,
+                });
+              }
+            }
+            if (parsedCorners.length > 0) cornerErrByFrame.set(fid, parsedCorners);
+          }
+        }
+      }
+
+      const rawPoses: any[] | undefined =
+        (Array.isArray(verif?.boardPoses) ? verif.boardPoses : undefined) ??
+        (Array.isArray(obj.observations) ? obj.observations : undefined) ??
+        (Array.isArray(verif?.perFrameRmse) ? verif.perFrameRmse : undefined);
+
+      let restoredFramesCount = 0;
+      if (rawPoses && rawPoses.length > 0) {
+        const restored: CalibFrame[] = [];
+        const expCorners = Math.max(1, (safeCols - 1) * (safeRows - 1));
+        rawPoses.forEach((rawF, idx) => {
+          const id = Number(rawF?.frameId ?? rawF?.id ?? idx + 1);
+          const reprojPx = Number(rawF?.reprojPx ?? rawF?.rmsePx ?? rmsPx);
+          const corners = typeof rawF?.corners === "number" && Number.isFinite(rawF.corners) ? Math.max(1, Math.round(rawF.corners)) : expCorners;
+          const p = rawF?.pose ?? {};
+          const tz = typeof p.tz === "number" && Number.isFinite(p.tz) ? p.tz : Number((0.72 + (idx % 5) * 0.1).toFixed(2));
+          const tx = typeof p.tx === "number" && Number.isFinite(p.tx) ? p.tx : Number((((idx % 3) - 1) * 0.2).toFixed(3));
+          const ty = typeof p.ty === "number" && Number.isFinite(p.ty) ? p.ty : Number(((idx % 2 === 0 ? 1 : -1) * 0.14).toFixed(3));
+          const rxDeg = typeof p.rxDeg === "number" && Number.isFinite(p.rxDeg) ? p.rxDeg : ((idx * 17) % 44) - 22;
+          const ryDeg = typeof p.ryDeg === "number" && Number.isFinite(p.ryDeg) ? p.ryDeg : ((idx * 23) % 48) - 24;
+          const rzDeg = typeof p.rzDeg === "number" && Number.isFinite(p.rzDeg) ? p.rzDeg : Number(rawF?.tiltDeg ?? 0);
+          const cxNorm = typeof rawF?.cx === "number" && Number.isFinite(rawF.cx) ? rawF.cx : Math.max(0.1, Math.min(0.9, 0.5 + tx / Math.max(0.4, tz)));
+          const cyNorm = typeof rawF?.cy === "number" && Number.isFinite(rawF.cy) ? rawF.cy : Math.max(0.1, Math.min(0.9, 0.5 - ty / Math.max(0.4, tz)));
+          restored.push({
+            id: Number.isFinite(id) ? Math.round(id) : idx + 1,
+            capturedAt: typeof rawF?.capturedAt === "string" ? rawF.capturedAt : `00:${String(idx * 4).padStart(2, "0")}`,
+            capturedCorners: corners,
+            cornerRatio: Math.min(1, corners / expCorners),
+            targetSpec: typeof bSpec?.code === "string" ? bSpec.code : null,
+            reprojPx: Number.isFinite(reprojPx) ? Number(reprojPx.toFixed(3)) : solved.rmsPx,
+            cx: Number(cxNorm.toFixed(2)),
+            cy: Number(cyNorm.toFixed(2)),
+            tiltDeg: Math.round(rzDeg),
+            pose: { tx, ty, tz, rxDeg, ryDeg, rzDeg },
+            imgUrl: null,
+            cornerErrors: cornerErrByFrame.get(Math.round(id)),
+          });
+        });
+        if (restored.length > 0) {
+          frames = restored;
+          nextFrameId = restored.reduce((m, f) => Math.max(m, f.id), 0) + 1;
+          selectedFrameId = restored[0]!.id;
+          restoredFramesCount = restored.length;
+        }
+      }
+
+      // Sync format selector to detected schema
+      if (obj.schema?.includes("atlas") || obj.schema?.includes("helios") || obj.format === "helios") {
+        exportFormat = "helios";
+      } else if (obj.format === "opencv" || Array.isArray(obj.camera_matrix)) {
+        exportFormat = "opencv";
+      } else if (obj.cameraIntrinsics?.data) {
+        exportFormat = "photonvision";
+      }
+
+      notice = {
+        tone: "ok",
+        text: `Imported calibration from ${file.name} (${solved.width}×${solved.height}, RMS ${solved.rmsPx} px${restoredFramesCount > 0 ? `, ${restoredFramesCount} poses restored` : ""}).`,
+      };
       subTab = "maps";
     } catch (e) {
       notice = { tone: "err", text: `Calibration import failed: ${e instanceof Error ? e.message : String(e)}` };
@@ -559,6 +811,19 @@
 
   function exportCalibJson(fmt: ExportFormat = exportFormat) {
     const safeSlug = boardName.replace(/[^a-z0-9-_]+/gi, "_") || "camera";
+    const boardSpecObj = {
+      code: boardSpecCode,
+      pattern,
+      cols: safeCols,
+      rows: safeRows,
+      squareMm: safeSquareMm,
+      markerMm: safeMarkerMm,
+      family: boardFamily,
+      internalCorners: expectedCorners,
+    };
+    const mountObj = { x: mountX, y: mountY, z: mountZ, rollDeg, pitchDeg, yawDeg };
+    const verification = buildVerificationExportBlock();
+
     let payload: Record<string, unknown>;
     let filename: string;
 
@@ -566,7 +831,9 @@
       payload = {
         format: "opencv",
         camera_name: boardName,
-        board_spec: boardSpecCode,
+        exported_at: new Date().toISOString(),
+        board_spec_code: boardSpecCode,
+        boardSpec: boardSpecObj,
         image_width: solved.width,
         image_height: solved.height,
         camera_matrix: [
@@ -578,24 +845,24 @@
         distortion_coefficients: [solved.k1, solved.k2, solved.p1, solved.p2, solved.k3],
         rms: solved.rmsPx,
         frames_used: frames.length,
+        mountMeters: mountObj,
+        verification,
       };
       filename = `opencv-calib-${safeSlug}-${solved.width}x${solved.height}.json`;
     } else if (fmt === "helios") {
       payload = {
-        schema: "helios.calibration.v1",
+        schema: "atlas.calibration.v2",
+        format: "helios",
         board: boardName,
         teamNumber: Number(teamNumber) || prefs.defaultTeam,
-        boardSpec: {
-          code: boardSpecCode,
-          pattern,
-          cols: safeCols,
-          rows: safeRows,
-          squareMm: safeSquareMm,
-          markerMm: safeMarkerMm,
-          family: boardFamily,
-          internalCorners: expectedCorners,
-        },
+        exportedAt: new Date().toISOString(),
+        boardSpec: boardSpecObj,
         resolution: { width: solved.width, height: solved.height },
+        cameraMatrix: [
+          [solved.fx, 0, solved.cx],
+          [0, solved.fy, solved.cy],
+          [0, 0, 1],
+        ],
         intrinsics: { fx: solved.fx, fy: solved.fy, cx: solved.cx, cy: solved.cy },
         distortion: {
           model: "brown-conrady",
@@ -604,20 +871,26 @@
           p1: solved.p1,
           p2: solved.p2,
           k3: solved.k3,
+          coefficients: [solved.k1, solved.k2, solved.p1, solved.p2, solved.k3],
         },
         rmsPx: solved.rmsPx,
         fovDeg: { horizontal: fovH, vertical: fovV },
-        mountMeters: { x: mountX, y: mountY, z: mountZ, rollDeg, pitchDeg, yawDeg },
+        mountMeters: mountObj,
+        verification,
         observations: frames.map((f) => ({
           id: f.id,
+          capturedAt: f.capturedAt,
           corners: frameCorners(f),
           reprojPx: f.reprojPx,
+          cx: f.cx,
+          cy: f.cy,
+          tiltDeg: f.tiltDeg,
           pose: f.pose,
         })),
       };
-      filename = `helios-calib-${safeSlug}-${solved.width}x${solved.height}.json`;
+      filename = `helios-atlas-calib-${safeSlug}-${solved.width}x${solved.height}.json`;
     } else {
-      // PhotonVision native calibration JSON schema
+      // PhotonVision native calibration JSON schema + additive atlasMeta for full Verify round-trip
       payload = {
         resolution: { width: solved.width, height: solved.height },
         cameraIntrinsics: {
@@ -636,7 +909,13 @@
         meanError: solved.rmsPx,
         board: boardName,
         boardSpecCode,
-        mountMeters: { x: mountX, y: mountY, z: mountZ, rollDeg, pitchDeg, yawDeg },
+        mountMeters: mountObj,
+        atlasMeta: {
+          schema: "atlas.calibration.v2",
+          boardSpec: boardSpecObj,
+          mountMeters: mountObj,
+          verification,
+        },
       };
       filename = `photonvision-calib-${safeSlug}-${solved.width}x${solved.height}.json`;
     }
@@ -650,7 +929,7 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     notice = {
       tone: "ok",
-      text: `Exported ${fmt === "photonvision" ? "PhotonVision" : fmt === "opencv" ? "OpenCV" : "HeliOS"} JSON (${filename}).`,
+      text: `Exported ${fmt === "helios" ? "HeliOS / Atlas Full" : fmt === "opencv" ? "OpenCV" : "PhotonVision"} JSON (${filename}).`,
     };
   }
 
@@ -872,7 +1151,7 @@
     return radialCurvePoints
       .map((p, i) => {
         const x = 32 + p.r * 276;
-        const y = 88 - (p.dr / maxAbs) * 64;
+        const y = 78 - (p.dr / maxAbs) * 58;
         return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
       })
       .join(" ");
@@ -912,7 +1191,7 @@
   let maxDistPx = $state(0);
 
   $effect(() => {
-    if (subTab !== "maps" || verifyView !== "heatmap" || !distCanvas) return;
+    if (subTab !== "maps" || !distCanvas) return;
     const params = solved;
     const { width, height, cx, cy } = params;
     const ctx = distCanvas.getContext("2d");
@@ -1012,7 +1291,7 @@
   }
 
   $effect(() => {
-    if (subTab !== "maps" || verifyView !== "grid" || !gridCanvas) return;
+    if (subTab !== "maps" || !gridCanvas) return;
     const params = solved;
     const mode = gridCompareMode;
     const split = splitPct;
@@ -1189,7 +1468,7 @@
   let poseWebglFailed = $state(false);
 
   $effect(() => {
-    if (subTab !== "maps" || verifyView !== "poses3d" || !poseHostEl) return;
+    if (subTab !== "maps" || !poseHostEl) return;
     let gone = false;
     let teardown = () => {};
     poseWebglFailed = false;
@@ -1198,50 +1477,96 @@
       try {
         const THREE = await import("three");
         const { OrbitControls } = await import("three/examples/jsm/controls/OrbitControls.js");
+        const { createStudioLighting, createStudioRobotMesh, disposeStudioObject, loadRazeCameraMesh } = await import(
+          "../3d/studioScene"
+        );
         if (gone || !poseHostEl) return;
 
-        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "high-performance" });
-        renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+        const renderer = new THREE.WebGLRenderer({
+          antialias: prefs.quality3d !== "low",
+          alpha: true,
+          powerPreference: "high-performance",
+        });
+        renderer.setPixelRatio(Math.min(1.5, window.devicePixelRatio || 1));
+        renderer.shadowMap.autoUpdate = false;
+        renderer.shadowMap.needsUpdate = true;
         poseHostEl.appendChild(renderer.domElement);
 
         const scene = new THREE.Scene();
-        const camera = new THREE.PerspectiveCamera(42, 1, 0.05, 20);
-        camera.position.set(1.18, 0.72, -0.82);
+        const studio = createStudioLighting(scene, renderer, {
+          scale: 1.0,
+          groundY: -0.45,
+          center: [0, 0, 0.55],
+          quality: prefs.quality3d,
+          exposure: 1.12,
+          envIntensity: 0.88,
+          showGround: true,
+          groundSize: 3.4,
+          shadowExtent: 1.7,
+          shadowMapSize: 1024,
+          shadowOpacity: 0.4,
+          gridOpacity: 0.36,
+          maxPixelRatio: 1.5,
+        });
+
+        const camera = new THREE.PerspectiveCamera(42, 1, 0.04, 20);
+        camera.position.set(1.24, 0.68, -0.78);
 
         const controls = new OrbitControls(camera, renderer.domElement);
         controls.enableDamping = true;
-        controls.target.set(0, 0.0, 0.78);
+        controls.dampingFactor = 0.1;
+        controls.target.set(0, -0.02, 0.72);
 
-        scene.add(new THREE.AmbientLight(0xf1f5f9, 0.85));
-        const dir = new THREE.DirectionalLight(0xffffff, 1.3);
-        dir.position.set(1.5, 2.5, -1.0);
-        scene.add(dir);
+        let needsRender = true;
+        let shadowDirty = true;
+        let dampingFrames = 0;
+        controls.addEventListener("start", () => {
+          needsRender = true;
+          dampingFrames = 18;
+        });
+        controls.addEventListener("change", () => {
+          needsRender = true;
+          dampingFrames = Math.max(dampingFrames, 14);
+        });
+        controls.addEventListener("end", () => {
+          dampingFrames = Math.max(dampingFrames, 18);
+        });
 
-        // Floor optical grid beneath frustum
-        const floorGrid = new THREE.GridHelper(2.4, 24, 0x334155, 0x1e293b);
-        floorGrid.position.set(0, -0.45, 0.75);
-        scene.add(floorGrid);
-
-        // Camera housing & optical axis at origin (0, 0, 0), looking along +Z
+        // Studio Camera & Robot Mount Reference at origin (0, 0, 0), looking along +Z
         const camGroup = new THREE.Group();
-        const body = new THREE.Mesh(
-          new THREE.BoxGeometry(0.11, 0.075, 0.065),
-          new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.4, metalness: 0.65 }),
-        );
-        body.position.z = -0.032;
-        const lens = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.024, 0.028, 0.03, 20),
-          new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.25, metalness: 0.8 }),
-        );
-        lens.rotation.x = Math.PI / 2;
-        lens.position.z = 0.012;
-        const ring = new THREE.Mesh(
-          new THREE.TorusGeometry(0.024, 0.003, 10, 24),
-          new THREE.MeshBasicMaterial({ color: 0xe5484d }),
-        );
-        ring.position.z = 0.026;
-        camGroup.add(body, lens, ring, new THREE.AxesHelper(0.16));
+        const razeMesh = await loadRazeCameraMesh({
+          includeLensAssembly: true,
+          scale: 1.55,
+          diffuserColor: 0xe5484d,
+          diffuserIntensity: 0.75,
+        });
+        if (gone) return;
+        camGroup.add(razeMesh, new THREE.AxesHelper(0.16));
         scene.add(camGroup);
+
+        // Compact studio robot chassis beneath the camera so robot-to-calibration-board geometry is crystal clear
+        const studioRobot = createStudioRobotMesh({
+          chassisL,
+          chassisW,
+          bumperH,
+          wheelbase,
+          bumperColor,
+          teamNumber,
+          showTeamDecals: true,
+          showForwardChevron: false,
+          scale: 0.42,
+        });
+        // Rotate robot +X forward to align with optical +Z axis, seated cleanly on studio floor y = -0.45
+        studioRobot.rotation.y = -Math.PI / 2;
+        studioRobot.position.set(0, -0.45, -0.08);
+        scene.add(studioRobot);
+
+        // Clean support mast linking robot deck to camera lens at (0,0,0)
+        const mastMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.28, metalness: 0.88 });
+        const mast = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.36, 0.02), mastMat);
+        mast.position.set(0, -0.22, -0.03);
+        mast.castShadow = true;
+        scene.add(mast);
 
         const frustumGroup = new THREE.Group();
         const boardsGroup = new THREE.Group();
@@ -1282,17 +1607,13 @@
           while (g.children.length > 0) {
             const ch = g.children[0]!;
             g.remove(ch);
-            ch.traverse((node) => {
-              const m = node as InstanceType<typeof THREE.Mesh>;
-              m.geometry?.dispose();
-              for (const mat of [m.material ?? []].flat()) mat.dispose();
-            });
+            disposeStudioObject(ch);
           }
         };
 
-        const rebuildPoseScene = () => {
+        const rebuildPoseScene = (): boolean => {
           const sig = `${safeCols}x${safeRows}:${safeSquareMm}:${pattern}:${solved.fx.toFixed(1)}:${solved.fy.toFixed(1)}:${solved.width}x${solved.height}:${selectedFrameId}:${frames.map((f) => `${f.id}:${f.reprojPx}:${f.pose.tz}`).join(",")}`;
-          if (sig === lastSig) return;
+          if (sig === lastSig) return false;
           lastSig = sig;
 
           clearGroup(frustumGroup);
@@ -1314,7 +1635,6 @@
             new THREE.Vector3(hw, -hh, depth),
             new THREE.Vector3(0, 0, 0),
             new THREE.Vector3(-hw, -hh, depth),
-            // Far plane rectangle
             new THREE.Vector3(-hw, hh, depth),
             new THREE.Vector3(hw, hh, depth),
             new THREE.Vector3(hw, hh, depth),
@@ -1326,13 +1646,15 @@
           ];
           const frustumLines = new THREE.LineSegments(
             new THREE.BufferGeometry().setFromPoints(fPts),
-            new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.42 }),
+            new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.44 }),
           );
           frustumGroup.add(frustumLines);
 
-          // Render every captured 3D board pose
+          // Render every captured 3D board pose (reuse single plane & border geometry per rebuild)
           const bw = Math.max(0.12, Math.min(0.42, (safeCols * safeSquareMm) / 1000));
           const bh = Math.max(0.09, Math.min(0.32, (safeRows * safeSquareMm) / 1000));
+          const boardPlaneGeo = new THREE.PlaneGeometry(bw, bh);
+          const boardBorderGeo = new THREE.EdgesGeometry(new THREE.PlaneGeometry(bw + 0.008, bh + 0.008));
 
           for (const f of frames) {
             const isSel = f.id === selectedFrameId;
@@ -1347,17 +1669,18 @@
             );
 
             const plane = new THREE.Mesh(
-              new THREE.PlaneGeometry(bw, bh),
+              boardPlaneGeo,
               new THREE.MeshStandardMaterial({
                 map: boardTex,
                 side: THREE.DoubleSide,
-                roughness: 0.7,
+                roughness: 0.65,
                 transparent: true,
-                opacity: isSel ? 0.98 : 0.62,
+                opacity: isSel ? 0.98 : 0.68,
               }),
             );
+            plane.castShadow = true;
             const border = new THREE.LineSegments(
-              new THREE.EdgesGeometry(new THREE.PlaneGeometry(bw + 0.008, bh + 0.008)),
+              boardBorderGeo,
               new THREE.LineBasicMaterial({ color: isSel ? 0x22d3ee : errCol }),
             );
             g.add(plane, border);
@@ -1378,12 +1701,15 @@
               boardsGroup.add(
                 new THREE.LineSegments(
                   new THREE.BufferGeometry().setFromPoints(rayPts),
-                  new THREE.LineBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.45 }),
+                  new THREE.LineBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.48 }),
                 ),
               );
             }
             boardsGroup.add(g);
           }
+          needsRender = true;
+          shadowDirty = true;
+          return true;
         };
 
         rebuildPoseScene();
@@ -1395,6 +1721,7 @@
           renderer.setSize(w, h, false);
           camera.aspect = w / h;
           camera.updateProjectionMatrix();
+          needsRender = true;
         };
         const ro = new ResizeObserver(resize);
         ro.observe(poseHostEl);
@@ -1404,8 +1731,16 @@
         const loop = () => {
           if (gone) return;
           rebuildPoseScene();
-          controls.update();
-          renderer.render(scene, camera);
+          if (needsRender || dampingFrames > 0) {
+            if (dampingFrames > 0) dampingFrames--;
+            needsRender = false;
+            controls.update();
+            if (shadowDirty && renderer.shadowMap.enabled) {
+              renderer.shadowMap.needsUpdate = true;
+              shadowDirty = false;
+            }
+            renderer.render(scene, camera);
+          }
           raf = requestAnimationFrame(loop);
         };
         raf = requestAnimationFrame(loop);
@@ -1417,11 +1752,8 @@
           clearGroup(frustumGroup);
           clearGroup(boardsGroup);
           boardTex?.dispose();
-          scene.traverse((node) => {
-            const m = node as InstanceType<typeof THREE.Mesh>;
-            m.geometry?.dispose();
-            for (const mat of [m.material ?? []].flat()) mat.dispose();
-          });
+          studio.dispose();
+          disposeStudioObject(scene);
           renderer.dispose();
           renderer.forceContextLoss();
           renderer.domElement.remove();
@@ -1439,7 +1771,7 @@
 
   // Fallback 3D perspective projection canvas when headless WebGL isn't available
   $effect(() => {
-    if (subTab !== "maps" || verifyView !== "poses3d" || !poseWebglFailed || !poseFallbackCanvas) return;
+    if (subTab !== "maps" || !poseWebglFailed || !poseFallbackCanvas) return;
     const ctx = poseFallbackCanvas.getContext("2d");
     if (!ctx) return;
     const W = poseFallbackCanvas.width;
@@ -1629,73 +1961,60 @@
         }
       }
 
-      // Draw all (cols-1)*(rows-1) detected internal corners + magnified green/amber/crimson error vectors
-      const nCols = cols - 1;
-      const nRows = rows - 1;
-      const detectedLimit = Math.min(nCols * nRows, frameCorners(frame));
+      // Draw all detected internal corners + magnified green/amber/crimson error vectors
+      // Uses imported per-corner residuals when present, else deterministic Brown-Conrady residuals.
+      const residuals = computeFrameCornerResiduals(frame, params, cols, rows, sqMm);
       let sumSq = 0;
       let peakErr = 0;
       let greenCnt = 0;
       let amberCnt = 0;
       let redCnt = 0;
 
-      let idx = 0;
-      for (let r = 1; r <= nRows; r++) {
-        for (let c = 1; c <= nCols; c++) {
-          if (idx >= detectedLimit) break;
-          const bx = -bwM / 2 + (c * sqMm) / 1000;
-          const by = bhM / 2 - (r * sqMm) / 1000;
-          const [px, py] = projectBoardPt(bx, by);
+      for (const pt of residuals) {
+        const px = pt.u * sx;
+        const py = pt.v * sy;
+        const magPx = pt.errPx;
+        sumSq += magPx * magPx;
+        if (magPx > peakErr) peakErr = magPx;
 
-          // Deterministic per-corner residual matching frame RMSE, slightly larger near board perimeter
-          const normR = Math.hypot((c - (nCols + 1) / 2) / Math.max(1, nCols / 2), (r - (nRows + 1) / 2) / Math.max(1, nRows / 2));
-          const seed = Math.sin(frame.id * 91.7 + r * 37.3 + c * 17.9) * 43758.5453;
-          const frac = seed - Math.floor(seed);
-          const angle = frac * Math.PI * 2;
-          const magPx = frame.reprojPx * (0.55 + 0.55 * normR) * (0.65 + (0.7 * ((idx * 13 + frame.id * 7) % 10)) / 9);
-          sumSq += magPx * magPx;
-          if (magPx > peakErr) peakErr = magPx;
-
-          let col = "#10b981"; // green (< 0.25 px)
-          if (magPx > 0.4) {
-            col = "#ef4444"; // crimson (> 0.40 px)
-            redCnt++;
-          } else if (magPx >= 0.25) {
-            col = "#f59e0b"; // amber (0.25..0.40 px)
-            amberCnt++;
-          } else {
-            greenCnt++;
-          }
-
-          const vx = Math.cos(angle) * magPx * vecScale * sx;
-          const vy = Math.sin(angle) * magPx * vecScale * sy;
-          const ex = px + vx;
-          const ey = py + vy;
-
-          ctx.strokeStyle = col;
-          ctx.lineWidth = 1.45;
-          ctx.beginPath();
-          ctx.moveTo(px, py);
-          ctx.lineTo(ex, ey);
-          ctx.stroke();
-
-          ctx.fillStyle = col;
-          ctx.beginPath();
-          ctx.arc(px, py, 2.3, 0, Math.PI * 2);
-          ctx.fill();
-
-          const head = 4.2;
-          const ha = Math.atan2(vy, vx);
-          ctx.beginPath();
-          ctx.moveTo(ex, ey);
-          ctx.lineTo(ex - head * Math.cos(ha - 0.5), ey - head * Math.sin(ha - 0.5));
-          ctx.lineTo(ex - head * Math.cos(ha + 0.5), ey - head * Math.sin(ha + 0.5));
-          ctx.closePath();
-          ctx.fill();
-
-          idx++;
+        let col = "#10b981"; // green (< 0.25 px)
+        if (magPx > 0.4) {
+          col = "#ef4444"; // crimson (> 0.40 px)
+          redCnt++;
+        } else if (magPx >= 0.25) {
+          col = "#f59e0b"; // amber (0.25..0.40 px)
+          amberCnt++;
+        } else {
+          greenCnt++;
         }
+
+        const vx = pt.du * vecScale * sx;
+        const vy = pt.dv * vecScale * sy;
+        const ex = px + vx;
+        const ey = py + vy;
+
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 1.45;
+        ctx.beginPath();
+        ctx.moveTo(px, py);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.arc(px, py, 2.3, 0, Math.PI * 2);
+        ctx.fill();
+
+        const head = 4.2;
+        const ha = Math.atan2(vy, vx);
+        ctx.beginPath();
+        ctx.moveTo(ex, ey);
+        ctx.lineTo(ex - head * Math.cos(ha - 0.5), ey - head * Math.sin(ha - 0.5));
+        ctx.lineTo(ex - head * Math.cos(ha + 0.5), ey - head * Math.sin(ha + 0.5));
+        ctx.closePath();
+        ctx.fill();
       }
+      const idx = residuals.length;
 
       // Principal point crosshair
       const pcx = cx * sx;
@@ -1732,7 +2051,7 @@
     };
   });
 
-  // ----- 3D Robot Mount WebGL Scene (Swerve Chassis + TransformControls + Fixed Frustum) ---
+  // ----- 3D Robot Mount WebGL Scene (Shared Studio Scene + Swerve Chassis + TransformControls) ---
   $effect(() => {
     if (subTab !== "mount" || !hostEl) return;
     let gone = false;
@@ -1743,171 +2062,65 @@
         const THREE = await import("three");
         const { OrbitControls } = await import("three/examples/jsm/controls/OrbitControls.js");
         const { TransformControls } = await import("three/examples/jsm/controls/TransformControls.js");
-        const { RoomEnvironment } = await import("three/examples/jsm/environments/RoomEnvironment.js");
-        const { GLTFLoader } = await import("three/examples/jsm/loaders/GLTFLoader.js");
+        const { createStudioLighting, createStudioRobotMesh, disposeStudioObject, loadRazeCameraMesh } = await import(
+          "../3d/studioScene"
+        );
         if (gone || !hostEl) return;
 
-        const dprCap = prefs.quality3d === "low" ? 1 : prefs.quality3d === "medium" ? 1.5 : 2;
-        const renderer = new THREE.WebGLRenderer({ antialias: prefs.quality3d !== "low", alpha: true, powerPreference: "high-performance" });
-        renderer.setPixelRatio(Math.min(dprCap, window.devicePixelRatio || 1));
-        renderer.toneMapping = THREE.ACESFilmicToneMapping;
-        renderer.toneMappingExposure = 1.15;
-        renderer.shadowMap.enabled = prefs.quality3d !== "low";
-        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        const renderer = new THREE.WebGLRenderer({
+          antialias: prefs.quality3d !== "low",
+          alpha: true,
+          powerPreference: "high-performance",
+        });
+        renderer.setPixelRatio(Math.min(1.5, window.devicePixelRatio || 1));
+        renderer.shadowMap.autoUpdate = false;
+        renderer.shadowMap.needsUpdate = true;
         hostEl.appendChild(renderer.domElement);
 
         const scene = new THREE.Scene();
-        const pmrem = new THREE.PMREMGenerator(renderer);
-        const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-        scene.environment = envTex;
-        scene.environmentIntensity = 0.78;
+        const studio = createStudioLighting(scene, renderer, {
+          scale: 1.0,
+          groundY: 0,
+          center: [0, 0, 0],
+          quality: prefs.quality3d,
+          exposure: 1.12,
+          envIntensity: 0.88,
+          showGround: true,
+          groundSize: 3.4,
+          shadowExtent: 1.35,
+          shadowMapSize: 1024,
+          shadowOpacity: 0.38,
+          gridOpacity: 0.38,
+          maxPixelRatio: 1.5,
+        });
 
         const camera = new THREE.PerspectiveCamera(36, 1, 0.02, 16);
         camera.position.set(1.28, 0.94, 1.38);
         const controls = new OrbitControls(camera, renderer.domElement);
         controls.enableDamping = true;
+        controls.dampingFactor = 0.1;
         controls.target.set(0, 0.22, 0);
 
-        scene.add(new THREE.AmbientLight(0xf1f5f9, 0.45));
-        scene.add(new THREE.HemisphereLight(0xf8fafc, 0x1e293b, 0.85));
-        const key = new THREE.DirectionalLight(0xffffff, 1.8);
-        key.position.set(1.6, 3.0, 1.8);
-        key.castShadow = prefs.quality3d !== "low";
-        key.shadow.mapSize.set(1024, 1024);
-        scene.add(key);
-
-        const grid = new THREE.GridHelper(2.8, 28, 0xe5484d, 0x334155);
-        scene.add(grid);
+        let needsRender = true;
+        let shadowDirty = true;
+        let dampingFrames = 0;
+        controls.addEventListener("start", () => {
+          needsRender = true;
+          dampingFrames = 18;
+        });
+        controls.addEventListener("change", () => {
+          needsRender = true;
+          dampingFrames = Math.max(dampingFrames, 14);
+        });
+        controls.addEventListener("end", () => {
+          dampingFrames = Math.max(dampingFrames, 18);
+        });
 
         const robotGroup = new THREE.Group();
         scene.add(robotGroup);
 
-        // Procedural Cordura fabric weave canvas texture for realistic FRC bumpers
-        const makeFabricBumpTex = () => {
-          const c = document.createElement("canvas");
-          c.width = 128;
-          c.height = 128;
-          const ctx = c.getContext("2d")!;
-          ctx.fillStyle = "#808080";
-          ctx.fillRect(0, 0, 128, 128);
-          for (let y = 0; y < 128; y += 4) {
-            for (let x = 0; x < 128; x += 4) {
-              const odd = ((x + y) / 4) % 2 === 0;
-              ctx.fillStyle = odd ? "#9c9c9c" : "#666666";
-              ctx.fillRect(x, y, 2, 4);
-              ctx.fillStyle = odd ? "#747474" : "#929292";
-              ctx.fillRect(x + 2, y, 2, 4);
-            }
-          }
-          const tex = new THREE.CanvasTexture(c);
-          tex.wrapS = THREE.RepeatWrapping;
-          tex.wrapT = THREE.RepeatWrapping;
-          tex.repeat.set(16, 16);
-          return tex;
-        };
-        const fabricBump = makeFabricBumpTex();
-
-        const makeTeamTex = (num: string) => {
-          const c = document.createElement("canvas");
-          c.width = 640;
-          c.height = 200;
-          const ctx = c.getContext("2d")!;
-          ctx.clearRect(0, 0, c.width, c.height);
-          const text = (num || "6390").trim().toUpperCase();
-          const digits = text.split("");
-          const GLYPHS: Record<string, [number, number][]> = {
-            "0": [[0.18,0],[0.82,0],[1,0.16],[1,0.84],[0.82,1],[0.18,1],[0,0.84],[0,0.16],[0.18,0]],
-            "1": [[0.32,0.14],[0.55,0],[0.55,1],[0.24,1],[0.82,1]],
-            "2": [[0.06,0.16],[0.22,0],[0.82,0],[0.98,0.15],[0.98,0.4],[0.82,0.52],[0.18,0.52],[0.02,0.66],[0.02,1],[0.98,1]],
-            "3": [[0.06,0.14],[0.22,0],[0.82,0],[0.98,0.15],[0.98,0.38],[0.82,0.5],[0.36,0.5],[0.82,0.5],[0.98,0.62],[0.98,0.85],[0.82,1],[0.22,1],[0.06,0.86]],
-            "4": [[0.14,0],[0.14,0.52],[0.96,0.52],[0.76,0.52],[0.76,0],[0.76,1]],
-            "5": [[0.94,0],[0.1,0],[0.1,0.46],[0.82,0.46],[0.98,0.6],[0.98,0.86],[0.82,1],[0.2,1],[0.04,0.86]],
-            "6": [[0.92,0.12],[0.78,0],[0.22,0],[0.04,0.16],[0.04,0.84],[0.22,1],[0.82,1],[0.98,0.84],[0.98,0.6],[0.82,0.46],[0.04,0.46]],
-            "7": [[0.04,0],[0.98,0],[0.98,0.14],[0.42,1]],
-            "8": [[0.22,0],[0.78,0],[0.96,0.15],[0.96,0.38],[0.8,0.5],[0.2,0.5],[0.04,0.38],[0.04,0.15],[0.22,0],[0.2,0.5],[0.04,0.62],[0.04,0.85],[0.22,1],[0.78,1],[0.96,0.85],[0.96,0.62],[0.8,0.5]],
-            "9": [[0.96,0.52],[0.2,0.52],[0.04,0.38],[0.04,0.15],[0.22,0],[0.8,0],[0.96,0.15],[0.96,0.84],[0.8,1],[0.2,1],[0.08,0.88]],
-          };
-          const allVector = digits.length > 0 && digits.every((ch) => Boolean(GLYPHS[ch]));
-          if (allVector) {
-            const gh = 152;
-            const gw = Math.min(108, Math.floor((c.width - 72) / Math.max(1, digits.length) - 22));
-            const gap = 26;
-            const totalW = digits.length * gw + (digits.length - 1) * gap;
-            const startX = (c.width - totalW) / 2;
-            const startY = (c.height - gh) / 2;
-            ctx.save();
-            ctx.transform(1, 0, -0.07, 1, 10, 0);
-            ctx.lineCap = "square";
-            ctx.lineJoin = "miter";
-            for (const [stroke, w] of [["rgba(8,10,16,0.55)", 26], ["#ffffff", 19]] as const) {
-              ctx.strokeStyle = stroke;
-              ctx.lineWidth = w;
-              digits.forEach((ch, idx) => {
-                const pts = GLYPHS[ch]!;
-                const ox = startX + idx * (gw + gap);
-                ctx.beginPath();
-                pts.forEach(([px, py], i) => {
-                  const x = ox + px * gw;
-                  const y = startY + py * gh;
-                  if (i === 0) ctx.moveTo(x, y);
-                  else ctx.lineTo(x, y);
-                });
-                ctx.stroke();
-              });
-            }
-            ctx.restore();
-          } else {
-            ctx.save();
-            ctx.translate(c.width / 2, c.height / 2 + 4);
-            ctx.scale(0.82, 1.24);
-            ctx.font = "900 124px 'Eurostile', 'Microgramma', 'Barlow Condensed', 'Roboto Condensed', sans-serif";
-            ctx.textAlign = "center";
-            ctx.textBaseline = "middle";
-            ctx.strokeStyle = "rgba(8, 10, 16, 0.55)";
-            ctx.lineWidth = 8;
-            ctx.strokeText(text, 0, 0);
-            ctx.fillStyle = "#ffffff";
-            ctx.fillText(text, 0, 0);
-            ctx.restore();
-          }
-          const tex = new THREE.CanvasTexture(c);
-          tex.colorSpace = THREE.SRGBColorSpace;
-          tex.anisotropy = 4;
-          return tex;
-        };
-
-        const roundedRectShape = (w: number, d: number, r: number) => {
-          const s = new THREE.Shape();
-          const hw = w / 2, hd = d / 2;
-          s.moveTo(-hw + r, -hd);
-          s.lineTo(hw - r, -hd);
-          s.quadraticCurveTo(hw, -hd, hw, -hd + r);
-          s.lineTo(hw, hd - r);
-          s.quadraticCurveTo(hw, hd, hw - r, hd);
-          s.lineTo(-hw + r, hd);
-          s.quadraticCurveTo(-hw, hd, -hw, hd - r);
-          s.lineTo(-hw, -hd + r);
-          s.quadraticCurveTo(-hw, -hd, -hw + r, -hd);
-          return s;
-        };
-
-        const roundedHolePath = (w: number, d: number, r: number) => {
-          const p = new THREE.Path();
-          const hw = w / 2, hd = d / 2;
-          p.moveTo(-hw + r, -hd);
-          p.lineTo(hw - r, -hd);
-          p.quadraticCurveTo(hw, -hd, hw, -hd + r);
-          p.lineTo(hw, hd - r);
-          p.quadraticCurveTo(hw, hd, hw - r, hd);
-          p.lineTo(-hw + r, hd);
-          p.quadraticCurveTo(-hw, hd, -hw, hd - r);
-          p.lineTo(-hw, -hd + r);
-          p.quadraticCurveTo(-hw, -hd, -hw + r, -hd);
-          return p;
-        };
-
-        let teamTex: InstanceType<typeof THREE.CanvasTexture> | null = null;
         let lastSig = "";
+        let lastPoseSig = "";
 
         const rebuildChassis = () => {
           const sig = `${teamNumber}:${bumperColor}:${chassisL.toFixed(3)}:${chassisW.toFixed(3)}:${bumperH.toFixed(3)}:${wheelbase.toFixed(3)}`;
@@ -1916,150 +2129,49 @@
           while (robotGroup.children.length > 0) {
             const child = robotGroup.children[0]!;
             robotGroup.remove(child);
+            disposeStudioObject(child);
           }
-          teamTex?.dispose();
 
-          const colInt = bumperColor === "red" ? 0xb91c1c : 0x1d4ed8;
-          const bL = chassisL + 0.14;
-          const bW = chassisW + 0.14;
-          const bH = Math.max(0.08, Math.min(0.22, bumperH));
-          const frameY = 0.095;
-
-          const aluMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.24, metalness: 0.88 });
-          const darkAluMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.42, metalness: 0.78 });
-          const wheelMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.9, metalness: 0.06 });
-          const accentMat = new THREE.MeshStandardMaterial({ color: 0xe5484d, roughness: 0.32, metalness: 0.72 });
-
-          // 1. Hollow Rounded Fabric-Textured Perimeter Bumpers (true FRC Cordura bumper ring!)
-          const outer = roundedRectShape(bL, bW, 0.085);
-          outer.holes.push(roundedHolePath(chassisL - 0.01, chassisW - 0.01, 0.02));
-          const bGeo = new THREE.ExtrudeGeometry(outer, {
-            depth: bH,
-            bevelEnabled: true,
-            bevelThickness: 0.016,
-            bevelSize: 0.016,
-            bevelSegments: 4,
+          const mesh = createStudioRobotMesh({
+            chassisL,
+            chassisW,
+            bumperH,
+            wheelbase,
+            bumperColor,
+            teamNumber,
+            showTeamDecals: true,
+            showForwardChevron: true,
+            showMast: false,
           });
-          bGeo.rotateX(Math.PI / 2);
-          const bumper = new THREE.Mesh(
-            bGeo,
-            new THREE.MeshStandardMaterial({
-              color: colInt,
-              roughness: 0.84,
-              metalness: 0.02,
-              bumpMap: fabricBump,
-              bumpScale: 0.004,
-            }),
-          );
-          bumper.position.y = 0.055 + bH;
-          bumper.castShadow = true;
-          bumper.receiveShadow = true;
-          robotGroup.add(bumper);
-
-          // Subtle Embossed Vinyl Team # Decals fitted cleanly on all 4 fabric bumper faces
-          teamTex = makeTeamTex(teamNumber);
-          const decalMat = new THREE.MeshStandardMaterial({
-            map: teamTex,
-            transparent: true,
-            roughness: 0.62,
-            metalness: 0.02,
-            polygonOffset: true,
-            polygonOffsetFactor: -1,
-          });
-          const dW = Math.min(0.48, chassisW * 0.66);
-          const dH = Math.min(0.132, bH * 0.9);
-          const decalGeo = new THREE.PlaneGeometry(dW, dH);
-          const decalY = 0.055 + bH * 0.5;
-          const makeDecal = (x: number, z: number, ry: number) => {
-            const m = new THREE.Mesh(decalGeo, decalMat);
-            m.position.set(x, decalY, z);
-            m.rotation.y = ry;
-            return m;
-          };
-          robotGroup.add(
-            makeDecal(bL / 2 + 0.018, 0, Math.PI / 2),
-            makeDecal(-bL / 2 - 0.018, 0, -Math.PI / 2),
-            makeDecal(0, bW / 2 + 0.018, 0),
-            makeDecal(0, -bW / 2 - 0.018, Math.PI),
-          );
-
-          // 2. Clean Brushed-Aluminum 2x1" Perimeter Frame Rails + Recessed Bellypan
-          const railThick = 0.028;
-          const railH = 0.052;
-          const railFront = new THREE.Mesh(new THREE.BoxGeometry(railThick, railH, chassisW), aluMat);
-          railFront.position.set(chassisL / 2 - railThick / 2, frameY, 0);
-          const railBack = railFront.clone();
-          railBack.position.x = -chassisL / 2 + railThick / 2;
-          const railLeft = new THREE.Mesh(new THREE.BoxGeometry(chassisL, railH, railThick), aluMat);
-          railLeft.position.set(0, frameY, -chassisW / 2 + railThick / 2);
-          const railRight = railLeft.clone();
-          railRight.position.z = chassisW / 2 - railThick / 2;
-          const bellypan = new THREE.Mesh(new THREE.BoxGeometry(chassisL - 0.05, 0.008, chassisW - 0.05), darkAluMat);
-          bellypan.position.y = frameY - 0.022;
-          bellypan.receiveShadow = true;
-          robotGroup.add(railFront, railBack, railLeft, railRight, bellypan);
-
-          // 3. 4 Corner Swerve Drive Modules
-          const halfWbX = Math.min(chassisL / 2 - 0.075, wheelbase / 2);
-          const halfWbZ = Math.min(chassisW / 2 - 0.075, wheelbase / 2);
-          const wheelGeo = new THREE.CylinderGeometry(0.05, 0.05, 0.038, 24);
-          wheelGeo.rotateX(Math.PI / 2);
-          const motorGeo = new THREE.CylinderGeometry(0.028, 0.028, 0.068, 16);
-          const ringGeo = new THREE.CylinderGeometry(0.054, 0.054, 0.012, 20);
-          for (const sx of [-1, 1]) {
-            for (const sz of [-1, 1]) {
-              const mod = new THREE.Group();
-              mod.position.set(sx * halfWbX, 0, sz * halfWbZ);
-              const wheel = new THREE.Mesh(wheelGeo, wheelMat);
-              wheel.position.y = 0.05;
-              wheel.castShadow = true;
-              const steerRing = new THREE.Mesh(ringGeo, accentMat);
-              steerRing.position.y = frameY + 0.026;
-              const driveMotor = new THREE.Mesh(motorGeo, aluMat);
-              driveMotor.position.set(0, frameY + 0.064, 0);
-              driveMotor.castShadow = true;
-              mod.add(wheel, steerRing, driveMotor);
-              robotGroup.add(mod);
-            }
-          }
+          robotGroup.add(mesh);
 
           // Forward (+X) heading arrow on chassis
           robotGroup.add(
-            new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, frameY + 0.035, 0), chassisL * 0.48, 0x10b981, 0.08, 0.05),
+            new THREE.ArrowHelper(
+              new THREE.Vector3(1, 0, 0),
+              new THREE.Vector3(0, 0.135, 0),
+              chassisL * 0.48,
+              0x10b981,
+              0.08,
+              0.05,
+            ),
           );
+          needsRender = true;
+          shadowDirty = true;
         };
         rebuildChassis();
 
-        // Camera Mount Node + FIXED Frustum Cone (apex at lens z=0!)
+        // Camera Mount Node + Studio Raze CAD Mesh + FIXED Frustum Cone (apex at lens z=0!)
         const camMount = new THREE.Group();
         const camVisual = new THREE.Group();
-        try {
-          const gltf = await new GLTFLoader().loadAsync("/models/raze-case.glb");
-          if (!gone) {
-            gltf.scene.traverse((node) => {
-              const m = node as InstanceType<typeof THREE.Mesh>;
-              if (m.isMesh) {
-                const name = m.name || m.parent?.name || "";
-                m.material =
-                  name === "HEATSINK"
-                    ? new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.3, metalness: 0.85 })
-                    : name === "DIFFUSER"
-                      ? new THREE.MeshStandardMaterial({ color: 0xf8fafc, emissive: 0xe5484d, emissiveIntensity: 0.55 })
-                      : new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.48, metalness: 0.15 });
-                m.castShadow = true;
-              }
-            });
-            gltf.scene.scale.setScalar(1.35);
-            camVisual.add(gltf.scene);
-          }
-        } catch {
-          camVisual.add(
-            new THREE.Mesh(
-              new THREE.BoxGeometry(0.08, 0.06, 0.05),
-              new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.45, metalness: 0.4 }),
-            ),
-          );
-        }
+        const razeCam = await loadRazeCameraMesh({
+          includeLensAssembly: true,
+          scale: 1.35,
+          diffuserColor: 0xe5484d,
+          diffuserIntensity: 0.6,
+        });
+        if (gone) return;
+        camVisual.add(razeCam);
 
         // FIXED FOV Frustum: rotateX(-PI/2) puts apex at z=0 (camera lens) and widens outward along +Z!
         const coneDepth = 0.85;
@@ -2086,14 +2198,21 @@
         tCtrl.attach(camMount);
         const tHelper = tCtrl.getHelper();
         scene.add(tHelper);
-        setGizmoModeFn = (mode) => tCtrl.setMode(mode);
+        setGizmoModeFn = (mode) => {
+          tCtrl.setMode(mode);
+          needsRender = true;
+        };
 
         tCtrl.addEventListener("dragging-changed", (ev: { value: unknown }) => {
           isGizmoDragging = Boolean(ev.value);
           controls.enabled = !isGizmoDragging;
+          needsRender = true;
+          shadowDirty = true;
         });
 
         tCtrl.addEventListener("objectChange", () => {
+          needsRender = true;
+          shadowDirty = true;
           if (!isGizmoDragging) return;
           mountX = Number(camMount.position.x.toFixed(3));
           mountY = Number((-camMount.position.z).toFixed(3));
@@ -2111,6 +2230,7 @@
           renderer.setSize(w, h, false);
           camera.aspect = w / h;
           camera.updateProjectionMatrix();
+          needsRender = true;
         };
         const ro = new ResizeObserver(resize);
         ro.observe(hostEl);
@@ -2122,16 +2242,31 @@
           rebuildChassis();
           if (tCtrl.mode !== gizmoMode) {
             tCtrl.setMode(gizmoMode);
+            needsRender = true;
           }
           if (!isGizmoDragging) {
-            camMount.position.set(mountX, mountZ, -mountY);
-            camMount.rotation.order = "YXZ";
-            camMount.rotation.y = ((yawDeg + 90) * Math.PI) / 180;
-            camMount.rotation.x = (pitchDeg * Math.PI) / 180;
-            camMount.rotation.z = (rollDeg * Math.PI) / 180;
+            const pSig = `${mountX}:${mountY}:${mountZ}:${rollDeg}:${pitchDeg}:${yawDeg}`;
+            if (pSig !== lastPoseSig) {
+              lastPoseSig = pSig;
+              camMount.position.set(mountX, mountZ, -mountY);
+              camMount.rotation.order = "YXZ";
+              camMount.rotation.y = ((yawDeg + 90) * Math.PI) / 180;
+              camMount.rotation.x = (pitchDeg * Math.PI) / 180;
+              camMount.rotation.z = (rollDeg * Math.PI) / 180;
+              needsRender = true;
+              shadowDirty = true;
+            }
           }
-          controls.update();
-          renderer.render(scene, camera);
+          if (needsRender || isGizmoDragging || dampingFrames > 0) {
+            if (dampingFrames > 0) dampingFrames--;
+            needsRender = false;
+            controls.update();
+            if (shadowDirty && renderer.shadowMap.enabled) {
+              renderer.shadowMap.needsUpdate = true;
+              shadowDirty = false;
+            }
+            renderer.render(scene, camera);
+          }
           raf = requestAnimationFrame(loop);
         };
         raf = requestAnimationFrame(loop);
@@ -2141,17 +2276,11 @@
           setGizmoModeFn = null;
           ro.disconnect();
           tCtrl.detach();
+          scene.remove(tHelper);
           tCtrl.dispose();
           controls.dispose();
-          teamTex?.dispose();
-          fabricBump.dispose();
-          envTex.dispose();
-          pmrem.dispose();
-          scene.traverse((node) => {
-            const m = node as InstanceType<typeof THREE.Mesh>;
-            m.geometry?.dispose();
-            for (const mat of [m.material ?? []].flat()) mat.dispose();
-          });
+          studio.dispose();
+          disposeStudioObject(scene);
           renderer.dispose();
           renderer.forceContextLoss();
           renderer.domElement.remove();
@@ -2188,13 +2317,20 @@
       </span>
       <PrefsControls showUnits={true} compact={true} />
     {:else}
-      <label class="btn sm" style="cursor:pointer">
-        <Icon name="upload" />Import Calibration JSON
-        <input type="file" accept=".json" style="display:none" onchange={importCalibJson} />
-      </label>
-      <button type="button" class="btn sm quiet" onclick={() => exportCalibJson(exportFormat)}>
-        <Icon name="download" />Export JSON
-      </button>
+      <div class="export-group">
+        <select class="sel mono" bind:value={exportFormat} aria-label="Calibration JSON format">
+          <option value="helios">HeliOS / Atlas Full JSON</option>
+          <option value="opencv">OpenCV JSON</option>
+          <option value="photonvision">PhotonVision JSON</option>
+        </select>
+        <label class="btn sm" style="cursor:pointer">
+          <Icon name="upload" />Import JSON
+          <input type="file" accept=".json" style="display:none" onchange={importCalibJson} />
+        </label>
+        <button type="button" class="btn sm pri" onclick={() => exportCalibJson(exportFormat)}>
+          <Icon name="download" />Export JSON
+        </button>
+      </div>
     {/if}
   </div>
 
@@ -2481,128 +2617,132 @@
       </aside>
     </div>
   {:else}
-    <!-- Step 4: Optical Verification & Distortion Inspection Suite -->
-    <div class="verify-wrap">
+    <!-- Step 4: Optical Verification & Distortion Inspection Suite (4 Separate Spacious Cards + RMSE & Summary) -->
+    <div class="verify-wrap" data-verify-suite>
       <div class="verify-toolbar">
-        <div class="seg" role="group" aria-label="Optical verification view">
-          <button type="button" class:on={verifyView === "heatmap"} onclick={() => (verifyView = "heatmap")}>
-            <Icon name="aperture" />Distortion Heatmap
-          </button>
-          <button type="button" class:on={verifyView === "grid"} onclick={() => (verifyView = "grid")}>
-            <Icon name="grid" />Warped vs Undistorted
-          </button>
-          <button type="button" class:on={verifyView === "poses3d"} onclick={() => (verifyView = "poses3d")}>
-            <Icon name="cube" />3D Pose Coverage
-          </button>
-        </div>
         <span class="chip ok mono">RMS {solved.rmsPx} px</span>
         <span class="chip neu mono">{solved.width}×{solved.height} · FOV {fovH}°×{fovV}°</span>
+        <span class="chip {poseCoverageStats.score >= 70 ? 'ok' : 'warn'} mono">Coverage {poseCoverageStats.score}%</span>
+        <span class="chip acc mono">Peak {maxDistPx} px</span>
+        <span class="chip neu mono">{boardSpecCode}</span>
         <span class="sp"></span>
-        <div class="export-group">
-          <select class="sel mono" bind:value={exportFormat} aria-label="Calibration JSON export format">
-            <option value="photonvision">PhotonVision JSON</option>
+        <div class="export-group" data-calib-io>
+          <select class="sel mono" bind:value={exportFormat} aria-label="Calibration JSON export format" data-calib-format>
+            <option value="helios">HeliOS / Atlas Full JSON</option>
             <option value="opencv">OpenCV JSON</option>
-            <option value="helios">HeliOS JSON</option>
+            <option value="photonvision">PhotonVision JSON</option>
           </select>
+          <label class="btn sm" style="cursor:pointer" title="Import HeliOS / Atlas, OpenCV, or PhotonVision calibration JSON">
+            <Icon name="upload" />Import
+            <input type="file" accept=".json" style="display:none" onchange={importCalibJson} />
+          </label>
           <button type="button" class="btn sm pri" onclick={() => exportCalibJson(exportFormat)}>
-            <Icon name="download" />Export {exportFormat === "photonvision" ? "PhotonVision" : exportFormat === "opencv" ? "OpenCV" : "HeliOS"}
+            <Icon name="download" />Export {exportFormat === "helios" ? "HeliOS / Atlas" : exportFormat === "opencv" ? "OpenCV" : "PhotonVision"}
           </button>
         </div>
       </div>
 
       <div class="maps-grid">
-        <!-- Primary Switchable Optical Inspection Card -->
-        <div class="map-card">
-          {#if verifyView === "heatmap"}
-            <div class="map-head">
-              <b>2D Distortion Heatmap &amp; Vector Field</b>
-              <HelpTip text="Visualizes Brown-Conrady lens distortion across the sensor. White arrows show pixel displacement direction; lower corner peak means flatter optics." />
-              <span class="chip acc mono">Peak {maxDistPx} px</span>
-              <span class="sp"></span>
-              <span class="faint mono" style="font-size:10px">Brown-Conrady</span>
+        <!-- Card 1: 2D Radial & Tangential Distortion Heatmap -->
+        <div class="map-card" data-verify-card="heatmap">
+          <div class="map-head">
+            <Icon name="aperture" />
+            <b>2D Radial &amp; Tangential Distortion Heatmap</b>
+            <HelpTip text="Visualizes Brown-Conrady radial & tangential lens distortion across the sensor. White arrows show pixel displacement direction; lower corner peak means flatter optics." />
+            <span class="chip acc mono">Peak {maxDistPx} px</span>
+            <span class="sp"></span>
+            <span class="faint mono" style="font-size:10px">Brown-Conrady</span>
+          </div>
+          <div class="dist-stage">
+            <canvas bind:this={distCanvas} width="560" height="350" class="dist-canvas"></canvas>
+            <div class="heat-legend mono">
+              <span>0 px</span>
+              <span class="heat-grad"></span>
+              <span>{maxDistPx} px</span>
             </div>
-            <div class="dist-stage">
-              <canvas bind:this={distCanvas} width="520" height="325" class="dist-canvas"></canvas>
-              <div class="heat-legend mono">
-                <span>0 px</span>
-                <span class="heat-grad"></span>
-                <span>{maxDistPx} px</span>
-              </div>
-            </div>
-          {:else if verifyView === "grid"}
-            <div class="map-head">
-              <b>Warped vs Undistorted Grid Comparison</b>
-              <span class="sp"></span>
-              <div class="seg">
-                <button type="button" class:on={gridCompareMode === "split"} onclick={() => (gridCompareMode = "split")}>Split</button>
-                <button type="button" class:on={gridCompareMode === "overlay"} onclick={() => (gridCompareMode = "overlay")}>Overlay</button>
-              </div>
-              <div class="seg">
-                <button type="button" class:on={gridAmp === 1} onclick={() => (gridAmp = 1)}>1×</button>
-                <button type="button" class:on={gridAmp === 3} onclick={() => (gridAmp = 3)}>3×</button>
-              </div>
-            </div>
-            <div class="dist-stage">
-              <canvas
-                bind:this={gridCanvas}
-                width="520"
-                height="325"
-                class="dist-canvas"
-                style={gridCompareMode === "split" ? "cursor:ew-resize" : ""}
-                onpointerdown={(e) => {
-                  if (gridCompareMode !== "split") return;
-                  draggingCurtain = true;
-                  (e.currentTarget as HTMLCanvasElement).setPointerCapture(e.pointerId);
-                  updateCurtainFromPointer(e);
-                }}
-                onpointermove={(e) => {
-                  if (!draggingCurtain || gridCompareMode !== "split") return;
-                  updateCurtainFromPointer(e);
-                }}
-                onpointerup={() => (draggingCurtain = false)}
-                onpointercancel={() => (draggingCurtain = false)}
-              ></canvas>
-              <div class="grid-controls mono">
-                {#if gridCompareMode === "split"}
-                  <span class="faint">Curtain</span>
-                  <input type="range" min="10" max="90" bind:value={splitPct} aria-label="Warped vs undistorted split curtain" />
-                  <span>{splitPct}%</span>
-                {:else}
-                  <span style="color:#f87171">--- Raw Warped ({gridAmp}×)</span>
-                  <span style="color:#34d399">— Undistorted Rectilinear</span>
-                  <span class="sp"></span>
-                  <span class="faint">k1={solved.k1.toFixed(4)}</span>
-                {/if}
-              </div>
-            </div>
-          {:else}
-            <div class="map-head">
-              <b>3D Board-Pose Coverage Viewer</b>
-              <span class="chip {poseCoverageStats.score >= 70 ? 'ok' : 'warn'} mono">Coverage {poseCoverageStats.score}%</span>
-              <span class="sp"></span>
-              <span class="faint mono" style="font-size:10px">{frames.length} poses · drag to orbit</span>
-            </div>
-            <div class="pose3d-stage">
-              {#if poseWebglFailed}
-                <canvas bind:this={poseFallbackCanvas} width="520" height="325" class="dist-canvas"></canvas>
-              {:else}
-                <div class="pose-three-host" bind:this={poseHostEl}></div>
-              {/if}
-              <div class="pose-hud mono">
-                <span>Pitch Δ{poseCoverageStats.pitchSpan}°</span>
-                <span>Yaw Δ{poseCoverageStats.yawSpan}°</span>
-                <span>Depth {poseCoverageStats.minDist}–{poseCoverageStats.maxDist}m</span>
-                <span class="sp"></span>
-                <span>Active #{selectedFrameId}</span>
-              </div>
-            </div>
-          {/if}
+          </div>
         </div>
 
-        <!-- Detected Marker Overlay & Reprojection Error Vectors Card -->
-        <div class="map-card">
+        <!-- Card 2: Warped vs Undistorted Grid Comparison -->
+        <div class="map-card" data-verify-card="grid">
           <div class="map-head">
-            <b>Detected Markers &amp; Error Vectors</b>
+            <Icon name="grid" />
+            <b>Warped vs Undistorted Grid Comparison</b>
+            <span class="sp"></span>
+            <div class="seg">
+              <button type="button" class:on={gridCompareMode === "split"} onclick={() => (gridCompareMode = "split")}>Split</button>
+              <button type="button" class:on={gridCompareMode === "overlay"} onclick={() => (gridCompareMode = "overlay")}>Overlay</button>
+            </div>
+            <div class="seg">
+              <button type="button" class:on={gridAmp === 1} onclick={() => (gridAmp = 1)}>1×</button>
+              <button type="button" class:on={gridAmp === 3} onclick={() => (gridAmp = 3)}>3×</button>
+            </div>
+          </div>
+          <div class="dist-stage">
+            <canvas
+              bind:this={gridCanvas}
+              width="560"
+              height="350"
+              class="dist-canvas"
+              style={gridCompareMode === "split" ? "cursor:ew-resize" : ""}
+              onpointerdown={(e) => {
+                if (gridCompareMode !== "split") return;
+                draggingCurtain = true;
+                (e.currentTarget as HTMLCanvasElement).setPointerCapture(e.pointerId);
+                updateCurtainFromPointer(e);
+              }}
+              onpointermove={(e) => {
+                if (!draggingCurtain || gridCompareMode !== "split") return;
+                updateCurtainFromPointer(e);
+              }}
+              onpointerup={() => (draggingCurtain = false)}
+              onpointercancel={() => (draggingCurtain = false)}
+            ></canvas>
+            <div class="grid-controls mono">
+              {#if gridCompareMode === "split"}
+                <span class="faint">Curtain</span>
+                <input type="range" min="10" max="90" bind:value={splitPct} aria-label="Warped vs undistorted split curtain" />
+                <span>{splitPct}%</span>
+              {:else}
+                <span style="color:#f87171">--- Raw Warped ({gridAmp}×)</span>
+                <span style="color:#34d399">— Undistorted Rectilinear</span>
+                <span class="sp"></span>
+                <span class="faint">k1={solved.k1.toFixed(4)}</span>
+              {/if}
+            </div>
+          </div>
+        </div>
+
+        <!-- Card 3: 3D Board-Pose Coverage Viewer (Shared Studio Lighting & Robot Mesh!) -->
+        <div class="map-card" data-verify-card="poses3d">
+          <div class="map-head">
+            <Icon name="cube" />
+            <b>3D Board-Pose Coverage Viewer</b>
+            <span class="chip {poseCoverageStats.score >= 70 ? 'ok' : 'warn'} mono">Coverage {poseCoverageStats.score}%</span>
+            <span class="sp"></span>
+            <span class="faint mono" style="font-size:10px">{frames.length} poses · drag to orbit</span>
+          </div>
+          <div class="pose3d-stage">
+            {#if poseWebglFailed}
+              <canvas bind:this={poseFallbackCanvas} width="560" height="350" class="dist-canvas"></canvas>
+            {:else}
+              <div class="pose-three-host" bind:this={poseHostEl}></div>
+            {/if}
+            <div class="pose-hud mono">
+              <span>Pitch Δ{poseCoverageStats.pitchSpan}°</span>
+              <span>Yaw Δ{poseCoverageStats.yawSpan}°</span>
+              <span>Depth {poseCoverageStats.minDist}–{poseCoverageStats.maxDist}m</span>
+              <span class="sp"></span>
+              <span>Active #{selectedFrameId}</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Card 4: Detected Markers & Reprojection Error Vectors -->
+        <div class="map-card" data-verify-card="vectors">
+          <div class="map-head">
+            <Icon name="target" />
+            <b>Detected Markers &amp; Reprojection Error Vectors</b>
             {#if selectedFrame}
               <span class="chip {selectedFrame.reprojPx > 0.35 ? 'err' : selectedFrame.reprojPx > 0.25 ? 'warn' : 'ok'} mono">
                 Frame #{selectedFrame.id} · {selectedFrame.reprojPx.toFixed(2)} px
@@ -2616,7 +2756,7 @@
             </div>
           </div>
           <div class="dist-stage">
-            <canvas bind:this={overlayCanvas} width="520" height="325" class="dist-canvas"></canvas>
+            <canvas bind:this={overlayCanvas} width="560" height="350" class="dist-canvas"></canvas>
             <div class="vec-legend mono" style="font-size:9.5px;line-height:1.35">
               <span><i class="dot dot-ok"></i>&lt;0.25px ({overlayStats.greenCnt})</span>
               <span><i class="dot dot-warn"></i>0.25–0.40 ({overlayStats.amberCnt})</span>
@@ -2627,13 +2767,14 @@
           </div>
         </div>
 
-        <!-- Per-Frame Reprojection Error (RMSE) Bar Chart (interactive frame selection!) -->
-        <div class="map-card">
+        <!-- Card 5: Per-Frame Reprojection Error (RMSE) Bar Chart -->
+        <div class="map-card" data-verify-card="rmse">
           <div class="map-head">
+            <Icon name="activity" />
             <b>Per-Frame Reprojection Error (RMSE)</b>
             <span class="chip ok mono">{frames.length} frames</span>
             <span class="sp"></span>
-            <span class="faint mono" style="font-size:10px">Click frame to inspect</span>
+            <span class="faint mono" style="font-size:10px">Click frame to inspect in 3D &amp; vectors</span>
           </div>
           <div class="reproj-bars">
             {#each frames as f (f.id)}
@@ -2656,31 +2797,46 @@
           </div>
         </div>
 
-        <!-- Intrinsics Matrix + Radial Distortion Profile Curve -->
-        <div class="map-card">
+        <!-- Card 6: Camera Matrix, Distortion Summary, Radial Profile & Export/Import -->
+        <div class="map-card" data-verify-card="summary">
           <div class="map-head">
-            <b>Intrinsics &amp; Radial Distortion Profile</b>
+            <Icon name="sliders" />
+            <b>Camera Matrix, Distortion Summary &amp; Export</b>
             <span class="chip neu mono">±{radialMaxAbs} px</span>
             <span class="sp"></span>
             <span class="faint mono" style="font-size:10px">{boardSpecCode}</span>
           </div>
-          <svg viewBox="0 0 320 184" class="map-svg" aria-label="Radial distortion curve">
-            <rect x="30" y="10" width="280" height="152" rx="4" fill="#0f141d" stroke="#334155" />
-            <line x1="30" y1="88" x2="310" y2="88" stroke="#475569" stroke-dasharray="3 3" />
-            <line x1="170" y1="10" x2="170" y2="162" stroke="#1e293b" stroke-dasharray="3 3" />
+          <svg viewBox="0 0 320 168" class="map-svg" aria-label="Radial distortion curve">
+            <rect x="30" y="10" width="280" height="136" rx="4" fill="#0f141d" stroke="#334155" />
+            <line x1="30" y1="78" x2="310" y2="78" stroke="#475569" stroke-dasharray="3 3" />
+            <line x1="170" y1="10" x2="170" y2="146" stroke="#1e293b" stroke-dasharray="3 3" />
             <path d={radialCurvePath} fill="none" stroke="#f87171" stroke-width="2.6" stroke-linecap="round" />
             <text x="26" y="22" text-anchor="end" fill="#e2e8f0" font-size="9.5" font-family="monospace">+{radialMaxAbs}</text>
-            <text x="26" y="91" text-anchor="end" fill="#cbd5e1" font-size="9.5" font-family="monospace">0</text>
-            <text x="26" y="159" text-anchor="end" fill="#e2e8f0" font-size="9.5" font-family="monospace">-{radialMaxAbs}</text>
-            <text x="34" y="176" fill="#cbd5e1" font-size="9.5" font-family="monospace">Center (r=0)</text>
-            <text x="170" y="176" text-anchor="middle" fill="#94a3b8" font-size="9" font-family="monospace">r=0.5</text>
-            <text x="308" y="176" text-anchor="end" fill="#cbd5e1" font-size="9.5" font-family="monospace">Corner (r=1.0)</text>
+            <text x="26" y="81" text-anchor="end" fill="#cbd5e1" font-size="9.5" font-family="monospace">0</text>
+            <text x="26" y="143" text-anchor="end" fill="#e2e8f0" font-size="9.5" font-family="monospace">-{radialMaxAbs}</text>
+            <text x="34" y="160" fill="#cbd5e1" font-size="9.5" font-family="monospace">Center (r=0)</text>
+            <text x="170" y="160" text-anchor="middle" fill="#94a3b8" font-size="9" font-family="monospace">r=0.5</text>
+            <text x="308" y="160" text-anchor="end" fill="#cbd5e1" font-size="9.5" font-family="monospace">Corner (r=1.0)</text>
           </svg>
           <div class="intr-grid mono">
             <div><span class="faint">fx / fy</span><b>{solved.fx.toFixed(1)} / {solved.fy.toFixed(1)}</b></div>
             <div><span class="faint">cx / cy</span><b>{solved.cx.toFixed(1)} / {solved.cy.toFixed(1)}</b></div>
             <div><span class="faint">k1 / k2</span><b>{solved.k1.toFixed(4)} / {solved.k2.toFixed(4)}</b></div>
             <div><span class="faint">p1 / p2 / k3</span><b>{solved.p1.toFixed(4)} / {solved.p2.toFixed(4)} / {solved.k3.toFixed(4)}</b></div>
+          </div>
+          <div class="summary-io">
+            <select class="sel mono" bind:value={exportFormat} aria-label="Summary calibration JSON format">
+              <option value="helios">HeliOS / Atlas Full JSON</option>
+              <option value="opencv">OpenCV JSON</option>
+              <option value="photonvision">PhotonVision JSON</option>
+            </select>
+            <label class="btn sm" style="cursor:pointer">
+              <Icon name="upload" />Import JSON
+              <input type="file" accept=".json" style="display:none" onchange={importCalibJson} />
+            </label>
+            <button type="button" class="btn sm pri" onclick={() => exportCalibJson(exportFormat)}>
+              <Icon name="download" />Export JSON
+            </button>
           </div>
         </div>
       </div>
@@ -3262,15 +3418,20 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: 12px;
+    padding: 14px;
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
-    gap: 12px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
     align-content: start;
+  }
+  @media (max-width: 920px) {
+    .maps-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
   .map-card {
     border: 1px solid var(--glass-border);
-    border-radius: 6px;
+    border-radius: 7px;
     background: var(--inset);
     overflow: hidden;
     display: flex;
@@ -3281,17 +3442,18 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 6px 7px;
-    padding: 7px 10px;
+    gap: 6px 8px;
+    padding: 8px 11px;
     border-bottom: 1px solid var(--hairline);
     background: var(--glass);
     font-size: 11.5px;
   }
   .dist-stage {
-    padding: 10px;
+    padding: 11px;
     display: flex;
     flex-direction: column;
     gap: 8px;
+    flex: 1;
   }
   .dist-canvas {
     width: 100%;
@@ -3317,13 +3479,13 @@
     width: 100%;
     height: auto;
     display: block;
-    padding: 10px 10px 6px;
+    padding: 10px 11px 6px;
   }
   .intr-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px;
-    padding: 4px 10px 10px;
+    padding: 4px 11px 10px;
     font-size: 11px;
   }
   .intr-grid > div {
@@ -3334,6 +3496,19 @@
     border-radius: 4px;
     background: var(--glass);
     border: 1px solid var(--hairline);
+    min-width: 0;
+  }
+  .summary-io {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 8px 11px 11px;
+    border-top: 1px solid var(--hairline);
+    margin-top: auto;
+  }
+  .summary-io .sel {
+    flex: 1 1 160px;
     min-width: 0;
   }
   .modal-backdrop {

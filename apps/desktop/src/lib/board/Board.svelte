@@ -1003,13 +1003,71 @@
     }
   }
 
-  async function downloadFile() {
-    if (!selectedFile) return;
+  let downloadingZip = $state(false);
+  let fileCtxMenu = $state<{ x: number; y: number; entry: FileEntry | null } | null>(null);
+
+  function openFileContextMenu(e: MouseEvent, entry: FileEntry | null) {
+    e.preventDefault();
+    e.stopPropagation();
+    const menuW = 216;
+    const menuH = 228;
+    const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+    const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+    fileCtxMenu = {
+      x: Math.max(8, Math.min(e.clientX, vw - menuW - 8)),
+      y: Math.max(8, Math.min(e.clientY, vh - menuH - 8)),
+      entry,
+    };
+  }
+
+  $effect(() => {
+    if (!fileCtxMenu || typeof window === "undefined") return;
+    const close = () => (fileCtxMenu = null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") fileCtxMenu = null;
+    };
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  });
+
+  async function downloadFile(targetEntry?: FileEntry | null) {
+    const target = targetEntry ?? selectedFile;
+    if (!target || target.kind === "dir") return;
     try {
-      const res = await call<{ path?: string }>("board.files.download", { id, root: activeRoot, path: selectedFile.path });
-      filesMsg = { tone: "ok", text: res?.path ? `Downloaded to ${res.path}` : `Downloaded ${selectedFile.name}` };
+      const res = await call<{ path?: string; display_path?: string }>("board.files.download", {
+        id,
+        root: activeRoot,
+        path: target.path,
+      });
+      const shown = res?.display_path ?? res?.path;
+      filesMsg = { tone: "ok", text: shown ? `Downloaded to ${shown}` : `Downloaded ${target.name}` };
     } catch (e) {
       filesMsg = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+    }
+  }
+
+  async function downloadFolderZip(targetEntry?: FileEntry | null) {
+    if (!activeRoot || downloadingZip) return;
+    downloadingZip = true;
+    const folderPath = targetEntry?.kind === "dir" ? targetEntry.path : activeDir;
+    filesMsg = { tone: "info", text: `Packaging /${activeRoot}${folderPath ? `/${folderPath}` : ""} into ZIP…` };
+    try {
+      const res = await call<{ path: string; display_path?: string; files: number; bytes: number }>(
+        "board.files.download_zip",
+        { id, root: activeRoot, path: folderPath },
+      );
+      filesMsg = {
+        tone: "ok",
+        text: `Downloaded folder ZIP (${res.files} files, ${size(res.bytes)}) to ${res.display_path ?? res.path}`,
+      };
+    } catch (e) {
+      filesMsg = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+    } finally {
+      downloadingZip = false;
     }
   }
 
@@ -1217,11 +1275,23 @@
               <button type="submit" class="btn sm">Go</button>
             </form>
             <span class="sp"></span>
-            {#if activeRootWritable}
-              <button type="button" class="btn sm" onclick={uploadFile} title="Upload local file into current folder">
-                <Icon name="upload" />Upload
+            {#if activeRoot}
+              <button
+                type="button"
+                class="btn sm quiet"
+                disabled={downloadingZip}
+                data-file-download-zip
+                onclick={() => void downloadFolderZip(null)}
+                title="Download current folder recursively as a .zip archive"
+              >
+                <Icon name="bundle" />{downloadingZip ? "Zipping…" : "Download Folder (.zip)"}
               </button>
-              <button type="button" class="btn sm quiet" onclick={() => (fileDialog = { kind: "mkdir", value: "" })} title="Create new folder">
+            {/if}
+            {#if activeRootWritable}
+              <button type="button" class="btn sm" data-file-upload onclick={uploadFile} title="Upload local file into current folder">
+                <Icon name="upload" />Upload File
+              </button>
+              <button type="button" class="btn sm quiet" data-file-mkdir onclick={() => (fileDialog = { kind: "mkdir", value: "" })} title="Create new folder">
                 <Icon name="folderPlus" />New Folder
               </button>
             {/if}
@@ -1278,7 +1348,7 @@
           {/if}
 
           <div class="files-split">
-            <div class="files-tree">
+            <div class="files-tree" role="tree" aria-label="Board files" tabindex="-1" oncontextmenu={(e) => openFileContextMenu(e, null)}>
               {#if filesLoading && fileEntries.length === 0}
                 <div style="padding:10px"><Skel rows={5} row="" style="height:20px" /></div>
               {:else}
@@ -1296,13 +1366,19 @@
                         void inspectFile(entry);
                       }
                     }}
+                    oncontextmenu={(e) => {
+                      if (activeRoot) {
+                        selectedFile = entry;
+                        openFileContextMenu(e, entry);
+                      }
+                    }}
                   >
                     <Icon name={entry.kind === "dir" ? "folder" : "file"} />
                     <span class="ell">{entry.name}{entry.kind === "dir" ? "/" : ""}</span>
                     {#if entry.kind === "file"}<span class="faint mono">{size(entry.size)}</span>{/if}
                   </button>
                 {:else}
-                  <div class="faint" style="padding:12px;font-size:11px">Empty directory.</div>
+                  <div class="faint" style="padding:12px;font-size:11px">Empty directory. Right-click to upload or create a folder.</div>
                 {/each}
               {/if}
             </div>
@@ -1313,7 +1389,7 @@
                   <span class="chip neu mono">{size(selectedFile.size)}</span>
                   {#if !activeRootWritable}<span class="chip neu">Read-only</span>{/if}
                   <span class="sp"></span>
-                  <button type="button" class="btn sm" onclick={downloadFile}><Icon name="download" />Download</button>
+                  <button type="button" class="btn sm" onclick={() => void downloadFile()}><Icon name="download" />Download</button>
                   {#if activeRootWritable}
                     <button type="button" class="btn sm quiet" onclick={() => (fileDialog = { kind: "rename", value: selectedFile?.name ?? "" })}>
                       <Icon name="edit" />Rename
@@ -1350,6 +1426,55 @@
               {/if}
             </div>
           </div>
+
+          {#if fileCtxMenu && activeRoot}
+            {@const target = fileCtxMenu.entry}
+            <div
+              class="file-ctx-menu"
+              data-file-context-menu
+              style="left:{fileCtxMenu.x}px;top:{fileCtxMenu.y}px"
+              role="menu"
+              tabindex="-1"
+              onpointerdown={(e) => e.stopPropagation()}
+            >
+              {#if target?.kind === "dir"}
+                <button type="button" class="fctx-item" onclick={() => { const t = target; fileCtxMenu = null; void loadDir(activeRoot, t.path); }}>
+                  <Icon name="folder" />Open Folder
+                </button>
+                <button type="button" class="fctx-item" onclick={() => { const t = target; fileCtxMenu = null; void downloadFolderZip(t); }}>
+                  <Icon name="bundle" />Download Folder (.zip)
+                </button>
+              {:else if target}
+                <button type="button" class="fctx-item" onclick={() => { const t = target; fileCtxMenu = null; void inspectFile(t); }}>
+                  <Icon name="file" />Inspect File
+                </button>
+                <button type="button" class="fctx-item" onclick={() => { const t = target; fileCtxMenu = null; void downloadFile(t); }}>
+                  <Icon name="download" />Download File
+                </button>
+              {:else}
+                <button type="button" class="fctx-item" onclick={() => { fileCtxMenu = null; void downloadFolderZip(null); }}>
+                  <Icon name="bundle" />Download Current Folder (.zip)
+                </button>
+              {/if}
+              {#if activeRootWritable}
+                <div class="fctx-sep"></div>
+                <button type="button" class="fctx-item" onclick={() => { fileCtxMenu = null; void uploadFile(); }}>
+                  <Icon name="upload" />Upload File Here…
+                </button>
+                <button type="button" class="fctx-item" onclick={() => { fileCtxMenu = null; fileDialog = { kind: "mkdir", value: "" }; }}>
+                  <Icon name="folderPlus" />New Folder
+                </button>
+                {#if target}
+                  <button type="button" class="fctx-item" onclick={() => { const t = target; fileCtxMenu = null; selectedFile = t; fileDialog = { kind: "rename", value: t.name }; }}>
+                    <Icon name="edit" />Rename
+                  </button>
+                  <button type="button" class="fctx-item fctx-danger" onclick={() => { const t = target; fileCtxMenu = null; selectedFile = t; fileDialog = { kind: "delete", value: "" }; }}>
+                    <Icon name="trash" />Delete
+                  </button>
+                {/if}
+              {/if}
+            </div>
+          {/if}
         {/if}
       </section>
     {:else if workspace === "terminal"}
@@ -2089,5 +2214,48 @@
     color: var(--fg);
     font-size: 11px;
     line-height: 1.45;
+  }
+  .file-ctx-menu {
+    position: fixed;
+    z-index: 9500;
+    min-width: 196px;
+    padding: 4px;
+    border-radius: 7px;
+    border: 1px solid var(--glass-border-strong);
+    background: var(--bg);
+    color: var(--fg);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .fctx-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 6px 9px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--fg);
+    font-size: 11.5px;
+    text-align: left;
+    cursor: pointer;
+    transition: background 90ms ease;
+  }
+  .fctx-item:hover {
+    background: var(--glass-hover);
+  }
+  .fctx-item.fctx-danger {
+    color: var(--err-fg);
+  }
+  .fctx-item.fctx-danger:hover {
+    background: var(--err-bg);
+  }
+  .fctx-sep {
+    height: 1px;
+    background: var(--hairline);
+    margin: 3px 4px;
   }
 </style>

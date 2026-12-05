@@ -137,7 +137,7 @@
         <Icon name="bundle" />
         <h3>Export Diagnostics Bundle (.zip)</h3>
         <span class="sp"></span>
-        <button type="button" class="btn sm quiet" onclick={onclose} aria-label="Close">×</button>
+        <button type="button" class="diag-close" onclick={onclose} aria-label="Close">×</button>
       </div>
 
       <div class="diag-body">
@@ -237,8 +237,8 @@
     position: fixed;
     inset: 0;
     z-index: 9000;
-    background: rgba(0, 0, 0, 0.56);
-    backdrop-filter: blur(5px);
+    background: rgba(8, 10, 14, 0.62);
+    backdrop-filter: blur(6px);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -246,11 +246,12 @@
   }
   .diag-card {
     width: 100%;
-    max-width: 540px;
+    max-width: 548px;
     border-radius: 9px;
     border: 1px solid var(--glass-border-strong);
-    background: var(--glass-strong);
-    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+    background: var(--bg);
+    color: var(--fg);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -261,7 +262,8 @@
     gap: 8px;
     padding: 11px 14px;
     border-bottom: 1px solid var(--hairline);
-    background: var(--inset);
+    background: var(--rail);
+    color: var(--fg);
   }
   .diag-head h3 {
     margin: 0;
@@ -269,11 +271,34 @@
     font-weight: 600;
     color: var(--fg);
   }
+  .diag-close {
+    width: 24px;
+    height: 24px;
+    border-radius: 5px;
+    border: 1px solid var(--glass-border-strong);
+    background: var(--glass);
+    color: var(--fg);
+    font-size: 16px;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    padding: 0;
+    transition: background 110ms ease, border-color 110ms ease;
+  }
+  .diag-close:hover {
+    background: var(--glass-hover);
+    border-color: var(--accent);
+    color: var(--fg);
+  }
   .diag-body {
     padding: 14px;
     display: flex;
     flex-direction: column;
     gap: 11px;
+    background: var(--bg);
+    color: var(--fg);
   }
   .diag-scope {
     display: flex;
@@ -281,12 +306,14 @@
     justify-content: space-between;
     gap: 10px;
     font-size: 11.5px;
+    color: var(--fg);
   }
   .diag-sec-bar {
     display: flex;
     align-items: center;
     gap: 6px;
     font-size: 11.5px;
+    color: var(--fg);
   }
   .diag-grid {
     display: grid;
@@ -304,11 +331,15 @@
     gap: 8px;
     padding: 9px 10px;
     border-radius: 6px;
-    border: 1px solid var(--hairline);
-    background: var(--inset);
+    border: 1px solid var(--glass-border);
+    background: var(--rail);
+    color: var(--fg);
     cursor: pointer;
     font-size: 11.5px;
     transition: border-color 110ms ease, background 110ms ease;
+  }
+  .diag-opt:hover {
+    border-color: var(--glass-border-strong);
   }
   .diag-opt.checked {
     border-color: var(--accent);
@@ -322,6 +353,7 @@
     font-size: 10.5px;
     margin-top: 2px;
     line-height: 1.35;
+    color: var(--fg-muted);
   }
   .diag-foot {
     display: flex;
@@ -329,7 +361,8 @@
     gap: 8px;
     padding: 10px 14px;
     border-top: 1px solid var(--hairline);
-    background: var(--inset);
+    background: var(--rail);
+    color: var(--fg);
   }
   .sp {
     flex: 1;

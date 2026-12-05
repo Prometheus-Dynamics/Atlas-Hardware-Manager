@@ -1,14 +1,17 @@
 <script lang="ts">
   // 60 FPS WebGL 3D Localization & Spatial Map Workspace:
-  // - Calibrated PBR 3-point lighting (Key + soft PCF shadows, cool Fill, crimson Rim, Hemisphere, RoomEnvironment PMREM)
+  // - Standardized Studio PBR lighting & robot mesh via `studioScene.ts`
   // - Strict Coordinate Spaces:
   //   * Field Space: full FRC 2026 arena, fixed AprilTags, moving swerve robot + camera frustums & rays
-  //   * Robot Space: FRC field hidden, reference GridHelper + shadow catcher at (0,0,0), robot fixed at (0,0,0) facing +X,
+  //   * Robot Space: FRC field hidden, studio contact shadow + grid at (0,0,0), robot fixed at (0,0,0) facing +X,
   //                  detected AprilTags transformed live into robot local frame with glowing detection rays
-  //   * Tag Space:   FRC field hidden, reference GridHelper + shadow catcher at (0,0,0), focused AprilTag fixed at (0,0,0)
+  //   * Tag Space:   FRC field hidden, studio contact shadow + grid at (0,0,0), focused AprilTag fixed at (0,0,0)
   //                  facing +X with crisp local RGB axes, moving robot + detection rays transformed into tag local frame
   // - Dedicated Tag Map Editor Mode:
-  //   * Interactive Three.js TransformControls 3D Gizmo (Translate [T] / Rotate [R]) two-way synced with editable tag table
+  //   * Interactive Three.js TransformControls 3D Gizmo (Translate [T] / 3-Axis Rotate [R])
+  //   * Full Roll / Pitch / Yaw (deg) <-> WPILib Quaternion {W, X, Y, Z} bidirectional sync
+  //   * Per-tag Tag Family selector (36h11, 16h5, 25h9, 36h10, ArUco 4x4/5x5/6x6)
+  //   * Undo / Redo history stack (Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z)
   //   * WPILib AprilTagFieldLayout JSON & simple JSON Import / Export
   import { onMount } from "svelte";
   import Icon from "../ui/Icon.svelte";
@@ -23,7 +26,33 @@
   const FIELD_L = 16.54;
   const FIELD_W = 8.21;
 
-  type TagDef = { id: number; x: number; y: number; z: number; yaw: number };
+  type TagFamily = "36h11" | "16h5" | "25h9" | "36h10" | "aruco_4x4" | "aruco_5x5" | "aruco_6x6";
+  const TAG_FAMILIES: readonly { id: TagFamily; label: string; bits: number }[] = [
+    { id: "36h11", label: "36h11", bits: 6 },
+    { id: "16h5", label: "16h5", bits: 4 },
+    { id: "25h9", label: "25h9", bits: 5 },
+    { id: "36h10", label: "36h10", bits: 6 },
+    { id: "aruco_4x4", label: "ArUco 4x4", bits: 4 },
+    { id: "aruco_5x5", label: "ArUco 5x5", bits: 5 },
+    { id: "aruco_6x6", label: "ArUco 6x6", bits: 6 },
+  ];
+
+  type TagDef = {
+    id: number;
+    family: TagFamily;
+    x: number;
+    y: number;
+    z: number;
+    roll: number;
+    pitch: number;
+    yaw: number;
+  };
+  type HistorySnapshot = {
+    tags: TagDef[];
+    selectedTagId: number | null;
+    focusedTagId: number;
+    activeLayoutName: string;
+  };
   type WorkspaceMode = "live" | "editor";
   type GizmoMode = "translate" | "rotate";
   type CamView = "orbit" | "top" | "cam0" | "cam1";
@@ -48,6 +77,7 @@
   let isolatedCamId = $state<string | null>(null);
   let selectedTagId = $state<number | null>(14);
   let focusedTagId = $state<number>(14);
+  let newTagFamily = $state<TagFamily>("36h11");
   let detections = $state<DetectionRow[]>([]);
   let webglFailed = $state(false);
   let fps = $state(60);
@@ -61,25 +91,133 @@
   let liveImuYaw = 0;
 
   const DEFAULT_TAGS: TagDef[] = [
-    { id: 1, x: 15.07, y: 0.25, z: 1.35, yaw: 120 },
-    { id: 2, x: 16.18, y: 0.88, z: 1.35, yaw: 120 },
-    { id: 3, x: 16.58, y: 4.98, z: 1.45, yaw: 180 },
-    { id: 4, x: 16.58, y: 5.54, z: 1.45, yaw: 180 },
-    { id: 5, x: 14.7, y: 8.2, z: 1.35, yaw: -90 },
-    { id: 6, x: 1.84, y: 8.2, z: 1.35, yaw: -90 },
-    { id: 7, x: -0.04, y: 5.54, z: 1.45, yaw: 0 },
-    { id: 8, x: -0.04, y: 4.98, z: 1.45, yaw: 0 },
-    { id: 9, x: 0.36, y: 0.88, z: 1.35, yaw: 60 },
-    { id: 10, x: 1.46, y: 0.25, z: 1.35, yaw: 60 },
-    { id: 11, x: 11.9, y: 3.71, z: 1.32, yaw: -60 },
-    { id: 12, x: 11.9, y: 4.5, z: 1.32, yaw: 60 },
-    { id: 13, x: 11.22, y: 4.1, z: 1.32, yaw: 180 },
-    { id: 14, x: 5.32, y: 4.1, z: 1.32, yaw: 0 },
-    { id: 15, x: 4.64, y: 4.5, z: 1.32, yaw: 120 },
-    { id: 16, x: 4.64, y: 3.71, z: 1.32, yaw: -120 },
+    { id: 1, family: "36h11", x: 15.07, y: 0.25, z: 1.35, roll: 0, pitch: 0, yaw: 120 },
+    { id: 2, family: "36h11", x: 16.18, y: 0.88, z: 1.35, roll: 0, pitch: 0, yaw: 120 },
+    { id: 3, family: "36h11", x: 16.58, y: 4.98, z: 1.45, roll: 0, pitch: 0, yaw: 180 },
+    { id: 4, family: "36h11", x: 16.58, y: 5.54, z: 1.45, roll: 0, pitch: 0, yaw: 180 },
+    { id: 5, family: "36h11", x: 14.7, y: 8.2, z: 1.35, roll: 0, pitch: 0, yaw: -90 },
+    { id: 6, family: "36h11", x: 1.84, y: 8.2, z: 1.35, roll: 0, pitch: 0, yaw: -90 },
+    { id: 7, family: "36h11", x: -0.04, y: 5.54, z: 1.45, roll: 0, pitch: 0, yaw: 0 },
+    { id: 8, family: "36h11", x: -0.04, y: 4.98, z: 1.45, roll: 0, pitch: 0, yaw: 0 },
+    { id: 9, family: "36h11", x: 0.36, y: 0.88, z: 1.35, roll: 0, pitch: 0, yaw: 60 },
+    { id: 10, family: "36h11", x: 1.46, y: 0.25, z: 1.35, roll: 0, pitch: 0, yaw: 60 },
+    { id: 11, family: "36h11", x: 11.9, y: 3.71, z: 1.32, roll: 0, pitch: 0, yaw: -60 },
+    { id: 12, family: "36h11", x: 11.9, y: 4.5, z: 1.32, roll: 0, pitch: 0, yaw: 60 },
+    { id: 13, family: "36h11", x: 11.22, y: 4.1, z: 1.32, roll: 0, pitch: 0, yaw: 180 },
+    { id: 14, family: "36h11", x: 5.32, y: 4.1, z: 1.32, roll: 0, pitch: 0, yaw: 0 },
+    { id: 15, family: "36h11", x: 4.64, y: 4.5, z: 1.32, roll: 0, pitch: 0, yaw: 120 },
+    { id: 16, family: "36h11", x: 4.64, y: 3.71, z: 1.32, roll: 0, pitch: 0, yaw: -120 },
   ];
 
   let tags = $state<TagDef[]>(DEFAULT_TAGS.map((t) => ({ ...t })));
+
+  // Undo / Redo history stack for Tag Map Editor
+  const MAX_HISTORY = 80;
+  let undoStack = $state<HistorySnapshot[]>([]);
+  let redoStack = $state<HistorySnapshot[]>([]);
+
+  function cloneTags(list: TagDef[]): TagDef[] {
+    return list.map((t) => ({ ...t }));
+  }
+
+  function captureSnapshot(): HistorySnapshot {
+    return {
+      tags: cloneTags(tags),
+      selectedTagId,
+      focusedTagId,
+      activeLayoutName,
+    };
+  }
+
+  function pushUndo(snap: HistorySnapshot = captureSnapshot()) {
+    undoStack = [...undoStack.slice(-(MAX_HISTORY - 1)), snap];
+    redoStack = [];
+  }
+
+  function applySnapshot(snap: HistorySnapshot) {
+    tags = cloneTags(snap.tags);
+    selectedTagId = snap.selectedTagId;
+    focusedTagId = snap.focusedTagId;
+    activeLayoutName = snap.activeLayoutName;
+    rebuildTagsFn?.(tags);
+    markDirtyFn?.(true);
+  }
+
+  function undo() {
+    if (undoStack.length === 0) return;
+    const prev = undoStack[undoStack.length - 1]!;
+    redoStack = [...redoStack.slice(-(MAX_HISTORY - 1)), captureSnapshot()];
+    undoStack = undoStack.slice(0, -1);
+    applySnapshot(prev);
+  }
+
+  function redo() {
+    if (redoStack.length === 0) return;
+    const next = redoStack[redoStack.length - 1]!;
+    undoStack = [...undoStack.slice(-(MAX_HISTORY - 1)), captureSnapshot()];
+    redoStack = redoStack.slice(0, -1);
+    applySnapshot(next);
+  }
+
+  function normalizeTagFamily(raw: unknown): TagFamily {
+    if (typeof raw !== "string") return "36h11";
+    const s = raw.trim().toLowerCase().replace(/^tag/, "").replace(/[\s-]+/g, "_");
+    if (s === "36h11") return "36h11";
+    if (s === "16h5") return "16h5";
+    if (s === "25h9") return "25h9";
+    if (s === "36h10") return "36h10";
+    if (s === "aruco_4x4" || s === "aruco4x4" || s === "4x4") return "aruco_4x4";
+    if (s === "aruco_5x5" || s === "aruco5x5" || s === "5x5") return "aruco_5x5";
+    if (s === "aruco_6x6" || s === "aruco6x6" || s === "6x6") return "aruco_6x6";
+    return "36h11";
+  }
+
+  function tagFamilyLabel(fam: TagFamily): string {
+    return TAG_FAMILIES.find((f) => f.id === fam)?.label ?? fam;
+  }
+
+  // WPILib FRC intrinsic ZYX (roll-X, pitch-Y, yaw-Z) <-> WPILib Quaternion {W, X, Y, Z}
+  // Mapping WPILib (+X fwd, +Y left, +Z up) -> Three.js (+X, +Y up = +Z_w, +Z = -Y_w):
+  // q_three = (x: q_w.X, y: q_w.Z, z: -q_w.Y, w: q_w.W)
+  function rpyDegToWpiQuat(rollDeg: number, pitchDeg: number, yawDeg: number): { W: number; X: number; Y: number; Z: number } {
+    const hr = ((rollDeg * Math.PI) / 180) * 0.5;
+    const hp = ((pitchDeg * Math.PI) / 180) * 0.5;
+    const hy = ((yawDeg * Math.PI) / 180) * 0.5;
+    const cr = Math.cos(hr);
+    const sr = Math.sin(hr);
+    const cp = Math.cos(hp);
+    const sp = Math.sin(hp);
+    const cy = Math.cos(hy);
+    const sy = Math.sin(hy);
+    return {
+      W: cr * cp * cy + sr * sp * sy,
+      X: sr * cp * cy - cr * sp * sy,
+      Y: cr * sp * cy + sr * cp * sy,
+      Z: cr * cp * sy - sr * sp * cy,
+    };
+  }
+
+  function wpiQuatToRpyDeg(W: number, X: number, Y: number, Z: number): { roll: number; pitch: number; yaw: number } {
+    const norm = Math.hypot(W, X, Y, Z) || 1;
+    const w = W / norm;
+    const x = X / norm;
+    const y = Y / norm;
+    const z = Z / norm;
+    const sinrCosp = 2 * (w * x + y * z);
+    const cosrCosp = 1 - 2 * (x * x + y * y);
+    const roll = (Math.atan2(sinrCosp, cosrCosp) * 180) / Math.PI;
+    const sinp = 2 * (w * y - z * x);
+    const pitch =
+      (Math.abs(sinp) >= 1 ? Math.sign(sinp) * (Math.PI / 2) : Math.asin(sinp)) * (180 / Math.PI);
+    const sinyCosp = 2 * (w * z + x * y);
+    const cosyCosp = 1 - 2 * (y * y + z * z);
+    const yaw = (Math.atan2(sinyCosp, cosyCosp) * 180) / Math.PI;
+    return {
+      roll: normDeg(roll),
+      pitch: normDeg(pitch),
+      yaw: normDeg(yaw),
+    };
+  }
 
   // Multi-camera rig with distinct per-camera accent colors (Cam 0 = Cyan, Cam 1 = Amber)
   // WPILib robot frame: +X forward, +Y left, +Z up; positive yawDeg turns CCW (left), positive pitchDeg tilts UP
@@ -89,6 +227,9 @@
   ];
 
   const selectedTag = $derived(tags.find((t) => t.id === selectedTagId) ?? null);
+  const selectedTagQuat = $derived(
+    selectedTag ? rpyDegToWpiQuat(selectedTag.roll, selectedTag.pitch, selectedTag.yaw) : null,
+  );
   const focusedTag = $derived(tags.find((t) => t.id === focusedTagId) ?? tags[0] ?? null);
   const visibleTagSet = $derived(new Set(pose.visibleTags));
 
@@ -99,6 +240,7 @@
   let syncTagTransformFn: ((tag: TagDef) => void) | null = null;
   let focusTagIn3DFn: ((id: number) => void) | null = null;
   let reframeTagSpaceFn: (() => void) | null = null;
+  let markDirtyFn: ((shadowDirty?: boolean) => void) | null = null;
 
   function round2(v: number): number {
     return Math.round(v * 100) / 100;
@@ -108,9 +250,44 @@
     return Math.round(v * 10) / 10;
   }
 
-  function normYawDeg(deg: number): number {
+  function normDeg(deg: number): number {
     const n = ((((deg + 180) % 360) + 360) % 360) - 180;
-    return n === -180 ? 180 : round1(n);
+    const r = round1(n);
+    return r === -180 ? 180 : Object.is(r, -0) ? 0 : r;
+  }
+
+  function makeTagFamilyCanvas(family: TagFamily, id: number, cellPx = 16): HTMLCanvasElement {
+    if (family === "36h11") return makeTag36h11Canvas(id, cellPx);
+    const meta = TAG_FAMILIES.find((f) => f.id === family) ?? TAG_FAMILIES[0]!;
+    const payload = meta.bits;
+    const gridN = payload + 4; // 1-cell white quiet zone + 1-cell black border + payload
+    const canvas = document.createElement("canvas");
+    canvas.width = gridN * cellPx;
+    canvas.height = gridN * cellPx;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return canvas;
+    ctx.fillStyle = "#f8fafc";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    // Black fiducial border
+    ctx.fillStyle = "#0b0b0d";
+    ctx.fillRect(cellPx, cellPx, (gridN - 2) * cellPx, (gridN - 2) * cellPx);
+    // Deterministic high-contrast bit matrix keyed by (family, id)
+    let seed = 0x811c9dc5 ^ (id * 2654435761);
+    for (let i = 0; i < family.length; i++) {
+      seed ^= family.charCodeAt(i);
+      seed = Math.imul(seed, 0x01000193) >>> 0;
+    }
+    for (let py = 0; py < payload; py++) {
+      for (let px = 0; px < payload; px++) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        const isWhite = ((seed >>> 24) & 1) === 1;
+        if (isWhite) {
+          ctx.fillStyle = "#f8fafc";
+          ctx.fillRect((px + 2) * cellPx, (py + 2) * cellPx, cellPx, cellPx);
+        }
+      }
+    }
+    return canvas;
   }
 
   function setWorkspaceMode(next: WorkspaceMode) {
@@ -121,6 +298,7 @@
         selectedTagId = tags[0]?.id ?? null;
       }
     }
+    markDirtyFn?.(true);
   }
 
   function setCoordSpace(next: CoordSpace) {
@@ -130,6 +308,7 @@
         focusedTagId = pose.visibleTags[0] ?? selectedTagId ?? tags[0]?.id ?? 1;
       }
     }
+    markDirtyFn?.(true);
   }
 
   function selectTag(id: number, focusCamera = false) {
@@ -141,6 +320,7 @@
     if (focusCamera) {
       focusTagIn3DFn?.(id);
     }
+    markDirtyFn?.(false);
   }
 
   function updateTag(targetId: number, patch: Partial<TagDef>) {
@@ -152,30 +332,52 @@
       notice = { tone: "err", text: `Tag #${nextId} already exists in this map.` };
       return;
     }
+    const nextFamily = patch.family !== undefined ? normalizeTagFamily(patch.family) : existing.family;
     const updated: TagDef = {
       id: nextId,
+      family: nextFamily,
       x: patch.x !== undefined && Number.isFinite(patch.x) ? round2(patch.x) : existing.x,
       y: patch.y !== undefined && Number.isFinite(patch.y) ? round2(patch.y) : existing.y,
       z: patch.z !== undefined && Number.isFinite(patch.z) ? Math.max(0.05, round2(patch.z)) : existing.z,
-      yaw: patch.yaw !== undefined && Number.isFinite(patch.yaw) ? normYawDeg(patch.yaw) : existing.yaw,
+      roll: patch.roll !== undefined && Number.isFinite(patch.roll) ? normDeg(patch.roll) : existing.roll,
+      pitch: patch.pitch !== undefined && Number.isFinite(patch.pitch) ? normDeg(patch.pitch) : existing.pitch,
+      yaw: patch.yaw !== undefined && Number.isFinite(patch.yaw) ? normDeg(patch.yaw) : existing.yaw,
     };
+    if (
+      updated.id === existing.id &&
+      updated.family === existing.family &&
+      updated.x === existing.x &&
+      updated.y === existing.y &&
+      updated.z === existing.z &&
+      updated.roll === existing.roll &&
+      updated.pitch === existing.pitch &&
+      updated.yaw === existing.yaw
+    ) {
+      return;
+    }
+    pushUndo();
     tags = tags.map((t) => (t.id === targetId ? updated : t));
-    if (nextId !== targetId) {
+    if (nextId !== targetId || nextFamily !== existing.family) {
       if (selectedTagId === targetId) selectedTagId = nextId;
       if (focusedTagId === targetId) focusedTagId = nextId;
       rebuildTagsFn?.(tags);
     } else {
       syncTagTransformFn?.(updated);
     }
+    markDirtyFn?.(true);
   }
 
   function addNewTag() {
+    pushUndo();
     const maxId = tags.reduce((m, t) => Math.max(m, t.id), 0);
     const created: TagDef = {
       id: Math.min(587, maxId + 1),
+      family: newTagFamily,
       x: round2(FIELD_L / 2),
       y: round2(FIELD_W / 2),
       z: 1.35,
+      roll: 0,
+      pitch: 0,
       yaw: 180,
     };
     tags = [...tags, created];
@@ -184,7 +386,8 @@
     if (workspaceMode === "editor") {
       focusTagIn3DFn?.(created.id);
     }
-    notice = { tone: "ok", text: `Added AprilTag #${created.id} at field center.` };
+    markDirtyFn?.(true);
+    notice = { tone: "ok", text: `Added ${tagFamilyLabel(created.family)} Tag #${created.id} at field center.` };
   }
 
   function deleteTag(targetId: number) {
@@ -192,18 +395,22 @@
       notice = { tone: "info", text: "Map must retain at least one AprilTag." };
       return;
     }
+    pushUndo();
     tags = tags.filter((t) => t.id !== targetId);
     if (selectedTagId === targetId) selectedTagId = tags[0]?.id ?? null;
     if (focusedTagId === targetId) focusedTagId = tags[0]?.id ?? 1;
     rebuildTagsFn?.(tags);
+    markDirtyFn?.(true);
   }
 
   function exportTagJson() {
     const payload = {
+      tagFamily: tags[0]?.family ?? "36h11",
       tags: tags.map((t) => {
-        const halfRad = ((t.yaw * Math.PI) / 180) / 2;
+        const q = rpyDegToWpiQuat(t.roll, t.pitch, t.yaw);
         return {
           ID: t.id,
+          family: t.family,
           pose: {
             translation: {
               x: Number(t.x.toFixed(4)),
@@ -212,10 +419,10 @@
             },
             rotation: {
               quaternion: {
-                W: Number(Math.cos(halfRad).toFixed(6)),
-                X: 0,
-                Y: 0,
-                Z: Number(Math.sin(halfRad).toFixed(6)),
+                W: Number(q.W.toFixed(6)),
+                X: Number(q.X.toFixed(6)),
+                Y: Number(q.Y.toFixed(6)),
+                Z: Number(q.Z.toFixed(6)),
               },
             },
           },
@@ -235,7 +442,7 @@
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    notice = { tone: "ok", text: `Exported WPILib AprilTagFieldLayout (${tags.length} tags).` };
+    notice = { tone: "ok", text: `Exported WPILib AprilTagFieldLayout (${tags.length} tags with full 3-axis quaternions).` };
   }
 
   function makeProceduralFieldFloor(): HTMLCanvasElement {
@@ -372,6 +579,8 @@
   type RawTagEntry = {
     ID?: number;
     id?: number;
+    family?: string;
+    tagFamily?: string;
     pose?: {
       translation?: { x?: number; y?: number; z?: number };
       rotation?: {
@@ -390,6 +599,8 @@
     x?: number;
     y?: number;
     z?: number;
+    roll?: number;
+    pitch?: number;
     yaw?: number;
   };
 
@@ -399,9 +610,10 @@
     if (!file) return;
     try {
       const raw = JSON.parse(await file.text()) as
-        | { tags?: RawTagEntry[]; field?: { length?: number; width?: number } }
+        | { tags?: RawTagEntry[]; tagFamily?: string; family?: string; field?: { length?: number; width?: number } }
         | RawTagEntry[];
       const items: RawTagEntry[] = Array.isArray(raw) ? raw : raw.tags ?? [];
+      const defaultFam = Array.isArray(raw) ? "36h11" : normalizeTagFamily(raw.tagFamily ?? raw.family);
       const parsed: TagDef[] = [];
       const seenIds = new Set<number>();
       for (const item of items) {
@@ -410,34 +622,54 @@
         const intId = Math.max(1, Math.round(id));
         if (seenIds.has(intId)) continue;
         seenIds.add(intId);
+        const family = normalizeTagFamily(item.family ?? item.tagFamily ?? defaultFam);
         if (item.pose?.translation) {
           const { x = 0, y = 0, z = 1.2 } = item.pose.translation;
           const q = item.pose.rotation?.quaternion;
+          let roll = 0;
+          let pitch = 0;
           let yaw = 0;
           if (q) {
             const w = q.W ?? q.w ?? 1;
             const qx = q.X ?? q.x ?? 0;
             const qy = q.Y ?? q.y ?? 0;
             const qz = q.Z ?? q.z ?? 0;
-            yaw = (Math.atan2(2 * (w * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz)) * 180) / Math.PI;
+            const rpy = wpiQuatToRpyDeg(w, qx, qy, qz);
+            roll = rpy.roll;
+            pitch = rpy.pitch;
+            yaw = rpy.yaw;
           }
-          parsed.push({ id: intId, x: round2(x), y: round2(y), z: Math.max(0.05, round2(z)), yaw: normYawDeg(yaw) });
+          parsed.push({
+            id: intId,
+            family,
+            x: round2(x),
+            y: round2(y),
+            z: Math.max(0.05, round2(z)),
+            roll,
+            pitch,
+            yaw,
+          });
         } else if (typeof item.x === "number" && typeof item.y === "number") {
           parsed.push({
             id: intId,
+            family,
             x: round2(item.x),
             y: round2(item.y),
             z: Math.max(0.05, round2(item.z ?? 1.2)),
-            yaw: normYawDeg(item.yaw ?? 0),
+            roll: normDeg(item.roll ?? 0),
+            pitch: normDeg(item.pitch ?? 0),
+            yaw: normDeg(item.yaw ?? 0),
           });
         }
       }
       if (parsed.length === 0) throw new Error("No valid AprilTag entries found in JSON.");
+      pushUndo();
       tags = parsed;
       selectedTagId = parsed[0]?.id ?? null;
       focusedTagId = parsed[0]?.id ?? 1;
       activeLayoutName = file.name.replace(/\.json$/i, "");
       rebuildTagsFn?.(parsed);
+      markDirtyFn?.(true);
       notice = { tone: "ok", text: `Imported ${parsed.length} AprilTags from ${file.name}.` };
     } catch (e) {
       notice = { tone: "err", text: `Tag layout import error: ${e instanceof Error ? e.message : String(e)}` };
@@ -460,15 +692,34 @@
 
     const onKeyDown = (ev: KeyboardEvent) => {
       if (workspaceMode !== "editor" || showAssets) return;
-      if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
       const target = ev.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")) {
+      const inInput =
+        target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT");
+
+      if (ev.metaKey || ev.ctrlKey) {
+        if (inInput) return;
+        const k = ev.key.toLowerCase();
+        if (k === "z") {
+          ev.preventDefault();
+          if (ev.shiftKey) redo();
+          else undo();
+          return;
+        }
+        if (k === "y") {
+          ev.preventDefault();
+          redo();
+          return;
+        }
         return;
       }
+
+      if (ev.altKey || inInput) return;
       if (ev.key === "t" || ev.key === "T") {
         gizmoMode = "translate";
+        markDirtyFn?.(false);
       } else if (ev.key === "r" || ev.key === "R") {
         gizmoMode = "rotate";
+        markDirtyFn?.(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -479,28 +730,41 @@
         const { OrbitControls } = await import("three/examples/jsm/controls/OrbitControls.js");
         const { TransformControls } = await import("three/examples/jsm/controls/TransformControls.js");
         const { GLTFLoader } = await import("three/examples/jsm/loaders/GLTFLoader.js");
-        const { RoomEnvironment } = await import("three/examples/jsm/environments/RoomEnvironment.js");
+        const { createStudioLighting, createStudioRobotMesh, disposeStudioObject, loadRazeCameraMesh } = await import(
+          "../3d/studioScene"
+        );
         if (gone || !hostEl) return;
 
-        const dprFor = (q: Quality3D) => (q === "low" ? 1 : q === "medium" ? 1.5 : 2);
         const renderer = new THREE.WebGLRenderer({
           antialias: prefs.quality3d !== "low",
           alpha: false,
           powerPreference: "high-performance",
         });
-        renderer.setPixelRatio(Math.min(dprFor(prefs.quality3d), window.devicePixelRatio || 1));
-        renderer.setClearColor(0x171d28, 1);
-        renderer.toneMapping = THREE.ACESFilmicToneMapping;
-        renderer.toneMappingExposure = 1.24;
-        renderer.shadowMap.enabled = prefs.quality3d !== "low";
-        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        // Cap DPR at 1.5 and disable automatic per-frame shadow re-renders for silky 60 FPS
+        renderer.setPixelRatio(Math.min(1.5, window.devicePixelRatio || 1));
+        renderer.shadowMap.autoUpdate = false;
+        renderer.shadowMap.needsUpdate = true;
         hostEl.appendChild(renderer.domElement);
 
         const scene = new THREE.Scene();
         scene.fog = new THREE.Fog(0x171d28, 34, 82);
-        const pmrem = new THREE.PMREMGenerator(renderer);
-        const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-        pmrem.dispose();
+
+        const studio = createStudioLighting(scene, renderer, {
+          scale: 10,
+          groundY: 0,
+          center: [FIELD_L * 0.5, 0, FIELD_W * 0.5],
+          quality: prefs.quality3d,
+          exposure: 1.2,
+          envIntensity: 0.82,
+          showGround: false, // Shown only in Robot Space & Tag Space (Field Space uses arena carpet)
+          groundSize: 18,
+          shadowExtent: 10.5,
+          shadowMapSize: 1024,
+          shadowOpacity: 0.42,
+          gridOpacity: 0.48,
+          maxPixelRatio: 1.5,
+          clearColor: 0x171d28,
+        });
 
         const camera = new THREE.PerspectiveCamera(46, 1, 0.06, 95);
         camera.position.set(FIELD_L * 0.44, 10.2, FIELD_W + 6.4);
@@ -511,56 +775,27 @@
         controls.target.set(FIELD_L * 0.48, 0.3, FIELD_W * 0.5);
         controls.maxPolarAngle = Math.PI * 0.49;
 
-        // Calibrated PBR Studio Lighting:
-        // 1. Balanced HemisphereLight (cool overhead sky + deep slate floor bounce)
-        const hemiLight = new THREE.HemisphereLight(0xeef4ff, 0x1c2536, 0.85);
-        scene.add(hemiLight);
+        // Dirty-flag & damping tracker for zero wasted idle redraws
+        let needsRender = true;
+        let shadowDirty = true;
+        let dampingFrames = 0;
+        const markDirty = (updateShadow = false) => {
+          needsRender = true;
+          if (updateShadow) shadowDirty = true;
+        };
+        markDirtyFn = markDirty;
 
-        // 2. Key DirectionalLight with calibrated soft PCF shadows
-        const keyLight = new THREE.DirectionalLight(0xfff7ed, 2.5);
-        keyLight.position.set(FIELD_L * 0.36, 16.0, FIELD_W * 0.5 + 8.5);
-        keyLight.target.position.set(FIELD_L * 0.5, 0, FIELD_W * 0.5);
-        keyLight.castShadow = prefs.quality3d !== "low";
-        keyLight.shadow.mapSize.set(prefs.quality3d === "high" ? 2048 : 1024, prefs.quality3d === "high" ? 2048 : 1024);
-        keyLight.shadow.camera.near = 1;
-        keyLight.shadow.camera.far = 48;
-        keyLight.shadow.camera.left = -11;
-        keyLight.shadow.camera.right = 11;
-        keyLight.shadow.camera.top = 7.5;
-        keyLight.shadow.camera.bottom = -7.5;
-        keyLight.shadow.bias = -0.0004;
-        keyLight.shadow.normalBias = 0.024;
-        keyLight.shadow.radius = 2.6;
-        scene.add(keyLight);
-        scene.add(keyLight.target);
-
-        // 3. Cool Fill DirectionalLight (opposite side, soft shadow lift)
-        const fillLight = new THREE.DirectionalLight(0x9ec5fe, 0.92);
-        fillLight.position.set(FIELD_L * 0.85, 9.0, -7.5);
-        scene.add(fillLight);
-
-        // 4. Warm Crimson-Tinted Rim Accent Light (highlights anodized bevels & swerve contours)
-        const rimLight = new THREE.DirectionalLight(0xff787d, 0.72);
-        rimLight.position.set(-5.5, 6.5, -5.0);
-        scene.add(rimLight);
-
-        // Reference floor GridHelper + subtle ShadowMaterial ground shadow catcher (visible ONLY in Robot & Tag spaces)
-        const refGrid = new THREE.GridHelper(18, 36, 0x4b5c78, 0x253044);
-        const gridMats = Array.isArray(refGrid.material) ? refGrid.material : [refGrid.material];
-        for (const gm of gridMats) {
-          gm.transparent = true;
-          gm.opacity = 0.62;
-        }
-        refGrid.visible = false;
-        scene.add(refGrid);
-
-        const shadowCatcherMat = new THREE.ShadowMaterial({ color: 0x03060c, opacity: 0.42, transparent: true });
-        const shadowCatcher = new THREE.Mesh(new THREE.PlaneGeometry(24, 24), shadowCatcherMat);
-        shadowCatcher.rotation.x = -Math.PI / 2;
-        shadowCatcher.position.y = 0.001;
-        shadowCatcher.receiveShadow = true;
-        shadowCatcher.visible = false;
-        scene.add(shadowCatcher);
+        controls.addEventListener("start", () => {
+          needsRender = true;
+          dampingFrames = 18;
+        });
+        controls.addEventListener("change", () => {
+          needsRender = true;
+          dampingFrames = Math.max(dampingFrames, 14);
+        });
+        controls.addEventListener("end", () => {
+          dampingFrames = Math.max(dampingFrames, 18);
+        });
 
         // Crisp Local RGB Origin Axes (visible in Robot Space & Tag Space at strict (0, 0, 0))
         const originAxes = new THREE.AxesHelper(0.95);
@@ -596,11 +831,14 @@
         fieldGroup.add(customFieldGroup);
         applyCustomGlbFn = async (buf: ArrayBuffer) => {
           while (customFieldGroup.children.length > 0) {
-            customFieldGroup.remove(customFieldGroup.children[0]!);
+            const old = customFieldGroup.children[0]!;
+            customFieldGroup.remove(old);
+            disposeStudioObject(old);
           }
           const loader = new GLTFLoader();
           const gltf = await loader.parseAsync(buf, "");
           customFieldGroup.add(gltf.scene);
+          markDirty(true);
         };
 
         // Authentic FRC Driver Station Walls (Diamond-plate kickplate + polycarbonate bays + anodized mullions + alliance LEDs)
@@ -647,17 +885,25 @@
           clearcoatRoughness: 0.08,
         });
 
+        // Shared wall geometries (reused across Blue & Red walls)
+        const kickGeo = new THREE.BoxGeometry(0.08, 0.46, FIELD_W);
+        const shelfGeo = new THREE.BoxGeometry(0.14, 0.1, FIELD_W);
+        const shieldGeo = new THREE.BoxGeometry(0.03, 1.42, FIELD_W);
+        const topRailGeo = new THREE.BoxGeometry(0.09, 0.08, FIELD_W);
+        const ledStripGeo = new THREE.BoxGeometry(0.05, 0.04, FIELD_W - 0.2);
+        const postGeo = new THREE.BoxGeometry(0.09, 2.06, 0.07);
+
         const buildDriverStationWall = (xPos: number, allianceColor: number) => {
           const grp = new THREE.Group();
           grp.position.set(xPos, 0, FIELD_W / 2);
-          const kick = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.46, FIELD_W), kickMat);
+          const kick = new THREE.Mesh(kickGeo, kickMat);
           kick.position.y = 0.23;
           kick.castShadow = true;
           kick.receiveShadow = true;
           grp.add(kick);
 
           const shelf = new THREE.Mesh(
-            new THREE.BoxGeometry(0.14, 0.1, FIELD_W),
+            shelfGeo,
             new THREE.MeshStandardMaterial({
               color: allianceColor,
               emissive: allianceColor,
@@ -669,24 +915,21 @@
           shelf.position.y = 0.51;
           grp.add(shelf);
 
-          const shield = new THREE.Mesh(new THREE.BoxGeometry(0.03, 1.42, FIELD_W), glassMat);
+          const shield = new THREE.Mesh(shieldGeo, glassMat);
           shield.position.y = 1.27;
           grp.add(shield);
 
-          const topRail = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.08, FIELD_W), mullionMat);
+          const topRail = new THREE.Mesh(topRailGeo, mullionMat);
           topRail.position.y = 2.02;
           grp.add(topRail);
 
-          const ledStrip = new THREE.Mesh(
-            new THREE.BoxGeometry(0.05, 0.04, FIELD_W - 0.2),
-            new THREE.MeshBasicMaterial({ color: allianceColor }),
-          );
+          const ledStrip = new THREE.Mesh(ledStripGeo, new THREE.MeshBasicMaterial({ color: allianceColor }));
           ledStrip.position.y = 1.96;
           grp.add(ledStrip);
 
           for (let i = 0; i <= 3; i++) {
             const zOff = -FIELD_W / 2 + (i / 3) * FIELD_W;
-            const post = new THREE.Mesh(new THREE.BoxGeometry(0.09, 2.06, 0.07), mullionMat);
+            const post = new THREE.Mesh(postGeo, mullionMat);
             post.position.set(0, 1.03, zOff);
             post.castShadow = true;
             grp.add(post);
@@ -697,17 +940,20 @@
         fieldGroup.add(buildDriverStationWall(-0.06, 0x2563eb));
         fieldGroup.add(buildDriverStationWall(FIELD_L + 0.06, 0xdc2626));
 
-        // Side guardrails (anodized base + brushed aluminum top cap + clear polycarbonate strip)
+        // Side guardrails (shared geometries)
+        const railBaseGeo = new THREE.BoxGeometry(FIELD_L, 0.3, 0.06);
+        const railPolyGeo = new THREE.BoxGeometry(FIELD_L, 0.24, 0.025);
+        const railCapGeo = new THREE.BoxGeometry(FIELD_L, 0.04, 0.07);
         const buildSideRail = (zPos: number) => {
           const g = new THREE.Group();
           g.position.set(FIELD_L / 2, 0, zPos);
-          const base = new THREE.Mesh(new THREE.BoxGeometry(FIELD_L, 0.3, 0.06), darkAnodizedMat);
+          const base = new THREE.Mesh(railBaseGeo, darkAnodizedMat);
           base.position.y = 0.15;
           base.castShadow = true;
           base.receiveShadow = true;
-          const poly = new THREE.Mesh(new THREE.BoxGeometry(FIELD_L, 0.24, 0.025), glassMat);
+          const poly = new THREE.Mesh(railPolyGeo, glassMat);
           poly.position.y = 0.42;
-          const cap = new THREE.Mesh(new THREE.BoxGeometry(FIELD_L, 0.04, 0.07), mullionMat);
+          const cap = new THREE.Mesh(railCapGeo, mullionMat);
           cap.position.y = 0.56;
           g.add(base, poly, cap);
           return g;
@@ -715,43 +961,9 @@
         fieldGroup.add(buildSideRail(-0.03), buildSideRail(FIELD_W + 0.03));
 
         const applyQuality = (q: Quality3D) => {
-          renderer.setPixelRatio(Math.min(dprFor(q), window.devicePixelRatio || 1));
-          renderer.shadowMap.enabled = q !== "low";
-          renderer.shadowMap.needsUpdate = true;
-          keyLight.castShadow = q !== "low";
-          if (q === "low") {
-            scene.environment = null;
-            carpet.material = lowCarpetMat;
-            hemiLight.intensity = 1.15;
-            keyLight.intensity = 1.45;
-            fillLight.intensity = 0.55;
-            rimLight.intensity = 0.32;
-            renderer.toneMappingExposure = 1.15;
-          } else if (q === "medium") {
-            scene.environment = envTex;
-            scene.environmentIntensity = 0.55;
-            carpet.material = carpetMat;
-            hemiLight.intensity = 0.9;
-            keyLight.intensity = 2.3;
-            fillLight.intensity = 0.85;
-            rimLight.intensity = 0.68;
-            keyLight.shadow.mapSize.set(1024, 1024);
-            keyLight.shadow.map?.dispose();
-            keyLight.shadow.map = null;
-            renderer.toneMappingExposure = 1.22;
-          } else {
-            scene.environment = envTex;
-            scene.environmentIntensity = 0.85;
-            carpet.material = carpetMat;
-            hemiLight.intensity = 0.88;
-            keyLight.intensity = 2.75;
-            fillLight.intensity = 0.98;
-            rimLight.intensity = 0.82;
-            keyLight.shadow.mapSize.set(2048, 2048);
-            keyLight.shadow.map?.dispose();
-            keyLight.shadow.map = null;
-            renderer.toneMappingExposure = 1.28;
-          }
+          studio.setQuality(q);
+          carpet.material = q === "low" ? lowCarpetMat : carpetMat;
+          markDirty(true);
         };
         applyQuality(prefs.quality3d);
 
@@ -764,13 +976,18 @@
             carpetMat.map = tex;
             carpetMat.needsUpdate = true;
             URL.revokeObjectURL(url);
+            markDirty(false);
           });
         };
 
-        // Floating AprilTags oriented with local +X as the front normal (exact WPILib convention: yaw=0 faces +X!)
+        // Floating AprilTags oriented with local +X as the front normal (exact WPILib convention)
+        // Cached geometries, materials, and textures prevent redundant GPU allocations on map edits!
         const tagsGroup = new THREE.Group();
         worldRoot.add(tagsGroup);
-        let tagTextures: InstanceType<typeof THREE.CanvasTexture>[] = [];
+        const tagTexCache = new Map<string, InstanceType<typeof THREE.CanvasTexture>>();
+        const tagPlateMatCache = new Map<string, InstanceType<typeof THREE.MeshBasicMaterial>>();
+        const badgeTexCache = new Map<number, InstanceType<typeof THREE.CanvasTexture>>();
+        const badgeMatCache = new Map<number, InstanceType<typeof THREE.SpriteMaterial>>();
         const tagPickables: InstanceType<typeof THREE.Object3D>[] = [];
         const tagMeta = new Map<
           number,
@@ -785,7 +1002,6 @@
           }
         >();
 
-        // Tag geometry: front normal points along local +X so yaw = 0 faces +X and Tag Space fixes tag at (0,0,0) facing +X!
         const plateGeo = new THREE.PlaneGeometry(0.22, 0.22);
         const backGeo = new THREE.BoxGeometry(0.018, 0.245, 0.245);
         const bezelGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(0.022, 0.252, 0.252));
@@ -793,8 +1009,26 @@
         const bezelMat = new THREE.LineBasicMaterial({ color: 0x94a3b8, transparent: true, opacity: 0.5 });
         const hiFrameGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(0.045, 0.295, 0.295));
         const selFrameGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(0.065, 0.355, 0.355));
+        const selFrameMat = new THREE.LineBasicMaterial({ color: 0xe5484d, transparent: true, opacity: 1 });
 
-        const makeTagBadgeTex = (id: number) => {
+        const getTagPlateMat = (family: TagFamily, id: number) => {
+          const key = `${family}:${id}`;
+          let mat = tagPlateMatCache.get(key);
+          if (mat) return mat;
+          const tex = new THREE.CanvasTexture(makeTagFamilyCanvas(family, id, 16));
+          tex.magFilter = THREE.NearestFilter;
+          tex.minFilter = THREE.NearestFilter;
+          tex.generateMipmaps = false;
+          tex.colorSpace = THREE.SRGBColorSpace;
+          tagTexCache.set(key, tex);
+          mat = new THREE.MeshBasicMaterial({ map: tex });
+          tagPlateMatCache.set(key, mat);
+          return mat;
+        };
+
+        const getTagBadgeMat = (id: number) => {
+          let mat = badgeMatCache.get(id);
+          if (mat) return mat;
           const c = document.createElement("canvas");
           c.width = 128;
           c.height = 56;
@@ -810,10 +1044,18 @@
           ctx.fillText(`TAG ${id}`, 64, 29);
           const tex = new THREE.CanvasTexture(c);
           tex.colorSpace = THREE.SRGBColorSpace;
-          return tex;
+          badgeTexCache.set(id, tex);
+          mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+          badgeMatCache.set(id, mat);
+          return mat;
         };
 
-        // TransformControls 3D Gizmo for Tag Map Editor
+        const applyTagOrientation = (node: InstanceType<typeof THREE.Group>, t: TagDef) => {
+          const q = rpyDegToWpiQuat(t.roll, t.pitch, t.yaw);
+          node.quaternion.set(q.X, q.Z, -q.Y, q.W);
+        };
+
+        // TransformControls 3D Gizmo for Tag Map Editor (Translate + Full 3-Axis Rotate)
         const transformControls = new TransformControls(camera, renderer.domElement);
         transformControls.size = 0.85;
         transformControls.space = "world";
@@ -822,13 +1064,25 @@
 
         let gizmoDragging = false;
         let gizmoDragEndedAt = 0;
-        const gizmoEuler = new THREE.Euler(0, 0, 0, "YXZ");
+        let dragStartSnapshot: HistorySnapshot | null = null;
+        let dragChanged = false;
 
         transformControls.addEventListener("dragging-changed", (ev) => {
           const dragging = Boolean(ev.value);
           gizmoDragging = dragging;
           controls.enabled = !dragging;
-          if (!dragging) gizmoDragEndedAt = performance.now();
+          if (dragging) {
+            dragStartSnapshot = captureSnapshot();
+            dragChanged = false;
+          } else {
+            gizmoDragEndedAt = performance.now();
+            if (dragChanged && dragStartSnapshot) {
+              pushUndo(dragStartSnapshot);
+            }
+            dragStartSnapshot = null;
+            dragChanged = false;
+          }
+          markDirty(true);
         });
 
         transformControls.addEventListener("objectChange", () => {
@@ -845,39 +1099,45 @@
           const newX = round2(obj.position.x);
           const newY = round2(FIELD_W - obj.position.z);
           const newZ = round2(obj.position.y);
-          gizmoEuler.setFromQuaternion(obj.quaternion, "YXZ");
-          const newYaw = normYawDeg((gizmoEuler.y * 180) / Math.PI);
-          // Lock roll & pitch to keep AprilTags upright around Y-up
-          obj.rotation.set(0, (newYaw * Math.PI) / 180, 0);
+          // Full 3-axis quaternion -> WPILib Roll/Pitch/Yaw (deg)
+          const q = obj.quaternion;
+          const { roll, pitch, yaw } = wpiQuatToRpyDeg(q.w, q.x, -q.z, q.y);
 
-          const updated: TagDef = { id: tid, x: newX, y: newY, z: newZ, yaw: newYaw };
+          const updated: TagDef = {
+            id: tid,
+            family: meta.def.family,
+            x: newX,
+            y: newY,
+            z: newZ,
+            roll,
+            pitch,
+            yaw,
+          };
           meta.def = updated;
           meta.pos.copy(obj.position);
+          dragChanged = true;
           tags = tags.map((t) => (t.id === tid ? updated : t));
+          markDirty(true);
         });
 
         const buildTags = (list: TagDef[]) => {
           transformControls.detach();
+          // Dispose per-tag highlight materials & local axes while retaining cached textures/geometries
+          for (const meta of tagMeta.values()) {
+            (meta.frame.material as InstanceType<typeof THREE.Material>).dispose();
+            meta.localAxes.dispose();
+          }
           while (tagsGroup.children.length > 0) tagsGroup.remove(tagsGroup.children[0]!);
-          for (const t of tagTextures) t.dispose();
-          tagTextures = [];
           tagPickables.length = 0;
           tagMeta.clear();
           list.forEach((t) => {
             const zWorld = FIELD_W - t.y;
-            const tex = new THREE.CanvasTexture(makeTag36h11Canvas(t.id, 16));
-            tex.magFilter = THREE.NearestFilter;
-            tex.minFilter = THREE.NearestFilter;
-            tex.generateMipmaps = false;
-            tex.colorSpace = THREE.SRGBColorSpace;
-            tagTextures.push(tex);
-
             const tagNode = new THREE.Group();
             tagNode.userData = { tagId: t.id };
             tagNode.position.set(t.x, t.z, zWorld);
-            tagNode.rotation.y = (t.yaw * Math.PI) / 180;
+            applyTagOrientation(tagNode, t);
 
-            const plate = new THREE.Mesh(plateGeo, new THREE.MeshBasicMaterial({ map: tex }));
+            const plate = new THREE.Mesh(plateGeo, getTagPlateMat(t.family, t.id));
             plate.rotation.y = Math.PI / 2;
             plate.position.x = 0.01;
             plate.userData = { tagId: t.id };
@@ -894,18 +1154,13 @@
             );
             hiFrame.visible = false;
 
-            const selFrame = new THREE.LineSegments(
-              selFrameGeo,
-              new THREE.LineBasicMaterial({ color: 0xe5484d, transparent: true, opacity: 1 }),
-            );
+            const selFrame = new THREE.LineSegments(selFrameGeo, selFrameMat);
             selFrame.visible = false;
 
             const localAxes = new THREE.AxesHelper(0.45);
             localAxes.visible = false;
 
-            const badgeTex = makeTagBadgeTex(t.id);
-            tagTextures.push(badgeTex);
-            const badge = new THREE.Sprite(new THREE.SpriteMaterial({ map: badgeTex, transparent: true, depthTest: false }));
+            const badge = new THREE.Sprite(getTagBadgeMat(t.id));
             badge.position.set(0, 0.28, 0);
             badge.scale.set(0.42, 0.18, 1);
             badge.visible = false;
@@ -923,6 +1178,7 @@
               badge,
             });
           });
+          markDirty(true);
         };
         buildTags(tags);
         rebuildTagsFn = buildTags;
@@ -933,21 +1189,27 @@
           const zWorld = FIELD_W - updated.y;
           meta.def = { ...updated };
           meta.node.position.set(updated.x, updated.z, zWorld);
-          meta.node.rotation.set(0, (updated.yaw * Math.PI) / 180, 0);
+          applyTagOrientation(meta.node, updated);
           meta.pos.set(updated.x, updated.z, zWorld);
+          markDirty(true);
         };
 
+        const tmpFocusNormal = new THREE.Vector3();
         focusTagIn3DFn = (id: number) => {
           const meta = tagMeta.get(id);
           if (!meta) return;
           const p = meta.node.position;
           controls.target.set(p.x, p.y, p.z);
           if (camView === "orbit") {
-            const normalX = Math.cos((meta.def.yaw * Math.PI) / 180);
-            const normalZ = -Math.sin((meta.def.yaw * Math.PI) / 180);
-            camera.position.set(p.x + normalX * 2.6 + 0.9, Math.max(1.8, p.y + 1.15), p.z + normalZ * 2.6 + 1.4);
+            tmpFocusNormal.set(1, 0, 0).applyQuaternion(meta.node.quaternion).normalize();
+            camera.position.set(
+              p.x + tmpFocusNormal.x * 2.6 + 0.9,
+              Math.max(1.8, p.y + 1.15),
+              p.z + tmpFocusNormal.z * 2.6 + 1.4,
+            );
           }
           controls.update();
+          markDirty(false);
         };
 
         // Per-camera colored laser sightlines from each camera mount to detected AprilTags
@@ -965,121 +1227,18 @@
         sightlines.frustumCulled = false;
         scene.add(sightlines);
 
-        // Swerve Robot Chassis with Anodized Aluminum Deck, Swerve Modules, Rounded Bumpers & Mounted Raze Cameras
-        const robot = new THREE.Group();
-        const roundedRectShape = (w: number, d: number, r: number) => {
-          const s = new THREE.Shape();
-          const hw = w / 2;
-          const hd = d / 2;
-          s.moveTo(-hw + r, -hd);
-          s.lineTo(hw - r, -hd);
-          s.quadraticCurveTo(hw, -hd, hw, -hd + r);
-          s.lineTo(hw, hd - r);
-          s.quadraticCurveTo(hw, hd, hw - r, hd);
-          s.lineTo(-hw + r, hd);
-          s.quadraticCurveTo(-hw, hd, -hw, hd - r);
-          s.lineTo(-hw, -hd + r);
-          s.quadraticCurveTo(-hw, -hd, -hw + r, -hd);
-          return s;
-        };
-
-        const bumperGeo = new THREE.ExtrudeGeometry(roundedRectShape(0.86, 0.86, 0.095), {
-          depth: 0.135,
-          bevelEnabled: true,
-          bevelThickness: 0.016,
-          bevelSize: 0.016,
-          bevelSegments: 3,
+        // Shared Standardized High-Detail Studio Swerve Robot Chassis (cached geometries & materials!)
+        const robot = createStudioRobotMesh({
+          chassisL: 0.76,
+          chassisW: 0.76,
+          bumperH: 0.135,
+          wheelbase: 0.62,
+          bumperColor: "red",
+          teamNumber: String(prefs.defaultTeam),
+          showTeamDecals: true,
+          showForwardChevron: true,
+          showMast: true,
         });
-        bumperGeo.rotateX(Math.PI / 2);
-        const bumperMesh = new THREE.Mesh(
-          bumperGeo,
-          new THREE.MeshStandardMaterial({ color: 0xc81e2b, roughness: 0.58, metalness: 0.08 }),
-        );
-        bumperMesh.position.y = 0.195;
-        bumperMesh.castShadow = true;
-        bumperMesh.receiveShadow = true;
-        robot.add(bumperMesh);
-
-        // Anodized gunmetal swerve bellypan & frame
-        const chassis = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.14, 0.7), darkAnodizedMat);
-        chassis.position.y = 0.15;
-        chassis.castShadow = true;
-        chassis.receiveShadow = true;
-        robot.add(chassis);
-
-        // Brushed aluminum upper electronics deck & 4 swerve drive corner pods
-        const brushedAlumMat = new THREE.MeshStandardMaterial({ color: 0xdbe4f0, roughness: 0.22, metalness: 0.92 });
-        const wheelRubberMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.88, metalness: 0.05 });
-
-        const topPlate = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.025, 0.54), brushedAlumMat);
-        topPlate.position.y = 0.232;
-        topPlate.castShadow = true;
-        topPlate.receiveShadow = true;
-        robot.add(topPlate);
-
-        // Sensor mast rail for dual Raze cameras
-        const mastPostL = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.16, 0.032), brushedAlumMat);
-        mastPostL.position.set(0.28, 0.29, -0.22);
-        const mastPostR = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.16, 0.032), brushedAlumMat);
-        mastPostR.position.set(0.28, 0.29, 0.22);
-        const mastCross = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.03, 0.5), brushedAlumMat);
-        mastCross.position.set(0.3, 0.34, 0);
-        robot.add(mastPostL, mastPostR, mastCross);
-
-        // 4 Swerve Corner Modules + wheels
-        const podGeo = new THREE.BoxGeometry(0.14, 0.085, 0.14);
-        const wheelGeo = new THREE.CylinderGeometry(0.052, 0.052, 0.042, 16);
-        wheelGeo.rotateX(Math.PI / 2);
-        for (const sx of [-1, 1]) {
-          for (const sz of [-1, 1]) {
-            const pod = new THREE.Mesh(podGeo, brushedAlumMat);
-            pod.position.set(sx * 0.26, 0.11, sz * 0.26);
-            pod.castShadow = true;
-            const wheel = new THREE.Mesh(wheelGeo, wheelRubberMat);
-            wheel.position.set(sx * 0.26, 0.052, sz * 0.26);
-            wheel.castShadow = true;
-            robot.add(pod, wheel);
-          }
-        }
-
-        // Crisp +X forward heading indicator chevron on top deck
-        const chevronShape = new THREE.Shape();
-        chevronShape.moveTo(0.14, 0);
-        chevronShape.lineTo(-0.06, 0.085);
-        chevronShape.lineTo(-0.02, 0);
-        chevronShape.lineTo(-0.06, -0.085);
-        chevronShape.closePath();
-        const chevronGeo = new THREE.ShapeGeometry(chevronShape);
-        chevronGeo.rotateX(-Math.PI / 2);
-        const chevron = new THREE.Mesh(
-          chevronGeo,
-          new THREE.MeshBasicMaterial({ color: 0xf8fafc, side: THREE.DoubleSide }),
-        );
-        chevron.position.set(0.08, 0.248, 0);
-        robot.add(chevron);
-
-        let razeTemplate: InstanceType<typeof THREE.Group> | null = null;
-        try {
-          const gltf = await new GLTFLoader().loadAsync("/models/raze-case.glb");
-          if (!gone) {
-            gltf.scene.traverse((node) => {
-              const m = node as InstanceType<typeof THREE.Mesh>;
-              if (m.isMesh) {
-                const name = m.name || m.parent?.name || "";
-                m.material =
-                  name === "HEATSINK"
-                    ? new THREE.MeshStandardMaterial({ color: 0xdbe4f0, roughness: 0.22, metalness: 0.92 })
-                    : name === "DIFFUSER"
-                      ? new THREE.MeshStandardMaterial({ color: 0xf8fafc, emissive: 0xe5484d, emissiveIntensity: 0.75 })
-                      : new THREE.MeshStandardMaterial({ color: 0x263244, roughness: 0.38, metalness: 0.42 });
-                m.castShadow = true;
-              }
-            });
-            razeTemplate = gltf.scene;
-          }
-        } catch {
-          razeTemplate = null;
-        }
 
         // Camera FOV Frustums: apex at lens (0, 0, 0), widening outward along local +Z
         const frustums = new Map<string, InstanceType<typeof THREE.Group>>();
@@ -1101,33 +1260,21 @@
           mount.rotation.y = ((c.yawDeg + 90) * Math.PI) / 180;
           mount.rotation.x = (-c.pitchDeg * Math.PI) / 180;
 
-          if (razeTemplate) {
-            const camModel = razeTemplate.clone(true);
-            camModel.scale.setScalar(1.35);
-            camModel.traverse((n) => {
-              const mesh = n as InstanceType<typeof THREE.Mesh>;
-              if (mesh.isMesh) {
-                mesh.userData = { camId: c.id };
-                camPickables.push(mesh);
-                if (mesh.name === "DIFFUSER" || mesh.parent?.name === "DIFFUSER") {
-                  mesh.material = new THREE.MeshStandardMaterial({
-                    color: 0xffffff,
-                    emissive: c.colorInt,
-                    emissiveIntensity: 1.2,
-                  });
-                }
-              }
-            });
-            mount.add(camModel);
-          } else {
-            const fallbackBox = new THREE.Mesh(
-              new THREE.BoxGeometry(0.085, 0.064, 0.055),
-              new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.36, metalness: 0.55 }),
-            );
-            fallbackBox.userData = { camId: c.id };
-            camPickables.push(fallbackBox);
-            mount.add(fallbackBox);
-          }
+          const camModel = await loadRazeCameraMesh({
+            includeLensAssembly: false,
+            scale: 1.35,
+            diffuserColor: c.colorInt,
+            diffuserIntensity: 1.15,
+          });
+          if (gone) return;
+          camModel.traverse((n) => {
+            const mesh = n as InstanceType<typeof THREE.Mesh>;
+            if (mesh.isMesh) {
+              mesh.userData = { ...mesh.userData, camId: c.id };
+              camPickables.push(mesh);
+            }
+          });
+          mount.add(camModel);
 
           const outline = new THREE.LineSegments(
             camOutlineGeo,
@@ -1182,6 +1329,7 @@
               const cid = camHits[0]!.object.userData?.camId as string | undefined;
               if (cid) {
                 isolatedCamId = isolatedCamId === cid ? null : cid;
+                markDirty(false);
                 return;
               }
             }
@@ -1196,12 +1344,14 @@
                 focusedTagId = tid;
                 reframeTagSpaceFn?.();
               }
+              markDirty(false);
             }
           }
         };
         renderer.domElement.addEventListener("pointerdown", onDomDown);
         renderer.domElement.addEventListener("pointerup", onDomUp);
 
+        // Pre-allocated scratch buffers (ZERO per-frame Three.js allocations inside RAF!)
         const tmpCamPos = new THREE.Vector3();
         const tmpCamDir = new THREE.Vector3();
         const tmpTagPos = new THREE.Vector3();
@@ -1212,30 +1362,22 @@
         const tmpInv = new THREE.Matrix4();
         const toTag = new THREE.Vector3();
         const tmpCol = new THREE.Color();
+        const seenBy = new Map<number, number>();
+        const frameDets: DetectionRow[] = [];
 
         const positionLightForSpace = (centeredOnField: boolean) => {
           if (centeredOnField) {
-            keyLight.position.set(FIELD_L * 0.36, 16.0, FIELD_W * 0.5 + 8.5);
-            keyLight.target.position.set(FIELD_L * 0.5, 0, FIELD_W * 0.5);
-            keyLight.shadow.camera.left = -11;
-            keyLight.shadow.camera.right = 11;
-            keyLight.shadow.camera.top = 7.5;
-            keyLight.shadow.camera.bottom = -7.5;
+            studio.setFocus([FIELD_L * 0.5, 0, FIELD_W * 0.5], 10.5, 13.5);
           } else {
-            keyLight.position.set(5.2, 9.8, 6.2);
-            keyLight.target.position.set(0, 0, 0);
-            keyLight.shadow.camera.left = -8;
-            keyLight.shadow.camera.right = 8;
-            keyLight.shadow.camera.top = 8;
-            keyLight.shadow.camera.bottom = -8;
+            studio.setFocus([0, 0, 0], 6.5, 8.2);
           }
-          keyLight.shadow.camera.updateProjectionMatrix();
-          keyLight.target.updateMatrixWorld();
+          markDirty(true);
         };
 
         let pendingTagReframe = false;
         reframeTagSpaceFn = () => {
           pendingTagReframe = true;
+          markDirty(false);
         };
 
         const resize = () => {
@@ -1245,6 +1387,7 @@
           renderer.setSize(w, h, false);
           camera.aspect = w / h;
           camera.updateProjectionMatrix();
+          markDirty(false);
         };
         const ro = new ResizeObserver(resize);
         ro.observe(hostEl);
@@ -1256,11 +1399,18 @@
         let lastWorkspaceMode: WorkspaceMode = workspaceMode;
         let lastFocusedTag = focusedTagId;
         let lastAttachedTagId: number | null = null;
+        let lastSelectedTagId: number | null = selectedTagId;
+        let lastIsolatedCamId: string | null = isolatedCamId;
+        let lastShowFrustums = prefs.showFrustums;
         let lastGizmoMode: GizmoMode = gizmoMode;
         let raf = 0;
+        let inView = true;
         let frames = 0;
         let fpsTimer = performance.now();
         let lastRenderMs = 0;
+        let rx = 3.2;
+        let ry = 4.1;
+        let heading = 22;
 
         const loop = (now: number) => {
           if (gone) return;
@@ -1269,28 +1419,58 @@
             raf = requestAnimationFrame(loop);
             return;
           }
-          lastRenderMs = now;
 
           if (lastQuality !== prefs.quality3d) {
             lastQuality = prefs.quality3d;
             applyQuality(lastQuality);
           }
 
-          const t = now * 0.00032;
-          const rx = 3.2 + Math.cos(t) * 1.1;
-          const ry = 4.1 + Math.sin(t * 1.2) * 0.9;
-          const heading = liveImuYaw !== 0 ? liveImuYaw : 8 + Math.sin(t * 0.9) * 28;
-          robot.position.set(rx, 0, FIELD_W - ry);
-          robot.rotation.y = (heading * Math.PI) / 180;
-
           const effectiveSpace: CoordSpace = workspaceMode === "editor" ? "field" : coordSpace;
           const showField = effectiveSpace === "field";
+          const spaceChanged = lastSpace !== effectiveSpace || lastWorkspaceMode !== workspaceMode;
+          const tagFocusChanged = effectiveSpace === "tag" && (lastFocusedTag !== focusedTagId || pendingTagReframe);
+          const stateChanged =
+            spaceChanged ||
+            tagFocusChanged ||
+            lastCamView !== camView ||
+            lastSelectedTagId !== selectedTagId ||
+            lastIsolatedCamId !== isolatedCamId ||
+            lastShowFrustums !== prefs.showFrustums ||
+            lastGizmoMode !== gizmoMode;
+
+          if (stateChanged) {
+            needsRender = true;
+            if (spaceChanged) shadowDirty = true;
+          }
+
+          // In Live View the robot streams pose continuously; in Editor Mode skip idle redraws when scene is stationary!
+          const liveAnimating = workspaceMode === "live";
+          if (!liveAnimating && !needsRender && !gizmoDragging && dampingFrames <= 0) {
+            raf = requestAnimationFrame(loop);
+            return;
+          }
+
+          lastRenderMs = now;
+          if (dampingFrames > 0) dampingFrames--;
+          needsRender = false;
+          lastSelectedTagId = selectedTagId;
+          lastIsolatedCamId = isolatedCamId;
+          lastShowFrustums = prefs.showFrustums;
+
+          if (liveAnimating) {
+            const t = now * 0.00032;
+            rx = 3.2 + Math.cos(t) * 1.1;
+            ry = 4.1 + Math.sin(t * 1.2) * 0.9;
+            heading = liveImuYaw !== 0 ? liveImuYaw : 8 + Math.sin(t * 0.9) * 28;
+            robot.position.set(rx, 0, FIELD_W - ry);
+            robot.rotation.y = (heading * Math.PI) / 180;
+            shadowDirty = true;
+          }
 
           // Strict Coordinate Space Visibility:
-          // Hide ENTIRE FRC field in Robot Space & Tag Space; show subtle GridHelper + ShadowMaterial catcher at (0,0,0)
+          // Hide ENTIRE FRC field in Robot Space & Tag Space; show standardized studio ground + contact shadow at (0,0,0)
           fieldGroup.visible = showField;
-          refGrid.visible = !showField;
-          shadowCatcher.visible = !showField;
+          studio.setGroundVisible(!showField);
           originAxes.visible = !showField;
           controls.maxPolarAngle = effectiveSpace === "tag" ? Math.PI * 0.86 : Math.PI * 0.49;
 
@@ -1325,16 +1505,15 @@
             }
           }
 
-          // Manage TransformControls Gizmo in Tag Map Editor Mode
+          // Manage TransformControls Gizmo in Tag Map Editor Mode (full 3-axis translate & rotate)
           if (workspaceMode === "editor") {
             if (lastGizmoMode !== gizmoMode || transformControls.mode !== gizmoMode) {
               lastGizmoMode = gizmoMode;
               transformControls.setMode(gizmoMode);
             }
-            const isRot = gizmoMode === "rotate";
-            transformControls.showX = !isRot;
+            transformControls.showX = true;
             transformControls.showY = true;
-            transformControls.showZ = !isRot;
+            transformControls.showZ = true;
             transformControls.showE = false;
 
             const selMeta = selectedTagId !== null ? tagMeta.get(selectedTagId) : undefined;
@@ -1362,9 +1541,9 @@
             }
           }
 
-          // Compute live per-camera colored sightlines & detected AprilTag highlights
-          const seenBy = new Map<number, number>();
-          const frameDets: DetectionRow[] = [];
+          // Compute live per-camera colored sightlines & detected AprilTag highlights (zero allocations)
+          seenBy.clear();
+          frameDets.length = 0;
           let rayCount = 0;
 
           if (workspaceMode === "live") {
@@ -1393,12 +1572,10 @@
                     const normYaw = ((((relYaw + 180) % 360) + 360) % 360) - 180;
                     const pitch = (Math.atan2(dz, Math.hypot(dx, dy)) * 180) / Math.PI;
 
-                    // Express detection coordinates in the active coordinate space
                     let dispX = meta.def.x;
                     let dispY = meta.def.y;
                     let dispZ = meta.def.z;
                     if (effectiveSpace === "robot") {
-                      // Robot world is at (0,0,0), +X fwd, +Y up, -Z left => WPILib (+X, -Z, +Y)
                       dispX = tmpTagPos.x;
                       dispY = -tmpTagPos.z;
                       dispZ = tmpTagPos.y;
@@ -1422,7 +1599,6 @@
                       pitchDeg: pitch,
                     });
 
-                    // Draw sightlines only to tags visible in the active coordinate space
                     const showRay = effectiveSpace !== "tag" || tid === activeFocusTagId;
                     if (showRay && rayCount < MAX_RAYS) {
                       const base = rayCount * 6;
@@ -1457,22 +1633,19 @@
               meta.localAxes.visible = tid === selectedTagId;
               meta.badge.visible = true;
             } else if (effectiveSpace === "robot") {
-              // Robot Space: show every detected AprilTag transformed live around the fixed robot
               meta.node.visible = det;
               meta.frame.visible = det;
               meta.selFrame.visible = det && tid === selectedTagId;
               meta.localAxes.visible = false;
               meta.badge.visible = det;
             } else if (effectiveSpace === "tag") {
-              // Tag Space: show only the focused tag strictly at (0,0,0) facing +X
               const isFocused = tid === activeFocusTagId;
               meta.node.visible = isFocused;
               meta.frame.visible = isFocused && det;
               meta.selFrame.visible = isFocused && !det;
-              meta.localAxes.visible = false; // Crisp originAxes already marks (0,0,0) RGB frame
+              meta.localAxes.visible = false;
               meta.badge.visible = isFocused;
             } else {
-              // Field Space: all field tags visible at their map coordinates
               meta.node.visible = true;
               meta.frame.visible = det;
               meta.selFrame.visible = tid === selectedTagId;
@@ -1485,13 +1658,13 @@
           }
 
           sightlines.visible = workspaceMode === "live" && rayCount > 0;
-          rayGeo.attributes.position!.needsUpdate = true;
-          rayGeo.attributes.color!.needsUpdate = true;
-          rayGeo.setDrawRange(0, rayCount * 2);
+          if (sightlines.visible) {
+            rayGeo.attributes.position!.needsUpdate = true;
+            rayGeo.attributes.color!.needsUpdate = true;
+            rayGeo.setDrawRange(0, rayCount * 2);
+          }
 
           // Handle Space / Mode / Focused-Tag camera framing transitions
-          const spaceChanged = lastSpace !== effectiveSpace || lastWorkspaceMode !== workspaceMode;
-          const tagFocusChanged = effectiveSpace === "tag" && (lastFocusedTag !== focusedTagId || pendingTagReframe);
           if (spaceChanged || tagFocusChanged) {
             lastSpace = effectiveSpace;
             lastWorkspaceMode = workspaceMode;
@@ -1503,7 +1676,6 @@
               camera.position.set(-2.5, 2.3, 2.7);
               controls.target.set(0.9, 0.45, 0);
             } else if (effectiveSpace === "tag") {
-              // Frame BOTH the focused tag at (0,0,0) facing +X AND the moving robot in its frame
               robot.getWorldPosition(tmpRobotWorld);
               const midX = tmpRobotWorld.x * 0.42;
               const midY = tmpRobotWorld.y * 0.35;
@@ -1553,36 +1725,64 @@
           }
           lastCamView = camView;
 
+          if (shadowDirty && renderer.shadowMap.enabled) {
+            renderer.shadowMap.needsUpdate = true;
+            shadowDirty = false;
+          }
           renderer.render(scene, camera);
 
           frames++;
           if (now - fpsTimer >= 420) {
-            fps = Math.round((frames * 1000) / (now - fpsTimer));
-            pose = {
-              x: rx,
-              y: ry,
-              headingDeg: Math.round(heading),
-              visibleTags: Array.from(seenBy.keys()).sort((a, b) => a - b),
-            };
-            if (effectiveSpace === "tag") {
-              robot.getWorldPosition(tmpRobotWorld);
-              robotInTagPose = {
-                x: round2(tmpRobotWorld.x),
-                y: round2(-tmpRobotWorld.z),
-                z: round2(tmpRobotWorld.y),
-                distM: round2(tmpRobotWorld.length()),
+            if (liveAnimating) {
+              fps = Math.round((frames * 1000) / (now - fpsTimer));
+              pose = {
+                x: rx,
+                y: ry,
+                headingDeg: Math.round(heading),
+                visibleTags: Array.from(seenBy.keys()).sort((a, b) => a - b),
               };
+              if (effectiveSpace === "tag") {
+                robot.getWorldPosition(tmpRobotWorld);
+                robotInTagPose = {
+                  x: round2(tmpRobotWorld.x),
+                  y: round2(-tmpRobotWorld.z),
+                  z: round2(tmpRobotWorld.y),
+                  distM: round2(tmpRobotWorld.length()),
+                };
+              }
+              detections = [...frameDets].sort((a, b) => a.distM - b.distM);
             }
-            detections = frameDets.sort((a, b) => a.distM - b.distM);
             frames = 0;
             fpsTimer = now;
           }
           raf = requestAnimationFrame(loop);
         };
-        raf = requestAnimationFrame(loop);
+
+        const syncRun = () => {
+          const want = inView && !document.hidden;
+          if (want && !raf) {
+            markDirty(false);
+            fpsTimer = performance.now();
+            frames = 0;
+            raf = requestAnimationFrame(loop);
+          } else if (!want && raf) {
+            cancelAnimationFrame(raf);
+            raf = 0;
+          }
+        };
+        const io = new IntersectionObserver(([entry]) => {
+          inView = entry?.isIntersecting ?? true;
+          syncRun();
+        });
+        io.observe(hostEl);
+        document.addEventListener("visibilitychange", syncRun);
+        syncRun();
 
         teardown = () => {
           cancelAnimationFrame(raf);
+          markDirtyFn = null;
+          io.disconnect();
+          document.removeEventListener("visibilitychange", syncRun);
           renderer.domElement.removeEventListener("pointerdown", onDomDown);
           renderer.domElement.removeEventListener("pointerup", onDomUp);
           ro.disconnect();
@@ -1590,18 +1790,16 @@
           scene.remove(gizmoHelper);
           transformControls.dispose();
           controls.dispose();
+          studio.dispose();
           floorTex.dispose();
           diamondTex.dispose();
-          envTex.dispose();
           lowCarpetMat.dispose();
-          shadowCatcherMat.dispose();
-          for (const tex of tagTextures) tex.dispose();
-          scene.traverse((node) => {
-            const m = node as InstanceType<typeof THREE.Mesh>;
-            m.geometry?.dispose();
-            const mats = m.material ? (Array.isArray(m.material) ? m.material : [m.material]) : [];
-            for (const mat of mats) mat.dispose();
-          });
+          selFrameMat.dispose();
+          for (const mat of tagPlateMatCache.values()) mat.dispose();
+          for (const tex of tagTexCache.values()) tex.dispose();
+          for (const mat of badgeMatCache.values()) mat.dispose();
+          for (const tex of badgeTexCache.values()) tex.dispose();
+          disposeStudioObject(scene);
           renderer.dispose();
           renderer.forceContextLoss();
           renderer.domElement.remove();
@@ -1623,7 +1821,6 @@
   <div class="ph field-ph">
     <div class="loc-title">
       <h2>Localization &amp; Spatial Map</h2>
-      <span class="chip neu mono loc-sensors">AprilTags · LiDAR · Features</span>
     </div>
     <span class="chip ok mono">{fps} FPS</span>
     <span class="chip neu mono">X {pose.x.toFixed(2)}m · Y {pose.y.toFixed(2)}m · {pose.headingDeg}°</span>
@@ -1673,10 +1870,10 @@
       {/if}
 
       <div class="seg" role="radiogroup" aria-label="Camera viewpoint">
-        <button type="button" class:on={camView === "orbit"} onclick={() => (camView = "orbit")}>Orbit</button>
-        <button type="button" class:on={camView === "top"} onclick={() => (camView = "top")}>Top</button>
+        <button type="button" class:on={camView === "orbit"} onclick={() => { camView = "orbit"; markDirtyFn?.(false); }}>Orbit</button>
+        <button type="button" class:on={camView === "top"} onclick={() => { camView = "top"; markDirtyFn?.(false); }}>Top</button>
         {#each RIG_CAMS as c (c.id)}
-          <button type="button" class:on={camView === c.id} onclick={() => (camView = c.id as CamView)}>
+          <button type="button" class:on={camView === c.id} onclick={() => { camView = c.id as CamView; markDirtyFn?.(false); }}>
             <span class="cam-swatch" style="background:{c.colorHex}"></span>{c.label}
           </button>
         {/each}
@@ -1686,23 +1883,45 @@
         type="button"
         class="btn sm {prefs.showFrustums ? '' : 'quiet'}"
         title="Show or hide camera FOV frustum cones"
-        onclick={() => setPref("showFrustums", !prefs.showFrustums)}
+        onclick={() => { setPref("showFrustums", !prefs.showFrustums); markDirtyFn?.(false); }}
       >
         <Icon name={prefs.showFrustums ? "eye" : "eyeOff"} />Frustums
       </button>
     {:else}
-      <!-- Tag Map Editor Gizmo Controls -->
+      <!-- Tag Map Editor Undo / Redo & Gizmo Controls -->
+      <div class="history-btns" data-editor-history>
+        <button
+          type="button"
+          class="btn sm quiet"
+          disabled={undoStack.length === 0}
+          onclick={undo}
+          title="Undo last map edit (Ctrl+Z / Cmd+Z)"
+          data-undo-btn
+        >
+          ↶ Undo{#if undoStack.length > 0}<span class="mono hist-cnt">({undoStack.length})</span>{/if}
+        </button>
+        <button
+          type="button"
+          class="btn sm quiet"
+          disabled={redoStack.length === 0}
+          onclick={redo}
+          title="Redo last undone map edit (Ctrl+Shift+Z / Cmd+Shift+Z)"
+          data-redo-btn
+        >
+          ↷ Redo{#if redoStack.length > 0}<span class="mono hist-cnt">({redoStack.length})</span>{/if}
+        </button>
+      </div>
       <div class="seg" role="radiogroup" aria-label="3D Gizmo mode" data-gizmo-mode>
-        <button type="button" class:on={gizmoMode === "translate"} onclick={() => (gizmoMode = "translate")}>
+        <button type="button" class:on={gizmoMode === "translate"} onclick={() => { gizmoMode = "translate"; markDirtyFn?.(false); }}>
           <Icon name="move" />Translate (T)
         </button>
-        <button type="button" class:on={gizmoMode === "rotate"} onclick={() => (gizmoMode = "rotate")}>
+        <button type="button" class:on={gizmoMode === "rotate"} onclick={() => { gizmoMode = "rotate"; markDirtyFn?.(false); }}>
           <Icon name="retry" />Rotate (R)
         </button>
       </div>
       <div class="seg" role="radiogroup" aria-label="Editor camera viewpoint">
-        <button type="button" class:on={camView === "orbit"} onclick={() => (camView = "orbit")}>Orbit</button>
-        <button type="button" class:on={camView === "top"} onclick={() => (camView = "top")}>Top</button>
+        <button type="button" class:on={camView === "orbit"} onclick={() => { camView = "orbit"; markDirtyFn?.(false); }}>Orbit</button>
+        <button type="button" class:on={camView === "top"} onclick={() => { camView = "top"; markDirtyFn?.(false); }}>Top</button>
       </div>
     {/if}
 
@@ -1789,8 +2008,8 @@
             <b>MAP EDITOR</b>
             {#if selectedTag}
               <span class="faint">·</span>
-              <span>Tag #{selectedTag.id}</span>
-              <span class="faint">({selectedTag.x.toFixed(2)}, {selectedTag.y.toFixed(2)}, {selectedTag.z.toFixed(2)}m · {selectedTag.yaw}°)</span>
+              <span>#{selectedTag.id} ({tagFamilyLabel(selectedTag.family)})</span>
+              <span class="faint">({selectedTag.x.toFixed(2)}, {selectedTag.y.toFixed(2)}, {selectedTag.z.toFixed(2)}m · R {selectedTag.roll}° P {selectedTag.pitch}° Y {selectedTag.yaw}°)</span>
             {/if}
             <span class="faint">·</span>
             <span style="color:var(--accent-text)">{gizmoMode === "translate" ? "TRANSLATE [T]" : "ROTATE [R]"}</span>
@@ -1814,11 +2033,11 @@
               <b>{boardName}</b> · TAG MAP EDITOR · {activeLayoutName} ({tags.length} tags)
             </div>
             <div class="faint">
-              Drag 3D gizmo to reposition · Press T (Translate) or R (Rotate) · Click any AprilTag to select
+              Drag 3D gizmo · T (Translate) / R (3-Axis Rotate) · Ctrl+Z / Ctrl+Shift+Z (Undo / Redo)
             </div>
           {:else}
             <div>
-              <b>{boardName}</b> · {coordSpace.toUpperCase()} SPACE · tag36h11 ({tags.length} tags) ·
+              <b>{boardName}</b> · {coordSpace.toUpperCase()} SPACE · {tags.length} tags ·
               <span style="color:var(--ok)">
                 {pose.visibleTags.length > 0 ? `Tracking IDs: ${pose.visibleTags.join(", ")}` : "Scanning…"}
               </span>
@@ -1947,6 +2166,17 @@
             <b>AprilTag Map Editor</b>
             <span class="chip neu mono">{tags.length} tags</span>
             <span class="sp"></span>
+            <select
+              class="sel mono fam-add-sel"
+              aria-label="Default family for new tags"
+              title="Tag family used when adding a new tag"
+              bind:value={newTagFamily}
+              data-add-tag-family
+            >
+              {#each TAG_FAMILIES as fam (fam.id)}
+                <option value={fam.id}>{fam.label}</option>
+              {/each}
+            </select>
             <button type="button" class="btn sm pri" onclick={addNewTag}>
               <Icon name="plus" />Add Tag
             </button>
@@ -1978,14 +2208,118 @@
           </div>
         </div>
 
+        <!-- Selected Tag 3D Inspector (Family + XYZ + Full 3-Axis Roll/Pitch/Yaw + WPILib Quat) -->
+        {#if selectedTag}
+          <div class="fd-sec tag-insp" data-tag-inspector>
+            <div class="fd-head">
+              <b>Selected Tag #{selectedTag.id}</b>
+              <span class="sp"></span>
+              <select
+                class="sel mono fam-edit-sel"
+                aria-label="Selected tag family"
+                value={selectedTag.family}
+                onchange={(e) =>
+                  updateTag(selectedTag.id, {
+                    family: normalizeTagFamily((e.currentTarget as HTMLSelectElement).value),
+                  })}
+                data-tag-family
+              >
+                {#each TAG_FAMILIES as fam (fam.id)}
+                  <option value={fam.id}>{fam.label}</option>
+                {/each}
+              </select>
+            </div>
+
+            <div class="insp-grid mono">
+              <label class="insp-f">
+                <span class="faint">X (m)</span>
+                <input
+                  class="tbl-inp mono"
+                  type="number"
+                  step="0.05"
+                  aria-label="Selected tag X"
+                  value={selectedTag.x}
+                  onchange={(e) => updateTag(selectedTag.id, { x: Number((e.currentTarget as HTMLInputElement).value) })}
+                />
+              </label>
+              <label class="insp-f">
+                <span class="faint">Y (m)</span>
+                <input
+                  class="tbl-inp mono"
+                  type="number"
+                  step="0.05"
+                  aria-label="Selected tag Y"
+                  value={selectedTag.y}
+                  onchange={(e) => updateTag(selectedTag.id, { y: Number((e.currentTarget as HTMLInputElement).value) })}
+                />
+              </label>
+              <label class="insp-f">
+                <span class="faint">Z (m)</span>
+                <input
+                  class="tbl-inp mono"
+                  type="number"
+                  step="0.05"
+                  min="0.05"
+                  aria-label="Selected tag Z"
+                  value={selectedTag.z}
+                  onchange={(e) => updateTag(selectedTag.id, { z: Number((e.currentTarget as HTMLInputElement).value) })}
+                />
+              </label>
+              <label class="insp-f">
+                <span class="faint">Roll (°)</span>
+                <input
+                  class="tbl-inp mono"
+                  type="number"
+                  step="1"
+                  aria-label="Selected tag Roll"
+                  value={selectedTag.roll}
+                  onchange={(e) => updateTag(selectedTag.id, { roll: Number((e.currentTarget as HTMLInputElement).value) })}
+                />
+              </label>
+              <label class="insp-f">
+                <span class="faint">Pitch (°)</span>
+                <input
+                  class="tbl-inp mono"
+                  type="number"
+                  step="1"
+                  aria-label="Selected tag Pitch"
+                  value={selectedTag.pitch}
+                  onchange={(e) => updateTag(selectedTag.id, { pitch: Number((e.currentTarget as HTMLInputElement).value) })}
+                />
+              </label>
+              <label class="insp-f">
+                <span class="faint">Yaw (°)</span>
+                <input
+                  class="tbl-inp mono"
+                  type="number"
+                  step="1"
+                  aria-label="Selected tag Yaw"
+                  value={selectedTag.yaw}
+                  onchange={(e) => updateTag(selectedTag.id, { yaw: Number((e.currentTarget as HTMLInputElement).value) })}
+                />
+              </label>
+            </div>
+
+            {#if selectedTagQuat}
+              <div class="quat-bar mono faint" title="WPILib FRC quaternion (W, X, Y, Z) exported to JSON">
+                <span>qW {selectedTagQuat.W.toFixed(3)}</span>
+                <span>X {selectedTagQuat.X.toFixed(3)}</span>
+                <span>Y {selectedTagQuat.Y.toFixed(3)}</span>
+                <span>Z {selectedTagQuat.Z.toFixed(3)}</span>
+              </div>
+            {/if}
+          </div>
+        {/if}
+
         <!-- Editable Tag Coordinate Table -->
         <div class="fd-sec fd-grow tag-table-sec">
           <div class="tag-tbl-hd mono">
             <span>ID</span>
-            <span>X (m)</span>
-            <span>Y (m)</span>
-            <span>Z (m)</span>
-            <span>Yaw (°)</span>
+            <span>Fam</span>
+            <span>X</span>
+            <span>Y</span>
+            <span>Z</span>
+            <span>Yaw</span>
             <span></span>
           </div>
           <div class="tag-tbl-body mono">
@@ -2018,6 +2352,23 @@
                   onchange={(e) =>
                     updateTag(tag.id, { id: Number((e.currentTarget as HTMLInputElement).value) || tag.id })}
                 />
+                <select
+                  class="tbl-inp tbl-fam mono"
+                  aria-label="Tag {tag.id} family"
+                  value={tag.family}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    selectTag(tag.id, false);
+                  }}
+                  onchange={(e) =>
+                    updateTag(tag.id, {
+                      family: normalizeTagFamily((e.currentTarget as HTMLSelectElement).value),
+                    })}
+                >
+                  {#each TAG_FAMILIES as fam (fam.id)}
+                    <option value={fam.id}>{fam.label}</option>
+                  {/each}
+                </select>
                 <input
                   class="tbl-inp mono"
                   type="number"
@@ -2102,14 +2453,15 @@
     gap: 7px;
     min-width: 0;
   }
-  .loc-sensors {
-    font-size: 9.5px;
-    opacity: 0.85;
+  .history-btns {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
   }
-  @media (max-width: 1120px) {
-    .loc-sensors {
-      display: none;
-    }
+  .hist-cnt {
+    font-size: 9.5px;
+    opacity: 0.78;
+    margin-left: 2px;
   }
   .focus-pill {
     display: inline-flex;
@@ -2132,7 +2484,7 @@
     overflow: hidden;
   }
   .field-split.editor-mode {
-    grid-template-columns: minmax(0, 1fr) 368px;
+    grid-template-columns: minmax(0, 1fr) 396px;
   }
   @media (max-width: 1040px) {
     .field-split,
@@ -2287,6 +2639,39 @@
   .editor-io-btn {
     cursor: pointer;
   }
+  .fam-add-sel,
+  .fam-edit-sel {
+    height: 22px;
+    font-size: 10px;
+    padding: 0 5px;
+    max-width: 96px;
+  }
+  .tag-insp {
+    background: color-mix(in srgb, var(--glass) 78%, var(--inset));
+  }
+  .insp-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 5px;
+  }
+  .insp-f {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 9.5px;
+    min-width: 0;
+  }
+  .quat-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 4px 6px;
+    border-radius: 4px;
+    border: 1px solid var(--hairline);
+    background: var(--inset);
+    font-size: 9.5px;
+  }
   .tag-table-sec {
     padding-top: 6px;
     gap: 4px;
@@ -2294,10 +2679,14 @@
   .tag-tbl-hd,
   .tag-tbl-row {
     display: grid;
-    grid-template-columns: 44px minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) 54px 24px;
-    gap: 4px;
+    grid-template-columns: 38px 66px minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) 48px 22px;
+    gap: 3px;
     align-items: center;
     min-width: 0;
+  }
+  .tbl-fam {
+    padding: 0 2px;
+    font-size: 9.5px;
   }
   .tag-tbl-hd {
     padding: 0 4px 4px;

@@ -12,6 +12,7 @@
   import StudioControl from "../ui/StudioControl.svelte";
   import HelpTip from "../ui/HelpTip.svelte";
   import { call } from "../api/client";
+  import { IS_WEB_MODE } from "../api/mode";
   import { inventory, topic } from "../stores/app.svelte";
   import type { BoardCamera, BoardDevice, BoardView } from "../board/types";
   import { openPopoutStream, startCameraStream } from "./cameraStream";
@@ -34,12 +35,14 @@
     online = true,
     hardware = [],
     cameras = [],
+    appUrl = null,
   }: {
     boardId: string;
     boardName?: string;
     online?: boolean;
     hardware?: BoardDevice[];
     cameras?: BoardCamera[];
+    appUrl?: string | null;
   } = $props();
 
   type GraphNode = {
@@ -81,6 +84,25 @@
     p90: number;
     p99: number;
     max: number;
+  };
+
+  type LiveDetection = {
+    id: number;
+    label: string;
+    family: string;
+    poseX: number;
+    poseY: number;
+    poseZ: number;
+    distM: number;
+    yawDeg: number;
+    pitchDeg: number;
+    hamming?: number;
+    margin: number;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    corners?: [number, number][];
   };
 
   type TransferBadge = {
@@ -263,15 +285,22 @@
     ];
   }
 
-  // ── Layout & Drawer State ───────────────────────────────────────────────────
+  // ── Layout, Preview Pane & Resizable Splitter State ─────────────────────────
   let viewMode = $state<"graph" | "simple">("graph");
   let showLeftPanel = $state(typeof window !== "undefined" ? window.innerWidth >= 1120 : true);
   let leftTab = $state<"graphs" | "palette">("graphs");
   let showInspector = $state(typeof window !== "undefined" ? window.innerWidth >= 1040 : true);
   let showHeatmap = $state(false);
   let showTransfers = $state(false);
-  let showMiniPreview = $state(false);
+  let showMiniPreview = $state(typeof window !== "undefined" ? window.innerWidth >= 1080 : true);
   let showOverlay = $state(true);
+  let previewExpanded = $state(false);
+  let graphPreviewHeight = $state(260);
+  let simpleTuneWidth = $state(310);
+  let simpleDetHeight = $state(148);
+  let activeSplitDrag = $state<"graph-h" | "simple-v" | "simple-h" | null>(null);
+  let splitStartPos = 0;
+  let splitStartSize = 0;
 
   $effect(() => {
     if (typeof window === "undefined") return;
@@ -288,13 +317,71 @@
     return () => window.removeEventListener("resize", onResize);
   });
 
-  // ── Pipelines & Runtime Activation State ────────────────────────────────────
+  function startSplitDrag(kind: "graph-h" | "simple-v" | "simple-h", e: PointerEvent) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const target = e.currentTarget as HTMLElement | null;
+    try {
+      target?.setPointerCapture(e.pointerId);
+    } catch {
+      // Optional pointer capture
+    }
+    activeSplitDrag = kind;
+    if (kind === "graph-h") {
+      splitStartPos = e.clientY;
+      splitStartSize = graphPreviewHeight;
+    } else if (kind === "simple-v") {
+      splitStartPos = e.clientX;
+      splitStartSize = simpleTuneWidth;
+    } else {
+      splitStartPos = e.clientY;
+      splitStartSize = simpleDetHeight;
+    }
+  }
+
+  function moveSplitDrag(e: PointerEvent) {
+    if (!activeSplitDrag) return;
+    if (activeSplitDrag === "graph-h") {
+      const dy = splitStartPos - e.clientY;
+      graphPreviewHeight = Math.max(150, Math.min(620, Math.round(splitStartSize + dy)));
+    } else if (activeSplitDrag === "simple-v") {
+      const dx = splitStartPos - e.clientX;
+      simpleTuneWidth = Math.max(220, Math.min(520, Math.round(splitStartSize + dx)));
+    } else {
+      const dy = splitStartPos - e.clientY;
+      simpleDetHeight = Math.max(88, Math.min(340, Math.round(splitStartSize + dy)));
+    }
+  }
+
+  function endSplitDrag(e: PointerEvent) {
+    if (!activeSplitDrag) return;
+    const target = e.currentTarget as HTMLElement | null;
+    try {
+      if (target?.hasPointerCapture(e.pointerId)) target.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore release errors
+    }
+    activeSplitDrag = null;
+  }
+
+  // ── Pipelines & Real HeliOS `daedalusd` Runtime State ───────────────────────
   let pipelines = $state<PipelineDef[]>(createPresetPipelines());
   let activePipeId = $state("apriltag-36h11");
   let runningPipeId = $state<string | null>("apriltag-36h11");
   let actionBusy = $state(false);
   let selectedNodeUid = $state<string>("n2");
   let editingPipeId = $state<string | null>(null);
+
+  let hasLiveDaedalus = $state(false);
+  let loadingPipes = $state(false);
+  let loadedPipesFor = "";
+  let daedalusRpcMissingFor = $state("");
+  let liveHeatmapByKey = $state<Record<string, NodeTiming> | null>(null);
+  let liveHeatmapTotalUs = $state<number | null>(null);
+  let liveBoardDetections = $state<LiveDetection[] | null>(null);
+  let liveFrameSize = $state<{ w: number; h: number }>({ w: 1280, h: 720 });
+  const patchTimers = new Map<string, number>();
 
   // ── New Pipeline Modal State ────────────────────────────────────────────────
   let showNewModal = $state(false);
@@ -347,12 +434,713 @@
   let camSrc = $state<string | null>(null);
   let streamFps = $state(0);
   let camStatus = $state<"waiting" | "live" | "error">("waiting");
+  let previewStreamFailedFor = $state("");
+  let previewStreamLive = $state(false);
+  let previewNonce = $state(0);
   let notice = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
 
+  const deviceRec = $derived(inventory().devices.find((d) => d.id === boardId));
+  const resolvedAppUrl = $derived(
+    appUrl ?? deviceRec?.app_url ?? (deviceRec?.ip ? `http://${deviceRec.ip}:5800` : null),
+  );
   const boardView = $derived(topic<BoardView>(`board:${boardId}`));
   const activePipe = $derived(pipelines.find((p) => p.id === activePipeId) ?? pipelines[0]!);
   const selectedNode = $derived(activePipe.nodes.find((n) => n.uid === selectedNodeUid) ?? null);
   const isActiveRunning = $derived(runningPipeId === activePipe.id);
+
+  function tryParseJson(raw: unknown): any {
+    if (typeof raw === "string") {
+      try {
+        return JSON.parse(raw);
+      } catch {
+        return null;
+      }
+    }
+    return raw;
+  }
+
+  function isRpcMissingError(err: unknown): boolean {
+    const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+    return msg.includes("no call named") || msg.includes("unknown call") || msg.includes("not implemented");
+  }
+
+  function inferTemplateForRemote(id: string, name: string, kind?: string): TemplateKey {
+    const hay = `${id} ${name} ${kind ?? ""}`.toLowerCase();
+    if (hay.includes("hsv") || hay.includes("color") || hay.includes("blob")) return "hsv";
+    if (hay.includes("multi") || hay.includes("stereo") || hay.includes("fusion")) return "multicam";
+    if (hay.includes("contour") || hay.includes("edge") || hay.includes("canny")) return "contour";
+    return "apriltag";
+  }
+
+  function applyParamMapToNodes(nodes: GraphNode[], paramObj: Record<string, unknown>) {
+    for (const node of nodes) {
+      for (const p of node.params) {
+        const direct = paramObj[p.key];
+        const alias =
+          direct !== undefined
+            ? direct
+            : p.key === "family"
+              ? (paramObj.tag_family ?? paramObj.apriltag_family)
+              : p.key === "quad_sigma"
+                ? (paramObj.blur ?? paramObj.sigma)
+                : p.key === "min_margin"
+                  ? (paramObj.threshold ?? paramObj.decision_margin)
+                  : p.key === "decimate"
+                    ? paramObj.quad_decimate
+                    : undefined;
+        if (alias === undefined || alias === null) continue;
+        if (p.options && p.options.length > 0) {
+          const s = String(alias);
+          const match = p.options.find((o) => o.toLowerCase() === s.toLowerCase());
+          if (match) {
+            p.choice = match;
+            p.value = Math.max(0, p.options.indexOf(match));
+          }
+        } else {
+          const n = Number(alias);
+          if (Number.isFinite(n)) p.value = n;
+        }
+      }
+    }
+  }
+
+  function mapRemotePipeline(rp: any, idx: number): { def: PipelineDef; running: boolean } | null {
+    if (typeof rp === "string") {
+      const id = rp.trim();
+      if (!id) return null;
+      const tpl = inferTemplateForRemote(id, id);
+      const built = buildTemplateGraph(`r${idx}_`, tpl);
+      const meta = TEMPLATES.find((t) => t.id === tpl) ?? TEMPLATES[0]!;
+      return {
+        def: { id, name: id, icon: meta.icon, color: meta.color, ...built },
+        running: false,
+      };
+    }
+    if (!rp || typeof rp !== "object") return null;
+    const id = String(rp.id ?? rp.pipeline ?? rp.name ?? "").trim();
+    if (!id) return null;
+    const name = String(rp.name ?? rp.label ?? id);
+    const running = Boolean(
+      rp.active === true ||
+        rp.running === true ||
+        String(rp.status ?? "").toLowerCase() === "running" ||
+        String(rp.status ?? "").toLowerCase() === "active",
+    );
+    const tpl = inferTemplateForRemote(id, name, typeof rp.kind === "string" ? rp.kind : undefined);
+    const meta = TEMPLATES.find((t) => t.id === tpl) ?? TEMPLATES[0]!;
+    const rawNodes: any[] = Array.isArray(rp.nodes)
+      ? rp.nodes
+      : Array.isArray(rp.graph?.nodes)
+        ? rp.graph.nodes
+        : [];
+    const rawEdges: any[] = Array.isArray(rp.edges)
+      ? rp.edges
+      : Array.isArray(rp.graph?.edges)
+        ? rp.graph.edges
+        : [];
+
+    let nodes: GraphNode[];
+    let edges: GraphEdge[];
+    let cameraIds: string[];
+
+    if (rawNodes.length > 0) {
+      nodes = rawNodes.map((rn, ni) => {
+        const uid = String(rn.uid ?? rn.id ?? `r${idx}n${ni + 1}`);
+        const catId = String(rn.catalogId ?? rn.operator ?? rn.type ?? rn.kind ?? "");
+        const catMatch =
+          EIDOS_CATALOG.find((c) => c.id === catId) ??
+          EIDOS_CATALOG.find((c) => catId && c.id.toLowerCase().includes(catId.toLowerCase()));
+        const x = typeof rn.x === "number" && Number.isFinite(rn.x) ? rn.x : 36 + ni * 252;
+        const y = typeof rn.y === "number" && Number.isFinite(rn.y) ? rn.y : 100 + (ni % 2) * 120;
+        if (catMatch) {
+          const gn = makeNode(uid, catMatch.id, x, y, typeof rn.baseUs === "number" ? rn.baseUs : undefined);
+          if (typeof rn.name === "string" && rn.name.trim()) gn.name = rn.name.trim();
+          if (rn.params && typeof rn.params === "object" && !Array.isArray(rn.params)) {
+            applyParamMapToNodes([gn], rn.params as Record<string, unknown>);
+          }
+          return gn;
+        }
+        return {
+          uid,
+          catalogId: catId || `daedalus.${uid}`,
+          name: String(rn.name ?? rn.label ?? catId ?? uid),
+          source: "Daedalus",
+          category: "AprilTag & Fiducials",
+          x,
+          y,
+          inputs: Array.isArray(rn.inputs) ? rn.inputs : [{ name: "in", type: "Frame" }],
+          outputs: Array.isArray(rn.outputs) ? rn.outputs : [{ name: "out", type: "Frame" }],
+          params: [],
+          baseUs: typeof rn.baseUs === "number" && Number.isFinite(rn.baseUs) ? rn.baseUs : 550,
+        };
+      });
+      edges =
+        rawEdges.length > 0
+          ? rawEdges.map((re, ei) => ({
+              id: String(re.id ?? `r${idx}e${ei + 1}`),
+              fromNode: String(re.fromNode ?? re.from ?? re.source ?? ""),
+              fromPort: Number(re.fromPort ?? re.from_port ?? 0) || 0,
+              toNode: String(re.toNode ?? re.to ?? re.target ?? ""),
+              toPort: Number(re.toPort ?? re.to_port ?? 0) || 0,
+              type: (SOCKET_META[re.type as SocketType] ? re.type : "Frame") as SocketType,
+            }))
+          : nodes.slice(0, -1).map((n, ei) => ({
+              id: `r${idx}e${ei + 1}`,
+              fromNode: n.uid,
+              fromPort: 0,
+              toNode: nodes[ei + 1]!.uid,
+              toPort: 0,
+              type: n.outputs[0]?.type ?? "Frame",
+            }));
+      cameraIds = Array.isArray(rp.cameraIds)
+        ? rp.cameraIds.map(String)
+        : Array.isArray(rp.cameras)
+          ? rp.cameras.map(String)
+          : rp.camera
+            ? [String(rp.camera)]
+            : [cameras[0]?.id ?? "cam0"];
+    } else {
+      const built = buildTemplateGraph(`r${idx}_`, tpl);
+      nodes = built.nodes;
+      edges = built.edges;
+      cameraIds = Array.isArray(rp.cameraIds)
+        ? rp.cameraIds.map(String)
+        : Array.isArray(rp.cameras)
+          ? rp.cameras.map(String)
+          : rp.camera
+            ? [String(rp.camera)]
+            : built.cameraIds;
+    }
+
+    const paramBag =
+      rp.params && typeof rp.params === "object"
+        ? (rp.params as Record<string, unknown>)
+        : rp.config && typeof rp.config === "object"
+          ? (rp.config as Record<string, unknown>)
+          : null;
+    if (paramBag) applyParamMapToNodes(nodes, paramBag);
+
+    return {
+      def: {
+        id,
+        name,
+        icon: (PIPE_ICONS.includes(rp.icon) ? rp.icon : meta.icon) as IconName,
+        color: typeof rp.color === "string" && rp.color.startsWith("#") ? rp.color : PIPE_COLORS[idx % PIPE_COLORS.length]!,
+        cameraIds,
+        nodes,
+        edges,
+      },
+      running,
+    };
+  }
+
+  function extractPipelineRuntimeConfig(pipe: PipelineDef): {
+    family: string;
+    tracked: boolean;
+    pyramid_level: number;
+    tag_size_m: number;
+  } {
+    let family = "tag36h11";
+    let tracked = pipe.nodes.some((n) => n.catalogId === "detectors.apriltag_tracked");
+    let pyramid_level = 1;
+    let tag_size_m = 0.165;
+    for (const n of pipe.nodes) {
+      for (const p of n.params) {
+        if (p.key === "family" && p.choice) family = p.choice;
+        else if (p.key === "decimate" && Number.isFinite(p.value)) {
+          pyramid_level = Math.max(0, Math.round(p.value) - 1);
+        } else if (p.key === "tag_size_m" && Number.isFinite(p.value)) {
+          tag_size_m = Number(p.value);
+        }
+      }
+    }
+    return { family, tracked, pyramid_level, tag_size_m };
+  }
+
+  function applyActiveRunDescriptor(activeDesc: any) {
+    if (!activeDesc || typeof activeDesc !== "object") return;
+    const graphName = String(activeDesc.graph ?? activeDesc.name ?? activeDesc.id ?? "").trim();
+    const paramPatch: Record<string, unknown> = {};
+    if (typeof activeDesc.family === "string" && activeDesc.family) paramPatch.family = activeDesc.family;
+    if (typeof activeDesc.pyramid_level === "number" && Number.isFinite(activeDesc.pyramid_level)) {
+      paramPatch.decimate = Math.max(1, Math.min(4, Math.round(activeDesc.pyramid_level) + 1));
+    }
+    if (typeof activeDesc.tag_size_m === "number" && Number.isFinite(activeDesc.tag_size_m)) {
+      paramPatch.tag_size_m = activeDesc.tag_size_m;
+    }
+
+    let match = pipelines.find(
+      (p) =>
+        (graphName && (p.id === graphName || p.name.toLowerCase() === graphName.toLowerCase())) ||
+        p.id === "apriltag-36h11",
+    );
+    if (!match && graphName) {
+      const built = buildTemplateGraph("live_", inferTemplateForRemote(graphName, graphName));
+      match = {
+        id: graphName,
+        name: graphName,
+        icon: "target",
+        color: "#10b981",
+        ...built,
+      };
+      pipelines = [match, ...pipelines];
+    }
+    if (match) {
+      if (Object.keys(paramPatch).length > 0) {
+        applyParamMapToNodes(match.nodes, paramPatch);
+        pipelines = [...pipelines];
+      }
+      runningPipeId = match.id;
+      activePipeId = match.id;
+      selectedNodeUid = match.nodes[1]?.uid ?? match.nodes[0]?.uid ?? "";
+    }
+  }
+
+  async function loadBoardPipelines(force = false) {
+    const bid = boardId;
+    if (!bid || !online) return;
+    if (!force && loadedPipesFor === bid) return;
+    loadedPipesFor = bid;
+    loadingPipes = true;
+    try {
+      const raw = await call<unknown>("board.pipeline.list", { id: bid });
+      if (bid !== boardId) return;
+      const parsed = tryParseJson(raw);
+      const list: any[] = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.pipelines)
+          ? parsed.pipelines
+          : Array.isArray(parsed?.items)
+            ? parsed.items
+            : [];
+      const mapped = list
+        .map((item, idx) => mapRemotePipeline(item, idx))
+        .filter((x): x is { def: PipelineDef; running: boolean } => x !== null);
+
+      if (mapped.length > 0) {
+        hasLiveDaedalus = true;
+        daedalusRpcMissingFor = "";
+        pipelines = mapped.map((m) => m.def);
+        const topActiveId =
+          typeof parsed?.active === "string"
+            ? parsed.active
+            : typeof parsed?.active?.graph === "string"
+              ? parsed.active.graph
+              : typeof parsed?.running === "string"
+                ? parsed.running
+                : mapped.find((m) => m.running)?.def.id ?? null;
+        runningPipeId = topActiveId;
+        const nextActive = topActiveId ?? mapped[0]!.def.id;
+        activePipeId = nextActive;
+        const activeObj = mapped.find((m) => m.def.id === nextActive)?.def ?? mapped[0]!.def;
+        selectedNodeUid = activeObj.nodes[1]?.uid ?? activeObj.nodes[0]?.uid ?? "";
+        if (parsed?.active && typeof parsed.active === "object") {
+          applyActiveRunDescriptor(parsed.active);
+        }
+      } else if (parsed && typeof parsed === "object" && parsed.available === true) {
+        // Exact HeliOS `helios-api` 6c8b28ae shape: `{ available, host, active: { graph, ... } | null, camera_socket }`
+        hasLiveDaedalus = true;
+        daedalusRpcMissingFor = "";
+        if (parsed.active && typeof parsed.active === "object") {
+          applyActiveRunDescriptor(parsed.active);
+        } else {
+          runningPipeId = null;
+        }
+      } else {
+        hasLiveDaedalus = false;
+      }
+    } catch (err) {
+      if (bid !== boardId) return;
+      hasLiveDaedalus = false;
+      if (isRpcMissingError(err)) {
+        daedalusRpcMissingFor = bid;
+      }
+      // Fall back cleanly to preset catalog/sim pipelines when board doesn't run daedalusd yet.
+    } finally {
+      loadingPipes = false;
+    }
+  }
+
+  // Load real board pipelines on board open / reconnect
+  $effect(() => {
+    const bid = boardId;
+    const isOnline = online;
+    if (!bid || !isOnline) return;
+    void loadBoardPipelines(false);
+  });
+
+  // ── Live 1 Hz Polling: `board.pipeline.heatmap` & `board.pipeline.detections` ──
+  function parseNodeTimingRow(row: any): NodeTiming | null {
+    if (!row || typeof row !== "object") return null;
+    const src =
+      row.stats && typeof row.stats === "object"
+        ? row.stats
+        : row.timing && typeof row.timing === "object"
+          ? row.timing
+          : row.latency && typeof row.latency === "object"
+            ? row.latency
+            : row;
+    const avgFromMs =
+      typeof src.avg_ms === "number" && Number.isFinite(src.avg_ms)
+        ? src.avg_ms * 1000
+        : typeof src.mean_ms === "number" && Number.isFinite(src.mean_ms)
+          ? src.mean_ms * 1000
+          : NaN;
+    const avg = Number(src.avg_us ?? src.avg ?? src.mean_us ?? src.mean ?? avgFromMs);
+    if (!Number.isFinite(avg) || avg < 0) return null;
+    const toUs = (usVal: unknown, msVal: unknown, fallback: number): number => {
+      const u = Number(usVal);
+      if (Number.isFinite(u) && u >= 0) return u;
+      const m = Number(msVal);
+      if (Number.isFinite(m) && m >= 0) return m * 1000;
+      return fallback;
+    };
+    const p50 = toUs(src.p50_us ?? src.p50 ?? src.median_us, src.p50_ms, avg * 0.95);
+    const p90 = toUs(src.p90_us ?? src.p90, src.p90_ms, avg * 1.18);
+    const p99 = toUs(src.p99_us ?? src.p99, src.p99_ms, avg * 1.38);
+    const max = toUs(src.max_us ?? src.max, src.max_ms, p99 * 1.12);
+    // STRICTLY avg / p50 / p90 / p99 / max µs — NEVER min!
+    return {
+      avg: Math.round(avg),
+      p50: Math.round(p50),
+      p90: Math.round(p90),
+      p99: Math.round(p99),
+      max: Math.round(max),
+    };
+  }
+
+  function parseHeatmapResponse(raw: unknown): { map: Record<string, NodeTiming>; totalUs: number | null } | null {
+    const parsed = tryParseJson(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    const map: Record<string, NodeTiming> = {};
+    const tel = parsed.telemetry && typeof parsed.telemetry === "object" ? parsed.telemetry : null;
+    const runObj = parsed.run && typeof parsed.run === "object" ? parsed.run : null;
+    const totalRaw = Number(
+      parsed.total_us ??
+        parsed.frame_us ??
+        parsed.total_avg_us ??
+        tel?.total_us ??
+        tel?.frame_us ??
+        runObj?.frame_us ??
+        (typeof tel?.frame_ms === "number" ? tel.frame_ms * 1000 : NaN),
+    );
+    const totalUs = Number.isFinite(totalRaw) && totalRaw > 0 ? Math.round(totalRaw) : null;
+
+    const rows: any[] = Array.isArray(parsed)
+      ? parsed
+      : Array.isArray(parsed.heatmap)
+        ? parsed.heatmap
+        : Array.isArray(parsed.nodes)
+          ? parsed.nodes
+          : Array.isArray(parsed.stages)
+            ? parsed.stages
+            : Array.isArray(parsed.timings)
+              ? parsed.timings
+              : [];
+
+    if (rows.length > 0) {
+      for (const r of rows) {
+        const timing = parseNodeTimingRow(r);
+        if (!timing) continue;
+        const keys = [r.uid, r.id, r.node_id, r.operator, r.node, r.name, r.stage, r.label]
+          .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+          .map((v) => v.trim().toLowerCase());
+        for (const k of keys) map[k] = timing;
+      }
+    } else if (parsed.nodes && typeof parsed.nodes === "object") {
+      for (const [k, v] of Object.entries(parsed.nodes as Record<string, unknown>)) {
+        const timing = parseNodeTimingRow(v);
+        if (timing) map[k.trim().toLowerCase()] = timing;
+      }
+    }
+
+    return Object.keys(map).length > 0 || totalUs !== null ? { map, totalUs } : null;
+  }
+
+  function parseDetectionsResponse(raw: unknown): { items: LiveDetection[]; fw?: number; fh?: number } | null {
+    const parsed = tryParseJson(raw);
+    if (parsed === null || parsed === undefined) return null;
+
+    // Support BOTH exact HeliOS `eidos:detections` / `eidos:tag_poses` envelope AND simple array shapes!
+    const detValue =
+      parsed?.detections && typeof parsed.detections === "object" && !Array.isArray(parsed.detections)
+        ? (parsed.detections.value ?? parsed.detections)
+        : parsed;
+
+    const arr: any[] | null = Array.isArray(parsed)
+      ? parsed
+      : Array.isArray(detValue?.detections?.items)
+        ? detValue.detections.items
+        : Array.isArray(detValue?.items)
+          ? detValue.items
+          : Array.isArray(parsed?.detections)
+            ? parsed.detections
+            : Array.isArray(parsed?.tags)
+              ? parsed.tags
+              : Array.isArray(parsed?.targets)
+                ? parsed.targets
+                : null;
+    if (!arr) return null;
+
+    const fw = Number(detValue?.frame_width ?? parsed?.frame_width ?? parsed?.width ?? 0);
+    const fh = Number(detValue?.frame_height ?? parsed?.frame_height ?? parsed?.height ?? 0);
+    const defaultFamily = String(detValue?.family ?? parsed?.family ?? activeTagFamily);
+    const decisionMargins: number[] = Array.isArray(detValue?.decision_margins)
+      ? detValue.decision_margins.map((v: unknown) => Number(v))
+      : [];
+
+    // Extract optional paired `eidos:tag_poses` items by tag id (and fallback by index)
+    const posesValue =
+      parsed?.poses && typeof parsed.poses === "object" && !Array.isArray(parsed.poses)
+        ? (parsed.poses.value ?? parsed.poses)
+        : null;
+    const poseItems: any[] = Array.isArray(posesValue?.poses?.items)
+      ? posesValue.poses.items
+      : Array.isArray(posesValue?.items)
+        ? posesValue.items
+        : Array.isArray(parsed?.poses)
+          ? parsed.poses
+          : [];
+    const poseById = new Map<number, any>();
+    for (const p of poseItems) {
+      const pid = Number(p?.id ?? p?.tag_id ?? NaN);
+      if (Number.isFinite(pid)) poseById.set(pid, p);
+    }
+
+    const items: LiveDetection[] = arr.map((d, idx) => {
+      const idNum = Number(d.id ?? d.tag_id ?? d.fiducial_id ?? idx);
+      const id = Number.isFinite(idNum) ? idNum : idx;
+      const family = String(d.family ?? d.tag_family ?? defaultFamily);
+
+      const matchedPoseItem = poseById.get(id) ?? poseItems[idx] ?? null;
+      const poseObj = matchedPoseItem?.pose ?? d.pose ?? d.camera_to_target ?? {};
+      const trans = poseObj?.translation ?? d.translation;
+
+      let px: number;
+      let py: number;
+      let pz: number;
+      if (Array.isArray(trans) && trans.length >= 3) {
+        px = Number(trans[0]);
+        py = Number(trans[1]);
+        pz = Number(trans[2]);
+      } else if (trans && typeof trans === "object") {
+        px = Number(trans.x ?? 0);
+        py = Number(trans.y ?? 0);
+        pz = Number(trans.z ?? 0);
+      } else {
+        px = Number(poseObj?.x ?? d.x_m ?? d.tx ?? d.x ?? 0);
+        py = Number(poseObj?.y ?? d.y_m ?? d.ty ?? d.y ?? 0);
+        pz = Number(poseObj?.z ?? d.z_m ?? d.tz ?? d.z ?? 0);
+      }
+      const safeX = Number.isFinite(px) ? px : 0;
+      const safeY = Number.isFinite(py) ? py : 0;
+      const safeZ = Number.isFinite(pz) ? pz : 0;
+
+      const rawDist = Number(d.distance_m ?? d.dist_m ?? d.distance ?? NaN);
+      const distM = Number.isFinite(rawDist) && rawDist > 0 ? rawDist : Math.hypot(safeX, safeY, safeZ);
+
+      const explicitYaw = Number(d.yaw_deg ?? poseObj?.yaw_deg ?? poseObj?.yaw ?? d.yaw ?? NaN);
+      const explicitPitch = Number(d.pitch_deg ?? poseObj?.pitch_deg ?? poseObj?.pitch ?? d.pitch ?? NaN);
+      const yawDeg = Number.isFinite(explicitYaw)
+        ? explicitYaw
+        : Math.abs(safeZ) > 1e-4
+          ? (Math.atan2(safeX, safeZ) * 180) / Math.PI
+          : 0;
+      const pitchDeg = Number.isFinite(explicitPitch)
+        ? explicitPitch
+        : Math.hypot(safeX, safeZ) > 1e-4
+          ? (Math.atan2(-safeY, Math.hypot(safeX, safeZ)) * 180) / Math.PI
+          : 0;
+
+      const hamming = typeof d.hamming === "number" && Number.isFinite(d.hamming) ? d.hamming : undefined;
+      const rawMargin = Number(
+        d.decision_margin ?? d.margin ?? decisionMargins[idx] ?? d.confidence ?? d.score ?? 0,
+      );
+
+      let corners: [number, number][] | undefined;
+      let bx = 360 + (idx % 3) * 260;
+      let by = 240;
+      let bw = 150;
+      let bh = 150;
+
+      if (Array.isArray(d.corners) && d.corners.length >= 4) {
+        const pts: [number, number][] = d.corners
+          .map((pt: any): [number, number] | null => {
+            if (Array.isArray(pt) && pt.length >= 2) {
+              const cx = Number(pt[0]);
+              const cy = Number(pt[1]);
+              return Number.isFinite(cx) && Number.isFinite(cy) ? [cx, cy] : null;
+            }
+            if (pt && typeof pt === "object") {
+              const cx = Number(pt.x);
+              const cy = Number(pt.y);
+              return Number.isFinite(cx) && Number.isFinite(cy) ? [cx, cy] : null;
+            }
+            return null;
+          })
+          .filter((p: [number, number] | null): p is [number, number] => p !== null);
+        if (pts.length >= 4) {
+          corners = pts;
+          const xs = pts.map((p) => p[0]);
+          const ys = pts.map((p) => p[1]);
+          bx = Math.min(...xs);
+          by = Math.min(...ys);
+          bw = Math.max(24, Math.max(...xs) - bx);
+          bh = Math.max(24, Math.max(...ys) - by);
+        }
+      } else if (d.bbox && typeof d.bbox === "object") {
+        if (Array.isArray(d.bbox) && d.bbox.length >= 4) {
+          bx = Number(d.bbox[0]) || bx;
+          by = Number(d.bbox[1]) || by;
+          bw = Math.max(24, Number(d.bbox[2]) || bw);
+          bh = Math.max(24, Number(d.bbox[3]) || bh);
+        } else {
+          bx = Number(d.bbox.x ?? bx);
+          by = Number(d.bbox.y ?? by);
+          bw = Math.max(24, Number(d.bbox.w ?? d.bbox.width ?? bw));
+          bh = Math.max(24, Number(d.bbox.h ?? d.bbox.height ?? bh));
+        }
+      } else if (d.center) {
+        const cx = Array.isArray(d.center) ? Number(d.center[0]) : Number(d.center.x);
+        const cy = Array.isArray(d.center) ? Number(d.center[1]) : Number(d.center.y);
+        if (Number.isFinite(cx) && Number.isFinite(cy)) {
+          bx = cx - 72;
+          by = cy - 72;
+          bw = 144;
+          bh = 144;
+        }
+      }
+
+      return {
+        id,
+        label: d.label ? String(d.label) : `#${id}`,
+        family,
+        poseX: safeX,
+        poseY: safeY,
+        poseZ: safeZ,
+        distM: Number.isFinite(distM) ? distM : 0,
+        yawDeg: Number.isFinite(yawDeg) ? yawDeg : 0,
+        pitchDeg: Number.isFinite(pitchDeg) ? pitchDeg : 0,
+        hamming,
+        margin: Number.isFinite(rawMargin) ? rawMargin : 0,
+        x: bx,
+        y: by,
+        w: bw,
+        h: bh,
+        corners,
+      };
+    });
+
+    return {
+      items,
+      fw: Number.isFinite(fw) && fw > 0 ? fw : undefined,
+      fh: Number.isFinite(fh) && fh > 0 ? fh : undefined,
+    };
+  }
+
+  $effect(() => {
+    const bid = boardId;
+    const isOnline = online;
+    const activeRun = runningPipeId;
+    const skip = daedalusRpcMissingFor === bid;
+    if (!bid || !isOnline || !activeRun || skip) {
+      liveHeatmapByKey = null;
+      liveHeatmapTotalUs = null;
+      liveBoardDetections = null;
+      return;
+    }
+
+    let alive = true;
+    const poll = async () => {
+      try {
+        const hmRaw = await call<unknown>("board.pipeline.heatmap", { id: bid });
+        if (!alive) return;
+        const parsedHm = parseHeatmapResponse(hmRaw);
+        if (parsedHm) {
+          hasLiveDaedalus = true;
+          liveHeatmapByKey = parsedHm.map;
+          liveHeatmapTotalUs = parsedHm.totalUs;
+        }
+      } catch (err) {
+        if (!alive) return;
+        if (isRpcMissingError(err)) {
+          daedalusRpcMissingFor = bid;
+          return;
+        }
+      }
+
+      try {
+        const detRaw = await call<unknown>("board.pipeline.detections", { id: bid });
+        if (!alive) return;
+        const parsedDet = parseDetectionsResponse(detRaw);
+        if (parsedDet) {
+          hasLiveDaedalus = true;
+          liveBoardDetections = parsedDet.items;
+          if (parsedDet.fw && parsedDet.fh) {
+            liveFrameSize = { w: parsedDet.fw, h: parsedDet.fh };
+          }
+        }
+      } catch (err) {
+        if (!alive) return;
+        if (isRpcMissingError(err)) {
+          daedalusRpcMissingFor = bid;
+        }
+      }
+    };
+
+    void poll();
+    const timer = window.setInterval(() => void poll(), 1000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  });
+
+  // ── Live Parameter Patch (`board.pipeline.patch`) ───────────────────────────
+  function schedulePipelinePatch(node: GraphNode, param: CatalogParam, nextVal: number | string, immediate = false) {
+    const bid = boardId;
+    const pipeId = activePipe.id;
+    if (!bid || !online || daedalusRpcMissingFor === bid) return;
+    const timerKey = `${bid}|${pipeId}|${node.uid}|${param.key}`;
+    const prevTimer = patchTimers.get(timerKey);
+    if (prevTimer !== undefined) window.clearTimeout(prevTimer);
+
+    const send = async () => {
+      patchTimers.delete(timerKey);
+      const payload: Record<string, unknown> = {
+        id: bid,
+        name: pipeId,
+        pipeline: pipeId,
+        patch: { [param.key]: nextVal },
+      };
+      // Populate exact HeliOS `helios-api` 6c8b28ae top-level patch fields too:
+      if (param.key === "family") payload.family = String(nextVal);
+      else if (param.key === "decimate") payload.pyramid_level = Math.max(0, Math.round(Number(nextVal)) - 1);
+      else if (param.key === "tag_size_m") payload.tag_size_m = Number(nextVal);
+      else if (param.key === "tracked") payload.tracked = Boolean(nextVal);
+
+      try {
+        await call("board.pipeline.patch", payload);
+        hasLiveDaedalus = true;
+      } catch (err) {
+        if (isRpcMissingError(err)) {
+          daedalusRpcMissingFor = bid;
+        } else if (hasLiveDaedalus) {
+          notice = {
+            tone: "err",
+            text: `Failed to patch ${param.label}: ${err instanceof Error ? err.message : String(err)}`,
+          };
+        }
+      }
+    };
+
+    if (immediate) {
+      void send();
+    } else {
+      const id = window.setTimeout(() => void send(), 120);
+      patchTimers.set(timerKey, id);
+    }
+  }
 
   // ── Timing & Heatmap Computation (STRICTLY avg / p50 / p90 / p99 / max — NO min!) ──
   function nodeTiming(node: GraphNode): NodeTiming {
@@ -376,14 +1164,43 @@
     };
   }
 
+  function lookupLiveTiming(node: GraphNode, liveMap: Record<string, NodeTiming> | null): NodeTiming | null {
+    if (!liveMap) return null;
+    const directKeys = [
+      node.uid.toLowerCase(),
+      node.catalogId.toLowerCase(),
+      node.name.toLowerCase(),
+    ];
+    for (const k of directKeys) {
+      if (liveMap[k]) return liveMap[k]!;
+    }
+    // Fuzzy match common daedalusd stage names (e.g. "capture", "apriltag", "pose", "annotate", "preview", "publish")
+    const hay = `${node.catalogId} ${node.name}`.toLowerCase();
+    for (const [k, timing] of Object.entries(liveMap)) {
+      if (hay.includes(k) || k.includes(node.catalogId.split(".").pop() ?? "")) {
+        return timing;
+      }
+    }
+    return null;
+  }
+
   const timingByUid = $derived.by(() => {
     const map = new Map<string, NodeTiming>();
-    for (const n of activePipe.nodes) map.set(n.uid, nodeTiming(n));
+    const liveMap = isActiveRunning ? liveHeatmapByKey : null;
+    for (const n of activePipe.nodes) {
+      map.set(n.uid, lookupLiveTiming(n, liveMap) ?? nodeTiming(n));
+    }
     return map;
   });
 
+  const isHeatmapLive = $derived(
+    Boolean(isActiveRunning && liveHeatmapByKey && Object.keys(liveHeatmapByKey).length > 0),
+  );
+
   const totalUs = $derived(
-    activePipe.nodes.reduce((sum, n) => sum + (timingByUid.get(n.uid)?.avg ?? n.baseUs), 0),
+    isHeatmapLive && liveHeatmapTotalUs !== null
+      ? liveHeatmapTotalUs
+      : activePipe.nodes.reduce((sum, n) => sum + (timingByUid.get(n.uid)?.avg ?? n.baseUs), 0),
   );
   const totalMs = $derived(totalUs / 1000);
   const estFps = $derived(totalUs > 0 ? Math.min(120, Math.round(1_000_000 / totalUs)) : 0);
@@ -475,7 +1292,7 @@
     otherDevices.find((d) => d.id === cloneDeviceId) ?? otherDevices[0] ?? null,
   );
 
-  // ── Active Camera & Live Stream Wiring ──────────────────────────────────────
+  // ── Active Camera & Live Pipeline Preview MJPEG Stream Wiring ───────────────
   const availableCamIds = $derived(
     cameras.length > 0 ? cameras.map((c) => c.id) : ["cam0", "cam1"],
   );
@@ -490,15 +1307,37 @@
     );
   });
 
+  const pipelinePreviewUrl = $derived.by(() => {
+    if (!online) return null;
+    if (IS_WEB_MODE) return "/stream?topic=pipeline.preview";
+    if (hasLiveDaedalus && resolvedAppUrl && (resolvedAppUrl.startsWith("http://") || resolvedAppUrl.startsWith("https://"))) {
+      return `${resolvedAppUrl.replace(/\/+$/, "")}/stream?topic=pipeline.preview`;
+    }
+    return null;
+  });
+
+  const previewStreamKey = $derived(
+    pipelinePreviewUrl ? `${boardId}|${activePipe.id}|${pipelinePreviewUrl}` : "",
+  );
+  const usePipelinePreviewMjpeg = $derived(
+    Boolean(pipelinePreviewUrl) && previewStreamFailedFor !== previewStreamKey,
+  );
+  const activePreviewSrc = $derived.by(() => {
+    if (usePipelinePreviewMjpeg && pipelinePreviewUrl) {
+      return previewNonce > 0 ? `${pipelinePreviewUrl}&_t=${previewNonce}` : pipelinePreviewUrl;
+    }
+    return camSrc;
+  });
+
   const streamNeeded = $derived(viewMode === "simple" || (viewMode === "graph" && showMiniPreview));
-  const streamKey = $derived(
-    streamNeeded && online && activeCamera
+  const fallbackStreamKey = $derived(
+    streamNeeded && online && activeCamera && !usePipelinePreviewMjpeg
       ? `${boardId}|${activeCamera.id}|${activeCamera.kind === "http" ? activeCamera.url : activeCamera.topic}`
       : "",
   );
 
   $effect(() => {
-    const key = streamKey;
+    const key = fallbackStreamKey;
     if (!key) return;
     const cam = untrack(() => activeCamera);
     const bid = untrack(() => boardId);
@@ -532,20 +1371,25 @@
     return hasTag ? "fiducial" : "color";
   });
 
-  const liveDetections = $derived.by(() => {
+  const isDetectionsLive = $derived(isActiveRunning && liveBoardDetections !== null);
+
+  const liveDetections = $derived.by((): LiveDetection[] => {
+    if (isActiveRunning && liveBoardDetections !== null) {
+      return liveBoardDetections;
+    }
     if (pipelineKind === "fiducial") {
       return [
-        { id: 7, label: `#7`, family: activeTagFamily, distM: 2.14, yawDeg: -4.2, pitchDeg: 8.6, margin: 78.4, x: 350, y: 245, w: 168, h: 168 },
-        { id: 8, label: `#8`, family: activeTagFamily, distM: 2.86, yawDeg: 11.4, pitchDeg: 6.1, margin: 64.2, x: 760, y: 272, w: 138, h: 138 },
+        { id: 7, label: "#7", family: activeTagFamily, poseX: -0.16, poseY: 0.32, poseZ: 2.11, distM: 2.14, yawDeg: -4.2, pitchDeg: 8.6, hamming: 0, margin: 78.4, x: 350, y: 245, w: 168, h: 168 },
+        { id: 8, label: "#8", family: activeTagFamily, poseX: 0.56, poseY: 0.30, poseZ: 2.79, distM: 2.86, yawDeg: 11.4, pitchDeg: 6.1, hamming: 0, margin: 64.2, x: 760, y: 272, w: 138, h: 138 },
       ];
     }
     return [
-      { id: 1, label: "Blob #1", family: "HSV Mask", distM: 1.48, yawDeg: -6.8, pitchDeg: -11.2, margin: 94.0, x: 380, y: 360, w: 190, h: 145 },
-      { id: 2, label: "Blob #2", family: "HSV Mask", distM: 2.35, yawDeg: 14.1, pitchDeg: -7.4, margin: 86.5, x: 785, y: 390, w: 148, h: 118 },
+      { id: 1, label: "Blob #1", family: "HSV Mask", poseX: -0.18, poseY: -0.28, poseZ: 1.44, distM: 1.48, yawDeg: -6.8, pitchDeg: -11.2, margin: 94.0, x: 380, y: 360, w: 190, h: 145 },
+      { id: 2, label: "Blob #2", family: "HSV Mask", poseX: 0.57, poseY: -0.30, poseZ: 2.26, distM: 2.35, yawDeg: 14.1, pitchDeg: -7.4, margin: 86.5, x: 785, y: 390, w: 148, h: 118 },
     ];
   });
 
-  // ── Runtime Activate / Stop Pipeline (best-effort board.action) ─────────────
+  // ── Runtime Activate / Stop Pipeline (`board.pipeline.activate` / `.stop`) ─
   async function togglePipelineRuntime(pipeId: string) {
     if (actionBusy) return;
     const pipe = pipelines.find((p) => p.id === pipeId);
@@ -553,38 +1397,82 @@
     const stopping = runningPipeId === pipeId;
     actionBusy = true;
 
-    const actions = boardView?.actions ?? [];
-    const targetAction = actions.find((a) => {
-      const n = a.name.toLowerCase();
-      return stopping
-        ? (n.includes("pipeline") || n.includes("daedalus")) && (n.includes("stop") || n.includes("disable"))
-        : (n.includes("pipeline") || n.includes("daedalus")) && (n.includes("start") || n.includes("activate") || n.includes("select") || n.includes("load"));
-    });
-
-    if (online && targetAction) {
+    let rpcHandled = false;
+    if (online && daedalusRpcMissingFor !== boardId) {
       try {
-        await call("board.action", {
-          id: boardId,
-          action: targetAction.name,
-          args: [pipe.id],
-        });
-      } catch {
-        // Best-effort: continue updating local runtime state cleanly.
+        if (stopping) {
+          await call("board.pipeline.stop", { id: boardId });
+        } else {
+          const cfg = extractPipelineRuntimeConfig(pipe);
+          await call("board.pipeline.activate", {
+            id: boardId,
+            name: pipe.id,
+            pipeline: pipe.id,
+            family: cfg.family,
+            tracked: cfg.tracked,
+            pyramid_level: cfg.pyramid_level,
+            tag_size_m: cfg.tag_size_m,
+          });
+        }
+        hasLiveDaedalus = true;
+        rpcHandled = true;
+      } catch (err) {
+        if (isRpcMissingError(err)) {
+          daedalusRpcMissingFor = boardId;
+        } else if (hasLiveDaedalus) {
+          notice = {
+            tone: "err",
+            text: `${stopping ? "Stop" : "Activate"} failed: ${err instanceof Error ? err.message : String(err)}`,
+          };
+          actionBusy = false;
+          return;
+        }
+      }
+    }
+
+    if (!rpcHandled && online) {
+      const actions = boardView?.actions ?? [];
+      const targetAction = actions.find((a) => {
+        const n = a.name.toLowerCase();
+        return stopping
+          ? (n.includes("pipeline") || n.includes("daedalus")) && (n.includes("stop") || n.includes("disable"))
+          : (n.includes("pipeline") || n.includes("daedalus")) && (n.includes("start") || n.includes("activate") || n.includes("select") || n.includes("load"));
+      });
+      if (targetAction) {
+        try {
+          await call("board.action", {
+            id: boardId,
+            action: targetAction.name,
+            args: [pipe.id],
+          });
+        } catch {
+          // Best-effort fallback
+        }
       }
     }
 
     if (stopping) {
       runningPipeId = null;
+      liveHeatmapByKey = null;
+      liveHeatmapTotalUs = null;
+      liveBoardDetections = null;
       notice = { tone: "info", text: `Stopped "${pipe.name}". Pipeline is now stored on ${boardName}.` };
     } else {
       runningPipeId = pipeId;
       activePipeId = pipeId;
+      previewStreamFailedFor = "";
+      previewNonce += 1;
       notice = {
         tone: "ok",
         text: `Activated "${pipe.name}" on ${boardName} (${pipe.cameraIds.join(", ")}) — live runtime active.`,
       };
     }
     actionBusy = false;
+  }
+
+  function popoutPipelinePreview() {
+    const camId = usePipelinePreviewMjpeg || hasLiveDaedalus || resolvedAppUrl ? "pipeline.preview" : (activeCamera?.id ?? "pipeline.preview");
+    void openPopoutStream(boardId, camId, `${activePipe.name} — Pipeline Preview`);
   }
 
   // ── Graph Editing Helpers ───────────────────────────────────────────────────
@@ -779,19 +1667,20 @@
     };
     pipelines = [...pipelines, created];
     activePipeId = id;
-    if (activateOnCreate) runningPipeId = id;
     selectedNodeUid = nodes[0]?.uid ?? "";
     showNewModal = false;
-    notice = {
-      tone: "ok",
-      text: activateOnCreate
-        ? `Created and activated "${cleanName}" on ${boardName}.`
-        : `Created stored pipeline "${cleanName}".`,
-    };
+    if (activateOnCreate) {
+      void togglePipelineRuntime(id);
+    } else {
+      notice = { tone: "ok", text: `Created stored pipeline "${cleanName}".` };
+    }
   }
 
   function deletePipeline(id: string) {
     if (pipelines.length <= 1) return;
+    if (online && hasLiveDaedalus) {
+      void call("board.pipeline.delete", { id: boardId, name: id }).catch(() => {});
+    }
     pipelines = pipelines.filter((p) => p.id !== id);
     if (editingPipeId === id) editingPipeId = null;
     if (runningPipeId === id) runningPipeId = null;
@@ -928,34 +1817,51 @@
 {/snippet}
 
 {#snippet annotatedOverlaySvg(compact?: boolean)}
-  <svg class="annot-svg" viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+  {@const vw = isDetectionsLive ? liveFrameSize.w : 1280}
+  {@const vh = isDetectionsLive ? liveFrameSize.h : 720}
+  {@const midX = vw / 2}
+  {@const midY = vh / 2}
+  <svg class="annot-svg" viewBox="0 0 {vw} {vh}" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
     <!-- Center reticle -->
-    <line x1="616" y1="360" x2="664" y2="360" stroke="rgba(255,255,255,0.45)" stroke-width="1.5" />
-    <line x1="640" y1="336" x2="640" y2="384" stroke="rgba(255,255,255,0.45)" stroke-width="1.5" />
-    <circle cx="640" cy="360" r="18" fill="none" stroke="rgba(255,255,255,0.25)" stroke-width="1.2" stroke-dasharray="4 4" />
+    <line x1={midX - 24} y1={midY} x2={midX + 24} y2={midY} stroke="rgba(255,255,255,0.45)" stroke-width="1.5" />
+    <line x1={midX} y1={midY - 24} x2={midX} y2={midY + 24} stroke="rgba(255,255,255,0.45)" stroke-width="1.5" />
+    <circle cx={midX} cy={midY} r="18" fill="none" stroke="rgba(255,255,255,0.25)" stroke-width="1.2" stroke-dasharray="4 4" />
 
     {#if activeOverlayStyle !== "Crosshair Only"}
       {#each liveDetections as det (det.id)}
         {@const col = pipelineKind === "fiducial" ? "#10b981" : "#f59e0b"}
         {@const cx = det.x + det.w / 2}
         {@const cy = det.y + det.h / 2}
+        {@const pillW = compact ? 186 : 236}
+        {@const pillY = Math.max(4, det.y - 34)}
         <g>
-          <!-- Bounding box / polygon -->
-          <rect
-            x={det.x}
-            y={det.y}
-            width={det.w}
-            height={det.h}
-            rx={pipelineKind === "color" ? 28 : 4}
-            fill={pipelineKind === "fiducial" ? "rgba(16, 185, 129, 0.12)" : "rgba(245, 158, 11, 0.16)"}
-            stroke={col}
-            stroke-width={compact ? 4 : 3}
-          />
-          <!-- Corner markers -->
-          <circle cx={det.x} cy={det.y} r="5" fill={col} />
-          <circle cx={det.x + det.w} cy={det.y} r="5" fill={col} />
-          <circle cx={det.x + det.w} cy={det.y + det.h} r="5" fill={col} />
-          <circle cx={det.x} cy={det.y + det.h} r="5" fill={col} />
+          <!-- Real 4-corner polygon when reported by eidos:detections, else bounding box -->
+          {#if det.corners && det.corners.length >= 4}
+            <polygon
+              points={det.corners.map((pt) => `${pt[0].toFixed(1)},${pt[1].toFixed(1)}`).join(" ")}
+              fill={pipelineKind === "fiducial" ? "rgba(16, 185, 129, 0.14)" : "rgba(245, 158, 11, 0.16)"}
+              stroke={col}
+              stroke-width={compact ? 4 : 3}
+            />
+            {#each det.corners as pt, ci (`c-${ci}`)}
+              <circle cx={pt[0]} cy={pt[1]} r="4.5" fill={col} />
+            {/each}
+          {:else}
+            <rect
+              x={det.x}
+              y={det.y}
+              width={det.w}
+              height={det.h}
+              rx={pipelineKind === "color" ? 28 : 4}
+              fill={pipelineKind === "fiducial" ? "rgba(16, 185, 129, 0.12)" : "rgba(245, 158, 11, 0.16)"}
+              stroke={col}
+              stroke-width={compact ? 4 : 3}
+            />
+            <circle cx={det.x} cy={det.y} r="5" fill={col} />
+            <circle cx={det.x + det.w} cy={det.y} r="5" fill={col} />
+            <circle cx={det.x + det.w} cy={det.y + det.h} r="5" fill={col} />
+            <circle cx={det.x} cy={det.y + det.h} r="5" fill={col} />
+          {/if}
 
           <!-- 3D Axis Gizmo for fiducials when 3D Axes + IDs -->
           {#if pipelineKind === "fiducial" && activeOverlayStyle === "3D Axes + IDs"}
@@ -969,20 +1875,20 @@
 
           <!-- Tag / Target ID label pill -->
           <rect
-            x={det.x}
-            y={det.y - 34}
-            width={compact ? 176 : 218}
+            x={Math.max(4, Math.min(vw - pillW - 4, det.x))}
+            y={pillY}
+            width={pillW}
             height="28"
             rx="6"
-            fill="rgba(9, 12, 16, 0.86)"
+            fill="rgba(9, 12, 16, 0.88)"
             stroke={col}
             stroke-width="1.6"
           />
           <text
-            x={det.x + 10}
-            y={det.y - 15}
+            x={Math.max(4, Math.min(vw - pillW - 4, det.x)) + 10}
+            y={pillY + 19}
             fill="#f8fafc"
-            font-size={compact ? "16" : "15"}
+            font-size={compact ? "15" : "14"}
             font-weight="700"
             font-family="ui-monospace, Menlo, monospace"
           >
@@ -994,7 +1900,7 @@
   </svg>
 {/snippet}
 
-{#snippet paramEditor(param: CatalogParam)}
+{#snippet paramEditor(node: GraphNode, param: CatalogParam)}
   {#if param.options && param.options.length > 0}
     <label class="param-sel-row">
       <span class="param-sel-lbl">{param.label}</span>
@@ -1006,6 +1912,7 @@
           const val = (e.currentTarget as HTMLSelectElement).value;
           param.choice = val;
           param.value = Math.max(0, param.options?.indexOf(val) ?? 0);
+          schedulePipelinePatch(node, param, val, true);
         }}
       >
         {#each param.options as opt (opt)}
@@ -1021,6 +1928,7 @@
       max={param.max}
       step={param.step}
       decimals={param.step < 1 ? 2 : 0}
+      onchange={(v) => schedulePipelinePatch(node, param, v, false)}
     />
   {/if}
 {/snippet}
@@ -1063,10 +1971,24 @@
       {#if leftTab === "graphs"}
         <div class="drawer-body">
           <div class="graphs-subbar">
-            <span class="faint" style="font-size:11px">Saved on {boardName}</span>
-            <button type="button" class="btn sm pri" onclick={openNewPipelineModal}>
-              <Icon name="plus" />New
-            </button>
+            <span class="faint ell" style="font-size:11px">
+              {hasLiveDaedalus ? `Daedalus · ${boardName}` : `Saved on ${boardName}`}
+            </span>
+            <div style="display:flex;align-items:center;gap:4px">
+              <button
+                type="button"
+                class="btn sm quiet"
+                disabled={!online || loadingPipes}
+                title="Refresh pipelines from board"
+                aria-label="Refresh board pipelines"
+                onclick={() => void loadBoardPipelines(true)}
+              >
+                <Icon name="retry" />
+              </button>
+              <button type="button" class="btn sm pri" onclick={openNewPipelineModal}>
+                <Icon name="plus" />New
+              </button>
+            </div>
           </div>
 
           <div class="pipe-list">
@@ -1342,7 +2264,9 @@
         {isActiveRunning ? "Stop Pipeline" : "Activate"}
       </button>
 
-      <span class="chip neu mono" title="Estimated frame processing time">{totalMs.toFixed(1)} ms · {estFps} fps</span>
+      <span class="chip {isHeatmapLive ? 'ok' : 'neu'} mono" title={isHeatmapLive ? "Live per-frame board execution timing" : "Estimated frame processing time"}>
+        {totalMs.toFixed(1)} ms · {estFps} fps{isHeatmapLive ? " · live" : ""}
+      </span>
 
       <span class="sp"></span>
 
@@ -1360,7 +2284,10 @@
           type="button"
           class="btn sm {viewMode === 'simple' ? 'pri' : 'quiet'}"
           data-pipe-mode="simple"
-          onclick={() => (viewMode = "simple")}
+          onclick={() => {
+            viewMode = "simple";
+            previewExpanded = false;
+          }}
         >
           <Icon name="eye" />Simple
         </button>
@@ -1368,7 +2295,10 @@
           type="button"
           class="btn sm {viewMode === 'graph' ? 'pri' : 'quiet'}"
           data-pipe-mode="graph"
-          onclick={() => (viewMode = "graph")}
+          onclick={() => {
+            viewMode = "graph";
+            previewExpanded = false;
+          }}
         >
           <Icon name="layers" />Advanced Graph
         </button>
@@ -1394,8 +2324,11 @@
         <button
           type="button"
           class="btn sm {showMiniPreview ? 'pri' : 'quiet'}"
-          title="Toggle floating live annotated preview on canvas"
-          onclick={() => (showMiniPreview = !showMiniPreview)}
+          title="Toggle resizable live pipeline preview pane"
+          onclick={() => {
+            showMiniPreview = !showMiniPreview;
+            if (!showMiniPreview) previewExpanded = false;
+          }}
         >
           <Icon name="camera" />Preview
         </button>
@@ -1419,11 +2352,12 @@
         >
           Reset
         </button>
-      {:else if activeCamera}
+      {:else}
         <button
           type="button"
           class="btn sm"
-          onclick={() => openPopoutStream(boardId, activeCamera.id, `${activePipe.name} — Live Stream`)}
+          data-pipeline-popout
+          onclick={popoutPipelinePreview}
         >
           <Icon name="external" />Pop-out
         </button>
@@ -1435,11 +2369,15 @@
     {/if}
 
     {#if viewMode === "simple"}
-      <!-- Pipeline-First Simple View with Live Annotated SVG Overlay -->
-      <div class="simple-grid">
+      <!-- Pipeline-First Simple View with Resizable Splitters, Expand/Restore, Pop-out & Live Annotated Stream -->
+      <div
+        class="simple-grid"
+        class:expanded={previewExpanded}
+        style={!previewExpanded ? `grid-template-columns: minmax(0, 1fr) 6px ${simpleTuneWidth}px` : undefined}
+      >
         <div class="simple-stage-col">
           <div class="simple-cam-bar">
-            <span class="faint">Camera Inputs:</span>
+            <span class="faint">Camera:</span>
             {#if cameras.length > 0}
               {#each cameras as cam (cam.id)}
                 <button
@@ -1460,16 +2398,53 @@
               onclick={() => (showOverlay = !showOverlay)}
             >
               <Icon name={showOverlay ? "eye" : "eyeOff"} />
-              {showOverlay ? "Annotated Overlay" : "Raw Feed"}
+              {showOverlay ? "Overlay" : "Raw"}
             </button>
-            <span class="chip {camStatus === 'live' ? 'ok' : 'neu'} mono">
-              {camStatus === "live" ? `Live · ${streamFps} fps` : `${estFps} fps sim`}
+            <span class="chip {previewStreamLive || camStatus === 'live' ? 'ok' : 'neu'} mono">
+              {previewStreamLive
+                ? `pipeline.preview · live`
+                : camStatus === "live"
+                  ? `Live · ${streamFps} fps`
+                  : `${estFps} fps sim`}
             </span>
+            <button
+              type="button"
+              class="btn sm quiet"
+              title={previewExpanded ? "Restore split view" : "Expand preview pane"}
+              onclick={() => (previewExpanded = !previewExpanded)}
+            >
+              <Icon name={previewExpanded ? "minimize" : "maximize"} />
+              {previewExpanded ? "Restore" : "Expand"}
+            </button>
+            <button
+              type="button"
+              class="btn sm quiet"
+              title="Pop out pipeline.preview into standalone window"
+              onclick={popoutPipelinePreview}
+            >
+              <Icon name="external" />Pop-out
+            </button>
           </div>
 
-          <div class="simple-video">
-            {#if camSrc}
-              <img class="simple-img" src={camSrc} alt="Pipeline preview" />
+          <div class="simple-video" data-pipeline-preview>
+            {#if activePreviewSrc}
+              <img
+                class="simple-img"
+                src={activePreviewSrc}
+                alt="Live pipeline preview"
+                onload={() => {
+                  if (usePipelinePreviewMjpeg) {
+                    previewStreamLive = true;
+                    camStatus = "live";
+                  }
+                }}
+                onerror={() => {
+                  if (usePipelinePreviewMjpeg) {
+                    previewStreamLive = false;
+                    previewStreamFailedFor = previewStreamKey;
+                  }
+                }}
+              />
             {:else}
               <div class="stage-synthetic">
                 <div class="stage-grid-bg"></div>
@@ -1486,7 +2461,11 @@
 
             <div class="stage-hud mono">
               <span class="hud-pill {isActiveRunning ? 'ok' : 'neu'}">
-                {isActiveRunning ? "ANNOTATED · RUNNING" : "PREVIEW · STORED"}
+                {previewStreamLive
+                  ? "PIPELINE.PREVIEW · LIVE"
+                  : isActiveRunning
+                    ? "ANNOTATED · RUNNING"
+                    : "PREVIEW · STORED"}
               </span>
               <span class="hud-pill neu">
                 {pipelineKind === "fiducial" ? activeTagFamily : "HSV / Contour"} · {liveDetections.length} locked
@@ -1494,315 +2473,472 @@
             </div>
           </div>
 
-          <!-- Live Detections Table -->
-          <div class="det-card">
-            <div class="det-head">
-              <b>Live Detections</b>
-              <span class="chip ok mono">{liveDetections.length} targets</span>
-              <span class="sp"></span>
-              <span class="faint mono" style="font-size:10.5px">
-                Frame time: {totalMs.toFixed(2)} ms ({totalUs} µs)
-              </span>
+          {#if !previewExpanded}
+            <!-- Pointer-Captured Horizontal Splitter between Video Preview & Live Detections -->
+            <div
+              class="split-bar-h"
+              class:dragging={activeSplitDrag === "simple-h"}
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="Resize pipeline preview height"
+              onpointerdown={(e) => startSplitDrag("simple-h", e)}
+              onpointermove={moveSplitDrag}
+              onpointerup={endSplitDrag}
+              onpointercancel={endSplitDrag}
+            >
+              <span class="split-grip-h"></span>
             </div>
-            <div class="det-tbl mono">
-              <div class="det-row det-h">
-                <span>Target</span><span>Family</span><span>Distance</span><span>Yaw</span><span>Pitch</span><span>Score</span>
+
+            <!-- Live Detections Table -->
+            <div class="det-card" style="height:{simpleDetHeight}px">
+              <div class="det-head">
+                <b>Live Detections</b>
+                <span class="chip {isDetectionsLive ? 'ok' : 'neu'} mono">
+                  {liveDetections.length} {liveDetections.length === 1 ? "target" : "targets"}{isDetectionsLive ? " · live" : ""}
+                </span>
+                <span class="sp"></span>
+                <span class="faint mono" style="font-size:10.5px">
+                  Frame time: {totalMs.toFixed(2)} ms ({totalUs} µs)
+                </span>
               </div>
-              {#each liveDetections as d (d.id)}
-                <div class="det-row">
-                  <b>{d.label}</b>
-                  <span>{d.family}</span>
-                  <span>{d.distM.toFixed(2)} m</span>
-                  <span>{d.yawDeg.toFixed(1)}°</span>
-                  <span>{d.pitchDeg.toFixed(1)}°</span>
-                  <span class="ok-txt">{d.margin.toFixed(1)}</span>
+              <div class="det-tbl mono">
+                <div class="det-row det-h">
+                  <span>Target</span><span>Family</span><span>Pose (X, Y, Z)</span><span>Yaw</span><span>Ham / Margin</span>
                 </div>
-              {/each}
+                {#if liveDetections.length === 0}
+                  <div class="faint" style="padding:10px 0;font-size:11px">
+                    No fiducial targets currently detected in view.
+                  </div>
+                {:else}
+                  {#each liveDetections as d (d.id)}
+                    <div class="det-row">
+                      <b>{d.label}</b>
+                      <span>{d.family}</span>
+                      <span>{d.poseX.toFixed(2)}, {d.poseY.toFixed(2)}, {d.poseZ.toFixed(2)} m</span>
+                      <span>{d.yawDeg.toFixed(1)}°</span>
+                      <span class="ok-txt">
+                        {d.hamming !== undefined ? `h:${d.hamming} · ` : ""}{d.margin.toFixed(1)}
+                      </span>
+                    </div>
+                  {/each}
+                {/if}
+              </div>
             </div>
-          </div>
+          {/if}
         </div>
 
-        <!-- Simple Tuning Parameters (auto-surfaced from pipeline nodes, incl. Tag Family dropdown!) -->
-        <aside class="simple-tune">
-          <div class="tune-head">
-            <b>Pipeline Parameters</b>
-            <HelpTip text="Tunable parameters surfaced directly from the nodes in this pipeline. Changes update the graph live." />
+        {#if !previewExpanded}
+          <!-- Pointer-Captured Vertical Splitter between Preview Stage & Parameters -->
+          <div
+            class="split-bar-v"
+            class:dragging={activeSplitDrag === "simple-v"}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize pipeline preview width"
+            onpointerdown={(e) => startSplitDrag("simple-v", e)}
+            onpointermove={moveSplitDrag}
+            onpointerup={endSplitDrag}
+            onpointercancel={endSplitDrag}
+          >
+            <span class="split-grip-v"></span>
           </div>
-          <div class="tune-scroll">
-            {#each activePipe.nodes.filter((n) => n.params.length > 0) as n (n.uid)}
-              {@const catCol = CATEGORY_COLOR[n.category] ?? "#64748b"}
-              <div class="tune-group" style="border-left:3px solid {catCol}">
-                <div class="tune-g-title">
-                  <span>{n.name}</span>
-                  <span class="src-pill src-{n.source.toLowerCase()}">{n.source}</span>
+
+          <!-- Simple Tuning Parameters (auto-surfaced from pipeline nodes, live-patched via board.pipeline.patch!) -->
+          <aside class="simple-tune">
+            <div class="tune-head">
+              <b>Pipeline Parameters</b>
+              <HelpTip text="Tunable parameters surfaced directly from the nodes in this pipeline. Changes patch live on board." />
+            </div>
+            <div class="tune-scroll">
+              {#each activePipe.nodes.filter((n) => n.params.length > 0) as n (n.uid)}
+                {@const catCol = CATEGORY_COLOR[n.category] ?? "#64748b"}
+                <div class="tune-group" style="border-left:3px solid {catCol}">
+                  <div class="tune-g-title">
+                    <span>{n.name}</span>
+                    <span class="src-pill src-{n.source.toLowerCase()}">{n.source}</span>
+                  </div>
+                  <div class="tune-params">
+                    {#each n.params as param (param.key)}
+                      {@render paramEditor(n, param)}
+                    {/each}
+                  </div>
                 </div>
-                <div class="tune-params">
-                  {#each n.params as param (param.key)}
-                    {@render paramEditor(param)}
-                  {/each}
-                </div>
-              </div>
-            {/each}
-          </div>
-        </aside>
+              {/each}
+            </div>
+          </aside>
+        {/if}
       </div>
     {:else}
-      <!-- Advanced Node Graph View -->
+      <!-- Advanced Node Graph View + Generous Docked Resizable Pipeline Preview Pane -->
       <div class="graph-layout" style={graphGridStyle}>
-        <!-- Interactive Node Canvas -->
-        <div
-          bind:this={canvasEl}
-          class="graph-canvas"
-          class:wiring-active={Boolean(wiring)}
-          role="application"
-          aria-label="Vision pipeline node graph canvas"
-          onpointerdown={onCanvasPointerDown}
-          onpointermove={onCanvasPointerMove}
-          onpointerup={onCanvasPointerUp}
-          onpointerleave={onCanvasPointerUp}
-          onwheel={(e) => {
-            e.preventDefault();
-            const factor = e.deltaY < 0 ? 1.07 : 0.93;
-            zoom = Math.max(0.45, Math.min(1.6, Number((zoom * factor).toFixed(2))));
-          }}
-        >
-          <div class="graph-world" style="transform:translate({panX}px, {panY}px) scale({zoom})">
-            <!-- Wires SVG Layer -->
-            <svg class="wires-svg" width="2800" height="1800">
-              {#each activePipe.edges as ed (ed.id)}
-                {@const fn = activePipe.nodes.find((n) => n.uid === ed.fromNode)}
-                {@const tn = activePipe.nodes.find((n) => n.uid === ed.toNode)}
-                {#if fn && tn}
-                  {@const p1 = portPos(fn, "out", ed.fromPort)}
-                  {@const p2 = portPos(tn, "in", ed.toPort)}
-                  {@const col = SOCKET_META[ed.type].color}
-                  <g
-                    class="wire-g"
+        <div class="graph-center-col">
+          <!-- Interactive Node Canvas (hidden cleanly only while Preview Pane is Expanded) -->
+          {#if !(showMiniPreview && previewExpanded)}
+            <div
+              bind:this={canvasEl}
+              class="graph-canvas"
+              class:wiring-active={Boolean(wiring)}
+              role="application"
+              aria-label="Vision pipeline node graph canvas"
+              onpointerdown={onCanvasPointerDown}
+              onpointermove={onCanvasPointerMove}
+              onpointerup={onCanvasPointerUp}
+              onpointerleave={onCanvasPointerUp}
+              onwheel={(e) => {
+                e.preventDefault();
+                const factor = e.deltaY < 0 ? 1.07 : 0.93;
+                zoom = Math.max(0.45, Math.min(1.6, Number((zoom * factor).toFixed(2))));
+              }}
+            >
+              <div class="graph-world" style="transform:translate({panX}px, {panY}px) scale({zoom})">
+                <!-- Wires SVG Layer -->
+                <svg class="wires-svg" width="2800" height="1800">
+                  {#each activePipe.edges as ed (ed.id)}
+                    {@const fn = activePipe.nodes.find((n) => n.uid === ed.fromNode)}
+                    {@const tn = activePipe.nodes.find((n) => n.uid === ed.toNode)}
+                    {#if fn && tn}
+                      {@const p1 = portPos(fn, "out", ed.fromPort)}
+                      {@const p2 = portPos(tn, "in", ed.toPort)}
+                      {@const col = SOCKET_META[ed.type].color}
+                      <g
+                        class="wire-g"
+                        role="button"
+                        tabindex="0"
+                        aria-label="Disconnect wire"
+                        onclick={() => removeEdge(ed.id)}
+                        onkeydown={(e) => {
+                          if (e.key === "Delete" || e.key === "Backspace" || e.key === "Enter") removeEdge(ed.id);
+                        }}
+                      >
+                        <path d={edgePath(p1.x, p1.y, p2.x, p2.y)} fill="none" stroke="transparent" stroke-width="14" />
+                        <path
+                          d={edgePath(p1.x, p1.y, p2.x, p2.y)}
+                          fill="none"
+                          stroke={col}
+                          stroke-width="2.4"
+                          stroke-linecap="round"
+                          opacity={wiring ? 0.35 : 0.92}
+                        />
+                      </g>
+                    {/if}
+                  {/each}
+
+                  {#if wiring}
+                    {@const fn = activePipe.nodes.find((n) => n.uid === wiring!.fromNode)}
+                    {#if fn}
+                      {@const p1 = portPos(fn, "out", wiring.fromPort)}
+                      <path
+                        d={edgePath(p1.x, p1.y, wiring.x, wiring.y)}
+                        fill="none"
+                        stroke={SOCKET_META[wiring.type].color}
+                        stroke-width="2.8"
+                        stroke-dasharray="6 4"
+                        stroke-linecap="round"
+                      />
+                    {/if}
+                  {/if}
+                </svg>
+
+                <!-- Edge Transfer / Conversion Midpoint Pills -->
+                {#if showTransfers}
+                  {#each activePipe.edges as ed (ed.id)}
+                    {@const fn = activePipe.nodes.find((n) => n.uid === ed.fromNode)}
+                    {@const tn = activePipe.nodes.find((n) => n.uid === ed.toNode)}
+                    {#if fn && tn}
+                      {@const p1 = portPos(fn, "out", ed.fromPort)}
+                      {@const p2 = portPos(tn, "in", ed.toPort)}
+                      {@const mx = (p1.x + p2.x) / 2}
+                      {@const my = (p1.y + p2.y) / 2}
+                      {@const xfer = edgeTransfer(fn, tn, ed)}
+                      <div
+                        class="xfer-pill tone-{xfer.tone} mono"
+                        style="left:{mx}px; top:{my}px"
+                      >
+                        {xfer.label}
+                      </div>
+                    {/if}
+                  {/each}
+                {/if}
+
+                <!-- Draggable Graph Node Cards -->
+                {#each activePipe.nodes as node (node.uid)}
+                  {@const isSel = node.uid === selectedNodeUid}
+                  {@const isWireSource = wiring?.fromNode === node.uid}
+                  {@const hasCompat = wiring ? nodeHasCompatibleInput(node, wiring.fromNode, wiring.type) : true}
+                  {@const t = timingByUid.get(node.uid) ?? nodeTiming(node)}
+                  {@const pct = totalUs > 0 ? Math.round((t.avg / totalUs) * 100) : 0}
+                  {@const heat = heatMeta(pct)}
+                  {@const catCol = CATEGORY_COLOR[node.category] ?? "#64748b"}
+                  <div
+                    class="g-node"
+                    class:selected={isSel}
+                    class:heat-on={showHeatmap}
+                    class:wire-dim={Boolean(wiring && !isWireSource && !hasCompat)}
+                    style="left:{node.x}px; top:{node.y}px; width:{NODE_W}px; {showHeatmap && !isSel ? `border-color:${heat.color};box-shadow:0 0 0 1px ${heat.color}66, 0 8px 22px rgba(0,0,0,0.45);` : ''}"
+                    data-graph-node={node.uid}
                     role="button"
                     tabindex="0"
-                    aria-label="Disconnect wire"
-                    onclick={() => removeEdge(ed.id)}
+                    onpointerdown={(e) => startNodeDrag(e, node)}
                     onkeydown={(e) => {
-                      if (e.key === "Delete" || e.key === "Backspace" || e.key === "Enter") removeEdge(ed.id);
+                      if (e.key === "Enter" || e.key === " ") selectedNodeUid = node.uid;
                     }}
                   >
-                    <path d={edgePath(p1.x, p1.y, p2.x, p2.y)} fill="none" stroke="transparent" stroke-width="14" />
-                    <path
-                      d={edgePath(p1.x, p1.y, p2.x, p2.y)}
-                      fill="none"
-                      stroke={col}
-                      stroke-width="2.4"
-                      stroke-linecap="round"
-                      opacity={wiring ? 0.35 : 0.92}
-                    />
-                  </g>
-                {/if}
-              {/each}
+                    <div
+                      class="g-node-head"
+                      style="border-top:2.5px solid {showHeatmap ? heat.color : catCol}; {showHeatmap ? `background:${heat.bg};` : ''}"
+                    >
+                      <span class="src-pill src-{node.source.toLowerCase()}">{node.source}</span>
+                      <b class="ell">{node.name}</b>
+                      <span class="ms-pill mono">{(t.avg / 1000).toFixed(2)}ms</span>
+                    </div>
 
-              {#if wiring}
-                {@const fn = activePipe.nodes.find((n) => n.uid === wiring!.fromNode)}
-                {#if fn}
-                  {@const p1 = portPos(fn, "out", wiring.fromPort)}
-                  <path
-                    d={edgePath(p1.x, p1.y, wiring.x, wiring.y)}
-                    fill="none"
-                    stroke={SOCKET_META[wiring.type].color}
-                    stroke-width="2.8"
-                    stroke-dasharray="6 4"
-                    stroke-linecap="round"
-                  />
-                {/if}
-              {/if}
-            </svg>
+                    {#if showHeatmap}
+                      <div class="node-heat-strip mono">
+                        <div class="heat-bar-row">
+                          <div class="heat-track">
+                            <div class="heat-fill" style="width:{Math.min(100, pct)}%;background:{heat.color}"></div>
+                          </div>
+                          <span style="color:{heat.color};font-weight:700">{pct}%</span>
+                        </div>
+                        <div class="heat-stats">
+                          <span>a:{t.avg}</span>
+                          <span>p50:{t.p50}</span>
+                          <span>p90:{t.p90}</span>
+                          <span>p99:{t.p99}</span>
+                          <span>max:{t.max}</span>
+                        </div>
+                      </div>
+                    {/if}
 
-            <!-- Edge Transfer / Conversion Midpoint Pills -->
-            {#if showTransfers}
-              {#each activePipe.edges as ed (ed.id)}
-                {@const fn = activePipe.nodes.find((n) => n.uid === ed.fromNode)}
-                {@const tn = activePipe.nodes.find((n) => n.uid === ed.toNode)}
-                {#if fn && tn}
-                  {@const p1 = portPos(fn, "out", ed.fromPort)}
-                  {@const p2 = portPos(tn, "in", ed.toPort)}
-                  {@const mx = (p1.x + p2.x) / 2}
-                  {@const my = (p1.y + p2.y) / 2}
-                  {@const xfer = edgeTransfer(fn, tn, ed)}
-                  <div
-                    class="xfer-pill tone-{xfer.tone} mono"
-                    style="left:{mx}px; top:{my}px"
-                  >
-                    {xfer.label}
+                    <div class="g-ports">
+                      <div class="g-col-in">
+                        {#each node.inputs as port, pIdx (`in-${pIdx}`)}
+                          {@const compat = Boolean(wiring && wiring.fromNode !== node.uid && isSocketCompatible(wiring.type, port.type))}
+                          {@const incompat = Boolean(wiring && !compat)}
+                          <div
+                            class="g-port-row in"
+                            class:compat
+                            class:incompat
+                            data-socket="in"
+                            role="button"
+                            tabindex="-1"
+                            onpointerup={(e) => finishWire(e, node, pIdx, port.type)}
+                          >
+                            <span class="sock-dot" class:compat-glow={compat}>
+                              {@render socketSvg(port.type, 13)}
+                            </span>
+                            <span class="mono">{port.name}</span>
+                          </div>
+                        {/each}
+                      </div>
+                      <div class="g-col-out">
+                        {#each node.outputs as port, pIdx (`out-${pIdx}`)}
+                          <div
+                            class="g-port-row out"
+                            data-socket="out"
+                            role="button"
+                            tabindex="-1"
+                            onpointerdown={(e) => startWire(e, node, pIdx, port.type)}
+                          >
+                            <span class="mono">{port.name}</span>
+                            <span class="sock-dot">
+                              {@render socketSvg(port.type, 13)}
+                            </span>
+                          </div>
+                        {/each}
+                      </div>
+                    </div>
                   </div>
-                {/if}
-              {/each}
+                {/each}
+              </div>
+
+              <!-- Heatmap Legend Overlay (Top-Right of Canvas) -->
+              {#if showHeatmap}
+                <div class="canvas-legend mono">
+                  {#if isHeatmapLive}
+                    <span class="chip ok" style="padding:0 5px;font-size:9px">LIVE</span>
+                  {/if}
+                  <span class="leg-chip" style="--c:#10b981">&lt;15% cool</span>
+                  <span class="leg-chip" style="--c:#f59e0b">15–32% warm</span>
+                  <span class="leg-chip" style="--c:#e5484d">&gt;32% hot</span>
+                  <span class="faint">Total {totalUs} µs</span>
+                </div>
+              {/if}
+
+              <!-- Live Minimap Overlay (Bottom-Right) -->
+              <div class="minimap" aria-hidden="true">
+                <svg viewBox="{miniBounds.minX} {miniBounds.minY} {miniBounds.w} {miniBounds.h}" width="136" height="78">
+                  {#each activePipe.edges as ed (ed.id)}
+                    {@const fn = activePipe.nodes.find((n) => n.uid === ed.fromNode)}
+                    {@const tn = activePipe.nodes.find((n) => n.uid === ed.toNode)}
+                    {#if fn && tn}
+                      <line
+                        x1={fn.x + NODE_W}
+                        y1={fn.y + 44}
+                        x2={tn.x}
+                        y2={tn.y + 44}
+                        stroke={SOCKET_META[ed.type].color}
+                        stroke-width="10"
+                        opacity="0.7"
+                      />
+                    {/if}
+                  {/each}
+                  {#each activePipe.nodes as n (n.uid)}
+                    {@const t = timingByUid.get(n.uid) ?? nodeTiming(n)}
+                    {@const pct = totalUs > 0 ? Math.round((t.avg / totalUs) * 100) : 0}
+                    <rect
+                      x={n.x}
+                      y={n.y}
+                      width={NODE_W}
+                      height="96"
+                      rx="14"
+                      fill={n.uid === selectedNodeUid ? "#e5484d" : showHeatmap ? heatMeta(pct).color : "#475569"}
+                    />
+                  {/each}
+                </svg>
+              </div>
+            </div>
+          {/if}
+
+          <!-- Generous Docked, Resizable & Pop-outable Pipeline Preview Pane -->
+          {#if showMiniPreview}
+            {#if !previewExpanded}
+              <div
+                class="split-bar-h"
+                class:dragging={activeSplitDrag === "graph-h"}
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label="Drag to resize pipeline preview pane"
+                onpointerdown={(e) => startSplitDrag("graph-h", e)}
+                onpointermove={moveSplitDrag}
+                onpointerup={endSplitDrag}
+                onpointercancel={endSplitDrag}
+              >
+                <span class="split-grip-h"></span>
+              </div>
             {/if}
 
-            <!-- Draggable Graph Node Cards -->
-            {#each activePipe.nodes as node (node.uid)}
-              {@const isSel = node.uid === selectedNodeUid}
-              {@const isWireSource = wiring?.fromNode === node.uid}
-              {@const hasCompat = wiring ? nodeHasCompatibleInput(node, wiring.fromNode, wiring.type) : true}
-              {@const t = timingByUid.get(node.uid) ?? nodeTiming(node)}
-              {@const pct = totalUs > 0 ? Math.round((t.avg / totalUs) * 100) : 0}
-              {@const heat = heatMeta(pct)}
-              {@const catCol = CATEGORY_COLOR[node.category] ?? "#64748b"}
-              <div
-                class="g-node"
-                class:selected={isSel}
-                class:heat-on={showHeatmap}
-                class:wire-dim={Boolean(wiring && !isWireSource && !hasCompat)}
-                style="left:{node.x}px; top:{node.y}px; width:{NODE_W}px; {showHeatmap && !isSel ? `border-color:${heat.color};box-shadow:0 0 0 1px ${heat.color}66, 0 8px 22px rgba(0,0,0,0.45);` : ''}"
-                data-graph-node={node.uid}
-                role="button"
-                tabindex="0"
-                onpointerdown={(e) => startNodeDrag(e, node)}
-                onkeydown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") selectedNodeUid = node.uid;
-                }}
-              >
-                <div
-                  class="g-node-head"
-                  style="border-top:2.5px solid {showHeatmap ? heat.color : catCol}; {showHeatmap ? `background:${heat.bg};` : ''}"
-                >
-                  <span class="src-pill src-{node.source.toLowerCase()}">{node.source}</span>
-                  <b class="ell">{node.name}</b>
-                  <span class="ms-pill mono">{(t.avg / 1000).toFixed(2)}ms</span>
-                </div>
-
-                {#if showHeatmap}
-                  <div class="node-heat-strip mono">
-                    <div class="heat-bar-row">
-                      <div class="heat-track">
-                        <div class="heat-fill" style="width:{Math.min(100, pct)}%;background:{heat.color}"></div>
-                      </div>
-                      <span style="color:{heat.color};font-weight:700">{pct}%</span>
-                    </div>
-                    <div class="heat-stats">
-                      <span>a:{t.avg}</span>
-                      <span>p50:{t.p50}</span>
-                      <span>p90:{t.p90}</span>
-                      <span>p99:{t.p99}</span>
-                      <span>max:{t.max}</span>
-                    </div>
-                  </div>
-                {/if}
-
-                <div class="g-ports">
-                  <div class="g-col-in">
-                    {#each node.inputs as port, pIdx (`in-${pIdx}`)}
-                      {@const compat = Boolean(wiring && wiring.fromNode !== node.uid && isSocketCompatible(wiring.type, port.type))}
-                      {@const incompat = Boolean(wiring && !compat)}
-                      <div
-                        class="g-port-row in"
-                        class:compat
-                        class:incompat
-                        data-socket="in"
-                        role="button"
-                        tabindex="-1"
-                        onpointerup={(e) => finishWire(e, node, pIdx, port.type)}
-                      >
-                        <span class="sock-dot" class:compat-glow={compat}>
-                          {@render socketSvg(port.type, 13)}
-                        </span>
-                        <span class="mono">{port.name}</span>
-                      </div>
-                    {/each}
-                  </div>
-                  <div class="g-col-out">
-                    {#each node.outputs as port, pIdx (`out-${pIdx}`)}
-                      <div
-                        class="g-port-row out"
-                        data-socket="out"
-                        role="button"
-                        tabindex="-1"
-                        onpointerdown={(e) => startWire(e, node, pIdx, port.type)}
-                      >
-                        <span class="mono">{port.name}</span>
-                        <span class="sock-dot">
-                          {@render socketSvg(port.type, 13)}
-                        </span>
-                      </div>
-                    {/each}
-                  </div>
-                </div>
-              </div>
-            {/each}
-          </div>
-
-          <!-- Heatmap Legend Overlay (Top-Right of Canvas) -->
-          {#if showHeatmap}
-            <div class="canvas-legend mono">
-              <span class="leg-chip" style="--c:#10b981">&lt;15% cool</span>
-              <span class="leg-chip" style="--c:#f59e0b">15–32% warm</span>
-              <span class="leg-chip" style="--c:#e5484d">&gt;32% hot</span>
-              <span class="faint">Total {totalUs} µs</span>
-            </div>
-          {/if}
-
-          <!-- Optional Mini Live Annotated Preview Overlay (Bottom-Left of Canvas) -->
-          {#if showMiniPreview}
             <div
-              class="mini-preview"
+              class="dock-preview"
+              class:expanded={previewExpanded}
+              style={previewExpanded ? undefined : `height:min(${graphPreviewHeight}px, 60%)`}
               role="region"
-              aria-label="Live annotated preview"
-              onpointerdown={(e) => e.stopPropagation()}
+              aria-label="Live pipeline preview"
+              data-pipeline-preview-pane
             >
-              <div class="mini-prev-hdr">
-                <span class="live-dot-sm" style="background:{isActiveRunning ? 'var(--ok)' : 'var(--fg-faint)'}"></span>
-                <b>Live Annotated Preview</b>
+              <div class="dock-prev-hdr">
+                <span class="live-dot-sm" style="background:{previewStreamLive || isActiveRunning ? 'var(--ok)' : 'var(--fg-faint)'}"></span>
+                <b>Pipeline Preview</b>
+                <span class="chip {previewStreamLive ? 'ok' : 'neu'} mono">
+                  {previewStreamLive ? "pipeline.preview" : activeCamera?.name ?? "sim"}
+                </span>
+                <span class="chip {isDetectionsLive ? 'ok' : 'neu'} mono">
+                  {liveDetections.length} {liveDetections.length === 1 ? "tag" : "tags"}
+                </span>
+                <span class="faint mono" style="font-size:10.5px">
+                  {camStatus === "live" && streamFps > 0 ? `${streamFps} fps` : `${estFps} fps`}
+                </span>
                 <span class="sp"></span>
-                <span class="faint mono" style="font-size:10px">{camStatus === "live" ? `${streamFps} fps` : `${estFps} fps`}</span>
                 <button
                   type="button"
-                  class="mini-close"
-                  aria-label="Close mini preview"
-                  onclick={() => (showMiniPreview = false)}
+                  class="btn sm {showOverlay ? 'pri' : 'quiet'}"
+                  onclick={() => (showOverlay = !showOverlay)}
                 >
-                  ×
+                  <Icon name={showOverlay ? "eye" : "eyeOff"} />{showOverlay ? "Overlay" : "Raw"}
+                </button>
+                <button
+                  type="button"
+                  class="btn sm quiet"
+                  title={previewExpanded ? "Restore split view" : "Expand preview pane"}
+                  data-preview-expand
+                  onclick={() => (previewExpanded = !previewExpanded)}
+                >
+                  <Icon name={previewExpanded ? "minimize" : "maximize"} />
+                  {previewExpanded ? "Restore" : "Expand"}
+                </button>
+                <button
+                  type="button"
+                  class="btn sm"
+                  title="Pop out pipeline.preview into standalone window"
+                  data-pipeline-popout
+                  onclick={popoutPipelinePreview}
+                >
+                  <Icon name="external" />Pop-out
+                </button>
+                <button
+                  type="button"
+                  class="btn sm quiet"
+                  aria-label="Close preview pane"
+                  onclick={() => {
+                    showMiniPreview = false;
+                    previewExpanded = false;
+                  }}
+                >
+                  <Icon name="x" />
                 </button>
               </div>
-              <div class="mini-prev-stage">
-                {#if camSrc}
-                  <img class="simple-img" src={camSrc} alt="Mini annotated preview" />
-                {:else}
-                  <div class="stage-grid-bg"></div>
-                {/if}
-                {@render annotatedOverlaySvg(true)}
+
+              <div class="dock-prev-body">
+                <div class="dock-prev-video">
+                  {#if activePreviewSrc}
+                    <img
+                      class="simple-img"
+                      src={activePreviewSrc}
+                      alt="Live pipeline preview"
+                      onload={() => {
+                        if (usePipelinePreviewMjpeg) {
+                          previewStreamLive = true;
+                          camStatus = "live";
+                        }
+                      }}
+                      onerror={() => {
+                        if (usePipelinePreviewMjpeg) {
+                          previewStreamLive = false;
+                          previewStreamFailedFor = previewStreamKey;
+                        }
+                      }}
+                    />
+                  {:else}
+                    <div class="stage-synthetic">
+                      <div class="stage-grid-bg"></div>
+                      <div class="stage-hint faint">
+                        <Icon name="camera" />
+                        <span>{isActiveRunning ? "Awaiting pipeline.preview frames…" : "Activate pipeline for live preview"}</span>
+                      </div>
+                    </div>
+                  {/if}
+                  {#if showOverlay}
+                    {@render annotatedOverlaySvg(false)}
+                  {/if}
+                </div>
+
+                <!-- Compact Live Detections Sidebar inside Docked Preview -->
+                <div class="dock-prev-dets mono">
+                  <div class="dock-det-hdr">
+                    <span>Detections ({liveDetections.length})</span>
+                    <span class="faint">{activeTagFamily}</span>
+                  </div>
+                  {#if liveDetections.length === 0}
+                    <div class="faint" style="font-size:10.5px;padding:6px 0">No targets in view</div>
+                  {:else}
+                    <div class="dock-det-list">
+                      {#each liveDetections as d (d.id)}
+                        <div class="dock-det-item">
+                          <div class="dock-det-top">
+                            <b>{d.label}</b>
+                            <span class="ok-txt">{d.distM.toFixed(2)} m · {d.yawDeg.toFixed(1)}°</span>
+                          </div>
+                          <div class="faint" style="font-size:9.5px">
+                            xyz ({d.poseX.toFixed(2)}, {d.poseY.toFixed(2)}, {d.poseZ.toFixed(2)}) · {d.hamming !== undefined ? `h:${d.hamming} ` : ""}m:{d.margin.toFixed(0)}
+                          </div>
+                        </div>
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
               </div>
             </div>
           {/if}
-
-          <!-- Live Minimap Overlay (Bottom-Right) -->
-          <div class="minimap" aria-hidden="true">
-            <svg viewBox="{miniBounds.minX} {miniBounds.minY} {miniBounds.w} {miniBounds.h}" width="136" height="78">
-              {#each activePipe.edges as ed (ed.id)}
-                {@const fn = activePipe.nodes.find((n) => n.uid === ed.fromNode)}
-                {@const tn = activePipe.nodes.find((n) => n.uid === ed.toNode)}
-                {#if fn && tn}
-                  <line
-                    x1={fn.x + NODE_W}
-                    y1={fn.y + 44}
-                    x2={tn.x}
-                    y2={tn.y + 44}
-                    stroke={SOCKET_META[ed.type].color}
-                    stroke-width="10"
-                    opacity="0.7"
-                  />
-                {/if}
-              {/each}
-              {#each activePipe.nodes as n (n.uid)}
-                {@const t = timingByUid.get(n.uid) ?? nodeTiming(n)}
-                {@const pct = totalUs > 0 ? Math.round((t.avg / totalUs) * 100) : 0}
-                <rect
-                  x={n.x}
-                  y={n.y}
-                  width={NODE_W}
-                  height="96"
-                  rx="14"
-                  fill={n.uid === selectedNodeUid ? "#e5484d" : showHeatmap ? heatMeta(pct).color : "#475569"}
-                />
-              {/each}
-            </svg>
-          </div>
         </div>
 
         <!-- Selected Node Inspector -->
@@ -1827,10 +2963,10 @@
               </div>
 
               <div class="insp-scroll">
-                <!-- Per-Node Execution Timing Card (avg / p50 / p90 / p99 / max µs — NO min!) -->
+                <!-- Per-Node Execution Timing Card (avg / p50 / p90 / p99 / max µs — STRICTLY NO min!) -->
                 <div class="insp-timing-card">
                   <div class="insp-timing-top">
-                    <span class="sec-lbl">Execution Timing (µs)</span>
+                    <span class="sec-lbl">Execution Timing (µs){isHeatmapLive ? " · LIVE" : ""}</span>
                     <span class="mono" style="font-size:10.5px;font-weight:700;color:{heat.color}">{pct}% of frame</span>
                   </div>
                   <div class="heat-track" style="margin:4px 0 6px">
@@ -1847,7 +2983,7 @@
 
                 {#if selectedNode.params.length > 0}
                   {#each selectedNode.params as param (param.key)}
-                    {@render paramEditor(param)}
+                    {@render paramEditor(selectedNode, param)}
                   {/each}
                 {:else}
                   <div class="faint" style="font-size:11px;padding:6px 0">
@@ -2592,13 +3728,19 @@
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 300px;
+    grid-template-columns: minmax(0, 1fr) 6px 310px;
     overflow: hidden;
+  }
+  .simple-grid.expanded {
+    grid-template-columns: minmax(0, 1fr);
   }
   @media (max-width: 1020px) {
     .simple-grid {
-      grid-template-columns: minmax(0, 1fr);
+      grid-template-columns: minmax(0, 1fr) !important;
       overflow-y: auto;
+    }
+    .split-bar-v {
+      display: none;
     }
     .simple-stage-col {
       border-right: 0;
@@ -2610,14 +3752,13 @@
     flex-direction: column;
     min-height: 0;
     min-width: 0;
-    border-right: 1px solid var(--hairline);
   }
   .simple-cam-bar {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 6px;
-    padding: 7px 12px;
+    gap: 5px;
+    padding: 6px 10px;
     font-size: 11.5px;
     border-bottom: 1px solid var(--hairline);
     background: var(--inset);
@@ -2625,7 +3766,7 @@
   .simple-video {
     position: relative;
     flex: 1;
-    min-height: 220px;
+    min-height: 200px;
     background: #06080c;
     display: flex;
     align-items: center;
@@ -2703,26 +3844,90 @@
     border: 1px solid rgba(255, 255, 255, 0.14);
   }
 
-  .det-card {
+  /* Pointer-Captured Drag Splitters */
+  .split-bar-h {
+    height: 7px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: ns-resize;
+    background: var(--inset);
     border-top: 1px solid var(--hairline);
+    border-bottom: 1px solid var(--hairline);
+    touch-action: none;
+    user-select: none;
+    transition: background 0.12s;
+  }
+  .split-bar-h:hover,
+  .split-bar-h.dragging {
+    background: var(--accent-tint);
+  }
+  .split-grip-h {
+    width: 44px;
+    height: 3px;
+    border-radius: 999px;
+    background: var(--glass-border-strong);
+  }
+  .split-bar-h:hover .split-grip-h,
+  .split-bar-h.dragging .split-grip-h {
+    background: var(--accent);
+  }
+  .split-bar-v {
+    width: 6px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: ew-resize;
+    background: var(--inset);
+    border-left: 1px solid var(--hairline);
+    border-right: 1px solid var(--hairline);
+    touch-action: none;
+    user-select: none;
+    transition: background 0.12s;
+  }
+  .split-bar-v:hover,
+  .split-bar-v.dragging {
+    background: var(--accent-tint);
+  }
+  .split-grip-v {
+    width: 3px;
+    height: 44px;
+    border-radius: 999px;
+    background: var(--glass-border-strong);
+  }
+  .split-bar-v:hover .split-grip-v,
+  .split-bar-v.dragging .split-grip-v {
+    background: var(--accent);
+  }
+
+  .det-card {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
     background: var(--glass);
+    flex-shrink: 0;
   }
   .det-head {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 6px 12px;
+    padding: 5px 12px;
     font-size: 11.5px;
     border-bottom: 1px solid var(--hairline);
+    flex-shrink: 0;
   }
   .det-tbl {
+    flex: 1;
+    min-height: 0;
     padding: 4px 12px 8px;
     font-size: 11px;
-    overflow-x: auto;
+    overflow: auto;
   }
   .det-row {
     display: grid;
-    grid-template-columns: 72px 84px 76px 64px 64px 1fr;
+    grid-template-columns: 64px 86px minmax(140px, 1.3fr) 62px minmax(88px, 0.9fr);
     gap: 6px;
     padding: 4px 0;
     border-bottom: 1px solid var(--hairline);
@@ -2819,7 +4024,7 @@
     border: 1px solid rgba(168, 85, 247, 0.35);
   }
 
-  /* ── Advanced Graph Canvas ── */
+  /* ── Advanced Graph Canvas & Docked Resizable Preview Pane ── */
   .graph-layout {
     flex: 1;
     min-height: 0;
@@ -2827,8 +4032,17 @@
     display: grid;
     overflow: hidden;
   }
+  .graph-center-col {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+  }
   .graph-canvas {
     position: relative;
+    flex: 1;
+    min-height: 160px;
     overflow: hidden;
     min-width: 0;
     background-color: #090c10;
@@ -3059,44 +4273,100 @@
     background: var(--c);
   }
 
-  /* Mini Live Annotated Preview */
-  .mini-preview {
-    position: absolute;
-    left: 12px;
-    bottom: 12px;
-    width: 264px;
-    border-radius: 8px;
-    border: 1px solid var(--glass-border-strong);
-    background: rgba(11, 14, 19, 0.94);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+  /* Generous Docked, Resizable & Expandable Pipeline Preview Pane */
+  .dock-preview {
+    display: flex;
+    flex-direction: column;
+    min-height: 140px;
+    flex-shrink: 0;
+    background: var(--glass);
     overflow: hidden;
-    z-index: 6;
   }
-  .mini-prev-hdr {
+  .dock-preview.expanded {
+    flex: 1;
+    height: auto !important;
+  }
+  .dock-prev-hdr {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 6px;
-    padding: 5px 8px;
-    font-size: 11px;
-    color: #f1f5f9;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    padding: 5px 10px;
+    font-size: 11.5px;
+    color: var(--fg);
+    background: var(--inset);
+    border-bottom: 1px solid var(--hairline);
+    flex-shrink: 0;
   }
-  .mini-close {
-    border: 0;
-    background: transparent;
-    color: #94a3b8;
-    font-size: 14px;
-    cursor: pointer;
-    padding: 0 3px;
+  .dock-prev-body {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 230px;
+    overflow: hidden;
   }
-  .mini-close:hover {
-    color: #fff;
+  @media (max-width: 960px) {
+    .dock-prev-body {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .dock-prev-dets {
+      display: none;
+    }
   }
-  .mini-prev-stage {
+  .dock-prev-video {
     position: relative;
-    width: 100%;
-    aspect-ratio: 16 / 9;
+    min-width: 0;
+    min-height: 0;
     background: #06080c;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+  .dock-prev-dets {
+    border-left: 1px solid var(--hairline);
+    background: var(--inset);
+    padding: 7px 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-height: 0;
+    overflow-y: auto;
+    font-size: 10.5px;
+    color: var(--fg);
+  }
+  .dock-det-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: var(--fg-muted);
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--hairline);
+  }
+  .dock-det-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .dock-det-item {
+    padding: 5px 7px;
+    border-radius: 5px;
+    border: 1px solid var(--hairline);
+    background: var(--glass);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .dock-det-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    font-size: 11px;
   }
 
   .minimap {

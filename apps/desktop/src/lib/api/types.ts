@@ -95,12 +95,13 @@ export type JobStatus =
 
 export type Job = { id: number; kind: string; claim: { devices?: DeviceKey[] }; steps: string[]; completed: number; status: JobStatus };
 
-export type CustomChannel = { name: string; url: string };
+export type CustomChannel = { name: string; url: string; enabled?: boolean };
 
 export type Settings = {
   keep_last: number;
   security: boolean;
   channel: string;
+  subscribed_channels?: string[];
   theme: "system" | "light" | "dark";
   custom_channels?: CustomChannel[];
 };

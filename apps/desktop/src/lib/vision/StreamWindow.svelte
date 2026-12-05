@@ -7,7 +7,11 @@
   import { IS_WEB_MODE } from "../api/mode";
   import { inventory, topic } from "../stores/app.svelte";
   import type { BoardCamera, BoardView } from "../board/types";
-  import { directMjpegUrl, startCameraStream } from "./cameraStream";
+  import {
+    directMjpegUrl,
+    fallbackStyxCameraName,
+    startCameraStream,
+  } from "./cameraStream";
 
   let { arg }: { arg: string } = $props();
 
@@ -21,6 +25,18 @@
   const device = $derived(inventory().devices.find((d) => d.id === parsed.boardId));
   const board = $derived(parsed.boardId ? topic<BoardView>(`board:${parsed.boardId}`) : undefined);
   const cameras = $derived<BoardCamera[]>(board?.cameras ?? []);
+  const appUrl = $derived(
+    device?.app_url ?? (device?.ip ? `http://${device.ip}:5800` : null),
+  );
+
+  const PIPELINE_PREVIEW_CAM: BoardCamera = {
+    id: "pipeline.preview",
+    name: "Pipeline Preview",
+    kind: "topic",
+    topic: "pipeline.preview",
+    field: "jpeg",
+    live: true,
+  };
 
   let selectedCamId = $state("");
   let paused = $state(false);
@@ -35,13 +51,33 @@
   let camStatus = $state<"waiting" | "live" | "error">("waiting");
   let fps = $state(0);
   let frameBytes = $state(0);
+  let bytesPerSec = $state(0);
   let resolution = $state("");
+  let styxStats = $state<{
+    bytesPerSec?: number;
+    mbps?: number;
+    avgFrameBytes?: number;
+    achievedFps?: number;
+  } | null>(null);
 
-  const activeCamera = $derived(
-    cameras.find((c) => c.id === (selectedCamId || parsed.camId)) ?? cameras[0] ?? null,
+  const isPipelinePreviewTarget = $derived(
+    (selectedCamId || parsed.camId) === "pipeline.preview",
   );
+  const availableStreams = $derived.by(() => {
+    if (parsed.camId === "pipeline.preview" || selectedCamId === "pipeline.preview") {
+      return [PIPELINE_PREVIEW_CAM, ...cameras];
+    }
+    return cameras;
+  });
+
+  const activeCamera = $derived.by((): BoardCamera | null => {
+    const wanted = selectedCamId || parsed.camId;
+    if (wanted === "pipeline.preview") return PIPELINE_PREVIEW_CAM;
+    return cameras.find((c) => c.id === wanted) ?? cameras[0] ?? null;
+  });
+
   const candidateMjpeg = $derived(
-    !paused && activeCamera ? directMjpegUrl(activeCamera, device?.app_url ?? null) : null,
+    !paused && activeCamera ? directMjpegUrl(activeCamera, appUrl) : null,
   );
   const mjpegKey = $derived(
     activeCamera ? `${parsed.boardId}|${activeCamera.id}|${candidateMjpeg ?? ""}` : "",
@@ -54,6 +90,33 @@
   );
   const displaySrc = $derived(paused ? frozenSrc : camSrc);
 
+  const effectiveFps = $derived(
+    styxStats?.achievedFps !== undefined && styxStats.achievedFps > 0
+      ? Math.round(styxStats.achievedFps)
+      : fps,
+  );
+  const effectiveBytesPerSec = $derived(
+    styxStats?.bytesPerSec !== undefined && styxStats.bytesPerSec > 0
+      ? styxStats.bytesPerSec
+      : bytesPerSec,
+  );
+  const effectiveMbps = $derived(
+    styxStats?.mbps !== undefined && styxStats.mbps > 0
+      ? styxStats.mbps
+      : (effectiveBytesPerSec * 8) / 1_000_000,
+  );
+  const effectiveFrameBytes = $derived(
+    styxStats?.avgFrameBytes !== undefined && styxStats.avgFrameBytes > 0
+      ? styxStats.avgFrameBytes
+      : frameBytes,
+  );
+  const bandwidthText = $derived.by(() => {
+    if (effectiveBytesPerSec <= 0) return "";
+    const mbPerSec = effectiveBytesPerSec / 1_048_576;
+    const mbps = effectiveMbps;
+    return `${mbPerSec >= 10 ? mbPerSec.toFixed(1) : mbPerSec.toFixed(2)} MB/s · ${mbps >= 10 ? mbps.toFixed(1) : mbps.toFixed(2)} Mbps`;
+  });
+
   // Keep board open while popped-out window is open
   $effect(() => {
     const id = parsed.boardId;
@@ -61,6 +124,53 @@
     void call("board.open", { id }).catch(() => {});
     return () => {
       void call("board.close", { id }).catch(() => {});
+    };
+  });
+
+  // Poll `styx.list` every 1000 ms (1 s) for Styx streams so FPS & MB/s stay live on direct MJPEG.
+  $effect(() => {
+    const bid = parsed.boardId;
+    const cam = activeCamera;
+    if (!bid || !cam || cam.kind !== "topic" || !cam.topic.startsWith("styx.")) {
+      styxStats = null;
+      return;
+    }
+    const targetStem = fallbackStyxCameraName(cam).toLowerCase();
+    let alive = true;
+    const poll = async () => {
+      try {
+        const raw = await call<string>("board.action", { id: bid, action: "styx.list" });
+        if (!alive) return;
+        const parsedJson = JSON.parse(raw);
+        const list: any[] = Array.isArray(parsedJson)
+          ? parsedJson
+          : Array.isArray(parsedJson?.cameras)
+            ? parsedJson.cameras
+            : Array.isArray(parsedJson?.devices)
+              ? parsedJson.devices
+              : [];
+        const match =
+          list.find((c) => {
+            const cid = String(c?.id ?? c?.camera ?? c?.name ?? "").toLowerCase();
+            return cid === targetStem || cid.includes(targetStem) || targetStem.includes(cid);
+          }) ?? (list.length === 1 ? list[0] : null);
+        if (match && typeof match === "object") {
+          styxStats = {
+            bytesPerSec: typeof match.preview_bytes_per_sec === "number" ? match.preview_bytes_per_sec : undefined,
+            mbps: typeof match.preview_mbps === "number" ? match.preview_mbps : undefined,
+            avgFrameBytes: typeof match.preview_avg_frame_bytes === "number" ? match.preview_avg_frame_bytes : undefined,
+            achievedFps: typeof match.preview_achieved_fps === "number" ? match.preview_achieved_fps : undefined,
+          };
+        }
+      } catch {
+        // Optional live stats poll
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 1000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
     };
   });
 
@@ -91,6 +201,7 @@
       if (u.src) camSrc = u.src;
       fps = u.fps;
       frameBytes = u.bytes;
+      bytesPerSec = u.bytesPerSec;
       camStatus = u.status;
     });
   });
@@ -201,38 +312,65 @@
 
 <div class="stream-win" data-stream-window>
   <header class="sw-head">
-    <Icon name="camera" />
+    <Icon name={isPipelinePreviewTarget ? "layers" : "camera"} />
     <b>{device?.name ?? parsed.boardId}</b>
-    <span class="chip {camStatus === 'live' ? 'ok' : camStatus === 'error' ? 'err' : 'neu'} mono">
-      <span class="dot {camStatus === 'live' ? 'ok pulse' : camStatus === 'error' ? 'err' : 'off'}"></span>
-      {paused ? "Paused" : camStatus === "live" ? (fps > 0 ? `Live · ${fps} fps` : "Live") : "Connecting…"}
+    <span class="chip {paused ? 'warn' : camStatus === 'live' || effectiveFps > 0 ? 'ok' : camStatus === 'error' ? 'err' : 'neu'} mono">
+      <span class="dot {paused ? 'warn' : camStatus === 'live' || effectiveFps > 0 ? 'ok pulse' : camStatus === 'error' ? 'err' : 'off'}"></span>
+      {#if paused}
+        Paused
+      {:else if camStatus === "error"}
+        Error
+      {:else if effectiveFps > 0}
+        {effectiveFps} fps
+      {:else if camStatus === "live"}
+        Live
+      {:else}
+        Connecting…
+      {/if}
     </span>
     {#if resolution}
       <span class="chip neu mono">{resolution}</span>
     {/if}
-    {#if frameBytes > 0}
-      <span class="faint mono" style="font-size:11px">{(frameBytes / 1024).toFixed(1)} KB/f</span>
+    {#if bandwidthText}
+      <span class="chip info mono" data-stream-bandwidth>{bandwidthText}</span>
+    {/if}
+    {#if effectiveFrameBytes > 0}
+      <span class="faint mono" style="font-size:11px">{(effectiveFrameBytes / 1024).toFixed(1)} KB/f</span>
     {/if}
     <span class="sp"></span>
-    {#if cameras.length > 1}
+    {#if availableStreams.length > 1}
       <select
         class="sel"
         aria-label="Camera stream"
         value={activeCamera?.id ?? ""}
         onchange={(e) => {
           selectedCamId = (e.currentTarget as HTMLSelectElement).value;
+          paused = false;
+          frozenSrc = null;
           camSrc = null;
+          resolution = "";
+          fps = 0;
+          frameBytes = 0;
+          bytesPerSec = 0;
+          styxStats = null;
+          streamNonce += 1;
         }}
       >
-        {#each cameras as c (c.id)}
+        {#each availableStreams as c (c.id)}
           <option value={c.id}>{c.name}</option>
         {/each}
       </select>
     {/if}
-    <button type="button" class="btn sm quiet" onclick={togglePause}>
-      {paused ? "Resume" : "Pause"}
+    <button type="button" class="btn sm {paused ? 'pri' : 'quiet'}" data-stream-pause onclick={togglePause}>
+      <Icon name={paused ? "play" : "pause"} />{paused ? "Resume" : "Pause"}
     </button>
-    <button type="button" class="btn sm" disabled={!activeCamera || savingSnapshot} onclick={saveSnapshot}>
+    <button
+      type="button"
+      class="btn sm"
+      disabled={!activeCamera || savingSnapshot}
+      data-stream-snapshot
+      onclick={saveSnapshot}
+    >
       <Icon name="download" />{savingSnapshot ? "Saving…" : "Snapshot"}
     </button>
   </header>
@@ -273,7 +411,7 @@
   <footer class="sw-foot mono">
     <span>{statusMsg || (activeCamera ? (activeCamera.kind === "http" ? activeCamera.url : `${activeCamera.topic}.${activeCamera.field}`) : "No camera selected")}</span>
     <span class="sp"></span>
-    <span>Unobstructed Live Stream · Atlas</span>
+    <span>{isPipelinePreviewTarget ? "Pipeline Preview Stream · Atlas" : "Unobstructed Live Stream · Atlas"}</span>
   </footer>
 </div>
 
@@ -283,23 +421,24 @@
     height: 100vh;
     display: flex;
     flex-direction: column;
-    background: var(--bg-0, #0c0e12);
-    color: var(--ink, #e5e7eb);
+    background: var(--bg);
+    color: var(--fg);
     overflow: hidden;
   }
   .sw-head {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 7px 12px;
-    background: var(--bg-1, #14171f);
-    border-bottom: 1px solid var(--line, #262b36);
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px 10px;
+    background: var(--inset);
+    border-bottom: 1px solid var(--hairline);
     flex-shrink: 0;
   }
   .sw-stage {
     flex: 1;
     min-height: 0;
-    background: #050608;
+    background: var(--bg);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -316,26 +455,26 @@
     flex-direction: column;
     align-items: center;
     gap: 10px;
-    color: var(--ink-3, #94a3b8);
+    color: var(--fg-faint);
     font-size: 13px;
   }
   .sw-foot {
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 5px 12px;
+    padding: 5px 10px;
     font-size: 11px;
-    color: var(--ink-3, #94a3b8);
-    background: var(--bg-1, #14171f);
-    border-top: 1px solid var(--line, #262b36);
+    color: var(--fg-faint);
+    background: var(--inset);
+    border-top: 1px solid var(--hairline);
     flex-shrink: 0;
   }
   .sp { flex: 1; }
-  .faint { color: var(--ink-3, #94a3b8); }
+  .faint { color: var(--fg-faint); }
   .sel {
-    background: var(--bg-0, #0c0e12);
-    border: 1px solid var(--line, #262b36);
-    color: var(--ink, #e5e7eb);
+    background: var(--glass);
+    border: 1px solid var(--glass-border);
+    color: var(--fg);
     border-radius: 5px;
     padding: 3px 8px;
     font-size: 12px;

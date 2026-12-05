@@ -356,6 +356,7 @@ impl WatchSlot {
         let telemetry: Option<SoakTelemetrySummary> =
             summarize_telemetry_lines(self.lines.iter().map(|r| r.line.as_str()));
         let faults = summarize_serial_faults(self.lines.iter().map(|r| r.line.as_str()));
+        let (cfg, frame) = parse_cfg_and_frame(self.lines.iter());
         json!({
             "device": self.device,
             "port": self.port,
@@ -364,6 +365,8 @@ impl WatchSlot {
             "reconnects": self.reconnects,
             "lines": lines,
             "telemetry": telemetry,
+            "cfg": cfg,
+            "frame": frame,
             "fault_count": faults.count,
             "latest_fault": faults.latest,
             "error": self.error,
@@ -1318,6 +1321,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "esp.watch.start" => watch_start(core, arguments).await,
         "esp.watch.stop" => watch_stop(core, arguments).await,
         "esp.watch.tail" => watch_tail(core, arguments),
+        "esp.command" => send_command(core, arguments).await,
         "esp.ui_tunnel_start" => ui_tunnel_start(core, arguments).await,
         "esp.ui_tunnel_stop" => ui_tunnel_stop(core, arguments).await,
         "esp.ui_tunnel_list" => ui_tunnel_list(core),
@@ -1982,6 +1986,127 @@ async fn watch_stop(core: &Core, arguments: Value) -> CallResult {
         let _ = handle.await;
     }
     Ok(json!({ "device": req.device, "stopped": stopped }))
+}
+
+/// Parses latest `[CFG]` key=value entries and `[FRAME]` metadata/data from watched serial lines.
+fn parse_cfg_and_frame<'a>(
+    lines: impl Iterator<Item = &'a CaptureRecord>,
+) -> (Option<BTreeMap<String, String>>, Option<Value>) {
+    let mut cfg: BTreeMap<String, String> = BTreeMap::new();
+    let mut frame: Option<Value> = None;
+    for rec in lines {
+        let trimmed = rec.line.trim();
+        if let Some(rest) = trimmed
+            .strip_prefix("[CFG]")
+            .or_else(|| trimmed.find("[CFG]").map(|i| &trimmed[i + "[CFG]".len()..]))
+        {
+            for tok in rest.split_whitespace() {
+                if let Some((k, v)) = tok.split_once('=') {
+                    let key = k.trim();
+                    let val = v.trim().trim_matches(|c: char| matches!(c, ',' | ';'));
+                    if !key.is_empty() && !val.is_empty() {
+                        cfg.insert(key.to_owned(), val.to_owned());
+                    }
+                }
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("[FRAME]").or_else(|| {
+            trimmed
+                .find("[FRAME]")
+                .map(|i| &trimmed[i + "[FRAME]".len()..])
+        }) {
+            let mut map = serde_json::Map::new();
+            map.insert("seq".into(), json!(rec.seq));
+            map.insert("ts_ms".into(), json!(rec.ts_ms));
+            map.insert("raw".into(), json!(trimmed));
+            for tok in rest.split_whitespace() {
+                if let Some((k, v)) = tok.split_once('=') {
+                    let key = k.trim().to_ascii_lowercase();
+                    let val = v.trim().trim_matches(|c: char| matches!(c, ',' | ';'));
+                    if key.is_empty() || val.is_empty() {
+                        continue;
+                    }
+                    if let Ok(n) = val.parse::<f64>()
+                        && n.is_finite()
+                        && !matches!(key.as_str(), "data" | "jpeg" | "b64" | "base64")
+                    {
+                        map.insert(key, json!(n));
+                    } else {
+                        map.insert(key, json!(val));
+                    }
+                }
+            }
+            frame = Some(Value::Object(map));
+        }
+    }
+    let cfg_out = if cfg.is_empty() { None } else { Some(cfg) };
+    (cfg_out, frame)
+}
+
+#[derive(Deserialize)]
+struct CommandArgs {
+    #[serde(default)]
+    device: Option<String>,
+    #[serde(default)]
+    port: Option<String>,
+    #[serde(default)]
+    serial: Option<String>,
+    command: String,
+}
+
+async fn send_command(core: &Core, arguments: Value) -> CallResult {
+    let req: CommandArgs = args("esp.command", arguments)?;
+    let cmd = req.command.trim().to_owned();
+    if cmd.is_empty() {
+        return Err(CallError("esp.command: command must not be empty".into()));
+    }
+    if cmd.contains('\n') || cmd.contains('\r') {
+        return Err(CallError(
+            "esp.command: send one single-line command at a time".into(),
+        ));
+    }
+    let shared = Arc::clone(&core.esp().shared);
+    let (key, port) = tokio::task::spawn_blocking(move || {
+        resolve_approved_port(
+            &shared.backend,
+            req.device.as_deref(),
+            req.serial.as_deref(),
+            req.port.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| CallError(e.to_string()))??;
+
+    let device_id = key.to_string();
+    let port_path = port.path.clone();
+    let port_str = port_path.display().to_string();
+    let line = format!("{cmd}\n");
+
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&port_path)
+            .map_err(|e| {
+                format!(
+                    "could not open {} for command write: {e}",
+                    port_path.display()
+                )
+            })?;
+        f.write_all(line.as_bytes())
+            .and_then(|()| f.flush())
+            .map_err(|e| format!("failed to write command to {}: {e}", port_path.display()))
+    })
+    .await
+    .map_err(|e| CallError(e.to_string()))?
+    .map_err(CallError)?;
+
+    core.log()
+        .breadcrumb(&format!("esp.command `{cmd}` -> {device_id} ({port_str})"));
+    Ok(json!({
+        "ok": true,
+        "device": device_id,
+        "port": port_str,
+        "command": cmd,
+    }))
 }
 
 fn watch_tail(core: &Core, arguments: Value) -> CallResult {

@@ -3483,6 +3483,41 @@ export type EspUiComputeEfficiencyResult = {
   markdown: string;
 };
 
+export type EspCommandResult = {
+  ok?: boolean;
+  command?: string;
+  output?: string;
+  response?: string;
+  echo?: string;
+  lines?: string[];
+  error?: string;
+};
+
+export type EspParsedConfig = {
+  mode?: string;
+  tag_family?: string;
+  threshold?: number;
+  decimate?: number;
+  blur?: number;
+  led?: string;
+  stream?: boolean;
+  seq?: number;
+  raw: Record<string, string>;
+};
+
+export type EspParsedFrame = {
+  seq: number;
+  ts_ms: number;
+  width?: number;
+  height?: number;
+  tags?: number;
+  fps?: number;
+  format?: string;
+  bytes?: number;
+  dataUrl?: string;
+  rawLine: string;
+};
+
 export function espDeviceIdForPort(port: EspPort): string {
   const stem = port.serial && port.serial.trim().length > 0 ? port.serial.trim().toLowerCase() : port.path.toLowerCase();
   return `espressif:${stem}`;

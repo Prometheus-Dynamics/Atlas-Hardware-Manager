@@ -149,12 +149,39 @@
     }
   }
 
-  // ----- Custom Release Channels & Sources --------------------------------------------------
+  // ----- Release Channels & Sources (Official Locked Prometheus + Custom Channels) ----------
   let newChName = $state("");
   let newChUrl = $state("");
+  let editChOrig = $state("");
+  let editChName = $state("");
+  let editChUrl = $state("");
   let chNote = $state<{ tone: "ok" | "err"; text: string } | null>(null);
-  const customChannels = $derived<CustomChannel[]>(current?.custom_channels ?? []);
-  const allChannels = $derived<string[]>([...CHANNELS, ...customChannels.map((c) => c.name)]);
+  const customChannels = $derived<CustomChannel[]>(
+    (current?.custom_channels ?? []).map((c) => ({ ...c, enabled: c.enabled !== false })),
+  );
+  const subscribedOfficial = $derived<string[]>(
+    current?.subscribed_channels && current.subscribed_channels.length > 0
+      ? current.subscribed_channels
+      : ["dev", "beta", "stable"],
+  );
+  const allChannels = $derived<string[]>([
+    ...CHANNELS.filter((c) => subscribedOfficial.includes(c) || current?.channel === c),
+    ...customChannels.filter((c) => c.enabled !== false).map((c) => c.name),
+  ]);
+
+  function toggleOfficialTrack(track: (typeof CHANNELS)[number]) {
+    if (!current) return;
+    const has = subscribedOfficial.includes(track);
+    let next = has ? subscribedOfficial.filter((t) => t !== track) : [...subscribedOfficial, track];
+    if (next.length === 0) {
+      chNote = { tone: "err", text: "At least one official Prometheus channel track must stay enabled." };
+      return;
+    }
+    chNote = null;
+    const patch: Partial<Settings> = { subscribed_channels: next };
+    if (has && current.channel === track) patch.channel = next[0]!;
+    void set(patch);
+  }
 
   function addCustomChannel() {
     if (!current) return;
@@ -164,22 +191,63 @@
       chNote = { tone: "err", text: "Enter a channel name (e.g. team-6390)." };
       return;
     }
+    if (CHANNELS.includes(name.toLowerCase() as (typeof CHANNELS)[number])) {
+      chNote = { tone: "err", text: `"${name}" is a built-in official Prometheus channel.` };
+      return;
+    }
     if (!url.startsWith("https://") && !url.startsWith("http://")) {
       chNote = { tone: "err", text: "Feed URL must start with https:// or http://." };
       return;
     }
-    const next = [...customChannels.filter((c) => c.name !== name), { name, url }];
+    const next = [...customChannels.filter((c) => c.name !== name), { name, url, enabled: true }];
     void set({ custom_channels: next });
     newChName = "";
     newChUrl = "";
     chNote = { tone: "ok", text: `Added release channel "${name}".` };
   }
 
+  function toggleCustomChannel(name: string) {
+    if (!current) return;
+    const next = customChannels.map((c) => (c.name === name ? { ...c, enabled: !(c.enabled !== false) } : c));
+    const toggled = next.find((c) => c.name === name);
+    const patch: Partial<Settings> = { custom_channels: next };
+    if (toggled && !toggled.enabled && current.channel === name) {
+      patch.channel = subscribedOfficial[0] ?? "stable";
+    }
+    void set(patch);
+  }
+
+  function startEditCustomChannel(ch: CustomChannel) {
+    editChOrig = ch.name;
+    editChName = ch.name;
+    editChUrl = ch.url;
+    chNote = null;
+  }
+
+  function saveEditCustomChannel() {
+    if (!current || !editChOrig) return;
+    const name = editChName.trim();
+    const url = editChUrl.trim();
+    if (!name || (!url.startsWith("https://") && !url.startsWith("http://"))) {
+      chNote = { tone: "err", text: "Enter a valid channel name and http(s):// feed URL." };
+      return;
+    }
+    const next = customChannels.map((c) =>
+      c.name === editChOrig ? { name, url, enabled: c.enabled !== false } : c,
+    );
+    const patch: Partial<Settings> = { custom_channels: next };
+    if (current.channel === editChOrig) patch.channel = name;
+    void set(patch);
+    editChOrig = "";
+    chNote = { tone: "ok", text: `Updated channel "${name}".` };
+  }
+
   function removeCustomChannel(name: string) {
     if (!current) return;
     const next = customChannels.filter((c) => c.name !== name);
     const patch: Partial<Settings> = { custom_channels: next };
-    if (current.channel === name) patch.channel = "dev";
+    if (current.channel === name) patch.channel = subscribedOfficial[0] ?? "dev";
+    if (editChOrig === name) editChOrig = "";
     void set(patch);
   }
 
@@ -751,7 +819,7 @@
       {:else}
         <div class="set-row">
           <div>
-            <b>Release channel</b>
+            <b>Active Release Channel</b>
             <div class="faint" style="font-size:11px">Controls OS image releases and Atlas self-updates.</div>
           </div>
           <div class="seg" role="radiogroup" aria-label="Release channel">
@@ -761,21 +829,70 @@
           </div>
         </div>
 
+        <!-- Built-in Official Prometheus Dynamics Channel (Locked, Non-Removable) -->
+        <div class="sub-card" data-official-channel>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <Icon name="lock" />
+            <b>Prometheus Dynamics Official</b>
+            <span class="chip ok">Built-in · Locked</span>
+            <span class="sp"></span>
+            <span class="faint" style="font-size:10.5px">Track subscriptions</span>
+          </div>
+          <div class="official-tracks">
+            {#each CHANNELS as track (track)}
+              {@const subscribed = subscribedOfficial.includes(track)}
+              <button
+                type="button"
+                class="track-pill"
+                class:on={subscribed}
+                data-official-track={track}
+                onclick={() => toggleOfficialTrack(track)}
+              >
+                <span class="dot {subscribed ? 'ok' : 'off'}"></span>
+                <span>{track.charAt(0).toUpperCase() + track.slice(1)}</span>
+              </button>
+            {/each}
+            <span class="faint mono ell" style="font-size:10px;margin-left:auto">Signed releases · Non-removable</span>
+          </div>
+        </div>
+
         <div class="sub-card" data-custom-channels>
           <div style="display:flex;align-items:center;gap:6px">
             <b>Custom Release Channels &amp; Sources</b>
-            <HelpTip text="Add team or bench signed release feeds alongside dev/beta/stable. Add matching signing keys under Trusted Keys." />
+            <HelpTip text="Add team or bench signed release feeds alongside official tracks. Toggle, edit, or delete custom sources anytime." />
             <span class="sp"></span>
             <span class="chip neu">{customChannels.length} custom</span>
           </div>
           {#if customChannels.length > 0}
             <div class="ch-list">
               {#each customChannels as ch (ch.name)}
-                <div class="ch-row mono">
-                  <b>{ch.name}</b>
-                  <span class="faint ell">{ch.url}</span>
-                  <button type="button" class="btn sm quiet" onclick={() => removeCustomChannel(ch.name)}>Remove</button>
-                </div>
+                {#if editChOrig === ch.name}
+                  <div class="ch-add-row">
+                    <input class="inp mono" style="width:110px" bind:value={editChName} aria-label="Edit channel name" />
+                    <input class="inp mono" style="flex:1;min-width:120px" bind:value={editChUrl} aria-label="Edit channel URL" />
+                    <button type="button" class="btn sm pri" onclick={saveEditCustomChannel}>Save</button>
+                    <button type="button" class="btn sm quiet" onclick={() => (editChOrig = "")}>Cancel</button>
+                  </div>
+                {:else}
+                  <div class="ch-row mono" class:ch-disabled={ch.enabled === false}>
+                    <button
+                      type="button"
+                      class="sw {ch.enabled !== false ? 'on' : ''}"
+                      role="switch"
+                      aria-checked={ch.enabled !== false}
+                      aria-label="Enable channel {ch.name}"
+                      onclick={() => toggleCustomChannel(ch.name)}
+                    ></button>
+                    <b>{ch.name}</b>
+                    <span class="faint ell" style="flex:1">{ch.url}</span>
+                    <button type="button" class="btn sm quiet" title="Edit channel" onclick={() => startEditCustomChannel(ch)}>
+                      <Icon name="edit" />
+                    </button>
+                    <button type="button" class="btn sm quiet" title="Delete channel" onclick={() => removeCustomChannel(ch.name)}>
+                      <Icon name="trash" />
+                    </button>
+                  </div>
+                {/if}
               {/each}
             </div>
           {/if}
@@ -1116,6 +1233,35 @@
   .ch-row .faint {
     flex: 1;
     min-width: 0;
+  }
+  .ch-row.ch-disabled {
+    opacity: 0.56;
+  }
+  .official-tracks {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .track-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 99px;
+    border: 1px solid var(--glass-border);
+    background: var(--glass);
+    color: var(--fg-muted);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: border-color 110ms ease, background 110ms ease, color 110ms ease;
+  }
+  .track-pill.on {
+    border-color: var(--ok);
+    background: var(--ok-bg);
+    color: var(--ok-fg);
+    font-weight: 600;
   }
   .ch-add-row {
     display: flex;

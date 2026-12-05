@@ -78,13 +78,17 @@
   type StyxStandardControl = {
     name: string;
     label: string;
-    valueKind: "auto" | "manual" | "flag" | "text";
+    controlType: "enum" | "flag" | "range" | "text";
     value: number | boolean | string;
-    auto?: boolean;
+    auto: boolean;
+    supportsAuto: boolean;
+    defaultValue?: number | boolean | string;
+    defaultAuto?: boolean;
     unit: string;
     min?: number;
     max?: number;
     step: number;
+    options?: string[];
     range_text?: string;
     access: string;
   };
@@ -97,6 +101,7 @@
     max?: number;
     step: number;
     value: number | boolean;
+    defaultValue?: number | boolean;
     menu?: { value: number; label: string }[];
   };
 
@@ -106,6 +111,143 @@
   let styxLoaded = $state(false);
   let styxLoading = $state(false);
   let styxLoadedFor = "";
+  let resettingAll = $state(false);
+
+  const DUPLICATE_PREVIEW_NAMES = new Set([
+    "preview_fps_milli",
+    "preview_max_width",
+    "preview_quality",
+    "preview.fps_milli",
+    "preview.max_width",
+    "preview.quality",
+  ]);
+
+  function isDuplicatePreviewControl(name: string): boolean {
+    const lo = name.trim().toLowerCase();
+    return DUPLICATE_PREVIEW_NAMES.has(lo) || lo.startsWith("preview.");
+  }
+
+  function isTestPatternControl(name: string): boolean {
+    const lo = name.trim().toLowerCase();
+    return lo.includes("test_pattern") || lo.includes("test pattern");
+  }
+
+  function extractControlScalar(raw: unknown): number | boolean | string | undefined {
+    if (raw === null || raw === undefined) return undefined;
+    if (typeof raw === "object") {
+      const o = raw as Record<string, unknown>;
+      if (o.value !== undefined && o.value !== null) {
+        return extractControlScalar(o.value);
+      }
+      return undefined;
+    }
+    if (typeof raw === "number" || typeof raw === "boolean" || typeof raw === "string") {
+      return raw;
+    }
+    return undefined;
+  }
+
+  function toFiniteNumber(v: unknown): number | undefined {
+    if (typeof v === "number" && Number.isFinite(v)) return v;
+    if (typeof v === "string" && v.trim() !== "") {
+      const n = Number(v.trim());
+      if (Number.isFinite(n)) return n;
+    }
+    return undefined;
+  }
+
+  function parseRangeText(rangeText?: string): {
+    options?: string[];
+    min?: number;
+    max?: number;
+    hasFloat?: boolean;
+  } {
+    if (!rangeText) return {};
+    const trimmed = rangeText.trim();
+    if (!trimmed) return {};
+    if (trimmed.includes("|")) {
+      const parts = trimmed
+        .split("|")
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      if (parts.length >= 2) return { options: parts };
+    }
+    const m = /^(-?\d+(?:\.\d+)?)\s*\.\.=?\s*(-?\d+(?:\.\d+)?)$/.exec(trimmed);
+    if (m && m[1] !== undefined && m[2] !== undefined) {
+      const a = Number(m[1]);
+      const b = Number(m[2]);
+      if (Number.isFinite(a) && Number.isFinite(b) && a <= b) {
+        return {
+          min: a,
+          max: b,
+          hasFloat: m[1].includes(".") || m[2].includes("."),
+        };
+      }
+    }
+    return {};
+  }
+
+  function computeStep(min?: number, max?: number, hasFloat?: boolean): number {
+    if (min === undefined || max === undefined) return 1;
+    const span = Math.abs(max - min);
+    if (span <= 0) return 1;
+    if (span <= 2) return 0.05;
+    if (span <= 6) return 0.1;
+    if (span <= 20) return hasFloat ? 0.1 : 0.5;
+    if (span <= 40) return 0.5;
+    if (span <= 250) return 1;
+    if (span <= 5000) return 10;
+    return 50;
+  }
+
+  function decimalsForStep(step: number): number {
+    if (step < 0.1) return 2;
+    if (step < 1) return 1;
+    return 0;
+  }
+
+  function canResetStandard(ctl: StyxStandardControl): boolean {
+    if (ctl.access === "ro") return false;
+    if (ctl.defaultAuto === true) return !ctl.auto;
+    if (ctl.defaultValue !== undefined) {
+      if (ctl.auto) return true;
+      if (typeof ctl.value === "number" && typeof ctl.defaultValue === "number") {
+        return Math.abs(ctl.value - ctl.defaultValue) > 1e-6;
+      }
+      return ctl.value !== ctl.defaultValue;
+    }
+    return false;
+  }
+
+  function canResetDevice(dctl: StyxDeviceControl): boolean {
+    if (dctl.defaultValue === undefined) return false;
+    if (typeof dctl.value === "number" && typeof dctl.defaultValue === "number") {
+      return Math.abs(dctl.value - dctl.defaultValue) > 1e-6;
+    }
+    return dctl.value !== dctl.defaultValue;
+  }
+
+  const ispStandardControls = $derived(
+    styxStandardControls.filter((c) => !isTestPatternControl(c.name)),
+  );
+  const ispDeviceControls = $derived(
+    styxDeviceControls.filter((d) => !isTestPatternControl(d.name)),
+  );
+  const diagStandardControls = $derived(
+    styxStandardControls.filter((c) => isTestPatternControl(c.name)),
+  );
+  const diagDeviceControls = $derived(
+    styxDeviceControls.filter((d) => isTestPatternControl(d.name)),
+  );
+  const modifiedIspCount = $derived(
+    ispStandardControls.filter(canResetStandard).length +
+      ispDeviceControls.filter(canResetDevice).length,
+  );
+  const anyIspHasDefault = $derived(
+    ispStandardControls.some(
+      (c) => c.access !== "ro" && (c.defaultAuto !== undefined || c.defaultValue !== undefined),
+    ) || ispDeviceControls.some((d) => d.defaultValue !== undefined),
+  );
 
   let activeModeIndex = $state<number>(0);
   let recording = $state(false);
@@ -180,9 +322,68 @@
     return `${mbPerSec >= 10 ? mbPerSec.toFixed(1) : mbPerSec.toFixed(2)} MB/s · ${mbps >= 10 ? mbps.toFixed(1) : mbps.toFixed(2)} Mbps`;
   });
 
-  // Poll `styx.list` every 2s when Styx is active so live `preview_bytes_per_sec`, `preview_mbps`,
-  // `preview_achieved_fps`, `preview_avg_frame_bytes`, `preview_encode_us`, and `preview_viewers`
-  // stay live even during zero-copy direct MJPEG streaming!
+  async function fetchStyxStats(bid: string, target: string): Promise<void> {
+    try {
+      const raw = await call<string>("board.action", { id: bid, action: "styx.list" });
+      if (bid !== boardId || target !== styxTargetId) return;
+      const parsed = tryJson(raw);
+      const list: any[] = Array.isArray(parsed)
+        ? parsed
+        : Array.isArray(parsed?.cameras)
+          ? parsed.cameras
+          : Array.isArray(parsed?.devices)
+            ? parsed.devices
+            : [];
+      const tLo = target.toLowerCase();
+      const match =
+        list.find((c) => {
+          const cid = String(c?.id ?? c?.camera ?? c?.name ?? "").toLowerCase();
+          return cid === tLo || cid.includes(tLo) || tLo.includes(cid);
+        }) ?? (list.length === 1 ? list[0] : null);
+      if (match && typeof match === "object") {
+        const bps =
+          typeof match.preview_bytes_per_sec === "number" && Number.isFinite(match.preview_bytes_per_sec)
+            ? match.preview_bytes_per_sec
+            : undefined;
+        const mbps =
+          typeof match.preview_mbps === "number" && Number.isFinite(match.preview_mbps)
+            ? match.preview_mbps
+            : undefined;
+        const avgB =
+          typeof match.preview_avg_frame_bytes === "number" && Number.isFinite(match.preview_avg_frame_bytes)
+            ? match.preview_avg_frame_bytes
+            : undefined;
+        const fps =
+          typeof match.preview_achieved_fps === "number" && Number.isFinite(match.preview_achieved_fps)
+            ? match.preview_achieved_fps
+            : undefined;
+        const encUs =
+          typeof match.preview_encode_us === "number" && Number.isFinite(match.preview_encode_us)
+            ? match.preview_encode_us
+            : undefined;
+        const viewers =
+          typeof match.preview_viewers === "number" && Number.isFinite(match.preview_viewers)
+            ? match.preview_viewers
+            : undefined;
+        if (bps !== undefined || mbps !== undefined || fps !== undefined || avgB !== undefined) {
+          styxPreviewStats = {
+            bytesPerSec: bps,
+            mbps,
+            avgFrameBytes: avgB,
+            achievedFps: fps,
+            encodeUs: encUs,
+            viewers,
+          };
+        }
+      }
+    } catch {
+      // Optional live stats poll
+    }
+  }
+
+  // Poll `styx.list` every 1000 ms (1 s) when Styx is active so live `preview_bytes_per_sec`,
+  // `preview_mbps`, `preview_achieved_fps`, `preview_avg_frame_bytes`, `preview_encode_us`,
+  // and `preview_viewers` react immediately even during zero-copy direct MJPEG streaming!
   $effect(() => {
     const bid = boardId;
     const target = styxTargetId;
@@ -193,48 +394,12 @@
       return;
     }
     let alive = true;
-    const poll = async () => {
-      try {
-        const raw = await call<string>("board.action", { id: bid, action: "styx.list" });
-        if (!alive) return;
-        const parsed = tryJson(raw);
-        const list: any[] = Array.isArray(parsed)
-          ? parsed
-          : Array.isArray(parsed?.cameras)
-            ? parsed.cameras
-            : Array.isArray(parsed?.devices)
-              ? parsed.devices
-              : [];
-        const tLo = target.toLowerCase();
-        const match =
-          list.find((c) => {
-            const cid = String(c?.id ?? c?.camera ?? c?.name ?? "").toLowerCase();
-            return cid === tLo || cid.includes(tLo) || tLo.includes(cid);
-          }) ?? (list.length === 1 ? list[0] : null);
-        if (match && typeof match === "object") {
-          const bps = typeof match.preview_bytes_per_sec === "number" ? match.preview_bytes_per_sec : undefined;
-          const mbps = typeof match.preview_mbps === "number" ? match.preview_mbps : undefined;
-          const avgB = typeof match.preview_avg_frame_bytes === "number" ? match.preview_avg_frame_bytes : undefined;
-          const fps = typeof match.preview_achieved_fps === "number" ? match.preview_achieved_fps : undefined;
-          const encUs = typeof match.preview_encode_us === "number" ? match.preview_encode_us : undefined;
-          const viewers = typeof match.preview_viewers === "number" ? match.preview_viewers : undefined;
-          if (bps !== undefined || mbps !== undefined || fps !== undefined) {
-            styxPreviewStats = {
-              bytesPerSec: bps,
-              mbps,
-              avgFrameBytes: avgB,
-              achievedFps: fps,
-              encodeUs: encUs,
-              viewers,
-            };
-          }
-        }
-      } catch {
-        // Optional live stats poll
-      }
+    const tick = () => {
+      if (!alive) return;
+      void fetchStyxStats(bid, target);
     };
-    void poll();
-    const timer = window.setInterval(() => void poll(), 2000);
+    tick();
+    const timer = window.setInterval(tick, 1000);
     return () => {
       alive = false;
       clearInterval(timer);
@@ -425,25 +590,134 @@
           if (parsed && Array.isArray(parsed.standard)) {
             for (const c of parsed.standard) {
               const name = String(c.name ?? "").trim();
-              if (!name) continue;
+              if (!name || isDuplicatePreviewControl(name)) continue;
+
               const valObj = c.value;
-              const kind = (valObj && typeof valObj === "object" ? String(valObj.kind ?? "manual") : typeof valObj === "boolean" ? "flag" : typeof valObj === "number" ? "manual" : "text") as StyxStandardControl["valueKind"];
-              const rawVal = valObj && typeof valObj === "object" ? (valObj.value ?? c.effective ?? c.default ?? 0) : valObj;
-              const min = c.range?.kind === "range" && typeof c.range.min === "number" ? c.range.min : undefined;
-              const max = c.range?.kind === "range" && typeof c.range.max === "number" ? c.range.max : undefined;
-              const span = min !== undefined && max !== undefined ? Math.abs(max - min) : 100;
-              const step = span <= 5 ? 0.05 : span <= 40 ? 0.2 : span <= 200 ? 1 : span <= 5000 ? 10 : 50;
+              const valKind =
+                valObj && typeof valObj === "object"
+                  ? String(valObj.kind ?? "").toLowerCase()
+                  : "";
+              const defObj = c.default;
+              const defKind =
+                defObj && typeof defObj === "object"
+                  ? String(defObj.kind ?? "").toLowerCase()
+                  : "";
+
+              const rangeText = typeof c.range_text === "string" ? c.range_text : undefined;
+              const parsedRange = parseRangeText(rangeText);
+
+              const min =
+                c.range?.kind === "range" && typeof c.range.min === "number" && Number.isFinite(c.range.min)
+                  ? c.range.min
+                  : parsedRange.min;
+              const max =
+                c.range?.kind === "range" && typeof c.range.max === "number" && Number.isFinite(c.range.max)
+                  ? c.range.max
+                  : parsedRange.max;
+              const options = parsedRange.options;
+              const step = computeStep(min, max, parsedRange.hasFloat);
+
+              const valScalar = extractControlScalar(valObj);
+              const effScalar = extractControlScalar(c.effective);
+              const defScalar = extractControlScalar(defObj);
+
+              const isAuto = valKind === "auto" || c.auto === true;
+              const defaultAuto =
+                defKind === "auto"
+                  ? true
+                  : defObj !== undefined && defObj !== null
+                    ? false
+                    : undefined;
+
+              let controlType: StyxStandardControl["controlType"];
+              if (options && options.length >= 2) {
+                controlType = "enum";
+              } else if (
+                valKind === "flag" ||
+                typeof valScalar === "boolean" ||
+                typeof defScalar === "boolean"
+              ) {
+                controlType = "flag";
+              } else if (
+                (min !== undefined && max !== undefined) ||
+                valKind === "auto" ||
+                valKind === "manual" ||
+                typeof valScalar === "number" ||
+                typeof defScalar === "number" ||
+                typeof effScalar === "number"
+              ) {
+                controlType = "range";
+              } else {
+                controlType = "text";
+              }
+
+              let value: number | boolean | string;
+              let defaultValue: number | boolean | string | undefined;
+              let supportsAuto = false;
+              let autoFlag = false;
+
+              if (controlType === "enum" && options) {
+                const autoOption = options.find((o) => o.toLowerCase() === "auto");
+                const rawStr =
+                  isAuto && autoOption
+                    ? autoOption
+                    : String(valScalar ?? effScalar ?? defScalar ?? options[0]);
+                value = options.includes(rawStr) ? rawStr : (options.find((o) => o.toLowerCase() === rawStr.toLowerCase()) ?? rawStr);
+                if (defKind === "auto" && autoOption) {
+                  defaultValue = autoOption;
+                } else if (defScalar !== undefined) {
+                  const ds = String(defScalar);
+                  defaultValue = options.find((o) => o.toLowerCase() === ds.toLowerCase()) ?? ds;
+                }
+                if (isAuto && !autoOption) {
+                  supportsAuto = true;
+                  autoFlag = true;
+                }
+              } else if (controlType === "flag") {
+                value = Boolean(valScalar ?? effScalar ?? defScalar ?? false);
+                if (typeof defScalar === "boolean") defaultValue = defScalar;
+              } else if (controlType === "range") {
+                const dec = decimalsForStep(step);
+                const mid =
+                  min !== undefined && max !== undefined
+                    ? Number(((min + max) / 2).toFixed(dec))
+                    : 0;
+                const defNum = toFiniteNumber(defScalar);
+                const effNum = toFiniteNumber(effScalar);
+                const valNum = toFiniteNumber(valScalar);
+                // NEVER produce NaN: when Auto (value absent), seed manual slider from default -> effective -> midpoint -> 0.
+                const resolvedNum = isAuto
+                  ? (defNum ?? effNum ?? mid ?? 0)
+                  : (valNum ?? defNum ?? effNum ?? mid ?? 0);
+                value = Number.isFinite(resolvedNum) ? resolvedNum : 0;
+                defaultValue = defNum;
+                autoFlag = isAuto;
+                supportsAuto =
+                  isAuto ||
+                  defKind === "auto" ||
+                  c.supports_auto === true ||
+                  c.allow_auto === true ||
+                  typeof c.auto === "boolean";
+              } else {
+                value = String(valScalar ?? effScalar ?? defScalar ?? "");
+                if (defScalar !== undefined) defaultValue = String(defScalar);
+              }
+
               stdList.push({
                 name,
                 label: humanizeName(name),
-                valueKind: kind,
-                value: kind === "flag" ? Boolean(rawVal) : kind === "text" ? String(rawVal ?? "") : Number(rawVal ?? 0),
-                auto: kind === "auto" ? true : typeof c.auto === "boolean" ? c.auto : undefined,
+                controlType,
+                value,
+                auto: autoFlag,
+                supportsAuto,
+                defaultValue,
+                defaultAuto: controlType === "range" ? defaultAuto : undefined,
                 unit: String(c.unit ?? ""),
                 min,
                 max,
                 step,
-                range_text: typeof c.range_text === "string" ? c.range_text : undefined,
+                options,
+                range_text: rangeText,
                 access: String(c.access ?? "rw"),
               });
             }
@@ -453,16 +727,32 @@
             for (const d of parsed.device) {
               const idNum = Number(d.id);
               const name = String(d.name ?? "").trim();
-              if (!Number.isFinite(idNum) || !name) continue;
+              if (!Number.isFinite(idNum) || !name || isDuplicatePreviewControl(name)) continue;
               const kind = (d.kind === "menu" || d.kind === "bool" ? d.kind : "range") as StyxDeviceControl["kind"];
+              const dMin = typeof d.min === "number" && Number.isFinite(d.min) ? d.min : undefined;
+              const dMax = typeof d.max === "number" && Number.isFinite(d.max) ? d.max : undefined;
+              const dDefScalar = extractControlScalar(d.default);
+              const dValScalar = extractControlScalar(d.value);
+              const dDefVal =
+                dDefScalar === undefined
+                  ? undefined
+                  : kind === "bool"
+                    ? Boolean(dDefScalar)
+                    : toFiniteNumber(dDefScalar);
+              const dVal =
+                kind === "bool"
+                  ? Boolean(dValScalar ?? dDefScalar ?? false)
+                  : (toFiniteNumber(dValScalar) ?? toFiniteNumber(dDefScalar) ?? dMin ?? 0);
+
               devList.push({
                 id: idNum,
                 name,
                 kind,
-                min: typeof d.min === "number" ? d.min : undefined,
-                max: typeof d.max === "number" ? d.max : undefined,
+                min: dMin,
+                max: dMax,
                 step: typeof d.step === "number" && d.step > 0 ? d.step : 1,
-                value: kind === "bool" ? Boolean(d.value) : Number(d.value ?? d.default ?? 0),
+                value: dVal,
+                defaultValue: dDefVal,
                 menu: Array.isArray(d.menu)
                   ? d.menu.map((opt: any) => ({ value: Number(opt.value), label: String(opt.label ?? opt.value) }))
                   : undefined,
@@ -486,11 +776,13 @@
 
   async function pushPreview(patch: { fps_milli?: number; max_width?: number; quality?: number }) {
     if (!online || !previewActionName) return;
+    const bid = boardId;
+    const target = styxTargetId;
     try {
       await call("board.action", {
-        id: boardId,
+        id: bid,
         action: previewActionName,
-        args: JSON.stringify({ camera: styxTargetId, ...patch }),
+        args: JSON.stringify({ camera: target, ...patch }),
       });
       const summary = [
         patch.fps_milli !== undefined ? `${Math.round(patch.fps_milli / 1000)} fps` : "",
@@ -499,7 +791,9 @@
       ]
         .filter(Boolean)
         .join(" · ");
-      note = { tone: "ok", text: `Live preview updated (${styxTargetId}: ${summary})` };
+      note = { tone: "ok", text: `Live preview updated (${target}: ${summary})` };
+      // Refresh live MB/s, Mbps, KB/frame, and FPS quickly after encoder settings change.
+      window.setTimeout(() => void fetchStyxStats(bid, target), 350);
     } catch (e) {
       note = { tone: "err", text: e instanceof Error ? e.message : String(e) };
     }
@@ -516,28 +810,89 @@
     void pushPreview({ max_width: w });
   }
 
-  async function pushStandardControl(ctl: StyxStandardControl, nextVal: number | boolean | string) {
-    if (!online) return;
+  async function pushStandardAuto(ctl: StyxStandardControl, quiet = false): Promise<boolean> {
+    if (!online) return false;
     try {
-      const valPayload =
-        typeof nextVal === "boolean"
-          ? nextVal
-          : typeof nextVal === "number"
-            ? nextVal
-            : nextVal;
-      await call("board.action", {
-        id: boardId,
-        action: "styx.set_control",
-        args: JSON.stringify({ camera: styxTargetId, name: ctl.name, value: valPayload }),
-      });
-      note = { tone: "ok", text: `Updated ${ctl.label} = ${String(nextVal)}${ctl.unit ? ` ${ctl.unit}` : ""}` };
+      try {
+        await call("board.action", {
+          id: boardId,
+          action: "styx.set_control",
+          args: JSON.stringify({ camera: styxTargetId, name: ctl.name, value: { kind: "auto" } }),
+        });
+      } catch {
+        await call("board.action", {
+          id: boardId,
+          action: "styx.set_control",
+          args: JSON.stringify({ camera: styxTargetId, name: ctl.name, value: "auto" }),
+        });
+      }
+      if (!quiet) note = { tone: "ok", text: `Updated ${ctl.label} = Auto` };
+      return true;
     } catch (e) {
-      note = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+      if (!quiet) note = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+      return false;
     }
   }
 
-  async function pushDeviceControl(ctl: StyxDeviceControl, nextVal: number | boolean) {
-    if (!online) return;
+  async function pushStandardControl(
+    ctl: StyxStandardControl,
+    nextVal: number | boolean | string,
+    quiet = false,
+  ): Promise<boolean> {
+    if (!online) return false;
+    try {
+      await call("board.action", {
+        id: boardId,
+        action: "styx.set_control",
+        args: JSON.stringify({ camera: styxTargetId, name: ctl.name, value: nextVal }),
+      });
+      if (!quiet) {
+        note = {
+          tone: "ok",
+          text: `Updated ${ctl.label} = ${String(nextVal)}${ctl.unit ? ` ${ctl.unit}` : ""}`,
+        };
+      }
+      return true;
+    } catch (e) {
+      if (!quiet) note = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+      return false;
+    }
+  }
+
+  async function toggleStandardAuto(ctl: StyxStandardControl) {
+    if (ctl.access === "ro") return;
+    if (ctl.auto) {
+      ctl.auto = false;
+      const numVal = toFiniteNumber(ctl.value) ?? ctl.min ?? 0;
+      ctl.value = numVal;
+      await pushStandardControl(ctl, numVal);
+    } else {
+      ctl.auto = true;
+      await pushStandardAuto(ctl);
+    }
+  }
+
+  async function resetStandardControl(ctl: StyxStandardControl, quiet = false): Promise<boolean> {
+    if (ctl.access === "ro") return false;
+    if (ctl.defaultAuto === true) {
+      ctl.auto = true;
+      if (ctl.defaultValue !== undefined) ctl.value = ctl.defaultValue;
+      return await pushStandardAuto(ctl, quiet);
+    }
+    if (ctl.defaultValue !== undefined) {
+      ctl.auto = false;
+      ctl.value = ctl.defaultValue;
+      return await pushStandardControl(ctl, ctl.defaultValue, quiet);
+    }
+    return false;
+  }
+
+  async function pushDeviceControl(
+    ctl: StyxDeviceControl,
+    nextVal: number | boolean,
+    quiet = false,
+  ): Promise<boolean> {
+    if (!online) return false;
     try {
       const numeric = typeof nextVal === "boolean" ? (nextVal ? 1 : 0) : nextVal;
       await call("board.action", {
@@ -545,9 +900,44 @@
         action: "styx.set_control",
         args: JSON.stringify({ camera: styxTargetId, id: ctl.id, value: numeric }),
       });
-      note = { tone: "ok", text: `Updated ${ctl.name} = ${String(nextVal)}` };
+      if (!quiet) note = { tone: "ok", text: `Updated ${ctl.name} = ${String(nextVal)}` };
+      return true;
     } catch (e) {
-      note = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+      if (!quiet) note = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+      return false;
+    }
+  }
+
+  async function resetDeviceControl(dctl: StyxDeviceControl, quiet = false): Promise<boolean> {
+    if (dctl.defaultValue === undefined) return false;
+    dctl.value = dctl.defaultValue;
+    return await pushDeviceControl(dctl, dctl.defaultValue, quiet);
+  }
+
+  async function resetAllIspDefaults() {
+    if (!online || resettingAll) return;
+    resettingAll = true;
+    let count = 0;
+    try {
+      for (const ctl of ispStandardControls) {
+        if (ctl.access === "ro") continue;
+        if (ctl.defaultAuto !== undefined || ctl.defaultValue !== undefined) {
+          const ok = await resetStandardControl(ctl, true);
+          if (ok) count += 1;
+        }
+      }
+      for (const dctl of ispDeviceControls) {
+        if (dctl.defaultValue !== undefined) {
+          const ok = await resetDeviceControl(dctl, true);
+          if (ok) count += 1;
+        }
+      }
+      note =
+        count > 0
+          ? { tone: "ok", text: `Reset ${count} ISP control${count === 1 ? "" : "s"} to sensor defaults.` }
+          : { tone: "info", text: "No ISP controls with known defaults to reset." };
+    } finally {
+      resettingAll = false;
     }
   }
 
@@ -717,8 +1107,232 @@
   }
 </script>
 
+{#snippet renderStandardControl(ctl: StyxStandardControl)}
+  {@const resettable = canResetStandard(ctl)}
+  {#if ctl.controlType === "enum" && ctl.options}
+    <div class="ctl-row-wrap">
+      <label class="row-sel" style="flex:1;min-width:0">
+        <span class="ell" title={ctl.range_text ? `${ctl.label} (${ctl.range_text})` : ctl.label}>{ctl.label}</span>
+        <select
+          class="sel mono cam-enum-sel"
+          aria-label={ctl.label}
+          disabled={ctl.access === "ro"}
+          value={String(ctl.value)}
+          onchange={(e) => {
+            const v = (e.currentTarget as HTMLSelectElement).value;
+            ctl.value = v;
+            ctl.auto = v.toLowerCase() === "auto";
+            void pushStandardControl(ctl, v);
+          }}
+        >
+          {#each ctl.options as opt (opt)}
+            <option value={opt}>{opt}</option>
+          {/each}
+        </select>
+      </label>
+      {#if resettable}
+        <button
+          type="button"
+          class="rst-btn"
+          title="Reset {ctl.label} to default ({String(ctl.defaultValue)})"
+          aria-label="Reset {ctl.label} to default"
+          onclick={() => void resetStandardControl(ctl)}
+        >↺</button>
+      {/if}
+    </div>
+  {:else if ctl.controlType === "flag"}
+    <div class="ctl-row-wrap">
+      <label class="chk" style="flex:1">
+        <input
+          type="checkbox"
+          checked={Boolean(ctl.value)}
+          disabled={ctl.access === "ro"}
+          onchange={(e) => {
+            const v = (e.currentTarget as HTMLInputElement).checked;
+            ctl.value = v;
+            void pushStandardControl(ctl, v);
+          }}
+        />
+        <span>{ctl.label}</span>
+      </label>
+      {#if resettable}
+        <button
+          type="button"
+          class="rst-btn"
+          title="Reset {ctl.label} to default ({String(ctl.defaultValue)})"
+          aria-label="Reset {ctl.label} to default"
+          onclick={() => void resetStandardControl(ctl)}
+        >↺</button>
+      {/if}
+    </div>
+  {:else if ctl.controlType === "text"}
+    <div class="ctl-row-wrap">
+      <label class="row-sel" style="flex:1;min-width:0">
+        <span class="ell">{ctl.label}</span>
+        <input
+          class="inp mono"
+          style="width:124px"
+          disabled={ctl.access === "ro"}
+          value={String(ctl.value)}
+          onchange={(e) => {
+            const v = (e.currentTarget as HTMLInputElement).value;
+            ctl.value = v;
+            void pushStandardControl(ctl, v);
+          }}
+        />
+      </label>
+      {#if resettable}
+        <button
+          type="button"
+          class="rst-btn"
+          title="Reset {ctl.label} to default ({String(ctl.defaultValue)})"
+          aria-label="Reset {ctl.label} to default"
+          onclick={() => void resetStandardControl(ctl)}
+        >↺</button>
+      {/if}
+    </div>
+  {:else}
+    {@const safeNum = toFiniteNumber(ctl.value) ?? ctl.min ?? 0}
+    {@const safeMin = ctl.min ?? 0}
+    {@const safeMax = ctl.max ?? Math.max(100, Math.abs(safeNum) * 2 || 100)}
+    <div class="ctl-range-block" class:ctl-auto-active={ctl.auto}>
+      {#if ctl.supportsAuto || resettable}
+        <div class="ctl-meta-bar">
+          {#if ctl.supportsAuto}
+            <button
+              type="button"
+              class="auto-pill mono"
+              class:on={ctl.auto}
+              disabled={ctl.access === "ro"}
+              title={ctl.auto ? "Auto mode active — click or drag slider to switch to manual" : "Manual mode — click to restore Auto"}
+              onclick={() => void toggleStandardAuto(ctl)}
+            >
+              {ctl.auto ? "Auto" : "Manual"}
+            </button>
+            {#if ctl.auto}
+              <span class="auto-hint">Sensor auto (drag slider for manual)</span>
+            {/if}
+          {/if}
+          <span class="sp"></span>
+          {#if resettable}
+            <button
+              type="button"
+              class="rst-btn"
+              title="Reset {ctl.label} to default ({ctl.defaultAuto ? 'Auto' : String(ctl.defaultValue)})"
+              aria-label="Reset {ctl.label} to default"
+              onclick={() => void resetStandardControl(ctl)}
+            >↺</button>
+          {/if}
+        </div>
+      {/if}
+      <StudioControl
+        label={ctl.label}
+        help={ctl.range_text ? `Range: ${ctl.range_text}` : undefined}
+        value={safeNum}
+        min={safeMin}
+        max={safeMax}
+        step={ctl.step}
+        decimals={decimalsForStep(ctl.step)}
+        unit={ctl.unit}
+        disabled={ctl.access === "ro"}
+        disabledReason={ctl.access === "ro" ? "Read-only sensor metric" : undefined}
+        onchange={(v) => {
+          ctl.auto = false;
+          ctl.value = v;
+          void pushStandardControl(ctl, v);
+        }}
+      />
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet renderDeviceControl(dctl: StyxDeviceControl)}
+  {@const resettable = canResetDevice(dctl)}
+  {#if dctl.kind === "bool"}
+    <div class="ctl-row-wrap">
+      <label class="chk" style="flex:1">
+        <input
+          type="checkbox"
+          checked={Boolean(dctl.value)}
+          onchange={(e) => {
+            const v = (e.currentTarget as HTMLInputElement).checked;
+            dctl.value = v;
+            void pushDeviceControl(dctl, v);
+          }}
+        />
+        <span>{dctl.name}</span>
+      </label>
+      {#if resettable}
+        <button
+          type="button"
+          class="rst-btn"
+          title="Reset {dctl.name} to default ({String(dctl.defaultValue)})"
+          aria-label="Reset {dctl.name} to default"
+          onclick={() => void resetDeviceControl(dctl)}
+        >↺</button>
+      {/if}
+    </div>
+  {:else if dctl.kind === "menu" && dctl.menu && dctl.menu.length > 0}
+    <div class="ctl-row-wrap">
+      <label class="row-sel" style="flex:1;min-width:0">
+        <span class="ell">{dctl.name}</span>
+        <select
+          class="sel mono cam-enum-sel"
+          value={toFiniteNumber(dctl.value) ?? dctl.menu[0]?.value ?? 0}
+          onchange={(e) => {
+            const v = Number((e.currentTarget as HTMLSelectElement).value);
+            dctl.value = v;
+            void pushDeviceControl(dctl, v);
+          }}
+        >
+          {#each dctl.menu as opt (opt.value)}
+            <option value={opt.value}>{opt.label}</option>
+          {/each}
+        </select>
+      </label>
+      {#if resettable}
+        <button
+          type="button"
+          class="rst-btn"
+          title="Reset {dctl.name} to default"
+          aria-label="Reset {dctl.name} to default"
+          onclick={() => void resetDeviceControl(dctl)}
+        >↺</button>
+      {/if}
+    </div>
+  {:else}
+    {@const safeNum = toFiniteNumber(dctl.value) ?? dctl.min ?? 0}
+    <div class="ctl-range-block">
+      {#if resettable}
+        <div class="ctl-meta-bar">
+          <span class="sp"></span>
+          <button
+            type="button"
+            class="rst-btn"
+            title="Reset {dctl.name} to default ({String(dctl.defaultValue)})"
+            aria-label="Reset {dctl.name} to default"
+            onclick={() => void resetDeviceControl(dctl)}
+          >↺</button>
+        </div>
+      {/if}
+      <StudioControl
+        label={dctl.name}
+        value={safeNum}
+        min={dctl.min ?? 0}
+        max={dctl.max ?? 100}
+        step={dctl.step}
+        decimals={decimalsForStep(dctl.step)}
+        onchange={(v) => {
+          dctl.value = v;
+          void pushDeviceControl(dctl, v);
+        }}
+      />
+    </div>
+  {/if}
+{/snippet}
+
 <div class="cam-workspace" data-workspace="cameras">
-  <!-- Generous, Unobstructed Live Video Stage with 3 Balanced Header Groups -->
+  <!-- Generous, Unobstructed Live Video Stage with Compact Balanced Header -->
   <section class="panel fill cam-main" style="min-height:0">
     <div class="cam-ph">
       <!-- Group 1: Scalable Camera Dropdown + Status Dot -->
@@ -752,16 +1366,21 @@
         {/if}
       </div>
 
-      <!-- Group 2: Live FPS · Resolution · Bandwidth (MB/s & Mbps) -->
+      <!-- Group 2: Compact Live FPS · Resolution · Bandwidth (MB/s & Mbps) -->
       {#if cameras.length > 0}
         <div class="cam-ph-group cam-ph-telemetry" data-stream-telemetry>
-          <span class="chip {paused ? 'warn' : camStatus === 'live' ? 'ok' : camStatus === 'error' ? 'err' : 'neu'} mono">
+          <span
+            class="chip {paused ? 'warn' : camStatus === 'live' || effectiveFps > 0 ? 'ok' : camStatus === 'error' ? 'err' : 'neu'} mono"
+            data-stream-fps
+          >
             {#if paused}
               Paused
-            {:else if camStatus === "live"}
-              {effectiveFps > 0 ? `${effectiveFps} fps` : usingDirectMjpeg ? "MJPEG" : "Live"}
             {:else if camStatus === "error"}
               Stream error
+            {:else if effectiveFps > 0}
+              {effectiveFps} fps
+            {:else if camStatus === "live"}
+              {usingDirectMjpeg ? "MJPEG · Live" : "Live"}
             {:else}
               Connecting…
             {/if}
@@ -865,7 +1484,7 @@
     </div>
 
     <div class="cam-foot mono">
-      <span>
+      <span class="ell">
         {#if activeCamera}
           {activeCamera.kind === "http" ? activeCamera.url : `${activeCamera.topic}.${activeCamera.field}`}
         {:else}
@@ -873,8 +1492,11 @@
         {/if}
       </span>
       <span class="sp"></span>
+      {#if effectiveFps > 0}
+        <span>{effectiveFps} fps</span>
+      {/if}
       {#if bandwidthText}
-        <span>{bandwidthText}</span>
+        <span>· {bandwidthText}</span>
       {/if}
       {#if effectiveFrameBytes > 0}
         <span>· {(effectiveFrameBytes / 1024).toFixed(1)} KB/frame</span>
@@ -887,9 +1509,21 @@
 
   <!-- Studio Camera & ISP Controls Panel (100% Real Hardware Truth — Zero Invented Controls!) -->
   <aside class="panel fill cam-side" style="min-height:0">
-    <div class="ph">
+    <div class="ph cam-side-ph">
       <h2>Camera &amp; ISP Studio</h2>
       <span class="sp"></span>
+      {#if anyIspHasDefault}
+        <button
+          type="button"
+          class="btn sm quiet"
+          disabled={!online || resettingAll}
+          title="Reset all ISP controls to sensor defaults"
+          data-isp-reset-all
+          onclick={() => void resetAllIspDefaults()}
+        >
+          ↺ Reset All{modifiedIspCount > 0 ? ` (${modifiedIspCount})` : ""}
+        </button>
+      {/if}
       {#if activeCamera}
         <span class="chip neu mono" title={styxTargetId}>{styxTargetId}</span>
       {/if}
@@ -990,125 +1624,72 @@
         {/if}
 
         <!-- Group 2: Dynamic Standard Styx Controls (Exposure, Gain, White Balance, etc.) -->
-        {#if styxStandardControls.length > 0}
+        {#if ispStandardControls.length > 0}
           <details class="grp-fold" open>
             <summary class="grp-sum">
               <span class="fold-chev" aria-hidden="true">▸</span>
               <Icon name="sun" />
-              <span>Standard ISP Controls ({styxStandardControls.length})</span>
+              <span>Standard ISP Controls ({ispStandardControls.length})</span>
               <span class="sp"></span>
+              {#if anyIspHasDefault}
+                <button
+                  type="button"
+                  class="grp-reset-btn"
+                  disabled={!online || resettingAll}
+                  title="Reset all ISP controls to sensor defaults"
+                  onclick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    void resetAllIspDefaults();
+                  }}
+                >
+                  ↺ Reset Defaults
+                </button>
+              {/if}
               <HelpTip text="Live controls reported directly by styx.controls on this camera sensor." />
             </summary>
             <div class="grp-body">
-              {#each styxStandardControls as ctl (ctl.name)}
-                {#if ctl.valueKind === "flag"}
-                  <label class="chk">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(ctl.value)}
-                      disabled={ctl.access === "ro"}
-                      onchange={(e) => {
-                        const v = (e.currentTarget as HTMLInputElement).checked;
-                        ctl.value = v;
-                        void pushStandardControl(ctl, v);
-                      }}
-                    />
-                    <span>{ctl.label}</span>
-                  </label>
-                {:else if ctl.valueKind === "text"}
-                  <label class="row-sel">
-                    <span>{ctl.label}</span>
-                    <input
-                      class="inp mono"
-                      style="width:128px"
-                      disabled={ctl.access === "ro"}
-                      value={String(ctl.value)}
-                      onchange={(e) => {
-                        const v = (e.currentTarget as HTMLInputElement).value;
-                        ctl.value = v;
-                        void pushStandardControl(ctl, v);
-                      }}
-                    />
-                  </label>
-                {:else}
-                  <StudioControl
-                    label={ctl.label}
-                    help={ctl.range_text ? `Range: ${ctl.range_text}` : undefined}
-                    value={Number(ctl.value)}
-                    min={ctl.min ?? 0}
-                    max={ctl.max ?? Math.max(100, Number(ctl.value) * 2)}
-                    step={ctl.step}
-                    decimals={ctl.step < 1 ? 2 : 0}
-                    unit={ctl.unit}
-                    disabled={ctl.access === "ro"}
-                    disabledReason={ctl.access === "ro" ? "Read-only sensor metric" : undefined}
-                    onchange={(v) => {
-                      ctl.value = v;
-                      void pushStandardControl(ctl, v);
-                    }}
-                  />
-                {/if}
+              {#each ispStandardControls as ctl (ctl.name)}
+                {@render renderStandardControl(ctl)}
               {/each}
             </div>
           </details>
         {/if}
 
         <!-- Group 3: Dynamic Hardware / V4L2 Device Controls reported by Styx -->
-        {#if styxDeviceControls.length > 0}
+        {#if ispDeviceControls.length > 0}
           <details class="grp-fold" open>
             <summary class="grp-sum">
               <span class="fold-chev" aria-hidden="true">▸</span>
               <Icon name="sliders" />
-              <span>Sensor Hardware Controls ({styxDeviceControls.length})</span>
+              <span>Sensor Hardware Controls ({ispDeviceControls.length})</span>
               <span class="sp"></span>
               <HelpTip text="Hardware-specific V4L2 / sensor registers exposed by this camera driver." />
             </summary>
             <div class="grp-body">
-              {#each styxDeviceControls as dctl (dctl.id)}
-                {#if dctl.kind === "bool"}
-                  <label class="chk">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(dctl.value)}
-                      onchange={(e) => {
-                        const v = (e.currentTarget as HTMLInputElement).checked;
-                        dctl.value = v;
-                        void pushDeviceControl(dctl, v);
-                      }}
-                    />
-                    <span>{dctl.name}</span>
-                  </label>
-                {:else if dctl.kind === "menu" && dctl.menu && dctl.menu.length > 0}
-                  <label class="row-sel">
-                    <span>{dctl.name}</span>
-                    <select
-                      class="sel mono"
-                      value={Number(dctl.value)}
-                      onchange={(e) => {
-                        const v = Number((e.currentTarget as HTMLSelectElement).value);
-                        dctl.value = v;
-                        void pushDeviceControl(dctl, v);
-                      }}
-                    >
-                      {#each dctl.menu as opt (opt.value)}
-                        <option value={opt.value}>{opt.label}</option>
-                      {/each}
-                    </select>
-                  </label>
-                {:else}
-                  <StudioControl
-                    label={dctl.name}
-                    value={Number(dctl.value)}
-                    min={dctl.min ?? 0}
-                    max={dctl.max ?? 100}
-                    step={dctl.step}
-                    decimals={dctl.step < 1 ? 2 : 0}
-                    onchange={(v) => {
-                      dctl.value = v;
-                      void pushDeviceControl(dctl, v);
-                    }}
-                  />
-                {/if}
+              {#each ispDeviceControls as dctl (dctl.id)}
+                {@render renderDeviceControl(dctl)}
+              {/each}
+            </div>
+          </details>
+        {/if}
+
+        <!-- Group 4: Diagnostics (Collapsed by Default — Test Patterns) -->
+        {#if diagStandardControls.length > 0 || diagDeviceControls.length > 0}
+          <details class="grp-fold" data-diagnostics-accordion>
+            <summary class="grp-sum">
+              <span class="fold-chev" aria-hidden="true">▸</span>
+              <Icon name="activity" />
+              <span>Diagnostics ({diagStandardControls.length + diagDeviceControls.length})</span>
+              <span class="sp"></span>
+              <HelpTip text="Sensor hardware test pattern (0 = Off / Live)" />
+            </summary>
+            <div class="grp-body">
+              {#each diagStandardControls as ctl (ctl.name)}
+                {@render renderStandardControl(ctl)}
+              {/each}
+              {#each diagDeviceControls as dctl (dctl.id)}
+                {@render renderDeviceControl(dctl)}
               {/each}
             </div>
           </details>
@@ -1147,11 +1728,10 @@
   .cam-ph {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     flex-wrap: wrap;
-    gap: 6px 12px;
-    min-height: 38px;
-    padding: 6px 12px;
+    gap: 5px 8px;
+    min-height: 34px;
+    padding: 5px 10px;
     border-bottom: 1px solid var(--hairline);
     background: var(--inset);
     flex-shrink: 0;
@@ -1160,7 +1740,7 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: 5px;
     min-width: 0;
   }
   .cam-ph-left {
@@ -1174,24 +1754,35 @@
   }
   .cam-picker {
     height: 24px;
-    max-width: 240px;
+    max-width: 220px;
     font-size: 11.5px;
     font-weight: 600;
-    padding: 0 24px 0 8px;
+    padding: 0 22px 0 7px;
   }
   .cam-ph-telemetry {
-    flex: 1 1 auto;
-    justify-content: center;
+    flex: 0 1 auto;
+    gap: 5px;
+    justify-content: flex-start;
   }
   .cam-ph-acts {
+    margin-left: auto;
     flex: 0 0 auto;
     justify-content: flex-end;
-    gap: 5px;
+    gap: 4px;
+  }
+  .cam-side-ph {
+    gap: 6px;
   }
   .cam-mini-sel {
     height: 24px;
     font-size: 11px;
     padding: 0 24px 0 8px;
+  }
+  .cam-enum-sel {
+    height: 24px;
+    font-size: 11px;
+    padding: 0 22px 0 7px;
+    max-width: 155px;
   }
   .cam-stage {
     flex: 1;
@@ -1211,13 +1802,14 @@
   .cam-foot {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 5px 12px;
+    gap: 6px;
+    padding: 4px 10px;
     font-size: 11px;
     color: var(--fg-faint);
     border-top: 1px solid var(--hairline);
     background: var(--inset);
     flex-shrink: 0;
+    min-width: 0;
   }
   .ctl-scroll {
     flex: 1;
@@ -1250,6 +1842,28 @@
   .grp-sum::-webkit-details-marker {
     display: none;
   }
+  .grp-reset-btn {
+    border: 1px solid var(--glass-border);
+    background: var(--glass);
+    color: var(--fg-muted);
+    border-radius: 4px;
+    padding: 1px 6px;
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: none;
+    letter-spacing: 0;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .grp-reset-btn:hover:not(:disabled) {
+    color: var(--fg);
+    border-color: var(--accent);
+    background: var(--glass-hover);
+  }
+  .grp-reset-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
   .fold-chev {
     display: inline-flex;
     align-items: center;
@@ -1271,6 +1885,85 @@
     padding-bottom: 10px;
     border-top: 1px solid var(--hairline);
     padding-top: 8px;
+  }
+  .ctl-row-wrap {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+  }
+  .ctl-range-block {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .ctl-range-block.ctl-auto-active {
+    padding: 4px 6px;
+    margin: 0 -6px;
+    border-radius: 5px;
+    background: var(--info-bg);
+  }
+  .ctl-meta-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: -2px;
+  }
+  .auto-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    border: 1px solid var(--glass-border);
+    background: var(--glass);
+    color: var(--fg-muted);
+    cursor: pointer;
+    transition: background 0.12s, color 0.12s, border-color 0.12s;
+  }
+  .auto-pill:hover:not(:disabled) {
+    border-color: var(--info);
+    color: var(--fg);
+  }
+  .auto-pill.on {
+    background: var(--info);
+    border-color: var(--info);
+    color: var(--on-accent);
+  }
+  .auto-pill:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  .auto-hint {
+    font-size: 10px;
+    color: var(--info-fg);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .rst-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 4px;
+    border: 1px solid var(--glass-border);
+    background: var(--glass);
+    color: var(--fg-muted);
+    font-size: 11px;
+    line-height: 1;
+    cursor: pointer;
+    flex-shrink: 0;
+    padding: 0;
+  }
+  .rst-btn:hover {
+    color: var(--accent-text);
+    border-color: var(--accent);
+    background: var(--glass-hover);
   }
   .field-lbl {
     display: flex;
