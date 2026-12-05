@@ -13,7 +13,8 @@ Items:
               recorded for this serial last time (--state), so a change across boots or installs is RED.
   units       no failed unit; no service restarted (NRestarts > 0 is listed with its owner).
   journal     every warning-or-worse line since boot, triaged by the KNOWN table below (owner, harmless or not);
-              an unknown line is RED until it has an owner here.
+              an unknown line is RED until it has an owner here. Plus the plain (info) lines of programs that print
+              no priority (Styx, Daedalus, helios-api), listed when PLAIN_KNOWN names them; a fault there is RED.
   kernel      under-voltage, throttling, mmc/USB errors, I/O errors, OOM kills, ext4/erofs/verity errors.
   data        the application's data store is writable by its user; no sqlite/SQLException/read-only/
               permission denied/EACCES/EROFS line in the journal; Orion's stores under /data/orion owned right.
@@ -114,6 +115,25 @@ KNOWN = [
     (r"serial-getty@ttyGS0\.service: (Deactivated successfully|Scheduled restart job)", "Atlas raze-base-files (console)",
      "harmless", "the getty exits when the ACM port hangs up and is started again (never-give-up rule)"),
 ]
+
+# Plain lines of programs that print no journal priority (they land at info): Styx, Daedalus and helios-api on a
+# HeliOS image. The journal item reads them besides the warning-or-worse lines; only the lines below are listed,
+# first match wins (the harmless lines come first). From HeliOS's reading of the three programs' code, relayed by
+# the coordinator 2026-12-05 for helios-raze at HeliOS 7733942c.
+PLAIN_KNOWN = [
+    (r"styx-orion-bridge.*connect failed \(.*\); retrying in \d+ ?ms", "Styx (styx-orion-bridge)", "harmless",
+     "the bridge retries until Orion answers, during boot"),
+    (r"helios-api.*connection error: ", "HeliOS (helios-api)", "harmless", "a client dropped its connection"),
+    (r"daedalusd.*\d+ connections did not close in time|daedalusd.*plugin \S+ was not released", "HeliOS (daedalusd)",
+     "harmless", "daedalusd stopping"),
+    (r"daedalusd.*\b(warn|error): ", "HeliOS (daedalusd)", "fault", "a daedalusd warning or error"),
+    (r"camera \S+: isp down|mode .* did not start", "Styx (styx-service)", "fault", "a camera's ISP or mode failed"),
+    (r"styx-orion-bridge.*(bridge disconnected|start failed)", "Styx (styx-orion-bridge)", "fault",
+     "the bridge lost Orion or a camera start failed"),
+    (r"helios-api.*(failed to bind|server error)", "HeliOS (helios-api)", "fault", "the API server could not serve"),
+]
+# What the board's grep keeps of the plain lines before PLAIN_KNOWN reads them (busybox grep -E).
+PLAIN_PICK = "styx|daedalusd|helios-api|isp down|did not start"
 
 # Matched in Python (not grep -i): the error codes are whole words in capitals, so "UnsafeAccess" is not EACCES,
 # a mount line naming erofs is not EROFS, and ramoops is not an Oops.
@@ -365,11 +385,11 @@ def format_percentiles(stats, unit=""):
     )
 
 
-def triage(lines):
+def triage(lines, table=None):
     """[(line, owner, verdict, why)] for each line; unknown lines get owner None."""
     out = []
     for line in lines:
-        for pat, owner, verdict, why in KNOWN:
+        for pat, owner, verdict, why in table or KNOWN:
             if re.search(pat, line):
                 out.append((line, owner, verdict, why))
                 break
@@ -457,7 +477,21 @@ def check_journal(rep, board):
         if verdict != "harmless":
             ok = False
         lines.append(f"{verdict.upper():8} x{len(group):<4} owner {owner}: {group[0][:160]}  -- {why}")
-    rep.add("journal", ok, lines or ["no warning-or-worse line since boot"])
+    # The plain lines (PLAIN_KNOWN): "<program>: <message>" from the short-iso form, so a pattern can name the program
+    # whether it is the line's identifier or the start of its message. A plain line no entry names is not listed.
+    _rc, out = run(board, f"journalctl -b -p notice..info --no-pager -o short-iso | grep -E '{PLAIN_PICK}'")
+    plain = {}
+    for raw in out.splitlines():
+        m = re.match(r"^\S+ \S+ ([^\s\[:]+)(?:\[\d+\])?: (.*)$", raw)
+        line = f"{m.group(1)}: {m.group(2)}" if m else raw
+        for line, owner, verdict, why in triage([line], PLAIN_KNOWN):
+            if owner is not None:
+                plain.setdefault((owner, verdict, why), []).append(line)
+    for (owner, verdict, why), group in sorted(plain.items(), key=lambda kv: (kv[0][1] != "fault", kv[0][0])):
+        if verdict != "harmless":
+            ok = False
+        lines.append(f"{verdict.upper():8} x{len(group):<4} owner {owner} (plain line): {group[0][:160]}  -- {why}")
+    rep.add("journal", ok, lines or ["no warning-or-worse line since boot, no plain line of PLAIN_KNOWN"])
 
 
 def check_kernel(rep, board):
@@ -1072,6 +1106,21 @@ def self_test():
     ]
     for line, owner, verdict, _why in triage(slot_init_lines):
         assert (owner, verdict) == ("Lemnos slot-init", "harmless"), f"untriaged slot-init line: {line!r} -> {(owner, verdict)}"
+    plain_cases = {
+        "styx-orion-bridge: connect failed (connection refused); retrying in 500ms": "harmless",
+        "helios-api: connection error: reset by peer": "harmless",
+        "daedalusd: warn: 2 connections did not close in time": "harmless",
+        "daedalusd: plugin vision was not released": "harmless",
+        "daedalusd: warn: pipeline stalled": "fault",
+        "styx-service: camera lemnos:cam0-sensor: isp down": "fault",
+        "styx-service: mode 1456x1088 did not start": "fault",
+        "styx-orion-bridge: bridge disconnected": "fault",
+        "helios-api: failed to bind 0.0.0.0:80": "fault",
+    }
+    for line, want in plain_cases.items():
+        got = triage([line], PLAIN_KNOWN)[0][2]
+        assert got == want, f"plain line {line!r}: {got}, expected {want}"
+    assert triage(["daedalusd: started"], PLAIN_KNOWN)[0][1] is None
     unknown_res = triage(["totally unexpected kernel error"])[0]
     assert unknown_res[1] is None and unknown_res[2] == "unknown", f"expected unknown, got {unknown_res}"
 
@@ -1099,7 +1148,7 @@ def self_test():
     assert doc["ok"] and [i["name"] for i in doc["items"]] == ["units"], "a skipped item must not count as GREEN"
     assert doc["not_checked"] == [{"name": "app-info", "why": "the slot (helios-raze-1) is not a PV product"}]
 
-    print("board-check: self-test passed (5.0 V floor, AVG/P50/P90/P99/MAX stats, zero-min guard, slot-init KNOWN, acceleration, slot's app items, camera progress)")
+    print("board-check: self-test passed (5.0 V floor, AVG/P50/P90/P99/MAX stats, zero-min guard, slot-init KNOWN, plain-line table, acceleration, slot's app items, camera progress)")
     return 0
 
 
