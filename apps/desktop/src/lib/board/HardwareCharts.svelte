@@ -88,11 +88,18 @@
     "cached_mb",
     "total_mb",
     "bitrate",
+    "can_bitrate",
     "rx_frames",
     "tx_frames",
+    "rx_packets",
+    "tx_packets",
     "rx_errors",
     "tx_errors",
+    "can_rx_errors",
+    "can_tx_errors",
     "bus_off",
+    "can_bus_off",
+    "carrier",
     "devices",
   ]);
 
@@ -386,15 +393,143 @@
     minSpan?: number | null;
   };
 
+  type CanBusBadge = {
+    id: string;
+    label: string;
+    state: string;
+    tone: "ok" | "warn" | "err" | "neu";
+    bitrate: string;
+    errors: number;
+  };
+
+  type NetUsbEntry = {
+    id: string;
+    device: string;
+    label: string;
+    value: string;
+  };
+
+  const isCanDevice = (d: BoardDevice) =>
+    (d.kind ?? "").toLowerCase() === "can" ||
+    (d.contracts ?? []).some((c) => c.startsWith("can/")) ||
+    /(?:^|\.)can[-_]?s?\d+$/i.test(d.name);
+
+  const isThermalDevice = (d: BoardDevice) =>
+    (d.kind ?? "").toLowerCase() === "thermal" ||
+    (d.contracts ?? []).some((c) => c.startsWith("thermal/")) ||
+    d.name.toLowerCase().includes("thermal") ||
+    d.name.toLowerCase().includes("temp");
+
+  const isNetOrUsbDevice = (d: BoardDevice) => {
+    const k = (d.kind ?? "").toLowerCase();
+    const lo = d.name.toLowerCase();
+    if (isCanDevice(d)) return false;
+    if ((d.contracts ?? []).some((c) => c.startsWith("power-switch/"))) return false;
+    return (
+      k === "network" ||
+      k === "usb" ||
+      (d.contracts ?? []).some((c) => c.startsWith("network/") || c.startsWith("usb/")) ||
+      lo.includes(".net") ||
+      lo.endsWith(".usb")
+    );
+  };
+
+  const canBusSummary = $derived.by((): { badges: CanBusBadge[]; combinedChart: ChartGroup | null } => {
+    const canDevs = hardware.filter(isCanDevice).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    if (canDevs.length === 0) return { badges: [], combinedChart: null };
+    const CAN_COLORS = ["#38bdf8", "#10b981", "#f59e0b", "#c084fc", "#ef4444", "#fb923c"];
+    const badges: CanBusBadge[] = [];
+    const series: ChartSeries[] = [];
+
+    canDevs.forEach((dev, idx) => {
+      const findR = (names: string[]) => dev.readings.find((r) => names.includes(r.name.toLowerCase()));
+      const iface =
+        findR(["interface"])?.text ??
+        dev.name.replace(/^lemnos\./i, "").replaceAll("-", "_");
+      const rawState =
+        findR(["can_state", "bus_state", "state"])?.text ??
+        (findR(["carrier"])?.number === 1 ? "up" : dev.state ?? "unknown");
+      const stateLo = rawState.toLowerCase();
+      const rxErr = findR(["can_rx_errors", "rx_errors"])?.number ?? 0;
+      const txErr = findR(["can_tx_errors", "tx_errors"])?.number ?? 0;
+      const busOff = findR(["can_bus_off", "bus_off"])?.number ?? 0;
+      const errors = Math.round(rxErr + txErr + busOff);
+      const tone: "ok" | "warn" | "err" | "neu" =
+        stateLo.includes("bus-off") || busOff > 0
+          ? "err"
+          : stateLo.includes("warn") || stateLo.includes("passive") || errors > 0
+            ? "warn"
+            : stateLo.includes("active") || stateLo === "up" || stateLo === "running"
+              ? "ok"
+              : "neu";
+      const br = findR(["can_bitrate", "bitrate"])?.number;
+      const bitrate =
+        br && br >= 1_000_000
+          ? `${(br / 1_000_000).toFixed(br % 1_000_000 === 0 ? 0 : 1)} Mbps`
+          : br && br >= 1_000
+            ? `${Math.round(br / 1_000)} kbps`
+            : "—";
+      badges.push({ id: dev.name, label: iface, state: rawState, tone, bitrate, errors });
+
+      const loadR = findR(["bus_load"]);
+      if (loadR && (loadR.number !== null || loadR.history.length > 0)) {
+        series.push({
+          label: iface,
+          scalarKey: `${dev.name}:${loadR.name}`,
+          color: CAN_COLORS[idx % CAN_COLORS.length]!,
+          seed: loadR.history.length > 0 ? loadR.history : loadR.number !== null ? [loadR.number] : [],
+        });
+      }
+    });
+
+    return {
+      badges,
+      combinedChart:
+        series.length > 0
+          ? {
+              id: "can-buses-combined",
+              title: `CAN Bus Load (${series.length} ${series.length === 1 ? "bus" : "buses"})`,
+              unit: "%",
+              series,
+              minFloor: 0,
+              minSpan: 10,
+            }
+          : null,
+    };
+  });
+
+  const netUsbEntries = $derived.by((): NetUsbEntry[] => {
+    const out: NetUsbEntry[] = [];
+    for (const dev of hardware) {
+      if (!isNetOrUsbDevice(dev)) continue;
+      const devName = dev.shown.replace(/^lemnos\./, "");
+      for (const r of dev.readings) {
+        const val =
+          r.text !== null && r.text !== undefined
+            ? r.text
+            : r.number !== null
+              ? `${Number.isInteger(r.number) ? r.number : r.number.toFixed(1)}${r.unit ? ` ${r.unit}` : ""}`
+              : "—";
+        out.push({ id: `${dev.name}:${r.name}`, device: devName, label: r.name, value: val });
+      }
+    }
+    return out;
+  });
+
   const grouped = $derived.by(() => {
     const consumed = new Set<string>();
     const imuCharts: ChartGroup[] = [];
     const axisColors = ["#ef4444", "#10b981", "#38bdf8"];
 
-    // Mark Power IC readings as consumed so they don't duplicate below.
+    // Mark Power IC and CAN bus readings as consumed so they stay in their unified cards.
     if (powerIc) {
       for (const r of powerIc.device.readings) {
         consumed.add(`${powerIc.device.name}:${r.name}`);
+      }
+    }
+    for (const dev of hardware) {
+      if (isCanDevice(dev)) {
+        for (const r of dev.readings) consumed.add(`${dev.name}:${r.name}`);
       }
     }
 
@@ -453,7 +588,8 @@
       return null;
     });
 
-    const systemCharts: ChartGroup[] = [];
+    const computeCharts: ChartGroup[] = [];
+    const thermalCharts: ChartGroup[] = [];
 
     // Combine System Load (1m / 5m / 15m) into ONE unified multi-series chart.
     const loadSeries: ChartSeries[] = [];
@@ -478,7 +614,7 @@
       }
     }
     if (loadSeries.length > 0) {
-      systemCharts.push({
+      computeCharts.push({
         id: "system-load",
         title: "System Load Average",
         unit: "",
@@ -489,13 +625,15 @@
     }
 
     const PALETTE = ["#ef4444", "#10b981", "#f59e0b", "#38bdf8", "#c084fc", "#fb923c"];
+    let colorIdx = 0;
     for (const dev of hardware) {
       const devLabel = dev.shown.replace(/^lemnos\./, "");
+      const devIsThermal = isThermalDevice(dev);
       for (const r of dev.readings) {
         if (r.number === null && r.history.length === 0) continue;
         const key = `${dev.name}:${r.name}`;
         if (consumed.has(key) || isExcludedChart(r)) continue;
-        const color = PALETTE[systemCharts.length % PALETTE.length]!;
+        const color = PALETTE[colorIdx++ % PALETTE.length]!;
         const rawSeed = r.history.length > 0 ? r.history : r.number !== null ? [r.number] : [];
         const isCpuFraction =
           r.name === "cpu_busy" &&
@@ -503,7 +641,7 @@
           rawSeed.length > 0 &&
           rawSeed.every((v) => v >= 0 && v <= 1.0);
         const seed = isCpuFraction ? rawSeed.map((v) => v * 100) : rawSeed;
-        systemCharts.push({
+        const chart: ChartGroup = {
           id: key,
           title: `${devLabel} · ${r.name.replaceAll("_", " ").replaceAll(".", " ")}`,
           unit: isCpuFraction ? "%" : (r.unit ?? ""),
@@ -516,11 +654,17 @@
               seed,
             },
           ],
-        });
+        };
+        if (devIsThermal || r.name.toLowerCase().includes("temp") || (r.unit ?? "").includes("°C")) {
+          thermalCharts.push(chart);
+        } else {
+          computeCharts.push(chart);
+        }
       }
     }
 
-    return { imuCharts, systemCharts };
+    const systemCharts = [...computeCharts, ...thermalCharts];
+    return { imuCharts, computeCharts, thermalCharts, systemCharts };
   });
 
   const devTone = (dev: BoardDevice) => {
@@ -594,199 +738,300 @@
     />
   {/if}
 
-  {#if (showUsbPower && (isRaze || usbControls.length > 0)) || memoryInfo || storageInfo || showBoardControls}
-    <div class="hw-cards-grid" data-hw-controls>
-      <!-- USB Port Power Switches (`power-switch/1`) -->
-      {#if showUsbPower && (isRaze || usbControls.length > 0)}
-        <div class="ctrl-card">
-          <div class="hw-subhead">
-            <Icon name="plug" /><b>USB Port Power</b>
-            <span class="sp"></span>
-            <span class="chip neu">{usbControls.length} {usbControls.length === 1 ? "port" : "ports"}</span>
-          </div>
-          <div class="ctrl-body">
-            {#each usbControls as ctrl (ctrl.id)}
-              <div class="ctrl-row" data-usb-power={ctrl.id}>
-                <div>
-                  <b>{ctrl.label}</b>
-                  <div class="faint mono" style="font-size:10.5px">{ctrl.detail}</div>
+  <!-- Accordion 1: System & Compute (Memory, Storage, Board Controls, CPU/Load Charts) -->
+  {#if memoryInfo || storageInfo || showBoardControls || ((!showImu || grouped.imuCharts.length > 0) && grouped.computeCharts.length > 0)}
+    <details class="hw-section hw-fold" open data-hw-group="system">
+      <summary class="hw-subhead hw-acc-sum">
+        <Icon name="chip" /><b>System &amp; Compute</b>
+        {#if uptimeDisplay}<span class="chip neu mono">Up {uptimeDisplay}</span>{/if}
+        {#if grouped.computeCharts.length > 0}
+          <span class="chip neu">{grouped.computeCharts.length} {grouped.computeCharts.length === 1 ? "chart" : "charts"}</span>
+        {/if}
+        <span class="sp"></span>
+        <span class="faint hw-chevron">▾</span>
+      </summary>
+      <div class="hw-acc-body" data-hw-charts={!showImu ? "" : undefined}>
+        {#if memoryInfo || storageInfo || showBoardControls}
+          <div class="hw-cards-grid" data-hw-controls>
+            <!-- Structured Memory Card -->
+            {#if memoryInfo}
+              <div class="ctrl-card" data-memory-card>
+                <div class="hw-subhead">
+                  <Icon name="chip" /><b>System Memory</b>
+                  <span class="sp"></span>
+                  <span class="chip {memoryInfo.pctUsed >= 85 ? 'warn' : 'ok'} mono">{memoryInfo.pctUsed}% used</span>
                 </div>
-                <button
-                  type="button"
-                  class="sw {ctrl.isOn ? 'on' : ''}"
-                  role="switch"
-                  aria-checked={Boolean(ctrl.isOn)}
-                  aria-label={ctrl.label}
-                  disabled={!online || !!busy}
-                  onclick={() => toggleUsbPower(ctrl)}
-                ></button>
+                <div class="ctrl-body">
+                  <div class="mem-bar" aria-label="Memory utilization bar">
+                    <span class="mem-used" style="width:{memoryInfo.pctUsed}%"></span>
+                    <span class="mem-cached" style="width:{memoryInfo.pctCached}%"></span>
+                  </div>
+                  <div class="mem-grid mono">
+                    <div><span class="faint">Used</span><b>{memoryInfo.usedStr}</b></div>
+                    <div><span class="faint">Cached</span><span>{memoryInfo.cachedStr}</span></div>
+                    <div><span class="faint">Available</span><span>{memoryInfo.availStr}</span></div>
+                    <div><span class="faint">Total</span><span>{memoryInfo.totalStr}</span></div>
+                  </div>
+                </div>
               </div>
-            {:else}
-              <div class="faint" style="font-size:11px">No switchable USB power rails reported on this board.</div>
+            {/if}
+
+            <!-- Structured Storage Card -->
+            {#if storageInfo}
+              <div class="ctrl-card" data-storage-card>
+                <div class="hw-subhead">
+                  <Icon name="drive" /><b>{storageInfo.label}</b>
+                  <span class="sp"></span>
+                  <span class="chip {storageInfo.pctUsed >= 88 ? 'warn' : 'ok'} mono">{storageInfo.pctUsed}% used</span>
+                </div>
+                <div class="ctrl-body">
+                  <div class="mem-bar" aria-label="Storage utilization bar">
+                    <span class="mem-used" style="width:{storageInfo.pctUsed}%"></span>
+                  </div>
+                  <div class="mem-grid mono">
+                    <div><span class="faint">Used</span><b>{storageInfo.usedStr}</b></div>
+                    <div><span class="faint">Available</span><span>{storageInfo.availStr}</span></div>
+                    <div><span class="faint">Total</span><span>{storageInfo.totalStr}</span></div>
+                    <div><span class="faint">Mount</span><span>/</span></div>
+                  </div>
+                </div>
+              </div>
+            {/if}
+
+            <!-- System Summary & Quick Actions Card -->
+            {#if showBoardControls}
+              <div class="ctrl-card">
+                <div class="hw-subhead">
+                  <Icon name="sliders" /><b>Board Controls</b>
+                  <span class="sp"></span>
+                  <span class="chip neu mono">{hardware.length} drivers</span>
+                </div>
+                <div class="ctrl-body" style="gap:8px">
+                  <div class="faint mono" style="font-size:10.5px">
+                    {actions.length} Orion {actions.length === 1 ? "action" : "actions"} · {usbControls.length} USB {usbControls.length === 1 ? "rail" : "rails"}{detectedRing ? ` · ${detectedRing.pixel_count} LED ring` : ""}
+                  </div>
+                  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+                    {#if detectedRing}
+                      <button
+                        type="button"
+                        class="btn sm"
+                        disabled={!online || !!busy}
+                        onclick={async () => {
+                          busy = "locate";
+                          try {
+                            const msg = await call<string>("board.locate", { id: boardId });
+                            notice = { tone: "ok", text: msg || "Locate flash sent." };
+                          } catch (e) {
+                            notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+                          } finally {
+                            busy = "";
+                          }
+                        }}
+                      >
+                        <Icon name="locate" />Locate
+                      </button>
+                    {/if}
+                    {#if imuCalAction}
+                      <button type="button" class="btn sm" disabled={!online || !!busy} onclick={() => invoke("Zero / Calibrate IMU", imuCalAction)}>
+                        <Icon name="activity" />Calibrate IMU
+                      </button>
+                    {/if}
+                    <button
+                      type="button"
+                      class="btn sm"
+                      disabled={!!busy}
+                      onclick={async () => {
+                        busy = "diag";
+                        try {
+                          const res = await call<{ path: string; bytes: number }>("support.export_diagnostics", { id: boardId });
+                          notice = { tone: "ok", text: `Diagnostics bundle saved to ${res.path}` };
+                        } catch (e) {
+                          notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+                        } finally {
+                          busy = "";
+                        }
+                      }}
+                    >
+                      <Icon name="bundle" />Export Diagnostics
+                    </button>
+                    {#if rebootAction}
+                      <button type="button" class="btn sm danger" disabled={!online || !!busy} onclick={() => invoke("Reboot Board", rebootAction)}>
+                        <Icon name="power" />Reboot Board
+                      </button>
+                    {/if}
+                  </div>
+                </div>
+              </div>
+            {/if}
+          </div>
+        {/if}
+
+        {#if (!showImu || grouped.imuCharts.length > 0) && grouped.computeCharts.length > 0}
+          <div class="sys-grid">
+            {#each grouped.computeCharts as spec (spec.id)}
+              <UnifiedChart
+                {boardId}
+                title={spec.title}
+                unit={spec.unit}
+                series={spec.series}
+                warnHigh={spec.warnHigh}
+                minFloor={spec.minFloor ?? null}
+                minSpan={spec.minSpan ?? null}
+              />
             {/each}
           </div>
-        </div>
-      {/if}
-
-      <!-- Structured Memory Card -->
-      {#if memoryInfo}
-        <div class="ctrl-card" data-memory-card>
-          <div class="hw-subhead">
-            <Icon name="chip" /><b>System Memory</b>
-            <span class="sp"></span>
-            <span class="chip {memoryInfo.pctUsed >= 85 ? 'warn' : 'ok'} mono">{memoryInfo.pctUsed}% used</span>
-          </div>
-          <div class="ctrl-body">
-            <div class="mem-bar" aria-label="Memory utilization bar">
-              <span class="mem-used" style="width:{memoryInfo.pctUsed}%"></span>
-              <span class="mem-cached" style="width:{memoryInfo.pctCached}%"></span>
-            </div>
-            <div class="mem-grid mono">
-              <div><span class="faint">Used</span><b>{memoryInfo.usedStr}</b></div>
-              <div><span class="faint">Cached</span><span>{memoryInfo.cachedStr}</span></div>
-              <div><span class="faint">Available</span><span>{memoryInfo.availStr}</span></div>
-              <div><span class="faint">Total</span><span>{memoryInfo.totalStr}</span></div>
-            </div>
-          </div>
-        </div>
-      {/if}
-
-      <!-- Structured Storage Card -->
-      {#if storageInfo}
-        <div class="ctrl-card" data-storage-card>
-          <div class="hw-subhead">
-            <Icon name="drive" /><b>{storageInfo.label}</b>
-            <span class="sp"></span>
-            <span class="chip {storageInfo.pctUsed >= 88 ? 'warn' : 'ok'} mono">{storageInfo.pctUsed}% used</span>
-          </div>
-          <div class="ctrl-body">
-            <div class="mem-bar" aria-label="Storage utilization bar">
-              <span class="mem-used" style="width:{storageInfo.pctUsed}%"></span>
-            </div>
-            <div class="mem-grid mono">
-              <div><span class="faint">Used</span><b>{storageInfo.usedStr}</b></div>
-              <div><span class="faint">Available</span><span>{storageInfo.availStr}</span></div>
-              <div><span class="faint">Total</span><span>{storageInfo.totalStr}</span></div>
-              <div><span class="faint">Mount</span><span>/</span></div>
-            </div>
-          </div>
-        </div>
-      {/if}
-
-      <!-- System Summary & Quick Actions Card -->
-      {#if showBoardControls}
-        <div class="ctrl-card">
-          <div class="hw-subhead">
-            <Icon name="sliders" /><b>Board Controls</b>
-            <span class="sp"></span>
-            {#if uptimeDisplay}<span class="chip neu mono">Up {uptimeDisplay}</span>{/if}
-            <span class="chip neu mono">{hardware.length} drivers</span>
-          </div>
-          <div class="ctrl-body" style="gap:8px">
-            <div class="faint mono" style="font-size:10.5px">
-              {actions.length} Orion {actions.length === 1 ? "action" : "actions"} · {usbControls.length} USB {usbControls.length === 1 ? "rail" : "rails"}{detectedRing ? ` · ${detectedRing.pixel_count} LED ring` : ""}
-            </div>
-            <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
-              {#if detectedRing}
-                <button
-                  type="button"
-                  class="btn sm"
-                  disabled={!online || !!busy}
-                  onclick={async () => {
-                    busy = "locate";
-                    try {
-                      const msg = await call<string>("board.locate", { id: boardId });
-                      notice = { tone: "ok", text: msg || "Locate flash sent." };
-                    } catch (e) {
-                      notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
-                    } finally {
-                      busy = "";
-                    }
-                  }}
-                >
-                  <Icon name="locate" />Locate
-                </button>
-              {/if}
-              {#if imuCalAction}
-                <button type="button" class="btn sm" disabled={!online || !!busy} onclick={() => invoke("Zero / Calibrate IMU", imuCalAction)}>
-                  <Icon name="activity" />Calibrate IMU
-                </button>
-              {/if}
-              <button
-                type="button"
-                class="btn sm"
-                disabled={!!busy}
-                onclick={async () => {
-                  busy = "diag";
-                  try {
-                    const res = await call<{ path: string; bytes: number }>("support.export_diagnostics", { id: boardId });
-                    notice = { tone: "ok", text: `Diagnostics bundle saved to ${res.path}` };
-                  } catch (e) {
-                    notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
-                  } finally {
-                    busy = "";
-                  }
-                }}
-              >
-                <Icon name="bundle" />Export Diagnostics
-              </button>
-              {#if rebootAction}
-                <button type="button" class="btn sm danger" disabled={!online || !!busy} onclick={() => invoke("Reboot Board", rebootAction)}>
-                  <Icon name="power" />Reboot Board
-                </button>
-              {/if}
-            </div>
-          </div>
-        </div>
-      {/if}
-    </div>
+        {/if}
+      </div>
+    </details>
   {/if}
 
-  <!-- Section 3: Cohesive Power IC Card (INA238 bus voltage, current, power, shunt, die temp) -->
-  {#if powerIc}
-    <div class="hw-section" data-power-ic>
-      <div class="hw-subhead">
-        <Icon name="bolt" /><b>Power IC Telemetry</b>
-        <span class="chip neu mono">{powerIc.device.shown.replace(/^lemnos\./, "")}</span>
+  <!-- Accordion 2: Power & Thermal (Power IC, USB Port Power, Thermal Charts) -->
+  {#if powerIc || (showUsbPower && (isRaze || usbControls.length > 0)) || ((!showImu || grouped.imuCharts.length > 0) && grouped.thermalCharts.length > 0)}
+    <details class="hw-section hw-fold" open data-hw-group="power-thermal">
+      <summary class="hw-subhead hw-acc-sum">
+        <Icon name="bolt" /><b>Power &amp; Thermal</b>
+        {#if powerIc?.power !== null && powerIc?.power !== undefined}
+          <span class="chip neu mono">{powerIc.power.toFixed(2)} W</span>
+        {/if}
+        {#if grouped.thermalCharts.length > 0}
+          <span class="chip neu">{grouped.thermalCharts.length} thermal</span>
+        {/if}
         <span class="sp"></span>
-        <div class="pwr-kpis mono">
-          {#if powerIc.voltage !== null}<span><small class="faint">Bus</small> <b>{powerIc.voltage.toFixed(2)} V</b></span>{/if}
-          {#if powerIc.current !== null}<span><small class="faint">Current</small> <b>{powerIc.current.toFixed(2)} A</b></span>{/if}
-          {#if powerIc.power !== null}<span><small class="faint">Power</small> <b>{powerIc.power.toFixed(2)} W</b></span>{/if}
-          {#if powerIc.shunt !== null}<span><small class="faint">Shunt</small> <b>{powerIc.shunt.toFixed(2)} {powerIc.shuntUnit}</b></span>{/if}
-          {#if powerIc.temp !== null}<span><small class="faint">Die</small> <b>{powerIc.temp.toFixed(1)} °C</b></span>{/if}
+        <span class="faint hw-chevron">▾</span>
+      </summary>
+      <div class="hw-acc-body">
+        {#if powerIc}
+          <div class="ctrl-card" data-power-ic>
+            <div class="hw-subhead">
+              <Icon name="bolt" /><b>Power IC Telemetry</b>
+              <span class="chip neu mono">{powerIc.device.shown.replace(/^lemnos\./, "")}</span>
+              <span class="sp"></span>
+              <div class="pwr-kpis mono">
+                {#if powerIc.voltage !== null}<span><small class="faint">Bus</small> <b>{powerIc.voltage.toFixed(2)} V</b></span>{/if}
+                {#if powerIc.current !== null}<span><small class="faint">Current</small> <b>{powerIc.current.toFixed(2)} A</b></span>{/if}
+                {#if powerIc.power !== null}<span><small class="faint">Power</small> <b>{powerIc.power.toFixed(2)} W</b></span>{/if}
+                {#if powerIc.shunt !== null}<span><small class="faint">Shunt</small> <b>{powerIc.shunt.toFixed(2)} {powerIc.shuntUnit}</b></span>{/if}
+                {#if powerIc.temp !== null}<span><small class="faint">Die</small> <b>{powerIc.temp.toFixed(1)} °C</b></span>{/if}
+              </div>
+            </div>
+            {#if powerIc.series.length > 0}
+              <div style="padding:10px">
+                <UnifiedChart {boardId} title="Power Rail (W / V / A)" series={powerIc.series} height={114} />
+              </div>
+            {/if}
+          </div>
+        {/if}
+
+        <div class="sys-grid">
+          {#if showUsbPower && (isRaze || usbControls.length > 0)}
+            <div class="ctrl-card">
+              <div class="hw-subhead">
+                <Icon name="plug" /><b>USB Port Power</b>
+                <span class="sp"></span>
+                <span class="chip neu">{usbControls.length} {usbControls.length === 1 ? "port" : "ports"}</span>
+              </div>
+              <div class="ctrl-body">
+                {#each usbControls as ctrl (ctrl.id)}
+                  <div class="ctrl-row" data-usb-power={ctrl.id}>
+                    <div>
+                      <b>{ctrl.label}</b>
+                      <div class="faint mono" style="font-size:10.5px">{ctrl.detail}</div>
+                    </div>
+                    <button
+                      type="button"
+                      class="sw {ctrl.isOn ? 'on' : ''}"
+                      role="switch"
+                      aria-checked={Boolean(ctrl.isOn)}
+                      aria-label={ctrl.label}
+                      disabled={!online || !!busy}
+                      onclick={() => toggleUsbPower(ctrl)}
+                    ></button>
+                  </div>
+                {:else}
+                  <div class="faint" style="font-size:11px">No switchable USB power rails reported on this board.</div>
+                {/each}
+              </div>
+            </div>
+          {/if}
+
+          {#if !showImu || grouped.imuCharts.length > 0}
+            {#each grouped.thermalCharts as spec (spec.id)}
+              <UnifiedChart
+                {boardId}
+                title={spec.title}
+                unit={spec.unit}
+                series={spec.series}
+                warnHigh={spec.warnHigh}
+                minFloor={spec.minFloor ?? null}
+                minSpan={spec.minSpan ?? null}
+              />
+            {/each}
+          {/if}
         </div>
       </div>
-      {#if powerIc.series.length > 0}
-        <div style="padding:10px">
-          <UnifiedChart {boardId} title="Power Rail (W / V / A)" series={powerIc.series} height={114} />
-        </div>
-      {/if}
-    </div>
+    </details>
   {/if}
 
-  <!-- Section 4: System & Environmental Telemetry (combined Load 1m/5m/15m + CPU + Thermal) -->
-  {#if (!showImu || grouped.imuCharts.length > 0) && grouped.systemCharts.length > 0}
-    <div class="hw-section" data-hw-charts={!showImu ? "" : undefined}>
-      <div class="hw-subhead">
-        <b>System &amp; Environmental Telemetry</b>
-        <span class="chip neu">{grouped.systemCharts.length} live charts</span>
-      </div>
-      <div class="sys-grid" style="padding:10px">
-        {#each grouped.systemCharts as spec (spec.id)}
+  <!-- Accordion 3: Combined CAN Buses (All detected CAN buses unified in ONE multi-series card) -->
+  {#if canBusSummary.badges.length > 0}
+    <details class="hw-section hw-fold" open data-hw-group="can-buses">
+      <summary class="hw-subhead hw-acc-sum">
+        <Icon name="activity" /><b>CAN Buses</b>
+        <span class="chip neu mono">{canBusSummary.badges.length} {canBusSummary.badges.length === 1 ? "bus" : "buses"}</span>
+        <span class="sp"></span>
+        <span class="faint hw-chevron">▾</span>
+      </summary>
+      <div class="hw-acc-body">
+        <div class="can-badge-strip">
+          {#each canBusSummary.badges as bus (bus.id)}
+            <div class="can-mini-pill">
+              <span class="dot {bus.tone === 'neu' ? 'off' : bus.tone}"></span>
+              <b class="mono">{bus.label}</b>
+              <span class="faint mono">{bus.bitrate}</span>
+              <span class="chip {bus.tone}">{bus.state}</span>
+              {#if bus.errors > 0}
+                <span class="chip warn mono">{bus.errors} err</span>
+              {/if}
+            </div>
+          {/each}
+        </div>
+        {#if canBusSummary.combinedChart}
           <UnifiedChart
             {boardId}
-            title={spec.title}
-            unit={spec.unit}
-            series={spec.series}
-            warnHigh={spec.warnHigh}
-            minFloor={spec.minFloor ?? null}
-            minSpan={spec.minSpan ?? null}
+            title={canBusSummary.combinedChart.title}
+            unit={canBusSummary.combinedChart.unit}
+            series={canBusSummary.combinedChart.series}
+            minFloor={canBusSummary.combinedChart.minFloor ?? null}
+            minSpan={canBusSummary.combinedChart.minSpan ?? null}
+            height={128}
           />
+        {/if}
+      </div>
+    </details>
+  {/if}
+
+  <!-- Accordion 4: Network & USB (compact collapsible summary) -->
+  {#if netUsbEntries.length > 0}
+    <details class="hw-section hw-fold" data-hw-group="net-usb">
+      <summary class="hw-subhead hw-acc-sum">
+        <Icon name="plug" /><b>Network &amp; USB</b>
+        <span class="chip neu">{netUsbEntries.length} {netUsbEntries.length === 1 ? "item" : "items"}</span>
+        <span class="sp"></span>
+        <span class="faint hw-chevron">▾</span>
+      </summary>
+      <div class="hw-table">
+        {#each netUsbEntries as item (item.id)}
+          <div class="net-row mono">
+            <span class="faint">{item.device}</span>
+            <b>{item.label}</b>
+            <span>{item.value}</span>
+          </div>
         {/each}
       </div>
-    </div>
-  {:else if !showImu && grouped.systemCharts.length === 0 && !memoryInfo && !storageInfo}
+    </details>
+  {/if}
+
+  {#if !showImu && grouped.systemCharts.length === 0 && !memoryInfo && !storageInfo && canBusSummary.badges.length === 0 && !powerIc}
     <div class="empty-box" style="margin:0">
       <div>{emptyText}</div>
     </div>
@@ -941,6 +1186,54 @@
     font-size: 11px;
   }
   .hw-row:last-child {
+    border-bottom: 0;
+  }
+  .hw-acc-sum {
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+  }
+  .hw-acc-sum::-webkit-details-marker {
+    display: none;
+  }
+  .hw-chevron {
+    font-size: 11px;
+    transition: transform 160ms ease;
+  }
+  .hw-fold:not([open]) > summary .hw-chevron {
+    transform: rotate(-90deg);
+  }
+  .hw-acc-body {
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .can-badge-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .can-mini-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    border-radius: 5px;
+    border: 1px solid var(--hairline);
+    background: var(--glass);
+    font-size: 11px;
+  }
+  .net-row {
+    display: grid;
+    grid-template-columns: minmax(90px, 0.7fr) minmax(90px, 0.8fr) minmax(0, 1.5fr);
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--hairline);
+    font-size: 11px;
+  }
+  .net-row:last-child {
     border-bottom: 0;
   }
 </style>

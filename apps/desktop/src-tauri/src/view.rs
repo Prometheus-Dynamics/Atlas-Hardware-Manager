@@ -480,13 +480,15 @@ fn deduplicate_devices(mut devices: Vec<DeviceView>) -> Vec<DeviceView> {
         }
     }
 
-    // Pass 2: Suppress stale offline board duplicates when an online board of the same family
-    // has the same serial or last-8-hex serial suffix (or same IP for fingerprint-keyed ghosts).
+    // Pass 2: Suppress stale offline board duplicates AND phantom `@sha256:` fingerprint ghosts
+    // when an online `family:serial` board shares the same serial, last-8 serial tail, IP, or mDNS
+    // host (which happens transiently when a board reboots or reconnects over USB/mDNS).
     struct OnlineSig {
         family: Option<String>,
         serial: Option<String>,
         tail: Option<String>,
         ip: Option<String>,
+        mdns: Option<String>,
     }
     let online_sigs: Vec<OnlineSig> = devices
         .iter()
@@ -497,24 +499,55 @@ fn deduplicate_devices(mut devices: Vec<DeviceView>) -> Vec<DeviceView> {
             serial: d.serial.as_deref().map(str::to_ascii_lowercase),
             tail: serial_tail8(d.serial.as_deref()),
             ip: d.ip.clone(),
+            mdns: d.mdns_host.as_deref().map(str::to_ascii_lowercase),
         })
         .collect();
 
     for (i, dev) in devices.iter().enumerate() {
-        if consumed[i] || dev.presence == Presence::Online {
+        if consumed[i] {
             continue;
         }
         let fam = dev.key.family().map(|f| f.as_str().to_owned());
+        let is_fingerprint_ghost = fam.is_none();
         let ser = dev.serial.as_deref().map(str::to_ascii_lowercase);
         let tail = serial_tail8(dev.serial.as_deref());
+        let mdns = dev.mdns_host.as_deref().map(str::to_ascii_lowercase);
+
+        // Online `@sha256:` fingerprint ghosts: suppress if ANY online named (`family:serial`)
+        // board already holds the same IP or mDNS hostname.
+        if dev.presence == Presence::Online {
+            if is_fingerprint_ghost {
+                let shadowed = online_sigs.iter().any(|sig| {
+                    sig.family.is_some()
+                        && ((dev.ip.is_some() && dev.ip == sig.ip)
+                            || (mdns.is_some() && mdns == sig.mdns))
+                });
+                if shadowed {
+                    consumed[i] = true;
+                }
+            }
+            continue;
+        }
+
+        // Offline duplicates & offline `@sha256:` reboot ghosts:
         let dup = online_sigs.iter().any(|sig| {
             let same_fam = fam.is_some() && fam == sig.family;
             let ser_match = same_fam && ser.is_some() && ser == sig.serial;
             let tail_match = same_fam && tail.is_some() && tail == sig.tail;
-            let ghost_ip_match = fam.is_none() && dev.ip.is_some() && dev.ip == sig.ip;
-            ser_match || tail_match || ghost_ip_match
+            let ghost_ip_match = is_fingerprint_ghost && dev.ip.is_some() && dev.ip == sig.ip;
+            let ghost_mdns_match = is_fingerprint_ghost && mdns.is_some() && mdns == sig.mdns;
+            ser_match || tail_match || ghost_ip_match || ghost_mdns_match
         });
-        if dup {
+        let orphan_reboot_ghost = is_fingerprint_ghost
+            && dev.role.is_none()
+            && dev.serial.is_none()
+            && !dev.identity.versions.contains_key("product")
+            && dev
+                .identity
+                .name
+                .as_deref()
+                .is_none_or(|n| n.starts_with("@sha256:") || n.is_empty());
+        if dup || orphan_reboot_ghost {
             consumed[i] = true;
         }
     }

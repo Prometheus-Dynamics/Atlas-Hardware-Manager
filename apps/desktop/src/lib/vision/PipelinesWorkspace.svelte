@@ -40,6 +40,8 @@
     appUrl = null,
     mcuMode = false,
     mcuGraphJson = null,
+    mcuPreviewUrl = null,
+    mcuPreviewInfo = null,
     onMcuApplyGraph,
     onMcuSyncGraph,
   }: {
@@ -51,6 +53,8 @@
     appUrl?: string | null;
     mcuMode?: boolean;
     mcuGraphJson?: string | null;
+    mcuPreviewUrl?: string | null;
+    mcuPreviewInfo?: string | null;
     onMcuApplyGraph?: (graphJson: string) => void | Promise<void>;
     onMcuSyncGraph?: () => void | Promise<void>;
   } = $props();
@@ -878,7 +882,9 @@
           ? "Styx"
           : rawSrc.includes("daedalus") || id.toLowerCase().startsWith("daedalus.")
             ? "Daedalus"
-            : "Eidos";
+            : rawSrc.includes("lemnos") || id.toLowerCase().startsWith("lemnos.")
+              ? "Lemnos"
+              : "Eidos";
       const category = inferPaletteCategory(String(item.category ?? item.group ?? ""), id);
       const parsePorts = (rawPorts: unknown, fallback: CatalogPort[]): CatalogPort[] => {
         if (!Array.isArray(rawPorts)) return fallback;
@@ -1055,6 +1061,7 @@
   }
 
   // Initialize & sync MCU graph state cleanly when `mcuMode` is enabled
+  let mcuPreviewAutoOpened = false;
   $effect(() => {
     if (!mcuMode) return;
     if (!mcuInitialized) {
@@ -1066,7 +1073,9 @@
       selectedNodeUid = defaults[0]!.nodes[2]?.uid ?? defaults[0]!.nodes[0]?.uid ?? "";
       viewMode = "graph";
       leftTab = "palette";
-      showMiniPreview = false;
+      const hasPreviewNow = Boolean(untrack(() => mcuPreviewUrl));
+      showMiniPreview = hasPreviewNow;
+      if (hasPreviewNow) mcuPreviewAutoOpened = true;
       openCategories = {
         "Camera & Input": true,
         "Filters & Preprocess": true,
@@ -1089,6 +1098,13 @@
         );
         selectedNodeUid = parsed.nodes[0]?.uid ?? "";
       }
+    }
+  });
+
+  $effect(() => {
+    if (mcuMode && mcuPreviewUrl && !mcuPreviewAutoOpened) {
+      mcuPreviewAutoOpened = true;
+      showMiniPreview = true;
     }
   });
 
@@ -1802,17 +1818,12 @@
     if (isActiveRunning && liveBoardDetections !== null) {
       return liveBoardDetections;
     }
-    if (pipelineKind === "fiducial") {
-      return [
-        { id: 7, label: "#7", family: activeTagFamily, poseX: -0.16, poseY: 0.32, poseZ: 2.11, distM: 2.14, yawDeg: -4.2, pitchDeg: 8.6, hamming: 0, margin: 78.4, x: 350, y: 245, w: 168, h: 168 },
-        { id: 8, label: "#8", family: activeTagFamily, poseX: 0.56, poseY: 0.30, poseZ: 2.79, distM: 2.86, yawDeg: 11.4, pitchDeg: 6.1, hamming: 0, margin: 64.2, x: 760, y: 272, w: 138, h: 138 },
-      ];
-    }
-    return [
-      { id: 1, label: "Blob #1", family: "HSV Mask", poseX: -0.18, poseY: -0.28, poseZ: 1.44, distM: 1.48, yawDeg: -6.8, pitchDeg: -11.2, margin: 94.0, x: 380, y: 360, w: 190, h: 145 },
-      { id: 2, label: "Blob #2", family: "HSV Mask", poseX: 0.57, poseY: -0.30, poseZ: 2.26, distM: 2.35, yawDeg: 14.1, pitchDeg: -7.4, margin: 86.5, x: 785, y: 390, w: 148, h: 118 },
-    ];
+    return [];
   });
+
+  const mcuPreviewIsPixelated = $derived(
+    Boolean(mcuMode && mcuPreviewUrl && mcuPreviewUrl.startsWith("data:image/png")),
+  );
 
   // ── Runtime Activate / Stop Pipeline (`board.pipeline.activate` / `.stop`) ─
   async function togglePipelineRuntime(pipeId: string) {
@@ -2881,7 +2892,7 @@
         >
           Reset
         </button>
-      {:else}
+      {:else if !mcuMode}
         <button
           type="button"
           class="btn sm"
@@ -2929,12 +2940,16 @@
               <Icon name={showOverlay ? "eye" : "eyeOff"} />
               {showOverlay ? "Overlay" : "Raw"}
             </button>
-            <span class="chip {previewStreamLive || camStatus === 'live' ? 'ok' : 'neu'} mono">
-              {previewStreamLive
-                ? `pipeline.preview · live`
-                : camStatus === "live"
-                  ? `Live · ${streamFps} fps`
-                  : `${estFps} fps sim`}
+            <span class="chip {(mcuMode && mcuPreviewUrl) || previewStreamLive || camStatus === 'live' ? 'ok' : 'neu'} mono">
+              {#if mcuMode}
+                {mcuPreviewInfo || (mcuPreviewUrl ? "Live MCU frame" : "Awaiting [FRAME]")}
+              {:else if previewStreamLive}
+                pipeline.preview · live
+              {:else if camStatus === "live"}
+                Live · {streamFps} fps
+              {:else}
+                {estFps} fps est
+              {/if}
             </span>
             <button
               type="button"
@@ -2945,18 +2960,27 @@
               <Icon name={previewExpanded ? "minimize" : "maximize"} />
               {previewExpanded ? "Restore" : "Expand"}
             </button>
-            <button
-              type="button"
-              class="btn sm quiet"
-              title="Pop out pipeline.preview into standalone window"
-              onclick={popoutPipelinePreview}
-            >
-              <Icon name="external" />Pop-out
-            </button>
+            {#if !mcuMode}
+              <button
+                type="button"
+                class="btn sm quiet"
+                title="Pop out pipeline.preview into standalone window"
+                onclick={popoutPipelinePreview}
+              >
+                <Icon name="external" />Pop-out
+              </button>
+            {/if}
           </div>
 
           <div class="simple-video" data-pipeline-preview>
-            {#if activePreviewSrc}
+            {#if mcuMode && mcuPreviewUrl}
+              <img
+                class="simple-img"
+                class:pixelated={mcuPreviewIsPixelated}
+                src={mcuPreviewUrl}
+                alt="Live ESP32 pipeline preview"
+              />
+            {:else if !mcuMode && activePreviewSrc}
               <img
                 class="simple-img"
                 src={activePreviewSrc}
@@ -2979,25 +3003,35 @@
                 <div class="stage-grid-bg"></div>
                 <div class="stage-hint faint">
                   <Icon name="camera" />
-                  <span>{activePipe.cameraIds.join(" + ")} · awaiting live video frames (showing annotated detection overlay)</span>
+                  <span>
+                    {mcuMode
+                      ? "Start Stream or Capture (SNAP) in Cameras tab for live MCU frames…"
+                      : `${activePipe.cameraIds.join(" + ")} · awaiting live video frames`}
+                  </span>
                 </div>
               </div>
             {/if}
 
-            {#if showOverlay}
+            {#if showOverlay && liveDetections.length > 0}
               {@render annotatedOverlaySvg(false)}
             {/if}
 
             <div class="stage-hud mono">
-              <span class="hud-pill {isActiveRunning ? 'ok' : 'neu'}">
-                {previewStreamLive
-                  ? "PIPELINE.PREVIEW · LIVE"
-                  : isActiveRunning
-                    ? "ANNOTATED · RUNNING"
-                    : "PREVIEW · STORED"}
+              <span class="hud-pill {(mcuMode && mcuPreviewUrl) || isActiveRunning ? 'ok' : 'neu'}">
+                {#if mcuMode}
+                  {mcuPreviewUrl ? "MCU FRAME · LIVE" : "MCU · STANDBY"}
+                {:else if previewStreamLive}
+                  PIPELINE.PREVIEW · LIVE
+                {:else if isActiveRunning}
+                  ANNOTATED · RUNNING
+                {:else}
+                  PREVIEW · STORED
+                {/if}
               </span>
               <span class="hud-pill neu">
-                {pipelineKind === "fiducial" ? activeTagFamily : "HSV / Contour"} · {liveDetections.length} locked
+                {mcuMode && mcuPreviewInfo
+                  ? mcuPreviewInfo
+                  : `${pipelineKind === "fiducial" ? activeTagFamily : "HSV / Contour"} · ${liveDetections.length} locked`}
               </span>
             </div>
           </div>
@@ -3365,6 +3399,7 @@
           <!-- Floating, Draggable & Resizable Live Pipeline Preview Window -->
           {#if showMiniPreview}
             {@const displayFps = camStatus === "live" && streamFps > 0 ? streamFps : estFps}
+            {@const previewLiveNow = (mcuMode && Boolean(mcuPreviewUrl)) || previewStreamLive || isActiveRunning}
             {#if floatCollapsed && !previewExpanded}
               <!-- Compact Floating Pill -->
               <div
@@ -3379,10 +3414,14 @@
                 onpointerup={endFloatDrag}
                 onpointercancel={endFloatDrag}
               >
-                <span class="live-dot-sm" style="background:{previewStreamLive || isActiveRunning ? 'var(--ok)' : 'var(--fg-faint)'}"></span>
+                <span class="live-dot-sm" style="background:{previewLiveNow ? 'var(--ok)' : 'var(--fg-faint)'}"></span>
                 <b style="font-size:11px;white-space:nowrap">Live Preview</b>
                 <span class="faint mono" style="font-size:10.5px;white-space:nowrap">
-                  · {liveDetections.length} {liveDetections.length === 1 ? "tag" : "tags"} · {displayFps} fps
+                  {#if mcuMode}
+                    · {mcuPreviewInfo || (mcuPreviewUrl ? "Live MCU frame" : "Standby")}
+                  {:else}
+                    · {liveDetections.length} {liveDetections.length === 1 ? "tag" : "tags"} · {displayFps} fps
+                  {/if}
                 </span>
                 <button
                   type="button"
@@ -3395,15 +3434,17 @@
                 >
                   Expand
                 </button>
-                <button
-                  type="button"
-                  class="btn sm quiet"
-                  title="Pop out pipeline preview into standalone window"
-                  data-pipeline-popout
-                  onclick={popoutPipelinePreview}
-                >
-                  <Icon name="external" />
-                </button>
+                {#if !mcuMode}
+                  <button
+                    type="button"
+                    class="btn sm quiet"
+                    title="Pop out pipeline preview into standalone window"
+                    data-pipeline-popout
+                    onclick={popoutPipelinePreview}
+                  >
+                    <Icon name="external" />
+                  </button>
+                {/if}
               </div>
             {:else}
               <!-- Full Floating Window (or Maximized inside Graph Stage) -->
@@ -3425,21 +3466,31 @@
                   onpointerup={endFloatDrag}
                   onpointercancel={endFloatDrag}
                 >
-                  <span class="live-dot-sm" style="background:{previewStreamLive || isActiveRunning ? 'var(--ok)' : 'var(--fg-faint)'}"></span>
+                  <span class="live-dot-sm" style="background:{previewLiveNow ? 'var(--ok)' : 'var(--fg-faint)'}"></span>
                   <b class="ell" style="font-size:11px">Live Preview</b>
-                  <span class="chip {isDetectionsLive ? 'ok' : 'neu'} mono" style="font-size:10px">
-                    {liveDetections.length} {liveDetections.length === 1 ? "tag" : "tags"}
-                  </span>
-                  <span class="faint mono" style="font-size:10px;white-space:nowrap">{displayFps} fps</span>
+                  {#if mcuMode}
+                    {#if mcuPreviewInfo}
+                      <span class="chip {mcuPreviewUrl ? 'ok' : 'neu'} mono" style="font-size:10px">
+                        {mcuPreviewInfo}
+                      </span>
+                    {/if}
+                  {:else}
+                    <span class="chip {isDetectionsLive ? 'ok' : 'neu'} mono" style="font-size:10px">
+                      {liveDetections.length} {liveDetections.length === 1 ? "tag" : "tags"}
+                    </span>
+                    <span class="faint mono" style="font-size:10px;white-space:nowrap">{displayFps} fps</span>
+                  {/if}
                   <span class="sp"></span>
-                  <button
-                    type="button"
-                    class="btn sm {showOverlay ? 'pri' : 'quiet'}"
-                    title="Toggle detection SVG overlay"
-                    onclick={() => (showOverlay = !showOverlay)}
-                  >
-                    <Icon name={showOverlay ? "eye" : "eyeOff"} />{showOverlay ? "Overlay" : "Raw"}
-                  </button>
+                  {#if !mcuMode}
+                    <button
+                      type="button"
+                      class="btn sm {showOverlay ? 'pri' : 'quiet'}"
+                      title="Toggle detection SVG overlay"
+                      onclick={() => (showOverlay = !showOverlay)}
+                    >
+                      <Icon name={showOverlay ? "eye" : "eyeOff"} />{showOverlay ? "Overlay" : "Raw"}
+                    </button>
+                  {/if}
                   {#if !previewExpanded}
                     <button
                       type="button"
@@ -3464,15 +3515,17 @@
                     <Icon name={previewExpanded ? "minimize" : "maximize"} />
                     {previewExpanded ? "Restore" : ""}
                   </button>
-                  <button
-                    type="button"
-                    class="btn sm quiet"
-                    title="Pop out pipeline preview into standalone window"
-                    data-pipeline-popout
-                    onclick={popoutPipelinePreview}
-                  >
-                    <Icon name="external" />
-                  </button>
+                  {#if !mcuMode}
+                    <button
+                      type="button"
+                      class="btn sm quiet"
+                      title="Pop out pipeline preview into standalone window"
+                      data-pipeline-popout
+                      onclick={popoutPipelinePreview}
+                    >
+                      <Icon name="external" />
+                    </button>
+                  {/if}
                   <button
                     type="button"
                     class="btn sm quiet"
@@ -3487,9 +3540,16 @@
                   </button>
                 </div>
 
-                <div class="float-prev-body" class:with-dets={previewExpanded || floatW >= 500}>
+                <div class="float-prev-body" class:with-dets={!mcuMode && (previewExpanded || floatW >= 500)}>
                   <div class="float-prev-video">
-                    {#if activePreviewSrc}
+                    {#if mcuMode && mcuPreviewUrl}
+                      <img
+                        class="simple-img"
+                        class:pixelated={mcuPreviewIsPixelated}
+                        src={mcuPreviewUrl}
+                        alt="Live ESP32 pipeline preview"
+                      />
+                    {:else if !mcuMode && activePreviewSrc}
                       <img
                         class="simple-img"
                         src={activePreviewSrc}
@@ -3512,16 +3572,22 @@
                         <div class="stage-grid-bg"></div>
                         <div class="stage-hint faint">
                           <Icon name="camera" />
-                          <span>{isActiveRunning ? "Awaiting live preview frames…" : "Activate pipeline for live preview"}</span>
+                          <span>
+                            {mcuMode
+                              ? "Start Stream or Capture (SNAP) in Cameras tab for live frames…"
+                              : isActiveRunning
+                                ? "Awaiting live preview frames…"
+                                : "Activate pipeline for live preview"}
+                          </span>
                         </div>
                       </div>
                     {/if}
-                    {#if showOverlay}
+                    {#if showOverlay && liveDetections.length > 0}
                       {@render annotatedOverlaySvg(!previewExpanded && floatW < 460)}
                     {/if}
                   </div>
 
-                  {#if previewExpanded || floatW >= 500}
+                  {#if !mcuMode && (previewExpanded || floatW >= 500)}
                     <div class="float-prev-dets mono">
                       <div class="dock-det-hdr">
                         <span>Detections ({liveDetections.length})</span>
@@ -3924,10 +3990,12 @@
 <style>
   .pipe-shell {
     flex: 1;
+    height: 100%;
     min-height: 0;
     min-width: 0;
     display: grid;
     grid-template-columns: 236px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
     gap: 10px;
     overflow: hidden;
   }
@@ -3940,6 +4008,7 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    min-height: 0;
     min-width: 0;
   }
   .drawer-tabs {
@@ -3949,6 +4018,7 @@
     background: var(--inset);
     padding: 4px;
     gap: 4px;
+    flex: none;
   }
   .d-tab {
     display: inline-flex;
@@ -3996,17 +4066,21 @@
     padding: 7px 10px;
     border-bottom: 1px solid var(--hairline);
     background: var(--inset);
+    flex: none;
   }
   .pipe-list {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
     padding: 6px;
     display: flex;
     flex-direction: column;
     gap: 6px;
   }
   .pipe-wrap {
+    flex: none;
     border-radius: 6px;
     border: 1px solid var(--hairline);
     background: var(--glass);
@@ -4143,17 +4217,21 @@
     padding: 8px;
     border-bottom: 1px solid var(--hairline);
     background: var(--inset);
+    flex: none;
   }
   .palette-scroll {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
     padding: 6px;
     display: flex;
     flex-direction: column;
     gap: 6px;
   }
   .cat-sec {
+    flex: none;
     border-radius: 6px;
     border: 1px solid var(--hairline);
     background: var(--glass);
@@ -4206,6 +4284,7 @@
     gap: 5px;
   }
   .pal-card {
+    flex: none;
     text-align: left;
     padding: 6px 8px;
     border-radius: 5px;
@@ -4248,6 +4327,7 @@
   }
 
   .socket-legend {
+    flex: none;
     border-top: 1px solid var(--hairline);
     padding: 8px 10px;
     background: var(--inset);
@@ -4281,9 +4361,11 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    min-height: 0;
     min-width: 0;
   }
   .pipe-ph {
+    flex: none;
     height: auto;
     min-height: 40px;
     padding: 6px 10px;
@@ -4352,6 +4434,7 @@
     min-height: 0;
     display: grid;
     grid-template-columns: minmax(0, 1fr) 6px 310px;
+    grid-template-rows: minmax(0, 1fr);
     overflow: hidden;
   }
   .simple-grid.expanded {
@@ -4401,6 +4484,9 @@
     height: 100%;
     object-fit: contain;
     display: block;
+  }
+  .simple-img.pixelated {
+    image-rendering: pixelated;
   }
   .stage-synthetic {
     position: absolute;
@@ -4569,9 +4655,11 @@
     flex-direction: column;
     min-height: 0;
     min-width: 0;
+    overflow: hidden;
     background: var(--inset);
   }
   .tune-head {
+    flex: none;
     display: flex;
     align-items: center;
     gap: 6px;
@@ -4583,12 +4671,15 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
     padding: 10px;
     display: flex;
     flex-direction: column;
     gap: 10px;
   }
   .tune-group {
+    flex: none;
     padding: 8px 10px;
     border-radius: 5px;
     border: 1px solid var(--hairline);
@@ -4632,24 +4723,24 @@
     flex-shrink: 0;
   }
   .src-eidos {
-    background: rgba(16, 185, 129, 0.16);
-    color: #34d399;
-    border: 1px solid rgba(16, 185, 129, 0.35);
+    background: var(--ok-bg);
+    color: var(--ok-fg);
+    border: 1px solid rgba(16, 185, 129, 0.38);
   }
   .src-styx {
-    background: rgba(56, 189, 248, 0.16);
-    color: #38bdf8;
-    border: 1px solid rgba(56, 189, 248, 0.35);
+    background: var(--info-bg);
+    color: var(--info-fg);
+    border: 1px solid rgba(56, 189, 248, 0.38);
   }
   .src-daedalus {
     background: rgba(168, 85, 247, 0.16);
-    color: #c084fc;
-    border: 1px solid rgba(168, 85, 247, 0.35);
+    color: var(--series-5);
+    border: 1px solid rgba(168, 85, 247, 0.38);
   }
-  .src-mcu {
-    background: rgba(245, 158, 11, 0.18);
-    color: #fbbf24;
-    border: 1px solid rgba(245, 158, 11, 0.4);
+  .src-lemnos {
+    background: var(--warn-bg);
+    color: var(--warn-fg);
+    border: 1px solid rgba(245, 158, 11, 0.42);
   }
 
   /* ── Advanced Graph Canvas & Floating Preview Window ── */
@@ -4658,6 +4749,7 @@
     min-height: 0;
     min-width: 0;
     display: grid;
+    grid-template-rows: minmax(0, 1fr);
     overflow: hidden;
   }
   .graph-center-col {
@@ -5141,8 +5233,10 @@
     flex-direction: column;
     min-height: 0;
     min-width: 0;
+    overflow: hidden;
   }
   .insp-head {
+    flex: none;
     padding: 10px 12px;
     border-bottom: 1px solid var(--hairline);
     display: flex;
@@ -5154,12 +5248,15 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
     padding: 10px 12px;
     display: flex;
     flex-direction: column;
     gap: 10px;
   }
   .insp-timing-card {
+    flex: none;
     padding: 8px 10px;
     border-radius: 6px;
     border: 1px solid var(--hairline);
@@ -5191,6 +5288,7 @@
     color: var(--fg);
   }
   .io-summary {
+    flex: none;
     margin-top: 4px;
     padding-top: 8px;
     border-top: 1px solid var(--hairline);

@@ -107,11 +107,22 @@ let cachedMotorGeo: THREE.CylinderGeometry | null = null;
 let cachedSteerRingGeo: THREE.CylinderGeometry | null = null;
 let cachedChevronGeo: THREE.ShapeGeometry | null = null;
 
-let cachedFabricBumpTex: THREE.CanvasTexture | null = null;
-let cachedFabricNormalTex: THREE.CanvasTexture | null = null;
-let cachedDecalPlateGeo: THREE.ExtrudeGeometry | null = null;
+type SharedFabricTextures = {
+  height: Uint8Array;
+  heightSize: number;
+  diffuseRed: THREE.CanvasTexture;
+  diffuseBlue: THREE.CanvasTexture;
+  roughness: THREE.CanvasTexture;
+  normal: THREE.CanvasTexture;
+};
+
+let cachedFabricTextures: SharedFabricTextures | null = null;
+let cachedRobotContactShadowTex: THREE.CanvasTexture | null = null;
 const cachedStudioGridTexMap = new Map<string, THREE.CanvasTexture>();
-const cachedTeamTexMap = new Map<string, { map: THREE.CanvasTexture; bump: THREE.CanvasTexture }>();
+const cachedTeamTexMap = new Map<
+  string,
+  { map: THREE.CanvasTexture; alpha: THREE.CanvasTexture; bump: THREE.CanvasTexture }
+>();
 
 type SharedRobotMats = {
   alu: THREE.MeshStandardMaterial;
@@ -120,8 +131,7 @@ type SharedRobotMats = {
   accent: THREE.MeshStandardMaterial;
   bumperRed: THREE.MeshStandardMaterial;
   bumperBlue: THREE.MeshStandardMaterial;
-  decalPlateRed: THREE.MeshStandardMaterial;
-  decalPlateBlue: THREE.MeshStandardMaterial;
+  contactShadow: THREE.MeshBasicMaterial;
   chevron: THREE.MeshBasicMaterial;
 };
 let cachedRobotMats: SharedRobotMats | null = null;
@@ -204,9 +214,12 @@ function getChevronGeo(): THREE.ShapeGeometry {
   return cachedChevronGeo;
 }
 
-function buildCorduraHeightfield(size: number): Uint8Array {
+function buildCorduraHeightfield(size: number): { height: Uint8Array; warpMask: Uint8Array } {
   const height = new Uint8Array(size * size);
-  const pitch = 8; // 8x8 px 2x2 basket-weave repeat cell (1000D Cordura fabric weave)
+  const warpMask = new Uint8Array(size * size);
+  // 16x16 px 2x2 basket-weave repeat cell (16 cells per 256px tile -> 9 tiles/m = 144 cells/m,
+  // crisp and unmistakably legible 1000D Cordura nylon up close and natural matte at distance)
+  const pitch = 16;
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const gx = x % pitch;
@@ -214,70 +227,105 @@ function buildCorduraHeightfield(size: number): Uint8Array {
       const cellX = Math.floor(x / pitch) & 1;
       const cellY = Math.floor(y / pitch) & 1;
       const warpOver = (cellX ^ cellY) === 0;
+      warpMask[y * size + x] = warpOver ? 1 : 0;
 
-      // Fiber dome profile across warp & weft strands + micro yarn rib
       const u = (gx + 0.5) / pitch;
       const v = (gy + 0.5) / pitch;
-      let h: number;
-      if (warpOver) {
-        // Horizontal fiber on top: high across u, crowned across v with twin strand groove
-        const crownV = Math.sin(v * Math.PI);
-        const archU = 0.65 + 0.35 * Math.sin(u * Math.PI);
-        const strandSplit = 1.0 - 0.14 * Math.cos(v * Math.PI * 4);
-        h = 0.42 + 0.48 * crownV * archU * strandSplit;
-      } else {
-        // Vertical fiber on top: high across v, crowned across u
-        const crownU = Math.sin(u * Math.PI);
-        const archV = 0.65 + 0.35 * Math.sin(v * Math.PI);
-        const strandSplit = 1.0 - 0.14 * Math.cos(u * Math.PI * 4);
-        h = 0.42 + 0.48 * crownU * archV * strandSplit;
-      }
-      // Subtle deterministic micro-grain of woven nylon fibers
+
+      // Twin-filament 2x2 basket-weave profile with deep inter-yarn valleys and crowned ridges
+      const along = warpOver ? u : v;
+      const across = warpOver ? v : u;
+      // Smooth arch along the yarn as it crosses over the perpendicular yarn
+      const arch = 0.54 + 0.46 * Math.sin(along * Math.PI);
+      // Crowned profile across the bundle width with a subtle center twin-strand groove
+      const edgeFalloff = Math.pow(Math.sin(across * Math.PI), 0.72);
+      const twinGroove = 1.0 - 0.16 * Math.pow(Math.cos(across * Math.PI * 2), 2) * Math.sin(across * Math.PI);
+      // Soft ambient crevice drop right at cell corners where perpendicular yarns cross underneath
+      const cornerDip = 1.0 - 0.18 * (1 - Math.sin(along * Math.PI)) * (1 - Math.sin(across * Math.PI));
+
+      // Subtle deterministic micro-grain of spun 1000D nylon filaments
       const hash = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
-      const grain = (hash - Math.floor(hash) - 0.5) * 0.08;
-      height[y * size + x] = Math.max(0, Math.min(255, Math.round((h + grain) * 255)));
+      const grain = (hash - Math.floor(hash) - 0.5) * 0.05;
+
+      const h = (0.14 + 0.82 * arch * edgeFalloff * twinGroove) * cornerDip + grain;
+      height[y * size + x] = Math.max(0, Math.min(255, Math.round(h * 255)));
     }
   }
-  return height;
+  return { height, warpMask };
 }
 
-function getFabricTextures(): { bump: THREE.CanvasTexture; normal: THREE.CanvasTexture } {
-  if (cachedFabricBumpTex && cachedFabricNormalTex) {
-    return { bump: cachedFabricBumpTex, normal: cachedFabricNormalTex };
+function configureFabricTexture(tex: THREE.CanvasTexture, isSrgb: boolean): THREE.CanvasTexture {
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  // ExtrudeGeometry UVs are in meters: 9 tiles/m * 16 cells/tile = 144 basket cells/m (~6.9 mm/cell)
+  tex.repeat.set(9, 9);
+  tex.anisotropy = 8;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  if (isSrgb) {
+    tex.colorSpace = THREE.SRGBColorSpace;
   }
+  return markShared(tex);
+}
+
+function getFabricTextures(): SharedFabricTextures {
+  if (cachedFabricTextures) return cachedFabricTextures;
   const size = 256;
-  const height = buildCorduraHeightfield(size);
+  const { height, warpMask } = buildCorduraHeightfield(size);
 
-  // 1. Bump map canvas
-  const bumpCanvas = document.createElement("canvas");
-  bumpCanvas.width = size;
-  bumpCanvas.height = size;
-  const bCtx = bumpCanvas.getContext("2d")!;
-  const bImg = bCtx.createImageData(size, size);
+  // 1 & 2. Tonal 1000D Cordura Red & Blue Alliance diffuse maps (natural weave AO + warp/weft contrast)
+  const buildDiffuse = (baseR: number, baseG: number, baseB: number): THREE.CanvasTexture => {
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext("2d")!;
+    const img = ctx.createImageData(size, size);
+    for (let i = 0; i < size * size; i++) {
+      const h = height[i]! / 255; // ~0.12 in crevices .. ~0.96 on yarn crown
+      const isWarp = warpMask[i] === 1;
+      // Authentic woven nylon shading: darkened crevices + subtle warp/weft sheen difference
+      const shade = 0.74 + 0.32 * h + (isWarp ? 0.035 : -0.025);
+      // Slight subtle specular-lift desaturation right on the highest nylon crowns
+      const crownLift = Math.max(0, h - 0.72) * 18;
+      const p = i * 4;
+      img.data[p] = Math.max(0, Math.min(255, Math.round(baseR * shade + crownLift)));
+      img.data[p + 1] = Math.max(0, Math.min(255, Math.round(baseG * shade + crownLift * 0.85)));
+      img.data[p + 2] = Math.max(0, Math.min(255, Math.round(baseB * shade + crownLift * 0.85)));
+      img.data[p + 3] = 255;
+    }
+    ctx.putImageData(img, 0, 0);
+    return configureFabricTexture(new THREE.CanvasTexture(canvas), true);
+  };
+
+  const diffuseRed = buildDiffuse(186, 30, 34);
+  const diffuseBlue = buildDiffuse(30, 80, 214);
+
+  // 3. Roughness map: matte crevices (~0.94) to soft nylon yarn crowns (~0.68)
+  const roughCanvas = document.createElement("canvas");
+  roughCanvas.width = size;
+  roughCanvas.height = size;
+  const rCtx = roughCanvas.getContext("2d")!;
+  const rImg = rCtx.createImageData(size, size);
   for (let i = 0; i < size * size; i++) {
-    const v = height[i]!;
+    const h = height[i]! / 255;
+    const rVal = Math.max(0, Math.min(255, Math.round((0.94 - h * 0.26) * 255)));
     const p = i * 4;
-    bImg.data[p] = v;
-    bImg.data[p + 1] = v;
-    bImg.data[p + 2] = v;
-    bImg.data[p + 3] = 255;
+    rImg.data[p] = rVal;
+    rImg.data[p + 1] = rVal;
+    rImg.data[p + 2] = rVal;
+    rImg.data[p + 3] = 255;
   }
-  bCtx.putImageData(bImg, 0, 0);
-  const bumpTex = new THREE.CanvasTexture(bumpCanvas);
-  bumpTex.wrapS = THREE.RepeatWrapping;
-  bumpTex.wrapT = THREE.RepeatWrapping;
-  bumpTex.repeat.set(18, 18);
-  bumpTex.anisotropy = 4;
-  cachedFabricBumpTex = markShared(bumpTex);
+  rCtx.putImageData(rImg, 0, 0);
+  const roughness = configureFabricTexture(new THREE.CanvasTexture(roughCanvas), false);
 
-  // 2. Tangent-space Normal map derived via Sobel gradient of the Cordura heightfield
+  // 4. Tangent-space Normal map derived via Sobel gradient of the Cordura heightfield
   const normCanvas = document.createElement("canvas");
   normCanvas.width = size;
   normCanvas.height = size;
   const nCtx = normCanvas.getContext("2d")!;
   const nImg = nCtx.createImageData(size, size);
   const sample = (sx: number, sy: number) => height[((sy + size) % size) * size + ((sx + size) % size)]! / 255;
-  const strength = 2.6;
+  const strength = 2.8;
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const tl = sample(x - 1, y - 1);
@@ -300,29 +348,39 @@ function getFabricTextures(): { bump: THREE.CanvasTexture; normal: THREE.CanvasT
     }
   }
   nCtx.putImageData(nImg, 0, 0);
-  const normTex = new THREE.CanvasTexture(normCanvas);
-  normTex.wrapS = THREE.RepeatWrapping;
-  normTex.wrapT = THREE.RepeatWrapping;
-  normTex.repeat.set(18, 18);
-  normTex.anisotropy = 4;
-  cachedFabricNormalTex = markShared(normTex);
+  const normal = configureFabricTexture(new THREE.CanvasTexture(normCanvas), false);
 
-  return { bump: cachedFabricBumpTex, normal: cachedFabricNormalTex };
+  cachedFabricTextures = { height, heightSize: size, diffuseRed, diffuseBlue, roughness, normal };
+  return cachedFabricTextures;
 }
 
-function getDecalPlateGeo(): THREE.ExtrudeGeometry {
-  if (cachedDecalPlateGeo) return cachedDecalPlateGeo;
-  // Normalized unit rounded plaque (1x1 in XY, extruded 1 unit along +Z with crisp micro-bevel)
-  const shape = roundedRectShape(1, 1, 0.08);
-  const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: 1,
-    bevelEnabled: true,
-    bevelThickness: 0.22,
-    bevelSize: 0.018,
-    bevelSegments: 2,
-  });
-  cachedDecalPlateGeo = markShared(geo);
-  return cachedDecalPlateGeo;
+function getRobotContactShadowTexture(): THREE.CanvasTexture {
+  if (cachedRobotContactShadowTex) return cachedRobotContactShadowTex;
+  const size = 256;
+  const c = document.createElement("canvas");
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext("2d")!;
+  ctx.clearRect(0, 0, size, size);
+
+  // Soft studio ambient-occlusion contact shadow directly under the swerve chassis & bumpers
+  const drawSoftLayer = (pad: number, radius: number, alpha: number, blurPx: number) => {
+    ctx.save();
+    ctx.filter = `blur(${blurPx}px)`;
+    ctx.fillStyle = `rgba(4, 6, 10, ${alpha})`;
+    ctx.beginPath();
+    ctx.roundRect(pad, pad, size - pad * 2, size - pad * 2, radius);
+    ctx.fill();
+    ctx.restore();
+  };
+  drawSoftLayer(30, 34, 0.24, 16);
+  drawSoftLayer(42, 26, 0.3, 9);
+  drawSoftLayer(52, 20, 0.22, 4);
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.anisotropy = 4;
+  cachedRobotContactShadowTex = markShared(tex);
+  return cachedRobotContactShadowTex;
 }
 
 function getStudioGridTexture(accentColor = "#e5484d"): THREE.CanvasTexture {
@@ -404,25 +462,73 @@ function getStudioGridTexture(accentColor = "#e5484d"): THREE.CanvasTexture {
   return tex;
 }
 
-function getTeamDecalTextures(teamNum: string): { map: THREE.CanvasTexture; bump: THREE.CanvasTexture } {
+function getTeamDecalTextures(teamNum: string): {
+  map: THREE.CanvasTexture;
+  alpha: THREE.CanvasTexture;
+  bump: THREE.CanvasTexture;
+} {
   const key = (teamNum || "6390").trim().toUpperCase();
   const cached = cachedTeamTexMap.get(key);
   if (cached) return cached;
 
-  const W = 640;
-  const H = 200;
-  const c = document.createElement("canvas");
-  c.width = W;
-  c.height = H;
-  const ctx = c.getContext("2d")!;
-  ctx.clearRect(0, 0, W, H);
+  const fabric = getFabricTextures();
+  const W = 1024;
+  const H = 320;
 
-  const bc = document.createElement("canvas");
-  bc.width = W;
-  bc.height = H;
-  const bCtx = bc.getContext("2d")!;
-  bCtx.fillStyle = "#202020";
-  bCtx.fillRect(0, 0, W, H);
+  // 1. Pure satin-white heat-transfer vinyl albedo with subtle impressed Cordura micro-weave.
+  //    Keeping the entire RGB canvas white (with letter transparency driven solely by alphaMap)
+  //    prevents any dark bilinear filtering halo or seam around anti-aliased letter edges!
+  const mapCanvas = document.createElement("canvas");
+  mapCanvas.width = W;
+  mapCanvas.height = H;
+  const mCtx = mapCanvas.getContext("2d")!;
+  const mImg = mCtx.createImageData(W, H);
+  const fSize = fabric.heightSize;
+  for (let y = 0; y < H; y++) {
+    const fy = Math.floor(y * 0.85) % fSize;
+    for (let x = 0; x < W; x++) {
+      const fx = x % fSize;
+      const fh = fabric.height[fy * fSize + fx]! / 255;
+      // Clean satin-white HTV (#f3f5f8..#fcfdfe) with faint fabric impression (~4% tonal variation)
+      const lum = Math.round(240 + fh * 14);
+      const p = (y * W + x) * 4;
+      mImg.data[p] = lum;
+      mImg.data[p + 1] = lum;
+      mImg.data[p + 2] = Math.min(255, lum + 2);
+      mImg.data[p + 3] = 255;
+    }
+  }
+  mCtx.putImageData(mImg, 0, 0);
+
+  // 2. Crisp transparent-background alpha mask (NO backing box, NO border, ONLY flat vinyl letters)
+  const alphaCanvas = document.createElement("canvas");
+  alphaCanvas.width = W;
+  alphaCanvas.height = H;
+  const aCtx = alphaCanvas.getContext("2d")!;
+  aCtx.fillStyle = "#000000";
+  aCtx.fillRect(0, 0, W, H);
+
+  // 3. Subtle heat-pressed vinyl bump map: soft Cordura weave faintly telegraphing through the vinyl
+  const bumpCanvas = document.createElement("canvas");
+  bumpCanvas.width = W;
+  bumpCanvas.height = H;
+  const bCtx = bumpCanvas.getContext("2d")!;
+  const bImg = bCtx.createImageData(W, H);
+  for (let y = 0; y < H; y++) {
+    const fy = Math.floor(y * 0.85) % fSize;
+    for (let x = 0; x < W; x++) {
+      const fx = x % fSize;
+      const fh = fabric.height[fy * fSize + fx]!;
+      // Attenuated weave impression (150..235) representing thermally bonded HTV over 1000D Cordura
+      const v = Math.round(155 + (fh / 255) * 80);
+      const p = (y * W + x) * 4;
+      bImg.data[p] = v;
+      bImg.data[p + 1] = v;
+      bImg.data[p + 2] = v;
+      bImg.data[p + 3] = 255;
+    }
+  }
+  bCtx.putImageData(bImg, 0, 0);
 
   const digits = key.split("");
   const GLYPHS: Record<string, [number, number][]> = {
@@ -438,135 +544,116 @@ function getTeamDecalTextures(teamNum: string): { map: THREE.CanvasTexture; bump
     "9": [[0.96, 0.52], [0.2, 0.52], [0.04, 0.38], [0.04, 0.15], [0.22, 0], [0.8, 0], [0.96, 0.15], [0.96, 0.84], [0.8, 1], [0.2, 1], [0.08, 0.88]],
   };
   const allVector = digits.length > 0 && digits.every((ch) => Boolean(GLYPHS[ch]));
-  const drawGlyphs = (targetCtx: CanvasRenderingContext2D, passes: readonly (readonly [string, number])[]) => {
+  const drawGlyphs = (targetCtx: CanvasRenderingContext2D, stroke: string, lineWidth: number) => {
     if (allVector) {
-      const gh = 144;
-      const gw = Math.min(104, Math.floor((W - 84) / Math.max(1, digits.length) - 24));
-      const gap = 26;
+      const gh = 224;
+      const gw = Math.min(164, Math.floor((W - 140) / Math.max(1, digits.length) - 42));
+      const gap = 44;
       const totalW = digits.length * gw + (digits.length - 1) * gap;
       const startX = (W - totalW) / 2;
       const startY = (H - gh) / 2;
       targetCtx.save();
-      targetCtx.transform(1, 0, -0.07, 1, 10, 0);
+      targetCtx.transform(1, 0, -0.065, 1, 14, 0);
       targetCtx.lineCap = "square";
       targetCtx.lineJoin = "miter";
-      for (const [stroke, w] of passes) {
-        targetCtx.strokeStyle = stroke;
-        targetCtx.lineWidth = w;
-        digits.forEach((ch, idx) => {
-          const pts = GLYPHS[ch]!;
-          const ox = startX + idx * (gw + gap);
-          targetCtx.beginPath();
-          pts.forEach(([px, py], i) => {
-            const x = ox + px * gw;
-            const y = startY + py * gh;
-            if (i === 0) targetCtx.moveTo(x, y);
-            else targetCtx.lineTo(x, y);
-          });
-          targetCtx.stroke();
+      targetCtx.miterLimit = 3;
+      targetCtx.strokeStyle = stroke;
+      targetCtx.lineWidth = lineWidth;
+      digits.forEach((ch, idx) => {
+        const pts = GLYPHS[ch]!;
+        const ox = startX + idx * (gw + gap);
+        targetCtx.beginPath();
+        pts.forEach(([px, py], i) => {
+          const x = ox + px * gw;
+          const y = startY + py * gh;
+          if (i === 0) targetCtx.moveTo(x, y);
+          else targetCtx.lineTo(x, y);
         });
-      }
+        targetCtx.stroke();
+      });
       targetCtx.restore();
     } else {
       targetCtx.save();
-      targetCtx.translate(W / 2, H / 2 + 4);
-      targetCtx.scale(0.82, 1.2);
-      targetCtx.font = "900 120px 'Eurostile', 'Microgramma', 'Barlow Condensed', 'Roboto Condensed', sans-serif";
+      targetCtx.translate(W / 2, H / 2 + 6);
+      targetCtx.scale(0.84, 1.18);
+      targetCtx.font = "900 192px 'Eurostile', 'Microgramma', 'Barlow Condensed', 'Roboto Condensed', sans-serif";
       targetCtx.textAlign = "center";
       targetCtx.textBaseline = "middle";
-      const [outer, inner] = passes;
-      if (outer) {
-        targetCtx.strokeStyle = outer[0];
-        targetCtx.lineWidth = 10;
-        targetCtx.strokeText(key, 0, 0);
-      }
-      if (inner) {
-        targetCtx.fillStyle = inner[0];
-        targetCtx.fillText(key, 0, 0);
-      }
+      targetCtx.fillStyle = stroke;
+      targetCtx.fillText(key, 0, 0);
       targetCtx.restore();
     }
   };
 
-  // Subtle crisp bevel outline + pure matte vinyl white digits
-  drawGlyphs(ctx, [
-    ["rgba(8,10,16,0.68)", 27],
-    ["#f8fafc", 19],
-  ]);
-  // Embossed vinyl heightfield for crisp edge lighting on raised digits
-  drawGlyphs(bCtx, [
-    ["#909090", 26],
-    ["#ffffff", 18],
-  ]);
+  // Crisp flat white vinyl silhouette (NO black outline, NO backing box)
+  drawGlyphs(aCtx, "#ffffff", 34);
 
-  const mapTex = new THREE.CanvasTexture(c);
+  const mapTex = new THREE.CanvasTexture(mapCanvas);
   mapTex.colorSpace = THREE.SRGBColorSpace;
-  mapTex.anisotropy = 4;
+  mapTex.anisotropy = 8;
   markShared(mapTex);
 
-  const bumpTex = new THREE.CanvasTexture(bc);
-  bumpTex.anisotropy = 4;
+  const alphaTex = new THREE.CanvasTexture(alphaCanvas);
+  alphaTex.anisotropy = 8;
+  markShared(alphaTex);
+
+  const bumpTex = new THREE.CanvasTexture(bumpCanvas);
+  bumpTex.anisotropy = 8;
   markShared(bumpTex);
 
-  const pair = { map: mapTex, bump: bumpTex };
-  cachedTeamTexMap.set(key, pair);
-  return pair;
+  const set = { map: mapTex, alpha: alphaTex, bump: bumpTex };
+  cachedTeamTexMap.set(key, set);
+  return set;
 }
 
 function getRobotMaterials(): SharedRobotMats {
   if (cachedRobotMats) return cachedRobotMats;
   const fabric = getFabricTextures();
+  const contactTex = getRobotContactShadowTexture();
   cachedRobotMats = {
-    alu: markShared(new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.24, metalness: 0.9 })),
+    alu: markShared(new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.27, metalness: 0.88 })),
     darkAlu: markShared(
       new THREE.MeshPhysicalMaterial({
-        color: 0x262c36,
-        roughness: 0.34,
-        metalness: 0.8,
-        clearcoat: 0.24,
-        clearcoatRoughness: 0.34,
+        color: 0x2a2f38,
+        roughness: 0.38,
+        metalness: 0.72,
+        clearcoat: 0.22,
+        clearcoatRoughness: 0.4,
       }),
     ),
-    wheel: markShared(new THREE.MeshStandardMaterial({ color: 0x15171c, roughness: 0.9, metalness: 0.05 })),
+    wheel: markShared(new THREE.MeshStandardMaterial({ color: 0x181a20, roughness: 0.88, metalness: 0.04 })),
     accent: markShared(new THREE.MeshStandardMaterial({ color: 0xe5484d, roughness: 0.3, metalness: 0.72 })),
     bumperRed: markShared(
       new THREE.MeshStandardMaterial({
-        color: 0xb91c1c,
-        roughness: 0.78,
-        metalness: 0.03,
-        bumpMap: fabric.bump,
-        bumpScale: 0.006,
+        color: 0xffffff,
+        map: fabric.diffuseRed,
+        roughness: 1.0,
+        roughnessMap: fabric.roughness,
+        metalness: 0.02,
         normalMap: fabric.normal,
-        normalScale: new THREE.Vector2(0.32, 0.32),
+        normalScale: new THREE.Vector2(0.62, 0.62),
       }),
     ),
     bumperBlue: markShared(
       new THREE.MeshStandardMaterial({
-        color: 0x1d4ed8,
-        roughness: 0.78,
-        metalness: 0.03,
-        bumpMap: fabric.bump,
-        bumpScale: 0.006,
+        color: 0xffffff,
+        map: fabric.diffuseBlue,
+        roughness: 1.0,
+        roughnessMap: fabric.roughness,
+        metalness: 0.02,
         normalMap: fabric.normal,
-        normalScale: new THREE.Vector2(0.32, 0.32),
+        normalScale: new THREE.Vector2(0.62, 0.62),
       }),
     ),
-    decalPlateRed: markShared(
-      new THREE.MeshStandardMaterial({
-        color: 0x991b1b,
-        roughness: 0.46,
-        metalness: 0.06,
-        bumpMap: fabric.bump,
-        bumpScale: 0.0018,
-      }),
-    ),
-    decalPlateBlue: markShared(
-      new THREE.MeshStandardMaterial({
-        color: 0x1e40af,
-        roughness: 0.46,
-        metalness: 0.06,
-        bumpMap: fabric.bump,
-        bumpScale: 0.0018,
+    contactShadow: markShared(
+      new THREE.MeshBasicMaterial({
+        map: contactTex,
+        transparent: true,
+        opacity: 0.78,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
       }),
     ),
     chevron: markShared(new THREE.MeshBasicMaterial({ color: 0xf8fafc, side: THREE.DoubleSide })),
@@ -769,7 +856,7 @@ export function createStudioLighting(
   keyLight.castShadow = initialQuality !== "low";
   keyLight.shadow.mapSize.set(shadowMapSize, shadowMapSize);
   keyLight.shadow.bias = -0.0004;
-  keyLight.shadow.normalBias = Math.max(0.0008, scale * 0.004);
+  keyLight.shadow.normalBias = Math.min(0.014, Math.max(0.0008, initialShadowExtent * 0.0022));
   keyLight.shadow.radius = 3.2;
   scene.add(keyLight);
   scene.add(keyLight.target);
@@ -830,6 +917,7 @@ export function createStudioLighting(
     keyLight.shadow.camera.right = shadowExtent;
     keyLight.shadow.camera.top = shadowExtent;
     keyLight.shadow.camera.bottom = -shadowExtent;
+    keyLight.shadow.normalBias = Math.min(0.014, Math.max(0.0008, shadowExtent * 0.0022));
     keyLight.shadow.camera.updateProjectionMatrix();
     keyLight.target.updateMatrixWorld();
 
@@ -937,7 +1025,15 @@ export function createStudioRobotMesh(opts: StudioRobotOptions = {}): THREE.Grou
   const bW = chassisW + 0.14;
   const frameY = 0.095;
 
-  // 1. Hollow Rounded Fabric-Textured Perimeter Bumpers
+  // 0. Soft Grounded Studio Contact AO Shadow directly underneath the chassis & bumpers
+  const contactShadow = new THREE.Mesh(unitPlane, mats.contactShadow);
+  contactShadow.rotation.x = -Math.PI / 2;
+  contactShadow.scale.set(bL + 0.24, bW + 0.24, 1);
+  contactShadow.position.y = 0.0015;
+  contactShadow.renderOrder = -1;
+  root.add(contactShadow);
+
+  // 1. Hollow Rounded 1000D Cordura Fabric Perimeter Bumpers
   const bumperGeo = getBumperGeo(bL, bW, bumperH, chassisL, chassisW);
   const bumper = new THREE.Mesh(bumperGeo, bumperColor === "red" ? mats.bumperRed : mats.bumperBlue);
   bumper.position.y = 0.055 + bumperH;
@@ -945,52 +1041,44 @@ export function createStudioRobotMesh(opts: StudioRobotOptions = {}): THREE.Grou
   bumper.receiveShadow = true;
   root.add(bumper);
 
-  // 2. Crisp Slightly-Raised / Embossed 3D Team # Vinyl Decal Plates on all 4 bumper faces
+  // 2. Crisp Flat White Heat-Transfer Vinyl Team # Lettering directly on the woven Cordura bumper faces
+  //    (ZERO raised backing plate, ZERO rectangular seam — transparent alphaMap leaves ONLY the white letters!)
   if (showTeamDecals) {
     const teamTex = getTeamDecalTextures(teamNumber);
-    const decalPlateGeo = getDecalPlateGeo();
-    const plateMat = bumperColor === "red" ? mats.decalPlateRed : mats.decalPlateBlue;
     const decalMat = new THREE.MeshStandardMaterial({
       map: teamTex.map,
+      alphaMap: teamTex.alpha,
       bumpMap: teamTex.bump,
-      bumpScale: 0.0038,
+      bumpScale: 0.0014,
       transparent: true,
-      alphaTest: 0.08,
-      roughness: 0.36,
-      metalness: 0.04,
+      alphaTest: 0.03,
+      depthWrite: false,
+      roughness: 0.34,
+      metalness: 0.02,
       polygonOffset: true,
-      polygonOffsetFactor: -1,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
     });
-    const dWLong = Math.min(0.46, Math.max(0.24, chassisL * 0.64));
-    const dWWide = Math.min(0.46, Math.max(0.24, chassisW * 0.64));
-    const dH = Math.min(0.118, bumperH * 0.8);
-    const plateDepth = 0.0032; // 3.2 mm raised beveled vinyl plaque proud of outer Cordura surface
+    const dWLong = Math.min(0.46, Math.max(0.24, chassisL * 0.62));
+    const dWWide = Math.min(0.46, Math.max(0.24, chassisW * 0.62));
+    const dH = Math.min(0.114, bumperH * 0.78);
     const decalY = 0.055 + bumperH * 0.5;
-    // Outer bumper face sits at halfDim + 0.016 (from ExtrudeGeometry bevelSize = 0.016)
-    const addEmbossedDecal = (x: number, z: number, ry: number, spanW: number) => {
-      const holder = new THREE.Group();
-      holder.position.set(x, decalY, z);
-      holder.rotation.y = ry;
-
-      // Raised beveled 3D vinyl backing plate slightly proud of the Cordura fabric
-      const plate = new THREE.Mesh(decalPlateGeo, plateMat);
-      plate.scale.set(spanW + 0.022, dH + 0.012, plateDepth);
-      plate.position.z = 0.0004;
-      plate.castShadow = true;
-      plate.receiveShadow = true;
-
-      // Crisp embossed matte vinyl team numerals seated cleanly on the raised plate face
+    // Outer bumper face sits at halfDim + 0.016 (from ExtrudeGeometry bevelSize = 0.016);
+    // offset by just 0.8 mm flush onto the Cordura surface with polygonOffset to eliminate z-fighting.
+    const flushOffset = 0.0168;
+    const addVinylLettering = (x: number, z: number, ry: number, spanW: number) => {
       const letters = new THREE.Mesh(unitPlane, decalMat);
+      letters.position.set(x, decalY, z);
+      letters.rotation.y = ry;
       letters.scale.set(spanW, dH, 1);
-      letters.position.z = plateDepth * 1.24 + 0.0012;
-
-      holder.add(plate, letters);
-      root.add(holder);
+      letters.castShadow = false;
+      letters.receiveShadow = true;
+      root.add(letters);
     };
-    addEmbossedDecal(bL / 2 + 0.016, 0, Math.PI / 2, dWWide);
-    addEmbossedDecal(-bL / 2 - 0.016, 0, -Math.PI / 2, dWWide);
-    addEmbossedDecal(0, bW / 2 + 0.016, 0, dWLong);
-    addEmbossedDecal(0, -bW / 2 - 0.016, Math.PI, dWLong);
+    addVinylLettering(bL / 2 + flushOffset, 0, Math.PI / 2, dWWide);
+    addVinylLettering(-bL / 2 - flushOffset, 0, -Math.PI / 2, dWWide);
+    addVinylLettering(0, bW / 2 + flushOffset, 0, dWLong);
+    addVinylLettering(0, -bW / 2 - flushOffset, Math.PI, dWLong);
   }
 
   // 3. Brushed-Aluminum 2x1" Perimeter Frame Rails + Recessed Anodized Bellypan + Upper Electronics Deck
@@ -1019,7 +1107,7 @@ export function createStudioRobotMesh(opts: StudioRobotOptions = {}): THREE.Grou
   addBox(railThick, railH, chassisW, -chassisL / 2 + railThick / 2, frameY, 0, mats.alu);
   addBox(chassisL, railH, railThick, 0, frameY, -chassisW / 2 + railThick / 2, mats.alu);
   addBox(chassisL, railH, railThick, 0, frameY, chassisW / 2 - railThick / 2, mats.alu);
-  addBox(chassisL - 0.05, 0.01, chassisW - 0.05, 0, frameY - 0.02, 0, mats.darkAlu, false);
+  addBox(chassisL - 0.05, 0.01, chassisW - 0.05, 0, frameY - 0.02, 0, mats.darkAlu, true);
 
   // Subtle upper electronics plate
   addBox(chassisL * 0.64, 0.016, chassisW * 0.64, 0, frameY + 0.036, 0, mats.alu);

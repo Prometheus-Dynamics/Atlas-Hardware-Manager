@@ -275,6 +275,14 @@ impl Boards {
     pub fn defaults(&self) -> BTreeMap<String, String> {
         lock(&self.defaults).clone()
     }
+
+    /// Wakes every open board reader immediately (e.g. after `scan.now` or a board reboot).
+    pub fn wake_all(&self) {
+        let open = lock(&self.open);
+        for entry in open.values() {
+            entry.dirty.notify_one();
+        }
+    }
 }
 
 /// What the page needs to reach one board.
@@ -332,11 +340,13 @@ fn board_display_name(core: &Core, target: &Target) -> String {
 }
 
 /// The session the scan keeps with this board, when it is an Orion node the scan has reached.
-/// Falls back across all recorded link addresses for multi-homed boards (e.g. USB + Ethernet).
+/// Falls back across all recorded link addresses for multi-homed boards (e.g. USB + Ethernet),
+/// preferring a live session over a stale disconnected handle after a reboot.
 fn handle(core: &Core, target: &Target) -> Option<Handle> {
     let sessions = core.sessions()?;
-    if let Some(h) = sessions.existing(&target.address) {
-        return Some(h);
+    let mut candidates = Vec::new();
+    if !target.address.is_empty() {
+        candidates.push(target.address.clone());
     }
     let alt_addresses: Vec<String> = core.with_inventory(|inv| {
         inv.get(&target.key)
@@ -350,8 +360,28 @@ fn handle(core: &Core, target: &Target) -> Option<Handle> {
             })
             .unwrap_or_default()
     });
-    for addr in alt_addresses {
-        if let Some(h) = sessions.existing(&addr) {
+    candidates.extend(alt_addresses);
+
+    let mut fallback: Option<Handle> = None;
+    for addr in &candidates {
+        if let Some(h) = sessions.existing(addr) {
+            if matches!(h.presence(), Presence::Found(_)) {
+                return Some(h);
+            }
+            if fallback.is_none() {
+                fallback = Some(h);
+            }
+        }
+    }
+    if fallback.is_some() {
+        return fallback;
+    }
+    // If an online Orion board lost its session entry across a reboot/link flap, re-acquire it.
+    for addr in &candidates {
+        if addr.starts_with("orion")
+            && let Ok(parsed) = addr.parse::<Address>()
+            && let Some(h) = sessions.handle(&parsed)
+        {
             return Some(h);
         }
     }
@@ -1868,27 +1898,31 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 // what it runs.
                 "board.slots.confirm" => slots.confirm().await,
                 "board.slots.rollback" => slots.roll_back().await,
-                _ => match core.boards().follower.clone() {
-                    Some(follower) => {
-                        let started = follower
-                            .start_trial(
-                                &slots,
-                                &handle,
-                                TrialStart {
-                                    id: &slot,
-                                    keep_default: false,
-                                    keep_old: false,
-                                    force: false,
-                                    now_ms: now_ms(),
-                                },
-                            )
-                            .await
-                            .map(drop);
-                        follow_trial(core, &id, slots.clone(), handle.clone());
-                        started
+                _ => {
+                    // Best-effort LED indicator notification before trial reboot.
+                    set_indicator_reboot_best_effort(handle.clone());
+                    match core.boards().follower.clone() {
+                        Some(follower) => {
+                            let started = follower
+                                .start_trial(
+                                    &slots,
+                                    &handle,
+                                    TrialStart {
+                                        id: &slot,
+                                        keep_default: false,
+                                        keep_old: false,
+                                        force: false,
+                                        now_ms: now_ms(),
+                                    },
+                                )
+                                .await
+                                .map(drop);
+                            follow_trial(core, &id, slots.clone(), handle.clone());
+                            started
+                        }
+                        None => slots.start_trial(&slot, false, false, false).await,
                     }
-                    None => slots.start_trial(&slot, false, false, false).await,
-                },
+                }
             };
             let what = match name.trim_start_matches("board.slots.") {
                 "rollback" => "roll back",
@@ -1976,6 +2010,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 entry.install = Some(Following { job, file });
                 entry.dirty.notify_one();
             }
+            spawn_install_indicator(core.clone(), id.clone(), job);
             Ok(json!({ "job": job.0 }))
         }
         // Clears a finished install's line from the page.
@@ -2679,9 +2714,135 @@ async fn send_ring_pixels(
     Ok(())
 }
 
-/// Runs locate on a board: prefers a board-provided `locate` action (simulated boards / custom
-/// handlers), otherwise flashes the board's `pixels/1` LED ring 3 times and clears it.
+/// Best-effort helper to drive a board's `indicator/1` (`lemnos.lights`) state without ever
+/// blocking or failing the caller.
+async fn set_indicator_state(handle: &Handle, resource: &str, state: &str, progress: u16) -> bool {
+    let payload = format!("{state} {progress}");
+    tokio::time::timeout(
+        Duration::from_millis(900),
+        call_device_method(handle, resource, "indicator/1", "set", payload.as_bytes()),
+    )
+    .await
+    .is_ok_and(|res| res.is_ok())
+}
+
+/// Best-effort notification to `indicator/1` when a board begins a slot trial reboot.
+fn set_indicator_reboot_best_effort(handle: Handle) {
+    tokio::spawn(async move {
+        let Ok(Ok(Some(res))) = tokio::time::timeout(
+            Duration::from_millis(900),
+            find_contract_resource(&handle, "indicator/1"),
+        )
+        .await
+        else {
+            return;
+        };
+        if !set_indicator_state(&handle, &res, "reboot", 65535).await {
+            let _ = set_indicator_state(&handle, &res, "verifying", 65535).await;
+        }
+    });
+}
+
+/// Drives the board's `indicator/1` (`lemnos.lights`) LED ring smoothly during an OTA slot
+/// upload & install (`set writing <permille 0..1000>`), then shows `done` -> `idle` or `failed`.
+fn spawn_install_indicator(core: Core, id: String, job: JobId) {
+    tokio::spawn(async move {
+        let Ok(t) = target(&core, &id) else { return };
+        let Some(handle) = handle(&core, &t) else {
+            return;
+        };
+        let Ok(Ok(Some(res))) = tokio::time::timeout(
+            Duration::from_millis(1200),
+            find_contract_resource(&handle, "indicator/1"),
+        )
+        .await
+        else {
+            return;
+        };
+
+        let mut last_state: Option<(&'static str, u16)> = None;
+        let deadline = Instant::now() + Duration::from_secs(60 * 15);
+        while Instant::now() < deadline {
+            let stage = core
+                .boards()
+                .installs
+                .get()
+                .and_then(|opt| opt.as_ref())
+                .and_then(|inst| inst.stage(job));
+            let Some(stage) = stage else {
+                break;
+            };
+            match stage {
+                Stage::Preparing | Stage::WaitingForBoard { .. } => {
+                    let want = ("writing", 20u16);
+                    if last_state != Some(want) {
+                        let _ = set_indicator_state(&handle, &res, want.0, want.1).await;
+                        last_state = Some(want);
+                    }
+                }
+                Stage::Sending { sent, total } => {
+                    #[allow(clippy::cast_precision_loss)]
+                    let frac = if total == 0 {
+                        0.0
+                    } else {
+                        (sent as f64 / total as f64).clamp(0.0, 1.0)
+                    };
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let raw = 50 + (frac * 650.0).round() as u16;
+                    // Quantize to 20-permille (2%) steps for smooth sweep without flooding Orion.
+                    let permille = ((raw / 20) * 20).clamp(50, 700);
+                    let want = ("writing", permille);
+                    if last_state != Some(want) {
+                        let _ = set_indicator_state(&handle, &res, want.0, want.1).await;
+                        last_state = Some(want);
+                    }
+                }
+                Stage::Installing { percent, .. } => {
+                    let frac = f64::from(percent.unwrap_or(50)).clamp(0.0, 100.0) / 100.0;
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                    let raw = 700 + (frac * 280.0).round() as u16;
+                    let permille = ((raw / 20) * 20).clamp(700, 980);
+                    let want = ("writing", permille);
+                    if last_state != Some(want) {
+                        let _ = set_indicator_state(&handle, &res, want.0, want.1).await;
+                        last_state = Some(want);
+                    }
+                }
+                Stage::Unknown { .. } => {}
+                Stage::Done { .. } => {
+                    let _ = set_indicator_state(&handle, &res, "writing", 1000).await;
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    let _ = set_indicator_state(&handle, &res, "done", 65535).await;
+                    tokio::time::sleep(Duration::from_millis(1800)).await;
+                    let _ = set_indicator_state(&handle, &res, "idle", 65535).await;
+                    break;
+                }
+                Stage::Failed { .. } => {
+                    let _ = set_indicator_state(&handle, &res, "failed", 65535).await;
+                    break;
+                }
+                Stage::Cancelled => {
+                    let _ = set_indicator_state(&handle, &res, "idle", 65535).await;
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(350)).await;
+        }
+    });
+}
+
+/// Runs locate on a board: prefers Lemnos's layered `indicator/1` (`lemnos.lights` `locate 5`)
+/// so Locate cleanly overrides app-layer LED animations at the driver layer with zero fighting,
+/// then falls back to a board-provided `locate` action (simulated boards / custom handlers),
+/// and finally to flashing the raw `pixels/1` LED ring.
 async fn run_locate(handle: Handle) -> Result<String, String> {
+    if let Ok(Some(indicator_res)) = find_contract_resource(&handle, "indicator/1").await {
+        call_device_method(&handle, &indicator_res, "indicator/1", "locate", b"5").await?;
+        return Ok(format!(
+            "locate indicator active on {} (5 s)",
+            indicator_res.trim_start_matches(lemnos::RESOURCE_PREFIX)
+        ));
+    }
     let actions = BoardActions::new(handle.clone());
     if let Ok(catalog) = actions.catalog().await
         && let Some(entry) = catalog.get("locate")

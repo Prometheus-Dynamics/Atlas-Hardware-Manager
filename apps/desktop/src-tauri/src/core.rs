@@ -767,7 +767,7 @@ impl Core {
     }
 
     /// Triggers an immediate discovery pass across every registered driver family without leaving
-    /// the scanner paused.
+    /// the scanner paused, and wakes open board readers so rebooted boards reconnect immediately.
     pub fn scan_now(&self) {
         if let Some(control) = lock(&self.inner.scan).as_ref() {
             control.resume_all();
@@ -775,6 +775,7 @@ impl Core {
                 control.ask_again(family);
             }
         }
+        self.inner.boards.wake_all();
     }
 
     /// Whether every driver that serves this link has answered on it since the app opened. A

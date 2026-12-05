@@ -30,7 +30,7 @@ export const SOCKET_META: Record<SocketType, SocketMeta> = {
   Mesh:       { type: "Mesh",       shape: "hex",     color: "#14b8a6", label: "3D Map / Mesh" },
 };
 
-export type NodeSource = "Eidos" | "Styx" | "Daedalus" | "MCU";
+export type NodeSource = "Eidos" | "Styx" | "Daedalus" | "Lemnos";
 
 export type PaletteCategory =
   | "Camera & Input"
@@ -1049,10 +1049,10 @@ export const EIDOS_CATALOG: CatalogNode[] = [
 export const MCU_CATALOG: CatalogNode[] = [
   {
     id: "cam",
-    name: "MCU Camera (cam)",
-    source: "MCU",
+    name: "Camera Input",
+    source: "Styx",
     category: "Camera & Input",
-    desc: "Captures compact R8 grayscale frames from the onboard MCU sensor or virtual feed.",
+    desc: "Captures compact R8 grayscale frames from the onboard sensor or virtual feed.",
     inputs: [],
     outputs: [{ name: "gray", type: "Gray" }],
     params: [
@@ -1062,10 +1062,10 @@ export const MCU_CATALOG: CatalogNode[] = [
   },
   {
     id: "blur",
-    name: "Box Blur (blur)",
-    source: "MCU",
+    name: "Blur",
+    source: "Eidos",
     category: "Filters & Preprocess",
-    desc: "Fast 3×3 integer box blur to denoise low-res MCU frames in SRAM.",
+    desc: "Fast 3×3 integer box blur to denoise low-res frames in SRAM.",
     inputs: [{ name: "gray", type: "Gray" }],
     outputs: [{ name: "gray", type: "Gray" }],
     params: [
@@ -1075,8 +1075,8 @@ export const MCU_CATALOG: CatalogNode[] = [
   },
   {
     id: "sobel",
-    name: "Sobel Edges (sobel)",
-    source: "MCU",
+    name: "Sobel",
+    source: "Eidos",
     category: "Filters & Preprocess",
     desc: "Computes fast integer Sobel edge gradients for corner and quad extraction.",
     inputs: [{ name: "gray", type: "Gray" }],
@@ -1088,10 +1088,10 @@ export const MCU_CATALOG: CatalogNode[] = [
   },
   {
     id: "fast",
-    name: "FAST Corners (fast)",
-    source: "MCU",
+    name: "FAST",
+    source: "Eidos",
     category: "Filters & Preprocess",
-    desc: "Lightweight FAST-9 corner extractor tuned for ESP32-S3 SIMD.",
+    desc: "Lightweight FAST-9 corner extractor tuned for embedded SIMD.",
     inputs: [{ name: "gray", type: "Gray" }],
     outputs: [{ name: "detections", type: "Detections" }],
     params: [
@@ -1101,8 +1101,8 @@ export const MCU_CATALOG: CatalogNode[] = [
   },
   {
     id: "threshold",
-    name: "Threshold (threshold)",
-    source: "MCU",
+    name: "Threshold",
+    source: "Eidos",
     category: "Color & Threshold",
     desc: "Fixed binary cutoff splitting grayscale pixels into a 1-bit foreground mask.",
     inputs: [{ name: "gray", type: "Gray" }],
@@ -1114,8 +1114,8 @@ export const MCU_CATALOG: CatalogNode[] = [
   },
   {
     id: "otsu",
-    name: "Otsu Threshold (otsu)",
-    source: "MCU",
+    name: "Otsu",
+    source: "Eidos",
     category: "Color & Threshold",
     desc: "Histogram-based automatic binary thresholding for varying ambient light.",
     inputs: [{ name: "gray", type: "Gray" }],
@@ -1127,8 +1127,8 @@ export const MCU_CATALOG: CatalogNode[] = [
   },
   {
     id: "ccl",
-    name: "Connected Blobs (ccl)",
-    source: "MCU",
+    name: "CCL",
+    source: "Eidos",
     category: "Contours & Morphology",
     desc: "Single-pass connected component labeling producing blob boxes and centroids.",
     inputs: [{ name: "mask", type: "Mask" }],
@@ -1140,8 +1140,8 @@ export const MCU_CATALOG: CatalogNode[] = [
   },
   {
     id: "apriltag",
-    name: "AprilTag (apriltag)",
-    source: "MCU",
+    name: "AprilTag",
+    source: "Eidos",
     category: "AprilTag & Fiducials",
     desc: "Compact embedded AprilTag decoder emitting tag IDs and corner quads.",
     inputs: [{ name: "gray", type: "Gray" }],
@@ -1154,10 +1154,10 @@ export const MCU_CATALOG: CatalogNode[] = [
   },
   {
     id: "out",
-    name: "Serial / LED Out (out)",
-    source: "MCU",
+    name: "LED / Display Output",
+    source: "Lemnos",
     category: "Outputs & Publish",
-    desc: "Publishes detections over USB-Serial telemetry and drives the onboard status LED.",
+    desc: "Publishes detections over USB-Serial telemetry and drives the onboard LED / display.",
     inputs: [{ name: "detections", type: "Detections" }],
     outputs: [],
     params: [

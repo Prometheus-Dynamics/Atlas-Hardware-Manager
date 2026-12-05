@@ -191,16 +191,18 @@ impl Controllers {
                 hw
             }
         };
-        let mut snap = match tokio::time::timeout(Duration::from_secs(2), reader.snapshot()).await {
-            Ok(s) => s,
-            Err(_) => return Vec::new(),
-        };
+        let mut snap =
+            match tokio::time::timeout(Duration::from_millis(1400), reader.snapshot()).await {
+                Ok(s) => s,
+                Err(_) => return Vec::new(),
+            };
         if snap.first_samples_due
             || snap.devices.is_empty()
             || snap.devices.iter().all(|d| d.readings.is_empty())
         {
-            tokio::time::sleep(Duration::from_millis(550)).await;
-            if let Ok(next) = tokio::time::timeout(Duration::from_secs(2), reader.snapshot()).await
+            tokio::time::sleep(Duration::from_millis(420)).await;
+            if let Ok(next) =
+                tokio::time::timeout(Duration::from_millis(1400), reader.snapshot()).await
             {
                 snap = next;
             }

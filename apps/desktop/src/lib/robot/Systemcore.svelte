@@ -3,7 +3,7 @@
   // - Honest state presentation when Orion is not installed (clean setup card, zero dimmed fake data)
   // - Unified Raze-style tabbed workspace once Orion is live:
   //   Overview · Hardware · CAN Bus · Orion & NT4 · Logs · Updates
-  // - Merges `controller.hardware` 1.5 s polling + live `board:<orionBoardId>` Orion telemetry
+  // - Merges `controller.hardware` 1.2 s single-flight polling + live `board:<orionBoardId>` Orion telemetry
   // - Reuses `HardwareCharts.svelte` (Hardware tab) & `OrionTopicsWorkspace.svelte` (Orion & NT4 tab)
   // - High-density multi-bus CAN Monitor supporting all 5 SPI CAN buses (`can_s0`..`can_s4`)
   import { untrack } from "svelte";
@@ -87,6 +87,7 @@
     stateTone: "ok" | "warn" | "err" | "neu";
     bitrateLabel: string;
     busLoad: number | null;
+    busLoadEstimated: boolean;
     rxFrames: number | null;
     txFrames: number | null;
     rxErrors: number | null;
@@ -112,6 +113,7 @@
   ];
 
   const device = $derived(inventory().devices.find((d) => d.id === id));
+  const hasDevice = $derived(device !== undefined);
   const word = $derived(device ? stateOf(device) : undefined);
   const teamNum = $derived(device?.identity.attributes["team"] ?? device?.serial ?? id.split(":")[1] ?? "—");
 
@@ -119,6 +121,7 @@
   let status = $state<ControllerStatus | null>(null);
   let liveHardware = $state<HardwareDevice[]>([]);
   let hwHistories = $state<Record<string, number[]>>({});
+  let polledHwTs = $state<number>(0);
   let hwLastTs = $state<number>(0);
   let cpuHist = $state<number[]>([]);
   let tempHist = $state<number[]>([]);
@@ -177,12 +180,18 @@
 
   const orionBoardId = $derived(device?.orion_id || linkedOrionDevice?.id || id);
   const orionBoard = $derived(orionBoardId ? topic<BoardView>(`board:${orionBoardId}`) : undefined);
+  const orionReadMs = $derived(orionBoard?.read_ms ?? 0);
 
   const hasOrion = $derived(
     status !== null
       ? Boolean(status.orion_installed || status.orion_reachable)
       : device?.orion_ready === true,
   );
+  // Pure primitive effect triggers (Svelte 5 `===` equality prevents inventory-tick teardown storms).
+  const openBoardTarget = $derived(app.ready && hasDevice && hasOrion ? orionBoardId : "");
+  const statusTarget = $derived(app.ready && hasDevice ? id : "");
+  const hwPollTarget = $derived(app.ready && hasDevice && hasOrion ? id : "");
+
   const checkingInitial = $derived(loading && status === null && device?.orion_ready === undefined);
   const coreBundleProducts = $derived(
     (status?.products ?? []).filter((p) => p.name.startsWith("systemcore-")),
@@ -193,16 +202,39 @@
   const bundleNeedsUpdate = $derived(coreBundleProducts.some((p) => p.offer !== "current"));
 
   // Keep the linked Orion board session open when Orion is reachable so `board:<orionBoardId>` and
-  // `board_fast:<orionBoardId>` stream live hardware, actions, and animated charts!
+  // `board_fast:<orionBoardId>` stream live hardware, actions, and animated charts.
+  // Depends ONLY on primitive `openBoardTarget` so inventory updates never cause open/close storms.
   $effect(() => {
-    const ready = app.ready && Boolean(device) && hasOrion;
-    const openId = orionBoardId;
-    if (!ready || !openId) return;
-    const ask = () => void call("board.open", { id: openId }).catch(() => {});
-    ask();
-    const timer = window.setInterval(ask, 4000);
+    const openId = openBoardTarget;
+    if (!openId) return;
+    let cancelled = false;
+    let inFlight = false;
+    let timer: number | undefined;
+
+    const scheduleKeepalive = () => {
+      if (cancelled) return;
+      timer = window.setTimeout(() => {
+        void poke();
+      }, 9000);
+    };
+
+    const poke = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      try {
+        await call("board.open", { id: openId });
+      } catch {
+        // Transient error; next calm keepalive poke will retry.
+      } finally {
+        inFlight = false;
+        scheduleKeepalive();
+      }
+    };
+
+    void poke();
     return () => {
-      clearInterval(timer);
+      cancelled = true;
+      if (timer !== undefined) clearTimeout(timer);
       void call("board.close", { id: openId }).catch(() => {});
     };
   });
@@ -344,7 +376,7 @@
         } else {
           const history =
             (localHist?.length ?? 0) > prev.history.length ? localHist! : prev.history;
-          const polledFresher = hwLastTs > (orionBoard?.read_ms ?? 0);
+          const polledFresher = polledHwTs > (orionBoard?.read_ms ?? 0);
           readingMap.set(pr.name, {
             ...prev,
             number: polledFresher
@@ -379,17 +411,22 @@
       names: string[],
       unitHint?: string,
     ): BoardReading | null => {
-      for (const d of devs) {
-        if (!devPred(d)) continue;
-        for (const n of names) {
+      const matching = devs.filter(devPred);
+      // Search exact reading names across all matching devices first (prevents cross-device partial steals).
+      for (const n of names) {
+        for (const d of matching) {
           const exact = d.readings.find((x) => x.number !== null && x.name.toLowerCase() === n);
           if (exact && exact.number !== null) return exact;
         }
-        for (const n of names) {
+      }
+      for (const n of names) {
+        for (const d of matching) {
           const r = d.readings.find((x) => x.number !== null && x.name.toLowerCase().includes(n));
           if (r && r.number !== null) return r;
         }
-        if (unitHint) {
+      }
+      if (unitHint) {
+        for (const d of matching) {
           const r = d.readings.find((x) => x.number !== null && (x.unit ?? "").toLowerCase().includes(unitHint));
           if (r && r.number !== null) return r;
         }
@@ -399,9 +436,15 @@
     const findNum = (devPred: (d: BoardDevice) => boolean, names: string[], unitHint?: string): number | null =>
       findReading(devPred, names, unitHint)?.number ?? null;
     const findText = (devPred: (d: BoardDevice) => boolean, names: string[]): string | null => {
-      for (const d of devs) {
-        if (!devPred(d)) continue;
-        for (const n of names) {
+      const matching = devs.filter(devPred);
+      for (const n of names) {
+        for (const d of matching) {
+          const exact = d.readings.find((x) => x.text !== null && x.name.toLowerCase() === n);
+          if (exact && exact.text !== null) return exact.text;
+        }
+      }
+      for (const n of names) {
+        for (const d of matching) {
           const r = d.readings.find((x) => x.text !== null && x.name.toLowerCase().includes(n));
           if (r && r.text !== null) return r.text;
         }
@@ -413,8 +456,8 @@
     const isCpu = (d: BoardDevice) => {
       const hay = `${d.name} ${d.kind ?? ""}`.toLowerCase();
       return (
-        hay.includes("cpu") ||
         hay.includes("stats") ||
+        hay.includes("cpu") ||
         (d.contracts ?? []).includes("system.stats/1") ||
         d.readings.some((r) => r.name === "cpu_busy" || r.name === "usage")
       );
@@ -422,10 +465,10 @@
     const isMem = (d: BoardDevice) => {
       const hay = `${d.name} ${d.kind ?? ""}`.toLowerCase();
       return (
-        hay.includes("mem") ||
         hay.includes("stats") ||
+        hay.includes("mem") ||
         (d.contracts ?? []).includes("system.stats/1") ||
-        d.readings.some((r) => r.name === "mem_total_kib" || r.name === "total_mb")
+        d.readings.some((r) => r.name === "mem_total_kib" || r.name === "mem_available_kib" || r.name === "total_mb")
       );
     };
     const isTherm = (d: BoardDevice) => {
@@ -437,6 +480,7 @@
         d.readings.some((r) => r.name === "temperature" || r.name === "soc_temp" || r.name === "cpu_temp")
       );
     };
+    const isCpuTherm = (d: BoardDevice) => isTherm(d) && /cpu|soc/i.test(`${d.name} ${d.shown}`);
     const isStorage = (d: BoardDevice) => {
       const hay = `${d.name} ${d.kind ?? ""}`.toLowerCase();
       return (
@@ -447,11 +491,13 @@
         d.readings.some((r) => r.name === "used_permille" || r.name === "available_kib" || r.name === "used_pct")
       );
     };
+    const isRootStorage = (d: BoardDevice) =>
+      isStorage(d) && (d.name.toLowerCase().includes("root") || d.shown.includes("/"));
 
-    // CPU usage: supports `lemnos.stats` `cpu_busy` (0..1 fraction OR 0..100%) + sim `usage`.
+    // CPU usage: live `lemnos.stats` publishes `cpu_busy` (0..1 fraction OR 0..100%); sim may publish `usage`.
     const cpuReading =
       findReading(isCpu, ["cpu_busy", "usage", "cpu_pct", "cpu_usage", "util"]) ??
-      findReading(anyDev, ["cpu_busy"]);
+      findReading(anyDev, ["cpu_busy", "usage"]);
     let cpuPct: number | null = null;
     if (cpuReading && cpuReading.number !== null && Number.isFinite(cpuReading.number)) {
       const unitLo = (cpuReading.unit ?? "").trim().toLowerCase();
@@ -467,16 +513,25 @@
     const load15 = findNum(anyDev, ["load_15m", "load15"]);
     const throttled = findText(isCpu, ["throttl"]);
 
-    // SoC temperature: supports `lemnos.cpu-thermal` (`temperature`) + sim (`soc_temp`, `cpu_temp`).
-    const tempC =
-      findNum(isTherm, ["temperature", "soc_temp", "cpu_temp", "temp", "celsius"], "°c") ??
-      findNum(anyDev, ["soc_temp", "cpu_temp", "temperature"], "°c");
+    // SoC temperature: live `lemnos.cpu-thermal` publishes `temperature` (°C); sim may publish `soc_temp`/`cpu_temp`.
+    const tempReading =
+      findReading(isCpuTherm, ["temperature", "soc_temp", "cpu_temp", "temp", "celsius"], "°c") ??
+      findReading(isTherm, ["temperature", "soc_temp", "cpu_temp", "temp", "celsius"], "°c") ??
+      findReading(anyDev, ["temperature", "soc_temp", "cpu_temp"], "°c");
+    let tempC: number | null = null;
+    if (tempReading && tempReading.number !== null && Number.isFinite(tempReading.number)) {
+      const unitLo = (tempReading.unit ?? "").trim().toLowerCase();
+      const isMilli = unitLo === "mc" || unitLo === "m°c" || tempReading.number > 250;
+      tempC = isMilli ? tempReading.number / 1000 : tempReading.number;
+    }
 
-    // Memory: supports `lemnos.stats` (`mem_total_kib`, `mem_available_kib`, `mem_cached_kib`) + sim (`used_mb`, `total_mb`).
-    const totalKib = findNum(isMem, ["mem_total_kib"]);
-    const availKib = findNum(isMem, ["mem_available_kib"]);
-    const cachedKib = findNum(isMem, ["mem_cached_kib"]);
-    const buffersKib = findNum(isMem, ["mem_buffers_kib"]) ?? 0;
+    // Memory: live `lemnos.stats` publishes `mem_total_kib`, `mem_available_kib`, `mem_cached_kib`; sim may publish `used_mb`/`total_mb`.
+    const totalKib = findNum(isMem, ["mem_total_kib"]) ?? findNum(anyDev, ["mem_total_kib"]);
+    const availKib =
+      findNum(isMem, ["mem_available_kib", "mem_free_kib"]) ??
+      findNum(anyDev, ["mem_available_kib", "mem_free_kib"]);
+    const cachedKib = findNum(isMem, ["mem_cached_kib"]) ?? findNum(anyDev, ["mem_cached_kib"]);
+    const buffersKib = (findNum(isMem, ["mem_buffers_kib"]) ?? findNum(anyDev, ["mem_buffers_kib"])) ?? 0;
     const usedMb = findNum(isMem, ["used_mb", "mem_used_mb", "used_mib"]);
     const cachedMb = findNum(isMem, ["cached_mb", "mem_cached_mb"]);
     const totalMb = findNum(isMem, ["total_mb", "mem_total_mb", "total_mib"]);
@@ -506,37 +561,71 @@
       memCachedPct = cachedMb !== null ? Math.min(100 - memPct, Math.max(0, (cachedMb / totalMb) * 100)) : 0;
     }
 
-    // Storage: supports `lemnos.storage-root` (`used_permille`, `available_kib`, `total_kib`) + sim (`used_pct`, `free_gb`, `total_gb`).
-    const storAvailKib = findNum(isStorage, ["available_kib", "avail_kib", "free_kib"]);
-    const storTotalKib = findNum(isStorage, ["total_kib"]);
-    const storUsedPermille = findNum(isStorage, ["used_permille"]);
+    // Storage: live `lemnos.storage-root` publishes `available_kib`, `total_kib`, `used_permille` (`used_permille / 10` = % used); sim may publish `used_pct`/`free_gb`/`total_gb`.
+    const storAvailKib =
+      findNum(isRootStorage, ["available_kib", "avail_kib", "free_kib"]) ??
+      findNum(isStorage, ["available_kib", "avail_kib", "free_kib"]) ??
+      findNum(anyDev, ["available_kib"]);
+    const storTotalKib =
+      findNum(isRootStorage, ["total_kib"]) ??
+      findNum(isStorage, ["total_kib"]) ??
+      findNum(anyDev, ["total_kib"]);
+    const storUsedPermille =
+      findNum(isRootStorage, ["used_permille"]) ??
+      findNum(isStorage, ["used_permille"]) ??
+      findNum(anyDev, ["used_permille"]);
     let storagePct: number | null = null;
     if (storUsedPermille !== null && Number.isFinite(storUsedPermille)) {
       storagePct = Math.max(0, Math.min(100, storUsedPermille / 10));
     } else if (storTotalKib !== null && storTotalKib > 0 && storAvailKib !== null) {
       storagePct = Math.max(0, Math.min(100, ((storTotalKib - storAvailKib) / storTotalKib) * 100));
     } else {
-      storagePct = findNum(isStorage, ["used_pct", "use_pct", "percent", "usage"], "%");
+      storagePct =
+        findNum(isRootStorage, ["used_pct", "use_pct", "percent", "usage"], "%") ??
+        findNum(isStorage, ["used_pct", "use_pct", "percent", "usage"], "%");
     }
 
     const storageFreeGb =
       storAvailKib !== null
         ? storAvailKib / (1024 * 1024)
-        : findNum(isStorage, ["free_gb", "avail_gb", "free_gib"]);
+        : (findNum(isRootStorage, ["free_gb", "avail_gb", "free_gib"]) ??
+          findNum(isStorage, ["free_gb", "avail_gb", "free_gib"]));
     const storageTotalGb =
       storTotalKib !== null
         ? storTotalKib / (1024 * 1024)
-        : findNum(isStorage, ["total_gb", "size_gb", "total_gib"]);
+        : (findNum(isRootStorage, ["total_gb", "size_gb", "total_gib"]) ??
+          findNum(isStorage, ["total_gb", "size_gb", "total_gib"]));
 
-    // Network & Bus links (`eth0`, `usb0`, `can_s0`..`can_s4`, etc.).
+    // Network links (`eth0`, `usb0`, etc.) — excludes dedicated CAN devices which have their own summary.
     const netIfaces: { devName: string; devShown: string; name: string; detail: string; up: boolean }[] = [];
     for (const d of devs) {
+      if (isDedicatedCanDevice(d)) continue;
       const lo = `${d.name} ${d.shown} ${d.kind ?? ""} ${d.bus ?? ""}`.toLowerCase();
       if (!lo.includes("net") && !lo.includes("eth") && !lo.includes("iface")) continue;
-      for (const r of d.readings) {
-        const val = fmtReadingValue(r);
-        const up = !/\b(down|off|disconnected|no-carrier|bus-off|stopped)\b/i.test(val);
-        netIfaces.push({ devName: d.name, devShown: d.shown, name: r.name, detail: val, up });
+      const carrierR = d.readings.find((r) => {
+        const rn = r.name.toLowerCase();
+        return rn === "carrier" || rn === "operstate" || rn === "link" || rn === "link_up";
+      });
+      if (carrierR) {
+        const val = fmtReadingValue(carrierR);
+        const up =
+          carrierR.number !== null
+            ? carrierR.number >= 1
+            : !/\b(0|false|down|off|disconnected|no-carrier|stopped)\b/i.test(val);
+        netIfaces.push({
+          devName: d.name,
+          devShown: d.shown,
+          name: d.name.replace(/^lemnos\./, ""),
+          detail: val,
+          up,
+        });
+      } else {
+        for (const r of d.readings) {
+          if (/^can/i.test(r.name)) continue;
+          const val = fmtReadingValue(r);
+          const up = !/\b(down|off|disconnected|no-carrier|bus-off|stopped)\b/i.test(val);
+          netIfaces.push({ devName: d.name, devShown: d.shown, name: r.name, detail: val, up });
+        }
       }
     }
 
@@ -573,39 +662,66 @@
     };
   }
 
-  function isDedicatedCanDevice(d: { name: string; kind?: string | null; contracts?: string[] }): boolean {
+  function isDedicatedCanDevice(d: {
+    name: string;
+    kind?: string | null;
+    contracts?: string[];
+    readings?: BoardReading[];
+  }): boolean {
     if ((d.kind ?? "").toLowerCase() === "can") return true;
     if ((d.contracts ?? []).some((c) => c.toLowerCase() === "can/1" || c.toLowerCase().startsWith("can/"))) return true;
     if (/can[-_]?s?\d+/i.test(d.name)) return true;
+    if (
+      (d.readings ?? []).some(
+        (r) => r.name === "can_state" || r.name === "can_bitrate" || r.name === "can_bus_off",
+      )
+    ) {
+      return true;
+    }
     return false;
   }
 
   function canBusStateTone(rawState: string): "ok" | "warn" | "err" | "neu" {
-    const up = rawState.toUpperCase();
-    if (/ERROR[-_ ]?ACTIVE|UP|RUNNING|OK|ACTIVE/.test(up) && !/BUS[-_ ]?OFF/.test(up)) return "ok";
+    const up = rawState.trim().toUpperCase();
+    if (/BUS[-_ ]?OFF|FAULT/.test(up)) return "err";
     if (/ERROR[-_ ]?WARNING|ERROR[-_ ]?PASSIVE|WARN|DEGRADED/.test(up)) return "warn";
-    if (/BUS[-_ ]?OFF|ERR|FAULT/.test(up)) return "err";
+    if (/ERROR[-_ ]?ACTIVE|\bUP\b|RUNNING|\bOK\b|\bACTIVE\b|\bON\b/.test(up)) return "ok";
+    if (/ERR/.test(up)) return "err";
     return "neu";
   }
 
+  function pickExactNum(readings: BoardReading[], keys: string[]): number | null {
+    for (const k of keys) {
+      const exact = readings.find((x) => x.number !== null && x.name.toLowerCase() === k);
+      if (exact && exact.number !== null) return exact.number;
+    }
+    return null;
+  }
+
   function extractCanBuses(devs: BoardDevice[], rates: Record<string, CanBusRateTracker>): CanBusEntry[] {
-    const pickReading = (readings: BoardReading[], keys: string[]): BoardReading | null => {
-      for (const k of keys) {
+    const pickReading = (
+      readings: BoardReading[],
+      exactKeys: string[],
+      partialKeys: string[] = [],
+    ): BoardReading | null => {
+      for (const k of exactKeys) {
         const exact = readings.find((x) => x.name.toLowerCase() === k);
         if (exact) return exact;
       }
-      for (const k of keys) {
+      for (const k of partialKeys) {
         const partial = readings.find((x) => x.name.toLowerCase().includes(k));
         if (partial) return partial;
       }
       return null;
     };
-    const pickNum = (readings: BoardReading[], keys: string[]): number | null => {
-      for (const k of keys) {
-        const exact = readings.find((x) => x.number !== null && x.name.toLowerCase() === k);
-        if (exact && exact.number !== null) return exact.number;
-      }
-      for (const k of keys) {
+    const pickNum = (
+      readings: BoardReading[],
+      exactKeys: string[],
+      partialKeys: string[] = [],
+    ): number | null => {
+      const exact = pickExactNum(readings, exactKeys);
+      if (exact !== null) return exact;
+      for (const k of partialKeys) {
         const partial = readings.find((x) => x.number !== null && x.name.toLowerCase().includes(k));
         if (partial && partial.number !== null) return partial.number;
       }
@@ -616,29 +732,81 @@
     const out: CanBusEntry[] = [];
 
     for (const dev of dedicated) {
-      const ifaceR = pickReading(dev.readings, ["interface", "iface", "name"]);
+      // Interface label: `interface` ?? derived from device name (`lemnos.can-s0` -> `can_s0`).
+      const ifaceR = pickReading(dev.readings, ["interface", "iface"]);
       const nameMatch = /(can[-_]?s?\d+)/i.exec(`${dev.name} ${dev.shown}`);
       const iface =
         (ifaceR?.text && ifaceR.text.trim()) ||
-        (nameMatch ? nameMatch[1]!.toLowerCase().replace("-", "_") : dev.shown.replace(/^lemnos\./, ""));
+        (nameMatch
+          ? nameMatch[1]!.toLowerCase().replace(/-/g, "_")
+          : dev.name.replace(/^lemnos\./, "").replace(/-/g, "_"));
 
-      const stateR = pickReading(dev.readings, ["bus_state", "can_state", "state", "operstate", "status"]);
-      const rawState = stateR ? fmtReadingValue(stateR) : dev.state ?? dev.health ?? "stopped";
+      // State: live SocketCAN `can_state` FIRST -> sim `bus_state` -> `state` -> `carrier` (1/"up"/"on" => "up", else "down").
+      const stateR = pickReading(
+        dev.readings,
+        ["can_state", "bus_state", "state", "operstate", "status"],
+        ["can_state", "bus_state"],
+      );
+      const carrierR = pickReading(dev.readings, ["carrier"]);
+      let rawState: string;
+      if (stateR && ((stateR.text !== null && stateR.text.trim() !== "") || stateR.number !== null)) {
+        rawState = fmtReadingValue(stateR);
+      } else if (carrierR) {
+        const carrierUp =
+          carrierR.number !== null
+            ? carrierR.number >= 1
+            : /^(1|true|on|up|yes|active)$/i.test((carrierR.text ?? "").trim());
+        rawState = carrierUp ? "up" : "down";
+      } else {
+        rawState = dev.state ?? dev.health ?? "stopped";
+      }
       const stateTone = canBusStateTone(rawState);
 
-      const bitrateR = pickReading(dev.readings, ["bitrate", "bit_rate", "baud"]);
-      const bitrateLabel = bitrateR ? fmtBitrate(bitrateR.number, bitrateR.text, bitrateR.unit) : "—";
-      const busLoad = pickNum(dev.readings, ["bus_load", "load_pct", "utilization"]);
-      const rxFrames = pickNum(dev.readings, ["rx_frames", "rx_packets", "rx_pkts"]);
-      const txFrames = pickNum(dev.readings, ["tx_frames", "tx_packets", "tx_pkts"]);
-      const rxErrors = pickNum(dev.readings, ["rx_errors", "rx_err"]);
-      const txErrors = pickNum(dev.readings, ["tx_errors", "tx_err"]);
-      const busOff = pickNum(dev.readings, ["bus_off", "busoff"]);
-      const restarts = pickNum(dev.readings, ["restarts", "restart"]);
+      // Bitrate: live `can_bitrate` FIRST -> sim `bitrate`.
+      const bitrateR = pickReading(
+        dev.readings,
+        ["can_bitrate", "bitrate", "bit_rate", "baud"],
+        ["bitrate", "bit_rate"],
+      );
+      let bitrateBps: number | null = null;
+      if (bitrateR?.number !== null && bitrateR?.number !== undefined && Number.isFinite(bitrateR.number)) {
+        const u = (bitrateR.unit ?? "").trim().toLowerCase();
+        if (u.startsWith("m")) bitrateBps = bitrateR.number * 1_000_000;
+        else if (u.startsWith("k")) bitrateBps = bitrateR.number * 1_000;
+        else bitrateBps = bitrateR.number;
+      }
+      const bitrateLabel = bitrateR ? fmtBitrate(bitrateBps, bitrateR.text, bitrateR.unit) : "—";
+
+      // Packet/frame counts: live `rx_packets`/`tx_packets` FIRST -> sim `rx_frames`/`tx_frames` -> `rx`/`tx`.
+      const rxFrames = pickNum(dev.readings, ["rx_packets", "rx_frames", "rx_pkts", "rx"]);
+      const txFrames = pickNum(dev.readings, ["tx_packets", "tx_frames", "tx_pkts", "tx"]);
+
+      // Error counters: live `can_rx_errors`/`can_tx_errors`/`can_bus_off` FIRST -> sim names.
+      const rxErrors = pickNum(dev.readings, ["can_rx_errors", "rx_errors", "rx_err"], ["rx_error", "rx_err"]);
+      const txErrors = pickNum(dev.readings, ["can_tx_errors", "tx_errors", "tx_err"], ["tx_error", "tx_err"]);
+      const busOff = pickNum(dev.readings, ["can_bus_off", "bus_off", "busoff"], ["bus_off", "busoff"]);
+      const restarts = pickNum(dev.readings, ["can_restarts", "restarts", "restart"], ["restart"]);
       const rxBytes = pickNum(dev.readings, ["rx_bytes"]);
       const txBytes = pickNum(dev.readings, ["tx_bytes"]);
 
       const tracker = rates[dev.name];
+      const rxRate = tracker ? tracker.rxRate : null;
+      const txRate = tracker ? tracker.txRate : null;
+
+      // Bus load: direct `bus_load` if reported; otherwise estimate utilization % from live `(rxRate + txRate) * 111 / bitrate * 100`.
+      const directBusLoad = pickNum(
+        dev.readings,
+        ["bus_load", "can_bus_load", "load_pct", "utilization"],
+        ["bus_load", "utilization"],
+      );
+      let busLoad: number | null = directBusLoad;
+      let busLoadEstimated = false;
+      if (busLoad === null && bitrateBps !== null && bitrateBps > 0 && (rxRate !== null || txRate !== null)) {
+        const totalRate = (rxRate ?? 0) + (txRate ?? 0);
+        busLoad = Math.max(0, Math.min(100, ((totalRate * 111) / bitrateBps) * 100));
+        busLoadEstimated = true;
+      }
+
       out.push({
         key: dev.name,
         iface,
@@ -648,6 +816,7 @@
         stateTone,
         bitrateLabel,
         busLoad,
+        busLoadEstimated,
         rxFrames,
         txFrames,
         rxErrors,
@@ -656,8 +825,8 @@
         restarts,
         rxBytes,
         txBytes,
-        rxRate: tracker ? tracker.rxRate : null,
-        txRate: tracker ? tracker.txRate : null,
+        rxRate,
+        txRate,
         rxHist: tracker?.rxHist ?? [],
         txHist: tracker?.txHist ?? [],
       });
@@ -679,6 +848,7 @@
             stateTone: canBusStateTone(rawState),
             bitrateLabel: "—",
             busLoad: null,
+            busLoadEstimated: false,
             rxFrames: null,
             txFrames: null,
             rxErrors: null,
@@ -701,101 +871,109 @@
 
   function updateReadingHistoriesAndCanRates(devs: BoardDevice[], tsMs: number) {
     if (devs.length === 0) return;
-    const now = tsMs || Date.now();
-    const nextHist: Record<string, number[]> = { ...hwHistories };
-    let histChanged = false;
+    untrack(() => {
+      const now = tsMs || Date.now();
+      const nextHist: Record<string, number[]> = { ...hwHistories };
+      let histChanged = false;
 
-    for (const dev of devs) {
-      for (const r of dev.readings) {
-        if (r.number === null || !Number.isFinite(r.number)) continue;
-        const key = `${dev.name}:${r.name}`;
-        const prev = nextHist[key] ?? [];
-        nextHist[key] = [...prev, r.number].slice(-60);
-        histChanged = true;
-      }
-    }
-    if (histChanged) {
-      hwHistories = nextHist;
-    }
-
-    // Update top-level vitals sparklines.
-    const v = extractVitals(devs);
-    const push = (arr: number[], val: number | null) =>
-      val !== null && Number.isFinite(val) ? [...arr, val].slice(-60) : arr;
-    cpuHist = push(cpuHist, v.cpuPct);
-    tempHist = push(tempHist, v.tempC);
-    memHist = push(memHist, v.memPct);
-    storageHist = push(storageHist, v.storagePct);
-
-    // Update per-bus RX/TX frame rate & delta sparklines for every CAN bus (`can_s0`..`can_s4`).
-    const canDevs = devs.filter(isDedicatedCanDevice);
-    if (canDevs.length > 0) {
-      const nextRates: Record<string, CanBusRateTracker> = { ...canBusRates };
-      let ratesChanged = false;
-      for (const cdev of canDevs) {
-        const rx =
-          cdev.readings.find((r) => r.number !== null && (r.name === "rx_frames" || r.name === "rx_packets"))
-            ?.number ?? null;
-        const tx =
-          cdev.readings.find((r) => r.number !== null && (r.name === "tx_frames" || r.name === "tx_packets"))
-            ?.number ?? null;
-        if (rx === null && tx === null) continue;
-        const rxVal = rx ?? 0;
-        const txVal = tx ?? 0;
-        const prev = nextRates[cdev.name];
-        if (!prev) {
-          nextRates[cdev.name] = {
-            lastTs: now,
-            lastRx: rxVal,
-            lastTx: txVal,
-            rxRate: 0,
-            txRate: 0,
-            rxHist: [0],
-            txHist: [0],
-          };
-          ratesChanged = true;
-        } else if (now > prev.lastTs) {
-          const dtSec = Math.max(0.25, (now - prev.lastTs) / 1000);
-          const rxRate = Math.max(0, (rxVal - prev.lastRx) / dtSec);
-          const txRate = Math.max(0, (txVal - prev.lastTx) / dtSec);
-          nextRates[cdev.name] = {
-            lastTs: now,
-            lastRx: rxVal,
-            lastTx: txVal,
-            rxRate,
-            txRate,
-            rxHist: [...prev.rxHist, rxRate].slice(-60),
-            txHist: [...prev.txHist, txRate].slice(-60),
-          };
-          ratesChanged = true;
+      for (const dev of devs) {
+        for (const r of dev.readings) {
+          if (r.number === null || !Number.isFinite(r.number)) continue;
+          const key = `${dev.name}:${r.name}`;
+          const prev = nextHist[key] ?? [];
+          nextHist[key] = [...prev, r.number].slice(-60);
+          histChanged = true;
         }
       }
-      if (ratesChanged) {
-        canBusRates = nextRates;
+      if (histChanged) {
+        hwHistories = nextHist;
       }
-    }
+
+      // Update top-level vitals sparklines.
+      const v = extractVitals(devs);
+      const push = (arr: number[], val: number | null) =>
+        val !== null && Number.isFinite(val) ? [...arr, val].slice(-60) : arr;
+      cpuHist = push(cpuHist, v.cpuPct);
+      tempHist = push(tempHist, v.tempC);
+      memHist = push(memHist, v.memPct);
+      storageHist = push(storageHist, v.storagePct);
+
+      // Update per-bus RX/TX packet/frame rate & delta sparklines for every CAN bus (`can_s0`..`can_s4`).
+      const canDevs = devs.filter(isDedicatedCanDevice);
+      if (canDevs.length > 0) {
+        const nextRates: Record<string, CanBusRateTracker> = { ...canBusRates };
+        let ratesChanged = false;
+        for (const cdev of canDevs) {
+          const rx = pickExactNum(cdev.readings, ["rx_packets", "rx_frames", "rx_pkts", "rx"]);
+          const tx = pickExactNum(cdev.readings, ["tx_packets", "tx_frames", "tx_pkts", "tx"]);
+          if (rx === null && tx === null) continue;
+          const rxVal = rx ?? 0;
+          const txVal = tx ?? 0;
+          const prev = nextRates[cdev.name];
+          if (!prev) {
+            nextRates[cdev.name] = {
+              lastTs: now,
+              lastRx: rxVal,
+              lastTx: txVal,
+              rxRate: 0,
+              txRate: 0,
+              rxHist: [0],
+              txHist: [0],
+            };
+            ratesChanged = true;
+          } else if (now > prev.lastTs) {
+            const dtMs = now - prev.lastTs;
+            const changed = rxVal !== prev.lastRx || txVal !== prev.lastTx;
+            // Suppress duplicate-counter samples arriving < 1 s apart between Orion & poll streams.
+            if (!changed && dtMs < 1000) continue;
+            if (changed && dtMs < 250) continue;
+            const dtSec = Math.max(0.25, dtMs / 1000);
+            const rxRate = Math.max(0, (rxVal - prev.lastRx) / dtSec);
+            const txRate = Math.max(0, (txVal - prev.lastTx) / dtSec);
+            nextRates[cdev.name] = {
+              lastTs: now,
+              lastRx: rxVal,
+              lastTx: txVal,
+              rxRate,
+              txRate,
+              rxHist: [...prev.rxHist, rxRate].slice(-60),
+              txHist: [...prev.txHist, txRate].slice(-60),
+            };
+            ratesChanged = true;
+          }
+        }
+        if (ratesChanged) {
+          canBusRates = nextRates;
+        }
+      }
+    });
   }
 
   function recordHardwareSample(devs: HardwareDevice[], tsMs: number) {
     if (devs.length === 0) return;
-    liveHardware = devs;
-    hwLastTs = tsMs || Date.now();
-    const mapped = devs.map((d) => mapToBoardDevice(d, hwHistories));
-    updateReadingHistoriesAndCanRates(mapped, hwLastTs);
+    untrack(() => {
+      const now = tsMs || Date.now();
+      liveHardware = devs;
+      polledHwTs = now;
+      hwLastTs = now;
+      const mapped = devs.map((d) => mapToBoardDevice(d, hwHistories));
+      updateReadingHistoriesAndCanRates(mapped, now);
+    });
   }
 
-  // Also feed live Orion `board:<orionBoardId>` snapshots into vitals/CAN sparklines when they arrive faster.
+  // Feed live Orion `board:<orionBoardId>` snapshots into vitals/CAN sparklines keyed strictly by primitive `orionReadMs`.
   let lastOrionReadMs = 0;
   $effect(() => {
-    const readMs = orionBoard?.read_ms ?? 0;
-    const devs = orionBoard?.hardware ?? [];
-    if (devs.length > 0 && readMs > 0 && readMs !== lastOrionReadMs) {
-      lastOrionReadMs = readMs;
-      untrack(() => {
+    const readMs = orionReadMs;
+    if (readMs <= 0 || readMs === lastOrionReadMs) return;
+    untrack(() => {
+      const devs = orionBoard?.hardware ?? [];
+      if (devs.length > 0) {
+        lastOrionReadMs = readMs;
         hwLastTs = Date.now();
         updateReadingHistoriesAndCanRates(devs, hwLastTs);
-      });
-    }
+      }
+    });
   });
 
   const vitals = $derived(extractVitals(boardDevices));
@@ -836,84 +1014,120 @@
   });
 
   async function refresh() {
-    if (!device) return;
+    const reqId = id;
+    if (!hasDevice || !reqId) return;
     loading = true;
     try {
       const next = await call<ControllerStatus>("controller.status", {
-        id,
+        id: reqId,
         user: sshUser.trim() || undefined,
         password: sshPassword || undefined,
         key: sshKey.trim() || undefined,
         catalog_dir: catalogDir.trim() || undefined,
       });
+      if (reqId !== id) return;
       status = next;
       if (next.hardware && next.hardware.length > 0) {
         recordHardwareSample(next.hardware, Date.now());
       }
     } catch (e) {
-      notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+      if (reqId === id) {
+        notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+      }
     } finally {
-      loading = false;
+      if (reqId === id) {
+        loading = false;
+      }
     }
   }
 
-  // Reset per-controller state when switching controller IDs.
+  // Reset per-controller state ONLY when primitive controller `id` changes.
+  let prevCtrlId = "";
   $effect(() => {
-    void id;
-    tab = "overview";
-    liveHardware = [];
-    hwHistories = {};
-    cpuHist = [];
-    tempHist = [];
-    memHist = [];
-    storageHist = [];
-    canBusRates = {};
-    hwLastTs = 0;
-    lastOrionReadMs = 0;
-    hostLoadedFor = "";
-    hostInfo = null;
-    hostInput = "";
-    hostUnavailable = "";
-    hostNote = null;
-    ctrlLogEntries = [];
-    ctrlLogFiles = [];
-    ctrlLogsUnavailable = "";
-    ctrlLogsFetchedFor = "";
-    ctrlLogsUnsupportedFor = "";
-    logUnit = "all";
-    logFilter = "all";
-    logSearch = "";
-    logsClearedAtMs = 0;
+    const nextId = id;
+    if (nextId === prevCtrlId) return;
+    prevCtrlId = nextId;
+    untrack(() => {
+      tab = "overview";
+      status = null;
+      notice = null;
+      confirmRemove = false;
+      liveHardware = [];
+      hwHistories = {};
+      cpuHist = [];
+      tempHist = [];
+      memHist = [];
+      storageHist = [];
+      canBusRates = {};
+      polledHwTs = 0;
+      hwLastTs = 0;
+      lastOrionReadMs = 0;
+      hostLoadedFor = "";
+      hostInfo = null;
+      hostInput = "";
+      hostUnavailable = "";
+      hostNote = null;
+      ctrlLogEntries = [];
+      ctrlLogFiles = [];
+      ctrlLogsUnavailable = "";
+      ctrlLogsFetchedFor = "";
+      ctrlLogsUnsupportedFor = "";
+      logUnit = "all";
+      logFilter = "all";
+      logSearch = "";
+      logsClearedAtMs = 0;
+    });
   });
 
+  // Initial `controller.status` probe — depends ONLY on primitive `statusTarget` (never on `device` object ref).
   $effect(() => {
-    if (app.ready && device) {
+    const targetId = statusTarget;
+    if (!targetId) return;
+    untrack(() => {
       void refresh();
-    }
+    });
   });
 
-  // Live 1.5 s Lemnos hardware telemetry polling while Orion is reachable on SystemCore.
+  // Live 1.2 s Lemnos hardware telemetry polling while Orion is reachable on SystemCore.
+  // Depends ONLY on primitive `hwPollTarget` and uses single-flight chained `setTimeout`
+  // so slow/unreachable polls never overlap or lock up UI interaction.
   $effect(() => {
-    const ready = app.ready && Boolean(device) && hasOrion;
-    const ctrlId = id;
-    if (!ready || !ctrlId) return;
-    let alive = true;
+    const ctrlId = hwPollTarget;
+    if (!ctrlId) return;
+    let cancelled = false;
+    let inFlight = false;
+    let timer: number | undefined;
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      timer = window.setTimeout(() => {
+        void poll();
+      }, 1200);
+    };
+
     const poll = async () => {
+      if (cancelled || inFlight) return;
+      inFlight = true;
       try {
-        const res = await call<{ hardware?: HardwareDevice[]; ts_ms?: number }>("controller.hardware", { id: ctrlId });
-        if (!alive) return;
+        const res = await call<{ hardware?: HardwareDevice[]; ts_ms?: number }>("controller.hardware", {
+          id: ctrlId,
+        });
+        if (cancelled) return;
         if (res?.hardware && res.hardware.length > 0) {
           recordHardwareSample(res.hardware, res.ts_ms ?? Date.now());
         }
       } catch {
         // Keep last live readings on transient network hiccup.
+      } finally {
+        inFlight = false;
+        scheduleNext();
       }
     };
+
     void poll();
-    const timer = window.setInterval(() => void poll(), 1500);
     return () => {
-      alive = false;
-      clearInterval(timer);
+      cancelled = true;
+      if (timer !== undefined) clearTimeout(timer);
     };
   });
 
@@ -934,15 +1148,13 @@
     }
   }
 
+  const hostnameLoadTarget = $derived(tab === "updates" && hasOrion ? orionBoardId : "");
   $effect(() => {
-    const isUpdatesTab = tab === "updates";
-    const ready = hasOrion;
-    const target = orionBoardId;
-    if (isUpdatesTab && ready && target) {
-      untrack(() => {
-        void loadHostname(false);
-      });
-    }
+    const target = hostnameLoadTarget;
+    if (!target) return;
+    untrack(() => {
+      void loadHostname(false);
+    });
   });
 
   async function saveHostname(reset = false) {
@@ -989,15 +1201,13 @@
     }
   }
 
+  const logsLoadTarget = $derived(tab === "logs" && hasOrion ? orionBoardId : "");
   $effect(() => {
-    const isLogsTab = tab === "logs";
-    const ready = hasOrion;
-    const target = orionBoardId;
-    if (isLogsTab && ready && target) {
-      untrack(() => {
-        void fetchControllerLogs(false);
-      });
-    }
+    const target = logsLoadTarget;
+    if (!target) return;
+    untrack(() => {
+      void fetchControllerLogs(false);
+    });
   });
 
   type CtrlLogRow = {
@@ -1441,7 +1651,7 @@
                 {/if}
               </span>
               {#if hwLastTs > 0}
-                <span class="faint mono" style="font-size:10.5px">Live 1.5 s</span>
+                <span class="faint mono" style="font-size:10.5px">Live 1.2 s</span>
               {/if}
               <span class="grow"></span>
               <button type="button" class="btn sm quiet" onclick={() => (tab = "hardware")}>
@@ -1652,7 +1862,7 @@
                 <span class="chip err mono">{Math.round(canSummary.totalBusOff)} bus-off</span>
               {/if}
               <span class="grow"></span>
-              <span class="faint mono" style="font-size:10.5px">Live 1.5 s · Lemnos SocketCAN</span>
+              <span class="faint mono" style="font-size:10.5px">Live 1.2 s · Lemnos SocketCAN</span>
             </div>
 
             {#if canBuses.length === 0}
@@ -1746,7 +1956,7 @@
                       <!-- Bus Load Progress Bar -->
                       <div class="can-load-row">
                         <div class="can-load-top">
-                          <span class="faint">Bus Load</span>
+                          <span class="faint">{bus.busLoadEstimated ? "Bus Load (est.)" : "Bus Load"}</span>
                           <b class="mono {loadTone === 'err' ? 'err-txt' : loadTone === 'warn' ? 'warn-txt' : ''}">
                             {loadPct !== null ? `${loadPct.toFixed(1)}%` : "—"}
                           </b>

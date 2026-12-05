@@ -839,7 +839,7 @@
 
         const renderer = new THREE.WebGLRenderer({
           antialias: prefs.quality3d !== "low",
-          alpha: false,
+          alpha: true,
           powerPreference: "high-performance",
         });
         // Cap DPR at 1.5 and disable automatic per-frame shadow re-renders for silky 60 FPS
@@ -849,7 +849,6 @@
         hostEl.appendChild(renderer.domElement);
 
         const scene = new THREE.Scene();
-        scene.fog = new THREE.Fog(0x171d28, 34, 82);
 
         const studio = createStudioLighting(scene, renderer, {
           scale: 10,
@@ -865,7 +864,6 @@
           shadowOpacity: 0.38,
           gridOpacity: 0.36,
           maxPixelRatio: 1.5,
-          clearColor: 0x171d28,
         });
 
         const camera = new THREE.PerspectiveCamera(46, 1, 0.06, 95);
@@ -1573,7 +1571,7 @@
           if (centeredOnField) {
             studio.setFocus([FIELD_L * 0.5, 0, FIELD_W * 0.5], 10.5, 13.5);
           } else {
-            studio.setFocus([0, 0, 0], 6.5, 8.2);
+            studio.setFocus([0, 0, 0], 3.4, 5.5);
           }
           markDirty(true);
         };
@@ -3121,7 +3119,7 @@
     min-height: 0;
     min-width: 0;
     display: flex;
-    background: var(--inset);
+    background: radial-gradient(circle at 50% 42%, var(--accent-tint), transparent 72%), var(--inset);
     overflow: hidden;
   }
   .three-host {

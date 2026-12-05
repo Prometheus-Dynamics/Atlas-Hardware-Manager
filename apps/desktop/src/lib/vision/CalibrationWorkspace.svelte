@@ -464,12 +464,20 @@
   const fovH = $derived(Number(((2 * Math.atan(solved.width / (2 * Math.max(1, solved.fx))) * 180) / Math.PI).toFixed(1)));
   const fovV = $derived(Number(((2 * Math.atan(solved.height / (2 * Math.max(1, solved.fy))) * 180) / Math.PI).toFixed(1)));
   // True camera sensor aspect ratio & proportional backing resolution for ALL Verify canvases (ZERO stretched squares!)
+  const VERIFY_FRAME_ASPECT = 16 / 10;
   const camAspect = $derived(Math.max(0.25, solved.width / Math.max(1, solved.height)));
   const verifyCanvasW = $derived(
-    solved.width >= solved.height ? 640 : Math.max(240, Math.round(640 * (solved.width / Math.max(1, solved.height)))),
+    solved.width >= solved.height ? 640 : Math.max(120, Math.round(640 * camAspect)),
   );
   const verifyCanvasH = $derived(
-    solved.width >= solved.height ? Math.max(240, Math.round(640 * (solved.height / Math.max(1, solved.width)))) : 640,
+    solved.width >= solved.height ? Math.max(120, Math.round(640 / camAspect)) : 640,
+  );
+  // Exact CSS width percentage inside the 16:10 letterbox frame so `<canvas>` ALWAYS uses
+  // `width + height: auto + aspect-ratio` (never `height: 100%` inside a flex container!).
+  const verifyCanvasWidthPct = $derived(
+    camAspect >= VERIFY_FRAME_ASPECT
+      ? 100
+      : Number(((camAspect / VERIFY_FRAME_ASPECT) * 100).toFixed(4)),
   );
   const suggestedExportFilename = $derived.by(() => {
     const safeSlug = boardName.replace(/[^a-z0-9-_]+/gi, "_") || "camera";
@@ -1730,7 +1738,7 @@
           ];
           const frustumLines = new THREE.LineSegments(
             new THREE.BufferGeometry().setFromPoints(fPts),
-            new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.44 }),
+            new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.56 }),
           );
           frustumGroup.add(frustumLines);
 
@@ -1811,9 +1819,16 @@
         ro.observe(poseHostEl);
         resize();
 
+        let lastQuality = prefs.quality3d;
         let raf = 0;
         const loop = () => {
           if (gone) return;
+          if (lastQuality !== prefs.quality3d) {
+            lastQuality = prefs.quality3d;
+            studio.setQuality(lastQuality);
+            needsRender = true;
+            shadowDirty = true;
+          }
           rebuildPoseScene();
           if (needsRender || isOrbiting || dampingActive) {
             needsRender = false;
@@ -2336,9 +2351,16 @@
         ro.observe(hostEl);
         resize();
 
+        let lastQuality = prefs.quality3d;
         let raf = 0;
         const loop = () => {
           if (gone) return;
+          if (lastQuality !== prefs.quality3d) {
+            lastQuality = prefs.quality3d;
+            studio.setQuality(lastQuality);
+            needsRender = true;
+            shadowDirty = true;
+          }
           rebuildChassis();
           if (tCtrl.mode !== gizmoMode) {
             tCtrl.setMode(gizmoMode);
@@ -2772,8 +2794,7 @@
                 width={verifyCanvasW}
                 height={verifyCanvasH}
                 class="dist-canvas verify-canvas-fit"
-                class:fit-wide={camAspect >= 1.6}
-                style="--cam-aspect:{solved.width} / {solved.height}"
+                style="--cam-aspect:{solved.width} / {solved.height};--canvas-fit-w:{verifyCanvasWidthPct}%"
               ></canvas>
             </div>
             <div class="heat-legend mono">
@@ -2806,8 +2827,7 @@
                 width={verifyCanvasW}
                 height={verifyCanvasH}
                 class="dist-canvas verify-canvas-fit"
-                class:fit-wide={camAspect >= 1.6}
-                style="--cam-aspect:{solved.width} / {solved.height};{gridCompareMode === 'split' ? 'cursor:ew-resize;' : ''}"
+                style="--cam-aspect:{solved.width} / {solved.height};--canvas-fit-w:{verifyCanvasWidthPct}%;{gridCompareMode === 'split' ? 'cursor:ew-resize;' : ''}"
                 onpointerdown={(e) => {
                   if (gridCompareMode !== "split") return;
                   draggingCurtain = true;
@@ -2886,8 +2906,7 @@
                 width={verifyCanvasW}
                 height={verifyCanvasH}
                 class="dist-canvas verify-canvas-fit"
-                class:fit-wide={camAspect >= 1.6}
-                style="--cam-aspect:{solved.width} / {solved.height}"
+                style="--cam-aspect:{solved.width} / {solved.height};--canvas-fit-w:{verifyCanvasWidthPct}%"
               ></canvas>
             </div>
             <div class="vec-legend mono" style="font-size:9.5px;line-height:1.35">
@@ -3271,10 +3290,10 @@
     position: relative;
     width: 100%;
     aspect-ratio: 16 / 10;
-    min-height: 210px;
+    min-height: 160px;
     border-radius: 5px;
     border: 1px solid var(--hairline);
-    background: radial-gradient(circle at 50% 35%, #111827 0%, #070a10 100%);
+    background: radial-gradient(circle at 50% 42%, var(--accent-tint), transparent 72%), var(--inset);
     overflow: hidden;
   }
   .pose-three-host :global(canvas) {
@@ -3403,7 +3422,7 @@
   }
   .mount-stage {
     position: relative;
-    background: var(--inset);
+    background: radial-gradient(circle at 50% 42%, var(--accent-tint), transparent 72%), var(--inset);
     display: flex;
     min-height: 300px;
   }
@@ -3614,8 +3633,10 @@
     padding: 14px;
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-rows: max-content;
     gap: 14px;
     align-content: start;
+    align-items: stretch;
   }
   @media (max-width: 920px) {
     .maps-grid {
@@ -3630,6 +3651,7 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
+    min-height: max-content;
   }
   .map-head {
     display: flex;
@@ -3640,13 +3662,14 @@
     border-bottom: 1px solid var(--hairline);
     background: var(--glass);
     font-size: 11.5px;
+    flex: none;
   }
   .dist-stage {
     padding: 11px;
     display: flex;
     flex-direction: column;
     gap: 8px;
-    flex: 1;
+    flex: none;
   }
   .verify-canvas-frame {
     width: 100%;
@@ -3670,16 +3693,13 @@
   .verify-canvas-fit {
     border-radius: 0;
     border: 0;
+    flex: none;
+    width: var(--canvas-fit-w, 100%);
+    height: auto;
     aspect-ratio: var(--cam-aspect, 16 / 10);
     max-width: 100%;
     max-height: 100%;
-    width: auto;
-    height: 100%;
-    box-shadow: 0 0 0 1px rgba(148, 163, 184, 0.22);
-  }
-  .verify-canvas-fit.fit-wide {
-    width: 100%;
-    height: auto;
+    box-shadow: 0 0 0 1px rgba(148, 163, 184, 0.24);
   }
   .heat-legend {
     display: flex;
