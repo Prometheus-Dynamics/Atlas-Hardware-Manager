@@ -22,16 +22,16 @@ use crate::wire;
 /// (see [`VERIFY`] and [`REBOOT`]), never by this id.
 pub const FLASH_DEVICE: &str = "flash";
 /// `system.flash/1`'s `verify`: the job that checks the written image (Lemnos's contract method).
-// board: Lemnos 12207369 contracts/system-flash/src/lib.rs:64 (verify)
+// board: Lemnos 81c061c1 contracts/system-flash/src/lib.rs:64 (verify)
 pub const VERIFY: &str = "system.flash.verify";
 /// `system.reboot/1`'s `reboot`: the restart after the write.
-// board: Lemnos 12207369 contracts/system-reboot/src/lib.rs:12 (reboot)
+// board: Lemnos 81c061c1 contracts/system-reboot/src/lib.rs:12 (reboot)
 pub const REBOOT: &str = "system.reboot.reboot";
 /// `indicator/1`'s `states`: the states the ring lists.
-// board: Lemnos 12207369 contracts/indicator/src/lib.rs:85 (states)
+// board: Lemnos 81c061c1 contracts/indicator/src/lib.rs:85 (states)
 pub const INDICATOR_STATES: &str = "indicator.states";
 /// `indicator/1`'s `set`: the ring shows a state at a progress.
-// board: Lemnos 12207369 contracts/indicator/src/lib.rs:80 (set)
+// board: Lemnos 81c061c1 contracts/indicator/src/lib.rs:80 (set)
 pub const INDICATOR_SET: &str = "indicator.set";
 
 /// How a call to the board went wrong.

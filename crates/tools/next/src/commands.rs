@@ -372,14 +372,14 @@ async fn board<W: Write>(
 }
 
 /// The board's name for its way back into USB boot: `system.reboot`'s `reboot_to` (Lemnos contract method 2).
-// board: Lemnos 12207369 contracts/system-reboot/src/lib.rs:23 (reboot_to)
+// board: Lemnos 81c061c1 contracts/system-reboot/src/lib.rs:23 (reboot_to)
 const REBOOT_TO: &str = "system.reboot.reboot_to";
 
 /// Restarts the running board into USB boot, through the board's own `reboot_to`. The board refuses a target it does
 /// not declare, and a board with no way back, before anything restarts. Nothing is restarted when it refuses.
 ///
 /// The restart takes the program that ran the call with it, so a real board's answer is lost or ends as failed ("the
-/// program that runs it went away"; Raze #1 and #2 on Lemnos 12207369, 2026-12-05) although the board did as asked.
+/// program that runs it went away"; Raze #1 and #2 on Lemnos 81c061c1, 2026-12-05) although the board did as asked.
 /// The board's state decides then: its session ending is the restart, its session staying up for a lease is not.
 async fn reboot_usb<W: Write>(
     r: &mut Report<'_, W>,

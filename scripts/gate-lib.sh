@@ -98,6 +98,14 @@ gate_build_env() {
   if [ -z "${RUSTC_WRAPPER:-}" ] && command -v sccache >/dev/null 2>&1; then
     export RUSTC_WRAPPER=sccache
   fi
+  # The sccache server outlives the run that starts it and keeps that run's TMPDIR for its temp files. Started
+  # here, before a caller points TMPDIR at its own scratch (the gate's is removed on exit), it takes the caller's
+  # lasting one. On 2026-12-05 a server the gate started inside its scratch failed every compile after that gate
+  # ended ("Failed to create temp dir"), and the next gate went red in 1 s. With a server running already, this
+  # changes nothing.
+  if [ "${RUSTC_WRAPPER:-}" = sccache ]; then
+    sccache --start-server >/dev/null 2>&1 || true
+  fi
   if [ -z "${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:-}" ] && command -v mold >/dev/null 2>&1; then
     export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold"
   fi
