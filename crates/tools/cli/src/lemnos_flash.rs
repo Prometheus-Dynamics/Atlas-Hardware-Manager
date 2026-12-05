@@ -215,9 +215,12 @@ pub async fn run(
         Stream::Xz => "xz",
         Stream::Raw => "raw",
     };
+    // This is the first-flash record (the file's second stream), which the board checks in `system.flash/1`. It is
+    // not the slot's own signature (`slots/<id>.sig` inside the image), which the board checks on a slot install:
+    // an image whose slot is signed commonly has no first-flash record, so the line names which one it means.
     let sig_desc = match &inspected.signed_by {
-        Some(key_id) => format!("signed (key {key_id})"),
-        None => "unsigned".to_owned(),
+        Some(key_id) => format!("first-flash-signature=key {key_id}"),
+        None => "first-flash-signature=none".to_owned(),
     };
     say(format!(
         "image: board={} slot={} raw={} B ({:.2} MiB) sha256={} stream={} {}",

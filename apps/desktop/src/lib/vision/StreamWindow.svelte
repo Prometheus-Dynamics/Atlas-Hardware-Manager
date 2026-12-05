@@ -9,7 +9,8 @@
   import type { BoardCamera, BoardView } from "../board/types";
   import {
     directMjpegUrl,
-    fallbackStyxCameraName,
+    styxEntryFor,
+    styxListEntries,
     startCameraStream,
   } from "./cameraStream";
 
@@ -135,25 +136,12 @@
       styxStats = null;
       return;
     }
-    const targetStem = fallbackStyxCameraName(cam).toLowerCase();
     let alive = true;
     const poll = async () => {
       try {
         const raw = await call<string>("board.action", { id: bid, action: "styx.list" });
         if (!alive) return;
-        const parsedJson = JSON.parse(raw);
-        const list: any[] = Array.isArray(parsedJson)
-          ? parsedJson
-          : Array.isArray(parsedJson?.cameras)
-            ? parsedJson.cameras
-            : Array.isArray(parsedJson?.devices)
-              ? parsedJson.devices
-              : [];
-        const match =
-          list.find((c) => {
-            const cid = String(c?.id ?? c?.camera ?? c?.name ?? "").toLowerCase();
-            return cid === targetStem || cid.includes(targetStem) || targetStem.includes(cid);
-          }) ?? (list.length === 1 ? list[0] : null);
+        const match: any = styxEntryFor(styxListEntries(JSON.parse(raw)), cam);
         if (match && typeof match === "object") {
           styxStats = {
             bytesPerSec: typeof match.preview_bytes_per_sec === "number" ? match.preview_bytes_per_sec : undefined,

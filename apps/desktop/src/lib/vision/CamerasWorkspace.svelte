@@ -19,6 +19,8 @@
     fallbackStyxCameraName,
     openPopoutStream,
     resolveStyxCameraId,
+    styxEntryFor,
+    styxListEntries,
     startCameraStream,
   } from "./cameraStream";
 
@@ -392,20 +394,7 @@
     try {
       const raw = await call<string>("board.action", { id: bid, action: "styx.list" });
       if (bid !== boardId || target !== styxTargetId) return;
-      const parsed = tryJson(raw);
-      const list: any[] = Array.isArray(parsed)
-        ? parsed
-        : Array.isArray(parsed?.cameras)
-          ? parsed.cameras
-          : Array.isArray(parsed?.devices)
-            ? parsed.devices
-            : [];
-      const tLo = target.toLowerCase();
-      const match =
-        list.find((c) => {
-          const cid = String(c?.id ?? c?.camera ?? c?.name ?? "").toLowerCase();
-          return cid === tLo || cid.includes(tLo) || tLo.includes(cid);
-        }) ?? (list.length === 1 ? list[0] : null);
+      const match: any = styxEntryFor(styxListEntries(tryJson(raw)), activeCamera, target);
       if (match && typeof match === "object") {
         const bps =
           typeof match.preview_bytes_per_sec === "number" && Number.isFinite(match.preview_bytes_per_sec)

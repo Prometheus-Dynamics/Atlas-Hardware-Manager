@@ -16,7 +16,7 @@ export type FrameUpdate = {
 /**
  * Returns a direct browser-native MJPEG `<img>` URL when available:
  * - HTTP MJPEG cameras (e.g. PhotonVision `http://<ip>:1181/stream.mjpg`) stream directly at full FPS.
- * - Orion preview topics (`styx.cam0.preview`) stream directly via `helios-api`'s `/stream?topic=<topic>`
+ * - Orion preview topics (a Styx camera's `preview_topic`) stream directly via `helios-api`'s `/stream?topic=<topic>`
  *   endpoint in Web Mode or when a board `appUrl` (`http://<ip>:5800`) is known.
  * Consumers attach an `onerror` fallback to `startCameraStream` when direct MJPEG isn't served.
  */
@@ -119,6 +119,53 @@ export function startCameraStream(
   };
 }
 
+export type StyxEntry = Record<string, unknown>;
+
+/** The cameras of a `styx.list` reply (`{"cameras":[...]}`; older replies were a bare list or `devices`). */
+export function styxListEntries(reply: unknown): StyxEntry[] {
+  const doc = reply as { cameras?: unknown; devices?: unknown } | null;
+  const items: unknown[] = Array.isArray(reply)
+    ? reply
+    : Array.isArray(doc?.cameras)
+      ? doc.cameras
+      : Array.isArray(doc?.devices)
+        ? doc.devices
+        : [];
+  return items.filter((item): item is StyxEntry => item !== null && typeof item === "object");
+}
+
+function styxEntryId(entry: StyxEntry): string {
+  const v = entry.id ?? entry.camera ?? entry.name ?? entry.sensor_id;
+  return typeof v === "string" ? v.trim() : "";
+}
+
+/** The preview topic an entry names, or null when its camera has no preview. */
+export function styxPreviewTopic(entry: StyxEntry): string | null {
+  return typeof entry.preview_topic === "string" && entry.preview_topic.length > 0 ? entry.preview_topic : null;
+}
+
+/**
+ * The `styx.list` entry of the camera shown. Each entry carries `preview_topic`, the topic's real name (Styx
+ * b6296888): the image's service config sets it, so it is read from the entry and never formed from the camera's id
+ * (on a Raze the camera `lemnos:cam0-sensor` previews on `styx.cam0.preview`). When the entries name their preview
+ * topics, the shown topic decides, and a camera that is none of them has no entry. Only a reply without
+ * `preview_topic` (an older Styx) is matched by `target` (an id, or the topic's stem) as before.
+ */
+export function styxEntryFor(entries: StyxEntry[], cam: BoardCamera | null, target?: string): StyxEntry | null {
+  if (cam?.kind === "topic") {
+    const byTopic = entries.find((entry) => styxPreviewTopic(entry) === cam.topic);
+    if (byTopic) return byTopic;
+    if (entries.some((entry) => "preview_topic" in entry)) return null;
+  }
+  const want = (target ?? fallbackStyxCameraName(cam)).toLowerCase();
+  return (
+    entries.find((entry) => {
+      const id = styxEntryId(entry).toLowerCase();
+      return id.length > 0 && (id === want || id.includes(want) || want.includes(id));
+    }) ?? (entries.length === 1 ? entries[0]! : null)
+  );
+}
+
 export function fallbackStyxCameraName(cam: BoardCamera | null): string {
   if (!cam) return "cam0";
   if (cam.kind === "topic") {
@@ -151,6 +198,13 @@ export async function resolveStyxCameraId(
       action: "styx.list",
     });
     const parsed = JSON.parse(raw);
+    // The entry that names the shown topic as its preview is the camera, whatever its id looks like.
+    if (cam?.kind === "topic") {
+      const entries = styxListEntries(parsed);
+      const byTopic = entries.find((entry) => styxPreviewTopic(entry) === cam.topic);
+      const id = byTopic ? styxEntryId(byTopic) : "";
+      if (id) return id;
+    }
     const items: unknown[] = Array.isArray(parsed)
       ? parsed
       : Array.isArray(parsed?.cameras)

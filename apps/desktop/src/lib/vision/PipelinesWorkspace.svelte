@@ -15,7 +15,7 @@
   import { IS_WEB_MODE } from "../api/mode";
   import { inventory, topic } from "../stores/app.svelte";
   import type { BoardCamera, BoardDevice, BoardView } from "../board/types";
-  import { openPopoutStream, startCameraStream } from "./cameraStream";
+  import { openPopoutStream, startCameraStream, styxListEntries, styxPreviewTopic } from "./cameraStream";
   import {
     CATEGORY_COLOR,
     EIDOS_CATALOG,
@@ -1736,16 +1736,42 @@
     );
   });
 
+  // The preview topic of the board's first Styx camera, as `styx.list` names it (`preview_topic`): used when the
+  // board lists no camera topic to pick. The name is the image's to set, so it is read, never formed.
+  let styxListedTopic = $state<string | null>(null);
+  $effect(() => {
+    const bid = boardId;
+    const needed = online && !mcuMode && !(activeCamera?.kind === "topic" && activeCamera.topic);
+    styxListedTopic = null;
+    if (!bid || !needed) return;
+    let alive = true;
+    void call<string>("board.action", { id: bid, action: "styx.list" })
+      .then((raw) => {
+        if (!alive) return;
+        const named = styxListEntries(JSON.parse(raw))
+          .map(styxPreviewTopic)
+          .find((topic) => topic !== null);
+        styxListedTopic = named ?? null;
+      })
+      .catch(() => {
+        // No Styx on this board, or it did not answer: there is no preview topic to show.
+      });
+    return () => {
+      alive = false;
+    };
+  });
+
   const liveCameraTopic = $derived.by(() => {
     if (activeCamera?.kind === "topic" && activeCamera.topic) {
       return activeCamera.topic;
     }
-    return "styx.cam0.preview";
+    return styxListedTopic;
   });
 
   const pipelinePreviewUrl = $derived.by(() => {
     if (!online) return null;
     const topic = liveCameraTopic;
+    if (!topic) return null;
     if (IS_WEB_MODE) return `/stream?topic=${encodeURIComponent(topic)}`;
     if (
       (hasLiveDaedalus || activeCamera?.kind === "topic") &&
@@ -1907,7 +1933,7 @@
   }
 
   function popoutPipelinePreview() {
-    const camId = activeCamera?.id ?? `${liveCameraTopic}:frame`;
+    const camId = activeCamera?.id ?? (liveCameraTopic ? `${liveCameraTopic}:frame` : "pipeline.preview");
     void openPopoutStream(boardId, camId, `${activePipe.name} — Pipeline Preview`);
   }
 
