@@ -943,3 +943,113 @@ async fn a_sample_watch_is_told_of_each_new_sample_as_it_comes() {
         "a watch that is done is told no more"
     );
 }
+
+/// The simulated Styx's preview subscriber counts once `check` holds of them, within 10 s: over three
+/// times the reader's wait before it drops an unread preview.
+async fn previews_until(node: &SimNode, what: &str, check: impl Fn(&[u32]) -> bool) -> Vec<u32> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let counts = node
+            .styx_preview_subscribers()
+            .expect("the simulated Styx runs");
+        if !counts.is_empty() && check(&counts) {
+            return counts;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {what}: {counts:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A board sends a subscribed preview whether or not anyone reads it, so the reader holds one only
+/// while frames are read: the snapshots list Styx's cameras without subscribing their previews, the
+/// first frame read subscribes, and once the reads stop the subscription goes, with no snapshot to
+/// do it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_preview_is_held_only_while_its_frames_are_read() {
+    let dir = scratch("preview-held");
+    let node = start(&dir, None);
+    node.start_styx().expect("the simulated Styx starts");
+    let sessions = Sessions::with_call_wait(Arc::new(NoPause), Duration::from_secs(5));
+    let handle = sessions
+        .handle(&address(node.network().port()))
+        .expect("the node is on");
+    connected(&handle).await;
+    let hardware = Hardware::new(handle, link());
+
+    let snapshot = read_until(&hardware, "Styx's cameras", |snapshot| {
+        snapshot
+            .camera_topics
+            .iter()
+            .any(|topic| topic.styx.is_some())
+    })
+    .await;
+    let camera = snapshot
+        .camera_topics
+        .iter()
+        .find(|topic| topic.styx.is_some())
+        .expect("a Styx camera")
+        .clone();
+    assert_eq!(
+        camera.field, "preview",
+        "Styx's preview field is named without a subscription"
+    );
+    // More snapshots, as an open board page takes them: still no preview is subscribed.
+    for _ in 0..5 {
+        hardware.snapshot().await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let counts = node
+        .styx_preview_subscribers()
+        .expect("the simulated Styx runs");
+    assert!(
+        counts.iter().all(|&count| count == 0),
+        "the snapshots hold no preview: {counts:?}"
+    );
+
+    // Frames are read back to back, as a shown preview reads them: the preview is held.
+    let deadline = Instant::now() + DEADLINE;
+    while hardware
+        .read_frame(&camera.topic, &camera.field)
+        .await
+        .expect("the frame read")
+        .is_none()
+    {
+        assert!(
+            Instant::now() < deadline,
+            "no frame came on {}",
+            camera.topic
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    previews_until(&node, "the read preview held", |counts| {
+        counts.iter().sum::<u32>() == 1
+    })
+    .await;
+    let reading = Instant::now();
+    while reading.elapsed() < Duration::from_secs(1) {
+        hardware
+            .read_frame(&camera.topic, &camera.field)
+            .await
+            .expect("the frame read");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let counts = node
+        .styx_preview_subscribers()
+        .expect("the simulated Styx runs");
+    assert_eq!(counts.iter().sum::<u32>(), 1, "held while read: {counts:?}");
+
+    // The reads stop, and no snapshot runs: the preview goes once it has gone unread long enough.
+    let stopped = Instant::now();
+    previews_until(&node, "the unread preview dropped", |counts| {
+        counts.iter().all(|&count| count == 0)
+    })
+    .await;
+    assert!(
+        stopped.elapsed() >= Duration::from_secs(2),
+        "dropped only after the reads paused, at {:?}",
+        stopped.elapsed()
+    );
+}

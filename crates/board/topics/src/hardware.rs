@@ -264,6 +264,10 @@ impl Hardware {
     /// Reads the newest raw byte payload from a camera preview topic/field on this node's live
     /// session. Returns `Ok(None)` while no frame has arrived yet.
     ///
+    /// The first read subscribes the topic, and the subscription is kept while the reads go on: once
+    /// three seconds pass without one, it is dropped after the session's next pump, so the
+    /// board stops sending a preview nothing shows.
+    ///
     /// # Errors
     /// When the session is down or the frame exceeds the preview size cap.
     pub async fn read_frame(&self, topic: &str, field: &str) -> Result<Option<Vec<u8>>, String> {
@@ -275,14 +279,26 @@ impl Hardware {
         };
         let topic = topic.to_owned();
         let field = field.to_owned();
+        let reads = address.clone();
         let answer = self
             .handle
             .with_client(move |orion| {
-                read::read_bytes(orion, &address, &session, number, &topic, &field)
+                read::read_bytes(orion, &reads, &session, number, &topic, &field)
             })
             .await;
         match answer {
-            Ok(Ok(bytes)) => Ok(bytes),
+            Ok(Ok((bytes, subscribed))) => {
+                if subscribed {
+                    // One watch per subscription made; it ends when no frame subscription is left.
+                    self.handle
+                        .on_each_pump(Box::new(move |_| read::expire_frames(&address, number)))
+                        .map_err(|error| match error {
+                            SessionError::Gone(reason) => reason,
+                            SessionError::Failed(failure) => failure.to_string(),
+                        })?;
+                }
+                Ok(bytes)
+            }
             Ok(Err(reason)) => Err(reason),
             Err(SessionError::Gone(reason)) => Err(reason),
             Err(SessionError::Failed(failure)) => Err(failure.to_string()),

@@ -24,8 +24,8 @@
 //! It is a test aid for the app's camera pages; nothing here stands for a board's behaviour
 //! beyond these shapes.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -779,6 +779,8 @@ fn preview_sample(camera: &Camera, monotonic_ns: u64, wall_ns: u64) -> Vec<u8> {
 pub struct SimStyx {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    /// How many subscribers each camera's preview has, in the cameras' order, as of the last tick.
+    subscribers: Arc<Mutex<Vec<u32>>>,
 }
 
 impl SimStyx {
@@ -793,9 +795,11 @@ impl SimStyx {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let socket = socket.to_path_buf();
         let flag = Arc::clone(&stop);
+        let subscribers = Arc::new(Mutex::new(Vec::new()));
+        let counts = Arc::clone(&subscribers);
         let thread = std::thread::Builder::new()
             .name("sim-styx".into())
-            .spawn(move || match Served::open(&socket) {
+            .spawn(move || match Served::open(&socket, counts) {
                 Ok(mut served) => {
                     let _ = ready_tx.send(Ok(()));
                     served.run(&flag);
@@ -811,7 +815,18 @@ impl SimStyx {
         Ok(Self {
             stop,
             thread: Some(thread),
+            subscribers,
         })
+    }
+
+    /// How many subscribers each camera's preview has, in the cameras' order: what a test reads to see
+    /// whether a reader still holds a preview (the board sends a subscribed preview, read or not).
+    #[must_use]
+    pub fn preview_subscribers(&self) -> Vec<u32> {
+        self.subscribers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -835,10 +850,11 @@ struct Served {
     styx: Styx,
     started: Instant,
     last_preview: Vec<Instant>,
+    subscribers: Arc<Mutex<Vec<u32>>>,
 }
 
 impl Served {
-    fn open(socket: &std::path::Path) -> Result<Self, String> {
+    fn open(socket: &std::path::Path, subscribers: Arc<Mutex<Vec<u32>>>) -> Result<Self, String> {
         let orion = Orion::connect(&Address::Local(socket.to_path_buf()), PROGRAM)
             .map_err(|e| e.to_string())?;
         let mut requests = None;
@@ -894,6 +910,7 @@ impl Served {
             styx,
             started: now,
             last_preview,
+            subscribers,
         })
     }
 
@@ -946,6 +963,11 @@ impl Served {
                 .publish(FieldId(2), time, listing.to_string().as_bytes())?;
             self.said = steady;
         }
+        *self
+            .subscribers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            self.previews.iter().map(Publisher::subscribers).collect();
         let monotonic = u64::try_from(self.started.elapsed().as_nanos()).unwrap_or(u64::MAX);
         let wall = SystemTime::now()
             .duration_since(UNIX_EPOCH)

@@ -8,7 +8,8 @@
 //! subscriptions are made again on the new one. The comm core's session number is not used: a
 //! restarted node numbers its sessions again from the start. Nothing is subscribed twice in one
 //! session, and nothing is subscribed that a session does not need, so the slots are bounded by
-//! the topics the node lists.
+//! the topics the node lists. A camera preview is the exception to "kept": it is subscribed by a
+//! frame read and dropped once the reads stop (see [`FRAME_IDLE`]).
 //!
 //! A device's description is asked for once when this connection first sees the device, and again
 //! only when its description generation moves (see [`crate::describe`]). The device's topics are
@@ -56,6 +57,17 @@ pub(crate) const FIRST_SAMPLE_WAIT: Duration = Duration::from_secs(1);
 
 /// Maximum camera preview frame payload read from an Orion topic (1 MiB).
 pub(crate) const MAX_FRAME_BYTES: usize = 1024 * 1024;
+
+/// How long a preview topic subscribed for frame reads is kept after its last read. A shown preview
+/// is read back to back, so a pause this long means nothing shows it, and the subscription goes:
+/// the board sends a subscribed preview whether or not anyone reads it (measured on a board
+/// 2026-12-05: about 2 MB/s on its USB link while the preview was never read again).
+pub(crate) const FRAME_IDLE: Duration = Duration::from_secs(3);
+
+/// The one field of a Styx preview topic. board: Styx 89fea20d crates/tools/preview/src/topic.rs:104
+/// (`fields![preview: Bytes]`), unchanged at 1889a3cf. Named here so a snapshot lists a camera's
+/// preview without subscribing to it.
+pub(crate) const STYX_PREVIEW_FIELD: &str = "preview";
 
 /// A camera preview topic discovered on the node (a topic carrying a `FieldType::Bytes` frame
 /// field, e.g. JPEG/PNG/WebP preview frames from a camera device or vision app).
@@ -152,6 +164,9 @@ struct Live {
     identity: Option<Identity>,
     /// Each topic's subscriber, with when it was subscribed.
     topics: BTreeMap<String, (Subscriber, Instant)>,
+    /// The preview topics subscribed for frame reads only, with when each was last read. One not
+    /// read for [`FRAME_IDLE`] is dropped ([`expire_frames`]).
+    frames: BTreeMap<String, (Subscriber, Instant)>,
     logs: Option<Subscriber>,
     /// The board's `orion.time`, for its clock (see [`BoardClock`]). A board that does not
     /// publish it is waited for, as Orion's subscribe does.
@@ -321,7 +336,9 @@ impl Live {
             });
         }
         // Styx's cameras, as Styx lists them: each camera's preview topic is named in its listing
-        // (`preview_topic`). A topic is never taken for a camera by its name.
+        // (`preview_topic`). A topic is never taken for a camera by its name. The preview is not
+        // subscribed here: a subscribed preview is sent whether or not it is shown, so it is
+        // subscribed only by a frame read, and dropped when the reads stop (`read_bytes`).
         let mut seen_cam_topics: BTreeSet<(String, String)> = camera_topics
             .iter()
             .map(|c| (c.topic.clone(), c.field.clone()))
@@ -330,26 +347,17 @@ impl Live {
             let Some(name) = camera.preview_topic.clone() else {
                 continue;
             };
-            if !self.topics.contains_key(&name) {
-                let subscriber = orion.subscribe(&name)?;
-                self.topics
-                    .insert(name.clone(), (subscriber, Instant::now()));
-            }
-            if let Some((subscriber, _)) = self.topics.get_mut(&name) {
-                let (topic, bytes_fields) = read_topic(&name, subscriber);
-                for field in bytes_fields {
-                    if seen_cam_topics.insert((name.clone(), field.clone())) {
-                        camera_topics.push(CameraTopic {
-                            topic: name.clone(),
-                            field,
-                            resource: camera.resource.clone(),
-                            live: topic.live == TopicLive::Live,
-                            styx: Some(camera.clone()),
-                        });
-                    }
-                }
+            if seen_cam_topics.insert((name.clone(), STYX_PREVIEW_FIELD.to_owned())) {
+                camera_topics.push(CameraTopic {
+                    topic: name,
+                    field: STYX_PREVIEW_FIELD.to_owned(),
+                    resource: camera.resource.clone(),
+                    live: camera.state.as_deref() == Some("streaming"),
+                    styx: Some(camera.clone()),
+                });
             }
         }
+        expire_idle(&mut self.frames);
         self.asked.retain(|name, _| listed.contains(name));
         self.retry.retain(|name, _| listed.contains(name));
         session_lemnos::retain_described(number, &listed.iter().cloned().collect::<Vec<_>>());
@@ -568,8 +576,33 @@ pub(crate) fn newest_sample(address: &str, number: u64, resources: &[String]) ->
     })
 }
 
+/// Drops the frame subscriptions not read for [`FRAME_IDLE`].
+fn expire_idle(frames: &mut BTreeMap<String, (Subscriber, Instant)>) {
+    frames.retain(|_, (_, read)| read.elapsed() < FRAME_IDLE);
+}
+
+/// Drops `address`'s frame subscriptions on session `number` that have not been read for
+/// [`FRAME_IDLE`], and says whether any is left. Run after each pump of the session (see
+/// [`crate::Hardware::read_frame`]), so a preview nothing reads any more stops coming even when no
+/// snapshot runs. `false` once the reads hold another session.
+pub(crate) fn expire_frames(address: &str, number: u64) -> bool {
+    LIVE.with(|cell| {
+        let mut slots = cell.borrow_mut();
+        let Some(live) = slots.get_mut(address).filter(|live| live.number == number) else {
+            return false;
+        };
+        expire_idle(&mut live.frames);
+        !live.frames.is_empty()
+    })
+}
+
+/// A frame read: the payload, if there is one yet, and whether this read subscribed its topic.
+pub(crate) type FrameRead = (Option<Vec<u8>>, bool);
+
 /// Reads the latest raw `FieldType::Bytes` payload from `topic` / `field` on `address`'s live
-/// session (for on-demand camera preview frames without bloating the 1 Hz snapshot).
+/// session (for on-demand camera preview frames without bloating the 1 Hz snapshot). A topic the
+/// snapshots hold is read there; any other is subscribed by the first read and kept while the reads
+/// go on, until [`FRAME_IDLE`] passes without one.
 pub(crate) fn read_bytes(
     orion: &Orion,
     address: &str,
@@ -577,7 +610,7 @@ pub(crate) fn read_bytes(
     number: u64,
     topic: &str,
     field: &str,
-) -> Result<Result<Option<Vec<u8>>, String>, orion::Error> {
+) -> Result<Result<FrameRead, String>, orion::Error> {
     LIVE.with(|cell| {
         let mut slots = cell.borrow_mut();
         let live = slots.entry(address.to_owned()).or_default();
@@ -590,13 +623,22 @@ pub(crate) fn read_bytes(
             };
         }
         orion.pump(Duration::ZERO)?;
-        if !live.topics.contains_key(topic) {
-            let subscriber = orion.subscribe(topic)?;
-            live.topics
-                .insert(topic.to_owned(), (subscriber, Instant::now()));
-        }
-        let Some((subscriber, _)) = live.topics.get_mut(topic) else {
-            return Ok(Ok(None));
+        expire_idle(&mut live.frames);
+        let mut subscribed = false;
+        let subscriber = if let Some((subscriber, _)) = live.topics.get_mut(topic) {
+            subscriber
+        } else {
+            if !live.frames.contains_key(topic) {
+                let subscriber = orion.subscribe(topic)?;
+                live.frames
+                    .insert(topic.to_owned(), (subscriber, Instant::now()));
+                subscribed = true;
+            }
+            let Some((subscriber, read)) = live.frames.get_mut(topic) else {
+                return Ok(Ok((None, subscribed)));
+            };
+            *read = Instant::now();
+            subscriber
         };
         let declared: Vec<(String, FieldType)> = subscriber.with_declaration(|declaration| {
             declaration
@@ -616,10 +658,10 @@ pub(crate) fn read_bytes(
             .enumerate()
             .find(|(_, (name, ty))| *ty == FieldType::Bytes && (field.is_empty() || name == field));
         let Some((index, _)) = found else {
-            return Ok(Ok(None));
+            return Ok(Ok((None, subscribed)));
         };
         let Some(sample) = subscriber.latest(FieldId(index as u16)) else {
-            return Ok(Ok(None));
+            return Ok(Ok((None, subscribed)));
         };
         if sample.payload.len() > MAX_FRAME_BYTES {
             return Ok(Err(format!(
@@ -627,7 +669,7 @@ pub(crate) fn read_bytes(
                 sample.payload.len()
             )));
         }
-        Ok(Ok(Some(sample.payload.to_vec())))
+        Ok(Ok((Some(sample.payload.to_vec()), subscribed)))
     })
 }
 

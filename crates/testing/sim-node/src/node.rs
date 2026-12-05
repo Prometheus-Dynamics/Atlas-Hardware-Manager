@@ -560,6 +560,15 @@ impl SimNode {
         Ok(())
     }
 
+    /// How many subscribers each simulated Styx camera's preview has, in its cameras' order; `None`
+    /// while no simulated Styx runs.
+    #[must_use]
+    pub fn styx_preview_subscribers(&self) -> Option<Vec<u32>> {
+        lock(&self.styx)
+            .as_ref()
+            .map(crate::styx::SimStyx::preview_subscribers)
+    }
+
     /// Stops the simulated Styx: its actions and topics go with its session.
     pub fn stop_styx(&self) {
         lock(&self.styx).take();
