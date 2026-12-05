@@ -354,8 +354,16 @@ run_cached() {  # <lane> <kind: code> <command...> (in a lane's subshell)
 }
 export -f run_cached lane_target
 
+# The workspace for the host, then the gateway for the target it ships on (a robot controller: aarch64 musl, static).
+# It is the board binary Atlas builds, so it is checked for its own target: on 2026-11-30 af6b2ca3 passed the gate and
+# CI but did not compile for aarch64-unknown-linux-musl (musl's pthread_t is a pointer, so a shared struct was not
+# Sync), because nothing had built that code for its target. The check is the shipped binary and its library, not
+# the tests: they never run on a board, and their test node brings in a C library (aws-lc) that needs a cross
+# compiler. So it needs no linker and no C compiler, only the target in rust-toolchain.toml.
 clippy_lane() {
-  step clippy cargo clippy --locked --workspace --all-targets -- -D warnings
+  step clippy cargo clippy --locked --workspace --all-targets -- -D warnings &&
+    step "clippy: atlas-gateway for its board target (aarch64 musl)" \
+      cargo clippy --locked -p atlas-gateway --target aarch64-unknown-linux-musl -- -D warnings
 }
 export -f clippy_lane
 
