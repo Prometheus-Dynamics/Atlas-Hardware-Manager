@@ -14,6 +14,11 @@
 //! arguments (UTF-8, as JSON actions take them; none when left out), prints what it returned, then
 //! `[outcome <how it ended> code <N>]`. Exits 0 when it succeeded, 1 when it ended any other way
 //! or the board did not take the call (the board's reason on stderr), 2 when the board could not be reached.
+//!
+//! `orion-run <orion address> --hostname get|reset|<name>`: the board's host name as Orion keeps it (its state
+//! directory, `/data/orion/host-name` on a board), read, put back to the image's (`reset`), or set to `<name>`. Prints
+//! `name = `, `default = ` (the image's) and `said = ` (what was not done, empty when all was). Exits 1 when the board
+//! refused (its reason on stderr), 2 when it could not be reached.
 use std::io::{Cursor, Write};
 use std::str::FromStr;
 use std::time::{Duration, Instant};
@@ -48,7 +53,8 @@ fn main() {
         _ => {
             eprintln!(
                 "usage: orion-run <orion address> <account> <command> | <orion address> --fetch <name> | \
-                 <orion address> --node facts | <orion address> --call <action> [<arguments>]"
+                 <orion address> --node facts | <orion address> --call <action> [<arguments>] | \
+                 <orion address> --hostname get|reset|<name>"
             );
             std::process::exit(2);
         }
@@ -97,6 +103,18 @@ fn main() {
             };
             println!("fact {} = {value}", fact.name);
         }
+        return;
+    }
+    if account == "--hostname" {
+        let now = match command.as_str() {
+            "get" => orion.host_name(),
+            "reset" => orion.set_host_name(None),
+            name => orion.set_host_name(Some(name)),
+        }
+        .unwrap_or_else(|e| refused("hostname", &e.to_string()));
+        println!("name = {}", now.name);
+        println!("default = {}", now.default);
+        println!("said = {}", now.said);
         return;
     }
     if account == "--call" {

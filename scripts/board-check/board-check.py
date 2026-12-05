@@ -44,8 +44,12 @@ Items:
   app-info    the app's General page as its UI websocket sends it (scripts/board-check/pv_ws.py): Version and Image
               Version are real, Platform, GPU and CPU Throttling are named; with --camera the camera is listed and
               its frames flow (FPS > 0).
-  persist     (--persist) a setting written through the app's API survives a reboot; then it is put back.
-The items about the PhotonVision app (the app's own store in data, app-info, nt, app-version, persist, the
+  settings    (--persist) persistence, proved by the item itself: a marker is written (the board's host name as Orion
+              keeps it on /data/orion, on every image; on a PhotonVision slot also the app's hostname setting, a row in
+              its photon.sqlite), the board restarts, the marker must be read back, the node's key fingerprint and the
+              identity files' times must be unchanged, then the marker is removed. Without --persist it is printed as
+              not checked: a first flash's fresh defaults can never make it GREEN.
+The items about the PhotonVision app (the app's own store in data, app-info, nt, app-version, the app's half of settings, the
 photonvision.local alias in mdns) apply to a PhotonVision slot (os.slot=photonvision-...).
 On any other image they are printed as not checked, never as GREEN; `app` (HTTP 200 on --app) applies to every image.
 Exit 0 when every item is GREEN, 1 otherwise, 2 when the board cannot be reached.
@@ -967,32 +971,99 @@ def boot_id(board):
     return m[1] if m else None
 
 
-def check_persist(rep, board, app):
-    original = app_network_config(app)
-    marked = original | {"hostname": f"board-check-{int(time.time())}", "shouldManage": False}
-    lines, rebooted, kept = [], False, False
+def orion_hostname(board, what="get"):
+    """({name, default, said}, None) from Orion's host-name service (orion-run --hostname), or (None, why)."""
+    p = subprocess.run([ORION_RUN, board, "--hostname", what], capture_output=True, text=True, timeout=120)
+    if p.returncode != 0:
+        return None, p.stderr.strip() or f"orion-run exit {p.returncode}"
+    return {k: v for k, _, v in (line.partition(" = ") for line in p.stdout.splitlines()) if k}, None
+
+
+def orion_identity(board):
+    """(node key fingerprint, the identity and SSH host key files' listing): what a restart must leave as it was."""
+    p = subprocess.run([ORION_RUN, board, "--node", "facts"], capture_output=True, text=True, timeout=120)
+    m = re.search(r"^fingerprint = (\S+)", p.stdout, re.M)
+    _rc, listing = run(board, "ls -la --full-time /data/orion/node-identity.ed25519 /data/orion/ssh_host_ed25519_key")
+    return (m[1] if m else None), " | ".join(" ".join(l.split()[5:]) for l in listing.strip().splitlines())
+
+
+def wait_for(read, deadline, pause=3):
+    """read() until it gives something other than None, or the deadline passes."""
+    while time.time() < deadline:
+        try:
+            got = read()
+        except (OSError, subprocess.TimeoutExpired):
+            got = None
+        if got is not None:
+            return got
+        time.sleep(pause)
+    return None
+
+
+def check_settings(rep, board, app, pv):
+    """A marker setting is written, the board restarts, the marker is read back, and the marker is removed: the item
+    proves persistence itself, so a board that carried nothing (a first flash) cannot pass on its fresh defaults.
+
+    The marker is the board's host name as Orion keeps it (/data/orion/host-name), on every image; on a PhotonVision
+    slot also the app's own hostname setting, a row in its database (photon.sqlite, global.networkConfig), read back
+    from the app's export. The node's key fingerprint and the identity files' times must be the same after the restart.
+    """
+    lines, ok = [], True
+    marker = f"board-check-{int(time.time())}"
+    before, why = orion_hostname(board)
+    if before is None:
+        rep.add("settings", False, [f"the board's host name cannot be read through Orion: {why}"])
+        return
+    fp_before, files_before = orion_identity(board)
+    lines.append(f"before: host name {before.get('name')!r} (image's {before.get('default')!r}); Orion identity {fp_before}")
+    original_app = app_network_config(app) if pv else None
+    set_now, why = orion_hostname(board, marker)
+    host_set = set_now is not None and set_now.get("name") == marker
+    ok &= host_set
+    lines.append(f"marker: host name {marker!r} through Orion: " + ("read back" if host_set else f"NOT read back ({why or set_now})"))
+    app_set = True
+    if pv:
+        app_set = set_app_network_config(app, original_app | {"hostname": marker, "shouldManage": False})
+        ok &= app_set
+        lines.append(f"marker: the app's hostname {marker!r} (photon.sqlite global.networkConfig): "
+                     + ("read back" if app_set else "NOT read back"))
     try:
-        ok = set_app_network_config(app, marked)
-        lines.append(f"set hostname {marked['hostname']!r} through the app's API: {'read back' if ok else 'NOT read back'}")
-        before = boot_id(board)
-        subprocess.run([ORION_RUN, board, "root", "systemctl reboot"], capture_output=True, timeout=60)
-        deadline = time.time() + 300
-        while time.time() < deadline and not rebooted:
-            time.sleep(5)
-            now = boot_id(board)
-            rebooted = now is not None and now != before
-        back = None
-        while rebooted and time.time() < deadline and back is None:
-            try:
-                back = app_network_config(app)
-            except OSError:
-                time.sleep(3)
-        kept = back is not None and back.get("hostname") == marked["hostname"]
-        lines.append(f"rebooted (new boot id): {'yes' if rebooted else 'NO'}; setting kept: {'yes' if kept else 'NO'}")
+        if host_set and app_set:
+            boot_before = boot_id(board)
+            subprocess.run([ORION_RUN, board, "root", "systemctl reboot"], capture_output=True, timeout=60)
+            deadline = time.time() + 300
+            boot_after = wait_for(lambda: (lambda now: now if now not in (None, boot_before) else None)(boot_id(board)), deadline, 5)
+            ok &= boot_after is not None
+            lines.append(f"restarted: {'yes, boot ' + boot_after if boot_after else 'NO new boot id within 300 s'}")
+            if boot_after:
+                after = wait_for(lambda: orion_hostname(board)[0], deadline)
+                kept = after is not None and after.get("name") == marker
+                ok &= kept
+                lines.append(f"after the restart: host name {after.get('name') if after else None!r}: "
+                             + ("the marker, kept" if kept else "NOT the marker"))
+                if pv:
+                    back = wait_for(lambda: app_network_config(app), deadline)
+                    app_kept = back is not None and back.get("hostname") == marker
+                    ok &= app_kept
+                    lines.append(f"after the restart: the app's hostname {back.get('hostname') if back else None!r}: "
+                                 + ("the marker, kept" if app_kept else "NOT the marker"))
+                fp_after, files_after = orion_identity(board)
+                same = fp_after == fp_before and files_after == files_before
+                ok &= same
+                lines.append(f"Orion identity after the restart: {fp_after}, " + ("unchanged" if same else
+                             f"CHANGED (files before: {files_before}; after: {files_after})"))
+                lines.append(f"identity files: {files_after}")
     finally:
-        restored = set_app_network_config(app, original)
-        lines.append(f"put back: {'yes' if restored else 'NO'}")
-    rep.add("persist", ok and rebooted and kept and restored, lines)
+        put = "reset" if before.get("name") == before.get("default") else before.get("name")
+        restored, why = orion_hostname(board, put)
+        host_back = restored is not None and restored.get("name") == before.get("name")
+        ok &= host_back
+        lines.append(f"marker removed: host name {'back to ' + repr(before.get('name')) if host_back else 'NOT put back (' + str(why or restored) + ')'}")
+        if pv:
+            app_back = set_app_network_config(app, original_app)
+            ok &= app_back
+            lines.append(f"marker removed: the app's hostname {'put back' if app_back else 'NOT put back'}")
+    rep.add("settings", ok, lines)
 
 
 def pv_ws():
@@ -1161,7 +1232,7 @@ def main():
     ap.add_argument("--state", help="a directory that keeps each board's MACs between checks")
     ap.add_argument("--app", help="the application's web address, e.g. http://<ip>:5800")
     ap.add_argument("--nt-python", help="a python with pyntcore, for the NT item")
-    ap.add_argument("--persist", action="store_true", help="also reboot the board to prove the app's settings persist")
+    ap.add_argument("--persist", action="store_true", help="the settings item: write a marker, restart the board, read it back, remove it")
     ap.add_argument("--no-load", action="store_true", help="skip the supply item's one-core load")
     ap.add_argument("--camera", help="a camera that must be listed with frames flowing, or * for any: Styx's camera id "
                                      "(the camera item), and on a PV slot the app's nickname for it (app-info)")
@@ -1198,12 +1269,17 @@ def main():
             check_app_info(rep, a.board, a.app, a.camera)
             if a.nt_python:
                 check_nt(rep, a.app, a.nt_python, host)
-            if a.persist:
-                check_persist(rep, a.board, a.app)
         else:
-            asked = ["app-info"] + (["nt", "app-version"] if a.nt_python else []) + (["persist"] if a.persist else [])
+            asked = ["app-info"] + (["nt", "app-version"] if a.nt_python else [])
             for name in asked:
                 rep.skip(name, not_pv)
+    if a.persist:
+        if pv and not a.app:
+            rep.add("settings", False, ["a PhotonVision slot's settings item needs --app (the app's own setting)"])
+        else:
+            check_settings(rep, a.board, a.app, pv)
+    else:
+        rep.skip("settings", "needs --persist (it restarts the board)")
     if a.json_out:
         rep.write_json(a.json_out, meta={"board": a.board, "serial": a.serial, "family": a.family})
     return 0 if rep.print() else 1
