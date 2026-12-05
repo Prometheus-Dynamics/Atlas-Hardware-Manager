@@ -3,9 +3,7 @@
 //! across links and host readiness health checks.
 
 use std::collections::BTreeMap;
-use std::io::{self, Read};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,8 +17,8 @@ use atlas_app::{Core, Mode, Options};
 use atlas_driver::{Driver, DriverRegistry, HealthStatus};
 use atlas_driver_espressif::EspressifDriver;
 use atlas_espressif::{
-    CaptureOpener, CommandOutput, ESPRESSIF_VID, EspError, EspflashRunner, FLASH_MANIFEST_FILE,
-    PortSource, SHA256SUMS_FILE, SerialPortInfo, crc32c, sha256_hex, synthetic_esp_merged,
+    CommandOutput, ESPRESSIF_VID, EspError, EspflashRunner, FLASH_MANIFEST_FILE, PortSource,
+    SHA256SUMS_FILE, SerialPortInfo, crc32c, sha256_hex, synthetic_esp_merged,
 };
 use atlas_inventory::Inventory;
 use atlas_jobs::ScanConfig;
@@ -337,67 +335,14 @@ async fn espressif_usb_serial_flows_through_core_scan_inventory_and_snapshot_upd
     assert_eq!(after_replug.len(), 2);
 }
 
-struct TrackedReader {
-    data: Vec<u8>,
-    pos: usize,
-    active: Arc<AtomicUsize>,
-}
-
-impl Read for TrackedReader {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.pos < self.data.len() {
-            let n = buf.len().min(self.data.len() - self.pos);
-            buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
-            self.pos += n;
-            return Ok(n);
-        }
-        std::thread::sleep(Duration::from_millis(5));
-        Err(io::Error::new(io::ErrorKind::WouldBlock, "idle"))
-    }
-}
-
-impl Drop for TrackedReader {
-    fn drop(&mut self) {
-        self.active.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
+/// espflash as the jobs see it: answers each command as the tool would, and keeps what it was asked.
 #[derive(Debug)]
-struct TrackedOpener {
-    active: Arc<AtomicUsize>,
-    opens: Arc<AtomicUsize>,
-    payload: Vec<u8>,
-}
-
-impl CaptureOpener for TrackedOpener {
-    fn open(&self, _port: &SerialPortInfo, _baud: u32) -> Result<Box<dyn Read>, EspError> {
-        self.active.fetch_add(1, Ordering::SeqCst);
-        self.opens.fetch_add(1, Ordering::SeqCst);
-        Ok(Box::new(TrackedReader {
-            data: self.payload.clone(),
-            pos: 0,
-            active: Arc::clone(&self.active),
-        }))
-    }
-}
-
-#[derive(Debug)]
-struct ClaimCheckingRunner {
-    active_watchers: Arc<AtomicUsize>,
+struct RecordingRunner {
     calls: Arc<Mutex<Vec<Vec<String>>>>,
 }
 
-impl EspflashRunner for ClaimCheckingRunner {
+impl EspflashRunner for RecordingRunner {
     fn run(&self, args: &[String]) -> Result<CommandOutput, EspError> {
-        // `--version` is passive health check; any port-touching command MUST run with 0 active
-        // watch readers on the claimed device.
-        if args.first().map(String::as_str) != Some("--version") {
-            assert_eq!(
-                self.active_watchers.load(Ordering::SeqCst),
-                0,
-                "active watch reader was NOT paused before running espflash {args:?}"
-            );
-        }
         self.calls.lock().unwrap().push(args.to_vec());
         let stdout = match args.first().map(String::as_str) {
             Some("--version") => "espflash 4.7.0\n".into(),
@@ -497,13 +442,13 @@ async fn wait_for_topic(core: &Core, topic_name: &str, pred: impl Fn(&Value) -> 
         })
 }
 
+/// The `esp.*` calls the Flash page runs: the ports the filter lets through, a refused port, a probe, a manifest
+/// refused before the port is touched, then a manifest flash, a recover and a `.bin` flash, each a job under a
+/// claim whose result is in the `esp` topic.
 #[tokio::test(flavor = "multi_thread")]
-async fn esp_rpc_manages_probe_manifest_flash_recover_and_watch_under_device_claim() {
+async fn esp_calls_list_probe_flash_recover_and_flash_bin_under_a_device_claim() {
     let (filter, refused) = espressif_filter_from("1a86:55d3:BRIDGE01");
     assert!(refused.is_empty());
-
-    let active_watchers = Arc::new(AtomicUsize::new(0));
-    let watch_opens = Arc::new(AtomicUsize::new(0));
     let runner_calls = Arc::new(Mutex::new(Vec::new()));
 
     let dir = tempfile::tempdir().unwrap();
@@ -511,7 +456,7 @@ async fn esp_rpc_manages_probe_manifest_flash_recover_and_watch_under_device_cla
     let tty_bridge = dir.path().join("ttyACM6");
     std::fs::write(&tty_ok, b"").unwrap();
     std::fs::write(&tty_bridge, b"").unwrap();
-    let ports_vec = vec![
+    let ports_src = Arc::new(FakePorts(vec![
         SerialPortInfo {
             path: tty_ok.clone(),
             vid: ESPRESSIF_VID,
@@ -536,18 +481,9 @@ async fn esp_rpc_manages_probe_manifest_flash_recover_and_watch_under_device_cla
             product: Some("USB Single Serial".into()),
             usb_port: Some("1-4.3".into()),
         },
-    ];
-
-    let ports_src = Arc::new(FakePorts(ports_vec));
-    let runner = Arc::new(ClaimCheckingRunner {
-        active_watchers: Arc::clone(&active_watchers),
+    ]));
+    let runner = Arc::new(RecordingRunner {
         calls: Arc::clone(&runner_calls),
-    });
-    let opener = Arc::new(TrackedOpener {
-        active: Arc::clone(&active_watchers),
-        opens: Arc::clone(&watch_opens),
-        payload: b"dash: f=60 fps=50.0 min=3.0ms avg=20000us p50=15000us p90=30000us p99=32000us max=35000us\n"
-            .to_vec(),
     });
 
     let mut parts = Parts::default();
@@ -564,10 +500,8 @@ async fn esp_rpc_manages_probe_manifest_flash_recover_and_watch_under_device_cla
     parts.esp = Some(EspBackend {
         ports: ports_src,
         runner,
-        opener,
         filter,
     });
-
     let core = Core::open_with_parts(
         Options {
             scan: ScanConfig {
@@ -580,1535 +514,117 @@ async fn esp_rpc_manages_probe_manifest_flash_recover_and_watch_under_device_cla
         parts,
     )
     .await;
-
     let native_id = "espressif:aa:bb:cc:11:22:33";
+    let done = |job: u64| {
+        move |v: &Value| {
+            let op = &v["devices"][native_id]["last_op"];
+            op["job"] == job && op["status"] == "done"
+        }
+    };
 
-    // 1. Passive ports & health obey UsbFilter (excluding 1a86:55d2).
+    // The ports the filter lets through (not 1a86:55d2), each by its chip's key; the topic lists the same.
     let listed = call(&core, "esp.ports", json!({})).await.unwrap();
-    assert_eq!(listed["ports"].as_array().unwrap().len(), 2);
-    let health = call(&core, "esp.health", json!({})).await.unwrap();
-    assert_eq!(health["espflash_ok"], true);
-    assert_eq!(health["device_count"], 2);
+    let ports = listed["ports"].as_array().unwrap();
+    assert_eq!(ports.len(), 2);
+    assert_eq!(ports[0]["device"], native_id);
+    assert_eq!(ports[0]["path"], tty_ok.display().to_string());
+    assert!(ports[0].get("hosted").is_none());
+    wait_for_topic(&core, esp::TOPIC, |v| {
+        v["ports"].as_array().is_some_and(|p| p.len() == 2)
+    })
+    .await;
 
-    // 2. Unapproved port (/dev/ttyACM9, 1a86:55d2) is refused fail-closed.
+    // A port the filter does not let through is refused before anything runs.
     assert!(
         call(&core, "esp.probe", json!({ "port": "/dev/ttyACM9" }))
             .await
             .is_err()
     );
-    assert!(
-        call(&core, "esp.watch.start", json!({ "port": "/dev/ttyACM9" }))
-            .await
-            .is_err()
-    );
+    assert!(runner_calls.lock().unwrap().is_empty());
 
-    // 3. Start watch via call(), verify live esp-watch:<device> topic + telemetry scorecard (no min).
-    let w_start = call(&core, "esp.watch.start", json!({ "device": native_id }))
+    // The probe's board info.
+    let probe = call(&core, "esp.probe", json!({ "device": native_id }))
         .await
         .unwrap();
-    assert_eq!(w_start["topic"], esp::watch_topic(native_id));
-    let w_snap = wait_for_topic(&core, &esp::watch_topic(native_id), |v| {
-        v["lines"].as_array().is_some_and(|a| !a.is_empty())
-    })
-    .await;
-    assert_eq!(w_snap["status"], "watching");
-    assert_eq!(w_snap["telemetry"]["fps_avg"], 50.0);
-    assert_eq!(w_snap["telemetry"]["avg_ms"], 20.0);
-    assert_eq!(w_snap["telemetry"]["max_ms"], 35.0);
-    assert!(w_snap["telemetry"].get("min_ms").is_none());
-    assert_eq!(active_watchers.load(Ordering::SeqCst), 1);
-
-    let tail = call(
-        &core,
-        "esp.watch.tail",
-        json!({ "device": native_id, "limit": 5 }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(tail["lines"].as_array().unwrap().len(), 1);
-
-    // 4. Probe via call() under DeviceClaim: pauses active watch (asserted inside ClaimCheckingRunner),
-    //    publishes BoardInfo in `esp` topic, and automatically resumes watch afterward.
-    let opens_before_probe = watch_opens.load(Ordering::SeqCst);
-    let probe_res = call(&core, "esp.probe", json!({ "device": native_id }))
-        .await
-        .unwrap();
-    let probe_job = probe_res["job"].as_u64().unwrap();
-    let esp_after_probe = wait_for_topic(&core, esp::TOPIC, |v| {
-        let op = &v["devices"][native_id]["last_op"];
-        op["job"] == probe_job && op["status"] == "done"
-    })
-    .await;
+    let topic = wait_for_topic(&core, esp::TOPIC, done(probe["job"].as_u64().unwrap())).await;
     assert_eq!(
-        esp_after_probe["devices"][native_id]["last_op"]["board"]["chip"],
+        topic["devices"][native_id]["last_op"]["board"]["chip"],
         "esp32c3"
     );
-    // Watch automatically resumed (new open count > before).
-    wait_for_topic(&core, &esp::watch_topic(native_id), |v| {
-        v["status"] == "watching" && watch_opens.load(Ordering::SeqCst) > opens_before_probe
-    })
-    .await;
 
-    // 5. Manifest-verified flash via call(): first refuse a tampered manifest BEFORE touching port.
-    let manifest_dir = dir.path().join("release");
-    let manifest_path = write_test_manifest(&manifest_dir);
+    // A manifest whose image does not match is refused before the port is touched.
+    let manifest_path = write_test_manifest(&dir.path().join("release"));
     let tampered_dir = dir.path().join("tampered");
     let tampered_manifest = write_test_manifest(&tampered_dir);
     std::fs::write(tampered_dir.join("images/fw.bin"), b"corrupted").unwrap();
-    let calls_before_tamper = runner_calls.lock().unwrap().len();
+    let calls_before = runner_calls.lock().unwrap().len();
     assert!(
         call(
             &core,
             "esp.flash",
-            json!({
-                "device": native_id,
-                "manifest": tampered_manifest,
-                "require_sha256sums": true,
-            })
+            json!({ "device": native_id, "manifest": tampered_manifest, "require_sha256sums": true })
         )
         .await
         .is_err()
     );
-    assert_eq!(runner_calls.lock().unwrap().len(), calls_before_tamper);
+    assert_eq!(runner_calls.lock().unwrap().len(), calls_before);
 
-    // 6. Valid manifest flash runs under DeviceClaim (pausing watch -> write-bin -> resuming watch).
-    let opens_before_flash = watch_opens.load(Ordering::SeqCst);
-    let flash_res = call(
+    // A verified manifest's image is written at its offset.
+    let flash = call(
         &core,
         "esp.flash",
-        json!({
-            "device": native_id,
-            "manifest": manifest_path,
-            "require_sha256sums": true,
-        }),
+        json!({ "device": native_id, "manifest": manifest_path, "require_sha256sums": true }),
     )
     .await
     .unwrap();
-    let flash_job = flash_res["job"].as_u64().unwrap();
-    assert_eq!(flash_res["verified"]["chip"], "esp32c3");
-    let esp_after_flash = wait_for_topic(&core, esp::TOPIC, |v| {
-        let op = &v["devices"][native_id]["last_op"];
-        op["job"] == flash_job && op["status"] == "done"
-    })
-    .await;
-    assert_eq!(
-        esp_after_flash["devices"][native_id]["last_op"]["flash"]["offset_hex"],
-        "0x0"
-    );
-    wait_for_topic(&core, &esp::watch_topic(native_id), |v| {
-        v["status"] == "watching" && watch_opens.load(Ordering::SeqCst) > opens_before_flash
-    })
-    .await;
+    assert_eq!(flash["verified"]["chip"], "esp32c3");
+    let topic = wait_for_topic(&core, esp::TOPIC, done(flash["job"].as_u64().unwrap())).await;
+    let op = &topic["devices"][native_id]["last_op"];
+    assert_eq!(op["flash"]["offset_hex"], "0x0");
+    assert_eq!(op["image"], "test-mcu-fw");
 
-    // 7. Manifest-verified recover runs erase-flash + write-bin under DeviceClaim.
-    let recover_res = call(
+    // Recover: the flash is erased, then written.
+    let recover = call(
         &core,
         "esp.recover",
-        json!({
-            "device": native_id,
-            "manifest": manifest_path,
-            "require_sha256sums": true,
-        }),
+        json!({ "device": native_id, "manifest": manifest_path, "require_sha256sums": true }),
     )
     .await
     .unwrap();
-    let recover_job = recover_res["job"].as_u64().unwrap();
-    let esp_after_recover = wait_for_topic(&core, esp::TOPIC, |v| {
-        let op = &v["devices"][native_id]["last_op"];
-        op["job"] == recover_job && op["status"] == "done"
-    })
-    .await;
-    let recover_out = &esp_after_recover["devices"][native_id]["last_op"]["recover"];
-    assert_eq!(recover_out["chip"], "esp32c3");
+    let topic = wait_for_topic(&core, esp::TOPIC, done(recover["job"].as_u64().unwrap())).await;
+    let out = &topic["devices"][native_id]["last_op"]["recover"];
+    assert_eq!(out["chip"], "esp32c3");
     assert!(
-        recover_out["erase_output"]
+        out["erase_output"]
             .as_str()
             .is_some_and(|s| s.contains("erased"))
     );
     assert!(
-        recover_out["flash_output"]
+        out["flash_output"]
             .as_str()
             .is_some_and(|s| s.contains("completed"))
     );
 
-    // 8. Stop watch cleanly and confirm zero active watch readers remain.
-    let stopped = call(&core, "esp.watch.stop", json!({ "device": native_id }))
-        .await
-        .unwrap();
-    assert_eq!(stopped["stopped"], true);
-    assert_eq!(active_watchers.load(Ordering::SeqCst), 0);
-}
-
-fn write_two_board_fleet_manifest(dir: &std::path::Path) -> (PathBuf, PathBuf) {
-    let images_dir = dir.join("images");
-    std::fs::create_dir_all(&images_dir).unwrap();
-    let bin_a = synthetic_esp_merged("esp32c3", b"fleet-a");
-    let bin_b = synthetic_esp_merged("esp32s3", b"fleet-b");
-    let rel_a = "images/fw-a.bin";
-    let rel_b = "images/fw-b.bin";
-    std::fs::write(dir.join(rel_a), &bin_a).unwrap();
-    std::fs::write(dir.join(rel_b), &bin_b).unwrap();
-    let sha_a = sha256_hex(&bin_a);
-    let sha_b = sha256_hex(&bin_b);
-    let crc_a = format!("{:08x}", crc32c(&bin_a));
-    let crc_b = format!("{:08x}", crc32c(&bin_b));
-
-    let manifest = json!({
-        "format": "gaia.flash-manifest",
-        "version": 1,
-        "product": "test-two-board-fleet",
-        "image_count": 2,
-        "images": [
-            {
-                "name": "fw-a",
-                "chip": "esp32c3",
-                "image_format": "esp-merged",
-                "image_path": rel_a,
-                "flash_offset_hex": "0x0",
-                "baud": 460_800,
-                "size_bytes": bin_a.len(),
-                "sha256": sha_a,
-                "crc32c": crc_a,
-            },
-            {
-                "name": "fw-b",
-                "chip": "esp32s3",
-                "image_format": "esp-merged",
-                "image_path": rel_b,
-                "flash_offset_hex": "0x0",
-                "baud": 460_800,
-                "size_bytes": bin_b.len(),
-                "sha256": sha_b,
-                "crc32c": crc_b,
-            }
-        ]
-    });
-    let manifest_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
-    let manifest_path = dir.join(FLASH_MANIFEST_FILE);
-    std::fs::write(&manifest_path, &manifest_bytes).unwrap();
-    let manifest_sha = sha256_hex(&manifest_bytes);
-    let sums =
-        format!("{manifest_sha}  {FLASH_MANIFEST_FILE}\n{sha_a}  {rel_a}\n{sha_b}  {rel_b}\n");
-    std::fs::write(dir.join(SHA256SUMS_FILE), sums).unwrap();
-
-    let bindings = json!({
-        "format": "atlas.esp-bindings",
-        "version": 1,
-        "allow_usb": [],
-        "bindings": {
-            "AA:BB:CC:00:00:01": "fw-a",
-            "AA:BB:CC:00:00:02": "fw-b"
-        }
-    });
-    let bindings_path = dir.join("bindings.json");
-    std::fs::write(
-        &bindings_path,
-        serde_json::to_vec_pretty(&bindings).unwrap(),
-    )
-    .unwrap();
-    (manifest_path, bindings_path)
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn esp_fleet_verify_and_fleet_flash_enforce_readiness_and_device_claim() {
-    let dir = tempfile::tempdir().unwrap();
-    let tty_a = dir.path().join("ttyACM2");
-    let tty_b = dir.path().join("ttyACM3");
-    std::fs::write(&tty_a, b"").unwrap();
-    std::fs::write(&tty_b, b"").unwrap();
-
-    let ports_src = Arc::new(FakePorts(vec![
-        SerialPortInfo {
-            path: tty_a,
-            vid: ESPRESSIF_VID,
-            pid: 0x1001,
-            serial: Some("AA:BB:CC:00:00:01".into()),
-            product: Some("USB JTAG/serial debug unit".into()),
-            usb_port: Some("1-1".into()),
-        },
-        SerialPortInfo {
-            path: tty_b,
-            vid: ESPRESSIF_VID,
-            pid: 0x1001,
-            serial: Some("AA:BB:CC:00:00:02".into()),
-            product: Some("USB JTAG/serial debug unit".into()),
-            usb_port: Some("1-2".into()),
-        },
-        // Unapproved console must never be touched.
-        SerialPortInfo {
-            path: PathBuf::from("/dev/ttyACM9"),
-            vid: 0x1a86,
-            pid: 0x55d2,
-            serial: Some("CONSOLE01".into()),
-            product: Some("USB Dual_Serial".into()),
-            usb_port: Some("1-9".into()),
-        },
-    ]));
-
-    let active_watchers = Arc::new(AtomicUsize::new(0));
-    let watch_opens = Arc::new(AtomicUsize::new(0));
-    let runner_calls = Arc::new(Mutex::new(Vec::new()));
-    let runner = Arc::new(ClaimCheckingRunner {
-        active_watchers: Arc::clone(&active_watchers),
-        calls: Arc::clone(&runner_calls),
-    });
-    let opener = Arc::new(TrackedOpener {
-        active: Arc::clone(&active_watchers),
-        opens: Arc::clone(&watch_opens),
-        payload: b"dash: f=60 fps=48.0 avg=20.0ms p50=15.0ms p90=30.0ms p99=32.0ms max=34.0ms\n"
-            .to_vec(),
-    });
-    let (filter, _) = espressif_filter_from("");
-
-    let mut parts = Parts::default();
-    parts.registry.register(Arc::new(EspressifDriver::new(
-        ports_src.clone(),
-        runner.clone(),
-        filter.clone(),
-    )));
-    parts.links.push(Link {
-        id: LinkId::new(USB_SERIAL_LINK),
-        kind: LinkKind::UsbSerial,
-        label: "USB serial".into(),
-    });
-    parts.esp = Some(EspBackend {
-        ports: ports_src,
-        runner,
-        opener,
-        filter,
-    });
-
-    let core = Core::open_with_parts(
-        Options {
-            scan: ScanConfig {
-                tick: Duration::from_millis(10),
-                interval: Duration::from_millis(40),
-                ..ScanConfig::default()
-            },
-            ..Options::new(Some(Dirs::under(dir.path())), Mode::Sim)
-        },
-        parts,
-    )
-    .await;
-
-    let (manifest_path, bindings_path) = write_two_board_fleet_manifest(&dir.path().join("rel"));
-
-    // 1. Without bindings, 2 identical 303a:1001 boards vs 2 images is NOT ready; fleet_flash refuses!
-    let unready = call(
+    // A `.bin` whose name says no chip: the chip is read from its ROM loader first, then the file is written.
+    let bin = dir.path().join("firmware.bin");
+    std::fs::write(&bin, synthetic_esp_merged("esp32c3", b"plain-bin")).unwrap();
+    let calls_before = runner_calls.lock().unwrap().len();
+    let by_port = call(
         &core,
-        "esp.fleet_verify",
-        json!({ "manifest": manifest_path, "require_sha256sums": true }),
+        "esp.flash_bin",
+        json!({ "port": tty_ok.display().to_string(), "path": bin }),
     )
     .await
     .unwrap();
-    assert_eq!(unready["ready"], false);
-    assert!(
-        call(
-            &core,
-            "esp.fleet_flash",
-            json!({ "manifest": manifest_path, "require_sha256sums": true }),
-        )
-        .await
-        .is_err()
-    );
-    assert!(runner_calls.lock().unwrap().is_empty());
-
-    // 2. With bindings file, fleet_verify is ready=true for both boards.
-    let ready = call(
-        &core,
-        "esp.fleet_verify",
-        json!({
-            "manifest": manifest_path,
-            "bindings_file": bindings_path,
-            "require_sha256sums": true,
-        }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(ready["ready"], true);
-    assert_eq!(ready["plan"]["matched_count"], 2);
-
-    // 3. Start a live watch on board A, then run esp.fleet_flash under multi-device DeviceClaim:
-    //    must pause watch (asserted inside ClaimCheckingRunner), flash both boards, publish fleet
-    //    report, and resume watch cleanly afterward.
-    let dev_a = "espressif:aa:bb:cc:00:00:01";
-    call(&core, "esp.watch.start", json!({ "device": dev_a }))
-        .await
-        .unwrap();
-    wait_for_topic(&core, &esp::watch_topic(dev_a), |v| {
-        v["lines"].as_array().is_some_and(|a| !a.is_empty())
-    })
-    .await;
-    let opens_before = watch_opens.load(Ordering::SeqCst);
-
-    let ff = call(
-        &core,
-        "esp.fleet_flash",
-        json!({
-            "manifest": manifest_path,
-            "bindings_file": bindings_path,
-            "require_sha256sums": true,
-        }),
-    )
-    .await
-    .unwrap();
-    let ff_job = ff["job"].as_u64().unwrap();
-    let esp_after = wait_for_topic(&core, esp::TOPIC, |v| {
-        v["fleet"]["job"] == ff_job && v["fleet"]["status"] == "done"
-    })
-    .await;
-    assert_eq!(esp_after["fleet"]["report"]["succeeded"], 2);
-    assert_eq!(esp_after["fleet"]["report"]["failed"], 0);
-    assert_eq!(runner_calls.lock().unwrap().len(), 2);
-
-    // Watch automatically resumed on board A after fleet-flash completed.
-    wait_for_topic(&core, &esp::watch_topic(dev_a), |v| {
-        v["status"] == "watching" && watch_opens.load(Ordering::SeqCst) > opens_before
-    })
-    .await;
-    call(&core, "esp.watch.stop", json!({ "device": dev_a }))
-        .await
-        .unwrap();
-    assert_eq!(active_watchers.load(Ordering::SeqCst), 0);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn sim_mcu_full_rpc_flow_ports_health_probe_watch_fleet_capture_and_soak_gate() {
-    let dir = tempfile::tempdir().unwrap();
-    let tty_a = dir.path().join("ttyACM2");
-    let tty_b = dir.path().join("ttyACM3");
-    std::fs::write(&tty_a, b"").unwrap();
-    std::fs::write(&tty_b, b"").unwrap();
-
-    let ports_src = Arc::new(FakePorts(vec![
-        SerialPortInfo {
-            path: tty_a,
-            vid: ESPRESSIF_VID,
-            pid: 0x1001,
-            serial: Some("AA:BB:CC:00:00:01".into()),
-            product: Some("USB JTAG/serial debug unit".into()),
-            usb_port: Some("1-1".into()),
-        },
-        SerialPortInfo {
-            path: tty_b,
-            vid: ESPRESSIF_VID,
-            pid: 0x1001,
-            serial: Some("AA:BB:CC:00:00:02".into()),
-            product: Some("USB JTAG/serial debug unit".into()),
-            usb_port: Some("1-2".into()),
-        },
-        SerialPortInfo {
-            path: PathBuf::from("/dev/ttyACM9"),
-            vid: 0x1a86,
-            pid: 0x55d2,
-            serial: Some("CONSOLE01".into()),
-            product: Some("USB Dual_Serial".into()),
-            usb_port: Some("1-9".into()),
-        },
-    ]));
-
-    let active_watchers = Arc::new(AtomicUsize::new(0));
-    let watch_opens = Arc::new(AtomicUsize::new(0));
-    let runner_calls = Arc::new(Mutex::new(Vec::new()));
-    let runner = Arc::new(ClaimCheckingRunner {
-        active_watchers: Arc::clone(&active_watchers),
-        calls: Arc::clone(&runner_calls),
-    });
-    let opener = Arc::new(TrackedOpener {
-        active: Arc::clone(&active_watchers),
-        opens: Arc::clone(&watch_opens),
-        payload: concat!(
-            "dash: f=60 fps=50.0 min=3.0ms avg=20000us p50=15000us p90=30000us p99=32000us max=35000us underrun=false\n",
-            "dash: f=120 fps=52.0 min=2.5ms avg=19000us p50=14000us p90=29000us p99=33000us max=34000us underrun=false\n",
-        )
-        .as_bytes()
-        .to_vec(),
-    });
-    let (filter, _) = espressif_filter_from("");
-
-    let mut parts = Parts::default();
-    parts.registry.register(Arc::new(EspressifDriver::new(
-        ports_src.clone(),
-        runner.clone(),
-        filter.clone(),
-    )));
-    parts.links.push(Link {
-        id: LinkId::new(USB_SERIAL_LINK),
-        kind: LinkKind::UsbSerial,
-        label: "USB serial".into(),
-    });
-    parts.esp = Some(EspBackend {
-        ports: ports_src,
-        runner,
-        opener,
-        filter,
-    });
-
-    let core = Core::open_with_parts(
-        Options {
-            scan: ScanConfig {
-                tick: Duration::from_millis(10),
-                interval: Duration::from_millis(40),
-                ..ScanConfig::default()
-            },
-            ..Options::new(Some(Dirs::under(dir.path())), Mode::Sim)
-        },
-        parts,
-    )
-    .await;
-
-    let dev_a = "espressif:aa:bb:cc:00:00:01";
-    let (manifest_path, bindings_path) = write_two_board_fleet_manifest(&dir.path().join("rel"));
-
-    // 1. esp.ports & esp.health
-    let ports_out = call(&core, "esp.ports", json!({})).await.unwrap();
-    assert_eq!(ports_out["ports"].as_array().unwrap().len(), 2);
-    let health_out = call(&core, "esp.health", json!({})).await.unwrap();
-    assert_eq!(health_out["espflash_ok"], true);
-    assert_eq!(health_out["device_count"], 2);
-
-    // 2. esp.watch.start + esp.watch.tail (live FPS & AVG/P50/P90/P99/MAX, strictly no min)
-    call(&core, "esp.watch.start", json!({ "device": dev_a }))
-        .await
-        .unwrap();
-    wait_for_topic(&core, &esp::watch_topic(dev_a), |v| {
-        v["lines"].as_array().is_some_and(|a| a.len() >= 2)
-    })
-    .await;
-    let tail = call(&core, "esp.watch.tail", json!({ "device": dev_a }))
-        .await
-        .unwrap();
-    assert_eq!(tail["telemetry"]["fps_avg"], 51.0);
-    assert_eq!(tail["telemetry"]["avg_ms"], 19.5);
-    assert_eq!(tail["telemetry"]["max_ms"], 35.0);
-    assert!(tail["telemetry"].get("min_ms").is_none());
-
-    // 3. esp.probe under DeviceClaim (pauses watch -> probes -> resumes watch)
-    let probe = call(&core, "esp.probe", json!({ "device": dev_a }))
-        .await
-        .unwrap();
-    let probe_job = probe["job"].as_u64().unwrap();
-    let esp_probe = wait_for_topic(&core, esp::TOPIC, |v| {
-        v["devices"][dev_a]["last_op"]["job"] == probe_job
-            && v["devices"][dev_a]["last_op"]["status"] == "done"
-    })
-    .await;
+    assert_eq!(by_port["device"], native_id);
+    let topic = wait_for_topic(&core, esp::TOPIC, done(by_port["job"].as_u64().unwrap())).await;
     assert_eq!(
-        esp_probe["devices"][dev_a]["last_op"]["board"]["chip"],
+        topic["devices"][native_id]["last_op"]["flash"]["chip"],
         "esp32c3"
     );
-
-    // 4. esp.fleet_verify & esp.fleet_flash under multi-device DeviceClaim
-    let fv = call(
-        &core,
-        "esp.fleet_verify",
-        json!({
-            "manifest": manifest_path,
-            "bindings_file": bindings_path,
-            "require_sha256sums": true,
-        }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(fv["ready"], true);
-
-    let ff = call(
-        &core,
-        "esp.fleet_flash",
-        json!({
-            "manifest": manifest_path,
-            "bindings_file": bindings_path,
-            "require_sha256sums": true,
-        }),
-    )
-    .await
-    .unwrap();
-    let ff_job = ff["job"].as_u64().unwrap();
-    let esp_ff = wait_for_topic(&core, esp::TOPIC, |v| {
-        v["fleet"]["job"] == ff_job && v["fleet"]["status"] == "done"
-    })
-    .await;
-    assert_eq!(esp_ff["fleet"]["report"]["succeeded"], 2);
-
-    // 5. esp.fleet_capture refuses parent traversal fail-closed, then captures both boards under
-    //    DeviceClaim (pausing active watch on dev_a and resuming afterward).
-    assert!(
-        call(
-            &core,
-            "esp.fleet_capture",
-            json!({ "out_dir": "../escape", "lines": 2 }),
-        )
-        .await
-        .is_err()
-    );
-    let cap_dir = dir.path().join("soak-capture");
-    let opens_before_cap = watch_opens.load(Ordering::SeqCst);
-    let fc = call(
-        &core,
-        "esp.fleet_capture",
-        json!({
-            "out_dir": cap_dir,
-            "lines": 2,
-            "timeout_secs": 5,
-            "reattach": false,
-        }),
-    )
-    .await
-    .unwrap();
-    let fc_job = fc["job"].as_u64().unwrap();
-    let esp_fc = wait_for_topic(&core, esp::TOPIC, |v| {
-        v["capture"]["job"] == fc_job && v["capture"]["status"] == "done"
-    })
-    .await;
-    assert_eq!(esp_fc["capture"]["summary"]["ok"], true);
-    assert_eq!(esp_fc["capture"]["summary"]["total_lines"], 4);
-
-    // Watch automatically resumed on dev_a after fleet_capture finished.
-    wait_for_topic(&core, &esp::watch_topic(dev_a), |v| {
-        v["status"] == "watching" && watch_opens.load(Ordering::SeqCst) > opens_before_cap
-    })
-    .await;
-
-    // 6. esp.soak_gate evaluates the captured directory -> PASS + FPS & AVG/P50/P90/P99/MAX
-    //    scorecard (strictly omitting min) and publishes it into topic `esp`.
-    let sg_ok = call(
-        &core,
-        "esp.soak_gate",
-        json!({
-            "capture_dir": cap_dir,
-            "min_duration_secs": 0,
-            "max_gap_ms": 5000,
-        }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(sg_ok["ok"], true);
-    assert_eq!(sg_ok["report"]["pass"], true);
-    assert_eq!(sg_ok["report"]["board_count"], 2);
-    let b0_tel = &sg_ok["report"]["boards"][0]["telemetry"];
-    assert_eq!(b0_tel["fps_avg"], 51.0);
-    assert_eq!(b0_tel["avg_ms"], 19.5);
-    assert_eq!(b0_tel["p99_ms"], 33.0);
-    assert_eq!(b0_tel["max_ms"], 35.0);
-    assert!(b0_tel.get("min_ms").is_none() && b0_tel.get("min").is_none());
-
-    let esp_sg = wait_for_topic(&core, esp::TOPIC, |v| v["soak_gate"]["pass"] == true).await;
-    assert_eq!(esp_sg["soak_gate"]["board_count"], 2);
-
-    // 7. esp.soak_gate fails closed when a custom fail pattern matches.
-    let sg_fail = call(
-        &core,
-        "esp.soak_gate",
-        json!({
-            "capture_dir": cap_dir,
-            "fail_on_pattern": ["f=120"],
-        }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(sg_fail["ok"], false);
-    assert_eq!(sg_fail["report"]["pass"], false);
-
-    // 7b. esp.bench_table parses captured telemetry into Markdown & Gaia-compatible JSON (no min).
-    let bt_md = call(
-        &core,
-        "esp.bench_table",
-        json!({ "capture_dir": cap_dir, "format": "md" }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(bt_md["ok"], true);
-    assert_eq!(
-        bt_md["table"]["format"],
-        atlas_espressif::BENCH_TABLE_FORMAT
-    );
-    assert_eq!(bt_md["table"]["board_count"], 2);
-    assert_eq!(bt_md["table"]["rows"][0]["fps_avg"], 51.0);
-    assert_eq!(bt_md["table"]["rows"][0]["avg_ms"], 19.5);
-    assert_eq!(bt_md["table"]["rows"][0]["max_ms"], 35.0);
-    let rendered_md = bt_md["rendered"].as_str().unwrap();
-    assert!(rendered_md.contains("| Board / Serial |"));
-    assert!(!rendered_md.to_ascii_lowercase().contains("min"));
-    assert!(
-        !serde_json::to_string(&bt_md["table"])
-            .unwrap()
-            .contains("\"min")
-    );
-
-    // 7c. esp.bindings_init generates a passive starter template without guessing shared VID:PID.
-    let gen_bindings = dir.path().join("generated-bindings.json");
-    let bi = call(
-        &core,
-        "esp.bindings_init",
-        json!({
-            "manifest": manifest_path,
-            "out_file": gen_bindings,
-        }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(bi["ok"], true);
-    assert_eq!(bi["report"]["complete"], false);
-    assert!(gen_bindings.is_file());
-    assert!(
-        call(
-            &core,
-            "esp.bindings_init",
-            json!({ "manifest": manifest_path, "out_file": "../escape.json" }),
-        )
-        .await
-        .is_err()
-    );
-
-    // 7d. esp.proof_bundle exports & SHA-256 verifies a self-contained bundle (and refuses `..`).
-    assert!(
-        call(
-            &core,
-            "esp.proof_bundle",
-            json!({ "capture_dir": cap_dir, "out_dir": "../escape-proof" }),
-        )
-        .await
-        .is_err()
-    );
-    let proof_dir = dir.path().join("proof-bundle");
-    let pb = call(
-        &core,
-        "esp.proof_bundle",
-        json!({
-            "capture_dir": cap_dir,
-            "out_dir": proof_dir,
-            "manifest": manifest_path,
-            "max_resets": 0,
-            "min_fps": 45.0,
-        }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(pb["ok"], true);
-    assert_eq!(pb["verified"], true);
-    assert_eq!(
-        pb["summary"]["format"],
-        atlas_espressif::PROOF_BUNDLE_FORMAT
-    );
-    assert!(
-        atlas_espressif::verify_proof_bundle(&proof_dir)
-            .unwrap()
-            .pass
-    );
-    let esp_pb = wait_for_topic(&core, esp::TOPIC, |v| {
-        v["proof_bundle"]["verified"] == true && v["proof_bundle"]["summary"]["pass"] == true
-    })
-    .await;
-    assert!(esp_pb["proof_bundle"]["summary"]["manifest_sha256"].is_string());
-
-    // 7e. esp.proof_verify validates SHA-256s fail-closed and refuses traversal.
-    let pv_ok = call(
-        &core,
-        "esp.proof_verify",
-        json!({ "bundle_dir": proof_dir }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(pv_ok["ok"], true);
-    assert_eq!(pv_ok["verified"], true);
-    assert_eq!(pv_ok["summary"]["pass"], true);
-    assert!(
-        call(
-            &core,
-            "esp.proof_verify",
-            json!({ "bundle_dir": "../escape" })
-        )
-        .await
-        .is_err()
-    );
-
-    // 7f. esp.proof_diff compares verified bundles, flags FPS/P99 regressions, and refuses tamper.
-    let diff_out = dir.path().join("proof-diff.md");
-    let pd_same = call(
-        &core,
-        "esp.proof_diff",
-        json!({
-            "baseline": proof_dir,
-            "candidate": proof_dir,
-            "format": "md",
-            "max_fps_drop_pct": 5.0,
-            "max_p99_growth_pct": 5.0,
-            "out_file": diff_out,
-        }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(pd_same["ok"], true);
-    assert_eq!(
-        pd_same["diff"]["format"],
-        atlas_espressif::PROOF_DIFF_FORMAT
-    );
-    assert_eq!(pd_same["diff"]["pass"], true);
-    assert_eq!(pd_same["diff"]["matched_count"], 2);
-    assert_eq!(pd_same["diff"]["rows"][0]["fps"]["delta"], 0.0);
-    assert_eq!(pd_same["diff"]["rows"][0]["p99_ms"]["delta"], 0.0);
-    let diff_md = pd_same["rendered"].as_str().unwrap();
-    assert!(diff_md.contains("| Board / Serial |"));
-    assert!(!diff_md.to_ascii_lowercase().contains("min"), "{diff_md}");
-    assert!(
-        !serde_json::to_string(&pd_same["diff"])
-            .unwrap()
-            .contains("\"min")
-    );
-    assert!(diff_out.is_file());
-    assert!(
-        call(
-            &core,
-            "esp.proof_diff",
-            json!({
-                "baseline": proof_dir,
-                "candidate": proof_dir,
-                "out_file": "../escape-diff.md",
-            }),
-        )
-        .await
-        .is_err()
-    );
-
-    // Build a degraded candidate proof bundle (lower FPS + higher P99) to verify regression flagging.
-    let deg_cap_dir = dir.path().join("soak-degraded");
-    std::fs::create_dir_all(&deg_cap_dir).unwrap();
-    let deg_rec = atlas_espressif::CaptureRecord {
-        ts_ms: 1_000,
-        seq: 1,
-        port: "/dev/ttyACM2".into(),
-        serial: Some("AA:BB:CC:00:00:01".into()),
-        line: "dash: f=60 fps=32.0 min=4.0ms avg=31.0ms p50=28.0ms p90=50.0ms p99=58.0ms max=60.0ms tags=1 heap=24576B underrun=false".into(),
-    };
-    std::fs::write(
-        deg_cap_dir.join("aa-bb-cc-00-00-01.jsonl"),
-        format!("{}\n", serde_json::to_string(&deg_rec).unwrap()),
-    )
-    .unwrap();
-    let deg_summary = atlas_espressif::FleetCaptureSummary {
-        out_dir: deg_cap_dir.clone(),
-        boards: vec![atlas_espressif::FleetCaptureBoardSummary {
-            serial: "AA:BB:CC:00:00:01".into(),
-            bound_image: None,
-            port: "/dev/ttyACM2".into(),
-            path: "aa-bb-cc-00-00-01.jsonl".into(),
-            lines: 1,
-            reconnects: 0,
-            duration_ms: 10_000,
-            ok: true,
-            error: None,
-        }],
-        total_lines: 1,
-        total_reconnects: 0,
-        ok: true,
-    };
-    std::fs::write(
-        deg_cap_dir.join(atlas_espressif::FLEET_CAPTURE_SUMMARY_FILE),
-        serde_json::to_string_pretty(&deg_summary).unwrap(),
-    )
-    .unwrap();
-    let deg_proof_dir = dir.path().join("proof-degraded");
-    let pb_deg = call(
-        &core,
-        "esp.proof_bundle",
-        json!({
-            "capture_dir": deg_cap_dir,
-            "out_dir": deg_proof_dir,
-            "max_resets": 0,
-            "min_fps": 20.0,
-        }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(pb_deg["ok"], true);
-
-    let pd_reg = call(
-        &core,
-        "esp.proof_diff",
-        json!({
-            "baseline": proof_dir,
-            "candidate": deg_proof_dir,
-            "max_fps_drop_pct": 10.0,
-            "max_p99_growth_pct": 15.0,
-        }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(pd_reg["ok"], false);
-    assert_eq!(pd_reg["diff"]["pass"], false);
-    let r0_regs = pd_reg["diff"]["rows"][0]["regressions"].as_array().unwrap();
-    assert_eq!(r0_regs.len(), 2);
-
-    // Tamper one byte in candidate bundle -> BOTH esp.proof_verify and esp.proof_diff reject fail-closed!
-    let tampered_md = deg_proof_dir.join(atlas_espressif::BENCH_TABLE_MD_FILE);
-    let orig_md = std::fs::read_to_string(&tampered_md).unwrap();
-    std::fs::write(&tampered_md, format!("{orig_md}x")).unwrap();
-    assert!(
-        call(
-            &core,
-            "esp.proof_verify",
-            json!({ "bundle_dir": deg_proof_dir }),
-        )
-        .await
-        .is_err()
-    );
-    assert!(
-        call(
-            &core,
-            "esp.proof_diff",
-            json!({
-                "baseline": proof_dir,
-                "candidate": deg_proof_dir,
-            }),
-        )
-        .await
-        .is_err()
-    );
-
-    // 7g. esp.proof_list safely scans dirs.state/esp-proof-bundles/ (empty before first default
-    //     export, populated newest-first after default esp.proof_bundle, refuses `..` traversal).
-    let pl_empty = call(&core, "esp.proof_list", json!({})).await.unwrap();
-    assert_eq!(pl_empty["ok"], true);
-    assert_eq!(pl_empty["list"]["count"], 0);
-    assert!(
-        call(&core, "esp.proof_list", json!({ "dir": "../escape" }))
-            .await
-            .is_err()
-    );
-
-    let pb_default = call(
-        &core,
-        "esp.proof_bundle",
-        json!({
-            "capture_dir": cap_dir,
-            "max_resets": 0,
-            "min_fps": 45.0,
-        }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(pb_default["ok"], true);
-
-    let pl_after = call(&core, "esp.proof_list", json!({})).await.unwrap();
-    assert_eq!(pl_after["ok"], true);
-    assert_eq!(
-        pl_after["list"]["format"],
-        atlas_espressif::PROOF_LIST_FORMAT
-    );
-    assert_eq!(pl_after["list"]["count"], 1);
-    assert_eq!(pl_after["list"]["verified_pass_count"], 1);
-    assert_eq!(pl_after["list"]["bundles"][0]["verified"], true);
-    assert_eq!(pl_after["list"]["bundles"][0]["pass"], true);
-    assert_eq!(pl_after["list"]["bundles"][0]["device_count"], 2);
-    assert_eq!(pl_after["list"]["bundles"][0]["aggregate_fps"], 51.0);
-
-    // 7h. esp.proof_export_gaia exports Gaia hardware-proof JSON safely under
-    //     dirs.state/esp-proof-bundles/, omits `min`, and refuses traversal & tamper fail-closed.
-    let gaia_exp = call(
-        &core,
-        "esp.proof_export_gaia",
-        json!({ "bundle_dir": proof_dir }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(gaia_exp["ok"], true);
-    assert_eq!(
-        gaia_exp["gaia_proof"]["format"],
-        atlas_espressif::GAIA_HARDWARE_PROOF_FORMAT
-    );
-    assert_eq!(gaia_exp["gaia_proof"]["device_count"], 2);
-    let gaia_out_path = PathBuf::from(gaia_exp["out_file"].as_str().unwrap());
-    assert!(gaia_out_path.is_file());
-    assert!(
-        !std::fs::read_to_string(&gaia_out_path)
-            .unwrap()
-            .contains("\"min")
-    );
-    assert!(
-        call(
-            &core,
-            "esp.proof_export_gaia",
-            json!({ "bundle_dir": proof_dir, "out_file": "../escape-gaia.json" }),
-        )
-        .await
-        .is_err()
-    );
-    assert!(
-        call(
-            &core,
-            "esp.proof_export_gaia",
-            json!({ "bundle_dir": deg_proof_dir }),
-        )
-        .await
-        .is_err()
-    );
-
-    // 7i. esp.diagnostics scans clean capture -> severity="ok" (published in topic `esp`),
-    //     refuses `..` traversal, and detects reset + underrun/drop + thermal + heap leak + P99 spike.
-    let diag_ok = call(
-        &core,
-        "esp.diagnostics",
-        json!({ "capture_dir": cap_dir, "max_p99_ms": 40.0 }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(diag_ok["ok"], true);
-    assert_eq!(
-        diag_ok["report"]["format"],
-        atlas_espressif::DIAGNOSTICS_FORMAT
-    );
-    assert_eq!(diag_ok["report"]["severity"], "ok");
-    assert!(
-        !serde_json::to_string(&diag_ok["report"])
-            .unwrap()
-            .contains("\"min")
-    );
-    let esp_diag =
-        wait_for_topic(&core, esp::TOPIC, |v| v["diagnostics"]["severity"] == "ok").await;
-    assert_eq!(esp_diag["diagnostics"]["board_count"], 2);
-
-    assert!(
-        call(
-            &core,
-            "esp.diagnostics",
-            json!({ "capture_dir": "../escape-diag" }),
-        )
-        .await
-        .is_err()
-    );
-
-    let anom_cap_dir = dir.path().join("soak-anomalous");
-    std::fs::create_dir_all(&anom_cap_dir).unwrap();
-    let anom_lines = [
-        "rst:0x3 (SW_RESET),boot:0x8",
-        "dash: f=60 fps=24.0 avg=42.0ms p50=38.0ms p90=58.0ms p99=72.0ms max=85.0ms die=89.5C heap=65536B ur=2 drp=3",
-        "dash: f=120 fps=23.0 avg=43.0ms p50=39.0ms p90=60.0ms p99=74.0ms max=86.0ms die=90.2C heap=49152B ur=0 drp=0",
-        "dash: f=180 fps=22.0 avg=44.0ms p50=40.0ms p90=62.0ms p99=76.0ms max=88.0ms die=91.0C heap=32768B ur=0 drp=0",
-    ];
-    let mut anom_raw = String::new();
-    for (idx, line) in anom_lines.iter().enumerate() {
-        let rec = atlas_espressif::CaptureRecord {
-            ts_ms: 1_000 + (idx as u64) * 1_000,
-            seq: (idx as u64) + 1,
-            port: "/dev/ttyACM2".into(),
-            serial: Some("AA:BB:CC:00:00:01".into()),
-            line: (*line).into(),
-        };
-        anom_raw.push_str(&serde_json::to_string(&rec).unwrap());
-        anom_raw.push('\n');
-    }
-    std::fs::write(anom_cap_dir.join("aa-bb-cc-00-00-01.jsonl"), anom_raw).unwrap();
-    let anom_summary = atlas_espressif::FleetCaptureSummary {
-        out_dir: anom_cap_dir.clone(),
-        boards: vec![atlas_espressif::FleetCaptureBoardSummary {
-            serial: "AA:BB:CC:00:00:01".into(),
-            bound_image: None,
-            port: "/dev/ttyACM2".into(),
-            path: "aa-bb-cc-00-00-01.jsonl".into(),
-            lines: anom_lines.len() as u64,
-            reconnects: 0,
-            duration_ms: 10_000,
-            ok: true,
-            error: None,
-        }],
-        total_lines: anom_lines.len() as u64,
-        total_reconnects: 0,
-        ok: true,
-    };
-    std::fs::write(
-        anom_cap_dir.join(atlas_espressif::FLEET_CAPTURE_SUMMARY_FILE),
-        serde_json::to_string_pretty(&anom_summary).unwrap(),
-    )
-    .unwrap();
-
-    let diag_bad = call(
-        &core,
-        "esp.diagnostics",
-        json!({
-            "capture_dir": anom_cap_dir,
-            "max_die_c": 85.0,
-            "max_heap_drop_bytes": 16_384,
-            "max_p99_ms": 50.0,
-        }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(diag_bad["ok"], false);
-    assert_eq!(diag_bad["report"]["severity"], "fail");
-    let findings = diag_bad["report"]["boards"][0]["findings"]
-        .as_array()
-        .unwrap();
-    let cats: Vec<&str> = findings
+    let ran: Vec<String> = runner_calls.lock().unwrap()[calls_before..]
         .iter()
-        .filter_map(|f| f["category"].as_str())
+        .map(|args| args[0].clone())
         .collect();
-    for expected in [
-        "reset",
-        "underrun",
-        "drop",
-        "thermal",
-        "heap_leak",
-        "latency_spike",
-    ] {
-        assert!(cats.contains(&expected), "missing {expected} in {cats:?}");
-    }
-
-    // 7j. esp.proof_report writes a verified, zero-script, zero-URL dark HTML+SVG report
-    //     under <bundle-dir>/proof-report.html and refuses traversal & tamper fail-closed.
-    let rep_ok = call(
-        &core,
-        "esp.proof_report",
-        json!({ "bundle_dir": proof_dir }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(rep_ok["ok"], true);
-    assert_eq!(rep_ok["report"]["verified"], true);
-    assert_eq!(rep_ok["report"]["diagnostics_severity"], "ok");
-    let rep_path = PathBuf::from(rep_ok["out_file"].as_str().unwrap());
-    assert_eq!(
-        rep_path,
-        proof_dir.join(atlas_espressif::PROOF_REPORT_HTML_FILE)
-    );
-    assert!(rep_path.is_file());
-    let rep_html = std::fs::read_to_string(&rep_path).unwrap();
-    let rep_lower = rep_html.to_ascii_lowercase();
-    assert!(!rep_lower.contains("<script"));
-    assert!(!rep_lower.contains("http://") && !rep_lower.contains("https://"));
-    assert!(rep_html.contains("<svg "));
-    assert!(rep_html.contains("P99 (ms)"));
-    assert!(!rep_lower.contains("min (ms)"));
-    // Writing proof-report.html inside bundle_dir keeps verify_proof_bundle 100% green.
-    assert!(
-        atlas_espressif::verify_proof_bundle(&proof_dir)
-            .unwrap()
-            .pass
-    );
-    assert!(
-        call(
-            &core,
-            "esp.proof_report",
-            json!({ "bundle_dir": proof_dir, "out_file": "../escape-report.html" }),
-        )
-        .await
-        .is_err()
-    );
-    assert!(
-        call(
-            &core,
-            "esp.proof_report",
-            json!({ "bundle_dir": deg_proof_dir }),
-        )
-        .await
-        .is_err()
-    );
-
-    // 7k. esp.proof_archive writes a 100% byte-reproducible POSIX ustar archive, self-verifies
-    //     ustar checksums + embedded SHA-256s, and refuses traversal & tamper fail-closed.
-    let tar_a = dir.path().join("repro-a.tar");
-    let tar_b = dir.path().join("repro-b.tar");
-    let ar_a = call(
-        &core,
-        "esp.proof_archive",
-        json!({ "bundle_dir": proof_dir, "out_file": tar_a }),
-    )
-    .await
-    .unwrap();
-    let ar_b = call(
-        &core,
-        "esp.proof_archive",
-        json!({ "bundle_dir": proof_dir, "out_file": tar_b }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(ar_a["ok"], true);
-    assert_eq!(ar_a["archive"]["verified"], true);
-    assert_eq!(ar_a["archive"]["sha256"], ar_b["archive"]["sha256"]);
-    assert_eq!(ar_a["archive"]["size_bytes"], ar_b["archive"]["size_bytes"]);
-    assert_eq!(
-        std::fs::read(&tar_a).unwrap(),
-        std::fs::read(&tar_b).unwrap()
-    );
-    let ar_ver = atlas_espressif::verify_proof_archive(&tar_a).unwrap();
-    assert!(ar_ver.verified && ar_ver.pass && ar_ver.has_report && ar_ver.has_gaia);
-
-    // Default safe out_file lands under dirs.state/esp-proof-bundles/<stem>.tar.
-    let ar_def = call(
-        &core,
-        "esp.proof_archive",
-        json!({ "bundle_dir": proof_dir }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(ar_def["ok"], true);
-    assert_eq!(ar_def["archive"]["sha256"], ar_a["archive"]["sha256"]);
-    assert!(PathBuf::from(ar_def["out_file"].as_str().unwrap()).is_file());
-
-    // Tampering one byte in the archive fails verify_proof_archive fail-closed.
-    let mut bad_tar = std::fs::read(&tar_b).unwrap();
-    bad_tar[512] ^= 0x01;
-    std::fs::write(&tar_b, bad_tar).unwrap();
-    assert!(atlas_espressif::verify_proof_archive(&tar_b).is_err());
-
-    // 7l. esp.proof_archive_verify passes on valid tar_a and refuses tampered tar_b & traversal.
-    let pav_ok = call(
-        &core,
-        "esp.proof_archive_verify",
-        json!({ "archive": tar_a }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(pav_ok["ok"], true);
-    assert_eq!(pav_ok["archive"]["verified"], true);
-    assert_eq!(pav_ok["archive"]["has_report"], true);
-    assert_eq!(pav_ok["archive"]["has_gaia"], true);
-    assert!(
-        call(
-            &core,
-            "esp.proof_archive_verify",
-            json!({ "archive": tar_b }),
-        )
-        .await
-        .is_err()
-    );
-    assert!(
-        call(
-            &core,
-            "esp.proof_archive_verify",
-            json!({ "archive": "../escape.tar" }),
-        )
-        .await
-        .is_err()
-    );
-
-    // 7m. esp.proof_extract extracts verified archive, confirms verify_proof_bundle PASS, and
-    //     refuses non-empty collision, traversal, and tampered archive fail-closed.
-    let ext_dir = dir.path().join("extracted-rpc");
-    let pe_ok = call(
-        &core,
-        "esp.proof_extract",
-        json!({ "archive": tar_a, "out_dir": ext_dir }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(pe_ok["ok"], true);
-    assert_eq!(pe_ok["extraction"]["verified"], true);
-    assert_eq!(pe_ok["extraction"]["has_report"], true);
-    assert_eq!(pe_ok["extraction"]["has_gaia"], true);
-    assert!(atlas_espressif::verify_proof_bundle(&ext_dir).unwrap().pass);
-    // Re-extracting into non-empty dir refused!
-    assert!(
-        call(
-            &core,
-            "esp.proof_extract",
-            json!({ "archive": tar_a, "out_dir": ext_dir }),
-        )
-        .await
-        .is_err()
-    );
-    // Traversal out_dir refused!
-    assert!(
-        call(
-            &core,
-            "esp.proof_extract",
-            json!({ "archive": tar_a, "out_dir": "../escape-extract" }),
-        )
-        .await
-        .is_err()
-    );
-    // Tampered archive refused!
-    assert!(
-        call(
-            &core,
-            "esp.proof_extract",
-            json!({ "archive": tar_b, "out_dir": dir.path().join("never-rpc") }),
-        )
-        .await
-        .is_err()
-    );
-
-    // Traversal out_file & tampered source bundle are refused fail-closed.
-    assert!(
-        call(
-            &core,
-            "esp.proof_archive",
-            json!({ "bundle_dir": proof_dir, "out_file": "../escape.tar" }),
-        )
-        .await
-        .is_err()
-    );
-    assert!(
-        call(
-            &core,
-            "esp.proof_archive",
-            json!({ "bundle_dir": deg_proof_dir }),
-        )
-        .await
-        .is_err()
-    );
-
-    // 8. Stop watch cleanly.
-    call(&core, "esp.watch.stop", json!({ "device": dev_a }))
-        .await
-        .unwrap();
-    assert_eq!(active_watchers.load(Ordering::SeqCst), 0);
-}
-
-#[tokio::test]
-async fn esp_release_verify_bundle_verifies_valid_seal_and_rejects_tamper() {
-    use atlas_espressif::build_release_merkle_seal;
-
-    let dir = tempfile::tempdir().unwrap();
-    let core = Core::open_with_parts(
-        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
-        Parts::default(),
-    )
-    .await;
-
-    let bundle_dir = dir.path().join("factory-release");
-    std::fs::create_dir_all(bundle_dir.join("firmware")).unwrap();
-
-    let manifest_bytes = br#"{"format":"gaia.flash-manifest","version":1}"#;
-    let image_bytes = [0xE9u8, 0x03, 0x00, 0x20, 0x11, 0x22, 0x33, 0x44];
-    let report_bytes =
-        br#"{"vision":{"fps":38.5,"det_p50_us":8400,"det_p99_us":12900,"det_max_us":14100}}"#;
-
-    let manifest_path = bundle_dir.join("flash-manifest.json");
-    let image_path = bundle_dir.join("firmware/mcu-slot.bin");
-    let report_path = bundle_dir.join("bench-report.json");
-    std::fs::write(&manifest_path, manifest_bytes).unwrap();
-    std::fs::write(&image_path, image_bytes).unwrap();
-    std::fs::write(&report_path, report_bytes).unwrap();
-
-    let seal = build_release_merkle_seal(
-        "2026.1.0-factory",
-        "2e3e9e6a",
-        &[
-            ("flash-manifest.json", manifest_bytes.as_slice()),
-            ("firmware/mcu-slot.bin", image_bytes.as_slice()),
-            ("bench-report.json", report_bytes.as_slice()),
-        ],
-    )
-    .unwrap();
-    let seal_path = bundle_dir.join("release-merkle-seal.json");
-    std::fs::write(&seal_path, serde_json::to_string_pretty(&seal).unwrap()).unwrap();
-
-    // 1. Valid bundle verifies cleanly with expected_root and zero min keys.
-    let res = call(
-        &core,
-        "esp.release_verify_bundle",
-        json!({
-            "seal": seal_path,
-            "expected_root": seal.merkle_root_sha256,
-        }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(res["ok"], true);
-    assert_eq!(res["verification"]["verified"], true);
-    assert_eq!(res["verification"]["all_proofs_verified"], true);
-    assert_eq!(res["verification"]["leaf_count"], 3);
-    assert_eq!(
-        res["verification"]["merkle_root_sha256"],
-        seal.merkle_root_sha256
-    );
-    let table = res["table"].as_str().unwrap();
-    assert!(table.contains("release-verify: PASS"));
-    assert!(table.contains("firmware/mcu-slot.bin"));
-    let raw = serde_json::to_string(&res).unwrap();
-    assert!(!raw.contains("\"min") && !raw.contains("det_min_us"));
-
-    // 2. Wrong expected_root fails closed.
-    assert!(
-        call(
-            &core,
-            "esp.release_verify_bundle",
-            json!({
-                "seal": seal_path,
-                "expected_root": "a".repeat(64),
-            }),
-        )
-        .await
-        .is_err()
-    );
-
-    // 3. Path traversal in seal or bundle_dir fails closed.
-    assert!(
-        call(
-            &core,
-            "esp.release_verify_bundle",
-            json!({ "seal": "../escape-seal.json" }),
-        )
-        .await
-        .is_err()
-    );
-    assert!(
-        call(
-            &core,
-            "esp.release_verify_bundle",
-            json!({ "seal": seal_path, "bundle_dir": "../escape-dir" }),
-        )
-        .await
-        .is_err()
-    );
-
-    // 4. 1-bit flip in firmware image fails closed.
-    let mut tampered = std::fs::read(&image_path).unwrap();
-    tampered[2] ^= 0x01;
-    std::fs::write(&image_path, &tampered).unwrap();
-    assert!(
-        call(
-            &core,
-            "esp.release_verify_bundle",
-            json!({
-                "seal": seal_path,
-                "bundle_dir": bundle_dir,
-            }),
-        )
-        .await
-        .is_err()
-    );
-}
-
-#[tokio::test]
-async fn esp_release_preflight_validates_sealed_artifacts_and_rejects_corrupt_blobs() {
-    use atlas_espressif::{
-        DmcaCalibration, build_release_merkle_seal, encode_dmbh_boot_health_blob, encode_dmca,
-        encode_gspd_delta_patch,
-    };
-
-    let dir = tempfile::tempdir().unwrap();
-    let core = Core::open_with_parts(
-        Options::new(Some(Dirs::under(dir.path())), Mode::Sim),
-        Parts::default(),
-    )
-    .await;
-
-    let bundle_dir = dir.path().join("factory-preflight");
-    std::fs::create_dir_all(&bundle_dir).unwrap();
-
-    let dmca_bytes = encode_dmca(&DmcaCalibration {
-        width: 640,
-        height: 480,
-        fx: 554.256,
-        fy: 554.256,
-        cx: 320.0,
-        cy: 240.0,
-    })
-    .unwrap();
-    let dmbh_bytes = encode_dmbh_boot_health_blob(
-        0,
-        "B",
-        "confirmed",
-        0,
-        3,
-        "ota_switch",
-        0,
-        0xDEAD_BEEF,
-        0,
-        150,
-    )
-    .unwrap();
-    let mut base_img = vec![0x33u8; 4096 * 2];
-    base_img[0] = 0xE9;
-    let mut target_img = base_img.clone();
-    target_img[4096] = 0x77;
-    let gspd_bytes = encode_gspd_delta_patch(&base_img, &target_img, 4096).unwrap();
-    let manifest_bytes = br#"{"format":"gaia.flash-manifest","version":1}"#;
-
-    std::fs::write(bundle_dir.join("flash-manifest.json"), manifest_bytes).unwrap();
-    std::fs::write(bundle_dir.join("calib.dmca.bin"), dmca_bytes).unwrap();
-    std::fs::write(bundle_dir.join("boot.dmbh.bin"), dmbh_bytes).unwrap();
-    std::fs::write(bundle_dir.join("ota-delta.gspd"), &gspd_bytes).unwrap();
-
-    let seal = build_release_merkle_seal(
-        "2026.1.0-factory",
-        "54a95f1f",
-        &[
-            ("flash-manifest.json", manifest_bytes.as_slice()),
-            ("calib.dmca.bin", dmca_bytes.as_slice()),
-            ("boot.dmbh.bin", dmbh_bytes.as_slice()),
-            ("ota-delta.gspd", gspd_bytes.as_slice()),
-        ],
-    )
-    .unwrap();
-    let seal_path = bundle_dir.join("release-merkle-seal.json");
-    std::fs::write(&seal_path, serde_json::to_string_pretty(&seal).unwrap()).unwrap();
-
-    // 1. Valid bundle verifies Merkle seal + DMCA + DMBH + GSPD cleanly (zero min).
-    let res = call(
-        &core,
-        "esp.release_preflight",
-        json!({
-            "seal": seal_path,
-            "expected_root": seal.merkle_root_sha256,
-        }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(res["ok"], true);
-    assert_eq!(res["preflight"]["pass"], true);
-    assert_eq!(res["preflight"]["seal"]["leaf_count"], 4);
-    assert_eq!(res["preflight"]["dmca"]["width"], 640);
-    assert_eq!(res["preflight"]["dmca"]["height"], 480);
-    assert_eq!(res["preflight"]["dmbh"]["active_slot"], "B");
-    assert_eq!(res["preflight"]["dmbh"]["state"], "confirmed");
-    assert_eq!(res["preflight"]["gspd"]["total_sectors"], 2);
-    assert_eq!(res["preflight"]["gspd"]["modified_sectors"], 1);
-    let table = res["table"].as_str().unwrap();
-    assert!(table.contains("release-preflight: PASS"));
-    assert!(table.contains("| DMCA (`calib.dmca.bin`) | PASS |"));
-    assert!(table.contains("| DMBH (`boot.dmbh.bin`) | PASS |"));
-    assert!(table.contains("| GSPD (`ota-delta.gspd`) | PASS |"));
-    let raw = serde_json::to_string(&res).unwrap();
-    assert!(!raw.contains("\"min") && !raw.contains("det_min_us"));
-
-    // 2. Wrong expected_root and path traversal fail closed.
-    assert!(
-        call(
-            &core,
-            "esp.release_preflight",
-            json!({ "seal": seal_path, "expected_root": "0".repeat(64) }),
-        )
-        .await
-        .is_err()
-    );
-    assert!(
-        call(
-            &core,
-            "esp.release_preflight",
-            json!({ "seal": "../escape.json" }),
-        )
-        .await
-        .is_err()
-    );
-
-    // 3. Even when freshly re-sealed, a corrupted GSPD payload CRC-32C fails closed.
-    let bad_dir = dir.path().join("bad-gspd");
-    std::fs::create_dir_all(&bad_dir).unwrap();
-    let mut bad_gspd = gspd_bytes.clone();
-    let tail = bad_gspd.len() - 1;
-    bad_gspd[tail] ^= 0x01;
-    std::fs::write(bad_dir.join("ota-delta.gspd"), &bad_gspd).unwrap();
-    let bad_seal = build_release_merkle_seal(
-        "2026.1.0-factory",
-        "54a95f1f",
-        &[("ota-delta.gspd", bad_gspd.as_slice())],
-    )
-    .unwrap();
-    let bad_seal_path = bad_dir.join("release-merkle-seal.json");
-    std::fs::write(
-        &bad_seal_path,
-        serde_json::to_string_pretty(&bad_seal).unwrap(),
-    )
-    .unwrap();
-    assert!(
-        call(
-            &core,
-            "esp.release_preflight",
-            json!({ "seal": bad_seal_path }),
-        )
-        .await
-        .is_err()
-    );
+    assert_eq!(ran, ["board-info", "write-bin"]);
 }

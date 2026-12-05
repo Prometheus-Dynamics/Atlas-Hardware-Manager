@@ -3,18 +3,18 @@
 //! end, also when the run fails).
 //!
 //! Two ways, both Lemnos's own, chosen by what the ring device describes:
-//! - The ceiling (`indicator/1` `hold_ceiling`, method 12, Lemnos 81c061c1 contracts/indicator/src/lib.rs:31-38 and
+//! - The ceiling (`indicator/1` `hold_ceiling`, method 12, Lemnos 5f54787b contracts/indicator/src/lib.rs:31-38 and
 //!   :133-155). Atlas holds ceiling 0: no LED is sent any light, whatever layer is on top (an app's frames, a state
 //!   the board shows, a locate), and the layers keep what their owners set. At the end it calls `release_ceiling`.
 //!   The lowest ceiling held wins, each caller holds one, at most 8 callers (`BUSY` past that).
 //! - Where the ring's Lemnos is older than method 12, the dark frame: the ring's application layer takes one owner's
-//!   frames, and "one that only pauses shows a dark frame and stays the owner" (Lemnos 81c061c1
+//!   frames, and "one that only pauses shows a dark frame and stays the owner" (Lemnos 5f54787b
 //!   contracts/indicator/src/lib.rs:97-100). Atlas draws an all-dark frame and holds the layer; at the end it gives the
 //!   layer up (`indicator/1` `release`). It cannot dim the layers above, and another caller's layer answers BUSY:
 //!   both are said, not hidden.
 //!
 //! Either hold is the caller's: a session that ends without the release (the program killed, the link gone) is
-//! released by the board itself, at once or after the bridge's lease (Lemnos 81c061c1 service/orion/src/calls.rs:33-36).
+//! released by the board itself, at once or after the bridge's lease (Lemnos 5f54787b service/orion/src/calls.rs:33-36).
 //! The lease runs on silence only; the session's [`Handle::hold`] keeps it renewed. So the ring is put back on every
 //! way out.
 //!
@@ -32,11 +32,11 @@ pub const INDICATOR: &str = "indicator/1";
 pub const PIXELS: &str = "pixels/1";
 
 /// The most LEDs one `pixels/1` `set` carries from a local caller (the bridge is one).
-// board: Lemnos 81c061c1 contracts/pixels/src/lib.rs:15 (MAX_LOCAL_LEDS, (64 - 2 - 4) / 4).
+// board: Lemnos 5f54787b contracts/pixels/src/lib.rs:15 (MAX_LOCAL_LEDS, (64 - 2 - 4) / 4).
 pub const MAX_SET_LEDS: usize = 14;
 
 /// Lemnos's BUSY status as the bridge ends a run with it: `Rejected`, code 16.
-// board: Lemnos 81c061c1 engine/abi/src/status.rs:27 (BUSY = -16) and service/orion/src/calls.rs:276-302 (REFUSED).
+// board: Lemnos 5f54787b engine/abi/src/status.rs:27 (BUSY = -16) and service/orion/src/calls.rs:276-302 (REFUSED).
 pub const BUSY_STATUS: u32 = 16;
 
 /// How often the holder looks whether its session is still the one that drew the dark frame. A board that restarted
@@ -48,7 +48,7 @@ pub const LOOK_EVERY: Duration = Duration::from_secs(2);
 pub const DARK_CEILING: u8 = 0;
 
 /// The method that tells a ring with the ceiling from an older one.
-// board: Lemnos 81c061c1 contracts/indicator/src/lib.rs:133-139 (hold_ceiling, method 12, `#[added]`).
+// board: Lemnos 5f54787b contracts/indicator/src/lib.rs:133-139 (hold_ceiling, method 12, `#[added]`).
 pub const HOLD_CEILING: &str = "hold_ceiling";
 
 /// What the ring showed, from its readbacks (`layer`, `pattern`, `brightness`, and on a ring with the ceiling
@@ -456,7 +456,7 @@ mod tests {
         assert!(!is_ring(strip));
     }
 
-    // The describe records as Lemnos 81c061c1 engine/core/src/describe.rs:247-307 writes them.
+    // The describe records as Lemnos 5f54787b engine/core/src/describe.rs:247-307 writes them.
     const OLD_RING: &str = "describe 1\ncontract index=0 tag=\"indicator/1\" kind=\"output\" hash=0x1 methods=11\nmethod contract=0 id=1 name=\"set\" params=\"state:u8\" returns=\"\" out_buffer=0 job=0\nmethod contract=0 id=5 name=\"release\" params=\"\" returns=\"\" out_buffer=0 job=0\ncontract index=1 tag=\"pixels/1\" kind=\"output\" hash=0x2 methods=3\n";
     const CEILING_RING: &str = "describe 1\ncontract index=0 tag=\"indicator/1\" kind=\"output\" hash=0x3 methods=15\nmethod contract=0 id=12 name=\"hold_ceiling\" params=\"level:u8\" returns=\"\" out_buffer=0 job=0\nmethod contract=0 id=13 name=\"release_ceiling\" params=\"\" returns=\"\" out_buffer=0 job=0\n";
 

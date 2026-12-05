@@ -19,10 +19,11 @@ for (const colorScheme of ["light", "dark"] as const) {
       await entry.click();
       await expect(app.locator("header.top h1")).toHaveText(MCU_NAME);
 
-      // Only what the board has: no OS, slots, files, shell, reboot or update.
+      // Only what the board has: no OS, slots, files, shell or reboot. Update is its row on the Flash page
+      // (esp-flash.spec.ts).
       await expect(app.locator("[data-workspace-bar] [data-ws]")).toHaveText(["Overview", "Logs"], SETTLE);
       await expect(app.getByRole("button", { name: "Reboot" })).toHaveCount(0);
-      await expect(app.locator("[data-open-update]")).toHaveCount(0);
+      await expect(app.locator("[data-open-update]")).toHaveCount(1);
       await expect(app.locator("[data-hosted-chip]")).toHaveText("esp32-sim");
       await expect(app.locator("[data-hosted-modules]")).toHaveText("core board");
       await expect(app.locator("[data-hosted-port]")).toBeVisible();
@@ -41,9 +42,8 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(fault).toContainText("Previous fault");
       await expect(app.locator("[data-fault-text]")).toHaveCount(0);
       await fault.click();
-      // Contains, not equals: Orion 6f008639 keeps the restarted board's first hello in the fault too (its first frame
-      // has no leading delimiter, so it shares a packet with what was printed before it), reported to Orion.
-      await expect(app.locator("[data-fault-text]")).toContainText(MCU_FAULT.trimEnd());
+      // Equals: since Orion 51b190b1 the restarted board's first hello is a frame of its own, not part of the fault.
+      await expect(app.locator("[data-fault-text]")).toHaveText(MCU_FAULT.trimEnd());
       await fault.click();
       await expect(app.locator("[data-fault-text]")).toHaveCount(0);
 

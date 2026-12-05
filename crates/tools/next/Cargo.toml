@@ -16,8 +16,6 @@ atlas-board-slots = { path = "../../drivers/board-slots" }
 atlas-bundle = { path = "../../core/bundle" }
 # usb-boot reads the slot and the boot partition out of the product's OS image.
 atlas-image = { path = "../../flash/image" }
-# esp discovers, probes, flashes, watches, and recovers Espressif USB-serial boards.
-atlas-espressif = { path = "../../flash/espressif" }
 atlas-files = { path = "../../board/files" }
 lemnos-slot-store = { workspace = true }
 atlas-release = { path = "../../core/release" }
@@ -28,8 +26,8 @@ atlas-trial = { path = "../../core/trial" }
 atlas-types = { path = "../../core/types" }
 fatfs = "0.3"
 orion = { workspace = true, features = ["topics", "provider"] }
-orion-msg-topics = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "6f008639105e611d49e75799011a372e9f9f360e" }
-orion-wire = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "6f008639105e611d49e75799011a372e9f9f360e" }
+orion-msg-topics = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "51b190b18ed93654f32ba314942fce95aa3b46fc" }
+orion-wire = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "51b190b18ed93654f32ba314942fce95aa3b46fc" }
 serde_json = "1"
 sha2 = "0.11"
 tokio = { version = "1", features = ["macros", "rt", "sync", "time", "signal"] }

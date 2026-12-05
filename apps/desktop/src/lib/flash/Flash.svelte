@@ -1,8 +1,8 @@
 <script lang="ts">
-  // Unified Flash & Update screen: handles both USB Boot-ROM first-flash and running-board OTA
-  // slot updates from one screen, with (a) GitHub Release channel + changelog + one-click download
-  // & install, (b) local .flash / .img.xz / .bundle file picker, and (c) animated staged progress
-  // (Transfer -> Verify -> Reboot -> Reconnect).
+  // Unified Flash & Update screen: handles USB Boot-ROM first-flash, running-board OTA slot updates and
+  // Espressif chips on USB serial ports (espflash) from one screen, with (a) GitHub Release channel + changelog +
+  // one-click download & install, (b) local .flash / .img.xz / .bundle file picker (a .bin or flash-manifest.json
+  // for an Espressif chip), and (c) animated staged progress (Transfer -> Verify -> Reboot -> Reconnect).
   import Page from "../ui/Page.svelte";
   import Icon from "../ui/Icon.svelte";
   import Skel from "../ui/Skel.svelte";
@@ -13,7 +13,7 @@
   import { clock, dayTime, size } from "../ui/format";
   import { nameOf, stateOf } from "../devices/state";
   import type { BoardView } from "../board/types";
-  import { recentWord, signatureWords, type FlashView, type FlowStep, type StepKey } from "./types";
+  import { recentWord, signatureWords, type EspFirmware, type EspView, type FlashView, type FlowStep, type StepKey } from "./types";
 
   let { id = "" }: { id?: string } = $props();
 
@@ -38,16 +38,39 @@
   const runningBoards = $derived(
     allDevices.filter((d) => d.presence === "online" && (d.identity.state === "running" || d.identity.state === "recovery")),
   );
-  const targets = $derived([...runningBoards, ...roms]);
+  // Espressif chips on this computer's USB serial ports (`esp` topic): a row each, named by the HeliOS device
+  // served on it, else by its port. A row's id is its chip's key; a device page's Update opens its row.
+  const esp = $derived(topic<EspView>("esp"));
+  const espPorts = $derived(esp?.ports ?? []);
+  // A device served on one of those ports is flashed through its port's row, so it is listed once, there.
+  const servedOnPorts = $derived(new Set(espPorts.flatMap((p) => (p.hosted ? [p.hosted] : []))));
+  const targets = $derived([...runningBoards, ...roms].filter((d) => !servedOnPorts.has(d.id)));
+  const rowOf = (wanted: string) => espPorts.find((p) => p.hosted === wanted)?.device ?? wanted;
 
   let pickedTargetId = $state("");
-  const targetId = $derived(pickedTargetId || id || run?.device || targets[0]?.id || "");
-  const targetDevice = $derived(targets.find((d) => d.id === targetId) ?? allDevices.find((d) => d.id === targetId));
+  const targetId = $derived(
+    pickedTargetId || (id ? rowOf(id) : "") || run?.device || targets[0]?.id || espPorts[0]?.device || "",
+  );
+  const espTarget = $derived(espPorts.find((p) => p.device === targetId));
+  const espHosted = $derived(espTarget?.hosted ? allDevices.find((d) => d.id === espTarget.hosted) : undefined);
+  const espName = $derived(
+    espTarget ? (espHosted ? nameOf(espHosted) : `${espTarget.product ?? "USB serial"} · ${espTarget.path}`) : "",
+  );
+  const espOp = $derived(espTarget ? esp?.devices[espTarget.device]?.last_op : undefined);
+  const espLabel = (p: { path: string; serial?: string; product?: string; hosted?: string }) => {
+    const served = p.hosted ? allDevices.find((d) => d.id === p.hosted) : undefined;
+    return served ? `${nameOf(served)} (${p.path})` : `${p.product ?? "USB serial"} (${p.path}${p.serial ? ` · ${p.serial}` : ""})`;
+  };
+  const espBusy = $derived(espOp !== undefined && ["queued", "running", "retrying"].includes(espOp.status));
+  const targetDevice = $derived(
+    espTarget ? espHosted : targets.find((d) => d.id === targetId) ?? allDevices.find((d) => d.id === targetId),
+  );
   const isOta = $derived(
-    targetDevice !== undefined &&
+    !espTarget &&
+      targetDevice !== undefined &&
       (targetDevice.identity.state === "running" || targetDevice.identity.state === "recovery"),
   );
-  const romBoard = $derived(!isOta ? roms.find((d) => d.id === targetId) ?? (roms.length === 1 ? roms[0] : undefined) : undefined);
+  const romBoard = $derived(!isOta && !espTarget ? roms.find((d) => d.id === targetId) ?? (roms.length === 1 ? roms[0] : undefined) : undefined);
   const rom = $derived(flash?.roms.find((r) => (romBoard?.id ?? run?.device ?? "").startsWith(`${r.family}:`)));
 
   // Keep running board's topic open while updating it so live OTA install progress streams in.
@@ -105,6 +128,20 @@
   // Staged 4-phase progress model: Transfer -> Verify -> Reboot -> Reconnect
   type PhaseState = "pend" | "cur" | "done" | "fail";
   const stages = $derived.by((): { key: string; label: string; state: PhaseState }[] => {
+    if (espTarget) {
+      // espflash writes and verifies in one run, then resets the chip; a served device is back once its port
+      // serves it again.
+      const s = espOp?.kind === "probe" ? undefined : espOp?.status;
+      const back = !espTarget.hosted || espOp?.status !== "done" ? s === "done" : true;
+      const phase = (cur: PhaseState, done: boolean): PhaseState => (s === "done" ? (done ? "done" : "cur") : cur);
+      const failed = s === "failed" || s === "unknown" || s === "cancelled" || s === "interrupted";
+      return [
+        { key: "transfer", label: "Transfer", state: failed ? "fail" : s === "queued" || s === "running" || s === "retrying" ? "cur" : phase("pend", true) },
+        { key: "verify", label: "Verify", state: phase("pend", true) },
+        { key: "reboot", label: "Reboot", state: phase("pend", true) },
+        { key: "reconnect", label: "Reconnect", state: phase("pend", back) },
+      ];
+    }
     if (isOta && otaInstall) {
       const s = otaInstall.stage;
       if (s === "done")
@@ -183,6 +220,30 @@
     await ask("flash.start", { id: romBoard.id });
   }
 
+  // Espressif: the firmware chosen in the file dialog, then a flash, an erase-and-flash or a probe as a job.
+  let espFirmware = $state<EspFirmware | null>(null);
+  async function pickEspFirmware() {
+    if (busy) return;
+    busy = true;
+    breadcrumb("esp.pick_firmware");
+    try {
+      espFirmware = (await call<EspFirmware | null>("esp.pick_firmware")) ?? espFirmware;
+    } catch (e) {
+      downloadMsg = e instanceof Error ? e.message : String(e);
+    } finally {
+      busy = false;
+    }
+  }
+  async function espWrite(erase: boolean) {
+    if (!espTarget || !espFirmware) return;
+    const target = { device: espTarget.device };
+    if (espFirmware.kind === "manifest") {
+      await ask(erase ? "esp.recover" : "esp.flash", { ...target, manifest: espFirmware.path });
+    } else {
+      await ask("esp.flash_bin", { ...target, path: espFirmware.path, recover: erase });
+    }
+  }
+
   async function pickLocalAndInstall() {
     if (isOta && targetDevice) {
       await ask("board.slots.install", { id: targetDevice.id });
@@ -234,7 +295,11 @@
     grid="grid-template-rows:auto minmax(0,1fr); grid-template-columns:minmax(0,1.22fr) minmax(0,0.98fr);"
   >
     {#snippet chips()}
-      {#if targetDevice}
+      {#if espTarget}
+        <span class="chip {espOp?.status === 'failed' ? 'err' : espBusy ? 'acc' : 'ok'}" data-esp-target={espTarget.device}>
+          <span class="dot {espOp?.status === 'failed' ? 'err' : espBusy ? 'spin' : 'ok'}"></span>{espName} · USB serial (espflash)
+        </span>
+      {:else if targetDevice}
         {@const st = stateOf(targetDevice)}
         <span class="chip {st.tone}"><span class="dot {st.dot}"></span>{nameOf(targetDevice)} · {isOta ? "OTA slot update" : "USB Boot ROM"}</span>
       {:else}
@@ -246,6 +311,12 @@
     {/snippet}
 
     {#snippet actions()}
+      {#if espHosted}
+        <button class="btn quiet" onclick={() => espHosted && go("board", espHosted.id)}>Back to board</button>
+      {/if}
+      {#if espTarget && espFirmware && !espBusy}
+        <button class="btn pri" data-esp-flash disabled={busy} onclick={() => espWrite(false)}><Icon name="bolt" />Flash {espFirmware.name}</button>
+      {/if}
       {#if targetDevice && isOta}
         <button class="btn quiet" onclick={() => go("board", targetDevice.id)}>Back to board</button>
       {/if}
@@ -266,7 +337,7 @@
           value={targetId}
           onchange={(e) => (pickedTargetId = e.currentTarget.value)}
         >
-          {#if targets.length === 0}
+          {#if targets.length === 0 && espPorts.length === 0}
             <option value="">No board connected</option>
           {:else}
             {#each targets as d (d.id)}
@@ -274,10 +345,23 @@
                 {nameOf(d)} ({d.identity.state === "boot-rom" ? "USB Bootloader" : `Running ${d.default_version ?? d.identity.versions["os"] ?? ""}`.trim()})
               </option>
             {/each}
+            {#if espPorts.length > 0}
+              <optgroup label="USB serial (Espressif)">
+                {#each espPorts as p (p.device)}
+                  <option value={p.device}>{espLabel(p)}</option>
+                {/each}
+              </optgroup>
+            {/if}
           {/if}
         </select>
         <span class="grow"></span>
-        {#if otaInstall && !otaInstall.final}
+        {#if espTarget && espOp && espOp.kind !== "probe"}
+          {#if espBusy}
+            <span class="chip acc"><span class="dot spin"></span>Flashing…</span>
+          {:else if espOp.status === "done"}
+            <span class="chip ok" data-esp-flashed><span class="dot ok"></span>Flashed {espOp.image ?? ""}</span>
+          {/if}
+        {:else if otaInstall && !otaInstall.final}
           <span class="chip acc"><span class="dot spin"></span>{otaInstall.stage} · {Math.round(otaInstall.percent ?? 0)}%</span>
         {:else if booted}
           <span class="chip ok"><span class="dot ok"></span>Booted &amp; verified</span>
@@ -323,6 +407,38 @@
 
     <!-- Left Column: Source Picker (GitHub Releases vs Local File) -->
     <section class="panel fill" data-panel="source">
+      {#if espTarget}
+      <div class="ph">
+        <h2>Firmware</h2>
+        <span class="grow"></span>
+        <button class="btn sm quiet" data-esp-probe disabled={busy || espBusy} onclick={() => espTarget && ask("esp.probe", { device: espTarget.device })}>
+          <Icon name="search" />Read chip
+        </button>
+      </div>
+      <div class="pb fill" style="gap: 6px" data-esp-pane>
+        {#if downloadMsg}
+          <Notice tone="warn" text={downloadMsg} ondismiss={() => (downloadMsg = "")} />
+        {/if}
+        <div class="local-box">
+          <Icon name="bolt" sm={false} />
+          <div style="font-weight:600;color:var(--fg)">Flash {espName} with espflash</div>
+          <div class="muted" style="max-width:380px">
+            A merged `.bin` is written at 0x0. A Gaia `flash-manifest.json` is checked (SHA-256, CRC-32C) before the port is opened.
+          </div>
+          <button class="btn pri" data-esp-pick disabled={busy || espBusy} onclick={pickEspFirmware}>
+            <Icon name="folder" />Choose firmware…
+          </button>
+        </div>
+        {#if espFirmware}
+          <div class="note info" data-esp-firmware>
+            <b>{espFirmware.name}</b> · {size(espFirmware.size)} · {espFirmware.kind === "manifest" ? "flash manifest" : "raw .bin"}{espFirmware.chip ? ` · ${espFirmware.chip}` : ""}
+            <div style="margin-top:6px;display:flex;gap:6px">
+              <button class="btn sm" data-esp-recover disabled={busy || espBusy} onclick={() => espWrite(true)}><Icon name="retry" />Erase &amp; flash</button>
+            </div>
+          </div>
+        {/if}
+      </div>
+      {:else}
       <div class="ph">
         <h2>Image source</h2>
         <div class="seg">
@@ -429,6 +545,7 @@
           {/if}
         </div>
       {/if}
+      {/if}
     </section>
 
     <!-- Right Column: Live Progress, Failure Controls, and Activity Log -->
@@ -448,7 +565,37 @@
       </div>
 
       <div class="pb fill" style="gap:8px">
-        {#if isOta && otaInstall}
+        {#if espTarget}
+          {#if espOp}
+            {@const failed = ["failed", "unknown", "cancelled", "interrupted"].includes(espOp.status)}
+            <div class="note {failed ? 'err' : espOp.status === 'done' ? 'ok' : 'acc'}" data-esp-op={espOp.status}>
+              <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
+                <b>{espOp.kind === "probe" ? "Read chip" : espOp.kind === "recover" ? "Erase & flash" : "Flash"}{espOp.image ? ` · ${espOp.image}` : ""}</b>
+                <span class="chip neu">{espOp.status}</span>
+                <span class="sp"></span>
+                <span class="faint mono">{clock(espOp.updated_ms)}</span>
+              </div>
+              {#if espOp.error}<div data-esp-error>{espOp.error}</div>{/if}
+              {#if espOp.needs_manual_boot}
+                <div style="margin-top:4px">The chip did not enter its ROM loader: hold BOOT, press RESET, then try again.</div>
+              {/if}
+            </div>
+            {#if espOp.board}
+              <div class="rows" data-esp-board>
+                <div class="ln"><span class="faint">Chip</span><span class="mono">{espOp.board.chip}{espOp.board.revision ? ` (${espOp.board.revision})` : ""}</span></div>
+                {#if espOp.board.flash_size}<div class="ln"><span class="faint">Flash</span><span class="mono">{espOp.board.flash_size}</span></div>{/if}
+                {#if espOp.board.mac}<div class="ln"><span class="faint">MAC</span><span class="mono">{espOp.board.mac}</span></div>{/if}
+              </div>
+            {/if}
+          {:else}
+            <div class="empty-box" style="margin:0">
+              <div style="font-weight:600;color:var(--fg)">Ready</div>
+              <div class="muted" style="max-width:340px">
+                Choose firmware on the left. Atlas's local server lets the port go while espflash writes, and serves it again after.
+              </div>
+            </div>
+          {/if}
+        {:else if isOta && otaInstall}
           <div class="note {otaInstall.stage === 'failed' ? 'err' : otaInstall.stage === 'done' ? 'ok' : 'acc'}" data-ota-progress>
             <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
               <b>{otaInstall.title}</b>
@@ -465,7 +612,9 @@
           </div>
         {/if}
 
-        {#if run}
+        {#if espTarget}
+          <!-- An Espressif row's job is its note above; the image flow's log and picker text are not its. -->
+        {:else if run}
           <div class="rows lines" style="flex:1;min-height:0;background:var(--inset);padding:8px 10px;border-radius:4px;border:1px solid var(--hairline)">
             {#each run.log as line, i (i)}
               <div class="ln">
@@ -486,7 +635,7 @@
           </div>
         {/if}
 
-        {#if (flash?.recent.length ?? 0) > 0}
+        {#if !espTarget && (flash?.recent.length ?? 0) > 0}
           <div style="border-top:1px solid var(--hairline);padding-top:6px">
             <div class="up faint" style="margin-bottom:4px">Recent flashes</div>
             {#each (flash?.recent ?? []).slice(0, 3) as rec, i (i)}

@@ -159,9 +159,6 @@ pub fn env(state: &Path) -> Env {
         recheck: Duration::from_millis(20),
         stop: None,
         info_in_pin: false,
-        esp_ports: None,
-        esp_runner: None,
-        esp_opener: None,
     }
 }
 

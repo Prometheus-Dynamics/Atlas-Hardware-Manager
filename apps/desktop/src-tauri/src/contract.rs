@@ -245,6 +245,20 @@ pub const READS: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// The fields Atlas reads from a board's update topics: `(topic, fields)`, checked against the topic's data shape.
+/// `board:*` is read by atlas-board `hosted::identity` (a served device's name, firmware, chip, API and modules).
+pub const TOPIC_READS: &[(&str, &[&str])] =
+    &[("board:*", &["shown", "version", "api", "modules", "chip"])];
+
+/// The data type of update topic `name` (`board:*` for every board's).
+#[must_use]
+pub fn topic(name: &str) -> Option<&'static str> {
+    TOPICS
+        .iter()
+        .find(|(topic, _)| *topic == name)
+        .map(|(_, data)| *data)
+}
+
 /// The type field `path` (`a` or `a.b`, through lists and `?`) has in the answer of a call whose answer type is
 /// `ok`; `None` when the API has no such field.
 #[must_use]
@@ -284,6 +298,28 @@ mod tests {
                         "{name}: `{field}` is not in its answer ({})",
                         call.ok
                     ));
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{SOURCE} does not have:\n{}",
+            wrong.join("\n")
+        );
+    }
+
+    /// Every field Atlas reads from a board's topic is a field of the topic's data in the API.
+    #[test]
+    fn every_topic_field_atlas_reads_is_in_the_api() {
+        let mut wrong = Vec::new();
+        for (name, fields) in TOPIC_READS {
+            let Some(data) = topic(name) else {
+                wrong.push(format!("{name}: not a topic of the API"));
+                continue;
+            };
+            for field in *fields {
+                if field_type(data, field).is_none() {
+                    wrong.push(format!("{name}: `{field}` is not in its data ({data})"));
                 }
             }
         }

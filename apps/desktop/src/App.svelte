@@ -7,7 +7,6 @@
   import Board from "./lib/board/Board.svelte";
   import Flash from "./lib/flash/Flash.svelte";
   import Disk from "./lib/flash/Disk.svelte";
-  import Mcu from "./lib/mcu/Mcu.svelte";
   import Systemcore from "./lib/robot/Systemcore.svelte";
   import AppLogs from "./lib/settings/AppLogs.svelte";
   import Settings from "./lib/settings/Settings.svelte";
@@ -71,8 +70,6 @@
       <Flash id={route.arg} />
     {:else if route.page === "disk"}
       <Disk id={route.arg} />
-    {:else if route.page === "mcu"}
-      {#key route.arg}<Mcu id={route.arg} />{/key}
     {:else if route.page === "systemcore"}
       {#key route.arg}<Systemcore id={route.arg} />{/key}
     {:else if route.page === "logs"}

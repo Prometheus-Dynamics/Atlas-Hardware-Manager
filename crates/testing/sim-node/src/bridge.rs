@@ -136,7 +136,7 @@ fn call(spec: &'static Spec, words: &[&str]) -> Result<Routed, String> {
 /// The LED ring's contract.
 const PIXELS: &str = "pixels/1";
 
-/// The most LEDs one `set` takes from a local caller: Lemnos 81c061c1 contracts/pixels/src/lib.rs:15
+/// The most LEDs one `set` takes from a local caller: Lemnos 5f54787b contracts/pixels/src/lib.rs:15
 /// (`MAX_LOCAL_LEDS`, (64 - 2 - 4) / 4).
 const MAX_LOCAL_LEDS: usize = 14;
 

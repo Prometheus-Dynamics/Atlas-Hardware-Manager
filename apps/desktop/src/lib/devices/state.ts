@@ -51,11 +51,12 @@ export function isUsbSerialMcu(device: Device): boolean {
 }
 
 /** Where a device's row or tree entry leads. */
-export function pageOf(device: Device): "board" | "flash" | "disk" | "mcu" | "systemcore" {
+export function pageOf(device: Device): "board" | "flash" | "disk" | "systemcore" {
   if (device.role === "controller") return "systemcore";
   if (device.presence === "online" && device.identity.state === "boot-rom") return "flash";
   if (device.identity.state === "removable-disk") return "disk";
-  if (isUsbSerialMcu(device)) return "mcu";
+  // A plain USB serial chip (no HeliOS device on it) is flashed on the Flash page, its Espressif row.
+  if (isUsbSerialMcu(device)) return "flash";
   return "board";
 }
 

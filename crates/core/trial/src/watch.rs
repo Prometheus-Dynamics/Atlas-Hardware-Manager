@@ -404,7 +404,7 @@ impl Watch {
     fn decide(&self, list: &SlotList) -> TrialState {
         let slot = self.slot.clone();
         let running = self.running();
-        // The board writes the per-slot `signature` word (Lemnos f84a02fc drivers/system-slots/src/lib.rs:1465).
+        // The board writes the per-slot `signature` word (Lemnos 5f54787b drivers/system-slots/src/lib.rs:1481).
         // An absent word is NotReported, never verified.
         let signature = list
             .get(&self.slot)

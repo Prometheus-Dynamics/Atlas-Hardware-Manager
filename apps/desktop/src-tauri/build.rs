@@ -98,6 +98,16 @@ fn helios_contract(root: &Path) {
         }
         out.push_str("    ] },\n");
     }
+    out.push_str("];\npub const TOPICS: &[(&str, &str)] = &[\n");
+    for topic in api
+        .get("topic")
+        .and_then(toml::Value::as_array)
+        .expect("board.toml has [[topic]]s")
+    {
+        let name = text_of(&topic["name"], "a topic's name");
+        let data = text_of(&topic["data"], &format!("{name}: data"));
+        out.push_str(&format!("    ({name:?}, {data:?}),\n"));
+    }
     out.push_str("];\n");
     let dest = Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR")).join("helios_contract.in");
     std::fs::write(&dest, out).unwrap_or_else(|error| panic!("{}: {error}", dest.display()));

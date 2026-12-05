@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Page } from "@playwright/test";
 import { DEMO, SETTLE, demoSettled, expect, test, type Bridge, type Scene } from "./bridge";
-import { hostedWithFault } from "./hosted";
+import { MCU_NAME, hostedWithFault } from "./hosted";
 
 const OUT = process.env.ATLAS_SCREENS_DIR ?? "";
 const MOCKUPS = resolve(import.meta.dirname, "../../../docs/mockups");
@@ -65,6 +65,28 @@ export const SCREENS: Screen[] = [
       await hostedWithFault(page, bridge);
       await page.locator("[data-last-fault]").click();
       await expect(page.locator("[data-fault-text]")).toBeVisible();
+    },
+  },
+  {
+    // The served chip's Update: its row on the Flash page, a firmware chosen and written, the board served again.
+    name: "flash-esp",
+    hash: "#/devices",
+    ready: async (page, bridge) => {
+      await demoSettled(page);
+      await bridge.call("sim.mcu", { plug: "bench-c5", plain: "ESP-ROM:esp32c5\r\n" });
+      const entry = page.locator("aside.side").getByText(MCU_NAME, { exact: true });
+      await expect(entry).toBeVisible(SETTLE);
+      await entry.click();
+      await page.locator("[data-open-update]").click();
+      await expect(page.locator("[data-esp-target]")).toBeVisible(SETTLE);
+      await bridge.call("sim.pick_firmware", { name: "bench-c5-esp32c5.bin" });
+      await page.locator("[data-esp-pick]").click();
+      await expect(page.locator("[data-esp-firmware]")).toBeVisible();
+      await page.locator("[data-esp-flash]").click();
+      await expect(page.locator('[data-esp-op="done"]')).toBeVisible(SETTLE);
+      await expect(page.locator('[data-stage="reconnect"]')).toHaveAttribute("data-stage-state", "done", SETTLE);
+      // The stage bars fill by a width transition: the picture waits for it to end.
+      await page.waitForFunction(() => document.getAnimations().every((a) => !(a instanceof CSSTransition) || a.playState === "finished"));
     },
   },
   {

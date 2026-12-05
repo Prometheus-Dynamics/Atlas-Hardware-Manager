@@ -11,7 +11,6 @@ export type PageName =
   | "board"
   | "flash"
   | "disk"
-  | "mcu"
   | "systemcore"
   | "logs"
   | "settings"
@@ -27,7 +26,6 @@ const PAGES: PageName[] = [
   "board",
   "flash",
   "disk",
-  "mcu",
   "systemcore",
   "logs",
   "settings",

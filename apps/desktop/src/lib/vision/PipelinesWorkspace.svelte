@@ -19,7 +19,6 @@
   import {
     CATEGORY_COLOR,
     EIDOS_CATALOG,
-    MCU_CATALOG,
     PALETTE_CATEGORIES,
     SOCKET_META,
     inferPaletteCategory,
@@ -38,12 +37,6 @@
     hardware = [],
     cameras = [],
     appUrl = null,
-    mcuMode = false,
-    mcuGraphJson = null,
-    mcuPreviewUrl = null,
-    mcuPreviewInfo = null,
-    onMcuApplyGraph,
-    onMcuSyncGraph,
   }: {
     boardId: string;
     boardName?: string;
@@ -51,12 +44,6 @@
     hardware?: BoardDevice[];
     cameras?: BoardCamera[];
     appUrl?: string | null;
-    mcuMode?: boolean;
-    mcuGraphJson?: string | null;
-    mcuPreviewUrl?: string | null;
-    mcuPreviewInfo?: string | null;
-    onMcuApplyGraph?: (graphJson: string) => void | Promise<void>;
-    onMcuSyncGraph?: () => void | Promise<void>;
   } = $props();
 
   type GraphNode = {
@@ -196,7 +183,6 @@
   function makeNode(uid: string, catalogId: string, x: number, y: number, overrideUs?: number): GraphNode {
     const def =
       EIDOS_CATALOG.find((n) => n.id === catalogId) ??
-      MCU_CATALOG.find((n) => n.id === catalogId) ??
       EIDOS_CATALOG[0]!;
     return {
       uid,
@@ -213,28 +199,6 @@
     };
   }
 
-  function createMcuDefaultPipelines(): PipelineDef[] {
-    return [
-      {
-        id: "mcu-active",
-        name: "MCU Vision Graph",
-        icon: "chip",
-        color: "#10b981",
-        cameraIds: ["cam"],
-        nodes: [
-          makeNode("m1", "cam", 32, 118, 420),
-          makeNode("m2", "blur", 288, 118, 310),
-          makeNode("m3", "apriltag", 544, 118, 2450),
-          makeNode("m4", "out", 800, 118, 120),
-        ],
-        edges: [
-          { id: "me1", fromNode: "m1", fromPort: 0, toNode: "m2", toPort: 0, type: "Gray" },
-          { id: "me2", fromNode: "m2", fromPort: 0, toNode: "m3", toPort: 0, type: "Gray" },
-          { id: "me3", fromNode: "m3", fromPort: 0, toNode: "m4", toPort: 0, type: "Detections" },
-        ],
-      },
-    ];
-  }
 
   function buildTemplateGraph(prefix: string, kind: TemplateKey): { nodes: GraphNode[]; edges: GraphEdge[]; cameraIds: string[] } {
     if (kind === "apriltag") {
@@ -511,8 +475,6 @@
   let actionBusy = $state(false);
   let selectedNodeUid = $state<string>("n2");
   let editingPipeId = $state<string | null>(null);
-  let mcuInitialized = false;
-  let lastAppliedMcuJson: string | null = null;
 
   let hasLiveDaedalus = $state(false);
   let loadingPipes = $state(false);
@@ -945,7 +907,7 @@
   }
 
   async function loadBoardCatalog(bid: string, force = false) {
-    if (!bid || !online || mcuMode) return;
+    if (!bid || !online) return;
     if (!force && catalogLoadedFor === bid) return;
     catalogLoadedFor = bid;
     // helios-api pages the catalog (HeliOS 268f9226 `api/board.toml`): ask after each page's `next` until it
@@ -969,166 +931,11 @@
     }
   }
 
-  // ── Optional MCU Graph Mode (parse / serialize / Apply & Sync hooks) ────────
-  function parseMcuGraphJson(rawJson: string): { nodes: GraphNode[]; edges: GraphEdge[] } | null {
-    const parsed = tryParseJson(rawJson);
-    if (!parsed || typeof parsed !== "object") return null;
-    const rawNodes: any[] = Array.isArray(parsed.nodes)
-      ? parsed.nodes
-      : Array.isArray(parsed.graph?.nodes)
-        ? parsed.graph.nodes
-        : Array.isArray(parsed.stages)
-          ? parsed.stages
-          : [];
-    if (rawNodes.length === 0) return null;
-    const rawEdges: any[] = Array.isArray(parsed.edges)
-      ? parsed.edges
-      : Array.isArray(parsed.graph?.edges)
-        ? parsed.graph.edges
-        : [];
-    const nodes: GraphNode[] = rawNodes.map((rn, idx) => {
-      const uid = String(rn.uid ?? rn.id ?? `m${idx + 1}`);
-      const op = String(rn.op ?? rn.catalogId ?? rn.type ?? rn.kind ?? "blur").trim().toLowerCase();
-      const cat = MCU_CATALOG.find((c) => c.id === op) ?? MCU_CATALOG[1]!;
-      const x = typeof rn.x === "number" && Number.isFinite(rn.x) ? rn.x : 32 + idx * 256;
-      const y = typeof rn.y === "number" && Number.isFinite(rn.y) ? rn.y : 118;
-      const gn = makeNode(uid, cat.id, x, y);
-      if (typeof rn.name === "string" && rn.name.trim()) gn.name = rn.name.trim();
-      if (rn.params && typeof rn.params === "object" && !Array.isArray(rn.params)) {
-        applyParamMapToNodes([gn], rn.params as Record<string, unknown>);
-      }
-      return gn;
-    });
-    const edges: GraphEdge[] =
-      rawEdges.length > 0
-        ? rawEdges.map((re, idx) => {
-            const fromNode = String(re.fromNode ?? re.from ?? re.source ?? "");
-            const toNode = String(re.toNode ?? re.to ?? re.target ?? "");
-            const fn = nodes.find((n) => n.uid === fromNode);
-            const fromPort = Number(re.fromPort ?? re.from_port ?? 0) || 0;
-            const toPort = Number(re.toPort ?? re.to_port ?? 0) || 0;
-            return {
-              id: String(re.id ?? `me${idx + 1}`),
-              fromNode,
-              fromPort,
-              toNode,
-              toPort,
-              type: (SOCKET_META[re.type as SocketType] ? re.type : fn?.outputs[fromPort]?.type ?? "Gray") as SocketType,
-            };
-          })
-        : nodes.slice(0, -1).map((n, idx) => ({
-            id: `me${idx + 1}`,
-            fromNode: n.uid,
-            fromPort: 0,
-            toNode: nodes[idx + 1]!.uid,
-            toPort: 0,
-            type: n.outputs[0]?.type ?? "Gray",
-          }));
-    return { nodes, edges };
-  }
 
-  function serializeMcuGraph(pipe: PipelineDef): string {
-    return JSON.stringify(
-      {
-        nodes: pipe.nodes.map((n) => ({
-          id: n.uid,
-          op: n.catalogId,
-          x: Math.round(n.x),
-          y: Math.round(n.y),
-          params: Object.fromEntries(
-            n.params.map((p) => [p.key, p.options && p.choice !== undefined ? p.choice : p.value]),
-          ),
-        })),
-        edges: pipe.edges.map((e) => ({
-          from: e.fromNode,
-          from_port: e.fromPort,
-          to: e.toNode,
-          to_port: e.toPort,
-        })),
-      },
-      null,
-      2,
-    );
-  }
-
-  async function applyMcuGraph() {
-    if (!mcuMode || !onMcuApplyGraph || actionBusy) return;
-    actionBusy = true;
-    try {
-      const json = serializeMcuGraph(activePipe);
-      await onMcuApplyGraph(json);
-      notice = { tone: "ok", text: `Applied ${activePipe.nodes.length}-node graph to ${boardName}.` };
-    } catch (e) {
-      notice = { tone: "err", text: `MCU apply failed: ${e instanceof Error ? e.message : String(e)}` };
-    } finally {
-      actionBusy = false;
-    }
-  }
-
-  async function syncMcuGraph() {
-    if (!mcuMode || !onMcuSyncGraph || actionBusy) return;
-    actionBusy = true;
-    try {
-      await onMcuSyncGraph();
-      notice = { tone: "info", text: `Synced vision graph from ${boardName}.` };
-    } catch (e) {
-      notice = { tone: "err", text: `MCU sync failed: ${e instanceof Error ? e.message : String(e)}` };
-    } finally {
-      actionBusy = false;
-    }
-  }
-
-  // Initialize & sync MCU graph state cleanly when `mcuMode` is enabled
-  let mcuPreviewAutoOpened = false;
-  $effect(() => {
-    if (!mcuMode) return;
-    if (!mcuInitialized) {
-      mcuInitialized = true;
-      const defaults = createMcuDefaultPipelines();
-      pipelines = defaults;
-      activePipeId = defaults[0]!.id;
-      runningPipeId = defaults[0]!.id;
-      selectedNodeUid = defaults[0]!.nodes[2]?.uid ?? defaults[0]!.nodes[0]?.uid ?? "";
-      viewMode = "graph";
-      leftTab = "palette";
-      const hasPreviewNow = Boolean(untrack(() => mcuPreviewUrl));
-      showMiniPreview = hasPreviewNow;
-      if (hasPreviewNow) mcuPreviewAutoOpened = true;
-      openCategories = {
-        "Camera & Input": true,
-        "Filters & Preprocess": true,
-        "Color & Threshold": true,
-        "Contours & Morphology": true,
-        "AprilTag & Fiducials": true,
-        "Pose & Geometry": false,
-        "Outputs & Publish": true,
-        "Math & Logic": false,
-      };
-    }
-    const raw = mcuGraphJson;
-    if (raw && raw !== lastAppliedMcuJson) {
-      lastAppliedMcuJson = raw;
-      const parsed = parseMcuGraphJson(raw);
-      if (parsed && parsed.nodes.length > 0) {
-        const curId = untrack(() => activePipeId);
-        pipelines = untrack(() => pipelines).map((p) =>
-          p.id === curId ? { ...p, nodes: parsed.nodes, edges: parsed.edges } : p,
-        );
-        selectedNodeUid = parsed.nodes[0]?.uid ?? "";
-      }
-    }
-  });
-
-  $effect(() => {
-    if (mcuMode && mcuPreviewUrl && !mcuPreviewAutoOpened) {
-      mcuPreviewAutoOpened = true;
-      showMiniPreview = true;
-    }
-  });
 
   async function loadBoardPipelines(force = false) {
     const bid = boardId;
-    if (!bid || !online || mcuMode) return;
+    if (!bid || !online) return;
     if (!force && loadedPipesFor === bid) return;
     loadedPipesFor = bid;
     loadingPipes = true;
@@ -1185,14 +992,14 @@
   $effect(() => {
     const bid = boardId;
     const isOnline = online;
-    if (!bid || !isOnline || mcuMode) return;
+    if (!bid || !isOnline) return;
     void loadBoardPipelines(false);
   });
 
   // Also fetch live `board.pipeline.catalog` whenever live Daedalus becomes active
   $effect(() => {
     const bid = boardId;
-    if (!bid || !online || mcuMode || !hasLiveDaedalus) return;
+    if (!bid || !online || !hasLiveDaedalus) return;
     void loadBoardCatalog(bid, false);
   });
 
@@ -1409,7 +1216,7 @@
     const isOnline = online;
     const activeRun = runningPipeId;
     const skip = daedalusRpcMissingFor === bid;
-    if (!bid || !isOnline || !activeRun || skip || mcuMode) {
+    if (!bid || !isOnline || !activeRun || skip) {
       liveHeatmapByKey = null;
       liveHeatmapTotalUs = null;
       liveBoardDetections = null;
@@ -1466,7 +1273,7 @@
   function schedulePipelinePatch(node: GraphNode, param: CatalogParam, nextVal: number | string, immediate = false) {
     const bid = boardId;
     const pipeId = activePipe.id;
-    if (!bid || !online || mcuMode || daedalusRpcMissingFor === bid) return;
+    if (!bid || !online || daedalusRpcMissingFor === bid) return;
     const timerKey = `${bid}|${pipeId}|${node.uid}|${param.key}`;
     const prevTimer = patchTimers.get(timerKey);
     if (prevTimer !== undefined) window.clearTimeout(prevTimer);
@@ -1590,9 +1397,8 @@
     return { label: "CPU Copy", tone: "cpu" };
   }
 
-  // ── Curated Catalog (+ dynamically merged `board.pipeline.catalog` operators, or MCU catalog) ────
+  // ── Curated Catalog (+ dynamically merged `board.pipeline.catalog` operators) ────
   const allCatalog = $derived.by((): CatalogNode[] => {
-    if (mcuMode) return MCU_CATALOG;
     const out = [...EIDOS_CATALOG];
     const seen = new Set(out.map((n) => n.id));
     for (const rn of remoteCatalogNodes) {
@@ -1683,7 +1489,7 @@
   let styxListedTopic = $state<string | null>(null);
   $effect(() => {
     const bid = boardId;
-    const needed = online && !mcuMode && !(activeCamera?.kind === "topic" && activeCamera.topic);
+    const needed = online && !(activeCamera?.kind === "topic" && activeCamera.topic);
     styxListedTopic = null;
     if (!bid || !needed) return;
     let alive = true;
@@ -1789,9 +1595,6 @@
     return [];
   });
 
-  const mcuPreviewIsPixelated = $derived(
-    Boolean(mcuMode && mcuPreviewUrl && mcuPreviewUrl.startsWith("data:image/png")),
-  );
 
   // ── Runtime Activate / Stop Pipeline (`board.pipeline.activate` / `.stop`) ─
   async function togglePipelineRuntime(pipeId: string) {
@@ -2720,51 +2523,23 @@
       <span class="pipe-dot" style="background:{activePipe.color}"></span>
       <h2 class="ell" style="max-width:170px">{activePipe.name}</h2>
 
-      {#if mcuMode}
+      {#if isActiveRunning}
         <span class="run-pill is-active" data-pipeline-status="active">
-          <span class="live-dot"></span>MCU GRAPH
+          <span class="live-dot"></span>ACTIVE · RUNNING
         </span>
-        {#if onMcuApplyGraph}
-          <button
-            type="button"
-            class="btn sm pri"
-            disabled={!online || actionBusy}
-            data-mcu-apply-graph
-            onclick={() => void applyMcuGraph()}
-          >
-            <Icon name="upload" />Apply to MCU
-          </button>
-        {/if}
-        {#if onMcuSyncGraph}
-          <button
-            type="button"
-            class="btn sm quiet"
-            disabled={!online || actionBusy}
-            data-mcu-sync-graph
-            onclick={() => void syncMcuGraph()}
-          >
-            <Icon name="retry" />Sync from MCU
-          </button>
-        {/if}
       {:else}
-        {#if isActiveRunning}
-          <span class="run-pill is-active" data-pipeline-status="active">
-            <span class="live-dot"></span>ACTIVE · RUNNING
-          </span>
-        {:else}
-          <span class="run-pill is-stored" data-pipeline-status="stored">STORED</span>
-        {/if}
-
-        <button
-          type="button"
-          class="btn sm {isActiveRunning ? 'quiet' : 'pri'}"
-          disabled={actionBusy}
-          onclick={() => togglePipelineRuntime(activePipe.id)}
-        >
-          <Icon name={isActiveRunning ? "stop" : "play"} />
-          {isActiveRunning ? "Stop Pipeline" : "Activate"}
-        </button>
+        <span class="run-pill is-stored" data-pipeline-status="stored">STORED</span>
       {/if}
+
+      <button
+        type="button"
+        class="btn sm {isActiveRunning ? 'quiet' : 'pri'}"
+        disabled={actionBusy}
+        onclick={() => togglePipelineRuntime(activePipe.id)}
+      >
+        <Icon name={isActiveRunning ? "stop" : "play"} />
+        {isActiveRunning ? "Stop Pipeline" : "Activate"}
+      </button>
 
       <span class="chip {isHeatmapLive ? 'ok' : 'neu'} mono" title={isHeatmapLive ? "Live per-frame board execution timing" : "Estimated frame processing time"}>
         {totalMs.toFixed(1)} ms · {estFps} fps{isHeatmapLive ? " · live" : ""}
@@ -2772,16 +2547,14 @@
 
       <span class="sp"></span>
 
-      {#if !mcuMode}
-        <button
-          type="button"
-          class="btn sm pri"
-          data-new-pipeline
-          onclick={openNewPipelineModal}
-        >
-          <Icon name="plus" />New
-        </button>
-      {/if}
+      <button
+        type="button"
+        class="btn sm pri"
+        data-new-pipeline
+        onclick={openNewPipelineModal}
+      >
+        <Icon name="plus" />New
+      </button>
 
       <div class="mode-seg" role="tablist" aria-label="Pipeline editor view">
         <button
@@ -2859,7 +2632,7 @@
         >
           Reset
         </button>
-      {:else if !mcuMode}
+      {:else}
         <button
           type="button"
           class="btn sm"
@@ -2907,10 +2680,8 @@
               <Icon name={showOverlay ? "eye" : "eyeOff"} />
               {showOverlay ? "Overlay" : "Raw"}
             </button>
-            <span class="chip {(mcuMode && mcuPreviewUrl) || previewStreamLive || camStatus === 'live' ? 'ok' : 'neu'} mono">
-              {#if mcuMode}
-                {mcuPreviewInfo || (mcuPreviewUrl ? "Live MCU frame" : "Awaiting [FRAME]")}
-              {:else if previewStreamLive}
+            <span class="chip {previewStreamLive || camStatus === 'live' ? 'ok' : 'neu'} mono">
+              {#if previewStreamLive}
                 pipeline.preview · live
               {:else if camStatus === "live"}
                 Live · {streamFps} fps
@@ -2927,27 +2698,18 @@
               <Icon name={previewExpanded ? "minimize" : "maximize"} />
               {previewExpanded ? "Restore" : "Expand"}
             </button>
-            {#if !mcuMode}
-              <button
-                type="button"
-                class="btn sm quiet"
-                title="Pop out pipeline.preview into standalone window"
-                onclick={popoutPipelinePreview}
-              >
-                <Icon name="external" />Pop-out
-              </button>
-            {/if}
+            <button
+              type="button"
+              class="btn sm quiet"
+              title="Pop out pipeline.preview into standalone window"
+              onclick={popoutPipelinePreview}
+            >
+              <Icon name="external" />Pop-out
+            </button>
           </div>
 
           <div class="simple-video" data-pipeline-preview>
-            {#if mcuMode && mcuPreviewUrl}
-              <img
-                class="simple-img"
-                class:pixelated={mcuPreviewIsPixelated}
-                src={mcuPreviewUrl}
-                alt="Live ESP32 pipeline preview"
-              />
-            {:else if !mcuMode && activePreviewSrc}
+            {#if activePreviewSrc}
               <img
                 class="simple-img"
                 src={activePreviewSrc}
@@ -2971,9 +2733,7 @@
                 <div class="stage-hint faint">
                   <Icon name="camera" />
                   <span>
-                    {mcuMode
-                      ? "Start Stream or Capture (SNAP) in Cameras tab for live MCU frames…"
-                      : `${activePipe.cameraIds.join(" + ")} · awaiting live video frames`}
+                    {`${activePipe.cameraIds.join(" + ")} · awaiting live video frames`}
                   </span>
                 </div>
               </div>
@@ -2984,10 +2744,8 @@
             {/if}
 
             <div class="stage-hud mono">
-              <span class="hud-pill {(mcuMode && mcuPreviewUrl) || isActiveRunning ? 'ok' : 'neu'}">
-                {#if mcuMode}
-                  {mcuPreviewUrl ? "MCU FRAME · LIVE" : "MCU · STANDBY"}
-                {:else if previewStreamLive}
+              <span class="hud-pill {isActiveRunning ? 'ok' : 'neu'}">
+                {#if previewStreamLive}
                   PIPELINE.PREVIEW · LIVE
                 {:else if isActiveRunning}
                   ANNOTATED · RUNNING
@@ -2996,9 +2754,7 @@
                 {/if}
               </span>
               <span class="hud-pill neu">
-                {mcuMode && mcuPreviewInfo
-                  ? mcuPreviewInfo
-                  : `${pipelineKind === "fiducial" ? activeTagFamily : "HSV / Contour"} · ${liveDetections.length} locked`}
+                {`${pipelineKind === "fiducial" ? activeTagFamily : "HSV / Contour"} · ${liveDetections.length} locked`}
               </span>
             </div>
           </div>
@@ -3153,7 +2909,7 @@
                         stroke-linecap="round"
                         opacity={wiring ? 0.35 : 0.85}
                       />
-                      {#if (isActiveRunning || mcuMode) && !wiring}
+                      {#if isActiveRunning && !wiring}
                         <path
                           class="wire-flow"
                           d={dPath}
@@ -3366,7 +3122,7 @@
           <!-- Floating, Draggable & Resizable Live Pipeline Preview Window -->
           {#if showMiniPreview}
             {@const displayFps = camStatus === "live" && streamFps > 0 ? streamFps : estFps}
-            {@const previewLiveNow = (mcuMode && Boolean(mcuPreviewUrl)) || previewStreamLive || isActiveRunning}
+            {@const previewLiveNow = previewStreamLive || isActiveRunning}
             {#if floatCollapsed && !previewExpanded}
               <!-- Compact Floating Pill -->
               <div
@@ -3384,11 +3140,7 @@
                 <span class="live-dot-sm" style="background:{previewLiveNow ? 'var(--ok)' : 'var(--fg-faint)'}"></span>
                 <b style="font-size:11px;white-space:nowrap">Live Preview</b>
                 <span class="faint mono" style="font-size:10.5px;white-space:nowrap">
-                  {#if mcuMode}
-                    · {mcuPreviewInfo || (mcuPreviewUrl ? "Live MCU frame" : "Standby")}
-                  {:else}
-                    · {liveDetections.length} {liveDetections.length === 1 ? "tag" : "tags"} · {displayFps} fps
-                  {/if}
+                  · {liveDetections.length} {liveDetections.length === 1 ? "tag" : "tags"} · {displayFps} fps
                 </span>
                 <button
                   type="button"
@@ -3401,17 +3153,15 @@
                 >
                   Expand
                 </button>
-                {#if !mcuMode}
-                  <button
-                    type="button"
-                    class="btn sm quiet"
-                    title="Pop out pipeline preview into standalone window"
-                    data-pipeline-popout
-                    onclick={popoutPipelinePreview}
-                  >
-                    <Icon name="external" />
-                  </button>
-                {/if}
+                <button
+                  type="button"
+                  class="btn sm quiet"
+                  title="Pop out pipeline preview into standalone window"
+                  data-pipeline-popout
+                  onclick={popoutPipelinePreview}
+                >
+                  <Icon name="external" />
+                </button>
               </div>
             {:else}
               <!-- Full Floating Window (or Maximized inside Graph Stage) -->
@@ -3435,29 +3185,19 @@
                 >
                   <span class="live-dot-sm" style="background:{previewLiveNow ? 'var(--ok)' : 'var(--fg-faint)'}"></span>
                   <b class="ell" style="font-size:11px">Live Preview</b>
-                  {#if mcuMode}
-                    {#if mcuPreviewInfo}
-                      <span class="chip {mcuPreviewUrl ? 'ok' : 'neu'} mono" style="font-size:10px">
-                        {mcuPreviewInfo}
-                      </span>
-                    {/if}
-                  {:else}
-                    <span class="chip {isDetectionsLive ? 'ok' : 'neu'} mono" style="font-size:10px">
-                      {liveDetections.length} {liveDetections.length === 1 ? "tag" : "tags"}
-                    </span>
-                    <span class="faint mono" style="font-size:10px;white-space:nowrap">{displayFps} fps</span>
-                  {/if}
+                  <span class="chip {isDetectionsLive ? 'ok' : 'neu'} mono" style="font-size:10px">
+                    {liveDetections.length} {liveDetections.length === 1 ? "tag" : "tags"}
+                  </span>
+                  <span class="faint mono" style="font-size:10px;white-space:nowrap">{displayFps} fps</span>
                   <span class="sp"></span>
-                  {#if !mcuMode}
-                    <button
-                      type="button"
-                      class="btn sm {showOverlay ? 'pri' : 'quiet'}"
-                      title="Toggle detection SVG overlay"
-                      onclick={() => (showOverlay = !showOverlay)}
-                    >
-                      <Icon name={showOverlay ? "eye" : "eyeOff"} />{showOverlay ? "Overlay" : "Raw"}
-                    </button>
-                  {/if}
+                  <button
+                    type="button"
+                    class="btn sm {showOverlay ? 'pri' : 'quiet'}"
+                    title="Toggle detection SVG overlay"
+                    onclick={() => (showOverlay = !showOverlay)}
+                  >
+                    <Icon name={showOverlay ? "eye" : "eyeOff"} />{showOverlay ? "Overlay" : "Raw"}
+                  </button>
                   {#if !previewExpanded}
                     <button
                       type="button"
@@ -3482,17 +3222,15 @@
                     <Icon name={previewExpanded ? "minimize" : "maximize"} />
                     {previewExpanded ? "Restore" : ""}
                   </button>
-                  {#if !mcuMode}
-                    <button
-                      type="button"
-                      class="btn sm quiet"
-                      title="Pop out pipeline preview into standalone window"
-                      data-pipeline-popout
-                      onclick={popoutPipelinePreview}
-                    >
-                      <Icon name="external" />
-                    </button>
-                  {/if}
+                  <button
+                    type="button"
+                    class="btn sm quiet"
+                    title="Pop out pipeline preview into standalone window"
+                    data-pipeline-popout
+                    onclick={popoutPipelinePreview}
+                  >
+                    <Icon name="external" />
+                  </button>
                   <button
                     type="button"
                     class="btn sm quiet"
@@ -3507,16 +3245,9 @@
                   </button>
                 </div>
 
-                <div class="float-prev-body" class:with-dets={!mcuMode && (previewExpanded || floatW >= 500)}>
+                <div class="float-prev-body" class:with-dets={previewExpanded || floatW >= 500}>
                   <div class="float-prev-video">
-                    {#if mcuMode && mcuPreviewUrl}
-                      <img
-                        class="simple-img"
-                        class:pixelated={mcuPreviewIsPixelated}
-                        src={mcuPreviewUrl}
-                        alt="Live ESP32 pipeline preview"
-                      />
-                    {:else if !mcuMode && activePreviewSrc}
+                    {#if activePreviewSrc}
                       <img
                         class="simple-img"
                         src={activePreviewSrc}
@@ -3540,11 +3271,7 @@
                         <div class="stage-hint faint">
                           <Icon name="camera" />
                           <span>
-                            {mcuMode
-                              ? "Start Stream or Capture (SNAP) in Cameras tab for live frames…"
-                              : isActiveRunning
-                                ? "Awaiting live preview frames…"
-                                : "Activate pipeline for live preview"}
+                            {isActiveRunning ? "Awaiting live preview frames…" : "Activate pipeline for live preview"}
                           </span>
                         </div>
                       </div>
@@ -3554,7 +3281,7 @@
                     {/if}
                   </div>
 
-                  {#if !mcuMode && (previewExpanded || floatW >= 500)}
+                  {#if previewExpanded || floatW >= 500}
                     <div class="float-prev-dets mono">
                       <div class="dock-det-hdr">
                         <span>Detections ({liveDetections.length})</span>

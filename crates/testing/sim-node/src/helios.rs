@@ -600,14 +600,13 @@ impl Journal {
             // A board with a catalog runs daedalusd: its stored pipelines and the running one.
             "board.pipeline.list" if self.daedalus() => Ok(json!({
                 "available": true,
-                "host": Value::Null,
                 "graphs": GRAPHS,
+                "runs": [],
                 "active": self.active.as_ref().map(Active::json),
             })),
             "board.pipeline.list" => Ok(json!({
                 "available": false,
                 "reason": NO_PIPELINES,
-                "host": Value::Null,
                 "active": Value::Null,
             })),
             "board.pipeline.catalog" => Ok(self.catalog_page(&args)),

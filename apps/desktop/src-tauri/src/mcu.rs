@@ -9,7 +9,7 @@
 //!   device, left alone (not a device's), waiting (busy or not ours to open), or let go for a flasher. A port with
 //!   no device stays a plain port that can be flashed.
 //! - **Why a device's session ended**: Orion keeps the bytes that were not frames around a session that ended as
-//!   the port's last fault (Orion 6f008639 `PortStatus::last_fault`): what a firmware prints as it panics. It is
+//!   the port's last fault (Orion 51b190b1 `PortStatus::last_fault`): what a firmware prints as it panics. It is
 //!   the device's text, shown as plain text and nothing else, and it stays until another session ends with one.
 //! - **A flasher** takes a port with [`DevicePorts::release`] and gives it back with
 //!   [`DevicePorts::listen_again`].

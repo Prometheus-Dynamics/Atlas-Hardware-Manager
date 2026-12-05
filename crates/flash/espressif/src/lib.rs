@@ -1,4 +1,4 @@
-//! Espressif MCU flashing, discovery, log watching, and recovery without Atlas core types.
+//! Espressif MCU flashing through the plain `espflash` path, without Atlas core types.
 //!
 //! This crate keeps every board and product name out of code:
 //! - [`port`] discovers USB-serial devices strictly matching a configured [`UsbFilter`]
@@ -9,52 +9,17 @@
 //!   symlinks), exact size, SHA-256, Castagnoli CRC-32C, and optional chip match.
 //! - [`runner`] drives the external `espflash` CLI behind [`EspflashRunner`] so unit
 //!   tests run deterministically with fakes while production runs use pinned `espflash`.
-//! - [`watch`] reads plain UTF-8 serial log lines without toggling DTR/RTS reset lines.
+//!   It probes a board, flashes a verified image, and recovers a board into download mode.
+//! - [`image_check`] validates the merged ESP image layout that [`manifest`] and [`runner`]
+//!   check before writing.
 
-pub mod bench;
-pub mod capture;
-pub mod diagnostics;
 pub mod error;
-pub mod fleet;
-pub mod fleet_ops;
 pub mod image_check;
 pub mod manifest;
 pub mod port;
-pub mod proof;
-pub mod proof_archive;
-pub mod proof_diff;
-pub mod proof_ops;
-pub mod proof_report;
-pub mod release_seal;
 pub mod runner;
-pub mod soak;
-pub mod watch;
 
-pub use bench::{
-    BENCH_TABLE_FORMAT, BENCH_TABLE_VERSION, BenchTableFormat, BenchTableReport, BenchTableRow,
-    build_bench_table, render_bench_table,
-};
-pub use capture::{
-    CaptureConfig, CaptureOpener, CaptureRecord, CaptureReport, DEFAULT_REATTACH_CAP,
-    DEFAULT_REATTACH_POLL, DefaultCaptureOpener, capture_serial,
-};
-pub use diagnostics::{
-    DEFAULT_MAX_DIE_C, DEFAULT_MAX_HEAP_DROP_BYTES, DIAGNOSTICS_FORMAT, DIAGNOSTICS_VERSION,
-    DiagnosticsBoardReport, DiagnosticsConfig, DiagnosticsFinding, DiagnosticsReport,
-    DiagnosticsSeverity, analyze_capture_diagnostics,
-};
 pub use error::EspError;
-pub use fleet::{
-    BINDINGS_FORMAT, BINDINGS_VERSION, BindingsFile, BindingsInitAmbiguous, BindingsInitReport,
-    FleetFlashEntryResult, FleetFlashReport, FleetMatchStatus, FleetPlan, FleetPlanEntry,
-    LoadedBindings, SerialImageBinding, UNRESOLVED_BINDING_PREFIX, execute_fleet_flash,
-    init_bindings_template, load_bindings_file, plan_fleet_flash,
-};
-pub use fleet_ops::{
-    FLEET_CAPTURE_SUMMARY_FILE, FleetCaptureBoardSummary, FleetCaptureSummary, FleetHealthBoard,
-    FleetHealthReport, PortPermissions, check_fleet_health, check_port_permissions, fleet_capture,
-    sanitize_serial_stem,
-};
 pub use image_check::{
     ESP_IMAGE_MAGIC, EspMergedSummary, MIN_MERGED_IMAGE_BYTES, PARTITION_TABLE_MAGIC,
     PARTITION_TABLE_OFFSET, bootloader_offset_for_chip, chip_id_for_chip, synthetic_esp_merged,
@@ -70,52 +35,8 @@ pub use port::{
     AllowUsbEntry, ESPRESSIF_VID, PortSelector, PortSource, SerialPortInfo, SysfsPortSource,
     UsbFilter, discover_ports, select_port,
 };
-pub use proof::{
-    BENCH_TABLE_JSON_FILE, BENCH_TABLE_MD_FILE, PROOF_BUNDLE_FORMAT, PROOF_BUNDLE_VERSION,
-    PROOF_MANIFEST_FILE, PROOF_SUMMARY_FILE, ProofBundleConfig, ProofBundleFileEntry,
-    ProofBundleSummary, SOAK_GATE_FILE, build_proof_bundle, verify_proof_bundle,
-};
-pub use proof_archive::{
-    ARCHIVE_GAIA_PROOF_FILE, ProofArchiveConfig, ProofArchiveExtraction, ProofArchiveReport,
-    ProofArchiveSummaryMd, ProofArchiveVerification, archive_proof_bundle, extract_proof_archive,
-    render_proof_archive_summary_md, verify_proof_archive,
-};
-pub use proof_diff::{
-    FloatDelta, IntDelta, PROOF_DIFF_FORMAT, PROOF_DIFF_VERSION, ProofDiffConfig, ProofDiffFormat,
-    ProofDiffReport, ProofDiffRow, diff_proof_bundles, render_proof_diff,
-};
-pub use proof_ops::{
-    GAIA_HARDWARE_PROOF_FORMAT, GAIA_HARDWARE_PROOF_VERSION, GaiaHardwareProof,
-    GaiaHardwareProofDevice, PROOF_LIST_FORMAT, PROOF_LIST_VERSION, ProofBundleListEntry,
-    ProofBundleListReport, export_gaia_hardware_proof, list_proof_bundles,
-};
-pub use proof_report::{
-    PROOF_REPORT_HTML_FILE, ProofHtmlReportMeta, RenderedProofHtml, render_proof_bundle_html,
-    write_proof_bundle_report,
-};
-pub use release_seal::{
-    DMBH_BLOB_LEN, DMBH_BLOB_MAGIC, DMBH_BLOB_PAYLOAD_LEN, DMBH_BLOB_VERSION, DmbhPreflightInfo,
-    DmcaCalibration, DmcaPreflightInfo, GSPD_PATCH_HEADER_LEN, GSPD_PATCH_MAGIC,
-    GSPD_PATCH_VERSION, GspdPreflightInfo, MERKLE_LEAF_DOMAIN, MERKLE_NODE_DOMAIN,
-    RELEASE_MERKLE_SEAL_FORMAT, RELEASE_MERKLE_SEAL_VERSION, RELEASE_PREFLIGHT_FORMAT,
-    RELEASE_PREFLIGHT_VERSION, RELEASE_SEAL_VERIFY_FORMAT, RELEASE_SEAL_VERIFY_VERSION,
-    ReleaseMerkleLeaf, ReleaseMerkleSeal, ReleasePreflightReport, ReleaseSealLeafStatus,
-    ReleaseSealVerification, build_release_merkle_seal, encode_dmbh_boot_health_blob, encode_dmca,
-    encode_gspd_delta_patch, merkle_leaf_hash, merkle_node_hash, merkle_proof_depth,
-    parse_dmbh_boot_health_blob, parse_gspd_delta_patch, preflight_release_bundle,
-    render_release_preflight_table, render_release_seal_table, verify_merkle_inclusion_proof,
-    verify_release_merkle_seal,
-};
 pub use runner::{
-    BoardInfo, CommandOutput, EspflashRunner, FlashOptions, FlashOutcome, RecoverOutcome,
-    ResetAfter, ResetBefore, SubprocessRunner, check_espflash_version, detect_manual_boot_needed,
-    flash_bin, parse_board_info, probe_board, recover_board,
-};
-pub use soak::{
-    DEFAULT_FAIL_PATTERNS, SoakBoardVerdict, SoakGateConfig, SoakGateReport, SoakTelemetrySummary,
-    default_fail_patterns, evaluate_soak_gate, summarize_telemetry_lines,
-};
-pub use watch::{
-    DEFAULT_BAUD, SerialFault, SerialFaultSummary, WatchConfig, parse_serial_fault_line,
-    summarize_serial_faults, watch_port, watch_reader, watch_reader_with_timeout,
+    BoardInfo, CommandOutput, DEFAULT_BAUD, EspflashRunner, FlashOptions, FlashOutcome,
+    RecoverOutcome, ResetAfter, ResetBefore, SubprocessRunner, check_espflash_version,
+    detect_manual_boot_needed, flash_bin, parse_board_info, probe_board, recover_board,
 };

@@ -14,7 +14,7 @@
 use orion::node::Node;
 
 /// The capability a board takes a slot install by (Lemnos `system.slots/1`).
-// board: Lemnos 81c061c1 contracts/system-slots/src/lib.rs:84 (`#[contract("system.slots", version = 1, ...)]`)
+// board: Lemnos 5f54787b contracts/system-slots/src/lib.rs:84 (`#[contract("system.slots", version = 1, ...)]`)
 pub const SLOTS_OFFER: &str = "system.slots/1";
 
 /// What a board said about itself, signed, as the choice reads it.

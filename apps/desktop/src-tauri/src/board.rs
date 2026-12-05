@@ -1692,7 +1692,7 @@ async fn read(core: Core, first: Target) {
                         Ok(list) => {
                             // Lemnos says `rebooting` from the trial call until the trial is
                             // confirmed or falls back: while the board still runs another slot, the
-                            // trial's restart has not happened yet. board: Lemnos 81c061c1
+                            // trial's restart has not happened yet. board: Lemnos 5f54787b
                             // drivers/system-slots/src/lib.rs:2669 (set), resolve.rs:457,477,489 (left).
                             restarting = list.state == "rebooting"
                                 && !list.trial_slot.is_empty()

@@ -115,3 +115,34 @@ export function recentWord(recent: Recent): { tone: "ok" | "warn" | "err" | "off
       return { tone: "err", word: "failed" };
   }
 }
+
+/** One USB serial port the Espressif filter lets through (`esp` topic): its chip's key, and the HeliOS device
+ *  served on it, if one is. */
+export type EspPort = {
+  path: string;
+  device: string;
+  serial?: string;
+  product?: string;
+  hosted?: string;
+};
+
+/** A chip's last espflash job. */
+export type EspOp = {
+  op: string;
+  kind: "probe" | "flash" | "recover";
+  job: number;
+  status: "queued" | "running" | "retrying" | "paused" | "done" | "failed" | "unknown" | "cancelled" | "interrupted";
+  image?: string;
+  board?: { chip: string; revision?: string; crystal_freq?: string; flash_size?: string; features?: string; mac?: string };
+  error?: string;
+  needs_manual_boot: boolean;
+  updated_ms: number;
+};
+
+export type EspView = {
+  ports: EspPort[];
+  devices: Record<string, { device: string; port: string; last_op: EspOp }>;
+};
+
+/** The firmware chosen in the file dialog (`esp.pick_firmware`). */
+export type EspFirmware = { path: string; name: string; size: number; kind: "bin" | "manifest"; chip: string | null };

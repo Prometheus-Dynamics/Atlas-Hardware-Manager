@@ -1389,7 +1389,8 @@
         <Icon name="power" />{rebootPhase === "rebooting" ? "Rebooting…" : "Reboot"}
       </button>
       {/if}
-      {#if !IS_WEB_MODE && !hostedDevice}
+      <!-- A served microcontroller's Update is its Espressif row on the Flash page, as a Raze's is its OS row. -->
+      {#if !IS_WEB_MODE}
         <button class="btn pri" data-open-update onclick={() => go("flash", id)}>
           <Icon name="bolt" />Update
         </button>

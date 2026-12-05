@@ -18,7 +18,6 @@ mod args;
 pub mod bench_key;
 mod commands;
 mod cycle;
-pub mod esp;
 mod hold;
 pub mod identity;
 mod link;
@@ -92,48 +91,6 @@ pub const USAGE: &str = "usage: atlas-next slots <address> <command> [options]
   offers <address> --out <file.json>
                               offers: bench only. Records what the board's node offers (facts, resources and each device's describe, topics) into one JSON file, for the sim's fixture. Reads only; exit 0 when the file was written, 1 otherwise.
 
-  esp ls [--allow-usb <vid:pid:serial>]... [--json]
-  esp info [--port <tty> | --serial <mac>] [--chip <chip>] [--baud <n>] [--allow-usb <vid:pid:serial>]... [--json]
-  esp verify --manifest <flash-manifest.json> [--require-sha256sums] [--bindings <file.json>] [--bind <serial>=<image>]...
-             [--allow-usb <vid:pid:serial>]... [--baud <n>] [--json]
-  esp flash (--manifest <flash-manifest.json> [--image <name>] [--require-sha256sums] | --bin <file> --chip <chip> [--offset <hex>])
-            [--port <tty> | --serial <mac>] [--baud <n>] [--before <mode>] [--after <mode>]
-            [--allow-usb <vid:pid:serial>]... [--dry-run] [--json]
-  esp fleet-flash --manifest <flash-manifest.json> [--require-sha256sums] [--bindings <file.json>] [--bind <serial>=<image>]...
-                  [--allow-usb <vid:pid:serial>]... [--baud <n>] [--before <mode>] [--after <mode>]
-                  [--watch-secs <secs>] [--dry-run] [--json]
-  esp watch [--port <tty> | --serial <mac>] [--baud <n>] [--lines <n>] [--timeout <secs>] [--allow-usb <vid:pid:serial>]... [--json]
-  esp capture [--port <tty> | --serial <mac>] [--out <file.jsonl>] [--baud <n>] [--lines <n>] [--timeout <secs>]
-              [--reattach] [--allow-usb <vid:pid:serial>]... [--json]
-  esp fleet-capture --out-dir <dir> [--bindings <file.json>] [--serial <mac>]... [--baud <n>] [--lines <n>]
-                    [--timeout <secs>] [--reattach] [--allow-usb <vid:pid:serial>]... [--json]
-  esp fleet-health [--bindings <file.json>] [--bind <serial>=<image>]... [--allow-usb <vid:pid:serial>]... [--json]
-  esp soak-gate --capture-dir <dir> [--min-duration-secs <secs>] [--max-gap-ms <ms>] [--fail-on-pattern <str>]... [--json]
-  esp bench-table --capture-dir <dir> [--format md|json|ascii] [--out <file>] [--json]
-  esp bindings-init --manifest <flash-manifest.json> [--allow-usb <vid:pid:serial>]... [--out <bindings.json>] [--json]
-  esp proof-bundle --capture-dir <dir> --out-dir <dir> [--manifest <flash-manifest.json>] [--min-duration-secs <secs>]
-                   [--max-gap-ms <ms>] [--max-resets <n>] [--min-fps <f>] [--fail-on-pattern <str>]...
-                   [--gaia-out <file.json>] [--json]
-  esp proof-verify --bundle-dir <dir> [--json]
-  esp proof-diff --baseline <bundle-a> --candidate <bundle-b> [--format md|json] [--max-fps-drop-pct <f>]
-                 [--max-p99-growth-pct <f>] [--out <file>] [--json]
-  esp proof-list --dir <proof-bundles-dir> [--json]
-  esp proof-export-gaia --bundle-dir <dir> [--out <file.json>] [--json]
-  esp proof-report --bundle-dir <dir> [--out <report.html>] [--json]
-  esp proof-archive --bundle-dir <dir> [--out <bundle.tar>] [--include-report] [--include-gaia] [--json]
-  esp proof-archive-verify --archive <bundle.tar> [--json]
-  esp proof-extract --archive <bundle.tar> --out-dir <dir> [--json]
-  esp proof-summary-md --archive <bundle.tar> [--out <summary.md>] [--json]
-  esp diagnostics --capture-dir <dir> [--max-die-c <f>] [--max-heap-drop-bytes <n>] [--max-p99-ms <f>] [--json]
-  esp release-verify --seal <release-merkle-seal.json> [--bundle-dir <dir>] [--expected-root <64-hex>] [--json]
-  esp release-preflight --seal <release-merkle-seal.json> [--bundle-dir <dir>] [--expected-root <64-hex>] [--json]
-  esp recover (--manifest <flash-manifest.json> [--image <name>] [--require-sha256sums] | --bin <file> --chip <chip> [--offset <hex>])
-              [--port <tty> | --serial <mac>] [--baud <n>] [--before <mode>] [--after <mode>]
-              [--allow-usb <vid:pid:serial>]... [--dry-run] [--json]
-                              discover, inspect, verify/plan or flash a fleet manifest, watch serial logs, or recover
-                              Espressif USB-serial boards (strict VID 303a by default; opt in USB-UART bridges
-                              only with exact --allow-usb or a data-only --bindings JSON file)
-
 options:
   --state <dir>      where pins and the trial's saved watches live
                      (default: $XDG_DATA_HOME/atlas-next, else ~/.local/share/atlas-next)
@@ -166,12 +123,6 @@ pub struct Env {
     /// Whether the Lemnos this build pins publishes the boot id (`info.last_attempt.boot`). The binary
     /// takes `cycle::INFO_IN_PIN`; a test sets it false for a board without the field.
     pub info_in_pin: bool,
-    /// Optional port source override for `atlas-next esp` (defaults to Linux sysfs).
-    pub esp_ports: Option<Arc<dyn atlas_espressif::PortSource>>,
-    /// Optional `espflash` runner override for `atlas-next esp` (defaults to subprocess `espflash`).
-    pub esp_runner: Option<Arc<dyn atlas_espressif::EspflashRunner>>,
-    /// Optional serial capture opener override for `atlas-next esp capture` tests.
-    pub esp_opener: Option<Arc<dyn atlas_espressif::CaptureOpener>>,
 }
 
 impl Env {
@@ -187,9 +138,6 @@ impl Env {
             recheck: atlas_board_slots::trial::RECHECK,
             stop: None,
             info_in_pin: cycle::INFO_IN_PIN,
-            esp_ports: None,
-            esp_runner: None,
-            esp_opener: None,
         }
     }
 }
@@ -209,7 +157,6 @@ pub async fn execute<W: Write>(args: &[String], env: &Env, out: &mut W) -> i32 {
         args::Parsed::BenchKey { directory, json } => bench_key::run(&directory, json, out),
         args::Parsed::Cycle(cycle_args) => cycle::run(&cycle_args, env, out).await,
         args::Parsed::UsbBoot(options) => usb_boot::run(&options, env, out).await,
-        args::Parsed::Esp(esp_args) => esp::run(&esp_args, env, out).await,
         args::Parsed::Identity {
             identity: file,
             json,
@@ -223,25 +170,18 @@ pub async fn execute<W: Write>(args: &[String], env: &Env, out: &mut W) -> i32 {
     }
 }
 
-/// Whether the command line is a trial, `usb-boot`, or `esp watch`: the commands Ctrl-C stops
-/// cleanly (every other command keeps the default Ctrl-C).
+/// Whether the command line is a trial or `usb-boot`: the commands Ctrl-C stops cleanly (every
+/// other command keeps the default Ctrl-C).
 #[must_use]
 pub fn is_trial(args: &[String]) -> bool {
-    match args::parse(args) {
+    matches!(
+        args::parse(args),
         args::Parsed::UsbBoot(_)
-        | args::Parsed::Run(args::Command {
-            verb: args::Verb::Trial(_),
-            ..
-        }) => true,
-        args::Parsed::Esp(esp_args) => matches!(
-            esp_args.verb,
-            esp::EspVerb::Watch
-                | esp::EspVerb::Capture
-                | esp::EspVerb::FleetCapture
-                | esp::EspVerb::FleetFlash
-        ),
-        _ => false,
-    }
+            | args::Parsed::Run(args::Command {
+                verb: args::Verb::Trial(_),
+                ..
+            })
+    )
 }
 
 /// An Orion address as Orion reads it. Nothing is added to the text: a bare `127.0.0.1:9200` is

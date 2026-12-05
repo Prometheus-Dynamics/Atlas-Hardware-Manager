@@ -557,6 +557,72 @@ impl McuBench {
     }
 }
 
+/// The Espressif backend lists the same ports, as sysfs would: the Flash page's Espressif rows.
+impl atlas_espressif::PortSource for McuBench {
+    fn list_usb_serial_ports(
+        &self,
+    ) -> Result<Vec<atlas_espressif::SerialPortInfo>, atlas_espressif::EspError> {
+        Ok(self
+            .candidates()
+            .into_iter()
+            .map(|candidate| {
+                let usb = candidate.usb.unwrap_or(orion::local_server::UsbIds {
+                    vid: SIM_MCU_VID,
+                    pid: SIM_MCU_PID,
+                    serial: None,
+                    product: None,
+                });
+                atlas_espressif::SerialPortInfo {
+                    path: candidate.path,
+                    vid: usb.vid,
+                    pid: usb.pid,
+                    serial: usb.serial,
+                    product: usb.product,
+                    usb_port: None,
+                }
+            })
+            .collect())
+    }
+}
+
+/// `espflash` for the simulated ports: a ROM loader that reports an ESP32-C5, and a write that takes a moment, so
+/// the Flash page shows it running. It opens no port.
+#[derive(Debug)]
+pub struct SimEspflash;
+
+/// How long a simulated write takes.
+const SIM_WRITE: std::time::Duration = std::time::Duration::from_millis(1500);
+
+impl atlas_espressif::EspflashRunner for SimEspflash {
+    fn run(
+        &self,
+        args: &[String],
+    ) -> Result<atlas_espressif::CommandOutput, atlas_espressif::EspError> {
+        let stdout = match args.first().map(String::as_str) {
+            Some("--version") => "espflash 4.7.0\n".to_owned(),
+            Some("board-info") => concat!(
+                "Chip type:         esp32c5 (revision v0.1)\n",
+                "Crystal frequency: 48 MHz\n",
+                "Flash size:        4MB\n",
+                "Features:          WiFi 6, BLE\n",
+                "MAC address:       0a:1b:2c:3d:4e:00\n"
+            )
+            .to_owned(),
+            Some("write-bin") => {
+                std::thread::sleep(SIM_WRITE);
+                "Flashing has completed!\n".to_owned()
+            }
+            Some("erase-flash") => "Flash has been erased!\n".to_owned(),
+            _ => String::new(),
+        };
+        Ok(atlas_espressif::CommandOutput {
+            status_code: Some(0),
+            stdout,
+            stderr: String::new(),
+        })
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
@@ -786,6 +852,11 @@ impl World {
             let mcus = Arc::clone(&mcus);
             move || mcus.candidates()
         })));
+        parts.esp = Some(crate::esp::EspBackend {
+            ports: Arc::clone(&mcus) as Arc<dyn atlas_espressif::PortSource>,
+            runner: Arc::new(SimEspflash),
+            filter: atlas_espressif::UsbFilter::espressif_only(),
+        });
         let world = Self {
             inner: Arc::new(Inner {
                 scene,
@@ -1154,6 +1225,27 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             Ok(Value::Null)
         }
         // Queues an OS image holding one slot as the next file the person chooses in a file dialog.
+        // The firmware the simulated person chooses next in the file dialog: a merged `.bin` named `name`.
+        "sim.pick_firmware" => {
+            #[derive(Deserialize)]
+            struct Firmware {
+                name: String,
+            }
+            let Firmware { name: file } = args(name, arguments)?;
+            let dir = core
+                .dirs()
+                .map(|dirs| dirs.data.join("sim-files"))
+                .ok_or_else(|| CallError::from("the app has no data directory"))?;
+            std::fs::create_dir_all(&dir).map_err(|error| CallError(error.to_string()))?;
+            let path = dir.join(&file);
+            std::fs::write(
+                &path,
+                atlas_espressif::synthetic_esp_merged("esp32c5", file.as_bytes()),
+            )
+            .map_err(|error| CallError(error.to_string()))?;
+            lock(&world.inner.picks.queued).push_back(path.clone());
+            Ok(serde_json::json!({ "path": path }))
+        }
         "sim.pick_os_image" => {
             #[derive(Deserialize)]
             struct Bundle {

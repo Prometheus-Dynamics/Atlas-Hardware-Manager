@@ -13,6 +13,9 @@ use crate::EspError;
 use crate::error::MANUAL_BOOT_HINT;
 use crate::port::SerialPortInfo;
 
+/// Default serial baud rate for UART and USB-Serial-JTAG (flashing, recovery and probing).
+pub const DEFAULT_BAUD: u32 = 115_200;
+
 /// Reset action performed before connecting to the ROM bootloader (`espflash --before`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
