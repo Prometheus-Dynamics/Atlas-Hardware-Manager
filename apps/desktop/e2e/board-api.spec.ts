@@ -79,7 +79,7 @@ test("board.pipeline.* goes to the board's helios-api over Orion", async ({ app,
 
 // helios-api pages the catalog (HeliOS 268f9226 `api/board.toml` `board.pipeline.catalog`): `after` a node id,
 // `next` the id to ask after, null on the last page. The simulated one pages 2 nodes at a time.
-test("board.pipeline.catalog pages, and the Node Palette holds every page's nodes", async ({ app, bridge }) => {
+test("board.pipeline.catalog pages, and the Nodes list holds every page's nodes", async ({ app, bridge }) => {
   await demoSettled(app);
   const id = BOARD.id;
   await bridge.call("sim.node", { helios_catalog: 5 });
@@ -101,7 +101,7 @@ test("board.pipeline.catalog pages, and the Node Palette holds every page's node
 
   await app.locator("aside.side").getByText(BOARD.name, { exact: true }).click();
   await app.locator('[data-ws="pipelines"]').click();
-  await app.getByRole("tab", { name: /Node Palette/ }).click();
+  await app.getByRole("tab", { name: /^Nodes\b/ }).click();
   const library = app.locator("[data-node-library]");
   await library.getByPlaceholder(/Search nodes/).fill("Sim operator");
   // The last page's node is there: the palette asked after every `next`.

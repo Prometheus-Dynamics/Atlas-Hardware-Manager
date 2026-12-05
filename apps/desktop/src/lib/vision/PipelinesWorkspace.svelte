@@ -1,6 +1,6 @@
 <script lang="ts">
   // Vision Pipeline Studio & Node Graph Editor:
-  // - Unified collapsible left drawer (Graphs | Node Palette tabs) with Scratch-style color-coded categories
+  // - Unified collapsible left drawer (Graphs | Nodes tabs) with Scratch-style color-coded categories
   // - Clear ACTIVE · RUNNING vs STORED runtime status with 1-click Activate/Stop and best-effort Orion board.action
   // - Simple Mode with live annotated SVG detection overlay & auto-surfaced parameters (incl. Tag Family dropdown)
   // - Advanced Graph Mode with Execution Timing Heatmap (avg/p50/p90/p99/max µs), Edge Transfer pills,
@@ -508,7 +508,7 @@
   let newPipeIcon = $state<IconName>("target");
   let activateOnCreate = $state(true);
 
-  // ── Scratch-Style Node Palette Accordion State ──────────────────────────────
+  // ── Scratch-Style Nodes Accordion State ──────────────────────────────
   let libQuery = $state("");
   let openCategories = $state<Record<string, boolean>>({
     "Camera & Input": true,
@@ -2215,7 +2215,7 @@
   class:no-drawer={!showLeftPanel}
   data-workspace="pipelines"
 >
-  <!-- Unified Collapsible Left Drawer: Graphs | Node Palette -->
+  <!-- Unified Collapsible Left Drawer: Graphs | Nodes -->
   {#if showLeftPanel}
     <aside class="panel fill left-drawer" style="min-height:0">
       <div class="drawer-tabs" role="tablist" aria-label="Pipeline workspace sidebar">
@@ -2240,7 +2240,7 @@
           onclick={() => (leftTab = "palette")}
         >
           <Icon name="grid" />
-          <span>Node Palette</span>
+          <span>Nodes</span>
           <span class="d-cnt mono">{allCatalog.length}</span>
         </button>
       </div>
@@ -2439,7 +2439,7 @@
           </div>
         </div>
       {:else}
-        <!-- Scratch-Style Color-Coded Node Palette -->
+        <!-- Scratch-Style Color-Coded Nodes -->
         <div class="drawer-body" data-node-library>
           <div class="palette-search">
             <input
@@ -2514,7 +2514,7 @@
       <button
         type="button"
         class="btn sm {showLeftPanel ? '' : 'quiet'}"
-        title="Toggle Graphs & Node Palette drawer"
+        title="Toggle Graphs & Nodes drawer"
         onclick={() => (showLeftPanel = !showLeftPanel)}
       >
         <Icon name="layers" />{showLeftPanel ? "Hide Panel" : "Graphs & Nodes"}
@@ -3514,7 +3514,7 @@
             <div>
               <b>Blank Vision Graph</b>
               <p class="faint" style="margin:4px 0 0;font-size:12px">
-                Starts with a single <code>Camera Input</code> node so you can build and wire a custom pipeline from scratch using the Node Palette.
+                Starts with a single <code>Camera Input</code> node so you can build and wire a custom pipeline from scratch using the Nodes list.
               </p>
             </div>
           </div>
@@ -3697,7 +3697,7 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  /* ── Unified Left Drawer (Graphs | Node Palette) ── */
+  /* ── Unified Left Drawer (Graphs | Nodes) ── */
   .left-drawer {
     display: flex;
     flex-direction: column;
@@ -3906,7 +3906,7 @@
     box-shadow: 0 0 0 2px var(--accent);
   }
 
-  /* ── Scratch-Style Node Palette ── */
+  /* ── Scratch-Style Nodes ── */
   .palette-search {
     padding: 8px;
     border-bottom: 1px solid var(--hairline);

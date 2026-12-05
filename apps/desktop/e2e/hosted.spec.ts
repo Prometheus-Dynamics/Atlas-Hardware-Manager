@@ -4,7 +4,7 @@
 // Its vitals are its `board_fast` numbers, its times are its uptime, its events are its own resource's, a restart it
 // was asked for is no fault, and its journal is read a bounded page at a time (the coordinator's MCU fixes,
 // 2026-12-05): the same page size as every board's, Older going back to its first line, and a page the board cut
-// to fit its answer marked. Its brightness is set from its page (HeliOS round 7).
+// to fit its answer marked. The page offers no brightness slider (the coordinator, 2026-12-05: not needed).
 import { SETTLE, demoSettled, expect, test } from "./bridge";
 import { MCU_FAULT, MCU_NAME } from "./hosted";
 
@@ -50,18 +50,11 @@ for (const colorScheme of ["light", "dark"] as const) {
 
       // Locate asks the board; the event is the board's own resource's, not lemnosd's.
       const sim = async () =>
-        ((await bridge.call("sim.mcu", {})) as { located: number; journal_lines: number; brightness: number }[])[0];
+        ((await bridge.call("sim.mcu", {})) as { located: number; journal_lines: number }[])[0];
 
-      // Brightness: the board's own setting, beside Locate; a click on the slider sets it, and the board holds it.
-      const bright = app.locator("[data-brightness]");
-      await expect(bright).toBeVisible(SETTLE);
-      await expect(app.locator("[data-brightness-value]")).toHaveText("100%");
-      const slider = bright.locator('input[type="range"]');
-      const box = (await slider.boundingBox())!;
-      await slider.click({ position: { x: Math.round(box.width * 0.3), y: Math.round(box.height / 2) } });
-      await expect.poll(async () => (await sim())?.brightness ?? 100, SETTLE).toBeLessThan(100);
-      const held = (await sim())!.brightness;
-      await expect(app.locator("[data-brightness-value]")).toHaveText(`${held}%`, SETTLE);
+      // No brightness slider in the page's header (not needed, the coordinator 2026-12-05).
+      await expect(app.locator("[data-brightness]")).toHaveCount(0);
+      await expect(app.getByLabel("Board brightness")).toHaveCount(0);
 
       await app.getByRole("button", { name: "Locate", exact: true }).click();
       await expect(app.locator("[data-locate-active]")).toBeVisible();

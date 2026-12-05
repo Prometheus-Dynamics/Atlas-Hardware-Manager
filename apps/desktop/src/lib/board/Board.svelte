@@ -772,31 +772,6 @@
     }
   }
 
-  /** The board's brightness setting (its LEDs' and backlight's, in percent) as its `settings` topic says it: shown
-   *  when the board publishes one and takes `settings.set`. */
-  const boardBrightness = $derived(
-    typeof board?.board_settings?.brightness === "number" ? board.board_settings.brightness : null,
-  );
-  const brightnessOffered = $derived(online && heliosCalls.includes("settings.set") && boardBrightness !== null);
-  /** The value dragged or sent, shown until the board's topic says it. */
-  let brightnessDraft = $state<number | null>(null);
-  let brightnessError = $state("");
-  $effect(() => {
-    if (brightnessDraft !== null && boardBrightness === brightnessDraft) brightnessDraft = null;
-  });
-  async function setBrightness(value: number) {
-    brightnessDraft = value;
-    brightnessError = "";
-    breadcrumb(`board.settings.set brightness ${value} on ${id}`);
-    try {
-      await call("board.settings.set", { id, brightness: value });
-    } catch (e) {
-      brightnessDraft = null;
-      brightnessError = e instanceof Error ? e.message : String(e);
-      logUiError("board.settings.set", e);
-    }
-  }
-
   async function exportBoardDiagnostics() {
     if (exportingDiag) return;
     exportingDiag = true;
@@ -1500,11 +1475,6 @@
           <span class="dot {softwareRestart.tone}"></span>{softwareRestart.text}
         </span>
       {/if}
-      {#if brightnessError}
-        <span class="chip err ell" style="max-width:420px" data-brightness-said title={brightnessError}>
-          <span class="dot err"></span>{brightnessError}
-        </span>
-      {/if}
       {#if locating}
         <span class="chip acc" data-locate-active><span class="dot acc pulse"></span>Locating board…</span>
       {/if}
@@ -1517,24 +1487,6 @@
       {#if board?.busy}
         <span class="chip warn" data-board-busy><span class="dot warn"></span>Busy · {board.busy.for_s} s</span>
         <button class="btn sm" data-busy-stop onclick={() => call("board.busy.stop", { id }).catch(() => {})}>Stop</button>
-      {/if}
-      {#if brightnessOffered}
-        <!-- The board's LEDs and backlight, in percent: sent when the slider is let go. -->
-        <label class="bright" data-brightness>
-          <Icon name="sun" />
-          <span>Brightness</span>
-          <input
-            type="range"
-            min="0"
-            max="100"
-            step="5"
-            aria-label="Board brightness"
-            value={brightnessDraft ?? boardBrightness}
-            oninput={(e) => (brightnessDraft = Number((e.currentTarget as HTMLInputElement).value))}
-            onchange={(e) => void setBrightness(Number((e.currentTarget as HTMLInputElement).value))}
-          />
-          <span class="mono bright-val" data-brightness-value>{brightnessDraft ?? boardBrightness}%</span>
-        </label>
       {/if}
       <button class="btn" class:dis={!canLocate} disabled={!canLocate || !!busy} onclick={triggerLocate}>
         <Icon name="locate" />{locating ? "Locating…" : "Locate"}
@@ -2629,28 +2581,6 @@
     font-size: 11px;
     line-height: 1.45;
     border-bottom: 1px solid var(--hairline);
-  }
-  .bright {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 24px;
-    padding: 0 8px;
-    border: 1px solid var(--glass-border-strong);
-    background: var(--glass-strong);
-    border-radius: var(--r);
-    font-size: 11.5px;
-    font-weight: 500;
-    flex: none;
-  }
-  .bright input {
-    width: 96px;
-    accent-color: var(--accent);
-  }
-  .bright-val {
-    width: 3.5ch;
-    text-align: right;
-    font-size: 11px;
   }
   .log-cut {
     color: var(--fg-faint);
