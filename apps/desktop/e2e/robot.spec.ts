@@ -62,6 +62,26 @@ for (const colorScheme of ["light", "dark"] as const) {
   });
 }
 
+// The CAN view counts the buses Lemnos says are CAN (`is_can`), not every interface that carries the `can_*`
+// readings: the bench SystemCore showed "0/9 buses active" with its eth0, usb0, usb1 and wlan0 among the buses and
+// usb0's traffic as CAN frames (2026-12-05). Lemnos's `can_state` is its own code: 1 error-active, 0 unknown, when the
+// carrier says up or down.
+test("the CAN view shows the five CAN buses by Lemnos's is_can, each bus's state in words", async ({ app }) => {
+  await demoSettled(app);
+  await app.locator("aside.side").getByText(DEMO.controller.name, { exact: true }).click();
+  await app.locator("[data-controller-install]").click();
+  await expect(app.locator('[data-orion-state="installed"]')).toBeVisible();
+  await expect(app.locator("[data-controller-vitals]")).toContainText("5/5 CAN", SETTLE);
+
+  await app.locator('[data-sc-tab="can"]').click();
+  const can = app.locator('[data-panel="controller-can"]');
+  await expect(can.locator("[data-can-bus]")).toHaveCount(5, SETTLE);
+  await expect(can.locator('[data-can-bus="net_usb0"], [data-can-bus="net_eth0"]')).toHaveCount(0);
+  await expect(can.locator('[data-can-bus="can_s0"] .can-card-head')).toContainText("error-active");
+  await expect(can.locator('[data-can-bus="can_s1"] .can-card-head')).toContainText("up");
+  await expect(can.locator("[data-can-vitals]")).toContainText(/5\s*\/\s*5/);
+});
+
 test("unknown controller id shows clean empty state", async ({ app }) => {
   await demoSettled(app);
   await app.evaluate(() => (location.hash = "#/systemcore/systemcore%3A1"));

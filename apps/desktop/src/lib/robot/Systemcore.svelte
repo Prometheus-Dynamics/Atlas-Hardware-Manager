@@ -675,6 +675,11 @@
     contracts?: string[];
     readings?: BoardReading[];
   }): boolean {
+    // Lemnos's netdev says it outright (`is_can`, `if_type == ARPHRD_CAN`), and gives every interface the `can_*`
+    // readings (zero when not CAN), so a SystemCore's eth0, usb0, usb1 and wlan0 are not buses (Lemnos ca72f3a4
+    // contracts/system-netdev).
+    const isCan = (d.readings ?? []).find((r) => r.name === "is_can");
+    if (isCan) return isCan.number !== null ? isCan.number >= 1 : /^(1|true|on|yes)$/i.test((isCan.text ?? "").trim());
     if ((d.kind ?? "").toLowerCase() === "can") return true;
     if ((d.contracts ?? []).some((c) => c.toLowerCase() === "can/1" || c.toLowerCase().startsWith("can/"))) return true;
     if (/can[-_]?s?\d+/i.test(d.name)) return true;
@@ -687,6 +692,8 @@
     }
     return false;
   }
+
+  const LEMNOS_CAN_STATES = ["unknown", "error-active", "error-warning", "error-passive", "bus-off", "stopped", "sleeping"];
 
   function canBusStateTone(rawState: string): "ok" | "warn" | "err" | "neu" {
     const up = rawState.trim().toUpperCase();
@@ -755,8 +762,13 @@
         ["can_state", "bus_state"],
       );
       const carrierR = pickReading(dev.readings, ["carrier"]);
+      // Lemnos's `can_state` is its own code (contracts/system-netdev `CAN_STATE_*`): 0 unknown, then error-active,
+      // error-warning, error-passive, bus-off, stopped, sleeping. Unknown says nothing: the carrier says up or down.
+      const lemnosCan = stateR?.name.toLowerCase() === "can_state" && stateR.number !== null ? stateR.number : null;
       let rawState: string;
-      if (stateR && ((stateR.text !== null && stateR.text.trim() !== "") || stateR.number !== null)) {
+      if (lemnosCan !== null && lemnosCan >= 1 && lemnosCan <= 6) {
+        rawState = LEMNOS_CAN_STATES[lemnosCan]!;
+      } else if (lemnosCan === null && stateR && ((stateR.text !== null && stateR.text.trim() !== "") || stateR.number !== null)) {
         rawState = fmtReadingValue(stateR);
       } else if (carrierR) {
         const carrierUp =
@@ -843,6 +855,8 @@
     if (out.length === 0) {
       for (const dev of devs) {
         if (!dev.name.toLowerCase().includes("net")) continue;
+        // A netdev that says whether it is CAN (Lemnos `is_can`) was classed above: its `can_*` zeros are no bus.
+        if (dev.readings.some((r) => r.name === "is_can")) continue;
         for (const r of dev.readings) {
           if (!/^can/i.test(r.name)) continue;
           const rawState = fmtReadingValue(r);
