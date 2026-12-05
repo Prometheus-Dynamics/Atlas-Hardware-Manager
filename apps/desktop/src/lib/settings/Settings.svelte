@@ -333,6 +333,8 @@
     nt4AcceptText = joinRules(cfg.accept);
   }
 
+  // The fields are disabled while this runs: what it reads replaces them, so an edit typed into them meanwhile was lost
+  // (a team typed as Settings opened lost the server it filled).
   async function loadBoardOrionConfig(boardId: string) {
     if (!boardId) return;
     nt4Loading = true;
@@ -507,6 +509,7 @@
                       min="1"
                       max="25599"
                       aria-label="NT4 FRC Team Number"
+                      disabled={nt4Loading}
                       bind:value={nt4Team}
                       oninput={() => {
                         if (nt4Team !== null && nt4Team > 0 && nt4Team <= 25599) {
@@ -522,6 +525,7 @@
                       class="inp mono"
                       placeholder="10.TE.AM.2 (blank to disable)"
                       aria-label="NT4 Server Address"
+                      disabled={nt4Loading}
                       bind:value={nt4Server}
                     />
                   </label>
@@ -532,6 +536,7 @@
                       class="inp mono"
                       placeholder={nameOf(activeBoard)}
                       aria-label="NT4 Identity Name"
+                      disabled={nt4Loading}
                       bind:value={nt4Name}
                     />
                   </label>
@@ -544,6 +549,7 @@
                       max="5000"
                       step="5"
                       aria-label="NT4 Publish Period ms"
+                      disabled={nt4Loading}
                       bind:value={nt4PeriodMs}
                     />
                   </label>
@@ -554,6 +560,7 @@
                       class="inp mono"
                       placeholder="lemnos.*, styx.*"
                       aria-label="NT4 Publish Rules"
+                      disabled={nt4Loading}
                       bind:value={nt4PublishText}
                     />
                   </label>
@@ -564,6 +571,7 @@
                       class="inp mono"
                       placeholder="robot.*"
                       aria-label="NT4 Accept Rules"
+                      disabled={nt4Loading}
                       bind:value={nt4AcceptText}
                     />
                   </label>
@@ -607,6 +615,7 @@
                       style="flex:1"
                       placeholder={hostInfo?.default_hostname ?? nameOf(activeBoard)}
                       aria-label="Board Hostname"
+                      disabled={nt4Loading}
                       bind:value={hostDraft}
                       onkeydown={(e) => {
                         if (e.key === "Enter") void saveHostname(false);
