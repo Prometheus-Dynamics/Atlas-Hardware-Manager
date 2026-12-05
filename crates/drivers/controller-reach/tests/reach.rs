@@ -313,10 +313,12 @@ fn running_board_sent_into_usb_boot_remotely_appears_behind_gateway_and_flashes(
         assert_eq!(found.path(), "sc-bench/1-4");
 
         // 3. Flash it through the gateway.
-        let (run, _) =
+        let (run, detached) =
             start_flash_by_digest(&gw_client, &found.port, &digest, Duration::from_secs(30))
                 .expect("start flash");
-        let mut saw_progress = false;
+        // The flasher runs straight through here, so its progress can all come before the handle
+        // does: it is then in `detached.progress`, not in what `wait_flash` sees.
+        let mut saw_progress = detached.progress.is_some();
         let finished = wait_flash(run, Duration::from_secs(10), |_| {
             saw_progress = true;
         })

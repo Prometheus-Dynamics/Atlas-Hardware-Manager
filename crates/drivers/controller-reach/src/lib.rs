@@ -113,6 +113,10 @@ pub struct DetachedFlash {
     pub digest: String,
     /// Target USB port on the gateway.
     pub port: String,
+    /// The latest progress the gateway reported while the handle was awaited. A short flash can
+    /// report all of its progress then, and [`wait_flash`] would see only its end: before, this
+    /// progress was dropped.
+    pub progress: Option<FlashProgress>,
 }
 
 /// Progress update emitted during a gateway flash.
@@ -280,12 +284,18 @@ pub fn start_flash_by_digest(
     // Wait briefly for the gateway's first message carrying the detached RunHandle.
     let wait_start = Instant::now();
     let handle_timeout = Duration::from_secs(10);
+    let mut progress = None;
     while run.handle().is_none() {
         match run.poll().map_err(|e| ReachError::Action(e.to_string()))? {
             Some(Update::Finished(done)) => {
                 return Err(finished_to_err(done));
             }
-            Some(Update::Doing(_)) => {}
+            Some(Update::Doing(doing)) => {
+                progress = Some(FlashProgress {
+                    percent: doing.percent,
+                    detail: doing.message,
+                });
+            }
             None => {
                 if wait_start.elapsed() >= handle_timeout {
                     return Err(ReachError::Action(
@@ -303,6 +313,7 @@ pub fn start_flash_by_digest(
         handle,
         digest: digest.to_string(),
         port: port.to_string(),
+        progress,
     };
     Ok((run, detached))
 }
