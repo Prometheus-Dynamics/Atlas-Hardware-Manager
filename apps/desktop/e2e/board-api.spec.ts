@@ -108,3 +108,26 @@ test("board.pipeline.catalog pages, and the Node Palette holds every page's node
   await expect(library.locator(".pal-card", { hasText: "Sim operator 5" })).toBeVisible(SETTLE);
   await expect(library.locator(".pal-card", { hasText: "Sim operator" })).toHaveCount(5);
 });
+
+// With daedalusd running, the Pipelines page reads the board's answers by helios/api/board.toml's shapes: the
+// stored pipelines (`graphs`), and once one is activated by a click, its step timings (`heatmap`, 1200 + 800 µs)
+// and its tag (`detections`).
+test("Pipelines lists the board's stored pipelines, and an activated one shows its timings and tag", async ({ app, bridge }) => {
+  await demoSettled(app);
+  const id = BOARD.id;
+  await bridge.call("sim.node", { helios_catalog: 3 });
+  await expect
+    .poll(async () => ((await bridge.call("board.helios.offers", { id })) as { calls: string[] }).calls, SETTLE)
+    .toContain("board.pipeline.activate");
+  await app.locator("aside.side").getByText(BOARD.name, { exact: true }).click();
+  await app.locator('[data-ws="pipelines"]').click();
+  const stored = app.locator(".pipe-wrap", { has: app.locator(".pipe-name", { hasText: /^sim-apriltag$/ }) });
+  await expect(stored).toBeVisible(SETTLE);
+  await expect(app.locator(".pipe-wrap", { has: app.locator(".pipe-name", { hasText: /^sim-color$/ }) })).toBeVisible();
+  await stored.locator(".pipe-item").click();
+  await stored.getByRole("button", { name: "Activate" }).click();
+  await expect(stored.locator(".state-pill.running")).toBeVisible(SETTLE);
+  const workspace = app.locator('[data-workspace="pipelines"]');
+  await expect(workspace).toContainText("2.0 ms · 120 fps · live", SETTLE);
+  await expect(workspace).toContainText("1 tag");
+});

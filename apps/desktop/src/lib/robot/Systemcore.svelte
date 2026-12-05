@@ -1172,7 +1172,7 @@
     hostSaving = true;
     hostNote = null;
     try {
-      const res = await setBoardHostname(orionBoardId, reset ? null : hostInput.trim() || null);
+      const res = await setBoardHostname(orionBoardId, reset ? "" : hostInput.trim());
       hostInfo = res;
       hostInput = res.hostname ?? "";
       hostNote = {

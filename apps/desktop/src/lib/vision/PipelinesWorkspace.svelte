@@ -808,9 +808,10 @@
     return { family, tracked, pyramid_level, tag_size_m };
   }
 
+  /** The running pipeline, as `board.pipeline.list` gives it (`pipeline_active`, helios/api/board.toml). */
   function applyActiveRunDescriptor(activeDesc: any) {
     if (!activeDesc || typeof activeDesc !== "object") return;
-    const graphName = String(activeDesc.graph ?? activeDesc.name ?? activeDesc.id ?? "").trim();
+    const graphName = String(activeDesc.graph ?? "").trim();
     const paramPatch: Record<string, unknown> = {};
     if (typeof activeDesc.family === "string" && activeDesc.family) paramPatch.family = activeDesc.family;
     if (typeof activeDesc.pyramid_level === "number" && Number.isFinite(activeDesc.pyramid_level)) {
@@ -1134,14 +1135,10 @@
     try {
       const raw = await call<unknown>("board.pipeline.list", { id: bid });
       if (bid !== boardId) return;
+      // `pipeline_list` (helios/api/board.toml): the stored pipelines are `graphs` (Daedalus's, by name), the
+      // running one `active`.
       const parsed = tryParseJson(raw);
-      const list: any[] = Array.isArray(parsed)
-        ? parsed
-        : Array.isArray(parsed?.pipelines)
-          ? parsed.pipelines
-          : Array.isArray(parsed?.items)
-            ? parsed.items
-            : [];
+      const list: unknown[] = Array.isArray(parsed?.graphs) ? parsed.graphs : [];
       const mapped = list
         .map((item, idx) => mapRemotePipeline(item, idx))
         .filter((x): x is { def: PipelineDef; running: boolean } => x !== null);
@@ -1150,14 +1147,7 @@
         hasLiveDaedalus = true;
         daedalusRpcMissingFor = "";
         pipelines = mapped.map((m) => m.def);
-        const topActiveId =
-          typeof parsed?.active === "string"
-            ? parsed.active
-            : typeof parsed?.active?.graph === "string"
-              ? parsed.active.graph
-              : typeof parsed?.running === "string"
-                ? parsed.running
-                : mapped.find((m) => m.running)?.def.id ?? null;
+        const topActiveId = typeof parsed?.active?.graph === "string" ? parsed.active.graph : null;
         runningPipeId = topActiveId;
         const nextActive = topActiveId ?? mapped[0]!.def.id;
         activePipeId = nextActive;
@@ -1168,7 +1158,6 @@
         }
         void loadBoardCatalog(bid, force);
       } else if (parsed && typeof parsed === "object" && parsed.available === true) {
-        // Exact HeliOS `helios-api` 6c8b28ae shape: `{ available, host, active: { graph, ... } | null, camera_socket }`
         hasLiveDaedalus = true;
         daedalusRpcMissingFor = "";
         if (parsed.active && typeof parsed.active === "object") {
@@ -1247,98 +1236,37 @@
     };
   }
 
+  /** `pipeline_heatmap` (helios/api/board.toml): one row per step of the active pipeline (Daedalus's
+   *  `heatmap_row`: `node_id`, `nodes`, `avg_us` ... `max_us`); a frame's total is the steps' sum. */
   function parseHeatmapResponse(raw: unknown): { map: Record<string, NodeTiming>; totalUs: number | null } | null {
     const parsed = tryParseJson(raw);
-    if (!parsed || typeof parsed !== "object") return null;
+    if (!parsed || typeof parsed !== "object" || parsed.active !== true) return null;
+    const rows: any[] = Array.isArray(parsed.heatmap) ? parsed.heatmap : [];
     const map: Record<string, NodeTiming> = {};
-    const tel = parsed.telemetry && typeof parsed.telemetry === "object" ? parsed.telemetry : null;
-    const runObj = parsed.run && typeof parsed.run === "object" ? parsed.run : null;
-    const totalRaw = Number(
-      parsed.total_us ??
-        parsed.frame_us ??
-        parsed.total_avg_us ??
-        tel?.total_us ??
-        tel?.frame_us ??
-        runObj?.frame_us ??
-        (typeof tel?.frame_ms === "number" ? tel.frame_ms * 1000 : NaN),
-    );
-    const totalUs = Number.isFinite(totalRaw) && totalRaw > 0 ? Math.round(totalRaw) : null;
-
-    const rows: any[] = Array.isArray(parsed)
-      ? parsed
-      : Array.isArray(parsed.heatmap)
-        ? parsed.heatmap
-        : Array.isArray(parsed.nodes)
-          ? parsed.nodes
-          : Array.isArray(parsed.stages)
-            ? parsed.stages
-            : Array.isArray(parsed.timings)
-              ? parsed.timings
-              : [];
-
-    if (rows.length > 0) {
-      for (const r of rows) {
-        const timing = parseNodeTimingRow(r);
-        if (!timing) continue;
-        const keys = [r.uid, r.id, r.node_id, r.operator, r.node, r.name, r.stage, r.label]
-          .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
-          .map((v) => v.trim().toLowerCase());
-        for (const k of keys) map[k] = timing;
-      }
-    } else if (parsed.nodes && typeof parsed.nodes === "object") {
-      for (const [k, v] of Object.entries(parsed.nodes as Record<string, unknown>)) {
-        const timing = parseNodeTimingRow(v);
-        if (timing) map[k.trim().toLowerCase()] = timing;
-      }
+    let total = 0;
+    for (const r of rows) {
+      const timing = parseNodeTimingRow(r);
+      if (!timing) continue;
+      total += timing.avg;
+      const keys = [r.node_id, ...(Array.isArray(r.nodes) ? r.nodes : [])]
+        .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+        .map((v) => v.trim().toLowerCase());
+      for (const k of keys) map[k] = timing;
     }
-
+    const totalUs = total > 0 ? Math.round(total) : null;
     return Object.keys(map).length > 0 || totalUs !== null ? { map, totalUs } : null;
   }
 
   function parseDetectionsResponse(raw: unknown): { items: LiveDetection[]; fw?: number; fh?: number } | null {
+    // `pipeline_detections` (helios/api/board.toml): the active pipeline's `detections` and `poses` (each an
+    // AprilTag item as Eidos gives it), its `family` and the frame size.
     const parsed = tryParseJson(raw);
-    if (parsed === null || parsed === undefined) return null;
-
-    // Support BOTH exact HeliOS `eidos:detections` / `eidos:tag_poses` envelope AND simple array shapes!
-    const detValue =
-      parsed?.detections && typeof parsed.detections === "object" && !Array.isArray(parsed.detections)
-        ? (parsed.detections.value ?? parsed.detections)
-        : parsed;
-
-    const arr: any[] | null = Array.isArray(parsed)
-      ? parsed
-      : Array.isArray(detValue?.detections?.items)
-        ? detValue.detections.items
-        : Array.isArray(detValue?.items)
-          ? detValue.items
-          : Array.isArray(parsed?.detections)
-            ? parsed.detections
-            : Array.isArray(parsed?.tags)
-              ? parsed.tags
-              : Array.isArray(parsed?.targets)
-                ? parsed.targets
-                : null;
-    if (!arr) return null;
-
-    const fw = Number(detValue?.frame_width ?? parsed?.frame_width ?? parsed?.width ?? 0);
-    const fh = Number(detValue?.frame_height ?? parsed?.frame_height ?? parsed?.height ?? 0);
-    const defaultFamily = String(detValue?.family ?? parsed?.family ?? activeTagFamily);
-    const decisionMargins: number[] = Array.isArray(detValue?.decision_margins)
-      ? detValue.decision_margins.map((v: unknown) => Number(v))
-      : [];
-
-    // Extract optional paired `eidos:tag_poses` items by tag id (and fallback by index)
-    const posesValue =
-      parsed?.poses && typeof parsed.poses === "object" && !Array.isArray(parsed.poses)
-        ? (parsed.poses.value ?? parsed.poses)
-        : null;
-    const poseItems: any[] = Array.isArray(posesValue?.poses?.items)
-      ? posesValue.poses.items
-      : Array.isArray(posesValue?.items)
-        ? posesValue.items
-        : Array.isArray(parsed?.poses)
-          ? parsed.poses
-          : [];
+    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.detections)) return null;
+    const arr: any[] = parsed.detections;
+    const fw = Number(parsed.frame_width ?? 0);
+    const fh = Number(parsed.frame_height ?? 0);
+    const defaultFamily = String(parsed.family ?? activeTagFamily);
+    const poseItems: any[] = Array.isArray(parsed.poses) ? parsed.poses : [];
     const poseById = new Map<number, any>();
     for (const p of poseItems) {
       const pid = Number(p?.id ?? p?.tag_id ?? NaN);
@@ -1392,7 +1320,7 @@
 
       const hamming = typeof d.hamming === "number" && Number.isFinite(d.hamming) ? d.hamming : undefined;
       const rawMargin = Number(
-        d.decision_margin ?? d.margin ?? decisionMargins[idx] ?? d.confidence ?? d.score ?? 0,
+        d.decision_margin ?? d.margin ?? d.confidence ?? d.score ?? 0,
       );
 
       let corners: [number, number][] | undefined;

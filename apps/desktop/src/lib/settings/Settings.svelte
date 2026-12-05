@@ -423,7 +423,7 @@
     nt4Note = null;
     breadcrumb(`settings ${resetToDefault ? "reset" : "set"} hostname on ${activeBoard.id}`);
     try {
-      const res = await setBoardHostname(activeBoard.id, resetToDefault ? null : hostDraft.trim() || null);
+      const res = await setBoardHostname(activeBoard.id, resetToDefault ? "" : hostDraft.trim());
       hostInfo = res;
       hostDraft = res.hostname;
       nt4Note = {

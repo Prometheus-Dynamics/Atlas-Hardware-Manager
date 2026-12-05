@@ -20,7 +20,10 @@
 //!   nodes ([`SimHelios::start_with_catalog`]), the catalog is paged as helios-api pages it (HeliOS 268f9226
 //!   `api/board.toml` `board.pipeline.catalog`, `pipeline_bridge.rs` `cmd_catalog`): `after` a node id (empty:
 //!   the first page), `count` the nodes on the page, `next` the id to ask after, null on the last page. It
-//!   pages by [`CATALOG_PER_PAGE`] nodes where helios-api pages by 32 KiB, so a short list spans pages.
+//!   pages by [`CATALOG_PER_PAGE`] nodes where helios-api pages by 32 KiB, so a short list spans pages. With a
+//!   catalog it runs daedalusd: `.list` gives its stored pipelines ([`GRAPHS`]) and the running one; `.activate`
+//!   and `.stop` start and stop one; `.heatmap` and `.detections` give the running one's step timings ([`STEPS`])
+//!   and its one tag ([`TAG_ID`]), all in helios/api/board.toml's shapes.
 //!
 //! The checks and their words are helios-api's (`journal.rs` `Ask::from_args`, `orion_bridge.rs`
 //! `Nt4Request::from_args` and `hostname_request` at HeliOS 4ca583c2). It is a test aid for the
@@ -44,7 +47,7 @@ use serde_json::{Value, json};
 /// The program name it connects as (a board's is `helios-api`).
 pub const PROGRAM: &str = "helios-api";
 /// The calls it offers.
-pub const CALLS: [&str; 10] = [
+pub const CALLS: [&str; 14] = [
     "board.journal",
     "board.journal.units",
     "board.software.restart",
@@ -55,11 +58,21 @@ pub const CALLS: [&str; 10] = [
     "board.hostname.set",
     "board.pipeline.list",
     "board.pipeline.catalog",
+    "board.pipeline.activate",
+    "board.pipeline.heatmap",
+    "board.pipeline.detections",
+    "board.pipeline.stop",
 ];
 /// Why the simulated board has no pipelines: it runs no daedalusd.
 pub const NO_PIPELINES: &str = "daedalusd is not running on the simulated board";
 /// The network name the simulated board has from its image.
 pub const IMAGE_HOSTNAME: &str = "sim-board";
+/// The pipelines a simulated daedalusd has stored, by name (Daedalus lists stored graphs by name).
+pub const GRAPHS: [&str; 2] = ["sim-apriltag", "sim-color"];
+/// The steps of an active simulated pipeline and their average time, in µs: its heatmap's rows.
+pub const STEPS: [(&str, f64); 2] = [("styx.camera", 1200.0), ("eidos.apriltag", 800.0)];
+/// The tag an active simulated pipeline sees.
+pub const TAG_ID: u64 = 7;
 /// How many catalog nodes a page of the simulated catalog holds.
 pub const CATALOG_PER_PAGE: usize = 2;
 /// How often a new journal line comes.
@@ -106,6 +119,36 @@ struct Journal {
     hostname: Option<String>,
     /// The catalog's nodes; none when the board has no daedalusd.
     catalog: Vec<Value>,
+    /// The running pipeline, as helios-api keeps it.
+    active: Option<Active>,
+    /// The last run id given.
+    runs: u64,
+}
+
+/// A running pipeline: what `board.pipeline.activate` started (helios-api `pipeline_bridge.rs` `Active`).
+#[derive(Debug, Clone)]
+struct Active {
+    graph: String,
+    run_id: u64,
+    family: String,
+    tracked: bool,
+    pyramid_level: u64,
+    tag_size_m: f64,
+}
+
+impl Active {
+    /// `pipeline_active` (helios/api/board.toml).
+    fn json(&self) -> Value {
+        json!({
+            "graph": self.graph,
+            "run_id": self.run_id,
+            "family": self.family,
+            "tracked": self.tracked,
+            "pyramid_level": self.pyramid_level,
+            "tag_size_m": self.tag_size_m,
+            "socket": Value::Null,
+        })
+    }
 }
 
 /// The NT4 link as Orion keeps it: what was set, Orion's defaults for the rest when read.
@@ -297,7 +340,95 @@ impl Journal {
             link: Link::default(),
             hostname: None,
             catalog: Vec::new(),
+            active: None,
+            runs: 0,
         }
+    }
+
+    /// Whether the board runs daedalusd: a simulated one has a catalog.
+    fn daedalus(&self) -> bool {
+        !self.catalog.is_empty()
+    }
+
+    /// `board.pipeline.activate`: runs pipeline `name` (helios-api's defaults for the rest).
+    fn activate(&mut self, args: &Value) -> Result<Value, String> {
+        if !self.daedalus() {
+            return Err(NO_PIPELINES.to_owned());
+        }
+        let text = |key: &str, default: &str| {
+            args.get(key)
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+                .unwrap_or(default)
+                .to_owned()
+        };
+        self.runs += 1;
+        let active = Active {
+            graph: text("name", "apriltag-live"),
+            run_id: self.runs,
+            family: text("family", "apriltag_36h11"),
+            tracked: args.get("tracked").and_then(Value::as_bool).unwrap_or(true),
+            pyramid_level: args
+                .get("pyramid_level")
+                .and_then(Value::as_u64)
+                .unwrap_or(1),
+            tag_size_m: args
+                .get("tag_size_m")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.1651),
+        };
+        let mut answer = active.json();
+        answer["ok"] = json!(true);
+        self.active = Some(active);
+        Ok(answer)
+    }
+
+    /// `pipeline_heatmap`: one row per step of the active pipeline, as Daedalus's `heatmap_row`.
+    fn heatmap(&self) -> Value {
+        let Some(active) = &self.active else {
+            return json!({ "active": false, "heatmap": [], "plan_explain": Value::Null });
+        };
+        let rows: Vec<Value> = STEPS
+            .iter()
+            .enumerate()
+            .map(|(step, (node, avg_us))| {
+                json!({
+                    "node_id": node, "step": step, "nodes": [node], "calls": 300, "timed_runs": 300,
+                    "avg_us": avg_us, "p50_us": avg_us * 0.95, "p90_us": avg_us * 1.2,
+                    "p99_us": avg_us * 1.4, "max_us": avg_us * 1.6, "pct_of_tick": 0.0, "runs_per_sec": 30.0,
+                })
+            })
+            .collect();
+        json!({
+            "active": true,
+            "graph": active.graph,
+            "run_id": active.run_id,
+            "family": active.family,
+            "heatmap": rows,
+            "run": Value::Null,
+            "telemetry": Value::Null,
+        })
+    }
+
+    /// `pipeline_detections`: the one tag the active pipeline sees, and its pose.
+    fn detections(&self) -> Value {
+        let Some(active) = &self.active else {
+            return json!({ "active": false, "detections": [], "poses": [] });
+        };
+        json!({
+            "active": true,
+            "graph": active.graph,
+            "run_id": active.run_id,
+            "family": active.family,
+            "tracked": active.tracked,
+            "frame_width": 1280,
+            "frame_height": 720,
+            "detections": [{
+                "id": TAG_ID, "family": active.family, "hamming": 0, "decision_margin": 61.5,
+                "corners": [[560.0, 300.0], [720.0, 300.0], [720.0, 460.0], [560.0, 460.0]],
+            }],
+            "poses": [{ "id": TAG_ID, "pose": { "translation": [0.1, -0.05, 1.5] } }],
+        })
     }
 
     /// One page of the catalog after node `after` (empty: from the first), as helios-api gives it.
@@ -466,11 +597,12 @@ impl Journal {
                 self.hostname = hostname_request(&args)?;
                 Ok(self.hostname_json())
             }
-            // A board with a catalog runs daedalusd, with no pipeline active.
-            "board.pipeline.list" if !self.catalog.is_empty() => Ok(json!({
+            // A board with a catalog runs daedalusd: its stored pipelines and the running one.
+            "board.pipeline.list" if self.daedalus() => Ok(json!({
                 "available": true,
                 "host": Value::Null,
-                "active": Value::Null,
+                "graphs": GRAPHS,
+                "active": self.active.as_ref().map(Active::json),
             })),
             "board.pipeline.list" => Ok(json!({
                 "available": false,
@@ -479,6 +611,17 @@ impl Journal {
                 "active": Value::Null,
             })),
             "board.pipeline.catalog" => Ok(self.catalog_page(&args)),
+            "board.pipeline.activate" => self.activate(&args),
+            "board.pipeline.heatmap" => Ok(self.heatmap()),
+            "board.pipeline.detections" => Ok(self.detections()),
+            "board.pipeline.stop" => {
+                let stopped = self.active.take();
+                Ok(json!({
+                    "ok": true,
+                    "stopped": stopped.as_ref().map(|active| active.graph.clone()),
+                    "run_id": stopped.map(|active| active.run_id),
+                }))
+            }
             other => Err(format!("no call named `{other}`")),
         }
     }

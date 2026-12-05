@@ -109,6 +109,7 @@ export async function getBoardHostname(id: string): Promise<HostnameInfo> {
   return call<HostnameInfo>("board.hostname.get", { id });
 }
 
-export async function setBoardHostname(id: string, name: string | null): Promise<HostnameInfo> {
+/** Sets the board's network name; `""` gives it its default back (helios/api/board.toml `board.hostname.set`). */
+export async function setBoardHostname(id: string, name: string): Promise<HostnameInfo> {
   return call<HostnameInfo>("board.hostname.set", { id, name });
 }

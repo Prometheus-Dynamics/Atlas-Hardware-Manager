@@ -6,9 +6,8 @@
 //!   there. A call that fails it is not sent; the app shows why. So a click test that reaches a call with an
 //!   argument the API does not have is red here, not on a board.
 //! - **What Atlas reads.** [`READS`] names the answer fields Atlas's code reads from each call, the Rust side's and
-//!   the UI's. Its test checks each against the call's answer shape. Fields Atlas still reads that the API does not
-//!   have are named in [`OUTSIDE`] with why; its test keeps that list true (each is still read nowhere in the API),
-//!   so it can only shrink.
+//!   the UI's. Its test checks each against the call's answer shape. Atlas reads no answer field the API does not
+//!   have (inside a field the API types `json`, the content is the producer's: Daedalus's rows, Eidos's tags).
 //!
 //! A pin move that changes the API changes this module's tables at build, and these tests and the click tests
 //! say what no longer fits.
@@ -81,11 +80,6 @@ pub fn check(name: &str, args: &Value) -> Result<(), String> {
             .iter()
             .find(|arg| arg.name == key)
             .ok_or_else(|| format!("{name}: `{key}` is not one of its arguments ({SOURCE})"))?;
-        // board.toml says an argument left out takes its default; the UI sends null for that too (the hostname
-        // form's "default"), so a null is taken as left out where there is a default.
-        if value.is_null() && !arg.required {
-            continue;
-        }
         if !fits(arg.ty, value) {
             return Err(format!(
                 "{name}: `{key}` is {}, not {} ({SOURCE})",
@@ -223,14 +217,22 @@ pub const READS: &[(&str, &[&str])] = &[
     ),
     (
         "board.pipeline.list",
-        &["available", "active", "active.graph"],
+        &[
+            "available",
+            "graphs",
+            "active",
+            "active.graph",
+            "active.family",
+            "active.pyramid_level",
+            "active.tag_size_m",
+        ],
     ),
     ("board.pipeline.catalog", &["nodes", "next"]),
     ("board.pipeline.activate", &[]),
     ("board.pipeline.stop", &[]),
     ("board.pipeline.patch", &[]),
     ("board.pipeline.delete", &[]),
-    ("board.pipeline.heatmap", &["heatmap", "run", "telemetry"]),
+    ("board.pipeline.heatmap", &["active", "heatmap"]),
     (
         "board.pipeline.detections",
         &[
@@ -240,57 +242,6 @@ pub const READS: &[(&str, &[&str])] = &[
             "frame_width",
             "frame_height",
         ],
-    ),
-];
-
-/// Answer fields `PipelinesWorkspace.svelte` still reads that the API does not have: `(call, field, why)`. Against a
-/// board that follows the API they are never there, so each is dead code, kept until the UI's reading of that answer
-/// is reworked on a board that runs daedalusd (round 6). [`READS`] holds what it reads that the API has.
-pub const OUTSIDE: &[(&str, &str, &str)] = &[
-    (
-        "board.pipeline.list",
-        "pipelines",
-        "the stored pipelines; the API lists them as `graphs` (Daedalus's own JSON), not yet read",
-    ),
-    (
-        "board.pipeline.list",
-        "items",
-        "an older guess at the stored pipelines",
-    ),
-    (
-        "board.pipeline.list",
-        "running",
-        "an older guess at the active pipeline; the API gives `active.graph`",
-    ),
-    (
-        "board.pipeline.heatmap",
-        "total_us",
-        "a frame's total; the API has it only inside `run` or `telemetry`",
-    ),
-    ("board.pipeline.heatmap", "frame_us", "as total_us"),
-    ("board.pipeline.heatmap", "total_avg_us", "as total_us"),
-    (
-        "board.pipeline.heatmap",
-        "nodes",
-        "an older guess at the rows; the API gives `heatmap`",
-    ),
-    ("board.pipeline.heatmap", "stages", "as nodes"),
-    ("board.pipeline.heatmap", "timings", "as nodes"),
-    (
-        "board.pipeline.detections",
-        "tags",
-        "an older guess at the detections; the API gives `detections`",
-    ),
-    ("board.pipeline.detections", "targets", "as tags"),
-    (
-        "board.pipeline.detections",
-        "width",
-        "an older guess at the frame size; the API gives `frame_width`",
-    ),
-    (
-        "board.pipeline.detections",
-        "height",
-        "as width (`frame_height`)",
     ),
 ];
 
@@ -343,19 +294,6 @@ mod tests {
         );
     }
 
-    /// The fields named as read outside the API are still outside it: one the API gains, or a call it drops, is
-    /// taken off the list (and read through [`READS`]).
-    #[test]
-    fn the_fields_read_outside_the_api_are_still_outside_it() {
-        for (name, field, _) in OUTSIDE {
-            let call = call(name).unwrap_or_else(|| panic!("{name}: not a call of the API"));
-            assert!(
-                field_type(call.ok, field).is_none(),
-                "{name}: `{field}` is in the API now: read it through READS"
-            );
-        }
-    }
-
     /// The calls the app sends are refused when they do not fit: a call, an argument or a type the API does not
     /// have, or a required argument left out. The UI's own calls fit.
     #[test]
@@ -381,7 +319,7 @@ mod tests {
             )
             .is_ok()
         );
-        assert!(check("board.hostname.set", &json!({ "id": "a:b", "name": null })).is_ok());
+        assert!(check("board.hostname.set", &json!({ "id": "a:b", "name": "" })).is_ok());
         assert!(check("board.locate", &Value::Null).is_ok());
 
         let refused = |name: &str, args: Value| check(name, &args).unwrap_err();
@@ -395,5 +333,9 @@ mod tests {
                 .contains("`lines` is a string, not u64")
         );
         assert!(refused("board.pipeline.delete", json!({})).contains("`name` is required"));
+        assert!(
+            refused("board.hostname.set", json!({ "name": null }))
+                .contains("`name` is null, not string")
+        );
     }
 }
