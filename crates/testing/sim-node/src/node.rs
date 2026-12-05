@@ -573,15 +573,26 @@ impl SimNode {
     ///
     /// If it cannot connect to the comm core, register its actions or write its record.
     pub fn start_helios(&self) -> Result<(), String> {
+        self.start_helios_with_catalog(0)
+    }
+
+    /// As [`Node::start_helios`], with a pipeline catalog of `nodes` nodes (see
+    /// [`crate::helios::SimHelios::start_with_catalog`]). One that runs already is kept.
+    ///
+    /// # Errors
+    ///
+    /// If it cannot connect to the comm core, register its actions or write its record.
+    pub fn start_helios_with_catalog(&self, nodes: usize) -> Result<(), String> {
         let mut helios = lock(&self.helios);
         if helios.is_none() {
             let board_id = {
                 let hello = lock(&self.shared.hello);
                 format!("{}:{}", hello.family, hello.serial)
             };
-            *helios = Some(crate::helios::SimHelios::start(
+            *helios = Some(crate::helios::SimHelios::start_with_catalog(
                 self.board.socket(),
                 &board_id,
+                nodes,
             )?);
         }
         Ok(())

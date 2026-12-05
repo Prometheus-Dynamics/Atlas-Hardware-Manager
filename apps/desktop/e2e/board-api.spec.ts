@@ -72,6 +72,39 @@ test("board.pipeline.* goes to the board's helios-api over Orion", async ({ app,
     .toContain("board.pipeline.list");
   const list = (await bridge.call("board.pipeline.list", { id })) as { available: boolean; reason: string };
   expect(list).toMatchObject({ available: false, reason: "daedalusd is not running on the simulated board" });
-  const catalog = (await bridge.call("board.pipeline.catalog", { id })) as { nodes: unknown[] };
+  const catalog = (await bridge.call("board.pipeline.catalog", { id })) as { nodes: unknown[]; next: unknown };
   expect(catalog.nodes).toEqual([]);
+  expect(catalog.next).toBeNull();
+});
+
+// helios-api pages the catalog (HeliOS 268f9226 `api/board.toml` `board.pipeline.catalog`): `after` a node id,
+// `next` the id to ask after, null on the last page. The simulated one pages 2 nodes at a time.
+test("board.pipeline.catalog pages, and the Node Palette holds every page's nodes", async ({ app, bridge }) => {
+  await demoSettled(app);
+  const id = BOARD.id;
+  await bridge.call("sim.node", { helios_catalog: 5 });
+  await expect
+    .poll(async () => ((await bridge.call("board.helios.offers", { id })) as { calls: string[] }).calls, SETTLE)
+    .toContain("board.pipeline.catalog");
+  type Page = { count: number; nodes: { id: string }[]; next: string | null };
+  const ids: string[] = [];
+  let after = "";
+  for (let pages = 0; ; pages += 1) {
+    expect(pages).toBeLessThan(3);
+    const page = (await bridge.call("board.pipeline.catalog", { id, after })) as Page;
+    expect(page.count).toBe(page.nodes.length);
+    ids.push(...page.nodes.map((node) => node.id));
+    if (page.next === null) break;
+    after = page.next;
+  }
+  expect(ids).toEqual(["sim.op_01", "sim.op_02", "sim.op_03", "sim.op_04", "sim.op_05"]);
+
+  await app.locator("aside.side").getByText(BOARD.name, { exact: true }).click();
+  await app.locator('[data-ws="pipelines"]').click();
+  await app.getByRole("tab", { name: /Node Palette/ }).click();
+  const library = app.locator("[data-node-library]");
+  await library.getByPlaceholder(/Search nodes/).fill("Sim operator");
+  // The last page's node is there: the palette asked after every `next`.
+  await expect(library.locator(".pal-card", { hasText: "Sim operator 5" })).toBeVisible(SETTLE);
+  await expect(library.locator(".pal-card", { hasText: "Sim operator" })).toHaveCount(5);
 });

@@ -947,10 +947,22 @@
     if (!bid || !online || mcuMode) return;
     if (!force && catalogLoadedFor === bid) return;
     catalogLoadedFor = bid;
+    // helios-api pages the catalog (HeliOS 268f9226 `api/board.toml`): ask after each page's `next` until it
+    // is null. A cursor seen twice would loop forever, so it ends the read.
     try {
-      const raw = await call<unknown>("board.pipeline.catalog", { id: bid });
-      if (bid !== boardId) return;
-      remoteCatalogNodes = parseRemoteCatalog(raw);
+      const nodes: unknown[] = [];
+      const asked = new Set<string>();
+      let after = "";
+      for (;;) {
+        const page = tryParseJson(await call<unknown>("board.pipeline.catalog", { id: bid, after }));
+        if (bid !== boardId) return;
+        if (Array.isArray(page?.nodes)) nodes.push(...page.nodes);
+        const next = typeof page?.next === "string" ? page.next : null;
+        if (next === null || asked.has(next)) break;
+        asked.add(next);
+        after = next;
+      }
+      remoteCatalogNodes = parseRemoteCatalog({ nodes });
     } catch {
       // Optional live board catalog RPC; curated Eidos + Styx catalog remains complete
     }

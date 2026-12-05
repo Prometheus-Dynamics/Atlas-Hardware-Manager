@@ -16,7 +16,11 @@
 //!   the board keeps, in helios-api's shapes (`orion_bridge.rs` `nt4_now_json`, `hostname_now_json`). A
 //!   set changes what it is given and leaves the rest as it is; `off` switches client mode off;
 //! - `board.pipeline.list` and `.catalog`: no daedalusd, in helios-api's `pipeline_list` and
-//!   `pipeline_catalog` shapes (`available` false, with the reason).
+//!   `pipeline_catalog` shapes (`available` false, with the reason, and `next` null). Started with catalog
+//!   nodes ([`SimHelios::start_with_catalog`]), the catalog is paged as helios-api pages it (HeliOS 268f9226
+//!   `api/board.toml` `board.pipeline.catalog`, `pipeline_bridge.rs` `cmd_catalog`): `after` a node id (empty:
+//!   the first page), `count` the nodes on the page, `next` the id to ask after, null on the last page. It
+//!   pages by [`CATALOG_PER_PAGE`] nodes where helios-api pages by 32 KiB, so a short list spans pages.
 //!
 //! The checks and their words are helios-api's (`journal.rs` `Ask::from_args`, `orion_bridge.rs`
 //! `Nt4Request::from_args` and `hostname_request` at HeliOS 4ca583c2). It is a test aid for the
@@ -56,6 +60,8 @@ pub const CALLS: [&str; 10] = [
 pub const NO_PIPELINES: &str = "daedalusd is not running on the simulated board";
 /// The network name the simulated board has from its image.
 pub const IMAGE_HOSTNAME: &str = "sim-board";
+/// How many catalog nodes a page of the simulated catalog holds.
+pub const CATALOG_PER_PAGE: usize = 2;
 /// How often a new journal line comes.
 pub const LINE_EVERY: Duration = Duration::from_secs(1);
 /// helios-api's most lines in one answer (`journal.rs` `MAX_LINES`).
@@ -98,6 +104,8 @@ struct Journal {
     ticks: u64,
     link: Link,
     hostname: Option<String>,
+    /// The catalog's nodes; none when the board has no daedalusd.
+    catalog: Vec<Value>,
 }
 
 /// The NT4 link as Orion keeps it: what was set, Orion's defaults for the rest when read.
@@ -288,7 +296,43 @@ impl Journal {
             ticks: 0,
             link: Link::default(),
             hostname: None,
+            catalog: Vec::new(),
         }
+    }
+
+    /// One page of the catalog after node `after` (empty: from the first), as helios-api gives it.
+    fn catalog_page(&self, args: &Value) -> Value {
+        if self.catalog.is_empty() {
+            return json!({
+                "available": false,
+                "reason": NO_PIPELINES,
+                "count": 0,
+                "nodes": [],
+                "next": Value::Null,
+            });
+        }
+        let after = args.get("after").and_then(Value::as_str).unwrap_or("");
+        let start = if after.is_empty() {
+            0
+        } else {
+            self.catalog
+                .iter()
+                .position(|node| node["id"] == after)
+                .map_or(self.catalog.len(), |at| at + 1)
+        };
+        let page: Vec<Value> = self
+            .catalog
+            .iter()
+            .skip(start)
+            .take(CATALOG_PER_PAGE)
+            .cloned()
+            .collect();
+        let more = start + page.len() < self.catalog.len();
+        let next = page
+            .last()
+            .filter(|_| more)
+            .map_or(Value::Null, |node| node["id"].clone());
+        json!({ "available": true, "count": page.len(), "nodes": page, "next": next })
     }
 
     /// Adds the lines that came since the last look.
@@ -422,18 +466,19 @@ impl Journal {
                 self.hostname = hostname_request(&args)?;
                 Ok(self.hostname_json())
             }
+            // A board with a catalog runs daedalusd, with no pipeline active.
+            "board.pipeline.list" if !self.catalog.is_empty() => Ok(json!({
+                "available": true,
+                "host": Value::Null,
+                "active": Value::Null,
+            })),
             "board.pipeline.list" => Ok(json!({
                 "available": false,
                 "reason": NO_PIPELINES,
                 "host": Value::Null,
                 "active": Value::Null,
             })),
-            "board.pipeline.catalog" => Ok(json!({
-                "available": false,
-                "reason": NO_PIPELINES,
-                "count": 0,
-                "nodes": [],
-            })),
+            "board.pipeline.catalog" => Ok(self.catalog_page(&args)),
             other => Err(format!("no call named `{other}`")),
         }
     }
@@ -453,6 +498,20 @@ impl SimHelios {
     ///
     /// If it cannot connect, register its actions or write its record.
     pub fn start(socket: &std::path::Path, board_id: &str) -> Result<Self, String> {
+        Self::start_with_catalog(socket, board_id, 0)
+    }
+
+    /// As [`SimHelios::start`], with a pipeline catalog of `nodes` nodes (`sim.op_01`, ...), paged
+    /// [`CATALOG_PER_PAGE`] at a time.
+    ///
+    /// # Errors
+    ///
+    /// If it cannot connect, register its actions or write its record.
+    pub fn start_with_catalog(
+        socket: &std::path::Path,
+        board_id: &str,
+        nodes: usize,
+    ) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
         let socket = socket.to_path_buf();
@@ -460,7 +519,7 @@ impl SimHelios {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("sim-helios".into())
-            .spawn(move || match Served::open(&socket, &resource) {
+            .spawn(move || match Served::open(&socket, &resource, nodes) {
                 Ok(mut served) => {
                     let _ = ready_tx.send(Ok(()));
                     served.run(&flag);
@@ -496,7 +555,7 @@ struct Served {
 }
 
 impl Served {
-    fn open(socket: &std::path::Path, name: &str) -> Result<Self, String> {
+    fn open(socket: &std::path::Path, name: &str, nodes: usize) -> Result<Self, String> {
         let orion = Orion::connect(&Address::Local(socket.to_path_buf()), PROGRAM)
             .map_err(|e| e.to_string())?;
         let resource: ResourceName = name
@@ -521,7 +580,10 @@ impl Served {
         Ok(Self {
             _orion: orion,
             requests: requests.expect("CALLS is not empty"),
-            journal: Journal::new(),
+            journal: Journal {
+                catalog: catalog_nodes(nodes),
+                ..Journal::new()
+            },
         })
     }
 
@@ -585,9 +647,67 @@ fn write_record(orion: &Orion, resource: &ResourceName) -> Result<(), String> {
     Ok(())
 }
 
+/// The simulated catalog's nodes: `sim.op_01` to `sim.op_<count>`, as Daedalus lists operators.
+fn catalog_nodes(count: usize) -> Vec<Value> {
+    (1..=count)
+        .map(|n| {
+            json!({
+                "id": format!("sim.op_{n:02}"),
+                "label": format!("Sim operator {n}"),
+                "source": "daedalus",
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With no daedalusd the catalog is one empty page; with nodes it is paged as helios-api pages it, every
+    /// node once, `next` null on the last page.
+    #[test]
+    fn the_catalog_is_paged_as_helios_api_pages_it() {
+        let mut journal = Journal::new();
+        let none = journal.answer("board.pipeline.catalog", b"").unwrap();
+        assert_eq!(none["available"], false);
+        assert_eq!(none["next"], Value::Null);
+        assert_eq!(none["nodes"], json!([]));
+
+        journal.catalog = catalog_nodes(5);
+        let mut after = String::new();
+        let mut seen = Vec::new();
+        let mut pages = 0;
+        loop {
+            let page = journal
+                .answer(
+                    "board.pipeline.catalog",
+                    json!({ "after": after }).to_string().as_bytes(),
+                )
+                .unwrap();
+            pages += 1;
+            assert_eq!(page["count"], page["nodes"].as_array().unwrap().len());
+            seen.extend(
+                page["nodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|n| n["id"].clone()),
+            );
+            match page["next"].as_str() {
+                Some(next) => after = next.to_owned(),
+                None => break,
+            }
+        }
+        assert_eq!(pages, 3);
+        assert_eq!(
+            seen,
+            catalog_nodes(5)
+                .iter()
+                .map(|n| n["id"].clone())
+                .collect::<Vec<_>>()
+        );
+    }
 
     #[test]
     fn the_journal_reads_as_helios_api_gives_it() {

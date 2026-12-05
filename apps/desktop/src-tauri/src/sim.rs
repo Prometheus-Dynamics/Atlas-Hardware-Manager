@@ -1273,6 +1273,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 /// Starts (`true`) or stops a simulated helios-api on the board: the board API's journal
                 /// and restart calls as actions of its `helios-*` resource (atlas-sim-node `helios`).
                 helios: Option<bool>,
+                /// Starts the simulated helios-api again with a pipeline catalog of this many nodes, paged as
+                /// helios-api pages it (atlas-sim-node `helios` `start_with_catalog`).
+                helios_catalog: Option<usize>,
                 /// How many of the next trial boots do not reach the daemon: the board then runs its
                 /// default with the trial pending, its restart still to come.
                 boots_without_daemon: Option<u32>,
@@ -1319,13 +1322,17 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                         }
                         None => Ok(()),
                     };
-                    let helios = match hook.helios {
-                        Some(true) => node.start_helios(),
-                        Some(false) => {
+                    let helios = match (hook.helios_catalog, hook.helios) {
+                        (Some(nodes), _) => {
+                            node.stop_helios();
+                            node.start_helios_with_catalog(nodes)
+                        }
+                        (None, Some(true)) => node.start_helios(),
+                        (None, Some(false)) => {
                             node.stop_helios();
                             Ok(())
                         }
-                        None => Ok(()),
+                        (None, None) => Ok(()),
                     };
                     match hook.lemnos {
                         Some(true) => node.resume_lemnos(),
