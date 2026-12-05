@@ -1,6 +1,9 @@
 //! No driver depends on another driver. Checked against `cargo metadata`:
 //! every crate under `crates/drivers/` is a driver, and none may name another
 //! one in its dependencies (normal, dev or build).
+//!
+//! One driver may be several crates: `atlas-<driver>` and its parts `atlas-<driver>-<part>`
+//! (the controller: install, info, products, reach). The parts of one driver may use each other.
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -44,12 +47,29 @@ fn driver_to_driver_edges(metadata: &Value) -> Result<Vec<String>, String> {
         let name = pkg["name"].as_str().unwrap_or_default();
         for dep in pkg["dependencies"].as_array().into_iter().flatten() {
             let dep_name = dep["name"].as_str().unwrap_or_default();
-            if dep_name != name && driver_names.contains(dep_name) {
+            if dep_name != name
+                && driver_names.contains(dep_name)
+                && driver_of(name, &driver_names) != driver_of(dep_name, &driver_names)
+            {
                 edges.push(format!("{name} -> {dep_name}"));
             }
         }
     }
     Ok(edges)
+}
+
+/// The driver a crate is part of: the shortest driver crate name it equals or extends with
+/// `-<part>`, else the crate itself.
+fn driver_of<'a>(name: &'a str, driver_names: &BTreeSet<&'a str>) -> &'a str {
+    driver_names
+        .iter()
+        .copied()
+        .filter(|base| {
+            name.strip_prefix(base)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+        })
+        .min_by_key(|base| base.len())
+        .unwrap_or(name)
 }
 
 #[test]
@@ -159,6 +179,28 @@ mod synthetic {
             ],
         );
         assert_eq!(driver_to_driver_edges(&metadata), Ok(vec![]));
+    }
+
+    #[test]
+    fn the_parts_of_one_driver_may_use_each_other() {
+        let metadata = sample(
+            &[
+                "atlas-drv",
+                "atlas-drv-info",
+                "atlas-drv-reach",
+                "atlas-other",
+            ],
+            &["atlas-driver"],
+            &[
+                ("atlas-drv-info", &["atlas-driver", "atlas-drv"]),
+                ("atlas-drv-reach", &["atlas-drv-info"]),
+                ("atlas-other", &["atlas-drv-info"]),
+            ],
+        );
+        assert_eq!(
+            driver_to_driver_edges(&metadata),
+            Ok(vec!["atlas-other -> atlas-drv-info".to_owned()])
+        );
     }
 
     #[test]
