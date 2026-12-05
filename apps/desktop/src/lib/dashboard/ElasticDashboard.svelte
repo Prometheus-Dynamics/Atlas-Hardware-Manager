@@ -4740,7 +4740,7 @@
     font-weight: 700;
     background: color-mix(in srgb, var(--glass) 82%, transparent);
     padding: 0 3px;
-    border-radius: 3px;
+    border-radius: var(--r);
   }
   .w-chart-wrap {
     width: 100%;

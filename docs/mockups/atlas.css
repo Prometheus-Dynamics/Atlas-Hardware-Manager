@@ -3,7 +3,7 @@
 
 :root {
   /* Ruling 2026-12-05 (the user): sharp corners, very slightly rounded, and panels close together. */
-  --r: 3px;
+  --r: 2px;
   --gap: 6px;
   color-scheme: light;
   --bg: #f3f5f8;

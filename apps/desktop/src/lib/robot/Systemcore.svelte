@@ -2675,7 +2675,7 @@
   }
   .unit-tag {
     padding: 0 5px;
-    border-radius: 3px;
+    border-radius: var(--r);
     background: var(--neutral-bg);
     color: var(--fg-muted);
     font-size: 10px;

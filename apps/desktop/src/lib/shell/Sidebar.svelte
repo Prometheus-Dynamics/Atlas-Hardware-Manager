@@ -246,7 +246,7 @@
     margin-left: auto;
     font-size: 9.5px;
     padding: 1px 4px;
-    border-radius: 3px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--glass);
     color: var(--fg-faint);

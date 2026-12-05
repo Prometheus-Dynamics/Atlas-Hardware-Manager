@@ -19,14 +19,86 @@
 //! directory, `/data/orion/host-name` on a board), read, put back to the image's (`reset`), or set to `<name>`. Prints
 //! `name = `, `default = ` (the image's) and `said = ` (what was not done, empty when all was). Exits 1 when the board
 //! refused (its reason on stderr), 2 when it could not be reached.
+//!
+//! `orion-run <orion address> --topic <name> <field index> <out file>`: writes one sample of the topic's field (by
+//! its index in the declaration) to `out file`, and prints when it came and the node's clock offset (see `topic`).
 use std::io::{Cursor, Write};
 use std::str::FromStr;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use orion::actions::{ActionCall, Outcome, Target};
 use orion::files::FileState;
 use orion::shell::Event;
+use orion::topics::{FieldId, Next};
 use orion::{Address, Options, Orion};
+
+/// How long a topic's first sample is waited for, and how long a second one after it.
+const SAMPLE_WAIT: Duration = Duration::from_secs(10);
+const SECOND_WAIT: Duration = Duration::from_secs(2);
+
+/// Subscribes to topic `name` and writes the payload of a sample of field `field` to `out`: the second one that comes,
+/// so it was published after the subscribe (the first may be the topic's kept last sample), or the first when no
+/// second comes within SECOND_WAIT (a topic that changes rarely). Prints `bytes`, `fresh` (yes for the second),
+/// this computer's wall time when it came (`received_wall_ns`) and the node's clock against this computer's as
+/// Orion measures it (`offset_ns`, `delay_ns`), asked right after, so a check can work out a preview's latency
+/// from its capture time as the app does (the offset added to this computer's time gives the board's), or
+/// `offset_ns = unknown: <why>` where the node does not offer its clock. Exits 2 when no sample came within
+/// SAMPLE_WAIT.
+fn topic(orion: &Orion, name: &str, field: FieldId, out: &str, fail: &dyn Fn(&str, String) -> !) {
+    let mut subscriber = orion
+        .subscribe(name)
+        .unwrap_or_else(|e| fail("subscribe", e.to_string()));
+    let asked = Instant::now();
+    let mut first: Option<(Vec<u8>, u128, Instant)> = None;
+    let (payload, received_wall_ns, fresh) = 'wait: loop {
+        if let Some((payload, at, seen)) = &first
+            && seen.elapsed() > SECOND_WAIT
+        {
+            break 'wait (payload.clone(), *at, false);
+        }
+        if asked.elapsed() > SAMPLE_WAIT {
+            fail(
+                "topic",
+                format!(
+                    "{name}: no sample of field {} within {} s",
+                    field.0,
+                    SAMPLE_WAIT.as_secs()
+                ),
+            );
+        }
+        orion
+            .pump(Duration::from_millis(50))
+            .unwrap_or_else(|e| fail("pump", e.to_string()));
+        loop {
+            match subscriber.next() {
+                Next::Sample(sample) if sample.field == field => {
+                    let now = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map_or(0, |d| d.as_nanos());
+                    if first.is_some() {
+                        break 'wait (sample.payload.to_vec(), now, true);
+                    }
+                    first = Some((sample.payload.to_vec(), now, Instant::now()));
+                }
+                Next::Sample(_) | Next::Skipped(_) => {}
+                Next::Empty => break,
+            }
+        }
+    };
+    // A node that does not offer its clock (the SystemCore's) still gives the sample.
+    let clock = orion.clock();
+    std::fs::write(out, &payload).unwrap_or_else(|e| fail("write", format!("{out}: {e}")));
+    println!("bytes = {}", payload.len());
+    println!("fresh = {}", if fresh { "yes" } else { "no" });
+    println!("received_wall_ns = {received_wall_ns}");
+    match clock {
+        Ok(clock) => {
+            println!("offset_ns = {}", clock.offset_ns);
+            println!("delay_ns = {}", clock.delay_ns);
+        }
+        Err(e) => println!("offset_ns = unknown: {e}"),
+    }
+}
 
 /// How long the board is waited for. Orion's own connect never gives up; a bench tool must say "not reached" and
 /// end, so the check that called it can report the board (exit 2) in place of hanging.
@@ -47,14 +119,19 @@ fn refused(action: &str, why: &str) -> ! {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (address, account, command, arguments) = match args.as_slice() {
-        [address, account, command] => (address, account, command, ""),
-        [address, call, action, arguments] if call == "--call" => (address, call, action, arguments.as_str()),
+    let (address, account, command, arguments, out) = match args.as_slice() {
+        [address, account, command] => (address, account, command, "", ""),
+        [address, call, action, arguments] if call == "--call" => {
+            (address, call, action, arguments.as_str(), "")
+        }
+        [address, flag, name, field, out] if flag == "--topic" => {
+            (address, flag, name, field.as_str(), out.as_str())
+        }
         _ => {
             eprintln!(
                 "usage: orion-run <orion address> <account> <command> | <orion address> --fetch <name> | \
                  <orion address> --node facts | <orion address> --call <action> [<arguments>] | \
-                 <orion address> --hostname get|reset|<name>"
+                 <orion address> --hostname get|reset|<name> | <orion address> --topic <name> <field index> <out file>"
             );
             std::process::exit(2);
         }
@@ -85,7 +162,10 @@ fn main() {
             .fetch(command, &mut into, 0, |_, _| {})
             .unwrap_or_else(|e| fail("fetch", e.to_string()));
         if transfer.state != FileState::Committed {
-            fail("fetch", format!("{command}: {:?}: {}", transfer.state, transfer.detail));
+            fail(
+                "fetch",
+                format!("{command}: {:?}: {}", transfer.state, transfer.detail),
+            );
         }
         let _ = std::io::stdout().write_all(into.get_ref());
         return;
@@ -99,7 +179,11 @@ fn main() {
         for fact in &node.facts {
             let value = match std::str::from_utf8(&fact.value) {
                 Ok(text) if !text.chars().any(char::is_control) => text.to_owned(),
-                _ => fact.value.iter().map(|byte| format!("{byte:02x}")).collect(),
+                _ => fact
+                    .value
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect(),
             };
             println!("fact {} = {value}", fact.name);
         }
@@ -117,9 +201,23 @@ fn main() {
         println!("said = {}", now.said);
         return;
     }
+    if account == "--topic" {
+        let field: u16 = arguments.parse().unwrap_or_else(|_| {
+            fail(
+                "topic",
+                format!("field index {arguments:?} is not a number"),
+            )
+        });
+        topic(&orion, command, FieldId(field), out, &fail);
+        return;
+    }
     if account == "--call" {
         let node = orion.node().unwrap_or_else(|e| fail("node", e.to_string()));
-        let target = Target::Node(node.name.parse().unwrap_or_else(|_| fail("node", format!("bad node name {:?}", node.name))));
+        let target = Target::Node(
+            node.name
+                .parse()
+                .unwrap_or_else(|_| fail("node", format!("bad node name {:?}", node.name))),
+        );
         let mut run = orion
             .run(&ActionCall {
                 name: command,
@@ -135,9 +233,16 @@ fn main() {
         let stdout = std::io::stdout();
         let mut out = stdout.lock();
         let _ = out.write_all(&finished.output);
-        let _ = writeln!(out, "\n[outcome {:?} code {}]", finished.outcome, finished.code);
+        let _ = writeln!(
+            out,
+            "\n[outcome {:?} code {}]",
+            finished.outcome, finished.code
+        );
         if finished.outcome != Outcome::Succeeded {
-            eprintln!("orion-run: {command}: {:?}: {}", finished.outcome, finished.detail);
+            eprintln!(
+                "orion-run: {command}: {:?}: {}",
+                finished.outcome, finished.detail
+            );
             std::process::exit(1);
         }
         return;

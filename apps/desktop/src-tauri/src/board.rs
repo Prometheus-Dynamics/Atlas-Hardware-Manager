@@ -3594,6 +3594,33 @@ mod tests {
         );
     }
 
+    /// A preview header as a real board sent it: Raze #2 on helios-raze 2026.1.0-dev.1129, topic
+    /// `styx.lemnos:cam0-sensor.preview`, read over Orion on 2026-12-05 (`orion-run --topic`), with the
+    /// computer's wall time when it came and Orion's clock offset asked right after. The picture is
+    /// not kept (it showed the room); zeros of the same length stand in for it.
+    #[test]
+    fn a_real_boards_preview_header_reads_with_its_latency() {
+        const HEADER: &str = "535056310200400080020000900100009a893eb73c000000c34e000000000000\
+                              00000000000000009fd40100a31f0000230f00007d3300007a48310c9158ee18";
+        let mut sample: Vec<u8> = (0..HEADER.len() / 2)
+            .map(|i| u8::from_str_radix(&HEADER[2 * i..2 * i + 2], 16).unwrap())
+            .collect();
+        assert_eq!(sample.len(), super::PREVIEW_V2_LEN);
+        sample.resize(super::PREVIEW_V2_LEN + 13_181, 0);
+        let (header, image) = super::read_preview(&sample).expect("the board's header reads");
+        assert_eq!((header.width, header.height), (640, 400));
+        assert_eq!((header.sequence, header.dropped), (20_163, 0));
+        assert_eq!(header.fps_milli, 119_967);
+        assert_eq!((header.exposure_us, header.gain_milli), (8_099, 3_875));
+        assert_eq!(image.len(), 13_181);
+        let capture = header
+            .capture_wall_ns
+            .expect("version 2 carries the capture time");
+        assert_eq!(capture, 1_796_470_681_365_465_210);
+        let latency = super::preview_latency_ms(capture, 695_886, 1_796_470_681_389_819_930);
+        assert!((latency - 25.05).abs() < 0.01, "{latency}");
+    }
+
     /// The board page's slot installs run with the jobs' timing, whose step bound lets a push run
     /// to the board's commit ceiling. The engine's default (600 s) ended an install the board was
     /// still committing (ceiling 900 s).

@@ -111,7 +111,7 @@
     height: 22px;
     padding: 0 9px;
     border: 1px solid transparent;
-    border-radius: 3px;
+    border-radius: var(--r);
     background: transparent;
     color: var(--fg-muted);
     font-size: 11px;

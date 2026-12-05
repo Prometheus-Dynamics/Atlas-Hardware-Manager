@@ -4166,7 +4166,7 @@
   }
   .cam-tag {
     padding: 0 4px;
-    border-radius: 3px;
+    border-radius: var(--r);
     background: var(--inset);
     border: 1px solid var(--hairline);
     color: var(--fg-muted);

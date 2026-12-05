@@ -773,6 +773,25 @@ mod tests {
         assert!(StyxCamera::listing("not json").is_empty());
     }
 
+    /// The listing as a real board published it, read over Orion on 2026-12-05 (`orion-run --topic
+    /// styx.cameras 2`; which board and image is in the commit that added it). Its camera is named by
+    /// Styx (`lemnos:cam0-sensor`), its preview topic is `styx.<camera id>.preview`, and its ISP is a
+    /// name (`pisp`).
+    #[test]
+    fn a_real_boards_styx_listing_reads() {
+        let text = include_str!("../fixtures/styx-cameras-real-board.json");
+        assert_eq!(
+            StyxCamera::listing(text),
+            [StyxCamera {
+                id: "lemnos:cam0-sensor".into(),
+                resource: "styx.lemnos:cam0-sensor".into(),
+                preview_topic: Some("styx.lemnos:cam0-sensor.preview".into()),
+                processed: true,
+                state: Some("streaming".into()),
+            }]
+        );
+    }
+
     fn topic(live: TopicLive, fields: &[(&str, Option<Scalar>)]) -> RawTopic {
         RawTopic {
             name: "values".into(),

@@ -125,7 +125,7 @@ for (const size of SIZES) {
   });
 }
 
-// The user's ruling (2026-12-05): no redesign, but sharp corners, very slightly rounded, and panels close together.
+// The user's ruling (2026-12-05): no redesign, but sharp corners, very slightly rounded (2 px, less than the first 3 px), and panels close together.
 // Measured on the running app: a panel's corners and the space between the body's panels.
 for (const colorScheme of ["light", "dark"] as const) {
   test.describe(colorScheme, () => {
@@ -137,7 +137,7 @@ for (const colorScheme of ["light", "dark"] as const) {
         const body = getComputedStyle(document.querySelector(".body")!);
         return { radius: panel.borderTopLeftRadius, gap: body.rowGap, padding: body.paddingTop };
       });
-      expect(look).toEqual({ radius: "3px", gap: "6px", padding: "6px" });
+      expect(look).toEqual({ radius: "2px", gap: "6px", padding: "6px" });
     });
   });
 }

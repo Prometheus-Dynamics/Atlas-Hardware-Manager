@@ -26,7 +26,7 @@ for (const colorScheme of ["light", "dark"] as const) {
       const picker = app.locator("[data-camera-select]");
       // Styx's cameras, in its listing's order, named by their Styx ids; the page opens on the first.
       await expect(picker.locator("option")).toHaveText([/^lemnos:cam0/, /^lemnos:cam1/], SETTLE);
-      await expect(picker).toHaveValue("topic:styx.cam0.preview:preview");
+      await expect(picker).toHaveValue("topic:styx.lemnos:cam0.preview:preview");
       const img = app.locator(".cam-stage img.cam-img");
       await expect(img).toHaveAttribute("src", /^data:image\/jpeg;base64,/, SETTLE);
       await expect(picker.locator("option").first()).toHaveText("lemnos:cam0 · 160×120", SETTLE);
@@ -44,7 +44,7 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(app.locator(".cam-side")).toContainText("Colour = mono");
 
       // The second camera has no processed stream: rotation stays on the page and Styx's refusal is shown.
-      await picker.selectOption("topic:styx.cam1.preview:preview");
+      await picker.selectOption("topic:styx.lemnos:cam1.preview:preview");
       await expect(app.locator(".cam-side .chip.neu.mono", { hasText: "lemnos:cam1" })).toBeVisible();
       await app.getByLabel("Rotation", { exact: true }).selectOption("90");
       await expect(app.locator(".cam-side")).toContainText(

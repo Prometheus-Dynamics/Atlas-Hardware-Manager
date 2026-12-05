@@ -679,7 +679,7 @@
     width: 20px;
     height: 20px;
     border: 0;
-    border-radius: 3px;
+    border-radius: var(--r);
     background: transparent;
     color: var(--fg-faint);
     display: grid;

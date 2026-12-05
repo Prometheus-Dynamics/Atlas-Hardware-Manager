@@ -2244,7 +2244,7 @@
   }
   .unit-tag {
     padding: 0 5px;
-    border-radius: 3px;
+    border-radius: var(--r);
     background: var(--neutral-bg);
     color: var(--fg-muted);
     font-size: 10px;
@@ -2279,7 +2279,7 @@
     color: var(--fg-muted);
     font: inherit;
     padding: 1px 4px;
-    border-radius: 3px;
+    border-radius: var(--r);
     cursor: pointer;
   }
   .crumb-btn:hover {

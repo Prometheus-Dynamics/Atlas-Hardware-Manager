@@ -300,9 +300,12 @@ struct Styx {
 impl Styx {
     fn new() -> Self {
         Self {
+            // Preview topics named as Styx names them by default, `styx.<camera id>.preview` (Styx
+            // crates/out/service/src/config.rs:581), as a real board publishes them (Raze #2 on
+            // helios-raze dev.1129: `styx.lemnos:cam0-sensor.preview`).
             cameras: vec![
-                Camera::new("lemnos:cam0", "styx.cam0.preview", true),
-                Camera::new("lemnos:cam1", "styx.cam1.preview", false),
+                Camera::new("lemnos:cam0", "styx.lemnos:cam0.preview", true),
+                Camera::new("lemnos:cam1", "styx.lemnos:cam1.preview", false),
             ],
         }
     }
