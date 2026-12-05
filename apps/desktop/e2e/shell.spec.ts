@@ -124,3 +124,20 @@ for (const size of SIZES) {
     await expectNoOverflow(app);
   });
 }
+
+// The user's ruling (2026-12-05): no redesign, but sharp corners, very slightly rounded, and panels close together.
+// Measured on the running app: a panel's corners and the space between the body's panels.
+for (const colorScheme of ["light", "dark"] as const) {
+  test.describe(colorScheme, () => {
+    test.use({ colorScheme });
+    test(`panels have a small corner radius and sit close together (${colorScheme})`, async ({ app }) => {
+      await demoSettled(app);
+      const look = await app.evaluate(() => {
+        const panel = getComputedStyle(document.querySelector(".body > .panel")!);
+        const body = getComputedStyle(document.querySelector(".body")!);
+        return { radius: panel.borderTopLeftRadius, gap: body.rowGap, padding: body.paddingTop };
+      });
+      expect(look).toEqual({ radius: "3px", gap: "6px", padding: "6px" });
+    });
+  });
+}

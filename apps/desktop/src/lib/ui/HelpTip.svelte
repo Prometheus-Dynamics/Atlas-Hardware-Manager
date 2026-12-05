@@ -126,7 +126,7 @@
     z-index: 9999;
     width: 230px;
     padding: 8px 10px;
-    border-radius: 7px;
+    border-radius: var(--r);
     background: var(--glass-strong);
     border: 1px solid var(--glass-border-strong);
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.62);

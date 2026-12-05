@@ -1906,7 +1906,7 @@
     min-height: 0;
     display: grid;
     grid-template-columns: minmax(0, 1fr) 356px;
-    gap: 10px;
+    gap: 6px;
     overflow: hidden;
   }
   @media (max-width: 1020px) {
@@ -2012,11 +2012,11 @@
     overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 6px;
   }
   .grp-fold {
     border: 1px solid var(--hairline);
-    border-radius: 6px;
+    border-radius: var(--r);
     background: var(--inset);
     padding: 0 10px;
   }
@@ -2060,7 +2060,7 @@
   }
   .ctl-card {
     padding: 10px 12px;
-    border-radius: 6px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--glass);
     transition: background 140ms ease, border-color 140ms ease;

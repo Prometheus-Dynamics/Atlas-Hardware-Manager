@@ -304,7 +304,7 @@
   .pal-box {
     width: 100%;
     max-width: 580px;
-    border-radius: 10px;
+    border-radius: var(--r);
     border: 1px solid var(--glass-border-strong);
     background: var(--glass-strong);
     box-shadow: 0 28px 72px rgba(0, 0, 0, 0.72);
@@ -315,7 +315,7 @@
   .pal-input-row {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 6px;
     padding: 12px 14px;
     border-bottom: 1px solid var(--hairline);
     color: var(--fg-muted);
@@ -356,9 +356,9 @@
   .pal-item {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 6px;
     padding: 7px 10px;
-    border-radius: 6px;
+    border-radius: var(--r);
     border: 1px solid transparent;
     background: transparent;
     color: var(--fg);
@@ -373,7 +373,7 @@
   .pal-ico {
     width: 24px;
     height: 24px;
-    border-radius: 5px;
+    border-radius: var(--r);
     background: var(--inset);
     border: 1px solid var(--hairline);
     display: inline-flex;
@@ -404,7 +404,7 @@
   .pal-foot {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 8px;
     padding: 7px 14px;
     border-top: 1px solid var(--hairline);
     background: var(--inset);

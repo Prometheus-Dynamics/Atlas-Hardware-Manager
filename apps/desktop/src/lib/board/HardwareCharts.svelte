@@ -1068,7 +1068,7 @@
     padding: 12px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 8px;
   }
   .hw-scroll.stale {
     opacity: 0.72;
@@ -1076,7 +1076,7 @@
   .hw-imu-grid {
     display: grid;
     grid-template-columns: minmax(320px, 0.96fr) minmax(0, 1.44fr);
-    gap: 12px;
+    gap: 8px;
     align-items: stretch;
   }
   @media (max-width: 980px) {
@@ -1093,11 +1093,11 @@
   .hw-cards-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-    gap: 10px;
+    gap: 6px;
   }
   .ctrl-card {
     border: 1px solid var(--glass-border);
-    border-radius: 6px;
+    border-radius: var(--r);
     background: var(--inset);
     overflow: hidden;
     display: flex;
@@ -1113,7 +1113,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 6px;
     font-size: 11.5px;
   }
   .mem-bar {
@@ -1146,13 +1146,13 @@
   .pwr-kpis {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 8px;
     font-size: 11px;
     flex-wrap: wrap;
   }
   .hw-section {
     border: 1px solid var(--glass-border);
-    border-radius: 6px;
+    border-radius: var(--r);
     background: var(--inset);
     overflow: hidden;
     flex: none;
@@ -1207,7 +1207,7 @@
     padding: 10px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 6px;
   }
   .can-badge-strip {
     display: flex;
@@ -1219,7 +1219,7 @@
     align-items: center;
     gap: 6px;
     padding: 4px 8px;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--glass);
     font-size: 11px;

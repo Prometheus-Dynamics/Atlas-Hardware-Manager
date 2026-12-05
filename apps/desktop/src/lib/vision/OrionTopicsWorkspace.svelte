@@ -569,7 +569,7 @@
     align-items: center;
     gap: 6px;
     padding: 6px 10px;
-    border-radius: 7px;
+    border-radius: var(--r);
     background: var(--glass);
     border: 1px solid var(--hairline);
     flex: none;
@@ -585,13 +585,13 @@
     min-height: 0;
     display: grid;
     grid-template-columns: minmax(0, 1.65fr) minmax(300px, 0.95fr);
-    gap: 10px;
+    gap: 6px;
     overflow: hidden;
   }
   .right-col {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 6px;
     min-height: 0;
   }
   @media (max-width: 1020px) {
@@ -614,7 +614,7 @@
   }
   .sub-card {
     border: 1px solid var(--hairline);
-    border-radius: 6px;
+    border-radius: var(--r);
     background: var(--inset);
     padding: 8px 10px;
     display: flex;
@@ -725,7 +725,7 @@
     max-height: 120px;
     overflow-y: auto;
     padding: 6px 8px;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--inset);
     font-size: 10.5px;
@@ -747,7 +747,7 @@
     flex-direction: column;
     gap: 5px;
     padding: 8px 10px;
-    border-radius: 6px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--inset);
     font-size: 11px;

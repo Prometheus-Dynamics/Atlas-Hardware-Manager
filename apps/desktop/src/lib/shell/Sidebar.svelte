@@ -228,7 +228,7 @@
     gap: 6px;
     margin: 2px 8px 6px;
     padding: 5px 8px;
-    border-radius: 6px;
+    border-radius: var(--r);
     border: 1px solid var(--glass-border);
     background: var(--inset);
     color: var(--fg-muted);
@@ -269,7 +269,7 @@
     gap: 3px;
     margin: 6px 8px 2px;
     padding: 8px 10px;
-    border-radius: 6px;
+    border-radius: var(--r);
     border: 1px solid var(--glass-border);
     background: var(--inset);
     text-decoration: none;

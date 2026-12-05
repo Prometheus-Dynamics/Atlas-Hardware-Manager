@@ -247,7 +247,7 @@
   .diag-card {
     width: 100%;
     max-width: 548px;
-    border-radius: 9px;
+    border-radius: var(--r);
     border: 1px solid var(--glass-border-strong);
     background: var(--bg);
     color: var(--fg);
@@ -274,7 +274,7 @@
   .diag-close {
     width: 24px;
     height: 24px;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid var(--glass-border-strong);
     background: var(--glass);
     color: var(--fg);
@@ -304,7 +304,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 6px;
     font-size: 11.5px;
     color: var(--fg);
   }
@@ -330,7 +330,7 @@
     align-items: flex-start;
     gap: 8px;
     padding: 9px 10px;
-    border-radius: 6px;
+    border-radius: var(--r);
     border: 1px solid var(--glass-border);
     background: var(--rail);
     color: var(--fg);

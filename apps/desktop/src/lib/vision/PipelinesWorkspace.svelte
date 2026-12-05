@@ -4022,7 +4022,7 @@
     display: grid;
     grid-template-columns: 236px minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
-    gap: 10px;
+    gap: 6px;
     overflow: hidden;
   }
   .pipe-shell.no-drawer {
@@ -4053,7 +4053,7 @@
     gap: 5px;
     height: 28px;
     padding: 0 6px;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid transparent;
     background: transparent;
     color: var(--fg-muted);
@@ -4107,7 +4107,7 @@
   }
   .pipe-wrap {
     flex: none;
-    border-radius: 6px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--glass);
     overflow: hidden;
@@ -4127,7 +4127,7 @@
   .pipe-ico {
     width: 28px;
     height: 28px;
-    border-radius: 6px;
+    border-radius: var(--r);
     border: 1px solid;
     display: grid;
     place-items: center;
@@ -4258,7 +4258,7 @@
   }
   .cat-sec {
     flex: none;
-    border-radius: 6px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--glass);
     overflow: hidden;
@@ -4313,7 +4313,7 @@
     flex: none;
     text-align: left;
     padding: 6px 8px;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     border-left: 3px solid var(--cat-color);
     background: var(--bg);
@@ -4449,7 +4449,7 @@
     display: inline-flex;
     gap: 3px;
     padding: 2px;
-    border-radius: 5px;
+    border-radius: var(--r);
     background: var(--bg);
     border: 1px solid var(--hairline);
   }
@@ -4702,12 +4702,12 @@
     padding: 10px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 6px;
   }
   .tune-group {
     flex: none;
     padding: 8px 10px;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--glass);
   }
@@ -4884,7 +4884,7 @@
   .g-node {
     position: absolute;
     box-sizing: border-box;
-    border-radius: 9px;
+    border-radius: var(--r);
     border: 1.5px solid #2b3340;
     background: linear-gradient(180deg, #171e2a 0%, #111620 100%);
     box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
@@ -5031,7 +5031,7 @@
     align-items: center;
     gap: 8px;
     padding: 5px 10px;
-    border-radius: 6px;
+    border-radius: var(--r);
     background: rgba(11, 14, 19, 0.88);
     border: 1px solid var(--glass-border-strong);
     font-size: 10px;
@@ -5065,7 +5065,7 @@
     z-index: 20;
     display: flex;
     flex-direction: column;
-    border-radius: 9px;
+    border-radius: var(--r);
     border: 1px solid var(--glass-border-strong);
     background: rgba(12, 16, 23, 0.94);
     backdrop-filter: blur(10px);
@@ -5202,7 +5202,7 @@
   }
   .dock-det-item {
     padding: 5px 7px;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--glass);
     display: flex;
@@ -5223,7 +5223,7 @@
     right: 12px;
     bottom: 12px;
     padding: 6px;
-    border-radius: 8px;
+    border-radius: var(--r);
     border: 1px solid var(--glass-border-strong);
     background: rgba(11, 14, 19, 0.9);
     backdrop-filter: blur(6px);
@@ -5279,12 +5279,12 @@
     padding: 10px 12px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 6px;
   }
   .insp-timing-card {
     flex: none;
     padding: 8px 10px;
-    border-radius: 6px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--glass);
   }
@@ -5353,7 +5353,7 @@
     max-height: calc(100vh - 36px);
     display: flex;
     flex-direction: column;
-    border-radius: 10px;
+    border-radius: var(--r);
     border: 1px solid var(--glass-border-strong);
     background: var(--glass);
     color: var(--fg);
@@ -5364,7 +5364,7 @@
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
-    gap: 12px;
+    gap: 8px;
     padding: 14px 18px;
     border-bottom: 1px solid var(--hairline);
   }
@@ -5393,7 +5393,7 @@
     gap: 6px;
     height: 32px;
     padding: 0 8px;
-    border-radius: 6px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--glass);
     color: var(--fg-muted);
@@ -5418,12 +5418,12 @@
     padding: 16px 18px;
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 8px;
   }
   .tpl-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
+    gap: 6px;
   }
   @media (max-width: 600px) {
     .tpl-grid {
@@ -5433,7 +5433,7 @@
   .tpl-card {
     text-align: left;
     padding: 11px 12px;
-    border-radius: 8px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--inset);
     color: var(--fg);
@@ -5466,9 +5466,9 @@
   .blank-card {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 8px;
     padding: 14px;
-    border-radius: 8px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--inset);
   }
@@ -5480,9 +5480,9 @@
   .clone-row {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 6px;
     padding: 9px 11px;
-    border-radius: 7px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--inset);
     color: var(--fg);
@@ -5498,7 +5498,7 @@
   .remote-grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 12px;
+    gap: 8px;
   }
   @media (max-width: 600px) {
     .remote-grid {
@@ -5511,7 +5511,7 @@
   .modal-meta-grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 12px;
+    gap: 8px;
     padding-top: 12px;
     border-top: 1px solid var(--hairline);
   }

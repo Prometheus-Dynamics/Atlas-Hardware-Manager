@@ -3907,7 +3907,7 @@
   .ptab-wrap {
     display: inline-flex;
     align-items: center;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--glass);
     overflow: hidden;
@@ -4002,7 +4002,7 @@
     grid-template-columns: 1fr 1fr;
     gap: 3px;
     padding: 2px;
-    border-radius: 6px;
+    border-radius: var(--r);
     background: var(--neutral-bg);
     border: 1px solid var(--hairline);
   }
@@ -4074,7 +4074,7 @@
     align-items: center;
     gap: 6px;
     padding: 5px 7px;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--inset);
     color: var(--fg);
@@ -4099,7 +4099,7 @@
     justify-content: space-between;
     gap: 5px;
     padding: 4px 6px;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid transparent;
     background: transparent;
     color: var(--fg-muted);
@@ -4258,7 +4258,7 @@
     z-index: 0;
   }
   .snap-cell {
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px dashed var(--glass-border);
     background: color-mix(in srgb, var(--fg) 2%, transparent);
   }
@@ -4267,7 +4267,7 @@
     background: var(--accent-tint-strong);
   }
   .ghost-cell {
-    border-radius: 7px;
+    border-radius: var(--r);
     border: 2px dashed var(--accent);
     background: var(--accent-tint);
     pointer-events: none;
@@ -4295,7 +4295,7 @@
   .w-card {
     position: relative;
     z-index: 2;
-    border-radius: 7px;
+    border-radius: var(--r);
     border: 1px solid var(--glass-border);
     background: var(--glass);
     display: flex;
@@ -4428,7 +4428,7 @@
   .w-banner {
     width: 100%;
     height: 100%;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid;
     display: flex;
     align-items: center;
@@ -4860,7 +4860,7 @@
     background: var(--inset);
     border: 1px solid var(--hairline);
     border-top: 2px solid var(--ci-acc, #38bdf8);
-    border-radius: 5px;
+    border-radius: var(--r);
     padding: 5px 6px;
     display: flex;
     flex-direction: column;
@@ -4887,7 +4887,7 @@
   }
   .w-acc-sec {
     border: 1px solid var(--hairline);
-    border-radius: 5px;
+    border-radius: var(--r);
     background: var(--inset);
     overflow: hidden;
     flex-shrink: 0;
@@ -4991,7 +4991,7 @@
   .w-car-nav {
     width: 22px;
     height: 28px;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid var(--glass-border);
     background: var(--inset);
     color: var(--fg);
@@ -5097,7 +5097,7 @@
     align-items: center;
     gap: 6px;
     padding: 6px 8px;
-    border-radius: 6px;
+    border-radius: var(--r);
     background: var(--inset);
     border: 1px solid var(--hairline);
     font-size: 11.5px;
@@ -5147,7 +5147,7 @@
     width: 100%;
     height: 24px;
     padding: 1px 2px;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid var(--glass-border);
     background: var(--glass);
     cursor: pointer;
@@ -5179,7 +5179,7 @@
     align-items: center;
     gap: 5px;
     padding: 4px 5px;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--inset);
     color: var(--fg-muted);
@@ -5203,7 +5203,7 @@
     flex-direction: column;
     gap: 6px;
     padding: 7px;
-    border-radius: 6px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--inset);
   }
@@ -5227,7 +5227,7 @@
     flex-direction: column;
     gap: 4px;
     padding: 5px;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--glass);
   }
@@ -5281,7 +5281,7 @@
     align-items: center;
     gap: 6px;
     padding: 6px 11px;
-    border-radius: 6px;
+    border-radius: var(--r);
     border: 1px solid var(--glass-border-strong);
     background: var(--glass);
     color: var(--fg);
@@ -5309,7 +5309,7 @@
     max-height: calc(100vh - 20px);
     overflow-y: auto;
     padding: 8px;
-    border-radius: 8px;
+    border-radius: var(--r);
     border: 1px solid var(--glass-border-strong);
     background: var(--glass);
     box-shadow: var(--shadow-lift), 0 12px 32px rgba(0, 0, 0, 0.38);
@@ -5350,7 +5350,7 @@
     align-items: center;
     gap: 5px;
     padding: 4px 5px;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--inset);
     color: var(--fg-muted);
@@ -5375,7 +5375,7 @@
     gap: 7px;
     padding: 5px 7px;
     border: none;
-    border-radius: 5px;
+    border-radius: var(--r);
     background: transparent;
     color: var(--fg);
     font-size: 11.5px;

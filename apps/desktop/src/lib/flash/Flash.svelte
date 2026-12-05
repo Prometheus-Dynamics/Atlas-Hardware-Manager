@@ -397,7 +397,7 @@
           {/if}
         </div>
       {:else}
-        <div class="pb fill" style="gap:10px" data-local-pane>
+        <div class="pb fill" style="gap: 6px" data-local-pane>
           <div class="local-box">
             <Icon name="bolt" sm={false} />
             <div style="font-weight:600;color:var(--fg)">
@@ -517,7 +517,7 @@
   }
   .dstage {
     border: 1px solid var(--glass-border);
-    border-radius: 6px;
+    border-radius: var(--r);
     background: var(--inset);
     padding: 7px 9px;
     display: flex;
@@ -573,7 +573,7 @@
   }
   .rel-card {
     border: 1px solid var(--glass-border);
-    border-radius: 6px;
+    border-radius: var(--r);
     background: var(--inset);
     padding: 9px 11px;
     display: flex;
@@ -614,7 +614,7 @@
     gap: 8px;
     padding: 20px 14px;
     border: 1px dashed var(--glass-border-strong);
-    border-radius: 6px;
+    border-radius: var(--r);
     background: var(--inset);
   }
 </style>

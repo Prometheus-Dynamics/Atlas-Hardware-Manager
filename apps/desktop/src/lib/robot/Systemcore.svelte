@@ -2143,7 +2143,7 @@
                 <span class="chip neu mono">Orion {status.orion_version}</span>
               {/if}
             </div>
-            <div class="pb" style="display:flex;flex-direction:column;gap:10px">
+            <div class="pb" style="display:flex;flex-direction:column;gap: 6px">
               <div class="prod-row" style="flex-wrap:wrap">
                 <div style="min-width:200px;flex:1">
                   <b>Complete SystemCore Bundle</b>
@@ -2321,7 +2321,7 @@
     gap: 4px;
     padding: 3px;
     height: auto;
-    border-radius: 6px;
+    border-radius: var(--r);
     border: 1px solid var(--glass-border);
     background: var(--glass);
     overflow-x: auto;
@@ -2366,7 +2366,7 @@
     overflow-x: hidden;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 6px;
     padding-right: 2px;
   }
   .sc-fill-pane {
@@ -2383,7 +2383,7 @@
   .sc-two-col {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
+    gap: 6px;
     flex: none;
   }
   @media (max-width: 960px) {
@@ -2419,17 +2419,17 @@
     max-width: 520px;
     width: 100%;
     padding: 20px 22px;
-    border-radius: 8px;
+    border-radius: var(--r);
     border: 1px solid var(--glass-border);
     background: var(--inset);
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 6px;
   }
   .setup-icon {
     width: 34px;
     height: 34px;
-    border-radius: 8px;
+    border-radius: var(--r);
     display: grid;
     place-items: center;
     background: var(--accent-tint);
@@ -2457,9 +2457,9 @@
   .prod-row {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 6px;
     padding: 8px 10px;
-    border-radius: 6px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--inset);
     min-width: 0;
@@ -2469,12 +2469,12 @@
   .can-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-    gap: 10px;
+    gap: 6px;
     border-top: 1px solid var(--hairline);
   }
   .can-card {
     border: 1px solid var(--glass-border);
-    border-radius: 7px;
+    border-radius: var(--r);
     background: var(--inset);
     overflow: hidden;
     display: flex;
@@ -2546,7 +2546,7 @@
     flex-direction: column;
     gap: 2px;
     padding: 5px 8px;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--glass);
     min-width: 0;
@@ -2595,7 +2595,7 @@
   }
   .can-spark-box {
     padding: 5px 7px;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--glass);
     display: flex;
@@ -2701,7 +2701,7 @@
   .adv-pkgs {
     margin-top: 6px;
     padding: 8px 10px;
-    border-radius: 6px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--inset);
     font-size: 11.5px;

@@ -1691,7 +1691,7 @@
 
           {#if needsRomRecovery}
             <div style="padding:0 12px 10px" data-rom-recovery>
-              <div class="note warn" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+              <div class="note warn" style="display:flex;align-items:center;gap: 6px;flex-wrap:wrap">
                 <div style="flex:1;min-width:220px">
                   <b>ROM Bootloader Recovery Required:</b> Hold <b>BOOT</b> and tap <b>RESET</b> to enter ROM loader, then release <b>BOOT</b> and click Retry Probe.
                 </div>
@@ -2462,7 +2462,7 @@
               <Icon name="activity" />{busy === "probe" ? "Probing…" : "Probe Chip"}
             </button>
           </div>
-          <div class="pb" style="display:flex;flex-direction:column;gap:10px">
+          <div class="pb" style="display:flex;flex-direction:column;gap: 6px">
             {#if health}
               <div class="note {health.espflash_ok ? 'ok' : 'warn'}">
                 <b>Host espflash:</b> {health.espflash_ok ? `ready (${health.espflash_version ?? "detected"})` : `not available (${health.espflash_error ?? "install espflash"})`}
@@ -2504,7 +2504,7 @@
     gap: 4px;
     padding: 3px;
     height: auto;
-    border-radius: 6px;
+    border-radius: var(--r);
     border: 1px solid var(--glass-border);
     background: var(--glass);
     overflow-x: auto;
@@ -2566,7 +2566,7 @@
     overflow-x: hidden;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 6px;
     padding-right: 2px;
   }
   .mcu-overview-pane {
@@ -2661,7 +2661,7 @@
     align-items: center;
     gap: 8px;
     padding: 8px 12px;
-    border-radius: 6px;
+    border-radius: var(--r);
     border: 1px solid var(--warn-fg);
     background: var(--inset);
     color: var(--warn-fg);
@@ -2680,7 +2680,7 @@
     gap: 6px;
     flex-wrap: wrap;
     padding: 6px 10px;
-    border-radius: 6px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--glass);
     font-size: 11.5px;
@@ -2717,7 +2717,7 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr) 310px;
     grid-template-rows: minmax(0, 1fr);
-    gap: 10px;
+    gap: 6px;
     overflow: hidden;
   }
   @media (max-width: 980px) {
@@ -2767,7 +2767,7 @@
   }
   .grp-fold {
     border: 1px solid var(--hairline);
-    border-radius: 6px;
+    border-radius: var(--r);
     background: var(--inset);
     overflow: hidden;
     flex: none;
@@ -2842,7 +2842,7 @@
     flex-direction: column;
     gap: 6px;
     padding: 8px 10px;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--glass);
     transition: border-color 120ms ease, background 120ms ease, box-shadow 120ms ease;
@@ -2875,7 +2875,7 @@
     align-items: center;
     gap: 7px;
     padding: 6px 9px;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--glass);
     font-size: 11px;
@@ -2927,9 +2927,9 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 10px;
+    gap: 6px;
     padding: 20px;
-    border-radius: 8px;
+    border-radius: var(--r);
     border: 1px solid var(--glass-border);
     background: var(--glass);
     max-width: 560px;
@@ -2939,7 +2939,7 @@
   .cam-meta-badge {
     width: 40px;
     height: 40px;
-    border-radius: 10px;
+    border-radius: var(--r);
     display: grid;
     place-items: center;
     background: var(--accent-tint);
@@ -2998,11 +2998,11 @@
     display: flex;
     flex-direction: column;
     padding: 12px;
-    gap: 12px;
+    gap: 8px;
   }
   .flash-explainer {
     padding: 10px 12px;
-    border-radius: 6px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--inset);
     font-size: 12px;
@@ -3015,11 +3015,11 @@
   .flash-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-    gap: 10px;
+    gap: 6px;
   }
   .flash-card {
     padding: 10px 12px;
-    border-radius: 6px;
+    border-radius: var(--r);
     border: 1px solid var(--glass-border);
     background: var(--inset);
     display: flex;
@@ -3047,7 +3047,7 @@
   .flash-opts {
     display: flex;
     align-items: flex-end;
-    gap: 10px;
+    gap: 6px;
     flex-wrap: wrap;
   }
   .opt-field {
@@ -3066,7 +3066,7 @@
     align-items: center;
     gap: 6px;
     padding: 6px 8px;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--inset);
     font-size: 11px;
@@ -3103,7 +3103,7 @@
     justify-content: space-between;
     gap: 8px;
     padding: 7px 10px;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--inset);
   }

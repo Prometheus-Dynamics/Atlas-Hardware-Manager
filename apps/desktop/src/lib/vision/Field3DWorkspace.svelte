@@ -2789,7 +2789,7 @@
     right: 10px;
     bottom: 10px;
     z-index: 20;
-    border-radius: 10px;
+    border-radius: var(--r);
     border: 1px solid var(--glass-border-strong, var(--glass-border));
     backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
@@ -2845,7 +2845,7 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 4px 8px;
     padding: 6px 8px;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--glass);
     font-size: 10.5px;
@@ -2864,7 +2864,7 @@
     align-items: center;
     gap: 7px;
     padding: 5px 8px;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--glass);
     color: var(--fg);
@@ -3020,7 +3020,7 @@
   .tag-tbl-row {
     padding: 6px 6px;
     min-height: 36px;
-    border-radius: 6px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: color-mix(in srgb, var(--glass) 72%, transparent);
     cursor: pointer;
@@ -3039,7 +3039,7 @@
     width: 100%;
     min-width: 0;
     padding: 0 5px;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid var(--glass-border);
     background: var(--inset);
     color: var(--fg);
@@ -3086,7 +3086,7 @@
     max-width: 460px;
     background: var(--bg-1, var(--glass));
     border: 1px solid var(--line-2, var(--hairline));
-    border-radius: 10px;
+    border-radius: var(--r);
     overflow: hidden;
     box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
   }
@@ -3094,14 +3094,14 @@
     padding: 14px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 6px;
   }
   .asset-drop {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 6px;
     padding: 10px 12px;
-    border-radius: 7px;
+    border-radius: var(--r);
     border: 1px dashed var(--line-2, var(--hairline));
     background: var(--inset);
     cursor: pointer;
@@ -3139,7 +3139,7 @@
     left: 10px;
     top: 10px;
     padding: 4px 9px;
-    border-radius: 6px;
+    border-radius: var(--r);
     border: 1px solid var(--glass-border);
     background: var(--glass-strong);
     font-size: 10.5px;
@@ -3161,7 +3161,7 @@
     left: 10px;
     bottom: 10px;
     padding: 6px 10px;
-    border-radius: 6px;
+    border-radius: var(--r);
     border: 1px solid var(--glass-border);
     background: var(--glass-strong);
     font-size: 10.5px;

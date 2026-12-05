@@ -729,7 +729,7 @@
     min-height: 0;
     display: grid;
     grid-template-columns: minmax(0, 1fr) 332px;
-    gap: 10px;
+    gap: 6px;
     overflow: hidden;
   }
   @media (max-width: 1040px) {
@@ -856,7 +856,7 @@
   .ccm-fold {
     margin-top: 4px;
     padding: 8px;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--inset);
     font-size: 11px;

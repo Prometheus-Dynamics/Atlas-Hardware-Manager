@@ -2010,7 +2010,7 @@
     align-items: center;
     gap: 4px;
     padding: 3px;
-    border-radius: 6px;
+    border-radius: var(--r);
     border: 1px solid var(--glass-border);
     background: var(--glass);
     overflow-x: auto;
@@ -2156,7 +2156,7 @@
     min-height: 0;
     display: grid;
     grid-template-columns: minmax(290px, 0.85fr) minmax(0, 1.35fr);
-    gap: 10px;
+    gap: 6px;
   }
   @media (max-width: 900px) {
     .ov-grid {
@@ -2181,7 +2181,7 @@
     align-items: center;
     gap: 8px;
     padding: 7px 9px;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--glass);
     color: var(--fg);
@@ -2388,7 +2388,7 @@
     z-index: 9500;
     min-width: 196px;
     padding: 4px;
-    border-radius: 7px;
+    border-radius: var(--r);
     border: 1px solid var(--glass-border-strong);
     background: var(--bg);
     color: var(--fg);
@@ -2404,7 +2404,7 @@
     width: 100%;
     padding: 6px 9px;
     border: 0;
-    border-radius: 5px;
+    border-radius: var(--r);
     background: transparent;
     color: var(--fg);
     font-size: 11.5px;

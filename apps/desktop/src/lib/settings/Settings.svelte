@@ -477,7 +477,7 @@
             </button>
           {/if}
         </div>
-        <div class="pb" style="gap:10px">
+        <div class="pb" style="gap: 6px">
           {#if !activeBoard}
             <div class="faint" style="font-size:11.5px">
               Connect an online Orion board to configure live NetworkTables 4 (NT4) and mDNS hostname settings here.
@@ -754,7 +754,7 @@
           <b>Default FRC Team # &amp; Auto-Save Mounts</b>
           <div class="faint" style="font-size:11px">Pre-fills NT4 Team # and saves camera poses automatically.</div>
         </div>
-        <div style="display:flex;align-items:center;gap:10px">
+        <div style="display:flex;align-items:center;gap: 6px">
           <input
             type="number"
             class="inp mono"
@@ -817,7 +817,7 @@
       <span class="grow"></span>
       {#if checked}<span class="faint">{checked}</span>{/if}
     </div>
-    <div class="pb" style="gap:10px">
+    <div class="pb" style="gap: 6px">
       {#if !current}
         <Skel rows={3} row="" style="height:22px" />
       {:else}
@@ -1043,7 +1043,7 @@
       <span class="grow"></span>
       {#if info?.app_bytes}<span class="chip neu mono">Binary {size(info.app_bytes)}</span>{/if}
     </div>
-    <div class="pb fill" style="gap:10px;overflow-y:auto">
+    <div class="pb fill" style="gap: 6px;overflow-y:auto">
       <div class="sub-card">
         <div style="display:flex;align-items:center;gap:6px">
           <b>Atlas Logs &amp; Diagnostics</b>
@@ -1130,7 +1130,7 @@
     margin: 0 auto;
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
+    gap: 8px;
     align-items: stretch;
   }
   @media (max-width: 1080px) {
@@ -1142,7 +1142,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 8px;
     flex-wrap: wrap;
   }
   .sub-card {
@@ -1150,7 +1150,7 @@
     flex-direction: column;
     gap: 6px;
     padding: 9px 11px;
-    border-radius: 6px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--inset);
     font-size: 11.5px;
@@ -1175,7 +1175,7 @@
   .orion-set-grid {
     display: grid;
     grid-template-columns: minmax(0, 1.45fr) minmax(260px, 0.95fr);
-    gap: 10px;
+    gap: 6px;
     align-items: stretch;
   }
   @media (max-width: 960px) {
@@ -1216,7 +1216,7 @@
   .local-srv-row {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 8px;
     flex-wrap: wrap;
   }
   .ch-list {

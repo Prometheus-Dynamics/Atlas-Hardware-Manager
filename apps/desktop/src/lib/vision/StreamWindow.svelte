@@ -442,14 +442,14 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 10px;
+    gap: 6px;
     color: var(--fg-faint);
     font-size: 13px;
   }
   .sw-foot {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 6px;
     padding: 5px 10px;
     font-size: 11px;
     color: var(--fg-faint);
@@ -463,7 +463,7 @@
     background: var(--glass);
     border: 1px solid var(--glass-border);
     color: var(--fg);
-    border-radius: 5px;
+    border-radius: var(--r);
     padding: 3px 8px;
     font-size: 12px;
   }

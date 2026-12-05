@@ -488,7 +488,7 @@
     flex-direction: column;
     height: 100%;
     border: 1px solid var(--glass-border);
-    border-radius: 6px;
+    border-radius: var(--r);
     background: var(--inset);
     overflow: hidden;
     min-width: 0;

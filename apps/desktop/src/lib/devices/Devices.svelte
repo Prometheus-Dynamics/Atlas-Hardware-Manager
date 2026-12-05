@@ -691,7 +691,7 @@
   .dev-cell {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 6px;
     min-width: 0;
     overflow: visible;
   }
@@ -700,7 +700,7 @@
     width: 30px;
     height: 30px;
     margin: 2px 3px 2px 0;
-    border-radius: 6px;
+    border-radius: var(--r);
     display: grid;
     place-items: center;
     background: var(--inset);

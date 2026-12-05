@@ -103,7 +103,7 @@
     background: var(--inset);
     border: 1px solid var(--glass-border-strong);
     padding: 2px;
-    border-radius: 5px;
+    border-radius: var(--r);
     display: inline-flex;
     gap: 2px;
   }

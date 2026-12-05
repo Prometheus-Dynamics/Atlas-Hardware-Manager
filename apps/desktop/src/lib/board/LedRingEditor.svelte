@@ -762,7 +762,7 @@
   .led-studio {
     flex: none;
     border: 1px solid var(--hairline);
-    border-radius: 8px;
+    border-radius: var(--r);
     background: var(--glass);
     display: flex;
     flex-direction: column;
@@ -786,7 +786,7 @@
   .led-top {
     display: grid;
     grid-template-columns: 248px minmax(0, 1fr);
-    gap: 14px;
+    gap: 8px;
     padding: 12px 14px;
     align-items: start;
   }
@@ -801,7 +801,7 @@
     justify-content: center;
     background: var(--inset);
     border: 1px solid var(--hairline);
-    border-radius: 8px;
+    border-radius: var(--r);
     padding: 8px;
     user-select: none;
     touch-action: none;
@@ -834,7 +834,7 @@
   .led-controls {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 6px;
     min-width: 0;
   }
   .tool-row {
@@ -868,7 +868,7 @@
     height: 24px;
     padding: 0;
     border: 1px solid var(--glass-border-strong);
-    border-radius: 5px;
+    border-radius: var(--r);
     background: transparent;
     cursor: pointer;
   }
@@ -877,7 +877,7 @@
     align-items: center;
     gap: 5px;
     padding: 3px 7px;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid var(--hairline);
     background: var(--inset);
     color: var(--fg-muted);
@@ -939,7 +939,7 @@
     gap: 4px;
     min-height: 54px;
     padding: 4px;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid var(--glass-border-strong);
     background: var(--bg);
     overflow-x: auto;
@@ -947,7 +947,7 @@
   .tl-block {
     position: relative;
     min-width: 96px;
-    border-radius: 5px;
+    border-radius: var(--r);
     border: 1px solid var(--glass-border-strong);
     background: var(--glass);
     padding: 5px 10px 6px 8px;
