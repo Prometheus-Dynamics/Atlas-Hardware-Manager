@@ -3,8 +3,9 @@
 import { call } from "../api/client";
 
 export type Nt4Config = {
+  mode?: string;
   server: string | null;
-  listen: string | null;
+  listen?: string | null;
   name: string;
   period_ms: number;
   max_payload: number;
@@ -49,6 +50,37 @@ export function joinRules(list: string[] | undefined): string {
   return (list ?? []).join(", ");
 }
 
+export type Nt4Form = {
+  off: boolean;
+  server: string;
+  team: number | null;
+  name: string;
+  periodMs: number;
+  publishText: string;
+  acceptText: string;
+};
+export type Nt4Patch = Parameters<typeof setBoardNt4>[1];
+
+/** What the NT4 form sends, or the hint that keeps it from being sent. The form shows the board's live values
+ *  (Apply waits for them), so every field goes. Off sends `off` with the rest and no server; client mode sends its
+ *  server. A hint only saves a round trip the board would refuse, and keeps a node reached by Orion directly (which
+ *  takes the whole configuration, an empty server being off) from being switched off by an empty field. */
+export function nt4Patch(form: Nt4Form): { patch: Nt4Patch } | { hint: string } {
+  const rest = {
+    name: form.name.trim(),
+    period_ms: Number(form.periodMs) || 0,
+    publish: splitRules(form.publishText),
+    accept: splitRules(form.acceptText),
+  };
+  if (form.off) return { patch: { off: true, ...rest } };
+  const server = form.server.trim();
+  if (server) return { patch: { server, ...rest } };
+  if (form.team !== null && !(form.team >= 1 && form.team <= 25599)) {
+    return { hint: `team ${form.team} is not a team number (1 to 25599)` };
+  }
+  return { hint: "Client mode needs a server or a team number. Choose Off to switch it off." };
+}
+
 export async function getBoardNt4(id: string): Promise<Nt4Config> {
   return call<Nt4Config>("board.nt4.get", { id });
 }
@@ -56,6 +88,7 @@ export async function getBoardNt4(id: string): Promise<Nt4Config> {
 export async function setBoardNt4(
   id: string,
   patch: {
+    off?: boolean;
     server?: string;
     team?: number;
     name?: string;

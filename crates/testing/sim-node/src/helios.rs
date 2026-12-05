@@ -11,9 +11,13 @@
 //!   with the cursor of the last; with `after`, only the lines after it. One line is added every
 //!   [`LINE_EVERY`], so following finds new lines;
 //! - `board.journal.units`: the units with lines, sorted;
-//! - `board.software.restart`: answers null and adds the line a restart leaves.
+//! - `board.software.restart`: answers null and adds the line a restart leaves;
+//! - `board.nt4.get`, `.set`, `.reset` and `board.hostname.get`, `.set`: the NT4 link and the network name
+//!   the board keeps, in helios-api's shapes (`orion_bridge.rs` `nt4_now_json`, `hostname_now_json`). A
+//!   set changes what it is given and leaves the rest as it is; `off` switches client mode off.
 //!
-//! The checks and their words are helios-api's (`journal.rs` `Ask::from_args`). It is a test aid for the
+//! The checks and their words are helios-api's (`journal.rs` `Ask::from_args`, `orion_bridge.rs`
+//! `Nt4Request::from_args` and `hostname_request` at HeliOS 4ca583c2). It is a test aid for the
 //! app's pages; nothing here stands for a board's behaviour beyond these shapes.
 
 use std::sync::Arc;
@@ -34,11 +38,18 @@ use serde_json::{Value, json};
 /// The program name it connects as (a board's is `helios-api`).
 pub const PROGRAM: &str = "helios-api";
 /// The calls it offers.
-pub const CALLS: [&str; 3] = [
+pub const CALLS: [&str; 8] = [
     "board.journal",
     "board.journal.units",
     "board.software.restart",
+    "board.nt4.get",
+    "board.nt4.set",
+    "board.nt4.reset",
+    "board.hostname.get",
+    "board.hostname.set",
 ];
+/// The network name the simulated board has from its image.
+pub const IMAGE_HOSTNAME: &str = "sim-board";
 /// How often a new journal line comes.
 pub const LINE_EVERY: Duration = Duration::from_secs(1);
 /// helios-api's most lines in one answer (`journal.rs` `MAX_LINES`).
@@ -72,12 +83,155 @@ struct Line {
     text: String,
 }
 
-/// The journal: the lines the board starts with, one more each [`LINE_EVERY`].
+/// The journal: the lines the board starts with, one more each [`LINE_EVERY`]; and the NT4 link and
+/// network name it keeps.
 #[derive(Debug)]
 struct Journal {
     lines: Vec<Line>,
     started: Instant,
     ticks: u64,
+    link: Link,
+    hostname: Option<String>,
+}
+
+/// The NT4 link as Orion keeps it: what was set, Orion's defaults for the rest when read.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct Link {
+    server: Option<String>,
+    name: Option<String>,
+    period_ms: Option<u32>,
+    max_payload: Option<u32>,
+    publish: Vec<String>,
+    accept: Vec<String>,
+    overridden: bool,
+}
+
+impl Link {
+    /// As helios-api's `nt4_now_json` gives it, with Orion's defaults (name `orion`, 20 ms, 1024 B) in
+    /// client mode and zeros when off.
+    fn json(&self) -> Value {
+        let client = self.server.is_some();
+        json!({
+            "supported": true,
+            "mode": if client { "client" } else { "off" },
+            "server": self.server,
+            "name": if client { self.name.clone().unwrap_or_else(|| "orion".to_owned()) } else { String::new() },
+            "period_ms": if client { self.period_ms.unwrap_or(20) } else { 0 },
+            "max_payload": if client { self.max_payload.unwrap_or(1024) } else { 0 },
+            "connected": client,
+            "overridden": self.overridden,
+            "publish": self.publish,
+            "accept": self.accept,
+            "sent": 0, "taken": 0, "expired": 0, "refused": 0,
+            "status": if client { "connected" } else { "off" },
+        })
+    }
+
+    /// `board.nt4.set`, checked and applied as helios-api does: what is given changes, the rest is left.
+    fn set(&mut self, args: &Value) -> Result<(), String> {
+        let text = |key: &str| {
+            args.get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        let number = |key: &str| -> Result<Option<u32>, String> {
+            match args.get(key).and_then(Value::as_u64) {
+                None | Some(0) => Ok(None),
+                Some(n) => u32::try_from(n)
+                    .map(Some)
+                    .map_err(|_| format!("`{key}` {n} is too large")),
+            }
+        };
+        let list = |key: &str| -> Vec<String> {
+            args.get(key)
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let off = args.get("off").and_then(Value::as_bool) == Some(true);
+        let team = args.get("team").and_then(Value::as_u64).unwrap_or(0);
+        if off && (text("server").is_some() || team != 0) {
+            return Err(
+                "`off` switches client mode off: it does not go with a server or team".into(),
+            );
+        }
+        let mut server = text("server");
+        if server.is_none() {
+            match team {
+                0 => {}
+                team @ 1..=25599 => {
+                    server = Some(format!("10.{}.{}.2:5810", team / 100, team % 100))
+                }
+                team => return Err(format!("team {team} is not a team number (1 to 25599)")),
+            }
+        }
+        let name = text("name");
+        let period_ms = number("period_ms")?;
+        let max_payload = number("max_payload")?;
+        let publish = list("publish");
+        let accept = list("accept");
+        if !off
+            && server.is_none()
+            && name.is_none()
+            && period_ms.is_none()
+            && max_payload.is_none()
+            && publish.is_empty()
+            && accept.is_empty()
+        {
+            return Err(
+                "nothing to change: give a server or team, a name, a period, a payload size, rules or off".into(),
+            );
+        }
+        if off {
+            self.server = None;
+        } else if server.is_some() {
+            self.server = server;
+        }
+        self.name = name.or(self.name.take());
+        self.period_ms = period_ms.or(self.period_ms);
+        self.max_payload = max_payload.or(self.max_payload);
+        if !publish.is_empty() {
+            self.publish = publish;
+        }
+        if !accept.is_empty() {
+            self.accept = accept;
+        }
+        self.overridden = true;
+        Ok(())
+    }
+}
+
+/// The name `board.hostname.set` gives, checked as one DNS label as helios-api checks it; an empty name
+/// gives back the image's.
+fn hostname_request(args: &Value) -> Result<Option<String>, String> {
+    let Some(name) = args
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
+    };
+    let label = name.len() <= 63
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    if !label {
+        return Err(format!(
+            "`{name}` is not a network name: up to 63 letters, digits and `-`, not starting or ending with `-`"
+        ));
+    }
+    Ok(Some(name.to_ascii_lowercase()))
 }
 
 fn wall_ms() -> u64 {
@@ -126,6 +280,8 @@ impl Journal {
             ],
             started: Instant::now(),
             ticks: 0,
+            link: Link::default(),
+            hostname: None,
         }
     }
 
@@ -218,6 +374,15 @@ impl Journal {
         json!({ "units": units })
     }
 
+    fn hostname_json(&self) -> Value {
+        json!({
+            "supported": true,
+            "hostname": self.hostname.as_deref().unwrap_or(IMAGE_HOSTNAME),
+            "default_hostname": IMAGE_HOSTNAME,
+            "said": "",
+        })
+    }
+
     fn answer(&mut self, name: &str, args: &[u8]) -> Result<Value, String> {
         let args: Value = if args.is_empty() {
             json!({})
@@ -236,6 +401,20 @@ impl Journal {
                     text: "helios-api: restart asked; the board's applications restart".to_owned(),
                 });
                 Ok(Value::Null)
+            }
+            "board.nt4.get" => Ok(self.link.json()),
+            "board.nt4.set" => {
+                self.link.set(&args)?;
+                Ok(self.link.json())
+            }
+            "board.nt4.reset" => {
+                self.link = Link::default();
+                Ok(self.link.json())
+            }
+            "board.hostname.get" => Ok(self.hostname_json()),
+            "board.hostname.set" => {
+                self.hostname = hostname_request(&args)?;
+                Ok(self.hostname_json())
             }
             other => Err(format!("no call named `{other}`")),
         }
@@ -441,6 +620,53 @@ mod tests {
         assert_eq!(
             journal.answer("board.journal.units", b"").unwrap()["units"][0],
             "helios-api.service"
+        );
+    }
+
+    /// The NT4 link and the network name are checked with helios-api's words, and a set leaves what it
+    /// is not given (HeliOS `an_nt4_set_is_checked_before_it_goes_to_orion`, `a_host_name_is_one_label...`).
+    #[test]
+    fn the_settings_are_checked_and_kept_as_helios_api_does() {
+        let mut api = Journal::new();
+        let set = |api: &mut Journal, args: &str| api.answer("board.nt4.set", args.as_bytes());
+        let now = set(&mut api, r#"{"team":6390,"period_ms":0}"#).unwrap();
+        assert_eq!(now["server"], "10.63.90.2:5810");
+        assert_eq!(now["period_ms"], 20);
+        let now = set(&mut api, r#"{"period_ms":10}"#).unwrap();
+        assert_eq!(
+            now["server"], "10.63.90.2:5810",
+            "a period alone leaves the server"
+        );
+        assert_eq!(now["period_ms"], 10);
+        assert_eq!(
+            set(&mut api, r#"{"team":25600}"#).unwrap_err(),
+            "team 25600 is not a team number (1 to 25599)"
+        );
+        assert!(
+            set(&mut api, r#"{"server":"","publish":[]}"#)
+                .unwrap_err()
+                .starts_with("nothing to change")
+        );
+        assert!(
+            set(&mut api, r#"{"off":true,"team":1}"#)
+                .unwrap_err()
+                .starts_with("`off` switches")
+        );
+        assert_eq!(set(&mut api, r#"{"off":true}"#).unwrap()["mode"], "off");
+
+        assert_eq!(
+            api.answer("board.hostname.set", br#"{"name":"bench.local"}"#)
+                .unwrap_err(),
+            "`bench.local` is not a network name: up to 63 letters, digits and `-`, not starting or ending with `-`"
+        );
+        assert_eq!(
+            api.answer("board.hostname.set", br#"{"name":" Bench-2 "}"#)
+                .unwrap()["hostname"],
+            "bench-2"
+        );
+        assert_eq!(
+            api.answer("board.hostname.set", br#"{"name":""}"#).unwrap()["hostname"],
+            IMAGE_HOSTNAME
         );
     }
 

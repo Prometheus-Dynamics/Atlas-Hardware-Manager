@@ -106,34 +106,54 @@ for (const colorScheme of ["light", "dark"] as const) {
   });
 }
 
-// The board's NT4 and host name setters refuse what helios-api refuses, with its words, and the board keeps what it
-// had. Before, a team out of range kept the old server and was applied, and a name with a dot was taken.
+// The board's NT4 and host name settings. On a board whose helios-api offers them over Orion (the simulated one), the
+// board checks them: its words show and it keeps what it had. The NT4 client is switched off by its own control. A
+// team out of range is caught by the form, in the board's words, before anything is sent. A node without helios-api
+// is set through Orion's own features, the form's values being the whole configuration.
+const nt4 = async (bridge: { call(name: string, args?: unknown): Promise<unknown> }, id: string) =>
+  (await bridge.call("board.nt4.get", { id })) as { mode: string; server: string | null; period_ms: number };
+
+async function openBoardSettings(app: Page, id: string) {
+  await open(app);
+  const pick = app.getByLabel("Target board for Orion and NT4 settings");
+  if (await pick.count()) await pick.selectOption(id);
+  await expect(app.locator("[data-nt4-apply]")).toBeEnabled(SETTLE);
+}
+
 for (const colorScheme of ["light", "dark"] as const) {
   test.describe(colorScheme, () => {
     test.use({ colorScheme });
-    test(`a board's NT4 team and host name are refused with the reason, and nothing changes (${colorScheme})`, async ({
+    test(`a board's helios-api decides its NT4 and host name, and Off switches the client off (${colorScheme})`, async ({
       app,
       bridge,
     }) => {
       const id = DEMO.running.id;
-      await open(app);
-      const pick = app.getByLabel("Target board for Orion and NT4 settings");
-      if (await pick.count()) await pick.selectOption(id);
+      await demoSettled(app);
+      await bridge.call("sim.node", { helios: true });
+      await openBoardSettings(app, id);
       const team = app.getByLabel("NT4 FRC Team Number");
-      await expect(team).toBeEnabled(SETTLE);
+      const apply = app.locator("[data-nt4-apply]");
 
       await team.fill("1234");
-      await app.locator("[data-nt4-apply]").click();
+      await apply.click();
       await expect(app.locator(".main")).toContainText("Applied NT4 settings live", SETTLE);
-      const before = (await bridge.call("board.nt4.get", { id })) as { server: string | null };
-      expect(before.server).toBe("10.12.34.2");
+      expect(await nt4(bridge, id)).toMatchObject({ mode: "client", server: "10.12.34.2" });
 
+      // Caught by the form in the board's words; nothing is sent and the board keeps its server.
       await team.fill("25600");
-      await expect(app.getByLabel("NT4 Server Address")).toHaveValue("");
-      await app.locator("[data-nt4-apply]").click();
-      await expect(app.locator(".main")).toContainText("team 25600 is not a team number (1 to 25599)", SETTLE);
-      expect(((await bridge.call("board.nt4.get", { id })) as { server: string | null }).server).toBe("10.12.34.2");
+      await apply.click();
+      await expect(app.locator(".main")).toContainText("team 25600 is not a team number (1 to 25599)");
+      expect((await nt4(bridge, id)).server).toBe("10.12.34.2");
 
+      const clientMode = app.getByRole("radiogroup", { name: "NT4 client mode" });
+      await expect(clientMode.getByRole("radio", { name: "On", exact: true })).toHaveAttribute("aria-checked", "true");
+      await clientMode.getByRole("radio", { name: "Off", exact: true }).click();
+      await expect(clientMode.getByRole("radio", { name: "Off", exact: true })).toHaveAttribute("aria-checked", "true");
+      await apply.click();
+      await expect(app.locator(".main")).toContainText("Applied NT4 settings live", SETTLE);
+      expect(await nt4(bridge, id)).toMatchObject({ mode: "off", server: null });
+
+      // The board's own refusal, in its words; its name stays.
       const host = app.getByLabel("Board Hostname");
       const was = ((await bridge.call("board.hostname.get", { id })) as { hostname: string }).hostname;
       await host.fill("bench.local");
@@ -143,6 +163,22 @@ for (const colorScheme of ["light", "dark"] as const) {
         SETTLE,
       );
       expect(((await bridge.call("board.hostname.get", { id })) as { hostname: string }).hostname).toBe(was);
+    });
+
+    test(`a node without helios-api is set by Orion's own NT4, the form as its whole configuration (${colorScheme})`, async ({
+      app,
+      bridge,
+    }) => {
+      const id = DEMO.running.id;
+      await openBoardSettings(app, id);
+      await app.getByLabel("NT4 FRC Team Number").fill("1234");
+      await app.getByLabel("NT4 Publish Period ms").fill("40");
+      await app.locator("[data-nt4-apply]").click();
+      await expect(app.locator(".main")).toContainText("Applied NT4 settings live", SETTLE);
+      expect(await nt4(bridge, id)).toMatchObject({ mode: "client", server: "10.12.34.2", period_ms: 40 });
+      await app.getByRole("radiogroup", { name: "NT4 client mode" }).getByRole("radio", { name: "Off", exact: true }).click();
+      await app.locator("[data-nt4-apply]").click();
+      await expect.poll(async () => (await nt4(bridge, id)).mode, SETTLE).toBe("off");
     });
   });
 }

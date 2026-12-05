@@ -217,128 +217,58 @@ impl Nt4Config {
     }
 }
 
-/// What `board.nt4.set` asks for. It is checked as helios-api checks the same call (its
-/// `orion_bridge.rs` `Nt4Request`), with the same words, so the call answers the same whichever way
-/// it reaches the board. A text field is trimmed and empty means left out. A number of 0 means left
-/// out. `team` gives the server `10.TE.AM.2:5810` when `server` is left out. A set that changes
-/// nothing is refused. Values go to the board as given: nothing is clamped.
-#[derive(Debug, Default, PartialEq, Eq)]
-struct Nt4Request {
+/// `board.nt4.set` on a node without helios-api: the form's values as the whole configuration Orion
+/// takes (`Nt4ConfigUpdate`), with nothing checked or filled here. Orion's own meaning holds: no server
+/// (or `off`) is client mode off, no name is `orion`, no period or payload is Orion's default. `team` is
+/// not read: the form turns a team into its server.
+#[derive(Deserialize)]
+struct Nt4Whole {
+    id: String,
+    #[serde(default)]
+    off: bool,
+    #[serde(default)]
     server: Option<String>,
+    #[serde(default)]
     name: Option<String>,
+    #[serde(default)]
     period_ms: Option<u32>,
+    #[serde(default)]
     max_payload: Option<u32>,
+    #[serde(default)]
     publish: Vec<String>,
+    #[serde(default)]
     accept: Vec<String>,
 }
 
-impl Nt4Request {
-    fn from_args(args: &Value) -> Result<Self, String> {
-        let text = |key: &str| {
-            args.get(key)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        };
-        let number = |key: &str| -> Result<Option<u32>, String> {
-            match args.get(key).and_then(Value::as_u64) {
-                None | Some(0) => Ok(None),
-                Some(n) => u32::try_from(n)
-                    .map(Some)
-                    .map_err(|_| format!("`{key}` {n} is too large")),
-            }
-        };
-        let list = |key: &str| -> Vec<String> {
-            args.get(key)
-                .and_then(Value::as_array)
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        let mut server = text("server");
-        if server.is_none() {
-            match args.get("team").and_then(Value::as_u64).unwrap_or(0) {
-                0 => {}
-                team @ 1..=25599 => {
-                    server = Some(format!("10.{}.{}.2:5810", team / 100, team % 100));
-                }
-                team => return Err(format!("team {team} is not a team number (1 to 25599)")),
-            }
+impl Nt4Whole {
+    fn server(&self) -> Option<&str> {
+        if self.off {
+            return None;
         }
-        let request = Self {
-            server,
-            name: text("name"),
-            period_ms: number("period_ms")?,
-            max_payload: number("max_payload")?,
-            publish: list("publish"),
-            accept: list("accept"),
-        };
-        if request == Self::default() {
-            return Err(
-                "nothing to change: give a server or team, a name, a period, a payload size or rules"
-                    .into(),
-            );
-        }
-        Ok(request)
+        self.server
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
     }
 
-    /// The whole configuration to send. Orion takes a whole one: a field it is not given goes back
-    /// to its default, so no server stops client mode and no name is `orion`. So each field left out
-    /// is filled from what the board reports `now`, and "left out" means "left as it is". A server
-    /// is kept only from client mode: in server mode `now.server` is the address listened on.
-    fn over(&self, now: &Nt4ConfigNow) -> Self {
-        let client = now.mode == "client";
-        let kept = |value: &str| (client && !value.is_empty()).then(|| value.to_owned());
-        let kept_number = |value: u32| (value != 0).then_some(value);
-        Self {
-            server: self.server.clone().or_else(|| kept(&now.server)),
-            name: self.name.clone().or_else(|| kept(&now.name)),
-            period_ms: self.period_ms.or_else(|| kept_number(now.period_ms)),
-            max_payload: self.max_payload.or_else(|| kept_number(now.max_payload)),
-            publish: if self.publish.is_empty() {
-                now.publish.clone()
-            } else {
-                self.publish.clone()
-            },
-            accept: if self.accept.is_empty() {
-                now.accept.clone()
-            } else {
-                self.accept.clone()
-            },
-        }
+    fn name(&self) -> Option<&str> {
+        self.name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
     }
 }
 
-/// The name `board.hostname.set` gives the board, checked as one DNS label as helios-api checks the
-/// same call (its `hostname_request`), with the same words. An empty or missing name gives back the
-/// name the board had from its image.
-fn hostname_request(args: &Value) -> Result<Option<String>, String> {
-    let Some(name) = args
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return Ok(None);
-    };
-    let label = name.len() <= 63
-        && !name.starts_with('-')
-        && !name.ends_with('-')
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-    if !label {
-        return Err(format!(
-            "`{name}` is not a network name: up to 63 letters, digits and `-`, not starting or ending with `-`"
-        ));
-    }
-    Ok(Some(name.to_owned()))
+/// The board, when its helios-api offers `call` over Orion (its `helios-*` resource): then the call goes
+/// there as it is, and the board's answer or words are the call's (see `crate::helios`). `None` for a
+/// node without it, which is reached by Orion's own features instead.
+async fn by_helios(core: &Core, target: &Target, id: &str, call: &str) -> Option<Handle> {
+    let handle = connected(core, target).ok()?;
+    let offers = crate::helios::offers(&handle, id).await.ok()?;
+    offers
+        .iter()
+        .any(|offered| offered == call)
+        .then_some(handle)
 }
 
 /// The state the board pages share. Held by the core.
@@ -2498,8 +2428,13 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             fetch_root_logs(handle, max_lines).await.map_err(CallError)
         }
         "board.nt4.get" => {
-            let OnBoard { id } = args(name, arguments)?;
+            let OnBoard { id } = args(name, arguments.clone())?;
             let target = target(core, &id)?;
+            if let Some(handle) = by_helios(core, &target, &id, name).await {
+                return crate::helios::call(&handle, &id, name, &arguments)
+                    .await
+                    .map_err(CallError);
+            }
             let is_sim = *core.mode() == Mode::Sim;
             let board_name = board_display_name(core, &target);
             if !is_sim && let Ok(handle) = connected(core, &target) {
@@ -2520,20 +2455,23 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         }
         "board.nt4.set" => {
             let OnBoard { id } = args(name, arguments.clone())?;
-            let request = Nt4Request::from_args(&arguments).map_err(CallError)?;
             let target = target(core, &id)?;
+            if let Some(handle) = by_helios(core, &target, &id, name).await {
+                return crate::helios::call(&handle, &id, name, &arguments)
+                    .await
+                    .map_err(CallError);
+            }
+            let whole: Nt4Whole = args(name, arguments)?;
             core.log().breadcrumb(&format!("board.nt4.set on {id}"));
             if *core.mode() != Mode::Sim {
                 let handle = connected(core, &target)?;
-                // Read and set in one turn on the board's connection, so what is kept is what it had.
                 let now = handle
                     .with_bridge(move |orion| {
-                        let whole = request.over(&orion.nt4_config()?);
                         let publish: Vec<&str> = whole.publish.iter().map(String::as_str).collect();
                         let accept: Vec<&str> = whole.accept.iter().map(String::as_str).collect();
                         orion.set_nt4_config(&Nt4ConfigUpdate {
-                            server: whole.server.as_deref(),
-                            name: whole.name.as_deref(),
+                            server: whole.server(),
+                            name: whole.name(),
                             period_ms: whole.period_ms,
                             max_payload: whole.max_payload,
                             publish: &publish,
@@ -2548,50 +2486,40 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 lock(&core.boards().nt4).insert(id, cfg.clone());
                 return serde_json::to_value(cfg).map_err(|e| CallError(e.to_string()));
             }
+            // The simulated node's comm core keeps no NT4 link: Orion's meaning is kept here.
             let board_name = board_display_name(core, &target);
             let cfg = {
                 let mut map = lock(&core.boards().nt4);
                 let entry = map
-                    .entry(id)
+                    .entry(whole.id.clone())
                     .or_insert_with(|| Nt4Config::defaults_for(&board_name, true));
-                if request.server.is_some() {
-                    entry.server = request.server;
-                }
-                if let Some(n) = request.name {
-                    entry.name = n;
-                }
-                if let Some(p) = request.period_ms {
-                    entry.period_ms = p;
-                }
-                if let Some(m) = request.max_payload {
-                    entry.max_payload = m;
-                }
-                if !request.publish.is_empty() {
-                    entry.publish = request.publish;
-                }
-                if !request.accept.is_empty() {
-                    entry.accept = request.accept;
-                }
-                entry.mode = if entry.server.is_some() {
-                    "client"
-                } else {
-                    "off"
-                }
-                .to_owned();
-                entry.supported = true;
-                entry.overridden = true;
-                entry.connected = entry.server.is_some();
-                entry.status = match &entry.server {
+                let server = whole.server().map(str::to_owned);
+                entry.mode = if server.is_some() { "client" } else { "off" }.to_owned();
+                entry.connected = server.is_some();
+                entry.status = match &server {
                     Some(server) => format!("connected ({server})"),
                     None => "off".to_owned(),
                 };
+                entry.server = server;
+                entry.name = whole.name().unwrap_or("orion").to_owned();
+                entry.period_ms = whole.period_ms.filter(|p| *p != 0).unwrap_or(20);
+                entry.max_payload = whole.max_payload.filter(|m| *m != 0).unwrap_or(1024);
+                entry.publish = whole.publish;
+                entry.accept = whole.accept;
+                entry.supported = true;
+                entry.overridden = true;
                 entry.clone()
             };
             serde_json::to_value(cfg).map_err(|e| CallError(e.to_string()))
         }
         "board.nt4.reset" => {
-            let OnBoard { id } = args(name, arguments)?;
+            let OnBoard { id } = args(name, arguments.clone())?;
             let target = target(core, &id)?;
+            if let Some(handle) = by_helios(core, &target, &id, name).await {
+                return crate::helios::call(&handle, &id, name, &arguments)
+                    .await
+                    .map_err(CallError);
+            }
             let is_sim = *core.mode() == Mode::Sim;
             let board_name = board_display_name(core, &target);
             core.log().breadcrumb(&format!("board.nt4.reset on {id}"));
@@ -2610,8 +2538,13 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             serde_json::to_value(cfg).map_err(|e| CallError(e.to_string()))
         }
         "board.hostname.get" => {
-            let OnBoard { id } = args(name, arguments)?;
+            let OnBoard { id } = args(name, arguments.clone())?;
             let target = target(core, &id)?;
+            if let Some(handle) = by_helios(core, &target, &id, name).await {
+                return crate::helios::call(&handle, &id, name, &arguments)
+                    .await
+                    .map_err(CallError);
+            }
             let default_name = board_display_name(core, &target);
             if *core.mode() == Mode::Sim {
                 let current = lock(&core.boards().sim_hostnames)
@@ -2644,10 +2577,26 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             }
         }
         "board.hostname.set" => {
-            let OnBoard { id } = args(name, arguments.clone())?;
-            let cleaned = hostname_request(&arguments).map_err(CallError)?;
+            #[derive(Deserialize)]
+            struct HostnameSetArgs {
+                id: String,
+                #[serde(default)]
+                name: Option<String>,
+            }
+            let HostnameSetArgs {
+                id,
+                name: next_name,
+            } = args(name, arguments.clone())?;
             let target = target(core, &id)?;
+            if let Some(handle) = by_helios(core, &target, &id, name).await {
+                return crate::helios::call(&handle, &id, name, &arguments)
+                    .await
+                    .map_err(CallError);
+            }
             let default_name = board_display_name(core, &target);
+            let cleaned = next_name
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
             core.log().breadcrumb(&format!(
                 "board.hostname.set {} -> {:?}",
                 id,
@@ -3722,107 +3671,5 @@ mod tests {
         let written = std::fs::read(path).expect("snapshot file written");
         assert_eq!(written, [0xFF, 0xD8, 0xFF, 0xD9]);
         let _ = std::fs::remove_file(path);
-    }
-
-    /// `board.nt4.set` is checked before anything goes to the board, with helios-api's words: a team
-    /// outside 1 to 25599, a number too large and a set that changes nothing are refused; a server
-    /// wins over a team; 0 and empty text are left out.
-    #[test]
-    fn an_nt4_set_is_checked_as_helios_api_checks_it() {
-        use super::Nt4Request;
-        use serde_json::{Value, json};
-        let team =
-            Nt4Request::from_args(&json!({ "id": "b", "team": 6390, "period_ms": 0 })).unwrap();
-        assert_eq!(team.server.as_deref(), Some("10.63.90.2:5810"));
-        assert_eq!(team.period_ms, None, "0 leaves the period as it is");
-        let server =
-            Nt4Request::from_args(&json!({ "server": " 10.0.0.2 ", "team": 254 })).unwrap();
-        assert_eq!(
-            server.server.as_deref(),
-            Some("10.0.0.2"),
-            "a server wins over a team"
-        );
-        assert_eq!(
-            Nt4Request::from_args(&json!({ "period_ms": 1 }))
-                .unwrap()
-                .period_ms,
-            Some(1),
-            "a period is sent as given, not clamped"
-        );
-
-        let refused = |args: Value| Nt4Request::from_args(&args).unwrap_err();
-        assert_eq!(
-            refused(json!({ "team": 25600 })),
-            "team 25600 is not a team number (1 to 25599)"
-        );
-        assert_eq!(
-            refused(json!({ "period_ms": 1u64 << 40 })),
-            "`period_ms` 1099511627776 is too large"
-        );
-        assert!(
-            refused(json!({ "id": "b", "server": "", "publish": [] }))
-                .starts_with("nothing to change")
-        );
-    }
-
-    /// Orion takes a whole NT4 configuration, so a field left out of `board.nt4.set` is filled from
-    /// what the board has: left as it is, not put back to Orion's default.
-    #[test]
-    fn an_nt4_set_keeps_what_it_leaves_out() {
-        use super::Nt4Request;
-        use orion::node::Nt4ConfigNow;
-        use serde_json::json;
-        let now = |mode: &str| Nt4ConfigNow {
-            mode: mode.to_owned(),
-            server: "10.63.90.2:5810".to_owned(),
-            name: "bench".to_owned(),
-            period_ms: 40,
-            max_payload: 2048,
-            connected: true,
-            overridden: true,
-            publish: vec!["lemnos.*".to_owned()],
-            accept: vec!["robot.*".to_owned()],
-            sent: 0,
-            taken: 0,
-            expired: 0,
-            refused: 0,
-        };
-        let period = Nt4Request::from_args(&json!({ "period_ms": 10 })).unwrap();
-        let whole = period.over(&now("client"));
-        assert_eq!(whole.server.as_deref(), Some("10.63.90.2:5810"));
-        assert_eq!(whole.name.as_deref(), Some("bench"));
-        assert_eq!(whole.period_ms, Some(10));
-        assert_eq!(whole.max_payload, Some(2048));
-        assert_eq!(whole.publish, ["lemnos.*"]);
-        assert_eq!(whole.accept, ["robot.*"]);
-
-        let rules = Nt4Request::from_args(&json!({ "publish": ["styx.*"] })).unwrap();
-        assert_eq!(rules.over(&now("client")).publish, ["styx.*"]);
-        // In server mode the board's `server` is the address it listens on, never a server to join.
-        let listening = Nt4Request::from_args(&json!({ "name": "x" })).unwrap();
-        assert_eq!(listening.over(&now("server")).server, None);
-    }
-
-    /// `board.hostname.set` takes one network name, with helios-api's words; empty gives back the
-    /// image's name.
-    #[test]
-    fn a_host_name_is_one_label_and_empty_gives_back_the_image_name() {
-        use super::hostname_request;
-        use serde_json::json;
-        assert_eq!(
-            hostname_request(&json!({ "name": " bench-2 " }))
-                .unwrap()
-                .as_deref(),
-            Some("bench-2")
-        );
-        assert_eq!(hostname_request(&json!({ "name": "" })).unwrap(), None);
-        assert_eq!(hostname_request(&json!({ "name": null })).unwrap(), None);
-        assert_eq!(
-            hostname_request(&json!({ "name": "bench.local" })).unwrap_err(),
-            "`bench.local` is not a network name: up to 63 letters, digits and `-`, not starting or ending with `-`"
-        );
-        for bad in ["-bench", "bench-", "be nch", &"a".repeat(64)] {
-            assert!(hostname_request(&json!({ "name": bad })).is_err(), "{bad}");
-        }
     }
 }

@@ -13,8 +13,8 @@
     parseTeamFromServer,
     resetBoardNt4,
     setBoardNt4,
-    splitRules,
     teamToServer,
+    nt4Patch,
     type Nt4Config,
   } from "../board/nt4";
   import type { BoardAction, BoardDevice } from "../board/types";
@@ -45,6 +45,7 @@
 
   let nt4Team = $state<number | null>(prefs.defaultTeam);
   let nt4Server = $state(prefs.defaultTeam !== null ? teamToServer(prefs.defaultTeam) : "");
+  let nt4Off = $state(false);
   let nt4Name = $state("");
   let nt4PeriodMs = $state(20);
   let nt4PublishText = $state("lemnos.*, styx.*");
@@ -56,6 +57,7 @@
 
   function applyNt4(cfg: Nt4Config) {
     nt4State = cfg;
+    nt4Off = cfg.mode === "off";
     nt4Server = cfg.server ?? "";
     const parsed = parseTeamFromServer(cfg.server);
     if (parsed !== null) nt4Team = parsed;
@@ -78,15 +80,22 @@
     if (!boardId || nt4Saving) return;
     nt4Saving = true;
     nt4Note = null;
+    const sent = nt4Patch({
+      off: nt4Off,
+      server: nt4Server,
+      team: nt4Team,
+      name: nt4Name,
+      periodMs: nt4PeriodMs,
+      publishText: nt4PublishText,
+      acceptText: nt4AcceptText,
+    });
+    if ("hint" in sent) {
+      nt4Note = { tone: "err", text: sent.hint };
+      nt4Saving = false;
+      return;
+    }
     try {
-      const updated = await setBoardNt4(boardId, {
-        server: nt4Server.trim(),
-        team: nt4Team ?? undefined,
-        name: nt4Name.trim(),
-        period_ms: Number(nt4PeriodMs) || 0,
-        publish: splitRules(nt4PublishText),
-        accept: splitRules(nt4AcceptText),
-      });
+      const updated = await setBoardNt4(boardId, sent.patch);
       applyNt4(updated);
       setPref("defaultTeam", nt4Team);
       nt4Note = {
@@ -485,6 +494,14 @@
           <div><span class="faint">Node</span><span>{boardName}</span></div>
         </div>
 
+        <div class="ctrl">
+          <span>NT4 Client</span>
+          <div class="seg" role="radiogroup" aria-label="NT4 client mode">
+            <button type="button" role="radio" aria-checked={!nt4Off} class:on={!nt4Off} disabled={!nt4State} onclick={() => (nt4Off = false)}>On</button>
+            <button type="button" role="radio" aria-checked={nt4Off} class:on={nt4Off} disabled={!nt4State} onclick={() => (nt4Off = true)}>Off</button>
+          </div>
+        </div>
+
         <div style="display:grid;grid-template-columns:1fr 1.3fr;gap:6px">
           <div class="ctrl">
             <span>FRC Team #</span>
@@ -493,6 +510,8 @@
               class="inp mono"
               bind:value={nt4Team}
               oninput={() => {
+                // A team or server typed is the client on.
+                nt4Off = false;
                 // A team out of range empties the server, so the call refuses the team in place of keeping the old server.
                 if (nt4Team !== null) nt4Server = nt4Team >= 1 && nt4Team <= 25599 ? teamToServer(nt4Team) : "";
               }}
@@ -500,7 +519,7 @@
           </div>
           <div class="ctrl">
             <span>NT4 Server</span>
-            <input type="text" class="inp mono" placeholder="10.TE.AM.2" bind:value={nt4Server} />
+            <input type="text" class="inp mono" placeholder="10.TE.AM.2" bind:value={nt4Server} oninput={() => (nt4Off = false)} />
           </div>
         </div>
 
@@ -534,7 +553,7 @@
             type="button"
             class="btn pri"
             style="flex:1"
-            disabled={!online || nt4Saving}
+            disabled={!online || nt4Saving || !nt4State}
             onclick={applyNt4Live}
           >
             <Icon name="check" />{nt4Saving ? "Applying…" : "Apply Live"}
