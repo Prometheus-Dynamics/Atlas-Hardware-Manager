@@ -650,25 +650,44 @@
   });
 
   type JournalEntry = { ts_ms: number; unit: string; level: string; text: string };
-  /** The most journal lines the page keeps while following. */
+  /** One board.journal answer (HeliOS api/board.toml `shape.journal`): `older` reads the lines before it (`before`),
+   *  null at the oldest kept line; `next` (and `cursor`) the lines after it; `truncated` that the board cut the page
+   *  to fit its answer. */
+  type JournalAnswer = {
+    entries: JournalEntry[];
+    cursor: string | null;
+    older?: string | null;
+    next?: string | null;
+    truncated?: boolean;
+  };
+  /** A page as the Logs view holds it: its lines, where the lines before it start, and on which side the board cut
+   *  it (going back it keeps the newest, so the cut is above; going forward it keeps the oldest, so below). */
+  type JournalPage = { entries: JournalEntry[]; older: string | null; cut: "above" | "below" | null };
+  /** The most journal lines the page keeps while following: past it, the oldest pages go. */
   const JOURNAL_KEEP = 2000;
-  /** The lines one journal read asks for. Never the whole journal: every read names `lines`.
-   *  A hosted board asks 12: HeliOS's MCU board sends an answer of at most 4608 bytes (boards/helios-mcu/src/orion.rs
-   *  `TX`) and drops a bigger one ("answer to call N lost: TooLarge"), and one line can take about 340 of them
-   *  (240 bytes of text, `LINE_MAX`, with its JSON). Goes once board.journal cuts its answer to fit (the coordinator,
-   *  2026-12-05: `before`/`older`/`truncated` in HeliOS round 7). */
+  /** The lines one journal read asks for, on every board. Never the whole journal: every read names `lines`, and a
+   *  board whose answer has less room sends fewer and says `truncated`. */
   const JOURNAL_PAGE = 300;
-  const JOURNAL_PAGE_HOSTED = 12;
-  let journalEntries = $state<JournalEntry[]>([]);
+  let journalPages = $state<JournalPage[]>([]);
   let journalUnits = $state<string[]>([]);
   let journalError = $state("");
   let journalReading = $state(false);
   let journalCursor: string | null = null;
   let journalFor = "";
+  /** Where Older reads from: the oldest page's `older`, null when that page starts at the board's oldest line. */
+  const journalOlder = $derived(journalPages[0]?.older ?? null);
 
-  /** Reads the board's journal: the newest lines of the chosen unit (`fresh`), or those after the last read. */
-  async function readJournal(fresh: boolean) {
+  const journalPageOf = (res: JournalAnswer, back: boolean): JournalPage => ({
+    entries: res.entries,
+    older: res.older ?? null,
+    cut: res.truncated ? (back ? "above" : "below") : null,
+  });
+
+  /** Reads the board's journal: the newest lines of the chosen unit (`fresh`), those after the last read, or
+   *  (`older`) the page before the oldest the view holds. */
+  async function readJournal(fresh: boolean, older = false) {
     if (!journalOffered || journalReading) return;
+    if (older && !journalOlder) return;
     const targetId = id;
     const unit = logUnit === "all" ? "" : logUnit;
     journalReading = true;
@@ -677,15 +696,27 @@
         const units = await call<{ units: string[] }>("board.journal.units", { id: targetId });
         if (id === targetId) journalUnits = units.units ?? [];
       }
-      const res = await call<{ entries: JournalEntry[]; cursor: string | null }>("board.journal", {
+      const res = await call<JournalAnswer>("board.journal", {
         id: targetId,
         unit,
-        lines: hostedDevice ? JOURNAL_PAGE_HOSTED : JOURNAL_PAGE,
-        after: fresh ? "" : (journalCursor ?? ""),
+        lines: JOURNAL_PAGE,
+        ...(older ? { before: journalOlder } : { after: fresh ? "" : (journalCursor ?? "") }),
       });
       if (id !== targetId || unit !== (logUnit === "all" ? "" : logUnit)) return;
-      journalEntries = fresh ? res.entries : [...journalEntries, ...res.entries].slice(-JOURNAL_KEEP);
-      journalCursor = res.cursor ?? journalCursor;
+      if (older) {
+        if (res.entries.length > 0 || res.older == null) journalPages = [journalPageOf(res, true), ...journalPages];
+      } else if (fresh) {
+        journalPages = [journalPageOf(res, true)];
+        journalCursor = res.next ?? res.cursor ?? null;
+      } else {
+        if (res.entries.length > 0) {
+          const pages = [...journalPages, journalPageOf(res, false)];
+          let lines = pages.reduce((n, page) => n + page.entries.length, 0);
+          while (lines > JOURNAL_KEEP && pages.length > 1) lines -= pages.shift()!.entries.length;
+          journalPages = pages;
+        }
+        journalCursor = res.next ?? res.cursor ?? journalCursor;
+      }
       journalError = "";
     } catch (e) {
       journalError = e instanceof Error ? e.message : String(e);
@@ -734,6 +765,31 @@
     }
   }
 
+  /** The board's brightness setting (its LEDs' and backlight's, in percent) as its `settings` topic says it: shown
+   *  when the board publishes one and takes `settings.set`. */
+  const boardBrightness = $derived(
+    typeof board?.board_settings?.brightness === "number" ? board.board_settings.brightness : null,
+  );
+  const brightnessOffered = $derived(online && heliosCalls.includes("settings.set") && boardBrightness !== null);
+  /** The value dragged or sent, shown until the board's topic says it. */
+  let brightnessDraft = $state<number | null>(null);
+  let brightnessError = $state("");
+  $effect(() => {
+    if (brightnessDraft !== null && boardBrightness === brightnessDraft) brightnessDraft = null;
+  });
+  async function setBrightness(value: number) {
+    brightnessDraft = value;
+    brightnessError = "";
+    breadcrumb(`board.settings.set brightness ${value} on ${id}`);
+    try {
+      await call("board.settings.set", { id, brightness: value });
+    } catch (e) {
+      brightnessDraft = null;
+      brightnessError = e instanceof Error ? e.message : String(e);
+      logUiError("board.settings.set", e);
+    }
+  }
+
   async function exportBoardDiagnostics() {
     if (exportingDiag) return;
     exportingDiag = true;
@@ -767,6 +823,8 @@
     text: string;
     isResult?: boolean;
     ts?: number;
+    /** Where the board cut a journal page to fit its answer: a mark between lines, not a line. */
+    cut?: boolean;
   };
   const fmtBootMs = (ms: number) => {
     const s = Math.floor(ms / 1000);
@@ -798,18 +856,31 @@
       });
     });
     if (journalOffered) {
-      journalEntries.forEach((entry, i) => {
-        // A hosted board stamps its lines with its milliseconds since it started, not the time of day: Clear
-        // empties what the page holds instead (clearLogs).
-        if (clearedAtMs && !hostedDevice && entry.ts_ms < clearedAtMs) return;
-        out.push({
-          key: `journal-${i}-${entry.ts_ms}`,
-          time: hostedDevice ? uptime(entry.ts_ms) : clock(entry.ts_ms),
-          unit: entry.unit,
-          level: entry.level === "error" ? "err" : entry.level === "warn" ? "warn" : "info",
-          text: entry.text,
-          ts: entry.ts_ms,
+      // Clear empties the pages the view holds (clearLogs): a hosted board stamps its lines with its milliseconds
+      // since it started, not the time of day, so no time says which lines came before the Clear.
+      const cutRow = (p: number, side: "above" | "below"): LogRow => ({
+        key: `journal-cut-${p}-${side}`,
+        time: "",
+        level: "info",
+        text:
+          side === "above"
+            ? "The board sent fewer lines than asked, to fit its answer: Older reads the lines before."
+            : "The board sent fewer lines than asked, to fit its answer: the next read brings the rest.",
+        cut: true,
+      });
+      journalPages.forEach((page, p) => {
+        if (page.cut === "above") out.push(cutRow(p, "above"));
+        page.entries.forEach((entry, i) => {
+          out.push({
+            key: `journal-${p}-${i}-${entry.ts_ms}`,
+            time: hostedDevice ? uptime(entry.ts_ms) : clock(entry.ts_ms),
+            unit: entry.unit,
+            level: entry.level === "error" ? "err" : entry.level === "warn" ? "warn" : "info",
+            text: entry.text,
+            ts: entry.ts_ms,
+          });
         });
+        if (page.cut === "below") out.push(cutRow(p, "below"));
       });
       return out;
     }
@@ -882,6 +953,7 @@
     const base = logsPaused && frozenLogs ? frozenLogs : liveLogRows;
     const q = logSearch.trim().toLowerCase();
     return base.filter((row) => {
+      if (row.cut) return true;
       if (logFilter === "warn" && row.level !== "warn" && row.level !== "err") return false;
       if (logFilter === "err" && row.level !== "err") return false;
       if (logUnit !== "all" && journalOffered) {
@@ -925,7 +997,7 @@
 
   function clearLogs() {
     clearedAtMs = Date.now();
-    if (hostedDevice) journalEntries = [];
+    if (journalOffered) journalPages = [];
     if (logsPaused) frozenLogs = [];
   }
 
@@ -1421,6 +1493,11 @@
           <span class="dot {softwareRestart.tone}"></span>{softwareRestart.text}
         </span>
       {/if}
+      {#if brightnessError}
+        <span class="chip err ell" style="max-width:420px" data-brightness-said title={brightnessError}>
+          <span class="dot err"></span>{brightnessError}
+        </span>
+      {/if}
       {#if locating}
         <span class="chip acc" data-locate-active><span class="dot acc pulse"></span>Locating board…</span>
       {/if}
@@ -1433,6 +1510,24 @@
       {#if board?.busy}
         <span class="chip warn" data-board-busy><span class="dot warn"></span>Busy · {board.busy.for_s} s</span>
         <button class="btn sm" data-busy-stop onclick={() => call("board.busy.stop", { id }).catch(() => {})}>Stop</button>
+      {/if}
+      {#if brightnessOffered}
+        <!-- The board's LEDs and backlight, in percent: sent when the slider is let go. -->
+        <label class="bright" data-brightness>
+          <Icon name="sun" />
+          <span>Brightness</span>
+          <input
+            type="range"
+            min="0"
+            max="100"
+            step="5"
+            aria-label="Board brightness"
+            value={brightnessDraft ?? boardBrightness}
+            oninput={(e) => (brightnessDraft = Number((e.currentTarget as HTMLInputElement).value))}
+            onchange={(e) => void setBrightness(Number((e.currentTarget as HTMLInputElement).value))}
+          />
+          <span class="mono bright-val" data-brightness-value>{brightnessDraft ?? boardBrightness}%</span>
+        </label>
       {/if}
       <button class="btn" class:dis={!canLocate} disabled={!canLocate || !!busy} onclick={triggerLocate}>
         <Icon name="locate" />{locating ? "Locating…" : "Locate"}
@@ -1849,7 +1944,7 @@
       <section class="panel fill" style="min-height:0" data-panel="board-logs">
         <div class="ph">
           <h2>Board Service Logs</h2>
-          <span class="chip neu mono">{shownLogs.length} lines</span>
+          <span class="chip neu mono">{shownLogs.filter((row) => !row.cut).length} lines</span>
           {#if rootLogFiles.length > 0}
             <span class="chip ok mono">{rootLogFiles.length} root {rootLogFiles.length === 1 ? "file" : "files"}</span>
           {/if}
@@ -1857,6 +1952,16 @@
           {#if journalOffered}
             <button type="button" class="btn sm quiet" data-journal-refresh disabled={journalReading} onclick={() => void readJournal(true)}>
               <Icon name="retry" />{journalReading ? "Reading…" : "Refresh"}
+            </button>
+            <!-- The page before the oldest the view holds; off at the board's oldest line. -->
+            <button
+              type="button"
+              class="btn sm quiet"
+              data-journal-older={journalOlder ? "more" : "first"}
+              disabled={journalReading || !journalOlder}
+              onclick={() => void readJournal(false, true)}
+            >
+              Older
             </button>
           {:else}
             <button type="button" class="btn sm quiet" disabled={!online || rootLogsFetching} onclick={() => void fetchRootLogs(true)}>
@@ -1936,12 +2041,16 @@
         {/if}
         <div class="pb log-scroll" style="flex:1;min-height:0">
           {#each shownLogs as row (row.key)}
+            {#if row.cut}
+              <div class="log-ln log-cut" data-journal-cut>{row.text}</div>
+            {:else}
             <div class="log-ln" data-result={row.isResult ? row.level : undefined}>
               <span class="log-time mono">{row.time}</span>
               {#if row.unit}<span class="unit-tag mono">{row.unit}</span>{/if}
               <span class="log-lvl lv-{row.level} mono">{row.level}</span>
               <span class="log-msg mono">{row.text}</span>
             </div>
+            {/if}
           {:else}
             <div class="empty-box" style="margin:0">{unread || "No log lines match the active filter."}</div>
           {/each}
@@ -2489,6 +2598,33 @@
     font-size: 11px;
     line-height: 1.45;
     border-bottom: 1px solid var(--hairline);
+  }
+  .bright {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    padding: 0 8px;
+    border: 1px solid var(--glass-border-strong);
+    background: var(--glass-strong);
+    border-radius: var(--r);
+    font-size: 11.5px;
+    font-weight: 500;
+    flex: none;
+  }
+  .bright input {
+    width: 96px;
+    accent-color: var(--accent);
+  }
+  .bright-val {
+    width: 3.5ch;
+    text-align: right;
+    font-size: 11px;
+  }
+  .log-cut {
+    color: var(--fg-faint);
+    font-style: italic;
+    border-bottom-style: dashed;
   }
   .log-time {
     color: var(--fg-faint);

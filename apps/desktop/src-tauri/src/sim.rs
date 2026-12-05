@@ -1290,6 +1290,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 plug: Option<String>,
                 plain: Option<String>,
                 panic: Option<String>,
+                /// The newest HeliOS board's longest answer, in bytes (0: its own room): a smaller one cuts a
+                /// journal page sooner.
+                answer_max: Option<usize>,
                 #[serde(default)]
                 unplug: bool,
             }
@@ -1323,6 +1326,14 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                     .ok_or_else(|| CallError::from("no simulated HeliOS board is plugged in"))?;
                 mcu.panic(&text);
             }
+            if let Some(bytes) = hook.answer_max {
+                let mcu = plugged
+                    .iter()
+                    .rev()
+                    .find(|mcu| mcu.name().is_some())
+                    .ok_or_else(|| CallError::from("no simulated HeliOS board is plugged in"))?;
+                mcu.set_answer_max(bytes);
+            }
             let ports: Vec<Value> = plugged
                 .iter()
                 .map(|mcu| {
@@ -1331,6 +1342,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                         "device": mcu.name(),
                         "located": mcu.located(),
                         "journal_lines": mcu.journal_lines(),
+                        "brightness": mcu.brightness(),
                     })
                 })
                 .collect();

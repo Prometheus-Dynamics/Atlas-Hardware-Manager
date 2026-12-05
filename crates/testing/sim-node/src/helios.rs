@@ -7,9 +7,11 @@
 //!   actions by full name (`<resource>.<call>`);
 //! - each call is an action of the same name on that resource, JSON in and out; a failed call fails
 //!   with its error as the detail;
-//! - `board.journal` (`unit`, `lines`, `after`): the newest lines of one unit or of all, oldest first,
-//!   with the cursor of the last; with `after`, only the lines after it. One line is added every
-//!   [`LINE_EVERY`], so following finds new lines;
+//! - `board.journal` (`unit`, `lines`, `after`, `before`): the newest lines of one unit or of all, oldest
+//!   first; with `after`, the oldest lines after it; with `before`, the newest lines before it; not both. `next`
+//!   (and `cursor`) is the last line's cursor, `older` the first's while an older line is there (HeliOS
+//!   `crates/helios-api/src/journal.rs`); its answers have room for any page, so `truncated` is false. One line is
+//!   added every [`LINE_EVERY`], so following finds new lines;
 //! - `board.journal.units`: the units with lines, sorted;
 //! - `board.software.restart`: answers null and adds the line a restart leaves;
 //! - `board.nt4.get`, `.set`, `.reset` and `board.hostname.get`, `.set`: the NT4 link and the network name
@@ -505,13 +507,16 @@ impl Journal {
         {
             return Err(format!("`{unit}` is not a unit name"));
         }
-        let after = match text("after") {
-            Some(cursor) => Some(
-                Self::after(cursor)
-                    .ok_or_else(|| "the cursor is not one the journal gave".to_owned())?,
-            ),
-            None => None,
+        let cursor = |key: &str| match text(key) {
+            Some(cursor) => Self::after(cursor)
+                .map(Some)
+                .ok_or_else(|| "the cursor is not one the journal gave".to_owned()),
+            None => Ok(None),
         };
+        let (after, before) = (cursor("after")?, cursor("before")?);
+        if after.is_some() && before.is_some() {
+            return Err("ask for the lines `after` a cursor or `before` one, not both".into());
+        }
         let lines = args
             .get("lines")
             .and_then(Value::as_u64)
@@ -522,16 +527,30 @@ impl Journal {
             .lines
             .iter()
             .enumerate()
-            .filter(|(index, line)| {
+            .filter(|(_, line)| unit.is_none_or(|unit| line.unit == unit))
+            .collect();
+        let window: Vec<&(usize, &Line)> = picked
+            .iter()
+            .filter(|(index, _)| {
                 after.is_none_or(|after| *index > after)
-                    && unit.is_none_or(|unit| line.unit == unit)
+                    && before.is_none_or(|before| *index < before)
             })
             .collect();
-        let newest = &picked[picked.len().saturating_sub(lines)..];
+        let newest = if after.is_some() {
+            &window[..lines.min(window.len())]
+        } else {
+            &window[window.len().saturating_sub(lines)..]
+        };
         let cursor = newest
             .last()
             .map(|(index, _)| Self::cursor(*index))
             .or_else(|| text("after").map(str::to_owned));
+        let older = newest.first().and_then(|(first, _)| {
+            picked
+                .iter()
+                .any(|(index, _)| index < first)
+                .then(|| Self::cursor(*first))
+        });
         let entries: Vec<Value> = newest
             .iter()
             .map(|(_, line)| {
@@ -545,7 +564,13 @@ impl Journal {
                 })
             })
             .collect();
-        Ok(json!({ "entries": entries, "cursor": cursor }))
+        Ok(json!({
+            "entries": entries,
+            "cursor": cursor,
+            "older": older,
+            "next": cursor,
+            "truncated": false,
+        }))
     }
 
     fn units(&self) -> Value {
@@ -932,6 +957,31 @@ mod tests {
             )
             .unwrap();
         assert_eq!(api["entries"][0]["level"], "error");
+        // Paged back with `older` to the first line, two at a time; both cursors at once are refused.
+        assert_eq!(all["older"], Value::Null);
+        let mut page = journal.answer("board.journal", br#"{"lines":2}"#).unwrap();
+        let mut texts = Vec::new();
+        while let Some(older) = page["older"].as_str().map(str::to_owned) {
+            texts.extend(page["entries"].as_array().unwrap().iter().rev().cloned());
+            page = journal
+                .answer(
+                    "board.journal",
+                    format!(r#"{{"lines":2,"before":"{older}"}}"#).as_bytes(),
+                )
+                .unwrap();
+        }
+        texts.extend(page["entries"].as_array().unwrap().iter().rev().cloned());
+        texts.reverse();
+        assert_eq!(texts, *all["entries"].as_array().unwrap());
+        assert_eq!(page["truncated"], false);
+        assert!(
+            journal
+                .answer(
+                    "board.journal",
+                    br#"{"after":"s=sim;i=1","before":"s=sim;i=2"}"#
+                )
+                .is_err()
+        );
         let after = journal
             .answer(
                 "board.journal",

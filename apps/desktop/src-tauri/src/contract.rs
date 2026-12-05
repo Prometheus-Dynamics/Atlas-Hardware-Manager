@@ -71,6 +71,9 @@ pub fn check(name: &str, args: &Value) -> Result<(), String> {
         Value::Object(object) => object,
         _ => return Err(format!("{name}: its arguments are not a JSON object")),
     };
+    if name == SETTINGS_SET {
+        return check_settings(given);
+    }
     for (key, value) in given {
         if key == BOARD_ID {
             continue;
@@ -103,6 +106,33 @@ pub fn check(name: &str, args: &Value) -> Result<(), String> {
 
 /// Where the API is written, for the words of a refusal.
 const SOURCE: &str = "helios/api/board.toml";
+
+/// The call that sets the board's UI settings. Its arguments are the settings themselves: "Takes the arguments (an
+/// object) as the user's choice of UI settings, a null going back to the default" (board.toml `settings.set`, which
+/// lists no `args` for that reason).
+const SETTINGS_SET: &str = "settings.set";
+
+/// `settings.set`'s arguments: each a field of the `settings` shape, of its type, or null (back to the default).
+fn check_settings(given: &serde_json::Map<String, Value>) -> Result<(), String> {
+    let settings = shape("settings").ok_or_else(|| format!("{SOURCE} has no `settings` shape"))?;
+    for (key, value) in given {
+        if key == BOARD_ID {
+            continue;
+        }
+        let (_, ty) = settings
+            .fields
+            .iter()
+            .find(|(field, _)| field == key)
+            .ok_or_else(|| format!("{SETTINGS_SET}: `{key}` is not a setting ({SOURCE})"))?;
+        if !value.is_null() && !fits(ty, value) {
+            return Err(format!(
+                "{SETTINGS_SET}: `{key}` is {}, not {ty} ({SOURCE})",
+                kind(value)
+            ));
+        }
+    }
+    Ok(())
+}
 
 /// Whether `value` is of the API's type `ty`.
 fn fits(ty: &str, value: &Value) -> bool {
@@ -155,6 +185,9 @@ pub const READS: &[(&str, &[&str])] = &[
         &[
             "entries",
             "cursor",
+            "older",
+            "next",
+            "truncated",
             "entries.ts_ms",
             "entries.unit",
             "entries.level",
@@ -162,6 +195,7 @@ pub const READS: &[(&str, &[&str])] = &[
         ],
     ),
     ("board.journal.units", &["units"]),
+    ("settings.set", &[]),
     (
         "board.nt4.get",
         &[
@@ -246,9 +280,13 @@ pub const READS: &[(&str, &[&str])] = &[
 ];
 
 /// The fields Atlas reads from a board's update topics: `(topic, fields)`, checked against the topic's data shape.
-/// `board:*` is read by atlas-board `hosted::identity` (a served device's name, firmware, chip, API and modules).
-pub const TOPIC_READS: &[(&str, &[&str])] =
-    &[("board:*", &["shown", "version", "api", "modules", "chip"])];
+/// `board:*` is read by atlas-board `hosted::identity` (a served device's name, firmware, chip, API and modules);
+/// `board_fast:*` and `settings` by `board.rs` (a hosted board's vitals; the Brightness setting of the board page).
+pub const TOPIC_READS: &[(&str, &[&str])] = &[
+    ("board:*", &["shown", "version", "api", "modules", "chip"]),
+    ("board_fast:*", &["ts_ms", "live", "scalars"]),
+    ("settings", &["brightness"]),
+];
 
 /// The data type of update topic `name` (`board:*` for every board's).
 #[must_use]
@@ -357,6 +395,22 @@ mod tests {
         );
         assert!(check("board.hostname.set", &json!({ "id": "a:b", "name": "" })).is_ok());
         assert!(check("board.locate", &Value::Null).is_ok());
+        assert!(
+            check(
+                "board.journal",
+                &json!({ "unit": "", "lines": 300, "before": "c" })
+            )
+            .is_ok()
+        );
+        // The settings are its arguments: each a setting of its type, or null for the default.
+        assert!(check("settings.set", &json!({ "id": "a:b", "brightness": 40 })).is_ok());
+        assert!(
+            check(
+                "settings.set",
+                &json!({ "brightness": null, "theme": "dark" })
+            )
+            .is_ok()
+        );
 
         let refused = |name: &str, args: Value| check(name, &args).unwrap_err();
         assert!(refused("board.pipeline.nothing", json!({})).contains("not a call"));
@@ -369,6 +423,11 @@ mod tests {
                 .contains("`lines` is a string, not u64")
         );
         assert!(refused("board.pipeline.delete", json!({})).contains("`name` is required"));
+        assert!(
+            refused("settings.set", json!({ "brightness": "dim" }))
+                .contains("`brightness` is a string, not u8")
+        );
+        assert!(refused("settings.set", json!({ "glow": 1 })).contains("`glow` is not a setting"));
         assert!(
             refused("board.hostname.set", json!({ "name": null }))
                 .contains("`name` is null, not string")

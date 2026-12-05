@@ -154,6 +154,9 @@ export type BoardView = {
   units?: string[];
   ring?: BoardRing | null;
   can_locate?: boolean;
+  /** The board's own UI settings, as its `settings` topic last said them (HeliOS api/board.toml `shape.settings`);
+   *  null until it has. `brightness` is its LEDs' and backlight's, in percent. */
+  board_settings?: { brightness?: number } | null;
   /** A line's wall time when the board's clock is set (`wall_ms`), and always its time since the board started. */
   logs?: { wall_ms: number | null; boot_ms: number; text: string }[];
   logs_missed?: number;

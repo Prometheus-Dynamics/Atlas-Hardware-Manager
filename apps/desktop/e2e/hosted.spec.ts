@@ -3,7 +3,8 @@
 // the board, and the fault it printed as its last session ended is there to open, dimmer once the board is back.
 // Its vitals are its `board_fast` numbers, its times are its uptime, its events are its own resource's, a restart it
 // was asked for is no fault, and its journal is read a bounded page at a time (the coordinator's MCU fixes,
-// 2026-12-05).
+// 2026-12-05): the same page size as every board's, Older going back to its first line, and a page the board cut
+// to fit its answer marked. Its brightness is set from its page (HeliOS round 7).
 import { SETTLE, demoSettled, expect, test } from "./bridge";
 import { MCU_FAULT, MCU_NAME } from "./hosted";
 
@@ -48,7 +49,20 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(app.locator("[data-hosted-uptime]")).toHaveText(/^\+\d+:\d\d:\d\d$/);
 
       // Locate asks the board; the event is the board's own resource's, not lemnosd's.
-      const sim = async () => ((await bridge.call("sim.mcu", {})) as { located: number; journal_lines: number }[])[0];
+      const sim = async () =>
+        ((await bridge.call("sim.mcu", {})) as { located: number; journal_lines: number; brightness: number }[])[0];
+
+      // Brightness: the board's own setting, beside Locate; a click on the slider sets it, and the board holds it.
+      const bright = app.locator("[data-brightness]");
+      await expect(bright).toBeVisible(SETTLE);
+      await expect(app.locator("[data-brightness-value]")).toHaveText("100%");
+      const slider = bright.locator('input[type="range"]');
+      const box = (await slider.boundingBox())!;
+      await slider.click({ position: { x: Math.round(box.width * 0.3), y: Math.round(box.height / 2) } });
+      await expect.poll(async () => (await sim())?.brightness ?? 100, SETTLE).toBeLessThan(100);
+      const held = (await sim())!.brightness;
+      await expect(app.locator("[data-brightness-value]")).toHaveText(`${held}%`, SETTLE);
+
       await app.getByRole("button", { name: "Locate", exact: true }).click();
       await expect(app.locator("[data-locate-active]")).toBeVisible();
       await expect.poll(async () => (await sim())?.located ?? 0, SETTLE).toBeGreaterThan(0);
@@ -70,7 +84,24 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(logs.locator(".log-time", { hasText: /^\+\d+:\d\d:\d\d\.\d{3}$/ }).first()).toBeVisible();
       await expect(logs.getByRole("button", { name: /Export Diagnostics/ })).toHaveCount(0);
       await expect(logs.getByRole("button", { name: "Open Terminal" })).toHaveCount(0);
-      expect((await sim())?.journal_lines).toBe(12);
+      expect((await sim())?.journal_lines).toBe(300);
+
+      // A board with less room for its answer sends fewer lines and says so: the page marks where it was cut, and
+      // Older reads back to the first line the board has.
+      await bridge.call("sim.mcu", { answer_max: 700 });
+      await logs.locator("[data-journal-refresh]").click();
+      await expect(logs.locator("[data-journal-cut]").first()).toBeVisible(SETTLE);
+      const older = logs.locator("[data-journal-older]");
+      await expect(older).toBeEnabled(SETTLE);
+      for (let i = 0; i < 20 && (await older.getAttribute("data-journal-older")) === "more"; i++) {
+        await expect(older).toBeEnabled(SETTLE);
+        await older.click();
+        await expect(logs.locator("[data-journal-refresh]")).toBeEnabled(SETTLE);
+      }
+      await expect(older).toHaveAttribute("data-journal-older", "first");
+      await expect(older).toBeDisabled();
+      await expect(logs).toContainText(`boot 1: ${MCU_NAME} on esp32-sim`);
+      await bridge.call("sim.mcu", { answer_max: 0 });
       await app.locator('[data-ws="overview"]').click();
       await expect
         .poll(async () => {

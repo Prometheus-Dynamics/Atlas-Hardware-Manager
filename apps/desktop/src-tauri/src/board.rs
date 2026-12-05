@@ -1612,6 +1612,11 @@ async fn read(core: Core, first: Target) {
             };
             view["hardware"] = hardware_json(&snapshot, &mut history, live);
             view["health"] = health_json(&snapshot);
+            // The board API's settings (Brightness on the page), when the board has helios-api: its resource's topic.
+            if found {
+                view["board_settings"] =
+                    helios_settings(&handle, &crate::helios::resource_name(&id)).await;
+            }
             if pv_cameras.is_none() && *core.mode() == crate::core::Mode::Real {
                 pv_cameras = Some(probe_pv_mjpeg_streams(&target.address).await);
             }
@@ -1810,11 +1815,15 @@ async fn hosted_view(core: &Core, id: &str, resource: &str, handle: &Handle, vie
         json!({ "live": true })
     };
     view["can_locate"] = json!(offers.iter().any(|call| call == "board.locate"));
-    let fast = if found {
-        hosted_fast(handle, resource).await
+    let (fast, settings) = if found {
+        (
+            hosted_fast(handle, resource).await,
+            helios_settings(handle, resource).await,
+        )
     } else {
-        Value::Null
+        (Value::Null, Value::Null)
     };
+    view["board_settings"] = settings;
     view["hosted"] = json!({
         "resource": resource,
         "offers": offers,
@@ -1830,32 +1839,29 @@ async fn hosted_view(core: &Core, id: &str, resource: &str, handle: &Handle, vie
 
 /// A HeliOS board's live numbers, the topic `<resource>.board_fast` (HeliOS api/board.toml `shape.board_fast`): one
 /// JSON field with `ts_ms` (the board's milliseconds since it started), `live`, `imu`, `scalars` and `pipeline`.
-const HOSTED_FAST: &str = "board_fast";
+const HELIOS_FAST: &str = "board_fast";
+/// A HeliOS board's UI settings, the topic `<resource>.settings` (board.toml `shape.settings`): one JSON field.
+const HELIOS_SETTINGS: &str = "settings";
 
 thread_local! {
-    /// The `board_fast` subscription of each hosted board read on this client thread, by node address, session and
-    /// resource. A new session of the same node subscribes again; the old session's subscriptions go.
-    static HOSTED_FAST_SUBSCRIBED: std::cell::RefCell<BTreeMap<(String, u64, String), orion::topics::Subscriber>> =
+    /// The subscription to each HeliOS board topic read on this client thread, by node address, session and topic.
+    /// A new session of the same node subscribes again; the old session's subscriptions go.
+    static HELIOS_SUBSCRIBED: std::cell::RefCell<BTreeMap<(String, u64, String), orion::topics::Subscriber>> =
         const { std::cell::RefCell::new(BTreeMap::new()) };
 }
 
-/// The newest `board_fast` sample of hosted board `resource`, as its page reads it: `ts_ms` and `scalars` (the board's
-/// numbers by name). Null until a live sample has come, or when the sample is not the shape the API gives.
-async fn hosted_fast(handle: &Handle, resource: &str) -> Value {
-    let key = (
-        handle.address().to_string(),
-        handle.session(),
-        resource.to_owned(),
-    );
-    let name = format!("{resource}.{HOSTED_FAST}");
-    let payload = handle
+/// The newest sample of HeliOS board topic `topic` (`<resource>.<name>`, one JSON field), subscribed at the first
+/// read. None until a sample has come.
+async fn helios_sample(handle: &Handle, topic: String) -> Option<Vec<u8>> {
+    let key = (handle.address().to_string(), handle.session(), topic);
+    handle
         .with_client(move |orion| {
-            HOSTED_FAST_SUBSCRIBED.with(|subscribed| {
+            HELIOS_SUBSCRIBED.with(|subscribed| {
                 let mut subscribed = subscribed.borrow_mut();
                 subscribed
                     .retain(|(address, session, _), _| *address != key.0 || *session == key.1);
                 if !subscribed.contains_key(&key) {
-                    let subscriber = orion.subscribe(&name)?;
+                    let subscriber = orion.subscribe(&key.2)?;
                     subscribed.insert(key.clone(), subscriber);
                 }
                 Ok(subscribed.get_mut(&key).and_then(|subscriber| {
@@ -1867,8 +1873,24 @@ async fn hosted_fast(handle: &Handle, resource: &str) -> Value {
         })
         .await
         .ok()
-        .flatten();
-    payload.map_or(Value::Null, |bytes| fast_of(&bytes))
+        .flatten()
+}
+
+/// The newest `board_fast` sample of hosted board `resource`, as its page reads it: `ts_ms` and `scalars` (the board's
+/// numbers by name). Null until a live sample has come, or when the sample is not the shape the API gives.
+async fn hosted_fast(handle: &Handle, resource: &str) -> Value {
+    helios_sample(handle, format!("{resource}.{HELIOS_FAST}"))
+        .await
+        .map_or(Value::Null, |bytes| fast_of(&bytes))
+}
+
+/// The board's UI settings as its `settings` topic last said them (an object), or null until it has.
+async fn helios_settings(handle: &Handle, resource: &str) -> Value {
+    helios_sample(handle, format!("{resource}.{HELIOS_SETTINGS}"))
+        .await
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .filter(Value::is_object)
+        .unwrap_or(Value::Null)
 }
 
 /// `ts_ms` and `scalars` of one `board_fast` sample, or null when it is not live or not the API's shape.
@@ -2764,6 +2786,18 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 .await
                 .map_err(CallError)?;
             Ok(json!({ "calls": calls }))
+        }
+        // The board's own UI settings (board.toml `settings.set`; the app's own are `settings.set`): the arguments
+        // are the settings to change, a null one going back to its default.
+        "board.settings.set" => {
+            let OnBoard { id } = args(name, arguments.clone())?;
+            let target = target(core, &id)?;
+            let handle = connected(core, &target)?;
+            core.log()
+                .breadcrumb(&format!("{name} on {id}: {arguments}"));
+            crate::helios::call(&handle, &id, "settings.set", &arguments)
+                .await
+                .map_err(CallError)
         }
         "board.journal"
         | "board.journal.units"

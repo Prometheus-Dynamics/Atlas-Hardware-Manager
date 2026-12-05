@@ -4,13 +4,15 @@
 //! - **Its port.** The terminal's path is what a computer opens. Orion's `orion-serial-ports` finds the device by
 //!   its hello and serves it as a resource named after it, `helios-<board>-<chip id as 12 hex digits>`.
 //! - **Its calls.** Each is an action of that resource, of the call's name: arguments a JSON object, output JSON,
-//!   a failure the board's words. It answers `snapshot`, `board.locate`, `board.journal`, `board.journal.units`
-//!   and `board.software.restart`, the calls of the modules it states (`core`, `board`).
+//!   a failure the board's words. It answers `snapshot`, `board.locate`, `board.journal`, `board.journal.units`,
+//!   `board.software.restart` and `settings.set` (its one setting `brightness`), calls of the modules it states
+//!   (`core`, `board`).
 //! - **Its topics.** `<name>.board` (who it is and its modules), `<name>.board_fast` (each second: the API's
 //!   `board_fast` shape, `ts_ms` its milliseconds since it started and `scalars` its numbers, as HeliOS's MCU board
 //!   writes them) and `<name>.settings`, each one text field `json`.
 //! - **Its journal** stamps each line with the milliseconds since the board started (it has no clock of its own)
-//!   and answers the newest `lines` after `after`, as HeliOS's MCU board does (`log.rs` `for_each_after`).
+//!   and answers a page as HeliOS's MCU board does (`log.rs` `page_of`): `after` or `before` a cursor, cut to
+//!   fit its answer room, with `older`, `next` and `truncated`.
 //! - **A restart** (`board.software.restart`) prints the ROM's software reset line as the chip starts again,
 //!   outside any frame, as a real board does: Orion keeps it as the port's last words, and they are no fault.
 //! - **A panic** ([`SimMcu::panic`]) prints its text on the port, outside any frame, and the board starts again
@@ -24,7 +26,7 @@
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -43,13 +45,18 @@ pub const UNIT: &str = "helios-mcu";
 /// The modules the simulated board states.
 pub const MODULES: [&str; 2] = ["core", "board"];
 /// The calls it answers, in the order it registers them.
-pub const CALLS: [&str; 5] = [
+pub const CALLS: [&str; 6] = [
     "snapshot",
     "board.locate",
     "board.journal",
     "board.journal.units",
     "board.software.restart",
+    "settings.set",
 ];
+/// The longest answer it gives, as HeliOS's MCU board (`orion.rs` `ANSWER_OVERHEAD`): TX less a frame's room.
+const ANSWER_MAX: usize = TX - 256;
+/// The room a journal page's other members take beside its entries (`orion.rs` `PAGE_MEMBERS`).
+const PAGE_MEMBERS: usize = 256;
 /// How often the device loop runs.
 const PASS: Duration = Duration::from_millis(2);
 /// How often `board_fast` carries a new count.
@@ -103,6 +110,21 @@ struct Control {
     /// The most lines one `board.journal` read asked for; `u64::MAX` once a read named no `lines` (the whole
     /// journal).
     journal_lines: AtomicU64,
+    /// The brightness setting, in percent, as the board last took it.
+    brightness: AtomicU32,
+    /// The longest answer, when a test shrinks it; 0 is [`ANSWER_MAX`].
+    answer_max: AtomicUsize,
+}
+
+impl Control {
+    /// The bytes a journal page's entries may take.
+    fn budget(&self) -> usize {
+        match self.answer_max.load(Ordering::Relaxed) {
+            0 => ANSWER_MAX,
+            n => n,
+        }
+        .saturating_sub(PAGE_MEMBERS)
+    }
 }
 
 /// One simulated board on its pseudo-terminal. Dropped, it stops and its port goes with it.
@@ -131,6 +153,7 @@ impl SimMcu {
     pub fn start(identity: McuIdentity) -> io::Result<Self> {
         let (master, path) = pty()?;
         let control = Arc::new(Control::default());
+        control.brightness.store(100, Ordering::Relaxed);
         let name = identity.device_name();
         let thread = std::thread::Builder::new().name("sim-mcu".into()).spawn({
             let control = Arc::clone(&control);
@@ -206,6 +229,18 @@ impl SimMcu {
     pub fn journal_lines(&self) -> u64 {
         self.control.journal_lines.load(Ordering::Relaxed)
     }
+
+    /// The brightness setting the board holds, in percent.
+    #[must_use]
+    pub fn brightness(&self) -> u32 {
+        self.control.brightness.load(Ordering::Relaxed)
+    }
+
+    /// Makes the board's answers at most `bytes` long, as a board with a smaller TX buffer: a journal page is then
+    /// cut sooner and says `truncated`. 0 goes back to the board's own room.
+    pub fn set_answer_max(&self, bytes: usize) {
+        self.control.answer_max.store(bytes, Ordering::Relaxed);
+    }
 }
 
 impl Drop for SimMcu {
@@ -237,6 +272,14 @@ struct Line {
     text: String,
 }
 
+/// A journal page: its entries, and where the pages beside it start.
+struct Page {
+    entries: Vec<Value>,
+    older: Option<u64>,
+    next: u64,
+    truncated: bool,
+}
+
 /// A call the link has not taken yet.
 struct Answer {
     call: u64,
@@ -264,6 +307,7 @@ struct Board {
     tx_pos: usize,
     board_dirty: bool,
     settings_dirty: bool,
+    brightness: u8,
     fast_due: Instant,
     started: Instant,
 }
@@ -304,6 +348,7 @@ impl Board {
             tx_pos: 0,
             board_dirty: false,
             settings_dirty: false,
+            brightness: 100,
             fast_due: Instant::now(),
             started: Instant::now(),
         };
@@ -489,7 +534,8 @@ impl Board {
             {
                 self.board_dirty = false;
             }
-            if self.settings_dirty && self.publish(TOPIC_SETTINGS, time_ns, "{}", &mut port) {
+            let settings = self.settings_json().to_string();
+            if self.settings_dirty && self.publish(TOPIC_SETTINGS, time_ns, &settings, &mut port) {
                 self.settings_dirty = false;
             }
             if Instant::now() >= self.fast_due {
@@ -537,7 +583,7 @@ impl Board {
                 "version": "sim",
                 "mode": "sim",
                 "topics": {
-                    "settings": {},
+                    "settings": self.settings_json(),
                     format!("board:{}", self.name): serde_json::from_str::<Value>(&self.board_json()).unwrap_or(Value::Null),
                 },
             })),
@@ -549,46 +595,138 @@ impl Board {
             "board.journal" => {
                 let unit = text("unit");
                 if !unit.is_empty() && unit != UNIT {
-                    return Ok(json!({ "entries": [], "cursor": null }));
+                    return Ok(
+                        json!({ "entries": [], "cursor": null, "older": null, "next": null, "truncated": false }),
+                    );
                 }
                 let asked = args.get("lines").and_then(Value::as_u64);
                 control
                     .journal_lines
                     .fetch_max(asked.unwrap_or(u64::MAX), Ordering::Relaxed);
                 let lines = asked.and_then(|n| usize::try_from(n).ok()).unwrap_or(300);
-                let after = text("after");
-                let after = if after.is_empty() {
-                    0
-                } else {
-                    after.parse::<u64>().map_err(|_| {
-                        format!("board.journal: `after` {after:?} is not a cursor of this board")
-                    })?
-                };
-                let newer: Vec<&Line> = self
-                    .journal
-                    .iter()
-                    .filter(|line| line.seq > after)
-                    .collect();
-                let picked = &newer[newer.len().saturating_sub(lines)..];
-                let cursor = picked.last().map_or(after, |line| line.seq);
-                let entries: Vec<Value> = picked
-                    .iter()
-                    .map(|line| {
-                        json!({
-                            "source": "memory",
-                            "ts_ms": line.ts_ms,
-                            "unit": UNIT,
-                            "ident": null,
-                            "level": "info",
-                            "text": line.text,
-                        })
+                let cursor = |key: &str| {
+                    let given = text(key);
+                    if given.is_empty() {
+                        return Ok(None);
+                    }
+                    given.parse::<u64>().map(Some).map_err(|_| {
+                        format!("board.journal: `{key}` {given:?} is not a cursor of this board")
                     })
-                    .collect();
-                Ok(json!({ "entries": entries, "cursor": cursor.to_string() }))
+                };
+                let (after, before) = (cursor("after")?, cursor("before")?);
+                if after.is_some() && before.is_some() {
+                    return Err(
+                        "board.journal: ask for the lines `after` a cursor or `before` one, not both"
+                            .into(),
+                    );
+                }
+                let page = self.page(after, before, lines, control.budget());
+                Ok(json!({
+                    "entries": page.entries,
+                    "cursor": page.next.to_string(),
+                    "older": page.older.map(|seq| seq.to_string()),
+                    "next": page.next.to_string(),
+                    "truncated": page.truncated,
+                }))
             }
             "board.journal.units" => Ok(json!({ "units": [UNIT] })),
+            "settings.set" => {
+                let Some(given) = args.as_object() else {
+                    return Err("settings.set takes an object".into());
+                };
+                for (key, value) in given {
+                    match (key.as_str(), value) {
+                        ("brightness", Value::Null) => self.brightness = 100,
+                        ("brightness", value) => {
+                            self.brightness = value
+                                .as_u64()
+                                .filter(|v| *v <= 100)
+                                .and_then(|v| u8::try_from(v).ok())
+                                .ok_or("settings.set: `brightness` is a percent, 0 to 100")?;
+                        }
+                        (other, _) => {
+                            return Err(format!("settings.set: `{other}` is not a setting"));
+                        }
+                    }
+                }
+                control
+                    .brightness
+                    .store(self.brightness.into(), Ordering::Relaxed);
+                self.settings_dirty = true;
+                Ok(Value::Null)
+            }
             "board.software.restart" => Ok(Value::Null),
             other => Err(format!("{other} is not on this board")),
+        }
+    }
+
+    /// The `settings` topic's data: the one setting this board keeps.
+    fn settings_json(&self) -> Value {
+        json!({ "brightness": self.brightness })
+    }
+
+    /// A journal page, as HeliOS's MCU board cuts one (`log.rs` `page_of`): with `after` alone the oldest `lines`
+    /// after it, else the newest `lines` before `before` (or the newest of all); then as many as fit `budget`
+    /// bytes, keeping the oldest going forward and the newest going back. `older` is the page's first line when an
+    /// older one is kept, `next` its last (or the line before where an empty page starts), `truncated` that the
+    /// budget cut it.
+    fn page(&self, after: Option<u64>, before: Option<u64>, lines: usize, budget: usize) -> Page {
+        let window: Vec<&Line> = self
+            .journal
+            .iter()
+            .filter(|line| after.is_none_or(|a| line.seq > a))
+            .filter(|line| before.is_none_or(|b| line.seq < b))
+            .collect();
+        let forward = after.is_some() && before.is_none();
+        let take = lines.min(window.len());
+        let chosen = if forward {
+            &window[..take]
+        } else {
+            &window[window.len() - take..]
+        };
+        let render = |line: &Line| {
+            json!({
+                "source": "memory",
+                "ts_ms": line.ts_ms,
+                "unit": UNIT,
+                "ident": null,
+                "level": "info",
+                "text": line.text,
+            })
+        };
+        let mut used = 0;
+        let mut fits = |line: &&Line| {
+            let len = render(line).to_string().len() + 1;
+            let fit = used + len <= budget;
+            if fit {
+                used += len;
+            }
+            fit
+        };
+        let n = if forward {
+            chosen.iter().take_while(|line| fits(line)).count()
+        } else {
+            chosen.iter().rev().take_while(|line| fits(line)).count()
+        };
+        let kept = if forward {
+            &chosen[..n]
+        } else {
+            &chosen[chosen.len() - n..]
+        };
+        let last = self.journal.last().map_or(self.seq, |line| line.seq);
+        let start = kept.first().map_or_else(
+            || before.or(after.map(|a| a + 1)).unwrap_or(last + 1),
+            |line| line.seq,
+        );
+        Page {
+            entries: kept.iter().map(|line| render(line)).collect(),
+            older: self
+                .journal
+                .iter()
+                .any(|line| line.seq < start)
+                .then_some(start),
+            next: kept.last().map_or(start.saturating_sub(1), |line| line.seq),
+            truncated: n < chosen.len(),
         }
     }
 
@@ -630,7 +768,79 @@ impl Board {
 
 #[cfg(test)]
 mod tests {
-    use super::McuIdentity;
+    use super::{Board, McuIdentity};
+
+    /// A board whose journal holds its 2 boot lines and lines 3..=12 "line <n>".
+    fn board() -> Board {
+        let mut board = Board::new(McuIdentity {
+            board: "esp32-c3-147".into(),
+            shown: "ESP32-C3 1.47".into(),
+            chip: "esp32c3".into(),
+            chip_id: 1,
+        });
+        for n in 3..=12 {
+            board.log(format!("line {n}"));
+        }
+        board
+    }
+
+    fn texts(page: &super::Page) -> Vec<&str> {
+        page.entries
+            .iter()
+            .map(|entry| entry["text"].as_str().unwrap_or(""))
+            .collect()
+    }
+
+    /// Paged as HeliOS's MCU board pages (`log.rs` `page_of`): the newest first, back with `before`, forward with
+    /// `after`, and a page cut to its room says so and keeps the lines nearest where it started.
+    #[test]
+    fn the_journal_pages_as_the_board_pages() {
+        let board = board();
+        let newest = board.page(None, None, 4, usize::MAX);
+        assert_eq!(texts(&newest), ["line 9", "line 10", "line 11", "line 12"]);
+        assert_eq!(
+            (newest.older, newest.next, newest.truncated),
+            (Some(9), 12, false)
+        );
+
+        let back = board.page(None, newest.older, 100, usize::MAX);
+        assert_eq!(back.entries.len(), 8);
+        assert_eq!(
+            (back.older, back.next),
+            (None, 8),
+            "the oldest page has no older one"
+        );
+
+        let forward = board.page(Some(2), None, 3, usize::MAX);
+        assert_eq!(texts(&forward), ["line 3", "line 4", "line 5"]);
+        assert_eq!((forward.older, forward.next), (Some(3), 5));
+
+        // Room for two lines and not three, whatever their stamps (each well under 100 s).
+        let one = super::json!({
+            "source": "memory", "ts_ms": 99_999, "unit": super::UNIT, "ident": null, "level": "info", "text": "line 12",
+        })
+        .to_string()
+        .len();
+        let room = 2 * (one + 1);
+        let cut = board.page(None, None, 4, room);
+        assert_eq!(
+            texts(&cut),
+            ["line 11", "line 12"],
+            "going back keeps the newest"
+        );
+        assert!(cut.truncated);
+        let cut = board.page(Some(2), None, 4, room);
+        assert_eq!(
+            texts(&cut),
+            ["line 3", "line 4"],
+            "going forward keeps the oldest"
+        );
+        assert!(cut.truncated);
+
+        let nothing = board.page(Some(12), None, 4, usize::MAX);
+        assert!(nothing.entries.is_empty());
+        assert_eq!((nothing.next, nothing.truncated), (12, false));
+    }
 
     /// The device is named as HeliOS names it (`Identity::device_name`).
     #[test]

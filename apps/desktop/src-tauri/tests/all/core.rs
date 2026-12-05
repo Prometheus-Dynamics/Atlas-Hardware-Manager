@@ -914,6 +914,82 @@ async fn a_served_microcontroller_is_a_device_reached_through_its_resource() {
             .is_some_and(|text| text.starts_with("boot 2:"))),
         "the newest three lines: {journal}"
     );
+    // Paged back with `older` to its first line, where `older` is null; then forward again with `next`
+    // (HeliOS round 7: board.journal `before`, and `older`/`next`/`truncated` in its answer).
+    assert_eq!(journal["truncated"], false, "{journal}");
+    let mut before = journal["older"].as_str().map(str::to_owned);
+    let mut oldest = Value::Null;
+    for _ in 0..50 {
+        let Some(cursor) = before.take() else { break };
+        oldest = ask(
+            &core,
+            "board.journal",
+            json!({ "id": MCU, "lines": 3, "before": cursor }),
+        )
+        .await;
+        before = oldest["older"].as_str().map(str::to_owned);
+    }
+    assert!(before.is_none(), "never came to the first line: {oldest}");
+    assert!(
+        oldest["entries"][0]["text"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("boot 1:")),
+        "the first page: {oldest}"
+    );
+    let forward = ask(
+        &core,
+        "board.journal",
+        json!({ "id": MCU, "lines": 3, "after": oldest["next"] }),
+    )
+    .await;
+    assert!(
+        !forward["entries"]
+            .as_array()
+            .unwrap_or(&Vec::new())
+            .is_empty()
+            && forward["entries"][0] != oldest["entries"][0],
+        "the page after the first: {forward}"
+    );
+    let both = atlas_app::call::call(
+        &core,
+        "board.journal",
+        json!({ "id": MCU, "after": "1", "before": "2" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(both.to_string().contains("not both"), "{both}");
+    // A page cut to fit the board's answer keeps the newest lines and says so.
+    ask(&core, "sim.mcu", json!({ "answer_max": 700 })).await;
+    let cut = ask(&core, "board.journal", json!({ "id": MCU, "lines": 300 })).await;
+    let kept = cut["entries"].as_array().map_or(0, Vec::len);
+    assert!(cut["truncated"] == true && kept > 0 && kept < 300, "{cut}");
+    ask(&core, "sim.mcu", json!({ "answer_max": 0 })).await;
+
+    // Its brightness: set through its settings, held by the board, and said on its settings topic.
+    until(&core, |core| {
+        board(core, MCU)["board_settings"]["brightness"] == 100
+    })
+    .await;
+    ask(
+        &core,
+        "board.settings.set",
+        json!({ "id": MCU, "brightness": 35 }),
+    )
+    .await;
+    let sims = ask(&core, "sim.mcu", json!({})).await;
+    assert_eq!(sims[0]["brightness"], 35, "{sims}");
+    until(&core, |core| {
+        board(core, MCU)["board_settings"]["brightness"] == 35
+    })
+    .await;
+    let refused = atlas_app::call::call(
+        &core,
+        "board.settings.set",
+        json!({ "id": MCU, "brightness": "dim" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.to_string().contains("brightness"), "{refused}");
 
     // It panics and starts again (gone for that moment, then back): the page says the fault, the previous one
     // once the board is back.
