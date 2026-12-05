@@ -77,7 +77,7 @@ pub use long::{
 pub use monitor::{
     ANSWER_MARGIN, BRIDGE_RUN_WAIT, CALL_WAIT, CallTiming, Handle, LEMNOS_CALL_BOUND,
     LEMNOS_CALL_DEADLINE, LEMNOS_STARVED_DEADLINES, Monitor, PROGRAM, Pause, Presence,
-    RECENT_CALLS, RealPause, SessionError,
+    RECENT_CALLS, RealPause, SessionError, Watcher,
 };
 pub use seed::{Seed, check_address};
 pub use sessions::Sessions;

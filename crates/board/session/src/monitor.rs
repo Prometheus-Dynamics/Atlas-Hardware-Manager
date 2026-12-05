@@ -502,6 +502,12 @@ impl<T: Send + 'static> Op for Running<T> {
     }
 }
 
+/// Code run on the session's own thread after every pump of the session, while it returns `true`
+/// (see [`Handle::on_each_pump`]). It is given the live client, so it can look at what the pump took in
+/// (a topic's newest sample) the moment it came, and tell its owner. It must not block: the
+/// session's calls wait while it runs.
+pub type Watcher = Box<dyn FnMut(&Orion) -> bool + Send>;
+
 /// A person's order to a monitor. Orders are taken between connects and between a session's
 /// calls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -548,6 +554,8 @@ pub struct Handle {
     address: Address,
     presence: watch::Receiver<Presence>,
     calls: mpsc::Sender<Box<dyn Job>>,
+    /// Where [`Handle::on_each_pump`] hands its watchers to the monitor thread.
+    watches: mpsc::Sender<Watcher>,
     call_wait: Duration,
     lease: Arc<LeaseShared>,
     /// Counts the sessions this monitor has connected: each connect that finds the node takes the
@@ -810,6 +818,21 @@ impl Handle {
         answered?
     }
 
+    /// Runs `watcher` on the session's thread after every pump of this session, for as long as it
+    /// returns `true` and the session lasts. A session that ends drops its watchers: a caller that
+    /// wants the next session's samples watches again on it ([`Handle::session`] says which session
+    /// is live). This is how a sample is taken the moment it comes rather than by a read on a timer.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Gone`] when the node is not connected now or the monitor has stopped.
+    pub fn on_each_pump(&self, watcher: Watcher) -> Result<(), SessionError> {
+        self.ready()?;
+        self.watches
+            .send(watcher)
+            .map_err(|_| SessionError::Gone("the monitor for this node has stopped".into()))
+    }
+
     /// The last [`RECENT_CALLS`] calls' timings, the oldest first: what to read when a call was
     /// slow, to tell a queue behind the session's own work from a slow board.
     #[must_use]
@@ -999,6 +1022,7 @@ impl Monitor {
         let (sender, presence) = watch::channel(Presence::Searching);
         let (time_sender, time) = watch::channel(TimeOffer::NotOffered);
         let (calls, received) = mpsc::channel::<Box<dyn Job>>();
+        let (watches, watched) = mpsc::channel::<Watcher>();
         let (orders, taken) = mpsc::channel::<Order>();
         let stop = Arc::new(AtomicBool::new(false));
         let shared = Arc::new(LeaseShared::new(lease.period));
@@ -1014,6 +1038,8 @@ impl Monitor {
                     address: thread_address,
                     sender,
                     calls: received,
+                    watches: watched,
+                    watchers: Vec::new(),
                     orders: taken,
                     stop: thread_stop,
                     pause,
@@ -1045,6 +1071,7 @@ impl Monitor {
                 address,
                 presence,
                 calls,
+                watches,
                 call_wait,
                 lease: shared,
                 serial,
@@ -1094,6 +1121,10 @@ struct Keeper {
     address: Address,
     sender: watch::Sender<Presence>,
     calls: mpsc::Receiver<Box<dyn Job>>,
+    /// Watchers handed over by [`Handle::on_each_pump`], taken into `watchers` at the next turn.
+    watches: mpsc::Receiver<Watcher>,
+    /// The live session's watchers, run after every pump; dropped when the session ends.
+    watchers: Vec<Watcher>,
     orders: mpsc::Receiver<Order>,
     stop: Arc<AtomicBool>,
     pause: Arc<dyn Pause>,
@@ -1607,12 +1638,41 @@ impl Keeper {
                     }
                 }
             }
+            if let Err(reason) = self.run_watchers(orion) {
+                return Some(reason);
+            }
         }
         Some(String::new())
     }
 
-    /// Answers every call that is waiting with `reason`, so none is run later by surprise.
+    /// Takes the watchers handed over since the last turn, and runs each once on what the pump took
+    /// in. A watcher that returns `false` is dropped. The frames already here are taken first (at
+    /// most MAX_FRAMES_PER_TURN): a topic's fields come as one frame each, and a watcher run between
+    /// them would see a sample half in (seen on Raze #2: 920 wakes for 516 orientation samples).
+    /// `Err` when the session broke, with the reason.
+    fn run_watchers(&mut self, orion: &Orion) -> Result<(), String> {
+        while let Ok(watcher) = self.watches.try_recv() {
+            self.watchers.push(watcher);
+        }
+        if self.watchers.is_empty() {
+            return Ok(());
+        }
+        for _ in 0..MAX_FRAMES_PER_TURN {
+            match orion.pump(Duration::ZERO) {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        self.watchers.retain_mut(|watcher| watcher(orion));
+        Ok(())
+    }
+
+    /// Answers every call that is waiting with `reason`, so none is run later by surprise. The
+    /// session's watchers go with it: they watched that session.
     fn refuse_waiting(&mut self, reason: &str) {
+        self.watchers.clear();
+        while self.watches.try_recv().is_ok() {}
         for job in std::mem::take(&mut self.parked) {
             job.refuse(reason);
         }

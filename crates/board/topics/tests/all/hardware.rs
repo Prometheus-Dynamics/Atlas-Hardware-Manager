@@ -881,3 +881,65 @@ async fn a_log_line_has_a_wall_time_only_while_the_board_says_its_clock_is_synce
     .await;
     assert_eq!(snapshot.clock.wall_ns(line.time), None);
 }
+
+/// A watch on a device's samples is told of each new one as the session takes it in, with no read
+/// in between: the simulated node writes its readings every 20 ms tick, so a second of watching is
+/// told many times. A watch on a device the node does not have is never told, and a watch that
+/// says it is done is not told again.
+#[tokio::test]
+async fn a_sample_watch_is_told_of_each_new_sample_as_it_comes() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = scratch("sample-watch");
+    let node = start(&dir, None);
+    let sessions = Sessions::with_call_wait(Arc::new(NoPause), Duration::from_secs(5));
+    let handle = sessions
+        .handle(&address(node.network().port()))
+        .expect("the node is on");
+    connected(&handle).await;
+    let hardware = Hardware::new(handle, link());
+    // The watch looks at the topics the snapshots subscribed.
+    read_until(&hardware, "every reading", all_read).await;
+
+    let told = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&told);
+    let session = hardware
+        .watch_samples(vec!["lemnos.vane0".into()], move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            true
+        })
+        .expect("the node is connected");
+    assert_eq!(session, hardware.session());
+
+    let nothing = Arc::new(AtomicUsize::new(0));
+    let never = Arc::clone(&nothing);
+    hardware
+        .watch_samples(vec!["lemnos.no-such-device".into()], move || {
+            never.fetch_add(1, Ordering::SeqCst);
+            true
+        })
+        .expect("the node is connected");
+
+    let once = Arc::new(AtomicUsize::new(0));
+    let first = Arc::clone(&once);
+    hardware
+        .watch_samples(vec!["lemnos.vane0".into()], move || {
+            first.fetch_add(1, Ordering::SeqCst);
+            false
+        })
+        .expect("the node is connected");
+
+    // No snapshot in this second: only the watches see the samples.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let count = told.load(Ordering::SeqCst);
+    assert!(
+        count >= 10,
+        "a second of 20 ms ticks is told at least 10 times, was told {count}"
+    );
+    assert_eq!(nothing.load(Ordering::SeqCst), 0, "no such device, no news");
+    assert_eq!(
+        once.load(Ordering::SeqCst),
+        1,
+        "a watch that is done is told no more"
+    );
+}

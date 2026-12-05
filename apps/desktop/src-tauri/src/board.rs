@@ -46,8 +46,15 @@ use crate::core::{Core, Mode, now_ms};
 
 /// How often an open board publishes a full metadata/slots/logs view.
 const READ_EVERY: Duration = Duration::from_secs(1);
-/// How often an open real board publishes fast live IMU + sensor telemetry (30 Hz) between full reads.
+/// How often an open real board publishes fast live IMU + sensor telemetry (30 Hz) between full reads,
+/// while it has no orientation topic to follow.
 const READ_FAST: Duration = Duration::from_millis(33);
+/// The fast topic of a board whose orientation is followed: published as each orientation sample
+/// comes (`Hardware::watch_samples`), so the 3D view lags the board by the link and a read, not by a
+/// read timer on top of the board's own rate (the user, 2026-12-05: "super laggy"; a 33 ms timer on a
+/// 30 Hz source measured 39 ms between publishes, Raze #2 round 9). With no sample for this long it
+/// is published anyway, so the other numbers on it stay live.
+const PUSH_QUIET: Duration = Duration::from_millis(250);
 /// The next read while a read says topics' first samples are due (`Snapshot::first_samples_due`):
 /// a board just opened shows its readings as they arrive, not a whole [`READ_EVERY`] later.
 const READ_SOON: Duration = Duration::from_millis(100);
@@ -1533,6 +1540,9 @@ async fn read(core: Core, first: Target) {
     let mut slots: Value = Value::Null;
     let mut pv_cameras: Option<Vec<Value>> = None;
     let mut tick: u64 = 0;
+    // The orientation followed on the board's session: the session watched and what wakes the
+    // fast publish (see PUSH_QUIET).
+    let mut followed: Option<(u64, Arc<Notify>)> = None;
     loop {
         // Set by a read whose topics' first samples are on their way: the next read comes soon.
         let mut soon = false;
@@ -1764,13 +1774,40 @@ async fn read(core: Core, first: Target) {
             let fast_key = fast_topic(&id);
             let mut woke = false;
             while Instant::now() < deadline {
-                let step = READ_FAST.min(deadline.saturating_duration_since(Instant::now()));
+                let reader = lock(&core.boards().hardware).get(&read_at).cloned();
+                // A watch on an earlier session ended with it.
+                let pushed = match (&followed, &reader) {
+                    (Some((session, wake)), Some(reader)) if *session == reader.session() => {
+                        Some(Arc::clone(wake))
+                    }
+                    _ => None,
+                };
+                let quiet = if pushed.is_some() {
+                    PUSH_QUIET
+                } else {
+                    READ_FAST
+                };
+                let step = quiet.min(deadline.saturating_duration_since(Instant::now()));
+                let sample = async {
+                    match &pushed {
+                        Some(wake) => wake.notified().await,
+                        None => std::future::pending().await,
+                    }
+                };
                 tokio::select! {
-                    () = tokio::time::sleep(step) => {
-                        let reader = lock(&core.boards().hardware).get(&read_at).cloned();
-                        if let Some(reader) = reader {
+                    () = sample => {
+                        if let Some(reader) = &reader {
                             let snap = reader.snapshot().await;
                             core.publish(&fast_key, fast_json(&snap));
+                        }
+                    }
+                    () = tokio::time::sleep(step) => {
+                        if let Some(reader) = &reader {
+                            let snap = reader.snapshot().await;
+                            core.publish(&fast_key, fast_json(&snap));
+                            if pushed.is_none() {
+                                followed = follow_orientation(reader, &snap);
+                            }
                         }
                     }
                     () = dirty.notified() => {
@@ -1790,6 +1827,39 @@ async fn read(core: Core, first: Target) {
     }
     core.retire(&fast_topic(&id));
     core.retire(&topic);
+}
+
+/// Follows the orientation devices of `snapshot` (a contract `orientation/…`) on `reader`'s session:
+/// the returned wake is told of each new sample, for the session whose number comes with it. `None`
+/// when the board has none, or the session is not up.
+fn follow_orientation(reader: &Hardware, snapshot: &Snapshot) -> Option<(u64, Arc<Notify>)> {
+    let resources: Vec<String> = snapshot
+        .devices
+        .iter()
+        .filter(|device| {
+            device.contracts.iter().any(|contract| {
+                contract
+                    .tag
+                    .get()
+                    .is_some_and(|tag| tag.starts_with("orientation/"))
+            })
+        })
+        .map(|device| device.name.clone())
+        .collect();
+    if resources.is_empty() {
+        return None;
+    }
+    let wake = Arc::new(Notify::new());
+    let told = Arc::downgrade(&wake);
+    let session = reader
+        .watch_samples(resources, move || {
+            told.upgrade().is_some_and(|wake| {
+                wake.notify_one();
+                true
+            })
+        })
+        .ok()?;
+    Some((session, wake))
 }
 
 /// The page of a device a host serves (a microcontroller on the app's local server), from its resource and its

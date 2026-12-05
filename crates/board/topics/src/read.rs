@@ -533,6 +533,41 @@ fn answer_refresh(cell: &RefreshCell, id: u64, device: &str, asked: &Asked) {
     }
 }
 
+/// The newest sample number among the topics of `resources` (a topic `<resource>.<name>`) that the
+/// reads of `address` have subscribed on session `number`, or `None` when none of them has a sample
+/// or the reads hold another session. A memory read of the subscribers' rings: no call to the node.
+/// What [`crate::Hardware::watch_samples`] compares after each pump of the session.
+pub(crate) fn newest_sample(address: &str, number: u64, resources: &[String]) -> Option<u64> {
+    LIVE.with(|cell| {
+        let mut slots = cell.borrow_mut();
+        let live = slots.get_mut(address)?;
+        if live.number != number {
+            return None;
+        }
+        let mut newest = None;
+        for (name, (subscriber, _)) in &mut live.topics {
+            let ours = resources.iter().any(|resource| {
+                name.strip_prefix(resource.as_str())
+                    .is_some_and(|rest| rest.starts_with('.'))
+            });
+            if !ours {
+                continue;
+            }
+            let fields = subscriber.with_declaration(|declaration| {
+                declaration
+                    .and_then(|bytes| Declare::decode(bytes).ok())
+                    .map_or(0, |declare| declare.fields.iter().flatten().count())
+            });
+            for index in 0..fields {
+                if let Some(sample) = subscriber.latest(FieldId(index as u16)) {
+                    newest = newest.max(Some(sample.seq));
+                }
+            }
+        }
+        newest
+    })
+}
+
 /// Reads the latest raw `FieldType::Bytes` payload from `topic` / `field` on `address`'s live
 /// session (for on-demand camera preview frames without bloating the 1 Hz snapshot).
 pub(crate) fn read_bytes(

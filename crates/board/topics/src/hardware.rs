@@ -223,6 +223,44 @@ impl Hardware {
         state.snapshot()
     }
 
+    /// The number of the session this reader reads now ([`Handle::session`]): what a caller of
+    /// [`Hardware::watch_samples`] compares to know its watch is on the live session.
+    #[must_use]
+    pub fn session(&self) -> u64 {
+        self.handle.session()
+    }
+
+    /// Calls `on_sample` on the session's own thread each time a topic of one of `resources` (the
+    /// devices' resource names) takes a new sample, the moment the session takes it in, for as long
+    /// as `on_sample` returns `true` and the session lasts. Only topics this reader's snapshots have
+    /// subscribed are watched, so a snapshot comes first. Returns the number of the session watched:
+    /// the watch ends with it, and the caller watches again on the next ([`Hardware::session`]).
+    ///
+    /// # Errors
+    ///
+    /// When the node is not connected now.
+    pub fn watch_samples(
+        &self,
+        resources: Vec<String>,
+        mut on_sample: impl FnMut() -> bool + Send + 'static,
+    ) -> Result<u64, SessionError> {
+        let address = self.handle.address().to_string();
+        let number = self.handle.session();
+        let mut seen: Option<u64> = None;
+        self.handle.on_each_pump(Box::new(move |_orion| {
+            match read::newest_sample(&address, number, &resources) {
+                Some(newest) if seen != Some(newest) => {
+                    let first = seen.is_none();
+                    seen = Some(newest);
+                    // The sample already there when the watch began is not news.
+                    first || on_sample()
+                }
+                _ => true,
+            }
+        }))?;
+        Ok(number)
+    }
+
     /// Reads the newest raw byte payload from a camera preview topic/field on this node's live
     /// session. Returns `Ok(None)` while no frame has arrived yet.
     ///

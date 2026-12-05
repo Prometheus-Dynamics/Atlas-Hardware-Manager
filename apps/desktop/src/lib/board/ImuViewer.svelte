@@ -62,6 +62,9 @@
   let sampleTimes: number[] = [];
   let resetOrbitFn: (() => void) | null = null;
 
+  /** The view's smoothing time constant, in seconds: well under a 30 Hz board's sample period. */
+  const SMOOTH_S = 0.012;
+
   function predictQuat(base: Quat, gyro: [number, number, number] | null, ageSec: number): Quat {
     if (!gyro || ageSec <= 0) return base;
     // Cap dead-reckoning lookahead so stale packets never spin away.
@@ -364,7 +367,10 @@
           const predictedRaw = predictQuat(rawQuat, latestGyro, ageSec);
           const predictedWorld = isRaze ? caseOrientation(predictedRaw) : predictedRaw;
           const goal = hasLiveSignal ? multiply(yawZero, predictedWorld) : targetQuat;
-          const alpha = 1 - Math.exp(-22 * dt);
+          // Smoothing under one source period (a 30 Hz board: 33 ms): the gyro prediction carries the
+          // view between samples, so the smoothing only hides the small step a new sample makes. It
+          // was 45 ms (1/22 s), most of the viewer's lag (the user, 2026-12-05: "super laggy").
+          const alpha = 1 - Math.exp(-dt / SMOOTH_S);
           displayQuat = slerp(displayQuat, goal, alpha);
           qThree.set(displayQuat[1], displayQuat[2], displayQuat[3], displayQuat[0]);
           board.quaternion.copy(qThree);
