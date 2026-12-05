@@ -453,7 +453,7 @@ pub(crate) fn describe(raw: RawDevice) -> Device {
         let mut matched = Vec::new();
         for item in &description.items {
             // The values topic has one field per item, named as the item is (board: Lemnos 5f54787b
-            // service/orion/src/publish.rs:1480). The item's `field` names a field of its method's
+            // service/orion/src/publish.rs:1680). The item's `field` names a field of its method's
             // reply, never a topic field, so it plays no part here.
             let value = item.name.as_deref().and_then(|name| {
                 values
