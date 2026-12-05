@@ -1648,7 +1648,7 @@ impl Keeper {
     /// Takes the watchers handed over since the last turn, and runs each once on what the pump took
     /// in. A watcher that returns `false` is dropped. The frames already here are taken first (at
     /// most MAX_FRAMES_PER_TURN): a topic's fields come as one frame each, and a watcher run between
-    /// them would see a sample half in (seen on Raze #2: 920 wakes for 516 orientation samples).
+    /// them would see a sample half in (seen on a board: 920 wakes for 516 orientation samples).
     /// `Err` when the session broke, with the reason.
     fn run_watchers(&mut self, orion: &Orion) -> Result<(), String> {
         while let Ok(watcher) = self.watches.try_recv() {
