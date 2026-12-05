@@ -566,11 +566,23 @@ fn sim_netdev(
             number("tx_packets", tx),
             number("rx_errors", 0.0),
             number("tx_errors", 0.0),
-            number("can_state", f64::from(can_state)),
-            number("can_tx_errors", 0.0),
-            number("can_rx_errors", 0.0),
-            number("can_bus_off", 0.0),
-        ],
+        ]
+        .into_iter()
+        // Lemnos 1ac5bf97 (afdb5e53) describes the can_* items only on a CAN controller; is_can on every netdev.
+        .chain(
+            is_can
+                .then(|| {
+                    [
+                        number("can_state", f64::from(can_state)),
+                        number("can_tx_errors", 0.0),
+                        number("can_rx_errors", 0.0),
+                        number("can_bus_off", 0.0),
+                    ]
+                })
+                .into_iter()
+                .flatten(),
+        )
+        .collect(),
     }
 }
 

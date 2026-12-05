@@ -17,8 +17,8 @@
 //!   outside any frame, as a real board does: Orion keeps it as the port's last words, and they are no fault.
 //! - **A panic** ([`SimMcu::panic`]) prints its text on the port, outside any frame, and the board starts again
 //!   at once, as a firmware that panics and resets does: its hello comes inside the session it had, and Orion
-//!   keeps the text as the port's last fault. The next boot's journal says "previous boot panicked: …" and its first
-//!   `board` sample carries the text as `last_panic`, once.
+//!   keeps the text as the port's last fault. The next boot's journal says "previous boot panicked: …" and every
+//!   `board` sample of that boot carries the text as `last_panic`; a clean restart drops it (HeliOS 3663b9e1).
 //! - **A plain port** ([`SimMcu::plain`]) prints a boot line and says nothing of the wire: a board with no
 //!   HeliOS firmware, which stays a port that can be flashed.
 //!
@@ -308,8 +308,8 @@ struct Board {
     tx_len: usize,
     tx_pos: usize,
     board_dirty: bool,
-    /// The text of the panic before this boot, served once as the `board` entry's `last_panic` (HeliOS
-    /// `boards/README.md` "A panic": the first sample a host gets has it, the next ones do not).
+    /// The text of the panic before this boot, the `board` entry's `last_panic` in every sample of the boot
+    /// (HeliOS 3663b9e1 api/board.toml: "so a subscriber that comes late still sees it; a clean boot drops it").
     last_panic: Option<String>,
     settings_dirty: bool,
     brightness: u8,
@@ -365,6 +365,8 @@ impl Board {
     /// Starts the firmware (again): a new session, and the boot lines in the journal.
     fn boot(&mut self) {
         self.boots += 1;
+        // A boot starts clean; a panic's boot sets the text again after this.
+        self.last_panic = None;
         *self.device = StreamDevice::new(DeviceConfig::new(self.name));
         self.actions = Actions::new(self.specs);
         self.topics = Topics::new(self.topic_specs);
@@ -542,8 +544,6 @@ impl Board {
             if self.board_dirty && self.publish(TOPIC_BOARD, time_ns, &self.board_json(), &mut port)
             {
                 self.board_dirty = false;
-                // A host has had the panic's text: it is served once.
-                self.last_panic = None;
             }
             let settings = self.settings_json().to_string();
             if self.settings_dirty && self.publish(TOPIC_SETTINGS, time_ns, &settings, &mut port) {
