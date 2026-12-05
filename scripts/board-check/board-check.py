@@ -27,9 +27,15 @@ Items:
               or a rev the check cannot place: RED.
   supply      the board's input supply as its power monitor reads it (the board file's ina2xx device, through the
               image's lemnos-ctl), with the watts: the median of 5 idle readings, and (unless --no-load) the lowest of 6
-              with SUPPLY_LOAD_CORES busy cores (stopped by PID) while the camera streams (the app's frame counter
-              over --app), must each be at least SUPPLY_MIN_V (5.0 V, user ruling 2026-12-01). The firmware's
+              with SUPPLY_LOAD_CORES busy cores (stopped by PID) while the camera streams (Styx's delivered-frame
+              count through Orion, read before and after the load; on an image without styx-orion-bridge, a PV slot's
+              own frame counter over --app), must each be at least SUPPLY_MIN_V (5.0 V, user ruling 2026-12-01). The firmware's
               under-voltage bit missed a Raze #1 supply that sagged to 3.83 V at 0.70 A and reset the board.
+  camera      the cameras as Styx reports them through Orion (action styx.list on the node, served by
+              styx-orion-bridge beside styx-service; Styx b6296888 crates/out/orion/src/control): asked twice
+              CAMERA_GAP_S apart, every listed camera must be `streaming` with its delivered-frame count gone up.
+              --camera <id> (or *) requires that camera (or any) to be listed. On an image where no styx-orion-bridge
+              runs the item is not checked, with the board's reason. Read-only: the check starts and stops no camera.
   app         the application answers on --app (HTTP 200).
   nt          (--nt-python) an NT4 server on this PC: the app connects to it and publishes /photonvision/version.
               The app's ntServerAddress is pointed at this PC for the check and put back after.
@@ -38,8 +44,8 @@ Items:
               Version are real, Platform, GPU and CPU Throttling are named; with --camera the camera is listed and
               its frames flow (FPS > 0).
   persist     (--persist) a setting written through the app's API survives a reboot; then it is put back.
-The items about the PhotonVision app (the app's own store in data, the camera stream in supply, app-info, nt,
-app-version, persist, the photonvision.local alias in mdns) apply to a PhotonVision slot (os.slot=photonvision-...).
+The items about the PhotonVision app (the app's own store in data, app-info, nt, app-version, persist, the
+photonvision.local alias in mdns) apply to a PhotonVision slot (os.slot=photonvision-...).
 On any other image they are printed as not checked, never as GREEN; `app` (HTTP 200 on --app) applies to every image.
 Exit 0 when every item is GREEN, 1 otherwise, 2 when the board cannot be reached.
 """
@@ -150,6 +156,99 @@ def board_slot(board):
 
 def is_pv_slot(slot):
     return slot is not None and slot.startswith(PV_SLOT_PREFIX)
+
+
+# Styx's cameras through Orion: the action `styx.list` on the node (no arguments; the reply is JSON,
+# {"cameras":[{id, resource, state, owner, health, frames, last_id, requested_milli, achieved_milli, measured_milli,
+# last_error}], "copies":[...]}), served by the styx-orion-bridge binary beside styx-service (Styx b6296888
+# crates/out/orion/src/control, sent by the coordinator 2026-12-04). `frames` counts frames delivered since the service
+# started; `measured_milli` is fps x 1000. The action's own failure codes:
+STYX_CODES = {1: "not found", 4: "invalid", 6: "stopped", 7: "styx-service unreachable", 110: "timeout"}
+STYX_BRIDGE = "styx-orion-bridge"
+# The two reads of the camera item are this far apart: 12 status refreshes of the bridge (every 250 ms).
+CAMERA_GAP_S = 3.0
+
+
+def styx_list(board):
+    """(cameras, None) as styx.list answers, or (None, why) when it did not succeed."""
+    p = subprocess.run([ORION_RUN, board, "--call", "styx.list"], capture_output=True, text=True, timeout=120)
+    if p.returncode == 2:
+        raise SystemExit(f"board-check: the board cannot be reached through Orion: {p.stderr.strip()}")
+    m = re.search(r"\n?\[outcome (\w+) code (\d+)\]\s*$", p.stdout)
+    if p.returncode != 0 or not m:
+        code = int(m[2]) if m else 0
+        meaning = f" (code {code}: {STYX_CODES.get(code, 'not one of Styx codes')})" if code else ""
+        return None, (p.stderr.strip() or p.stdout.strip() or f"exit {p.returncode}") + meaning
+    try:
+        doc = json.loads(p.stdout[: m.start()])
+        cameras = doc["cameras"]
+        assert isinstance(cameras, list) and all(isinstance(c, dict) and "id" in c for c in cameras)
+    except (ValueError, KeyError, TypeError, AssertionError):
+        return None, f"styx.list's reply is not the documented JSON: {p.stdout[:160]!r}"
+    return cameras, None
+
+
+def camera_progress(before, after, seconds):
+    """Per camera id of `after`: (ok, text). ok: streaming, and more frames delivered than `seconds` earlier."""
+    was = {c["id"]: c for c in before}
+    result = {}
+    for cam in after:
+        state, frames = cam.get("state"), cam.get("frames")
+        earlier = was.get(cam["id"], {}).get("frames")
+        gained = frames - earlier if isinstance(frames, int) and isinstance(earlier, int) else None
+        ok = state == "streaming" and gained is not None and gained > 0
+        text = f"{cam['id']}: {state}"
+        if gained is not None:
+            text += f", {gained} frames in {seconds:.1f} s ({gained / seconds:.1f} fps"
+            if isinstance(cam.get("measured_milli"), (int, float)):
+                text += f"; Styx measures {cam['measured_milli'] / 1000:.1f}"
+            text += ")"
+        else:
+            text += ", not listed in the first read" if cam["id"] not in was else ", no frame count"
+        if cam.get("health"):
+            text += f", health {cam.get('health')}"
+        if cam.get("last_error"):
+            text += f", last error {str(cam['last_error'])[:120]!r}"
+        if not ok:
+            text += " (owner Styx)"
+        result[cam["id"]] = (ok, text, gained)
+    return result
+
+
+def styx_bridge_runs(board):
+    rc, _out = run(board, f"pidof {STYX_BRIDGE}")
+    return rc == 0
+
+
+def check_camera(rep, board, want):
+    """The general camera item. Returns whether Styx answers through Orion on this image."""
+    first, why = styx_list(board)
+    if first is None:
+        if styx_bridge_runs(board):
+            rep.add("camera", False, [f"{STYX_BRIDGE} runs, but styx.list did not succeed: {why} (owner Styx)"])
+            return True
+        rep.skip("camera", f"no {STYX_BRIDGE} runs on this image (styx.list: {why})")
+        return False
+    t0 = time.monotonic()
+    time.sleep(CAMERA_GAP_S)
+    second, why = styx_list(board)
+    seconds = time.monotonic() - t0
+    if second is None:
+        rep.add("camera", False, [f"the second styx.list did not succeed: {why} (owner Styx)"])
+        return True
+    progress = camera_progress(first, second, seconds)
+    if not progress and not want:
+        rep.skip("camera", "styx.list names no camera, and no --camera asks for one")
+        return True
+    lines = [text for _ok, text, _gained in progress.values()]
+    ok = all(good for good, _text, _gained in progress.values())
+    if want:
+        listed = bool(progress) if want == "*" else want in progress
+        ok &= listed
+        if not listed:
+            lines.append(f"--camera {want}: not listed (listed: {sorted(progress) or 'none'})")
+    rep.add("camera", ok, lines)
+    return True
 
 
 def derive(family, serial):
@@ -581,7 +680,7 @@ def median(xs):
     return xs[len(xs) // 2] if xs else None
 
 
-def check_supply(rep, board, load=True, app=None, no_camera="no --app"):
+def check_supply(rep, board, load=True, app=None, no_camera="no --app", styx=False):
     dev = power_monitor(board)
     if dev is None:
         rep.add("supply", True, ["no ina2xx power monitor in lemnosd's list: nothing to read (not a fault of this board)"])
@@ -627,11 +726,23 @@ def check_supply(rep, board, load=True, app=None, no_camera="no --app"):
                 fps["error"] = str(e)
         watcher = threading.Thread(target=watch)
         watcher.start()
+    before, started = (styx_list(board)[0], time.monotonic()) if styx else (None, 0.0)
     loops = " ".join(["sh -c 'while :; do :; done' & p=\"$p $!\";"] * SUPPLY_LOAD_CORES)
     _rc, out = run(board, f"p=; {loops} sleep 4; i=0; while [ $i -lt 6 ]; do lemnos-ctl read {dev}; echo --; "
                           f"i=$((i+1)); sleep 1; done; kill $p")
     if watcher:
         watcher.join()
+    if styx:
+        # Styx's own count of delivered frames, read before and after the load: a camera that gained frames while
+        # still `streaming` at the end streamed through it.
+        after, why = styx_list(board)
+        seconds = time.monotonic() - started
+        if before is None or after is None:
+            fps["error"] = f"styx.list: {why or 'the read before the load did not succeed'}"
+        else:
+            for cam, (good, _text, gained) in camera_progress(before, after, seconds).items():
+                if good:
+                    fps[cam] = [gained / seconds]
     loaded, cur = [], {}
     for line in out.splitlines():
         m = re.match(r"(bus_voltage|current) = (-?[0-9.]+)", line.strip())
@@ -644,7 +755,7 @@ def check_supply(rep, board, load=True, app=None, no_camera="no --app"):
     # thousands; report AVG/P50/P90/P99/MAX and floor FPS (strictly zero `min` keys in JSON telemetry).
     streaming = {k: v for k, v in fps.items() if k != "error" and median(v) > 0}
     cam_fps_telemetry = {cam: telemetry_percentiles(vals) for cam, vals in streaming.items()}
-    if app is None:
+    if app is None and not styx:
         camera = f"camera not checked ({no_camera})"
     elif streaming:
         camera = "camera streaming " + ", ".join(
@@ -968,6 +1079,17 @@ def self_test():
     assert app_acceleration({"gpuAcceleration": "Libcamera GPU"}) == ("GPU", "Libcamera GPU")
     assert app_acceleration({"acceleration": "", "gpuAcceleration": ""})[1] in UNNAMED
 
+    one = [{"id": "cam0", "state": "streaming", "frames": 100, "measured_milli": 30000, "health": "ok"},
+           {"id": "cam1", "state": "backoff", "frames": 7, "last_error": "no such device"}]
+    two = [{"id": "cam0", "state": "streaming", "frames": 190, "measured_milli": 30000, "health": "ok"},
+           {"id": "cam1", "state": "backoff", "frames": 7, "last_error": "no such device"}]
+    got = camera_progress(one, two, 3.0)
+    assert got["cam0"][0] and got["cam0"][2] == 90 and "30.0 fps" in got["cam0"][1], got["cam0"]
+    assert not got["cam1"][0] and "backoff" in got["cam1"][1] and "owner Styx" in got["cam1"][1], got["cam1"]
+    stalled = camera_progress(one[:1], one[:1], 3.0)
+    assert not stalled["cam0"][0], "a streaming camera whose frame count stood still must be RED"
+    assert not camera_progress([], two[:1], 3.0)["cam0"][0], "a camera missing from the first read must be RED"
+
     assert is_pv_slot("photonvision-2027.0.0-dev.1515")
     assert not is_pv_slot("helios-raze-2026.1.0-dev.1") and not is_pv_slot(None)
     rep = Report()
@@ -977,7 +1099,7 @@ def self_test():
     assert doc["ok"] and [i["name"] for i in doc["items"]] == ["units"], "a skipped item must not count as GREEN"
     assert doc["not_checked"] == [{"name": "app-info", "why": "the slot (helios-raze-1) is not a PV product"}]
 
-    print("board-check: self-test passed (5.0 V floor, AVG/P50/P90/P99/MAX stats, zero-min guard, slot-init KNOWN, acceleration, slot's app items)")
+    print("board-check: self-test passed (5.0 V floor, AVG/P50/P90/P99/MAX stats, zero-min guard, slot-init KNOWN, acceleration, slot's app items, camera progress)")
     return 0
 
 
@@ -992,7 +1114,8 @@ def main():
     ap.add_argument("--nt-python", help="a python with pyntcore, for the NT item")
     ap.add_argument("--persist", action="store_true", help="also reboot the board to prove the app's settings persist")
     ap.add_argument("--no-load", action="store_true", help="skip the supply item's one-core load")
-    ap.add_argument("--camera", help="a camera the app must list with frames flowing (its nickname, or * for any)")
+    ap.add_argument("--camera", help="a camera that must be listed with frames flowing, or * for any: Styx's camera id "
+                                     "(the camera item), and on a PV slot the app's nickname for it (app-info)")
     ap.add_argument("--json-out", help="write a structured zero-min Gaia-compatible JSON report to this path")
     a = ap.parse_args()
     if a.self_test:
@@ -1013,10 +1136,13 @@ def main():
     else:
         check_data(rep, a.board, app_dir=None)
     check_mdns(rep, a.board, host)
-    if pv or not a.app:
+    styx = check_camera(rep, a.board, a.camera)
+    if styx:
+        check_supply(rep, a.board, load=not a.no_load, styx=True)
+    elif pv or not a.app:
         check_supply(rep, a.board, load=not a.no_load, app=a.app)
     else:
-        check_supply(rep, a.board, load=not a.no_load, no_camera=not_pv)
+        check_supply(rep, a.board, load=not a.no_load, no_camera=f"no {STYX_BRIDGE} runs, and {not_pv}")
     if a.app:
         check_app(rep, a.app)
         if pv:
