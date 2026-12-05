@@ -74,7 +74,8 @@
   const faultShown = $derived.by(() => {
     const fault = hosted?.last_fault;
     if (!fault) return false;
-    return faultOpenFor?.at === fault.at_ms ? faultOpenFor.open : fault.current;
+    // Words that say no fault (`kind` null) start closed: only a fault opens itself.
+    return faultOpenFor?.at === fault.at_ms ? faultOpenFor.open : fault.current && fault.kind !== null;
   });
   const reboot = $derived(offered?.find((a) => a.name === "system.reboot.reboot" && a.direct));
   const said = $derived(board?.said);
@@ -2302,7 +2303,20 @@
             {#if hosted?.port}<span class="meta-item ell"><span class="faint">Port</span><span class="mono ell" data-hosted-port>{hosted.port}</span></span>{/if}
             {#if hostedModules.length > 0}<span class="meta-item"><span class="faint">Modules</span><span class="mono" data-hosted-modules>{hostedModules.join(" ")}</span></span>{/if}
             {#if online && hosted?.fast}<span class="meta-item"><span class="faint">Up</span><span class="mono" data-hosted-uptime>{uptime(hosted.fast.ts_ms).slice(0, -4)}</span></span>{/if}
-            {#if hosted?.last_fault}
+            {#if hosted?.last_fault && hosted.last_fault.kind === null}
+              <!-- What the board printed as its session ended, saying no fault (a reset it was asked for): a plain
+                   line, never a fault chip. -->
+              {@const words = hosted.last_fault}
+              <button
+                type="button"
+                class="meta-item last-words"
+                data-last-words
+                aria-expanded={faultShown}
+                onclick={() => (faultOpenFor = { at: words.at_ms, open: !faultShown })}
+              >
+                <span class="faint">Last words</span><span class="mono">{clock(words.at_ms)}</span>
+              </button>
+            {:else if hosted?.last_fault}
               {@const fault = hosted.last_fault}
               <button
                 type="button"
@@ -2531,6 +2545,14 @@
   .fault-chip {
     cursor: pointer;
     font: inherit;
+  }
+  .last-words {
+    border: 0;
+    background: none;
+    padding: 0;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
   }
   .fault-chip.previous {
     opacity: 0.7;

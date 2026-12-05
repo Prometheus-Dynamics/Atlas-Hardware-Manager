@@ -9,9 +9,10 @@
 //!   device, left alone (not a device's), waiting (busy or not ours to open), or let go for a flasher. A port with
 //!   no device stays a plain port that can be flashed.
 //! - **Why a device's session ended**: Orion keeps the bytes that were not frames around a session that ended as
-//!   the port's last fault (Orion 51b190b1 `PortStatus::last_fault`): what a firmware prints as it panics. It is
-//!   the device's fault only when those words say a panic, a watchdog or a brownout ([`fault_kind`]); a reset the
-//!   board was asked for is none. It is shown as plain text and stays until another session ends with one.
+//!   the port's last fault (Orion 51b190b1 `PortStatus::last_fault`): what a firmware prints as it panics. Atlas
+//!   keeps every such text whole, as the port's last words, and logs each new one. It is the device's fault only
+//!   when those words say a panic, a watchdog or a brownout ([`fault_kind`]); a reset the board was asked for is
+//!   none, and its words are only last words. Shown as plain text, they stay until another session ends with some.
 //! - **A flasher** takes a port with [`DevicePorts::release`] and gives it back with
 //!   [`DevicePorts::listen_again`].
 //!
@@ -65,13 +66,15 @@ pub struct UsbView {
     pub product: Option<String>,
 }
 
-/// What a device said, outside any frame, as its last session ended, when that says the session ended in a
-/// fault ([`fault_kind`]). The device's own bytes: never trusted, shown as plain text.
+/// What a device said, outside any frame, as its last session ended: Orion's text as it kept it, whatever it
+/// says (the coordinator, 2026-12-05: a run must tell "Orion had nothing" from "Atlas did not class it"). The
+/// device's own bytes: never trusted, shown as plain text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct FaultView {
     pub text: String,
-    /// `panic`, `watchdog` or `brownout`: what ended the session.
-    pub kind: &'static str,
+    /// `panic`, `watchdog` or `brownout` when the text says one ended the session ([`fault_kind`]); null when it
+    /// says none: then the text is only the board's last words, not a fault.
+    pub kind: Option<&'static str>,
     pub at_ms: u64,
     /// Whether the board has not come back since: its port is not serving it, or has not started serving it
     /// again since the fault. `false` once it is back: then it is the previous fault, still there to open.
@@ -98,16 +101,14 @@ impl PortView {
             state,
             device,
             why,
-            last_fault: status.last_fault.as_ref().and_then(|fault| {
-                Some(FaultView {
-                    kind: fault_kind(&fault.text)?,
-                    text: fault.text.clone(),
-                    at_ms: fault
-                        .at
-                        .duration_since(UNIX_EPOCH)
-                        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
-                    current: true,
-                })
+            last_fault: status.last_fault.as_ref().map(|fault| FaultView {
+                kind: fault_kind(&fault.text),
+                text: fault.text.clone(),
+                at_ms: fault
+                    .at
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+                current: true,
             }),
         }
     }
@@ -118,15 +119,17 @@ impl PortView {
 /// (`board.software.restart` ends in the chip's software reset, ROM line `rst:0x3 (RTC_SW_SYS_RST)`), a power-on,
 /// or bytes torn from a frame.
 ///
-/// - **A panic**: Rust's own words (`panicked at`), or ESP-IDF's (`Guru Meditation Error`, `Backtrace:`,
-///   `abort() was called`).
+/// - **A panic**: Rust's own words (`panicked at`); esp-backtrace's block (0.20 `lib.rs`: a `=== PANIC ===` rule,
+///   the panic's own words, then `Backtrace:` and its addresses), so a text cut after the rule is still one; or
+///   ESP-IDF's (`Guru Meditation Error`, `Backtrace:`, `abort() was called`).
 /// - **A watchdog or a brownout**: the reset reason the Espressif ROM prints as it starts again, `rst:0x<n>
 ///   (<reason>)`, names it (`TG0WDT_SYS_RST`, `RTCWDT_RTC_RST`, `LP_WDT_SYS`, `SUPER_WDT_RST`; `RTCWDT_BROWN_OUT_RST`,
 ///   `BROWN_OUT_RST`), or ESP-IDF says it (`Task watchdog got triggered`, `Interrupt wdt timeout`, `Brownout
 ///   detector was triggered`). A brownout reason that also names the RTC watchdog is a brownout.
 fn fault_kind(text: &str) -> Option<&'static str> {
-    const PANIC: [&str; 4] = [
+    const PANIC: [&str; 5] = [
         "panicked at",
+        "====================== PANIC ======================",
         "Guru Meditation Error",
         "Backtrace:",
         "abort() was called",
@@ -333,6 +336,9 @@ impl DevicePorts {
             let now = self.ports();
             let changed = {
                 let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+                for line in new_last_words(&last, &now) {
+                    core.log().breadcrumb(&line);
+                }
                 let changed = *last != now;
                 *last = now;
                 changed
@@ -342,6 +348,32 @@ impl DevicePorts {
             }
         }
     }
+}
+
+/// The app log's line for each port whose last words are new since the previous read: the port, its device, the
+/// kind when they say a fault, and Orion's text whole on one line (escaped).
+fn new_last_words(before: &[PortView], now: &[PortView]) -> Vec<String> {
+    now.iter()
+        .filter_map(|port| {
+            let fault = port.last_fault.as_ref()?;
+            let seen = before.iter().any(|old| {
+                old.path == port.path
+                    && old
+                        .last_fault
+                        .as_ref()
+                        .is_some_and(|old| old.at_ms == fault.at_ms && old.text == fault.text)
+            });
+            (!seen).then(|| {
+                format!(
+                    "port {} ({}): last words, {}: {:?}",
+                    port.path,
+                    port.device.as_deref().unwrap_or("no device"),
+                    fault.kind.unwrap_or("no fault"),
+                    fault.text
+                )
+            })
+        })
+        .collect()
 }
 
 /// The `device_ports.*` calls.
@@ -420,6 +452,16 @@ mod faults {
         }
         for (text, kind) in [
             ("panicked at src/main.rs:12:5:\nsimulated fault\n", "panic"),
+            // esp-backtrace 0.20's block (its lib.rs), whole and cut right after the rule. Its real bench-panic text
+            // replaces these once the C3 re-test prints it.
+            (
+                "\n====================== PANIC ======================\npanicked at boards/helios-mcu/src/support.rs:41:9:\nsupport.panic: asked\n\nBacktrace:\n\n0x42001234\n0x42005678\n",
+                "panic",
+            ),
+            (
+                "\n====================== PANIC ======================\n",
+                "panic",
+            ),
             (
                 "Guru Meditation Error: Core  0 panic'ed (LoadProhibited).\n",
                 "panic",
@@ -452,6 +494,39 @@ mod faults {
             assert_eq!(fault_kind(text), Some(kind), "{text:?}");
         }
     }
+
+    /// Every text Orion kept is the port's last words, kept whole and logged once, whether or not it says a fault.
+    #[test]
+    fn unclassed_words_are_kept_and_logged_once() {
+        use super::{FaultView, PortView, new_last_words};
+        let port = |text: &str, kind: Option<&'static str>, at_ms: u64| PortView {
+            path: "/dev/ttyACM3".into(),
+            usb: None,
+            state: "serving",
+            device: Some("helios-b-0a1b2c3d4e5f".into()),
+            why: None,
+            last_fault: Some(FaultView {
+                text: text.into(),
+                kind,
+                at_ms,
+                current: false,
+            }),
+        };
+        let rom = "ESP-ROM:esp32c3\nrst:0x3 (RTC_SW_SYS_RST)\n";
+        let first = [port(rom, None, 10)];
+        assert_eq!(
+            new_last_words(&[], &first),
+            [format!(
+                "port /dev/ttyACM3 (helios-b-0a1b2c3d4e5f): last words, no fault: {rom:?}"
+            )]
+        );
+        assert!(new_last_words(&first, &first).is_empty());
+        let panic = [port("panicked at x\n", Some("panic"), 20)];
+        assert_eq!(
+            new_last_words(&first, &panic),
+            ["port /dev/ttyACM3 (helios-b-0a1b2c3d4e5f): last words, panic: \"panicked at x\\n\""]
+        );
+    }
 }
 
 #[cfg(test)]
@@ -467,7 +542,7 @@ mod returns {
             why: None,
             last_fault: fault_at.map(|at_ms| FaultView {
                 text: "panicked".into(),
-                kind: "panic",
+                kind: Some("panic"),
                 at_ms,
                 current: true,
             }),

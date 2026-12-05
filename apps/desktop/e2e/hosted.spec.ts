@@ -103,14 +103,26 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(logs).toContainText(`boot 1: ${MCU_NAME} on esp32-sim`);
       await bridge.call("sim.mcu", { answer_max: 0 });
       await app.locator('[data-ws="overview"]').click();
+      // Its ROM's software-reset line is kept whole as the port's last words, of no kind: a plain line, not a fault
+      // chip, closed until clicked.
       await expect
         .poll(async () => {
-          const ports = (await bridge.call("device_ports.list", {})) as { ports: { state: string; device?: string; last_fault?: unknown }[] };
+          const ports = (await bridge.call("device_ports.list", {})) as {
+            ports: { state: string; device?: string; last_fault?: { text: string; kind: string | null } }[];
+          };
           const port = ports.ports.find((p) => p.device?.startsWith("helios-bench-c5-"));
-          return port ? `${port.state} fault=${port.last_fault !== undefined}` : "gone";
+          const words = port?.last_fault;
+          return port ? `${port.state} kind=${words?.kind} rom=${words?.text.includes("rst:0x3") ?? false}` : "gone";
         }, SETTLE)
-        .toBe("serving fault=false");
+        .toBe("serving kind=null rom=true");
       await expect(app.locator("[data-last-fault]")).toHaveCount(0);
+      const words = app.locator("[data-last-words]");
+      await expect(words).toContainText("Last words", SETTLE);
+      await expect(app.locator("[data-fault-text]")).toHaveCount(0);
+      await words.click();
+      await expect(app.locator("[data-fault-text]")).toContainText("rst:0x3 (RTC_SW_SYS_RST)");
+      await words.click();
+      await expect(app.locator("[data-fault-text]")).toHaveCount(0);
 
       // A panic: the board starts again, so the fault is the previous one, closed until clicked; its text as text.
       await bridge.call("sim.mcu", { panic: MCU_FAULT });

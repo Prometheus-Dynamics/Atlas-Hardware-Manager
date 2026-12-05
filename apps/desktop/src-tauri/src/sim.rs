@@ -1293,10 +1293,6 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 /// The newest HeliOS board's longest answer, in bytes (0: its own room): a smaller one cuts a
                 /// journal page sooner.
                 answer_max: Option<usize>,
-                /// The board `plug` plugs in publishes its settings only when they change (its `snapshot` says
-                /// them before), as a Lemnos board's helios-api does.
-                #[serde(default)]
-                settings_on_change: bool,
                 #[serde(default)]
                 unplug: bool,
             }
@@ -1308,15 +1304,12 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             }
             if let Some(board) = hook.plug {
                 let chip_id = 0x0a1b_2c3d_4e00 + u64::try_from(plugged.len()).unwrap_or(0);
-                let mcu = atlas_sim_node::mcu::SimMcu::start_with(
-                    atlas_sim_node::mcu::McuIdentity {
-                        shown: format!("Simulated {board}"),
-                        board,
-                        chip: "esp32-sim".into(),
-                        chip_id,
-                    },
-                    hook.settings_on_change,
-                )
+                let mcu = atlas_sim_node::mcu::SimMcu::start(atlas_sim_node::mcu::McuIdentity {
+                    shown: format!("Simulated {board}"),
+                    board,
+                    chip: "esp32-sim".into(),
+                    chip_id,
+                })
                 .map_err(|error| CallError(format!("the simulated board's port: {error}")))?;
                 plugged.push(mcu);
             }

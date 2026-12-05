@@ -814,8 +814,7 @@ async fn a_served_microcontroller_is_a_device_reached_through_its_resource() {
     ask(
         &core,
         "sim.mcu",
-        // Its settings topic says nothing until a setting changes: the page shows them from its snapshot first.
-        json!({ "plug": "bench-c5", "plain": "rst:0x1 (POWERON_RESET),boot:0x2b\n", "settings_on_change": true }),
+        json!({ "plug": "bench-c5", "plain": "rst:0x1 (POWERON_RESET),boot:0x2b\n" }),
     )
     .await;
     until(&core, |core| {
@@ -904,8 +903,15 @@ async fn a_served_microcontroller_is_a_device_reached_through_its_resource() {
             && board(core, MCU)["connection"]["live"] == true
     })
     .await;
+    // What it printed is still kept, whole, as its last words: of no kind, so no fault.
+    until(&core, |core| {
+        board(core, MCU)["hosted"]["last_fault"]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("rst:0x3 (RTC_SW_SYS_RST)"))
+    })
+    .await;
     let page = board(&core, MCU);
-    assert!(page["hosted"]["last_fault"].is_null(), "{page}");
+    assert!(page["hosted"]["last_fault"]["kind"].is_null(), "{page}");
     let journal = ask(&core, "board.journal", json!({ "id": MCU, "lines": 3 })).await;
     let entries = journal["entries"].as_array().cloned().unwrap_or_default();
     assert_eq!(entries.len(), 3, "{journal}");
@@ -966,8 +972,8 @@ async fn a_served_microcontroller_is_a_device_reached_through_its_resource() {
     assert!(cut["truncated"] == true && kept > 0 && kept < 300, "{cut}");
     ask(&core, "sim.mcu", json!({ "answer_max": 0 })).await;
 
-    // Its brightness: from its snapshot while its settings topic is silent; set through its settings, held by the
-    // board, and then said on its settings topic.
+    // Its brightness: said on its settings topic with no setting ever changed; set through its settings, held by
+    // the board, and then said on its settings topic.
     until(&core, |core| {
         board(core, MCU)["board_settings"]["brightness"] == 100
     })
@@ -1006,6 +1012,7 @@ async fn a_served_microcontroller_is_a_device_reached_through_its_resource() {
         fault["text"]
             .as_str()
             .is_some_and(|text| text.contains("simulated fault"))
+            && fault["kind"] == "panic"
             && fault["current"] == false
             && board(core, MCU)["connection"]["live"] == true
     })
