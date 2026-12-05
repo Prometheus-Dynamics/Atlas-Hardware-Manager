@@ -24,7 +24,8 @@ Round 2, on the coordinator's revs:
   the checks about the recipes are HeliOS's.
 - [x] **Lemnos re-pinned** to `553b481c` (from `46143a55`), by
   [`docs/pin-move-checklist.md`](docs/pin-move-checklist.md). The recipes stay at HeliOS
-  `0663fa5e`. The Gaia pin is HeliOS's. Orion's re-pin follows when its rev is sent.
+  `0663fa5e`. The Gaia pin is HeliOS's.
+- [x] **Orion re-pinned** to `6dff3e2f` (from `eff90c72`): no interface change.
 - [ ] **Retire the protocol-2 `atlas flasher`** (`crates/flash/flasher*`, `docs/flasher.md`). The
   Lemnos flasher (`atlas flash --lemnos-flasher`, `system.flash/1`) is the one flasher.
 
