@@ -295,10 +295,14 @@ pub const READS: &[(&str, &[&str])] = &[
 ];
 
 /// The fields Atlas reads from a board's update topics: `(topic, fields)`, checked against the topic's data shape.
-/// `board:*` is read by atlas-board `hosted::identity` (a served device's name, firmware, chip, API and modules);
-/// `board_fast:*` and `settings` by `board.rs` (a hosted board's vitals; the Brightness setting of the board page).
+/// `board:*` is read by atlas-board `hosted::identity` (a served device's name, firmware, chip, API and modules) and
+/// by `board.rs` (`last_panic`, an MCU board's panic before its restart); `board_fast:*` and `settings` by `board.rs`
+/// (a hosted board's vitals; the Brightness setting of the board page).
 pub const TOPIC_READS: &[(&str, &[&str])] = &[
-    ("board:*", &["shown", "version", "api", "modules", "chip"]),
+    (
+        "board:*",
+        &["shown", "version", "api", "modules", "chip", "last_panic"],
+    ),
     ("board_fast:*", &["ts_ms", "live", "scalars"]),
     ("settings", &["brightness"]),
 ];

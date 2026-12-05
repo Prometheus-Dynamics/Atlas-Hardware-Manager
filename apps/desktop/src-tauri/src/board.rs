@@ -12,7 +12,7 @@
 //! descriptions), `atlas-board-slots` (slots, installs, trials).
 //! What a library does not have is not made up here: the page says it is not in this build.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use std::io::ErrorKind;
 use std::path::PathBuf;
@@ -1815,20 +1815,25 @@ async fn hosted_view(core: &Core, id: &str, resource: &str, handle: &Handle, vie
         json!({ "live": true })
     };
     view["can_locate"] = json!(offers.iter().any(|call| call == "board.locate"));
-    let (fast, settings) = if found {
+    let (fast, settings, last_panic) = if found {
         (
             hosted_fast(handle, resource).await,
             helios_settings(handle, resource).await,
+            helios_last_panic(handle, resource).await,
         )
     } else {
-        (Value::Null, Value::Null)
+        (Value::Null, Value::Null, None)
     };
+    if let Some(text) = &last_panic {
+        note_last_panic(core, id, text);
+    }
     view["board_settings"] = settings;
     view["hosted"] = json!({
         "resource": resource,
         "offers": offers,
         "port": port.as_ref().map(|port| port.path.clone()),
         "last_fault": fault,
+        "last_panic": last_panic,
         "fast": fast,
     });
     view["hardware"] = json!([]);
@@ -1842,6 +1847,32 @@ async fn hosted_view(core: &Core, id: &str, resource: &str, handle: &Handle, vie
 const HELIOS_FAST: &str = "board_fast";
 /// A HeliOS board's UI settings, the topic `<resource>.settings` (board.toml `shape.settings`): one JSON field.
 const HELIOS_SETTINGS: &str = "settings";
+/// A HeliOS board's entry, the topic `<resource>.board` (board.toml `shape.board`): one JSON field.
+const HELIOS_BOARD: &str = "board";
+
+/// The panic that ended the board's boot before, as the board kept it (board.toml `shape.board` `last_panic`: the
+/// message, where, and the backtrace's addresses). An MCU board serves it in its first `board` sample after the
+/// restart and not again, so it is read from the newest sample of that topic, which holds it until the board says
+/// who it is again. None when the board said no panic.
+async fn helios_last_panic(handle: &Handle, resource: &str) -> Option<String> {
+    let bytes = helios_sample(handle, format!("{resource}.{HELIOS_BOARD}")).await?;
+    let board: Value = serde_json::from_slice(&bytes).ok()?;
+    board["last_panic"]
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+/// One app log line for each panic text a board says it ended its boot before with, the text whole on one line.
+fn note_last_panic(core: &Core, id: &str, text: &str) {
+    static NOTED: Mutex<BTreeSet<(String, String)>> = Mutex::new(BTreeSet::new());
+    let new = lock(&NOTED).insert((id.to_owned(), text.to_owned()));
+    if new {
+        core.log()
+            .breadcrumb(&format!("board {id}: previous boot panicked: {text:?}"));
+    }
+}
 
 thread_local! {
     /// The subscription to each HeliOS board topic read on this client thread, by node address, session and topic.

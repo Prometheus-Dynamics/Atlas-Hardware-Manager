@@ -173,6 +173,9 @@ export type BoardView = {
      *  plain text. `kind` names the fault the words say, null when they say none (then they are only last words).
      *  `current` while the board has not come back since. */
     last_fault: { text: string; kind: "panic" | "watchdog" | "brownout" | null; at_ms: number; current: boolean } | null;
+    /** The panic that ended the board's boot before, as the board kept it across its restart (the message, where, and
+     *  the backtrace's addresses): its own text, shown plain. Null when the board said none. */
+    last_panic: string | null;
     /** The newest `board_fast` sample: the board's milliseconds since it started, and its numbers by name. */
     fast: { ts_ms: number; scalars: Record<string, number> } | null;
   };

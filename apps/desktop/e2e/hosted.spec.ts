@@ -137,10 +137,21 @@ for (const colorScheme of ["light", "dark"] as const) {
       await fault.click();
       await expect(app.locator("[data-fault-text]")).toHaveCount(0);
 
+      // The board's own record of the panic (HeliOS 79be7dec `last_panic`, its first `board` sample after the restart),
+      // closed until clicked, its text as the board kept it.
+      const panicked = app.locator("[data-last-panic]");
+      await expect(panicked).toHaveText("Previous boot panicked", SETTLE);
+      await expect(app.locator("[data-panic-text]")).toHaveCount(0);
+      await panicked.click();
+      await expect(app.locator("[data-panic-text]")).toHaveText(MCU_FAULT.trim());
+      await panicked.click();
+      await expect(app.locator("[data-panic-text]")).toHaveCount(0);
+
       // Logs reads the board's journal.
       await app.locator('[data-ws="logs"]').click();
       await expect(logs).toContainText(`boot 3: ${MCU_NAME} on esp32-sim`, SETTLE);
       await expect(logs).toContainText("panic: panicked at src/main.rs:7:1:");
+      await expect(logs).toContainText("previous boot panicked: panicked at src/main.rs:7:1:");
     });
   });
 }

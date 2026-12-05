@@ -17,7 +17,8 @@
 //!   outside any frame, as a real board does: Orion keeps it as the port's last words, and they are no fault.
 //! - **A panic** ([`SimMcu::panic`]) prints its text on the port, outside any frame, and the board starts again
 //!   at once, as a firmware that panics and resets does: its hello comes inside the session it had, and Orion
-//!   keeps the text as the port's last fault.
+//!   keeps the text as the port's last fault. The next boot's journal says "previous boot panicked: …" and its first
+//!   `board` sample carries the text as `last_panic`, once.
 //! - **A plain port** ([`SimMcu::plain`]) prints a boot line and says nothing of the wire: a board with no
 //!   HeliOS firmware, which stays a port that can be flashed.
 //!
@@ -307,6 +308,9 @@ struct Board {
     tx_len: usize,
     tx_pos: usize,
     board_dirty: bool,
+    /// The text of the panic before this boot, served once as the `board` entry's `last_panic` (HeliOS
+    /// `boards/README.md` "A panic": the first sample a host gets has it, the next ones do not).
+    last_panic: Option<String>,
     settings_dirty: bool,
     brightness: u8,
     fast_due: Instant,
@@ -348,6 +352,7 @@ impl Board {
             tx_len: 0,
             tx_pos: 0,
             board_dirty: false,
+            last_panic: None,
             settings_dirty: false,
             brightness: 100,
             fast_due: Instant::now(),
@@ -433,6 +438,9 @@ impl Board {
                 let _ = port.write_all(text.as_bytes());
                 self.log(format!("panic: {}", text.lines().next().unwrap_or("")));
                 self.boot();
+                let text = text.trim().to_owned();
+                self.log(format!("previous boot panicked: {text}"));
+                self.last_panic = Some(text);
             }
             let now_ms =
                 u32::try_from(epoch.elapsed().as_millis() & u128::from(u32::MAX)).unwrap_or(0);
@@ -534,6 +542,8 @@ impl Board {
             if self.board_dirty && self.publish(TOPIC_BOARD, time_ns, &self.board_json(), &mut port)
             {
                 self.board_dirty = false;
+                // A host has had the panic's text: it is served once.
+                self.last_panic = None;
             }
             let settings = self.settings_json().to_string();
             if self.settings_dirty && self.publish(TOPIC_SETTINGS, time_ns, &settings, &mut port) {
@@ -560,7 +570,7 @@ impl Board {
 
     /// The `board` topic's data: who the board is and what it serves.
     fn board_json(&self) -> String {
-        json!({
+        let mut board = json!({
             "id": self.name,
             "board": self.identity.board,
             "shown": self.identity.shown,
@@ -568,8 +578,11 @@ impl Board {
             "version": "sim",
             "api": 1,
             "modules": MODULES,
-        })
-        .to_string()
+        });
+        if let Some(text) = &self.last_panic {
+            board["last_panic"] = json!(text);
+        }
+        board.to_string()
     }
 
     fn answer(&mut self, name: &str, args: &Value, control: &Control) -> Result<Value, String> {

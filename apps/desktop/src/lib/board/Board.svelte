@@ -71,6 +71,7 @@
   const hostedModules = $derived((device?.identity.attributes["hosted.modules"] ?? "").split(" ").filter(Boolean));
   // The fault's text starts open while the fault is current, closed once the board is back; a click turns it.
   let faultOpenFor = $state<{ at: number; open: boolean } | null>(null);
+  let panicShown = $state(false);
   const faultShown = $derived.by(() => {
     const fault = hosted?.last_fault;
     if (!fault) return false;
@@ -2341,6 +2342,13 @@
                 <span class="dot {fault.current ? 'err' : ''}"></span>{fault.current ? "Last fault" : "Previous fault"} · {fault.kind} {clock(fault.at_ms)}
               </button>
             {/if}
+            {#if hosted?.last_panic}
+              <!-- The board's own record of the panic before this boot (it keeps it across the restart), whether or not
+                   the port's last words caught the printed text. -->
+              <button type="button" class="chip fault-chip neu" data-last-panic aria-expanded={panicShown} onclick={() => (panicShown = !panicShown)}>
+                <span class="dot err"></span>Previous boot panicked
+              </button>
+            {/if}
           {/if}
           <span class="grow"></span>
           {#if device.serial}
@@ -2353,6 +2361,9 @@
         {#if hosted?.last_fault && faultShown}
           <!-- The board's own bytes: plain text, never read for meaning. -->
           <pre class="fault-text mono" data-fault-text>{hosted.last_fault.text}</pre>
+        {/if}
+        {#if hosted?.last_panic && panicShown}
+          <pre class="fault-text mono" data-panic-text>{hosted.last_panic}</pre>
         {/if}
       </section>
 
