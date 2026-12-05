@@ -28,6 +28,7 @@ pub mod esp;
 pub mod flash;
 pub mod helios;
 pub mod local_server;
+pub mod mcu;
 pub mod open;
 pub mod paths;
 pub mod robot;

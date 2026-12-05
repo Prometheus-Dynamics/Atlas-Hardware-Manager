@@ -926,9 +926,13 @@ dependencies = [
  "ed25519-dalek 2.2.0",
  "lemnos-slot-store",
  "orion",
+ "orion-device-actions",
+ "orion-device-core",
+ "orion-device-topics",
  "orion-msg-records",
  "orion-stubs",
  "orion-wire",
+ "rustix",
  "serde_json",
  "sha2 0.10.9",
  "tar",
@@ -1643,7 +1647,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -4254,6 +4258,7 @@ dependencies = [
  "orion-executor",
  "orion-files",
  "orion-identity",
+ "orion-local-server",
  "orion-msg-peers",
  "orion-msg-session",
  "orion-msg-topics",
@@ -4482,6 +4487,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "orion-device-actions"
+version = "1.0.1-dev"
+source = "git+https://github.com/Prometheus-Dynamics/Orion.git?rev=6f008639105e611d49e75799011a372e9f9f360e#6f008639105e611d49e75799011a372e9f9f360e"
+dependencies = [
+ "orion-check",
+ "orion-device-core",
+ "orion-msg-actions",
+ "orion-wire",
+]
+
+[[package]]
+name = "orion-device-core"
+version = "1.0.1-dev"
+source = "git+https://github.com/Prometheus-Dynamics/Orion.git?rev=6f008639105e611d49e75799011a372e9f9f360e#6f008639105e611d49e75799011a372e9f9f360e"
+dependencies = [
+ "orion-msg-session",
+ "orion-wire",
+]
+
+[[package]]
+name = "orion-device-firmware"
+version = "1.0.1-dev"
+source = "git+https://github.com/Prometheus-Dynamics/Orion.git?rev=6f008639105e611d49e75799011a372e9f9f360e#6f008639105e611d49e75799011a372e9f9f360e"
+dependencies = [
+ "orion-device-core",
+ "orion-wire",
+]
+
+[[package]]
 name = "orion-device-gateway"
 version = "1.0.1-dev"
 source = "git+https://github.com/Prometheus-Dynamics/Orion.git?rev=6f008639105e611d49e75799011a372e9f9f360e#6f008639105e611d49e75799011a372e9f9f360e"
@@ -4495,6 +4529,17 @@ dependencies = [
  "rustix",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "orion-device-topics"
+version = "1.0.1-dev"
+source = "git+https://github.com/Prometheus-Dynamics/Orion.git?rev=6f008639105e611d49e75799011a372e9f9f360e#6f008639105e611d49e75799011a372e9f9f360e"
+dependencies = [
+ "orion-device-core",
+ "orion-device-firmware",
+ "orion-msg-topics",
+ "orion-wire",
 ]
 
 [[package]]
@@ -4701,6 +4746,39 @@ dependencies = [
  "orion-server",
  "orion-wire",
  "rustix",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "orion-local-server"
+version = "1.0.1-dev"
+source = "git+https://github.com/Prometheus-Dynamics/Orion.git?rev=6f008639105e611d49e75799011a372e9f9f360e#6f008639105e611d49e75799011a372e9f9f360e"
+dependencies = [
+ "orion-action-list",
+ "orion-backfill",
+ "orion-check",
+ "orion-config",
+ "orion-device-gateway",
+ "orion-identity",
+ "orion-keys",
+ "orion-mdns",
+ "orion-msg-peers",
+ "orion-msg-session",
+ "orion-msg-topics",
+ "orion-nt4",
+ "orion-record-service",
+ "orion-relay",
+ "orion-reply",
+ "orion-serial-ports",
+ "orion-server",
+ "orion-store",
+ "orion-tcp",
+ "orion-types",
+ "orion-values",
+ "orion-wire",
+ "orion-ws",
+ "shm-ring",
  "tokio",
  "tracing",
 ]
@@ -5057,6 +5135,21 @@ dependencies = [
  "orion-supervise",
  "shm-ring",
  "tokio",
+]
+
+[[package]]
+name = "orion-serial-ports"
+version = "1.0.1-dev"
+source = "git+https://github.com/Prometheus-Dynamics/Orion.git?rev=6f008639105e611d49e75799011a372e9f9f360e#6f008639105e611d49e75799011a372e9f9f360e"
+dependencies = [
+ "orion-link-serial",
+ "orion-msg-session",
+ "orion-server",
+ "orion-types",
+ "orion-wire",
+ "serialport",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -7542,7 +7635,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

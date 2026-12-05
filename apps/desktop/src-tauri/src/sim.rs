@@ -525,7 +525,45 @@ struct Inner {
     node_id: String,
     picks: Arc<Picks>,
     feed: Arc<feed::SimFeed>,
+    /// The simulated boards on this computer's USB serial ports (atlas-sim-node `mcu`).
+    mcus: Arc<McuBench>,
 }
+
+/// The simulated USB serial ports: the boards plugged in, by the order they were. The local server lists
+/// their ports as it would a computer's.
+#[derive(Debug, Default)]
+pub struct McuBench {
+    plugged: Mutex<Vec<atlas_sim_node::mcu::SimMcu>>,
+}
+
+impl McuBench {
+    /// The ports the local server listens to: each plugged board's, with a USB device that says its serial.
+    fn candidates(&self) -> Vec<orion::local_server::Candidate> {
+        lock(&self.plugged)
+            .iter()
+            .enumerate()
+            .map(|(n, mcu)| orion::local_server::Candidate {
+                path: mcu.path().to_owned(),
+                usb: Some(orion::local_server::UsbIds {
+                    vid: SIM_MCU_VID,
+                    pid: SIM_MCU_PID,
+                    serial: Some(format!("SIM-MCU-{n}")),
+                    product: Some("simulated USB serial".into()),
+                }),
+            })
+            .collect()
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The USB ids the simulated ports report: an ESP32 built-in USB serial port's, as a computer lists it.
+const SIM_MCU_VID: u16 = 0x303a;
+const SIM_MCU_PID: u16 = 0x1001;
 
 /// The files the simulated person will choose, in order: what stands in for the file dialog
 /// where there is no window. A test queues one with `sim.pick_os_image`; with none queued the
@@ -739,6 +777,11 @@ impl World {
 
         let sim_feed = Arc::new(feed::SimFeed::default());
         parts.fetch = Some(sim_feed.clone());
+        let mcus = Arc::new(McuBench::default());
+        parts.device_ports = Some(orion::local_server::PortSource::Listed(Arc::new({
+            let mcus = Arc::clone(&mcus);
+            move || mcus.candidates()
+        })));
         let world = Self {
             inner: Arc::new(Inner {
                 scene,
@@ -751,6 +794,7 @@ impl World {
                 node_id,
                 picks: Arc::new(Picks::default()),
                 feed: Arc::clone(&sim_feed),
+                mcus,
             }),
         };
         (world, problems)
@@ -1140,6 +1184,60 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             let Board { id } = args(name, arguments)?;
             let read = crate::board::read_after(core, &id).await?;
             Ok(serde_json::json!({ "topic": crate::board::topic(&id), "read": read }))
+        }
+        // The simulated USB serial ports: plug in a HeliOS board (`plug`, its board id), or a plain port with
+        // no HeliOS firmware (`plain`, the boot line it prints); make the newest board panic with this text
+        // and start again (`panic`); unplug every port (`unplug`). Answers the plugged ports and names.
+        "sim.mcu" => {
+            #[derive(Deserialize)]
+            struct Hook {
+                plug: Option<String>,
+                plain: Option<String>,
+                panic: Option<String>,
+                #[serde(default)]
+                unplug: bool,
+            }
+            let hook: Hook = args(name, arguments)?;
+            let bench = Arc::clone(&world.inner.mcus);
+            let mut plugged = lock(&bench.plugged);
+            if hook.unplug {
+                plugged.clear();
+            }
+            if let Some(board) = hook.plug {
+                let chip_id = 0x0a1b_2c3d_4e00 + u64::try_from(plugged.len()).unwrap_or(0);
+                let mcu = atlas_sim_node::mcu::SimMcu::start(atlas_sim_node::mcu::McuIdentity {
+                    shown: format!("Simulated {board}"),
+                    board,
+                    chip: "esp32-sim".into(),
+                    chip_id,
+                })
+                .map_err(|error| CallError(format!("the simulated board's port: {error}")))?;
+                plugged.push(mcu);
+            }
+            if let Some(boot) = hook.plain {
+                let mcu = atlas_sim_node::mcu::SimMcu::plain(&boot)
+                    .map_err(|error| CallError(format!("the simulated port: {error}")))?;
+                plugged.push(mcu);
+            }
+            if let Some(text) = hook.panic {
+                let mcu = plugged
+                    .iter()
+                    .rev()
+                    .find(|mcu| mcu.name().is_some())
+                    .ok_or_else(|| CallError::from("no simulated HeliOS board is plugged in"))?;
+                mcu.panic(&text);
+            }
+            let ports: Vec<Value> = plugged
+                .iter()
+                .map(|mcu| {
+                    serde_json::json!({
+                        "path": mcu.path().display().to_string(),
+                        "device": mcu.name(),
+                        "located": mcu.located(),
+                    })
+                })
+                .collect();
+            Ok(Value::Array(ports))
         }
         // The simulated node's test hooks: each changes the board's state at once.
         "sim.node" => {

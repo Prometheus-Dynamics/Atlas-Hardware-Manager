@@ -23,6 +23,13 @@ orion = { workspace = true, features = ["topics", "records", "actions", "files",
 # resource, which Orion's provider builder does not write): the record and its encoding, at the pin.
 orion-msg-records = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "6f008639105e611d49e75799011a372e9f9f360e" }
 orion-wire = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "6f008639105e611d49e75799011a372e9f9f360e" }
+# The simulated MCU (src/mcu.rs) speaks Orion's device side of the wire as a HeliOS MCU board does: the same
+# session, actions and topics crates that board's firmware is built on, at the pin.
+orion-device-actions = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "6f008639105e611d49e75799011a372e9f9f360e" }
+orion-device-core = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "6f008639105e611d49e75799011a372e9f9f360e" }
+orion-device-topics = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "6f008639105e611d49e75799011a372e9f9f360e" }
+# Its port is a pseudo-terminal, as in Orion's own serial-port tests.
+rustix = { version = "1", default-features = false, features = ["std", "pty"] }
 # The comm core for tests: the real server, broker, hello and keys on a real socket, with
 # small stand-ins for node logic. Same commit as the locked `orion` crate.
 orion-stubs = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "6f008639105e611d49e75799011a372e9f9f360e" }

@@ -130,6 +130,9 @@ pub struct Parts {
     pub esp: Option<crate::esp::EspBackend>,
     /// The boards the scan identifies, for a boot ROM whose host watches the first boot.
     pub seen_boards: Arc<crate::flash::SeenBoards>,
+    /// Where the in-process Orion local server finds devices on USB serial ports ([`crate::mcu`]). `None`
+    /// runs no local server and listens to no port.
+    pub device_ports: Option<orion::local_server::PortSource>,
 }
 
 impl std::fmt::Debug for Parts {
@@ -178,6 +181,7 @@ struct Inner {
     boards: crate::board::Boards,
     controllers: crate::controller::Controllers,
     esp: crate::esp::EspManager,
+    device_ports: Arc<crate::mcu::DevicePorts>,
     flashes: crate::flash::Flashes,
     app_update: crate::update::Updates,
     trust: crate::trust::Trust,
@@ -358,7 +362,15 @@ impl Core {
             fetch,
             esp: esp_backend,
             seen_boards,
+            device_ports,
         } = parts;
+        let device_ports = Arc::new(device_ports.map_or_else(
+            crate::mcu::DevicePorts::none,
+            crate::mcu::DevicePorts::start,
+        ));
+        if let Some(problem) = device_ports.problem() {
+            log.notice(problem);
+        }
         // A real disk is written by the privileged helper, when it is beside the app.
         let disk_writer = disk_writer.or_else(|| {
             let work = dirs.as_ref()?.state.join("disk-writes");
@@ -367,6 +379,7 @@ impl Core {
         });
         let esp = crate::esp::EspManager::new(
             esp_backend.unwrap_or_else(crate::esp::EspBackend::disabled),
+            Arc::clone(&device_ports),
         );
         job_kinds.push(esp.kind());
         let flashes = crate::flash::Flashes::new(
@@ -423,6 +436,7 @@ impl Core {
                 boards,
                 controllers: crate::controller::Controllers::new(),
                 esp,
+                device_ports,
                 flashes,
                 app_update,
                 trust,
@@ -465,6 +479,7 @@ impl Core {
         tokio::spawn(core.clone().follow(receiver));
         tokio::spawn(core.clone().save_when_wanted());
         tokio::spawn(core.esp().clone().follow(core.clone()));
+        tokio::spawn(Arc::clone(core.device_ports()).follow(core.clone()));
         tokio::spawn(core.flashes().clone().follow(core.clone()));
         tokio::spawn(core.app_update().clone().follow(core.clone()));
         let control = start_scan(registry, links, events, scan, holds);
@@ -565,6 +580,11 @@ impl Core {
 
     /// The built-in local NT4 server for bench use.
     #[must_use]
+    /// The devices on this computer's USB serial ports, through the in-process local server.
+    pub fn device_ports(&self) -> &Arc<crate::mcu::DevicePorts> {
+        &self.inner.device_ports
+    }
+
     pub fn local_server(&self) -> &crate::local_server::LocalNt4Server {
         &self.inner.local_server
     }

@@ -35,6 +35,8 @@
 //!   camera listing and SPV1 previews, in Styx's own shapes.
 //! - [`helios`]: a simulated helios-api beside the node logic (`SimNode::start_helios`): the board API's
 //!   journal and restart calls as actions of the board's `helios-<family>-<serial>` resource.
+//! - [`mcu`]: a simulated HeliOS microcontroller on a pseudo-terminal, which a computer's Orion finds by its
+//!   hello and serves as a `helios-<board>-<chip id>` resource; it can panic and start again.
 //! - [`script`]: scripted failures: refuse, fail, stall, restart, and link faults.
 //! - [`names`]: the one table of names the node answers to and publishes.
 //!
@@ -48,6 +50,7 @@ pub mod describe;
 pub mod helios;
 pub mod image;
 mod lease;
+pub mod mcu;
 pub mod model;
 pub mod names;
 #[cfg(target_os = "linux")]

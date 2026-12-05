@@ -347,6 +347,9 @@ pub fn real_with_lemnos_flasher(
         .registry
         .register(Arc::new(EspressifDriver::sysfs(esp_filter.clone())));
     parts.esp = Some(crate::esp::EspBackend::real(esp_filter));
+    // The microcontrollers on the USB serial ports, found by their hello (src/mcu.rs). Orion opens no port
+    // another program has open.
+    parts.device_ports = Some(orion::local_server::PortSource::Usb);
     for driver in atlas_robot::drivers(Arc::new(HttpReach::new()), Arc::new(teams.clone())) {
         parts.registry.register(driver);
     }

@@ -354,6 +354,8 @@ struct Shared {
     backend: EspBackend,
     state: Mutex<State>,
     dirty: Notify,
+    /// The in-process local server's ports: a port is let go before espflash opens it and taken back after.
+    device_ports: Arc<crate::mcu::DevicePorts>,
 }
 
 impl Shared {
@@ -385,12 +387,13 @@ impl std::fmt::Debug for EspManager {
 
 impl EspManager {
     #[must_use]
-    pub fn new(backend: EspBackend) -> Self {
+    pub fn new(backend: EspBackend, device_ports: Arc<crate::mcu::DevicePorts>) -> Self {
         Self {
             shared: Arc::new(Shared {
                 backend,
                 state: Mutex::new(State::default()),
                 dirty: Notify::new(),
+                device_ports,
             }),
         }
     }
@@ -619,6 +622,9 @@ impl JobKind for EspOpKind {
                 paused_watches.push(dev.clone());
             }
         }
+        // The local server lets the claimed ports go, so espflash can open them (Orion opens no port another
+        // program has open, and gives up one it holds only when asked).
+        let released = release_claimed_ports(&self.0, &devices);
         let capture_stop = Arc::new(AtomicBool::new(false));
         if is_capture {
             lock(&self.0.state).capture_stop = Some(Arc::clone(&capture_stop));
@@ -641,6 +647,7 @@ impl JobKind for EspOpKind {
         for dev in &paused_watches {
             resume_watch_after_claim(&self.0, dev);
         }
+        listen_again_after_claim(&self.0, &released);
 
         match outcome {
             Ok(Ok(OpResult::FleetFlash(report))) => {
@@ -1067,6 +1074,60 @@ fn spawn_watch_task(shared: &Arc<Shared>, device: &str) {
     let mut state = lock(&shared.state);
     if let Some(slot) = state.watches.get_mut(device) {
         slot.handle = Some(handle);
+    }
+}
+
+/// A port the local server let go for a claim: its path, and its USB serial number where it says one.
+struct Released {
+    path: String,
+    usb_serial: Option<String>,
+}
+
+/// Asks the local server to let go of each claimed device's port. A port it does not list is not held.
+fn release_claimed_ports(shared: &Arc<Shared>, devices: &[String]) -> Vec<Released> {
+    let paths: Vec<String> = {
+        let state = lock(&shared.state);
+        devices
+            .iter()
+            .filter_map(|dev| state.ports_by_device.get(dev).cloned())
+            .collect()
+    };
+    let listed = shared.device_ports.ports();
+    paths
+        .into_iter()
+        .filter(|path| shared.device_ports.release(path))
+        .map(|path| Released {
+            usb_serial: listed
+                .iter()
+                .find(|port| port.path == path)
+                .and_then(|port| port.usb.as_ref()?.serial.clone()),
+            path,
+        })
+        .collect()
+}
+
+/// Gives the claimed ports back to the local server. A chip whose USB serial port came back under another
+/// path after the flash (a USB-JTAG re-enumeration) is taken back there too, by its USB serial number.
+fn listen_again_after_claim(shared: &Arc<Shared>, released: &[Released]) {
+    if released.is_empty() {
+        return;
+    }
+    for port in released {
+        shared.device_ports.listen_again(&port.path);
+    }
+    for listed in shared.device_ports.ports() {
+        let same_chip = listed
+            .usb
+            .as_ref()
+            .and_then(|usb| usb.serial.as_deref())
+            .is_some_and(|serial| {
+                released
+                    .iter()
+                    .any(|port| port.usb_serial.as_deref() == Some(serial))
+            });
+        if same_chip && listed.state == "released" {
+            shared.device_ports.listen_again(&listed.path);
+        }
     }
 }
 
@@ -3040,6 +3101,66 @@ async fn run_release_preflight(arguments: Value) -> CallResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A claim lets the local server's port go before espflash opens it and gives it back after: the board on
+    /// it is served again.
+    #[cfg(feature = "sim")]
+    #[test]
+    fn a_claim_lets_the_local_servers_port_go_and_takes_it_back() {
+        use atlas_sim_node::mcu::{McuIdentity, SimMcu};
+        use orion::local_server::{Candidate, PortSource};
+
+        let mcu = SimMcu::start(McuIdentity {
+            board: "sim-board".into(),
+            shown: "Simulated board".into(),
+            chip: "esp32-sim".into(),
+            chip_id: 1,
+        })
+        .expect("the board's port");
+        let path = mcu.path().to_owned();
+        let ports = Arc::new(crate::mcu::DevicePorts::start(PortSource::Listed(
+            Arc::new(move || {
+                vec![Candidate {
+                    path: path.clone(),
+                    usb: None,
+                }]
+            }),
+        )));
+        let path = mcu.path().display().to_string();
+        let state_of = |ports: &crate::mcu::DevicePorts| {
+            ports
+                .ports()
+                .into_iter()
+                .find(|port| port.path == path)
+                .map(|port| port.state)
+        };
+        let wait_for = |want: &str| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while state_of(&ports) != Some(want) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "never {want}: {:?}",
+                    ports.ports()
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        wait_for("serving");
+        let shared = Arc::new(Shared {
+            backend: EspBackend::disabled(),
+            state: Mutex::new(State::default()),
+            dirty: Notify::new(),
+            device_ports: Arc::clone(&ports),
+        });
+        lock(&shared.state)
+            .ports_by_device
+            .insert("espressif:board".into(), path.clone());
+        let released = release_claimed_ports(&shared, &["espressif:board".to_owned()]);
+        assert_eq!(released.len(), 1);
+        wait_for("released");
+        listen_again_after_claim(&shared, &released);
+        wait_for("serving");
+    }
 
     #[test]
     fn parse_cfg_and_frame_handles_full_v2_json_and_r8_frame() {
