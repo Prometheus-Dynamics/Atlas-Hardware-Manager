@@ -38,6 +38,9 @@ Items:
               Version are real, Platform, GPU and CPU Throttling are named; with --camera the camera is listed and
               its frames flow (FPS > 0).
   persist     (--persist) a setting written through the app's API survives a reboot; then it is put back.
+The items about the PhotonVision app (the app's own store in data, the camera stream in supply, app-info, nt,
+app-version, persist, the photonvision.local alias in mdns) apply to a PhotonVision slot (os.slot=photonvision-...).
+On any other image they are printed as not checked, never as GREEN; `app` (HTTP 200 on --app) applies to every image.
 Exit 0 when every item is GREEN, 1 otherwise, 2 when the board cannot be reached.
 """
 
@@ -57,7 +60,11 @@ import urllib.request
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ORION_RUN = os.environ.get("ORION_RUN", "/mnt/nvme-wd/atlas/target/orion-probe/release/orion-run")
+# The bench tool beside this script (orion-run/, on the pinned Orion). Build it from the Atlas tree:
+#   cargo build --release --locked --manifest-path scripts/board-check/orion-run/Cargo.toml
+# It lands in the build folder ($CARGO_TARGET_DIR, else the one-tree folder on the NVMe drive).
+ORION_RUN = os.environ.get("ORION_RUN") or os.path.join(
+    os.environ.get("CARGO_TARGET_DIR", "/mnt/nvme-wd/agy/target/atlas"), "release", "orion-run")
 
 # Known warning-or-worse lines: (pattern, owner, verdict). verdict "harmless" keeps the item GREEN; "fault" makes it
 # RED with the owner named. Every entry says why. A line matching nothing is RED: give it an owner here.
@@ -128,6 +135,23 @@ def run(board, cmd):
     return (int(m[1]) if m else 255), out[: m.start()] if m else out
 
 
+# The PhotonVision product's slots, by the slot id on the kernel command line (os.slot=). The items about the
+# PhotonVision app (its data store, its websocket, NT, its settings, the photonvision.local alias) apply to those slots.
+# On any other image they are listed as not checked.
+PV_SLOT_PREFIX = "photonvision-"
+
+
+def board_slot(board):
+    """The running slot's id, from the kernel command line; None when it names none."""
+    _rc, out = run(board, "cat /proc/cmdline")
+    m = re.search(r"\bos\.slot=(\S+)", out)
+    return m[1] if m else None
+
+
+def is_pv_slot(slot):
+    return slot is not None and slot.startswith(PV_SLOT_PREFIX)
+
+
 def derive(family, serial):
     d = bytearray(hashlib.sha256(b"lemnos-usb-ncm\0" + f"{family}:{serial}".encode()).digest()[:6])
     d[0] = (d[0] & 0xFC) | 0x02
@@ -154,10 +178,15 @@ def host_side_mac(serial):
 class Report:
     def __init__(self):
         self.items = []
+        self.skipped = []
         self.telemetry = {}
 
     def add(self, name, ok, lines):
         self.items.append((name, ok, lines))
+
+    def skip(self, name, why):
+        """An item that does not apply to this image: listed as not checked, never as GREEN."""
+        self.skipped.append((name, why))
 
     def to_dict(self, meta=None):
         doc = {
@@ -169,6 +198,7 @@ class Report:
                 {"name": name, "ok": bool(ok), "lines": list(lines)}
                 for name, ok, lines in self.items
             ],
+            "not_checked": [{"name": name, "why": why} for name, why in self.skipped],
             "telemetry": self.telemetry,
         }
         if meta:
@@ -187,6 +217,8 @@ class Report:
             print(f"{'GREEN' if ok else 'RED  '}  {name}")
             for line in lines:
                 print(f"         {line}")
+        for name, why in self.skipped:
+            print(f"-----  {name}: not checked, {why}")
         return all(ok for _n, ok, _l in self.items)
 
 
@@ -348,9 +380,15 @@ def check_kernel(rep, board):
 
 
 def check_data(rep, board, app_user="photonvision", app_dir="/data/app/photonvision"):
+    """app_dir None: an image without that app; the shared data directories and the journal are still checked."""
     lines, ok = [], True
-    _rc, out = run(board, f"ls -ld /data/app /data/calibrations /data/orion /data/orion/node {app_dir} 2>&1; "
-                          f"find {app_dir} -name '*.sqlite' -exec ls -l {{}} \\;")
+    cmd = "ls -ld /data/app /data/calibrations /data/orion /data/orion/node"
+    if app_dir:
+        cmd += f" {app_dir} 2>&1; find {app_dir} -name '*.sqlite' -exec ls -l {{}} \\;"
+    else:
+        cmd += " 2>&1"
+        lines.append("the application's own store: not checked, this slot is not a PV product")
+    _rc, out = run(board, cmd)
     want = {"/data/app": ("drwxrws---", "root", "appdata"), "/data/calibrations": ("drwxrws---", "root", "appdata"),
             "/data/orion": ("drwxr-x---", "orion-comm", "orion"), "/data/orion/node": ("drwxr-x---", "orion", "orion")}
     for line in out.splitlines():
@@ -386,7 +424,7 @@ MDNS_APP_NAME = "photonvision.local"
 MDNS_DECLARED_ORION = "4b61ed28661719bb5ce7ba628352a8758e42f5af"
 MDNS_DECLARED_DIR = "/etc/orion/mdns.d"
 # Orion's own checkout, to tell whether the board's Orion rev (orion/version's "rev", Orion I167) contains I163.
-ORION_GIT = os.environ.get("ORION_GIT", "/run/media/sozo/bd1d96d9-fa81-4fac-b25e-193cfcac2dcb/Github/Orion")
+ORION_GIT = os.environ.get("ORION_GIT", "/mnt/nvme-wd/agy/wt/orion")
 
 
 def avahi(args, timeout=12):
@@ -458,10 +496,8 @@ def board_orion_rev(board):
 
 def check_app_alias(board, board_host, lines):
     """The PV alias (MDNS_APP_NAME) by the rule of 2026-12-01; returns whether it passes."""
-    _rc, out = run(board, "cat /proc/cmdline")
-    m = re.search(r"\bos\.slot=(\S+)", out)
-    slot = m[1] if m else None
-    if slot is None or not slot.startswith("photonvision-"):
+    slot = board_slot(board)
+    if not is_pv_slot(slot):
         lines.append(f"{MDNS_APP_NAME}: not checked, the slot ({slot}) is not a PV product")
         return True
     rc, out = avahi(["avahi-resolve", "-4", "-n", MDNS_APP_NAME])
@@ -545,7 +581,7 @@ def median(xs):
     return xs[len(xs) // 2] if xs else None
 
 
-def check_supply(rep, board, load=True, app=None):
+def check_supply(rep, board, load=True, app=None, no_camera="no --app"):
     dev = power_monitor(board)
     if dev is None:
         rep.add("supply", True, ["no ina2xx power monitor in lemnosd's list: nothing to read (not a fault of this board)"])
@@ -609,7 +645,7 @@ def check_supply(rep, board, load=True, app=None):
     streaming = {k: v for k, v in fps.items() if k != "error" and median(v) > 0}
     cam_fps_telemetry = {cam: telemetry_percentiles(vals) for cam, vals in streaming.items()}
     if app is None:
-        camera = "camera not checked (no --app)"
+        camera = f"camera not checked ({no_camera})"
     elif streaming:
         camera = "camera streaming " + ", ".join(
             f"{cam}: {format_percentiles(cam_fps_telemetry[cam], 'fps')}" for cam in sorted(streaming)
@@ -932,7 +968,16 @@ def self_test():
     assert app_acceleration({"gpuAcceleration": "Libcamera GPU"}) == ("GPU", "Libcamera GPU")
     assert app_acceleration({"acceleration": "", "gpuAcceleration": ""})[1] in UNNAMED
 
-    print("board-check: self-test passed (5.0 V floor, AVG/P50/P90/P99/MAX stats, zero-min guard, slot-init KNOWN, acceleration)")
+    assert is_pv_slot("photonvision-2027.0.0-dev.1515")
+    assert not is_pv_slot("helios-raze-2026.1.0-dev.1") and not is_pv_slot(None)
+    rep = Report()
+    rep.add("units", True, [])
+    rep.skip("app-info", "the slot (helios-raze-1) is not a PV product")
+    doc = rep.to_dict()
+    assert doc["ok"] and [i["name"] for i in doc["items"]] == ["units"], "a skipped item must not count as GREEN"
+    assert doc["not_checked"] == [{"name": "app-info", "why": "the slot (helios-raze-1) is not a PV product"}]
+
+    print("board-check: self-test passed (5.0 V floor, AVG/P50/P90/P99/MAX stats, zero-min guard, slot-init KNOWN, acceleration, slot's app items)")
     return 0
 
 
@@ -960,16 +1005,30 @@ def main():
     check_units(rep, a.board)
     check_journal(rep, a.board)
     check_kernel(rep, a.board)
-    check_data(rep, a.board)
+    slot = board_slot(a.board)
+    pv = is_pv_slot(slot)
+    not_pv = f"the slot ({slot}) is not a PV product"
+    if pv:
+        check_data(rep, a.board)
+    else:
+        check_data(rep, a.board, app_dir=None)
     check_mdns(rep, a.board, host)
-    check_supply(rep, a.board, load=not a.no_load, app=a.app)
+    if pv or not a.app:
+        check_supply(rep, a.board, load=not a.no_load, app=a.app)
+    else:
+        check_supply(rep, a.board, load=not a.no_load, no_camera=not_pv)
     if a.app:
         check_app(rep, a.app)
-        check_app_info(rep, a.board, a.app, a.camera)
-        if a.nt_python:
-            check_nt(rep, a.app, a.nt_python, host)
-        if a.persist:
-            check_persist(rep, a.board, a.app)
+        if pv:
+            check_app_info(rep, a.board, a.app, a.camera)
+            if a.nt_python:
+                check_nt(rep, a.app, a.nt_python, host)
+            if a.persist:
+                check_persist(rep, a.board, a.app)
+        else:
+            asked = ["app-info"] + (["nt", "app-version"] if a.nt_python else []) + (["persist"] if a.persist else [])
+            for name in asked:
+                rep.skip(name, not_pv)
     if a.json_out:
         rep.write_json(a.json_out, meta={"board": a.board, "serial": a.serial, "family": a.family})
     return 0 if rep.print() else 1

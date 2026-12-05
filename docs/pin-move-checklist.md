@@ -15,6 +15,9 @@ The images, their components' revs and the Gaia pin are HeliOS's: they move ther
 
 2. **Crates.** Change the git revs in the workspace `Cargo.toml` and in any crate's `Cargo.toml`. Update
    `Cargo.lock` for those sources only (`cargo update -p <crate> --precise <rev>`), with no unrelated bumps.
+   An Orion move also moves the board check's bench tool, `scripts/board-check/orion-run/Cargo.toml` and its own
+   `Cargo.lock` (it is outside the workspace), and it is built again before the next board check:
+   `cargo build --release --locked --manifest-path scripts/board-check/orion-run/Cargo.toml`.
 3. **Recipes.** To move the recipes: `git -C helios fetch origin && git -C helios checkout <rev> && git add helios`.
    The app's board catalog, the first-flash address scheme and the Pi boot files are read from `helios/devices` at
    that commit, so the catalog tests run with the move.
