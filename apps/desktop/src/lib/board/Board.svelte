@@ -16,7 +16,7 @@
   import PipelinesWorkspace from "../vision/PipelinesWorkspace.svelte";
   import CamerasWorkspace from "../vision/CamerasWorkspace.svelte";
   import Field3DWorkspace from "../vision/Field3DWorkspace.svelte";
-  import CalibrationWorkspace from "../vision/CalibrationWorkspace.svelte";
+  import Calibration from "../vision/Calibration.svelte";
   import OrionTopicsWorkspace from "../vision/OrionTopicsWorkspace.svelte";
   import { call } from "../api/client";
   import { IS_WEB_MODE } from "../api/mode";
@@ -1270,7 +1270,7 @@
     {:else if workspace === "field"}
       <Field3DWorkspace boardId={id} boardName={nameOf(device)} />
     {:else if workspace === "calibration"}
-      <CalibrationWorkspace boardId={id} boardName={nameOf(device)} {cameras} />
+      <Calibration boardName={nameOf(device)} />
     {:else if workspace === "hardware"}
       <section class="panel fill" style="min-height:0;overflow:hidden">
         <HardwareCharts

@@ -2,7 +2,7 @@
 // Provides identical ACESFilmic studio lighting, PMREM RoomEnvironment reflections,
 // matte contact-shadow ground plane with fine procedural studio grid texture,
 // cached high-detail FRC Swerve Robot Chassis + Raze optical camera CAD meshes,
-// and clean GPU disposal across ImuViewer, Field3DWorkspace, and CalibrationWorkspace.
+// and clean GPU disposal across ImuViewer and Field3DWorkspace.
 
 import * as THREE from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
