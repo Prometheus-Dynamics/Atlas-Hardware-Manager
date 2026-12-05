@@ -814,7 +814,8 @@ async fn a_served_microcontroller_is_a_device_reached_through_its_resource() {
     ask(
         &core,
         "sim.mcu",
-        json!({ "plug": "bench-c5", "plain": "rst:0x1 (POWERON_RESET),boot:0x2b\n" }),
+        // Its settings topic says nothing until a setting changes: the page shows them from its snapshot first.
+        json!({ "plug": "bench-c5", "plain": "rst:0x1 (POWERON_RESET),boot:0x2b\n", "settings_on_change": true }),
     )
     .await;
     until(&core, |core| {
@@ -965,7 +966,8 @@ async fn a_served_microcontroller_is_a_device_reached_through_its_resource() {
     assert!(cut["truncated"] == true && kept > 0 && kept < 300, "{cut}");
     ask(&core, "sim.mcu", json!({ "answer_max": 0 })).await;
 
-    // Its brightness: set through its settings, held by the board, and said on its settings topic.
+    // Its brightness: from its snapshot while its settings topic is silent; set through its settings, held by the
+    // board, and then said on its settings topic.
     until(&core, |core| {
         board(core, MCU)["board_settings"]["brightness"] == 100
     })

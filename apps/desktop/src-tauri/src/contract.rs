@@ -175,7 +175,8 @@ fn kind(value: &Value) -> &'static str {
 ///
 /// Where they are read: the journal and units by `Board.svelte` (Logs); NetworkTables and the hostname by
 /// `lib/board/nt4.ts` and its forms; the pipeline calls by `PipelinesWorkspace.svelte`; `board.locate` by
-/// `board.rs` (its string is the toast); `snapshot` by atlas-board `hosted::board_entry` (its `topics`).
+/// `board.rs` (its string is the toast); `snapshot` by atlas-board `hosted::board_entry` and by `board.rs`
+/// `helios_settings` (its `topics`).
 pub const READS: &[(&str, &[&str])] = &[
     ("snapshot", &["topics"]),
     ("board.locate", &[]),

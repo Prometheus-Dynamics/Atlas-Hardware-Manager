@@ -114,6 +114,9 @@ struct Control {
     brightness: AtomicU32,
     /// The longest answer, when a test shrinks it; 0 is [`ANSWER_MAX`].
     answer_max: AtomicUsize,
+    /// Publishes its settings only when they change, never because the topic opened or the session began: a board
+    /// whose topic says nothing until then (as a Lemnos board's helios-api), its `snapshot` saying them meanwhile.
+    settings_on_change: AtomicBool,
 }
 
 impl Control {
@@ -151,9 +154,22 @@ impl SimMcu {
     ///
     /// When the terminal could not be made.
     pub fn start(identity: McuIdentity) -> io::Result<Self> {
+        Self::start_with(identity, false)
+    }
+
+    /// [`SimMcu::start`]; with `settings_on_change`, the board publishes its settings only when they change (the
+    /// topic says nothing before; its `snapshot` does).
+    ///
+    /// # Errors
+    ///
+    /// When the terminal could not be made.
+    pub fn start_with(identity: McuIdentity, settings_on_change: bool) -> io::Result<Self> {
         let (master, path) = pty()?;
         let control = Arc::new(Control::default());
         control.brightness.store(100, Ordering::Relaxed);
+        control
+            .settings_on_change
+            .store(settings_on_change, Ordering::Relaxed);
         let name = identity.device_name();
         let thread = std::thread::Builder::new().name("sim-mcu".into()).spawn({
             let control = Arc::clone(&control);
@@ -463,7 +479,8 @@ impl Board {
                     }
                 });
                 self.board_dirty |= board_open;
-                self.settings_dirty |= settings_open;
+                self.settings_dirty |=
+                    settings_open && !control.settings_on_change.load(Ordering::Relaxed);
             }
             for (action, call, args) in runs {
                 let Some(name) = CALLS.get(action) else {
@@ -497,7 +514,7 @@ impl Board {
                 match event {
                     Event::Connected { .. } => {
                         self.board_dirty = true;
-                        self.settings_dirty = true;
+                        self.settings_dirty |= !control.settings_on_change.load(Ordering::Relaxed);
                         let line = format!("orion: connected as {}", self.name);
                         self.log(line);
                     }

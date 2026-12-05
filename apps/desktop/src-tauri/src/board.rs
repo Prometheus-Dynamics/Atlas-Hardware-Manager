@@ -1615,7 +1615,7 @@ async fn read(core: Core, first: Target) {
             // The board API's settings (Brightness on the page), when the board has helios-api: its resource's topic.
             if found {
                 view["board_settings"] =
-                    helios_settings(&handle, &crate::helios::resource_name(&id)).await;
+                    helios_settings(&handle, &id, &crate::helios::resource_name(&id)).await;
             }
             if pv_cameras.is_none() && *core.mode() == crate::core::Mode::Real {
                 pv_cameras = Some(probe_pv_mjpeg_streams(&target.address).await);
@@ -1818,7 +1818,7 @@ async fn hosted_view(core: &Core, id: &str, resource: &str, handle: &Handle, vie
     let (fast, settings) = if found {
         (
             hosted_fast(handle, resource).await,
-            helios_settings(handle, resource).await,
+            helios_settings(handle, id, resource).await,
         )
     } else {
         (Value::Null, Value::Null)
@@ -1884,13 +1884,41 @@ async fn hosted_fast(handle: &Handle, resource: &str) -> Value {
         .map_or(Value::Null, |bytes| fast_of(&bytes))
 }
 
-/// The board's UI settings as its `settings` topic last said them (an object), or null until it has.
-async fn helios_settings(handle: &Handle, resource: &str) -> Value {
-    helios_sample(handle, format!("{resource}.{HELIOS_SETTINGS}"))
+/// The settings each board's `snapshot` gave, by node address, session and resource: what the page shows until the
+/// `settings` topic carries a sample (a board may publish its settings only when they change).
+static HELIOS_SETTINGS_SNAPSHOT: Mutex<BTreeMap<(String, u64, String), Value>> =
+    Mutex::new(BTreeMap::new());
+
+/// The board's UI settings (an object), or null while there are none to show: as its `settings` topic last said them,
+/// and before the topic has said anything, as its `snapshot` gave them ("every update topic's last data", board.toml
+/// `snapshot`), asked once a session. The helios-api of a Lemnos board publishes `<resource>.settings` only when a
+/// setting changes (seen on Raze #2 at HeliOS 229c4069), an MCU board as soon as the topic is opened.
+async fn helios_settings(handle: &Handle, id: &str, resource: &str) -> Value {
+    let sampled = helios_sample(handle, format!("{resource}.{HELIOS_SETTINGS}"))
         .await
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .filter(Value::is_object);
+    if let Some(settings) = sampled {
+        return settings;
+    }
+    let key = (
+        handle.address().to_string(),
+        handle.session(),
+        resource.to_owned(),
+    );
+    if let Some(known) = lock(&HELIOS_SETTINGS_SNAPSHOT).get(&key) {
+        return known.clone();
+    }
+    let settings = crate::helios::call(handle, id, "snapshot", &Value::Null)
+        .await
+        .ok()
+        .and_then(|snapshot| snapshot.pointer("/topics/settings").cloned())
         .filter(Value::is_object)
-        .unwrap_or(Value::Null)
+        .unwrap_or(Value::Null);
+    let mut known = lock(&HELIOS_SETTINGS_SNAPSHOT);
+    known.retain(|(address, session, _), _| *address != key.0 || *session == key.1);
+    known.insert(key, settings.clone());
+    settings
 }
 
 /// `ts_ms` and `scalars` of one `board_fast` sample, or null when it is not live or not the API's shape.
