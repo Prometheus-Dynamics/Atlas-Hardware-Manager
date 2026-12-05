@@ -100,8 +100,10 @@ reference, and nothing here changes it. Read [`docs/design.md`](docs/design.md) 
 - A boot blob (DDR init, loader, firmware) is pinned to a commit whose version is known to boot
   that board, and the board file says which version and whether it was verified on hardware.
   Never track a moving branch. Never bump a blob without a board run.
-- Board, product and module names appear only under `devices/` and in tests. Code reads them as
-  data.
+- Board and product names in code are allowed. What is not wanted is solving something for one
+  named product when the general thing could be built. Prefer names out of code; keep them where
+  they are what makes the thing work (UI code especially). The layers every board goes through
+  (`crates/core`, `crates/flash`, `crates/board`) name none, and the gate checks that.
 - No driver depends on another driver. One capability set, in the driver contract.
 - The app never blocks on a device. Every Tauri command is async; scans and jobs run in the
   background and report by events.

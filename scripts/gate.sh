@@ -318,7 +318,9 @@ static_checks() {
     s+=("the devices lane fails when either of its checks fails|devices_lane_self_test")
     s+=("a lane's key holds the scripts it runs and not a person's tools|lane_keys_self_test")
     s+=("no build, test or app reads a script outside the code lanes' key|. scripts/gate-lib.sh && python3 -I scripts/check-script-reads.py --self-test >/dev/null && python3 -I scripts/check-script-reads.py \"\${GATE_CODE_LANE_SCRIPTS[@]}\"")
-    s+=("no board or product names in code|no_match -rn -i -E '\\b(raze|helios|photonvision|zero-?3e|rock-?5c|cubie|luckfox|k230d)\\b' -- 'crates/*/*/src' 'apps/*/src-tauri/src'")
+    # Names in code are allowed where they make the thing work (the app, the tools, the controller driver). The layers
+    # every board goes through stay general: the core, the loaders and image formats, and the board path over Orion.
+    s+=("no board or product names in the general layers (core, flash, board)|no_match -rn -i -E '\\b(raze|helios|photonvision|zero-?3e|rock-?5c|cubie|luckfox|k230d)\\b' -- 'crates/core/*/src' 'crates/flash/*/src' 'crates/board/*/src'")
     # The tests lane and the ui lane key a built test program on what it loads plus every file but the Rust sources
     # (gate_data_key): a test that read a .rs file when it ran would not run again when that file changed alone. A
     # build script reads them at build time (its outputs are keyed), and #[path] and include_str! compile them in.
