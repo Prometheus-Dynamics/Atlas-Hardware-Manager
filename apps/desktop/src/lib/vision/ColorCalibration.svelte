@@ -40,12 +40,28 @@
 
   // Open all online boards while on Color Calibration so we discover which boards actually have cameras
   const onlineBoardKey = $derived(onlineBoards.map((b) => b.id).sort().join(","));
+  // An open is a lease the app keeps for 12 s (`KEEP_FOR`, board.rs): each listed board is asked again every 4 s, as
+  // the Board page asks, and closed when it leaves the list or the page closes. Asked once, the lease ran out and the
+  // board's cameras were gone from the page (Raze #2, 2026-12-05).
+  const opened = new Set<string>();
   $effect(() => {
-    const ids = onlineBoardKey ? onlineBoardKey.split(",") : [];
-    for (const id of ids) void call("board.open", { id }).catch(() => {});
-    return () => {
-      for (const id of ids) void call("board.close", { id }).catch(() => {});
+    const ids = new Set(onlineBoardKey ? onlineBoardKey.split(",") : []);
+    for (const id of [...opened]) {
+      if (ids.has(id)) continue;
+      opened.delete(id);
+      void call("board.close", { id }).catch(() => {});
+    }
+    const ask = () => {
+      for (const id of ids) void call("board.open", { id }).catch(() => {});
     };
+    for (const id of ids) opened.add(id);
+    ask();
+    const timer = window.setInterval(ask, 4000);
+    return () => window.clearInterval(timer);
+  });
+  $effect(() => () => {
+    for (const id of opened) void call("board.close", { id }).catch(() => {});
+    opened.clear();
   });
 
   // Collect cameras per board so we can auto-select the first board that actually has a camera!

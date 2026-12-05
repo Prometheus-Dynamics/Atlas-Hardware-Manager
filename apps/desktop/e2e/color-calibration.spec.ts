@@ -57,6 +57,12 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(awb).toBeChecked(SETTLE);
       await expect(board).toHaveText("Board reports 4600 K · red 1.65× · blue 2.01×", SETTLE);
 
+      // The page keeps the board open past the app's 12 s lease on an open (`KEEP_FOR`): the board and its reading are
+      // still there (asked once, the lease ran out and the camera was gone, Raze #2 2026-12-05).
+      await app.waitForTimeout(13_000);
+      await expect(app.locator("[data-workspace=color-calibration] select").first().locator("option:checked")).toHaveText(/\(\d+ cams?\)$/);
+      await expect(board).toHaveText("Board reports 4600 K · red 1.65× · blue 2.01×");
+
       // Reset hands white balance to AWB and saturation and contrast to 1.00.
       await app.getByRole("button", { name: "Reset", exact: true }).click();
       await expect(panel).toContainText("White balance back to AWB (board reports 4600 K); saturation and contrast 1.00.", SETTLE);
