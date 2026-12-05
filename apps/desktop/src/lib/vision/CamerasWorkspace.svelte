@@ -79,6 +79,7 @@
     name: string;
     label: string;
     controlType: "enum" | "flag" | "range" | "text";
+    wireKind: "bool" | "int" | "float" | "text";
     value: number | boolean | string;
     auto: boolean;
     supportsAuto: boolean;
@@ -227,8 +228,73 @@
     return dctl.value !== dctl.defaultValue;
   }
 
+  type IspGroupKey = "exposure" | "color" | "orientation" | "tuning";
+
+  function classifyStandardControl(name: string): IspGroupKey {
+    const lo = name.trim().toLowerCase();
+    // 1. Color & White Balance (check red_gain / blue_gain before generic "gain")
+    if (
+      lo.includes("white_balance") ||
+      lo.includes("awb") ||
+      lo.includes("wb_") ||
+      lo.includes("red_gain") ||
+      lo.includes("blue_gain") ||
+      lo.includes("colour") ||
+      lo.includes("color") ||
+      lo.includes("saturation") ||
+      lo.includes("hue") ||
+      lo.includes("tint") ||
+      lo.includes("temp")
+    ) {
+      return "color";
+    }
+    // 2. Orientation & Geometry
+    if (
+      lo.includes("v_flip") ||
+      lo.includes("h_flip") ||
+      lo.includes("flip") ||
+      lo.includes("mirror") ||
+      lo.includes("rotate") ||
+      lo.includes("rotation") ||
+      lo.includes("crop") ||
+      lo.includes("roi") ||
+      lo.includes("binning")
+    ) {
+      return "orientation";
+    }
+    // 3. Exposure & Gain
+    if (
+      lo.includes("exposure") ||
+      lo.includes("gain") ||
+      lo.includes("iso") ||
+      lo.includes("shutter") ||
+      /(^|[_\-\s])ev($|[_\-\s])/.test(lo) ||
+      lo.includes("ae_") ||
+      lo.includes("metering") ||
+      lo.includes("flicker") ||
+      lo.includes("frame_duration") ||
+      lo.includes("fps")
+    ) {
+      return "exposure";
+    }
+    // 4. Image Tuning (brightness, contrast, sharpness, denoise, noise, gamma, hdr, backlight, tone, and others)
+    return "tuning";
+  }
+
   const ispStandardControls = $derived(
     styxStandardControls.filter((c) => !isTestPatternControl(c.name)),
+  );
+  const exposureGainControls = $derived(
+    ispStandardControls.filter((c) => classifyStandardControl(c.name) === "exposure"),
+  );
+  const colorWbControls = $derived(
+    ispStandardControls.filter((c) => classifyStandardControl(c.name) === "color"),
+  );
+  const orientationGeomControls = $derived(
+    ispStandardControls.filter((c) => classifyStandardControl(c.name) === "orientation"),
+  );
+  const imageTuningControls = $derived(
+    ispStandardControls.filter((c) => classifyStandardControl(c.name) === "tuning"),
   );
   const ispDeviceControls = $derived(
     styxDeviceControls.filter((d) => !isTestPatternControl(d.name)),
@@ -602,23 +668,40 @@
                 defObj && typeof defObj === "object"
                   ? String(defObj.kind ?? "").toLowerCase()
                   : "";
+              const effObj = c.effective;
+              const effKind =
+                effObj && typeof effObj === "object"
+                  ? String(effObj.kind ?? "").toLowerCase()
+                  : "";
+              const rangeKind =
+                c.range && typeof c.range === "object"
+                  ? String(c.range.kind ?? "").toLowerCase()
+                  : "";
 
               const rangeText = typeof c.range_text === "string" ? c.range_text : undefined;
               const parsedRange = parseRangeText(rangeText);
 
               const min =
-                c.range?.kind === "range" && typeof c.range.min === "number" && Number.isFinite(c.range.min)
+                c.range && typeof c.range.min === "number" && Number.isFinite(c.range.min)
                   ? c.range.min
                   : parsedRange.min;
               const max =
-                c.range?.kind === "range" && typeof c.range.max === "number" && Number.isFinite(c.range.max)
+                c.range && typeof c.range.max === "number" && Number.isFinite(c.range.max)
                   ? c.range.max
                   : parsedRange.max;
               const options = parsedRange.options;
-              const step = computeStep(min, max, parsedRange.hasFloat);
+              const explicitInt =
+                valKind === "int" || defKind === "int" || effKind === "int" || rangeKind === "int";
+              const explicitFloat =
+                valKind === "float" || defKind === "float" || effKind === "float" || rangeKind === "float";
+              const rawStep =
+                typeof c.step === "number" && Number.isFinite(c.step) && c.step > 0
+                  ? c.step
+                  : computeStep(min, max, explicitFloat || (!explicitInt && parsedRange.hasFloat));
+              const step = explicitInt ? Math.max(1, Math.round(rawStep)) : rawStep;
 
               const valScalar = extractControlScalar(valObj);
-              const effScalar = extractControlScalar(c.effective);
+              const effScalar = extractControlScalar(effObj);
               const defScalar = extractControlScalar(defObj);
 
               const isAuto = valKind === "auto" || c.auto === true;
@@ -634,6 +717,10 @@
                 controlType = "enum";
               } else if (
                 valKind === "flag" ||
+                valKind === "bool" ||
+                defKind === "flag" ||
+                defKind === "bool" ||
+                rangeKind === "bool" ||
                 typeof valScalar === "boolean" ||
                 typeof defScalar === "boolean"
               ) {
@@ -642,6 +729,12 @@
                 (min !== undefined && max !== undefined) ||
                 valKind === "auto" ||
                 valKind === "manual" ||
+                valKind === "int" ||
+                valKind === "float" ||
+                defKind === "int" ||
+                defKind === "float" ||
+                rangeKind === "int" ||
+                rangeKind === "float" ||
                 typeof valScalar === "number" ||
                 typeof defScalar === "number" ||
                 typeof effScalar === "number"
@@ -649,6 +742,27 @@
                 controlType = "range";
               } else {
                 controlType = "text";
+              }
+
+              // Styx wire kind for `styx.set_control` tagged JSON payload (never "manual" or "flag" on the wire!)
+              let wireKind: StyxStandardControl["wireKind"];
+              if (controlType === "flag") {
+                wireKind = "bool";
+              } else if (controlType === "enum" || controlType === "text") {
+                wireKind = "text";
+              } else if (explicitInt) {
+                wireKind = "int";
+              } else if (
+                explicitFloat ||
+                parsedRange.hasFloat ||
+                !Number.isInteger(step) ||
+                (typeof valScalar === "number" && !Number.isInteger(valScalar)) ||
+                (typeof defScalar === "number" && !Number.isInteger(defScalar)) ||
+                (typeof effScalar === "number" && !Number.isInteger(effScalar))
+              ) {
+                wireKind = "float";
+              } else {
+                wireKind = "int";
               }
 
               let value: number | boolean | string;
@@ -707,6 +821,7 @@
                 name,
                 label: humanizeName(name),
                 controlType,
+                wireKind,
                 value,
                 auto: autoFlag,
                 supportsAuto,
@@ -834,6 +949,23 @@
     }
   }
 
+  function encodeStandardWireValue(
+    ctl: StyxStandardControl,
+    nextVal: number | boolean | string,
+  ): { kind: "bool"; value: boolean } | { kind: "int"; value: number } | { kind: "float"; value: number } | { kind: "text"; value: string } {
+    if (ctl.wireKind === "bool") {
+      return { kind: "bool", value: Boolean(nextVal) };
+    }
+    if (ctl.wireKind === "text") {
+      return { kind: "text", value: String(nextVal) };
+    }
+    const num = Number(nextVal);
+    if (ctl.wireKind === "float") {
+      return { kind: "float", value: Number.isFinite(num) ? num : 0 };
+    }
+    return { kind: "int", value: Number.isFinite(num) ? Math.round(num) : 0 };
+  }
+
   async function pushStandardControl(
     ctl: StyxStandardControl,
     nextVal: number | boolean | string,
@@ -841,15 +973,16 @@
   ): Promise<boolean> {
     if (!online) return false;
     try {
+      const tagged = encodeStandardWireValue(ctl, nextVal);
       await call("board.action", {
         id: boardId,
         action: "styx.set_control",
-        args: JSON.stringify({ camera: styxTargetId, name: ctl.name, value: nextVal }),
+        args: JSON.stringify({ camera: styxTargetId, name: ctl.name, value: tagged }),
       });
       if (!quiet) {
         note = {
           tone: "ok",
-          text: `Updated ${ctl.label} = ${String(nextVal)}${ctl.unit ? ` ${ctl.unit}` : ""}`,
+          text: `Updated ${ctl.label} = ${String(tagged.value)}${ctl.unit ? ` ${ctl.unit}` : ""}`,
         };
       }
       return true;
@@ -894,12 +1027,25 @@
   ): Promise<boolean> {
     if (!online) return false;
     try {
-      const numeric = typeof nextVal === "boolean" ? (nextVal ? 1 : 0) : nextVal;
-      await call("board.action", {
-        id: boardId,
-        action: "styx.set_control",
-        args: JSON.stringify({ camera: styxTargetId, id: ctl.id, value: numeric }),
-      });
+      const taggedValue =
+        ctl.kind === "bool"
+          ? { kind: "bool", value: Boolean(nextVal) }
+          : { kind: "int", value: Math.round(Number(nextVal)) };
+      try {
+        await call("board.action", {
+          id: boardId,
+          action: "styx.set_control",
+          args: JSON.stringify({ camera: styxTargetId, id: ctl.id, value: taggedValue }),
+        });
+      } catch {
+        // Clean fallback for legacy Styx builds expecting raw numeric device control values
+        const numeric = typeof nextVal === "boolean" ? (nextVal ? 1 : 0) : Math.round(Number(nextVal));
+        await call("board.action", {
+          id: boardId,
+          action: "styx.set_control",
+          args: JSON.stringify({ camera: styxTargetId, id: ctl.id, value: numeric }),
+        });
+      }
       if (!quiet) note = { tone: "ok", text: `Updated ${ctl.name} = ${String(nextVal)}` };
       return true;
     } catch (e) {
@@ -1110,7 +1256,7 @@
 {#snippet renderStandardControl(ctl: StyxStandardControl)}
   {@const resettable = canResetStandard(ctl)}
   {#if ctl.controlType === "enum" && ctl.options}
-    <div class="ctl-row-wrap">
+    <div class="ctl-card ctl-row-wrap">
       <label class="row-sel" style="flex:1;min-width:0">
         <span class="ell" title={ctl.range_text ? `${ctl.label} (${ctl.range_text})` : ctl.label}>{ctl.label}</span>
         <select
@@ -1130,19 +1276,22 @@
           {/each}
         </select>
       </label>
-      {#if resettable}
+      <div class="rst-slot">
         <button
           type="button"
           class="rst-btn"
-          title="Reset {ctl.label} to default ({String(ctl.defaultValue)})"
+          class:reset-hidden={!resettable}
+          tabindex={resettable ? 0 : -1}
+          aria-hidden={!resettable}
+          title={resettable ? `Reset ${ctl.label} to default (${String(ctl.defaultValue)})` : undefined}
           aria-label="Reset {ctl.label} to default"
           onclick={() => void resetStandardControl(ctl)}
         >↺</button>
-      {/if}
+      </div>
     </div>
   {:else if ctl.controlType === "flag"}
-    <div class="ctl-row-wrap">
-      <label class="chk" style="flex:1">
+    <div class="ctl-card ctl-row-wrap">
+      <label class="chk" style="flex:1;min-width:0">
         <input
           type="checkbox"
           checked={Boolean(ctl.value)}
@@ -1153,20 +1302,23 @@
             void pushStandardControl(ctl, v);
           }}
         />
-        <span>{ctl.label}</span>
+        <span class="ell">{ctl.label}</span>
       </label>
-      {#if resettable}
+      <div class="rst-slot">
         <button
           type="button"
           class="rst-btn"
-          title="Reset {ctl.label} to default ({String(ctl.defaultValue)})"
+          class:reset-hidden={!resettable}
+          tabindex={resettable ? 0 : -1}
+          aria-hidden={!resettable}
+          title={resettable ? `Reset ${ctl.label} to default (${String(ctl.defaultValue)})` : undefined}
           aria-label="Reset {ctl.label} to default"
           onclick={() => void resetStandardControl(ctl)}
         >↺</button>
-      {/if}
+      </div>
     </div>
   {:else if ctl.controlType === "text"}
-    <div class="ctl-row-wrap">
+    <div class="ctl-card ctl-row-wrap">
       <label class="row-sel" style="flex:1;min-width:0">
         <span class="ell">{ctl.label}</span>
         <input
@@ -1181,67 +1333,72 @@
           }}
         />
       </label>
-      {#if resettable}
+      <div class="rst-slot">
         <button
           type="button"
           class="rst-btn"
-          title="Reset {ctl.label} to default ({String(ctl.defaultValue)})"
+          class:reset-hidden={!resettable}
+          tabindex={resettable ? 0 : -1}
+          aria-hidden={!resettable}
+          title={resettable ? `Reset ${ctl.label} to default (${String(ctl.defaultValue)})` : undefined}
           aria-label="Reset {ctl.label} to default"
           onclick={() => void resetStandardControl(ctl)}
         >↺</button>
-      {/if}
+      </div>
     </div>
   {:else}
     {@const safeNum = toFiniteNumber(ctl.value) ?? ctl.min ?? 0}
     {@const safeMin = ctl.min ?? 0}
     {@const safeMax = ctl.max ?? Math.max(100, Math.abs(safeNum) * 2 || 100)}
-    <div class="ctl-range-block" class:ctl-auto-active={ctl.auto}>
-      {#if ctl.supportsAuto || resettable}
+    <div class="ctl-card ctl-range-block" class:ctl-auto-active={ctl.auto}>
+      {#if ctl.supportsAuto}
         <div class="ctl-meta-bar">
-          {#if ctl.supportsAuto}
-            <button
-              type="button"
-              class="auto-pill mono"
-              class:on={ctl.auto}
-              disabled={ctl.access === "ro"}
-              title={ctl.auto ? "Auto mode active — click or drag slider to switch to manual" : "Manual mode — click to restore Auto"}
-              onclick={() => void toggleStandardAuto(ctl)}
-            >
-              {ctl.auto ? "Auto" : "Manual"}
-            </button>
-            {#if ctl.auto}
-              <span class="auto-hint">Sensor auto (drag slider for manual)</span>
-            {/if}
-          {/if}
-          <span class="sp"></span>
-          {#if resettable}
-            <button
-              type="button"
-              class="rst-btn"
-              title="Reset {ctl.label} to default ({ctl.defaultAuto ? 'Auto' : String(ctl.defaultValue)})"
-              aria-label="Reset {ctl.label} to default"
-              onclick={() => void resetStandardControl(ctl)}
-            >↺</button>
-          {/if}
+          <button
+            type="button"
+            class="auto-pill mono"
+            class:on={ctl.auto}
+            disabled={ctl.access === "ro"}
+            title={ctl.auto ? "Auto mode active — click or drag slider to switch to manual" : "Manual mode — click to restore Auto"}
+            onclick={() => void toggleStandardAuto(ctl)}
+          >
+            {ctl.auto ? "Auto" : "Manual"}
+          </button>
+          <span class="auto-hint" class:reset-hidden={!ctl.auto}>Sensor auto (drag slider for manual)</span>
         </div>
       {/if}
-      <StudioControl
-        label={ctl.label}
-        help={ctl.range_text ? `Range: ${ctl.range_text}` : undefined}
-        value={safeNum}
-        min={safeMin}
-        max={safeMax}
-        step={ctl.step}
-        decimals={decimalsForStep(ctl.step)}
-        unit={ctl.unit}
-        disabled={ctl.access === "ro"}
-        disabledReason={ctl.access === "ro" ? "Read-only sensor metric" : undefined}
-        onchange={(v) => {
-          ctl.auto = false;
-          ctl.value = v;
-          void pushStandardControl(ctl, v);
-        }}
-      />
+      <div class="ctl-slider-row">
+        <div style="flex:1;min-width:0">
+          <StudioControl
+            label={ctl.label}
+            help={ctl.range_text ? `Range: ${ctl.range_text}` : undefined}
+            value={safeNum}
+            min={safeMin}
+            max={safeMax}
+            step={ctl.step}
+            decimals={decimalsForStep(ctl.step)}
+            unit={ctl.unit}
+            disabled={ctl.access === "ro"}
+            disabledReason={ctl.access === "ro" ? "Read-only sensor metric" : undefined}
+            onchange={(v) => {
+              ctl.auto = false;
+              ctl.value = v;
+              void pushStandardControl(ctl, v);
+            }}
+          />
+        </div>
+        <div class="rst-slot rst-slot-slider">
+          <button
+            type="button"
+            class="rst-btn"
+            class:reset-hidden={!resettable}
+            tabindex={resettable ? 0 : -1}
+            aria-hidden={!resettable}
+            title={resettable ? `Reset ${ctl.label} to default (${ctl.defaultAuto ? "Auto" : String(ctl.defaultValue)})` : undefined}
+            aria-label="Reset {ctl.label} to default"
+            onclick={() => void resetStandardControl(ctl)}
+          >↺</button>
+        </div>
+      </div>
     </div>
   {/if}
 {/snippet}
@@ -1249,8 +1406,8 @@
 {#snippet renderDeviceControl(dctl: StyxDeviceControl)}
   {@const resettable = canResetDevice(dctl)}
   {#if dctl.kind === "bool"}
-    <div class="ctl-row-wrap">
-      <label class="chk" style="flex:1">
+    <div class="ctl-card ctl-row-wrap">
+      <label class="chk" style="flex:1;min-width:0">
         <input
           type="checkbox"
           checked={Boolean(dctl.value)}
@@ -1260,20 +1417,23 @@
             void pushDeviceControl(dctl, v);
           }}
         />
-        <span>{dctl.name}</span>
+        <span class="ell">{dctl.name}</span>
       </label>
-      {#if resettable}
+      <div class="rst-slot">
         <button
           type="button"
           class="rst-btn"
-          title="Reset {dctl.name} to default ({String(dctl.defaultValue)})"
+          class:reset-hidden={!resettable}
+          tabindex={resettable ? 0 : -1}
+          aria-hidden={!resettable}
+          title={resettable ? `Reset ${dctl.name} to default (${String(dctl.defaultValue)})` : undefined}
           aria-label="Reset {dctl.name} to default"
           onclick={() => void resetDeviceControl(dctl)}
         >↺</button>
-      {/if}
+      </div>
     </div>
   {:else if dctl.kind === "menu" && dctl.menu && dctl.menu.length > 0}
-    <div class="ctl-row-wrap">
+    <div class="ctl-card ctl-row-wrap">
       <label class="row-sel" style="flex:1;min-width:0">
         <span class="ell">{dctl.name}</span>
         <select
@@ -1290,43 +1450,50 @@
           {/each}
         </select>
       </label>
-      {#if resettable}
+      <div class="rst-slot">
         <button
           type="button"
           class="rst-btn"
-          title="Reset {dctl.name} to default"
+          class:reset-hidden={!resettable}
+          tabindex={resettable ? 0 : -1}
+          aria-hidden={!resettable}
+          title={resettable ? `Reset ${dctl.name} to default` : undefined}
           aria-label="Reset {dctl.name} to default"
           onclick={() => void resetDeviceControl(dctl)}
         >↺</button>
-      {/if}
+      </div>
     </div>
   {:else}
     {@const safeNum = toFiniteNumber(dctl.value) ?? dctl.min ?? 0}
-    <div class="ctl-range-block">
-      {#if resettable}
-        <div class="ctl-meta-bar">
-          <span class="sp"></span>
+    <div class="ctl-card ctl-range-block">
+      <div class="ctl-slider-row">
+        <div style="flex:1;min-width:0">
+          <StudioControl
+            label={dctl.name}
+            value={safeNum}
+            min={dctl.min ?? 0}
+            max={dctl.max ?? 100}
+            step={dctl.step}
+            decimals={decimalsForStep(dctl.step)}
+            onchange={(v) => {
+              dctl.value = v;
+              void pushDeviceControl(dctl, v);
+            }}
+          />
+        </div>
+        <div class="rst-slot rst-slot-slider">
           <button
             type="button"
             class="rst-btn"
-            title="Reset {dctl.name} to default ({String(dctl.defaultValue)})"
+            class:reset-hidden={!resettable}
+            tabindex={resettable ? 0 : -1}
+            aria-hidden={!resettable}
+            title={resettable ? `Reset ${dctl.name} to default (${String(dctl.defaultValue)})` : undefined}
             aria-label="Reset {dctl.name} to default"
             onclick={() => void resetDeviceControl(dctl)}
           >↺</button>
         </div>
-      {/if}
-      <StudioControl
-        label={dctl.name}
-        value={safeNum}
-        min={dctl.min ?? 0}
-        max={dctl.max ?? 100}
-        step={dctl.step}
-        decimals={decimalsForStep(dctl.step)}
-        onchange={(v) => {
-          dctl.value = v;
-          void pushDeviceControl(dctl, v);
-        }}
-      />
+      </div>
     </div>
   {/if}
 {/snippet}
@@ -1623,42 +1790,81 @@
           <div class="faint" style="padding:10px;font-size:11px">Reading live controls from Styx…</div>
         {/if}
 
-        <!-- Group 2: Dynamic Standard Styx Controls (Exposure, Gain, White Balance, etc.) -->
-        {#if ispStandardControls.length > 0}
-          <details class="grp-fold" open>
+        <!-- 1. Exposure & Gain -->
+        {#if exposureGainControls.length > 0}
+          <details class="grp-fold" open data-isp-group="exposure">
             <summary class="grp-sum">
               <span class="fold-chev" aria-hidden="true">▸</span>
               <Icon name="sun" />
-              <span>Standard ISP Controls ({ispStandardControls.length})</span>
+              <span>Exposure &amp; Gain ({exposureGainControls.length})</span>
               <span class="sp"></span>
-              {#if anyIspHasDefault}
-                <button
-                  type="button"
-                  class="grp-reset-btn"
-                  disabled={!online || resettingAll}
-                  title="Reset all ISP controls to sensor defaults"
-                  onclick={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    void resetAllIspDefaults();
-                  }}
-                >
-                  ↺ Reset Defaults
-                </button>
-              {/if}
-              <HelpTip text="Live controls reported directly by styx.controls on this camera sensor." />
+              <HelpTip text="Exposure time, sensor gain, ISO, shutter, and auto-exposure metering controls." />
             </summary>
             <div class="grp-body">
-              {#each ispStandardControls as ctl (ctl.name)}
+              {#each exposureGainControls as ctl (ctl.name)}
                 {@render renderStandardControl(ctl)}
               {/each}
             </div>
           </details>
         {/if}
 
-        <!-- Group 3: Dynamic Hardware / V4L2 Device Controls reported by Styx -->
+        <!-- 2. Color & White Balance -->
+        {#if colorWbControls.length > 0}
+          <details class="grp-fold" open data-isp-group="color">
+            <summary class="grp-sum">
+              <span class="fold-chev" aria-hidden="true">▸</span>
+              <Icon name="palette" />
+              <span>Color &amp; White Balance ({colorWbControls.length})</span>
+              <span class="sp"></span>
+              <HelpTip text="White balance, red/blue color gains, saturation, hue, and color temperature." />
+            </summary>
+            <div class="grp-body">
+              {#each colorWbControls as ctl (ctl.name)}
+                {@render renderStandardControl(ctl)}
+              {/each}
+            </div>
+          </details>
+        {/if}
+
+        <!-- 3. Orientation & Geometry -->
+        {#if orientationGeomControls.length > 0}
+          <details class="grp-fold" open data-isp-group="orientation">
+            <summary class="grp-sum">
+              <span class="fold-chev" aria-hidden="true">▸</span>
+              <Icon name="move" />
+              <span>Orientation &amp; Geometry ({orientationGeomControls.length})</span>
+              <span class="sp"></span>
+              <HelpTip text="Horizontal/vertical flip, mirror, rotation, crop ROI, and sensor binning." />
+            </summary>
+            <div class="grp-body">
+              {#each orientationGeomControls as ctl (ctl.name)}
+                {@render renderStandardControl(ctl)}
+              {/each}
+            </div>
+          </details>
+        {/if}
+
+        <!-- 4. Image Tuning -->
+        {#if imageTuningControls.length > 0}
+          <details class="grp-fold" open data-isp-group="tuning">
+            <summary class="grp-sum">
+              <span class="fold-chev" aria-hidden="true">▸</span>
+              <Icon name="aperture" />
+              <span>Image Tuning ({imageTuningControls.length})</span>
+              <span class="sp"></span>
+              <HelpTip text="Brightness, contrast, sharpness, denoise, gamma, HDR, and tone adjustments." />
+            </summary>
+            <div class="grp-body">
+              {#each imageTuningControls as ctl (ctl.name)}
+                {@render renderStandardControl(ctl)}
+              {/each}
+            </div>
+          </details>
+        {/if}
+
+        <!-- 5. Sensor Hardware Controls (V4L2 device controls if present) -->
         {#if ispDeviceControls.length > 0}
-          <details class="grp-fold" open>
+          <details class="grp-fold" open data-isp-group="hardware">
             <summary class="grp-sum">
               <span class="fold-chev" aria-hidden="true">▸</span>
               <Icon name="sliders" />
@@ -1674,7 +1880,7 @@
           </details>
         {/if}
 
-        <!-- Group 4: Diagnostics (Collapsed by Default — Test Patterns) -->
+        <!-- 6. Diagnostics (Collapsed by Default — Test Patterns) -->
         {#if diagStandardControls.length > 0 || diagDeviceControls.length > 0}
           <details class="grp-fold" data-diagnostics-accordion>
             <summary class="grp-sum">
@@ -1710,7 +1916,7 @@
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 340px;
+    grid-template-columns: minmax(0, 1fr) 356px;
     gap: 10px;
     overflow: hidden;
   }
@@ -1817,11 +2023,11 @@
     overflow-y: auto;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 10px;
   }
   .grp-fold {
     border: 1px solid var(--hairline);
-    border-radius: 5px;
+    border-radius: 6px;
     background: var(--inset);
     padding: 0 10px;
   }
@@ -1829,7 +2035,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 8px 0;
+    padding: 9px 0;
     font-size: 11px;
     font-weight: 700;
     text-transform: uppercase;
@@ -1841,28 +2047,6 @@
   }
   .grp-sum::-webkit-details-marker {
     display: none;
-  }
-  .grp-reset-btn {
-    border: 1px solid var(--glass-border);
-    background: var(--glass);
-    color: var(--fg-muted);
-    border-radius: 4px;
-    padding: 1px 6px;
-    font-size: 10px;
-    font-weight: 600;
-    text-transform: none;
-    letter-spacing: 0;
-    cursor: pointer;
-    white-space: nowrap;
-  }
-  .grp-reset-btn:hover:not(:disabled) {
-    color: var(--fg);
-    border-color: var(--accent);
-    background: var(--glass-hover);
-  }
-  .grp-reset-btn:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
   }
   .fold-chev {
     display: inline-flex;
@@ -1881,38 +2065,48 @@
   .grp-body {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding-bottom: 10px;
+    gap: 11px;
+    padding: 10px 0 12px;
     border-top: 1px solid var(--hairline);
-    padding-top: 8px;
+  }
+  .ctl-card {
+    padding: 10px 12px;
+    border-radius: 6px;
+    border: 1px solid var(--hairline);
+    background: var(--glass);
+    transition: background 140ms ease, border-color 140ms ease;
   }
   .ctl-row-wrap {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 8px;
     min-width: 0;
   }
   .ctl-range-block {
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 4px;
   }
   .ctl-range-block.ctl-auto-active {
-    padding: 4px 6px;
-    margin: 0 -6px;
-    border-radius: 5px;
+    border-color: rgba(56, 189, 248, 0.35);
     background: var(--info-bg);
+  }
+  .ctl-slider-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 0;
   }
   .ctl-meta-bar {
     display: flex;
     align-items: center;
-    gap: 6px;
-    margin-bottom: -2px;
+    gap: 7px;
+    min-height: 20px;
   }
   .auto-pill {
     display: inline-flex;
     align-items: center;
-    padding: 1px 6px;
+    padding: 2px 7px;
     border-radius: 999px;
     font-size: 9.5px;
     font-weight: 700;
@@ -1922,6 +2116,7 @@
     background: var(--glass);
     color: var(--fg-muted);
     cursor: pointer;
+    flex-shrink: 0;
     transition: background 0.12s, color 0.12s, border-color 0.12s;
   }
   .auto-pill:hover:not(:disabled) {
@@ -1944,26 +2139,42 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .rst-slot {
+    width: 24px;
+    height: 24px;
+    flex: 0 0 24px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .rst-slot-slider {
+    margin-top: 2px;
+  }
   .rst-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 20px;
-    height: 20px;
+    width: 22px;
+    height: 22px;
     border-radius: 4px;
     border: 1px solid var(--glass-border);
-    background: var(--glass);
+    background: var(--inset);
     color: var(--fg-muted);
-    font-size: 11px;
+    font-size: 11.5px;
     line-height: 1;
     cursor: pointer;
     flex-shrink: 0;
     padding: 0;
+    transition: color 0.12s, border-color 0.12s, background 0.12s;
   }
   .rst-btn:hover {
     color: var(--accent-text);
     border-color: var(--accent);
     background: var(--glass-hover);
+  }
+  .reset-hidden {
+    visibility: hidden;
+    pointer-events: none;
   }
   .field-lbl {
     display: flex;

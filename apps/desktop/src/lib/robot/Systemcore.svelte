@@ -3,32 +3,24 @@
   // - Honest state presentation when Orion is not installed (clean setup card, zero dimmed fake data)
   // - Unified Raze-style tabbed workspace once Orion is live:
   //   Overview · Hardware · CAN Bus · Orion & NT4 · Logs · Updates
-  // - Live 1.5 s Lemnos hardware polling with sparklines, CAN bus telemetry, and globally unique `{#each}` keys
+  // - Merges `controller.hardware` 1.5 s polling + live `board:<orionBoardId>` Orion telemetry
+  // - Reuses `HardwareCharts.svelte` (Hardware tab) & `OrionTopicsWorkspace.svelte` (Orion & NT4 tab)
+  // - High-density multi-bus CAN Monitor supporting all 5 SPI CAN buses (`can_s0`..`can_s4`)
   import { untrack } from "svelte";
   import Page from "../ui/Page.svelte";
   import Icon, { type IconName } from "../ui/Icon.svelte";
   import Skel from "../ui/Skel.svelte";
   import Notice from "../ui/Notice.svelte";
   import Spark from "../ui/Spark.svelte";
+  import HardwareCharts from "../board/HardwareCharts.svelte";
+  import OrionTopicsWorkspace from "../vision/OrionTopicsWorkspace.svelte";
   import { call } from "../api/client";
   import { IS_WEB_MODE } from "../api/mode";
-  import { app, breadcrumb, inventory } from "../stores/app.svelte";
-  import { prefs, setPref } from "../stores/prefs.svelte";
+  import { app, breadcrumb, inventory, topic } from "../stores/app.svelte";
   import { nameOf, stateOf } from "../devices/state";
   import { eventTime } from "../ui/format";
-  import {
-    getBoardHostname,
-    getBoardNt4,
-    joinRules,
-    parseTeamFromServer,
-    resetBoardNt4,
-    setBoardHostname,
-    setBoardNt4,
-    splitRules,
-    teamToServer,
-    type HostnameInfo,
-    type Nt4Config,
-  } from "../board/nt4";
+  import { getBoardHostname, setBoardHostname, type HostnameInfo } from "../board/nt4";
+  import type { BoardAction, BoardDevice, BoardReading, BoardView } from "../board/types";
 
   let { id }: { id: string } = $props();
 
@@ -76,6 +68,39 @@
     ssh_error: string | null;
   };
 
+  type CanBusRateTracker = {
+    lastTs: number;
+    lastRx: number;
+    lastTx: number;
+    rxRate: number;
+    txRate: number;
+    rxHist: number[];
+    txHist: number[];
+  };
+
+  type CanBusEntry = {
+    key: string;
+    iface: string;
+    shown: string;
+    bus: string | null;
+    state: string;
+    stateTone: "ok" | "warn" | "err" | "neu";
+    bitrateLabel: string;
+    busLoad: number | null;
+    rxFrames: number | null;
+    txFrames: number | null;
+    rxErrors: number | null;
+    txErrors: number | null;
+    busOff: number | null;
+    restarts: number | null;
+    rxBytes: number | null;
+    txBytes: number | null;
+    rxRate: number | null;
+    txRate: number | null;
+    rxHist: number[];
+    txHist: number[];
+  };
+
   type ScTab = "overview" | "hardware" | "can" | "orion" | "logs" | "updates";
   const TABS: { id: ScTab; label: string; icon: IconName }[] = [
     { id: "overview", label: "Overview", icon: "chip" },
@@ -89,19 +114,17 @@
   const device = $derived(inventory().devices.find((d) => d.id === id));
   const word = $derived(device ? stateOf(device) : undefined);
   const teamNum = $derived(device?.identity.attributes["team"] ?? device?.serial ?? id.split(":")[1] ?? "—");
-  const orionTargetId = $derived(device?.orion_id || id);
 
   let tab = $state<ScTab>("overview");
   let status = $state<ControllerStatus | null>(null);
   let liveHardware = $state<HardwareDevice[]>([]);
+  let hwHistories = $state<Record<string, number[]>>({});
   let hwLastTs = $state<number>(0);
   let cpuHist = $state<number[]>([]);
   let tempHist = $state<number[]>([]);
   let memHist = $state<number[]>([]);
   let storageHist = $state<number[]>([]);
-  let canActivityHist = $state<number[]>([]);
-  let canErrHist = $state<number[]>([]);
-  let lastCanTotalPackets = -1;
+  let canBusRates = $state<Record<string, CanBusRateTracker>>({});
   let loading = $state(false);
   let busy = $state("");
   let notice = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
@@ -113,20 +136,8 @@
   let sshKey = $state("");
   let catalogDir = $state("");
 
-  // Orion & NT4 / Hostname live config state (non-reactive guard prevents $effect loops).
-  let nt4LoadedFor = "";
-  let nt4Loading = $state(false);
-  let nt4Saving = $state(false);
-  let nt4Unavailable = $state("");
-  let nt4State = $state<Nt4Config | null>(null);
-  let nt4Team = $state(prefs.defaultTeam);
-  let nt4Server = $state(teamToServer(prefs.defaultTeam));
-  let nt4Name = $state("");
-  let nt4PeriodMs = $state(20);
-  let nt4PublishText = $state("lemnos.*, styx.*");
-  let nt4AcceptText = $state("robot.*");
-  let nt4Note = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
-
+  // Hostname configuration state (shown in Updates tab alongside bundle & SSH settings).
+  let hostLoadedFor = "";
   let hostInfo = $state<HostnameInfo | null>(null);
   let hostInput = $state("");
   let hostUnavailable = $state("");
@@ -147,7 +158,66 @@
   let logsClearedAtMs = $state(0);
   let copiedLogs = $state(false);
 
-  function fmtReading(r: HardwareReading): string {
+  // Resolve the linked Orion board ID (via `device.orion_id`, matching IP in inventory, or controller `id`).
+  const linkedOrionDevice = $derived.by(() => {
+    if (device?.orion_id) {
+      return inventory().devices.find((d) => d.id === device.orion_id) ?? null;
+    }
+    const myIp = status?.host ?? device?.ip ?? device?.identity.address ?? "";
+    if (!myIp) return null;
+    return (
+      inventory().devices.find(
+        (d) =>
+          d.id !== id &&
+          d.role !== "controller" &&
+          (d.ip === myIp || d.identity.address === myIp),
+      ) ?? null
+    );
+  });
+
+  const orionBoardId = $derived(device?.orion_id || linkedOrionDevice?.id || id);
+  const orionBoard = $derived(orionBoardId ? topic<BoardView>(`board:${orionBoardId}`) : undefined);
+
+  const hasOrion = $derived(
+    status !== null
+      ? Boolean(status.orion_installed || status.orion_reachable)
+      : device?.orion_ready === true,
+  );
+  const checkingInitial = $derived(loading && status === null && device?.orion_ready === undefined);
+  const coreBundleProducts = $derived(
+    (status?.products ?? []).filter((p) => p.name.startsWith("systemcore-")),
+  );
+  const extraProducts = $derived(
+    (status?.products ?? []).filter((p) => !p.name.startsWith("systemcore-")),
+  );
+  const bundleNeedsUpdate = $derived(coreBundleProducts.some((p) => p.offer !== "current"));
+
+  // Keep the linked Orion board session open when Orion is reachable so `board:<orionBoardId>` and
+  // `board_fast:<orionBoardId>` stream live hardware, actions, and animated charts!
+  $effect(() => {
+    const ready = app.ready && Boolean(device) && hasOrion;
+    const openId = orionBoardId;
+    if (!ready || !openId) return;
+    const ask = () => void call("board.open", { id: openId }).catch(() => {});
+    ask();
+    const timer = window.setInterval(ask, 4000);
+    return () => {
+      clearInterval(timer);
+      void call("board.close", { id: openId }).catch(() => {});
+    };
+  });
+
+  function normalizeDeviceState(state: string | null | undefined): "running" | "retrying" | "off" | null {
+    if (state === "running" || state === "retrying" || state === "off") return state;
+    if (!state) return null;
+    const lo = state.toLowerCase();
+    if (lo === "ok" || lo === "active" || lo === "up" || lo === "live") return "running";
+    if (lo === "degraded" || lo === "warn") return "retrying";
+    if (lo === "stopped" || lo === "down") return "off";
+    return null;
+  }
+
+  function fmtReadingValue(r: { number: number | null; text: string | null; unit: string | null }): string {
     if (r.text !== null && r.text !== undefined) return r.text;
     if (r.number !== null && r.number !== undefined) {
       const n =
@@ -164,27 +234,157 @@
   function fmtBitrate(val: number | null, text: string | null, unit: string | null): string {
     if (text && text.trim()) return text.trim();
     if (val === null || !Number.isFinite(val)) return "—";
-    if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(val % 1_000_000 === 0 ? 0 : 2)} Mb/s`;
-    if (val >= 1_000) return `${(val / 1_000).toFixed(val % 1_000 === 0 ? 0 : 1)} kb/s`;
-    return unit ? `${val} ${unit}` : `${val} b/s`;
+    if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(val % 1_000_000 === 0 ? 0 : 2)} Mbps`;
+    if (val >= 1_000) return `${(val / 1_000).toFixed(val % 1_000 === 0 ? 0 : 1)} kbps`;
+    return unit ? `${val} ${unit}` : `${val} bps`;
   }
 
-  function fmtBytesCompact(val: number | null): string {
+  function fmtCompactCount(val: number | null): string {
     if (val === null || !Number.isFinite(val)) return "—";
-    if (val >= 1024 * 1024 * 1024) return `${(val / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
-    if (val >= 1024 * 1024) return `${(val / (1024 * 1024)).toFixed(1)} MiB`;
-    if (val >= 1024) return `${(val / 1024).toFixed(1)} KiB`;
-    return `${Math.round(val)} B`;
+    const n = Math.round(val);
+    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+    if (n >= 10_000) return `${(n / 1_000).toFixed(1)}k`;
+    return n.toLocaleString();
   }
 
-  function extractVitals(devs: HardwareDevice[]) {
+  function fmtRate(rate: number | null): string {
+    if (rate === null || !Number.isFinite(rate)) return "—";
+    if (rate >= 1000) return `${(rate / 1000).toFixed(1)}k/s`;
+    if (rate >= 10) return `${Math.round(rate)}/s`;
+    return `${rate.toFixed(1)}/s`;
+  }
+
+  function mapToBoardDevice(dev: HardwareDevice, histories: Record<string, number[]>): BoardDevice {
+    const readings: BoardReading[] = dev.readings.map((r) => {
+      const key = `${dev.name}:${r.name}`;
+      const hist = histories[key] ?? (r.number !== null && Number.isFinite(r.number) ? [r.number] : []);
+      const isTemp = r.name.toLowerCase().includes("temp");
+      return {
+        name: r.name,
+        number: r.number,
+        text: r.text,
+        unit: r.unit,
+        kind: dev.kind,
+        item: "value",
+        low: null,
+        high: null,
+        warn_low: null,
+        warn_high: isTemp ? 80 : null,
+        settable: false,
+        history: hist,
+      };
+    });
+    return {
+      name: dev.name,
+      shown: dev.shown || dev.name,
+      bus: dev.bus ?? null,
+      kind: dev.kind ?? null,
+      state: normalizeDeviceState(dev.state),
+      reason: null,
+      health: dev.health ?? null,
+      health_reason: null,
+      contracts: dev.contracts ?? [],
+      listed: true,
+      not_answering_for: null,
+      readings,
+    };
+  }
+
+  // Unified merged hardware list combining live Orion `board:<orionBoardId>.hardware` and
+  // polled `controller.hardware` so whichever arrives first/fresher populates Vitals,
+  // HardwareCharts, CAN Bus, and OrionTopicsWorkspace seamlessly!
+  const boardDevices = $derived.by((): BoardDevice[] => {
+    const polled = liveHardware.length > 0 ? liveHardware : (status?.hardware ?? []);
+    const orionDevs = orionBoard?.hardware ?? [];
+    if (orionDevs.length === 0 && polled.length === 0) return [];
+
+    const byName = new Map<string, BoardDevice>();
+
+    // Seed with Orion board devices first (richer metadata + server-side histories).
+    for (const dev of orionDevs) {
+      const enrichedReadings = dev.readings.map((r) => {
+        const key = `${dev.name}:${r.name}`;
+        const localHist = hwHistories[key];
+        const history =
+          r.history.length >= (localHist?.length ?? 0)
+            ? r.history
+            : (localHist ?? (r.number !== null ? [r.number] : []));
+        return { ...r, history };
+      });
+      byName.set(dev.name, { ...dev, readings: enrichedReadings });
+    }
+
+    // Merge polled `controller.hardware` devices (adds SPI CAN buses, fills missing readings, updates latest values).
+    for (const pdev of polled) {
+      const existing = byName.get(pdev.name);
+      if (!existing) {
+        byName.set(pdev.name, mapToBoardDevice(pdev, hwHistories));
+        continue;
+      }
+      const readingMap = new Map<string, BoardReading>(existing.readings.map((r) => [r.name, r]));
+      for (const pr of pdev.readings) {
+        const key = `${pdev.name}:${pr.name}`;
+        const localHist = hwHistories[key];
+        const prev = readingMap.get(pr.name);
+        if (!prev) {
+          readingMap.set(pr.name, {
+            name: pr.name,
+            number: pr.number,
+            text: pr.text,
+            unit: pr.unit,
+            kind: pdev.kind,
+            item: "value",
+            low: null,
+            high: null,
+            warn_low: null,
+            warn_high: pr.name.toLowerCase().includes("temp") ? 80 : null,
+            settable: false,
+            history: localHist ?? (pr.number !== null ? [pr.number] : []),
+          });
+        } else {
+          const history =
+            (localHist?.length ?? 0) > prev.history.length ? localHist! : prev.history;
+          const polledFresher = hwLastTs > (orionBoard?.read_ms ?? 0);
+          readingMap.set(pr.name, {
+            ...prev,
+            number: polledFresher
+              ? (pr.number !== null ? pr.number : prev.number)
+              : (prev.number !== null ? prev.number : pr.number),
+            text: polledFresher
+              ? (pr.text !== null ? pr.text : prev.text)
+              : (prev.text !== null ? prev.text : pr.text),
+            unit: prev.unit ?? pr.unit,
+            history,
+          });
+        }
+      }
+      const contracts = Array.from(new Set([...(existing.contracts ?? []), ...(pdev.contracts ?? [])]));
+      byName.set(pdev.name, {
+        ...existing,
+        bus: existing.bus ?? pdev.bus ?? null,
+        kind: existing.kind ?? pdev.kind ?? null,
+        contracts,
+        readings: Array.from(readingMap.values()),
+      });
+    }
+
+    return Array.from(byName.values());
+  });
+
+  const boardActions = $derived<BoardAction[]>(orionBoard?.actions ?? []);
+
+  function extractVitals(devs: BoardDevice[]) {
     const findReading = (
-      devPred: (d: HardwareDevice) => boolean,
+      devPred: (d: BoardDevice) => boolean,
       names: string[],
       unitHint?: string,
-    ): HardwareReading | null => {
+    ): BoardReading | null => {
       for (const d of devs) {
         if (!devPred(d)) continue;
+        for (const n of names) {
+          const exact = d.readings.find((x) => x.number !== null && x.name.toLowerCase() === n);
+          if (exact && exact.number !== null) return exact;
+        }
         for (const n of names) {
           const r = d.readings.find((x) => x.number !== null && x.name.toLowerCase().includes(n));
           if (r && r.number !== null) return r;
@@ -196,9 +396,9 @@
       }
       return null;
     };
-    const findNum = (devPred: (d: HardwareDevice) => boolean, names: string[], unitHint?: string): number | null =>
+    const findNum = (devPred: (d: BoardDevice) => boolean, names: string[], unitHint?: string): number | null =>
       findReading(devPred, names, unitHint)?.number ?? null;
-    const findText = (devPred: (d: HardwareDevice) => boolean, names: string[]): string | null => {
+    const findText = (devPred: (d: BoardDevice) => boolean, names: string[]): string | null => {
       for (const d of devs) {
         if (!devPred(d)) continue;
         for (const n of names) {
@@ -208,30 +408,58 @@
       }
       return null;
     };
-    const anyDev = () => true;
-    const isCpu = (d: HardwareDevice) =>
-      `${d.name} ${d.kind ?? ""}`.toLowerCase().includes("cpu") ||
-      (d.contracts ?? []).includes("system.stats/1");
-    const isMem = (d: HardwareDevice) =>
-      `${d.name} ${d.kind ?? ""}`.toLowerCase().includes("mem") ||
-      (d.contracts ?? []).includes("system.stats/1");
-    const isTherm = (d: HardwareDevice) =>
-      `${d.name} ${d.kind ?? ""}`.toLowerCase().includes("therm") ||
-      `${d.name} ${d.kind ?? ""}`.toLowerCase().includes("temp") ||
-      (d.contracts ?? []).some((c) => c.startsWith("thermal/"));
-    const isStorage = (d: HardwareDevice) =>
-      `${d.name} ${d.kind ?? ""}`.toLowerCase().includes("stor") ||
-      `${d.name} ${d.kind ?? ""}`.toLowerCase().includes("disk") ||
-      `${d.name} ${d.kind ?? ""}`.toLowerCase().includes("fs");
 
-    const cpuReading = findReading(isCpu, ["cpu_busy", "usage", "cpu_pct", "cpu_usage", "util"]);
+    const anyDev = () => true;
+    const isCpu = (d: BoardDevice) => {
+      const hay = `${d.name} ${d.kind ?? ""}`.toLowerCase();
+      return (
+        hay.includes("cpu") ||
+        hay.includes("stats") ||
+        (d.contracts ?? []).includes("system.stats/1") ||
+        d.readings.some((r) => r.name === "cpu_busy" || r.name === "usage")
+      );
+    };
+    const isMem = (d: BoardDevice) => {
+      const hay = `${d.name} ${d.kind ?? ""}`.toLowerCase();
+      return (
+        hay.includes("mem") ||
+        hay.includes("stats") ||
+        (d.contracts ?? []).includes("system.stats/1") ||
+        d.readings.some((r) => r.name === "mem_total_kib" || r.name === "total_mb")
+      );
+    };
+    const isTherm = (d: BoardDevice) => {
+      const hay = `${d.name} ${d.kind ?? ""}`.toLowerCase();
+      return (
+        hay.includes("therm") ||
+        hay.includes("temp") ||
+        (d.contracts ?? []).some((c) => c.startsWith("thermal/")) ||
+        d.readings.some((r) => r.name === "temperature" || r.name === "soc_temp" || r.name === "cpu_temp")
+      );
+    };
+    const isStorage = (d: BoardDevice) => {
+      const hay = `${d.name} ${d.kind ?? ""}`.toLowerCase();
+      return (
+        hay.includes("stor") ||
+        hay.includes("disk") ||
+        hay.includes("fs") ||
+        (d.contracts ?? []).some((c) => c.startsWith("storage/")) ||
+        d.readings.some((r) => r.name === "used_permille" || r.name === "available_kib" || r.name === "used_pct")
+      );
+    };
+
+    // CPU usage: supports `lemnos.stats` `cpu_busy` (0..1 fraction OR 0..100%) + sim `usage`.
+    const cpuReading =
+      findReading(isCpu, ["cpu_busy", "usage", "cpu_pct", "cpu_usage", "util"]) ??
+      findReading(anyDev, ["cpu_busy"]);
     let cpuPct: number | null = null;
-    if (cpuReading && cpuReading.number !== null) {
+    if (cpuReading && cpuReading.number !== null && Number.isFinite(cpuReading.number)) {
       const unitLo = (cpuReading.unit ?? "").trim().toLowerCase();
       const isFraction =
         cpuReading.name.toLowerCase() === "cpu_busy" &&
+        cpuReading.number >= 0 &&
         cpuReading.number <= 1.0 &&
-        (unitLo === "" || unitLo === "1" || unitLo === "ratio" || unitLo === "fraction");
+        unitLo !== "%";
       cpuPct = Math.max(0, Math.min(100, isFraction ? cpuReading.number * 100 : cpuReading.number));
     }
     const load1 = findNum(anyDev, ["load_1m", "load1"]);
@@ -239,11 +467,12 @@
     const load15 = findNum(anyDev, ["load_15m", "load15"]);
     const throttled = findText(isCpu, ["throttl"]);
 
+    // SoC temperature: supports `lemnos.cpu-thermal` (`temperature`) + sim (`soc_temp`, `cpu_temp`).
     const tempC =
-      findNum(isTherm, ["soc_temp", "cpu_temp", "temp", "celsius"], "°c") ??
-      findNum(anyDev, ["soc_temp", "cpu_temp"]);
+      findNum(isTherm, ["temperature", "soc_temp", "cpu_temp", "temp", "celsius"], "°c") ??
+      findNum(anyDev, ["soc_temp", "cpu_temp", "temperature"], "°c");
 
-    // Support both `mem_total_kib`/`mem_available_kib` (system.stats/1) AND `used_mb`/`total_mb`.
+    // Memory: supports `lemnos.stats` (`mem_total_kib`, `mem_available_kib`, `mem_cached_kib`) + sim (`used_mb`, `total_mb`).
     const totalKib = findNum(isMem, ["mem_total_kib"]);
     const availKib = findNum(isMem, ["mem_available_kib"]);
     const cachedKib = findNum(isMem, ["mem_cached_kib"]);
@@ -277,25 +506,42 @@
       memCachedPct = cachedMb !== null ? Math.min(100 - memPct, Math.max(0, (cachedMb / totalMb) * 100)) : 0;
     }
 
-    const storagePct = findNum(isStorage, ["used_pct", "use_pct", "percent", "usage"], "%");
-    const storageFreeGb = findNum(isStorage, ["free_gb", "avail_gb", "free_gib"]);
-    const storageTotalGb = findNum(isStorage, ["total_gb", "size_gb", "total_gib"]);
+    // Storage: supports `lemnos.storage-root` (`used_permille`, `available_kib`, `total_kib`) + sim (`used_pct`, `free_gb`, `total_gb`).
+    const storAvailKib = findNum(isStorage, ["available_kib", "avail_kib", "free_kib"]);
+    const storTotalKib = findNum(isStorage, ["total_kib"]);
+    const storUsedPermille = findNum(isStorage, ["used_permille"]);
+    let storagePct: number | null = null;
+    if (storUsedPermille !== null && Number.isFinite(storUsedPermille)) {
+      storagePct = Math.max(0, Math.min(100, storUsedPermille / 10));
+    } else if (storTotalKib !== null && storTotalKib > 0 && storAvailKib !== null) {
+      storagePct = Math.max(0, Math.min(100, ((storTotalKib - storAvailKib) / storTotalKib) * 100));
+    } else {
+      storagePct = findNum(isStorage, ["used_pct", "use_pct", "percent", "usage"], "%");
+    }
 
-    // Network & Bus links (`eth0`, `usb0`, `can0`, etc.) — always carry `devName` so keys stay unique.
+    const storageFreeGb =
+      storAvailKib !== null
+        ? storAvailKib / (1024 * 1024)
+        : findNum(isStorage, ["free_gb", "avail_gb", "free_gib"]);
+    const storageTotalGb =
+      storTotalKib !== null
+        ? storTotalKib / (1024 * 1024)
+        : findNum(isStorage, ["total_gb", "size_gb", "total_gib"]);
+
+    // Network & Bus links (`eth0`, `usb0`, `can_s0`..`can_s4`, etc.).
     const netIfaces: { devName: string; devShown: string; name: string; detail: string; up: boolean }[] = [];
     for (const d of devs) {
       const lo = `${d.name} ${d.shown} ${d.kind ?? ""} ${d.bus ?? ""}`.toLowerCase();
-      if (!lo.includes("net") && !lo.includes("eth") && !lo.includes("can") && !lo.includes("iface")) continue;
+      if (!lo.includes("net") && !lo.includes("eth") && !lo.includes("iface")) continue;
       for (const r of d.readings) {
-        const val = fmtReading(r);
-        const up = !/\b(down|off|disconnected|no-carrier|bus-off)\b/i.test(val);
+        const val = fmtReadingValue(r);
+        const up = !/\b(down|off|disconnected|no-carrier|bus-off|stopped)\b/i.test(val);
         netIfaces.push({ devName: d.name, devShown: d.shown, name: r.name, detail: val, up });
       }
     }
 
-    // USB device count / entries — carry `devName` to guarantee unique `{#each}` keys.
+    // USB device count.
     let usbCount: number | null = null;
-    const usbDetails: { devName: string; devShown: string; name: string; value: string }[] = [];
     for (const d of devs) {
       const lo = `${d.name} ${d.shown} ${d.kind ?? ""} ${d.bus ?? ""}`.toLowerCase();
       if (!lo.includes("usb")) continue;
@@ -303,7 +549,6 @@
         if (r.number !== null && (r.name.toLowerCase().includes("device") || r.name.toLowerCase().includes("count"))) {
           usbCount = (usbCount ?? 0) + Math.round(r.number);
         }
-        usbDetails.push({ devName: d.name, devShown: d.shown, name: r.name, value: fmtReading(r) });
       }
     }
 
@@ -325,155 +570,155 @@
       storageTotalGb,
       netIfaces,
       usbCount,
-      usbDetails,
     };
   }
 
-  type CanBusSummary = {
-    present: boolean;
-    ifaceName: string;
-    devices: HardwareDevice[];
-    state: string;
-    stateTone: "ok" | "warn" | "err" | "neu";
-    bitrateLabel: string;
-    busOff: number | null;
-    restarts: number | null;
-    errorWarning: number | null;
-    errorPassive: number | null;
-    rxErrors: number | null;
-    txErrors: number | null;
-    rxPackets: number | null;
-    txPackets: number | null;
-    rxBytes: number | null;
-    txBytes: number | null;
-    totalPackets: number | null;
-    totalErrors: number | null;
-  };
+  function isDedicatedCanDevice(d: { name: string; kind?: string | null; contracts?: string[] }): boolean {
+    if ((d.kind ?? "").toLowerCase() === "can") return true;
+    if ((d.contracts ?? []).some((c) => c.toLowerCase() === "can/1" || c.toLowerCase().startsWith("can/"))) return true;
+    if (/can[-_]?s?\d+/i.test(d.name)) return true;
+    return false;
+  }
 
-  function extractCanBus(devs: HardwareDevice[]): CanBusSummary {
-    const isCanDevice = (d: HardwareDevice) => {
-      const hay = `${d.name} ${d.shown} ${d.kind ?? ""} ${d.bus ?? ""} ${(d.contracts ?? []).join(" ")}`.toLowerCase();
-      if (/\bcan[0-9]*\b|socketcan|canbus|can_bus/.test(hay)) return true;
-      return d.readings.some((r) => {
-        const rn = r.name.toLowerCase();
-        return rn.includes("bus_off") || rn.includes("error_passive") || rn.includes("error_warning") || /\bcan[0-9]+\b/.test(rn);
+  function canBusStateTone(rawState: string): "ok" | "warn" | "err" | "neu" {
+    const up = rawState.toUpperCase();
+    if (/ERROR[-_ ]?ACTIVE|UP|RUNNING|OK|ACTIVE/.test(up) && !/BUS[-_ ]?OFF/.test(up)) return "ok";
+    if (/ERROR[-_ ]?WARNING|ERROR[-_ ]?PASSIVE|WARN|DEGRADED/.test(up)) return "warn";
+    if (/BUS[-_ ]?OFF|ERR|FAULT/.test(up)) return "err";
+    return "neu";
+  }
+
+  function extractCanBuses(devs: BoardDevice[], rates: Record<string, CanBusRateTracker>): CanBusEntry[] {
+    const pickReading = (readings: BoardReading[], keys: string[]): BoardReading | null => {
+      for (const k of keys) {
+        const exact = readings.find((x) => x.name.toLowerCase() === k);
+        if (exact) return exact;
+      }
+      for (const k of keys) {
+        const partial = readings.find((x) => x.name.toLowerCase().includes(k));
+        if (partial) return partial;
+      }
+      return null;
+    };
+    const pickNum = (readings: BoardReading[], keys: string[]): number | null => {
+      for (const k of keys) {
+        const exact = readings.find((x) => x.number !== null && x.name.toLowerCase() === k);
+        if (exact && exact.number !== null) return exact.number;
+      }
+      for (const k of keys) {
+        const partial = readings.find((x) => x.number !== null && x.name.toLowerCase().includes(k));
+        if (partial && partial.number !== null) return partial.number;
+      }
+      return null;
+    };
+
+    const dedicated = devs.filter(isDedicatedCanDevice);
+    const out: CanBusEntry[] = [];
+
+    for (const dev of dedicated) {
+      const ifaceR = pickReading(dev.readings, ["interface", "iface", "name"]);
+      const nameMatch = /(can[-_]?s?\d+)/i.exec(`${dev.name} ${dev.shown}`);
+      const iface =
+        (ifaceR?.text && ifaceR.text.trim()) ||
+        (nameMatch ? nameMatch[1]!.toLowerCase().replace("-", "_") : dev.shown.replace(/^lemnos\./, ""));
+
+      const stateR = pickReading(dev.readings, ["bus_state", "can_state", "state", "operstate", "status"]);
+      const rawState = stateR ? fmtReadingValue(stateR) : dev.state ?? dev.health ?? "stopped";
+      const stateTone = canBusStateTone(rawState);
+
+      const bitrateR = pickReading(dev.readings, ["bitrate", "bit_rate", "baud"]);
+      const bitrateLabel = bitrateR ? fmtBitrate(bitrateR.number, bitrateR.text, bitrateR.unit) : "—";
+      const busLoad = pickNum(dev.readings, ["bus_load", "load_pct", "utilization"]);
+      const rxFrames = pickNum(dev.readings, ["rx_frames", "rx_packets", "rx_pkts"]);
+      const txFrames = pickNum(dev.readings, ["tx_frames", "tx_packets", "tx_pkts"]);
+      const rxErrors = pickNum(dev.readings, ["rx_errors", "rx_err"]);
+      const txErrors = pickNum(dev.readings, ["tx_errors", "tx_err"]);
+      const busOff = pickNum(dev.readings, ["bus_off", "busoff"]);
+      const restarts = pickNum(dev.readings, ["restarts", "restart"]);
+      const rxBytes = pickNum(dev.readings, ["rx_bytes"]);
+      const txBytes = pickNum(dev.readings, ["tx_bytes"]);
+
+      const tracker = rates[dev.name];
+      out.push({
+        key: dev.name,
+        iface,
+        shown: dev.shown || iface,
+        bus: dev.bus ?? null,
+        state: rawState,
+        stateTone,
+        bitrateLabel,
+        busLoad,
+        rxFrames,
+        txFrames,
+        rxErrors,
+        txErrors,
+        busOff,
+        restarts,
+        rxBytes,
+        txBytes,
+        rxRate: tracker ? tracker.rxRate : null,
+        txRate: tracker ? tracker.txRate : null,
+        rxHist: tracker?.rxHist ?? [],
+        txHist: tracker?.txHist ?? [],
       });
-    };
-
-    const matched = devs.filter(isCanDevice);
-    if (matched.length === 0) {
-      return {
-        present: false,
-        ifaceName: "can0",
-        devices: [],
-        state: "No CAN device",
-        stateTone: "neu",
-        bitrateLabel: "—",
-        busOff: null,
-        restarts: null,
-        errorWarning: null,
-        errorPassive: null,
-        rxErrors: null,
-        txErrors: null,
-        rxPackets: null,
-        txPackets: null,
-        rxBytes: null,
-        txBytes: null,
-        totalPackets: null,
-        totalErrors: null,
-      };
     }
 
-    const allReadings: HardwareReading[] = [];
-    for (const d of matched) {
-      for (const r of d.readings) allReadings.push(r);
+    // Fallback: readings inside `lemnos.net` matching `/^can/i` if no dedicated CAN devices exist.
+    if (out.length === 0) {
+      for (const dev of devs) {
+        if (!dev.name.toLowerCase().includes("net")) continue;
+        for (const r of dev.readings) {
+          if (!/^can/i.test(r.name)) continue;
+          const rawState = fmtReadingValue(r);
+          out.push({
+            key: `${dev.name}:${r.name}`,
+            iface: r.name.toLowerCase(),
+            shown: r.name,
+            bus: dev.bus ?? null,
+            state: rawState,
+            stateTone: canBusStateTone(rawState),
+            bitrateLabel: "—",
+            busLoad: null,
+            rxFrames: null,
+            txFrames: null,
+            rxErrors: null,
+            txErrors: null,
+            busOff: null,
+            restarts: null,
+            rxBytes: null,
+            txBytes: null,
+            rxRate: null,
+            txRate: null,
+            rxHist: [],
+            txHist: [],
+          });
+        }
+      }
     }
 
-    const pickNum = (keys: string[]): number | null => {
-      for (const k of keys) {
-        const r = allReadings.find((x) => x.number !== null && x.name.toLowerCase() === k);
-        if (r && r.number !== null) return r.number;
-      }
-      for (const k of keys) {
-        const r = allReadings.find((x) => x.number !== null && x.name.toLowerCase().includes(k));
-        if (r && r.number !== null) return r.number;
-      }
-      return null;
-    };
-    const pickReading = (keys: string[]): HardwareReading | null => {
-      for (const k of keys) {
-        const r = allReadings.find((x) => x.name.toLowerCase() === k);
-        if (r) return r;
-      }
-      for (const k of keys) {
-        const r = allReadings.find((x) => x.name.toLowerCase().includes(k));
-        if (r) return r;
-      }
-      return null;
-    };
-
-    const primary = matched.find((d) => `${d.name} ${d.shown}`.toLowerCase().includes("can0")) ?? matched[0]!;
-    const ifaceMatch = /\b(can[0-9]+)\b/i.exec(`${primary.name} ${primary.shown}`);
-    const ifaceName = ifaceMatch ? ifaceMatch[1]!.toLowerCase() : primary.shown || "can0";
-
-    const stateR = pickReading(["can_state", "bus_state", "state", "operstate", "status"]);
-    const rawState = (stateR ? fmtReading(stateR) : primary.state ?? primary.health ?? "UNKNOWN").toUpperCase();
-    const stateTone: "ok" | "warn" | "err" | "neu" =
-      /BUS[-_ ]?OFF|ERR|FAULT|STOPPED/.test(rawState) && !/ERROR[-_ ]?ACTIVE/.test(rawState)
-        ? "err"
-        : /PASSIVE|WARN|DEGRADED/.test(rawState)
-          ? "warn"
-          : /ERROR[-_ ]?ACTIVE|UP|RUNNING|OK|ACTIVE/.test(rawState)
-            ? "ok"
-            : "neu";
-
-    const bitrateR = pickReading(["bitrate", "baud", "bit_rate"]);
-    const bitrateLabel = bitrateR ? fmtBitrate(bitrateR.number, bitrateR.text, bitrateR.unit) : "—";
-
-    const busOff = pickNum(["bus_off", "busoff"]);
-    const restarts = pickNum(["restarts", "restart"]);
-    const errorWarning = pickNum(["error_warning", "err_warn"]);
-    const errorPassive = pickNum(["error_passive", "err_pass"]);
-    const rxErrors = pickNum(["rx_errors", "rx_err"]);
-    const txErrors = pickNum(["tx_errors", "tx_err"]);
-    const rxPackets = pickNum(["rx_packets", "rx_frames", "rx_pkts"]);
-    const txPackets = pickNum(["tx_packets", "tx_frames", "tx_pkts"]);
-    const rxBytes = pickNum(["rx_bytes"]);
-    const txBytes = pickNum(["tx_bytes"]);
-
-    const totalPackets =
-      rxPackets !== null || txPackets !== null ? (rxPackets ?? 0) + (txPackets ?? 0) : null;
-    const totalErrors =
-      rxErrors !== null || txErrors !== null || busOff !== null
-        ? (rxErrors ?? 0) + (txErrors ?? 0) + (busOff ?? 0)
-        : null;
-
-    return {
-      present: true,
-      ifaceName,
-      devices: matched,
-      state: rawState,
-      stateTone,
-      bitrateLabel,
-      busOff,
-      restarts,
-      errorWarning,
-      errorPassive,
-      rxErrors,
-      txErrors,
-      rxPackets,
-      txPackets,
-      rxBytes,
-      txBytes,
-      totalPackets,
-      totalErrors,
-    };
+    return out.sort((a, b) => a.iface.localeCompare(b.iface, undefined, { numeric: true }));
   }
 
-  function recordHardwareSample(devs: HardwareDevice[], tsMs: number) {
+  function updateReadingHistoriesAndCanRates(devs: BoardDevice[], tsMs: number) {
     if (devs.length === 0) return;
-    liveHardware = devs;
-    hwLastTs = tsMs || Date.now();
+    const now = tsMs || Date.now();
+    const nextHist: Record<string, number[]> = { ...hwHistories };
+    let histChanged = false;
+
+    for (const dev of devs) {
+      for (const r of dev.readings) {
+        if (r.number === null || !Number.isFinite(r.number)) continue;
+        const key = `${dev.name}:${r.name}`;
+        const prev = nextHist[key] ?? [];
+        nextHist[key] = [...prev, r.number].slice(-60);
+        histChanged = true;
+      }
+    }
+    if (histChanged) {
+      hwHistories = nextHist;
+    }
+
+    // Update top-level vitals sparklines.
     const v = extractVitals(devs);
     const push = (arr: number[], val: number | null) =>
       val !== null && Number.isFinite(val) ? [...arr, val].slice(-60) : arr;
@@ -482,20 +727,113 @@
     memHist = push(memHist, v.memPct);
     storageHist = push(storageHist, v.storagePct);
 
-    const can = extractCanBus(devs);
-    if (can.present) {
-      if (can.totalPackets !== null) {
-        if (lastCanTotalPackets >= 0) {
-          const delta = Math.max(0, can.totalPackets - lastCanTotalPackets);
-          canActivityHist = [...canActivityHist, delta].slice(-60);
+    // Update per-bus RX/TX frame rate & delta sparklines for every CAN bus (`can_s0`..`can_s4`).
+    const canDevs = devs.filter(isDedicatedCanDevice);
+    if (canDevs.length > 0) {
+      const nextRates: Record<string, CanBusRateTracker> = { ...canBusRates };
+      let ratesChanged = false;
+      for (const cdev of canDevs) {
+        const rx =
+          cdev.readings.find((r) => r.number !== null && (r.name === "rx_frames" || r.name === "rx_packets"))
+            ?.number ?? null;
+        const tx =
+          cdev.readings.find((r) => r.number !== null && (r.name === "tx_frames" || r.name === "tx_packets"))
+            ?.number ?? null;
+        if (rx === null && tx === null) continue;
+        const rxVal = rx ?? 0;
+        const txVal = tx ?? 0;
+        const prev = nextRates[cdev.name];
+        if (!prev) {
+          nextRates[cdev.name] = {
+            lastTs: now,
+            lastRx: rxVal,
+            lastTx: txVal,
+            rxRate: 0,
+            txRate: 0,
+            rxHist: [0],
+            txHist: [0],
+          };
+          ratesChanged = true;
+        } else if (now > prev.lastTs) {
+          const dtSec = Math.max(0.25, (now - prev.lastTs) / 1000);
+          const rxRate = Math.max(0, (rxVal - prev.lastRx) / dtSec);
+          const txRate = Math.max(0, (txVal - prev.lastTx) / dtSec);
+          nextRates[cdev.name] = {
+            lastTs: now,
+            lastRx: rxVal,
+            lastTx: txVal,
+            rxRate,
+            txRate,
+            rxHist: [...prev.rxHist, rxRate].slice(-60),
+            txHist: [...prev.txHist, txRate].slice(-60),
+          };
+          ratesChanged = true;
         }
-        lastCanTotalPackets = can.totalPackets;
       }
-      if (can.totalErrors !== null) {
-        canErrHist = push(canErrHist, can.totalErrors);
+      if (ratesChanged) {
+        canBusRates = nextRates;
       }
     }
   }
+
+  function recordHardwareSample(devs: HardwareDevice[], tsMs: number) {
+    if (devs.length === 0) return;
+    liveHardware = devs;
+    hwLastTs = tsMs || Date.now();
+    const mapped = devs.map((d) => mapToBoardDevice(d, hwHistories));
+    updateReadingHistoriesAndCanRates(mapped, hwLastTs);
+  }
+
+  // Also feed live Orion `board:<orionBoardId>` snapshots into vitals/CAN sparklines when they arrive faster.
+  let lastOrionReadMs = 0;
+  $effect(() => {
+    const readMs = orionBoard?.read_ms ?? 0;
+    const devs = orionBoard?.hardware ?? [];
+    if (devs.length > 0 && readMs > 0 && readMs !== lastOrionReadMs) {
+      lastOrionReadMs = readMs;
+      untrack(() => {
+        hwLastTs = Date.now();
+        updateReadingHistoriesAndCanRates(devs, hwLastTs);
+      });
+    }
+  });
+
+  const vitals = $derived(extractVitals(boardDevices));
+  const canBuses = $derived(extractCanBuses(boardDevices, canBusRates));
+  const canSummary = $derived.by(() => {
+    const total = canBuses.length;
+    const active = canBuses.filter((b) => b.stateTone === "ok").length;
+    const warned = canBuses.filter((b) => b.stateTone === "warn").length;
+    const faulted = canBuses.filter((b) => b.stateTone === "err").length;
+    const totalRx = canBuses.reduce((acc, b) => acc + (b.rxFrames ?? 0), 0);
+    const totalTx = canBuses.reduce((acc, b) => acc + (b.txFrames ?? 0), 0);
+    const totalRxRate = canBuses.reduce((acc, b) => acc + (b.rxRate ?? 0), 0);
+    const totalTxRate = canBuses.reduce((acc, b) => acc + (b.txRate ?? 0), 0);
+    const totalRxErr = canBuses.reduce((acc, b) => acc + (b.rxErrors ?? 0), 0);
+    const totalTxErr = canBuses.reduce((acc, b) => acc + (b.txErrors ?? 0), 0);
+    const totalBusOff = canBuses.reduce((acc, b) => acc + (b.busOff ?? 0), 0);
+    const loads = canBuses.map((b) => b.busLoad).filter((x): x is number => x !== null && Number.isFinite(x));
+    const peakLoad = loads.length > 0 ? Math.max(...loads) : null;
+    const avgLoad = loads.length > 0 ? loads.reduce((a, b) => a + b, 0) / loads.length : null;
+    const tone: "ok" | "warn" | "err" | "neu" =
+      faulted > 0 || totalBusOff > 0 ? "err" : warned > 0 || totalRxErr + totalTxErr > 0 ? "warn" : active > 0 ? "ok" : "neu";
+    return {
+      total,
+      active,
+      warned,
+      faulted,
+      totalRx,
+      totalTx,
+      totalRxRate,
+      totalTxRate,
+      totalRxErr,
+      totalTxErr,
+      totalBusOff,
+      peakLoad,
+      avgLoad,
+      tone,
+    };
+  });
 
   async function refresh() {
     if (!device) return;
@@ -524,18 +862,15 @@
     void id;
     tab = "overview";
     liveHardware = [];
+    hwHistories = {};
     cpuHist = [];
     tempHist = [];
     memHist = [];
     storageHist = [];
-    canActivityHist = [];
-    canErrHist = [];
-    lastCanTotalPackets = -1;
+    canBusRates = {};
     hwLastTs = 0;
-    nt4LoadedFor = "";
-    nt4State = null;
-    nt4Unavailable = "";
-    nt4Note = null;
+    lastOrionReadMs = 0;
+    hostLoadedFor = "";
     hostInfo = null;
     hostInput = "";
     hostUnavailable = "";
@@ -556,23 +891,6 @@
       void refresh();
     }
   });
-
-  const hasOrion = $derived(
-    status !== null
-      ? Boolean(status.orion_installed || status.orion_reachable)
-      : device?.orion_ready === true,
-  );
-  const checkingInitial = $derived(loading && status === null && device?.orion_ready === undefined);
-  const coreBundleProducts = $derived(
-    (status?.products ?? []).filter((p) => p.name.startsWith("systemcore-")),
-  );
-  const extraProducts = $derived(
-    (status?.products ?? []).filter((p) => !p.name.startsWith("systemcore-")),
-  );
-  const bundleNeedsUpdate = $derived(coreBundleProducts.some((p) => p.offer !== "current"));
-  const hwDevices = $derived(liveHardware.length > 0 ? liveHardware : (status?.hardware ?? []));
-  const vitals = $derived(extractVitals(hwDevices));
-  const canInfo = $derived(extractCanBus(hwDevices));
 
   // Live 1.5 s Lemnos hardware telemetry polling while Orion is reachable on SystemCore.
   $effect(() => {
@@ -599,108 +917,40 @@
     };
   });
 
-  // ----- Orion & NT4 / Hostname loaders & handlers -----------------------------------------
-  function applyNt4(cfg: Nt4Config) {
-    nt4State = cfg;
-    nt4Server = cfg.server ?? "";
-    const parsed = parseTeamFromServer(cfg.server);
-    if (parsed !== null) nt4Team = parsed;
-    nt4Name = cfg.name ?? "";
-    nt4PeriodMs = cfg.period_ms ?? 20;
-    nt4PublishText = joinRules(cfg.publish);
-    nt4AcceptText = joinRules(cfg.accept);
-  }
-
-  async function loadOrionConfig(force = false) {
-    const target = orionTargetId;
-    if (!target || !hasOrion || nt4Loading) return;
-    if (!force && nt4LoadedFor === target) return;
-    nt4LoadedFor = target;
-    nt4Loading = true;
-    nt4Unavailable = "";
+  // ----- Hostname loader & saver (shown in Updates tab) ------------------------------------
+  async function loadHostname(force = false) {
+    const target = orionBoardId;
+    if (!target || !hasOrion) return;
+    if (!force && hostLoadedFor === target) return;
+    hostLoadedFor = target;
     hostUnavailable = "";
     try {
-      const [nt4Res, hostRes] = await Promise.allSettled([
-        getBoardNt4(target),
-        getBoardHostname(target),
-      ]);
-      if (orionTargetId !== target) return;
-      if (nt4Res.status === "fulfilled") {
-        applyNt4(nt4Res.value);
-      } else {
-        nt4Unavailable = nt4Res.reason instanceof Error ? nt4Res.reason.message : String(nt4Res.reason);
-      }
-      if (hostRes.status === "fulfilled") {
-        hostInfo = hostRes.value;
-        hostInput = hostRes.value.hostname ?? "";
-      } else {
-        hostUnavailable = hostRes.reason instanceof Error ? hostRes.reason.message : String(hostRes.reason);
-      }
-    } finally {
-      nt4Loading = false;
+      const res = await getBoardHostname(target);
+      if (orionBoardId !== target) return;
+      hostInfo = res;
+      hostInput = res.hostname ?? "";
+    } catch (e) {
+      hostUnavailable = e instanceof Error ? e.message : String(e);
     }
   }
 
   $effect(() => {
-    const isOrionTab = tab === "orion";
+    const isUpdatesTab = tab === "updates";
     const ready = hasOrion;
-    const target = orionTargetId;
-    if (isOrionTab && ready && target) {
+    const target = orionBoardId;
+    if (isUpdatesTab && ready && target) {
       untrack(() => {
-        void loadOrionConfig(false);
+        void loadHostname(false);
       });
     }
   });
 
-  async function applyNt4Live() {
-    if (!orionTargetId || nt4Saving) return;
-    nt4Saving = true;
-    nt4Note = null;
-    try {
-      const updated = await setBoardNt4(orionTargetId, {
-        server: nt4Server.trim(),
-        team: nt4Team,
-        name: nt4Name.trim() || (device ? nameOf(device) : "SystemCore"),
-        period_ms: Math.max(5, Math.min(5000, Number(nt4PeriodMs) || 20)),
-        publish: splitRules(nt4PublishText),
-        accept: splitRules(nt4AcceptText),
-      });
-      applyNt4(updated);
-      setPref("defaultTeam", nt4Team);
-      nt4Note = {
-        tone: updated.supported ? "ok" : "info",
-        text: updated.supported
-          ? `Applied NT4 live (${updated.server || "disabled"}, ${updated.period_ms} ms).`
-          : updated.status || "Saved NT4 settings.",
-      };
-    } catch (e) {
-      nt4Note = { tone: "err", text: e instanceof Error ? e.message : String(e) };
-    } finally {
-      nt4Saving = false;
-    }
-  }
-
-  async function resetNt4Live() {
-    if (!orionTargetId || nt4Saving) return;
-    nt4Saving = true;
-    nt4Note = null;
-    try {
-      const updated = await resetBoardNt4(orionTargetId);
-      applyNt4(updated);
-      nt4Note = { tone: "ok", text: "Reset NT4 settings to controller defaults." };
-    } catch (e) {
-      nt4Note = { tone: "err", text: e instanceof Error ? e.message : String(e) };
-    } finally {
-      nt4Saving = false;
-    }
-  }
-
   async function saveHostname(reset = false) {
-    if (!orionTargetId || hostSaving) return;
+    if (!orionBoardId || hostSaving) return;
     hostSaving = true;
     hostNote = null;
     try {
-      const res = await setBoardHostname(orionTargetId, reset ? null : hostInput.trim() || null);
+      const res = await setBoardHostname(orionBoardId, reset ? null : hostInput.trim() || null);
       hostInfo = res;
       hostInput = res.hostname ?? "";
       hostNote = {
@@ -716,7 +966,7 @@
 
   // ----- Controller Logs loader & filtering ------------------------------------------------
   async function fetchControllerLogs(force = false) {
-    const target = orionTargetId;
+    const target = orionBoardId;
     if (!target || !hasOrion || ctrlLogsFetching) return;
     if (!force && (ctrlLogsFetchedFor === target || ctrlLogsUnsupportedFor === target)) return;
     ctrlLogsFetching = true;
@@ -727,7 +977,7 @@
         id: target,
         limit: 300,
       });
-      if (orionTargetId === target) {
+      if (orionBoardId === target) {
         ctrlLogEntries = res?.entries ?? [];
         ctrlLogFiles = res?.files_read ?? [];
       }
@@ -742,7 +992,7 @@
   $effect(() => {
     const isLogsTab = tab === "logs";
     const ready = hasOrion;
-    const target = orionTargetId;
+    const target = orionBoardId;
     if (isLogsTab && ready && target) {
       untrack(() => {
         void fetchControllerLogs(false);
@@ -760,7 +1010,7 @@
 
   const ctrlActivity = $derived(
     inventory()
-      .activity.filter((a) => a.device === id || (orionTargetId && a.device === orionTargetId))
+      .activity.filter((a) => a.device === id || (orionBoardId && a.device === orionBoardId))
       .slice(0, 60),
   );
 
@@ -769,7 +1019,8 @@
     if (!logsClearedAtMs) {
       ctrlLogEntries.forEach((entry, idx) => {
         const up = (entry.level ?? "").toUpperCase();
-        const lvl: "info" | "warn" | "err" = up === "ERROR" || up === "ERR" ? "err" : up === "WARN" || up === "WARNING" ? "warn" : "info";
+        const lvl: "info" | "warn" | "err" =
+          up === "ERROR" || up === "ERR" ? "err" : up === "WARN" || up === "WARNING" ? "warn" : "info";
         rows.push({
           key: `root:${entry.source}:${entry.unit}:${idx}`,
           time: entry.source || "log",
@@ -919,14 +1170,6 @@
     } finally {
       busy = "";
     }
-  }
-
-  function devTone(dev: HardwareDevice): "ok" | "warn" | "err" | "neu" {
-    const h = (dev.health ?? "").toLowerCase();
-    if (h === "ok" || h === "healthy") return "ok";
-    if (h === "degraded" || h === "warn") return "warn";
-    if (h) return "err";
-    return dev.state === "running" ? "ok" : "neu";
   }
 
   function openAtlasWeb() {
@@ -1118,8 +1361,9 @@
           >
             <Icon name={t.icon} />
             <span>{t.label}</span>
-            {#if t.id === "can" && canInfo.present}
-              <span class="dot {canInfo.stateTone === 'neu' ? 'off' : canInfo.stateTone}"></span>
+            {#if t.id === "can" && canSummary.total > 0}
+              <span class="dot {canSummary.tone === 'neu' ? 'off' : canSummary.tone}"></span>
+              <span class="chip neu mono" style="height:16px;padding:0 5px;font-size:10px">{canSummary.total}</span>
             {/if}
           </button>
         {/each}
@@ -1189,9 +1433,9 @@
           <section class="panel sc-block" data-panel="controller-hardware">
             <div class="ph">
               <h2>Live Vitals</h2>
-              <span class="chip {hwDevices.length > 0 ? 'ok' : 'neu'} mono">
-                {#if hwDevices.length > 0}
-                  <span class="dot ok pulse"></span>{hwDevices.length} Lemnos sensors
+              <span class="chip {boardDevices.length > 0 ? 'ok' : 'neu'} mono">
+                {#if boardDevices.length > 0}
+                  <span class="dot ok pulse"></span>{boardDevices.length} Lemnos sensors
                 {:else}
                   <span class="dot spin"></span>Subscribing to Lemnos…
                 {/if}
@@ -1208,7 +1452,7 @@
               </button>
             </div>
 
-            {#if hwDevices.length === 0}
+            {#if boardDevices.length === 0}
               <div class="pb"><Skel rows={2} row="" style="height:36px" /></div>
             {:else}
               <div class="pb flush tiles" data-controller-vitals>
@@ -1221,6 +1465,7 @@
                     {[
                       vitals.load1 !== null ? `Load ${vitals.load1.toFixed(2)}` : "",
                       vitals.load5 !== null ? vitals.load5.toFixed(2) : "",
+                      vitals.load15 !== null ? vitals.load15.toFixed(2) : "",
                       vitals.throttled ? `Throttle ${vitals.throttled}` : "",
                     ].filter(Boolean).join(" · ") || "Controller SoC"}
                   </div>
@@ -1260,11 +1505,11 @@
                 <div class="tile">
                   <div class="lbl">Storage /</div>
                   <div class="val">
-                    {vitals.storagePct !== null ? Math.round(vitals.storagePct) : "—"}<small>%</small>
+                    {vitals.storagePct !== null ? vitals.storagePct.toFixed(1) : "—"}<small>%</small>
                   </div>
                   <div class="foot">
                     {vitals.storageFreeGb !== null && vitals.storageTotalGb !== null
-                      ? `${vitals.storageFreeGb.toFixed(1)} / ${vitals.storageTotalGb.toFixed(1)} GB free`
+                      ? `${vitals.storageFreeGb.toFixed(1)} / ${vitals.storageTotalGb.toFixed(1)} GiB free`
                       : "Root filesystem"}
                   </div>
                   {#if storageHist.length > 1}
@@ -1273,15 +1518,20 @@
                 </div>
 
                 <div class="tile">
-                  <div class="lbl">Network &amp; USB</div>
+                  <div class="lbl">CAN &amp; Links</div>
                   <div class="val" style="font-size:15px">
-                    {vitals.netIfaces.filter((n) => n.up).length}/{vitals.netIfaces.length || 0} links
+                    {#if canSummary.total > 0}
+                      {canSummary.active}/{canSummary.total} CAN
+                    {:else}
+                      {vitals.netIfaces.filter((n) => n.up).length}/{vitals.netIfaces.length || 0} links
+                    {/if}
                   </div>
                   <div class="foot">
                     {[
+                      canSummary.total > 0 ? `${fmtRate(canSummary.totalRxRate + canSummary.totalTxRate)} frames` : "",
                       vitals.usbCount !== null ? `${vitals.usbCount} USB` : "",
-                      canInfo.present ? `${canInfo.ifaceName} ${canInfo.state}` : "",
-                    ].filter(Boolean).join(" · ") || "Ethernet · USB · CAN"}
+                      vitals.netIfaces.length > 0 ? `${vitals.netIfaces.filter((n) => n.up).length} net up` : "",
+                    ].filter(Boolean).join(" · ") || "SPI CAN · Ethernet · USB"}
                   </div>
                 </div>
               </div>
@@ -1369,487 +1619,224 @@
           </div>
         </div>
       {:else if tab === "hardware"}
-        <!-- Dedicated Hardware Workspace: Memory, Network/Bus, Storage/USB, all Lemnos sensor cards & Diagnostics -->
-        <div class="sc-scroll" data-panel="controller-hardware-tab">
-          <section class="panel sc-block">
-            <div class="ph">
-              <h2>Structured Hardware Summary</h2>
-              <span class="chip {hwDevices.length > 0 ? 'ok' : 'neu'} mono">
-                {#if hwDevices.length > 0}
-                  <span class="dot ok pulse"></span>{hwDevices.length} Lemnos devices
-                {:else}
-                  <span class="dot spin"></span>Subscribing…
-                {/if}
-              </span>
-              <span class="grow"></span>
-              {#if hwLastTs > 0}
-                <span class="faint mono" style="font-size:10.5px">Live 1.5 s · lemnosd</span>
-              {/if}
-            </div>
-
-            {#if hwDevices.length === 0}
-              <div class="pb"><Skel rows={3} row="" style="height:36px" /></div>
-            {:else}
-              <div class="pb sc-hw-cards" style="border-top:0">
-                <!-- System Memory Breakdown Card -->
-                {#if vitals.memPct !== null && vitals.memTotalGb !== null}
-                  <div class="sc-card">
-                    <div class="sc-card-head">
-                      <Icon name="chip" /><b>System Memory</b>
-                      <span class="sp"></span>
-                      <span class="chip {vitals.memPct >= 85 ? 'warn' : 'ok'} mono">{Math.round(vitals.memPct)}% used</span>
-                    </div>
-                    <div class="sc-card-body">
-                      <div class="mem-bar" aria-label="Controller memory utilization">
-                        <span class="mem-used" style="width:{Math.round(vitals.memPct)}%"></span>
-                        <span class="mem-cached" style="width:{Math.round(vitals.memCachedPct)}%"></span>
-                      </div>
-                      <div class="mem-grid mono">
-                        <div><span class="faint">Used</span><b>{vitals.memUsedGb?.toFixed(2)} GiB</b></div>
-                        <div><span class="faint">Cached</span><span>{(vitals.memCachedGb ?? 0).toFixed(2)} GiB</span></div>
-                        <div><span class="faint">Available</span><span>{(vitals.memAvailGb ?? 0).toFixed(2)} GiB</span></div>
-                        <div><span class="faint">Total</span><span>{vitals.memTotalGb.toFixed(2)} GiB</span></div>
-                      </div>
-                    </div>
-                  </div>
-                {/if}
-
-                <!-- Network & Bus Links Card -->
-                <div class="sc-card">
-                  <div class="sc-card-head">
-                    <Icon name="link" /><b>Network &amp; Bus Links</b>
-                    <span class="sp"></span>
-                    <span class="chip neu mono">{vitals.netIfaces.length} readings</span>
-                  </div>
-                  <div class="sc-card-body">
-                    {#each vitals.netIfaces as iface, idx (`${iface.devName}:${iface.name}:${idx}`)}
-                      <div class="sc-kv-row">
-                        <span style="display:inline-flex;align-items:center;gap:6px;min-width:0">
-                          <span class="dot {iface.up ? 'ok' : 'off'}"></span>
-                          <b class="mono ell">{iface.devShown}</b>
-                          <span class="faint mono">{iface.name}</span>
-                        </span>
-                        <span class="mono ell">{iface.detail}</span>
-                      </div>
-                    {:else}
-                      <div class="faint" style="font-size:11px">No network or bus interface readings reported yet.</div>
-                    {/each}
-                  </div>
-                </div>
-
-                <!-- Storage & USB Topology Card -->
-                <div class="sc-card">
-                  <div class="sc-card-head">
-                    <Icon name="drive" /><b>Storage &amp; USB Topology</b>
-                    <span class="sp"></span>
-                    {#if vitals.usbCount !== null}
-                      <span class="chip info mono">{vitals.usbCount} USB</span>
-                    {/if}
-                  </div>
-                  <div class="sc-card-body">
-                    {#if vitals.storagePct !== null}
-                      <div class="sc-kv-row">
-                        <span>Root Partition (/)</span>
-                        <b class="mono">{Math.round(vitals.storagePct)}% used</b>
-                      </div>
-                      <div class="mem-bar" aria-label="Storage utilization">
-                        <span class="mem-used" style="width:{Math.min(100, Math.round(vitals.storagePct))}%"></span>
-                      </div>
-                    {/if}
-                    {#each vitals.usbDetails as u, idx (`${u.devName}:${u.name}:${idx}`)}
-                      <div class="sc-kv-row">
-                        <span class="faint mono ell">{u.devShown} · {u.name}</span>
-                        <span class="mono ell">{u.value}</span>
-                      </div>
-                    {:else}
-                      <div class="faint" style="font-size:11px">USB topology monitored by Lemnos.</div>
-                    {/each}
-                  </div>
-                </div>
-              </div>
-            {/if}
-          </section>
-
-          <!-- All Live Lemnos Sensor Cards -->
-          {#if hwDevices.length > 0}
-            <section class="panel sc-block">
-              <div class="ph">
-                <h2>Lemnos Hardware Sensors</h2>
-                <span class="chip neu mono">{hwDevices.length} active</span>
-                <span class="grow"></span>
-                <span class="faint" style="font-size:10.5px">Live per-device readings</span>
-              </div>
-              <div class="pb sc-hw-cards" style="border-top:0">
-                {#each hwDevices as dev, idx (`${dev.name}:${idx}`)}
-                  <div class="sc-card" data-hw-device={dev.name}>
-                    <div class="sc-card-head">
-                      <span class="dot {devTone(dev) === 'neu' ? 'off' : devTone(dev)}"></span>
-                      <b class="ell">{dev.shown}</b>
-                      <span class="sp"></span>
-                      {#if dev.bus || dev.kind}
-                        <span class="faint mono" style="font-size:10px">{dev.bus ?? dev.kind}</span>
-                      {/if}
-                      <span class="chip {devTone(dev)}">{dev.health ?? dev.state ?? "live"}</span>
-                    </div>
-                    <div class="sc-card-body">
-                      {#each dev.readings as r, rIdx (`${dev.name}:${r.name}:${rIdx}`)}
-                        <div class="sc-kv-row">
-                          <span class="faint mono ell">{r.name}</span>
-                          <b class="mono ell">{fmtReading(r)}</b>
-                        </div>
-                      {:else}
-                        <div class="faint" style="font-size:11px">Nominal — no numeric readings exposed.</div>
-                      {/each}
-                    </div>
-                  </div>
-                {/each}
-              </div>
-
-              <!-- Expandable Driver Diagnostics Table -->
-              <details class="sc-diag-fold">
-                <summary class="faint">
-                  <b>Hardware Driver Diagnostics</b>
-                  <span class="chip neu mono">{hwDevices.length} drivers</span>
-                  <span class="sp"></span>
-                  <span style="font-size:10.5px">Click to inspect all raw readings</span>
-                </summary>
-                <div class="sc-diag-table">
-                  {#each hwDevices as dev, idx (`diag:${dev.name}:${idx}`)}
-                    <div class="sc-diag-row">
-                      <span class="dot {devTone(dev) === 'neu' ? 'off' : devTone(dev)}"></span>
-                      <b class="ell">{dev.shown}</b>
-                      <span class="faint mono ell">{dev.bus ?? dev.kind ?? "—"}</span>
-                      <span class="chip {devTone(dev)}">{dev.health ?? dev.state ?? "live"}</span>
-                      <span class="faint mono ell">
-                        {dev.readings.map((r) => `${r.name}: ${fmtReading(r)}`).join(" · ") || "nominal"}
-                      </span>
-                    </div>
-                  {/each}
-                </div>
-              </details>
-            </section>
-          {/if}
+        <!-- Unified Shared Hardware Telemetry Workspace (reusing `HardwareCharts.svelte`) -->
+        <div class="sc-fill-pane" data-panel="controller-hardware-tab">
+          <HardwareCharts
+            boardId={orionBoardId}
+            isRaze={false}
+            online={Boolean(status?.orion_reachable || device.presence === "online")}
+            hardware={boardDevices}
+            actions={boardActions}
+            showImu={false}
+            showRing={false}
+            showUsbPower={false}
+            showBoardControls={false}
+            emptyText="Install or connect Orion on this controller to stream live hardware telemetry."
+          />
         </div>
       {:else if tab === "can"}
-        <!-- Dedicated Live CAN Bus Viewer -->
+        <!-- Multi-Bus Live SPI CAN Bus Monitor (`can_s0`..`can_s4`) -->
         <div class="sc-scroll" data-panel="controller-can">
           <section class="panel sc-block">
             <div class="ph">
               <h2>CAN Bus Monitor</h2>
-              <span class="chip mono {canInfo.stateTone}">
-                <span class="dot {canInfo.stateTone === 'neu' ? 'off' : canInfo.stateTone} {canInfo.stateTone === 'ok' ? 'pulse' : ''}"></span>
-                {canInfo.ifaceName} · {canInfo.state}
+              <span class="chip mono {canSummary.tone}">
+                <span class="dot {canSummary.tone === 'neu' ? 'off' : canSummary.tone} {canSummary.tone === 'ok' ? 'pulse' : ''}"></span>
+                {#if canSummary.total > 0}
+                  {canSummary.active}/{canSummary.total} {canSummary.total === 1 ? "bus" : "buses"} active
+                {:else}
+                  No CAN buses detected
+                {/if}
               </span>
-              {#if canInfo.bitrateLabel !== "—"}
-                <span class="chip info mono">{canInfo.bitrateLabel}</span>
+              {#if canSummary.totalBusOff > 0}
+                <span class="chip err mono">{Math.round(canSummary.totalBusOff)} bus-off</span>
               {/if}
               <span class="grow"></span>
               <span class="faint mono" style="font-size:10.5px">Live 1.5 s · Lemnos SocketCAN</span>
             </div>
 
-            {#if !canInfo.present}
+            {#if canBuses.length === 0}
               <div class="pb">
                 <div class="empty-box" style="margin:0">
                   <Icon name="gauge" sm={false} />
                   <div>
-                    No Lemnos CAN bus interface (<code>can0</code>) reported yet by this SystemCore.
-                    When <code>lemnosd</code> exposes CAN telemetry, live bus state, bitrate, error counters, and traffic sparklines appear here automatically.
+                    No Lemnos CAN bus interfaces (<code>can_s0</code>..<code>can_s4</code>) reported yet by this SystemCore.
+                    When <code>lemnosd</code> exposes SPI CAN telemetry, per-bus state, bitrate, load, error counters, and live RX/TX sparklines appear here automatically.
                   </div>
                 </div>
               </div>
             {:else}
+              <!-- Aggregate CAN Fleet Strip -->
               <div class="pb flush tiles" data-can-vitals>
                 <div class="tile">
-                  <div class="lbl">Bus State &amp; Bitrate</div>
-                  <div class="val" style="font-size:16px">{canInfo.state}</div>
-                  <div class="foot">Bitrate {canInfo.bitrateLabel} · {canInfo.ifaceName}</div>
-                </div>
-
-                <div class="tile">
-                  <div class="lbl">Bus-Off &amp; Flags</div>
-                  <div class="val mono" style={canInfo.busOff && canInfo.busOff > 0 ? "color:var(--err-fg)" : ""}>
-                    {canInfo.busOff !== null ? Math.round(canInfo.busOff) : "0"}
-                    <small>bus-off</small>
+                  <div class="lbl">Active Buses</div>
+                  <div class="val mono">
+                    {canSummary.active}<small>/ {canSummary.total}</small>
                   </div>
                   <div class="foot">
                     {[
-                      canInfo.restarts !== null ? `Restarts ${Math.round(canInfo.restarts)}` : "",
-                      canInfo.errorWarning !== null ? `Warn ${Math.round(canInfo.errorWarning)}` : "",
-                      canInfo.errorPassive !== null ? `Passive ${Math.round(canInfo.errorPassive)}` : "",
-                    ].filter(Boolean).join(" · ") || "Controller CAN transceiver"}
+                      canSummary.warned > 0 ? `${canSummary.warned} warn` : "",
+                      canSummary.faulted > 0 ? `${canSummary.faulted} fault` : "",
+                    ].filter(Boolean).join(" · ") || "All SPI buses nominal"}
                   </div>
                 </div>
 
                 <div class="tile">
-                  <div class="lbl">RX / TX Errors</div>
-                  <div class="val mono" style={(canInfo.rxErrors ?? 0) + (canInfo.txErrors ?? 0) > 0 ? "color:var(--warn-fg)" : ""}>
-                    {canInfo.rxErrors !== null ? Math.round(canInfo.rxErrors) : "—"}
-                    <small>/ {canInfo.txErrors !== null ? Math.round(canInfo.txErrors) : "—"}</small>
+                  <div class="lbl">Aggregate Traffic</div>
+                  <div class="val mono" style="font-size:16px">
+                    {fmtRate(canSummary.totalRxRate + canSummary.totalTxRate)}
                   </div>
-                  <div class="foot">
-                    {canInfo.totalErrors !== null
-                      ? canInfo.totalErrors === 0
-                        ? "Zero bus errors"
-                        : `${Math.round(canInfo.totalErrors)} total error events`
-                      : "Error counters"}
+                  <div class="foot mono">
+                    RX {fmtCompactCount(canSummary.totalRx)} · TX {fmtCompactCount(canSummary.totalTx)}
                   </div>
-                  {#if canErrHist.length > 1}
-                    <Spark values={canErrHist} series={3} />
-                  {/if}
                 </div>
 
                 <div class="tile">
-                  <div class="lbl">RX / TX Frames</div>
-                  <div class="val mono" style="font-size:15px">
-                    {canInfo.rxPackets !== null ? Math.round(canInfo.rxPackets) : "—"}
-                    <small>/ {canInfo.txPackets !== null ? Math.round(canInfo.txPackets) : "—"}</small>
+                  <div class="lbl">Peak / Avg Load</div>
+                  <div class="val mono">
+                    {canSummary.peakLoad !== null ? canSummary.peakLoad.toFixed(1) : "—"}<small>%</small>
                   </div>
                   <div class="foot">
-                    {canInfo.rxBytes !== null || canInfo.txBytes !== null
-                      ? `RX ${fmtBytesCompact(canInfo.rxBytes)} · TX ${fmtBytesCompact(canInfo.txBytes)}`
-                      : "Delta frames / 1.5 s tick"}
+                    {canSummary.avgLoad !== null ? `Average ${canSummary.avgLoad.toFixed(1)}% across ${canSummary.total} buses` : "Bus utilization"}
                   </div>
-                  {#if canActivityHist.length > 1}
-                    <Spark values={canActivityHist} series={1} />
-                  {/if}
+                </div>
+
+                <div class="tile">
+                  <div class="lbl">Total Errors &amp; Bus-Off</div>
+                  <div
+                    class="val mono"
+                    style={canSummary.totalBusOff > 0
+                      ? "color:var(--err-fg)"
+                      : canSummary.totalRxErr + canSummary.totalTxErr > 0
+                        ? "color:var(--warn-fg)"
+                        : ""}
+                  >
+                    {Math.round(canSummary.totalRxErr + canSummary.totalTxErr)}
+                    <small>err · {Math.round(canSummary.totalBusOff)} off</small>
+                  </div>
+                  <div class="foot">
+                    RX err {Math.round(canSummary.totalRxErr)} · TX err {Math.round(canSummary.totalTxErr)}
+                  </div>
                 </div>
               </div>
 
-              {#if canInfo.totalPackets === 0}
-                <Notice
-                  tone="info"
-                  dismissible={false}
-                  style="margin:8px 12px"
-                  text={`CAN interface ${canInfo.ifaceName} is present (${canInfo.state}) with 0 frames received so far — bus is currently on standby.`}
-                />
-              {/if}
-
-              <div class="pb sc-hw-cards">
-                {#each canInfo.devices as cdev, idx (`can:${cdev.name}:${idx}`)}
-                  <div class="sc-card">
-                    <div class="sc-card-head">
-                      <span class="dot {devTone(cdev) === 'neu' ? 'off' : devTone(cdev)}"></span>
-                      <b class="mono">{cdev.shown}</b>
+              <!-- High-Density Multi-Bus Grid (`can_s0`..`can_s4`) -->
+              <div class="pb can-grid" data-can-bus-grid>
+                {#each canBuses as bus, idx (`canbus:${bus.key}:${idx}`)}
+                  {@const loadPct = bus.busLoad !== null ? Math.max(0, Math.min(100, bus.busLoad)) : null}
+                  {@const loadTone = loadPct !== null && loadPct >= 85 ? "err" : loadPct !== null && loadPct >= 65 ? "warn" : "ok"}
+                  {@const rxErrCount = Math.round(bus.rxErrors ?? 0)}
+                  {@const txErrCount = Math.round(bus.txErrors ?? 0)}
+                  {@const busOffCount = Math.round(bus.busOff ?? 0)}
+                  <article class="can-card" data-can-bus={bus.iface}>
+                    <header class="can-card-head">
+                      <span class="dot {bus.stateTone === 'neu' ? 'off' : bus.stateTone} {bus.stateTone === 'ok' ? 'pulse' : ''}"></span>
+                      <span class="can-iface mono">{bus.iface}</span>
+                      {#if bus.bus}
+                        <span class="chip neu mono" style="font-size:10px">{bus.bus}</span>
+                      {/if}
                       <span class="sp"></span>
-                      <span class="chip {devTone(cdev)}">{cdev.health ?? cdev.state ?? "live"}</span>
-                    </div>
-                    <div class="sc-card-body">
-                      {#each cdev.readings as r, rIdx (`can:${cdev.name}:${r.name}:${rIdx}`)}
-                        <div class="sc-kv-row">
-                          <span class="faint mono">{r.name}</span>
-                          <b class="mono">{fmtReading(r)}</b>
+                      {#if bus.bitrateLabel !== "—"}
+                        <span class="chip info mono" style="font-size:10px">{bus.bitrateLabel}</span>
+                      {/if}
+                      <span class="chip {bus.stateTone} mono" style="font-size:10px">{bus.state}</span>
+                    </header>
+
+                    <div class="can-card-body">
+                      <!-- Bus Load Progress Bar -->
+                      <div class="can-load-row">
+                        <div class="can-load-top">
+                          <span class="faint">Bus Load</span>
+                          <b class="mono {loadTone === 'err' ? 'err-txt' : loadTone === 'warn' ? 'warn-txt' : ''}">
+                            {loadPct !== null ? `${loadPct.toFixed(1)}%` : "—"}
+                          </b>
                         </div>
-                      {/each}
+                        <div class="can-load-bar" aria-label="{bus.iface} bus load">
+                          <span
+                            class="can-load-fill fill-{loadTone}"
+                            style="width:{loadPct !== null ? loadPct : 0}%"
+                          ></span>
+                        </div>
+                      </div>
+
+                      <!-- RX / TX Frames & Live Rate -->
+                      <div class="can-metrics mono">
+                        <div class="can-stat">
+                          <span class="faint">RX Frames</span>
+                          <div class="can-stat-val">
+                            <b>{fmtCompactCount(bus.rxFrames)}</b>
+                            <span class="can-rate ok-txt">{fmtRate(bus.rxRate)}</span>
+                          </div>
+                        </div>
+                        <div class="can-stat">
+                          <span class="faint">TX Frames</span>
+                          <div class="can-stat-val">
+                            <b>{fmtCompactCount(bus.txFrames)}</b>
+                            <span class="can-rate info-txt">{fmtRate(bus.txRate)}</span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <!-- Error Counters: RX Errors, TX Errors, Bus-Off -->
+                      <div class="can-errs mono">
+                        <div class="can-err-pill" class:is-warn={rxErrCount > 0}>
+                          <span class="faint">RX Err</span>
+                          <b>{bus.rxErrors !== null ? rxErrCount : "—"}</b>
+                        </div>
+                        <div class="can-err-pill" class:is-warn={txErrCount > 0}>
+                          <span class="faint">TX Err</span>
+                          <b>{bus.txErrors !== null ? txErrCount : "—"}</b>
+                        </div>
+                        <div class="can-err-pill" class:is-err={busOffCount > 0}>
+                          <span class="faint">Bus-Off</span>
+                          <b>{bus.busOff !== null ? busOffCount : "—"}</b>
+                        </div>
+                      </div>
+
+                      <!-- Live RX / TX Frame Rate Delta Sparklines -->
+                      <div class="can-sparks">
+                        <div class="can-spark-box">
+                          <div class="can-spark-lbl mono">
+                            <span class="faint">RX Δ/s</span>
+                            <span>{fmtRate(bus.rxRate)}</span>
+                          </div>
+                          {#if bus.rxHist.length > 1}
+                            <Spark values={bus.rxHist} series={1} />
+                          {:else}
+                            <div class="can-spark-idle faint mono">sampling…</div>
+                          {/if}
+                        </div>
+                        <div class="can-spark-box">
+                          <div class="can-spark-lbl mono">
+                            <span class="faint">TX Δ/s</span>
+                            <span>{fmtRate(bus.txRate)}</span>
+                          </div>
+                          {#if bus.txHist.length > 1}
+                            <Spark values={bus.txHist} series={2} />
+                          {:else}
+                            <div class="can-spark-idle faint mono">sampling…</div>
+                          {/if}
+                        </div>
+                      </div>
                     </div>
-                  </div>
+                  </article>
                 {/each}
               </div>
             {/if}
           </section>
         </div>
       {:else if tab === "orion"}
-        <!-- Dedicated Orion & NT4 Configuration + Resources & Gateway Management -->
-        <div class="sc-scroll" data-panel="controller-orion">
-          <!-- Orion Node Status Card -->
-          <section class="panel sc-block">
-            <div class="ph">
-              <h2>Orion Node Status</h2>
-              <span class="chip ok"><span class="dot ok pulse"></span>Connected</span>
-              {#if status?.gateway}<span class="chip info">Gateway</span>{/if}
-              <span class="grow"></span>
-              <button type="button" class="btn sm quiet" disabled={nt4Loading} onclick={() => void loadOrionConfig(true)}>
-                <Icon name="retry" />{nt4Loading ? "Loading…" : "Reload Config"}
-              </button>
-            </div>
-            <div class="pb flush tiles">
-              <div class="tile">
-                <div class="lbl">Node Name</div>
-                <div class="val mono" style="font-size:14px">{status?.node?.name ?? nameOf(device)}</div>
-                <div class="foot">Orion ID: {orionTargetId}</div>
-              </div>
-              <div class="tile">
-                <div class="lbl">Node State</div>
-                <div class="val" style="font-size:15px">{status?.node?.state ?? "running"}</div>
-                <div class="foot">{status?.node?.recovery_why ?? "Nominal operation"}</div>
-              </div>
-              <div class="tile">
-                <div class="lbl">Orion Version</div>
-                <div class="val mono" style="font-size:15px">{status?.orion_version ?? "—"}</div>
-                <div class="foot">{status?.node?.clock ? `Clock ${status.node.clock}` : "Orion :9200"}</div>
-              </div>
-              <div class="tile">
-                <div class="lbl">Host &amp; mDNS</div>
-                <div class="val mono" style="font-size:14px">{status?.host ?? device.ip ?? "—"}</div>
-                <div class="foot">{device.mdns_host ?? hostInfo?.hostname ?? "Local network"}</div>
-              </div>
-            </div>
-          </section>
-
-          <!-- Hostname & NT4 Config Grid -->
-          <div class="sc-two-col">
-            <!-- Hostname Card -->
-            <section class="panel">
-              <div class="ph">
-                <h2>Controller Hostname</h2>
-                <span class="grow"></span>
-                {#if hostInfo?.default_hostname}
-                  <span class="chip neu mono">default: {hostInfo.default_hostname}</span>
-                {/if}
-              </div>
-              <div class="pb" style="display:flex;flex-direction:column;gap:8px">
-                {#if hostUnavailable}
-                  <Notice
-                    tone="info"
-                    dismissible={false}
-                    text={`Hostname RPC is not exposed on this controller Orion node (${hostUnavailable}).`}
-                  />
-                {:else}
-                  <label class="field-lbl">
-                    <span class="faint">mDNS / System Hostname</span>
-                    <input
-                      class="inp mono"
-                      bind:value={hostInput}
-                      placeholder={hostInfo?.default_hostname || "systemcore"}
-                    />
-                  </label>
-                  <div style="display:flex;gap:6px;flex-wrap:wrap">
-                    <button type="button" class="btn sm pri" disabled={hostSaving || !hostInput.trim()} onclick={() => saveHostname(false)}>
-                      {hostSaving ? "Saving…" : "Apply Hostname"}
-                    </button>
-                    <button type="button" class="btn sm quiet" disabled={hostSaving} onclick={() => saveHostname(true)}>
-                      Reset Default
-                    </button>
-                  </div>
-                {/if}
-                {#if hostNote}
-                  <Notice tone={hostNote.tone} text={hostNote.text} ondismiss={() => (hostNote = null)} />
-                {/if}
-              </div>
-            </section>
-
-            <!-- NT4 Bridge Configuration Card -->
-            <section class="panel">
-              <div class="ph">
-                <h2>NetworkTables 4 (NT4)</h2>
-                <span class="grow"></span>
-                {#if nt4State}
-                  <span class="chip {nt4State.connected ? 'ok' : nt4State.supported ? 'neu' : 'warn'}">
-                    {nt4State.connected ? "Connected" : nt4State.status || (nt4State.supported ? "Configured" : "Not supported")}
-                  </span>
-                {/if}
-              </div>
-              <div class="pb" style="display:flex;flex-direction:column;gap:8px">
-                {#if nt4Unavailable}
-                  <Notice
-                    tone="info"
-                    dismissible={false}
-                    text={`NT4 RPC is not exposed on this controller Orion node (${nt4Unavailable}).`}
-                  />
-                {:else}
-                  <div class="nt4-grid">
-                    <label class="field-lbl">
-                      <span class="faint">FRC Team #</span>
-                      <input
-                        class="inp mono"
-                        type="number"
-                        min="1"
-                        max="25599"
-                        bind:value={nt4Team}
-                        oninput={() => (nt4Server = teamToServer(Number(nt4Team) || 1))}
-                      />
-                    </label>
-                    <label class="field-lbl">
-                      <span class="faint">NT4 Server</span>
-                      <input class="inp mono" bind:value={nt4Server} placeholder="10.0.0.2" />
-                    </label>
-                    <label class="field-lbl">
-                      <span class="faint">Client Name</span>
-                      <input class="inp mono" bind:value={nt4Name} placeholder={nameOf(device)} />
-                    </label>
-                    <label class="field-lbl">
-                      <span class="faint">Period (ms)</span>
-                      <input class="inp mono" type="number" min="5" max="5000" bind:value={nt4PeriodMs} />
-                    </label>
-                  </div>
-                  <label class="field-lbl">
-                    <span class="faint">Publish rules (comma-separated)</span>
-                    <input class="inp mono" bind:value={nt4PublishText} placeholder="lemnos.*, styx.*" />
-                  </label>
-                  <label class="field-lbl">
-                    <span class="faint">Accept rules (comma-separated)</span>
-                    <input class="inp mono" bind:value={nt4AcceptText} placeholder="robot.*" />
-                  </label>
-                  <div style="display:flex;gap:6px;flex-wrap:wrap">
-                    <button type="button" class="btn sm pri" disabled={nt4Saving} onclick={applyNt4Live}>
-                      {nt4Saving ? "Applying…" : "Apply NT4"}
-                    </button>
-                    <button type="button" class="btn sm quiet" disabled={nt4Saving} onclick={resetNt4Live}>
-                      Reset Defaults
-                    </button>
-                  </div>
-                {/if}
-                {#if nt4Note}
-                  <Notice tone={nt4Note.tone} text={nt4Note.text} ondismiss={() => (nt4Note = null)} />
-                {/if}
-              </div>
-            </section>
-          </div>
-
-          <!-- Full Orion Resources & Gateway Boards -->
-          <div class="sc-two-col">
-            <section class="panel">
-              <div class="ph">
-                <h2>Exposed Orion Resources</h2>
-                <span class="grow"></span>
-                <span class="chip neu mono">{status?.resources.length ?? 0}</span>
-              </div>
-              <div class="pb" style="display:flex;flex-direction:column;gap:6px">
-                {#each status?.resources ?? [] as res, idx (`orion-res:${idx}:${typeof res === "string" ? res : res.name}`)}
-                  <div class="prod-row">
-                    <b class="mono">{typeof res === "string" ? res : res.name}</b>
-                    <span class="sp"></span>
-                    {#if typeof res !== "string"}
-                      <span class="faint mono" style="font-size:10.5px">{res.kind}</span>
-                      <span class="chip ok">{res.state}</span>
-                    {:else}
-                      <span class="chip ok">active</span>
-                    {/if}
-                  </div>
-                {:else}
-                  <div class="empty-box" style="margin:0"><div>No Orion resources reported yet.</div></div>
-                {/each}
-              </div>
-            </section>
-
-            <section class="panel">
-              <div class="ph">
-                <h2>Gateway Boards Behind Controller</h2>
-                <span class="grow"></span>
-                <span class="chip neu mono">{status?.boards_behind.length ?? 0} USB</span>
-              </div>
-              <div class="pb" style="display:flex;flex-direction:column;gap:6px">
-                {#each status?.boards_behind ?? [] as board, idx (`orion-behind:${board.port}:${board.serial ?? ""}:${idx}`)}
-                  <div class="prod-row">
-                    <div style="min-width:0">
-                      <div style="display:flex;align-items:center;gap:6px">
-                        <b class="mono">USB {board.port}</b>
-                        <span class="chip info">{board.models.join(", ") || "Bootloader board"}</span>
-                      </div>
-                      <div class="faint mono" style="font-size:10.5px">{board.serial ?? "USB boot-ROM"}</div>
-                    </div>
-                    <span class="sp"></span>
-                    <button type="button" class="btn sm pri" disabled={!!busy} onclick={() => flashBehind(board)}>
-                      <Icon name="bolt" />{busy === `flash:${board.port}` ? "Flashing…" : "Flash"}
-                    </button>
-                  </div>
-                {:else}
-                  <div class="empty-box" style="margin:0">
-                    <div>No boards in USB boot mode behind this controller gateway.</div>
-                  </div>
-                {/each}
-              </div>
-            </section>
-          </div>
+        <!-- Unified Shared Orion & NT4 Workspace (exact Raze `OrionTopicsWorkspace.svelte`) -->
+        <div class="sc-fill-pane" data-panel="controller-orion">
+          <OrionTopicsWorkspace
+            boardId={orionBoardId}
+            boardName={status?.node?.name ?? nameOf(device)}
+            ip={status?.host ?? device.ip ?? device.identity.address ?? null}
+            mdns={device.mdns_host ?? hostInfo?.hostname ?? null}
+            online={Boolean(status?.orion_reachable || hasOrion)}
+            hardware={boardDevices}
+            actions={boardActions}
+          />
         </div>
       {:else if tab === "logs"}
         <!-- Live Controller Logs Viewer -->
@@ -1905,7 +1892,7 @@
           </div>
         </section>
       {:else}
-        <!-- Updates Tab: Bundle Install/Update/Remove, Web UI links, Extension .ipks, Advanced Core Modules, SSH Overrides -->
+        <!-- Updates Tab: Bundle Install/Update/Remove, Web UI links, Extension .ipks, Hostname & SSH Overrides -->
         <div class="sc-scroll" data-panel="controller-updates">
           {#if notice}
             <div data-controller-notice>
@@ -2038,6 +2025,46 @@
             </div>
           </section>
 
+          <!-- Controller Hostname Card -->
+          <section class="panel sc-block">
+            <div class="ph">
+              <h2>Controller Hostname</h2>
+              <span class="grow"></span>
+              {#if hostInfo?.default_hostname}
+                <span class="chip neu mono">default: {hostInfo.default_hostname}</span>
+              {/if}
+            </div>
+            <div class="pb" style="display:flex;flex-direction:column;gap:8px">
+              {#if hostUnavailable}
+                <Notice
+                  tone="info"
+                  dismissible={false}
+                  text={`Hostname RPC is not exposed on this controller Orion node (${hostUnavailable}).`}
+                />
+              {:else}
+                <div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap">
+                  <label class="field-lbl" style="flex:1;min-width:200px">
+                    <span class="faint">mDNS / System Hostname</span>
+                    <input
+                      class="inp mono"
+                      bind:value={hostInput}
+                      placeholder={hostInfo?.default_hostname || "systemcore"}
+                    />
+                  </label>
+                  <button type="button" class="btn sm pri" disabled={hostSaving || !hostInput.trim()} onclick={() => saveHostname(false)}>
+                    {hostSaving ? "Saving…" : "Apply Hostname"}
+                  </button>
+                  <button type="button" class="btn sm quiet" disabled={hostSaving} onclick={() => saveHostname(true)}>
+                    Reset Default
+                  </button>
+                </div>
+              {/if}
+              {#if hostNote}
+                <Notice tone={hostNote.tone} text={hostNote.text} ondismiss={() => (hostNote = null)} />
+              {/if}
+            </div>
+          </section>
+
           <!-- SSH Credentials & Catalog Overrides Fold -->
           <section class="panel sc-block">
             <details class="ssh-fold" style="border-top:0">
@@ -2115,6 +2142,14 @@
     flex-direction: column;
     gap: 10px;
     padding-right: 2px;
+  }
+  .sc-fill-pane {
+    min-height: 0;
+    min-width: 0;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
   }
   .sc-block {
     flex: none;
@@ -2203,118 +2238,181 @@
     background: var(--inset);
     min-width: 0;
   }
-  .sc-hw-cards {
+
+  /* Multi-Bus SPI CAN Monitor Grid */
+  .can-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
     gap: 10px;
     border-top: 1px solid var(--hairline);
   }
-  .sc-card {
+  .can-card {
     border: 1px solid var(--glass-border);
-    border-radius: 6px;
+    border-radius: 7px;
     background: var(--inset);
     overflow: hidden;
     display: flex;
     flex-direction: column;
     min-width: 0;
   }
-  .sc-card-head {
+  .can-card-head {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
     padding: 7px 10px;
     border-bottom: 1px solid var(--hairline);
     background: var(--glass);
     font-size: 11.5px;
     min-width: 0;
   }
-  .sc-card-body {
+  .can-iface {
+    font-weight: 700;
+    font-size: 12.5px;
+    color: var(--fg);
+  }
+  .can-card-body {
     padding: 9px 10px;
     display: flex;
     flex-direction: column;
-    gap: 7px;
-    min-width: 0;
-  }
-  .sc-kv-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
     gap: 8px;
-    font-size: 11px;
     min-width: 0;
   }
-  .mem-bar {
-    height: 8px;
-    border-radius: 4px;
+  .can-load-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .can-load-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 10.5px;
+  }
+  .can-load-bar {
+    height: 6px;
+    border-radius: 3px;
     background: var(--glass-strong);
     overflow: hidden;
-    display: flex;
   }
-  .mem-used {
-    background: var(--accent);
+  .can-load-fill {
+    display: block;
     height: 100%;
+    border-radius: 3px;
+    transition: width 220ms ease;
   }
-  .mem-cached {
-    background: var(--info);
-    opacity: 0.65;
-    height: 100%;
+  .fill-ok {
+    background: var(--ok-fg);
   }
-  .mem-grid {
+  .fill-warn {
+    background: var(--warn-fg);
+  }
+  .fill-err {
+    background: var(--err-fg);
+  }
+  .can-metrics {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 4px 12px;
+    gap: 6px;
     font-size: 11px;
   }
-  .mem-grid > div {
+  .can-stat {
     display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 5px 8px;
+    border-radius: 5px;
+    border: 1px solid var(--hairline);
+    background: var(--glass);
+    min-width: 0;
+  }
+  .can-stat > span {
+    font-size: 10px;
+  }
+  .can-stat-val {
+    display: flex;
+    align-items: baseline;
     justify-content: space-between;
     gap: 6px;
   }
-  .sc-diag-fold {
-    border-top: 1px solid var(--hairline);
-    background: var(--inset);
+  .can-rate {
+    font-size: 10px;
+    font-weight: 600;
   }
-  .sc-diag-fold summary {
+  .can-errs {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 5px;
+    font-size: 10.5px;
+  }
+  .can-err-pill {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 7px 12px;
-    cursor: pointer;
-    user-select: none;
-    list-style: none;
-    font-size: 11px;
+    justify-content: space-between;
+    gap: 4px;
+    padding: 4px 7px;
+    border-radius: 4px;
+    border: 1px solid var(--hairline);
+    background: var(--glass);
   }
-  .sc-diag-fold summary::-webkit-details-marker {
-    display: none;
+  .can-err-pill.is-warn {
+    border-color: var(--warn-fg);
+    color: var(--warn-fg);
   }
-  .sc-diag-table {
-    border-top: 1px solid var(--hairline);
+  .can-err-pill.is-err {
+    border-color: var(--err-fg);
+    color: var(--err-fg);
+  }
+  .can-sparks {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .can-spark-box {
+    padding: 5px 7px;
+    border-radius: 5px;
+    border: 1px solid var(--hairline);
+    background: var(--glass);
     display: flex;
     flex-direction: column;
+    gap: 3px;
+    min-width: 0;
   }
-  .sc-diag-row {
-    display: grid;
-    grid-template-columns: 12px minmax(110px, 0.8fr) minmax(64px, 0.45fr) 76px minmax(0, 1.8fr);
+  .can-spark-box :global(svg.spark) {
+    display: block;
+    width: 100%;
+    height: 24px;
+  }
+  .can-spark-lbl {
+    display: flex;
+    justify-content: space-between;
+    font-size: 9.5px;
+  }
+  .can-spark-idle {
+    height: 24px;
+    display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 6px 12px;
-    border-bottom: 1px solid var(--hairline);
-    font-size: 11px;
+    justify-content: center;
+    font-size: 9.5px;
   }
-  .sc-diag-row:last-child {
-    border-bottom: 0;
+  .ok-txt {
+    color: var(--ok-fg);
   }
+  .info-txt {
+    color: var(--info, var(--accent-text));
+  }
+  .warn-txt {
+    color: var(--warn-fg);
+  }
+  .err-txt {
+    color: var(--err-fg);
+  }
+
   .field-lbl {
     display: flex;
     flex-direction: column;
     gap: 4px;
     font-size: 11px;
     min-width: 0;
-  }
-  .nt4-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
   }
   .subbar {
     display: flex;

@@ -131,12 +131,37 @@ struct Dialog(tauri::AppHandle);
 impl crate::board::Picker for Dialog {
     fn pick(&self, title: &str, extensions: &[&str]) -> Option<std::path::PathBuf> {
         use tauri_plugin_dialog::DialogExt;
-        self.0
+        let mut builder = self.0.dialog().file().set_title(title);
+        if !extensions.is_empty() {
+            builder = builder.add_filter(title, extensions);
+        }
+        builder
+            .blocking_pick_file()
+            .and_then(|file| file.into_path().ok())
+    }
+
+    fn has_native_dialog(&self) -> bool {
+        true
+    }
+
+    fn pick_save(
+        &self,
+        title: &str,
+        suggested_name: &str,
+        extensions: &[&str],
+    ) -> Option<std::path::PathBuf> {
+        use tauri_plugin_dialog::DialogExt;
+        let mut builder = self
+            .0
             .dialog()
             .file()
             .set_title(title)
-            .add_filter(title, extensions)
-            .blocking_pick_file()
+            .set_file_name(suggested_name);
+        if !extensions.is_empty() {
+            builder = builder.add_filter(title, extensions);
+        }
+        builder
+            .blocking_save_file()
             .and_then(|file| file.into_path().ok())
     }
 }

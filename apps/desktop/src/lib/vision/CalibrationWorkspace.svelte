@@ -11,6 +11,8 @@
   //    Brown-Conrady 2D Distortion Heatmap + Vector Field, Detected Marker Overlay & Reprojection Error Vectors,
   //    Per-Frame RMSE chart, and OpenCV / PhotonVision / HeliOS JSON Export.
   import { untrack } from "svelte";
+  import { call } from "../api/client";
+  import { IS_WEB_MODE } from "../api/mode";
   import Icon from "../ui/Icon.svelte";
   import Notice from "../ui/Notice.svelte";
   import PrefsControls from "../ui/PrefsControls.svelte";
@@ -49,6 +51,10 @@
   let gridAmp = $state<1 | 3>(1);
   let errVecScale = $state<20 | 40 | 80>(40);
   let exportFormat = $state<ExportFormat>("helios");
+  let showExportModal = $state(false);
+  let includeVerifyMetrics = $state(true);
+  let exportSaving = $state(false);
+  let webImportInputEl = $state<HTMLInputElement | null>(null);
   let notice = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
 
   // Exact Prometheus Dynamics crimson flame SVG path (viewBox 0 0 400 400, fill #a51d2d, fill-rule evenodd)
@@ -457,6 +463,24 @@
 
   const fovH = $derived(Number(((2 * Math.atan(solved.width / (2 * Math.max(1, solved.fx))) * 180) / Math.PI).toFixed(1)));
   const fovV = $derived(Number(((2 * Math.atan(solved.height / (2 * Math.max(1, solved.fy))) * 180) / Math.PI).toFixed(1)));
+  // True camera sensor aspect ratio & proportional backing resolution for ALL Verify canvases (ZERO stretched squares!)
+  const camAspect = $derived(Math.max(0.25, solved.width / Math.max(1, solved.height)));
+  const verifyCanvasW = $derived(
+    solved.width >= solved.height ? 640 : Math.max(240, Math.round(640 * (solved.width / Math.max(1, solved.height)))),
+  );
+  const verifyCanvasH = $derived(
+    solved.width >= solved.height ? Math.max(240, Math.round(640 * (solved.height / Math.max(1, solved.width)))) : 640,
+  );
+  const suggestedExportFilename = $derived.by(() => {
+    const safeSlug = boardName.replace(/[^a-z0-9-_]+/gi, "_") || "camera";
+    const prefix =
+      exportFormat === "helios"
+        ? "helios-atlas-calib"
+        : exportFormat === "opencv"
+          ? "opencv-calib"
+          : "photonvision-calib";
+    return `${prefix}-${safeSlug}-${solved.width}x${solved.height}.json`;
+  });
 
   // Poll live camera preview when on Capture tab via flicker-free `startCameraStream` (Orion + PV MJPEG!)
   const captureCamKey = $derived(
@@ -628,13 +652,10 @@
     };
   }
 
-  // Import HeliOS / Atlas Full JSON, OpenCV JSON, or PhotonVision JSON — restoring full Verify analysis!
-  async function importCalibJson(event: Event) {
-    const input = event.currentTarget as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file) return;
+  // Parse & restore HeliOS / Atlas Full JSON, OpenCV JSON, or PhotonVision JSON — restoring full Verify analysis!
+  function parseAndApplyCalibJson(rawText: string, sourceName: string) {
     try {
-      const obj = JSON.parse(await file.text()) as Record<string, any>;
+      const obj = JSON.parse(rawText) as Record<string, any>;
       const camMat: number[] | undefined =
         obj.cameraIntrinsics?.data ??
         (Array.isArray(obj.cameraMatrix)
@@ -800,16 +821,43 @@
 
       notice = {
         tone: "ok",
-        text: `Imported calibration from ${file.name} (${solved.width}×${solved.height}, RMS ${solved.rmsPx} px${restoredFramesCount > 0 ? `, ${restoredFramesCount} poses restored` : ""}).`,
+        text: `Imported calibration from ${sourceName} (${solved.width}×${solved.height}, RMS ${solved.rmsPx} px${restoredFramesCount > 0 ? `, ${restoredFramesCount} poses restored` : ""}).`,
       };
       subTab = "maps";
     } catch (e) {
       notice = { tone: "err", text: `Calibration import failed: ${e instanceof Error ? e.message : String(e)}` };
     }
-    input.value = "";
   }
 
-  function exportCalibJson(fmt: ExportFormat = exportFormat) {
+  async function handleImportClick() {
+    if (IS_WEB_MODE) {
+      webImportInputEl?.click();
+      return;
+    }
+    try {
+      const res = await call<{ opened: boolean; name?: string; path?: string; content?: string }>("file.open_text", {
+        title: "Import Calibration JSON",
+        extensions: ["json"],
+      });
+      if (!res?.opened || typeof res.content !== "string") return; // cancelled silently
+      parseAndApplyCalibJson(res.content, res.name || res.path || "calibration.json");
+    } catch (e) {
+      notice = { tone: "err", text: `Calibration import failed: ${e instanceof Error ? e.message : String(e)}` };
+    }
+  }
+
+  async function importCalibFileEvent(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      parseAndApplyCalibJson(await file.text(), file.name);
+    } finally {
+      input.value = "";
+    }
+  }
+
+  function buildCalibExportPayload(fmt: ExportFormat = exportFormat): { content: string; filename: string } {
     const safeSlug = boardName.replace(/[^a-z0-9-_]+/gi, "_") || "camera";
     const boardSpecObj = {
       code: boardSpecCode,
@@ -846,7 +894,6 @@
         rms: solved.rmsPx,
         frames_used: frames.length,
         mountMeters: mountObj,
-        verification,
       };
       filename = `opencv-calib-${safeSlug}-${solved.width}x${solved.height}.json`;
     } else if (fmt === "helios") {
@@ -876,7 +923,7 @@
         rmsPx: solved.rmsPx,
         fovDeg: { horizontal: fovH, vertical: fovV },
         mountMeters: mountObj,
-        verification,
+        ...(includeVerifyMetrics ? { verification } : {}),
         observations: frames.map((f) => ({
           id: f.id,
           capturedAt: f.capturedAt,
@@ -890,7 +937,7 @@
       };
       filename = `helios-atlas-calib-${safeSlug}-${solved.width}x${solved.height}.json`;
     } else {
-      // PhotonVision native calibration JSON schema + additive atlasMeta for full Verify round-trip
+      // PhotonVision native calibration JSON schema + additive atlasMeta
       payload = {
         resolution: { width: solved.width, height: solved.height },
         cameraIntrinsics: {
@@ -914,23 +961,51 @@
           schema: "atlas.calibration.v2",
           boardSpec: boardSpecObj,
           mountMeters: mountObj,
-          verification,
         },
       };
       filename = `photonvision-calib-${safeSlug}-${solved.width}x${solved.height}.json`;
     }
 
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    notice = {
-      tone: "ok",
-      text: `Exported ${fmt === "helios" ? "HeliOS / Atlas Full" : fmt === "opencv" ? "OpenCV" : "PhotonVision"} JSON (${filename}).`,
-    };
+    return { content: JSON.stringify(payload, null, 2), filename };
+  }
+
+  async function saveCalibExport() {
+    if (exportSaving) return;
+    exportSaving = true;
+    try {
+      const { content, filename } = buildCalibExportPayload(exportFormat);
+      if (!IS_WEB_MODE) {
+        const res = await call<{ saved: boolean; path?: string; display_path?: string }>("file.save_text", {
+          title: "Save Calibration JSON",
+          suggested_name: filename,
+          extensions: ["json"],
+          content,
+        });
+        if (res?.saved) {
+          showExportModal = false;
+          const dest = res.display_path || res.path || filename;
+          notice = { tone: "ok", text: `Saved calibration to ${dest}` };
+        }
+        return;
+      }
+
+      // Web mode safe Blob download
+      const blob = new Blob([content], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showExportModal = false;
+      notice = { tone: "ok", text: `Saved calibration to ${filename}` };
+    } catch (e) {
+      notice = { tone: "err", text: `Calibration export failed: ${e instanceof Error ? e.message : String(e)}` };
+    } finally {
+      exportSaving = false;
+    }
   }
 
   // ----- Printable Board SVG Markup (Real Flame Logo + 14×14 DataMatrix + Single Dual-Edge Scale Bar) ---
@@ -1194,15 +1269,16 @@
     if (subTab !== "maps" || !distCanvas) return;
     const params = solved;
     const { width, height, cx, cy } = params;
+    const W = verifyCanvasW;
+    const H = verifyCanvasH;
+    if (distCanvas.width !== W) distCanvas.width = W;
+    if (distCanvas.height !== H) distCanvas.height = H;
     const ctx = distCanvas.getContext("2d");
     if (!ctx) return;
-    const W = distCanvas.width;
-    const H = distCanvas.height;
 
-    const cellW = 10;
-    const cellH = 8;
-    const cols = Math.ceil(W / cellW);
-    const rows = Math.ceil(H / cellH);
+    const cell = 10;
+    const cols = Math.ceil(W / cell);
+    const rows = Math.ceil(H / cell);
     let peak = 0.001;
     const mags = new Float32Array(cols * rows);
     for (let r = 0; r < rows; r++) {
@@ -1235,16 +1311,16 @@
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
         ctx.fillStyle = heatColor(mags[r * cols + c]! / peak);
-        ctx.fillRect(c * cellW, r * cellH, cellW + 0.5, cellH + 0.5);
+        ctx.fillRect(c * cell, r * cell, cell + 0.5, cell + 0.5);
       }
     }
 
-    // Displacement vector field arrows on an 11×7 grid
+    // Displacement vector field arrows proportioned to the true camera aspect ratio
     ctx.strokeStyle = "rgba(255, 255, 255, 0.88)";
     ctx.fillStyle = "rgba(255, 255, 255, 0.92)";
     ctx.lineWidth = 1.25;
     const gx = 11;
-    const gy = 7;
+    const gy = Math.max(5, Math.min(11, Math.round(gx / camAspect)));
     const arrowScale = 22 / Math.max(1, peak);
     for (let r = 0; r < gy; r++) {
       for (let c = 0; c < gx; c++) {
@@ -1296,10 +1372,12 @@
     const mode = gridCompareMode;
     const split = splitPct;
     const amp = gridAmp;
+    const W = verifyCanvasW;
+    const H = verifyCanvasH;
+    if (gridCanvas.width !== W) gridCanvas.width = W;
+    if (gridCanvas.height !== H) gridCanvas.height = H;
     const ctx = gridCanvas.getContext("2d");
     if (!ctx) return;
-    const W = gridCanvas.width;
-    const H = gridCanvas.height;
     const { width, height, cx, cy } = params;
     const sx = W / Math.max(1, width);
     const sy = H / Math.max(1, height);
@@ -1308,7 +1386,7 @@
     ctx.fillRect(0, 0, W, H);
 
     const nx = 14;
-    const ny = 9;
+    const ny = Math.max(6, Math.min(14, Math.round(nx / camAspect)));
     const steps = 40;
 
     const drawRectilinearGrid = (strokeStyle: string, lineWidth: number) => {
@@ -1498,13 +1576,13 @@
           groundY: -0.45,
           center: [0, 0, 0.55],
           quality: prefs.quality3d,
-          exposure: 1.12,
-          envIntensity: 0.88,
+          exposure: 1.08,
+          envIntensity: 0.9,
           showGround: true,
           groundSize: 3.4,
           shadowExtent: 1.7,
           shadowMapSize: 1024,
-          shadowOpacity: 0.4,
+          shadowOpacity: 0.38,
           gridOpacity: 0.36,
           maxPixelRatio: 1.5,
         });
@@ -1519,17 +1597,23 @@
 
         let needsRender = true;
         let shadowDirty = true;
-        let dampingFrames = 0;
+        let isOrbiting = false;
+        let dampingActive = false;
+        const prevCamPos = new THREE.Vector3();
+        const prevTarget = new THREE.Vector3();
         controls.addEventListener("start", () => {
+          isOrbiting = true;
+          dampingActive = true;
           needsRender = true;
-          dampingFrames = 18;
         });
         controls.addEventListener("change", () => {
+          dampingActive = true;
           needsRender = true;
-          dampingFrames = Math.max(dampingFrames, 14);
         });
         controls.addEventListener("end", () => {
-          dampingFrames = Math.max(dampingFrames, 18);
+          isOrbiting = false;
+          dampingActive = true;
+          needsRender = true;
         });
 
         // Studio Camera & Robot Mount Reference at origin (0, 0, 0), looking along +Z
@@ -1731,10 +1815,15 @@
         const loop = () => {
           if (gone) return;
           rebuildPoseScene();
-          if (needsRender || dampingFrames > 0) {
-            if (dampingFrames > 0) dampingFrames--;
+          if (needsRender || isOrbiting || dampingActive) {
             needsRender = false;
+            prevCamPos.copy(camera.position);
+            prevTarget.copy(controls.target);
             controls.update();
+            if (!isOrbiting) {
+              const movedSq = prevCamPos.distanceToSquared(camera.position) + prevTarget.distanceToSquared(controls.target);
+              if (movedSq < 1e-8) dampingActive = false;
+            }
             if (shadowDirty && renderer.shadowMap.enabled) {
               renderer.shadowMap.needsUpdate = true;
               shadowDirty = false;
@@ -1846,10 +1935,12 @@
     const pat = pattern;
     const vecScale = errVecScale;
 
+    const W = verifyCanvasW;
+    const H = verifyCanvasH;
+    if (overlayCanvas.width !== W) overlayCanvas.width = W;
+    if (overlayCanvas.height !== H) overlayCanvas.height = H;
     const ctx = overlayCanvas.getContext("2d");
     if (!ctx) return;
-    const W = overlayCanvas.width;
-    const H = overlayCanvas.height;
     const { width, height, fx, fy, cx, cy } = params;
     const sx = W / Math.max(1, width);
     const sy = H / Math.max(1, height);
@@ -2083,14 +2174,14 @@
           groundY: 0,
           center: [0, 0, 0],
           quality: prefs.quality3d,
-          exposure: 1.12,
-          envIntensity: 0.88,
+          exposure: 1.08,
+          envIntensity: 0.9,
           showGround: true,
           groundSize: 3.4,
           shadowExtent: 1.35,
           shadowMapSize: 1024,
           shadowOpacity: 0.38,
-          gridOpacity: 0.38,
+          gridOpacity: 0.36,
           maxPixelRatio: 1.5,
         });
 
@@ -2098,22 +2189,31 @@
         camera.position.set(1.28, 0.94, 1.38);
         const controls = new OrbitControls(camera, renderer.domElement);
         controls.enableDamping = true;
-        controls.dampingFactor = 0.1;
+        controls.dampingFactor = 0.08;
+        controls.minDistance = 0.45;
+        controls.maxDistance = 5.5;
+        controls.maxPolarAngle = Math.PI * 0.495;
         controls.target.set(0, 0.22, 0);
 
         let needsRender = true;
         let shadowDirty = true;
-        let dampingFrames = 0;
+        let isOrbiting = false;
+        let dampingActive = false;
+        const prevCamPos = new THREE.Vector3();
+        const prevTarget = new THREE.Vector3();
         controls.addEventListener("start", () => {
+          isOrbiting = true;
+          dampingActive = true;
           needsRender = true;
-          dampingFrames = 18;
         });
         controls.addEventListener("change", () => {
+          dampingActive = true;
           needsRender = true;
-          dampingFrames = Math.max(dampingFrames, 14);
         });
         controls.addEventListener("end", () => {
-          dampingFrames = Math.max(dampingFrames, 18);
+          isOrbiting = false;
+          dampingActive = true;
+          needsRender = true;
         });
 
         const robotGroup = new THREE.Group();
@@ -2257,10 +2357,15 @@
               shadowDirty = true;
             }
           }
-          if (needsRender || isGizmoDragging || dampingFrames > 0) {
-            if (dampingFrames > 0) dampingFrames--;
+          if (needsRender || isGizmoDragging || isOrbiting || dampingActive) {
             needsRender = false;
+            prevCamPos.copy(camera.position);
+            prevTarget.copy(controls.target);
             controls.update();
+            if (!isOrbiting) {
+              const movedSq = prevCamPos.distanceToSquared(camera.position) + prevTarget.distanceToSquared(controls.target);
+              if (movedSq < 1e-8) dampingActive = false;
+            }
             if (shadowDirty && renderer.shadowMap.enabled) {
               renderer.shadowMap.needsUpdate = true;
               shadowDirty = false;
@@ -2297,6 +2402,16 @@
   });
 
   function onKeyDown(event: KeyboardEvent) {
+    if (event.key === "Escape") {
+      if (showExportModal) {
+        showExportModal = false;
+        return;
+      }
+      if (showPrintModal) {
+        showPrintModal = false;
+        return;
+      }
+    }
     if (subTab !== "mount") return;
     const tag = document.activeElement?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
@@ -2316,22 +2431,34 @@
         {saveStatus === "saved" ? "Saved ✓" : "Unsaved"}
       </span>
       <PrefsControls showUnits={true} compact={true} />
-    {:else}
-      <div class="export-group">
-        <select class="sel mono" bind:value={exportFormat} aria-label="Calibration JSON format">
-          <option value="helios">HeliOS / Atlas Full JSON</option>
-          <option value="opencv">OpenCV JSON</option>
-          <option value="photonvision">PhotonVision JSON</option>
-        </select>
-        <label class="btn sm" style="cursor:pointer">
-          <Icon name="upload" />Import JSON
-          <input type="file" accept=".json" style="display:none" onchange={importCalibJson} />
-        </label>
-        <button type="button" class="btn sm pri" onclick={() => exportCalibJson(exportFormat)}>
-          <Icon name="download" />Export JSON
-        </button>
-      </div>
     {/if}
+    <div class="header-io" data-calib-io>
+      <input
+        bind:this={webImportInputEl}
+        type="file"
+        accept=".json"
+        style="display:none"
+        onchange={importCalibFileEvent}
+      />
+      <button
+        type="button"
+        class="btn sm"
+        onclick={handleImportClick}
+        title="Import HeliOS / Atlas, OpenCV, or PhotonVision calibration JSON"
+        data-calib-import
+      >
+        <Icon name="upload" />Import…
+      </button>
+      <button
+        type="button"
+        class="btn sm pri"
+        onclick={() => (showExportModal = true)}
+        title="Export calibration JSON"
+        data-calib-export
+      >
+        <Icon name="download" />Export…
+      </button>
+    </div>
   </div>
 
   <!-- Non-Intrusive 4-Step Calibration Flow Rail -->
@@ -2621,25 +2748,10 @@
     <div class="verify-wrap" data-verify-suite>
       <div class="verify-toolbar">
         <span class="chip ok mono">RMS {solved.rmsPx} px</span>
-        <span class="chip neu mono">{solved.width}×{solved.height} · FOV {fovH}°×{fovV}°</span>
+        <span class="chip neu mono">{solved.width}×{solved.height} ({camAspect.toFixed(2)}:1) · FOV {fovH}°×{fovV}°</span>
         <span class="chip {poseCoverageStats.score >= 70 ? 'ok' : 'warn'} mono">Coverage {poseCoverageStats.score}%</span>
         <span class="chip acc mono">Peak {maxDistPx} px</span>
         <span class="chip neu mono">{boardSpecCode}</span>
-        <span class="sp"></span>
-        <div class="export-group" data-calib-io>
-          <select class="sel mono" bind:value={exportFormat} aria-label="Calibration JSON export format" data-calib-format>
-            <option value="helios">HeliOS / Atlas Full JSON</option>
-            <option value="opencv">OpenCV JSON</option>
-            <option value="photonvision">PhotonVision JSON</option>
-          </select>
-          <label class="btn sm" style="cursor:pointer" title="Import HeliOS / Atlas, OpenCV, or PhotonVision calibration JSON">
-            <Icon name="upload" />Import
-            <input type="file" accept=".json" style="display:none" onchange={importCalibJson} />
-          </label>
-          <button type="button" class="btn sm pri" onclick={() => exportCalibJson(exportFormat)}>
-            <Icon name="download" />Export {exportFormat === "helios" ? "HeliOS / Atlas" : exportFormat === "opencv" ? "OpenCV" : "PhotonVision"}
-          </button>
-        </div>
       </div>
 
       <div class="maps-grid">
@@ -2651,10 +2763,19 @@
             <HelpTip text="Visualizes Brown-Conrady radial & tangential lens distortion across the sensor. White arrows show pixel displacement direction; lower corner peak means flatter optics." />
             <span class="chip acc mono">Peak {maxDistPx} px</span>
             <span class="sp"></span>
-            <span class="faint mono" style="font-size:10px">Brown-Conrady</span>
+            <span class="faint mono" style="font-size:10px">{solved.width}×{solved.height}</span>
           </div>
           <div class="dist-stage">
-            <canvas bind:this={distCanvas} width="560" height="350" class="dist-canvas"></canvas>
+            <div class="verify-canvas-frame">
+              <canvas
+                bind:this={distCanvas}
+                width={verifyCanvasW}
+                height={verifyCanvasH}
+                class="dist-canvas verify-canvas-fit"
+                class:fit-wide={camAspect >= 1.6}
+                style="--cam-aspect:{solved.width} / {solved.height}"
+              ></canvas>
+            </div>
             <div class="heat-legend mono">
               <span>0 px</span>
               <span class="heat-grad"></span>
@@ -2679,25 +2800,28 @@
             </div>
           </div>
           <div class="dist-stage">
-            <canvas
-              bind:this={gridCanvas}
-              width="560"
-              height="350"
-              class="dist-canvas"
-              style={gridCompareMode === "split" ? "cursor:ew-resize" : ""}
-              onpointerdown={(e) => {
-                if (gridCompareMode !== "split") return;
-                draggingCurtain = true;
-                (e.currentTarget as HTMLCanvasElement).setPointerCapture(e.pointerId);
-                updateCurtainFromPointer(e);
-              }}
-              onpointermove={(e) => {
-                if (!draggingCurtain || gridCompareMode !== "split") return;
-                updateCurtainFromPointer(e);
-              }}
-              onpointerup={() => (draggingCurtain = false)}
-              onpointercancel={() => (draggingCurtain = false)}
-            ></canvas>
+            <div class="verify-canvas-frame">
+              <canvas
+                bind:this={gridCanvas}
+                width={verifyCanvasW}
+                height={verifyCanvasH}
+                class="dist-canvas verify-canvas-fit"
+                class:fit-wide={camAspect >= 1.6}
+                style="--cam-aspect:{solved.width} / {solved.height};{gridCompareMode === 'split' ? 'cursor:ew-resize;' : ''}"
+                onpointerdown={(e) => {
+                  if (gridCompareMode !== "split") return;
+                  draggingCurtain = true;
+                  (e.currentTarget as HTMLCanvasElement).setPointerCapture(e.pointerId);
+                  updateCurtainFromPointer(e);
+                }}
+                onpointermove={(e) => {
+                  if (!draggingCurtain || gridCompareMode !== "split") return;
+                  updateCurtainFromPointer(e);
+                }}
+                onpointerup={() => (draggingCurtain = false)}
+                onpointercancel={() => (draggingCurtain = false)}
+              ></canvas>
+            </div>
             <div class="grid-controls mono">
               {#if gridCompareMode === "split"}
                 <span class="faint">Curtain</span>
@@ -2756,7 +2880,16 @@
             </div>
           </div>
           <div class="dist-stage">
-            <canvas bind:this={overlayCanvas} width="560" height="350" class="dist-canvas"></canvas>
+            <div class="verify-canvas-frame">
+              <canvas
+                bind:this={overlayCanvas}
+                width={verifyCanvasW}
+                height={verifyCanvasH}
+                class="dist-canvas verify-canvas-fit"
+                class:fit-wide={camAspect >= 1.6}
+                style="--cam-aspect:{solved.width} / {solved.height}"
+              ></canvas>
+            </div>
             <div class="vec-legend mono" style="font-size:9.5px;line-height:1.35">
               <span><i class="dot dot-ok"></i>&lt;0.25px ({overlayStats.greenCnt})</span>
               <span><i class="dot dot-warn"></i>0.25–0.40 ({overlayStats.amberCnt})</span>
@@ -2797,11 +2930,11 @@
           </div>
         </div>
 
-        <!-- Card 6: Camera Matrix, Distortion Summary, Radial Profile & Export/Import -->
+        <!-- Card 6: Camera Matrix, Distortion Summary & Radial Profile -->
         <div class="map-card" data-verify-card="summary">
           <div class="map-head">
             <Icon name="sliders" />
-            <b>Camera Matrix, Distortion Summary &amp; Export</b>
+            <b>Camera Matrix &amp; Distortion Summary</b>
             <span class="chip neu mono">±{radialMaxAbs} px</span>
             <span class="sp"></span>
             <span class="faint mono" style="font-size:10px">{boardSpecCode}</span>
@@ -2824,20 +2957,6 @@
             <div><span class="faint">k1 / k2</span><b>{solved.k1.toFixed(4)} / {solved.k2.toFixed(4)}</b></div>
             <div><span class="faint">p1 / p2 / k3</span><b>{solved.p1.toFixed(4)} / {solved.p2.toFixed(4)} / {solved.k3.toFixed(4)}</b></div>
           </div>
-          <div class="summary-io">
-            <select class="sel mono" bind:value={exportFormat} aria-label="Summary calibration JSON format">
-              <option value="helios">HeliOS / Atlas Full JSON</option>
-              <option value="opencv">OpenCV JSON</option>
-              <option value="photonvision">PhotonVision JSON</option>
-            </select>
-            <label class="btn sm" style="cursor:pointer">
-              <Icon name="upload" />Import JSON
-              <input type="file" accept=".json" style="display:none" onchange={importCalibJson} />
-            </label>
-            <button type="button" class="btn sm pri" onclick={() => exportCalibJson(exportFormat)}>
-              <Icon name="download" />Export JSON
-            </button>
-          </div>
         </div>
       </div>
     </div>
@@ -2849,6 +2968,80 @@
   <!-- eslint-disable-next-line svelte/no-at-html-tags -->
   {@html boardSvgMarkup}
 </div>
+
+<!-- Crisp Opaque Export Calibration JSON Modal (Native OS Save As… on Desktop, Blob Download on Web) -->
+{#if showExportModal}
+  <div
+    class="modal-backdrop"
+    role="dialog"
+    aria-modal="true"
+    aria-label="Export calibration JSON"
+    tabindex="-1"
+    onclick={(e) => {
+      if (e.target === e.currentTarget) showExportModal = false;
+    }}
+    onkeydown={(e) => {
+      if (e.key === "Escape") showExportModal = false;
+    }}
+  >
+    <div class="export-modal-box" data-calib-export-modal>
+      <div class="export-modal-head">
+        <Icon name="download" />
+        <h3>Export Calibration JSON</h3>
+        <span class="sp"></span>
+        <button
+          type="button"
+          class="modal-close-x"
+          aria-label="Close export modal"
+          onclick={() => (showExportModal = false)}
+        >
+          ×
+        </button>
+      </div>
+      <div class="export-modal-body">
+        <label class="nf">
+          <span class="faint">Export Format</span>
+          <select
+            class="sel mono"
+            bind:value={exportFormat}
+            aria-label="Calibration JSON export format"
+            data-calib-format
+          >
+            <option value="helios">HeliOS / Atlas Full JSON</option>
+            <option value="opencv">OpenCV JSON</option>
+            <option value="photonvision">PhotonVision JSON</option>
+          </select>
+        </label>
+
+        {#if exportFormat === "helios"}
+          <label class="export-check">
+            <input type="checkbox" bind:checked={includeVerifyMetrics} />
+            <span>Include full Verify metrics &amp; distortion curve</span>
+          </label>
+        {:else}
+          <div class="faint export-hint">
+            {exportFormat === "opencv"
+              ? "Exports standard OpenCV camera_matrix, plumb_bob distortion_coefficients, and board metadata."
+              : "Exports native PhotonVision cameraIntrinsics & distCoeffs JSON schema."}
+          </div>
+        {/if}
+
+        <div class="export-preview">
+          <span class="faint">Suggested Filename</span>
+          <code class="export-filename mono">{suggestedExportFilename}</code>
+        </div>
+      </div>
+      <div class="export-modal-foot">
+        <span class="faint mono" style="font-size:10.5px">{solved.width}×{solved.height} · RMS {solved.rmsPx} px</span>
+        <span class="sp"></span>
+        <button type="button" class="btn sm quiet" onclick={() => (showExportModal = false)}>Cancel</button>
+        <button type="button" class="btn sm pri" disabled={exportSaving} onclick={saveCalibExport} data-calib-save-as>
+          <Icon name="download" />{exportSaving ? "Saving…" : "Save As…"}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
 
 <!-- Inline Prometheus Dynamics Branded Print Calibration Target Modal -->
 {#if showPrintModal}
@@ -3062,7 +3255,7 @@
     border-bottom: 1px solid var(--hairline);
     background: var(--glass);
   }
-  .export-group {
+  .header-io {
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -3455,12 +3648,38 @@
     gap: 8px;
     flex: 1;
   }
+  .verify-canvas-frame {
+    width: 100%;
+    aspect-ratio: 16 / 10;
+    border-radius: 5px;
+    border: 1px solid var(--hairline);
+    background: #070a10;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    position: relative;
+  }
   .dist-canvas {
     width: 100%;
     height: auto;
     border-radius: 5px;
     border: 1px solid var(--hairline);
     display: block;
+  }
+  .verify-canvas-fit {
+    border-radius: 0;
+    border: 0;
+    aspect-ratio: var(--cam-aspect, 16 / 10);
+    max-width: 100%;
+    max-height: 100%;
+    width: auto;
+    height: 100%;
+    box-shadow: 0 0 0 1px rgba(148, 163, 184, 0.22);
+  }
+  .verify-canvas-fit.fit-wide {
+    width: 100%;
+    height: auto;
   }
   .heat-legend {
     display: flex;
@@ -3498,19 +3717,6 @@
     border: 1px solid var(--hairline);
     min-width: 0;
   }
-  .summary-io {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-    padding: 8px 11px 11px;
-    border-top: 1px solid var(--hairline);
-    margin-top: auto;
-  }
-  .summary-io .sel {
-    flex: 1 1 160px;
-    min-width: 0;
-  }
   .modal-backdrop {
     position: fixed;
     inset: 0;
@@ -3519,6 +3725,97 @@
     display: grid;
     place-items: center;
     padding: 20px;
+  }
+  .export-modal-box {
+    width: min(460px, 92vw);
+    border-radius: 10px;
+    border: 1px solid var(--glass-border-strong, var(--hairline));
+    background: var(--bg);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .export-modal-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--rail);
+  }
+  .export-modal-head h3 {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .modal-close-x {
+    width: 26px;
+    height: 26px;
+    border-radius: 5px;
+    border: 1px solid var(--glass-border-strong, var(--hairline));
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 16px;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: border-color 120ms ease, background 120ms ease;
+  }
+  .modal-close-x:hover {
+    border-color: var(--accent);
+    background: var(--accent-tint);
+  }
+  .export-modal-body {
+    padding: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    background: var(--bg);
+  }
+  .export-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--fg);
+    cursor: pointer;
+    user-select: none;
+  }
+  .export-check input[type="checkbox"] {
+    accent-color: var(--accent);
+    width: 14px;
+    height: 14px;
+    margin: 0;
+  }
+  .export-hint {
+    font-size: 11px;
+    line-height: 1.45;
+  }
+  .export-preview {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 10.5px;
+  }
+  .export-filename {
+    padding: 7px 9px;
+    border-radius: 5px;
+    border: 1px solid var(--hairline);
+    background: var(--rail);
+    color: var(--fg);
+    font-size: 11px;
+    word-break: break-all;
+  }
+  .export-modal-foot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    border-top: 1px solid var(--hairline);
+    background: var(--rail);
   }
   .modal-box {
     width: min(980px, 94vw);

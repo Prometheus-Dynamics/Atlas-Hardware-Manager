@@ -76,6 +76,21 @@ pub fn fast_topic(id: &str) -> String {
 pub trait Picker: Send + Sync {
     /// The chosen file, or `None` when the person chose nothing.
     fn pick(&self, title: &str, extensions: &[&str]) -> Option<PathBuf>;
+
+    /// Whether this picker opens a real native OS dialog (vs headless test queue).
+    fn has_native_dialog(&self) -> bool {
+        false
+    }
+
+    /// Opens a native OS Save File dialog with a suggested filename, returning `None` if cancelled.
+    fn pick_save(
+        &self,
+        _title: &str,
+        _suggested_name: &str,
+        _extensions: &[&str],
+    ) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// The last thing an action or a slot call said, shown on the page until the next one.
@@ -2058,6 +2073,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             }
         }
         "board.pipeline.list"
+        | "board.pipeline.catalog"
         | "board.pipeline.activate"
         | "board.pipeline.stop"
         | "board.pipeline.patch"

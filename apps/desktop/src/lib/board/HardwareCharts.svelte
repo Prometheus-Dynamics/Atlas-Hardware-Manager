@@ -21,6 +21,11 @@
     ring = null,
     stale = false,
     productName = "",
+    showImu = true,
+    showRing = true,
+    showUsbPower = true,
+    showBoardControls = true,
+    emptyText = "Waiting for live IMU & sensor streams from Orion…",
   }: {
     boardId?: string;
     isRaze?: boolean;
@@ -30,6 +35,11 @@
     ring?: BoardRing | null;
     stale?: boolean;
     productName?: string;
+    showImu?: boolean;
+    showRing?: boolean;
+    showUsbPower?: boolean;
+    showBoardControls?: boolean;
+    emptyText?: string;
   } = $props();
 
   let busy = $state("");
@@ -70,6 +80,20 @@
     "cpu_nice_ticks",
     "cpu_irq_ticks",
     "cpu_softirq_ticks",
+    "available_kib",
+    "total_kib",
+    "used_permille",
+    "used_pct",
+    "used_mb",
+    "cached_mb",
+    "total_mb",
+    "bitrate",
+    "rx_frames",
+    "tx_frames",
+    "rx_errors",
+    "tx_errors",
+    "bus_off",
+    "devices",
   ]);
 
   const CONFIG_PATTERNS = [
@@ -263,31 +287,77 @@
     };
   });
 
-  // Structured Memory card (from `system.stats/1` readings)
+  // Structured Memory card (supports `mem_total_kib`/`mem_available_kib` and `total_mb`/`used_mb`)
   const memoryInfo = $derived.by(() => {
     const statsDev = hardware.find(
-      (d) => (d.contracts ?? []).includes("system.stats/1") || d.readings.some((r) => r.name === "mem_total_kib"),
+      (d) =>
+        (d.contracts ?? []).includes("system.stats/1") ||
+        d.readings.some((r) => r.name === "mem_total_kib" || r.name === "total_mb"),
     );
     if (!statsDev) return null;
     const val = (name: string) => statsDev.readings.find((r) => r.name === name)?.number ?? null;
-    const total = val("mem_total_kib");
-    const avail = val("mem_available_kib");
-    if (!total || total <= 0 || avail === null) return null;
-    const free = val("mem_free_kib") ?? avail;
-    const cached = val("mem_cached_kib") ?? Math.max(0, avail - free);
-    const buffers = val("mem_buffers_kib") ?? 0;
-    const used = Math.max(0, total - avail);
-    const pctUsed = Math.min(100, Math.round((used / total) * 100));
-    const pctCached = Math.min(100 - pctUsed, Math.round(((cached + buffers) / total) * 100));
     const fmtMem = (kib: number) =>
       kib >= 1024 * 1024 ? `${(kib / (1024 * 1024)).toFixed(2)} GiB` : `${Math.round(kib / 1024)} MiB`;
+
+    let total = val("mem_total_kib");
+    let avail = val("mem_available_kib");
+    let cached = val("mem_cached_kib");
+    const buffers = val("mem_buffers_kib") ?? 0;
+
+    if ((!total || total <= 0 || avail === null) && val("total_mb") && val("used_mb") !== null) {
+      total = (val("total_mb") ?? 0) * 1024;
+      const usedMb = val("used_mb") ?? 0;
+      avail = Math.max(0, total - usedMb * 1024);
+      cached = (val("cached_mb") ?? 0) * 1024;
+    }
+    if (!total || total <= 0 || avail === null) return null;
+    const free = val("mem_free_kib") ?? avail;
+    const cachedKib = cached ?? Math.max(0, avail - free);
+    const used = Math.max(0, total - avail);
+    const pctUsed = Math.min(100, Math.round((used / total) * 100));
+    const pctCached = Math.min(100 - pctUsed, Math.round(((cachedKib + buffers) / total) * 100));
     return {
       totalStr: fmtMem(total),
       usedStr: fmtMem(used),
-      cachedStr: fmtMem(cached + buffers),
+      cachedStr: fmtMem(cachedKib + buffers),
       availStr: fmtMem(avail),
       pctUsed,
       pctCached,
+    };
+  });
+
+  // Structured Storage card (supports `lemnos.storage-root` with `available_kib`/`total_kib`/`used_permille` or `used_pct`)
+  const storageInfo = $derived.by(() => {
+    const dev = hardware.find(
+      (d) =>
+        d.name.toLowerCase().includes("storage") ||
+        (d.contracts ?? []).some((c) => c.startsWith("storage/")) ||
+        d.readings.some((r) => r.name === "used_permille" || r.name === "available_kib"),
+    );
+    if (!dev) return null;
+    const val = (name: string) => dev.readings.find((r) => r.name === name)?.number ?? null;
+    const totalKib = val("total_kib");
+    const availKib = val("available_kib");
+    const usedPermille = val("used_permille");
+    const usedPct = val("used_pct");
+    let pctUsed: number | null = null;
+    if (usedPermille !== null) {
+      pctUsed = Math.max(0, Math.min(100, Math.round(usedPermille / 10)));
+    } else if (totalKib && totalKib > 0 && availKib !== null) {
+      pctUsed = Math.max(0, Math.min(100, Math.round(((totalKib - availKib) / totalKib) * 100)));
+    } else if (usedPct !== null) {
+      pctUsed = Math.max(0, Math.min(100, Math.round(usedPct)));
+    }
+    if (pctUsed === null) return null;
+    const fmtGiB = (kib: number) =>
+      kib >= 1024 * 1024 ? `${(kib / (1024 * 1024)).toFixed(1)} GiB` : `${Math.round(kib / 1024)} MiB`;
+    const usedKib = totalKib !== null && availKib !== null ? Math.max(0, totalKib - availKib) : null;
+    return {
+      label: dev.shown.replace(/^lemnos\./, "") || "Root Storage",
+      pctUsed,
+      usedStr: usedKib !== null ? fmtGiB(usedKib) : `${pctUsed}%`,
+      availStr: availKib !== null ? fmtGiB(availKib) : "—",
+      totalStr: totalKib !== null ? fmtGiB(totalKib) : "—",
     };
   });
 
@@ -426,17 +496,24 @@
         const key = `${dev.name}:${r.name}`;
         if (consumed.has(key) || isExcludedChart(r)) continue;
         const color = PALETTE[systemCharts.length % PALETTE.length]!;
+        const rawSeed = r.history.length > 0 ? r.history : r.number !== null ? [r.number] : [];
+        const isCpuFraction =
+          r.name === "cpu_busy" &&
+          (r.unit ?? "") !== "%" &&
+          rawSeed.length > 0 &&
+          rawSeed.every((v) => v >= 0 && v <= 1.0);
+        const seed = isCpuFraction ? rawSeed.map((v) => v * 100) : rawSeed;
         systemCharts.push({
           id: key,
           title: `${devLabel} · ${r.name.replaceAll("_", " ").replaceAll(".", " ")}`,
-          unit: r.unit ?? "",
+          unit: isCpuFraction ? "%" : (r.unit ?? ""),
           warnHigh: r.warn_high,
           series: [
             {
               label: r.name.replaceAll("_", " "),
               scalarKey: key,
               color,
-              seed: r.history.length > 0 ? r.history : r.number !== null ? [r.number] : [],
+              seed,
             },
           ],
         });
@@ -461,44 +538,46 @@
   {/if}
 
   <!-- Section 1: Stretched 3D IMU Orientation + Constant-Height Multi-Axis Charts -->
-  <div class="hw-imu-grid">
-    <ImuViewer
-      {boardId}
-      {isRaze}
-      {hardware}
-      onCalibrate={imuCalAction ? () => invoke("Calibrate IMU", imuCalAction) : undefined}
-      calibrating={Boolean(imuCalAction && busy === imuCalAction)}
-    />
+  {#if showImu}
+    <div class="hw-imu-grid">
+      <ImuViewer
+        {boardId}
+        {isRaze}
+        {hardware}
+        onCalibrate={imuCalAction ? () => invoke("Calibrate IMU", imuCalAction) : undefined}
+        calibrating={Boolean(imuCalAction && busy === imuCalAction)}
+      />
 
-    <div class="imu-charts-col" data-hw-charts>
-      {#if grouped.imuCharts.length > 0}
-        {#each grouped.imuCharts as mc (mc.id)}
-          <UnifiedChart {boardId} title={mc.title} unit={mc.unit} series={mc.series} />
-        {/each}
-      {:else if grouped.systemCharts.length > 0}
-        <div class="sys-grid">
-          {#each grouped.systemCharts.slice(0, 6) as spec (spec.id)}
-            <UnifiedChart
-              {boardId}
-              title={spec.title}
-              unit={spec.unit}
-              series={spec.series}
-              warnHigh={spec.warnHigh}
-              minFloor={spec.minFloor ?? null}
-              minSpan={spec.minSpan ?? null}
-            />
+      <div class="imu-charts-col" data-hw-charts>
+        {#if grouped.imuCharts.length > 0}
+          {#each grouped.imuCharts as mc (mc.id)}
+            <UnifiedChart {boardId} title={mc.title} unit={mc.unit} series={mc.series} />
           {/each}
-        </div>
-      {:else}
-        <div class="empty-box" style="margin:0">
-          <div>Waiting for live IMU &amp; sensor streams from Orion…</div>
-        </div>
-      {/if}
+        {:else if grouped.systemCharts.length > 0}
+          <div class="sys-grid">
+            {#each grouped.systemCharts.slice(0, 6) as spec (spec.id)}
+              <UnifiedChart
+                {boardId}
+                title={spec.title}
+                unit={spec.unit}
+                series={spec.series}
+                warnHigh={spec.warnHigh}
+                minFloor={spec.minFloor ?? null}
+                minSpan={spec.minSpan ?? null}
+              />
+            {/each}
+          </div>
+        {:else}
+          <div class="empty-box" style="margin:0">
+            <div>{emptyText}</div>
+          </div>
+        {/if}
+      </div>
     </div>
-  </div>
+  {/if}
 
   <!-- Section 2: Interactive LED Ring Studio + USB Power & System Controls -->
-  {#if detectedRing || isRaze}
+  {#if showRing && (detectedRing || isRaze)}
     <LedRingEditor
       {boardId}
       resource={detectedRing?.resource ?? "lemnos.ring"}
@@ -515,125 +594,153 @@
     />
   {/if}
 
-  <div class="hw-cards-grid" data-hw-controls>
-    <!-- USB Port Power Switches (`power-switch/1`) -->
-    <div class="ctrl-card">
-      <div class="hw-subhead">
-        <Icon name="plug" /><b>USB Port Power</b>
-        <span class="sp"></span>
-        <span class="chip neu">{usbControls.length} {usbControls.length === 1 ? "port" : "ports"}</span>
-      </div>
-      <div class="ctrl-body">
-        {#each usbControls as ctrl (ctrl.id)}
-          <div class="ctrl-row" data-usb-power={ctrl.id}>
-            <div>
-              <b>{ctrl.label}</b>
-              <div class="faint mono" style="font-size:10.5px">{ctrl.detail}</div>
+  {#if (showUsbPower && (isRaze || usbControls.length > 0)) || memoryInfo || storageInfo || showBoardControls}
+    <div class="hw-cards-grid" data-hw-controls>
+      <!-- USB Port Power Switches (`power-switch/1`) -->
+      {#if showUsbPower && (isRaze || usbControls.length > 0)}
+        <div class="ctrl-card">
+          <div class="hw-subhead">
+            <Icon name="plug" /><b>USB Port Power</b>
+            <span class="sp"></span>
+            <span class="chip neu">{usbControls.length} {usbControls.length === 1 ? "port" : "ports"}</span>
+          </div>
+          <div class="ctrl-body">
+            {#each usbControls as ctrl (ctrl.id)}
+              <div class="ctrl-row" data-usb-power={ctrl.id}>
+                <div>
+                  <b>{ctrl.label}</b>
+                  <div class="faint mono" style="font-size:10.5px">{ctrl.detail}</div>
+                </div>
+                <button
+                  type="button"
+                  class="sw {ctrl.isOn ? 'on' : ''}"
+                  role="switch"
+                  aria-checked={Boolean(ctrl.isOn)}
+                  aria-label={ctrl.label}
+                  disabled={!online || !!busy}
+                  onclick={() => toggleUsbPower(ctrl)}
+                ></button>
+              </div>
+            {:else}
+              <div class="faint" style="font-size:11px">No switchable USB power rails reported on this board.</div>
+            {/each}
+          </div>
+        </div>
+      {/if}
+
+      <!-- Structured Memory Card -->
+      {#if memoryInfo}
+        <div class="ctrl-card" data-memory-card>
+          <div class="hw-subhead">
+            <Icon name="chip" /><b>System Memory</b>
+            <span class="sp"></span>
+            <span class="chip {memoryInfo.pctUsed >= 85 ? 'warn' : 'ok'} mono">{memoryInfo.pctUsed}% used</span>
+          </div>
+          <div class="ctrl-body">
+            <div class="mem-bar" aria-label="Memory utilization bar">
+              <span class="mem-used" style="width:{memoryInfo.pctUsed}%"></span>
+              <span class="mem-cached" style="width:{memoryInfo.pctCached}%"></span>
             </div>
-            <button
-              type="button"
-              class="sw {ctrl.isOn ? 'on' : ''}"
-              role="switch"
-              aria-checked={Boolean(ctrl.isOn)}
-              aria-label={ctrl.label}
-              disabled={!online || !!busy}
-              onclick={() => toggleUsbPower(ctrl)}
-            ></button>
+            <div class="mem-grid mono">
+              <div><span class="faint">Used</span><b>{memoryInfo.usedStr}</b></div>
+              <div><span class="faint">Cached</span><span>{memoryInfo.cachedStr}</span></div>
+              <div><span class="faint">Available</span><span>{memoryInfo.availStr}</span></div>
+              <div><span class="faint">Total</span><span>{memoryInfo.totalStr}</span></div>
+            </div>
           </div>
-        {:else}
-          <div class="faint" style="font-size:11px">No switchable USB power rails reported on this board.</div>
-        {/each}
-      </div>
-    </div>
+        </div>
+      {/if}
 
-    <!-- Structured Memory Card -->
-    {#if memoryInfo}
-      <div class="ctrl-card" data-memory-card>
-        <div class="hw-subhead">
-          <Icon name="chip" /><b>System Memory</b>
-          <span class="sp"></span>
-          <span class="chip {memoryInfo.pctUsed >= 85 ? 'warn' : 'ok'} mono">{memoryInfo.pctUsed}% used</span>
-        </div>
-        <div class="ctrl-body">
-          <div class="mem-bar" aria-label="Memory utilization bar">
-            <span class="mem-used" style="width:{memoryInfo.pctUsed}%"></span>
-            <span class="mem-cached" style="width:{memoryInfo.pctCached}%"></span>
+      <!-- Structured Storage Card -->
+      {#if storageInfo}
+        <div class="ctrl-card" data-storage-card>
+          <div class="hw-subhead">
+            <Icon name="drive" /><b>{storageInfo.label}</b>
+            <span class="sp"></span>
+            <span class="chip {storageInfo.pctUsed >= 88 ? 'warn' : 'ok'} mono">{storageInfo.pctUsed}% used</span>
           </div>
-          <div class="mem-grid mono">
-            <div><span class="faint">Used</span><b>{memoryInfo.usedStr}</b></div>
-            <div><span class="faint">Cached</span><span>{memoryInfo.cachedStr}</span></div>
-            <div><span class="faint">Available</span><span>{memoryInfo.availStr}</span></div>
-            <div><span class="faint">Total</span><span>{memoryInfo.totalStr}</span></div>
+          <div class="ctrl-body">
+            <div class="mem-bar" aria-label="Storage utilization bar">
+              <span class="mem-used" style="width:{storageInfo.pctUsed}%"></span>
+            </div>
+            <div class="mem-grid mono">
+              <div><span class="faint">Used</span><b>{storageInfo.usedStr}</b></div>
+              <div><span class="faint">Available</span><span>{storageInfo.availStr}</span></div>
+              <div><span class="faint">Total</span><span>{storageInfo.totalStr}</span></div>
+              <div><span class="faint">Mount</span><span>/</span></div>
+            </div>
           </div>
         </div>
-      </div>
-    {/if}
+      {/if}
 
-    <!-- System Summary & Quick Actions Card -->
-    <div class="ctrl-card">
-      <div class="hw-subhead">
-        <Icon name="sliders" /><b>Board Controls</b>
-        <span class="sp"></span>
-        {#if uptimeDisplay}<span class="chip neu mono">Up {uptimeDisplay}</span>{/if}
-        <span class="chip neu mono">{hardware.length} drivers</span>
-      </div>
-      <div class="ctrl-body" style="gap:8px">
-        <div class="faint mono" style="font-size:10.5px">
-          {actions.length} Orion {actions.length === 1 ? "action" : "actions"} · {usbControls.length} USB {usbControls.length === 1 ? "rail" : "rails"}{detectedRing ? ` · ${detectedRing.pixel_count} LED ring` : ""}
+      <!-- System Summary & Quick Actions Card -->
+      {#if showBoardControls}
+        <div class="ctrl-card">
+          <div class="hw-subhead">
+            <Icon name="sliders" /><b>Board Controls</b>
+            <span class="sp"></span>
+            {#if uptimeDisplay}<span class="chip neu mono">Up {uptimeDisplay}</span>{/if}
+            <span class="chip neu mono">{hardware.length} drivers</span>
+          </div>
+          <div class="ctrl-body" style="gap:8px">
+            <div class="faint mono" style="font-size:10.5px">
+              {actions.length} Orion {actions.length === 1 ? "action" : "actions"} · {usbControls.length} USB {usbControls.length === 1 ? "rail" : "rails"}{detectedRing ? ` · ${detectedRing.pixel_count} LED ring` : ""}
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+              {#if detectedRing}
+                <button
+                  type="button"
+                  class="btn sm"
+                  disabled={!online || !!busy}
+                  onclick={async () => {
+                    busy = "locate";
+                    try {
+                      const msg = await call<string>("board.locate", { id: boardId });
+                      notice = { tone: "ok", text: msg || "Locate flash sent." };
+                    } catch (e) {
+                      notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+                    } finally {
+                      busy = "";
+                    }
+                  }}
+                >
+                  <Icon name="locate" />Locate
+                </button>
+              {/if}
+              {#if imuCalAction}
+                <button type="button" class="btn sm" disabled={!online || !!busy} onclick={() => invoke("Zero / Calibrate IMU", imuCalAction)}>
+                  <Icon name="activity" />Calibrate IMU
+                </button>
+              {/if}
+              <button
+                type="button"
+                class="btn sm"
+                disabled={!!busy}
+                onclick={async () => {
+                  busy = "diag";
+                  try {
+                    const res = await call<{ path: string; bytes: number }>("support.export_diagnostics", { id: boardId });
+                    notice = { tone: "ok", text: `Diagnostics bundle saved to ${res.path}` };
+                  } catch (e) {
+                    notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+                  } finally {
+                    busy = "";
+                  }
+                }}
+              >
+                <Icon name="bundle" />Export Diagnostics
+              </button>
+              {#if rebootAction}
+                <button type="button" class="btn sm danger" disabled={!online || !!busy} onclick={() => invoke("Reboot Board", rebootAction)}>
+                  <Icon name="power" />Reboot Board
+                </button>
+              {/if}
+            </div>
+          </div>
         </div>
-        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
-          {#if detectedRing}
-            <button
-              type="button"
-              class="btn sm"
-              disabled={!online || !!busy}
-              onclick={async () => {
-                busy = "locate";
-                try {
-                  const msg = await call<string>("board.locate", { id: boardId });
-                  notice = { tone: "ok", text: msg || "Locate flash sent." };
-                } catch (e) {
-                  notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
-                } finally {
-                  busy = "";
-                }
-              }}
-            >
-              <Icon name="locate" />Locate
-            </button>
-          {/if}
-          {#if imuCalAction}
-            <button type="button" class="btn sm" disabled={!online || !!busy} onclick={() => invoke("Zero / Calibrate IMU", imuCalAction)}>
-              <Icon name="activity" />Calibrate IMU
-            </button>
-          {/if}
-          <button
-            type="button"
-            class="btn sm"
-            disabled={!!busy}
-            onclick={async () => {
-              busy = "diag";
-              try {
-                const res = await call<{ path: string; bytes: number }>("support.export_diagnostics", { id: boardId });
-                notice = { tone: "ok", text: `Diagnostics bundle saved to ${res.path}` };
-              } catch (e) {
-                notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
-              } finally {
-                busy = "";
-              }
-            }}
-          >
-            <Icon name="bundle" />Export Diagnostics
-          </button>
-          {#if rebootAction}
-            <button type="button" class="btn sm danger" disabled={!online || !!busy} onclick={() => invoke("Reboot Board", rebootAction)}>
-              <Icon name="power" />Reboot Board
-            </button>
-          {/if}
-        </div>
-      </div>
+      {/if}
     </div>
-  </div>
+  {/if}
 
   <!-- Section 3: Cohesive Power IC Card (INA238 bus voltage, current, power, shunt, die temp) -->
   {#if powerIc}
@@ -659,8 +766,8 @@
   {/if}
 
   <!-- Section 4: System & Environmental Telemetry (combined Load 1m/5m/15m + CPU + Thermal) -->
-  {#if grouped.imuCharts.length > 0 && grouped.systemCharts.length > 0}
-    <div class="hw-section">
+  {#if (!showImu || grouped.imuCharts.length > 0) && grouped.systemCharts.length > 0}
+    <div class="hw-section" data-hw-charts={!showImu ? "" : undefined}>
       <div class="hw-subhead">
         <b>System &amp; Environmental Telemetry</b>
         <span class="chip neu">{grouped.systemCharts.length} live charts</span>
@@ -678,6 +785,10 @@
           />
         {/each}
       </div>
+    </div>
+  {:else if !showImu && grouped.systemCharts.length === 0 && !memoryInfo && !storageInfo}
+    <div class="empty-box" style="margin:0">
+      <div>{emptyText}</div>
     </div>
   {/if}
 

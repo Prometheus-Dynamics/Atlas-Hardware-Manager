@@ -1,5 +1,6 @@
 // Curated Vision Operator Catalog for Atlas Pipelines (Scratch-style color-coded categories).
-// Plain-English node names and 1-line descriptions across 7 intuitive vision categories.
+// Plain-English node names and 1-line descriptions across 8 intuitive vision categories,
+// plus the compact MCU-compatible node catalog (`cam`, `blur`, `threshold`, `sobel`, `otsu`, `ccl`, `fast`, `apriltag`, `out`).
 
 export type SocketType =
   | "Frame"
@@ -29,15 +30,16 @@ export const SOCKET_META: Record<SocketType, SocketMeta> = {
   Mesh:       { type: "Mesh",       shape: "hex",     color: "#14b8a6", label: "3D Map / Mesh" },
 };
 
-export type NodeSource = "Eidos" | "Styx" | "Daedalus";
+export type NodeSource = "Eidos" | "Styx" | "Daedalus" | "MCU";
 
 export type PaletteCategory =
   | "Camera & Input"
-  | "AprilTag & Fiducials"
+  | "Filters & Preprocess"
   | "Color & Threshold"
-  | "Filters & Morphology"
-  | "Geometry & 3D Pose"
-  | "Overlay & Output"
+  | "Contours & Morphology"
+  | "AprilTag & Fiducials"
+  | "Pose & Geometry"
+  | "Outputs & Publish"
   | "Math & Logic";
 
 export type CategoryMeta = {
@@ -48,18 +50,45 @@ export type CategoryMeta = {
 };
 
 export const PALETTE_CATEGORIES: CategoryMeta[] = [
-  { id: "Camera & Input",       label: "Camera & Input",       color: "#38bdf8", shortDesc: "Camera feeds, undistort, crop & resize" },
-  { id: "AprilTag & Fiducials", label: "AprilTag & Fiducials", color: "#10b981", shortDesc: "AprilTag / ArUco detection & tag pose" },
-  { id: "Color & Threshold",    label: "Color & Threshold",    color: "#f59e0b", shortDesc: "HSV, LAB, grayscale & binary masks" },
-  { id: "Filters & Morphology", label: "Filters & Morphology", color: "#06b6d4", shortDesc: "Blur, denoise, edges & contrast boost" },
-  { id: "Geometry & 3D Pose",   label: "Geometry & 3D Pose",   color: "#a855f7", shortDesc: "Contours, target picking & 3D fusion" },
-  { id: "Overlay & Output",     label: "Overlay & Output",     color: "#e5484d", shortDesc: "Annotated streams, Orion, NT4 & LEDs" },
-  { id: "Math & Logic",         label: "Math & Logic",         color: "#ec4899", shortDesc: "Gates, debouncing, logic & smoothing" },
+  { id: "Camera & Input",        label: "Camera & Input",        color: "#38bdf8", shortDesc: "Camera feeds, undistort, crop, flip & resize" },
+  { id: "Filters & Preprocess",  label: "Filters & Preprocess",  color: "#06b6d4", shortDesc: "Blur, denoise, gradients, edges & corners" },
+  { id: "Color & Threshold",     label: "Color & Threshold",     color: "#f59e0b", shortDesc: "HSV, LAB, RGB, grayscale & binary thresholds" },
+  { id: "Contours & Morphology", label: "Contours & Morphology", color: "#14b8a6", shortDesc: "Erode, dilate, CCL, blobs & target ranking" },
+  { id: "AprilTag & Fiducials",  label: "AprilTag & Fiducials",  color: "#10b981", shortDesc: "AprilTag / ArUco detection, refine & tag pose" },
+  { id: "Pose & Geometry",       label: "Pose & Geometry",       color: "#a855f7", shortDesc: "PnP, multi-cam fusion, transforms & Kalman" },
+  { id: "Outputs & Publish",     label: "Outputs & Publish",     color: "#e5484d", shortDesc: "Annotated streams, Orion, NT4, record & LEDs" },
+  { id: "Math & Logic",          label: "Math & Logic",          color: "#ec4899", shortDesc: "Gates, debouncing, boolean logic & smoothing" },
 ];
 
 export const CATEGORY_COLOR: Record<string, string> = Object.fromEntries(
   PALETTE_CATEGORIES.map((c) => [c.id, c.color]),
 );
+
+export function inferPaletteCategory(rawCat: string, rawId = ""): PaletteCategory {
+  const hay = `${rawCat} ${rawId}`.toLowerCase();
+  if (hay.includes("cam") || hay.includes("styx.source") || hay.includes("stereo") || hay.includes("undistort") || hay.includes("crop") || hay.includes("resize") || hay.includes("flip") || hay.includes("input")) {
+    return "Camera & Input";
+  }
+  if (hay.includes("apriltag") || hay.includes("aruco") || hay.includes("fiducial") || hay.includes("tag_")) {
+    return "AprilTag & Fiducials";
+  }
+  if (hay.includes("hsv") || hay.includes("lab") || hay.includes("rgb") || hay.includes("color") || hay.includes("thresh") || hay.includes("otsu") || hay.includes("gray") || hay.includes("wb")) {
+    return "Color & Threshold";
+  }
+  if (hay.includes("contour") || hay.includes("morph") || hay.includes("erode") || hay.includes("dilate") || hay.includes("ccl") || hay.includes("blob") || hay.includes("hull")) {
+    return "Contours & Morphology";
+  }
+  if (hay.includes("blur") || hay.includes("sobel") || hay.includes("canny") || hay.includes("clahe") || hay.includes("sharpen") || hay.includes("filter") || hay.includes("fast") || hay.includes("preprocess") || hay.includes("bilateral")) {
+    return "Filters & Preprocess";
+  }
+  if (hay.includes("pose") || hay.includes("geom") || hay.includes("pnp") || hay.includes("kalman") || hay.includes("triangul") || hay.includes("transform")) {
+    return "Pose & Geometry";
+  }
+  if (hay.includes("publish") || hay.includes("sink") || hay.includes("preview") || hay.includes("annotate") || hay.includes("nt4") || hay.includes("orion") || hay.includes("record") || hay.includes("led") || hay.includes("out")) {
+    return "Outputs & Publish";
+  }
+  return "Math & Logic";
+}
 
 export const TAG_FAMILIES: string[] = [
   "tag36h11",
@@ -184,6 +213,406 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     ],
     baseUs: 510,
   },
+  {
+    id: "styx.flip_rotate",
+    name: "Flip & Rotate",
+    source: "Styx",
+    category: "Camera & Input",
+    desc: "Rotates or mirrors incoming frames to match inverted or angled camera mounts.",
+    inputs: [{ name: "frame", type: "Frame" }],
+    outputs: [{ name: "frame", type: "Frame" }],
+    params: [
+      {
+        key: "rotation",
+        label: "Rotation",
+        value: 0,
+        min: 0,
+        max: 3,
+        step: 1,
+        options: ["0°", "90° CW", "180°", "270° CW"],
+        choice: "0°",
+      },
+    ],
+    baseUs: 210,
+  },
+  {
+    id: "styx.exposure_roi",
+    name: "Auto-Exposure ROI",
+    source: "Styx",
+    category: "Camera & Input",
+    desc: "Drives camera exposure feedback from detected target brightness.",
+    inputs: [
+      { name: "gray", type: "Gray" },
+      { name: "detections", type: "Detections" },
+    ],
+    outputs: [{ name: "target_ev", type: "Scalar" }],
+    params: [
+      { key: "target_luma", label: "Target Luma", value: 128, min: 40, max: 220, step: 4 },
+    ],
+    baseUs: 190,
+  },
+
+  // ── Filters & Preprocess (#06b6d4) ──────────────────────────────────────────
+  {
+    id: "filter.gaussian_blur",
+    name: "Gaussian Blur",
+    source: "Eidos",
+    category: "Filters & Preprocess",
+    desc: "Softens sensor noise to stabilize masks and reduce false edge detections.",
+    inputs: [{ name: "frame", type: "Frame" }],
+    outputs: [{ name: "frame", type: "Frame" }],
+    params: [
+      { key: "kernel", label: "Kernel Size", value: 5, min: 3, max: 15, step: 2 },
+      { key: "sigma", label: "Blur Sigma", value: 1.2, min: 0.4, max: 5.0, step: 0.2 },
+    ],
+    baseUs: 980,
+  },
+  {
+    id: "filter.box_blur",
+    name: "Fast Box Blur",
+    source: "Eidos",
+    category: "Filters & Preprocess",
+    desc: "Ultra-fast separable mean filter for low-latency smoothing on grayscale feeds.",
+    inputs: [{ name: "gray", type: "Gray" }],
+    outputs: [{ name: "gray", type: "Gray" }],
+    params: [
+      { key: "radius", label: "Radius (px)", value: 2, min: 1, max: 7, step: 1 },
+    ],
+    baseUs: 420,
+  },
+  {
+    id: "filter.median_blur",
+    name: "Median Denoise",
+    source: "Eidos",
+    category: "Filters & Preprocess",
+    desc: "Eliminates salt-and-pepper hot pixels while keeping sharp tag edges intact.",
+    inputs: [{ name: "gray", type: "Gray" }],
+    outputs: [{ name: "gray", type: "Gray" }],
+    params: [
+      { key: "kernel", label: "Kernel Size", value: 3, min: 3, max: 9, step: 2 },
+    ],
+    baseUs: 860,
+  },
+  {
+    id: "filter.bilateral",
+    name: "Edge-Preserving Denoise",
+    source: "Eidos",
+    category: "Filters & Preprocess",
+    desc: "Bilateral filter that smooths flat surfaces while preserving crisp silhouettes.",
+    inputs: [{ name: "frame", type: "Frame" }],
+    outputs: [{ name: "frame", type: "Frame" }],
+    params: [
+      { key: "diameter", label: "Diameter (px)", value: 5, min: 3, max: 11, step: 2 },
+      { key: "sigma_color", label: "Color Sigma", value: 45, min: 10, max: 150, step: 5 },
+    ],
+    baseUs: 1640,
+  },
+  {
+    id: "filter.sobel_grad",
+    name: "Sobel Gradients",
+    source: "Eidos",
+    category: "Filters & Preprocess",
+    desc: "Computes edge magnitude gradients for contour or quad boundary extraction.",
+    inputs: [{ name: "gray", type: "Gray" }],
+    outputs: [{ name: "gray", type: "Gray" }],
+    params: [
+      { key: "ksize", label: "Kernel Size", value: 3, min: 3, max: 7, step: 2 },
+    ],
+    baseUs: 690,
+  },
+  {
+    id: "filter.canny_edges",
+    name: "Canny Edge Detector",
+    source: "Eidos",
+    category: "Filters & Preprocess",
+    desc: "Extracts sharp single-pixel object outlines from a grayscale image.",
+    inputs: [{ name: "gray", type: "Gray" }],
+    outputs: [{ name: "mask", type: "Mask" }],
+    params: [
+      { key: "low_thresh", label: "Low Threshold", value: 60, min: 10, max: 200, step: 5 },
+      { key: "high_thresh", label: "High Threshold", value: 150, min: 50, max: 300, step: 5 },
+    ],
+    baseUs: 1240,
+  },
+  {
+    id: "filter.clahe",
+    name: "Local Contrast (CLAHE)",
+    source: "Eidos",
+    category: "Filters & Preprocess",
+    desc: "Boosts local contrast so dark or backlit fiducials decode reliably.",
+    inputs: [{ name: "gray", type: "Gray" }],
+    outputs: [{ name: "gray", type: "Gray" }],
+    params: [
+      { key: "clip_limit", label: "Clip Limit", value: 2.5, min: 1.0, max: 8.0, step: 0.5 },
+      { key: "tile_grid", label: "Tile Grid", value: 8, min: 4, max: 16, step: 2 },
+    ],
+    baseUs: 1410,
+  },
+  {
+    id: "filter.sharpen",
+    name: "Unsharp Mask",
+    source: "Eidos",
+    category: "Filters & Preprocess",
+    desc: "Crisps fine edge detail on distant or slightly soft camera optics.",
+    inputs: [{ name: "gray", type: "Gray" }],
+    outputs: [{ name: "gray", type: "Gray" }],
+    params: [
+      { key: "amount", label: "Strength", value: 1.0, min: 0.0, max: 3.0, step: 0.1 },
+      { key: "radius", label: "Radius (px)", value: 2, min: 1, max: 5, step: 1 },
+    ],
+    baseUs: 720,
+  },
+  {
+    id: "filter.fast_corners",
+    name: "FAST Corner Detector",
+    source: "Eidos",
+    category: "Filters & Preprocess",
+    desc: "Detects high-speed interest corners for visual odometry and tracking.",
+    inputs: [{ name: "gray", type: "Gray" }],
+    outputs: [
+      { name: "detections", type: "Detections" },
+      { name: "count", type: "Scalar" },
+    ],
+    params: [
+      { key: "threshold", label: "Corner Threshold", value: 24, min: 5, max: 90, step: 1 },
+      { key: "max_points", label: "Max Keypoints", value: 200, min: 20, max: 1000, step: 20 },
+    ],
+    baseUs: 580,
+  },
+
+  // ── Color & Threshold (#f59e0b) ─────────────────────────────────────────────
+  {
+    id: "color.hsv_range",
+    name: "HSV Color Threshold",
+    source: "Eidos",
+    category: "Color & Threshold",
+    desc: "Extracts game pieces or retroreflective tape matching an HSV color range.",
+    inputs: [{ name: "frame", type: "Frame" }],
+    outputs: [{ name: "mask", type: "Mask" }],
+    params: [
+      { key: "h_min", label: "Hue Min", value: 12, min: 0, max: 179, step: 1 },
+      { key: "h_max", label: "Hue Max", value: 34, min: 0, max: 179, step: 1 },
+      { key: "s_min", label: "Saturation Min", value: 110, min: 0, max: 255, step: 5 },
+      { key: "v_min", label: "Value Min", value: 90, min: 0, max: 255, step: 5 },
+    ],
+    baseUs: 1460,
+  },
+  {
+    id: "color.lab_range",
+    name: "LAB Color Threshold",
+    source: "Eidos",
+    category: "Color & Threshold",
+    desc: "Segments colored targets in lighting-resilient CIE LAB color space.",
+    inputs: [{ name: "frame", type: "Frame" }],
+    outputs: [{ name: "mask", type: "Mask" }],
+    params: [
+      { key: "l_min", label: "Lightness Min", value: 45, min: 0, max: 255, step: 5 },
+      { key: "a_min", label: "Green-Red Min", value: 135, min: 0, max: 255, step: 5 },
+      { key: "b_min", label: "Blue-Yellow Min", value: 140, min: 0, max: 255, step: 5 },
+    ],
+    baseUs: 1620,
+  },
+  {
+    id: "color.rgb_range",
+    name: "RGB Channel Threshold",
+    source: "Eidos",
+    category: "Color & Threshold",
+    desc: "Fast direct RGB min-max mask for high-contrast LED or game-piece targets.",
+    inputs: [{ name: "frame", type: "Frame" }],
+    outputs: [{ name: "mask", type: "Mask" }],
+    params: [
+      { key: "r_min", label: "Red Min", value: 160, min: 0, max: 255, step: 5 },
+      { key: "g_max", label: "Green Max", value: 110, min: 0, max: 255, step: 5 },
+      { key: "b_max", label: "Blue Max", value: 90, min: 0, max: 255, step: 5 },
+    ],
+    baseUs: 740,
+  },
+  {
+    id: "color.gray_convert",
+    name: "Convert to Grayscale",
+    source: "Eidos",
+    category: "Color & Threshold",
+    desc: "Converts a color frame into a fast single-channel luminance image.",
+    inputs: [{ name: "frame", type: "Frame" }],
+    outputs: [{ name: "gray", type: "Gray" }],
+    params: [],
+    baseUs: 380,
+  },
+  {
+    id: "color.binary_thresh",
+    name: "Binary Threshold",
+    source: "Eidos",
+    category: "Color & Threshold",
+    desc: "Splits grayscale pixels above a fixed brightness cutoff into a clean mask.",
+    inputs: [{ name: "gray", type: "Gray" }],
+    outputs: [{ name: "mask", type: "Mask" }],
+    params: [
+      { key: "threshold", label: "Cutoff", value: 128, min: 0, max: 255, step: 1 },
+    ],
+    baseUs: 290,
+  },
+  {
+    id: "color.otsu_thresh",
+    name: "Otsu Auto-Threshold",
+    source: "Eidos",
+    category: "Color & Threshold",
+    desc: "Automatically picks the optimal bimodal foreground/background cutoff.",
+    inputs: [{ name: "gray", type: "Gray" }],
+    outputs: [
+      { name: "mask", type: "Mask" },
+      { name: "cutoff", type: "Scalar" },
+    ],
+    params: [
+      { key: "bias", label: "Offset Bias", value: 0, min: -40, max: 40, step: 1 },
+    ],
+    baseUs: 460,
+  },
+  {
+    id: "color.adaptive_thresh",
+    name: "Adaptive Threshold",
+    source: "Eidos",
+    category: "Color & Threshold",
+    desc: "Binarizes grayscale pixels using local brightness to tolerate uneven shadows.",
+    inputs: [{ name: "gray", type: "Gray" }],
+    outputs: [{ name: "mask", type: "Mask" }],
+    params: [
+      { key: "block_size", label: "Window Size (px)", value: 15, min: 3, max: 51, step: 2 },
+      { key: "bias_c", label: "Threshold Bias", value: 4, min: -20, max: 20, step: 1 },
+    ],
+    baseUs: 1090,
+  },
+  {
+    id: "color.auto_wb",
+    name: "White Balance & Gain",
+    source: "Eidos",
+    category: "Color & Threshold",
+    desc: "Corrects warm or cool arena lighting tint before color detection.",
+    inputs: [{ name: "frame", type: "Frame" }],
+    outputs: [{ name: "frame", type: "Frame" }],
+    params: [
+      { key: "red_gain", label: "Red Gain", value: 1.05, min: 0.5, max: 2.0, step: 0.05 },
+      { key: "blue_gain", label: "Blue Gain", value: 0.95, min: 0.5, max: 2.0, step: 0.05 },
+    ],
+    baseUs: 640,
+  },
+
+  // ── Contours & Morphology (#14b8a6) ─────────────────────────────────────────
+  {
+    id: "filter.morph_open_close",
+    name: "Morphology Clean",
+    source: "Eidos",
+    category: "Contours & Morphology",
+    desc: "Removes isolated noise speckles and fills small holes in a binary mask.",
+    inputs: [{ name: "mask", type: "Mask" }],
+    outputs: [{ name: "mask", type: "Mask" }],
+    params: [
+      { key: "erode", label: "Erode Passes", value: 1, min: 0, max: 5, step: 1 },
+      { key: "dilate", label: "Dilate Passes", value: 2, min: 0, max: 5, step: 1 },
+      { key: "kernel", label: "Kernel Size", value: 3, min: 3, max: 9, step: 2 },
+    ],
+    baseUs: 760,
+  },
+  {
+    id: "morph.erode",
+    name: "Erode Mask",
+    source: "Eidos",
+    category: "Contours & Morphology",
+    desc: "Shrinks white regions in a mask to break thin noise bridges between blobs.",
+    inputs: [{ name: "mask", type: "Mask" }],
+    outputs: [{ name: "mask", type: "Mask" }],
+    params: [
+      { key: "iters", label: "Iterations", value: 1, min: 1, max: 6, step: 1 },
+      { key: "kernel", label: "Kernel Size", value: 3, min: 3, max: 9, step: 2 },
+    ],
+    baseUs: 380,
+  },
+  {
+    id: "morph.dilate",
+    name: "Dilate Mask",
+    source: "Eidos",
+    category: "Contours & Morphology",
+    desc: "Expands white regions to bridge broken target fragments and close gaps.",
+    inputs: [{ name: "mask", type: "Mask" }],
+    outputs: [{ name: "mask", type: "Mask" }],
+    params: [
+      { key: "iters", label: "Iterations", value: 1, min: 1, max: 6, step: 1 },
+      { key: "kernel", label: "Kernel Size", value: 3, min: 3, max: 9, step: 2 },
+    ],
+    baseUs: 380,
+  },
+  {
+    id: "contour.ccl",
+    name: "Connected Components (CCL)",
+    source: "Eidos",
+    category: "Contours & Morphology",
+    desc: "Labels connected binary regions rapidly with bounding boxes and centroids.",
+    inputs: [{ name: "mask", type: "Mask" }],
+    outputs: [
+      { name: "detections", type: "Detections" },
+      { name: "count", type: "Scalar" },
+    ],
+    params: [
+      { key: "min_pixels", label: "Min Pixels", value: 120, min: 10, max: 5000, step: 10 },
+    ],
+    baseUs: 840,
+  },
+  {
+    id: "contour.find_contours",
+    name: "Find Blobs & Contours",
+    source: "Eidos",
+    category: "Contours & Morphology",
+    desc: "Turns white regions in a mask into target bounding boxes and centroids.",
+    inputs: [{ name: "mask", type: "Mask" }],
+    outputs: [
+      { name: "detections", type: "Detections" },
+      { name: "count", type: "Scalar" },
+    ],
+    params: [
+      { key: "min_area", label: "Min Area (px²)", value: 300, min: 25, max: 10000, step: 25 },
+      { key: "min_fill", label: "Min Fullness", value: 0.35, min: 0.05, max: 1.0, step: 0.05 },
+    ],
+    baseUs: 1580,
+  },
+  {
+    id: "contour.convex_hull",
+    name: "Convex Hull & Aspect Filter",
+    source: "Eidos",
+    category: "Contours & Morphology",
+    desc: "Filters blobs by solidity and width/height aspect ratio for crisp game pieces.",
+    inputs: [{ name: "detections", type: "Detections" }],
+    outputs: [{ name: "detections", type: "Detections" }],
+    params: [
+      { key: "min_solidity", label: "Min Solidity", value: 0.7, min: 0.2, max: 1.0, step: 0.05 },
+      { key: "max_aspect", label: "Max Aspect", value: 2.5, min: 1.0, max: 6.0, step: 0.1 },
+    ],
+    baseUs: 290,
+  },
+  {
+    id: "contour.sort_target",
+    name: "Best Target Selector",
+    source: "Eidos",
+    category: "Contours & Morphology",
+    desc: "Ranks detected targets by size or center alignment and picks the primary lock.",
+    inputs: [{ name: "detections", type: "Detections" }],
+    outputs: [
+      { name: "detections", type: "Detections" },
+      { name: "has_target", type: "Bool" },
+    ],
+    params: [
+      {
+        key: "sort_mode",
+        label: "Sort Priority",
+        value: 0,
+        min: 0,
+        max: 3,
+        step: 1,
+        options: ["Largest Area", "Closest to Center", "Highest on Screen", "Lowest on Screen"],
+        choice: "Largest Area",
+      },
+      { key: "max_targets", label: "Max Targets", value: 3, min: 1, max: 12, step: 1 },
+    ],
+    baseUs: 210,
+  },
 
   // ── AprilTag & Fiducials (#10b981) ──────────────────────────────────────────
   {
@@ -223,6 +652,32 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "track_pad_px", label: "Track Window (px)", value: 48, min: 16, max: 160, step: 8 },
     ],
     baseUs: 2940,
+  },
+  {
+    id: "detectors.aruco",
+    name: "ArUco Marker Detector",
+    source: "Eidos",
+    category: "AprilTag & Fiducials",
+    desc: "Detects dictionary-coded ArUco and ChArUco markers for calibration and bench rigs.",
+    inputs: [{ name: "gray", type: "Gray" }],
+    outputs: [
+      { name: "detections", type: "Detections" },
+      { name: "count", type: "Scalar" },
+    ],
+    params: [
+      {
+        key: "dict",
+        label: "Dictionary",
+        value: 0,
+        min: 0,
+        max: 2,
+        step: 1,
+        options: ["ArUco 4x4", "ArUco 5x5", "ArUco 6x6"],
+        choice: "ArUco 4x4",
+      },
+      { key: "min_perim", label: "Min Perimeter (px)", value: 40, min: 12, max: 300, step: 4 },
+    ],
+    baseUs: 2680,
   },
   {
     id: "aruco.refine",
@@ -292,200 +747,12 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     baseUs: 1320,
   },
 
-  // ── Color & Threshold (#f59e0b) ─────────────────────────────────────────────
-  {
-    id: "color.hsv_range",
-    name: "HSV Color Threshold",
-    source: "Eidos",
-    category: "Color & Threshold",
-    desc: "Extracts game pieces or retroreflective tape matching an HSV color range.",
-    inputs: [{ name: "frame", type: "Frame" }],
-    outputs: [{ name: "mask", type: "Mask" }],
-    params: [
-      { key: "h_min", label: "Hue Min", value: 12, min: 0, max: 179, step: 1 },
-      { key: "h_max", label: "Hue Max", value: 34, min: 0, max: 179, step: 1 },
-      { key: "s_min", label: "Saturation Min", value: 110, min: 0, max: 255, step: 5 },
-      { key: "v_min", label: "Value Min", value: 90, min: 0, max: 255, step: 5 },
-    ],
-    baseUs: 1460,
-  },
-  {
-    id: "color.lab_range",
-    name: "LAB Color Threshold",
-    source: "Eidos",
-    category: "Color & Threshold",
-    desc: "Segments colored targets in lighting-resilient CIE LAB color space.",
-    inputs: [{ name: "frame", type: "Frame" }],
-    outputs: [{ name: "mask", type: "Mask" }],
-    params: [
-      { key: "l_min", label: "Lightness Min", value: 45, min: 0, max: 255, step: 5 },
-      { key: "a_min", label: "Green-Red Min", value: 135, min: 0, max: 255, step: 5 },
-      { key: "b_min", label: "Blue-Yellow Min", value: 140, min: 0, max: 255, step: 5 },
-    ],
-    baseUs: 1620,
-  },
-  {
-    id: "color.gray_convert",
-    name: "Convert to Grayscale",
-    source: "Eidos",
-    category: "Color & Threshold",
-    desc: "Converts a color frame into a fast single-channel luminance image.",
-    inputs: [{ name: "frame", type: "Frame" }],
-    outputs: [{ name: "gray", type: "Gray" }],
-    params: [],
-    baseUs: 380,
-  },
-  {
-    id: "color.adaptive_thresh",
-    name: "Adaptive Threshold",
-    source: "Eidos",
-    category: "Color & Threshold",
-    desc: "Binarizes grayscale pixels using local brightness to tolerate uneven shadows.",
-    inputs: [{ name: "gray", type: "Gray" }],
-    outputs: [{ name: "mask", type: "Mask" }],
-    params: [
-      { key: "block_size", label: "Window Size (px)", value: 15, min: 3, max: 51, step: 2 },
-      { key: "bias_c", label: "Threshold Bias", value: 4, min: -20, max: 20, step: 1 },
-    ],
-    baseUs: 1090,
-  },
-  {
-    id: "color.auto_wb",
-    name: "White Balance & Gain",
-    source: "Eidos",
-    category: "Color & Threshold",
-    desc: "Corrects warm or cool arena lighting tint before color detection.",
-    inputs: [{ name: "frame", type: "Frame" }],
-    outputs: [{ name: "frame", type: "Frame" }],
-    params: [
-      { key: "red_gain", label: "Red Gain", value: 1.05, min: 0.5, max: 2.0, step: 0.05 },
-      { key: "blue_gain", label: "Blue Gain", value: 0.95, min: 0.5, max: 2.0, step: 0.05 },
-    ],
-    baseUs: 640,
-  },
-
-  // ── Filters & Morphology (#06b6d4) ──────────────────────────────────────────
-  {
-    id: "filter.gaussian_blur",
-    name: "Gaussian Blur",
-    source: "Eidos",
-    category: "Filters & Morphology",
-    desc: "Softens sensor noise to stabilize masks and reduce false edge detections.",
-    inputs: [{ name: "frame", type: "Frame" }],
-    outputs: [{ name: "frame", type: "Frame" }],
-    params: [
-      { key: "kernel", label: "Kernel Size", value: 5, min: 3, max: 15, step: 2 },
-      { key: "sigma", label: "Blur Sigma", value: 1.2, min: 0.4, max: 5.0, step: 0.2 },
-    ],
-    baseUs: 980,
-  },
-  {
-    id: "filter.morph_open_close",
-    name: "Morphology Clean",
-    source: "Eidos",
-    category: "Filters & Morphology",
-    desc: "Removes isolated noise speckles and fills small holes in a binary mask.",
-    inputs: [{ name: "mask", type: "Mask" }],
-    outputs: [{ name: "mask", type: "Mask" }],
-    params: [
-      { key: "erode", label: "Erode Passes", value: 1, min: 0, max: 5, step: 1 },
-      { key: "dilate", label: "Dilate Passes", value: 2, min: 0, max: 5, step: 1 },
-      { key: "kernel", label: "Kernel Size", value: 3, min: 3, max: 9, step: 2 },
-    ],
-    baseUs: 760,
-  },
-  {
-    id: "filter.canny_edges",
-    name: "Canny Edge Detector",
-    source: "Eidos",
-    category: "Filters & Morphology",
-    desc: "Extracts sharp single-pixel object outlines from a grayscale image.",
-    inputs: [{ name: "gray", type: "Gray" }],
-    outputs: [{ name: "mask", type: "Mask" }],
-    params: [
-      { key: "low_thresh", label: "Low Threshold", value: 60, min: 10, max: 200, step: 5 },
-      { key: "high_thresh", label: "High Threshold", value: 150, min: 50, max: 300, step: 5 },
-    ],
-    baseUs: 1240,
-  },
-  {
-    id: "filter.clahe",
-    name: "Local Contrast (CLAHE)",
-    source: "Eidos",
-    category: "Filters & Morphology",
-    desc: "Boosts local contrast so dark or backlit fiducials decode reliably.",
-    inputs: [{ name: "gray", type: "Gray" }],
-    outputs: [{ name: "gray", type: "Gray" }],
-    params: [
-      { key: "clip_limit", label: "Clip Limit", value: 2.5, min: 1.0, max: 8.0, step: 0.5 },
-      { key: "tile_grid", label: "Tile Grid", value: 8, min: 4, max: 16, step: 2 },
-    ],
-    baseUs: 1410,
-  },
-  {
-    id: "filter.sharpen",
-    name: "Unsharp Mask",
-    source: "Eidos",
-    category: "Filters & Morphology",
-    desc: "Crisps fine edge detail on distant or slightly soft camera optics.",
-    inputs: [{ name: "gray", type: "Gray" }],
-    outputs: [{ name: "gray", type: "Gray" }],
-    params: [
-      { key: "amount", label: "Strength", value: 1.0, min: 0.0, max: 3.0, step: 0.1 },
-      { key: "radius", label: "Radius (px)", value: 2, min: 1, max: 5, step: 1 },
-    ],
-    baseUs: 720,
-  },
-
-  // ── Geometry & 3D Pose (#a855f7) ────────────────────────────────────────────
-  {
-    id: "contour.find_contours",
-    name: "Find Blobs & Contours",
-    source: "Eidos",
-    category: "Geometry & 3D Pose",
-    desc: "Turns white regions in a mask into target bounding boxes and centroids.",
-    inputs: [{ name: "mask", type: "Mask" }],
-    outputs: [
-      { name: "detections", type: "Detections" },
-      { name: "count", type: "Scalar" },
-    ],
-    params: [
-      { key: "min_area", label: "Min Area (px²)", value: 300, min: 25, max: 10000, step: 25 },
-      { key: "min_fill", label: "Min Fullness", value: 0.35, min: 0.05, max: 1.0, step: 0.05 },
-    ],
-    baseUs: 1580,
-  },
-  {
-    id: "contour.sort_target",
-    name: "Best Target Selector",
-    source: "Eidos",
-    category: "Geometry & 3D Pose",
-    desc: "Ranks detected targets by size or center alignment and picks the primary lock.",
-    inputs: [{ name: "detections", type: "Detections" }],
-    outputs: [
-      { name: "detections", type: "Detections" },
-      { name: "has_target", type: "Bool" },
-    ],
-    params: [
-      {
-        key: "sort_mode",
-        label: "Sort Priority",
-        value: 0,
-        min: 0,
-        max: 3,
-        step: 1,
-        options: ["Largest Area", "Closest to Center", "Highest on Screen", "Lowest on Screen"],
-        choice: "Largest Area",
-      },
-      { key: "max_targets", label: "Max Targets", value: 3, min: 1, max: 12, step: 1 },
-    ],
-    baseUs: 210,
-  },
+  // ── Pose & Geometry (#a855f7) ───────────────────────────────────────────────
   {
     id: "daedalus.pose_fuse",
     name: "Multi-Cam Pose Fusion",
     source: "Daedalus",
-    category: "Geometry & 3D Pose",
+    category: "Pose & Geometry",
     desc: "Blends 3D robot poses from two cameras weighted by reprojection confidence.",
     inputs: [
       { name: "pose_a", type: "Pose" },
@@ -505,7 +772,7 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     id: "geom.robot_transform",
     name: "Camera-to-Robot Offset",
     source: "Daedalus",
-    category: "Geometry & 3D Pose",
+    category: "Pose & Geometry",
     desc: "Applies camera mount offsets so output poses sit at the robot center.",
     inputs: [{ name: "pose", type: "Pose" }],
     outputs: [{ name: "pose", type: "Pose" }],
@@ -521,7 +788,7 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     id: "geom.kalman_smooth",
     name: "Pose Kalman Filter",
     source: "Daedalus",
-    category: "Geometry & 3D Pose",
+    category: "Pose & Geometry",
     desc: "Reduces frame-to-frame 3D pose jitter while keeping steering response crisp.",
     inputs: [{ name: "pose", type: "Pose" }],
     outputs: [{ name: "pose", type: "Pose" }],
@@ -531,13 +798,74 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     ],
     baseUs: 290,
   },
+  {
+    id: "geom.pnp_solve",
+    name: "SolvePnP 3D Pose",
+    source: "Eidos",
+    category: "Pose & Geometry",
+    desc: "Estimates 6-DoF object pose from known 3D model corners and camera intrinsics.",
+    inputs: [{ name: "detections", type: "Detections" }],
+    outputs: [
+      { name: "pose", type: "Pose" },
+      { name: "reproj_px", type: "Scalar" },
+    ],
+    params: [
+      {
+        key: "solver",
+        label: "Solver",
+        value: 0,
+        min: 0,
+        max: 2,
+        step: 1,
+        options: ["SQPnP", "IPPE Square", "Iterative LM"],
+        choice: "SQPnP",
+      },
+    ],
+    baseUs: 780,
+  },
+  {
+    id: "geom.triangulate",
+    name: "Stereo Triangulation",
+    source: "Eidos",
+    category: "Pose & Geometry",
+    desc: "Triangulates 3D depth points from matched left and right stereo detections.",
+    inputs: [
+      { name: "left_det", type: "Detections" },
+      { name: "right_det", type: "Detections" },
+    ],
+    outputs: [
+      { name: "pose", type: "Pose" },
+      { name: "depth_m", type: "Scalar" },
+    ],
+    params: [
+      { key: "baseline_m", label: "Baseline (m)", value: 0.12, min: 0.03, max: 0.6, step: 0.01 },
+    ],
+    baseUs: 640,
+  },
+  {
+    id: "geom.distance_pitch",
+    name: "Target Range & Angles",
+    source: "Eidos",
+    category: "Pose & Geometry",
+    desc: "Computes target yaw, pitch, and ground distance from known mounting height.",
+    inputs: [{ name: "detections", type: "Detections" }],
+    outputs: [
+      { name: "dist_m", type: "Scalar" },
+      { name: "yaw_deg", type: "Scalar" },
+    ],
+    params: [
+      { key: "target_h_m", label: "Target Height (m)", value: 1.45, min: 0.0, max: 3.5, step: 0.05 },
+      { key: "cam_h_m", label: "Camera Height (m)", value: 0.42, min: 0.0, max: 2.0, step: 0.02 },
+    ],
+    baseUs: 140,
+  },
 
-  // ── Overlay & Output (#e5484d) ──────────────────────────────────────────────
+  // ── Outputs & Publish (#e5484d) ─────────────────────────────────────────────
   {
     id: "daedalus.frame_annotate",
     name: "Annotated Stream Overlay",
     source: "Daedalus",
-    category: "Overlay & Output",
+    category: "Outputs & Publish",
     desc: "Draws bounding boxes, tag IDs, 3D axes, and crosshairs onto the video feed.",
     inputs: [
       { name: "frame", type: "Frame" },
@@ -563,7 +891,7 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     id: "styx.preview_sink",
     name: "Live Preview Stream",
     source: "Styx",
-    category: "Overlay & Output",
+    category: "Outputs & Publish",
     desc: "Encodes and streams processed video frames to Atlas and the web viewer.",
     inputs: [{ name: "frame", type: "Frame" }],
     outputs: [],
@@ -577,7 +905,7 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     id: "daedalus.orion_publish",
     name: "Publish to Orion",
     source: "Daedalus",
-    category: "Overlay & Output",
+    category: "Outputs & Publish",
     desc: "Publishes timestamped detections and 3D poses over the board's Orion bus.",
     inputs: [
       { name: "detections", type: "Detections" },
@@ -593,7 +921,7 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     id: "daedalus.nt4_sink",
     name: "NetworkTables 4 Output",
     source: "Daedalus",
-    category: "Overlay & Output",
+    category: "Outputs & Publish",
     desc: "Streams target telemetry and robot field pose directly to WPILib NT4.",
     inputs: [
       { name: "pose", type: "Pose" },
@@ -609,7 +937,7 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     id: "daedalus.ring_indicator",
     name: "LED Ring Target Status",
     source: "Daedalus",
-    category: "Overlay & Output",
+    category: "Outputs & Publish",
     desc: "Lights the onboard LED ring green when the pipeline has a target lock.",
     inputs: [{ name: "locked", type: "Bool" }],
     outputs: [],
@@ -617,6 +945,22 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "brightness", label: "Brightness (%)", value: 65, min: 5, max: 100, step: 5 },
     ],
     baseUs: 95,
+  },
+  {
+    id: "styx.record_sink",
+    name: "On-Board Video Recorder",
+    source: "Styx",
+    category: "Outputs & Publish",
+    desc: "Writes compressed match footage directly to local storage when triggered.",
+    inputs: [
+      { name: "frame", type: "Frame" },
+      { name: "enable", type: "Bool" },
+    ],
+    outputs: [],
+    params: [
+      { key: "bitrate_mbps", label: "Bitrate (Mbps)", value: 8, min: 2, max: 25, step: 1 },
+    ],
+    baseUs: 540,
   },
 
   // ── Math & Logic (#ec4899) ──────────────────────────────────────────────────
@@ -698,5 +1042,127 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "in_max", label: "Input Max", value: 100, min: -100, max: 200, step: 1 },
     ],
     baseUs: 60,
+  },
+];
+
+// ── MCU-Compatible Compact Vision Node Catalog (ESP32 / USB-Serial Lab firmware) ──
+export const MCU_CATALOG: CatalogNode[] = [
+  {
+    id: "cam",
+    name: "MCU Camera (cam)",
+    source: "MCU",
+    category: "Camera & Input",
+    desc: "Captures compact R8 grayscale frames from the onboard MCU sensor or virtual feed.",
+    inputs: [],
+    outputs: [{ name: "gray", type: "Gray" }],
+    params: [
+      { key: "fps_cap", label: "FPS Cap", value: 0, min: 0, max: 120, step: 5 },
+    ],
+    baseUs: 420,
+  },
+  {
+    id: "blur",
+    name: "Box Blur (blur)",
+    source: "MCU",
+    category: "Filters & Preprocess",
+    desc: "Fast 3×3 integer box blur to denoise low-res MCU frames in SRAM.",
+    inputs: [{ name: "gray", type: "Gray" }],
+    outputs: [{ name: "gray", type: "Gray" }],
+    params: [
+      { key: "radius", label: "Radius", value: 1, min: 1, max: 3, step: 1 },
+    ],
+    baseUs: 310,
+  },
+  {
+    id: "sobel",
+    name: "Sobel Edges (sobel)",
+    source: "MCU",
+    category: "Filters & Preprocess",
+    desc: "Computes fast integer Sobel edge gradients for corner and quad extraction.",
+    inputs: [{ name: "gray", type: "Gray" }],
+    outputs: [{ name: "gray", type: "Gray" }],
+    params: [
+      { key: "gain", label: "Gradient Gain", value: 1, min: 1, max: 4, step: 1 },
+    ],
+    baseUs: 460,
+  },
+  {
+    id: "fast",
+    name: "FAST Corners (fast)",
+    source: "MCU",
+    category: "Filters & Preprocess",
+    desc: "Lightweight FAST-9 corner extractor tuned for ESP32-S3 SIMD.",
+    inputs: [{ name: "gray", type: "Gray" }],
+    outputs: [{ name: "detections", type: "Detections" }],
+    params: [
+      { key: "threshold", label: "Threshold", value: 24, min: 5, max: 90, step: 1 },
+    ],
+    baseUs: 540,
+  },
+  {
+    id: "threshold",
+    name: "Threshold (threshold)",
+    source: "MCU",
+    category: "Color & Threshold",
+    desc: "Fixed binary cutoff splitting grayscale pixels into a 1-bit foreground mask.",
+    inputs: [{ name: "gray", type: "Gray" }],
+    outputs: [{ name: "mask", type: "Mask" }],
+    params: [
+      { key: "threshold", label: "Cutoff", value: 128, min: 0, max: 255, step: 1 },
+    ],
+    baseUs: 190,
+  },
+  {
+    id: "otsu",
+    name: "Otsu Threshold (otsu)",
+    source: "MCU",
+    category: "Color & Threshold",
+    desc: "Histogram-based automatic binary thresholding for varying ambient light.",
+    inputs: [{ name: "gray", type: "Gray" }],
+    outputs: [{ name: "mask", type: "Mask" }],
+    params: [
+      { key: "bias", label: "Bias", value: 0, min: -40, max: 40, step: 1 },
+    ],
+    baseUs: 280,
+  },
+  {
+    id: "ccl",
+    name: "Connected Blobs (ccl)",
+    source: "MCU",
+    category: "Contours & Morphology",
+    desc: "Single-pass connected component labeling producing blob boxes and centroids.",
+    inputs: [{ name: "mask", type: "Mask" }],
+    outputs: [{ name: "detections", type: "Detections" }],
+    params: [
+      { key: "min_area", label: "Min Area (px)", value: 24, min: 4, max: 1000, step: 4 },
+    ],
+    baseUs: 620,
+  },
+  {
+    id: "apriltag",
+    name: "AprilTag (apriltag)",
+    source: "MCU",
+    category: "AprilTag & Fiducials",
+    desc: "Compact embedded AprilTag decoder emitting tag IDs and corner quads.",
+    inputs: [{ name: "gray", type: "Gray" }],
+    outputs: [{ name: "detections", type: "Detections" }],
+    params: [
+      { key: "family", label: "Tag Family", value: 1, min: 0, max: 3, step: 1, options: ["tag36h11", "16h5", "25h9", "36h10"], choice: "16h5" },
+      { key: "decimate", label: "Decimate", value: 2, min: 1, max: 4, step: 1 },
+    ],
+    baseUs: 2450,
+  },
+  {
+    id: "out",
+    name: "Serial / LED Out (out)",
+    source: "MCU",
+    category: "Outputs & Publish",
+    desc: "Publishes detections over USB-Serial telemetry and drives the onboard status LED.",
+    inputs: [{ name: "detections", type: "Detections" }],
+    outputs: [],
+    params: [
+      { key: "stream", label: "Stream Preview", value: 1, min: 0, max: 1, step: 1 },
+    ],
+    baseUs: 120,
   },
 ];

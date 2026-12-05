@@ -1,6 +1,8 @@
 <script lang="ts">
   // Multi-Device Orion Telemetry Grid (`#/dashboard`, `#/dashboard-win` solo pop-out, or embedded):
-  // - ZERO-LAG architecture: mutable off-reactive `fastMap` + `fastHist` flushed at 6 Hz via onMount interval
+  // - ZERO-LAG architecture: plain non-reactive `liveRawValues` + `liveRawHist` flushed at max 30 Hz
+  //   inside a single demand-driven `requestAnimationFrame` loop (pauses when tab is hidden) into
+  //   fine-grained per-key `$state.raw` cells; structural topic catalog is decoupled from live values
   // - Visible snap grid cells (`12×8`, `16×10`, `20×12`) with 1:1 pointer-tracked move/resize + ghost preview,
   //   and rock-solid Drag-and-Drop (HTML5 DnD + Pointer-Drag + Click-to-Drop)
   // - True responsive container-query cell scaling from `1×1` compact tiles through full-grid large tiles
@@ -11,12 +13,12 @@
   import { onMount, untrack } from "svelte";
   import Page from "../ui/Page.svelte";
   import Icon from "../ui/Icon.svelte";
-  import UnifiedChart from "../board/UnifiedChart.svelte";
+  import UnifiedChart, { type ChartSeries } from "../board/UnifiedChart.svelte";
   import ImuViewer from "../board/ImuViewer.svelte";
   import { call } from "../api/client";
   import { IS_WEB_MODE } from "../api/mode";
   import { inventory, subscribeFast, topic } from "../stores/app.svelte";
-  import type { BoardCamera, BoardReading, BoardView } from "../board/types";
+  import type { BoardCamera, BoardDevice, BoardReading, BoardView } from "../board/types";
   import { openPopoutStream, startCameraStream } from "../vision/cameraStream";
 
   let {
@@ -175,6 +177,11 @@
     );
   }
 
+  function isTruthyText(txt: string): boolean {
+    const v = txt.trim().toLowerCase();
+    return v === "true" || v === "on" || v === "yes" || v === "armed" || v === "enabled" || v === "locked" || v === "1";
+  }
+
   function inferDataKind(sourceKey: string, boardId?: string, widgetKind?: WidgetKind): DataKind {
     if (widgetKind && isContainerKind(widgetKind)) return "container";
     const sk = (sourceKey || "").trim().toLowerCase();
@@ -196,24 +203,28 @@
       return "pose";
     }
     if (boardId) {
-      const bv = topic<BoardView>(`board:${boardId}`);
-      if (bv?.hardware) {
+      // Read ONLY structural topic catalog (never live scalar values!) so type inference never
+      // recomputes on 30 Hz telemetry ticks.
+      const cat = boardCatalog[boardId];
+      if (cat) {
+        const exact = cat.dataKindByKey.get(sourceKey);
+        if (exact) return exact;
         const [devPart, readPart] = sourceKey.split(":");
-        for (const dev of bv.hardware) {
-          const dLo = dev.name.toLowerCase();
-          for (const r of dev.readings) {
-            const rLo = r.name.toLowerCase();
-            if (
-              `${dev.name}:${r.name}` === sourceKey ||
-              (devPart && readPart && dLo.includes(devPart.toLowerCase()) && rLo.includes(readPart.toLowerCase()))
-            ) {
-              if (r.number !== null) return "scalar";
-              if (r.text) return isBoolText(r.text) ? "boolean" : "text";
+        if (devPart && readPart) {
+          const dQ = devPart.toLowerCase();
+          const rQ = readPart.toLowerCase();
+          for (const rm of cat.readings) {
+            if (rm.devNameLower.includes(dQ) && rm.readingNameLower.includes(rQ)) {
+              return rm.dataKind;
             }
           }
         }
       }
-      if (fastSnap[`${boardId}|${sourceKey}`] !== undefined) return "scalar";
+      if (liveRawValues.has(`${boardId}|${sourceKey}`)) {
+        const sample = liveRawValues.get(`${boardId}|${sourceKey}`);
+        if (sample?.num !== null && sample?.num !== undefined) return "scalar";
+        if (sample?.bool !== undefined) return "boolean";
+      }
     }
     if (
       sk.includes("bool") ||
@@ -307,15 +318,30 @@
       : "atlas.elastic.pages.v3",
   );
 
-  const allDevices = $derived(inventory().devices);
-  const orionBoards = $derived(
-    allDevices.filter(
-      (d) =>
+  // Stabilize Orion board list by (id, name) primitive signature so unrelated inventory ticks
+  // (activity log, robot counts, presence heartbeats) never rebuild topic trees or subscriptions.
+  const orionBoardSig = $derived.by(() => {
+    const devices = inventory().devices;
+    const parts: string[] = [];
+    for (const d of devices) {
+      if (
         d.identity.state === "running" &&
         d.role !== "controller" &&
-        (d.presence === "online" || d.id === defaultBoardId),
-    ),
-  );
+        (d.presence === "online" || d.id === defaultBoardId)
+      ) {
+        parts.push(`${d.id}\x00${d.name}`);
+      }
+    }
+    return parts.join("\x01");
+  });
+  const orionBoards = $derived.by(() => {
+    if (!orionBoardSig) return [] as { id: string; name: string }[];
+    return orionBoardSig.split("\x01").map((entry) => {
+      const sep = entry.indexOf("\x00");
+      return { id: entry.slice(0, sep), name: entry.slice(sep + 1) };
+    });
+  });
+  const primaryBoardId = $derived(defaultBoardId || orionBoards[0]?.id || "");
 
   function defaultPages(primaryId: string): DashPage[] {
     return [
@@ -408,12 +434,341 @@
     }
   });
 
-  // Off-reactive high-frequency caches flushed cleanly at 6 Hz (ZERO reactive storms!)
-  const fastMap = new Map<string, number>();
-  const fastHist = new Map<string, number[]>();
-  let fastSnap = $state<Record<string, number>>({});
-  let fastTick = $state(0);
-  let camFrames = $state<Record<string, { src: string; fps: number; status: "waiting" | "live" | "error" }>>({});
+  // ── Zero-Lag Telemetry Engine ─────────────────────────────────────────────────────────────
+  // Plain non-reactive ingestion maps -> single 30 Hz (>= 33 ms) rAF batch flush -> fine-grained
+  // per-key `$state.raw` LiveCells. Layout `pages`/`widgets` are NEVER cloned on telemetry ticks.
+  type LiveSample = {
+    num: number | null;
+    text: string;
+    bool?: boolean;
+  };
+
+  type CatalogReadingMeta = {
+    devName: string;
+    devNameLower: string;
+    devShown: string;
+    readingName: string;
+    readingNameLower: string;
+    sourceKey: string;
+    unit?: string;
+    min?: number;
+    max?: number;
+    warn?: number;
+    dataKind: DataKind;
+  };
+
+  type BoardTopicCatalog = {
+    boardId: string;
+    sig: string;
+    cameras: BoardCamera[];
+    readings: CatalogReadingMeta[];
+    dataKindByKey: Map<string, DataKind>;
+  };
+
+  class LiveCell {
+    num = $state.raw<number | null>(null);
+    text = $state.raw<string>("");
+    bool = $state.raw<boolean | undefined>(undefined);
+    history = $state.raw<number[]>([]);
+    angleDeg = $state.raw<number>(0);
+    hasLive = $state.raw<boolean>(false);
+    // Plain non-reactive consumer hints so we only copy history or step angles for keys that need them.
+    wantsHistory = false;
+    wantsAngle = false;
+
+    constructor(seed?: LiveSample, seedHist?: number[], seedAngle?: number) {
+      if (seed) {
+        this.num = seed.num;
+        this.text = seed.text;
+        this.bool = seed.bool;
+        this.history = seedHist && seedHist.length > 0 ? seedHist.slice() : seed.num !== null ? [seed.num] : [];
+        this.angleDeg = seedAngle ?? (seed.num ?? 0);
+        this.hasLive = true;
+      }
+    }
+  }
+
+  class CamCell {
+    src = $state.raw<string>("");
+    fps = $state.raw<number>(0);
+    status = $state.raw<"waiting" | "live" | "error">("waiting");
+  }
+
+  // Plain non-reactive buffers (zero Svelte proxy overhead on incoming 20-60 Hz packets!)
+  const liveRawValues = new Map<string, LiveSample>();
+  const liveRawHist = new Map<string, number[]>();
+  const liveDirtyKeys = new Set<string>();
+  const liveDirtyHistKeys = new Set<string>();
+  const fastSourceTimes = new Map<string, number>();
+  const boardHardwareCache = new Map<string, BoardDevice[]>();
+
+  // Shortest-arc continuous angle tracking per compass/gyro key (never whips 360° across ±180°)
+  const liveAngleTarget = new Map<string, number>();
+  const liveAngleDisplay = new Map<string, number>();
+  const activeAngleKeys = new Set<string>();
+
+  // Per-key reactive read cells (isolated per topic so updating yaw NEVER re-renders sibling tiles)
+  const liveCells = new Map<string, LiveCell>();
+  const camCells = new Map<string, CamCell>();
+  const chartSeriesCache = new Map<string, { sig: string; series: ChartSeries[] }>();
+
+  // Structural board topic catalog (updated ONLY when devices/reading keys/cameras change — NEVER on value ticks)
+  let boardCatalog = $state.raw<Record<string, BoardTopicCatalog>>({});
+
+  let liveDirty = false;
+  const FLUSH_INTERVAL_MS = 33; // max 30 Hz UI snapshot flush
+  let rafId = 0;
+  let lastFlushMs = 0;
+  let isMounted = false;
+
+  function normalizeAngle180(deg: number): number {
+    let a = (((deg + 180) % 360) + 360) % 360 - 180;
+    if (a === -180 && deg > 0) a = 180;
+    return a;
+  }
+
+  function shortestAngleDelta(fromDeg: number, toDeg: number): number {
+    let d = (((toDeg - fromDeg + 180) % 360) + 360) % 360 - 180;
+    if (d === -180 && toDeg > fromDeg) d = 180;
+    return d;
+  }
+
+  function getLiveCell(key: string, wantsHistory = false, wantsAngle = false): LiveCell {
+    let cell = liveCells.get(key);
+    if (!cell) {
+      const seed = liveRawValues.get(key);
+      const seedHist = wantsHistory ? liveRawHist.get(key) : undefined;
+      const seedAngle = wantsAngle ? (liveAngleDisplay.get(key) ?? liveAngleTarget.get(key) ?? seed?.num ?? 0) : 0;
+      cell = new LiveCell(seed, seedHist, seedAngle);
+      cell.wantsHistory = wantsHistory;
+      cell.wantsAngle = wantsAngle;
+      if (wantsAngle && seed?.num !== null && seed?.num !== undefined && !liveAngleTarget.has(key)) {
+        liveAngleTarget.set(key, seed.num);
+        liveAngleDisplay.set(key, seed.num);
+      }
+      liveCells.set(key, cell);
+    } else {
+      if (wantsHistory && !cell.wantsHistory) {
+        cell.wantsHistory = true;
+        if (liveRawHist.has(key) || liveRawValues.has(key)) {
+          liveDirtyHistKeys.add(key);
+          liveDirtyKeys.add(key);
+          liveDirty = true;
+          scheduleFlush();
+        }
+      }
+      if (wantsAngle && !cell.wantsAngle) {
+        cell.wantsAngle = true;
+        const seedNum = liveRawValues.get(key)?.num;
+        if (seedNum !== null && seedNum !== undefined && Number.isFinite(seedNum)) {
+          if (!liveAngleTarget.has(key)) {
+            liveAngleTarget.set(key, seedNum);
+            liveAngleDisplay.set(key, seedNum);
+          }
+          activeAngleKeys.add(key);
+          scheduleFlush();
+        }
+      }
+    }
+    return cell;
+  }
+
+  function getCamCell(widgetId: string): CamCell {
+    let cell = camCells.get(widgetId);
+    if (!cell) {
+      cell = new CamCell();
+      camCells.set(widgetId, cell);
+    }
+    return cell;
+  }
+
+  function scheduleFlush() {
+    if (!isMounted || rafId !== 0) return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    rafId = window.requestAnimationFrame(flushFrame);
+  }
+
+  function syncSampleToCell(key: string, cell: LiveCell, sample: LiveSample, histChanged: boolean) {
+    if (!cell.hasLive) cell.hasLive = true;
+    if (cell.num !== sample.num) cell.num = sample.num;
+    if (cell.text !== sample.text) cell.text = sample.text;
+    if (cell.bool !== sample.bool) cell.bool = sample.bool;
+    if (cell.wantsHistory && (histChanged || cell.history.length === 0)) {
+      const h = liveRawHist.get(key);
+      if (h && h.length > 0) {
+        cell.history = h.slice();
+      } else if (sample.num !== null) {
+        cell.history = [sample.num];
+      }
+    }
+    if (cell.wantsAngle && sample.num !== null) {
+      const target = liveAngleTarget.get(key);
+      if (target === undefined) {
+        liveAngleTarget.set(key, sample.num);
+        liveAngleDisplay.set(key, sample.num);
+        if (cell.angleDeg !== sample.num) cell.angleDeg = sample.num;
+      } else {
+        const cur = liveAngleDisplay.get(key);
+        if (cur === undefined) {
+          liveAngleDisplay.set(key, target);
+          if (cell.angleDeg !== target) cell.angleDeg = target;
+        } else if (Math.abs(target - cur) > 0.001) {
+          activeAngleKeys.add(key);
+        }
+      }
+    }
+  }
+
+  function flushFrame(now: number) {
+    rafId = 0;
+    if (!isMounted) return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    if (!liveDirty && activeAngleKeys.size === 0) return;
+
+    if (lastFlushMs > 0 && now - lastFlushMs < FLUSH_INTERVAL_MS) {
+      rafId = window.requestAnimationFrame(flushFrame);
+      return;
+    }
+    lastFlushMs = now;
+
+    const keys = activePageKeys;
+
+    if (liveDirty) {
+      liveDirty = false;
+      for (const key of liveDirtyKeys) {
+        if (!keys.has(key)) continue;
+        const cell = liveCells.get(key);
+        if (!cell) continue;
+        const sample = liveRawValues.get(key);
+        if (!sample) continue;
+        syncSampleToCell(key, cell, sample, liveDirtyHistKeys.has(key));
+      }
+      liveDirtyKeys.clear();
+      liveDirtyHistKeys.clear();
+    }
+
+    // Shortest-arc gyro needle stepping (smoothly crosses ±180° seam, settles to 0% idle CPU)
+    if (activeAngleKeys.size > 0) {
+      for (const key of Array.from(activeAngleKeys)) {
+        if (!keys.has(key)) {
+          activeAngleKeys.delete(key);
+          continue;
+        }
+        const cell = liveCells.get(key);
+        const target = liveAngleTarget.get(key);
+        if (!cell || !cell.wantsAngle || target === undefined) {
+          activeAngleKeys.delete(key);
+          continue;
+        }
+        const cur = liveAngleDisplay.get(key) ?? target;
+        const diff = target - cur;
+        if (Math.abs(diff) <= 0.12) {
+          let settled = target;
+          if (Math.abs(settled) > 720) {
+            settled = normalizeAngle180(settled);
+            liveAngleTarget.set(key, settled);
+          }
+          liveAngleDisplay.set(key, settled);
+          if (cell.angleDeg !== settled) cell.angleDeg = settled;
+          activeAngleKeys.delete(key);
+        } else {
+          const next = cur + diff * 0.55;
+          liveAngleDisplay.set(key, next);
+          if (cell.angleDeg !== next) cell.angleDeg = next;
+        }
+      }
+    }
+
+    if (liveDirty || activeAngleKeys.size > 0) {
+      scheduleFlush();
+    }
+  }
+
+  function ingestRawScalar(key: string, v: number, appendHist: boolean, nowMs: number) {
+    if (!Number.isFinite(v)) return;
+    fastSourceTimes.set(key, nowMs);
+    const prev = liveRawValues.get(key);
+    const text = v.toFixed(1);
+    const changed = !prev || prev.num !== v || prev.text !== text;
+    if (changed) {
+      liveRawValues.set(key, { num: v, text, bool: v > 0 });
+      liveDirtyKeys.add(key);
+      liveDirty = true;
+    }
+    if (appendHist) {
+      let h = liveRawHist.get(key);
+      if (!h) {
+        h = [v];
+        liveRawHist.set(key, h);
+        liveDirtyHistKeys.add(key);
+        liveDirtyKeys.add(key);
+        liveDirty = true;
+      } else {
+        h.push(v);
+        if (h.length > 48) h.shift();
+        if (liveCells.get(key)?.wantsHistory) {
+          liveDirtyHistKeys.add(key);
+          liveDirtyKeys.add(key);
+          liveDirty = true;
+        }
+      }
+    }
+    // Track shortest-arc continuous target angle for compass/gyro consumers
+    const prevTarget = liveAngleTarget.get(key);
+    if (prevTarget !== undefined) {
+      const delta = shortestAngleDelta(prevTarget, v);
+      if (Math.abs(delta) > 0.001) {
+        liveAngleTarget.set(key, prevTarget + delta);
+        if (liveCells.get(key)?.wantsAngle) {
+          activeAngleKeys.add(key);
+        }
+      }
+    } else if (liveCells.get(key)?.wantsAngle) {
+      liveAngleTarget.set(key, v);
+      liveAngleDisplay.set(key, v);
+      activeAngleKeys.add(key);
+    }
+  }
+
+  function ingestRawReading(key: string, r: BoardReading, nowMs: number) {
+    // Do not clobber a fresher 20-30 Hz fast scalar stream with a 1 Hz slow board snapshot
+    if (nowMs - (fastSourceTimes.get(key) ?? 0) < 1500) return;
+    const n = r.number;
+    const text = r.text ?? (n !== null ? n.toFixed(1) : "—");
+    const bool = r.text && isBoolText(r.text) ? isTruthyText(r.text) : n !== null ? n > 0 : undefined;
+    const prev = liveRawValues.get(key);
+    const changed = !prev || prev.num !== n || prev.text !== text || prev.bool !== bool;
+    if (changed) {
+      liveRawValues.set(key, { num: n, text, bool });
+      liveDirtyKeys.add(key);
+      liveDirty = true;
+    }
+    if (r.history && r.history.length > 0) {
+      const prevH = liveRawHist.get(key);
+      const nextLast = r.history[r.history.length - 1];
+      const prevLast = prevH && prevH.length > 0 ? prevH[prevH.length - 1] : undefined;
+      if (!prevH || prevH.length !== r.history.length || prevLast !== nextLast) {
+        liveRawHist.set(key, r.history.slice(-48));
+        liveDirtyHistKeys.add(key);
+        liveDirtyKeys.add(key);
+        liveDirty = true;
+      }
+    }
+    if (n !== null && Number.isFinite(n)) {
+      const prevTarget = liveAngleTarget.get(key);
+      if (prevTarget !== undefined) {
+        const delta = shortestAngleDelta(prevTarget, n);
+        if (Math.abs(delta) > 0.001) {
+          liveAngleTarget.set(key, prevTarget + delta);
+          if (liveCells.get(key)?.wantsAngle) activeAngleKeys.add(key);
+        }
+      } else if (liveCells.get(key)?.wantsAngle) {
+        liveAngleTarget.set(key, n);
+        liveAngleDisplay.set(key, n);
+        activeAngleKeys.add(key);
+      }
+    }
+  }
 
   // Grid measurement (for dynamic chart scaling when tiles grow large)
   let gridEl = $state<HTMLDivElement | null>(null);
@@ -481,6 +836,78 @@
   );
   const activeTreePayload = $derived(draggingTree ?? armedTree);
 
+  // Active page's non-local topic bindings (derived strictly from layout/config, NEVER telemetry ticks)
+  const activeBindingMeta = $derived.by(() => {
+    const keys = new Set<string>();
+    const fuzzy: {
+      boardId: string;
+      sourceKey: string;
+      cacheKey: string;
+      devPart: string;
+      readPart: string;
+    }[] = [];
+    const seenFuzzy = new Set<string>();
+    const addBinding = (boardId: string, sourceKey: string) => {
+      if (!boardId || !sourceKey || sourceKey.startsWith("local:")) return;
+      const cacheKey = `${boardId}|${sourceKey}`;
+      keys.add(cacheKey);
+      const colon = sourceKey.indexOf(":");
+      if (colon > 0 && !seenFuzzy.has(cacheKey)) {
+        seenFuzzy.add(cacheKey);
+        fuzzy.push({
+          boardId,
+          sourceKey,
+          cacheKey,
+          devPart: sourceKey.slice(0, colon).toLowerCase(),
+          readPart: sourceKey.slice(colon + 1).toLowerCase(),
+        });
+      }
+    };
+    for (const w of widgets) {
+      addBinding(w.boardId, w.sourceKey);
+      if (w.items) {
+        for (const it of w.items) {
+          addBinding(it.boardId || w.boardId, it.sourceKey);
+        }
+      }
+    }
+    return { keys, fuzzy };
+  });
+  const activePageKeys = $derived(activeBindingMeta.keys);
+
+  // Sync any already-buffered raw telemetry into LiveCells when switching pages or adding/rebinding widgets
+  $effect(() => {
+    const meta = activeBindingMeta;
+    untrack(() => {
+      const nowMs = performance.now();
+      for (const b of meta.fuzzy) {
+        if (!liveRawValues.has(b.cacheKey)) {
+          const hw = boardHardwareCache.get(b.boardId);
+          if (hw) {
+            for (const dev of hw) {
+              const dLo = dev.name.toLowerCase();
+              if (!dLo.includes(b.devPart)) continue;
+              for (const r of dev.readings) {
+                if (r.name.toLowerCase().includes(b.readPart)) {
+                  ingestRawReading(b.cacheKey, r, nowMs);
+                  break;
+                }
+              }
+            }
+          }
+        }
+      }
+      for (const key of meta.keys) {
+        const cell = liveCells.get(key);
+        const sample = liveRawValues.get(key);
+        if (cell && sample) {
+          syncSampleToCell(key, cell, sample, true);
+        }
+      }
+      if (liveDirty || activeAngleKeys.size > 0) scheduleFlush();
+    });
+  });
+
   function openTopicsDrawer() {
     drawerTab = "topics";
     drawerOpen = true;
@@ -524,14 +951,14 @@
     } catch {
       // Fall back to defaults
     }
-    const primary = untrack(() => defaultBoardId || orionBoards[0]?.id || "");
+    const primary = untrack(() => primaryBoardId);
     pages = defaultPages(primary);
     activePageId = pages[0]!.id;
   });
 
   // Backfill boardId on seeded widgets once the first online board appears
   $effect(() => {
-    const firstId = defaultBoardId || orionBoards[0]?.id || "";
+    const firstId = primaryBoardId;
     if (!firstId) return;
     const needsFill = untrack(() => pages.some((p) => p.widgets.some((w) => !w.boardId)));
     if (needsFill) {
@@ -542,35 +969,36 @@
     }
   });
 
-  // Open online boards & subscribe to their 20-30 Hz fast telemetry while Telemetry Grid is shown
+  // Open online boards & subscribe to their 20-30 Hz fast telemetry into plain non-reactive maps
   const openBoardKey = $derived(orionBoards.map((b) => b.id).sort().join(","));
   $effect(() => {
     const ids = openBoardKey ? openBoardKey.split(",") : [];
     const unsubs: (() => void)[] = [];
-    const pushFast = (key: string, v: number) => {
-      fastMap.set(key, v);
-      let h = fastHist.get(key);
-      if (!h) {
-        h = [v];
-        fastHist.set(key, h);
-      } else {
-        h.push(v);
-        if (h.length > 48) h.shift();
-      }
-    };
     for (const bid of ids) {
       void call("board.open", { id: bid }).catch(() => {});
       unsubs.push(
         subscribeFast(bid, (fast) => {
+          const nowMs = performance.now();
           if (fast.scalars) {
             for (const [k, v] of Object.entries(fast.scalars)) {
-              if (typeof v === "number" && Number.isFinite(v)) pushFast(`${bid}|${k}`, v);
+              if (typeof v === "number" && Number.isFinite(v)) {
+                ingestRawScalar(`${bid}|${k}`, v, true, nowMs);
+              }
             }
           }
           if (fast.imu?.euler) {
-            pushFast(`${bid}|imu:roll`, fast.imu.euler[0]);
-            pushFast(`${bid}|imu:pitch`, fast.imu.euler[1]);
-            pushFast(`${bid}|imu:yaw`, fast.imu.euler[2]);
+            ingestRawScalar(`${bid}|imu:roll`, fast.imu.euler[0], true, nowMs);
+            ingestRawScalar(`${bid}|imu:pitch`, fast.imu.euler[1], true, nowMs);
+            ingestRawScalar(`${bid}|imu:yaw`, fast.imu.euler[2], true, nowMs);
+          } else if (fast.imu?.quat) {
+            const [qw, qx, qy, qz] = fast.imu.quat;
+            const yawDeg = Math.atan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz)) * (180 / Math.PI);
+            if (Number.isFinite(yawDeg)) {
+              ingestRawScalar(`${bid}|imu:yaw`, yawDeg, true, nowMs);
+            }
+          }
+          if (liveDirty || activeAngleKeys.size > 0) {
+            scheduleFlush();
           }
         }),
       );
@@ -581,14 +1009,118 @@
     };
   });
 
-  // Flush fast telemetry cleanly at 6 Hz + Escape to cancel armed drop / context menu / overlay drawer
-  onMount(() => {
-    const timer = window.setInterval(() => {
-      if (fastMap.size > 0) {
-        fastSnap = Object.fromEntries(fastMap);
-        fastTick += 1;
+  // Single board:<id> ingestion bridge:
+  // 1) Feeds non-fast hardware reading values into plain `liveRawValues` (throttled via 30 Hz rAF)
+  // 2) Updates structural `boardCatalog` ONLY when devices/reading keys/cameras actually change
+  $effect(() => {
+    const ids = openBoardKey ? openBoardKey.split(",") : [];
+    if (ids.length === 0) return;
+    const nowMs = performance.now();
+    const fuzzyList = untrack(() => activeBindingMeta.fuzzy);
+    let catalogChanged = false;
+    let nextCatalogMap: Record<string, BoardTopicCatalog> | null = null;
+
+    for (const bid of ids) {
+      const bv = topic<BoardView>(`board:${bid}`);
+      if (!bv) continue;
+      const hw = bv.hardware ?? [];
+      boardHardwareCache.set(bid, hw);
+
+      // 1) Ingest live reading values into plain non-reactive maps
+      const bidFuzzy = fuzzyList.filter((f) => f.boardId === bid);
+      for (const dev of hw) {
+        const dLo = dev.name.toLowerCase();
+        for (const r of dev.readings) {
+          ingestRawReading(`${bid}|${dev.name}:${r.name}`, r, nowMs);
+          if (bidFuzzy.length > 0) {
+            const rLo = r.name.toLowerCase();
+            for (const f of bidFuzzy) {
+              if (dLo.includes(f.devPart) && rLo.includes(f.readPart)) {
+                ingestRawReading(f.cacheKey, r, nowMs);
+              }
+            }
+          }
+        }
       }
-    }, 160);
+
+      // 2) Compute structural schema signature (NO live scalar values!)
+      const sigParts: string[] = [];
+      const cams = bv.cameras ?? [];
+      for (const c of cams) {
+        sigParts.push(`C:${c.id}:${c.name}`);
+      }
+      for (const dev of hw) {
+        for (const r of dev.readings) {
+          if (r.number === null && !r.text) continue;
+          const dk: DataKind = r.number !== null ? "scalar" : r.text && isBoolText(r.text) ? "boolean" : "text";
+          sigParts.push(`R:${dev.name}:${dev.shown}:${r.name}:${dk}:${r.unit ?? ""}:${r.low ?? ""}:${r.high ?? ""}:${r.warn_high ?? ""}`);
+        }
+      }
+      const sig = sigParts.join("|");
+      const prevCat = untrack(() => boardCatalog[bid]);
+      if (!prevCat || prevCat.sig !== sig) {
+        const readings: CatalogReadingMeta[] = [];
+        const dataKindByKey = new Map<string, DataKind>();
+        for (const dev of hw) {
+          const dLo = dev.name.toLowerCase();
+          for (const r of dev.readings) {
+            if (r.number === null && !r.text) continue;
+            const dk: DataKind = r.number !== null ? "scalar" : r.text && isBoolText(r.text) ? "boolean" : "text";
+            const sourceKey = `${dev.name}:${r.name}`;
+            dataKindByKey.set(sourceKey, dk);
+            readings.push({
+              devName: dev.name,
+              devNameLower: dLo,
+              devShown: dev.shown,
+              readingName: r.name,
+              readingNameLower: r.name.toLowerCase(),
+              sourceKey,
+              unit: r.unit ?? undefined,
+              min: r.low ?? undefined,
+              max: r.high ?? undefined,
+              warn: r.warn_high ?? undefined,
+              dataKind: dk,
+            });
+          }
+        }
+        if (!nextCatalogMap) {
+          nextCatalogMap = { ...untrack(() => boardCatalog) };
+        }
+        nextCatalogMap[bid] = {
+          boardId: bid,
+          sig,
+          cameras: cams.slice(),
+          readings,
+          dataKindByKey,
+        };
+        catalogChanged = true;
+      }
+    }
+
+    if (catalogChanged && nextCatalogMap) {
+      boardCatalog = nextCatalogMap;
+    }
+    if (liveDirty || activeAngleKeys.size > 0) {
+      scheduleFlush();
+    }
+  });
+
+  // Single 30 Hz rAF flush lifecycle (pauses when tab is hidden) + global Esc / context menu listeners
+  onMount(() => {
+    isMounted = true;
+    if (liveDirty || activeAngleKeys.size > 0) {
+      scheduleFlush();
+    }
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (rafId !== 0) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else if (liveDirty || activeAngleKeys.size > 0) {
+        scheduleFlush();
+      }
+    };
     const closeCtx = () => (ctxMenu = null);
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -602,12 +1134,18 @@
         }
       }
     };
+    document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("click", closeCtx);
     window.addEventListener("resize", closeCtx);
     window.addEventListener("keydown", onKeyDown);
     return () => {
-      clearInterval(timer);
+      isMounted = false;
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
       if (toastTimer !== null) clearTimeout(toastTimer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener("click", closeCtx);
       window.removeEventListener("resize", closeCtx);
       window.removeEventListener("keydown", onKeyDown);
@@ -622,7 +1160,8 @@
     const updateCell = () => {
       const rect = el.getBoundingClientRect();
       if (rect.height > 0 && rows > 0) {
-        gridCellH = Math.max(48, (rect.height - (rows - 1) * 6) / rows);
+        const nextH = Math.max(48, (rect.height - (rows - 1) * 6) / rows);
+        if (Math.abs(nextH - gridCellH) > 0.5) gridCellH = nextH;
       }
     };
     updateCell();
@@ -657,6 +1196,7 @@
       const wid = w.id;
       timers.push(
         window.setInterval(() => {
+          if (typeof document !== "undefined" && document.hidden) return;
           containerIdx[wid] = ((containerIdx[wid] ?? 0) + 1) % len;
         }, ms),
       );
@@ -666,11 +1206,11 @@
     };
   });
 
-  // Live camera streams for any camera widget on the active page
+  // Live camera streams for any camera widget on the active page (isolated per-widget CamCell)
   const cameraWidgetKey = $derived(
     widgets
       .filter((w) => w.kind === "camera" && w.boardId)
-      .map((w) => `${w.id}:${w.boardId}:${w.cameraId ?? ""}`)
+      .map((w) => `${w.id}:${w.boardId}:${w.cameraId ?? ""}:${boardCatalog[w.boardId]?.cameras.length ?? 0}`)
       .join("|"),
   );
   $effect(() => {
@@ -679,23 +1219,22 @@
     const camWidgets = untrack(() => widgets.filter((w) => w.kind === "camera" && w.boardId));
     const stops: (() => void)[] = [];
     for (const w of camWidgets) {
-      const bv = untrack(() => topic<BoardView>(`board:${w.boardId}`));
-      const cam: BoardCamera | undefined =
-        bv?.cameras?.find((c) => c.id === w.cameraId) ?? bv?.cameras?.[0];
+      const cams =
+        untrack(() => boardCatalog[w.boardId]?.cameras) ??
+        untrack(() => topic<BoardView>(`board:${w.boardId}`)?.cameras) ??
+        [];
+      const cam: BoardCamera | undefined = cams.find((c) => c.id === w.cameraId) ?? cams[0];
       if (!cam) continue;
+      const cell = getCamCell(w.id);
       stops.push(
         startCameraStream(
           w.boardId,
           cam,
           (u) => {
-            camFrames = {
-              ...camFrames,
-              [w.id]: {
-                src: u.src || camFrames[w.id]?.src || "",
-                fps: u.fps,
-                status: u.status,
-              },
-            };
+            if (typeof document !== "undefined" && document.hidden) return;
+            if (u.src && cell.src !== u.src) cell.src = u.src;
+            if (cell.fps !== u.fps) cell.fps = u.fps;
+            if (cell.status !== u.status) cell.status = u.status;
           },
           { intervalMs: 90 },
         ),
@@ -706,122 +1245,241 @@
     };
   });
 
-  function resolveSource(
+  // Deterministic preview fallbacks (constant references — zero per-frame allocations)
+  const FB_TEMP = { num: 47.2, text: "47.2", history: [45.1, 45.8, 46.2, 46.7, 47.0, 47.2] };
+  const FB_VOLT = { num: 12.4, text: "12.4", history: [12.3, 12.4, 12.4, 12.35, 12.4] };
+  const FB_WATT = { num: 4.8, text: "4.8", history: [4.2, 4.4, 4.9, 4.7, 4.6, 5.1, 4.8] };
+  const FB_YAW = { num: 24.5, text: "24.5", history: [20.0, 22.1, 23.8, 24.5] };
+  const FB_EMPTY_HIST: number[] = [];
+
+  function fallbackForSource(
+    sourceKey: string,
+    fallbackKind?: string,
+    localNum?: number,
+    bannerText?: string,
+  ): { num: number | null; text: string; history: number[] } {
+    const sk = sourceKey.toLowerCase();
+    if (sk.includes("temp")) return FB_TEMP;
+    if (sk.includes("voltage")) return FB_VOLT;
+    if (sk.includes("watt") || sk.includes("power")) return FB_WATT;
+    if (sk.includes("yaw")) return FB_YAW;
+    if (fallbackKind === "compass") return FB_YAW;
+    if (fallbackKind === "gauge") return FB_TEMP;
+    if (fallbackKind === "bar") return FB_VOLT;
+    if (fallbackKind === "chart" || fallbackKind === "spark" || fallbackKind === "sparkline") return FB_WATT;
+    if (fallbackKind === "text" || fallbackKind === "banner") {
+      return { num: null, text: bannerText || "NOMINAL", history: FB_EMPTY_HIST };
+    }
+    return { num: localNum ?? null, text: localNum !== undefined ? String(localNum) : "—", history: FB_EMPTY_HIST };
+  }
+
+  // Fine-grained isolated per-widget readers (each widget subscribes ONLY to its own topic's LiveCell fields!)
+  function readScalarCell(
+    boardId: string,
+    sourceKey: string,
+    fallbackKind?: string,
+    localNum?: number,
+    localBool?: boolean,
+  ): { num: number | null; text: string } {
+    if (sourceKey.startsWith("local:")) {
+      const v = localNum ?? (localBool ? 1 : 0);
+      return { num: v, text: String(v) };
+    }
+    if (boardId) {
+      const cell = getLiveCell(`${boardId}|${sourceKey}`, false, false);
+      if (cell.hasLive) return { num: cell.num, text: cell.text };
+    }
+    return fallbackForSource(sourceKey, fallbackKind, localNum);
+  }
+
+  function readCompassCell(
+    boardId: string,
+    sourceKey: string,
+    localNum?: number,
+  ): { deg: number; needleDeg: number; text: string } {
+    if (sourceKey.startsWith("local:")) {
+      const deg = localNum ?? 24.5;
+      return { deg, needleDeg: deg, text: deg.toFixed(1) };
+    }
+    if (boardId) {
+      const key = `${boardId}|${sourceKey}`;
+      const cell = getLiveCell(key, false, true);
+      if (cell.hasLive) {
+        const raw = cell.num ?? 0;
+        const needle = liveAngleDisplay.has(key) ? cell.angleDeg : raw;
+        return { deg: raw, needleDeg: needle, text: raw.toFixed(1) };
+      }
+    }
+    const fb = fallbackForSource(sourceKey, "compass", localNum);
+    const deg = fb.num ?? 24.5;
+    return { deg, needleDeg: deg, text: deg.toFixed(1) };
+  }
+
+  function readSparkCell(
+    boardId: string,
+    sourceKey: string,
+    fallbackKind?: string,
+    localNum?: number,
+    localBool?: boolean,
+  ): { num: number | null; text: string; history: number[] } {
+    if (sourceKey.startsWith("local:")) {
+      const v = localNum ?? (localBool ? 1 : 0);
+      return { num: v, text: String(v), history: [v] };
+    }
+    if (boardId) {
+      const cell = getLiveCell(`${boardId}|${sourceKey}`, true, false);
+      if (cell.hasLive) {
+        return {
+          num: cell.num,
+          text: cell.text,
+          history: cell.history.length > 0 ? cell.history : cell.num !== null ? [cell.num] : FB_EMPTY_HIST,
+        };
+      }
+    }
+    return fallbackForSource(sourceKey, fallbackKind, localNum);
+  }
+
+  function readTextCell(
     boardId: string,
     sourceKey: string,
     fallbackKind?: string,
     localNum?: number,
     localBool?: boolean,
     bannerText?: string,
-  ): { num: number | null; text: string; history: number[] } {
-    void fastTick; // keep sparkline histories synced with 6 Hz flush
+  ): { num: number | null; text: string; bool?: boolean } {
     if (sourceKey.startsWith("local:")) {
-      if (fallbackKind === "text" || fallbackKind === "banner") {
-        const txt = bannerText?.trim() || (localBool !== undefined && inferDataKind(sourceKey) === "boolean" ? (localBool ? "ACTIVE" : "INACTIVE") : "ORION TELEMETRY ACTIVE");
-        return { num: localNum ?? (localBool ? 1 : 0), text: txt, history: [] };
-      }
-      const v = localNum ?? (localBool ? 1 : 0);
-      return { num: v, text: String(v), history: [v] };
+      const txt =
+        bannerText?.trim() ||
+        (localBool !== undefined && inferDataKind(sourceKey) === "boolean"
+          ? localBool
+            ? "ACTIVE"
+            : "INACTIVE"
+          : "ORION TELEMETRY ACTIVE");
+      return { num: localNum ?? (localBool ? 1 : 0), text: txt, bool: localBool };
     }
-    const cacheKey = `${boardId}|${sourceKey}`;
-    const fastVal = fastSnap[cacheKey];
-    const fHist = fastHist.get(cacheKey);
-    const bv = boardId ? topic<BoardView>(`board:${boardId}`) : undefined;
-    if (bv?.hardware) {
-      const [devPart, readPart] = sourceKey.split(":");
-      for (const dev of bv.hardware) {
-        const dLo = dev.name.toLowerCase();
-        for (const r of dev.readings) {
-          const rLo = r.name.toLowerCase();
-          if (
-            `${dev.name}:${r.name}` === sourceKey ||
-            (devPart && readPart && dLo.includes(devPart.toLowerCase()) && rLo.includes(readPart.toLowerCase()))
-          ) {
-            const n = fastVal ?? r.number;
-            const hist =
-              fHist && fHist.length > 1
-                ? fHist
-                : r.history && r.history.length > 0
-                  ? r.history
-                  : n !== null
-                    ? [n]
-                    : [];
-            return {
-              num: n,
-              text: fastVal !== undefined ? fastVal.toFixed(1) : r.text ?? (n !== null ? n.toFixed(1) : "—"),
-              history: hist,
-            };
-          }
-        }
-      }
+    if (boardId) {
+      const cell = getLiveCell(`${boardId}|${sourceKey}`, false, false);
+      if (cell.hasLive) return { num: cell.num, text: cell.text, bool: cell.bool };
     }
-    if (fastVal !== undefined) {
-      return {
-        num: fastVal,
-        text: fastVal.toFixed(1),
-        history: fHist && fHist.length > 1 ? fHist : [fastVal],
-      };
-    }
-    // Helpful deterministic preview values when simulated board lacks a specific reading
-    const sk = sourceKey.toLowerCase();
-    if (sk.includes("temp")) return { num: 47.2, text: "47.2", history: [45.1, 45.8, 46.2, 46.7, 47.0, 47.2] };
-    if (sk.includes("voltage")) return { num: 12.4, text: "12.4", history: [12.3, 12.4, 12.4, 12.35, 12.4] };
-    if (sk.includes("watt") || sk.includes("power")) return { num: 4.8, text: "4.8", history: [4.2, 4.4, 4.9, 4.7, 4.6, 5.1, 4.8] };
-    if (sk.includes("yaw")) return { num: 24.5, text: "24.5", history: [20.0, 22.1, 23.8, 24.5] };
-    if (fallbackKind === "compass") return { num: 24.5, text: "24.5", history: [24.5] };
-    if (fallbackKind === "gauge") return { num: 47.2, text: "47.2", history: [45, 46, 47.2] };
-    if (fallbackKind === "bar") return { num: 12.4, text: "12.4", history: [12.3, 12.4] };
-    if (fallbackKind === "chart" || fallbackKind === "spark" || fallbackKind === "sparkline") {
-      return { num: 4.8, text: "4.8", history: [4.2, 4.4, 4.9, 4.7, 4.6, 5.1, 4.8] };
-    }
-    if (fallbackKind === "text" || fallbackKind === "banner") {
-      return { num: null, text: bannerText || "NOMINAL", history: [] };
-    }
-    return { num: localNum ?? null, text: localNum !== undefined ? String(localNum) : "—", history: [] };
+    return fallbackForSource(sourceKey, fallbackKind, localNum, bannerText);
   }
 
-  function resolveValue(w: WidgetDef) {
-    return resolveSource(w.boardId, w.sourceKey, w.kind, w.localNum, w.localBool, w.bannerText);
+  function readBoolCell(
+    boardId: string,
+    sourceKey: string,
+    localBool?: boolean,
+    localNum?: number,
+  ): boolean {
+    if (sourceKey.startsWith("local:")) {
+      return Boolean(localBool ?? (localNum !== undefined && localNum > 0));
+    }
+    if (boardId) {
+      const cell = getLiveCell(`${boardId}|${sourceKey}`, false, false);
+      if (cell.hasLive) {
+        if (cell.bool !== undefined) return cell.bool;
+        return cell.num !== null && cell.num > 0;
+      }
+    }
+    return Boolean(localBool);
   }
 
-  function sparkPolyline(vals: number[], minBound?: number, maxBound?: number, width = 100, height = 40): {
-    line: string;
-    area: string;
-    warnY: number | null;
-  } {
-    const pts = vals.length >= 2 ? vals : vals.length === 1 ? [vals[0]!, vals[0]!] : [0, 0];
-    let lo = minBound !== undefined && Number.isFinite(minBound) ? minBound : Math.min(...pts);
-    let hi = maxBound !== undefined && Number.isFinite(maxBound) ? maxBound : Math.max(...pts);
+  // Only subscribes a card's warning state when `w.warn` is actually configured (returns memoized boolean)
+  function readWarnState(w: WidgetDef): boolean {
+    if (w.warn === undefined) return false;
+    const s = readScalarCell(w.boardId, w.sourceKey, w.kind, w.localNum, w.localBool);
+    return s.num !== null && s.num >= w.warn;
+  }
+
+  // Stable memoized series prop for UnifiedChart so it NEVER resubscribes on telemetry ticks
+  function getChartSeries(w: WidgetDef, accent: string): ChartSeries[] {
+    const sig = `${w.boardId}|${w.title}|${w.sourceKey}|${accent}`;
+    const cached = chartSeriesCache.get(w.id);
+    if (cached && cached.sig === sig) return cached.series;
+    const cacheKey = `${w.boardId}|${w.sourceKey}`;
+    const rawHist = liveRawHist.get(cacheKey);
+    const rawVal = liveRawValues.get(cacheKey);
+    const fb = fallbackForSource(w.sourceKey, "chart", w.localNum);
+    const seed =
+      rawHist && rawHist.length > 1
+        ? rawHist.slice()
+        : rawVal && rawVal.num !== null
+          ? [rawVal.num, rawVal.num]
+          : fb.history;
+    const series: ChartSeries[] = [
+      {
+        label: w.title,
+        scalarKey: w.sourceKey,
+        seed,
+        color: accent,
+      },
+    ];
+    chartSeriesCache.set(w.id, { sig, series });
+    return series;
+  }
+
+  // Single-pass sparkline geometry + warn line calculation (zero spread calls, minimal allocations)
+  function buildSparkGeometry(
+    vals: number[],
+    minBound?: number,
+    maxBound?: number,
+    warn?: number,
+    width = 100,
+    height = 40,
+  ): { line: string; area: string; warnY: number | null } {
+    const len = vals.length;
+    let lo: number;
+    let hi: number;
+    const hasMin = minBound !== undefined && Number.isFinite(minBound);
+    const hasMax = maxBound !== undefined && Number.isFinite(maxBound);
+    if (hasMin && hasMax) {
+      lo = minBound!;
+      hi = maxBound!;
+    } else {
+      let dataLo = Infinity;
+      let dataHi = -Infinity;
+      for (let i = 0; i < len; i++) {
+        const v = vals[i]!;
+        if (v < dataLo) dataLo = v;
+        if (v > dataHi) dataHi = v;
+      }
+      if (len === 0) {
+        dataLo = 0;
+        dataHi = 0;
+      }
+      lo = hasMin ? minBound! : dataLo;
+      hi = hasMax ? maxBound! : dataHi;
+    }
     if (hi <= lo) {
       lo -= 1;
       hi += 1;
     }
     const pad = 3;
     const innerH = Math.max(4, height - pad * 2);
-    const coords = pts.map((v, i) => {
-      const x = (i / Math.max(1, pts.length - 1)) * width;
-      const t = Math.max(0, Math.min(1, (v - lo) / (hi - lo)));
-      const y = pad + (1 - t) * innerH;
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    });
-    const line = coords.join(" ");
+    const invSpan = 1 / (hi - lo);
+
+    let line: string;
+    if (len >= 2) {
+      const invCount = width / (len - 1);
+      const parts = new Array<string>(len);
+      for (let i = 0; i < len; i++) {
+        const x = i * invCount;
+        const t = Math.max(0, Math.min(1, (vals[i]! - lo) * invSpan));
+        const y = pad + (1 - t) * innerH;
+        parts[i] = `${x.toFixed(1)},${y.toFixed(1)}`;
+      }
+      line = parts.join(" ");
+    } else {
+      const v0 = len === 1 ? vals[0]! : 0;
+      const t = Math.max(0, Math.min(1, (v0 - lo) * invSpan));
+      const y = (pad + (1 - t) * innerH).toFixed(1);
+      line = `0.0,${y} ${width.toFixed(1)},${y}`;
+    }
     const area = `0,${height} ${line} ${width},${height}`;
-    return { line, area, warnY: null };
-  }
-
-  function sparkWarnY(warn: number | undefined, vals: number[], minBound?: number, maxBound?: number, height = 40): number | null {
-    if (warn === undefined || !Number.isFinite(warn)) return null;
-    const pts = vals.length >= 1 ? vals : [0];
-    let lo = minBound !== undefined && Number.isFinite(minBound) ? minBound : Math.min(...pts);
-    let hi = maxBound !== undefined && Number.isFinite(maxBound) ? maxBound : Math.max(...pts);
-    if (hi <= lo) {
-      lo -= 1;
-      hi += 1;
+    let warnY: number | null = null;
+    if (warn !== undefined && Number.isFinite(warn) && warn >= lo && warn <= hi) {
+      warnY = pad + (1 - (warn - lo) * invSpan) * innerH;
     }
-    if (warn < lo || warn > hi) return null;
-    const pad = 3;
-    const innerH = Math.max(4, height - pad * 2);
-    return pad + (1 - (warn - lo) / (hi - lo)) * innerH;
+    return { line, area, warnY };
   }
 
   function findFreeSlot(w: number, h: number, cols: number, rows: number, list: WidgetDef[]): { col: number; row: number } {
@@ -892,6 +1550,8 @@
   }
 
   function deleteWidget(id: string) {
+    chartSeriesCache.delete(id);
+    camCells.delete(id);
     updateActivePage((p) => ({ ...p, widgets: p.widgets.filter((w) => w.id !== id) }));
     if (selectedWidgetId === id) selectedWidgetId = "";
   }
@@ -1495,14 +2155,16 @@
     }
   }
 
-  // Build Orion Network Tree entries for the Topics overlay drawer tab
+  // Build Orion Network Tree entries from structural `boardCatalog` ONLY (never recomputes on
+  // 30 Hz live value ticks, and skips work entirely when Topics drawer tab is not shown).
   type TreeItem = TreeDrag & { badge: string; dataKind: DataKind };
   const boardTree = $derived.by(() => {
+    if (!drawerOpen || drawerTab !== "topics") return [] as { board: { id: string; name: string }; items: TreeItem[] }[];
     const q = treeSearch.trim().toLowerCase();
     return orionBoards.map((b) => {
-      const bv = topic<BoardView>(`board:${b.id}`);
+      const cat = boardCatalog[b.id];
       const items: TreeItem[] = [];
-      for (const cam of bv?.cameras ?? []) {
+      for (const cam of cat?.cameras ?? []) {
         items.push({
           kind: "camera",
           boardId: b.id,
@@ -1532,24 +2194,20 @@
         badge: "Scalar",
         dataKind: "scalar",
       });
-      for (const dev of bv?.hardware ?? []) {
-        for (const r of dev.readings as BoardReading[]) {
-          if (r.number === null && !r.text) continue;
-          const label = `${dev.shown} · ${r.name}`;
-          const dk: DataKind = r.number !== null ? "scalar" : r.text && isBoolText(r.text) ? "boolean" : "text";
-          items.push({
-            kind: dk === "scalar" ? "chart" : dk === "boolean" ? "led" : "text",
-            boardId: b.id,
-            title: label,
-            sourceKey: `${dev.name}:${r.name}`,
-            unit: r.unit ?? undefined,
-            min: r.low ?? 0,
-            max: r.high ?? 100,
-            warn: r.warn_high ?? undefined,
-            badge: r.unit || DATA_KIND_BADGE[dk].label,
-            dataKind: dk,
-          });
-        }
+      for (const r of cat?.readings ?? []) {
+        const dk = r.dataKind;
+        items.push({
+          kind: dk === "scalar" ? "chart" : dk === "boolean" ? "led" : "text",
+          boardId: b.id,
+          title: `${r.devShown} · ${r.readingName}`,
+          sourceKey: r.sourceKey,
+          unit: r.unit,
+          min: r.min ?? 0,
+          max: r.max ?? 100,
+          warn: r.warn,
+          badge: r.unit || DATA_KIND_BADGE[dk].label,
+          dataKind: dk,
+        });
       }
       const filtered = q
         ? items.filter((it) => it.title.toLowerCase().includes(q) || it.sourceKey.toLowerCase().includes(q) || it.dataKind.includes(q))
@@ -1560,7 +2218,8 @@
 
   // Always-available quick topics in Topics drawer tab
   const localTreeItems = $derived.by(() => {
-    const primary = defaultBoardId || orionBoards[0]?.id || "";
+    if (!drawerOpen || drawerTab !== "topics") return [] as TreeItem[];
+    const primary = primaryBoardId;
     const base: TreeItem[] = [
       { kind: "gauge",   boardId: primary, title: "SoC Thermal",      sourceKey: "thermal:temp",  unit: "°C", min: 0, max: 100, warn: 75, badge: "°C",     dataKind: "scalar" },
       { kind: "bar",     boardId: primary, title: "Supply Rail",      sourceKey: "power:voltage", unit: "V",  min: 0, max: 14,            badge: "V",      dataKind: "scalar" },
@@ -1580,7 +2239,8 @@
 
   // Always-available layout container widgets in Topics drawer tab
   const containerTreeItems = $derived.by(() => {
-    const primary = defaultBoardId || orionBoards[0]?.id || "";
+    if (!drawerOpen || drawerTab !== "topics") return [] as TreeItem[];
+    const primary = primaryBoardId;
     const base: TreeItem[] = [
       { kind: "group",     boardId: primary, title: "Group",     sourceKey: "local:group", badge: "Layout", dataKind: "container" },
       { kind: "accordion", boardId: primary, title: "Accordion", sourceKey: "local:acc",   badge: "Layout", dataKind: "container" },
@@ -1593,9 +2253,12 @@
       : base;
   });
 
-  // Available topic suggestions for the Inspector's selected widget board
+  // Available topic suggestions for the Inspector's selected widget board (structural catalog only)
   const inspectorTopicOptions = $derived.by(() => {
-    const bid = selectedWidget?.boardId || defaultBoardId || orionBoards[0]?.id || "";
+    if (!drawerOpen || drawerTab !== "properties" || !selectedWidget) {
+      return [] as { sourceKey: string; label: string; unit?: string; min?: number; max?: number; warn?: number }[];
+    }
+    const bid = selectedWidget.boardId || primaryBoardId;
     const out: { sourceKey: string; label: string; unit?: string; min?: number; max?: number; warn?: number }[] = [
       { sourceKey: "thermal:temp", label: "thermal:temp (SoC Thermal)", unit: "°C", min: 0, max: 100, warn: 75 },
       { sourceKey: "power:voltage", label: "power:voltage (Supply Rail)", unit: "V", min: 0, max: 14 },
@@ -1607,29 +2270,25 @@
       { sourceKey: "field:pose", label: "field:pose (Robot Field Pose)" },
     ];
     const seen = new Set(out.map((o) => o.sourceKey));
-    const bv = bid ? topic<BoardView>(`board:${bid}`) : undefined;
-    for (const dev of bv?.hardware ?? []) {
-      for (const r of dev.readings as BoardReading[]) {
-        const key = `${dev.name}:${r.name}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push({
-          sourceKey: key,
-          label: `${dev.shown} · ${r.name}${r.unit ? ` (${r.unit})` : ""}`,
-          unit: r.unit ?? undefined,
-          min: r.low ?? undefined,
-          max: r.high ?? undefined,
-          warn: r.warn_high ?? undefined,
-        });
-      }
+    const cat = bid ? boardCatalog[bid] : undefined;
+    for (const r of cat?.readings ?? []) {
+      if (seen.has(r.sourceKey)) continue;
+      seen.add(r.sourceKey);
+      out.push({
+        sourceKey: r.sourceKey,
+        label: `${r.devShown} · ${r.readingName}${r.unit ? ` (${r.unit})` : ""}`,
+        unit: r.unit,
+        min: r.min,
+        max: r.max,
+        warn: r.warn,
+      });
     }
     return out;
   });
 
   const selectedBoardCameras = $derived.by(() => {
     if (!selectedWidget?.boardId) return [] as BoardCamera[];
-    const bv = topic<BoardView>(`board:${selectedWidget.boardId}`);
-    return bv?.cameras ?? [];
+    return boardCatalog[selectedWidget.boardId]?.cameras ?? [];
   });
 
   function parseOptionalNum(raw: string): number | undefined {
@@ -1722,44 +2381,48 @@
 
 {#snippet subItemMetric(item: ContainerItem, parentBoardId: string, large: boolean)}
   {@const bid = item.boardId || parentBoardId}
-  {@const r = resolveSource(bid, item.sourceKey, item.kind ?? "kpi", item.localNum, item.localBool)}
   {@const col = item.color || "#38bdf8"}
-  {@const isWarn = item.warn !== undefined && r.num !== null && r.num >= item.warn}
-  {@const accent = isWarn ? "#e5484d" : col}
   {#if item.kind === "bar"}
+    {@const r = readScalarCell(bid, item.sourceKey, "bar", item.localNum, item.localBool)}
+    {@const isWarn = item.warn !== undefined && r.num !== null && r.num >= item.warn}
+    {@const accent = isWarn ? "#e5484d" : col}
     {@const lo = item.min ?? 0}
     {@const hi = item.max ?? 100}
-    {@const pct = r.num !== null ? Math.max(0, Math.min(100, ((r.num - lo) / Math.max(0.001, hi - lo)) * 100)) : 0}
+    {@const frac = r.num !== null ? Math.max(0, Math.min(1, (r.num - lo) / Math.max(0.001, hi - lo))) : 0}
     <div class="ci-metric" class:large>
       <div class="ci-val-row mono">
         <b style="color:{isWarn ? 'var(--err-fg)' : 'var(--fg)'}">{r.text}</b>
         {#if item.unit}<span class="faint">{item.unit}</span>{/if}
       </div>
-      <div class="ci-bar-track"><div class="ci-bar-fill" style="width:{pct}%;background:{accent}"></div></div>
+      <div class="ci-bar-track"><div class="ci-bar-fill" style="transform:scaleX({frac.toFixed(4)});background:{accent}"></div></div>
     </div>
   {:else if item.kind === "led"}
-    {@const on = Boolean(item.localBool ?? (r.num !== null && r.num > 0))}
+    {@const on = readBoolCell(bid, item.sourceKey, item.localBool, item.localNum)}
     <div class="ci-metric ci-led-row" class:large>
-      <span class="ci-led-dot" class:on style="--orb:{accent}"></span>
+      <span class="ci-led-dot" class:on style="--orb:{col}"></span>
       <b class="mono">{on ? "TRUE" : "FALSE"}</b>
     </div>
   {:else if item.kind === "spark"}
-    {@const sp = sparkPolyline(r.history, item.min, item.max, 120, 34)}
-    {@const wy = sparkWarnY(item.warn, r.history, item.min, item.max, 34)}
+    {@const r = readSparkCell(bid, item.sourceKey, "spark", item.localNum, item.localBool)}
+    {@const isWarn = item.warn !== undefined && r.num !== null && r.num >= item.warn}
+    {@const accent = isWarn ? "#e5484d" : col}
+    {@const sp = buildSparkGeometry(r.history, item.min, item.max, item.warn, 120, 34)}
     <div class="ci-metric" class:large>
       <div class="ci-val-row mono">
         <b style="color:{isWarn ? 'var(--err-fg)' : 'var(--fg)'}">{r.text}</b>
         {#if item.unit}<span class="faint">{item.unit}</span>{/if}
       </div>
       <svg class="ci-spark" viewBox="0 0 120 34" preserveAspectRatio="none">
-        {#if wy !== null}
-          <line x1="0" y1={wy} x2="120" y2={wy} stroke="#f59e0b" stroke-dasharray="3 2" stroke-width="1" />
+        {#if sp.warnY !== null}
+          <line x1="0" y1={sp.warnY} x2="120" y2={sp.warnY} stroke="#f59e0b" stroke-dasharray="3 2" stroke-width="1" />
         {/if}
         <polygon points={sp.area} fill={accent} fill-opacity="0.18" />
         <polyline points={sp.line} fill="none" stroke={accent} stroke-width="1.8" vector-effect="non-scaling-stroke" />
       </svg>
     </div>
   {:else}
+    {@const r = readScalarCell(bid, item.sourceKey, "kpi", item.localNum, item.localBool)}
+    {@const isWarn = item.warn !== undefined && r.num !== null && r.num >= item.warn}
     <div class="ci-metric" class:large>
       <div class="ci-val-row mono">
         <b style="color:{isWarn ? 'var(--err-fg)' : 'var(--fg)'}">{r.text}</b>
@@ -2041,16 +2704,15 @@
             </div>
           {/if}
 
-          <!-- Placed Widgets -->
+          <!-- Placed Widgets (each widget isolates its own fine-grained LiveCell reads) -->
           {#each widgets as w (w.id)}
-            {@const val = resolveValue(w)}
             {@const isSel = selectedWidgetId === w.id}
             {@const isDrag = dragOp?.widgetId === w.id}
             {@const isMoving = Boolean(isDrag && dragOp?.mode === "move" && dragOp?.moved)}
             {@const isResizing = Boolean(isDrag && dragOp?.mode === "resize" && dragOp?.moved)}
             {@const isCompact = w.w === 1 || w.h === 1}
             {@const isTiny = w.w === 1 && w.h === 1}
-            {@const isWarn = w.warn !== undefined && val.num !== null && val.num >= w.warn}
+            {@const isWarn = readWarnState(w)}
             {@const accent = w.color || "#38bdf8"}
             {@const hideDefaultHead = w.kind === "banner" || (w.kind === "slider" && isCompact)}
             {@const liveDragCss = isMoving && dragOp
@@ -2114,10 +2776,11 @@
               <div class="w-body">
                 {#if w.kind === "banner"}
                   {@const isBoolBanner = inferDataKind(w.sourceKey, w.boardId, w.kind) === "boolean"}
-                  {@const boolOn = Boolean(w.localBool ?? (val.num !== null && val.num > 0))}
+                  {@const bVal = readTextCell(w.boardId, w.sourceKey, "banner", w.localNum, w.localBool, w.bannerText)}
+                  {@const boolOn = isBoolBanner ? readBoolCell(w.boardId, w.sourceKey, w.localBool, w.localNum) : true}
                   <div class="w-banner" style="background:{accent}24;border-color:{accent}88;color:{accent}">
                     <span class="dot {isBoolBanner ? (boolOn ? 'ok pulse' : 'off') : 'ok pulse'}"></span>
-                    <b class="ell">{isBoolBanner ? (w.bannerText || (boolOn ? "TRUE · ACTIVE" : "FALSE · INACTIVE")) : (w.bannerText || val.text || w.title)}</b>
+                    <b class="ell">{isBoolBanner ? (w.bannerText || (boolOn ? "TRUE · ACTIVE" : "FALSE · INACTIVE")) : (w.bannerText || bVal.text || w.title)}</b>
                     <span class="w-banner-acts">
                       <button
                         type="button"
@@ -2138,50 +2801,53 @@
                     </span>
                   </div>
                 {:else if w.kind === "text"}
+                  {@const tVal = readTextCell(w.boardId, w.sourceKey, "text", w.localNum, w.localBool, w.bannerText)}
                   <div class="w-text">
-                    <span class="w-text-val">{w.sourceKey.startsWith("local:") && w.bannerText ? w.bannerText : val.text}</span>
+                    <span class="w-text-val">{w.sourceKey.startsWith("local:") && w.bannerText ? w.bannerText : tVal.text}</span>
                     {#if w.unit}<span class="w-text-unit mono">{w.unit}</span>{/if}
                   </div>
                 {:else if w.kind === "kpi"}
+                  {@const kVal = readScalarCell(w.boardId, w.sourceKey, "kpi", w.localNum, w.localBool)}
                   <div class="w-kpi">
-                    <span class="kpi-num mono" style="color:{isWarn ? 'var(--err-fg)' : 'var(--fg)'}">{val.text}</span>
+                    <span class="kpi-num mono" style="color:{isWarn ? 'var(--err-fg)' : 'var(--fg)'}">{kVal.text}</span>
                     {#if w.unit}<span class="kpi-unit">{w.unit}</span>{/if}
                   </div>
                 {:else if w.kind === "sparkline"}
-                  {@const sp = sparkPolyline(val.history, w.min, w.max, 160, 64)}
-                  {@const wy = sparkWarnY(w.warn, val.history, w.min, w.max, 64)}
+                  {@const sVal = readSparkCell(w.boardId, w.sourceKey, "sparkline", w.localNum, w.localBool)}
+                  {@const sp = buildSparkGeometry(sVal.history, w.min, w.max, w.warn, 160, 64)}
                   <div class="w-spark-full">
                     <div class="w-spark-hdr mono">
-                      <b style="color:{isWarn ? 'var(--err-fg)' : 'var(--fg)'}">{val.text}</b>
+                      <b style="color:{isWarn ? 'var(--err-fg)' : 'var(--fg)'}">{sVal.text}</b>
                       {#if w.unit}<span class="faint">{w.unit}</span>{/if}
                     </div>
                     <svg class="w-spark-svg" viewBox="0 0 160 64" preserveAspectRatio="none">
-                      {#if wy !== null}
-                        <line x1="0" y1={wy} x2="160" y2={wy} stroke="#f59e0b" stroke-dasharray="3 2" stroke-width="1" />
+                      {#if sp.warnY !== null}
+                        <line x1="0" y1={sp.warnY} x2="160" y2={sp.warnY} stroke="#f59e0b" stroke-dasharray="3 2" stroke-width="1" />
                       {/if}
                       <polygon points={sp.area} fill={accent} fill-opacity="0.2" />
                       <polyline points={sp.line} fill="none" stroke={isWarn ? "#e5484d" : accent} stroke-width="2" vector-effect="non-scaling-stroke" />
                     </svg>
                   </div>
                 {:else if w.kind === "bar"}
+                  {@const bVal = readScalarCell(w.boardId, w.sourceKey, "bar", w.localNum, w.localBool)}
                   {@const lo = w.min ?? 0}
                   {@const hi = w.max ?? 100}
-                  {@const pct = val.num !== null ? Math.max(0, Math.min(100, ((val.num - lo) / Math.max(0.001, hi - lo)) * 100)) : 0}
+                  {@const frac = bVal.num !== null ? Math.max(0, Math.min(1, (bVal.num - lo) / Math.max(0.001, hi - lo))) : 0}
                   {@const warnPct = w.warn !== undefined && hi > lo ? Math.max(0, Math.min(100, ((w.warn - lo) / (hi - lo)) * 100)) : null}
                   <div class="w-bar">
                     <div class="w-bar-top mono">
-                      <b style="color:{isWarn ? 'var(--err-fg)' : 'var(--fg)'}">{val.text}{w.unit ? ` ${w.unit}` : ""}</b>
+                      <b style="color:{isWarn ? 'var(--err-fg)' : 'var(--fg)'}">{bVal.text}{w.unit ? ` ${w.unit}` : ""}</b>
                       {#if !isTiny}<span class="faint">{lo}–{hi}</span>{/if}
                     </div>
                     <div class="w-bar-track">
-                      <div class="w-bar-fill" style="width:{pct}%;background:{isWarn ? '#e5484d' : accent}"></div>
+                      <div class="w-bar-fill" style="transform:scaleX({frac.toFixed(4)});background:{isWarn ? '#e5484d' : accent}"></div>
                       {#if warnPct !== null}
                         <span class="w-bar-warn-tick" style="left:{warnPct}%" title="Warn at {w.warn}"></span>
                       {/if}
                     </div>
                   </div>
                 {:else if w.kind === "led"}
-                  {@const on = Boolean(w.localBool ?? (val.num !== null && val.num > 0))}
+                  {@const on = readBoolCell(w.boardId, w.sourceKey, w.localBool, w.localNum)}
                   <div class="w-led">
                     <span class="led-orb" class:on style="--orb:{accent}"></span>
                     {#if !isTiny}<b class="led-lbl mono">{on ? "TRUE" : "FALSE"}</b>{/if}
@@ -2273,22 +2939,24 @@
                     {/if}
                   </div>
                 {:else if w.kind === "gauge"}
+                  {@const gVal = readScalarCell(w.boardId, w.sourceKey, "gauge", w.localNum, w.localBool)}
                   {@const lo = w.min ?? 0}
                   {@const hi = w.max ?? 100}
-                  {@const frac = val.num !== null ? Math.max(0, Math.min(1, (val.num - lo) / Math.max(0.001, hi - lo))) : 0}
+                  {@const frac = gVal.num !== null ? Math.max(0, Math.min(1, (gVal.num - lo) / Math.max(0.001, hi - lo))) : 0}
                   {@const dash = 141.4}
                   {@const warnFrac = w.warn !== undefined && hi > lo ? Math.max(0, Math.min(1, (w.warn - lo) / (hi - lo))) : null}
                   {@const warnAngle = warnFrac !== null ? Math.PI * (1 - warnFrac) : null}
                   <svg class="w-svg" viewBox="0 0 120 84" preserveAspectRatio="xMidYMid meet">
                     <path d="M 15 66 A 45 45 0 0 1 105 66" fill="none" stroke="var(--glass-strong)" stroke-width="9" stroke-linecap="round" />
                     <path
+                      class="gauge-arc"
                       d="M 15 66 A 45 45 0 0 1 105 66"
                       fill="none"
                       stroke={isWarn ? "#e5484d" : accent}
                       stroke-width="9"
                       stroke-linecap="round"
                       stroke-dasharray={dash}
-                      stroke-dashoffset={dash * (1 - frac)}
+                      stroke-dashoffset={(dash * (1 - frac)).toFixed(2)}
                     />
                     {#if warnAngle !== null}
                       {@const wx1 = 60 + 38 * Math.cos(warnAngle)}
@@ -2297,7 +2965,7 @@
                       {@const wy2 = 66 - 51 * Math.sin(warnAngle)}
                       <line x1={wx1} y1={wy1} x2={wx2} y2={wy2} stroke="#f59e0b" stroke-width="2" />
                     {/if}
-                    <text x="60" y="55" text-anchor="middle" fill={isWarn ? "var(--err-fg)" : "var(--fg)"} font-size="17" font-weight="700" class="mono">{val.text}</text>
+                    <text x="60" y="55" text-anchor="middle" fill={isWarn ? "var(--err-fg)" : "var(--fg)"} font-size="17" font-weight="700" class="mono">{gVal.text}</text>
                     <text x="60" y="70" text-anchor="middle" fill="var(--fg-muted)" font-size="9" class="mono">{w.unit ?? ""}</text>
                     {#if !isTiny}
                       <text x="15" y="80" text-anchor="middle" fill="var(--fg-faint)" font-size="8" class="mono">{lo}</text>
@@ -2305,33 +2973,37 @@
                     {/if}
                   </svg>
                 {:else if w.kind === "compass"}
-                  {@const deg = val.num ?? 0}
+                  {@const cVal = readCompassCell(w.boardId, w.sourceKey, w.localNum)}
                   <svg class="w-svg" viewBox="0 0 110 110" preserveAspectRatio="xMidYMid meet">
                     <circle cx="55" cy="55" r="46" fill="var(--inset)" stroke="var(--glass-border)" stroke-width="2" />
-                    <text x="55" y="20" text-anchor="middle" fill="var(--fg-muted)" font-size="9" font-weight="700">0°</text>
-                    <text x="91" y="58" text-anchor="middle" fill="var(--fg-muted)" font-size="8">90°</text>
-                    <text x="55" y="96" text-anchor="middle" fill="var(--fg-muted)" font-size="8">180°</text>
-                    <text x="19" y="58" text-anchor="middle" fill="var(--fg-muted)" font-size="8">-90°</text>
-                    <g transform="rotate({deg} 55 55)">
+                    <line x1="55" y1="9" x2="55" y2="13" stroke="var(--fg-muted)" stroke-width="1.5" />
+                    <line x1="101" y1="55" x2="97" y2="55" stroke="var(--fg-faint)" stroke-width="1.2" />
+                    <line x1="55" y1="101" x2="55" y2="97" stroke="var(--fg-faint)" stroke-width="1.2" />
+                    <line x1="9" y1="55" x2="13" y2="55" stroke="var(--fg-faint)" stroke-width="1.2" />
+                    <text x="55" y="21" text-anchor="middle" fill="var(--fg-muted)" font-size="9" font-weight="700">0°</text>
+                    <text x="90" y="58" text-anchor="middle" fill="var(--fg-muted)" font-size="8">90°</text>
+                    <text x="55" y="95" text-anchor="middle" fill="var(--fg-muted)" font-size="8">180°</text>
+                    <text x="20" y="58" text-anchor="middle" fill="var(--fg-muted)" font-size="8">-90°</text>
+                    <g class="compass-needle" style="transform:rotate({cVal.needleDeg.toFixed(2)}deg)">
                       <polygon points="55,16 61,55 55,49 49,55" fill={accent} />
-                      <polygon points="55,92 59,55 55,61 51,55" fill="var(--fg-faint)" />
+                      <polygon points="55,94 59,55 55,61 51,55" fill="var(--fg-faint)" />
                     </g>
                     <circle cx="55" cy="55" r="4" fill="var(--fg)" />
-                    <text x="55" y="74" text-anchor="middle" fill="var(--fg)" font-size="10.5" font-weight="700" class="mono">{deg.toFixed(1)}°</text>
+                    <text x="55" y="74" text-anchor="middle" fill="var(--fg)" font-size="10.5" font-weight="700" class="mono">{cVal.text}°</text>
                   </svg>
                 {:else if w.kind === "chart"}
                   {#if isCompact}
-                    {@const sp = sparkPolyline(val.history, w.min, w.max, 120, 44)}
-                    {@const wy = sparkWarnY(w.warn, val.history, w.min, w.max, 44)}
+                    {@const sVal = readSparkCell(w.boardId, w.sourceKey, "chart", w.localNum, w.localBool)}
+                    {@const sp = buildSparkGeometry(sVal.history, w.min, w.max, w.warn, 120, 44)}
                     <div class="w-spark-compact">
                       <svg class="w-spark-svg" viewBox="0 0 120 44" preserveAspectRatio="none">
-                        {#if wy !== null}
-                          <line x1="0" y1={wy} x2="120" y2={wy} stroke="#f59e0b" stroke-dasharray="3 2" stroke-width="1" />
+                        {#if sp.warnY !== null}
+                          <line x1="0" y1={sp.warnY} x2="120" y2={sp.warnY} stroke="#f59e0b" stroke-dasharray="3 2" stroke-width="1" />
                         {/if}
                         <polygon points={sp.area} fill={accent} fill-opacity="0.2" />
                         <polyline points={sp.line} fill="none" stroke={isWarn ? "#e5484d" : accent} stroke-width="2" vector-effect="non-scaling-stroke" />
                       </svg>
-                      <span class="w-spark-val mono" style="color:{isWarn ? 'var(--err-fg)' : 'var(--fg)'}">{val.text}{w.unit ? ` ${w.unit}` : ""}</span>
+                      <span class="w-spark-val mono" style="color:{isWarn ? 'var(--err-fg)' : 'var(--fg)'}">{sVal.text}{w.unit ? ` ${w.unit}` : ""}</span>
                     </div>
                   {:else}
                     {@const chartH = Math.max(76, Math.round(gridCellH * w.h - 70))}
@@ -2341,7 +3013,7 @@
                         title=""
                         unit={w.unit ?? ""}
                         warnHigh={w.warn ?? null}
-                        series={[{ label: w.title, scalarKey: w.sourceKey, seed: val.history.length > 1 ? val.history : [0, val.num ?? 0], color: accent }]}
+                        series={getChartSeries(w, accent)}
                         height={chartH}
                       />
                     </div>
@@ -2355,7 +3027,7 @@
                     <circle cx="62" cy="82" r="4" fill="#10b981" />
                     <circle cx="268" cy="82" r="4" fill="#10b981" />
                     <line x1="110" y1="92" x2="62" y2="82" stroke="#38bdf8" stroke-width="1.5" stroke-dasharray="3 2" />
-                    <g transform="translate(110 92) rotate(-14)">
+                    <g class="field-robot" transform="translate(110 92) rotate(-14)">
                       <rect x="-12" y="-12" width="24" height="24" rx="4" fill="#dc2626" stroke="#f8fafc" stroke-width="1.5" />
                       <line x1="0" y1="0" x2="18" y2="0" stroke="#f8fafc" stroke-width="2" />
                     </g>
@@ -2366,9 +3038,9 @@
                     <ImuViewer boardId={w.boardId} />
                   </div>
                 {:else if w.kind === "camera"}
-                  {@const cf = camFrames[w.id]}
+                  {@const cf = getCamCell(w.id)}
                   <div class="w-cam">
-                    {#if cf?.src}
+                    {#if cf.src}
                       <img src={cf.src} alt={w.title} />
                     {:else}
                       <span class="faint mono" style="font-size:10.5px">Connecting to camera…</span>
@@ -2394,7 +3066,6 @@
                   <div class="w-acc-list" data-no-drag>
                     {#each items as item, idx (item.id)}
                       {@const open = isAccordionItemOpen(w.id, item.id, idx)}
-                      {@const previewR = resolveSource(item.boardId || w.boardId, item.sourceKey, item.kind ?? "kpi", item.localNum, item.localBool)}
                       <div class="w-acc-sec" class:open>
                         <button
                           type="button"
@@ -2407,6 +3078,7 @@
                           <b class="ell">{item.label}</b>
                           <span class="sp"></span>
                           {#if !open}
+                            {@const previewR = readScalarCell(item.boardId || w.boardId, item.sourceKey, item.kind ?? "kpi", item.localNum, item.localBool)}
                             <span class="mono faint">{previewR.text}{item.unit ? ` ${item.unit}` : ""}</span>
                           {/if}
                         </button>
@@ -3589,7 +4261,6 @@
     border-radius: 5px;
     border: 1px dashed var(--glass-border);
     background: color-mix(in srgb, var(--fg) 2%, transparent);
-    transition: background 0.1s ease, border-color 0.1s ease;
   }
   .snap-cell.drop-hot {
     border: 2px solid var(--accent);
@@ -3865,9 +4536,12 @@
     overflow: hidden;
   }
   .w-bar-fill {
+    width: 100%;
     height: 100%;
     border-radius: 99px;
-    transition: width 0.15s ease;
+    transform-origin: left center;
+    will-change: transform;
+    transition: none;
   }
   .w-bar-warn-tick {
     position: absolute;
@@ -3895,9 +4569,9 @@
     flex-shrink: 0;
   }
   .led-orb.on {
-    background: var(--orb);
-    border-color: rgba(255, 255, 255, 0.55);
-    box-shadow: 0 0 18px var(--orb);
+    background: radial-gradient(circle at 35% 32%, rgba(255, 255, 255, 0.55) 0%, var(--orb) 48%, color-mix(in srgb, var(--orb) 78%, #000) 100%);
+    border-color: rgba(255, 255, 255, 0.65);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--orb) 28%, transparent);
   }
   .led-lbl {
     font-size: clamp(9px, min(16cqh, 10cqw), 24px);
@@ -4016,16 +4690,31 @@
     justify-content: space-between;
     font-size: clamp(9px, 10cqh, 13px);
   }
-  /* Unbounded SVGs scale cleanly from 1×1 to full-grid! */
+  /* Unbounded SVGs scale cleanly from 1×1 to full-grid with strict paint/layout isolation */
   .w-svg {
     width: 100%;
     height: 100%;
     display: block;
+    contain: layout style paint;
+  }
+  .compass-needle {
+    transform-box: view-box;
+    transform-origin: 55px 55px;
+    will-change: transform;
+    transition: none;
+  }
+  .gauge-arc {
+    transition: none;
   }
   .w-field-svg {
     width: 100%;
     height: 100%;
     display: block;
+    contain: layout style paint;
+  }
+  .field-robot {
+    will-change: transform;
+    transition: none;
   }
   .w-spark-compact {
     position: relative;
@@ -4041,6 +4730,7 @@
     flex: 1;
     min-height: 0;
     display: block;
+    contain: layout style paint;
   }
   .w-spark-val {
     position: absolute;
@@ -4117,9 +4807,12 @@
     overflow: hidden;
   }
   .ci-bar-fill {
+    width: 100%;
     height: 100%;
     border-radius: 99px;
-    transition: width 0.15s ease;
+    transform-origin: left center;
+    will-change: transform;
+    transition: none;
   }
   .ci-led-row {
     flex-direction: row;
@@ -4140,13 +4833,14 @@
     height: clamp(18px, 24cqh, 48px);
   }
   .ci-led-dot.on {
-    background: var(--orb);
-    box-shadow: 0 0 10px var(--orb);
+    background: radial-gradient(circle at 35% 32%, rgba(255, 255, 255, 0.55) 0%, var(--orb) 52%, color-mix(in srgb, var(--orb) 78%, #000) 100%);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--orb) 30%, transparent);
   }
   .ci-spark {
     width: 100%;
     height: clamp(20px, 26cqh, 64px);
     display: block;
+    contain: layout style paint;
   }
   .w-sub-topic {
     font-size: 9.5px;

@@ -221,6 +221,113 @@ async fn route(core: &Core, name: &str, arguments: Value) -> CallResult {
             Ok(json!({ "id": id, "forgotten": removed }))
         }
         "camera.snapshot.save" => crate::board::save_snapshot(core, arguments).await,
+        "file.save_text" => {
+            #[derive(serde::Deserialize)]
+            struct SaveTextArgs {
+                #[serde(default)]
+                title: Option<String>,
+                suggested_name: String,
+                #[serde(default)]
+                extensions: Vec<String>,
+                content: String,
+            }
+            let req: SaveTextArgs = args(name, arguments)?;
+            let Some(picker) = core.boards().picker().filter(|p| p.has_native_dialog()) else {
+                return Err(CallError(
+                    "native file dialog is unavailable in this environment".into(),
+                ));
+            };
+            let title = req
+                .title
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| "Save File".into());
+            let suggested = req.suggested_name;
+            let exts = req.extensions;
+            let chosen = tokio::task::spawn_blocking(move || {
+                let ext_refs: Vec<&str> = exts
+                    .iter()
+                    .map(|s| s.trim().trim_start_matches('.'))
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                picker.pick_save(&title, &suggested, &ext_refs)
+            })
+            .await
+            .map_err(|e| CallError(format!("file dialog task failed: {e}")))?;
+            let Some(path) = chosen else {
+                return Ok(json!({ "saved": false }));
+            };
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                let _ = tokio::fs::create_dir_all(parent).await;
+            }
+            tokio::fs::write(&path, req.content.as_bytes())
+                .await
+                .map_err(|e| CallError(format!("could not write {}: {e}", path.display())))?;
+            let full = path.display().to_string();
+            let display_path = std::env::var("HOME")
+                .ok()
+                .and_then(|h| full.strip_prefix(&h).map(|rest| format!("~{rest}")))
+                .unwrap_or_else(|| full.clone());
+            core.log().breadcrumb(&format!("saved file {display_path}"));
+            Ok(json!({
+                "saved": true,
+                "path": full,
+                "display_path": display_path,
+                "bytes": req.content.len(),
+            }))
+        }
+        "file.open_text" => {
+            #[derive(serde::Deserialize, Default)]
+            struct OpenTextArgs {
+                #[serde(default)]
+                title: Option<String>,
+                #[serde(default)]
+                extensions: Vec<String>,
+            }
+            let req: OpenTextArgs = if arguments.is_null() {
+                OpenTextArgs::default()
+            } else {
+                args(name, arguments)?
+            };
+            let Some(picker) = core.boards().picker().filter(|p| p.has_native_dialog()) else {
+                return Err(CallError(
+                    "native file dialog is unavailable in this environment".into(),
+                ));
+            };
+            let title = req
+                .title
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| "Open File".into());
+            let exts = req.extensions;
+            let chosen = tokio::task::spawn_blocking(move || {
+                let ext_refs: Vec<&str> = exts
+                    .iter()
+                    .map(|s| s.trim().trim_start_matches('.'))
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                picker.pick(&title, &ext_refs)
+            })
+            .await
+            .map_err(|e| CallError(format!("file dialog task failed: {e}")))?;
+            let Some(path) = chosen else {
+                return Ok(json!({ "opened": false }));
+            };
+            let content = tokio::fs::read_to_string(&path)
+                .await
+                .map_err(|e| CallError(format!("could not read {}: {e}", path.display())))?;
+            let file_name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("file")
+                .to_owned();
+            Ok(json!({
+                "opened": true,
+                "name": file_name,
+                "path": path.display().to_string(),
+                "content": content,
+            }))
+        }
         _ if name.starts_with("local_server.") => {
             crate::local_server::call(core, name, arguments).await
         }

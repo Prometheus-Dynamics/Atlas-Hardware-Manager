@@ -19,8 +19,10 @@
   import {
     CATEGORY_COLOR,
     EIDOS_CATALOG,
+    MCU_CATALOG,
     PALETTE_CATEGORIES,
     SOCKET_META,
+    inferPaletteCategory,
     type CatalogNode,
     type CatalogParam,
     type CatalogPort,
@@ -36,6 +38,10 @@
     hardware = [],
     cameras = [],
     appUrl = null,
+    mcuMode = false,
+    mcuGraphJson = null,
+    onMcuApplyGraph,
+    onMcuSyncGraph,
   }: {
     boardId: string;
     boardName?: string;
@@ -43,6 +49,10 @@
     hardware?: BoardDevice[];
     cameras?: BoardCamera[];
     appUrl?: string | null;
+    mcuMode?: boolean;
+    mcuGraphJson?: string | null;
+    onMcuApplyGraph?: (graphJson: string) => void | Promise<void>;
+    onMcuSyncGraph?: () => void | Promise<void>;
   } = $props();
 
   type GraphNode = {
@@ -180,7 +190,10 @@
   }
 
   function makeNode(uid: string, catalogId: string, x: number, y: number, overrideUs?: number): GraphNode {
-    const def = EIDOS_CATALOG.find((n) => n.id === catalogId) ?? EIDOS_CATALOG[0]!;
+    const def =
+      EIDOS_CATALOG.find((n) => n.id === catalogId) ??
+      MCU_CATALOG.find((n) => n.id === catalogId) ??
+      EIDOS_CATALOG[0]!;
     return {
       uid,
       catalogId: def.id,
@@ -194,6 +207,29 @@
       params: def.params.map(cloneParam),
       baseUs: overrideUs ?? def.baseUs ?? 650,
     };
+  }
+
+  function createMcuDefaultPipelines(): PipelineDef[] {
+    return [
+      {
+        id: "mcu-active",
+        name: "MCU Vision Graph",
+        icon: "chip",
+        color: "#10b981",
+        cameraIds: ["cam"],
+        nodes: [
+          makeNode("m1", "cam", 32, 118, 420),
+          makeNode("m2", "blur", 288, 118, 310),
+          makeNode("m3", "apriltag", 544, 118, 2450),
+          makeNode("m4", "out", 800, 118, 120),
+        ],
+        edges: [
+          { id: "me1", fromNode: "m1", fromPort: 0, toNode: "m2", toPort: 0, type: "Gray" },
+          { id: "me2", fromNode: "m2", fromPort: 0, toNode: "m3", toPort: 0, type: "Gray" },
+          { id: "me3", fromNode: "m3", fromPort: 0, toNode: "m4", toPort: 0, type: "Detections" },
+        ],
+      },
+    ];
   }
 
   function buildTemplateGraph(prefix: string, kind: TemplateKey): { nodes: GraphNode[]; edges: GraphEdge[]; cameraIds: string[] } {
@@ -285,7 +321,7 @@
     ];
   }
 
-  // ── Layout, Preview Pane & Resizable Splitter State ─────────────────────────
+  // ── Layout, Floating Preview Window & Resizable Splitter State ──────────────
   let viewMode = $state<"graph" | "simple">("graph");
   let showLeftPanel = $state(typeof window !== "undefined" ? window.innerWidth >= 1120 : true);
   let leftTab = $state<"graphs" | "palette">("graphs");
@@ -295,10 +331,26 @@
   let showMiniPreview = $state(typeof window !== "undefined" ? window.innerWidth >= 1080 : true);
   let showOverlay = $state(true);
   let previewExpanded = $state(false);
-  let graphPreviewHeight = $state(260);
+  let floatCollapsed = $state(false);
+  let floatX = $state(14);
+  let floatY = $state(14);
+  let floatW = $state(372);
+  let floatH = $state(244);
+  let floatPositioned = false;
+  let floatDrag = $state<{
+    mode: "move" | "resize";
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    origW: number;
+    origH: number;
+  } | null>(null);
+  let canvasW = $state(920);
+  let canvasH = $state(520);
   let simpleTuneWidth = $state(310);
   let simpleDetHeight = $state(148);
-  let activeSplitDrag = $state<"graph-h" | "simple-v" | "simple-h" | null>(null);
+  let activeSplitDrag = $state<"simple-v" | "simple-h" | null>(null);
   let splitStartPos = 0;
   let splitStartSize = 0;
 
@@ -317,7 +369,96 @@
     return () => window.removeEventListener("resize", onResize);
   });
 
-  function startSplitDrag(kind: "graph-h" | "simple-v" | "simple-h", e: PointerEvent) {
+  function clampFloatingPreview(nextX: number, nextY: number, nextW: number, nextH: number) {
+    const stageW = Math.max(300, canvasW);
+    const stageH = Math.max(220, canvasH);
+    const cw = Math.max(260, Math.min(nextW, Math.max(260, stageW - 16)));
+    const ch = Math.max(176, Math.min(nextH, Math.max(176, stageH - 16)));
+    const boxW = floatCollapsed ? Math.min(340, stageW - 16) : cw;
+    const boxH = floatCollapsed ? 36 : ch;
+    const cx = Math.max(8, Math.min(nextX, Math.max(8, stageW - boxW - 8)));
+    const cy = Math.max(8, Math.min(nextY, Math.max(8, stageH - boxH - 8)));
+    floatW = Math.round(cw);
+    floatH = Math.round(ch);
+    floatX = Math.round(cx);
+    floatY = Math.round(cy);
+  }
+
+  $effect(() => {
+    const el = canvasEl;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const syncSize = () => {
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      if (w <= 0 || h <= 0) return;
+      canvasW = w;
+      canvasH = h;
+      if (!floatPositioned) {
+        floatPositioned = true;
+        const initW = Math.min(372, Math.max(260, w - 190));
+        const initH = Math.min(244, Math.max(176, h - 36));
+        clampFloatingPreview(14, Math.max(12, h - initH - 14), initW, initH);
+      } else {
+        clampFloatingPreview(floatX, floatY, floatW, floatH);
+      }
+    };
+    syncSize();
+    const ro = new ResizeObserver(syncSize);
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
+
+  function startFloatDrag(mode: "move" | "resize", e: PointerEvent) {
+    if (e.button !== 0 || previewExpanded) return;
+    const target = e.target as HTMLElement | null;
+    if (mode === "move" && target?.closest("button, select, input")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const el = e.currentTarget as HTMLElement | null;
+    try {
+      el?.setPointerCapture(e.pointerId);
+    } catch {
+      // Optional pointer capture
+    }
+    floatDrag = {
+      mode,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: floatX,
+      origY: floatY,
+      origW: floatW,
+      origH: floatH,
+    };
+  }
+
+  function moveFloatDrag(e: PointerEvent) {
+    if (!floatDrag) return;
+    e.stopPropagation();
+    const dx = e.clientX - floatDrag.startX;
+    const dy = e.clientY - floatDrag.startY;
+    if (floatDrag.mode === "move") {
+      clampFloatingPreview(floatDrag.origX + dx, floatDrag.origY + dy, floatW, floatH);
+    } else {
+      const maxW = Math.max(260, canvasW - floatX - 8);
+      const maxH = Math.max(176, canvasH - floatY - 8);
+      floatW = Math.round(Math.max(260, Math.min(maxW, floatDrag.origW + dx)));
+      floatH = Math.round(Math.max(176, Math.min(maxH, floatDrag.origH + dy)));
+    }
+  }
+
+  function endFloatDrag(e: PointerEvent) {
+    if (!floatDrag) return;
+    e.stopPropagation();
+    const el = e.currentTarget as HTMLElement | null;
+    try {
+      if (el?.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore release errors
+    }
+    floatDrag = null;
+  }
+
+  function startSplitDrag(kind: "simple-v" | "simple-h", e: PointerEvent) {
     if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
@@ -328,10 +469,7 @@
       // Optional pointer capture
     }
     activeSplitDrag = kind;
-    if (kind === "graph-h") {
-      splitStartPos = e.clientY;
-      splitStartSize = graphPreviewHeight;
-    } else if (kind === "simple-v") {
+    if (kind === "simple-v") {
       splitStartPos = e.clientX;
       splitStartSize = simpleTuneWidth;
     } else {
@@ -342,10 +480,7 @@
 
   function moveSplitDrag(e: PointerEvent) {
     if (!activeSplitDrag) return;
-    if (activeSplitDrag === "graph-h") {
-      const dy = splitStartPos - e.clientY;
-      graphPreviewHeight = Math.max(150, Math.min(620, Math.round(splitStartSize + dy)));
-    } else if (activeSplitDrag === "simple-v") {
+    if (activeSplitDrag === "simple-v") {
       const dx = splitStartPos - e.clientX;
       simpleTuneWidth = Math.max(220, Math.min(520, Math.round(splitStartSize + dx)));
     } else {
@@ -372,10 +507,14 @@
   let actionBusy = $state(false);
   let selectedNodeUid = $state<string>("n2");
   let editingPipeId = $state<string | null>(null);
+  let mcuInitialized = false;
+  let lastAppliedMcuJson: string | null = null;
 
   let hasLiveDaedalus = $state(false);
   let loadingPipes = $state(false);
   let loadedPipesFor = "";
+  let catalogLoadedFor = "";
+  let remoteCatalogNodes = $state<CatalogNode[]>([]);
   let daedalusRpcMissingFor = $state("");
   let liveHeatmapByKey = $state<Record<string, NodeTiming> | null>(null);
   let liveHeatmapTotalUs = $state<number | null>(null);
@@ -407,21 +546,24 @@
   let libQuery = $state("");
   let openCategories = $state<Record<string, boolean>>({
     "Camera & Input": true,
-    "AprilTag & Fiducials": true,
+    "Filters & Preprocess": true,
     "Color & Threshold": true,
-    "Filters & Morphology": false,
-    "Geometry & 3D Pose": false,
-    "Overlay & Output": false,
+    "Contours & Morphology": false,
+    "AprilTag & Fiducials": true,
+    "Pose & Geometry": false,
+    "Outputs & Publish": false,
     "Math & Logic": false,
   });
 
-  // ── Canvas Pan/Zoom, Node Drag, Wire Drag ───────────────────────────────────
+  // ── Canvas Pan/Zoom, Node Drag, Wire Drag, Interactive Minimap ──────────────
   let panX = $state(16);
   let panY = $state(24);
   let zoom = $state(0.76);
   let canvasEl = $state<HTMLDivElement | null>(null);
+  let minimapSvgEl = $state<SVGSVGElement | null>(null);
+  let minimapDragging = $state(false);
   let draggingNode = $state<{ uid: string; startX: number; startY: number; origX: number; origY: number } | null>(null);
-  let panning = $state<{ startX: number; startY: number; origPanX: number; origPanY: number } | null>(null);
+  let panning = $state<{ startX: number; startY: number; origPanX: number; origPanY: number; moved: boolean } | null>(null);
   let wiring = $state<{
     fromNode: string;
     fromPort: number;
@@ -696,9 +838,263 @@
     }
   }
 
+  function parseSocketType(raw: unknown): SocketType {
+    const s = String(raw ?? "").trim().toLowerCase();
+    if (s.includes("gray") || s.includes("luma") || s === "r8" || s === "y8") return "Gray";
+    if (s.includes("mask") || s.includes("bin")) return "Mask";
+    if (s.includes("det") || s.includes("tag") || s.includes("blob") || s.includes("contour") || s.includes("corner")) return "Detections";
+    if (s.includes("pose") || s.includes("tf") || s.includes("transform")) return "Pose";
+    if (s.includes("bool") || s.includes("flag")) return "Bool";
+    if (s.includes("mesh") || s.includes("cloud") || s.includes("map")) return "Mesh";
+    if (s.includes("scalar") || s.includes("num") || s.includes("float") || s.includes("int") || s.includes("count")) return "Scalar";
+    return "Frame";
+  }
+
+  function parseRemoteCatalog(raw: unknown): CatalogNode[] {
+    const parsed = tryParseJson(raw);
+    const list: any[] = Array.isArray(parsed)
+      ? parsed
+      : Array.isArray(parsed?.nodes)
+        ? parsed.nodes
+        : Array.isArray(parsed?.operators)
+          ? parsed.operators
+          : Array.isArray(parsed?.catalog)
+            ? parsed.catalog
+            : Array.isArray(parsed?.items)
+              ? parsed.items
+              : [];
+    const out: CatalogNode[] = [];
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const id = String(item.id ?? item.operator ?? item.name ?? "").trim();
+      if (!id) continue;
+      const rawName = String(item.label ?? item.title ?? item.name ?? id).trim();
+      const name = rawName === id
+        ? id.replace(/^(eidos|styx|daedalus)[:.]/i, "").replace(/[._-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
+        : rawName;
+      const rawSrc = String(item.source ?? item.provider ?? item.namespace ?? "").toLowerCase();
+      const source: NodeSource =
+        rawSrc.includes("styx") || id.toLowerCase().startsWith("styx.")
+          ? "Styx"
+          : rawSrc.includes("daedalus") || id.toLowerCase().startsWith("daedalus.")
+            ? "Daedalus"
+            : "Eidos";
+      const category = inferPaletteCategory(String(item.category ?? item.group ?? ""), id);
+      const parsePorts = (rawPorts: unknown, fallback: CatalogPort[]): CatalogPort[] => {
+        if (!Array.isArray(rawPorts)) return fallback;
+        return rawPorts.map((p: any, i: number) =>
+          typeof p === "string"
+            ? { name: p, type: parseSocketType(p) }
+            : { name: String(p?.name ?? p?.id ?? `p${i}`), type: parseSocketType(p?.type ?? p?.kind ?? p?.socket ?? p?.name) },
+        );
+      };
+      const params: CatalogParam[] = Array.isArray(item.params)
+        ? item.params
+            .map((p: any): CatalogParam | null => {
+              if (!p || typeof p !== "object") return null;
+              const key = String(p.key ?? p.name ?? "").trim();
+              if (!key) return null;
+              const options = Array.isArray(p.options) ? p.options.map(String) : undefined;
+              const min = typeof p.min === "number" && Number.isFinite(p.min) ? p.min : 0;
+              const max = typeof p.max === "number" && Number.isFinite(p.max) ? p.max : options ? Math.max(0, options.length - 1) : 100;
+              const step = typeof p.step === "number" && p.step > 0 ? p.step : 1;
+              const valNum = typeof p.default === "number" ? p.default : typeof p.value === "number" ? p.value : min;
+              return {
+                key,
+                label: String(p.label ?? key.replace(/[_-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())),
+                value: Number.isFinite(valNum) ? valNum : 0,
+                min,
+                max,
+                step,
+                ...(options && options.length > 0
+                  ? { options, choice: typeof p.default === "string" ? p.default : options[0] }
+                  : {}),
+              };
+            })
+            .filter((x: CatalogParam | null): x is CatalogParam => x !== null)
+        : [];
+      out.push({
+        id,
+        name,
+        source,
+        category,
+        desc: String(item.desc ?? item.description ?? `Live ${source} operator advertised by ${boardName}.`),
+        inputs: parsePorts(item.inputs, [{ name: "in", type: "Frame" }]),
+        outputs: parsePorts(item.outputs, [{ name: "out", type: "Frame" }]),
+        params,
+        baseUs: typeof item.base_us === "number" && Number.isFinite(item.base_us)
+          ? Math.round(item.base_us)
+          : typeof item.baseUs === "number" && Number.isFinite(item.baseUs)
+            ? Math.round(item.baseUs)
+            : 450,
+      });
+    }
+    return out;
+  }
+
+  async function loadBoardCatalog(bid: string, force = false) {
+    if (!bid || !online || mcuMode) return;
+    if (!force && catalogLoadedFor === bid) return;
+    catalogLoadedFor = bid;
+    try {
+      const raw = await call<unknown>("board.pipeline.catalog", { id: bid });
+      if (bid !== boardId) return;
+      remoteCatalogNodes = parseRemoteCatalog(raw);
+    } catch {
+      // Optional live board catalog RPC; curated Eidos + Styx catalog remains complete
+    }
+  }
+
+  // ── Optional MCU Graph Mode (parse / serialize / Apply & Sync hooks) ────────
+  function parseMcuGraphJson(rawJson: string): { nodes: GraphNode[]; edges: GraphEdge[] } | null {
+    const parsed = tryParseJson(rawJson);
+    if (!parsed || typeof parsed !== "object") return null;
+    const rawNodes: any[] = Array.isArray(parsed.nodes)
+      ? parsed.nodes
+      : Array.isArray(parsed.graph?.nodes)
+        ? parsed.graph.nodes
+        : Array.isArray(parsed.stages)
+          ? parsed.stages
+          : [];
+    if (rawNodes.length === 0) return null;
+    const rawEdges: any[] = Array.isArray(parsed.edges)
+      ? parsed.edges
+      : Array.isArray(parsed.graph?.edges)
+        ? parsed.graph.edges
+        : [];
+    const nodes: GraphNode[] = rawNodes.map((rn, idx) => {
+      const uid = String(rn.uid ?? rn.id ?? `m${idx + 1}`);
+      const op = String(rn.op ?? rn.catalogId ?? rn.type ?? rn.kind ?? "blur").trim().toLowerCase();
+      const cat = MCU_CATALOG.find((c) => c.id === op) ?? MCU_CATALOG[1]!;
+      const x = typeof rn.x === "number" && Number.isFinite(rn.x) ? rn.x : 32 + idx * 256;
+      const y = typeof rn.y === "number" && Number.isFinite(rn.y) ? rn.y : 118;
+      const gn = makeNode(uid, cat.id, x, y);
+      if (typeof rn.name === "string" && rn.name.trim()) gn.name = rn.name.trim();
+      if (rn.params && typeof rn.params === "object" && !Array.isArray(rn.params)) {
+        applyParamMapToNodes([gn], rn.params as Record<string, unknown>);
+      }
+      return gn;
+    });
+    const edges: GraphEdge[] =
+      rawEdges.length > 0
+        ? rawEdges.map((re, idx) => {
+            const fromNode = String(re.fromNode ?? re.from ?? re.source ?? "");
+            const toNode = String(re.toNode ?? re.to ?? re.target ?? "");
+            const fn = nodes.find((n) => n.uid === fromNode);
+            const fromPort = Number(re.fromPort ?? re.from_port ?? 0) || 0;
+            const toPort = Number(re.toPort ?? re.to_port ?? 0) || 0;
+            return {
+              id: String(re.id ?? `me${idx + 1}`),
+              fromNode,
+              fromPort,
+              toNode,
+              toPort,
+              type: (SOCKET_META[re.type as SocketType] ? re.type : fn?.outputs[fromPort]?.type ?? "Gray") as SocketType,
+            };
+          })
+        : nodes.slice(0, -1).map((n, idx) => ({
+            id: `me${idx + 1}`,
+            fromNode: n.uid,
+            fromPort: 0,
+            toNode: nodes[idx + 1]!.uid,
+            toPort: 0,
+            type: n.outputs[0]?.type ?? "Gray",
+          }));
+    return { nodes, edges };
+  }
+
+  function serializeMcuGraph(pipe: PipelineDef): string {
+    return JSON.stringify(
+      {
+        nodes: pipe.nodes.map((n) => ({
+          id: n.uid,
+          op: n.catalogId,
+          x: Math.round(n.x),
+          y: Math.round(n.y),
+          params: Object.fromEntries(
+            n.params.map((p) => [p.key, p.options && p.choice !== undefined ? p.choice : p.value]),
+          ),
+        })),
+        edges: pipe.edges.map((e) => ({
+          from: e.fromNode,
+          from_port: e.fromPort,
+          to: e.toNode,
+          to_port: e.toPort,
+        })),
+      },
+      null,
+      2,
+    );
+  }
+
+  async function applyMcuGraph() {
+    if (!mcuMode || !onMcuApplyGraph || actionBusy) return;
+    actionBusy = true;
+    try {
+      const json = serializeMcuGraph(activePipe);
+      await onMcuApplyGraph(json);
+      notice = { tone: "ok", text: `Applied ${activePipe.nodes.length}-node graph to ${boardName}.` };
+    } catch (e) {
+      notice = { tone: "err", text: `MCU apply failed: ${e instanceof Error ? e.message : String(e)}` };
+    } finally {
+      actionBusy = false;
+    }
+  }
+
+  async function syncMcuGraph() {
+    if (!mcuMode || !onMcuSyncGraph || actionBusy) return;
+    actionBusy = true;
+    try {
+      await onMcuSyncGraph();
+      notice = { tone: "info", text: `Synced vision graph from ${boardName}.` };
+    } catch (e) {
+      notice = { tone: "err", text: `MCU sync failed: ${e instanceof Error ? e.message : String(e)}` };
+    } finally {
+      actionBusy = false;
+    }
+  }
+
+  // Initialize & sync MCU graph state cleanly when `mcuMode` is enabled
+  $effect(() => {
+    if (!mcuMode) return;
+    if (!mcuInitialized) {
+      mcuInitialized = true;
+      const defaults = createMcuDefaultPipelines();
+      pipelines = defaults;
+      activePipeId = defaults[0]!.id;
+      runningPipeId = defaults[0]!.id;
+      selectedNodeUid = defaults[0]!.nodes[2]?.uid ?? defaults[0]!.nodes[0]?.uid ?? "";
+      viewMode = "graph";
+      leftTab = "palette";
+      showMiniPreview = false;
+      openCategories = {
+        "Camera & Input": true,
+        "Filters & Preprocess": true,
+        "Color & Threshold": true,
+        "Contours & Morphology": true,
+        "AprilTag & Fiducials": true,
+        "Pose & Geometry": false,
+        "Outputs & Publish": true,
+        "Math & Logic": false,
+      };
+    }
+    const raw = mcuGraphJson;
+    if (raw && raw !== lastAppliedMcuJson) {
+      lastAppliedMcuJson = raw;
+      const parsed = parseMcuGraphJson(raw);
+      if (parsed && parsed.nodes.length > 0) {
+        const curId = untrack(() => activePipeId);
+        pipelines = untrack(() => pipelines).map((p) =>
+          p.id === curId ? { ...p, nodes: parsed.nodes, edges: parsed.edges } : p,
+        );
+        selectedNodeUid = parsed.nodes[0]?.uid ?? "";
+      }
+    }
+  });
+
   async function loadBoardPipelines(force = false) {
     const bid = boardId;
-    if (!bid || !online) return;
+    if (!bid || !online || mcuMode) return;
     if (!force && loadedPipesFor === bid) return;
     loadedPipesFor = bid;
     loadingPipes = true;
@@ -737,6 +1133,7 @@
         if (parsed?.active && typeof parsed.active === "object") {
           applyActiveRunDescriptor(parsed.active);
         }
+        void loadBoardCatalog(bid, force);
       } else if (parsed && typeof parsed === "object" && parsed.available === true) {
         // Exact HeliOS `helios-api` 6c8b28ae shape: `{ available, host, active: { graph, ... } | null, camera_socket }`
         hasLiveDaedalus = true;
@@ -746,6 +1143,7 @@
         } else {
           runningPipeId = null;
         }
+        void loadBoardCatalog(bid, force);
       } else {
         hasLiveDaedalus = false;
       }
@@ -765,8 +1163,15 @@
   $effect(() => {
     const bid = boardId;
     const isOnline = online;
-    if (!bid || !isOnline) return;
+    if (!bid || !isOnline || mcuMode) return;
     void loadBoardPipelines(false);
+  });
+
+  // Also fetch live `board.pipeline.catalog` whenever live Daedalus becomes active
+  $effect(() => {
+    const bid = boardId;
+    if (!bid || !online || mcuMode || !hasLiveDaedalus) return;
+    void loadBoardCatalog(bid, false);
   });
 
   // ── Live 1 Hz Polling: `board.pipeline.heatmap` & `board.pipeline.detections` ──
@@ -1043,7 +1448,7 @@
     const isOnline = online;
     const activeRun = runningPipeId;
     const skip = daedalusRpcMissingFor === bid;
-    if (!bid || !isOnline || !activeRun || skip) {
+    if (!bid || !isOnline || !activeRun || skip || mcuMode) {
       liveHeatmapByKey = null;
       liveHeatmapTotalUs = null;
       liveBoardDetections = null;
@@ -1100,7 +1505,7 @@
   function schedulePipelinePatch(node: GraphNode, param: CatalogParam, nextVal: number | string, immediate = false) {
     const bid = boardId;
     const pipeId = activePipe.id;
-    if (!bid || !online || daedalusRpcMissingFor === bid) return;
+    if (!bid || !online || mcuMode || daedalusRpcMissingFor === bid) return;
     const timerKey = `${bid}|${pipeId}|${node.uid}|${param.key}`;
     const prevTimer = patchTimers.get(timerKey);
     if (prevTimer !== undefined) window.clearTimeout(prevTimer);
@@ -1227,10 +1632,17 @@
     return { label: "CPU Copy", tone: "cpu" };
   }
 
-  // ── Curated Catalog (+ any live board daedalus operators mapped cleanly) ────
+  // ── Curated Catalog (+ dynamically merged `board.pipeline.catalog` operators, or MCU catalog) ────
   const allCatalog = $derived.by((): CatalogNode[] => {
+    if (mcuMode) return MCU_CATALOG;
     const out = [...EIDOS_CATALOG];
     const seen = new Set(out.map((n) => n.id));
+    for (const rn of remoteCatalogNodes) {
+      if (!seen.has(rn.id)) {
+        seen.add(rn.id);
+        out.push(rn);
+      }
+    }
     for (const dev of hardware) {
       if (dev.name.toLowerCase().includes("daedalus") || dev.name.toLowerCase().includes("eidos")) {
         for (const r of dev.readings) {
@@ -1240,7 +1652,7 @@
               id: r.name,
               name: r.name.replace(/^eidos[:.]/i, "").replace(/[._]+/g, " "),
               source: "Daedalus",
-              category: "Math & Logic",
+              category: inferPaletteCategory("", r.name),
               desc: `Live operator advertised on ${boardName}.`,
               inputs: [{ name: "in", type: "Frame" }],
               outputs: [{ name: "out", type: "Frame" }],
@@ -1264,11 +1676,12 @@
           n.name.toLowerCase().includes(q) ||
           n.desc.toLowerCase().includes(q) ||
           n.category.toLowerCase().includes(q) ||
-          n.source.toLowerCase().includes(q)
+          n.source.toLowerCase().includes(q) ||
+          n.id.toLowerCase().includes(q)
         );
       });
       return { ...cat, items };
-    }).filter((sec) => !q || sec.items.length > 0);
+    }).filter((sec) => sec.items.length > 0);
   });
 
   // ── Other Connected Devices (for Clone From Connected Device modal tab) ─────
@@ -1764,7 +2177,9 @@
 
   function onCanvasPointerDown(e: PointerEvent) {
     if (e.button !== 0 && e.button !== 1) return;
-    panning = { startX: e.clientX, startY: e.clientY, origPanX: panX, origPanY: panY };
+    const target = e.target as HTMLElement | null;
+    if (target?.closest(".float-preview, .minimap, .canvas-legend, .g-node, .wire-g")) return;
+    panning = { startX: e.clientX, startY: e.clientY, origPanX: panX, origPanY: panY, moved: false };
   }
 
   function onCanvasPointerMove(e: PointerEvent) {
@@ -1786,12 +2201,20 @@
       return;
     }
     if (panning) {
-      panX = Math.round(panning.origPanX + (e.clientX - panning.startX));
-      panY = Math.round(panning.origPanY + (e.clientY - panning.startY));
+      const dx = e.clientX - panning.startX;
+      const dy = e.clientY - panning.startY;
+      if (!panning.moved && Math.hypot(dx, dy) > 4) {
+        panning.moved = true;
+      }
+      panX = Math.round(panning.origPanX + dx);
+      panY = Math.round(panning.origPanY + dy);
     }
   }
 
-  function onCanvasPointerUp() {
+  function onCanvasPointerUp(isLeave = false) {
+    if (!isLeave && panning && !panning.moved) {
+      selectedNodeUid = "";
+    }
     draggingNode = null;
     panning = null;
     wiring = null;
@@ -1800,12 +2223,73 @@
   const miniBounds = $derived.by(() => {
     const xs = activePipe.nodes.map((n) => n.x);
     const ys = activePipe.nodes.map((n) => n.y);
-    const minX = Math.min(0, ...xs);
-    const minY = Math.min(0, ...ys);
-    const maxX = Math.max(1150, ...xs.map((x) => x + NODE_W + 60));
-    const maxY = Math.max(480, ...ys.map((y) => y + 160));
+    const minX = Math.min(-120, ...xs.map((x) => x - 100));
+    const minY = Math.min(-80, ...ys.map((y) => y - 80));
+    const maxX = Math.max(1220, ...xs.map((x) => x + NODE_W + 140));
+    const maxY = Math.max(580, ...ys.map((y) => y + 200));
     return { minX, minY, w: maxX - minX, h: maxY - minY };
   });
+
+  const miniViewport = $derived.by(() => {
+    const vw = (canvasW > 0 ? canvasW : 920) / zoom;
+    const vh = (canvasH > 0 ? canvasH : 520) / zoom;
+    return {
+      x: -panX / zoom,
+      y: -panY / zoom,
+      w: vw,
+      h: vh,
+    };
+  });
+
+  function panToMinimapPoint(clientX: number, clientY: number) {
+    if (!minimapSvgEl) return;
+    const rect = minimapSvgEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const b = miniBounds;
+    const scale = Math.min(rect.width / b.w, rect.height / b.h);
+    const drawW = b.w * scale;
+    const drawH = b.h * scale;
+    const offX = (rect.width - drawW) / 2;
+    const offY = (rect.height - drawH) / 2;
+    const gx = b.minX + (clientX - rect.left - offX) / scale;
+    const gy = b.minY + (clientY - rect.top - offY) / scale;
+    const cw = canvasW > 0 ? canvasW : 920;
+    const ch = canvasH > 0 ? canvasH : 520;
+    panX = Math.round(cw / 2 - gx * zoom);
+    panY = Math.round(ch / 2 - gy * zoom);
+  }
+
+  function onMinimapPointerDown(e: PointerEvent) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const el = e.currentTarget as HTMLElement | null;
+    try {
+      el?.setPointerCapture(e.pointerId);
+    } catch {
+      // Optional pointer capture
+    }
+    minimapDragging = true;
+    panToMinimapPoint(e.clientX, e.clientY);
+  }
+
+  function onMinimapPointerMove(e: PointerEvent) {
+    if (!minimapDragging) return;
+    e.stopPropagation();
+    panToMinimapPoint(e.clientX, e.clientY);
+  }
+
+  function onMinimapPointerUp(e: PointerEvent) {
+    if (!minimapDragging) return;
+    e.stopPropagation();
+    const el = e.currentTarget as HTMLElement | null;
+    try {
+      if (el?.hasPointerCapture(e.pointerId)) el.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore release errors
+    }
+    minimapDragging = false;
+  }
 
   const graphGridStyle = $derived(
     `grid-template-columns: minmax(0, 1fr)${showInspector ? " 236px" : ""}`,
@@ -2258,23 +2742,51 @@
       <span class="pipe-dot" style="background:{activePipe.color}"></span>
       <h2 class="ell" style="max-width:170px">{activePipe.name}</h2>
 
-      {#if isActiveRunning}
+      {#if mcuMode}
         <span class="run-pill is-active" data-pipeline-status="active">
-          <span class="live-dot"></span>ACTIVE · RUNNING
+          <span class="live-dot"></span>MCU GRAPH
         </span>
+        {#if onMcuApplyGraph}
+          <button
+            type="button"
+            class="btn sm pri"
+            disabled={!online || actionBusy}
+            data-mcu-apply-graph
+            onclick={() => void applyMcuGraph()}
+          >
+            <Icon name="upload" />Apply to MCU
+          </button>
+        {/if}
+        {#if onMcuSyncGraph}
+          <button
+            type="button"
+            class="btn sm quiet"
+            disabled={!online || actionBusy}
+            data-mcu-sync-graph
+            onclick={() => void syncMcuGraph()}
+          >
+            <Icon name="retry" />Sync from MCU
+          </button>
+        {/if}
       {:else}
-        <span class="run-pill is-stored" data-pipeline-status="stored">STORED</span>
-      {/if}
+        {#if isActiveRunning}
+          <span class="run-pill is-active" data-pipeline-status="active">
+            <span class="live-dot"></span>ACTIVE · RUNNING
+          </span>
+        {:else}
+          <span class="run-pill is-stored" data-pipeline-status="stored">STORED</span>
+        {/if}
 
-      <button
-        type="button"
-        class="btn sm {isActiveRunning ? 'quiet' : 'pri'}"
-        disabled={actionBusy}
-        onclick={() => togglePipelineRuntime(activePipe.id)}
-      >
-        <Icon name={isActiveRunning ? "stop" : "play"} />
-        {isActiveRunning ? "Stop Pipeline" : "Activate"}
-      </button>
+        <button
+          type="button"
+          class="btn sm {isActiveRunning ? 'quiet' : 'pri'}"
+          disabled={actionBusy}
+          onclick={() => togglePipelineRuntime(activePipe.id)}
+        >
+          <Icon name={isActiveRunning ? "stop" : "play"} />
+          {isActiveRunning ? "Stop Pipeline" : "Activate"}
+        </button>
+      {/if}
 
       <span class="chip {isHeatmapLive ? 'ok' : 'neu'} mono" title={isHeatmapLive ? "Live per-frame board execution timing" : "Estimated frame processing time"}>
         {totalMs.toFixed(1)} ms · {estFps} fps{isHeatmapLive ? " · live" : ""}
@@ -2282,14 +2794,16 @@
 
       <span class="sp"></span>
 
-      <button
-        type="button"
-        class="btn sm pri"
-        data-new-pipeline
-        onclick={openNewPipelineModal}
-      >
-        <Icon name="plus" />New
-      </button>
+      {#if !mcuMode}
+        <button
+          type="button"
+          class="btn sm pri"
+          data-new-pipeline
+          onclick={openNewPipelineModal}
+        >
+          <Icon name="plus" />New
+        </button>
+      {/if}
 
       <div class="mode-seg" role="tablist" aria-label="Pipeline editor view">
         <button
@@ -2336,10 +2850,13 @@
         <button
           type="button"
           class="btn sm {showMiniPreview ? 'pri' : 'quiet'}"
-          title="Toggle resizable live pipeline preview pane"
+          title="Toggle floating live pipeline preview window"
           onclick={() => {
             showMiniPreview = !showMiniPreview;
-            if (!showMiniPreview) previewExpanded = false;
+            if (!showMiniPreview) {
+              previewExpanded = false;
+              floatCollapsed = false;
+            }
           }}
         >
           <Icon name="camera" />Preview
@@ -2581,375 +3098,469 @@
         {/if}
       </div>
     {:else}
-      <!-- Advanced Node Graph View + Generous Docked Resizable Pipeline Preview Pane -->
+      <!-- Advanced Node Graph View + Floating Draggable/Resizable Pipeline Preview Window -->
       <div class="graph-layout" style={graphGridStyle}>
         <div class="graph-center-col">
-          <!-- Interactive Node Canvas (hidden cleanly only while Preview Pane is Expanded) -->
-          {#if !(showMiniPreview && previewExpanded)}
-            <div
-              bind:this={canvasEl}
-              class="graph-canvas"
-              class:wiring-active={Boolean(wiring)}
-              role="application"
-              aria-label="Vision pipeline node graph canvas"
-              onpointerdown={onCanvasPointerDown}
-              onpointermove={onCanvasPointerMove}
-              onpointerup={onCanvasPointerUp}
-              onpointerleave={onCanvasPointerUp}
-              onwheel={(e) => {
-                e.preventDefault();
-                const factor = e.deltaY < 0 ? 1.07 : 0.93;
-                zoom = Math.max(0.45, Math.min(1.6, Number((zoom * factor).toFixed(2))));
-              }}
-            >
-              <div class="graph-world" style="transform:translate({panX}px, {panY}px) scale({zoom})">
-                <!-- Wires SVG Layer -->
-                <svg class="wires-svg" width="2800" height="1800">
-                  {#each activePipe.edges as ed (ed.id)}
-                    {@const fn = activePipe.nodes.find((n) => n.uid === ed.fromNode)}
-                    {@const tn = activePipe.nodes.find((n) => n.uid === ed.toNode)}
-                    {#if fn && tn}
-                      {@const p1 = portPos(fn, "out", ed.fromPort)}
-                      {@const p2 = portPos(tn, "in", ed.toPort)}
-                      {@const col = SOCKET_META[ed.type].color}
-                      <g
-                        class="wire-g"
-                        role="button"
-                        tabindex="0"
-                        aria-label="Disconnect wire"
-                        onclick={() => removeEdge(ed.id)}
-                        onkeydown={(e) => {
-                          if (e.key === "Delete" || e.key === "Backspace" || e.key === "Enter") removeEdge(ed.id);
-                        }}
-                      >
-                        <path d={edgePath(p1.x, p1.y, p2.x, p2.y)} fill="none" stroke="transparent" stroke-width="14" />
-                        <path
-                          d={edgePath(p1.x, p1.y, p2.x, p2.y)}
-                          fill="none"
-                          stroke={col}
-                          stroke-width="2.4"
-                          stroke-linecap="round"
-                          opacity={wiring ? 0.35 : 0.92}
-                        />
-                      </g>
-                    {/if}
-                  {/each}
-
-                  {#if wiring}
-                    {@const fn = activePipe.nodes.find((n) => n.uid === wiring!.fromNode)}
-                    {#if fn}
-                      {@const p1 = portPos(fn, "out", wiring.fromPort)}
-                      <path
-                        d={edgePath(p1.x, p1.y, wiring.x, wiring.y)}
-                        fill="none"
-                        stroke={SOCKET_META[wiring.type].color}
-                        stroke-width="2.8"
-                        stroke-dasharray="6 4"
-                        stroke-linecap="round"
-                      />
-                    {/if}
-                  {/if}
-                </svg>
-
-                <!-- Edge Transfer / Conversion Midpoint Pills -->
-                {#if showTransfers}
-                  {#each activePipe.edges as ed (ed.id)}
-                    {@const fn = activePipe.nodes.find((n) => n.uid === ed.fromNode)}
-                    {@const tn = activePipe.nodes.find((n) => n.uid === ed.toNode)}
-                    {#if fn && tn}
-                      {@const p1 = portPos(fn, "out", ed.fromPort)}
-                      {@const p2 = portPos(tn, "in", ed.toPort)}
-                      {@const mx = (p1.x + p2.x) / 2}
-                      {@const my = (p1.y + p2.y) / 2}
-                      {@const xfer = edgeTransfer(fn, tn, ed)}
-                      <div
-                        class="xfer-pill tone-{xfer.tone} mono"
-                        style="left:{mx}px; top:{my}px"
-                      >
-                        {xfer.label}
-                      </div>
-                    {/if}
-                  {/each}
-                {/if}
-
-                <!-- Draggable Graph Node Cards -->
-                {#each activePipe.nodes as node (node.uid)}
-                  {@const isSel = node.uid === selectedNodeUid}
-                  {@const isWireSource = wiring?.fromNode === node.uid}
-                  {@const hasCompat = wiring ? nodeHasCompatibleInput(node, wiring.fromNode, wiring.type) : true}
-                  {@const t = timingByUid.get(node.uid) ?? nodeTiming(node)}
-                  {@const pct = totalUs > 0 ? Math.round((t.avg / totalUs) * 100) : 0}
-                  {@const heat = heatMeta(pct)}
-                  {@const catCol = CATEGORY_COLOR[node.category] ?? "#64748b"}
-                  <div
-                    class="g-node"
-                    class:selected={isSel}
-                    class:heat-on={showHeatmap}
-                    class:wire-dim={Boolean(wiring && !isWireSource && !hasCompat)}
-                    style="left:{node.x}px; top:{node.y}px; width:{NODE_W}px; {showHeatmap && !isSel ? `border-color:${heat.color};box-shadow:0 0 0 1px ${heat.color}66, 0 8px 22px rgba(0,0,0,0.45);` : ''}"
-                    data-graph-node={node.uid}
-                    role="button"
-                    tabindex="0"
-                    onpointerdown={(e) => startNodeDrag(e, node)}
-                    onkeydown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") selectedNodeUid = node.uid;
-                    }}
-                  >
-                    <div
-                      class="g-node-head"
-                      style="border-top:2.5px solid {showHeatmap ? heat.color : catCol}; {showHeatmap ? `background:${heat.bg};` : ''}"
+          <!-- Full-Bleed Interactive Node Canvas -->
+          <div
+            bind:this={canvasEl}
+            class="graph-canvas"
+            class:wiring-active={Boolean(wiring)}
+            role="application"
+            aria-label="Vision pipeline node graph canvas"
+            onpointerdown={onCanvasPointerDown}
+            onpointermove={onCanvasPointerMove}
+            onpointerup={() => onCanvasPointerUp(false)}
+            onpointerleave={() => onCanvasPointerUp(true)}
+            onwheel={(e) => {
+              e.preventDefault();
+              const factor = e.deltaY < 0 ? 1.07 : 0.93;
+              zoom = Math.max(0.45, Math.min(1.6, Number((zoom * factor).toFixed(2))));
+            }}
+          >
+            <div class="graph-world" style="transform:translate({panX}px, {panY}px) scale({zoom})">
+              <!-- Wires SVG Layer (with gentle animated flow when pipeline is running) -->
+              <svg class="wires-svg" width="2800" height="1800">
+                {#each activePipe.edges as ed (ed.id)}
+                  {@const fn = activePipe.nodes.find((n) => n.uid === ed.fromNode)}
+                  {@const tn = activePipe.nodes.find((n) => n.uid === ed.toNode)}
+                  {#if fn && tn}
+                    {@const p1 = portPos(fn, "out", ed.fromPort)}
+                    {@const p2 = portPos(tn, "in", ed.toPort)}
+                    {@const col = SOCKET_META[ed.type].color}
+                    {@const dPath = edgePath(p1.x, p1.y, p2.x, p2.y)}
+                    <g
+                      class="wire-g"
+                      role="button"
+                      tabindex="0"
+                      aria-label="Disconnect wire"
+                      onpointerdown={(e) => e.stopPropagation()}
+                      onclick={(e) => {
+                        e.stopPropagation();
+                        removeEdge(ed.id);
+                      }}
+                      onkeydown={(e) => {
+                        if (e.key === "Delete" || e.key === "Backspace" || e.key === "Enter") removeEdge(ed.id);
+                      }}
                     >
-                      <span class="src-pill src-{node.source.toLowerCase()}">{node.source}</span>
-                      <b class="ell">{node.name}</b>
-                      <span class="ms-pill mono">{(t.avg / 1000).toFixed(2)}ms</span>
-                    </div>
-
-                    {#if showHeatmap}
-                      <div class="node-heat-strip mono">
-                        <div class="heat-bar-row">
-                          <div class="heat-track">
-                            <div class="heat-fill" style="width:{Math.min(100, pct)}%;background:{heat.color}"></div>
-                          </div>
-                          <span style="color:{heat.color};font-weight:700">{pct}%</span>
-                        </div>
-                        <div class="heat-stats">
-                          <span>a:{t.avg}</span>
-                          <span>p50:{t.p50}</span>
-                          <span>p90:{t.p90}</span>
-                          <span>p99:{t.p99}</span>
-                          <span>max:{t.max}</span>
-                        </div>
-                      </div>
-                    {/if}
-
-                    <div class="g-ports">
-                      <div class="g-col-in">
-                        {#each node.inputs as port, pIdx (`in-${pIdx}`)}
-                          {@const compat = Boolean(wiring && wiring.fromNode !== node.uid && isSocketCompatible(wiring.type, port.type))}
-                          {@const incompat = Boolean(wiring && !compat)}
-                          <div
-                            class="g-port-row in"
-                            class:compat
-                            class:incompat
-                            data-socket="in"
-                            role="button"
-                            tabindex="-1"
-                            onpointerup={(e) => finishWire(e, node, pIdx, port.type)}
-                          >
-                            <span class="sock-dot" class:compat-glow={compat}>
-                              {@render socketSvg(port.type, 13)}
-                            </span>
-                            <span class="mono">{port.name}</span>
-                          </div>
-                        {/each}
-                      </div>
-                      <div class="g-col-out">
-                        {#each node.outputs as port, pIdx (`out-${pIdx}`)}
-                          <div
-                            class="g-port-row out"
-                            data-socket="out"
-                            role="button"
-                            tabindex="-1"
-                            onpointerdown={(e) => startWire(e, node, pIdx, port.type)}
-                          >
-                            <span class="mono">{port.name}</span>
-                            <span class="sock-dot">
-                              {@render socketSvg(port.type, 13)}
-                            </span>
-                          </div>
-                        {/each}
-                      </div>
-                    </div>
-                  </div>
-                {/each}
-              </div>
-
-              <!-- Heatmap Legend Overlay (Top-Right of Canvas) -->
-              {#if showHeatmap}
-                <div class="canvas-legend mono">
-                  {#if isHeatmapLive}
-                    <span class="chip ok" style="padding:0 5px;font-size:9px">LIVE</span>
-                  {/if}
-                  <span class="leg-chip" style="--c:#10b981">&lt;15% cool</span>
-                  <span class="leg-chip" style="--c:#f59e0b">15–32% warm</span>
-                  <span class="leg-chip" style="--c:#e5484d">&gt;32% hot</span>
-                  <span class="faint">Total {totalUs} µs</span>
-                </div>
-              {/if}
-
-              <!-- Live Minimap Overlay (Bottom-Right) -->
-              <div class="minimap" aria-hidden="true">
-                <svg viewBox="{miniBounds.minX} {miniBounds.minY} {miniBounds.w} {miniBounds.h}" width="136" height="78">
-                  {#each activePipe.edges as ed (ed.id)}
-                    {@const fn = activePipe.nodes.find((n) => n.uid === ed.fromNode)}
-                    {@const tn = activePipe.nodes.find((n) => n.uid === ed.toNode)}
-                    {#if fn && tn}
-                      <line
-                        x1={fn.x + NODE_W}
-                        y1={fn.y + 44}
-                        x2={tn.x}
-                        y2={tn.y + 44}
-                        stroke={SOCKET_META[ed.type].color}
-                        stroke-width="10"
-                        opacity="0.7"
+                      <path d={dPath} fill="none" stroke="transparent" stroke-width="14" />
+                      <path
+                        d={dPath}
+                        fill="none"
+                        stroke={col}
+                        stroke-width="2.4"
+                        stroke-linecap="round"
+                        opacity={wiring ? 0.35 : 0.85}
                       />
-                    {/if}
-                  {/each}
-                  {#each activePipe.nodes as n (n.uid)}
-                    {@const t = timingByUid.get(n.uid) ?? nodeTiming(n)}
-                    {@const pct = totalUs > 0 ? Math.round((t.avg / totalUs) * 100) : 0}
-                    <rect
-                      x={n.x}
-                      y={n.y}
-                      width={NODE_W}
-                      height="96"
-                      rx="14"
-                      fill={n.uid === selectedNodeUid ? "#e5484d" : showHeatmap ? heatMeta(pct).color : "#475569"}
+                      {#if (isActiveRunning || mcuMode) && !wiring}
+                        <path
+                          class="wire-flow"
+                          d={dPath}
+                          fill="none"
+                          stroke="#ffffff"
+                          stroke-width="2.2"
+                          stroke-linecap="round"
+                        />
+                      {/if}
+                    </g>
+                  {/if}
+                {/each}
+
+                {#if wiring}
+                  {@const fn = activePipe.nodes.find((n) => n.uid === wiring!.fromNode)}
+                  {#if fn}
+                    {@const p1 = portPos(fn, "out", wiring.fromPort)}
+                    <path
+                      d={edgePath(p1.x, p1.y, wiring.x, wiring.y)}
+                      fill="none"
+                      stroke={SOCKET_META[wiring.type].color}
+                      stroke-width="2.8"
+                      stroke-dasharray="6 4"
+                      stroke-linecap="round"
                     />
-                  {/each}
-                </svg>
-              </div>
-            </div>
-          {/if}
+                  {/if}
+                {/if}
+              </svg>
 
-          <!-- Generous Docked, Resizable & Pop-outable Pipeline Preview Pane -->
-          {#if showMiniPreview}
-            {#if !previewExpanded}
-              <div
-                class="split-bar-h"
-                class:dragging={activeSplitDrag === "graph-h"}
-                role="separator"
-                aria-orientation="horizontal"
-                aria-label="Drag to resize pipeline preview pane"
-                onpointerdown={(e) => startSplitDrag("graph-h", e)}
-                onpointermove={moveSplitDrag}
-                onpointerup={endSplitDrag}
-                onpointercancel={endSplitDrag}
-              >
-                <span class="split-grip-h"></span>
-              </div>
-            {/if}
+              <!-- Edge Transfer / Conversion Midpoint Pills (smooth opacity & scale transition) -->
+              {#each activePipe.edges as ed (ed.id)}
+                {@const fn = activePipe.nodes.find((n) => n.uid === ed.fromNode)}
+                {@const tn = activePipe.nodes.find((n) => n.uid === ed.toNode)}
+                {#if fn && tn}
+                  {@const p1 = portPos(fn, "out", ed.fromPort)}
+                  {@const p2 = portPos(tn, "in", ed.toPort)}
+                  {@const mx = (p1.x + p2.x) / 2}
+                  {@const my = (p1.y + p2.y) / 2}
+                  {@const xfer = edgeTransfer(fn, tn, ed)}
+                  <div
+                    class="xfer-pill tone-{xfer.tone} mono"
+                    class:visible={showTransfers}
+                    style="left:{mx}px; top:{my}px"
+                  >
+                    {xfer.label}
+                  </div>
+                {/if}
+              {/each}
 
-            <div
-              class="dock-preview"
-              class:expanded={previewExpanded}
-              style={previewExpanded ? undefined : `height:min(${graphPreviewHeight}px, 60%)`}
-              role="region"
-              aria-label="Live pipeline preview"
-              data-pipeline-preview-pane
-            >
-              <div class="dock-prev-hdr">
-                <span class="live-dot-sm" style="background:{previewStreamLive || isActiveRunning ? 'var(--ok)' : 'var(--fg-faint)'}"></span>
-                <b>Pipeline Preview</b>
-                <span class="chip {previewStreamLive ? 'ok' : 'neu'} mono">
-                  {previewStreamLive ? "pipeline.preview" : activeCamera?.name ?? "sim"}
-                </span>
-                <span class="chip {isDetectionsLive ? 'ok' : 'neu'} mono">
-                  {liveDetections.length} {liveDetections.length === 1 ? "tag" : "tags"}
-                </span>
-                <span class="faint mono" style="font-size:10.5px">
-                  {camStatus === "live" && streamFps > 0 ? `${streamFps} fps` : `${estFps} fps`}
-                </span>
-                <span class="sp"></span>
-                <button
-                  type="button"
-                  class="btn sm {showOverlay ? 'pri' : 'quiet'}"
-                  onclick={() => (showOverlay = !showOverlay)}
-                >
-                  <Icon name={showOverlay ? "eye" : "eyeOff"} />{showOverlay ? "Overlay" : "Raw"}
-                </button>
-                <button
-                  type="button"
-                  class="btn sm quiet"
-                  title={previewExpanded ? "Restore split view" : "Expand preview pane"}
-                  data-preview-expand
-                  onclick={() => (previewExpanded = !previewExpanded)}
-                >
-                  <Icon name={previewExpanded ? "minimize" : "maximize"} />
-                  {previewExpanded ? "Restore" : "Expand"}
-                </button>
-                <button
-                  type="button"
-                  class="btn sm"
-                  title="Pop out pipeline.preview into standalone window"
-                  data-pipeline-popout
-                  onclick={popoutPipelinePreview}
-                >
-                  <Icon name="external" />Pop-out
-                </button>
-                <button
-                  type="button"
-                  class="btn sm quiet"
-                  aria-label="Close preview pane"
-                  onclick={() => {
-                    showMiniPreview = false;
-                    previewExpanded = false;
+              <!-- Draggable Graph Node Cards -->
+              {#each activePipe.nodes as node (node.uid)}
+                {@const isSel = node.uid === selectedNodeUid}
+                {@const isWireSource = wiring?.fromNode === node.uid}
+                {@const hasCompat = wiring ? nodeHasCompatibleInput(node, wiring.fromNode, wiring.type) : true}
+                {@const t = timingByUid.get(node.uid) ?? nodeTiming(node)}
+                {@const pct = totalUs > 0 ? Math.round((t.avg / totalUs) * 100) : 0}
+                {@const heat = heatMeta(pct)}
+                {@const catCol = CATEGORY_COLOR[node.category] ?? "#64748b"}
+                <div
+                  class="g-node"
+                  class:selected={isSel}
+                  class:heat-on={showHeatmap}
+                  class:wire-dim={Boolean(wiring && !isWireSource && !hasCompat)}
+                  style="left:{node.x}px; top:{node.y}px; width:{NODE_W}px; {showHeatmap && !isSel ? `border-color:${heat.color};box-shadow:0 0 0 1px ${heat.color}66, 0 10px 24px rgba(0,0,0,0.48);` : ''}"
+                  data-graph-node={node.uid}
+                  role="button"
+                  tabindex="0"
+                  onpointerdown={(e) => startNodeDrag(e, node)}
+                  onkeydown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") selectedNodeUid = node.uid;
                   }}
                 >
-                  <Icon name="x" />
-                </button>
-              </div>
-
-              <div class="dock-prev-body">
-                <div class="dock-prev-video">
-                  {#if activePreviewSrc}
-                    <img
-                      class="simple-img"
-                      src={activePreviewSrc}
-                      alt="Live pipeline preview"
-                      onload={() => {
-                        if (usePipelinePreviewMjpeg) {
-                          previewStreamLive = true;
-                          camStatus = "live";
-                        }
-                      }}
-                      onerror={() => {
-                        if (usePipelinePreviewMjpeg) {
-                          previewStreamLive = false;
-                          previewStreamFailedFor = previewStreamKey;
-                        }
-                      }}
-                    />
-                  {:else}
-                    <div class="stage-synthetic">
-                      <div class="stage-grid-bg"></div>
-                      <div class="stage-hint faint">
-                        <Icon name="camera" />
-                        <span>{isActiveRunning ? "Awaiting pipeline.preview frames…" : "Activate pipeline for live preview"}</span>
-                      </div>
-                    </div>
-                  {/if}
-                  {#if showOverlay}
-                    {@render annotatedOverlaySvg(false)}
-                  {/if}
-                </div>
-
-                <!-- Compact Live Detections Sidebar inside Docked Preview -->
-                <div class="dock-prev-dets mono">
-                  <div class="dock-det-hdr">
-                    <span>Detections ({liveDetections.length})</span>
-                    <span class="faint">{activeTagFamily}</span>
+                  <div
+                    class="g-node-head"
+                    style="border-top:3px solid {showHeatmap ? heat.color : catCol}; {showHeatmap ? `background:${heat.bg};` : ''}"
+                  >
+                    <span class="src-pill src-{node.source.toLowerCase()}">{node.source}</span>
+                    <b class="ell">{node.name}</b>
+                    <span class="ms-pill mono">{(t.avg / 1000).toFixed(2)}ms</span>
                   </div>
-                  {#if liveDetections.length === 0}
-                    <div class="faint" style="font-size:10.5px;padding:6px 0">No targets in view</div>
-                  {:else}
-                    <div class="dock-det-list">
-                      {#each liveDetections as d (d.id)}
-                        <div class="dock-det-item">
-                          <div class="dock-det-top">
-                            <b>{d.label}</b>
-                            <span class="ok-txt">{d.distM.toFixed(2)} m · {d.yawDeg.toFixed(1)}°</span>
-                          </div>
-                          <div class="faint" style="font-size:9.5px">
-                            xyz ({d.poseX.toFixed(2)}, {d.poseY.toFixed(2)}, {d.poseZ.toFixed(2)}) · {d.hamming !== undefined ? `h:${d.hamming} ` : ""}m:{d.margin.toFixed(0)}
-                          </div>
+
+                  <div class="node-heat-strip mono" class:open={showHeatmap} aria-hidden={!showHeatmap}>
+                    <div class="heat-bar-row">
+                      <div class="heat-track">
+                        <div class="heat-fill" style="width:{Math.min(100, pct)}%;background:{heat.color}"></div>
+                      </div>
+                      <span style="color:{heat.color};font-weight:700">{pct}%</span>
+                    </div>
+                    <div class="heat-stats">
+                      <span>a:{t.avg}</span>
+                      <span>p50:{t.p50}</span>
+                      <span>p90:{t.p90}</span>
+                      <span>p99:{t.p99}</span>
+                      <span>max:{t.max}</span>
+                    </div>
+                  </div>
+
+                  <div class="g-ports">
+                    <div class="g-col-in">
+                      {#each node.inputs as port, pIdx (`in-${pIdx}`)}
+                        {@const compat = Boolean(wiring && wiring.fromNode !== node.uid && isSocketCompatible(wiring.type, port.type))}
+                        {@const incompat = Boolean(wiring && !compat)}
+                        <div
+                          class="g-port-row in"
+                          class:compat
+                          class:incompat
+                          data-socket="in"
+                          role="button"
+                          tabindex="-1"
+                          onpointerup={(e) => finishWire(e, node, pIdx, port.type)}
+                        >
+                          <span class="sock-dot" class:compat-glow={compat}>
+                            {@render socketSvg(port.type, 13)}
+                          </span>
+                          <span class="mono">{port.name}</span>
                         </div>
                       {/each}
                     </div>
+                    <div class="g-col-out">
+                      {#each node.outputs as port, pIdx (`out-${pIdx}`)}
+                        <div
+                          class="g-port-row out"
+                          data-socket="out"
+                          role="button"
+                          tabindex="-1"
+                          onpointerdown={(e) => startWire(e, node, pIdx, port.type)}
+                        >
+                          <span class="mono">{port.name}</span>
+                          <span class="sock-dot">
+                            {@render socketSvg(port.type, 13)}
+                          </span>
+                        </div>
+                      {/each}
+                    </div>
+                  </div>
+                </div>
+              {/each}
+            </div>
+
+            <!-- Heatmap Legend Overlay (Top-Right of Canvas) -->
+            <div class="canvas-legend mono" class:visible={showHeatmap} aria-hidden={!showHeatmap}>
+              {#if isHeatmapLive}
+                <span class="chip ok" style="padding:0 5px;font-size:9px">LIVE</span>
+              {/if}
+              <span class="leg-chip" style="--c:#10b981">&lt;15% cool</span>
+              <span class="leg-chip" style="--c:#f59e0b">15–32% warm</span>
+              <span class="leg-chip" style="--c:#e5484d">&gt;32% hot</span>
+              <span class="faint">Total {totalUs} µs</span>
+            </div>
+
+            <!-- Real Interactive Minimap Overlay (Bottom-Right: live viewport rect + click/drag pan!) -->
+            <div
+              class="minimap"
+              class:dragging={minimapDragging}
+              role="application"
+              aria-label="Graph minimap — click or drag to pan"
+              data-graph-minimap
+              onpointerdown={onMinimapPointerDown}
+              onpointermove={onMinimapPointerMove}
+              onpointerup={onMinimapPointerUp}
+              onpointercancel={onMinimapPointerUp}
+            >
+              <svg
+                bind:this={minimapSvgEl}
+                viewBox="{miniBounds.minX} {miniBounds.minY} {miniBounds.w} {miniBounds.h}"
+                width="156"
+                height="92"
+                preserveAspectRatio="xMidYMid meet"
+              >
+                {#each activePipe.edges as ed (ed.id)}
+                  {@const fn = activePipe.nodes.find((n) => n.uid === ed.fromNode)}
+                  {@const tn = activePipe.nodes.find((n) => n.uid === ed.toNode)}
+                  {#if fn && tn}
+                    <line
+                      x1={fn.x + NODE_W}
+                      y1={fn.y + 44}
+                      x2={tn.x}
+                      y2={tn.y + 44}
+                      stroke={SOCKET_META[ed.type].color}
+                      stroke-width="11"
+                      opacity="0.72"
+                    />
+                  {/if}
+                {/each}
+                {#each activePipe.nodes as n (n.uid)}
+                  {@const t = timingByUid.get(n.uid) ?? nodeTiming(n)}
+                  {@const pct = totalUs > 0 ? Math.round((t.avg / totalUs) * 100) : 0}
+                  <rect
+                    x={n.x}
+                    y={n.y}
+                    width={NODE_W}
+                    height="96"
+                    rx="14"
+                    fill={n.uid === selectedNodeUid ? "#e5484d" : showHeatmap ? heatMeta(pct).color : "#64748b"}
+                  />
+                {/each}
+                <!-- Exact Live Viewport Rectangle synced 1:1 to panX, panY, zoom & canvasEl size -->
+                <rect
+                  class="mini-vp"
+                  x={miniViewport.x}
+                  y={miniViewport.y}
+                  width={miniViewport.w}
+                  height={miniViewport.h}
+                  rx="16"
+                />
+              </svg>
+            </div>
+          </div>
+
+          <!-- Floating, Draggable & Resizable Live Pipeline Preview Window -->
+          {#if showMiniPreview}
+            {@const displayFps = camStatus === "live" && streamFps > 0 ? streamFps : estFps}
+            {#if floatCollapsed && !previewExpanded}
+              <!-- Compact Floating Pill -->
+              <div
+                class="float-preview float-pill"
+                class:dragging={floatDrag?.mode === "move"}
+                style="left:{floatX}px; top:{floatY}px;"
+                role="region"
+                aria-label="Collapsed live pipeline preview"
+                data-pipeline-preview-pane
+                onpointerdown={(e) => startFloatDrag("move", e)}
+                onpointermove={moveFloatDrag}
+                onpointerup={endFloatDrag}
+                onpointercancel={endFloatDrag}
+              >
+                <span class="live-dot-sm" style="background:{previewStreamLive || isActiveRunning ? 'var(--ok)' : 'var(--fg-faint)'}"></span>
+                <b style="font-size:11px;white-space:nowrap">Live Preview</b>
+                <span class="faint mono" style="font-size:10.5px;white-space:nowrap">
+                  · {liveDetections.length} {liveDetections.length === 1 ? "tag" : "tags"} · {displayFps} fps
+                </span>
+                <button
+                  type="button"
+                  class="btn sm pri"
+                  title="Restore floating preview window"
+                  onclick={() => {
+                    floatCollapsed = false;
+                    clampFloatingPreview(floatX, floatY, floatW, floatH);
+                  }}
+                >
+                  Expand
+                </button>
+                <button
+                  type="button"
+                  class="btn sm quiet"
+                  title="Pop out pipeline preview into standalone window"
+                  data-pipeline-popout
+                  onclick={popoutPipelinePreview}
+                >
+                  <Icon name="external" />
+                </button>
+              </div>
+            {:else}
+              <!-- Full Floating Window (or Maximized inside Graph Stage) -->
+              <div
+                class="float-preview"
+                class:expanded={previewExpanded}
+                class:dragging={Boolean(floatDrag)}
+                style={previewExpanded ? undefined : `left:${floatX}px; top:${floatY}px; width:${floatW}px; height:${floatH}px;`}
+                role="region"
+                aria-label="Live pipeline preview"
+                data-pipeline-preview-pane
+              >
+                <div
+                  class="float-prev-hdr"
+                  class:draggable={!previewExpanded}
+                  role="presentation"
+                  onpointerdown={(e) => startFloatDrag("move", e)}
+                  onpointermove={moveFloatDrag}
+                  onpointerup={endFloatDrag}
+                  onpointercancel={endFloatDrag}
+                >
+                  <span class="live-dot-sm" style="background:{previewStreamLive || isActiveRunning ? 'var(--ok)' : 'var(--fg-faint)'}"></span>
+                  <b class="ell" style="font-size:11px">Live Preview</b>
+                  <span class="chip {isDetectionsLive ? 'ok' : 'neu'} mono" style="font-size:10px">
+                    {liveDetections.length} {liveDetections.length === 1 ? "tag" : "tags"}
+                  </span>
+                  <span class="faint mono" style="font-size:10px;white-space:nowrap">{displayFps} fps</span>
+                  <span class="sp"></span>
+                  <button
+                    type="button"
+                    class="btn sm {showOverlay ? 'pri' : 'quiet'}"
+                    title="Toggle detection SVG overlay"
+                    onclick={() => (showOverlay = !showOverlay)}
+                  >
+                    <Icon name={showOverlay ? "eye" : "eyeOff"} />{showOverlay ? "Overlay" : "Raw"}
+                  </button>
+                  {#if !previewExpanded}
+                    <button
+                      type="button"
+                      class="btn sm quiet"
+                      title="Collapse to compact floating pill"
+                      aria-label="Collapse preview to pill"
+                      onclick={() => (floatCollapsed = true)}
+                    >
+                      <Icon name="minimize" />
+                    </button>
+                  {/if}
+                  <button
+                    type="button"
+                    class="btn sm quiet"
+                    title={previewExpanded ? "Restore floating window" : "Maximize preview inside graph stage"}
+                    data-preview-expand
+                    onclick={() => {
+                      previewExpanded = !previewExpanded;
+                      floatCollapsed = false;
+                    }}
+                  >
+                    <Icon name={previewExpanded ? "minimize" : "maximize"} />
+                    {previewExpanded ? "Restore" : ""}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn sm quiet"
+                    title="Pop out pipeline preview into standalone window"
+                    data-pipeline-popout
+                    onclick={popoutPipelinePreview}
+                  >
+                    <Icon name="external" />
+                  </button>
+                  <button
+                    type="button"
+                    class="btn sm quiet"
+                    aria-label="Close preview window"
+                    onclick={() => {
+                      showMiniPreview = false;
+                      previewExpanded = false;
+                      floatCollapsed = false;
+                    }}
+                  >
+                    <Icon name="x" />
+                  </button>
+                </div>
+
+                <div class="float-prev-body" class:with-dets={previewExpanded || floatW >= 500}>
+                  <div class="float-prev-video">
+                    {#if activePreviewSrc}
+                      <img
+                        class="simple-img"
+                        src={activePreviewSrc}
+                        alt="Live pipeline preview"
+                        onload={() => {
+                          if (usePipelinePreviewMjpeg) {
+                            previewStreamLive = true;
+                            camStatus = "live";
+                          }
+                        }}
+                        onerror={() => {
+                          if (usePipelinePreviewMjpeg) {
+                            previewStreamLive = false;
+                            previewStreamFailedFor = previewStreamKey;
+                          }
+                        }}
+                      />
+                    {:else}
+                      <div class="stage-synthetic">
+                        <div class="stage-grid-bg"></div>
+                        <div class="stage-hint faint">
+                          <Icon name="camera" />
+                          <span>{isActiveRunning ? "Awaiting live preview frames…" : "Activate pipeline for live preview"}</span>
+                        </div>
+                      </div>
+                    {/if}
+                    {#if showOverlay}
+                      {@render annotatedOverlaySvg(!previewExpanded && floatW < 460)}
+                    {/if}
+                  </div>
+
+                  {#if previewExpanded || floatW >= 500}
+                    <div class="float-prev-dets mono">
+                      <div class="dock-det-hdr">
+                        <span>Detections ({liveDetections.length})</span>
+                        <span class="faint">{activeTagFamily}</span>
+                      </div>
+                      {#if liveDetections.length === 0}
+                        <div class="faint" style="font-size:10.5px;padding:6px 0">No targets in view</div>
+                      {:else}
+                        <div class="dock-det-list">
+                          {#each liveDetections as d (d.id)}
+                            <div class="dock-det-item">
+                              <div class="dock-det-top">
+                                <b>{d.label}</b>
+                                <span class="ok-txt">{d.distM.toFixed(2)} m · {d.yawDeg.toFixed(1)}°</span>
+                              </div>
+                              <div class="faint" style="font-size:9.5px">
+                                xyz ({d.poseX.toFixed(2)}, {d.poseY.toFixed(2)}, {d.poseZ.toFixed(2)}) · {d.hamming !== undefined ? `h:${d.hamming} ` : ""}m:{d.margin.toFixed(0)}
+                              </div>
+                            </div>
+                          {/each}
+                        </div>
+                      {/if}
+                    </div>
                   {/if}
                 </div>
+
+                {#if !previewExpanded}
+                  <div
+                    class="float-resize-handle"
+                    role="presentation"
+                    title="Drag to resize preview window"
+                    onpointerdown={(e) => startFloatDrag("resize", e)}
+                    onpointermove={moveFloatDrag}
+                    onpointerup={endFloatDrag}
+                    onpointercancel={endFloatDrag}
+                  ></div>
+                {/if}
               </div>
-            </div>
+            {/if}
           {/if}
         </div>
 
@@ -2962,9 +3573,9 @@
               {@const heat = heatMeta(pct)}
               <div class="insp-head">
                 <div style="flex:1;min-width:0">
-                  <div style="display:flex;align-items:center;gap:5px;min-width:0">
+                  <div style="display:flex;align-items:center;gap:5px;min-width:0;overflow:hidden">
                     <span class="src-pill src-{selectedNode.source.toLowerCase()}" style="flex:none">{selectedNode.source}</span>
-                    <span class="chip neu mono" style="min-width:0;max-width:100%"><span class="ell">{selectedNode.category}</span></span>
+                    <span class="chip neu mono" style="min-width:0;flex:0 1 auto;overflow:hidden"><span class="ell">{selectedNode.category}</span></span>
                   </div>
                   <b class="ell" style="display:block;margin-top:4px">{selectedNode.name}</b>
                   <span class="faint mono ell" style="display:block;font-size:10px">{selectedNode.catalogId}</span>
@@ -4035,8 +4646,13 @@
     color: #c084fc;
     border: 1px solid rgba(168, 85, 247, 0.35);
   }
+  .src-mcu {
+    background: rgba(245, 158, 11, 0.18);
+    color: #fbbf24;
+    border: 1px solid rgba(245, 158, 11, 0.4);
+  }
 
-  /* ── Advanced Graph Canvas & Docked Resizable Preview Pane ── */
+  /* ── Advanced Graph Canvas & Floating Preview Window ── */
   .graph-layout {
     flex: 1;
     min-height: 0;
@@ -4045,6 +4661,7 @@
     overflow: hidden;
   }
   .graph-center-col {
+    position: relative;
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -4085,11 +4702,25 @@
     pointer-events: stroke;
     cursor: pointer;
   }
+  .wire-flow {
+    pointer-events: none;
+    stroke-dasharray: 5 15;
+    opacity: 0.48;
+    animation: wire-flow-anim 1.35s linear infinite;
+  }
+  @keyframes wire-flow-anim {
+    from {
+      stroke-dashoffset: 40;
+    }
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
 
-  /* Edge Transfer Pills */
+  /* Edge Transfer Pills (smooth fade/scale transition) */
   .xfer-pill {
     position: absolute;
-    transform: translate(-50%, -50%);
+    transform: translate(-50%, -50%) scale(0.88);
     pointer-events: none;
     font-size: 9.5px;
     font-weight: 700;
@@ -4098,6 +4729,12 @@
     white-space: nowrap;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
     z-index: 4;
+    opacity: 0;
+    transition: opacity 220ms ease, transform 220ms ease, background 220ms ease, border-color 220ms ease;
+  }
+  .xfer-pill.visible {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
   }
   .xfer-pill.tone-zero {
     background: #0d261d;
@@ -4125,23 +4762,23 @@
     border: 1px solid rgba(229, 72, 77, 0.55);
   }
 
-  /* Graph Nodes & Heatmap */
+  /* Graph Nodes & Smooth Heatmap Transitions */
   .g-node {
     position: absolute;
     box-sizing: border-box;
     border-radius: 9px;
     border: 1.5px solid #2b3340;
-    background: #141922;
+    background: linear-gradient(180deg, #171e2a 0%, #111620 100%);
     box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
     cursor: grab;
-    transition: opacity 0.14s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+    transition: background 220ms ease, border-color 220ms ease, box-shadow 220ms ease, opacity 220ms ease;
   }
   .g-node:active {
     cursor: grabbing;
   }
   .g-node.selected {
     border-color: var(--accent);
-    box-shadow: 0 0 0 2px rgba(229, 72, 77, 0.4), 0 10px 26px rgba(0, 0, 0, 0.55);
+    box-shadow: 0 0 0 2px rgba(229, 72, 77, 0.42), 0 10px 26px rgba(0, 0, 0, 0.55);
   }
   .g-node.wire-dim {
     opacity: 0.3;
@@ -4150,13 +4787,14 @@
     height: 34px;
     padding: 0 9px;
     border-bottom: 1px solid #232b36;
-    background: #1a212d;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0.015) 100%);
     border-radius: 7.5px 7.5px 0 0;
     display: flex;
     align-items: center;
     gap: 6px;
     font-size: 11.5px;
     color: #f1f5f9;
+    transition: background 220ms ease, border-color 220ms ease;
   }
   .ms-pill {
     font-size: 9.5px;
@@ -4165,10 +4803,12 @@
     flex-shrink: 0;
   }
   .node-heat-strip {
-    height: 46px;
+    max-height: 0;
+    opacity: 0;
+    overflow: hidden;
     box-sizing: border-box;
-    padding: 5px 9px;
-    border-bottom: 1px solid #232b36;
+    padding: 0 9px;
+    border-bottom: 1px solid transparent;
     background: rgba(9, 12, 17, 0.65);
     display: flex;
     flex-direction: column;
@@ -4176,6 +4816,14 @@
     gap: 4px;
     font-size: 9px;
     color: #cbd5e1;
+    transition: max-height 220ms ease, opacity 220ms ease, padding 220ms ease, border-color 220ms ease, background 220ms ease;
+  }
+  .node-heat-strip.open {
+    max-height: 46px;
+    height: 46px;
+    opacity: 1;
+    padding: 5px 9px;
+    border-bottom-color: #232b36;
   }
   .heat-bar-row {
     display: flex;
@@ -4193,7 +4841,7 @@
   .heat-fill {
     height: 100%;
     border-radius: 999px;
-    transition: width 0.2s ease;
+    transition: width 220ms ease, background 220ms ease;
   }
   .heat-stats {
     display: flex;
@@ -4271,6 +4919,14 @@
     font-size: 10px;
     color: #e2e8f0;
     pointer-events: none;
+    opacity: 0;
+    transform: translateY(-4px);
+    transition: opacity 220ms ease, transform 220ms ease;
+    z-index: 6;
+  }
+  .canvas-legend.visible {
+    opacity: 1;
+    transform: translateY(0);
   }
   .leg-chip {
     display: inline-flex;
@@ -4285,47 +4941,74 @@
     background: var(--c);
   }
 
-  /* Generous Docked, Resizable & Expandable Pipeline Preview Pane */
-  .dock-preview {
+  /* ── Floating, Draggable & Resizable Live Pipeline Preview Window ── */
+  .float-preview {
+    position: absolute;
+    z-index: 20;
     display: flex;
     flex-direction: column;
-    min-height: 140px;
-    flex-shrink: 0;
-    background: var(--glass);
+    border-radius: 9px;
+    border: 1px solid var(--glass-border-strong);
+    background: rgba(12, 16, 23, 0.94);
+    backdrop-filter: blur(10px);
+    box-shadow: 0 14px 38px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.04);
     overflow: hidden;
+    user-select: none;
   }
-  .dock-preview.expanded {
-    flex: 1;
+  .float-preview.expanded {
+    inset: 10px;
+    width: auto !important;
     height: auto !important;
+    z-index: 24;
   }
-  .dock-prev-hdr {
+  .float-preview.dragging {
+    box-shadow: 0 18px 46px rgba(0, 0, 0, 0.72), 0 0 0 1.5px var(--accent);
+  }
+  .float-pill {
+    flex-direction: row;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 8px 5px 10px;
+    border-radius: 999px;
+    cursor: move;
+    touch-action: none;
+    max-width: calc(100% - 20px);
+  }
+  .float-prev-hdr {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-    padding: 5px 10px;
-    font-size: 11.5px;
+    gap: 5px;
+    padding: 5px 8px;
+    font-size: 11px;
     color: var(--fg);
     background: var(--inset);
     border-bottom: 1px solid var(--hairline);
     flex-shrink: 0;
+    min-width: 0;
   }
-  .dock-prev-body {
+  .float-prev-hdr.draggable {
+    cursor: move;
+    touch-action: none;
+  }
+  .float-prev-body {
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 230px;
+    grid-template-columns: minmax(0, 1fr);
     overflow: hidden;
   }
+  .float-prev-body.with-dets {
+    grid-template-columns: minmax(0, 1fr) 216px;
+  }
   @media (max-width: 960px) {
-    .dock-prev-body {
+    .float-prev-body.with-dets {
       grid-template-columns: minmax(0, 1fr);
     }
-    .dock-prev-dets {
+    .float-prev-dets {
       display: none;
     }
   }
-  .dock-prev-video {
+  .float-prev-video {
     position: relative;
     min-width: 0;
     min-height: 0;
@@ -4335,7 +5018,7 @@
     justify-content: center;
     overflow: hidden;
   }
-  .dock-prev-dets {
+  .float-prev-dets {
     border-left: 1px solid var(--hairline);
     background: var(--inset);
     padding: 7px 9px;
@@ -4346,6 +5029,41 @@
     overflow-y: auto;
     font-size: 10.5px;
     color: var(--fg);
+  }
+  .float-resize-handle {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    width: 18px;
+    height: 18px;
+    cursor: nwse-resize;
+    touch-action: none;
+    z-index: 4;
+    background: linear-gradient(
+      135deg,
+      transparent 45%,
+      rgba(148, 163, 184, 0.55) 45%,
+      rgba(148, 163, 184, 0.55) 55%,
+      transparent 55%,
+      transparent 72%,
+      rgba(148, 163, 184, 0.55) 72%,
+      rgba(148, 163, 184, 0.55) 82%,
+      transparent 82%
+    );
+    border-bottom-right-radius: 8px;
+  }
+  .float-resize-handle:hover {
+    background: linear-gradient(
+      135deg,
+      transparent 45%,
+      var(--accent) 45%,
+      var(--accent) 55%,
+      transparent 55%,
+      transparent 72%,
+      var(--accent) 72%,
+      var(--accent) 82%,
+      transparent 82%
+    );
   }
   .dock-det-hdr {
     display: flex;
@@ -4381,15 +5099,37 @@
     font-size: 11px;
   }
 
+  /* ── Real Interactive Minimap with Live Viewport Rectangle ── */
   .minimap {
     position: absolute;
     right: 12px;
     bottom: 12px;
     padding: 6px;
-    border-radius: 7px;
+    border-radius: 8px;
     border: 1px solid var(--glass-border-strong);
-    background: rgba(11, 14, 19, 0.88);
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+    background: rgba(11, 14, 19, 0.9);
+    backdrop-filter: blur(6px);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
+    pointer-events: auto;
+    cursor: crosshair;
+    touch-action: none;
+    z-index: 12;
+    transition: border-color 140ms ease;
+  }
+  .minimap:hover,
+  .minimap.dragging {
+    border-color: var(--accent);
+  }
+  .minimap.dragging {
+    cursor: grabbing;
+  }
+  .minimap svg {
+    display: block;
+  }
+  .mini-vp {
+    fill: rgba(56, 189, 248, 0.14);
+    stroke: #38bdf8;
+    stroke-width: 16;
     pointer-events: none;
   }
 

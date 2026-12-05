@@ -195,8 +195,11 @@ impl Controllers {
             Ok(s) => s,
             Err(_) => return Vec::new(),
         };
-        if snap.first_samples_due || snap.devices.is_empty() {
-            tokio::time::sleep(Duration::from_millis(420)).await;
+        if snap.first_samples_due
+            || snap.devices.is_empty()
+            || snap.devices.iter().all(|d| d.readings.is_empty())
+        {
+            tokio::time::sleep(Duration::from_millis(550)).await;
             if let Ok(next) = tokio::time::timeout(Duration::from_secs(2), reader.snapshot()).await
             {
                 snap = next;
@@ -327,17 +330,17 @@ impl Controllers {
                 }],
                 vec![
                     HardwareDeviceRow {
-                        name: "lemnos.cpu".into(),
-                        shown: "CPU".into(),
-                        kind: Some("cpu".into()),
+                        name: "lemnos.stats".into(),
+                        shown: "System Stats".into(),
+                        kind: Some("stats".into()),
                         bus: Some("soc".into()),
                         state: Some("running".into()),
                         health: Some("ok".into()),
                         contracts: vec!["system.stats/1".into()],
                         readings: vec![
                             HardwareReadingRow {
-                                name: "usage".into(),
-                                number: Some(18.4),
+                                name: "cpu_busy".into(),
+                                number: Some(21.4),
                                 text: None,
                                 unit: Some("%".into()),
                             },
@@ -360,71 +363,399 @@ impl Controllers {
                                 unit: None,
                             },
                             HardwareReadingRow {
-                                name: "throttled".into(),
-                                number: None,
-                                text: Some("off".into()),
-                                unit: None,
+                                name: "mem_total_kib".into(),
+                                number: Some(2_097_152.0),
+                                text: None,
+                                unit: Some("KiB".into()),
+                            },
+                            HardwareReadingRow {
+                                name: "mem_available_kib".into(),
+                                number: Some(1_441_792.0),
+                                text: None,
+                                unit: Some("KiB".into()),
+                            },
+                            HardwareReadingRow {
+                                name: "mem_cached_kib".into(),
+                                number: Some(290_816.0),
+                                text: None,
+                                unit: Some("KiB".into()),
+                            },
+                            HardwareReadingRow {
+                                name: "uptime_s".into(),
+                                number: Some(14_820.0),
+                                text: None,
+                                unit: Some("s".into()),
                             },
                         ],
                     },
                     HardwareDeviceRow {
-                        name: "lemnos.memory".into(),
-                        shown: "Memory".into(),
-                        kind: Some("memory".into()),
-                        bus: Some("soc".into()),
-                        state: Some("running".into()),
-                        health: Some("ok".into()),
-                        contracts: vec!["system.stats/1".into()],
-                        readings: vec![
-                            HardwareReadingRow {
-                                name: "used_mb".into(),
-                                number: Some(512.0),
-                                text: None,
-                                unit: Some("MiB".into()),
-                            },
-                            HardwareReadingRow {
-                                name: "cached_mb".into(),
-                                number: Some(284.0),
-                                text: None,
-                                unit: Some("MiB".into()),
-                            },
-                            HardwareReadingRow {
-                                name: "total_mb".into(),
-                                number: Some(2048.0),
-                                text: None,
-                                unit: Some("MiB".into()),
-                            },
-                        ],
-                    },
-                    HardwareDeviceRow {
-                        name: "lemnos.thermal".into(),
-                        shown: "Thermal".into(),
+                        name: "lemnos.cpu-thermal".into(),
+                        shown: "CPU Thermal".into(),
                         kind: Some("thermal".into()),
                         bus: Some("thermal".into()),
                         state: Some("running".into()),
                         health: Some("ok".into()),
                         contracts: vec!["thermal/1".into()],
                         readings: vec![HardwareReadingRow {
-                            name: "soc_temp".into(),
+                            name: "temperature".into(),
                             number: Some(46.2),
                             text: None,
                             unit: Some("°C".into()),
                         }],
                     },
                     HardwareDeviceRow {
-                        name: "lemnos.storage".into(),
+                        name: "lemnos.storage-root".into(),
                         shown: "Storage /".into(),
                         kind: Some("storage".into()),
                         bus: Some("mmcblk0".into()),
                         state: Some("running".into()),
                         health: Some("ok".into()),
                         contracts: vec!["storage/1".into()],
-                        readings: vec![HardwareReadingRow {
-                            name: "used_pct".into(),
-                            number: Some(34.0),
-                            text: None,
-                            unit: Some("%".into()),
-                        }],
+                        readings: vec![
+                            HardwareReadingRow {
+                                name: "available_kib".into(),
+                                number: Some(19_512_320.0),
+                                text: None,
+                                unit: Some("KiB".into()),
+                            },
+                            HardwareReadingRow {
+                                name: "total_kib".into(),
+                                number: Some(29_622_272.0),
+                                text: None,
+                                unit: Some("KiB".into()),
+                            },
+                            HardwareReadingRow {
+                                name: "used_permille".into(),
+                                number: Some(341.0),
+                                text: None,
+                                unit: Some("‰".into()),
+                            },
+                        ],
+                    },
+                    HardwareDeviceRow {
+                        name: "lemnos.can-s0".into(),
+                        shown: "CAN S0".into(),
+                        kind: Some("can".into()),
+                        bus: Some("spi0.0".into()),
+                        state: Some("running".into()),
+                        health: Some("ok".into()),
+                        contracts: vec!["can/1".into()],
+                        readings: vec![
+                            HardwareReadingRow {
+                                name: "interface".into(),
+                                number: None,
+                                text: Some("can_s0".into()),
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "bus_state".into(),
+                                number: None,
+                                text: Some("error-active".into()),
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "bitrate".into(),
+                                number: Some(1_000_000.0),
+                                text: None,
+                                unit: Some("bit/s".into()),
+                            },
+                            HardwareReadingRow {
+                                name: "rx_frames".into(),
+                                number: Some(48_210.0),
+                                text: None,
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "tx_frames".into(),
+                                number: Some(31_404.0),
+                                text: None,
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "rx_errors".into(),
+                                number: Some(0.0),
+                                text: None,
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "tx_errors".into(),
+                                number: Some(0.0),
+                                text: None,
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "bus_off".into(),
+                                number: Some(0.0),
+                                text: None,
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "bus_load".into(),
+                                number: Some(38.5),
+                                text: None,
+                                unit: Some("%".into()),
+                            },
+                        ],
+                    },
+                    HardwareDeviceRow {
+                        name: "lemnos.can-s1".into(),
+                        shown: "CAN S1".into(),
+                        kind: Some("can".into()),
+                        bus: Some("spi0.1".into()),
+                        state: Some("running".into()),
+                        health: Some("ok".into()),
+                        contracts: vec!["can/1".into()],
+                        readings: vec![
+                            HardwareReadingRow {
+                                name: "interface".into(),
+                                number: None,
+                                text: Some("can_s1".into()),
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "bus_state".into(),
+                                number: None,
+                                text: Some("error-active".into()),
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "bitrate".into(),
+                                number: Some(1_000_000.0),
+                                text: None,
+                                unit: Some("bit/s".into()),
+                            },
+                            HardwareReadingRow {
+                                name: "rx_frames".into(),
+                                number: Some(29_840.0),
+                                text: None,
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "tx_frames".into(),
+                                number: Some(18_910.0),
+                                text: None,
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "rx_errors".into(),
+                                number: Some(0.0),
+                                text: None,
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "tx_errors".into(),
+                                number: Some(0.0),
+                                text: None,
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "bus_off".into(),
+                                number: Some(0.0),
+                                text: None,
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "bus_load".into(),
+                                number: Some(24.2),
+                                text: None,
+                                unit: Some("%".into()),
+                            },
+                        ],
+                    },
+                    HardwareDeviceRow {
+                        name: "lemnos.can-s2".into(),
+                        shown: "CAN S2".into(),
+                        kind: Some("can".into()),
+                        bus: Some("spi1.0".into()),
+                        state: Some("running".into()),
+                        health: Some("ok".into()),
+                        contracts: vec!["can/1".into()],
+                        readings: vec![
+                            HardwareReadingRow {
+                                name: "interface".into(),
+                                number: None,
+                                text: Some("can_s2".into()),
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "bus_state".into(),
+                                number: None,
+                                text: Some("error-active".into()),
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "bitrate".into(),
+                                number: Some(1_000_000.0),
+                                text: None,
+                                unit: Some("bit/s".into()),
+                            },
+                            HardwareReadingRow {
+                                name: "rx_frames".into(),
+                                number: Some(16_420.0),
+                                text: None,
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "tx_frames".into(),
+                                number: Some(11_205.0),
+                                text: None,
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "rx_errors".into(),
+                                number: Some(1.0),
+                                text: None,
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "tx_errors".into(),
+                                number: Some(0.0),
+                                text: None,
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "bus_off".into(),
+                                number: Some(0.0),
+                                text: None,
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "bus_load".into(),
+                                number: Some(15.8),
+                                text: None,
+                                unit: Some("%".into()),
+                            },
+                        ],
+                    },
+                    HardwareDeviceRow {
+                        name: "lemnos.can-s3".into(),
+                        shown: "CAN S3".into(),
+                        kind: Some("can".into()),
+                        bus: Some("spi1.1".into()),
+                        state: Some("running".into()),
+                        health: Some("ok".into()),
+                        contracts: vec!["can/1".into()],
+                        readings: vec![
+                            HardwareReadingRow {
+                                name: "interface".into(),
+                                number: None,
+                                text: Some("can_s3".into()),
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "bus_state".into(),
+                                number: None,
+                                text: Some("error-active".into()),
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "bitrate".into(),
+                                number: Some(500_000.0),
+                                text: None,
+                                unit: Some("bit/s".into()),
+                            },
+                            HardwareReadingRow {
+                                name: "rx_frames".into(),
+                                number: Some(9_140.0),
+                                text: None,
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "tx_frames".into(),
+                                number: Some(6_480.0),
+                                text: None,
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "rx_errors".into(),
+                                number: Some(0.0),
+                                text: None,
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "tx_errors".into(),
+                                number: Some(0.0),
+                                text: None,
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "bus_off".into(),
+                                number: Some(0.0),
+                                text: None,
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "bus_load".into(),
+                                number: Some(9.4),
+                                text: None,
+                                unit: Some("%".into()),
+                            },
+                        ],
+                    },
+                    HardwareDeviceRow {
+                        name: "lemnos.can-s4".into(),
+                        shown: "CAN S4".into(),
+                        kind: Some("can".into()),
+                        bus: Some("spi2.0".into()),
+                        state: Some("running".into()),
+                        health: Some("ok".into()),
+                        contracts: vec!["can/1".into()],
+                        readings: vec![
+                            HardwareReadingRow {
+                                name: "interface".into(),
+                                number: None,
+                                text: Some("can_s4".into()),
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "bus_state".into(),
+                                number: None,
+                                text: Some("error-active".into()),
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "bitrate".into(),
+                                number: Some(1_000_000.0),
+                                text: None,
+                                unit: Some("bit/s".into()),
+                            },
+                            HardwareReadingRow {
+                                name: "rx_frames".into(),
+                                number: Some(3_820.0),
+                                text: None,
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "tx_frames".into(),
+                                number: Some(2_190.0),
+                                text: None,
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "rx_errors".into(),
+                                number: Some(0.0),
+                                text: None,
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "tx_errors".into(),
+                                number: Some(0.0),
+                                text: None,
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "bus_off".into(),
+                                number: Some(0.0),
+                                text: None,
+                                unit: None,
+                            },
+                            HardwareReadingRow {
+                                name: "bus_load".into(),
+                                number: Some(4.1),
+                                text: None,
+                                unit: Some("%".into()),
+                            },
+                        ],
                     },
                     HardwareDeviceRow {
                         name: "lemnos.net".into(),
@@ -445,12 +776,6 @@ impl Controllers {
                                 name: "usb0".into(),
                                 number: None,
                                 text: Some("up 172.27.0.1".into()),
-                                unit: None,
-                            },
-                            HardwareReadingRow {
-                                name: "can0".into(),
-                                number: None,
-                                text: Some("up 1Mb/s".into()),
                                 unit: None,
                             },
                         ],
@@ -778,18 +1103,40 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 let mut status = core.controllers().sim_status(&a.id, &host);
                 // Add subtle realistic live oscillation in sim mode so sparklines animate smoothly.
                 let phase = (now_ms as f64 / 1500.0).sin();
-                for dev in &mut status.hardware {
+                let ticks = (crate::started().elapsed().as_millis() / 250) as f64;
+                for (dev_idx, dev) in status.hardware.iter_mut().enumerate() {
+                    let bus_phase = ((now_ms as f64 / 1100.0) + dev_idx as f64 * 0.9).sin();
+                    let rate_scale = (5usize.saturating_sub(dev_idx.min(4))) as f64;
                     for r in &mut dev.readings {
                         if let Some(n) = r.number.as_mut() {
                             match r.name.as_str() {
-                                "usage" => {
+                                "usage" | "cpu_busy" => {
                                     *n = ((*n + phase * 4.5).clamp(4.0, 96.0) * 10.0).round() / 10.0
                                 }
                                 "load_1m" => {
                                     *n = ((*n + phase * 0.12).max(0.05) * 100.0).round() / 100.0
                                 }
-                                "soc_temp" => *n = ((*n + phase * 1.1) * 10.0).round() / 10.0,
+                                "soc_temp" | "temperature" => {
+                                    *n = ((*n + phase * 1.1) * 10.0).round() / 10.0
+                                }
+                                "mem_available_kib" => {
+                                    *n = (*n - phase * 28_672.0)
+                                        .clamp(262_144.0, 1_900_000.0)
+                                        .round()
+                                }
                                 "used_mb" => *n = (*n + phase * 24.0).clamp(256.0, 1800.0).round(),
+                                "rx_frames" => {
+                                    *n += (ticks * (14.0 * rate_scale) + bus_phase.abs() * 18.0)
+                                        .round()
+                                }
+                                "tx_frames" => {
+                                    *n += (ticks * (9.0 * rate_scale) + bus_phase.abs() * 11.0)
+                                        .round()
+                                }
+                                "bus_load" => {
+                                    *n = ((*n + bus_phase * 4.2).clamp(1.0, 92.0) * 10.0).round()
+                                        / 10.0
+                                }
                                 _ => {}
                             }
                         }

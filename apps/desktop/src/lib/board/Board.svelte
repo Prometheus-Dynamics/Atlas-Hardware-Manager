@@ -758,11 +758,26 @@
   let editText = $state("");
   let filesMsg = $state<{ tone: "ok" | "err" | "info" | "warn"; text: string } | null>(null);
   let filesLoading = $state(false);
-  let fileDialog = $state<null | { kind: "mkdir" | "rename" | "delete"; value: string }>(null);
+  let inlineEdit = $state<null | { kind: "new_file" | "new_folder" | "rename"; targetPath?: string; value: string }>(null);
+  let confirmDeletePath = $state<string | null>(null);
+  let inlineBusy = $state(false);
   let pathInput = $state("");
   let atVirtualRoot = $state(false);
   const activeRootWritable = $derived(fileRoots.find((r) => r.name === activeRoot)?.writable ?? false);
   const pathCrumbs = $derived(activeDir ? activeDir.split("/").filter(Boolean) : []);
+
+  function focusSelect(node: HTMLInputElement) {
+    queueMicrotask(() => {
+      node.focus();
+      const val = node.value;
+      const dot = val.lastIndexOf(".");
+      if (dot > 0) {
+        node.setSelectionRange(0, dot);
+      } else {
+        node.select();
+      }
+    });
+  }
 
   $effect(() => {
     pathInput = activeRoot ? `/${activeRoot}${activeDir ? `/${activeDir}` : ""}` : "/";
@@ -774,7 +789,8 @@
     activeDir = "";
     selectedFile = null;
     filePreview = null;
-    fileDialog = null;
+    inlineEdit = null;
+    confirmDeletePath = null;
     filesMsg = null;
     fileEntries = fileRoots.map((r) => ({
       name: r.name,
@@ -791,7 +807,8 @@
     const cleaned = raw.replace(/^\/+|\/+$/g, "");
     selectedFile = null;
     filePreview = null;
-    fileDialog = null;
+    inlineEdit = null;
+    confirmDeletePath = null;
     filesMsg = null;
     if (!cleaned) {
       openVirtualRoot();
@@ -901,7 +918,8 @@
       selectedFile = null;
       filePreview = null;
       editMode = false;
-      fileDialog = null;
+      inlineEdit = null;
+      confirmDeletePath = null;
       if (!activeRoot) {
         await loadDir(entry.name, "");
         return;
@@ -911,7 +929,8 @@
     }
     selectedFile = entry;
     editMode = false;
-    fileDialog = null;
+    inlineEdit = null;
+    confirmDeletePath = null;
     filesMsg = null;
     // Skip inline read for files above the 256 KiB preview cap (avoids noisy CALL_FAILED logs).
     const MAX_PREVIEW_BYTES = 256 * 1024;
@@ -973,33 +992,98 @@
     }
   }
 
-  async function submitFileDialog() {
-    if (!fileDialog) return;
-    const { kind, value } = fileDialog;
+  function startNewFile() {
+    if (!activeRoot || !activeRootWritable) return;
+    confirmDeletePath = null;
+    inlineEdit = { kind: "new_file", value: "" };
+  }
+
+  function startNewFolder() {
+    if (!activeRoot || !activeRootWritable) return;
+    confirmDeletePath = null;
+    inlineEdit = { kind: "new_folder", value: "" };
+  }
+
+  function startRename(entry: FileEntry) {
+    if (!activeRoot || !activeRootWritable) return;
+    confirmDeletePath = null;
+    selectedFile = entry;
+    inlineEdit = { kind: "rename", targetPath: entry.path, value: entry.name };
+  }
+
+  async function commitInlineEdit() {
+    if (!inlineEdit || inlineBusy || !activeRoot) return;
+    const { kind, targetPath, value } = inlineEdit;
     const trimmed = value.trim();
+    if (!trimmed) {
+      inlineEdit = null;
+      return;
+    }
+    inlineBusy = true;
     try {
-      if (kind === "mkdir") {
-        if (!trimmed) return;
+      if (kind === "new_file") {
+        const nextPath = joinFilePath(activeDir, trimmed);
+        await call("board.files.write", { id, root: activeRoot, path: nextPath, text: "" });
+        inlineEdit = null;
+        await loadDir(activeRoot, activeDir);
+        const created = fileEntries.find((e) => e.path === nextPath) ?? {
+          name: trimmed,
+          path: nextPath,
+          kind: "file" as const,
+          size: 0,
+          mtime: null,
+        };
+        selectedFile = created;
+        filePreview = { text: "", truncated: false, binary: false };
+        editText = "";
+        editMode = true;
+        filesMsg = { tone: "ok", text: `Created ${trimmed}.` };
+      } else if (kind === "new_folder") {
         await call("board.files.mkdir", { id, root: activeRoot, path: joinFilePath(activeDir, trimmed) });
+        inlineEdit = null;
+        await loadDir(activeRoot, activeDir);
         filesMsg = { tone: "ok", text: `Created folder ${trimmed}.` };
-      } else if (kind === "rename" && selectedFile) {
-        if (!trimmed || trimmed === selectedFile.name) return;
-        const parent = selectedFile.path.includes("/") ? selectedFile.path.slice(0, selectedFile.path.lastIndexOf("/")) : "";
+      } else if (kind === "rename" && targetPath) {
+        const oldName = targetPath.includes("/") ? targetPath.slice(targetPath.lastIndexOf("/") + 1) : targetPath;
+        if (trimmed === oldName) {
+          inlineEdit = null;
+          return;
+        }
+        const parent = targetPath.includes("/") ? targetPath.slice(0, targetPath.lastIndexOf("/")) : "";
         const nextPath = joinFilePath(parent, trimmed);
-        await call("board.files.rename", { id, root: activeRoot, from: selectedFile.path, to: nextPath, replace: false });
+        await call("board.files.rename", { id, root: activeRoot, from: targetPath, to: nextPath, replace: false });
+        inlineEdit = null;
+        await loadDir(activeRoot, activeDir);
+        const updated = fileEntries.find((e) => e.path === nextPath) ?? null;
+        if (selectedFile?.path === targetPath) {
+          selectedFile = updated;
+        }
         filesMsg = { tone: "ok", text: `Renamed to ${trimmed}.` };
-        selectedFile = null;
-        filePreview = null;
-      } else if (kind === "delete" && selectedFile) {
-        await call("board.files.remove", { id, root: activeRoot, path: selectedFile.path });
-        filesMsg = { tone: "ok", text: `Deleted ${selectedFile.name}.` };
-        selectedFile = null;
-        filePreview = null;
       }
-      fileDialog = null;
-      await loadDir(activeRoot, activeDir);
     } catch (e) {
       filesMsg = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+    } finally {
+      inlineBusy = false;
+    }
+  }
+
+  async function confirmDeleteEntry(entry: FileEntry) {
+    if (!activeRoot || inlineBusy) return;
+    inlineBusy = true;
+    try {
+      await call("board.files.remove", { id, root: activeRoot, path: entry.path });
+      confirmDeletePath = null;
+      if (selectedFile?.path === entry.path) {
+        selectedFile = null;
+        filePreview = null;
+        editMode = false;
+      }
+      await loadDir(activeRoot, activeDir);
+      filesMsg = { tone: "ok", text: `Deleted ${entry.name}.` };
+    } catch (e) {
+      filesMsg = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+    } finally {
+      inlineBusy = false;
     }
   }
 
@@ -1232,7 +1316,8 @@
                 onclick={() => {
                   selectedFile = null;
                   filePreview = null;
-                  fileDialog = null;
+                  inlineEdit = null;
+                  confirmDeletePath = null;
                   void loadDir(r.name, "");
                 }}
               >
@@ -1247,7 +1332,8 @@
               onclick={() => {
                 selectedFile = null;
                 filePreview = null;
-                fileDialog = null;
+                inlineEdit = null;
+                confirmDeletePath = null;
                 if (!activeDir && activeRoot) {
                   pathInput = "/";
                   void navigatePathInput();
@@ -1291,7 +1377,10 @@
               <button type="button" class="btn sm" data-file-upload onclick={uploadFile} title="Upload local file into current folder">
                 <Icon name="upload" />Upload File
               </button>
-              <button type="button" class="btn sm quiet" data-file-mkdir onclick={() => (fileDialog = { kind: "mkdir", value: "" })} title="Create new folder">
+              <button type="button" class="btn sm quiet" data-file-new-file onclick={startNewFile} title="Create new empty file">
+                <Icon name="file" />New File
+              </button>
+              <button type="button" class="btn sm quiet" data-file-mkdir onclick={startNewFolder} title="Create new folder">
                 <Icon name="folderPlus" />New Folder
               </button>
             {/if}
@@ -1318,24 +1407,6 @@
             </div>
           {/if}
 
-          {#if fileDialog}
-            <div class="file-inline-bar">
-              {#if fileDialog.kind === "mkdir"}
-                <span class="faint">New folder in /{activeRoot}{activeDir ? `/${activeDir}` : ""}:</span>
-                <input class="inp mono" style="width:200px" placeholder="folder-name" bind:value={fileDialog.value} onkeydown={(e) => e.key === "Enter" && submitFileDialog()} />
-                <button type="button" class="btn sm pri" onclick={submitFileDialog}>Create</button>
-              {:else if fileDialog.kind === "rename" && selectedFile}
-                <span class="faint">Rename <b>{selectedFile.name}</b> to:</span>
-                <input class="inp mono" style="width:220px" bind:value={fileDialog.value} onkeydown={(e) => e.key === "Enter" && submitFileDialog()} />
-                <button type="button" class="btn sm pri" onclick={submitFileDialog}>Rename</button>
-              {:else if fileDialog.kind === "delete" && selectedFile}
-                <span>Delete <b>{selectedFile.name}</b> permanently?</span>
-                <button type="button" class="btn sm danger" onclick={submitFileDialog}>Confirm Delete</button>
-              {/if}
-              <button type="button" class="btn sm quiet" onclick={() => (fileDialog = null)}>Cancel</button>
-            </div>
-          {/if}
-
           {#if filesMsg}
             <div data-files-msg>
               <Notice
@@ -1349,36 +1420,92 @@
 
           <div class="files-split">
             <div class="files-tree" role="tree" aria-label="Board files" tabindex="-1" oncontextmenu={(e) => openFileContextMenu(e, null)}>
+              {#if inlineEdit && (inlineEdit.kind === "new_file" || inlineEdit.kind === "new_folder")}
+                <div class="file-inline-row" data-file-inline-create={inlineEdit.kind}>
+                  <Icon name={inlineEdit.kind === "new_folder" ? "folder" : "file"} />
+                  <input
+                    class="file-inline-inp mono"
+                    use:focusSelect
+                    placeholder={inlineEdit.kind === "new_folder" ? "folder-name" : "filename.toml"}
+                    bind:value={inlineEdit.value}
+                    disabled={inlineBusy}
+                    onkeydown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void commitInlineEdit();
+                      } else if (e.key === "Escape") {
+                        e.preventDefault();
+                        inlineEdit = null;
+                      }
+                    }}
+                  />
+                  <button type="button" class="btn sm pri" disabled={inlineBusy} onclick={() => void commitInlineEdit()}>OK</button>
+                  <button type="button" class="btn sm quiet" disabled={inlineBusy} onclick={() => (inlineEdit = null)}>✕</button>
+                </div>
+              {/if}
+
               {#if filesLoading && fileEntries.length === 0}
                 <div style="padding:10px"><Skel rows={5} row="" style="height:20px" /></div>
               {:else}
                 {#each fileEntries as entry (entry.path)}
-                  <button
-                    type="button"
-                    class="file-item"
-                    class:file-selected={selectedFile?.path === entry.path}
-                    data-file-entry={entry.name}
-                    data-file-kind={entry.kind}
-                    onclick={() => {
-                      if (!activeRoot && entry.kind === "dir") {
-                        void loadDir(entry.name, "");
-                      } else {
-                        void inspectFile(entry);
-                      }
-                    }}
-                    oncontextmenu={(e) => {
-                      if (activeRoot) {
-                        selectedFile = entry;
-                        openFileContextMenu(e, entry);
-                      }
-                    }}
-                  >
-                    <Icon name={entry.kind === "dir" ? "folder" : "file"} />
-                    <span class="ell">{entry.name}{entry.kind === "dir" ? "/" : ""}</span>
-                    {#if entry.kind === "file"}<span class="faint mono">{size(entry.size)}</span>{/if}
-                  </button>
+                  {#if inlineEdit?.kind === "rename" && inlineEdit.targetPath === entry.path}
+                    <div class="file-inline-row" data-file-inline-rename={entry.name}>
+                      <Icon name={entry.kind === "dir" ? "folder" : "file"} />
+                      <input
+                        class="file-inline-inp mono"
+                        use:focusSelect
+                        bind:value={inlineEdit.value}
+                        disabled={inlineBusy}
+                        onkeydown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            void commitInlineEdit();
+                          } else if (e.key === "Escape") {
+                            e.preventDefault();
+                            inlineEdit = null;
+                          }
+                        }}
+                      />
+                      <button type="button" class="btn sm pri" disabled={inlineBusy} onclick={() => void commitInlineEdit()}>OK</button>
+                      <button type="button" class="btn sm quiet" disabled={inlineBusy} onclick={() => (inlineEdit = null)}>✕</button>
+                    </div>
+                  {:else if confirmDeletePath === entry.path}
+                    <div class="file-inline-row file-delete-row" data-file-inline-delete={entry.name}>
+                      <Icon name="trash" />
+                      <span class="ell">Delete <b>{entry.name}</b>?</span>
+                      <button type="button" class="btn sm danger" disabled={inlineBusy} onclick={() => void confirmDeleteEntry(entry)}>Delete</button>
+                      <button type="button" class="btn sm quiet" disabled={inlineBusy} onclick={() => (confirmDeletePath = null)}>Cancel</button>
+                    </div>
+                  {:else}
+                    <button
+                      type="button"
+                      class="file-item"
+                      class:file-selected={selectedFile?.path === entry.path}
+                      data-file-entry={entry.name}
+                      data-file-kind={entry.kind}
+                      onclick={() => {
+                        if (!activeRoot && entry.kind === "dir") {
+                          void loadDir(entry.name, "");
+                        } else {
+                          void inspectFile(entry);
+                        }
+                      }}
+                      oncontextmenu={(e) => {
+                        if (activeRoot) {
+                          selectedFile = entry;
+                          openFileContextMenu(e, entry);
+                        }
+                      }}
+                    >
+                      <Icon name={entry.kind === "dir" ? "folder" : "file"} />
+                      <span class="ell">{entry.name}{entry.kind === "dir" ? "/" : ""}</span>
+                      {#if entry.kind === "file"}<span class="faint mono">{size(entry.size)}</span>{/if}
+                    </button>
+                  {/if}
                 {:else}
-                  <div class="faint" style="padding:12px;font-size:11px">Empty directory. Right-click to upload or create a folder.</div>
+                  {#if !inlineEdit}
+                    <div class="faint" style="padding:12px;font-size:11px">Empty directory. Right-click to create a file, folder, or upload.</div>
+                  {/if}
                 {/each}
               {/if}
             </div>
@@ -1391,10 +1518,17 @@
                   <span class="sp"></span>
                   <button type="button" class="btn sm" onclick={() => void downloadFile()}><Icon name="download" />Download</button>
                   {#if activeRootWritable}
-                    <button type="button" class="btn sm quiet" onclick={() => (fileDialog = { kind: "rename", value: selectedFile?.name ?? "" })}>
+                    <button type="button" class="btn sm quiet" onclick={() => selectedFile && startRename(selectedFile)}>
                       <Icon name="edit" />Rename
                     </button>
-                    <button type="button" class="btn sm quiet" onclick={() => (fileDialog = { kind: "delete", value: "" })}>
+                    <button
+                      type="button"
+                      class="btn sm quiet"
+                      onclick={() => {
+                        inlineEdit = null;
+                        confirmDeletePath = selectedFile?.path ?? null;
+                      }}
+                    >
                       <Icon name="trash" />Delete
                     </button>
                   {/if}
@@ -1427,7 +1561,7 @@
             </div>
           </div>
 
-          {#if fileCtxMenu && activeRoot}
+          {#if fileCtxMenu}
             {@const target = fileCtxMenu.entry}
             <div
               class="file-ctx-menu"
@@ -1444,34 +1578,52 @@
                 <button type="button" class="fctx-item" onclick={() => { const t = target; fileCtxMenu = null; void downloadFolderZip(t); }}>
                   <Icon name="bundle" />Download Folder (.zip)
                 </button>
+                {#if activeRootWritable}
+                  <div class="fctx-sep"></div>
+                  <button type="button" class="fctx-item" onclick={() => { const t = target; fileCtxMenu = null; startRename(t); }}>
+                    <Icon name="edit" />Rename
+                  </button>
+                  <button type="button" class="fctx-item fctx-danger" onclick={() => { const t = target; fileCtxMenu = null; inlineEdit = null; confirmDeletePath = t.path; }}>
+                    <Icon name="trash" />Delete
+                  </button>
+                {/if}
               {:else if target}
                 <button type="button" class="fctx-item" onclick={() => { const t = target; fileCtxMenu = null; void inspectFile(t); }}>
-                  <Icon name="file" />Inspect File
+                  <Icon name="file" />Open / Inspect
                 </button>
                 <button type="button" class="fctx-item" onclick={() => { const t = target; fileCtxMenu = null; void downloadFile(t); }}>
                   <Icon name="download" />Download File
                 </button>
-              {:else}
-                <button type="button" class="fctx-item" onclick={() => { fileCtxMenu = null; void downloadFolderZip(null); }}>
-                  <Icon name="bundle" />Download Current Folder (.zip)
-                </button>
-              {/if}
-              {#if activeRootWritable}
-                <div class="fctx-sep"></div>
-                <button type="button" class="fctx-item" onclick={() => { fileCtxMenu = null; void uploadFile(); }}>
-                  <Icon name="upload" />Upload File Here…
-                </button>
-                <button type="button" class="fctx-item" onclick={() => { fileCtxMenu = null; fileDialog = { kind: "mkdir", value: "" }; }}>
-                  <Icon name="folderPlus" />New Folder
-                </button>
-                {#if target}
-                  <button type="button" class="fctx-item" onclick={() => { const t = target; fileCtxMenu = null; selectedFile = t; fileDialog = { kind: "rename", value: t.name }; }}>
+                {#if activeRootWritable}
+                  <div class="fctx-sep"></div>
+                  <button type="button" class="fctx-item" onclick={() => { const t = target; fileCtxMenu = null; startRename(t); }}>
                     <Icon name="edit" />Rename
                   </button>
-                  <button type="button" class="fctx-item fctx-danger" onclick={() => { const t = target; fileCtxMenu = null; selectedFile = t; fileDialog = { kind: "delete", value: "" }; }}>
+                  <button type="button" class="fctx-item fctx-danger" onclick={() => { const t = target; fileCtxMenu = null; inlineEdit = null; confirmDeletePath = t.path; }}>
                     <Icon name="trash" />Delete
                   </button>
                 {/if}
+              {:else}
+                {#if activeRootWritable}
+                  <button type="button" class="fctx-item" onclick={() => { fileCtxMenu = null; startNewFile(); }}>
+                    <Icon name="file" />New File
+                  </button>
+                  <button type="button" class="fctx-item" onclick={() => { fileCtxMenu = null; startNewFolder(); }}>
+                    <Icon name="folderPlus" />New Folder
+                  </button>
+                  <button type="button" class="fctx-item" onclick={() => { fileCtxMenu = null; void uploadFile(); }}>
+                    <Icon name="upload" />Upload File…
+                  </button>
+                  <div class="fctx-sep"></div>
+                {/if}
+                {#if activeRoot}
+                  <button type="button" class="fctx-item" onclick={() => { fileCtxMenu = null; void downloadFolderZip(null); }}>
+                    <Icon name="bundle" />Download Folder (.zip)
+                  </button>
+                {/if}
+                <button type="button" class="fctx-item" onclick={() => { fileCtxMenu = null; void (activeRoot ? loadDir(activeRoot, activeDir) : loadRoots()); }}>
+                  <Icon name="retry" />Refresh
+                </button>
               {/if}
             </div>
           {/if}
@@ -1938,15 +2090,6 @@
     flex: none;
     min-width: 0;
   }
-  .file-inline-bar {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 6px 10px;
-    border-bottom: 1px solid var(--hairline);
-    background: var(--accent-tint);
-    font-size: 11px;
-  }
   .slots-grid {
     flex: 1;
     min-height: 0;
@@ -2176,6 +2319,31 @@
   .file-item.file-selected {
     background: var(--accent-tint);
     color: var(--accent-text);
+  }
+  .file-inline-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--hairline);
+    background: var(--glass);
+    font-size: 11.5px;
+  }
+  .file-inline-row.file-delete-row {
+    background: var(--err-bg);
+    color: var(--err-fg);
+  }
+  .file-inline-inp {
+    flex: 1;
+    min-width: 0;
+    height: 22px;
+    padding: 0 6px;
+    border-radius: 4px;
+    border: 1px solid var(--accent);
+    background: var(--inset);
+    color: var(--fg);
+    font-size: 11px;
+    outline: none;
   }
   .files-inspector {
     display: flex;
