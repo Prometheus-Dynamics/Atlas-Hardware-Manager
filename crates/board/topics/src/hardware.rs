@@ -87,7 +87,14 @@ pub struct Hardware {
     refresh: Arc<RefreshCell>,
     /// How many refreshes have been asked for: the number of the newest one.
     refreshes: AtomicU64,
+    /// The board's wall clock less this computer's, in nanoseconds, and when it was compared
+    /// (see [`Hardware::clock_offset_ns`]).
+    offset: Mutex<Option<(Instant, i64)>>,
 }
+
+/// How long a comparison of the board's clock with this computer's is used before it is made
+/// again. A comparison is a round trip; a camera preview asks for one with every frame.
+pub const OFFSET_KEPT: Duration = Duration::from_secs(5);
 
 /// A device held by the crate, with when it was last current.
 #[derive(Clone, Debug)]
@@ -142,6 +149,7 @@ impl Hardware {
             clock,
             refresh: Arc::new(Mutex::new(None)),
             refreshes: AtomicU64::new(0),
+            offset: Mutex::new(None),
             state: Mutex::new(State {
                 connection: Connection::Stale {
                     since: origin,
@@ -241,6 +249,29 @@ impl Hardware {
             Err(SessionError::Gone(reason)) => Err(reason),
             Err(SessionError::Failed(failure)) => Err(failure.to_string()),
         }
+    }
+
+    /// The board's wall clock less this computer's, in nanoseconds (Orion's clock comparison,
+    /// `offset_ns`): what moves a time on the board's wall clock onto this computer's. Compared
+    /// again once [`OFFSET_KEPT`] has passed since the last comparison.
+    ///
+    /// # Errors
+    /// When the session is down or the board does not answer.
+    pub async fn clock_offset_ns(&self) -> Result<i64, String> {
+        let now = self.origin + self.clock.now();
+        if let Some((at, offset)) = *lock(&self.offset)
+            && now.saturating_duration_since(at) < OFFSET_KEPT
+        {
+            return Ok(offset);
+        }
+        let answer = self.handle.with_client(|orion| orion.clock()).await;
+        let offset = match answer {
+            Ok(clock) => clock.offset_ns,
+            Err(SessionError::Gone(reason)) => return Err(reason),
+            Err(SessionError::Failed(failure)) => return Err(failure.to_string()),
+        };
+        *lock(&self.offset) = Some((now, offset));
+        Ok(offset)
     }
 
     /// Ends refresh `id` if it is still the one in progress: a newer refresh is left alone.

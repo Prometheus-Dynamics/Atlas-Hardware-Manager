@@ -1168,34 +1168,110 @@ async fn fetch_http_mjpeg_frame(url: &str) -> Result<Vec<u8>, String> {
     Err(format!("no JPEG frame received from {url}"))
 }
 
-/// Detects an image MIME type and returns the sliced image bytes, unwrapping Styx `SPV1`
-/// preview envelopes (fixed header followed by JFIF JPEG / PNG / WebP payload) when present.
-fn extract_image_payload(bytes: &[u8]) -> Option<(&'static str, &[u8])> {
+/// A Styx camera preview's header, as Styx writes it (Styx c5a7d61e
+/// `crates/tools/preview/src/header.rs`): little-endian, magic `SPV1`, its own length at bytes
+/// 6..8 (56 for version 1, 64 for version 2), the JPEG's length at 52..56, and the JPEG at once
+/// after the header. A newer version's header is taken by its length and the fields known here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PreviewHeader {
+    width: u32,
+    height: u32,
+    /// Previews published before this one.
+    sequence: u64,
+    /// Frames offered and not published, before this one.
+    dropped: u64,
+    /// The camera's delivered rate, milli-fps (0: not known).
+    fps_milli: u32,
+    /// Exposure, µs (0: not known).
+    exposure_us: u32,
+    /// Analogue gain, thousandths (0: not known).
+    gain_milli: u32,
+    /// The capture time on the board's wall clock, ns since 1970: `None` from a version 1 header,
+    /// or when the board did not know it (0).
+    capture_wall_ns: Option<u64>,
+}
+
+/// Version 1's header length: the shortest header taken.
+const PREVIEW_V1_LEN: usize = 56;
+/// From this header length on, bytes 56..64 are the capture time on the board's wall clock.
+const PREVIEW_V2_LEN: usize = 64;
+
+/// The preview header at the start of `sample` and the image after it, or `None` when `sample`
+/// is not a preview (another magic, a header length under version 1's, or an image past its end).
+fn read_preview(sample: &[u8]) -> Option<(PreviewHeader, &[u8])> {
+    if sample.get(..4)? != b"SPV1" || sample.len() < PREVIEW_V1_LEN {
+        return None;
+    }
+    let u16_at = |at: usize| u16::from_le_bytes([sample[at], sample[at + 1]]);
+    let u32_at = |at: usize| {
+        u32::from_le_bytes([sample[at], sample[at + 1], sample[at + 2], sample[at + 3]])
+    };
+    let u64_at = |at: usize| u64::from(u32_at(at)) | (u64::from(u32_at(at + 4)) << 32);
+    let len = usize::from(u16_at(6));
+    if len < PREVIEW_V1_LEN || sample.len() < len {
+        return None;
+    }
+    let capture_wall_ns = if len >= PREVIEW_V2_LEN {
+        Some(u64_at(56)).filter(|ns| *ns != 0)
+    } else {
+        None
+    };
+    let header = PreviewHeader {
+        width: u32_at(8),
+        height: u32_at(12),
+        sequence: u64_at(24),
+        dropped: u64_at(32),
+        fps_milli: u32_at(40),
+        exposure_us: u32_at(44),
+        gain_milli: u32_at(48),
+        capture_wall_ns,
+    };
+    let image_len = usize::try_from(u32_at(52)).ok()?;
+    let image = sample.get(len..len.checked_add(image_len)?)?;
+    Some((header, image))
+}
+
+/// The image's MIME type, from its first bytes: JPEG, PNG or WebP.
+fn image_mime(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        return Some(("image/jpeg", bytes));
+        Some("image/jpeg")
+    } else if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("image/png")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
     }
-    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
-        return Some(("image/png", bytes));
-    }
-    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        return Some(("image/webp", bytes));
-    }
+}
+
+/// A camera frame's image and MIME type, and its preview header when it came as a Styx preview.
+/// Before, a preview's image was searched for in its first 64 bytes, so a version 2 preview (whose
+/// image starts at byte 64) was never shown, and header bytes that happened to read as an image's
+/// start were taken for it.
+fn extract_image_payload(bytes: &[u8]) -> Option<(&'static str, &[u8], Option<PreviewHeader>)> {
     if bytes.starts_with(b"SPV1") {
-        let search_end = bytes.len().min(64);
-        for offset in 4..search_end {
-            let tail = &bytes[offset..];
-            if tail.starts_with(&[0xFF, 0xD8, 0xFF]) {
-                return Some(("image/jpeg", tail));
-            }
-            if tail.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
-                return Some(("image/png", tail));
-            }
-            if tail.len() >= 12 && &tail[0..4] == b"RIFF" && &tail[8..12] == b"WEBP" {
-                return Some(("image/webp", tail));
-            }
-        }
+        let (header, image) = read_preview(bytes)?;
+        return Some((image_mime(image)?, image, Some(header)));
     }
-    None
+    Some((image_mime(bytes)?, bytes, None))
+}
+
+/// This computer's wall clock, ns since 1970.
+fn wall_now_ns() -> i128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i128::try_from(since.as_nanos()).unwrap_or(i128::MAX)
+        })
+}
+
+/// Capture to now, in milliseconds, for a preview captured at `capture_wall_ns` on the board's wall
+/// clock: this computer's wall clock moved onto the board's by `offset_ns` (the board's less this
+/// computer's), less the capture time (Styx `header.rs`).
+#[allow(clippy::cast_precision_loss)]
+fn preview_latency_ms(capture_wall_ns: u64, offset_ns: i64, wall_now_ns: i128) -> f64 {
+    let latency_ns = wall_now_ns + i128::from(offset_ns) - i128::from(capture_wall_ns);
+    latency_ns as f64 / 1e6
 }
 
 /// The board's boot history for the page, oldest first, each entry's fields as the board wrote them
@@ -2092,18 +2168,59 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             let bytes = reader.read_frame(&topic, &field).await.map_err(CallError)?;
             match bytes {
                 Some(data) => {
-                    let (mime, img) = extract_image_payload(&data).ok_or_else(|| {
+                    let (mime, img, header) = extract_image_payload(&data).ok_or_else(|| {
                         CallError(format!(
-                            "camera frame on {topic} ({} bytes) is not a JPEG, PNG, WebP, or SPV1 image",
+                            "camera frame on {topic} ({} bytes) is not a JPEG, PNG or WebP image, nor a Styx preview whose header reads",
                             data.len()
                         ))
                     })?;
                     let encoded = base64::engine::general_purpose::STANDARD.encode(img);
+                    let preview = match header {
+                        Some(header) => {
+                            // Latency needs the board's clock compared with this computer's; a
+                            // comparison that fails leaves it out and says why.
+                            let (latency_ms, latency_unknown) = match header.capture_wall_ns {
+                                None => (
+                                    None,
+                                    Some(
+                                        "the board did not stamp the capture on its wall clock"
+                                            .to_owned(),
+                                    ),
+                                ),
+                                Some(capture) => match reader.clock_offset_ns().await {
+                                    Ok(offset) => (
+                                        Some(preview_latency_ms(capture, offset, wall_now_ns())),
+                                        None,
+                                    ),
+                                    Err(reason) => (
+                                        None,
+                                        Some(format!(
+                                            "the board's clock was not compared: {reason}"
+                                        )),
+                                    ),
+                                },
+                            };
+                            json!({
+                                "width": header.width,
+                                "height": header.height,
+                                "sequence": header.sequence,
+                                "dropped": header.dropped,
+                                "fps_milli": header.fps_milli,
+                                "exposure_us": header.exposure_us,
+                                "gain_milli": header.gain_milli,
+                                "capture_wall_ns": header.capture_wall_ns,
+                                "latency_ms": latency_ms,
+                                "latency_unknown": latency_unknown,
+                            })
+                        }
+                        None => Value::Null,
+                    };
                     Ok(json!({
                         "mime": mime,
                         "data_base64": encoded,
                         "bytes": img.len(),
                         "at_ms": now_ms(),
+                        "preview": preview,
                     }))
                 }
                 None => Ok(Value::Null),
@@ -3255,7 +3372,7 @@ pub async fn save_snapshot(core: &Core, arguments: Value) -> CallResult {
             .await
             .map_err(CallError)?
             .ok_or_else(|| CallError(format!("no live frame available on {topic}.{field}")))?;
-        let (mime, img) = extract_image_payload(&raw)
+        let (mime, img, _) = extract_image_payload(&raw)
             .ok_or_else(|| CallError(format!("frame on {topic}.{field} is not an image")))?;
         let ext = if mime == "image/png" {
             "png"
@@ -3368,19 +3485,105 @@ mod tests {
     }
 
     #[test]
-    fn extract_image_payload_unwraps_raw_and_spv1_jpeg() {
+    fn extract_image_payload_takes_raw_images() {
         let raw = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
         assert_eq!(
             super::extract_image_payload(&raw),
-            Some(("image/jpeg", raw.as_slice()))
-        );
-        let mut spv1 = b"SPV1\x00\x02\x80\x01\x90\x00\x00\x00".to_vec();
-        spv1.extend_from_slice(&raw);
-        assert_eq!(
-            super::extract_image_payload(&spv1),
-            Some(("image/jpeg", raw.as_slice()))
+            Some(("image/jpeg", raw.as_slice(), None))
         );
         assert_eq!(super::extract_image_payload(b"SPV1notanimage"), None);
+        assert_eq!(super::extract_image_payload(b"GIF89a"), None);
+    }
+
+    /// A Styx preview as Styx c5a7d61e writes it (`crates/tools/preview/src/header.rs`): `len`
+    /// bytes of header, then `image`.
+    fn preview(version: u16, len: u16, capture_wall_ns: u64, image: &[u8]) -> Vec<u8> {
+        let mut out = vec![0u8; usize::from(len)];
+        out[0..4].copy_from_slice(b"SPV1");
+        out[4..6].copy_from_slice(&version.to_le_bytes());
+        out[6..8].copy_from_slice(&len.to_le_bytes());
+        out[8..12].copy_from_slice(&640u32.to_le_bytes());
+        out[12..16].copy_from_slice(&480u32.to_le_bytes());
+        // A capture time whose bytes read as a JPEG's start: the image must not be found there.
+        out[16..24].copy_from_slice(&[0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0, 0]);
+        out[24..32].copy_from_slice(&7u64.to_le_bytes());
+        out[32..40].copy_from_slice(&2u64.to_le_bytes());
+        out[40..44].copy_from_slice(&30_000u32.to_le_bytes());
+        out[44..48].copy_from_slice(&8_000u32.to_le_bytes());
+        out[48..52].copy_from_slice(&1_500u32.to_le_bytes());
+        out[52..56].copy_from_slice(&u32::try_from(image.len()).unwrap().to_le_bytes());
+        if len >= 64 {
+            out[56..64].copy_from_slice(&capture_wall_ns.to_le_bytes());
+        }
+        out.extend_from_slice(image);
+        out
+    }
+
+    /// The image of a version 2 preview starts at byte 64, its header's length; a version 1
+    /// preview's at 56. Before, the image was searched for in the first 64 bytes: a version 2
+    /// preview was refused, and a version 1 preview gave the capture time's bytes as its image.
+    #[test]
+    fn a_preview_is_read_by_its_header_length() {
+        let jpeg = [0xFF, 0xD8, 0xFF, 0xDB, 0x00, 0x43, 0x00, 0xFF, 0xD9];
+        let v2 = preview(2, 64, 1_764_000_000_123_456_789, &jpeg);
+        let (mime, image, header) = super::extract_image_payload(&v2).expect("a version 2 preview");
+        assert_eq!((mime, image), ("image/jpeg", jpeg.as_slice()));
+        let header = header.unwrap();
+        assert_eq!(
+            header,
+            super::PreviewHeader {
+                width: 640,
+                height: 480,
+                sequence: 7,
+                dropped: 2,
+                fps_milli: 30_000,
+                exposure_us: 8_000,
+                gain_milli: 1_500,
+                capture_wall_ns: Some(1_764_000_000_123_456_789),
+            }
+        );
+
+        let v1 = preview(1, 56, 0, &jpeg);
+        let (_, image, header) = super::extract_image_payload(&v1).expect("a version 1 preview");
+        assert_eq!(image, jpeg.as_slice());
+        assert_eq!(header.unwrap().capture_wall_ns, None);
+
+        // A newer, longer header is taken by its length.
+        let v3 = preview(3, 80, 5, &jpeg);
+        let (_, image, header) = super::extract_image_payload(&v3).expect("a longer header");
+        assert_eq!(image, jpeg.as_slice());
+        assert_eq!(header.unwrap().capture_wall_ns, Some(5));
+
+        // A board that did not know its wall time writes 0: no capture time.
+        let unstamped = preview(2, 64, 0, &jpeg);
+        assert_eq!(
+            super::extract_image_payload(&unstamped)
+                .unwrap()
+                .2
+                .unwrap()
+                .capture_wall_ns,
+            None
+        );
+
+        // An image cut short, or a header length under version 1's, is not a preview.
+        assert_eq!(super::extract_image_payload(&v2[..v2.len() - 1]), None);
+        let mut short = v2.clone();
+        short[6..8].copy_from_slice(&40u16.to_le_bytes());
+        assert_eq!(super::extract_image_payload(&short), None);
+    }
+
+    /// Latency is this computer's wall clock moved onto the board's, less the capture time.
+    #[test]
+    fn preview_latency_moves_this_clock_onto_the_boards() {
+        let capture = 1_764_000_000_000_000_000u64;
+        // The board's clock is 250 ms ahead of this one; this one reads 50 ms after the capture
+        // by the board's clock less the offset.
+        let now = i128::from(capture) - 250_000_000 + 50_000_000;
+        assert!((super::preview_latency_ms(capture, 250_000_000, now) - 50.0).abs() < 1e-9);
+        assert!(
+            (super::preview_latency_ms(capture, -250_000_000, now + 500_000_000) - 50.0).abs()
+                < 1e-9
+        );
     }
 
     /// The board page's slot installs run with the jobs' timing, whose step bound lets a push run
