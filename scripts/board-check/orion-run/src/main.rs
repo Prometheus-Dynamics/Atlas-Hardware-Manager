@@ -20,6 +20,9 @@
 //! `name = `, `default = ` (the image's) and `said = ` (what was not done, empty when all was). Exits 1 when the board
 //! refused (its reason on stderr), 2 when it could not be reached.
 //!
+//! `orion-run <orion address> --call-on <resource> <action> <arguments>`: the same as `--call`, addressed to the
+//! resource `resource` (as a Lemnos device's actions are: `lemnos.<device>.call` on `lemnos.<device>`).
+//!
 //! `orion-run <orion address> --topic <name> <field index> <out file>`: writes one sample of the topic's field (by
 //! its index in the declaration) to `out file`, and prints when it came and the node's clock offset (see `topic`).
 use std::io::{Cursor, Write};
@@ -127,11 +130,16 @@ fn main() {
         [address, flag, name, field, out] if flag == "--topic" => {
             (address, flag, name, field.as_str(), out.as_str())
         }
+        // The resource rides in the last place, which only --topic otherwise uses.
+        [address, flag, resource, action, arguments] if flag == "--call-on" => {
+            (address, flag, action, arguments.as_str(), resource.as_str())
+        }
         _ => {
             eprintln!(
                 "usage: orion-run <orion address> <account> <command> | <orion address> --fetch <name> | \
                  <orion address> --node facts | <orion address> --call <action> [<arguments>] | \
-                 <orion address> --hostname get|reset|<name> | <orion address> --topic <name> <field index> <out file>"
+                 <orion address> --hostname get|reset|<name> | <orion address> --topic <name> <field index> <out file> | \
+                 <orion address> --call-on <resource> <action> <arguments>"
             );
             std::process::exit(2);
         }
@@ -211,13 +219,20 @@ fn main() {
         topic(&orion, command, FieldId(field), out, &fail);
         return;
     }
-    if account == "--call" {
-        let node = orion.node().unwrap_or_else(|e| fail("node", e.to_string()));
-        let target = Target::Node(
-            node.name
-                .parse()
-                .unwrap_or_else(|_| fail("node", format!("bad node name {:?}", node.name))),
-        );
+    if account == "--call" || account == "--call-on" {
+        let target = if account == "--call-on" {
+            Target::Resource(
+                out.parse()
+                    .unwrap_or_else(|_| fail("resource", format!("bad resource name {out:?}"))),
+            )
+        } else {
+            let node = orion.node().unwrap_or_else(|e| fail("node", e.to_string()));
+            Target::Node(
+                node.name
+                    .parse()
+                    .unwrap_or_else(|_| fail("node", format!("bad node name {:?}", node.name))),
+            )
+        };
         let mut run = orion
             .run(&ActionCall {
                 name: command,
