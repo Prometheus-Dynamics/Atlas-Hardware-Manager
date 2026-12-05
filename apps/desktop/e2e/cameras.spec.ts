@@ -52,6 +52,41 @@ for (const colorScheme of ["light", "dark"] as const) {
       );
     });
 
+    // White balance and brightness as Raze #2's Styx gives them (2026-12-05): a temperature set from its slider
+    // turns AWB off and the page shows that from the board's read; the Auto beside it gives AWB back. Brightness is a
+    // number with no Auto (Styx marks it `auto: true`, and never answers an auto set on it), and "0.40" holds 0.4.
+    test(`the WB slider turns AWB off, its Auto gives it back, and brightness has no Auto (${colorScheme})`, async ({
+      app,
+      bridge,
+    }) => {
+      await openCameras(app, bridge);
+      const side = app.locator(".cam-side");
+      const slider = (name: string) => side.getByRole("slider", { name, exact: true });
+      const card = (name: string) => side.locator(".ctl-card", { has: app.getByRole("slider", { name, exact: true }) });
+      const awb = side.locator("label.chk", { hasText: /^\s*Awb\s*$/ }).locator("input");
+      await expect(awb).toBeChecked(SETTLE);
+      const temp = card("Colour Temperature");
+      await expect(temp.locator(".auto-pill")).toHaveText("Auto");
+
+      const box = (await slider("Colour Temperature").boundingBox())!;
+      await slider("Colour Temperature").click({ position: { x: Math.round(box.width * 0.3), y: Math.round(box.height / 2) } });
+      await expect(side).toContainText(/Colour Temperature = \d+ K/, SETTLE);
+      await expect(temp.locator(".auto-pill")).toHaveText("Manual");
+      await expect(awb).not.toBeChecked();
+
+      await temp.locator(".auto-pill").click();
+      await expect(side).toContainText("Colour Temperature = Auto", SETTLE);
+      await expect(temp.locator(".auto-pill")).toHaveText("Auto");
+      await expect(awb).toBeChecked();
+
+      const bright = card("Brightness");
+      await expect(bright.locator(".auto-pill")).toHaveCount(0);
+      const bbox = (await slider("Brightness").boundingBox())!;
+      await slider("Brightness").click({ position: { x: Math.round(bbox.width * 0.7), y: Math.round(bbox.height / 2) } });
+      await expect(side).toContainText(/Brightness = 0\.\d\d/, SETTLE);
+      await expect(side).not.toContainText("the camera holds");
+    });
+
     test(`Pause stops the picture and every moving figure (${colorScheme})`, async ({ app, bridge }) => {
       await openCameras(app, bridge);
       await expect(app.locator("[data-stream-latency]")).toBeVisible(SETTLE);

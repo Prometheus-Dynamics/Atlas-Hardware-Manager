@@ -13,7 +13,12 @@
 //! Two cameras: `lemnos:cam0` has a processed stream, so it takes `rotation` (0|90|180|270, a
 //! quarter turn swaps width and height) and `colour` (colour|mono), and its preview shows them;
 //! `lemnos:cam1` has none, and refuses both as Styx does ("has no processed stream (isp is not
-//! set)"). A refusal ends the run as Styx ends it: the outcome and code of Styx's
+//! set)"). `lemnos:cam0` also lists white balance and tone as Raze #2's Styx does (2026-12-05): a
+//! `colour_temperature` set by hand turns `awb` off, `awb` on (or the temperature `auto`) gives it back;
+//! `red_gain`/`blue_gain` are milli; `brightness`, `saturation` and `contrast` are text that Styx marks
+//! `auto: true`; the listing carries the gains and temperature in force (`wb_gains`, `colour_temperature`).
+//! A gain set by hand turning `awb` off is assumed, as a temperature does; it is not yet seen on a board. Setting `exposure` or `gain` turns
+//! `ae` off. A refusal ends the run as Styx ends it: the outcome and code of Styx's
 //! `map_control_error`, and the service's words after "control socket: ".
 //!
 //! It is a test aid for the app's camera pages; nothing here stands for a board's behaviour
@@ -58,6 +63,10 @@ const PREVIEW_FPS_MILLI: u32 = 15_000;
 /// The SPV1 header: version 2, 64 bytes (Styx `crates/tools/preview/src/header.rs`).
 const HEADER_LEN: usize = 64;
 
+/// What the simulated AWB settles on: its temperature, and the red and blue gains there (thousandths of green's).
+const AWB_KELVIN: u32 = 4_600;
+const AWB_GAINS: (u32, u32) = (1_650, 2_010);
+
 /// The device control the simulated cameras list, by its V4L2 id (horizontal flip).
 const FLIP_ID: u32 = 0x0098_0914;
 
@@ -87,6 +96,19 @@ struct Camera {
     exposure_us: u32,
     gain_milli: u32,
     ae: bool,
+    /// White balance on the processed stream, as Raze #2's Styx holds it (2026-12-05): `awb` on, or a
+    /// `colour_temperature` set by hand, which turns `awb` off; `awb` on again makes the temperature auto.
+    awb: bool,
+    colour_temperature_k: Option<u32>,
+    /// Red and blue gains set by hand, in thousandths of green's (`red_gain`, `blue_gain` manual); setting one
+    /// turns `awb` off, `awb` on makes them auto again.
+    red_milli: Option<u32>,
+    blue_milli: Option<u32>,
+    /// `brightness` in hundredths: a text value `-1..1` (`"0.40"`), as Raze #2's Styx lists it.
+    brightness_centi: i32,
+    /// `saturation` and `contrast` in hundredths: text values `0..4`.
+    saturation_centi: i32,
+    contrast_centi: i32,
     flip: i64,
     fps_milli: u32,
     max_width: u32,
@@ -107,6 +129,13 @@ impl Camera {
             exposure_us: 10_000,
             gain_milli: 1_000,
             ae: true,
+            awb: true,
+            colour_temperature_k: None,
+            red_milli: None,
+            blue_milli: None,
+            brightness_centi: 0,
+            saturation_centi: 100,
+            contrast_centi: 100,
             flip: 0,
             fps_milli: PREVIEW_FPS_MILLI,
             max_width: 640,
@@ -114,6 +143,22 @@ impl Camera {
             controls_seq: 1,
             sequence: 0,
         }
+    }
+
+    /// The temperature in force: the one set, else what the simulated AWB settles on (4600 K).
+    fn temperature_in_force(&self) -> u32 {
+        self.colour_temperature_k.unwrap_or(AWB_KELVIN)
+    }
+
+    /// The red and blue gains in force (`wb_gains`): the ones set, else the temperature's.
+    fn gains_in_force(&self) -> (u32, u32) {
+        let k = f64::from(self.temperature_in_force());
+        let red = (f64::from(AWB_GAINS.0) * k / f64::from(AWB_KELVIN)).round() as u32;
+        let blue = (f64::from(AWB_GAINS.1) * f64::from(AWB_KELVIN) / k).round() as u32;
+        (
+            self.red_milli.unwrap_or(red.clamp(250, 8_000)),
+            self.blue_milli.unwrap_or(blue.clamp(250, 8_000)),
+        )
     }
 
     /// The JPEG it shows now, and its size.
@@ -162,8 +207,11 @@ impl Camera {
             "isp_changes": 0,
             "isp_3a": self.isp.then_some("on"),
             "ae_state": if self.ae { "converged" } else { "off" },
-            "wb_gains": null,
-            "colour_temperature": null,
+            "wb_gains": self.isp.then(|| {
+                let (red, blue) = self.gains_in_force();
+                json!([red, blue])
+            }),
+            "colour_temperature": self.isp.then(|| self.temperature_in_force()),
             "flicker": null,
             "gain_requested": self.gain_milli,
             "gain_applied": self.gain_milli,
@@ -243,6 +291,81 @@ impl Camera {
                 "auto": false,
                 "access": "read_write",
             }));
+            // White balance and brightness in the shapes Raze #2's Styx gives them (2026-12-05), its `auto: true`
+            // on the text-valued brightness included.
+            standard.push(json!({
+                "name": "awb",
+                "value": {"kind": "flag", "value": self.awb},
+                "unit": null,
+                "range": {"kind": "flag"},
+                "range_text": "flag",
+                "step": null,
+                "default": {"kind": "flag", "value": true},
+                "effective": null,
+                "auto": false,
+                "access": "read_write",
+            }));
+            standard.push(json!({
+                "name": "colour_temperature",
+                "value": match self.colour_temperature_k {
+                    Some(k) => json!({"kind": "manual", "value": k}),
+                    None => json!({"kind": "auto"}),
+                },
+                "unit": "K",
+                "range": {"kind": "range", "min": 1_000, "max": 20_000},
+                "range_text": "1000..20000",
+                "step": 50,
+                "default": {"kind": "auto"},
+                "effective": [1_000, 20_000],
+                "auto": true,
+                "access": "read_write",
+            }));
+            standard.push(json!({
+                "name": "brightness",
+                "value": {"kind": "text", "value": format!("{:.2}", f64::from(self.brightness_centi) / 100.0)},
+                "unit": null,
+                "range": null,
+                "range_text": "-1..1",
+                "step": null,
+                "default": {"kind": "text", "value": "0.00"},
+                "effective": null,
+                "auto": true,
+                "access": "read_write",
+            }));
+            for (name, held) in [("red_gain", self.red_milli), ("blue_gain", self.blue_milli)] {
+                standard.push(json!({
+                    "name": name,
+                    "value": match held {
+                        Some(milli) => json!({"kind": "manual", "value": milli}),
+                        None => json!({"kind": "auto"}),
+                    },
+                    "unit": "milli",
+                    "range": {"kind": "range", "min": 250, "max": 8_000},
+                    "range_text": "250..8000",
+                    "step": 10,
+                    "default": {"kind": "auto"},
+                    "effective": [250, 8_000],
+                    "auto": true,
+                    "access": "read_write",
+                }));
+            }
+            for (name, centi) in [
+                ("saturation", self.saturation_centi),
+                ("contrast", self.contrast_centi),
+            ] {
+                standard.push(json!({
+                    "name": name,
+                    "value": {"kind": "text", "value": format!("{:.2}", f64::from(centi) / 100.0)},
+                    "unit": null,
+                    "range": {"kind": "range", "min": 0, "max": 4},
+                    "range_text": "0..4",
+                    "step": null,
+                    "default": {"kind": "text", "value": "1.00"},
+                    "effective": null,
+                    "auto": true,
+                    "access": "read_write",
+                }));
+            }
         }
         json!({
             "seq": self.controls_seq,
@@ -482,6 +605,84 @@ fn set_control(camera: &mut Camera, args: &Value) -> Result<(), Refusal> {
                     ));
                 }
             };
+        }
+        "awb" | "colour_temperature" | "red_gain" | "blue_gain" | "brightness" | "saturation"
+        | "contrast"
+            if !camera.isp =>
+        {
+            return Err(no_processed());
+        }
+        "awb" => {
+            camera.awb = match text.as_str() {
+                "on" => true,
+                "off" => false,
+                _ => {
+                    return Err(service(
+                        Outcome::Rejected,
+                        code::INVALID,
+                        "the value is the wrong kind",
+                    ));
+                }
+            };
+            if camera.awb {
+                camera.colour_temperature_k = None;
+                camera.red_milli = None;
+                camera.blue_milli = None;
+            }
+        }
+        "colour_temperature" => {
+            if text == "auto" {
+                camera.colour_temperature_k = None;
+                camera.awb = true;
+            } else {
+                camera.colour_temperature_k = Some(number(1_000..=20_000)?);
+                camera.red_milli = None;
+                camera.blue_milli = None;
+                camera.awb = false;
+            }
+        }
+        "red_gain" | "blue_gain" => {
+            let milli = number(250..=8_000)?;
+            // The other gain stays where it is in force.
+            let (red, blue) = camera.gains_in_force();
+            camera.red_milli = Some(if name == "red_gain" { milli } else { red });
+            camera.blue_milli = Some(if name == "blue_gain" { milli } else { blue });
+            camera.awb = false;
+        }
+        "saturation" | "contrast" => {
+            let centi = text
+                .parse::<f64>()
+                .ok()
+                .filter(|v| (0.0..=4.0).contains(v))
+                .ok_or_else(|| {
+                    service(
+                        Outcome::Rejected,
+                        code::INVALID,
+                        "the value is the wrong kind",
+                    )
+                })?;
+            let centi = (centi * 100.0).round() as i32;
+            if name == "saturation" {
+                camera.saturation_centi = centi;
+            } else {
+                camera.contrast_centi = centi;
+            }
+        }
+        "brightness" => {
+            // A number -1..1, sent as a float or its text. Raze #2's Styx never answers `auto` here; this one
+            // refuses it.
+            let centi = text
+                .parse::<f64>()
+                .ok()
+                .filter(|v| (-1.0..=1.0).contains(v))
+                .ok_or_else(|| {
+                    service(
+                        Outcome::Rejected,
+                        code::INVALID,
+                        "the value is the wrong kind",
+                    )
+                })?;
+            camera.brightness_centi = (centi * 100.0).round() as i32;
         }
         "exposure" => {
             camera.exposure_us = number(100..=33_000)?;
@@ -819,6 +1020,116 @@ mod tests {
         // A quarter turn swaps width and height.
         let (_, width, height) = styx.cameras[0].picture();
         assert_eq!((width, height), (120, 160));
+    }
+
+    /// White balance moves as Raze #2's Styx moves it: a temperature turns `awb` off, `awb` on makes the
+    /// temperature auto again, and the temperature `auto` turns `awb` back on. Brightness takes a float or its
+    /// text and reads back as text.
+    #[test]
+    fn a_temperature_turns_awb_off_and_auto_gives_it_back() {
+        let mut styx = Styx::new();
+        let set = |styx: &mut Styx, name: &str, value: &str| {
+            run(
+                styx,
+                "styx.set_control",
+                &format!(r#"{{"camera":"lemnos:cam0","name":"{name}","value":{value}}}"#),
+            )
+        };
+        let named = |styx: &mut Styx, name: &str| {
+            run(styx, "styx.controls", r#"{"camera":"lemnos:cam0"}"#).unwrap()["standard"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["name"] == name)
+                .unwrap()["value"]
+                .clone()
+        };
+        assert_eq!(
+            named(&mut styx, "colour_temperature"),
+            json!({"kind": "auto"})
+        );
+        set(
+            &mut styx,
+            "colour_temperature",
+            r#"{"kind":"int","value":6500}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            named(&mut styx, "awb"),
+            json!({"kind": "flag", "value": false})
+        );
+        assert_eq!(
+            named(&mut styx, "colour_temperature"),
+            json!({"kind": "manual", "value": 6500})
+        );
+        set(&mut styx, "awb", r#"{"kind":"bool","value":true}"#).unwrap();
+        assert_eq!(
+            named(&mut styx, "colour_temperature"),
+            json!({"kind": "auto"})
+        );
+        set(
+            &mut styx,
+            "colour_temperature",
+            r#"{"kind":"int","value":3000}"#,
+        )
+        .unwrap();
+        set(&mut styx, "colour_temperature", r#"{"kind":"auto"}"#).unwrap();
+        assert_eq!(
+            named(&mut styx, "awb"),
+            json!({"kind": "flag", "value": true})
+        );
+
+        // The gains in force are in the listing; one set by hand turns AWB off and keeps the other in force.
+        let in_force = |styx: &mut Styx| {
+            let list = run(styx, "styx.list", "{}").unwrap();
+            (
+                list["cameras"][0]["wb_gains"].clone(),
+                list["cameras"][0]["colour_temperature"].clone(),
+            )
+        };
+        assert_eq!(in_force(&mut styx), (json!([1650, 2010]), json!(4600)));
+        set(&mut styx, "red_gain", r#"{"kind":"int","value":1400}"#).unwrap();
+        assert_eq!(in_force(&mut styx).0, json!([1400, 2010]));
+        assert_eq!(
+            named(&mut styx, "awb"),
+            json!({"kind": "flag", "value": false})
+        );
+        assert_eq!(
+            named(&mut styx, "red_gain"),
+            json!({"kind": "manual", "value": 1400})
+        );
+        set(&mut styx, "awb", r#"{"kind":"bool","value":true}"#).unwrap();
+        assert_eq!(named(&mut styx, "red_gain"), json!({"kind": "auto"}));
+        set(&mut styx, "saturation", r#"{"kind":"float","value":1.5}"#).unwrap();
+        assert_eq!(
+            named(&mut styx, "saturation"),
+            json!({"kind": "text", "value": "1.50"})
+        );
+
+        set(&mut styx, "brightness", r#"{"kind":"float","value":0.4}"#).unwrap();
+        assert_eq!(
+            named(&mut styx, "brightness"),
+            json!({"kind": "text", "value": "0.40"})
+        );
+        set(
+            &mut styx,
+            "brightness",
+            r#"{"kind":"text","value":"-0.25"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            named(&mut styx, "brightness"),
+            json!({"kind": "text", "value": "-0.25"})
+        );
+        set(&mut styx, "brightness", r#"{"kind":"auto"}"#).unwrap_err();
+        set(&mut styx, "brightness", r#"{"kind":"float","value":1.5}"#).unwrap_err();
+        // None of it on a camera with no processed stream.
+        run(
+            &mut styx,
+            "styx.set_control",
+            r#"{"camera":"lemnos:cam1","name":"awb","value":{"kind":"bool","value":false}}"#,
+        )
+        .unwrap_err();
     }
 
     /// A camera with no processed stream refuses rotation and colour in Styx's words, and does

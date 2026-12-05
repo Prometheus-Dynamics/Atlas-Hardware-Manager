@@ -4,8 +4,12 @@
   // - Prominent clean Board + Camera picker in the header
   // - Click-and-drag Box ROI tool directly on the live stream with 4 draggable corners, Chart Type selector
   //   (Macbeth 24, Nano, Passport, Spyder), and 0°/90°/180°/270° rotation
-  // - Neutral White / Gray Card Eyedropper sampling directly on the live video feed
-  // - StudioControl White Balance, Tone & 3x3 CCM tuning + live `styx.set_control` push
+  // - Neutral White / Gray Card Eyedropper sampling directly on the live video feed; it and the ROI solve move the
+  //   board's red and blue gains from the gains in force
+  // - White balance (AWB, temperature, red/blue gain) and tone (saturation, contrast): each slider sets the board's
+  //   Styx control at once (`styx.set_control`) and shows what the board reads back. The picture is the camera's
+  //   own: nothing is drawn over it, so a control that changes nothing shows at once (the user, 2026-12-03: the
+  //   sliders "do nothing", when they moved only a filter on the preview).
   import { untrack } from "svelte";
   import Page from "../ui/Page.svelte";
   import Icon from "../ui/Icon.svelte";
@@ -134,39 +138,123 @@
   let sampledAt = $state<{ xPct: number; yPct: number } | null>(null);
   let notice = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
 
-  // ISP & Color Parameters
-  let lockExposureGain = $state(true);
-  let wbR = $state(1.0);
-  let wbB = $state(1.0);
-  let colorTempK = $state(5400);
-  let saturation = $state(1.0);
-  let contrast = $state(1.0);
-  let gamma = $state(1.0);
-  let ccm = $state<number[]>([1, 0, 0, 0, 1, 0, 0, 0, 1]);
-  let applying = $state(false);
+  // White balance and tone as the board holds them, read from Styx (`styx.controls`, and `styx.list` for the gains
+  // and temperature in force while AWB runs); every slider sets the board's own control and shows what it reads back.
+  // The page draws nothing over the picture: what the camera sends is what is shown. Gamma and a colour matrix are
+  // not on it: Styx has no control for either.
+  type Wb = {
+    awb: boolean;
+    /** Red and blue gains in force, in thousandths of green's (`wb_gains`). */
+    redMilli?: number;
+    blueMilli?: number;
+    /** The temperature in force: AWB's estimate, or the one set (`colour_temperature`). */
+    tempK?: number;
+    saturation?: number;
+    contrast?: number;
+  };
+  let wb = $state<Wb | null>(null);
+  let wbBusy = $state(false);
 
   const chartDef = $derived(CHARTS[chartKind]);
   const gridCols = $derived(chartRot === 90 || chartRot === 270 ? chartDef.rows : chartDef.cols);
   const gridRows = $derived(chartRot === 90 || chartRot === 270 ? chartDef.cols : chartDef.rows);
 
-  const feMatrix = $derived.by(() => {
-    const kt = (colorTempK - 5400) / 5400;
-    const tr = Math.max(0.5, Math.min(2.2, wbR * (1 - kt * 0.14)));
-    const tb = Math.max(0.5, Math.min(2.2, wbB * (1 + kt * 0.16)));
-    const m = ccm;
-    return [
-      m[0]! * tr, m[1]! * tr, m[2]! * tr, 0, 0,
-      m[3]!, m[4]!, m[5]!, 0, 0,
-      m[6]! * tb, m[7]! * tb, m[8]! * tb, 0, 0,
-      0, 0, 0, 1, 0,
-    ]
-      .map((v) => v.toFixed(4))
-      .join(" ");
+  const num = (v: unknown): number | undefined => {
+    const n = typeof v === "string" ? Number(v.trim()) : v;
+    return typeof n === "number" && Number.isFinite(n) ? n : undefined;
+  };
+
+  /** Reads the board's white balance and tone into `wb`; a failed read leaves what was shown. */
+  async function readWb(): Promise<void> {
+    const board = selectedBoardId;
+    const camera = styxTargetId;
+    if (!board || !camera) {
+      wb = null;
+      return;
+    }
+    try {
+      const [controlsRaw, listRaw] = await Promise.all([
+        call<string>("board.action", { id: board, action: "styx.controls", args: JSON.stringify({ camera }) }),
+        call<string>("board.action", { id: board, action: "styx.list", args: "{}" }),
+      ]);
+      if (board !== selectedBoardId || camera !== styxTargetId) return;
+      const parse = (raw: unknown) => (typeof raw === "string" ? JSON.parse(raw) : raw) as any;
+      const standard: any[] = parse(controlsRaw)?.standard ?? [];
+      const held = (name: string) => standard.find((c) => c?.name === name)?.value;
+      const summary = (parse(listRaw)?.cameras ?? []).find((c: any) => c?.id === camera);
+      const gains = Array.isArray(summary?.wb_gains) ? summary.wb_gains : [];
+      const manualMilli = (name: string) => (held(name)?.kind === "manual" ? num(held(name)?.value) : undefined);
+      wb = {
+        awb: held("awb")?.value === true,
+        redMilli: num(gains[0]) ?? manualMilli("red_gain"),
+        blueMilli: num(gains[1]) ?? manualMilli("blue_gain"),
+        tempK: num(summary?.colour_temperature) ?? manualMilli("colour_temperature"),
+        saturation: num(held("saturation")?.value),
+        contrast: num(held("contrast")?.value),
+      };
+    } catch {
+      // Shown as it was; the next read tries again.
+    }
+  }
+
+  // Read while the page is open on a Styx camera, once a second, as the Cameras page reads its listing.
+  $effect(() => {
+    if (!selectedBoardId || !styxTargetId) {
+      wb = null;
+      return;
+    }
+    void readWb();
+    const timer = window.setInterval(() => {
+      if (!wbBusy) void readWb();
+    }, 1000);
+    return () => window.clearInterval(timer);
   });
 
-  const previewFilterStyle = $derived(
-    `filter: url(#atlas-ccm-filter) contrast(${contrast.toFixed(2)}) saturate(${saturation.toFixed(2)}) brightness(${(1 / Math.max(0.5, gamma)).toFixed(2)});`,
-  );
+  type Wire = { kind: "bool"; value: boolean } | { kind: "int" | "float"; value: number };
+
+  /** Sets the board's controls in order, then reads back and says what the board holds. */
+  async function setControls(calls: [string, Wire][], said: () => string): Promise<void> {
+    if (!selectedBoardId || !styxTargetId) return;
+    wbBusy = true;
+    try {
+      for (const [name, value] of calls) {
+        await call("board.action", {
+          id: selectedBoardId,
+          action: "styx.set_control",
+          args: JSON.stringify({ camera: styxTargetId, name, value }),
+        });
+      }
+      await readWb();
+      notice = { tone: "ok", text: said() };
+    } catch (e) {
+      notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+      await readWb();
+    } finally {
+      wbBusy = false;
+    }
+  }
+
+  const gainText = (milli?: number) => (milli === undefined ? "—" : `${(milli / 1000).toFixed(2)}×`);
+  const GAIN_MIN = 250;
+  const GAIN_MAX = 8000;
+  const clampGain = (milli: number) => Math.round(Math.max(GAIN_MIN, Math.min(GAIN_MAX, milli)));
+
+  /** Red and blue gains moved by the factors that make the sampled colour neutral, from the gains in force. */
+  async function balanceBy(rFactor: number, bFactor: number, what: string) {
+    if (wb?.redMilli === undefined || wb?.blueMilli === undefined) {
+      notice = { tone: "info", text: "The board does not say its gains in force yet; try again in a moment." };
+      return;
+    }
+    const red = clampGain(wb.redMilli * rFactor);
+    const blue = clampGain(wb.blueMilli * bFactor);
+    await setControls(
+      [
+        ["red_gain", { kind: "int", value: red }],
+        ["blue_gain", { kind: "int", value: blue }],
+      ],
+      () => `${what} → board holds red ${gainText(wb?.redMilli)}, blue ${gainText(wb?.blueMilli)}${wb?.awb ? " (AWB on)" : ""}.`,
+    );
+  }
 
   // Bilinear interpolation inside the 4-corner quad [TL, TR, BR, BL]
   function bilerp(u: number, v: number): Pt {
@@ -287,9 +375,7 @@
     sampledRgb = rgb;
     sampledAt = { xPct: p.x, yPct: p.y };
     const [r, g, b] = rgb;
-    wbR = Number(Math.max(0.5, Math.min(2.4, g / Math.max(18, r))).toFixed(2));
-    wbB = Number(Math.max(0.5, Math.min(2.4, g / Math.max(18, b))).toFixed(2));
-    notice = { tone: "ok", text: `Sampled RGB(${r}, ${g}, ${b}) → WB Red ${wbR.toFixed(2)}× · Blue ${wbB.toFixed(2)}×.` };
+    void balanceBy(g / Math.max(18, r), g / Math.max(18, b), `Sampled RGB(${r}, ${g}, ${b})`);
   }
 
   function solveFromBoxRoi() {
@@ -311,63 +397,24 @@
       const ar = rSum / hits;
       const ag = gSum / hits;
       const ab = bSum / hits;
-      wbR = Number(Math.max(0.5, Math.min(2.4, ag / Math.max(18, ar))).toFixed(2));
-      wbB = Number(Math.max(0.5, Math.min(2.4, ag / Math.max(18, ab))).toFixed(2));
-      ccm = [1.06, -0.04, -0.02, -0.03, 1.05, -0.02, -0.01, -0.05, 1.06];
-      notice = {
-        tone: "ok",
-        text: `Solved ${chartDef.label} (${chartRot}°) across ${hits} ROI patches → R ${wbR.toFixed(2)}×, B ${wbB.toFixed(2)}×.`,
-      };
+      void balanceBy(ag / Math.max(18, ar), ag / Math.max(18, ab), `Solved ${chartDef.label} (${chartRot}°) across ${hits} ROI patches`);
     } else {
       notice = { tone: "info", text: "Position the Box ROI over your color chart once a live camera frame arrives." };
     }
   }
 
+  /** White balance back to AWB, saturation and contrast to their 1.00 default, on the board. */
   function resetCalibration() {
-    wbR = 1.0;
-    wbB = 1.0;
-    colorTempK = 5400;
-    saturation = 1.0;
-    contrast = 1.0;
-    gamma = 1.0;
-    ccm = [1, 0, 0, 0, 1, 0, 0, 0, 1];
     sampledRgb = null;
     sampledAt = null;
-    notice = { tone: "info", text: "Reset white balance and 3×3 CCM to identity." };
-  }
-
-  async function applyToBoard() {
-    if (!selectedBoardId) return;
-    applying = true;
-    try {
-      if (hasStyxSetControl) {
-        // Styx 89fea20d's one shape: `{camera, name, value: {kind, value}}`.
-        type Wire = { kind: "bool"; value: boolean } | { kind: "int" | "float"; value: number };
-        const calls: [string, Wire][] = [
-          ["awb", { kind: "bool", value: false }],
-          ["red_gain", { kind: "float", value: wbR }],
-          ["blue_gain", { kind: "float", value: wbB }],
-          ["colour_temperature", { kind: "int", value: Math.round(colorTempK) }],
-          ["saturation", { kind: "float", value: saturation }],
-          ["contrast", { kind: "float", value: contrast }],
-        ];
-        if (lockExposureGain) calls.unshift(["ae", { kind: "bool", value: false }]);
-        for (const [name, value] of calls) {
-          await call("board.action", {
-            id: selectedBoardId,
-            action: "styx.set_control",
-            args: JSON.stringify({ camera: styxTargetId, name, value }),
-          });
-        }
-        notice = { tone: "ok", text: `Pushed live WB & ISP calibration to ${styxTargetId} via styx.set_control.` };
-      } else {
-        notice = { tone: "info", text: "Calibration ready (select a Styx camera board to push live ISP gains)." };
-      }
-    } catch (e) {
-      notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
-    } finally {
-      applying = false;
-    }
+    void setControls(
+      [
+        ["awb", { kind: "bool", value: true }],
+        ["saturation", { kind: "float", value: 1 }],
+        ["contrast", { kind: "float", value: 1 }],
+      ],
+      () => `White balance back to AWB${wb?.tempK !== undefined ? ` (board reports ${wb.tempK} K)` : ""}; saturation and contrast 1.00.`,
+    );
   }
 
   const quadPointsStr = $derived(corners.map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(" "));
@@ -386,15 +433,6 @@
     return segs;
   });
 </script>
-
-<!-- Hidden SVG ColorMatrix Filter driving live WYSIWYG preview -->
-<svg width="0" height="0" style="position:absolute" aria-hidden="true">
-  <defs>
-    <filter id="atlas-ccm-filter">
-      <feColorMatrix type="matrix" values={feMatrix} />
-    </filter>
-  </defs>
-</svg>
 
 <Page
   title="Color Calibration"
@@ -425,9 +463,6 @@
         <Icon name="external" />Pop-out
       </button>
     {/if}
-    <button type="button" class="btn pri" disabled={applying || !selectedBoardId} onclick={applyToBoard}>
-      <Icon name="check" />{applying ? "Applying…" : "Apply to Camera"}
-    </button>
   {/snippet}
 
   <div class="cc-grid">
@@ -527,7 +562,6 @@
           bind:this={imgEl}
           class="cc-img"
           src={camSrc}
-          style={previewFilterStyle}
           alt="Live color calibration feed"
           onload={(e) => {
             const img = e.currentTarget as HTMLImageElement;
@@ -619,96 +653,109 @@
     </div>
   </section>
 
-  <!-- Right: Studio White Balance, Tone & 3x3 CCM Panel -->
-  <aside class="panel fill cc-side" style="min-height:0">
+  <!-- Right: the board's white balance and tone, each set live and shown as the board reads it back -->
+  <aside class="panel fill cc-side" style="min-height:0" data-wb-panel>
     <div class="ph">
-      <h2>White Balance &amp; CCM</h2>
-      <HelpTip text="Adjust camera white balance gains and 3×3 Color Correction Matrix. Preview updates live without re-opening the stream." />
+      <h2>White Balance &amp; Tone</h2>
+      <HelpTip text="Each control sets the camera on the board at once and shows what the board reads back." />
     </div>
     <div class="pb cc-scroll">
       {#if notice}
         <Notice tone={notice.tone} text={notice.text} ondismiss={() => (notice = null)} />
       {/if}
 
-      <label class="chk">
-        <input type="checkbox" bind:checked={lockExposureGain} />
-        <span>Lock AE / AWB when applying</span>
-      </label>
-
-      <StudioControl
-        label="Red Gain"
-        help="Multiplies the red channel to neutralize warm or cool arena lighting."
-        bind:value={wbR}
-        min={0.5}
-        max={2.4}
-        step={0.02}
-        decimals={2}
-        unit="×"
-      />
-      <StudioControl
-        label="Blue Gain"
-        help="Multiplies the blue channel relative to green."
-        bind:value={wbB}
-        min={0.5}
-        max={2.4}
-        step={0.02}
-        decimals={2}
-        unit="×"
-      />
-      <StudioControl
-        label="Color Temp"
-        help="Reference illuminant Kelvin target (3200K tungsten, 5400K arena LED, 6500K daylight)."
-        bind:value={colorTempK}
-        min={2800}
-        max={8500}
-        step={100}
-        unit="K"
-      />
-      <StudioControl
-        label="Saturation"
-        bind:value={saturation}
-        min={0}
-        max={2.0}
-        step={0.05}
-        decimals={2}
-        unit="×"
-      />
-      <StudioControl
-        label="Contrast"
-        bind:value={contrast}
-        min={0.3}
-        max={2.0}
-        step={0.05}
-        decimals={2}
-        unit="×"
-      />
-      <StudioControl
-        label="Gamma"
-        bind:value={gamma}
-        min={0.5}
-        max={2.0}
-        step={0.05}
-        decimals={2}
-      />
-
-      <details class="ccm-fold" open>
-        <summary class="faint">3×3 Color Correction Matrix (CCM)</summary>
-        <div class="ccm-grid">
-          {#each ccm as val, i (i)}
-            <input
-              class="inp mono ccm-inp"
-              type="number"
-              step="0.02"
-              value={val}
-              onchange={(e) => {
-                const next = [...ccm];
-                next[i] = Number((e.currentTarget as HTMLInputElement).value) || 0;
-                ccm = next;
-              }}
-            />
-          {/each}
+      {#if !hasStyxSetControl}
+        <div class="faint">This camera takes no settings from Atlas: Styx does not list it.</div>
+      {:else}
+        <label class="chk">
+          <input
+            type="checkbox"
+            data-wb-awb
+            checked={wb?.awb ?? false}
+            disabled={!wb || wbBusy}
+            onchange={(e) => {
+              const on = (e.currentTarget as HTMLInputElement).checked;
+              void setControls([["awb", { kind: "bool", value: on }]], () =>
+                wb?.awb ? `AWB on${wb.tempK !== undefined ? `: board reports ${wb.tempK} K` : ""}.` : "AWB off: the gains and temperature stay as set.",
+              );
+            }}
+          />
+          <span>Auto white balance</span>
+        </label>
+        <div class="faint mono" data-wb-board>
+          Board reports {wb?.tempK !== undefined ? `${wb.tempK} K` : "—"} · red {gainText(wb?.redMilli)} · blue {gainText(wb?.blueMilli)}
         </div>
-      </details>
+
+        <StudioControl
+          label="Color Temp"
+          help="Sets the white balance to this temperature on the board; that turns AWB off. Auto white balance gives it back."
+          value={wb?.tempK ?? 5000}
+          min={1000}
+          max={20000}
+          step={50}
+          unit="K"
+          disabled={wb?.tempK === undefined || wbBusy}
+          disabledReason="Waiting for the board's reading"
+          onchange={(k) =>
+            void setControls([["colour_temperature", { kind: "int", value: Math.round(k) }]], () =>
+              `Color temperature: board reports ${wb?.tempK ?? "—"} K${wb?.awb ? " (AWB on)" : ", AWB off"}.`,
+            )}
+        />
+        <StudioControl
+          label="Red Gain"
+          help="The red channel's gain relative to green, set on the board."
+          value={(wb?.redMilli ?? 1000) / 1000}
+          min={GAIN_MIN / 1000}
+          max={GAIN_MAX / 1000}
+          step={0.01}
+          decimals={2}
+          unit="×"
+          disabled={wb?.redMilli === undefined || wbBusy}
+          disabledReason="Waiting for the board's reading"
+          onchange={(x) =>
+            void setControls([["red_gain", { kind: "int", value: clampGain(x * 1000) }]], () => `Red gain: board holds ${gainText(wb?.redMilli)}.`)}
+        />
+        <StudioControl
+          label="Blue Gain"
+          help="The blue channel's gain relative to green, set on the board."
+          value={(wb?.blueMilli ?? 1000) / 1000}
+          min={GAIN_MIN / 1000}
+          max={GAIN_MAX / 1000}
+          step={0.01}
+          decimals={2}
+          unit="×"
+          disabled={wb?.blueMilli === undefined || wbBusy}
+          disabledReason="Waiting for the board's reading"
+          onchange={(x) =>
+            void setControls([["blue_gain", { kind: "int", value: clampGain(x * 1000) }]], () => `Blue gain: board holds ${gainText(wb?.blueMilli)}.`)}
+        />
+        <StudioControl
+          label="Saturation"
+          value={wb?.saturation ?? 1}
+          min={0}
+          max={4}
+          step={0.05}
+          decimals={2}
+          unit="×"
+          disabled={wb?.saturation === undefined || wbBusy}
+          disabledReason="Waiting for the board's reading"
+          onchange={(x) =>
+            void setControls([["saturation", { kind: "float", value: x }]], () => `Saturation: board holds ${wb?.saturation?.toFixed(2) ?? "—"}.`)}
+        />
+        <StudioControl
+          label="Contrast"
+          value={wb?.contrast ?? 1}
+          min={0}
+          max={4}
+          step={0.05}
+          decimals={2}
+          unit="×"
+          disabled={wb?.contrast === undefined || wbBusy}
+          disabledReason="Waiting for the board's reading"
+          onchange={(x) =>
+            void setControls([["contrast", { kind: "float", value: x }]], () => `Contrast: board holds ${wb?.contrast?.toFixed(2) ?? "—"}.`)}
+        />
+      {/if}
     </div>
   </aside>
   </div>
@@ -843,29 +890,6 @@
     font-size: 12px;
     color: var(--fg);
     cursor: pointer;
-  }
-  .ccm-fold {
-    margin-top: 4px;
-    padding: 8px;
-    border-radius: var(--r);
-    border: 1px solid var(--hairline);
-    background: var(--inset);
-    font-size: 11px;
-  }
-  .ccm-fold summary {
-    cursor: pointer;
-    user-select: none;
-    margin-bottom: 8px;
-  }
-  .ccm-grid {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 5px;
-  }
-  .ccm-inp {
-    text-align: right;
-    font-size: 11px;
-    padding: 3px 5px;
   }
   .sp { flex: 1; }
 </style>

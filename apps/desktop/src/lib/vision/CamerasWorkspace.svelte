@@ -687,7 +687,10 @@
               const effScalar = extractControlScalar(effObj);
               const defScalar = extractControlScalar(defObj);
 
-              const isAuto = valKind === "auto" || c.auto === true;
+              // Auto is what the board holds (`value.kind`). Styx's `auto: true` is also on controls whose value is
+              // text or a flag (brightness, contrast, saturation, sharpness, flicker on Raze #2, 2026-12-05), and
+              // Styx never answers an auto set on those, so it neither makes a control auto nor offers Auto there.
+              const isAuto = valKind === "auto";
               const defaultAuto =
                 defKind === "auto"
                   ? true
@@ -792,12 +795,9 @@
                 value = Number.isFinite(resolvedNum) ? resolvedNum : 0;
                 defaultValue = defNum;
                 autoFlag = isAuto;
-                supportsAuto =
-                  isAuto ||
-                  defKind === "auto" ||
-                  c.supports_auto === true ||
-                  c.allow_auto === true ||
-                  typeof c.auto === "boolean";
+                // Offered on a control of the auto|manual shape that Styx marks `auto` (exposure stays offerable once
+                // set manual), never on a text or flag value.
+                supportsAuto = isAuto || defKind === "auto" || (c.auto === true && valKind === "manual");
               } else {
                 value = String(valScalar ?? effScalar ?? defScalar ?? "");
                 if (defScalar !== undefined) defaultValue = String(defScalar);
@@ -946,7 +946,13 @@
         action: "styx.set_control",
         args: JSON.stringify({ camera: styxTargetId, name: ctl.name, value: { kind: "auto" } }),
       });
-      if (!quiet) note = { tone: "ok", text: `Updated ${ctl.label} = Auto` };
+      const back = await readBackControls(styxTargetId, ctl.name);
+      if (!quiet) {
+        note =
+          back === undefined || back.auto
+            ? { tone: "ok", text: `${ctl.label} = Auto` }
+            : { tone: "err", text: `${ctl.label}: sent Auto, the camera holds ${String(back.held)}${ctl.unit ? ` ${ctl.unit}` : ""}` };
+      }
       return true;
     } catch (e) {
       if (!quiet) note = { tone: "err", text: e instanceof Error ? e.message : String(e) };
@@ -954,19 +960,50 @@
     }
   }
 
-  /** A control's value as `styx.controls` gives it now; undefined when the camera does not list it. */
-  async function readBackControl(camera: string, name: string): Promise<number | boolean | string | undefined> {
+  /**
+   * Every control as `styx.controls` gives it now, shown on the page: one set can move others (a temperature turns
+   * AWB off, AWB back on makes the temperature and gains auto again). Returns the named control's value as held, or
+   * undefined when the camera does not list it or the read fails.
+   */
+  async function readBackControls(camera: string, name: string): Promise<{ held?: number | boolean | string; auto: boolean } | undefined> {
+    let entries: any[];
     try {
       const raw = await call<string>("board.action", {
         id: boardId,
         action: "styx.controls",
         args: JSON.stringify({ camera }),
       });
-      const entry = (tryJson(raw)?.standard ?? []).find((c: any) => c?.name === name);
-      return entry ? extractControlScalar(entry.value) : undefined;
+      entries = tryJson(raw)?.standard ?? [];
     } catch {
       return undefined;
     }
+    if (camera !== styxTargetId) return undefined;
+    const byName = new Map<string, any>(entries.filter((e) => typeof e?.name === "string").map((e) => [e.name, e]));
+    styxStandardControls = styxStandardControls.map((c) => {
+      const entry = byName.get(c.name);
+      if (!entry) return c;
+      if (String(entry.value?.kind ?? "").toLowerCase() === "auto") {
+        const autoOption = c.options?.find((o) => o.toLowerCase() === "auto");
+        return { ...c, auto: true, value: autoOption ?? c.value };
+      }
+      const held = extractControlScalar(entry.value);
+      if (held === undefined) return c;
+      const value =
+        c.controlType === "enum" ? String(held) : c.controlType === "range" ? (toFiniteNumber(held) ?? c.value) : held;
+      return { ...c, auto: false, value };
+    });
+    const entry = byName.get(name);
+    if (!entry) return undefined;
+    return String(entry.value?.kind ?? "").toLowerCase() === "auto"
+      ? { auto: true }
+      : { held: extractControlScalar(entry.value), auto: false };
+  }
+
+  /** Two values the same to the board: "0.40" holds what 0.4 sent. */
+  function sameValue(a: unknown, b: unknown): boolean {
+    const x = toFiniteNumber(a);
+    const y = toFiniteNumber(b);
+    return x !== undefined && y !== undefined ? Math.abs(x - y) < 1e-6 : String(a) === String(b);
   }
 
   function encodeStandardWireValue(
@@ -1001,18 +1038,14 @@
         args: JSON.stringify({ camera, name: ctl.name, value: tagged }),
       });
       // What Styx holds now, read back (`styx.controls`): the page shows that, not what was sent.
-      const held = await readBackControl(camera, ctl.name);
-      if (held !== undefined) {
-        styxStandardControls = styxStandardControls.map((c) =>
-          c.name === ctl.name ? { ...c, value: c.controlType === "enum" ? String(held) : held } : c,
-        );
-      }
+      const back = await readBackControls(camera, ctl.name);
       if (!quiet) {
         const unit = ctl.unit ? ` ${ctl.unit}` : "";
+        const held = back?.auto ? "Auto" : back?.held;
         note =
-          held === undefined || String(held) === String(tagged.value)
+          held === undefined || sameValue(held, tagged.value)
             ? { tone: "ok", text: `${ctl.label} = ${String(held ?? tagged.value)}${unit}` }
-            : { tone: "err", text: `${ctl.label}: sent ${String(tagged.value)}${unit}, the camera holds ${String(held)}${unit}` };
+            : { tone: "err", text: `${ctl.label}: sent ${String(tagged.value)}${unit}, the camera holds ${String(held)}${back?.auto ? "" : unit}` };
       }
       return true;
     } catch (e) {
