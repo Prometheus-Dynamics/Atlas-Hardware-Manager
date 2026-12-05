@@ -188,7 +188,7 @@
     const name = newChName.trim();
     const url = newChUrl.trim();
     if (!name) {
-      chNote = { tone: "err", text: "Enter a channel name (e.g. team-6390)." };
+      chNote = { tone: "err", text: "Enter a channel name (e.g. team-1234)." };
       return;
     }
     if (CHANNELS.includes(name.toLowerCase() as (typeof CHANNELS)[number])) {
@@ -309,8 +309,8 @@
   let nt4Loading = $state(false);
   let nt4Saving = $state(false);
   let nt4State = $state<Nt4Config | null>(null);
-  let nt4Team = $state(prefs.defaultTeam);
-  let nt4Server = $state(teamToServer(prefs.defaultTeam));
+  let nt4Team = $state<number | null>(prefs.defaultTeam);
+  let nt4Server = $state(prefs.defaultTeam !== null ? teamToServer(prefs.defaultTeam) : "");
   let nt4Name = $state("");
   let nt4PeriodMs = $state(20);
   let nt4PublishText = $state("lemnos.*, styx.*");
@@ -369,7 +369,7 @@
     try {
       const updated = await setBoardNt4(activeBoard.id, {
         server: nt4Server.trim(),
-        team: nt4Team,
+        team: nt4Team ?? undefined,
         name: nt4Name.trim() || nameOf(activeBoard),
         period_ms: Math.max(5, Math.min(5000, Number(nt4PeriodMs) || 20)),
         publish: splitRules(nt4PublishText),
@@ -509,7 +509,7 @@
                       aria-label="NT4 FRC Team Number"
                       bind:value={nt4Team}
                       oninput={() => {
-                        if (nt4Team > 0 && nt4Team <= 25599) {
+                        if (nt4Team !== null && nt4Team > 0 && nt4Team <= 25599) {
                           nt4Server = teamToServer(nt4Team);
                         }
                       }}
@@ -520,7 +520,7 @@
                     <input
                       type="text"
                       class="inp mono"
-                      placeholder="10.63.90.2 (blank to disable)"
+                      placeholder="10.TE.AM.2 (blank to disable)"
                       aria-label="NT4 Server Address"
                       bind:value={nt4Server}
                     />
@@ -760,8 +760,12 @@
             class="inp mono"
             style="width:82px;height:24px"
             aria-label="Default FRC Team Number"
-            value={prefs.defaultTeam}
-            onchange={(e) => setPref("defaultTeam", Math.max(1, Math.min(25599, Number(e.currentTarget.value) || 6390)))}
+            value={prefs.defaultTeam ?? ""}
+            placeholder="none"
+            onchange={(e) => {
+              const team = Math.round(Number(e.currentTarget.value));
+              setPref("defaultTeam", team >= 1 && team <= 25599 ? team : null);
+            }}
           />
           <button
             type="button"
@@ -897,7 +901,7 @@
             </div>
           {/if}
           <div class="ch-add-row">
-            <input class="inp mono" style="width:116px" placeholder="team-6390" aria-label="Custom channel name" bind:value={newChName} />
+            <input class="inp mono" style="width:116px" placeholder="team-1234" aria-label="Custom channel name" bind:value={newChName} />
             <input class="inp mono" style="flex:1;min-width:140px" placeholder="https://releases.example.org/feed.json" aria-label="Custom feed URL" bind:value={newChUrl} />
             <button type="button" class="btn sm" data-add-channel onclick={addCustomChannel}>
               <Icon name="plus" />Add

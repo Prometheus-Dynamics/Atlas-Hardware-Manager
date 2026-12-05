@@ -1434,8 +1434,8 @@
           bumperH: 0.135,
           wheelbase: 0.62,
           bumperColor: "red",
-          teamNumber: String(prefs.defaultTeam),
-          showTeamDecals: true,
+          teamNumber: prefs.defaultTeam !== null ? String(prefs.defaultTeam) : "",
+          showTeamDecals: prefs.defaultTeam !== null,
           showForwardChevron: true,
           showMast: true,
         });

@@ -11,7 +11,8 @@ export type UiPrefs = {
   unitLength: LengthUnit;
   telemetryHz: number;
   autoReconnect: boolean;
-  defaultTeam: number;
+  /** The team number the person typed once; none until then (no team is built in). */
+  defaultTeam: number | null;
   autoSaveMounts: boolean;
 };
 
@@ -24,7 +25,7 @@ const DEFAULTS: UiPrefs = {
   unitLength: "mm",
   telemetryHz: 30,
   autoReconnect: true,
-  defaultTeam: 6390,
+  defaultTeam: null,
   autoSaveMounts: true,
 };
 

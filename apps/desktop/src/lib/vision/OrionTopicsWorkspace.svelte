@@ -43,8 +43,8 @@
   let pinnedPaths = $state<string[]>([]);
   let collapsedSubs = $state<Record<string, boolean>>({});
 
-  let nt4Team = $state(prefs.defaultTeam);
-  let nt4Server = $state(teamToServer(prefs.defaultTeam));
+  let nt4Team = $state<number | null>(prefs.defaultTeam);
+  let nt4Server = $state(prefs.defaultTeam !== null ? teamToServer(prefs.defaultTeam) : "");
   let nt4Name = $state("");
   let nt4PeriodMs = $state(20);
   let nt4PublishText = $state("lemnos.*, styx.*");
@@ -81,7 +81,7 @@
     try {
       const updated = await setBoardNt4(boardId, {
         server: nt4Server.trim(),
-        team: nt4Team,
+        team: nt4Team ?? undefined,
         name: nt4Name.trim() || boardName,
         period_ms: Math.max(5, Math.min(5000, Number(nt4PeriodMs) || 20)),
         publish: splitRules(nt4PublishText),
@@ -476,7 +476,7 @@
     <section class="panel fill" style="min-height:0">
       <div class="ph">
         <h2>NetworkTables 4 (NT4) Bridge</h2>
-        <span class="chip {nt4State?.connected ? 'ok' : 'acc'} mono">Team {nt4Team}</span>
+        {#if nt4Team !== null}<span class="chip {nt4State?.connected ? 'ok' : 'acc'} mono">Team {nt4Team}</span>{/if}
       </div>
       <div class="pb fill" style="gap:8px;overflow-y:auto">
         <div class="kv-box mono">
@@ -493,7 +493,7 @@
               class="inp mono"
               bind:value={nt4Team}
               oninput={() => {
-                if (nt4Team > 0 && nt4Team <= 25599) {
+                if (nt4Team !== null && nt4Team > 0 && nt4Team <= 25599) {
                   nt4Server = teamToServer(nt4Team);
                 }
               }}
@@ -501,7 +501,7 @@
           </div>
           <div class="ctrl">
             <span>NT4 Server</span>
-            <input type="text" class="inp mono" placeholder="10.63.90.2" bind:value={nt4Server} />
+            <input type="text" class="inp mono" placeholder="10.TE.AM.2" bind:value={nt4Server} />
           </div>
         </div>
 

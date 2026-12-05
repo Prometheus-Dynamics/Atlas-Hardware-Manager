@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
-import { SETTLE, SIZES, demoSettled, expect, expectNoOverflow, startBridge, test } from "./bridge";
+import { DEMO, SETTLE, SIZES, demoSettled, expect, expectNoOverflow, startBridge, test } from "./bridge";
 
 const open = async (page: Page) => {
   await demoSettled(page);
@@ -75,5 +75,33 @@ for (const size of SIZES) {
     await app.setViewportSize(size);
     await open(app);
     await expectNoOverflow(app);
+  });
+}
+
+// No team is built in: a fresh app shows no team number and no NT4 server until the person sets one (they were team
+// 6390's, 10.63.90.2). Typing a team fills its server; that team is then the default.
+for (const colorScheme of ["light", "dark"] as const) {
+  test.describe(colorScheme, () => {
+    test.use({ colorScheme });
+    test(`a fresh app has no built-in team or NT4 server (${colorScheme})`, async ({ app }) => {
+      await open(app);
+      await expect(app.getByLabel("Default FRC Team Number")).toHaveValue("");
+      await expect(app.getByLabel("NT4 FRC Team Number")).toHaveValue("");
+      await expect(app.getByLabel("NT4 Server Address")).toHaveValue("");
+      await expect(app.locator("main, body")).not.toContainText(/6390|10\.63\.90/);
+      await app.locator("aside.side").getByText("All devices").click();
+      await app.locator(`.tr.dev[data-device="${DEMO.running.id}"]`).click();
+      await app.locator('[data-ws="orion"]').click();
+      await expect(app.locator('[data-workspace="orion"], main').first()).toBeVisible();
+      await expect(app.locator("main, body")).not.toContainText(/6390|10\.63\.90/);
+      await app.locator("aside.side").getByText("Settings").click();
+      await app.getByLabel("NT4 FRC Team Number").fill("1234");
+      await expect(app.getByLabel("NT4 Server Address")).toHaveValue("10.12.34.2");
+      await app.getByLabel("Default FRC Team Number").fill("1234");
+      await app.getByLabel("Default FRC Team Number").press("Tab");
+      await app.reload();
+      await open(app);
+      await expect(app.getByLabel("Default FRC Team Number")).toHaveValue("1234");
+    });
   });
 }

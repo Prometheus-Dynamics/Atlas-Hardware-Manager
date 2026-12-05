@@ -189,24 +189,26 @@ impl Nt4Config {
         }
     }
 
+    /// What Atlas shows for a board whose NT4 settings it has not read: no server. No team's address is built in
+    /// (it was 10.63.90.2, one team's); the person sets the server, or the team it is derived from.
     fn defaults_for(board_name: &str, supported: bool) -> Self {
         Self {
-            mode: if supported { "client" } else { "off" }.to_owned(),
-            server: Some("10.63.90.2".to_owned()),
+            mode: "off".to_owned(),
+            server: None,
             listen: None,
             name: board_name.to_owned(),
             period_ms: 20,
             max_payload: 65_536,
             publish: vec!["lemnos.*".to_owned(), "styx.*".to_owned()],
             accept: vec!["robot.*".to_owned()],
-            connected: supported,
+            connected: false,
             overridden: false,
             sent: 0,
             taken: 0,
             expired: 0,
             refused: 0,
             status: if supported {
-                "connected".to_owned()
+                "no NT4 server set".to_owned()
             } else {
                 "Board does not report Orion protocol level 12 NT4 hot-reload.".to_owned()
             },

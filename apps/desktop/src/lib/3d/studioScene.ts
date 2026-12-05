@@ -471,7 +471,7 @@ function getTeamDecalTextures(teamNum: string): {
   alpha: THREE.CanvasTexture;
   bump: THREE.CanvasTexture;
 } {
-  const key = (teamNum || "6390").trim().toUpperCase();
+  const key = teamNum.trim().toUpperCase();
   const cached = cachedTeamTexMap.get(key);
   if (cached) return cached;
 
@@ -1012,8 +1012,9 @@ export function createStudioRobotMesh(opts: StudioRobotOptions = {}): THREE.Grou
   const bumperH = Math.max(0.08, Math.min(0.22, opts.bumperH ?? 0.13));
   const wheelbase = opts.wheelbase ?? 0.62;
   const bumperColor = opts.bumperColor ?? "red";
-  const teamNumber = opts.teamNumber ?? "6390";
-  const showTeamDecals = opts.showTeamDecals ?? true;
+  // No team is built in: without one, the bumpers carry no number.
+  const teamNumber = (opts.teamNumber ?? "").trim();
+  const showTeamDecals = (opts.showTeamDecals ?? true) && teamNumber !== "";
   const showForwardChevron = opts.showForwardChevron ?? true;
   const showMast = opts.showMast ?? false;
 
