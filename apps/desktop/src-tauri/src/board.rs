@@ -2822,6 +2822,26 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 .await
                 .map_err(CallError)
         }
+        // The board's calibration session (HeliOS board.toml `calibration.*`, Eidos docs/calibration-session.md),
+        // asked as `board.calibration.<call>` with the board's `id`: the Calibration tab.
+        "board.calibration.start"
+        | "board.calibration.frames"
+        | "board.calibration.capture"
+        | "board.calibration.reset"
+        | "board.calibration.solve"
+        | "board.calibration.save"
+        | "board.calibration.stop" => {
+            let OnBoard { id } = args(name, arguments.clone())?;
+            let target = target(core, &id)?;
+            let handle = connected(core, &target)?;
+            let call = &name["board.".len()..];
+            if call != "calibration.frames" {
+                core.log().breadcrumb(&format!("{call} on {id}"));
+            }
+            crate::helios::call(&handle, &id, call, &arguments)
+                .await
+                .map_err(CallError)
+        }
         _ if name.starts_with("board.files.") => {
             crate::board_files::call(core, name, arguments).await
         }

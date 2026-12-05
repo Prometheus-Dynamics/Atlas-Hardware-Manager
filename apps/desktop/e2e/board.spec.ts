@@ -194,7 +194,7 @@ for (const colorScheme of ["light", "dark"] as const) {
       await app.locator("aside.side").getByText(DEMO.running.name, { exact: true }).click();
       await app.locator('[data-ws="calibration"]').click();
       const tab = app.locator('[data-workspace="calibration"]');
-      await expect(tab.locator('[data-calibration="unavailable"]')).toContainText(`Calibration is not available on ${DEMO.running.name} yet`);
+      await expect(tab.locator('[data-calibration="unavailable"]')).toContainText(`Calibration is not available on ${DEMO.running.name}`);
       await expect(tab).not.toContainText(/reprojection|px error|Capture \(|fx|Export/i);
     });
   });

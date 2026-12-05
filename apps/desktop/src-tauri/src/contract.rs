@@ -198,6 +198,18 @@ pub const READS: &[(&str, &[&str])] = &[
         ],
     ),
     ("board.journal.units", &["units"]),
+    // The Calibration tab (`Calibration.svelte`): the session and its frame size; the frame's state and the last
+    // solve (Eidos's payloads, `json` in the API); a capture's answer as a frame's; what stopped.
+    (
+        "calibration.start",
+        &["session", "camera", "width", "height"],
+    ),
+    ("calibration.frames", &["session", "frame", "result"]),
+    ("calibration.capture", &[]),
+    ("calibration.reset", &[]),
+    ("calibration.solve", &[]),
+    ("calibration.save", &["path"]),
+    ("calibration.stop", &["stopped"]),
     ("settings.set", &[]),
     (
         "board.nt4.get",
