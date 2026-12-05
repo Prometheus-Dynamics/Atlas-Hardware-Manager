@@ -1,6 +1,6 @@
 //! `orion-run <orion address> <account> <command>`: runs `command` on the board through Orion's
 //! shell service as `account`, prints its output and errors, then `[exit N]`. Exits 2 when the
-//! board could not be reached or refused the shell, 3 when it said nothing for 120 s.
+//! board could not be reached within 60 s or refused the shell, 3 when it said nothing for 120 s.
 //!
 //! `orion-run <orion address> --fetch <name>`: fetches the offered file `name` (as `orion/version`,
 //! the comm core's own, offered with no login) and prints it. Exits 2 when the board could not be
@@ -12,6 +12,10 @@ use std::time::{Duration, Instant};
 use orion::files::FileState;
 use orion::shell::Event;
 use orion::{Address, Options, Orion};
+
+/// How long the board is waited for. Orion's own connect never gives up; a bench tool must say "not reached" and
+/// end, so the check that called it can report the board (exit 2) in place of hanging.
+const REACH_WAIT: Duration = Duration::from_secs(60);
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -28,8 +32,16 @@ fn main() {
         timeout: Duration::from_secs(10),
         ..Options::default()
     };
-    let orion = Orion::connect_with(&address, "atlas-board-check", options)
-        .unwrap_or_else(|e| fail("connect", e.to_string()));
+    let asked = Instant::now();
+    let orion = Orion::connect_watching(&address, "atlas-board-check", options, |_| {
+        asked.elapsed() < REACH_WAIT
+    })
+    .unwrap_or_else(|e| {
+        fail(
+            "connect",
+            format!("no answer within {} s: {e}", REACH_WAIT.as_secs()),
+        )
+    });
     if account == "--fetch" {
         let mut into = Cursor::new(Vec::new());
         let transfer = orion
