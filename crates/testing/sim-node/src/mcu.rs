@@ -6,8 +6,13 @@
 //! - **Its calls.** Each is an action of that resource, of the call's name: arguments a JSON object, output JSON,
 //!   a failure the board's words. It answers `snapshot`, `board.locate`, `board.journal`, `board.journal.units`
 //!   and `board.software.restart`, the calls of the modules it states (`core`, `board`).
-//! - **Its topics.** `<name>.board` (who it is and its modules), `<name>.board_fast` (a count each second) and
-//!   `<name>.settings`, each one text field `json`.
+//! - **Its topics.** `<name>.board` (who it is and its modules), `<name>.board_fast` (each second: the API's
+//!   `board_fast` shape, `ts_ms` its milliseconds since it started and `scalars` its numbers, as HeliOS's MCU board
+//!   writes them) and `<name>.settings`, each one text field `json`.
+//! - **Its journal** stamps each line with the milliseconds since the board started (it has no clock of its own)
+//!   and answers the newest `lines` after `after`, as HeliOS's MCU board does (`log.rs` `for_each_after`).
+//! - **A restart** (`board.software.restart`) prints the ROM's software reset line as the chip starts again,
+//!   outside any frame, as a real board does: Orion keeps it as the port's last words, and they are no fault.
 //! - **A panic** ([`SimMcu::panic`]) prints its text on the port, outside any frame, and the board starts again
 //!   at once, as a firmware that panics and resets does: its hello comes inside the session it had, and Orion
 //!   keeps the text as the port's last fault.
@@ -19,10 +24,10 @@
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use orion_device_actions::{ActionSpec, Actions, Heard as ActionHeard, Outcome, SendError};
 use orion_device_core::{DeviceConfig, Event, NAME_MAX, StreamDevice};
@@ -95,6 +100,9 @@ struct Control {
     panic: Mutex<Option<String>>,
     /// How many times `board.locate` was asked.
     located: AtomicU32,
+    /// The most lines one `board.journal` read asked for; `u64::MAX` once a read named no `lines` (the whole
+    /// journal).
+    journal_lines: AtomicU64,
 }
 
 /// One simulated board on its pseudo-terminal. Dropped, it stops and its port goes with it.
@@ -191,6 +199,12 @@ impl SimMcu {
     #[must_use]
     pub fn located(&self) -> u32 {
         self.control.located.load(Ordering::Relaxed)
+    }
+
+    /// The most lines one journal read asked for: `u64::MAX` once a read named no `lines`, 0 before any read.
+    #[must_use]
+    pub fn journal_lines(&self) -> u64 {
+        self.control.journal_lines.load(Ordering::Relaxed)
     }
 }
 
@@ -321,9 +335,7 @@ impl Board {
 
     fn log(&mut self, text: String) {
         self.seq += 1;
-        let ts_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        let ts_ms = self.uptime_ms();
         self.journal.push(Line {
             seq: self.seq,
             ts_ms,
@@ -332,6 +344,33 @@ impl Board {
         if self.journal.len() > 500 {
             self.journal.remove(0);
         }
+    }
+
+    /// Milliseconds since the firmware started.
+    fn uptime_ms(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// The `board_fast` sample: HeliOS api/board.toml `shape.board_fast`, with numbers named as HeliOS's MCU board
+    /// names them (`boards/helios-mcu/src/lib.rs` `board_fast_json`).
+    fn board_fast_json(&self) -> String {
+        let ts_ms = self.uptime_ms();
+        json!({
+            "ts_ms": ts_ms,
+            "live": true,
+            "imu": { "quat": null, "accel": null, "gyro": null, "mag": null, "euler": null, "euler_fused": false, "rate_hz": null },
+            "scalars": {
+                "fps": 60.0,
+                "avg_ms": 16.1,
+                "p99_ms": 16.9,
+                "heap_free_kb": 212,
+                "temp_c": 41.5,
+                "uptime_s": ts_ms / 1000,
+                "seq": ts_ms / 1000,
+            },
+            "pipeline": { "camera": "" },
+        })
+        .to_string()
     }
 
     fn run(mut self, mut port: File, control: &Control) {
@@ -454,14 +493,18 @@ impl Board {
                 self.settings_dirty = false;
             }
             if Instant::now() >= self.fast_due {
-                let fast = json!({ "uptime_ms": u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX) })
-                    .to_string();
+                let fast = self.board_fast_json();
                 if self.publish(TOPIC_BOARD_FAST, time_ns, &fast, &mut port) {
                     self.fast_due = Instant::now() + FAST_EVERY;
                 }
             }
             if restart && self.tx_pos == self.tx_len {
                 self.log("restart asked".into());
+                let rom = format!(
+                    "ESP-ROM:{}\r\nrst:0x3 (RTC_SW_SYS_RST),boot:0x8 (SPI_FAST_FLASH_BOOT)\r\n",
+                    self.identity.chip
+                );
+                let _ = port.write_all(rom.as_bytes());
                 self.boot();
             }
             std::thread::sleep(PASS);
@@ -508,11 +551,11 @@ impl Board {
                 if !unit.is_empty() && unit != UNIT {
                     return Ok(json!({ "entries": [], "cursor": null }));
                 }
-                let lines = args
-                    .get("lines")
-                    .and_then(Value::as_u64)
-                    .and_then(|n| usize::try_from(n).ok())
-                    .unwrap_or(300);
+                let asked = args.get("lines").and_then(Value::as_u64);
+                control
+                    .journal_lines
+                    .fetch_max(asked.unwrap_or(u64::MAX), Ordering::Relaxed);
+                let lines = asked.and_then(|n| usize::try_from(n).ok()).unwrap_or(300);
                 let after = text("after");
                 let after = if after.is_empty() {
                     0
@@ -521,12 +564,12 @@ impl Board {
                         format!("board.journal: `after` {after:?} is not a cursor of this board")
                     })?
                 };
-                let picked: Vec<&Line> = self
+                let newer: Vec<&Line> = self
                     .journal
                     .iter()
                     .filter(|line| line.seq > after)
-                    .take(lines)
                     .collect();
+                let picked = &newer[newer.len().saturating_sub(lines)..];
                 let cursor = picked.last().map_or(after, |line| line.seq);
                 let entries: Vec<Value> = picked
                     .iter()

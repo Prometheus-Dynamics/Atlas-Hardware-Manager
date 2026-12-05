@@ -496,6 +496,9 @@ fn execute_op(backend: &EspBackend, spec: &OpSpec) -> Result<OpResult, EspError>
                 Some(chip) => chip.clone(),
                 None => probe_board(backend.runner.as_ref(), &port, None, opts)?.chip,
             };
+            // A board behind a USB-to-UART bridge is written at its faster baud, the default again if its loader
+            // refuses it (atlas_espressif::BRIDGE_BAUD).
+            let opts = &opts.clone().for_port(&port);
             if *erase {
                 recover_board(
                     backend.runner.as_ref(),

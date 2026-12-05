@@ -870,6 +870,18 @@ async fn a_served_microcontroller_is_a_device_reached_through_its_resource() {
     let located = ask(&core, "board.locate", json!({ "id": MCU })).await;
     assert_eq!(located, "flashing the lights");
 
+    // Its vitals: the numbers of its board_fast and its milliseconds since it started.
+    until(&core, |core| {
+        board(core, MCU)["hosted"]["fast"]["scalars"]["fps"].is_number()
+    })
+    .await;
+    let fast = board(&core, MCU)["hosted"]["fast"].clone();
+    assert!(
+        fast["ts_ms"].as_u64().is_some_and(|ts| ts < 600_000),
+        "{fast}"
+    );
+    assert!(fast["scalars"]["heap_free_kb"].is_number(), "{fast}");
+
     // Served all along, it never went offline: each scan lists it at its own address (host#resource).
     let activity = core.topics()["inventory"]["activity"].clone();
     assert!(
@@ -879,6 +891,28 @@ async fn a_served_microcontroller_is_a_device_reached_through_its_resource() {
             .iter()
             .any(|line| { line["device"] == MCU && line["message"] == "not seen on any link" }),
         "{activity}"
+    );
+
+    // A restart it was asked for: it starts again, served again, and the ROM's software reset it printed is no
+    // fault (the coordinator's ruling, 2026-12-05).
+    ask(&core, "board.software.restart", json!({ "id": MCU })).await;
+    until(&core, |core| {
+        board(core, MCU)["hosted"]["fast"]["ts_ms"]
+            .as_u64()
+            .is_some_and(|ts| ts < fast["ts_ms"].as_u64().unwrap_or(0))
+            && board(core, MCU)["connection"]["live"] == true
+    })
+    .await;
+    let page = board(&core, MCU);
+    assert!(page["hosted"]["last_fault"].is_null(), "{page}");
+    let journal = ask(&core, "board.journal", json!({ "id": MCU, "lines": 3 })).await;
+    let entries = journal["entries"].as_array().cloned().unwrap_or_default();
+    assert_eq!(entries.len(), 3, "{journal}");
+    assert!(
+        entries.iter().any(|entry| entry["text"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("boot 2:"))),
+        "the newest three lines: {journal}"
     );
 
     // It panics and starts again (gone for that moment, then back): the page says the fault, the previous one

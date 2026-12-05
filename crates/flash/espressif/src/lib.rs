@@ -43,7 +43,8 @@ pub use port::{
     UsbFilter, discover_ports, select_port,
 };
 pub use runner::{
-    BoardInfo, CommandOutput, DEFAULT_BAUD, EspflashRunner, FlashOptions, FlashOutcome,
-    RecoverOutcome, ResetAfter, ResetBefore, SubprocessRunner, check_espflash_version,
-    detect_manual_boot_needed, flash_bin, parse_board_info, probe_board, recover_board,
+    BRIDGE_BAUD, BoardInfo, CommandOutput, DEFAULT_BAUD, EspflashRunner, FlashOptions,
+    FlashOutcome, RecoverOutcome, ResetAfter, ResetBefore, SubprocessRunner,
+    check_espflash_version, detect_manual_boot_needed, flash_bin, parse_board_info, probe_board,
+    recover_board,
 };

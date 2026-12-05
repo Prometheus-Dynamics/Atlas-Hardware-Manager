@@ -1810,16 +1810,87 @@ async fn hosted_view(core: &Core, id: &str, resource: &str, handle: &Handle, vie
         json!({ "live": true })
     };
     view["can_locate"] = json!(offers.iter().any(|call| call == "board.locate"));
+    let fast = if found {
+        hosted_fast(handle, resource).await
+    } else {
+        Value::Null
+    };
     view["hosted"] = json!({
         "resource": resource,
         "offers": offers,
         "port": port.as_ref().map(|port| port.path.clone()),
         "last_fault": fault,
+        "fast": fast,
     });
     view["hardware"] = json!([]);
     view["logs"] = json!([]);
     view["slots"] = json!({ "state": "none" });
     view["actions"] = Value::Null;
+}
+
+/// A HeliOS board's live numbers, the topic `<resource>.board_fast` (HeliOS api/board.toml `shape.board_fast`): one
+/// JSON field with `ts_ms` (the board's milliseconds since it started), `live`, `imu`, `scalars` and `pipeline`.
+const HOSTED_FAST: &str = "board_fast";
+
+thread_local! {
+    /// The `board_fast` subscription of each hosted board read on this client thread, by node address, session and
+    /// resource. A new session of the same node subscribes again; the old session's subscriptions go.
+    static HOSTED_FAST_SUBSCRIBED: std::cell::RefCell<BTreeMap<(String, u64, String), orion::topics::Subscriber>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+/// The newest `board_fast` sample of hosted board `resource`, as its page reads it: `ts_ms` and `scalars` (the board's
+/// numbers by name). Null until a live sample has come, or when the sample is not the shape the API gives.
+async fn hosted_fast(handle: &Handle, resource: &str) -> Value {
+    let key = (
+        handle.address().to_string(),
+        handle.session(),
+        resource.to_owned(),
+    );
+    let name = format!("{resource}.{HOSTED_FAST}");
+    let payload = handle
+        .with_client(move |orion| {
+            HOSTED_FAST_SUBSCRIBED.with(|subscribed| {
+                let mut subscribed = subscribed.borrow_mut();
+                subscribed
+                    .retain(|(address, session, _), _| *address != key.0 || *session == key.1);
+                if !subscribed.contains_key(&key) {
+                    let subscriber = orion.subscribe(&name)?;
+                    subscribed.insert(key.clone(), subscriber);
+                }
+                Ok(subscribed.get_mut(&key).and_then(|subscriber| {
+                    subscriber
+                        .latest(orion::topics::FieldId(0))
+                        .map(|sample| sample.payload.to_vec())
+                }))
+            })
+        })
+        .await
+        .ok()
+        .flatten();
+    payload.map_or(Value::Null, |bytes| fast_of(&bytes))
+}
+
+/// `ts_ms` and `scalars` of one `board_fast` sample, or null when it is not live or not the API's shape.
+fn fast_of(bytes: &[u8]) -> Value {
+    let Ok(sample) = serde_json::from_slice::<Value>(bytes) else {
+        return Value::Null;
+    };
+    match (
+        sample["live"].as_bool(),
+        sample["ts_ms"].as_u64(),
+        sample["scalars"].as_object(),
+    ) {
+        (Some(true), Some(ts_ms), Some(scalars)) => {
+            let numbers: serde_json::Map<String, Value> = scalars
+                .iter()
+                .filter(|(_, value)| value.is_number())
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect();
+            json!({ "ts_ms": ts_ms, "scalars": numbers })
+        }
+        _ => Value::Null,
+    }
 }
 
 /// Reads the open board `id` again, the slots too, and answers the number of the first read that
@@ -3487,6 +3558,20 @@ pub async fn save_snapshot(core: &Core, arguments: Value) -> CallResult {
 mod tests {
     use crate::paths::Dirs;
     use crate::{Core, Mode, Options};
+
+    /// A hosted board's vitals are its live board_fast sample's milliseconds and numbers: the sample the bench's
+    /// ESP32-C3 sent on 2026-12-05, cut. A sample that is not live, or not the API's shape, gives none.
+    #[test]
+    fn a_hosted_boards_vitals_are_its_board_fast_numbers() {
+        let sample = br#"{"ts_ms":154282,"live":true,"imu":{"quat":null,"euler":[118.4,33.9,-17.7]},"scalars":{"fps":72.6,"p99_ms":14.84,"heap_free_kb":212,"note":"x"},"pipeline":{"camera":""}}"#;
+        assert_eq!(
+            super::fast_of(sample),
+            serde_json::json!({ "ts_ms": 154_282, "scalars": { "fps": 72.6, "p99_ms": 14.84, "heap_free_kb": 212 } })
+        );
+        assert!(super::fast_of(br#"{"ts_ms":1,"live":false,"scalars":{}}"#).is_null());
+        assert!(super::fast_of(br#"{"uptime_ms":5}"#).is_null());
+        assert!(super::fast_of(b"E\xff\xfe{").is_null());
+    }
 
     #[test]
     fn an_install_row_is_titled_by_the_images_version() {

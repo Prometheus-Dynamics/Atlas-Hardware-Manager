@@ -10,7 +10,8 @@
 //!   no device stays a plain port that can be flashed.
 //! - **Why a device's session ended**: Orion keeps the bytes that were not frames around a session that ended as
 //!   the port's last fault (Orion 51b190b1 `PortStatus::last_fault`): what a firmware prints as it panics. It is
-//!   the device's text, shown as plain text and nothing else, and it stays until another session ends with one.
+//!   the device's fault only when those words say a panic, a watchdog or a brownout ([`fault_kind`]); a reset the
+//!   board was asked for is none. It is shown as plain text and stays until another session ends with one.
 //! - **A flasher** takes a port with [`DevicePorts::release`] and gives it back with
 //!   [`DevicePorts::listen_again`].
 //!
@@ -64,11 +65,13 @@ pub struct UsbView {
     pub product: Option<String>,
 }
 
-/// What a device said, outside any frame, as its last session ended. The device's own bytes: never trusted,
-/// never read for meaning.
+/// What a device said, outside any frame, as its last session ended, when that says the session ended in a
+/// fault ([`fault_kind`]). The device's own bytes: never trusted, shown as plain text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct FaultView {
     pub text: String,
+    /// `panic`, `watchdog` or `brownout`: what ended the session.
+    pub kind: &'static str,
     pub at_ms: u64,
     /// Whether the board has not come back since: its port is not serving it, or has not started serving it
     /// again since the fault. `false` once it is back: then it is the previous fault, still there to open.
@@ -95,16 +98,64 @@ impl PortView {
             state,
             device,
             why,
-            last_fault: status.last_fault.as_ref().map(|fault| FaultView {
-                text: fault.text.clone(),
-                at_ms: fault
-                    .at
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
-                current: true,
+            last_fault: status.last_fault.as_ref().and_then(|fault| {
+                Some(FaultView {
+                    kind: fault_kind(&fault.text)?,
+                    text: fault.text.clone(),
+                    at_ms: fault
+                        .at
+                        .duration_since(UNIX_EPOCH)
+                        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+                    current: true,
+                })
             }),
         }
     }
+}
+
+/// What ended a device's session, when its last words say it was a fault (the coordinator's ruling, 2026-12-05):
+/// a panic (its backtrace), a watchdog or a brownout. Anything else is no fault: a reset the board was asked for
+/// (`board.software.restart` ends in the chip's software reset, ROM line `rst:0x3 (RTC_SW_SYS_RST)`), a power-on,
+/// or bytes torn from a frame.
+///
+/// - **A panic**: Rust's own words (`panicked at`), or ESP-IDF's (`Guru Meditation Error`, `Backtrace:`,
+///   `abort() was called`).
+/// - **A watchdog or a brownout**: the reset reason the Espressif ROM prints as it starts again, `rst:0x<n>
+///   (<reason>)`, names it (`TG0WDT_SYS_RST`, `RTCWDT_RTC_RST`, `LP_WDT_SYS`, `SUPER_WDT_RST`; `RTCWDT_BROWN_OUT_RST`,
+///   `BROWN_OUT_RST`), or ESP-IDF says it (`Task watchdog got triggered`, `Interrupt wdt timeout`, `Brownout
+///   detector was triggered`). A brownout reason that also names the RTC watchdog is a brownout.
+fn fault_kind(text: &str) -> Option<&'static str> {
+    const PANIC: [&str; 4] = [
+        "panicked at",
+        "Guru Meditation Error",
+        "Backtrace:",
+        "abort() was called",
+    ];
+    if PANIC.iter().any(|said| text.contains(said)) {
+        return Some("panic");
+    }
+    let reasons: Vec<&str> = text
+        .match_indices("rst:0x")
+        .filter_map(|(at, _)| {
+            let rest = &text[at..];
+            let open = rest.find('(')?;
+            let close = rest.find(')')?;
+            // The reason is the parenthesis right after the number, on the same line.
+            (open < close && !rest[..open].contains('\n')).then(|| &rest[open + 1..close])
+        })
+        .collect();
+    if text.contains("Brownout detector was triggered")
+        || reasons.iter().any(|reason| reason.contains("BROWN"))
+    {
+        return Some("brownout");
+    }
+    if text.contains("Task watchdog got triggered")
+        || text.contains("Interrupt wdt timeout")
+        || reasons.iter().any(|reason| reason.contains("WDT"))
+    {
+        return Some("watchdog");
+    }
+    None
 }
 
 /// The local server and what it found, or why there is none.
@@ -346,6 +397,64 @@ impl PortsSeen {
 }
 
 #[cfg(test)]
+mod faults {
+    use super::fault_kind;
+
+    /// What ended a session is a fault only for a panic, a watchdog or a brownout. The texts are what the bench's
+    /// boards printed on 2026-12-05 (the first HeliOS MCU run) and what ESP-IDF and the ROM print for each fault.
+    #[test]
+    fn only_a_panic_a_watchdog_or_a_brownout_is_a_fault() {
+        // After board.software.restart: the ROM's software reset line, each chip's own words. No fault.
+        for asked in [
+            "ESP-ROM:esp32c5-eco3-20250704\nBuild:Jul  4 2025\nrst:0x3 (RTC_SW_HPSYS),boot:0x3c (SPI_FAST_FLASH_BOOT)\nentry 0x4084bbaa\n",
+            "ESP-ROM:esp32s3-20210327\nBuild:Mar 27 2021\nrst:0x3 (RTC_SW_SYS_RST),boot:0x8 (SPI_FAST_FLASH_BOOT)\nSaved PC:0x40378893\n",
+            "ESP-ROM:esp32c3-eco7-20230720\nrst:0x15 (USB_UART_HPSYS),boot:0xf (SPI_FAST_FLASH_BOOT)\n",
+            "ESP-ROM:esp32p4\nrst:0x1 (POWERON),boot:0x30f (SPI_FAST_FLASH_BOOT)\n",
+            // Bytes torn from a frame as the session ended.
+            "E\u{fffd}\u{fffd}\u{fffd}{\"ts_ms\":58539,\"live\":true,\"scalars\":{\"fps\":63.6}}",
+            // A reason with no parenthesis on its line names nothing.
+            "rst:0x7\n(TG0WDT_SYS_RST)",
+            "",
+        ] {
+            assert_eq!(fault_kind(asked), None, "{asked:?}");
+        }
+        for (text, kind) in [
+            ("panicked at src/main.rs:12:5:\nsimulated fault\n", "panic"),
+            (
+                "Guru Meditation Error: Core  0 panic'ed (LoadProhibited).\n",
+                "panic",
+            ),
+            (
+                "abort() was called at PC 0x42008d3a on core 0\n\nBacktrace: 0x40375f2a:0x3fc9a2d0\n",
+                "panic",
+            ),
+            (
+                "ESP-ROM:esp32s3-20210327\nrst:0x7 (TG0WDT_SYS_RST),boot:0x8 (SPI_FAST_FLASH_BOOT)\n",
+                "watchdog",
+            ),
+            (
+                "ESP-ROM:esp32c5\nrst:0x7 (TG0_WDT_HPSYS),boot:0x3c (SPI_FAST_FLASH_BOOT)\n",
+                "watchdog",
+            ),
+            (
+                "E (5310) task_wdt: Task watchdog got triggered.\n",
+                "watchdog",
+            ),
+            (
+                "ESP-ROM:esp32s3-20210327\nrst:0xf (RTCWDT_BROWN_OUT_RST),boot:0x8 (SPI_FAST_FLASH_BOOT)\n",
+                "brownout",
+            ),
+            (
+                "Brownout detector was triggered\n\nets Jul 29 2019 12:21:46\n",
+                "brownout",
+            ),
+        ] {
+            assert_eq!(fault_kind(text), Some(kind), "{text:?}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod returns {
     use super::{DevicePorts, FaultView, PortView};
 
@@ -358,6 +467,7 @@ mod returns {
             why: None,
             last_fault: fault_at.map(|at_ms| FaultView {
                 text: "panicked".into(),
+                kind: "panic",
                 at_ms,
                 current: true,
             }),

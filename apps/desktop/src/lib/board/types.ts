@@ -166,8 +166,10 @@ export type BoardView = {
     resource: string;
     offers: string[];
     port: string | null;
-    /** What the board said outside any frame as its last session ended: its own bytes, shown as plain text.
-     *  `current` while the board has not come back since. */
-    last_fault: { text: string; at_ms: number; current: boolean } | null;
+    /** What the board said outside any frame as its last session ended, when that was a fault (`kind`): its own
+     *  bytes, shown as plain text. `current` while the board has not come back since. */
+    last_fault: { text: string; kind: "panic" | "watchdog" | "brownout"; at_ms: number; current: boolean } | null;
+    /** The newest `board_fast` sample: the board's milliseconds since it started, and its numbers by name. */
+    fast: { ts_ms: number; scalars: Record<string, number> } | null;
   };
 };

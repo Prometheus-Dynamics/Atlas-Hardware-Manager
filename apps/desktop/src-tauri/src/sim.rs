@@ -1330,6 +1330,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                         "path": mcu.path().display().to_string(),
                         "device": mcu.name(),
                         "located": mcu.located(),
+                        "journal_lines": mcu.journal_lines(),
                     })
                 })
                 .collect();

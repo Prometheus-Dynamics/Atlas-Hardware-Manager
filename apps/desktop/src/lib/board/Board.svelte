@@ -22,7 +22,7 @@
   import { IS_WEB_MODE } from "../api/mode";
   import { app, breadcrumb, inventory, logUiError, scan, topic } from "../stores/app.svelte";
   import { go, route } from "../stores/route.svelte";
-  import { clock, dayTime, eventTime, size } from "../ui/format";
+  import { clock, dayTime, eventTime, size, uptime } from "../ui/format";
   import { isHosted, nameOf, pageOf, reachedBy, stateOf } from "../devices/state";
   import { tree } from "../devices/tree";
   import type { BoardCamera, BoardReading, BoardView, Slot } from "./types";
@@ -179,7 +179,54 @@
     return parts.join(" · ");
   }
 
+  // A hosted board's vitals are the numbers of its `board_fast` (HeliOS api/board.toml `scalars`), each kept for the
+  // last 60 samples (a minute at the topic's 1 Hz). HeliOS names each number with its unit (`p99_ms`, `heap_free_kb`,
+  // `temp_c`, `uptime_s`; `fps` a rate: HeliOS boards/helios-mcu/src/lib.rs `board_fast_json`).
+  const HOSTED_HISTORY = 60;
+  /** The numbers shown first, in this order; then any other, up to [HOSTED_TILES]. `uptime_s` and `seq` are
+   *  counters, not readings: the uptime is said beside the chip. */
+  const HOSTED_FIRST = ["temp_c", "fps", "p99_ms", "heap_free_kb", "psram_free_kb", "sram_free_kb"];
+  const HOSTED_NOT_TILES = new Set(["uptime_s", "seq"]);
+  const HOSTED_TILES = 5;
+  const HOSTED_UNITS: [string, string][] = [["_ms", "ms"], ["_kb", "KB"], ["_c", "°C"], ["_s", "s"]];
+  let hostedHistory = $state<{ id: string; at: number; of: Record<string, number[]> }>({ id: "", at: -1, of: {} });
+  $effect(() => {
+    const fast = hosted?.fast;
+    const activeId = id;
+    if (!fast) return;
+    untrack(() => {
+      const kept = hostedHistory.id === activeId ? hostedHistory : { id: activeId, at: -1, of: {} };
+      if (kept.at === fast.ts_ms) return;
+      const of: Record<string, number[]> = {};
+      for (const [name, value] of Object.entries(fast.scalars)) {
+        if (typeof value === "number") of[name] = [...(kept.of[name] ?? []), value].slice(-HOSTED_HISTORY);
+      }
+      hostedHistory = { id: activeId, at: fast.ts_ms, of };
+    });
+  });
+  const hostedTiles = $derived.by((): Tile[] => {
+    const scalars = hosted?.fast?.scalars ?? {};
+    const names = Object.keys(scalars).filter((name) => !HOSTED_NOT_TILES.has(name) && typeof scalars[name] === "number");
+    const ordered = [...HOSTED_FIRST.filter((name) => names.includes(name)), ...names.filter((name) => !HOSTED_FIRST.includes(name))];
+    return ordered.slice(0, HOSTED_TILES).map((name) => {
+      const unit = name === "fps" ? "fps" : (HOSTED_UNITS.find(([suffix]) => name.endsWith(suffix))?.[1] ?? "");
+      const bare = unit && name !== "fps" ? name.slice(0, name.lastIndexOf("_")) : name;
+      const history = hostedHistory.id === id ? (hostedHistory.of[name] ?? []) : [];
+      return {
+        key: `hosted:${name}`,
+        name,
+        label: bare.replaceAll("_", " "),
+        valueText: number(scalars[name] ?? 0, unit),
+        unitText: unit,
+        footText: history.length > 1 ? `max ${number(Math.max(...history), unit)} · min ${number(Math.min(...history), unit)}` : "board_fast",
+        history,
+        over: false,
+      };
+    });
+  });
+
   const tiles = $derived.by((): Tile[] => {
+    if (hostedDevice) return hostedTiles;
     const hw = board?.hardware ?? [];
     const statsDev = hw.find(
       (dev) =>
@@ -605,6 +652,13 @@
   type JournalEntry = { ts_ms: number; unit: string; level: string; text: string };
   /** The most journal lines the page keeps while following. */
   const JOURNAL_KEEP = 2000;
+  /** The lines one journal read asks for. Never the whole journal: every read names `lines`.
+   *  A hosted board asks 12: HeliOS's MCU board sends an answer of at most 4608 bytes (boards/helios-mcu/src/orion.rs
+   *  `TX`) and drops a bigger one ("answer to call N lost: TooLarge"), and one line can take about 340 of them
+   *  (240 bytes of text, `LINE_MAX`, with its JSON). Goes once board.journal cuts its answer to fit (the coordinator,
+   *  2026-12-05: `before`/`older`/`truncated` in HeliOS round 7). */
+  const JOURNAL_PAGE = 300;
+  const JOURNAL_PAGE_HOSTED = 12;
   let journalEntries = $state<JournalEntry[]>([]);
   let journalUnits = $state<string[]>([]);
   let journalError = $state("");
@@ -626,7 +680,7 @@
       const res = await call<{ entries: JournalEntry[]; cursor: string | null }>("board.journal", {
         id: targetId,
         unit,
-        lines: 300,
+        lines: hostedDevice ? JOURNAL_PAGE_HOSTED : JOURNAL_PAGE,
         after: fresh ? "" : (journalCursor ?? ""),
       });
       if (id !== targetId || unit !== (logUnit === "all" ? "" : logUnit)) return;
@@ -735,7 +789,8 @@
       out.push({
         key: `res-${idx}-${r.at_ms}-${r.message}`,
         time: eventTime(r.at_ms, app.now),
-        unit: "lemnosd",
+        // Who answered: lemnosd on a Lemnos board, the board's own resource on a hosted one.
+        unit: hostedDevice ? (hosted?.resource ?? undefined) : "lemnosd",
         level: r.kind === "action" ? "ok" : "err",
         text: r.message,
         isResult: true,
@@ -744,10 +799,12 @@
     });
     if (journalOffered) {
       journalEntries.forEach((entry, i) => {
-        if (clearedAtMs && entry.ts_ms < clearedAtMs) return;
+        // A hosted board stamps its lines with its milliseconds since it started, not the time of day: Clear
+        // empties what the page holds instead (clearLogs).
+        if (clearedAtMs && !hostedDevice && entry.ts_ms < clearedAtMs) return;
         out.push({
           key: `journal-${i}-${entry.ts_ms}`,
-          time: clock(entry.ts_ms),
+          time: hostedDevice ? uptime(entry.ts_ms) : clock(entry.ts_ms),
           unit: entry.unit,
           level: entry.level === "error" ? "err" : entry.level === "warn" ? "warn" : "info",
           text: entry.text,
@@ -868,6 +925,7 @@
 
   function clearLogs() {
     clearedAtMs = Date.now();
+    if (hostedDevice) journalEntries = [];
     if (logsPaused) frozenLogs = [];
   }
 
@@ -1820,16 +1878,19 @@
           <button type="button" class="btn sm quiet" disabled={shownLogs.length === 0} onclick={downloadBoardLogs}>
             <Icon name="download" />Download
           </button>
-          <button type="button" class="btn sm pri" disabled={exportingDiag} onclick={exportBoardDiagnostics}>
-            <Icon name="bundle" />{exportingDiag ? "Exporting…" : "Export Diagnostics (.zip)"}
-          </button>
-          <button
-            type="button"
-            class="btn sm"
-            onclick={() => (workspace = "terminal")}
-          >
-            <Icon name="terminal" />Open Terminal
-          </button>
+          {#if !hostedDevice}
+            <!-- A hosted board has no shell and no diagnostics bundle of its own. -->
+            <button type="button" class="btn sm pri" disabled={exportingDiag} onclick={exportBoardDiagnostics}>
+              <Icon name="bundle" />{exportingDiag ? "Exporting…" : "Export Diagnostics (.zip)"}
+            </button>
+            <button
+              type="button"
+              class="btn sm"
+              onclick={() => (workspace = "terminal")}
+            >
+              <Icon name="terminal" />Open Terminal
+            </button>
+          {/if}
         </div>
         <div class="subbar" style="flex-wrap:wrap">
           <div class="seg" role="radiogroup" aria-label="Service unit filter">
@@ -1865,7 +1926,7 @@
             style="margin:6px 10px 0"
             ondismiss={() => (clockNoticeDismissed = true)}
           />
-        {:else if online && rawLogs.length === 0 && rootLogFiles.length === 0}
+        {:else if online && !hostedDevice && rawLogs.length === 0 && rootLogFiles.length === 0}
           <Notice
             tone="info"
             text="This board does not yet stream live journald/dmesg topics over Orion. Showing health, Orion events, and boot history — use Open Terminal for interactive journalctl."
@@ -2131,6 +2192,7 @@
             {#if firmware}<span class="meta-item"><span class="faint">Firmware</span><span class="mono" data-hosted-firmware>{firmware}</span></span>{/if}
             {#if hosted?.port}<span class="meta-item ell"><span class="faint">Port</span><span class="mono ell" data-hosted-port>{hosted.port}</span></span>{/if}
             {#if hostedModules.length > 0}<span class="meta-item"><span class="faint">Modules</span><span class="mono" data-hosted-modules>{hostedModules.join(" ")}</span></span>{/if}
+            {#if online && hosted?.fast}<span class="meta-item"><span class="faint">Up</span><span class="mono" data-hosted-uptime>{uptime(hosted.fast.ts_ms).slice(0, -4)}</span></span>{/if}
             {#if hosted?.last_fault}
               {@const fault = hosted.last_fault}
               <button
@@ -2138,10 +2200,11 @@
                 class="chip fault-chip {fault.current ? 'err' : 'neu'}"
                 class:previous={!fault.current}
                 data-last-fault={fault.current ? "current" : "previous"}
+                data-fault-kind={fault.kind}
                 aria-expanded={faultShown}
                 onclick={() => (faultOpenFor = { at: fault.at_ms, open: !faultShown })}
               >
-                <span class="dot {fault.current ? 'err' : ''}"></span>{fault.current ? "Last fault" : "Previous fault"} {clock(fault.at_ms)}
+                <span class="dot {fault.current ? 'err' : ''}"></span>{fault.current ? "Last fault" : "Previous fault"} · {fault.kind} {clock(fault.at_ms)}
               </button>
             {/if}
           {/if}

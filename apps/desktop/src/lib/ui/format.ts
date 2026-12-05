@@ -10,6 +10,14 @@ export function clock(ms: number): string {
   return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
 }
 
+/** `+0:05:03.120`: milliseconds since a board started, as a microcontroller stamps its lines. Never a wall clock:
+ *  a board with no clock of its own has no time of day to give. */
+export function uptime(ms: number): string {
+  const total = Math.max(0, Math.floor(ms));
+  const s = Math.floor(total / 1000);
+  return `+${Math.floor(s / 3600)}:${two(Math.floor((s % 3600) / 60))}:${two(s % 60)}.${String(total % 1000).padStart(3, "0")}`;
+}
+
 /** When something happened, as short as it can be said: `14:20` today, `Tue 14:20` this week,
  *  `Nov 11` before that. */
 export function when(ms: number, now: number): string {

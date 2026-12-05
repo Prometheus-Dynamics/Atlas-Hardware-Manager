@@ -29,6 +29,10 @@
 //!
 //! `orion-run <orion address> --topic <name> <field index> <out file>`: writes one sample of the topic's field (by
 //! its index in the declaration) to `out file`, and prints when it came and the node's clock offset (see `topic`).
+//!
+//! `orion-run <orion address> --watch <name> <seconds>`: follows the topic for that long and prints each sample (when
+//! it came, its field, its size and its text where it is UTF-8), then how many came of each field and how often: a
+//! board check reads a topic's rate and contents with it (see `watch`).
 use std::io::{Cursor, Write};
 use std::str::FromStr;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -51,6 +55,55 @@ const SECOND_WAIT: Duration = Duration::from_secs(2);
 /// from its capture time as the app does (the offset added to this computer's time gives the board's), or
 /// `offset_ns = unknown: <why>` where the node does not offer its clock. Exits 2 when no sample came within
 /// SAMPLE_WAIT.
+/// Follows topic `name` for `seconds`, printing every sample as `t=<s> field=<n> bytes=<n> <text>` (the text cut at 400
+/// characters, `<binary>` when not UTF-8), then one `field <n>: <count> samples, <rate>/s` line per field, the rate
+/// between the first and last sample. Exits 2 when none came.
+fn watch(orion: &Orion, name: &str, seconds: f64, fail: &dyn Fn(&str, String) -> !) {
+    let mut subscriber = orion
+        .subscribe(name)
+        .unwrap_or_else(|e| fail("subscribe", e.to_string()));
+    let start = Instant::now();
+    let mut seen: std::collections::BTreeMap<u16, (usize, f64, f64)> =
+        std::collections::BTreeMap::new();
+    while start.elapsed().as_secs_f64() < seconds {
+        orion
+            .pump(Duration::from_millis(50))
+            .unwrap_or_else(|e| fail("pump", e.to_string()));
+        loop {
+            match subscriber.next() {
+                Next::Sample(sample) => {
+                    let t = start.elapsed().as_secs_f64();
+                    let text = std::str::from_utf8(sample.payload).map_or_else(
+                        |_| "<binary>".to_owned(),
+                        |text| text.chars().take(400).collect(),
+                    );
+                    println!(
+                        "t={t:.3} field={} bytes={} {text}",
+                        sample.field.0,
+                        sample.payload.len()
+                    );
+                    let entry = seen.entry(sample.field.0).or_insert((0, t, t));
+                    entry.0 += 1;
+                    entry.2 = t;
+                }
+                Next::Skipped(n) => println!("skipped {n:?}"),
+                Next::Empty => break,
+            }
+        }
+    }
+    if seen.is_empty() {
+        fail("watch", format!("{name}: no sample within {seconds} s"));
+    }
+    for (field, (count, first, last)) in seen {
+        let rate = if count > 1 {
+            (count - 1) as f64 / (last - first)
+        } else {
+            0.0
+        };
+        println!("field {field}: {count} samples, {rate:.2}/s");
+    }
+}
+
 fn topic(orion: &Orion, name: &str, field: FieldId, out: &str, fail: &dyn Fn(&str, String) -> !) {
     let mut subscriber = orion
         .subscribe(name)
@@ -131,6 +184,9 @@ fn main() {
         [address, call, action, arguments] if call == "--call" => {
             (address, call, action, arguments.as_str(), "")
         }
+        [address, flag, name, seconds] if flag == "--watch" => {
+            (address, flag, name, seconds.as_str(), "")
+        }
         [address, flag, name, field, out] if flag == "--topic" => {
             (address, flag, name, field.as_str(), out.as_str())
         }
@@ -142,7 +198,7 @@ fn main() {
             eprintln!(
                 "usage: orion-run <orion address> <account> <command> | <orion address> --fetch <name> | \
                  <orion address> --node facts | <orion address> --call <action> [<arguments>] | \
-                 <orion address> --hostname get|reset|<name> | <orion address> --topic <name> <field index> <out file> | \
+                 <orion address> --hostname get|reset|<name> | <orion address> --topic <name> <field index> <out file> | <orion address> --watch <name> <seconds> | \
                  <orion address> --call-on <resource> <action> <arguments> | <orion address> --resources <prefix>"
             );
             std::process::exit(2);
@@ -238,6 +294,13 @@ fn main() {
         println!("name = {}", now.name);
         println!("default = {}", now.default);
         println!("said = {}", now.said);
+        return;
+    }
+    if account == "--watch" {
+        let seconds: f64 = arguments
+            .parse()
+            .unwrap_or_else(|_| fail("watch", format!("{arguments:?} is not a number of seconds")));
+        watch(&orion, command, seconds, &fail);
         return;
     }
     if account == "--topic" {
