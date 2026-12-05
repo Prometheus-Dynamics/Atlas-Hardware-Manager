@@ -1,5 +1,5 @@
 [toolchain]
 channel = "1.100.1"
 components = ["rustfmt", "clippy"]
-# Static binaries for the SystemCore package and the flasher images.
+# Static binaries for boards (the gateway on a robot controller).
 targets = ["aarch64-unknown-linux-musl", "armv7-unknown-linux-musleabihf", "riscv64gc-unknown-linux-musl"]

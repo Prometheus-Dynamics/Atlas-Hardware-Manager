@@ -422,11 +422,11 @@ pub async fn watch(host: &Host, length: Duration, every: Duration) -> Vec<Usb> {
     samples
 }
 
-/// Whether a failed run's message says the board was not on USB at all (no boot ROM, no gadget, no flasher):
+/// Whether a failed run's message says the board was not on USB at all (no boot ROM, no gadget):
 /// the case the report is for.
 #[must_use]
 pub fn board_not_seen(message: &str) -> bool {
-    message.starts_with("no board ") || message.starts_with("no flasher for board ")
+    message.starts_with("no board ")
 }
 
 /// The report: what is wrong, where, and what to do.

@@ -25,8 +25,8 @@ use atlas_jobs::{Backoff, DeviceHolds, Events, JobKind, JobTiming, Jobs};
 use atlas_session::{Pause, Presence, Sessions};
 use atlas_usb::UsbBus;
 
+use crate::boot_rom::boot_rom;
 use crate::flash::Outcome;
-use crate::flasher;
 use crate::ids::Ids;
 use crate::sysfs::Host;
 
@@ -232,7 +232,7 @@ pub async fn run(
 
     // Step 1: Boot the board from USB boot ROM into the Lemnos RAM flasher if it is in ROM mode.
     let mut boot_say = |line: String| say(line);
-    if flasher::boot_rom(
+    if boot_rom(
         host,
         bus,
         ids,

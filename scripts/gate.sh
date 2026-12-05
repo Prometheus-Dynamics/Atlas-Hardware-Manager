@@ -354,19 +354,8 @@ run_cached() {  # <lane> <kind: code> <command...> (in a lane's subshell)
 }
 export -f run_cached lane_target
 
-# The workspace for the host, then the flasher daemon for every board target it runs on (RPi/CM5/Rockchip/SystemCore
-# aarch64, ARMv7/RV1126B armv7, and K230 riscv64gc). 2026-11-30: af6b2ca3 passed the gate and CI but did not compile
-# for aarch64-unknown-linux-musl (musl's pthread_t is a pointer, so a shared struct was not Sync): nothing had built
-# it for its own target. Checking all three pinned static musl targets needs no linker, only the targets in
-# rust-toolchain.toml.
 clippy_lane() {
-  step clippy cargo clippy --locked --workspace --all-targets -- -D warnings &&
-    step "clippy: atlas-flasher for board targets (aarch64/armv7/riscv64gc musl)" bash -c '
-      set -euo pipefail
-      for target in aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf riscv64gc-unknown-linux-musl; do
-        cargo clippy --locked -p atlas-flasher --all-targets --target "$target" -- -D warnings
-      done
-    '
+  step clippy cargo clippy --locked --workspace --all-targets -- -D warnings
 }
 export -f clippy_lane
 

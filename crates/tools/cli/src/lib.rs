@@ -1,17 +1,17 @@
 //! `atlas`: Atlas from the command line, for people and for agents. `atlas slots`, `last-boot`,
 //! `rollback` and `usb-boot` talk to boards over Orion on every OS (Linux, Windows, macOS).
-//! Local USB boot ROM / storage-gadget flashing (`atlas flash`, `ls`, `doctor`, `flasher`,
-//! `console`) uses Linux sysfs and udev (`#[cfg(target_os = "linux")]`).
+//! Local USB boot ROM / storage-gadget flashing (`atlas flash`, `ls`, `doctor`, `console`) uses Linux sysfs and udev (`#[cfg(target_os = "linux")]`).
 
 #[cfg(target_os = "linux")]
 pub mod board_console;
+#[cfg(target_os = "linux")]
+pub mod boot_rom;
 pub mod controller;
 #[cfg(target_os = "linux")]
 pub mod doctor;
 #[cfg(target_os = "linux")]
 pub mod flash;
 #[cfg(target_os = "linux")]
-pub mod flasher;
 pub mod https;
 #[cfg(target_os = "linux")]
 pub mod lemnos_flash;

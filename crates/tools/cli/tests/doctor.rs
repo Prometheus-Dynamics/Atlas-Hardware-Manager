@@ -279,8 +279,5 @@ fn the_report_follows_the_failures_that_mean_the_board_was_not_seen() {
     assert!(doctor::board_not_seen(
         "no board 0708c973b00a37bc: no boot ROM with that serial and no storage gadget whose serial ends with it"
     ));
-    assert!(doctor::board_not_seen(
-        "no flasher for board 0708c973b00a37bc within 90 s (none on USB with its serial)"
-    ));
     assert!(!doctor::board_not_seen("the read-back does not match"));
 }

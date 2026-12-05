@@ -103,8 +103,7 @@ on and what else that controller carries, and that recovering the controller (un
 its driver, an administrator's action, or a reboot) disconnects all of those. It never prints a command to run
 as root.
 
-`atlas flash` and `atlas flasher` print the same report after they fail because the board was not on USB at
-all ("no board …", "no flasher for board … within …").
+`atlas flash` prints the same report after it fails because the board was not on USB at all ("no board …").
 
 The tests read a USB tree recorded from a PC (`crates/tools/cli/tests/fixtures/usb`, recorded with
 `scripts/record-usb-sysfs.py`, which leaves serial numbers out) and that PC's real kernel log. The cases are a

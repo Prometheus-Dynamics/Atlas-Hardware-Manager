@@ -80,18 +80,6 @@ atlas flash --backup-data <new-dir> --board <serial | by-id> [--path /data/<subd
 
 Opens the gadget disk strictly read-only, copies `/data` via `debugfs -c`, saves `p1.img` raw on whole-`/data` backups, and writes `SHA256SUMS`.
 
-### Board-side USB flasher daemon (`atlas flasher`)
-
-```bash
-atlas flasher status --board <serial> [--boot-set <dir>]
-atlas flasher backup --board <serial> --dest <new-dir> [--data-label <label> | --data-part <n>] [--whole-disk]
-atlas flasher read   --board <serial> --offset <bytes> --length <bytes> --out <new-file>
-atlas flasher write  --board <serial> --image <raw.img>
-atlas flasher reboot --board <serial> --into emmc|usb-boot
-```
-
-See [docs/flasher.md](../flasher.md) and [docs/flash-cli.md](../flash-cli.md) for protocol and udev internals.
-
 ### Diagnostics (`atlas doctor usb` & `atlas console`)
 
 ```bash

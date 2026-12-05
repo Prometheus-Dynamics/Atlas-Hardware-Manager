@@ -10,7 +10,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use atlas_cli::flasher::boot_rom;
+use atlas_cli::boot_rom::boot_rom;
 use atlas_cli::ids::Ids;
 use atlas_cli::sysfs::{Host, hub_chain};
 use atlas_usb::sim::{Answer, SimBus};
@@ -28,14 +28,13 @@ impl Drop for Dir {
 }
 
 fn dir(name: &str) -> Dir {
-    let path =
-        std::env::temp_dir().join(format!("atlas-flasher-boot-{name}-{}", std::process::id()));
+    let path = std::env::temp_dir().join(format!("atlas-boot-rom-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).unwrap();
     Dir(path)
 }
 
-/// A boot set as `atlas flasher` serves it: the second stage, config.txt and boot.img.
+/// A boot set as `atlas flash --lemnos-flasher` serves it: the second stage, config.txt and boot.img.
 fn boot_set(root: &Dir) -> PathBuf {
     let set = root.0.join("set");
     fs::create_dir_all(set.join("2712")).unwrap();

@@ -3,12 +3,12 @@
 Atlas is the single UI (desktop app and the web UI that boards serve) and CLI for Prometheus Dynamics hardware: plug in a board over USB or reach it on the local network, inspect its health and telemetry, manage OS slots, and flash or recover it without SSH commands or manual IP math.
 
 - **[Desktop App Guide](desktop.md)** — zero-math discovery, board observability, `system.stats/1` tiles, `F4` camera preview, slots, flashing, NetworkTables, and settings.
-- **[CLI Reference (`atlas`)](cli.md)** — cross-platform Orion commands (Linux, Windows, macOS) and Linux USB flashing (`atlas flash`, D6 `--lemnos-flasher`, `--wipe`, `atlas flasher`, `atlas doctor usb`).
+- **[CLI Reference (`atlas`)](cli.md)** — cross-platform Orion commands (Linux, Windows, macOS) and Linux USB flashing (`atlas flash`, D6 `--lemnos-flasher`, `--wipe`, `atlas doctor usb`).
 - **[Hand-Over: What `next` Replaces on `dev`](next-vs-dev.md)** — architectural changes and replacement checklist.
 
 ## Platform Support
 
-| Platform | Orion Client Crates & `atlas` CLI (`slots`, `last-boot`, `rollback`, `usb-boot`, `https`) | Desktop App (`apps/desktop`) | USB Boot-ROM / Gadget Flashing (`atlas ls`, `flash`, `flasher`, `doctor`) |
+| Platform | Orion Client Crates & `atlas` CLI (`slots`, `last-boot`, `rollback`, `usb-boot`, `https`) | Desktop App (`apps/desktop`) | USB Boot-ROM / Gadget Flashing (`atlas ls`, `flash`, `doctor`) |
 | --- | --- | --- | --- |
 | **Linux** (`x86_64`) | Supported | Supported (Tauri 2) | Supported (no root after installing `61-atlas-flash.rules`) |
 | **Windows** (`x86_64-pc-windows-msvc`) | Supported (Orion `d409789e`) | Supported (build natively on Windows with MSVC) | Linux-only (`sysfs` / udev) |

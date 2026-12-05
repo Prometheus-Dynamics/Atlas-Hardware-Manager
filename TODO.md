@@ -26,8 +26,12 @@ Round 2, on the coordinator's revs:
   [`docs/pin-move-checklist.md`](docs/pin-move-checklist.md). The recipes stay at HeliOS
   `4df019e6`. The Gaia pin is HeliOS's.
 - [x] **Orion re-pinned** to `6dff3e2f` (from `eff90c72`): no interface change.
-- [ ] **Retire the protocol-2 `atlas flasher`** (`crates/flash/flasher*`, `docs/flasher.md`). The
-  Lemnos flasher (`atlas flash --lemnos-flasher`, `system.flash/1`) is the one flasher.
+- [x] **The protocol-2 `atlas flasher` is retired**: `crates/flash/flasher`, `flasher-client` and
+  `flasher-proto`, the `atlas flasher` command and `docs/flasher.md` are gone. The Lemnos flasher
+  (`atlas flash --lemnos-flasher`, `system.flash/1`) is the one flasher; the boot ROM step it shares
+  is `crates/tools/cli/src/boot_rom.rs`. What only protocol 2 did from the PC (the eMMC's health, a
+  read of any range, `reboot --into emmc|usb-boot`) has no command now; the data backup stays as
+  `atlas flash --backup-data`.
 
 Next in the UI line:
 
@@ -101,13 +105,8 @@ In order, as the coordinator approved them on 2026-11-30. Each lands on next by 
     booted once the scan sees it run the slot. Unproven on a board: that the boot ROM's USB serial is the tail of the
     serial the running board reports (the first boot's match), the console restart from the app, and the boot files'
     first fetch from the app (reqwest).
-- [ ] **Converge or retire** (coordinator 2026-11-30). **Ruling 2026-12-04: the Lemnos flasher is the one flasher;
-  protocol 2 is retired in round 2 (see "Now").**
-  - `atlas flasher` (protocol 2, `crates/flash/flasher*`, docs/flasher.md): a flasher that runs on the board over a
-    vendor USB interface. What it is for today: health (eMMC life time), a read of any range, the data backup, the
-    write and `reboot --into emmc|usb-boot`, all in one boot with no button after the first; proven on Raze #1
-    2026-11-29. The frozen Raze #1 routine (target/flasher-pv1494) uses it. **Ruling 2026-11-30: hold.** Whether
-    eMMC health, range reads, the data backup and `reboot --into` are product board jobs is on the user's list.
+- [x] **Converge or retire** (coordinator 2026-11-30). **Ruling 2026-12-04: the Lemnos flasher is the one flasher;
+  protocol 2 is retired (see "Now").**
   - D6 Lemnos first flash (`crates/board/first-flash`: `system.flash/1` over the Orion bridge on a flasher node). What
     it is for today: the flash flow's write against a board's own Lemnos, proven in Gaia's board QEMU profile
     (`examples/emulated_flash.rs`), **live on Raze hardware** (`3b10f9c1`, 2026-12-02, via `atlas flash --lemnos-flasher`:

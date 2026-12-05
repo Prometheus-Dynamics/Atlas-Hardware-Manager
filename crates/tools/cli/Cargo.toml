@@ -19,8 +19,6 @@ atlas-controller-products = { path = "../../drivers/controller-products" }
 atlas-controller-reach = { path = "../../drivers/controller-reach" }
 atlas-files = { path = "../../board/files" }
 atlas-first-flash = { path = "../../board/first-flash" }
-atlas-flasher-client = { path = "../../flash/flasher-client" }
-atlas-flasher-proto = { path = "../../flash/flasher-proto" }
 atlas-image = { path = "../../flash/image" }
 atlas-jobs = { path = "../../core/jobs" }
 atlas-release = { path = "../../core/release" }
@@ -41,10 +39,8 @@ tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", 
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
-# The boot tests run on paused time (2 s waits between rounds are skipped, not slept). The flasher backup test runs
-# the real daemon session over socket pairs (net), and the table walk blocks in place (rt-multi-thread).
+# The boot tests run on paused time (2 s waits between rounds are skipped, not slept).
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "net", "test-util"] }
-atlas-flasher = { path = "../../flash/flasher" }
 atlas-sim-node = { path = "../../testing/sim-node" }
 
 [target.'cfg(unix)'.dependencies]

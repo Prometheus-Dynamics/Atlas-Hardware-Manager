@@ -39,11 +39,6 @@ mod linux {
   use <gateway>/<port> or serial with --gateway <orion-addr>.
   atlas flash --backup-data <new dir> --board <serial | by-id> [--path /data/<dir>] [--data-label <label> | --data-part <n>] [--json]
   atlas flash --backup-data <new dir> --board <serial | by-id> [--path /data/<dir>] [--data-label <label> | --data-part <n>] [--json]
-  atlas flasher status --board <serial> [--boot-set <dir>]   boot into the flasher if needed; hello, info, partitions
-  atlas flasher backup --board <serial> --dest <new dir> [--data-label <label> | --data-part <n>] [--whole-disk]
-  atlas flasher read   --board <serial> --offset <bytes> --length <bytes> --out <new file>
-  atlas flasher write  --board <serial> --image <raw .img>     write, then verify against the image's sha256
-  atlas flasher reboot --board <serial> --into emmc|usb-boot
   atlas doctor usb [--watch <seconds>]                      why a board does not show on USB: each port's state, the
                                                             kernel's view where this user can read it, and what to do
   atlas console --board <serial> slots|watchdog|uptime       read a running board's state on its gadget's serial
@@ -67,13 +62,7 @@ options:
   --data-label   with --backup-data: the data filesystem's ext4 label (default lemnos-data)
   --data-part    with --backup-data: the data partition's number, in place of the label
   --timeout      seconds to wait for the storage gadget after the boot (default 90)
-  --json         one JSON line with the outcome at the end
-  --whole-disk   with flasher backup: also the whole disk raw (emmc.img); without it, only the partition table, p1
-                 and the data partition are read (no backup happens unless asked for)
-  --boot-set     with flasher: the flasher's boot set, served when the board is in its boot ROM (default:
-                 ATLAS_FLASHER_DIR, else /usr/lib/atlas-hardware-manager/usbboot/flasher)";
-
-    const DEFAULT_FLASHER: &str = "/usr/lib/atlas-hardware-manager/usbboot/flasher";
+  --json         one JSON line with the outcome at the end";
 
     #[derive(Debug)]
     struct Args {
@@ -439,9 +428,6 @@ options:
 
     pub fn main() -> ExitCode {
         let args: Vec<String> = std::env::args().skip(1).collect();
-        if args.first().map(String::as_str) == Some("flasher") {
-            return flasher_main(&args[1..]);
-        }
         if args.first().map(String::as_str) == Some("console") {
             return console_main(&args[1..]);
         }
@@ -607,171 +593,8 @@ options:
             }
         }
     }
-    /// `atlas flasher <step>`: each step boots the board into the flasher when it is in its boot ROM, connects
-    /// (`hello` refuses another board), and does that step.
-    fn flasher_main(args: &[String]) -> ExitCode {
-        use atlas_cli::flasher;
-        use atlas_flasher_proto::RebootInto;
 
-        let mut it = args.iter();
-        let step = it.next().cloned().unwrap_or_default();
-        let mut board = None;
-        let mut boot_set = None;
-        let mut dest = None;
-        let mut label = "lemnos-data".to_string();
-        let mut part = None;
-        let mut offset = None;
-        let mut length = None;
-        let mut out = None;
-        let mut image = None;
-        let mut into = None;
-        let mut timeout = Duration::from_secs(90);
-        let mut whole_disk = false;
-        let mut problem = None;
-        while let Some(arg) = it.next() {
-            if arg == "--whole-disk" {
-                whole_disk = true;
-                continue;
-            }
-            let Some(value) = it.next().cloned() else {
-                problem = Some(format!("{arg} needs a value"));
-                break;
-            };
-            match arg.as_str() {
-                "--board" => board = Some(value),
-                "--boot-set" => boot_set = Some(PathBuf::from(value)),
-                "--dest" => dest = Some(PathBuf::from(value)),
-                "--data-label" => label = value,
-                "--data-part" => part = value.parse::<usize>().ok(),
-                "--offset" => offset = value.parse::<u64>().ok(),
-                "--length" => length = value.parse::<u64>().ok(),
-                "--out" => out = Some(PathBuf::from(value)),
-                "--image" => image = Some(PathBuf::from(value)),
-                "--into" => {
-                    into = match value.as_str() {
-                        "emmc" => Some(RebootInto::Emmc),
-                        "usb-boot" => Some(RebootInto::UsbBoot),
-                        _ => None,
-                    }
-                }
-                "--timeout" => timeout = Duration::from_secs(value.parse::<u64>().unwrap_or(90)),
-                other => problem = Some(format!("unknown option {other}")),
-            }
-        }
-        let Some(board) = board.filter(|_| problem.is_none()) else {
-            eprintln!(
-                "atlas: {}\n{USAGE}",
-                problem.unwrap_or_else(|| "--board is needed".into())
-            );
-            return ExitCode::from(2);
-        };
-        let boot_set = boot_set
-            .or_else(|| std::env::var_os("ATLAS_FLASHER_DIR").map(PathBuf::from))
-            .unwrap_or_else(|| PathBuf::from(DEFAULT_FLASHER));
-        let runtime = match tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-        {
-            Ok(runtime) => runtime,
-            Err(error) => {
-                eprintln!("atlas: {error}");
-                return ExitCode::FAILURE;
-            }
-        };
-        let mut say = |line: String| println!("{line}");
-        let result: Result<(), String> = runtime.block_on(async {
-            let bus = atlas_usb::NusbBus::new();
-            let ids = Ids::embedded();
-            if flasher::boot_rom(&Host::system(), &bus, &ids, &board, &boot_set, &mut say).await? {
-                say(format!(
-                    "boot: served; waiting up to {} s for the flasher",
-                    timeout.as_secs()
-                ));
-            }
-            let (mut link, _hello) = flasher::connect(&board, timeout, &mut say).await?;
-            let emmc = link.info().await.map_err(|error| error.to_string())?;
-            say(format!(
-                "info: eMMC {} bytes, name {}, manfid {}, life_time {}, pre_eol_info {}",
-                emmc.size,
-                emmc.name.as_deref().unwrap_or("?"),
-                emmc.manfid.as_deref().unwrap_or("?"),
-                emmc.life_time.as_deref().unwrap_or("?"),
-                emmc.pre_eol_info.as_deref().unwrap_or("?")
-            ));
-            match step.as_str() {
-                "status" => {
-                    for part in flasher::table(&mut link).await? {
-                        let head = flasher::read_bytes(&mut link, part.offset, 4096).await?;
-                        say(format!(
-                            "part: p{} at {} B, {} B, {}",
-                            part.index,
-                            part.offset,
-                            part.length,
-                            flasher::filesystem(&head)
-                        ));
-                    }
-                    Ok(())
-                }
-                "backup" => {
-                    let dest = dest.ok_or("--dest is needed")?;
-                    let outcome = flasher::backup(
-                        &mut link, emmc.size, &dest, &label, part, whole_disk, &mut say,
-                    )
-                    .await?;
-                    say(format!(
-                        "backup: done: {} bytes read{}, {} files with sha256s in {}",
-                        outcome.bytes,
-                        if whole_disk {
-                            format!(", emmc.img sha256 {}", outcome.sha256)
-                        } else {
-                            String::new()
-                        },
-                        outcome.backup_files,
-                        outcome
-                            .backup_manifest
-                            .map(|path| path.display().to_string())
-                            .unwrap_or_default()
-                    ));
-                    Ok(())
-                }
-                "read" => {
-                    let (Some(offset), Some(length), Some(out)) = (offset, length, out) else {
-                        return Err("read needs --offset, --length and --out".into());
-                    };
-                    let sha = flasher::copy_raw(&mut link, offset, length, &out, &mut say).await?;
-                    say(format!("read: {} sha256 {sha}", out.display()));
-                    Ok(())
-                }
-                "write" => {
-                    let image =
-                        image.ok_or("--image is needed (a raw .img; decode an .xz first)")?;
-                    flasher::write(&mut link, &image, &mut say)
-                        .await
-                        .map(|_| ())
-                }
-                "reboot" => {
-                    let into = into.ok_or("--into emmc|usb-boot is needed")?;
-                    flasher::reboot(&mut link, into).await?;
-                    say(format!("reboot: the board is restarting into {into:?}"));
-                    Ok(())
-                }
-                other => Err(format!("unknown flasher step {other:?}")),
-            }
-        });
-        match result {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(message) => {
-                eprintln!("atlas: {message}");
-                if doctor::board_not_seen(&message) {
-                    eprintln!("{}", doctor_text(&runtime, DOCTOR_WATCH));
-                }
-                ExitCode::FAILURE
-            }
-        }
-    }
-
-    /// How long a failed `atlas flash` / `atlas flasher` watches the ports before it reports.
+    /// How long a failed `atlas flash` watches the ports before it reports.
     const DOCTOR_WATCH: Duration = Duration::from_secs(3);
 
     /// The USB report: the ports watched for `watch`, and the kernel log of the last 10 minutes.
