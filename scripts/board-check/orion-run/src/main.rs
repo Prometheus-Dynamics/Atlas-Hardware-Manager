@@ -23,6 +23,10 @@
 //! `orion-run <orion address> --call-on <resource> <action> <arguments>`: the same as `--call`, addressed to the
 //! resource `resource` (as a Lemnos device's actions are: `lemnos.<device>.call` on `lemnos.<device>`).
 //!
+//! `orion-run <orion address> --resources <prefix>`: lists the resources whose names start with `prefix` (`all`
+//! for every one): one line each with its name, kind, node and state, then its actions and topics by full name, and
+//! why its description does not decode when it does not. Exits 2 when the board could not be reached.
+//!
 //! `orion-run <orion address> --topic <name> <field index> <out file>`: writes one sample of the topic's field (by
 //! its index in the declaration) to `out file`, and prints when it came and the node's clock offset (see `topic`).
 use std::io::{Cursor, Write};
@@ -139,7 +143,7 @@ fn main() {
                 "usage: orion-run <orion address> <account> <command> | <orion address> --fetch <name> | \
                  <orion address> --node facts | <orion address> --call <action> [<arguments>] | \
                  <orion address> --hostname get|reset|<name> | <orion address> --topic <name> <field index> <out file> | \
-                 <orion address> --call-on <resource> <action> <arguments>"
+                 <orion address> --call-on <resource> <action> <arguments> | <orion address> --resources <prefix>"
             );
             std::process::exit(2);
         }
@@ -195,6 +199,33 @@ fn main() {
             };
             println!("fact {} = {value}", fact.name);
         }
+        return;
+    }
+    if account == "--resources" {
+        let prefix = if command == "all" {
+            ""
+        } else {
+            command.as_str()
+        };
+        let found = orion
+            .resources(prefix)
+            .unwrap_or_else(|e| fail("resources", e.to_string()));
+        for resource in &found {
+            println!(
+                "{} kind={} node={} state={:?}",
+                resource.name, resource.kind, resource.node, resource.state
+            );
+            for action in &resource.actions {
+                println!("  action {action}");
+            }
+            for topic in &resource.topics {
+                println!("  topic {topic}");
+            }
+            if let Some(why) = &resource.broken {
+                println!("  broken: {why}");
+            }
+        }
+        println!("[{} resources]", found.len());
         return;
     }
     if account == "--hostname" {

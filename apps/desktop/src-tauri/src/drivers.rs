@@ -343,9 +343,12 @@ pub fn real_with_lemnos_flasher(
         format!("{default_allow},{env_allow}")
     };
     let (esp_filter, mut refused) = espressif_filter_from(&allow_list);
-    parts
-        .registry
-        .register(Arc::new(EspressifDriver::sysfs(esp_filter.clone())));
+    // A port whose board says hello over Orion is that board's device (src/mcu.rs), not a plain port here.
+    let seen = Arc::clone(&parts.ports_seen);
+    parts.registry.register(Arc::new(
+        EspressifDriver::sysfs(esp_filter.clone())
+            .skipping(Arc::new(move |path| seen.serving_a_device(path))),
+    ));
     parts.esp = Some(crate::esp::EspBackend::real(esp_filter));
     // The microcontrollers on the USB serial ports, found by their hello (src/mcu.rs). Orion opens no port
     // another program has open.
@@ -367,11 +370,12 @@ pub fn real_with_lemnos_flasher(
         }
     }
     let sessions = Arc::new(Sessions::new(Arc::new(RealPause)));
-    parts.registry.register(Arc::new(BoardDriver::with_sources(
-        seeds,
-        sources,
-        sessions.clone(),
-    )));
+    // The local server's microcontrollers are devices on the USB serial link (src/mcu.rs).
+    let host = Arc::new(atlas_board::DeviceHost::new(LinkId::new(USB_SERIAL_LINK)));
+    parts.registry.register(Arc::new(
+        BoardDriver::with_sources(seeds, sources, sessions.clone()).hosting(Arc::clone(&host)),
+    ));
+    parts.device_host = Some(host);
     parts.sessions = Some(sessions);
     let mut unused = refused;
     #[cfg(target_os = "linux")]

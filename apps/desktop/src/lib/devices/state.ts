@@ -33,8 +33,15 @@ export function stateOf(device: Device): StateWord {
 }
 
 /** Whether this device is reached over a USB-serial MCU link (not a boot ROM, disk, or controller). */
+/** A device a host serves: a microcontroller the app's local server finds on a USB serial port, keyed by its
+ *  board and chip id. Its page is the board page, read from its resource. */
+export function isHosted(device: Device): boolean {
+  return device.identity.attributes["hosted.resource"] !== undefined;
+}
+
 export function isUsbSerialMcu(device: Device): boolean {
   return (
+    !isHosted(device) &&
     device.role !== "controller" &&
     device.identity.state !== "boot-rom" &&
     device.identity.state !== "removable-disk" &&

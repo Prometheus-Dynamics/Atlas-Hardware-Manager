@@ -13,7 +13,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -31,12 +31,17 @@ use atlas_types::{
 /// The family every Espressif USB-serial board belongs to.
 pub const FAMILY: &str = "espressif";
 
+/// Says whether another part of the app serves a device on a port: that port's board is that device, so it is
+/// not offered here (see [`EspressifDriver::skipping`]).
+pub type Served = Arc<dyn Fn(&Path) -> bool + Send + Sync>;
+
 /// Driver for Espressif USB-serial boards.
 pub struct EspressifDriver {
     manifest: DriverManifest,
     source: Arc<dyn PortSource>,
     runner: Arc<dyn EspflashRunner>,
     filter: UsbFilter,
+    served: Option<Served>,
 }
 
 impl fmt::Debug for EspressifDriver {
@@ -68,7 +73,17 @@ impl EspressifDriver {
             source,
             runner,
             filter,
+            served: None,
         }
+    }
+
+    /// Leaves out the ports `served` says another part of the app serves a device on: a board that says hello
+    /// over Orion on its port is that device (the app's local server's), and is found as it. A port with no
+    /// such board is offered as before, and stays flashable.
+    #[must_use]
+    pub fn skipping(mut self, served: Served) -> Self {
+        self.served = Some(served);
+        self
     }
 
     /// Creates a driver using Linux sysfs passive discovery and the system `espflash` binary.
@@ -160,6 +175,12 @@ impl Driver for EspressifDriver {
         let ports = discover_ports(self.source.as_ref(), &self.filter).map_err(driver_error)?;
         Ok(ports
             .into_iter()
+            .filter(|port| {
+                !self
+                    .served
+                    .as_ref()
+                    .is_some_and(|served| served(&port.path))
+            })
             .map(|port| Candidate {
                 link: link.id.clone(),
                 family: self.manifest.family.clone(),
@@ -352,6 +373,38 @@ mod tests {
         assert_eq!(
             driver.capabilities(&id).shown(DeviceState::BootRom),
             vec![CapabilityKind::Info, CapabilityKind::Flash]
+        );
+    }
+
+    /// A port another part of the app serves a device on is not offered: its board is that device. The others
+    /// are, as before.
+    #[tokio::test]
+    async fn a_port_serving_a_device_elsewhere_is_left_out() {
+        let ports = || Arc::new(FakePorts(bench_ports()));
+        let runner = || {
+            Arc::new(FakeRunner(Ok(CommandOutput {
+                status_code: Some(0),
+                stdout: "espflash 4.7.0".into(),
+                stderr: String::new(),
+            })))
+        };
+        let filter = || UsbFilter::with_allow_specs(["1a86:55d3:ALLOWME01"]).unwrap();
+        let all = EspressifDriver::new(ports(), runner(), filter());
+        let addresses = |candidates: Vec<Candidate>| -> Vec<String> {
+            candidates
+                .into_iter()
+                .map(|candidate| candidate.address)
+                .collect()
+        };
+        assert_eq!(
+            addresses(all.discover(&usb_serial_link()).await.unwrap()),
+            ["/dev/ttyACM2", "/dev/ttyACM6"]
+        );
+        let skipping = EspressifDriver::new(ports(), runner(), filter())
+            .skipping(Arc::new(|path: &Path| path == Path::new("/dev/ttyACM2")));
+        assert_eq!(
+            addresses(skipping.discover(&usb_serial_link()).await.unwrap()),
+            ["/dev/ttyACM6"]
         );
     }
 

@@ -73,6 +73,8 @@ const USB_LINK: &str = "usb-1-2";
 const NETWORK_LINK: &str = "lan";
 const BOOT_LINK: &str = "usb";
 const DISK_LINK: &str = "disks";
+/// The USB serial link the simulated microcontrollers are on ([`McuBench`]).
+const SERIAL_LINK: &str = "usb-serial";
 
 /// Which simulated world to build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -635,6 +637,7 @@ impl World {
             (NETWORK_LINK, LinkKind::Ethernet, "Network"),
             (BOOT_LINK, LinkKind::UsbBoot, "USB"),
             (DISK_LINK, LinkKind::LocalDisk, "card reader"),
+            (SERIAL_LINK, LinkKind::UsbSerial, "USB serial"),
             (
                 bench::USB_LINKS[0].0,
                 LinkKind::UsbNetwork,
@@ -769,11 +772,12 @@ impl World {
             }
         }
         let sessions = Arc::new(Sessions::new(Arc::new(RealPause)));
-        parts.registry.register(Arc::new(BoardDriver::with_sessions(
-            seeds,
-            sessions.clone(),
-        )));
+        let host = Arc::new(atlas_board::DeviceHost::new(LinkId::new(SERIAL_LINK)));
+        parts.registry.register(Arc::new(
+            BoardDriver::with_sessions(seeds, sessions.clone()).hosting(Arc::clone(&host)),
+        ));
         parts.sessions = Some(sessions);
+        parts.device_host = Some(host);
 
         let sim_feed = Arc::new(feed::SimFeed::default());
         parts.fetch = Some(sim_feed.clone());

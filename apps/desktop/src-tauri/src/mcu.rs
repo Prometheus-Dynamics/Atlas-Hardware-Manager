@@ -28,7 +28,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::call::{CallError, CallResult, args};
-use crate::core::Core;
+use crate::core::{Core, now_ms};
 
 /// The topic that says what each port is doing.
 pub const TOPIC: &str = "device_ports";
@@ -70,6 +70,9 @@ pub struct UsbView {
 pub struct FaultView {
     pub text: String,
     pub at_ms: u64,
+    /// Whether the board has not come back since: its port is not serving it, or has not started serving it
+    /// again since the fault. `false` once it is back: then it is the previous fault, still there to open.
+    pub current: bool,
 }
 
 impl PortView {
@@ -98,6 +101,7 @@ impl PortView {
                     .at
                     .duration_since(UNIX_EPOCH)
                     .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+                current: true,
             }),
         }
     }
@@ -109,6 +113,8 @@ pub struct DevicePorts {
     address: Option<String>,
     problem: Option<String>,
     last: Mutex<Vec<PortView>>,
+    /// When each serving port was last seen to start serving its board (ms since the epoch), by path.
+    serving_since: Mutex<std::collections::BTreeMap<String, u64>>,
 }
 
 impl std::fmt::Debug for DevicePorts {
@@ -129,6 +135,7 @@ impl DevicePorts {
             address: None,
             problem: None,
             last: Mutex::new(Vec::new()),
+            serving_since: Mutex::default(),
         }
     }
 
@@ -156,6 +163,7 @@ impl DevicePorts {
                     address: Some(address),
                     problem: None,
                     last: Mutex::new(Vec::new()),
+                    serving_since: Mutex::default(),
                 }
             }
             Err(error) => Self {
@@ -165,6 +173,7 @@ impl DevicePorts {
                     "the devices on USB serial ports are not listened to: {error}"
                 )),
                 last: Mutex::new(Vec::new()),
+                serving_since: Mutex::default(),
             },
         }
     }
@@ -189,7 +198,47 @@ impl DevicePorts {
         };
         let mut ports: Vec<PortView> = server.device_ports().iter().map(PortView::of).collect();
         ports.sort_by(|a, b| a.path.cmp(&b.path));
+        self.mark_returns(&mut ports, now_ms());
         ports
+    }
+
+    /// Marks each fault the board has come back from as not current. A serving port started serving at the
+    /// first read that saw it serving, or at the first read after a fault newer than that: a session ended
+    /// after it, and as the port is serving again, a new one began. So a board that restarts between two reads
+    /// is seen back too.
+    fn mark_returns(&self, ports: &mut [PortView], now: u64) {
+        let mut since = self
+            .serving_since
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        since.retain(|path, _| {
+            ports
+                .iter()
+                .any(|port| &port.path == path && port.state == "serving")
+        });
+        for port in ports.iter_mut() {
+            if port.state != "serving" {
+                continue;
+            }
+            let fault_at = port.last_fault.as_ref().map(|fault| fault.at_ms);
+            let started = since.entry(port.path.clone()).or_insert(now);
+            if fault_at.is_some_and(|at| at >= *started) {
+                *started = now;
+            }
+            let started = *started;
+            if let Some(fault) = &mut port.last_fault {
+                fault.current = fault.at_ms >= started;
+            }
+        }
+    }
+
+    /// Whether the port at `path` is serving a device now.
+    #[must_use]
+    pub fn serving_a_device(&self, path: &std::path::Path) -> bool {
+        let path = path.display().to_string();
+        self.ports()
+            .iter()
+            .any(|port| port.path == path && port.state == "serving")
     }
 
     /// The port serving device `device` (a resource's name), if one is.
@@ -276,6 +325,72 @@ pub fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
     }
 }
 
+/// The local server's ports, for the drivers built before it starts: the core sets it once the server runs.
+/// Until then no port is serving a device.
+#[derive(Debug, Default)]
+pub struct PortsSeen(std::sync::OnceLock<Arc<DevicePorts>>);
+
+impl PortsSeen {
+    /// The ports, now that the core has started the server.
+    pub fn set(&self, ports: Arc<DevicePorts>) {
+        let _ = self.0.set(ports);
+    }
+
+    /// Whether the port at `path` is serving a device: its board is that device, not a plain port.
+    #[must_use]
+    pub fn serving_a_device(&self, path: &std::path::Path) -> bool {
+        self.0
+            .get()
+            .is_some_and(|ports| ports.serving_a_device(path))
+    }
+}
+
+#[cfg(test)]
+mod returns {
+    use super::{DevicePorts, FaultView, PortView};
+
+    fn port(state: &'static str, fault_at: Option<u64>) -> PortView {
+        PortView {
+            path: "/dev/ttyACM0".into(),
+            usb: None,
+            state,
+            device: (state == "serving").then(|| "helios-b-0a1b2c3d4e5f".to_owned()),
+            why: None,
+            last_fault: fault_at.map(|at_ms| FaultView {
+                text: "panicked".into(),
+                at_ms,
+                current: true,
+            }),
+        }
+    }
+
+    fn current(ports: &DevicePorts, state: &'static str, fault_at: u64, now: u64) -> bool {
+        let mut seen = [port(state, Some(fault_at))];
+        ports.mark_returns(&mut seen, now);
+        seen[0].last_fault.as_ref().expect("fault").current
+    }
+
+    /// A fault is current until the board is served again after it; then it is the previous one. A board that
+    /// restarts between two reads (serving both times, a newer fault between) is back too.
+    #[test]
+    fn a_fault_is_current_until_the_board_is_served_again_after_it() {
+        let ports = DevicePorts::none();
+        // Not serving: the board has not come back.
+        assert!(current(&ports, "listening", 50, 60));
+        // First seen serving after the fault: back.
+        assert!(!current(&ports, "serving", 50, 100));
+        assert!(!current(&ports, "serving", 50, 110));
+        // A newer fault while it was serving at both reads: a session ended and another began.
+        assert!(!current(&ports, "serving", 150, 200));
+        // A fault, not served yet: current; served again: previous.
+        assert!(current(&ports, "listening", 250, 260));
+        assert!(!current(&ports, "serving", 250, 300));
+        let mut no_fault = [port("serving", None)];
+        ports.mark_returns(&mut no_fault, 400);
+        assert!(no_fault[0].last_fault.is_none());
+    }
+}
+
 #[cfg(all(test, feature = "sim"))]
 mod tests {
     use std::sync::Arc;
@@ -349,14 +464,14 @@ mod tests {
         });
 
         mcu.panic("panicked at src/main.rs:12:5:\r\nsimulated fault\r\n");
+        // Back: the fault is the previous one, still said.
         let now = until("the fault, and served again", &ports, |now| {
             now.iter().any(|port| {
                 port.path == board
                     && port.state == "serving"
-                    && port
-                        .last_fault
-                        .as_ref()
-                        .is_some_and(|fault| fault.text.contains("simulated fault"))
+                    && port.last_fault.as_ref().is_some_and(|fault| {
+                        fault.text.contains("simulated fault") && !fault.current
+                    })
             })
         });
         let fault = now

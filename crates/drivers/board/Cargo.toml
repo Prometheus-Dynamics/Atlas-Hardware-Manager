@@ -11,14 +11,16 @@ atlas-driver = { path = "../../core/driver" }
 atlas-session = { path = "../../board/session" }
 atlas-types = { path = "../../core/types" }
 async-trait = "0.1"
-orion = { workspace = true, features = ["actions"] }
+# provider: the hosted devices are found by the host's resource records (`hosted`).
+orion = { workspace = true, features = ["actions", "provider"] }
+# A hosted device's identity is the board entry of its `snapshot` answer, which is JSON (`hosted`).
+serde_json = "1"
 tokio = { version = "1", features = ["sync", "time"] }
 
 [dev-dependencies]
 atlas-sim-node = { path = "../../testing/sim-node" }
 orion = { workspace = true, features = ["topics", "actions"] }
 tokio = { version = "1", features = ["rt", "macros", "sync", "time"] }
-serde_json = "1"
 
 [lints]
 workspace = true

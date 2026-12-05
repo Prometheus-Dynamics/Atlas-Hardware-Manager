@@ -350,6 +350,9 @@ pub(crate) struct Target {
     family: String,
     product: String,
     capabilities: CapabilitySet,
+    /// The resource of a device a host serves (a microcontroller on the app's local server): the page reads
+    /// that resource, never the host node ([`atlas_board::hosted`]).
+    hosted: Option<String>,
 }
 
 pub(crate) fn target(core: &Core, id: &str) -> Result<Target, CallError> {
@@ -378,6 +381,11 @@ pub(crate) fn target(core: &Core, id: &str) -> Result<Target, CallError> {
                 .unwrap_or_default(),
             product,
             capabilities: record.capabilities.clone(),
+            hosted: record
+                .identity
+                .attributes
+                .get(atlas_board::hosted::RESOURCE)
+                .cloned(),
         })
     })
 }
@@ -1566,7 +1574,11 @@ async fn read(core: Core, first: Target) {
             "read_ms": now_ms(),
             "read": number,
         });
-        if let Some(handle) = handle {
+        if let (Some(handle), Some(resource)) = (&handle, &target.hosted) {
+            hosted_view(&core, &id, resource, handle, &mut view).await;
+            answered = true;
+            slots_read = true;
+        } else if let Some(handle) = handle {
             let found = matches!(handle.presence(), Presence::Found(_));
             // A call that the board keeps answering busy is being sent again, with no end of its
             // own: said on the page with how long so far, so nobody waits on a silent button, and
@@ -1772,6 +1784,41 @@ async fn read(core: Core, first: Target) {
     }
     core.retire(&fast_topic(&id));
     core.retire(&topic);
+}
+
+/// The page of a device a host serves (a microcontroller on the app's local server), from its resource and its
+/// port: the calls it offers, whether it can be located, and its port's last fault. Nothing of the host itself
+/// (its hardware, its logs, its slots) is the board's, so none of it is read.
+async fn hosted_view(core: &Core, id: &str, resource: &str, handle: &Handle, view: &mut Value) {
+    let found = matches!(handle.presence(), Presence::Found(_));
+    let offers = if found {
+        crate::helios::offers(handle, id).await.unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let port = core.device_ports().port_of(resource);
+    let fault = core
+        .device_ports()
+        .ports()
+        .into_iter()
+        .find(|seen| port.as_ref().is_some_and(|port| port.path == seen.path))
+        .and_then(|port| port.last_fault);
+    view["connection"] = if offers.is_empty() {
+        json!({ "live": false, "reason": "the board is not served on its port now" })
+    } else {
+        json!({ "live": true })
+    };
+    view["can_locate"] = json!(offers.iter().any(|call| call == "board.locate"));
+    view["hosted"] = json!({
+        "resource": resource,
+        "offers": offers,
+        "port": port.as_ref().map(|port| port.path.clone()),
+        "last_fault": fault,
+    });
+    view["hardware"] = json!([]);
+    view["logs"] = json!([]);
+    view["slots"] = json!({ "state": "none" });
+    view["actions"] = Value::Null;
 }
 
 /// Reads the open board `id` again, the slots too, and answers the number of the first read that
@@ -2291,6 +2338,18 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         "board.locate" => {
             let OnBoard { id } = args(name, arguments)?;
             let target = target(core, &id)?;
+            // A board whose resource offers it (a HeliOS board's, a microcontroller's) flashes its own lights.
+            if let Some(handle) = by_helios(core, &target, &id, name).await {
+                core.log().breadcrumb(&format!("locate on {id}"));
+                let result = crate::helios::call(&handle, &id, name, &json!({}))
+                    .await
+                    .map(|answer| {
+                        answer
+                            .as_str()
+                            .map_or_else(|| answer.to_string(), str::to_owned)
+                    });
+                return finish(core, &id, "locate", result);
+            }
             let handle = connected(core, &target)?;
             core.log().breadcrumb(&format!("locate on {id}"));
             let result = run_locate(handle).await;

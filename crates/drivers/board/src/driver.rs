@@ -13,6 +13,7 @@ use orion::node::Node;
 use tokio::sync::watch;
 
 use crate::discovery::{self, AddressSource};
+use crate::hosted::{self, DeviceHost};
 use crate::identity;
 use crate::lemnos;
 
@@ -54,6 +55,8 @@ pub struct BoardDriver {
     /// The identity each node was last read with, by address, and when it was last read with a
     /// board key (see [`BoardDriver::settle`]).
     known: Mutex<BTreeMap<String, Known>>,
+    /// Nodes in this process that host devices ([`hosted`]): their devices are offered, never they.
+    hosts: Vec<Arc<DeviceHost>>,
 }
 
 /// The identity a node was last held to, and when it was last read with its board key.
@@ -110,7 +113,15 @@ impl BoardDriver {
             expects_lemnos: Mutex::new(BTreeSet::new()),
             known_keys: Mutex::new(BTreeMap::new()),
             known: Mutex::new(BTreeMap::new()),
+            hosts: Vec::new(),
         }
+    }
+
+    /// Also offers the devices `host` hosts, on its link ([`hosted`]).
+    #[must_use]
+    pub fn hosting(mut self, host: Arc<DeviceHost>) -> Self {
+        self.hosts.push(host);
+        self
     }
 
     /// The session registry this driver keeps its nodes in.
@@ -195,6 +206,52 @@ impl BoardDriver {
     }
 }
 
+impl BoardDriver {
+    /// The devices `host` has Ready now, as candidates on `link`. A host that is not running yet, or not
+    /// answering, has none.
+    async fn hosted_on(&self, host: &DeviceHost, link: &Link) -> Vec<Candidate> {
+        let Some(address) = host.address() else {
+            return Vec::new();
+        };
+        let Some(handle) = self.sessions.handle(&address) else {
+            return Vec::new();
+        };
+        if !matches!(handle.presence(), Presence::Found(_)) {
+            return Vec::new();
+        }
+        let Ok(names) = handle.with_client(hosted::ready_devices).await else {
+            return Vec::new();
+        };
+        names
+            .iter()
+            .map(|name| Candidate {
+                link: link.id.clone(),
+                family: self.manifest.family.clone(),
+                address: hosted::candidate_address(&address, name),
+            })
+            .collect()
+    }
+
+    /// The identity of the device on `resource` that the host at `host` hosts.
+    async fn identify_hosted(
+        &self,
+        candidate: &Candidate,
+        host: &str,
+        resource: &str,
+    ) -> Result<Identity, DriverError> {
+        let handle = self.sessions.existing(host).ok_or_else(|| {
+            DriverError::Unsupported(format!("{host} is not a host this driver was told about"))
+        })?;
+        let name = resource.to_owned();
+        let board = handle
+            .with_client(move |orion| hosted::board_entry(orion, &name))
+            .await
+            .map_err(|error| unreachable(&candidate.address, &error.to_string()))?
+            .map_err(|reason| unreachable(&candidate.address, &reason))?;
+        hosted::identity(resource, &board, &candidate.link, host).map_err(DriverError::Incompatible)
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -228,10 +285,16 @@ impl Driver for BoardDriver {
                 });
             }
         }
+        for host in self.hosts.iter().filter(|host| host.link() == &link.id) {
+            found.extend(self.hosted_on(host, link).await);
+        }
         Ok(found)
     }
 
     async fn identify(&self, candidate: &Candidate) -> Result<Identity, DriverError> {
+        if let Some((host, resource)) = hosted::split_candidate(&candidate.address) {
+            return self.identify_hosted(candidate, host, resource).await;
+        }
         let handle: Handle = self.sessions.existing(&candidate.address).ok_or_else(|| {
             DriverError::Unsupported(format!(
                 "{} is not a node this driver was told about",
@@ -297,6 +360,9 @@ impl Driver for BoardDriver {
     }
 
     fn capabilities(&self, device: &Identity) -> CapabilitySet {
+        if hosted::is_hosted(device) {
+            return hosted::capabilities();
+        }
         identity::capabilities(device)
     }
 }

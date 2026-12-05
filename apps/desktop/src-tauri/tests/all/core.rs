@@ -797,3 +797,95 @@ fn the_retry_waits_are_the_products_and_a_scale_keeps_their_doubling_and_cap() {
     // A scale of 0 is read as 1, never as a division by zero.
     assert_eq!(scaled(feed, 0), feed);
 }
+
+/// The simulated microcontroller's key: its board and its chip id (`sim.mcu` gives the first one plugged
+/// in `0a1b2c3d4e00`).
+const MCU: &str = "bench-c5:0a1b2c3d4e00";
+
+/// A microcontroller the local server serves is a device, keyed by its board and chip id from its resource,
+/// with the name and modules it says; the board page reaches it through its resource. A port whose board
+/// speaks no Orion is no device, and neither is the local server. Unplugged, the board goes offline.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_served_microcontroller_is_a_device_reached_through_its_resource() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut options = options(dir.path());
+    options.scene = "empty".into();
+    let core = Core::open(options).await;
+    ask(
+        &core,
+        "sim.mcu",
+        json!({ "plug": "bench-c5", "plain": "rst:0x1 (POWERON_RESET),boot:0x2b\n" }),
+    )
+    .await;
+    until(&core, |core| {
+        presence(core, MCU).as_deref() == Some("online")
+    })
+    .await;
+    let record = device(&core, MCU);
+    assert_eq!(devices(&core).len(), 1, "{:?}", devices(&core));
+    assert_eq!(record["name"], "Simulated bench-c5", "{record}");
+    assert_eq!(record["identity"]["link"], "usb-serial", "{record}");
+    assert_eq!(
+        record["identity"]["attributes"]["hosted.modules"], "core board",
+        "{record}"
+    );
+    assert!(
+        record["identity"]["address"]
+            .as_str()
+            .is_some_and(|address| address.starts_with("orion+tcp://127.0.0.1:")),
+        "{record}"
+    );
+
+    let offers = ask(&core, "board.helios.offers", json!({ "id": MCU })).await;
+    assert!(
+        offers["calls"]
+            .as_array()
+            .is_some_and(|calls| calls.iter().any(|call| call == "board.journal")),
+        "{offers}"
+    );
+    let journal = ask(&core, "board.journal", json!({ "id": MCU, "lines": 20 })).await;
+    assert!(
+        journal["entries"]
+            .as_array()
+            .is_some_and(|entries| !entries.is_empty()),
+        "{journal}"
+    );
+
+    // The page reads the board's resource and its port, never the host: no hardware, no logs, no slots.
+    ask(&core, "board.open", json!({ "id": MCU })).await;
+    until(&core, |core| board(core, MCU)["connection"]["live"] == true).await;
+    let page = board(&core, MCU);
+    assert_eq!(page["can_locate"], true, "{page}");
+    assert_eq!(page["hardware"], json!([]), "{page}");
+    assert_eq!(page["slots"]["state"], "none", "{page}");
+    assert_eq!(
+        page["hosted"]["resource"], "helios-bench-c5-0a1b2c3d4e00",
+        "{page}"
+    );
+    assert!(page["hosted"]["last_fault"].is_null(), "{page}");
+    let located = ask(&core, "board.locate", json!({ "id": MCU })).await;
+    assert_eq!(located, "flashing the lights");
+
+    // It panics and starts again: the page says the fault, the previous one once the board is back.
+    ask(
+        &core,
+        "sim.mcu",
+        json!({ "panic": "panicked at src/main.rs:7:1:\nsimulated fault\n" }),
+    )
+    .await;
+    until(&core, |core| {
+        let fault = &board(core, MCU)["hosted"]["last_fault"];
+        fault["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("simulated fault"))
+            && fault["current"] == false
+            && board(core, MCU)["connection"]["live"] == true
+    })
+    .await;
+
+    ask(&core, "sim.mcu", json!({ "unplug": true })).await;
+    until(&core, |core| {
+        presence(core, MCU).as_deref() == Some("offline")
+    })
+    .await;
+}

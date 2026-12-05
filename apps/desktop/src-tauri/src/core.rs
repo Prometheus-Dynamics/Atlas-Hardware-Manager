@@ -133,6 +133,12 @@ pub struct Parts {
     /// Where the in-process Orion local server finds devices on USB serial ports ([`crate::mcu`]). `None`
     /// runs no local server and listens to no port.
     pub device_ports: Option<orion::local_server::PortSource>,
+    /// The board driver's host for the local server's devices: told the server's address once it runs, so the
+    /// microcontrollers it serves are found as devices ([`atlas_board::hosted`]).
+    pub device_host: Option<Arc<atlas_board::DeviceHost>>,
+    /// The local server's ports for the drivers that need to know which are serving a device (the Espressif
+    /// driver leaves those out): the core sets it once the server runs.
+    pub ports_seen: Arc<crate::mcu::PortsSeen>,
 }
 
 impl std::fmt::Debug for Parts {
@@ -363,6 +369,8 @@ impl Core {
             esp: esp_backend,
             seen_boards,
             device_ports,
+            device_host,
+            ports_seen,
         } = parts;
         let device_ports = Arc::new(device_ports.map_or_else(
             crate::mcu::DevicePorts::none,
@@ -370,6 +378,13 @@ impl Core {
         ));
         if let Some(problem) = device_ports.problem() {
             log.notice(problem);
+        }
+        ports_seen.set(Arc::clone(&device_ports));
+        if let (Some(host), Some(address)) = (&device_host, device_ports.address()) {
+            match address.parse() {
+                Ok(address) => host.set(address),
+                Err(error) => log.notice(&format!("the local server's address {address}: {error}")),
+            }
         }
         // A real disk is written by the privileged helper, when it is beside the app.
         let disk_writer = disk_writer.or_else(|| {

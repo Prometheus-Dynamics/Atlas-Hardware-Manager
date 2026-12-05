@@ -12,13 +12,17 @@
 //! - [`identity`] maps a hello document and Lemnos's state to an [`atlas_types::Identity`] and
 //!   grants the capabilities the node offers. [`lemnos`] reads Lemnos's state into
 //!   [`atlas_types::LemnosState`].
+//! - [`hosted`]: the devices a node in this process hosts (the app's local server's microcontrollers), each
+//!   offered as its own device, keyed `<board>:<chip id>`, the host never.
 //!
 //! The driver depends on no other driver crate. Its tests run against Orion's comm core and
 //! the simulated node (`atlas-sim-node`) on a real socket and port.
 
 pub mod discovery;
 mod driver;
+pub mod hosted;
 pub mod identity;
 pub mod lemnos;
 
 pub use driver::{BoardDriver, FAMILY, LINK_KINDS};
+pub use hosted::DeviceHost;
