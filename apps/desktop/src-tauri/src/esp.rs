@@ -1988,7 +1988,7 @@ async fn watch_stop(core: &Core, arguments: Value) -> CallResult {
     Ok(json!({ "device": req.device, "stopped": stopped }))
 }
 
-/// Parses latest `[CFG]` key=value entries and `[FRAME]` metadata/data from watched serial lines.
+/// Parses latest `[CFG]` JSON object or `key=value` entries and `[FRAME]` metadata/data from watched serial lines.
 fn parse_cfg_and_frame<'a>(
     lines: impl Iterator<Item = &'a CaptureRecord>,
 ) -> (Option<BTreeMap<String, String>>, Option<Value>) {
@@ -2000,12 +2000,40 @@ fn parse_cfg_and_frame<'a>(
             .strip_prefix("[CFG]")
             .or_else(|| trimmed.find("[CFG]").map(|i| &trimmed[i + "[CFG]".len()..]))
         {
-            for tok in rest.split_whitespace() {
-                if let Some((k, v)) = tok.split_once('=') {
-                    let key = k.trim();
-                    let val = v.trim().trim_matches(|c: char| matches!(c, ',' | ';'));
-                    if !key.is_empty() && !val.is_empty() {
-                        cfg.insert(key.to_owned(), val.to_owned());
+            let body = rest.trim();
+            if body.starts_with('{')
+                && let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(body)
+            {
+                for (k, v) in obj {
+                    let flat = match v {
+                        Value::String(s) => s,
+                        Value::Number(n) => n.to_string(),
+                        Value::Bool(b) => b.to_string(),
+                        Value::Array(arr) => arr
+                            .iter()
+                            .map(|el| match el {
+                                Value::String(s) => s.clone(),
+                                Value::Number(n) => n.to_string(),
+                                Value::Bool(b) => b.to_string(),
+                                other => other.to_string(),
+                            })
+                            .collect::<Vec<_>>()
+                            .join(","),
+                        Value::Null => continue,
+                        other => other.to_string(),
+                    };
+                    if !k.is_empty() && !flat.is_empty() {
+                        cfg.insert(k, flat);
+                    }
+                }
+            } else {
+                for tok in body.split_whitespace() {
+                    if let Some((k, v)) = tok.split_once('=') {
+                        let key = k.trim();
+                        let val = v.trim().trim_matches(|c: char| matches!(c, ',' | ';'));
+                        if !key.is_empty() && !val.is_empty() {
+                            cfg.insert(key.to_owned(), val.to_owned());
+                        }
                     }
                 }
             }
@@ -8543,4 +8571,44 @@ async fn ui_compute_efficiency(core: &Core, arguments: Value) -> CallResult {
         "report": report,
         "markdown": markdown,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_cfg_and_frame_handles_full_v2_json_and_r8_frame() {
+        let records = [
+            CaptureRecord {
+                ts_ms: 100,
+                seq: 1,
+                port: "/dev/ttyACM0".into(),
+                serial: None,
+                line: r#"[CFG] {"board":"esp32p4","camera":"ov5647","family":"16h5","mode":"tag","threshold":128,"decimate":2,"led":[0,180,220],"fps_cap":0}"#.into(),
+            },
+            CaptureRecord {
+                ts_ms: 200,
+                seq: 2,
+                port: "/dev/ttyACM0".into(),
+                serial: None,
+                line: "[FRAME] w=80 h=60 fmt=r8 b64=AAAA".into(),
+            },
+        ];
+        let (cfg, frame) = parse_cfg_and_frame(records.iter());
+        let cfg = cfg.expect("cfg parsed");
+        assert_eq!(cfg.get("board").map(String::as_str), Some("esp32p4"));
+        assert_eq!(cfg.get("camera").map(String::as_str), Some("ov5647"));
+        assert_eq!(cfg.get("family").map(String::as_str), Some("16h5"));
+        assert_eq!(cfg.get("mode").map(String::as_str), Some("tag"));
+        assert_eq!(cfg.get("threshold").map(String::as_str), Some("128"));
+        assert_eq!(cfg.get("decimate").map(String::as_str), Some("2"));
+        assert_eq!(cfg.get("led").map(String::as_str), Some("0,180,220"));
+        assert_eq!(cfg.get("fps_cap").map(String::as_str), Some("0"));
+        let frame = frame.expect("frame parsed");
+        assert_eq!(frame["w"].as_f64(), Some(80.0));
+        assert_eq!(frame["h"].as_f64(), Some(60.0));
+        assert_eq!(frame["fmt"].as_str(), Some("r8"));
+        assert_eq!(frame["b64"].as_str(), Some("AAAA"));
+    }
 }

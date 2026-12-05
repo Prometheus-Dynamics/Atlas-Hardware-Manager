@@ -80,6 +80,8 @@ export type EspWatchSnapshot = {
   reconnects: number;
   lines: EspCaptureRecord[];
   telemetry: EspTelemetrySummary | null;
+  cfg?: Record<string, string> | null;
+  frame?: Record<string, unknown> | null;
   fault_count?: number;
   latest_fault?: EspSerialFault | null;
   error: string | null;
@@ -3494,10 +3496,13 @@ export type EspCommandResult = {
 };
 
 export type EspParsedConfig = {
+  board?: string;
+  camera?: string;
   mode?: string;
   tag_family?: string;
   threshold?: number;
   decimate?: number;
+  fps_cap?: number;
   blur?: number;
   led?: string;
   stream?: boolean;
@@ -3515,6 +3520,7 @@ export type EspParsedFrame = {
   format?: string;
   bytes?: number;
   dataUrl?: string;
+  r8B64?: string;
   rawLine: string;
 };
 

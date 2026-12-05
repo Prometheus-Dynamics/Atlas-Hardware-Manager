@@ -1307,11 +1307,23 @@
     );
   });
 
+  const liveCameraTopic = $derived.by(() => {
+    if (activeCamera?.kind === "topic" && activeCamera.topic) {
+      return activeCamera.topic;
+    }
+    return "styx.cam0.preview";
+  });
+
   const pipelinePreviewUrl = $derived.by(() => {
     if (!online) return null;
-    if (IS_WEB_MODE) return "/stream?topic=pipeline.preview";
-    if (hasLiveDaedalus && resolvedAppUrl && (resolvedAppUrl.startsWith("http://") || resolvedAppUrl.startsWith("https://"))) {
-      return `${resolvedAppUrl.replace(/\/+$/, "")}/stream?topic=pipeline.preview`;
+    const topic = liveCameraTopic;
+    if (IS_WEB_MODE) return `/stream?topic=${encodeURIComponent(topic)}`;
+    if (
+      (hasLiveDaedalus || activeCamera?.kind === "topic") &&
+      resolvedAppUrl &&
+      (resolvedAppUrl.startsWith("http://") || resolvedAppUrl.startsWith("https://"))
+    ) {
+      return `${resolvedAppUrl.replace(/\/+$/, "")}/stream?topic=${encodeURIComponent(topic)}`;
     }
     return null;
   });
@@ -1471,7 +1483,7 @@
   }
 
   function popoutPipelinePreview() {
-    const camId = usePipelinePreviewMjpeg || hasLiveDaedalus || resolvedAppUrl ? "pipeline.preview" : (activeCamera?.id ?? "pipeline.preview");
+    const camId = activeCamera?.id ?? `${liveCameraTopic}:frame`;
     void openPopoutStream(boardId, camId, `${activePipe.name} — Pipeline Preview`);
   }
 

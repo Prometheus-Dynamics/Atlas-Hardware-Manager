@@ -54,16 +54,19 @@
   let notice = $state<{ tone: "ok" | "err" | "info" | "warn"; text: string } | null>(null);
   let lastOpDismissed = $state("");
 
-  // Interactive CV pipeline controls (synced from `[CFG]` lines without clobbering active user edits).
-  let cfgMode = $state("apriltag");
-  let cfgTagFamily = $state("36h11");
-  let cfgThreshold = $state(45);
-  let cfgDecimate = $state(2.0);
-  let cfgBlur = $state(0.0);
+  // Interactive CV pipeline controls synced from Lab `full-v2` `[CFG]` JSON / key=value lines.
+  let cfgMode = $state("tag");
+  let cfgTagFamily = $state("16h5");
+  let cfgThreshold = $state(128);
+  let cfgDecimate = $state(2);
+  let cfgFpsCap = $state(0);
+  let cfgLedRgb = $state("0,180,220");
   let lastSyncedCfgSeq = -1;
 
-  // Camera stream & snapshot state.
+  // Camera stream, `fmt=r8` canvas decoder, and snapshot state.
   let streamActive = $state(false);
+  let streamFpsTarget = $state(4);
+  let r8CanvasEl = $state<HTMLCanvasElement | null>(null);
   let savingSnapshot = $state(false);
   let cameraNote = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
 
@@ -247,26 +250,47 @@
     };
   });
 
-  // Parse `[CFG] ...` lines from serial watch output.
+  // Parse `[CFG] {...}` JSON objects (Lab `full-v2`) AND `key=value` lines + `watch.cfg` snapshot.
   const parsedConfig = $derived.by((): EspParsedConfig => {
-    const raw: Record<string, string> = {};
+    const raw: Record<string, string> = { ...(watch?.cfg ?? {}) };
     let seq: number | undefined;
     for (const ln of lines) {
-      if (!/\[CFG\]/i.test(ln.line)) continue;
+      const idx = ln.line.toUpperCase().indexOf("[CFG]");
+      if (idx < 0) continue;
       seq = ln.seq;
+      const body = ln.line.slice(idx + 5).trim();
+      if (body.startsWith("{")) {
+        try {
+          const obj = JSON.parse(body) as Record<string, unknown>;
+          for (const [k, v] of Object.entries(obj)) {
+            if (v === null || v === undefined) continue;
+            if (Array.isArray(v)) {
+              raw[k.toLowerCase()] = v.map((x) => String(x)).join(",");
+            } else {
+              raw[k.toLowerCase()] = String(v);
+            }
+          }
+          continue;
+        } catch {
+          // Fall through to key=value parsing
+        }
+      }
       const kvRe = /\b([a-zA-Z0-9_.-]+)=([^\s,;|]+)/g;
       let m: RegExpExecArray | null;
-      while ((m = kvRe.exec(ln.line)) !== null) {
+      while ((m = kvRe.exec(body)) !== null) {
         raw[m[1]!.toLowerCase()] = m[2]!;
       }
     }
     const num = (v?: string) => (v !== undefined && Number.isFinite(Number(v)) ? Number(v) : undefined);
     const streamRaw = raw["stream"];
     return {
+      board: raw["board"],
+      camera: raw["camera"],
       mode: raw["mode"] ?? raw["cv_mode"] ?? raw["pipeline"],
-      tag_family: raw["tag_family"] ?? raw["family"],
+      tag_family: raw["family"] ?? raw["tag_family"],
       threshold: num(raw["threshold"] ?? raw["thresh"]),
       decimate: num(raw["decimate"] ?? raw["quad_decimate"]),
+      fps_cap: num(raw["fps_cap"]),
       blur: num(raw["blur"] ?? raw["sigma"]),
       led: raw["led"],
       stream: streamRaw !== undefined ? /^(1|true|on)$/i.test(streamRaw) : undefined,
@@ -282,14 +306,15 @@
       lastSyncedCfgSeq = cfg.seq;
       if (cfg.mode) cfgMode = cfg.mode;
       if (cfg.tag_family) cfgTagFamily = cfg.tag_family;
-      if (cfg.threshold !== undefined) cfgThreshold = cfg.threshold;
-      if (cfg.decimate !== undefined) cfgDecimate = cfg.decimate;
-      if (cfg.blur !== undefined) cfgBlur = cfg.blur;
+      if (cfg.threshold !== undefined) cfgThreshold = Math.round(cfg.threshold);
+      if (cfg.decimate !== undefined) cfgDecimate = Math.max(1, Math.min(4, Math.round(cfg.decimate)));
+      if (cfg.fps_cap !== undefined) cfgFpsCap = Math.max(0, Math.min(120, Math.round(cfg.fps_cap)));
+      if (cfg.led) cfgLedRgb = cfg.led;
       if (cfg.stream !== undefined) streamActive = cfg.stream;
     }
   });
 
-  // Parse `[FRAME] ...` lines (both base64 JPEG payloads and metadata-only lines).
+  // Parse `[FRAME] ...` lines (both Lab `full-v2` `w=80 h=60 fmt=r8 b64=...` AND base64 JPEG payloads).
   const parsedCamera = $derived.by(() => {
     let latest: EspParsedFrame | null = null;
     let frameCount = 0;
@@ -302,26 +327,67 @@
         return m ? m[1] : undefined;
       };
       const num = (v?: string) => (v !== undefined && Number.isFinite(Number(v)) ? Number(v) : undefined);
-      const rawData = getToken("data") ?? getToken("jpeg") ?? getToken("b64") ?? getToken("img");
+      const fmt = (getToken("fmt") ?? getToken("format") ?? "").toLowerCase();
+      const rawData = getToken("b64") ?? getToken("data") ?? getToken("jpeg") ?? getToken("img");
+      const width = num(getToken("w") ?? getToken("width"));
+      const height = num(getToken("h") ?? getToken("height"));
       let dataUrl: string | undefined;
+      let r8B64: string | undefined;
       if (rawData && rawData.length >= 16) {
-        dataUrl = rawData.startsWith("data:") ? rawData : `data:image/jpeg;base64,${rawData}`;
+        if (fmt === "r8" || fmt === "gray" || fmt === "gray8" || fmt === "y8") {
+          r8B64 = rawData;
+        } else {
+          dataUrl = rawData.startsWith("data:") ? rawData : `data:image/jpeg;base64,${rawData}`;
+        }
       }
       const prevFrame = latest as EspParsedFrame | null;
       latest = {
         seq: ln.seq,
         ts_ms: ln.ts_ms,
-        width: num(getToken("w") ?? getToken("width")),
-        height: num(getToken("h") ?? getToken("height")),
+        width: width ?? prevFrame?.width,
+        height: height ?? prevFrame?.height,
         tags: num(getToken("tags")),
         fps: num(getToken("fps")),
-        format: getToken("fmt") ?? getToken("format") ?? (dataUrl ? "JPEG" : undefined),
+        format: fmt ? fmt.toUpperCase() : dataUrl ? "JPEG" : undefined,
         bytes: num(getToken("bytes") ?? getToken("size")),
-        dataUrl: dataUrl ?? prevFrame?.dataUrl,
+        dataUrl: r8B64 ? undefined : (dataUrl ?? prevFrame?.dataUrl),
+        r8B64: r8B64 ?? (dataUrl ? undefined : prevFrame?.r8B64),
         rawLine: text,
       };
     }
     return { latest, frameCount };
+  });
+
+  // Paint `fmt=r8` 8-bit grayscale frames cleanly onto `<canvas>` whenever a new `[FRAME]` arrives!
+  $effect(() => {
+    const frame = parsedCamera.latest;
+    const canvas = r8CanvasEl;
+    if (!canvas || !frame?.r8B64 || !frame.width || !frame.height) return;
+    const w = Math.max(1, Math.round(frame.width));
+    const h = Math.max(1, Math.round(frame.height));
+    try {
+      const bin = atob(frame.r8B64);
+      if (canvas.width !== w || canvas.height !== h) {
+        canvas.width = w;
+        canvas.height = h;
+      }
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      const img = ctx.createImageData(w, h);
+      const rgba = img.data;
+      const count = Math.min(w * h, bin.length);
+      for (let i = 0; i < count; i++) {
+        const v = bin.charCodeAt(i);
+        const o = i * 4;
+        rgba[o] = v;
+        rgba[o + 1] = v;
+        rgba[o + 2] = v;
+        rgba[o + 3] = 255;
+      }
+      ctx.putImageData(img, 0, 0);
+    } catch {
+      // Ignore partial/malformed base64 line
+    }
   });
 
   // Always prefer the live latest 1 Hz tick (`p`) over the cumulative 200-line soak summary (`t`)
@@ -551,11 +617,11 @@
   async function applyAllPipelineSettings() {
     if (!activePortPath || sendingCmd) return;
     const commands = [
+      `SET family=${cfgTagFamily}`,
       `SET mode=${cfgMode}`,
-      `SET tag_family=${cfgTagFamily}`,
       `SET threshold=${Math.round(cfgThreshold)}`,
-      `SET decimate=${Number(cfgDecimate).toFixed(1)}`,
-      `SET blur=${Number(cfgBlur).toFixed(1)}`,
+      `SET decimate=${Math.max(1, Math.min(4, Math.round(cfgDecimate)))}`,
+      `SET fps_cap=${Math.max(0, Math.min(120, Math.round(cfgFpsCap)))}`,
     ];
     for (const cmd of commands) {
       const ok = await sendEspCommand(cmd);
@@ -563,34 +629,37 @@
     }
     notice = {
       tone: "ok",
-      text: `Applied CV pipeline (${cfgMode}, ${cfgTagFamily}, thr=${Math.round(cfgThreshold)}, dec=${Number(cfgDecimate).toFixed(1)}, blur=${Number(cfgBlur).toFixed(1)}).`,
+      text: `Applied CV pipeline (${cfgMode}, ${cfgTagFamily}, thr=${Math.round(cfgThreshold)}, dec=${Math.round(cfgDecimate)}, cap=${Math.round(cfgFpsCap)}).`,
     };
   }
 
   async function toggleCameraStream() {
     const next = !streamActive;
-    const ok = await sendEspCommand(next ? "STREAM ON" : "STREAM OFF", next ? "Start Stream" : "Stop Stream");
+    const cmd = next ? `STREAM ON ${streamFpsTarget}` : "STREAM OFF";
+    const ok = await sendEspCommand(cmd, next ? `Start Stream (${streamFpsTarget} fps)` : "Stop Stream");
     if (ok) streamActive = next;
   }
 
   async function saveCameraSnapshot() {
     const frame = parsedCamera.latest;
-    if (!frame?.dataUrl || savingSnapshot) return;
+    const dataUrl = frame?.r8B64 && r8CanvasEl ? r8CanvasEl.toDataURL("image/png") : frame?.dataUrl;
+    if (!dataUrl || savingSnapshot) return;
     savingSnapshot = true;
     cameraNote = null;
-    const filename = `atlas-mcu-${(espDeviceKey || "esp32").replace(/[^a-z0-9-_]+/gi, "_")}-${Date.now()}.jpg`;
+    const ext = dataUrl.startsWith("data:image/png") ? "png" : "jpg";
+    const filename = `atlas-mcu-${(espDeviceKey || "esp32").replace(/[^a-z0-9-_]+/gi, "_")}-${Date.now()}.${ext}`;
     try {
       if (!IS_WEB_MODE) {
         const res = await call<{ path: string; display_path?: string; bytes: number }>("camera.snapshot.save", {
           filename,
-          data_base64: frame.dataUrl,
+          data_base64: dataUrl,
         });
         cameraNote = {
           tone: "ok",
           text: `Saved snapshot to ${res.display_path || res.path} (${(res.bytes / 1024).toFixed(1)} KB)`,
         };
       } else {
-        const resp = await fetch(frame.dataUrl);
+        const resp = await fetch(dataUrl);
         const blob = await resp.blob();
         const blobUrl = URL.createObjectURL(blob);
         const a = document.createElement("a");
@@ -884,9 +953,9 @@
                 <div><span class="faint">CV Mode</span><b>{parsedConfig.mode ?? cfgMode}</b></div>
                 <div><span class="faint">Tag Family</span><b>{parsedConfig.tag_family ?? cfgTagFamily}</b></div>
                 <div><span class="faint">Threshold</span><b>{parsedConfig.threshold ?? cfgThreshold}</b></div>
-                <div><span class="faint">Decimate</span><b>{(parsedConfig.decimate ?? cfgDecimate).toFixed(1)}</b></div>
-                <div><span class="faint">Blur</span><b>{(parsedConfig.blur ?? cfgBlur).toFixed(1)}</b></div>
-                <div><span class="faint">Status LED</span><b>{telemetry?.led ?? "—"}</b></div>
+                <div><span class="faint">Decimate</span><b>{Math.round(parsedConfig.decimate ?? cfgDecimate)}</b></div>
+                <div><span class="faint">FPS Cap</span><b>{(parsedConfig.fps_cap ?? cfgFpsCap) === 0 ? "Uncapped" : `${parsedConfig.fps_cap ?? cfgFpsCap} fps`}</b></div>
+                <div><span class="faint">Camera / LED</span><b>{[parsedConfig.camera, telemetry?.led ? `RGB(${telemetry.led})` : ""].filter(Boolean).join(" · ") || "—"}</b></div>
               </div>
               <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:2px">
                 <button type="button" class="btn sm" onclick={() => (tab = "cameras")}>
@@ -960,10 +1029,11 @@
                   <label class="ctrl-lbl" for="mcu-cv-mode">
                     <span class="faint">CV Mode</span>
                     <select id="mcu-cv-mode" class="sel" bind:value={cfgMode}>
-                      <option value="apriltag">apriltag</option>
-                      <option value="color">color</option>
-                      <option value="passthrough">passthrough</option>
-                      <option value="idle">idle</option>
+                      <option value="tag">tag (AprilTag)</option>
+                      <option value="sobel">sobel (Edges)</option>
+                      <option value="otsu">otsu (Threshold)</option>
+                      <option value="ccl">ccl (Components)</option>
+                      <option value="fast">fast (FAST-9 Corners)</option>
                     </select>
                   </label>
                   <button
@@ -976,19 +1046,19 @@
 
                 <div class="ctrl-row">
                   <label class="ctrl-lbl" for="mcu-tag-family">
-                    <span class="faint">AprilTag Family</span>
+                    <span class="faint">Tag Family</span>
                     <select id="mcu-tag-family" class="sel" bind:value={cfgTagFamily}>
-                      <option value="36h11">36h11</option>
                       <option value="16h5">16h5</option>
                       <option value="25h9">25h9</option>
-                      <option value="36h10">36h10</option>
+                      <option value="36h11">36h11</option>
+                      <option value="aruco4x4">aruco4x4</option>
                     </select>
                   </label>
                   <button
                     type="button"
                     class="btn sm"
                     disabled={!activePortPath || sendingCmd}
-                    onclick={() => sendEspCommand(`SET tag_family=${cfgTagFamily}`, "Set Tag Family")}
+                    onclick={() => sendEspCommand(`SET family=${cfgTagFamily}`, "Set Family")}
                   >Set</button>
                 </div>
               </div>
@@ -1019,31 +1089,31 @@
                   <div class="ctrl-lbl">
                     <div class="slider-top">
                       <span class="faint">Quad Decimate</span>
-                      <b class="mono">{Number(cfgDecimate).toFixed(1)}</b>
+                      <b class="mono">{Math.round(cfgDecimate)}×</b>
                     </div>
-                    <input type="range" min="1" max="4" step="0.5" bind:value={cfgDecimate} />
+                    <input type="range" min="1" max="4" step="1" bind:value={cfgDecimate} />
                   </div>
                   <button
                     type="button"
                     class="btn sm"
                     disabled={!activePortPath || sendingCmd}
-                    onclick={() => sendEspCommand(`SET decimate=${Number(cfgDecimate).toFixed(1)}`, "Set Decimate")}
+                    onclick={() => sendEspCommand(`SET decimate=${Math.round(cfgDecimate)}`, "Set Decimate")}
                   >Set</button>
                 </div>
 
                 <div class="ctrl-row">
                   <div class="ctrl-lbl">
                     <div class="slider-top">
-                      <span class="faint">Gaussian Blur</span>
-                      <b class="mono">{Number(cfgBlur).toFixed(1)}</b>
+                      <span class="faint">FPS Cap (0 = Uncapped)</span>
+                      <b class="mono">{Math.round(cfgFpsCap) === 0 ? "Uncapped" : `${Math.round(cfgFpsCap)} fps`}</b>
                     </div>
-                    <input type="range" min="0" max="5" step="0.1" bind:value={cfgBlur} />
+                    <input type="range" min="0" max="120" step="5" bind:value={cfgFpsCap} />
                   </div>
                   <button
                     type="button"
                     class="btn sm"
                     disabled={!activePortPath || sendingCmd}
-                    onclick={() => sendEspCommand(`SET blur=${Number(cfgBlur).toFixed(1)}`, "Set Blur")}
+                    onclick={() => sendEspCommand(`SET fps_cap=${Math.round(cfgFpsCap)}`, "Set FPS Cap")}
                   >Set</button>
                 </div>
               </div>
@@ -1124,7 +1194,7 @@
           <button
             type="button"
             class="btn sm quiet"
-            disabled={!parsedCamera.latest?.dataUrl || savingSnapshot}
+            disabled={(!parsedCamera.latest?.dataUrl && !parsedCamera.latest?.r8B64) || savingSnapshot}
             onclick={saveCameraSnapshot}
           >
             <Icon name="download" />{savingSnapshot ? "Saving…" : "Save Snapshot"}
@@ -1136,7 +1206,28 @@
         {/if}
 
         <div class="cam-stage">
-          {#if parsedCamera.latest?.dataUrl}
+          {#if parsedCamera.latest?.r8B64 && parsedCamera.latest.width && parsedCamera.latest.height}
+            <div class="cam-frame-wrap">
+              <canvas
+                bind:this={r8CanvasEl}
+                class="cam-img cam-r8-canvas"
+                aria-label="Live MCU grayscale camera frame"
+              ></canvas>
+              <div class="cam-hud mono">
+                <span>{parsedCamera.latest.width}×{parsedCamera.latest.height} · R8</span>
+                {#if parsedConfig.camera}
+                  <span>{parsedConfig.camera}</span>
+                {/if}
+                {#if parsedCamera.latest.tags !== undefined}
+                  <span>Tags: {parsedCamera.latest.tags}</span>
+                {/if}
+                {#if parsedCamera.latest.fps !== undefined}
+                  <span>{parsedCamera.latest.fps.toFixed(1)} fps</span>
+                {/if}
+                <span>Frame #{parsedCamera.latest.seq}</span>
+              </div>
+            </div>
+          {:else if parsedCamera.latest?.dataUrl}
             <div class="cam-frame-wrap">
               <img class="cam-img" src={parsedCamera.latest.dataUrl} alt="Live MCU camera frame" />
               <div class="cam-hud mono">
@@ -1288,25 +1379,44 @@
               {/if}
             </div>
             <div class="mcu-card-body">
-              <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
                 <button
                   type="button"
                   class="btn sm"
                   disabled={!activePortPath || sendingCmd}
-                  onclick={() => sendEspCommand("SET led=on", "LED On")}
-                >LED On</button>
+                  onclick={() => sendEspCommand("SET led=0,180,220", "LED Cyan")}
+                >Cyan</button>
+                <button
+                  type="button"
+                  class="btn sm"
+                  disabled={!activePortPath || sendingCmd}
+                  onclick={() => sendEspCommand("SET led=220,30,45", "LED Crimson")}
+                >Crimson</button>
+                <button
+                  type="button"
+                  class="btn sm"
+                  disabled={!activePortPath || sendingCmd}
+                  onclick={() => sendEspCommand("SET led=40,210,90", "LED Green")}
+                >Green</button>
                 <button
                   type="button"
                   class="btn sm quiet"
                   disabled={!activePortPath || sendingCmd}
-                  onclick={() => sendEspCommand("SET led=off", "LED Off")}
-                >LED Off</button>
+                  onclick={() => sendEspCommand("SET led=0,0,0", "LED Off")}
+                >Off</button>
+                <input
+                  class="inp mono"
+                  style="width:94px;height:22px"
+                  aria-label="LED RGB values"
+                  placeholder="r,g,b"
+                  bind:value={cfgLedRgb}
+                />
                 <button
                   type="button"
                   class="btn sm pri"
                   disabled={!activePortPath || sendingCmd}
-                  onclick={() => sendEspCommand("LED BLINK", "LED Blink")}
-                ><Icon name="sun" />Blink LED</button>
+                  onclick={() => sendEspCommand(`SET led=${cfgLedRgb.trim() || "0,180,220"}`, "Set LED RGB")}
+                ><Icon name="sun" />Set RGB</button>
               </div>
               {#if Object.keys(parsedLineTelemetry.imuReadings).length > 0}
                 <div class="kv-grid mono" style="margin-top:4px">
@@ -1785,6 +1895,11 @@
     border: 1px solid var(--glass-border);
     object-fit: contain;
     background: #000;
+  }
+  .cam-r8-canvas {
+    width: min(560px, 100%);
+    height: auto;
+    image-rendering: pixelated;
   }
   .cam-hud {
     display: flex;
