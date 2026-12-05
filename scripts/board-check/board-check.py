@@ -32,6 +32,14 @@ Items:
               count through Orion, read before and after the load; on an image without styx-orion-bridge, a PV slot's
               own frame counter over --app), must each be at least SUPPLY_MIN_V (5.0 V, user ruling 2026-12-01). The firmware's
               under-voltage bit missed a Raze #1 supply that sagged to 3.83 V at 0.70 A and reset the board.
+              On the bench (the serial is listed in <state>/bench, one per line; user ruling 2026-12-05: the bench
+              power stays as it is) the voltages, current and sag are printed the same, and the verdict is what the
+              floor stands for: no under-voltage alarm (rpi_volt, sampled each second of the load, and the kernel's
+              "Undervoltage detected" lines) and no reset or brown-out (the boot id) during the load.
+  leds        the LED ring is dark for the whole check (`atlas leds <board> dark`, Lemnos indicator/1 + pixels/1: Atlas
+              holds the ring's application layer with a dark frame, again after the settings item's restart) and is put
+              back at the end, also when the check fails (user ruling 2026-12-05: on the bench the ring pulls the board's
+              supply down). RED when it could not be darkened: another caller owns the ring (Lemnos has no dim over it).
   camera      the cameras as Styx reports them through Orion (action styx.list on the node, served by
               styx-orion-bridge beside styx-service; Styx b6296888 crates/out/orion/src/control): asked twice
               CAMERA_GAP_S apart, every listed camera must be `streaming` with its delivered-frame count gone up.
@@ -76,6 +84,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # It lands in the build folder ($CARGO_TARGET_DIR, else the one-tree folder on the NVMe drive).
 ORION_RUN = os.environ.get("ORION_RUN") or os.path.join(
     os.environ.get("CARGO_TARGET_DIR", "/mnt/nvme-wd/agy/target/atlas"), "release", "orion-run")
+# Atlas's own command line (crates/tools/cli), for the LED ring: `atlas leds <board> dark` holds it dark until its
+# stdin closes. Built with `cargo build --release -p atlas-cli` into the same folder.
+ATLAS = os.environ.get("ATLAS") or os.path.join(
+    os.environ.get("CARGO_TARGET_DIR", "/mnt/nvme-wd/agy/target/atlas"), "release", "atlas")
 
 # Known warning-or-worse lines: (pattern, owner, verdict). verdict "harmless" keeps the item GREEN; "fault" makes it
 # RED with the owner named. Every entry says why. A line matching nothing is RED: give it an owner here.
@@ -718,7 +730,70 @@ def median(xs):
     return xs[len(xs) // 2] if xs else None
 
 
-def check_supply(rep, board, load=True, app=None, no_camera="no --app", styx=False):
+def bench_serials(state):
+    """The serials listed in <state>/bench (one per line, # starts a comment): the boards on the bench, whose supply is
+    judged by what the floor stands for, not by the floor (user ruling 2026-12-05)."""
+    if not state:
+        return set()
+    try:
+        with open(os.path.join(state, "bench"), encoding="utf-8") as handle:
+            return {line.split("#")[0].strip().lower() for line in handle if line.split("#")[0].strip()}
+    except FileNotFoundError:
+        return set()
+
+
+def on_bench(serial, listed):
+    """Whether `serial` names a listed board: the boot ROM's 8 hex digits and the SoC's 16 name the same board."""
+    serial = serial.lower()
+    return any(serial.endswith(s) or s.endswith(serial) for s in listed)
+
+
+# The firmware's under-voltage alarm as the kernel shows it (raspberrypi-hwmon): the hwmon named rpi_volt, and the line
+# the driver logs when the firmware's under-voltage bit sets.
+RPI_VOLT = 'for h in /sys/class/hwmon/hwmon*; do [ "$(cat $h/name)" = rpi_volt ] && echo $h; done'
+UNDERVOLTAGE_LINE = "Undervoltage detected"
+
+
+def undervoltage_count(board):
+    """How many times this boot's kernel log says the under-voltage bit set."""
+    _rc, out = run(board, f"journalctl -b -k --no-pager -o cat | grep -c '{UNDERVOLTAGE_LINE}'")
+    m = re.match(r"\s*(\d+)", out)
+    return int(m[1]) if m else None
+
+
+def bench_verdict(alarm_before, alarms, uv_before, uv_after, boot_before, boot_after, lost):
+    """(ok, lines) for the bench: no under-voltage alarm and no reset or brown-out during the load.
+    alarm_before: rpi_volt's alarm before the load ("0"/"1", None without rpi_volt); alarms: its samples during the load;
+    uv_before/uv_after: the kernel's under-voltage line count; boot_*: the boot id; lost: why the load's shell ended
+    early, or None."""
+    lines, ok = [], True
+    if alarm_before is None:
+        lines.append("bench: no rpi_volt alarm on this board; the kernel's under-voltage lines and the boot id decide")
+    elif "1" in alarms and alarm_before == "0":
+        ok = False
+        lines.append(f"bench: UNDER-VOLTAGE alarm during the load (rpi_volt in0_lcrit_alarm samples {''.join(alarms)})")
+    else:
+        lines.append(f"bench: rpi_volt alarm {alarm_before} before the load, samples {''.join(alarms) or 'none'} during it"
+                     + (" (set before the load: the kernel's lines decide)" if alarm_before == "1" else ""))
+    if uv_before is None or uv_after is None:
+        if boot_before == boot_after:
+            ok = False
+            lines.append("bench: the kernel's under-voltage lines could not be counted")
+    elif uv_after > uv_before:
+        ok = False
+        lines.append(f"bench: UNDER-VOLTAGE: the kernel logged '{UNDERVOLTAGE_LINE}' {uv_after - uv_before} time(s) during the load")
+    else:
+        lines.append(f"bench: no '{UNDERVOLTAGE_LINE}' kernel line during the load ({uv_after} this boot)")
+    if boot_before is None or boot_after is None or boot_before != boot_after:
+        ok = False
+        lines.append(f"bench: RESET or brown-out during the load: boot id {boot_before} before, {boot_after} after"
+                     + (f" ({lost})" if lost else ""))
+    else:
+        lines.append(f"bench: no reset during the load (boot id {boot_before} unchanged)")
+    return ok, lines
+
+
+def check_supply(rep, board, load=True, app=None, no_camera="no --app", styx=False, bench=False):
     dev = power_monitor(board)
     if dev is None:
         rep.add("supply", True, ["no ina2xx power monitor in lemnosd's list: nothing to read (not a fault of this board)"])
@@ -729,10 +804,11 @@ def check_supply(rep, board, load=True, app=None, no_camera="no --app", styx=Fal
         return
     v0, a0 = median([v for v, _ in idle]), median([a for _, a in idle])
     idle_watts = telemetry_percentiles([v * a for v, a in idle])
-    ok = v0 >= SUPPLY_MIN_V
+    ok = v0 >= SUPPLY_MIN_V or bench
     lines = [
         f"{dev} idle: {v0:.3f} V at {a0:.3f} A = {v0 * a0:.2f} W (median of {len(idle)}; floor {SUPPLY_MIN_V} V; power {format_percentiles(idle_watts, 'W')})"
-        + ("" if ok else f": BELOW the floor by {SUPPLY_MIN_V - v0:.2f} V, the board can brown out under load")
+        + ("" if v0 >= SUPPLY_MIN_V else f": below the floor by {SUPPLY_MIN_V - v0:.2f} V"
+           + (" (on the bench: not judged by the floor)" if bench else ", the board can brown out under load"))
     ]
     supply_telemetry = {
         "device": dev,
@@ -765,9 +841,23 @@ def check_supply(rep, board, load=True, app=None, no_camera="no --app", styx=Fal
         watcher = threading.Thread(target=watch)
         watcher.start()
     before, started = (styx_list(board)[0], time.monotonic()) if styx else (None, 0.0)
+    # What the bench verdict reads, before the load: the alarm, the kernel's under-voltage lines, the boot id.
+    _rc, hw = run(board, RPI_VOLT)
+    hw = hw.strip().splitlines()[0] if hw.strip() else None
+    alarm_cmd = f'echo "alarm $(cat {hw}/in0_lcrit_alarm)"; ' if hw else ""
+    alarm_before = None
+    if hw:
+        _rc, a_out = run(board, f"cat {hw}/in0_lcrit_alarm")
+        alarm_before = a_out.strip()[:1] or None
+    uv_before, boot_before = undervoltage_count(board), boot_id(board)
     loops = " ".join(["sh -c 'while :; do :; done' & p=\"$p $!\";"] * SUPPLY_LOAD_CORES)
-    _rc, out = run(board, f"p=; {loops} sleep 4; i=0; while [ $i -lt 6 ]; do lemnos-ctl read {dev}; echo --; "
-                          f"i=$((i+1)); sleep 1; done; kill $p")
+    lost = None
+    try:
+        _rc, out = run(board, f"p=; {loops} sleep 4; i=0; while [ $i -lt 6 ]; do lemnos-ctl read {dev}; {alarm_cmd}echo --; "
+                              f"i=$((i+1)); sleep 1; done; kill $p")
+    except SystemExit as gone:
+        # The board went away during the load: the bench verdict says so (a reset); off the bench it is the floor's RED.
+        out, lost = "", str(gone)
     if watcher:
         watcher.join()
     if styx:
@@ -803,15 +893,22 @@ def check_supply(rep, board, load=True, app=None, no_camera="no --app", styx=Fal
         ok = False
         camera = "camera NOT streaming during the load" + (f" ({fps['error']})" if "error" in fps else "") + \
                  ": the floor is not proven under the ruled load"
+    alarms = re.findall(r"^alarm (\d)", out, re.M)
+    bench_ok, bench_lines = True, []
+    if bench:
+        boot_after = boot_id(board) if lost is None else wait_for(lambda: boot_id(board), time.time() + 180, 5)
+        uv_after = undervoltage_count(board) if boot_after == boot_before else None
+        bench_ok, bench_lines = bench_verdict(alarm_before, alarms, uv_before, uv_after, boot_before, boot_after, lost)
+        supply_telemetry.update({"bench": True, "alarm_samples": "".join(alarms)})
     if not loaded:
         rep.telemetry["supply"] = supply_telemetry
-        rep.add("supply", False, lines + [f"{dev}: no reading under load"])
+        rep.add("supply", False, lines + [f"{dev}: no reading under load" + (f" ({lost})" if lost else "")] + bench_lines)
         return
     v1, a1 = min(v for v, _ in loaded), median([a for _, a in loaded])
     load_watts = telemetry_percentiles([v * a for v, a in loaded])
     sag = (v0 - v1) / (a1 - a0) if a1 - a0 > 0.02 else None
     held = v1 >= SUPPLY_MIN_V
-    ok &= held
+    ok &= bench_ok if bench else held
     supply_telemetry.update({
         "load_cores": SUPPLY_LOAD_CORES,
         "load_floor_v": round(v1, 3),
@@ -825,9 +922,9 @@ def check_supply(rep, board, load=True, app=None, no_camera="no --app", styx=Fal
         f"{dev} {SUPPLY_LOAD_CORES} busy cores, {camera}: floor {v1:.3f} V at {a1:.3f} A = {v1 * a1:.2f} W "
         f"(power {format_percentiles(load_watts, 'W')})"
         + (f"; sag {sag:.2f} V per A" if sag is not None else "")
-        + ("" if held else f": BELOW the floor by {SUPPLY_MIN_V - v1:.2f} V")
+        + ("" if held else f": below the floor by {SUPPLY_MIN_V - v1:.2f} V" + (" (on the bench: not judged by the floor)" if bench else ""))
     )
-    rep.add("supply", ok, lines)
+    rep.add("supply", ok, lines + bench_lines)
 
 
 def http(url, data=None, timeout=15):
@@ -998,6 +1095,61 @@ def wait_for(read, deadline, pause=3):
             return got
         time.sleep(pause)
     return None
+
+
+class DarkLeds:
+    """The LED ring dark for the whole check: `atlas leds <board> dark` runs beside it and holds the ring's application
+    layer with a dark frame (again after a restart) until its stdin closes; then it puts back what the ring showed. If
+    this check dies, the pipe closes and the same happens; if both die, the board puts the ring back when the session
+    ends (Lemnos releases a gone caller's holds)."""
+
+    SETTLED = ("LEDs dark", "LEDs not darkened", "LEDs: no ring")
+
+    def __init__(self, board):
+        self.lines, self.proc, self.why = [], None, None
+        try:
+            self.proc = subprocess.Popen([ATLAS, "leds", board, "dark"], stdin=subprocess.PIPE,
+                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        except OSError as e:
+            self.why = f"{ATLAS}: {e}"
+            return
+        self.reader = threading.Thread(target=self._read, daemon=True)
+        self.reader.start()
+
+    def _read(self):
+        for line in self.proc.stdout:
+            self.lines.append(line.rstrip("\n"))
+
+    def settle(self, wait=60):
+        """Waits until the ring is dark, or said why not, at most `wait` seconds."""
+        deadline = time.time() + wait
+        while self.proc and time.time() < deadline and self.proc.poll() is None:
+            if any(line.startswith(self.SETTLED) for line in self.lines):
+                return
+            time.sleep(0.5)
+
+    def end(self, rep):
+        """Puts the ring back and adds the leds item."""
+        if self.proc is None:
+            rep.add("leds", False, [f"not darkened: {self.why}"])
+            return
+        try:
+            self.proc.stdin.close()
+            self.proc.wait(timeout=90)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.lines.append("atlas leds did not end within 90 s: stopped; the board puts the ring back as its session ends")
+        self.reader.join(timeout=5)
+        dark = any(line.startswith("LEDs dark") for line in self.lines)
+        back = any(line.startswith(("LEDs put back", "LEDs: the session that drew")) for line in self.lines)
+        lines = list(self.lines) or [f"atlas leds said nothing (exit {self.proc.returncode})"]
+        if dark and not back:
+            lines.append("not put back by Atlas: the board puts the ring back when Atlas's session ends")
+        if not dark:
+            lines.append("the check ran with the ring as it was (owner of a fix: Lemnos, no dim over another caller's layer)"
+                         if any("another caller owns" in line for line in self.lines) else
+                         "the check ran with the ring as it was")
+        rep.add("leds", dark and back, lines)
 
 
 def check_settings(rep, board, app, pv):
@@ -1219,7 +1371,27 @@ def self_test():
     assert doc["ok"] and [i["name"] for i in doc["items"]] == ["units"], "a skipped item must not count as GREEN"
     assert doc["not_checked"] == [{"name": "app-info", "why": "the slot (helios-raze-1) is not a PV product"}]
 
-    print("board-check: self-test passed (5.0 V floor, AVG/P50/P90/P99/MAX stats, zero-min guard, slot-init KNOWN, plain-line table, acceleration, slot's app items, camera progress)")
+    # The bench: listed serials (8 or 16 hex digits name one board), and the verdict of what the floor stands for.
+    with tempfile.TemporaryDirectory() as d:
+        assert bench_serials(d) == set() and bench_serials(None) == set()
+        with open(os.path.join(d, "bench"), "w", encoding="utf-8") as f:
+            f.write("# the boards on the bench\nA317BCBEE5226D57  # one\n\nb00a37bc\n")
+        listed = bench_serials(d)
+        assert listed == {"a317bcbee5226d57", "b00a37bc"}, listed
+        assert on_bench("e5226d57", listed) and on_bench("0708c973b00a37bc", listed)
+        assert not on_bench("12345678", listed)
+    boot = "0f0e0d0c-0b0a-0908-0706-050403020100"
+    ok, lines = bench_verdict("0", list("000000"), 0, 0, boot, boot, None)
+    assert ok and any("no reset" in l for l in lines), lines
+    assert not bench_verdict("0", list("001100"), 0, 1, boot, boot, None)[0], "an alarm during the load is RED"
+    assert not bench_verdict("1", list("111111"), 2, 3, boot, boot, None)[0], "a new kernel under-voltage line is RED"
+    assert bench_verdict("1", list("111111"), 2, 2, boot, boot, None)[0], "an alarm set before the load: the lines decide"
+    ok, lines = bench_verdict("0", [], 0, None, boot, "1" + boot[1:], "orion-run: session: closed")
+    assert not ok and any("RESET" in l for l in lines), lines
+    assert not bench_verdict(None, [], 0, 0, boot, None, "gone")[0], "a board not back after the load is RED"
+    assert bench_verdict(None, [], 0, 0, boot, boot, None)[0], "no rpi_volt: the kernel lines and the boot id decide"
+
+    print("board-check: self-test passed (5.0 V floor, AVG/P50/P90/P99/MAX stats, zero-min guard, slot-init KNOWN, plain-line table, acceleration, slot's app items, camera progress, bench supply verdict)")
     return 0
 
 
@@ -1244,6 +1416,20 @@ def main():
         ap.error("--board, --serial, and --family are required unless --self-test is passed")
     host = re.search(r"//\[?([^\]/]+?)\]?:\d+", a.board)[1]
     rep = Report()
+    leds = DarkLeds(a.board)
+    leds.settle()
+    try:
+        checks(rep, a, host)
+    finally:
+        leds.end(rep)
+    if a.json_out:
+        rep.write_json(a.json_out, meta={"board": a.board, "serial": a.serial, "family": a.family})
+    return 0 if rep.print() else 1
+
+
+def checks(rep, a, host):
+    """Every item but leds, in order, with the LED ring held dark around them (main)."""
+    bench = on_bench(a.serial, bench_serials(a.state))
     check_mac(rep, a.board, a.serial, a.family, a.state)
     check_units(rep, a.board)
     check_journal(rep, a.board)
@@ -1258,11 +1444,11 @@ def main():
     check_mdns(rep, a.board, host)
     styx = check_camera(rep, a.board, a.camera)
     if styx:
-        check_supply(rep, a.board, load=not a.no_load, styx=True)
+        check_supply(rep, a.board, load=not a.no_load, styx=True, bench=bench)
     elif pv or not a.app:
-        check_supply(rep, a.board, load=not a.no_load, app=a.app)
+        check_supply(rep, a.board, load=not a.no_load, app=a.app, bench=bench)
     else:
-        check_supply(rep, a.board, load=not a.no_load, no_camera=f"no {STYX_BRIDGE} runs, and {not_pv}")
+        check_supply(rep, a.board, load=not a.no_load, no_camera=f"no {STYX_BRIDGE} runs, and {not_pv}", bench=bench)
     if a.app:
         check_app(rep, a.app)
         if pv:
@@ -1280,9 +1466,6 @@ def main():
             check_settings(rep, a.board, a.app, pv)
     else:
         rep.skip("settings", "needs --persist (it restarts the board)")
-    if a.json_out:
-        rep.write_json(a.json_out, meta={"board": a.board, "serial": a.serial, "family": a.family})
-    return 0 if rep.print() else 1
 
 
 if __name__ == "__main__":

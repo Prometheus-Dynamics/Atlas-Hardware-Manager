@@ -336,6 +336,64 @@ pub async fn seen(env: &Env, address: &str) -> Result<orion::node::Node, String>
     link::probe(env, &address, &key).await
 }
 
+/// The board's LED ring kept dark while a board session works ([`atlas_actions::leds`]): from [`hold_dark`] until
+/// [`Dark::put_back`]. Dropping it without `put_back` ends its session, and the board puts the ring back by itself.
+pub struct Dark {
+    // The session's monitor lives as long as this does.
+    _sessions: atlas_session::Sessions,
+    stop: tokio::sync::watch::Sender<bool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl std::fmt::Debug for Dark {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Dark")
+            .field("stopped", &*self.stop.borrow())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Dark {
+    /// Puts the ring back as it was, and returns once that was said.
+    pub async fn put_back(self) {
+        let _ = self.stop.send(true);
+        let _ = self.task.await;
+    }
+}
+
+/// Darkens the LED ring of the board at `address` and keeps it dark, again after the board restarts, until
+/// [`Dark::put_back`]. Each step is said through `say`. It needs no pin: it only takes the ring's application layer,
+/// which the board gives back when the session ends, and a board session runs it beside its own pinned commands
+/// (a repin itself, a slot install that changes nothing of the key). The session signs with the PC's identity.
+///
+/// # Errors
+///
+/// The address does not parse, there is no identity, or the address is turned off in Atlas.
+pub fn hold_dark(
+    env: &Env,
+    address: &str,
+    say: impl Fn(String) + Send + Sync + 'static,
+) -> Result<Dark, String> {
+    let address = parse_address(address)?;
+    atlas_session::check_address(&address).map_err(|error| error.to_string())?;
+    let path = env
+        .identity_default
+        .clone()
+        .ok_or_else(|| "no identity file".to_owned())?;
+    let key = identity::load_or_create(&path)?.secret;
+    let sessions = atlas_session::Sessions::with_identity(env.pause.clone(), key);
+    let handle = sessions
+        .handle(&address)
+        .ok_or_else(|| "this address is turned off in Atlas".to_owned())?;
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(atlas_actions::leds::hold_dark(handle, stopped, say));
+    Ok(Dark {
+        _sessions: sessions,
+        stop,
+        task,
+    })
+}
+
 /// Where the state of the tool goes when `--state` is not given: `$XDG_DATA_HOME/atlas-next`,
 /// else `~/.local/share/atlas-next`. `None` when neither variable names a directory.
 #[must_use]

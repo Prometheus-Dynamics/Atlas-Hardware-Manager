@@ -14,6 +14,8 @@
 //!   checks the board stopped, and it re-attaches to the run after a lost session instead of
 //!   starting it again.
 //!
+//! - [`leds`] keeps the board's LED ring dark while a board session works, and puts it back after.
+//!
 //! A refusal, failure or cancel from the board is returned with the board's own words
 //! ([`ActionError::board_reason`]). Arguments are checked against the board's description before
 //! they are sent, where the board gives one.
@@ -26,6 +28,7 @@ mod board;
 mod catalog;
 mod error;
 mod jobs;
+pub mod leds;
 mod restart;
 
 pub use board::{

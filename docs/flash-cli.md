@@ -56,7 +56,8 @@ boot ROM on this computer. `crates/tools/cli/src/flash_choice.rs` has the rules:
   `system.slots/1` takes the image's slot through `system.slots`: `atlas slots <board> install <image>`, then
   `atlas slots <board> trial <slot>` (with `--no-restart`, the install only). The data partition, the board's Orion
   identity, its settings and its saved time stay. This is the pin rule's path: a board not pinned here, or answering
-  with another key, is refused (exit 3) and nothing is written.
+  with another key, is refused (exit 3) and nothing is written. The LED ring is dark while the install and the trial
+  run, and put back after (below).
 - **The whole disk.** A board in its boot ROM, one that does not answer, one that answers as the Lemnos flasher, one
   without `system.slots`, and any board with `--fresh`, takes the first flash above (or the Lemnos flasher's). A
   `.flash` image is the whole disk, its data partition included: what the eMMC held is replaced, `/data` and the Orion
@@ -65,6 +66,25 @@ boot ROM on this computer. `crates/tools/cli/src/flash_choice.rs` has the rules:
   to 90 s for it there.
 - **Refused.** A board that answers with another serial, or that is not of the image's board: nothing is sent, and
   `--fresh` does not lift it.
+
+## The LED ring dark during board work
+
+```
+atlas leds <orion address> dark
+```
+
+On the bench the LED ring pulls a board's supply down (user ruling, 2026-12-05), so every Atlas board session darkens
+it at its start and puts back what was there at its end, also when the run fails (`crates/board/actions/src/leds.rs`).
+The way is Lemnos's: the device that carries `indicator/1` with `pixels/1` takes one owner's frames on its application
+layer. Atlas draws an all-dark frame, holds the layer while its session lasts (again after the board restarts), then
+gives it up (`indicator/1` `release`); a session that ends without that is released by the board itself. Each step is
+one line, with the ring's layer, pattern and brightness before and after.
+
+- `atlas flash` does it around a slot install and its trial.
+- `atlas leds <board> dark` does it for a board session another program runs: it holds the ring dark until its stdin
+  closes. The board check runs it around all its items.
+- It cannot darken a ring whose application layer another caller owns (an app drawing on the ring: the board answers
+  BUSY), nor a state the board shows above that layer (the Lemnos flasher's write states among them). It says so.
 
 ## Copy the data partition off (read-only)
 

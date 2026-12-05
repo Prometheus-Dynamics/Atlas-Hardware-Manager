@@ -38,6 +38,8 @@ mod linux {
                                                             comes back in the default slot
   atlas usb-boot <device> [--json]                           restart the running board into USB boot, through the board's
                                                             own way back: no boot button, no port, no SSH
+  atlas leds <orion-addr> dark                              keep the board's LED ring dark until stdin closes, then put
+                                                            back what it showed (for a board session another program runs)
   <device> for slots, last-boot and rollback is the board's Orion address (orion+tcp://host:port); behind a gateway
   use <gateway>/<port> or serial with --gateway <orion-addr>.
   atlas flash --backup-data <new dir> --board <serial | by-id> [--path /data/<dir>] [--data-label <label> | --data-part <n>] [--json]
@@ -429,8 +431,8 @@ options:
                 return Next::Exit(1);
             }
         };
-        let stdout = std::io::stdout();
-        let mut out = stdout.lock();
+        // Not locked: the LED holder's lines come from its own task while the slot commands write here.
+        let mut out = std::io::stdout();
         let image_text = image.display().to_string();
         match &way {
             Way::Slot { running } => {
@@ -438,28 +440,39 @@ options:
                     "board: {peer} runs {running}; the image's slot {} goes on through system.slots: its data partition, Orion identity, settings and saved time stay",
                     plan.slot
                 );
+                // The LED ring is dark while the install and the trial run, and put back after, on every way out
+                // (atlas_actions::leds): on the bench it pulls the board's supply down.
+                let dark = match atlas_next::hold_dark(&env, &peer, |line| println!("{line}")) {
+                    Ok(dark) => Some(dark),
+                    Err(why) => {
+                        println!("LEDs: not darkened ({why})");
+                        None
+                    }
+                };
                 let line: Vec<String> = ["slots", &peer, "install", &image_text]
                     .map(str::to_owned)
                     .to_vec();
-                let code = atlas_next::execute(&line, &env, &mut out).await;
+                let mut code = atlas_next::execute(&line, &env, &mut out).await;
                 if code == 3 {
                     eprintln!(
                         "atlas: the pin rule refused the board, and nothing was written. To write the whole disk instead (it replaces /data and the Orion identity), give --fresh."
                     );
                 }
-                if code != 0 || !options.restart {
-                    if code == 0 {
-                        println!(
-                            "installed, not booted (--no-restart): atlas slots {peer} trial {} boots it",
-                            plan.slot
-                        );
-                    }
-                    return Next::Exit(status(code));
+                if code == 0 && !options.restart {
+                    println!(
+                        "installed, not booted (--no-restart): atlas slots {peer} trial {} boots it",
+                        plan.slot
+                    );
+                } else if code == 0 {
+                    let line: Vec<String> = ["slots", &peer, "trial", &plan.slot]
+                        .map(str::to_owned)
+                        .to_vec();
+                    code = atlas_next::execute(&line, &env, &mut out).await;
                 }
-                let line: Vec<String> = ["slots", &peer, "trial", &plan.slot]
-                    .map(str::to_owned)
-                    .to_vec();
-                Next::Exit(status(atlas_next::execute(&line, &env, &mut out).await))
+                if let Some(dark) = dark {
+                    dark.put_back().await;
+                }
+                Next::Exit(status(code))
             }
             Way::WholeDisk { running, why } => {
                 println!("board: {why}: the image goes on as the whole disk");
@@ -498,6 +511,47 @@ options:
 
     /// `atlas slots <device> ...`, `atlas last-boot <device>`, `atlas rollback <device>`: atlas-next's commands, with
     /// the same state, identity and pin rule.
+    /// `atlas leds <orion address> dark`: keeps the board's LED ring dark until stdin closes, then puts it back
+    /// (`atlas_actions::leds`). For a board session run by another program (the board check), which holds this open
+    /// for as long as it works. Each step is one line on stdout.
+    fn leds_main(args: &[String]) -> ExitCode {
+        let [address, verb] = args else {
+            eprintln!("atlas: usage: atlas leds <orion address> dark");
+            return ExitCode::from(2);
+        };
+        if verb != "dark" {
+            eprintln!("atlas: leds takes only `dark`");
+            return ExitCode::from(2);
+        }
+        let env = next_env();
+        let runtime = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                eprintln!("atlas: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
+        runtime.block_on(async {
+            let dark = match atlas_next::hold_dark(&env, address, |line| println!("{line}")) {
+                Ok(dark) => dark,
+                Err(why) => {
+                    eprintln!("atlas: leds: {why}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            // Held until the program that asked closes stdin (or ends, which closes it).
+            let _ = tokio::task::spawn_blocking(|| {
+                std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink())
+            })
+            .await;
+            dark.put_back().await;
+            ExitCode::SUCCESS
+        })
+    }
+
     fn slots_main(args: &[String]) -> ExitCode {
         use atlas_next::is_trial;
         use std::sync::Arc;
@@ -604,6 +658,9 @@ options:
         }
         if args.first().map(String::as_str) == Some("ls") {
             return ls_main(&args[1..]);
+        }
+        if args.first().map(String::as_str) == Some("leds") {
+            return leds_main(&args[1..]);
         }
         if matches!(
             args.first().map(String::as_str),
