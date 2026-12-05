@@ -1,7 +1,7 @@
 <script lang="ts">
   // Unified Fleet / All Devices view:
   // - Single clean status display next to device icon (no duplicate State column, no Watching chip)
-  // - Smooth pointer-captured column width dragging on right-edge grips
+  // - Every column boundary drags; the widths are saved and kept at every window width
   // - Real `board.locate` action (only shown on boards that support locate / pixels/1 ring)
   // - Resizable & expandable System Log drawer
   import Page from "../ui/Page.svelte";
@@ -20,11 +20,38 @@
 
   const ONE = "grid-template-columns:minmax(0,1fr)";
 
-  // User-resizable column widths (px).
-  let colProduct = $state(132);
-  let colVersion = $state(176);
-  let colActions = $state(164);
+  // Column widths (px) the person dragged, saved here and read back at start. The device column takes what is left.
+  const COLUMNS_KEY = "atlas.devices.columns.v1";
+  const COL_MIN = 104;
+  const COL_MAX = 380;
+  type Columns = { product: number; version: number; actions: number };
+  const COLUMN_DEFAULTS: Columns = { product: 132, version: 176, actions: 164 };
+  function loadColumns(): Columns {
+    try {
+      const saved = JSON.parse(localStorage.getItem(COLUMNS_KEY) ?? "{}") as Partial<Columns>;
+      const width = (value: unknown, fallback: number) =>
+        typeof value === "number" && value >= COL_MIN && value <= COL_MAX ? Math.round(value) : fallback;
+      return {
+        product: width(saved.product, COLUMN_DEFAULTS.product),
+        version: width(saved.version, COLUMN_DEFAULTS.version),
+        actions: width(saved.actions, COLUMN_DEFAULTS.actions),
+      };
+    } catch {
+      return { ...COLUMN_DEFAULTS };
+    }
+  }
+  const saved = loadColumns();
+  let colProduct = $state(saved.product);
+  let colVersion = $state(saved.version);
+  let colActions = $state(saved.actions);
   let draggingCol = $state<"" | "product" | "version" | "actions">("");
+  function saveColumns() {
+    try {
+      localStorage.setItem(COLUMNS_KEY, JSON.stringify({ product: colProduct, version: colVersion, actions: colActions }));
+    } catch {
+      // Storage unavailable (private/sandboxed context): the widths last until the page closes.
+    }
+  }
 
   const gridStyle = $derived(
     `--col-prod:${colProduct}px;--col-ver:${colVersion}px;--col-acts:${colActions}px`,
@@ -41,13 +68,14 @@
     const onMove = (e: PointerEvent) => {
       const dx = e.clientX - startX;
       // Left edge of a right-hand column: moving left widens that column, moving right narrows it.
-      const next = Math.max(104, Math.min(380, Math.round(startW - dx)));
+      const next = Math.max(COL_MIN, Math.min(COL_MAX, Math.round(startW - dx)));
       if (which === "product") colProduct = next;
       else if (which === "version") colVersion = next;
       else colActions = next;
     };
     const cleanup = () => {
       draggingCol = "";
+      saveColumns();
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", cleanup);
       window.removeEventListener("pointercancel", cleanup);
@@ -192,6 +220,24 @@
       notice = { tone: "err", text: `Could not forget ${nameOf(device)}: ${e instanceof Error ? e.message : String(e)}` };
     } finally {
       forgettingId = "";
+    }
+  }
+
+  // Every offline record not placed in a robot, the ones the list folds away included: they have no row of their own.
+  const forgettable = $derived(all.devices.filter((device) => device.presence === "offline" && device.robot === null).length);
+  let forgettingAll = $state(false);
+  async function forgetAllOffline(event: MouseEvent) {
+    event.stopPropagation();
+    if (forgettingAll) return;
+    forgettingAll = true;
+    breadcrumb("forget all offline devices");
+    try {
+      const reply = (await call("device.forget_offline")) as { forgotten: string[] };
+      notice = { tone: "ok", text: `Forgot ${count(reply.forgotten.length, "offline device")}.` };
+    } catch (e) {
+      notice = { tone: "err", text: `Could not forget the offline devices: ${e instanceof Error ? e.message : String(e)}` };
+    } finally {
+      forgettingAll = false;
     }
   }
 
@@ -363,7 +409,14 @@
           </div>
           <div class="rows">
             {#each groups as group (group.title)}
-              <div class="tr g">{group.title}</div>
+              <div class="tr g grp">
+                <span class="g-title">{group.title}</span>
+                {#if group.title === "Offline" && forgettable > 0}
+                  <button type="button" class="btn sm quiet" data-forget-offline disabled={forgettingAll} onclick={forgetAllOffline}>
+                    <Icon name="trash" />{forgettingAll ? "Forgetting…" : "Forget all offline"}
+                  </button>
+                {/if}
+              </div>
               {#each group.rows as device (device.id)}
                 {@const state = stateOf(device)}
                 {@const badge = productBadge(device)}
@@ -557,13 +610,21 @@
 {/if}
 
 <style>
+  /* The dragged widths hold at every window width; when the window is too narrow for them, a column gives way only
+     down to its floor, so nothing spills out of the table. */
   .dev-grid {
-    grid-template-columns: minmax(210px, 1fr) var(--col-prod, 132px) var(--col-ver, 176px) var(--col-acts, 164px);
+    grid-template-columns: minmax(180px, 1fr) minmax(88px, var(--col-prod, 132px)) minmax(88px, var(--col-ver, 176px)) minmax(
+        136px,
+        var(--col-acts, 164px)
+      );
   }
-  @media (max-width: 1120px) {
-    .dev-grid {
-      grid-template-columns: minmax(156px, 1.4fr) 124px 102px minmax(136px, auto);
-    }
+  .tr.g.grp {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .tr.g.grp .g-title {
+    flex: 1;
   }
   .tr.dev {
     cursor: pointer;
@@ -589,6 +650,11 @@
   .tr.dev:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: -2px;
+  }
+  /* `.tr > * { overflow: hidden }` (atlas.css) cut each grip in half: it sits across the column's left edge, so a
+     pointer on its middle landed on the cell before it and the column did not drag. */
+  .tr.res-head > .hc {
+    overflow: visible;
   }
   .hc {
     position: relative;

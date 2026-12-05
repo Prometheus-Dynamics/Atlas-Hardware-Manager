@@ -220,6 +220,32 @@ async fn route(core: &Core, name: &str, arguments: Value) -> CallResult {
             core.log().breadcrumb(&format!("forgot device {id}"));
             Ok(json!({ "id": id, "forgotten": removed }))
         }
+        // Every offline record goes, the ones the list folds away as well (an unplugged boot
+        // ROM, a second record of one board): those have no row and so no Forget of their own.
+        // A record placed in a robot stays: it belongs to the robot's page. A board that is
+        // really there comes back at its next sighting.
+        "device.forget_offline" => {
+            let forgotten = core.change_inventory(|inventory, _| {
+                let keys: Vec<atlas_types::DeviceKey> = inventory
+                    .all()
+                    .into_iter()
+                    .filter(|record| {
+                        record.presence != atlas_inventory::Presence::Online
+                            && record.robot.is_none()
+                    })
+                    .map(|record| record.key.clone())
+                    .collect();
+                for key in &keys {
+                    inventory.forget(key);
+                }
+                keys.into_iter()
+                    .map(|key| key.to_string())
+                    .collect::<Vec<_>>()
+            });
+            core.log()
+                .breadcrumb(&format!("forgot {} offline devices", forgotten.len()));
+            Ok(json!({ "forgotten": forgotten }))
+        }
         "camera.snapshot.save" => crate::board::save_snapshot(core, arguments).await,
         "file.save_text" => {
             #[derive(serde::Deserialize)]

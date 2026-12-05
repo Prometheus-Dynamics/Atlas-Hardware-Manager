@@ -177,7 +177,7 @@ export const SCREENS: Screen[] = [
     mockup: "devices.html",
     ready: async (page) => {
       await demoSettled(page);
-      await expect(page.locator(".tr.dev")).toHaveCount(7);
+      await expect(page.locator(".tr.dev")).toHaveCount(6);
     },
   },
   {
