@@ -40,6 +40,8 @@ mod linux {
                                                             own way back: no boot button, no port, no SSH
   atlas leds <orion-addr> dark                              keep the board's LED ring dark until stdin closes, then put
                                                             back what it showed (for a board session another program runs)
+  atlas image <file> [--sha256 <hex>]                       read an image as flash does before sending, and print its
+                                                            board, slot, digest and first-flash record; no board touched
   <device> for slots, last-boot and rollback is the board's Orion address (orion+tcp://host:port); behind a gateway
   use <gateway>/<port> or serial with --gateway <orion-addr>.
   atlas flash --backup-data <new dir> --board <serial | by-id> [--path /data/<dir>] [--data-label <label> | --data-part <n>] [--json]
@@ -552,6 +554,29 @@ options:
         })
     }
 
+    /// `atlas image <file> [--sha256 <hex>]`: reads an image the way `atlas flash` does before it sends anything, and
+    /// prints the same line (board, slot, size, digest, stream, first-flash record). Touches no board and no port.
+    fn image_main(args: &[String]) -> ExitCode {
+        let (path, sha256) = match args {
+            [path] => (path, None),
+            [path, flag, hex] if flag == "--sha256" => (path, Some(hex.as_str())),
+            _ => {
+                eprintln!("atlas: usage: atlas image <file> [--sha256 <hex>]");
+                return ExitCode::from(2);
+            }
+        };
+        match lemnos_flash::inspect_image(std::path::Path::new(path), sha256) {
+            Ok(inspected) => {
+                println!("{}", lemnos_flash::image_line(&inspected));
+                ExitCode::SUCCESS
+            }
+            Err(why) => {
+                eprintln!("atlas: {why}");
+                ExitCode::FAILURE
+            }
+        }
+    }
+
     fn slots_main(args: &[String]) -> ExitCode {
         use atlas_next::is_trial;
         use std::sync::Arc;
@@ -661,6 +686,9 @@ options:
         }
         if args.first().map(String::as_str) == Some("leds") {
             return leds_main(&args[1..]);
+        }
+        if args.first().map(String::as_str) == Some("image") {
+            return image_main(&args[1..]);
         }
         if matches!(
             args.first().map(String::as_str),

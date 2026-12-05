@@ -86,6 +86,18 @@ one line, with the ring's layer, pattern and brightness before and after.
 - It cannot darken a ring whose application layer another caller owns (an app drawing on the ring: the board answers
   BUSY), nor a state the board shows above that layer (the Lemnos flasher's write states among them). It says so.
 
+## Read an image without a board
+
+```
+atlas image <file> [--sha256 <hex>]
+```
+
+Reads the file the way `atlas flash` does before it sends anything and prints the same line: board, slot, decoded
+size, the decoded image's SHA-256, the stream, and `first-flash-signature=key <id>` or `=none`. That record is the
+file's second stream, checked by the board in `system.flash/1`; it is not the slot's own signature inside the image.
+Atlas names the record's key and does not verify it; the board does. `--sha256` is the decoded image's digest, not the
+file's (`sha256sum` of a `.flash` file gives the file's). No port, board or network is touched.
+
 ## Copy the data partition off (read-only)
 
 ```

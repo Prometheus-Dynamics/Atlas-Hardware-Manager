@@ -175,6 +175,34 @@ pub fn inspect_image(path: &Path, expected_sha256: Option<&str>) -> Result<Inspe
     Ok(InspectedImage { plan, signed_by })
 }
 
+/// The one line that says what an inspected image is: board, slot, size, digest, stream and its first-flash record.
+#[must_use]
+pub fn image_line(inspected: &InspectedImage) -> String {
+    let plan = &inspected.plan;
+    let stream_name = match plan.stream {
+        Stream::Xz => "xz",
+        Stream::Raw => "raw",
+    };
+    // This is the first-flash record (the file's second stream), which the board checks in `system.flash/1`. It is
+    // not the slot's own signature (`slots/<id>.sig` inside the image), which the board checks on a slot install:
+    // an image whose slot is signed commonly has no first-flash record, so the line names which one it means.
+    // Atlas reads the record's key id; it does not verify the record (the board does).
+    let sig_desc = match &inspected.signed_by {
+        Some(key_id) => format!("first-flash-signature=key {key_id}"),
+        None => "first-flash-signature=none".to_owned(),
+    };
+    format!(
+        "image: board={} slot={} raw={} B ({:.2} MiB) sha256={} stream={} {}",
+        plan.board,
+        plan.slot,
+        plan.raw_size,
+        plan.raw_size as f64 / (1024.0 * 1024.0),
+        plan.sha256,
+        stream_name,
+        sig_desc,
+    )
+}
+
 fn phase_word(phase: WritePhase) -> &'static str {
     match phase {
         WritePhase::Receiving => "receiving",
@@ -210,28 +238,8 @@ pub async fn run(
             .await
             .map_err(|error| format!("image inspection task failed: {error}"))??;
 
+    say(image_line(&inspected));
     let plan = inspected.plan;
-    let stream_name = match plan.stream {
-        Stream::Xz => "xz",
-        Stream::Raw => "raw",
-    };
-    // This is the first-flash record (the file's second stream), which the board checks in `system.flash/1`. It is
-    // not the slot's own signature (`slots/<id>.sig` inside the image), which the board checks on a slot install:
-    // an image whose slot is signed commonly has no first-flash record, so the line names which one it means.
-    let sig_desc = match &inspected.signed_by {
-        Some(key_id) => format!("first-flash-signature=key {key_id}"),
-        None => "first-flash-signature=none".to_owned(),
-    };
-    say(format!(
-        "image: board={} slot={} raw={} B ({:.2} MiB) sha256={} stream={} {}",
-        plan.board,
-        plan.slot,
-        plan.raw_size,
-        plan.raw_size as f64 / (1024.0 * 1024.0),
-        plan.sha256,
-        stream_name,
-        sig_desc,
-    ));
 
     // Step 1: Boot the board from USB boot ROM into the Lemnos RAM flasher if it is in ROM mode.
     let mut boot_say = |line: String| say(line);
