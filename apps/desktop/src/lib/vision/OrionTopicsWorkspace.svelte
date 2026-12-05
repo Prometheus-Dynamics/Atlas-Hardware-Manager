@@ -82,8 +82,8 @@
       const updated = await setBoardNt4(boardId, {
         server: nt4Server.trim(),
         team: nt4Team ?? undefined,
-        name: nt4Name.trim() || boardName,
-        period_ms: Math.max(5, Math.min(5000, Number(nt4PeriodMs) || 20)),
+        name: nt4Name.trim(),
+        period_ms: Number(nt4PeriodMs) || 0,
         publish: splitRules(nt4PublishText),
         accept: splitRules(nt4AcceptText),
       });
@@ -493,9 +493,8 @@
               class="inp mono"
               bind:value={nt4Team}
               oninput={() => {
-                if (nt4Team !== null && nt4Team > 0 && nt4Team <= 25599) {
-                  nt4Server = teamToServer(nt4Team);
-                }
+                // A team out of range empties the server, so the call refuses the team in place of keeping the old server.
+                if (nt4Team !== null) nt4Server = nt4Team >= 1 && nt4Team <= 25599 ? teamToServer(nt4Team) : "";
               }}
             />
           </div>

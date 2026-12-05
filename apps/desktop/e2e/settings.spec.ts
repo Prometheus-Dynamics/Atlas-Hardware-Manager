@@ -105,3 +105,44 @@ for (const colorScheme of ["light", "dark"] as const) {
     });
   });
 }
+
+// The board's NT4 and host name setters refuse what helios-api refuses, with its words, and the board keeps what it
+// had. Before, a team out of range kept the old server and was applied, and a name with a dot was taken.
+for (const colorScheme of ["light", "dark"] as const) {
+  test.describe(colorScheme, () => {
+    test.use({ colorScheme });
+    test(`a board's NT4 team and host name are refused with the reason, and nothing changes (${colorScheme})`, async ({
+      app,
+      bridge,
+    }) => {
+      const id = DEMO.running.id;
+      await open(app);
+      const pick = app.getByLabel("Target board for Orion and NT4 settings");
+      if (await pick.count()) await pick.selectOption(id);
+      const team = app.getByLabel("NT4 FRC Team Number");
+      await expect(team).toBeEnabled(SETTLE);
+
+      await team.fill("1234");
+      await app.locator("[data-nt4-apply]").click();
+      await expect(app.locator(".main")).toContainText("Applied NT4 settings live", SETTLE);
+      const before = (await bridge.call("board.nt4.get", { id })) as { server: string | null };
+      expect(before.server).toBe("10.12.34.2");
+
+      await team.fill("25600");
+      await expect(app.getByLabel("NT4 Server Address")).toHaveValue("");
+      await app.locator("[data-nt4-apply]").click();
+      await expect(app.locator(".main")).toContainText("team 25600 is not a team number (1 to 25599)", SETTLE);
+      expect(((await bridge.call("board.nt4.get", { id })) as { server: string | null }).server).toBe("10.12.34.2");
+
+      const host = app.getByLabel("Board Hostname");
+      const was = ((await bridge.call("board.hostname.get", { id })) as { hostname: string }).hostname;
+      await host.fill("bench.local");
+      await app.locator("[data-hostname-apply]").click();
+      await expect(app.locator(".main")).toContainText(
+        "`bench.local` is not a network name: up to 63 letters, digits and `-`, not starting or ending with `-`",
+        SETTLE,
+      );
+      expect(((await bridge.call("board.hostname.get", { id })) as { hostname: string }).hostname).toBe(was);
+    });
+  });
+}

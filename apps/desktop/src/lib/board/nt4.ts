@@ -57,10 +57,10 @@ export async function setBoardNt4(
   id: string,
   patch: {
     server?: string;
-    listen?: string;
     team?: number;
     name?: string;
     period_ms?: number;
+    max_payload?: number;
     publish?: string[];
     accept?: string[];
   },
