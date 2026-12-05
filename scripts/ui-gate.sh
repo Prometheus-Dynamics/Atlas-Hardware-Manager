@@ -11,7 +11,7 @@
 #      the window, so one slow call would freeze the app.
 #   2. The app's stylesheet is the design language's: apps/desktop/src/styles/atlas.css is
 #      docs/mockups/atlas.css, byte for byte. What the app adds is in app.css, and names no colour.
-#   3. The UI's models carry no data the UI never reads (scripts/slim-glb.py --check), and the UI
+#   3. The UI's models are in their packed form (scripts/slim-glb.py --check), and the UI
 #      builds (its size is printed) and type-checks.
 #   4. The app's Rust side passes clippy and its tests with the simulated devices (feature `sim`,
 #      which the workspace steps leave off).
@@ -64,9 +64,9 @@ if grep -nE '#[0-9a-fA-F]{3,8}\b|rgba?\(' $app/src/styles/app.css; then
   exit 1
 fi
 
-stage "the UI's models carry only what the UI reads"
-# The 3D scene computes its own normals, so a stored normal is dead weight in a build that is also stored in a
-# board's flash (scripts/slim-glb.py says why and writes the slim file).
+stage "the UI's models are packed"
+# The web build is also stored in a board's flash: a model ships simplified within 0.01 mm, quantized and
+# meshopt-compressed (scripts/slim-glb.py says how it is made; scripts/slim-glb.mjs packs it).
 for model in $app/public/models/*.glb; do
   [ -e "$model" ] || continue
   python3 scripts/slim-glb.py --check "$model"

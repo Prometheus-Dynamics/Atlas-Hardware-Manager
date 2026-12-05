@@ -50,7 +50,11 @@ is broken.
   studio scene, the models) is loaded only when a 3D view opens. Two switches make a smaller build:
   `VITE_ATLAS_3D=off` leaves the 3D part out (the 3D views show their "3D cannot start" state), and
   `VITE_ATLAS_MODELS=<names>|none` keeps only those models (a view without its model draws its plain
-  stand-in). Every build prints its size (files, raw bytes, gzip -9 bytes per file).
+  stand-in). Every build prints its size (files, raw bytes, gzip -9 bytes per file). The models ship packed
+  (`scripts/slim-glb.mjs`: simplified within 0.01 mm as measured, int16 positions, meshopt-compressed; the
+  decoder is in the studio scene's chunk), and the UI gate refuses one that is not (`scripts/slim-glb.py
+  --check`). `scripts/glb-render-compare.mjs` renders two versions of a model in headless Chromium (WebGL from
+  SwiftShader) and compares them against moving the old one by 0.01 mm.
 - **Click tests** use the same web transport against `atlas-ui-bridge`, the real core with
   simulated devices.
 

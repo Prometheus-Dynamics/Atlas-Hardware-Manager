@@ -2,7 +2,17 @@
 """Rewrites a .glb the web UI ships so it carries only what the UI reads.
 
   slim-glb.py <in.glb> <out.glb>     write the slim model (in and out may be the same file)
-  slim-glb.py --check <file.glb>     exit 1 when the file is not slim already
+  slim-glb.py --check <file.glb>     exit 1 when the file is not in the form the UI ships (packed, below)
+
+The form the UI ships is this slim model packed by scripts/slim-glb.mjs: each mesh simplified within 0.01 mm (measured
+two ways, not the simplifier's estimate), its positions quantized to int16 (KHR_mesh_quantization, whole-micron steps)
+and compressed (EXT_meshopt_compression); studioScene.ts loads it with three's meshopt decoder. So a model is made in
+two steps, from the plain model the board files' tool writes:
+
+  python3 scripts/slim-glb.py <plain.glb> <slim.glb>
+  node scripts/slim-glb.mjs <slim.glb> apps/desktop/public/models/<name>.glb
+
+and --check (the UI gate) refuses a model that is not packed: a plain one was 381,208 bytes, the packed one 120,192.
 
 The UI's 3D scene (apps/desktop/src/lib/3d/studioScene.ts) takes each mesh's triangles and computes its own
 normals from their positions (three's toCreasedNormals). It never reads a normal the file stores, and it finds
@@ -142,25 +152,48 @@ def write_glb(path, doc, blob):
         out.write(GLB_MAGIC + struct.pack("<II", 2, 12 + len(body)) + body)
 
 
-def is_slim(doc, blob):
-    for _where, prim in primitives(doc):
-        if "NORMAL" in prim["attributes"]:
-            return False
-        positions, count = accessor_bytes(doc, blob, prim["attributes"]["POSITION"], FLOAT, "VEC3")
-        if len({positions[12 * i:12 * i + 12] for i in range(count)}) != count:
-            return False
-    return True
+QUANTIZATION, MESHOPT, SHORT = "KHR_mesh_quantization", "EXT_meshopt_compression", 5122
+
+
+def is_packed(doc):
+    """None when the model is in the packed form slim-glb.mjs writes, else why not."""
+    if not {QUANTIZATION, MESHOPT} <= set(doc.get("extensionsRequired", [])):
+        return f"it does not require {QUANTIZATION} and {MESHOPT}"
+    views = doc["bufferViews"]
+
+    def mode(accessor):
+        ext = views[doc["accessors"][accessor]["bufferView"]].get("extensions", {}).get(MESHOPT)
+        return ext and ext.get("mode")
+
+    for m, mesh in enumerate(doc.get("meshes", [])):
+        for p, prim in enumerate(mesh["primitives"]):
+            where = f"mesh {m} primitive {p}"
+            if prim.get("mode", TRIANGLES) != TRIANGLES or "indices" not in prim:
+                return f"{where} is not indexed triangles"
+            if set(prim["attributes"]) != {"POSITION"}:
+                return f"{where} carries {sorted(prim['attributes'])}, not POSITION alone"
+            position = doc["accessors"][prim["attributes"]["POSITION"]]
+            if position["componentType"] != SHORT or position["type"] != "VEC3":
+                return f"{where}: POSITION is not int16 VEC3"
+            if mode(prim["attributes"]["POSITION"]) != "ATTRIBUTES" or mode(prim["indices"]) != "TRIANGLES":
+                return f"{where}: its positions or indices are not meshopt-compressed"
+    for node in doc["nodes"]:
+        scale = node.get("scale")
+        if "mesh" in node and (node.get("matrix") or not scale or len(set(scale)) != 1):
+            return f"node {node.get('name')}: no uniform dequantization scale (the UI's normals need one)"
+    return None
 
 
 def main(argv):
     try:
         if len(argv) == 2 and argv[0] == "--check":
-            doc, blob = read_glb(argv[1])
-            if not is_slim(doc, blob):
-                print(f"slim-glb: {argv[1]} carries normals or repeated positions the UI never reads; "
-                      f"run scripts/slim-glb.py {argv[1]} {argv[1]}", file=sys.stderr)
+            doc, _blob = read_glb(argv[1])
+            why = is_packed(doc)
+            if why:
+                print(f"slim-glb: {argv[1]} is not in the form the UI ships: {why}. Make it with "
+                      f"scripts/slim-glb.py, then scripts/slim-glb.mjs (see scripts/slim-glb.py's help)", file=sys.stderr)
                 return 1
-            print(f"slim-glb: {argv[1]} is slim")
+            print(f"slim-glb: {argv[1]} is packed (quantized, meshopt-compressed)")
             return 0
         if len(argv) != 2:
             print(__doc__, file=sys.stderr)

@@ -7,6 +7,10 @@
 import * as THREE from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+// The case model is packed (scripts/slim-glb.mjs): int16 positions (KHR_mesh_quantization) compressed with
+// EXT_meshopt_compression. three's loader reads the quantization itself; the compression needs this decoder,
+// which lives in this chunk with the scene that loads the model.
+import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { toCreasedNormals } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 
 export type StudioQuality = "low" | "medium" | "high";
@@ -1162,6 +1166,7 @@ export function createStudioRobotMesh(opts: StudioRobotOptions = {}): THREE.Grou
 function getRazeTemplate(): Promise<THREE.Group | null> {
   if (!razeGlbTemplatePromise) {
     razeGlbTemplatePromise = new GLTFLoader()
+      .setMeshoptDecoder(MeshoptDecoder)
       .loadAsync("/models/raze-case.glb")
       .then((gltf) => {
         gltf.scene.traverse((node) => {
