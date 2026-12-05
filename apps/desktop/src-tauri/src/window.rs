@@ -87,9 +87,7 @@ pub fn run() {
             core.set_window_launcher(std::sync::Arc::new(TauriWindowLauncher(
                 app.handle().clone(),
             )));
-            if let Some(main_win) = app.get_webview_window("main") {
-                let _ = main_win.set_icon(tauri::include_image!("icons/icon.png"));
-            }
+            open_main(app)?;
             app.manage(core);
             Ok(())
         })
@@ -116,12 +114,48 @@ pub fn run() {
         }
     };
     app.run(|handle, event| {
+        // Every later activation (a second launch, or the desktop asking) is a `Ready` again: the window comes to
+        // the front (see `open_main`).
+        if let RunEvent::Ready = event
+            && let Some(main) = handle.get_webview_window(MAIN)
+        {
+            let _ = main.unminimize();
+            let _ = main.set_focus();
+        }
         if let RunEvent::Exit = event
             && let Some(core) = handle.try_state::<Core>()
         {
             tauri::async_runtime::block_on(core.save_now());
         }
     });
+}
+
+/// The app's window, `main` in tauri.conf.json.
+const MAIN: &str = "main";
+
+/// Builds the app's window from its tauri.conf.json entry, once.
+///
+/// The entry says `"create": false`, so Tauri does not build it. With `enableGTKAppId` the app is a
+/// `GtkApplication` on the session bus, and every later activation of its id fires `activate` in the running app
+/// again: a second launch forwards it and exits, and the desktop may ask too (tao 0.38 `connect_activate`). tao makes
+/// each one a new start, and Tauri 2.13 runs its setup again on each, building every window of the config list with
+/// no check. The second pass ended the app with "Failed to setup app: a webview with label `main` already exists"
+/// (2026-12-05: the desktop app died 08:59:51 that way; a second launch on one bus reproduces it). Tauri runs this
+/// app's own setup only once (`setup.take()`), so the window is built here.
+fn open_main(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    if app.get_webview_window(MAIN).is_some() {
+        return Ok(());
+    }
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|window| window.label == MAIN)
+        .ok_or("tauri.conf.json has no `main` window")?;
+    let main = tauri::WebviewWindowBuilder::from_config(app.handle(), config)?.build()?;
+    let _ = main.set_icon(tauri::include_image!("icons/icon.png"));
+    Ok(())
 }
 
 /// The system's file dialog, opened from the core (never from the page: the page gets no file
