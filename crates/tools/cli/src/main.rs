@@ -17,6 +17,10 @@ mod linux {
     use atlas_cli::sysfs::Host;
     use atlas_cli::usbboot::Source;
 
+    /// How long a slot install waits for the LED ring to be dark before it sends: as long as board-check's own settle
+    /// (scripts/board-check/board-check.py DarkLeds.settle), which covers a session coming up and its first calls.
+    const LEDS_SETTLE: Duration = Duration::from_secs(60);
+
     const USAGE: &str = "usage:
   atlas ls [--gateway <orion-addr>...] [--json]              every board in USB boot or running its storage gadget
                                                             on this computer or behind listed gateways
@@ -444,8 +448,17 @@ options:
                 );
                 // The LED ring is dark while the install and the trial run, and put back after, on every way out
                 // (atlas_actions::leds): on the bench it pulls the board's supply down.
+                // Held first, then sent: the install waits until the ring is dark or Atlas said why not.
                 let dark = match atlas_next::hold_dark(&env, &peer, |line| println!("{line}")) {
-                    Ok(dark) => Some(dark),
+                    Ok(mut dark) => {
+                        if !dark.settled(LEDS_SETTLE).await {
+                            println!(
+                                "LEDs: not settled within {} s; the install goes on, and the ring is darkened once the board answers",
+                                LEDS_SETTLE.as_secs()
+                            );
+                        }
+                        Some(dark)
+                    }
                     Err(why) => {
                         println!("LEDs: not darkened ({why})");
                         None

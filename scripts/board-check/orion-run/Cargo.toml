@@ -8,6 +8,6 @@ edition = "2024"
 publish = false
 
 [dependencies]
-orion = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "6dff3e2fc1e81de11a96123a9b6e67b0fb31e17d", features = ["shell", "files"] }
+orion = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "d617363f3ab1d697221a41cb1aeb718171567430", features = ["shell", "files"] }
 
 [workspace]

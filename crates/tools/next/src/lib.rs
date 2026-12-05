@@ -342,6 +342,7 @@ pub struct Dark {
     // The session's monitor lives as long as this does.
     _sessions: atlas_session::Sessions,
     stop: tokio::sync::watch::Sender<bool>,
+    settled: tokio::sync::watch::Receiver<bool>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -354,6 +355,15 @@ impl std::fmt::Debug for Dark {
 }
 
 impl Dark {
+    /// Waits until the first try to darken the ring ended (dark, or said why not), at most `wait`. `true` when it did.
+    /// A caller holds first and then sends: the dark came about 20 s into the dev.1109 transfer when the install
+    /// started beside the holder (coordinator, 2026-12-05).
+    pub async fn settled(&mut self, wait: std::time::Duration) -> bool {
+        tokio::time::timeout(wait, self.settled.wait_for(|settled| *settled))
+            .await
+            .is_ok_and(|seen| seen.is_ok())
+    }
+
     /// Puts the ring back as it was, and returns once that was said.
     pub async fn put_back(self) {
         let _ = self.stop.send(true);
@@ -386,10 +396,14 @@ pub fn hold_dark(
         .handle(&address)
         .ok_or_else(|| "this address is turned off in Atlas".to_owned())?;
     let (stop, stopped) = tokio::sync::watch::channel(false);
-    let task = tokio::spawn(atlas_actions::leds::hold_dark(handle, stopped, say));
+    let (settled_tx, settled) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(atlas_actions::leds::hold_dark(
+        handle, stopped, settled_tx, say,
+    ));
     Ok(Dark {
         _sessions: sessions,
         stop,
+        settled,
         task,
     })
 }

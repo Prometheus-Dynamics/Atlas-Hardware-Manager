@@ -67,7 +67,7 @@ pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// lemnosd's deadline on one call to a device when the board file sets no `call_deadline_ms` (no board
 /// file under devices/ sets one). lemnosd is the authority on a call that runs too long: it ends it
 /// `TIMED_OUT` with its own words, which is what a person should read, not Atlas giving up first.
-// board: Lemnos 553b481c docs/daemon.md:816 (`TIMED_OUT`: "2 s, or the board file's `call_deadline_ms`, not counting time it waited for a CPU, up to 8 times that")
+// board: Lemnos 12207369 docs/daemon.md:816 (`TIMED_OUT`: "2 s, or the board file's `call_deadline_ms`, not counting time it waited for a CPU, up to 8 times that")
 pub const LEMNOS_CALL_DEADLINE: Duration = Duration::from_secs(2);
 /// How many deadlines of wall time lemnosd lets a call that waited for a CPU run before it says `TIMED_OUT`
 /// however long it waited (the same line of the bounds table).
@@ -679,7 +679,7 @@ impl Handle {
     }
 
     /// Sends `call` and waits for its answer. A board that answers Busy had no room for the call
-    /// yet and did not take it (Orion 6dff3e2f, `is_busy`: "never a final no"), so the call is sent
+    /// yet and did not take it (Orion d617363f, `is_busy`: "never a final no"), so the call is sent
     /// again after the failure rule's next delay ([`Backoff`]). The wait is listed for the page once
     /// it will have lasted [`busy::SHOWN_AFTER`], and it ends as the refusal it is only when a person
     /// stops it: a board with no room now has room later. A refusal because

@@ -30,13 +30,13 @@ pub enum Behaviour {
     /// run is answered as lost too. Nothing resumes.
     RestartDaemon,
     /// Runs and takes effect, but the program that runs it goes away before it answers: node logic
-    /// ends the run as `Failed` with code 0, no output and [`PROVIDER_GONE`] (Orion 6dff3e2f
+    /// ends the run as `Failed` with code 0, no output and [`PROVIDER_GONE`] (Orion d617363f
     /// crates/node/action-list/src/lib.rs:735). A real board does this when it restarts into a
     /// trial or reboots: the bridge stops before the run's answer is sent.
     AnswerLost,
 }
 
-/// Node logic's words for a run whose program went away (Orion 6dff3e2f
+/// Node logic's words for a run whose program went away (Orion d617363f
 /// crates/node/action-list/src/lib.rs:735).
 pub const PROVIDER_GONE: &str = "the program that runs it went away";
 

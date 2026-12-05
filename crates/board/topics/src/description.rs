@@ -112,7 +112,7 @@ pub struct DeviceRecord {
     pub reason: Option<String>,
     /// The device's lease period in seconds, when the description gives one. Not used for the
     /// session's lease yet (see `atlas-session`).
-    // board: Lemnos 553b481c service/orion/src/description.rs:246 writes `lease_seconds` on the device record
+    // board: Lemnos 12207369 engine/core/src/describe.rs:219 writes `lease_seconds` on the device record
     // when the board's lease is on (its default). Absent when the lease is off.
     pub lease_seconds: Option<u64>,
     /// Whether the device is live (Lemnos 7b4fdb25: `live`): true while it runs, false when it is off or
@@ -434,7 +434,7 @@ fn link(mut description: Description) -> Result<Description, Refusal> {
         match (item.contract, item.method) {
             // Method 0 is no method: a value the driver publishes itself (method ids start at 1;
             // a real board's watchdog: `contract=0 method=0`). The wire requires only a job method
-            // to be among the methods (board: Lemnos 553b481c docs/wire.md:755).
+            // to be among the methods (board: Lemnos 12207369 docs/wire.md:755).
             (Some(_), Some(0)) => {}
             (Some(contract), Some(method)) => {
                 if !seen.contains(&(contract, method)) {

@@ -36,10 +36,12 @@ Items:
               power stays as it is) the voltages, current and sag are printed the same, and the verdict is what the
               floor stands for: no under-voltage alarm (rpi_volt, sampled each second of the load, and the kernel's
               "Undervoltage detected" lines) and no reset or brown-out (the boot id) during the load.
-  leds        the LED ring is dark for the whole check (`atlas leds <board> dark`, Lemnos indicator/1 + pixels/1: Atlas
-              holds the ring's application layer with a dark frame, again after the settings item's restart) and is put
-              back at the end, also when the check fails (user ruling 2026-12-05: on the bench the ring pulls the board's
-              supply down). RED when it could not be darkened: another caller owns the ring (Lemnos has no dim over it).
+  leds        the LED ring is dark for the whole check (`atlas leds <board> dark`, again after the settings item's
+              restart) and is put back at the end, also when the check fails (user ruling 2026-12-05: on the bench the
+              ring pulls the board's supply down). Where the ring's Lemnos has indicator/1 hold_ceiling (Lemnos
+              12207369), Atlas holds ceiling 0 over every layer and the item shows the ring's ceiling and holder
+              (0, `caller <n>`); on an older Lemnos it holds the application layer with a dark frame (indicator/1 +
+              pixels/1). RED when it could not be darkened: on an older Lemnos, another caller owns the ring.
   camera      the cameras as Styx reports them through Orion (action styx.list on the node, served by
               styx-orion-bridge beside styx-service; Styx b6296888 crates/out/orion/src/control): asked twice
               CAMERA_GAP_S apart, every listed camera must be `streaming` with its delivered-frame count gone up.
@@ -1141,7 +1143,7 @@ class DarkLeds:
             self.lines.append("atlas leds did not end within 90 s: stopped; the board puts the ring back as its session ends")
         self.reader.join(timeout=5)
         dark = any(line.startswith("LEDs dark") for line in self.lines)
-        back = any(line.startswith(("LEDs put back", "LEDs: the session that drew")) for line in self.lines)
+        back = any(line.startswith(("LEDs put back", "LEDs: the session that held")) for line in self.lines)
         lines = list(self.lines) or [f"atlas leds said nothing (exit {self.proc.returncode})"]
         if dark and not back:
             lines.append("not put back by Atlas: the board puts the ring back when Atlas's session ends")
