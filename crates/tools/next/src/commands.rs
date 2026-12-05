@@ -377,11 +377,16 @@ const REBOOT_TO: &str = "system.reboot.reboot_to";
 
 /// Restarts the running board into USB boot, through the board's own `reboot_to`. The board refuses a target it does
 /// not declare, and a board with no way back, before anything restarts. Nothing is restarted when it refuses.
+///
+/// The restart takes the program that ran the call with it, so a real board's answer is lost or ends as failed ("the
+/// program that runs it went away"; Raze #1 and #2 on Lemnos 553b481c, 2026-12-05) although the board did as asked.
+/// The board's state decides then: its session ending is the restart, its session staying up for a lease is not.
 async fn reboot_usb<W: Write>(
     r: &mut Report<'_, W>,
     handle: atlas_session::Handle,
     target: &str,
 ) -> Result<(), Refusal> {
+    let watch = handle.clone();
     let actions = atlas_actions::BoardActions::new(handle);
     let catalog = actions
         .catalog()
@@ -393,10 +398,34 @@ async fn reboot_usb<W: Write>(
             "this board offers no way back into USB boot, so it cannot be restarted into it from here",
         ));
     };
-    actions
-        .run(action, &[target.to_owned()])
-        .await
-        .map_err(|error| Refusal::from(SlotError::Board(error)))?;
+    let (asked, since) = (watch.session(), std::time::Instant::now());
+    match actions.run(action, &[target.to_owned()]).await {
+        Ok(_) => {}
+        Err(error) if atlas_actions::restart_in_doubt(&error) => {
+            match atlas_actions::follow_leave(&watch, asked, since, watch.lease_period()).await {
+                atlas_actions::Leave::Away(after) => r.say(format!(
+                    "the board's answer went with the restart ({error}); it went away {:.1} s after the ask",
+                    after.as_secs_f64()
+                )),
+                atlas_actions::Leave::Stayed(stayed) => {
+                    return Err(Refusal::new(
+                        1,
+                        format!(
+                            "the board did not restart: {error}; its session stayed up for {:.0} s after the ask",
+                            stayed.as_secs_f64()
+                        ),
+                    ));
+                }
+                atlas_actions::Leave::Unwatched => {
+                    return Err(Refusal::new(
+                        4,
+                        format!("{error}; the board's session is no longer watched, so its restart is not known"),
+                    ));
+                }
+            }
+        }
+        Err(error) => return Err(Refusal::from(SlotError::Board(error))),
+    }
     r.say(format!(
         "restarting into USB boot ({target}): the board comes back in its boot ROM for the next boot only"
     ));

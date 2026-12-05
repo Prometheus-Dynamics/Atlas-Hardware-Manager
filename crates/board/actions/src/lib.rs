@@ -35,4 +35,4 @@ pub use board::{
 pub use catalog::{Action, Arg, ArgKind, Catalog, Reported, Route};
 pub use error::{ActionError, BUSY_CODE};
 pub use jobs::{ActionJobs, CANCEL_CONFIRM, CancelState, KIND};
-pub use restart::{Restart, follow_restart, restart_in_doubt};
+pub use restart::{Leave, Restart, follow_leave, follow_restart, restart_in_doubt};

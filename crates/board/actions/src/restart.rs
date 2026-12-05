@@ -114,3 +114,39 @@ pub async fn follow_restart(
         }
     }
 }
+
+/// What the board did after it was asked to restart into a place it does not answer from (its boot ROM, for
+/// `reboot_to`): there is no new session to wait for, so going away is the restart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Leave {
+    /// The session ended, or the board answered on a new one, `0` after the ask.
+    Away(Duration),
+    /// The session stayed up for `0` (the quiet time given): the board did not restart.
+    Stayed(Duration),
+    /// The session's monitor ended, so nothing more is seen.
+    Unwatched,
+}
+
+/// Follows the board after a restart into its boot ROM was asked on session `asked` at `since`, until its session
+/// ends, or stays up for `quiet` from the ask (callers pass [`Handle::lease_period`]).
+pub async fn follow_leave(handle: &Handle, asked: u64, since: Instant, quiet: Duration) -> Leave {
+    let mut presence = handle.watch();
+    loop {
+        let found = matches!(*presence.borrow_and_update(), Presence::Found(_));
+        if !found || handle.session() != asked {
+            return Leave::Away(since.elapsed());
+        }
+        let left = quiet.saturating_sub(since.elapsed());
+        if left.is_zero() {
+            return Leave::Stayed(since.elapsed());
+        }
+        tokio::select! {
+            changed = presence.changed() => {
+                if changed.is_err() {
+                    return Leave::Unwatched;
+                }
+            }
+            () = tokio::time::sleep(left) => {}
+        }
+    }
+}

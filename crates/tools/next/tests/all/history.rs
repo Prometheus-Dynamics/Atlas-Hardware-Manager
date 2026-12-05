@@ -156,3 +156,40 @@ async fn reboot_usb_asks_the_board_for_its_way_back_into_usb_boot() {
         "one restart was taken"
     );
 }
+
+/// `reboot-usb` on a real board: the restart takes the program that ran the call, so the answer ends as failed ("the
+/// program that runs it went away"; Raze #1 and #2, 2026-12-05) and the board goes away into its boot ROM. That is
+/// the restart done, not a failure.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reboot_usb_whose_answer_went_with_the_restart_is_done_when_the_board_goes_away() {
+    let dir = scratch("reboot-usb-lost");
+    let node = start_node(&dir, None);
+    let relay = Relay::start(
+        format!("127.0.0.1:{}", node.network().port())
+            .parse()
+            .expect("an address"),
+    );
+    let address = relay.address();
+    let env = env(&dir.join("state"));
+    let (code, out) = run(&env, &["slots", &address, "pin"]).await;
+    assert_eq!(code, 0, "{out}");
+
+    node.script().push_action(
+        names::REBOOT_TO,
+        atlas_sim_node::script::Behaviour::AnswerLost,
+    );
+    let args = ["slots", &address, "reboot-usb"];
+    let ask = run(&env, &args);
+    let board_goes_away = async {
+        until("the way back to be asked", || {
+            node.runs_started(names::REBOOT_TO) == 1
+        })
+        .await;
+        relay.away(true);
+        relay.cut();
+    };
+    let ((code, out), ()) = tokio::join!(ask, board_goes_away);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("went with the restart"), "{out}");
+    assert!(out.contains("next boot only"), "{out}");
+}
