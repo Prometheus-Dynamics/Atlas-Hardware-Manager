@@ -56,6 +56,48 @@ fn open_boot_set(boot_set: &Path) -> Result<BootFiles, String> {
     BootFiles::open(boot_set).map_err(|error| error.to_string())
 }
 
+/// Whether the board named `board` (its boot ROM's serial, or the SoC's that ends with it) is in its boot ROM on this
+/// computer now.
+///
+/// # Errors
+///
+/// The USB bus cannot be listed.
+pub async fn in_boot_rom(bus: &dyn UsbBus, ids: &Ids, board: &str) -> Result<bool, String> {
+    let want = board.to_ascii_lowercase();
+    let devices = bus.devices().await.map_err(|error| error.to_string())?;
+    Ok(devices.iter().any(|device| {
+        ids.rom_for(device.vendor, device.product).is_some()
+            && device.serial.as_deref().is_some_and(|serial| {
+                let serial = serial.to_ascii_lowercase();
+                want.ends_with(&serial) || serial.ends_with(&want)
+            })
+    }))
+}
+
+/// Waits up to `wait` for the board named `board` to show in its boot ROM (after it was asked to restart into it).
+/// Returns whether it did.
+///
+/// # Errors
+///
+/// The USB bus cannot be listed.
+pub async fn wait_boot_rom(
+    bus: &dyn UsbBus,
+    ids: &Ids,
+    board: &str,
+    wait: Duration,
+) -> Result<bool, String> {
+    let started = tokio::time::Instant::now();
+    loop {
+        if in_boot_rom(bus, ids, board).await? {
+            return Ok(true);
+        }
+        if started.elapsed() >= wait {
+            return Ok(false);
+        }
+        tokio::time::sleep(ROM_RETURN_POLL).await;
+    }
+}
+
 /// Boots the board's boot ROM (serial `board`) with the flasher's boot set, when it is in its boot ROM. Returns
 /// whether it booted one.
 pub async fn boot_rom(

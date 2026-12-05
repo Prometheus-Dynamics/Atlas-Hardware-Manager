@@ -42,6 +42,30 @@ Raspberry Pi boot ROM it finds on USB. Where the page waits and tries again, `at
 and prints it, as it always has. It does not watch the board's first boot; the page does (the scan seeing the board
 run the slot written).
 
+## A board named by its serial: the board's state chooses the way
+
+```
+atlas flash --image <file.flash> --device <serial> [--lemnos-flasher <boot set>] [--fresh] [--no-restart]
+```
+
+With `--device <serial>`, `atlas` first reads what the board says about itself over Orion (signed by its own key, no
+pin, at most 10 s), at the address the serial gives (the Lemnos flasher's address scheme), unless the board is in its
+boot ROM on this computer. `crates/tools/cli/src/flash_choice.rs` has the rules:
+
+- **The slot.** A board that answers as `running`, is the board named, is of the image's board and offers
+  `system.slots/1` takes the image's slot through `system.slots`: `atlas slots <board> install <image>`, then
+  `atlas slots <board> trial <slot>` (with `--no-restart`, the install only). The data partition, the board's Orion
+  identity, its settings and its saved time stay. This is the pin rule's path: a board not pinned here, or answering
+  with another key, is refused (exit 3) and nothing is written.
+- **The whole disk.** A board in its boot ROM, one that does not answer, one that answers as the Lemnos flasher, one
+  without `system.slots`, and any board with `--fresh`, takes the first flash above (or the Lemnos flasher's). A
+  `.flash` image is the whole disk, its data partition included: what the eMMC held is replaced, `/data` and the Orion
+  identity with it. One line says so before the write, naming the slot the board runs and its key's fingerprint when it
+  answered. Nothing asks. A running board is restarted into its boot ROM first (`atlas usb-boot`), and `atlas` waits up
+  to 90 s for it there.
+- **Refused.** A board that answers with another serial, or that is not of the image's board: nothing is sent, and
+  `--fresh` does not lift it.
+
 ## Copy the data partition off (read-only)
 
 ```

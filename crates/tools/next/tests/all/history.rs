@@ -193,3 +193,25 @@ async fn reboot_usb_whose_answer_went_with_the_restart_is_done_when_the_board_go
     assert!(out.contains("went with the restart"), "{out}");
     assert!(out.contains("next boot only"), "{out}");
 }
+
+/// `seen`: what a board says about itself, with no pin and nothing trusted (`atlas flash` chooses its way by it). The
+/// board is not pinned by it: a board command after it is still refused by the pin rule.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn seen_reads_the_board_without_a_pin_and_pins_nothing() {
+    let dir = scratch("seen");
+    let node = start_node(&dir, None);
+    let address = direct(&node);
+    let env = env(&dir.join("state"));
+    let seen = atlas_next::seen(&env, &address)
+        .await
+        .expect("the board answers");
+    let (code, out) = run(&env, &["slots", &address, "fingerprint"]).await;
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains(&seen.fingerprint),
+        "{out} / {}",
+        seen.fingerprint
+    );
+    let (code, out) = run(&env, &["slots", &address, "list"]).await;
+    assert_eq!(code, 3, "still not pinned: {out}");
+}

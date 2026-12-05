@@ -318,6 +318,24 @@ pub fn parse_address(text: &str) -> Result<Address, String> {
     text.parse::<Address>()
 }
 
+/// What the board at `address` says about itself now, signed by its own key, with no pin and nothing trusted: what
+/// `atlas flash` chooses the way an image goes on by. Waits at most `env.wait` for an answer. The session signs
+/// with the PC's identity (`env.identity_default`), as every board command does.
+///
+/// # Errors
+///
+/// The address cannot be read, there is no identity file or it cannot be loaded, or the board did not answer, in
+/// words.
+pub async fn seen(env: &Env, address: &str) -> Result<orion::node::Node, String> {
+    let address = parse_address(address)?;
+    let path = env
+        .identity_default
+        .clone()
+        .ok_or_else(|| "no identity file".to_owned())?;
+    let key = identity::load_or_create(&path)?.secret;
+    link::probe(env, &address, &key).await
+}
+
 /// Where the state of the tool goes when `--state` is not given: `$XDG_DATA_HOME/atlas-next`,
 /// else `~/.local/share/atlas-next`. `None` when neither variable names a directory.
 #[must_use]

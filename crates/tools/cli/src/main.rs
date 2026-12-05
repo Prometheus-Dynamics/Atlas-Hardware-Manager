@@ -20,10 +20,13 @@ mod linux {
     const USAGE: &str = "usage:
   atlas ls [--gateway <orion-addr>...] [--json]              every board in USB boot or running its storage gadget
                                                             on this computer or behind listed gateways
-  atlas flash --image <file.img[.xz]> [--device <serial | path | by-id>] [--gateway <orion-addr>...] [--sha256 <hex>] [--wipe] [--no-restart] [--json]
+  atlas flash --image <file.img[.xz]> [--device <serial | path | by-id>] [--gateway <orion-addr>...] [--sha256 <hex>] [--fresh] [--wipe] [--no-restart] [--json]
                                                             with no --device: the one board in USB boot flashes; with
                                                             several, name one with --device; --wipe zeroes residual
-                                                            eMMC past the compact image (off by default)
+                                                            eMMC past the compact image (off by default). With --device
+                                                            <serial>, the board's state chooses: a running board of the
+                                                            image's board takes the image's slot (its /data stays); a
+                                                            board in its boot ROM, silent, or --fresh, the whole disk
   atlas doctor [usb] [--gateway <orion-addr>...] [--watch <seconds>]
                                                             why a board does not show: local ports and gateway boards
   atlas controller status|install|remove|products|boards|flash ...
@@ -57,6 +60,8 @@ options:
   --lemnos-flasher
                  a folder holding the Lemnos RAM flasher boot set (bootfiles.bin, boot.img, config.txt); flashes
                  end-to-end over Orion through system.flash/1 (or set ATLAS_LEMNOS_FLASHER_DIR)
+  --fresh        write the whole disk even to a running board that could take the slot: the board restarts into
+                 its boot ROM first; its data partition (/data) and its Orion identity are replaced (said, not asked)
   --wipe         opt-in full-disk wipe: zero all residual eMMC bytes past the written compact image (default: off)
   --path         with --backup-data: what to copy (default /data: all of it)
   --data-label   with --backup-data: the data filesystem's ext4 label (default lemnos-data)
@@ -70,6 +75,7 @@ options:
         lemnos_flasher: Option<PathBuf>,
         gateways: Vec<String>,
         json: bool,
+        fresh: bool,
     }
 
     fn parse(args: &[String]) -> Result<Args, String> {
@@ -83,7 +89,7 @@ options:
             (None, None, None, None, None, None);
         let (mut path, mut label, mut part, mut timeout) = (None, None, None, None);
         let mut gateways: Vec<String> = Vec::new();
-        let (mut restart, mut wipe, mut json) = (true, false, false);
+        let (mut restart, mut wipe, mut json, mut fresh) = (true, false, false, false);
         while let Some(arg) = it.next() {
             let mut value = || {
                 it.next()
@@ -116,6 +122,7 @@ options:
                 }
                 "--no-restart" => restart = false,
                 "--wipe" => wipe = true,
+                "--fresh" => fresh = true,
                 "--json" => json = true,
                 "-h" | "--help" => return Err(String::new()),
                 other => return Err(format!("unknown option {other:?}")),
@@ -158,9 +165,10 @@ options:
                 if image.is_some() {
                     return Err("--backup-data reads only; it takes no --image".into());
                 }
-                if wipe {
+                if wipe || fresh {
                     return Err(
-                        "--backup-data reads only; it cannot be combined with --wipe".into(),
+                        "--backup-data reads only; it cannot be combined with --wipe or --fresh"
+                            .into(),
                     );
                 }
                 if label.is_some() && part.is_some() {
@@ -204,6 +212,7 @@ options:
             lemnos_flasher,
             gateways,
             json,
+            fresh,
         })
     }
 
@@ -323,15 +332,9 @@ options:
         ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(1))
     }
 
-    /// `atlas slots <device> ...`, `atlas last-boot <device>`, `atlas rollback <device>`: atlas-next's commands, with
-    /// the same state, identity and pin rule.
-    fn slots_main(args: &[String]) -> ExitCode {
-        use atlas_next::{Env, default_state_dir, identity::default_path, is_trial};
-        use std::sync::Arc;
-        use tokio::sync::Notify;
-
-        let verb = args[0].as_str();
-        let rest: Vec<String> = args[1..].to_vec();
+    /// atlas-next's environment as `atlas` runs it: the user's state (the pins) and identity.
+    fn next_env() -> atlas_next::Env {
+        use atlas_next::{Env, default_state_dir, identity::default_path};
         let mut env = Env::new(default_state_dir(
             std::env::var_os("XDG_DATA_HOME"),
             std::env::var_os("HOME"),
@@ -341,6 +344,168 @@ options:
             std::env::var_os("HOME"),
             std::env::var_os("APPDATA"),
         );
+        env
+    }
+
+    /// How long `atlas flash` waits for a named board to answer on Orion before it takes it as not running.
+    const SEEN_WAIT: Duration = Duration::from_secs(10);
+    /// How long a running board may take to show in its boot ROM after it was asked to restart into it (a Raze took
+    /// 22 s, 2026-12-05).
+    const ROM_WAIT: Duration = Duration::from_secs(90);
+
+    /// What `atlas flash` does after it chose the way (`flash_choice`).
+    enum Next {
+        /// The slot install ran, or the choice refused: exit with this status.
+        Exit(u8),
+        /// The whole-disk write follows, through the ways below.
+        WholeDisk,
+    }
+
+    fn status(code: i32) -> u8 {
+        u8::try_from(code.clamp(0, 255)).unwrap_or(1)
+    }
+
+    /// Chooses the way an image goes on the board named by its serial, from the board's state (see `flash_choice`),
+    /// and runs the slot install when that is the way. A running board that is to take the whole disk is restarted
+    /// into its boot ROM first. A name that is not a board serial (a disk) is left to the whole-disk ways.
+    async fn choose_way(ids: &Ids, options: &Options, fresh: bool) -> Next {
+        use atlas_cli::boot_rom::{in_boot_rom, wait_boot_rom};
+        use atlas_cli::flash_choice::{Seen, Way, choose, replaces_line};
+
+        let Some(image) = options.image.clone() else {
+            return Next::WholeDisk;
+        };
+        let Ok(peer) = atlas_first_flash::Scheme::built_in()
+            .and_then(|scheme| scheme.peer(&options.board))
+            .map(|peer| peer.to_string())
+        else {
+            return Next::WholeDisk;
+        };
+        let bus = atlas_usb::NusbBus::new();
+        let in_rom = match in_boot_rom(&bus, ids, &options.board).await {
+            Ok(in_rom) => in_rom,
+            Err(why) => {
+                eprintln!("atlas: {why}");
+                return Next::Exit(1);
+            }
+        };
+        let (path, sha256) = (image.clone(), options.sha256.clone());
+        let inspected = match tokio::task::spawn_blocking(move || {
+            lemnos_flash::inspect_image(&path, sha256.as_deref())
+        })
+        .await
+        {
+            Ok(Ok(inspected)) => inspected,
+            Ok(Err(why)) => {
+                eprintln!("atlas: {why}");
+                return Next::Exit(1);
+            }
+            Err(error) => {
+                eprintln!("atlas: image inspection task failed: {error}");
+                return Next::Exit(1);
+            }
+        };
+        let env = next_env();
+        let seen = if in_rom {
+            Err("not asked: the board is in its boot ROM".to_owned())
+        } else {
+            let mut quick = next_env();
+            quick.wait = SEEN_WAIT;
+            atlas_next::seen(&quick, &peer)
+                .await
+                .map(|node| Seen::from_node(&node))
+        };
+        let plan = &inspected.plan;
+        let way = match choose(
+            fresh,
+            in_rom,
+            seen.as_ref().map_err(String::as_str),
+            &plan.board,
+            &options.board,
+        ) {
+            Ok(way) => way,
+            Err(why) => {
+                eprintln!("atlas: {why}");
+                return Next::Exit(1);
+            }
+        };
+        let stdout = std::io::stdout();
+        let mut out = stdout.lock();
+        let image_text = image.display().to_string();
+        match &way {
+            Way::Slot { running } => {
+                println!(
+                    "board: {peer} runs {running}; the image's slot {} goes on through system.slots: its data partition, Orion identity, settings and saved time stay",
+                    plan.slot
+                );
+                let line: Vec<String> = ["slots", &peer, "install", &image_text]
+                    .map(str::to_owned)
+                    .to_vec();
+                let code = atlas_next::execute(&line, &env, &mut out).await;
+                if code == 3 {
+                    eprintln!(
+                        "atlas: the pin rule refused the board, and nothing was written. To write the whole disk instead (it replaces /data and the Orion identity), give --fresh."
+                    );
+                }
+                if code != 0 || !options.restart {
+                    if code == 0 {
+                        println!(
+                            "installed, not booted (--no-restart): atlas slots {peer} trial {} boots it",
+                            plan.slot
+                        );
+                    }
+                    return Next::Exit(status(code));
+                }
+                let line: Vec<String> = ["slots", &peer, "trial", &plan.slot]
+                    .map(str::to_owned)
+                    .to_vec();
+                Next::Exit(status(atlas_next::execute(&line, &env, &mut out).await))
+            }
+            Way::WholeDisk { running, why } => {
+                println!("board: {why}: the image goes on as the whole disk");
+                if let Some(line) = replaces_line(&way) {
+                    println!("{line}");
+                }
+                if running.is_some() {
+                    let line: Vec<String> =
+                        ["slots", &peer, "reboot-usb"].map(str::to_owned).to_vec();
+                    let code = atlas_next::execute(&line, &env, &mut out).await;
+                    if code != 0 {
+                        eprintln!(
+                            "atlas: the board was not restarted into its boot ROM; nothing was written"
+                        );
+                        return Next::Exit(status(code));
+                    }
+                    match wait_boot_rom(&bus, ids, &options.board, ROM_WAIT).await {
+                        Ok(true) => println!("board: in its boot ROM"),
+                        Ok(false) => {
+                            eprintln!(
+                                "atlas: the board did not show in its boot ROM within {} s; nothing was written",
+                                ROM_WAIT.as_secs()
+                            );
+                            return Next::Exit(1);
+                        }
+                        Err(why) => {
+                            eprintln!("atlas: {why}");
+                            return Next::Exit(1);
+                        }
+                    }
+                }
+                Next::WholeDisk
+            }
+        }
+    }
+
+    /// `atlas slots <device> ...`, `atlas last-boot <device>`, `atlas rollback <device>`: atlas-next's commands, with
+    /// the same state, identity and pin rule.
+    fn slots_main(args: &[String]) -> ExitCode {
+        use atlas_next::is_trial;
+        use std::sync::Arc;
+        use tokio::sync::Notify;
+
+        let verb = args[0].as_str();
+        let rest: Vec<String> = args[1..].to_vec();
+        let mut env = next_env();
         let runtime = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -451,6 +616,7 @@ options:
             lemnos_flasher,
             gateways,
             json,
+            fresh,
         } = match parse(&args) {
             Ok(args) => args,
             Err(message) => {
@@ -499,6 +665,16 @@ options:
             }
         };
         let mut options = options;
+        // A board named by its serial: its state chooses the way (flash_choice). A running board of the image's board
+        // takes the slot and its /data stays; otherwise the whole disk, with one line before the write saying what
+        // it replaces.
+        if options.backup.is_none() && !options.board.is_empty() && !flash::is_by_id(&options.board)
+        {
+            match runtime.block_on(choose_way(&ids, &options, fresh)) {
+                Next::Exit(code) => return ExitCode::from(code),
+                Next::WholeDisk => {}
+            }
+        }
         if options.backup.is_none() && (lemnos_flasher.is_none() || options.board.is_empty()) {
             // Which board: the one named, or the one board in USB boot. Several with none named, or none, refuse here
             // before a byte is sent (exit 3). With --lemnos-flasher and an explicit --device, skip ls::pick so an
