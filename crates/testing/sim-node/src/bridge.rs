@@ -52,8 +52,17 @@ pub fn split(name: &str) -> Option<(&'static str, Verb)> {
         "power" => Verb::Power,
         _ => return None,
     };
-    let spec = readings::DEVICES.iter().find(|spec| spec.id == device)?;
+    let spec = device_spec(device)?;
     Some((spec.id, verb))
+}
+
+/// A device of this node by id: one listed by default, or an opt-in one (a test enables it; an opt-in
+/// device that is not enabled is not listed, so Orion refuses its actions before they come here).
+fn device_spec(device: &str) -> Option<&'static Spec> {
+    readings::DEVICES
+        .iter()
+        .chain(readings::OPTIONAL_DEVICES)
+        .find(|spec| spec.id == device)
 }
 
 /// Routes a device action's run. `None` when `name` is not a device action of this node; `Some(Err)`
@@ -61,7 +70,7 @@ pub fn split(name: &str) -> Option<(&'static str, Verb)> {
 #[must_use]
 pub fn route(name: &str, args: &[u8]) -> Option<Result<Routed, String>> {
     let (device, verb) = split(name)?;
-    let spec = readings::DEVICES.iter().find(|spec| spec.id == device)?;
+    let spec = device_spec(device)?;
     let text = match std::str::from_utf8(args) {
         Ok(text) => text,
         Err(_) => return Some(Err("the arguments are not text".to_owned())),
@@ -89,6 +98,9 @@ fn call(spec: &'static Spec, words: &[&str]) -> Result<Routed, String> {
         };
     }
     let method = find_method(spec, wanted)?;
+    if contract_of(spec) == Some(PIXELS) {
+        return pixels(method, values).map(Routed::Reply);
+    }
     let surface = names::SURFACE
         .iter()
         .find(|entry| Some(entry.contract) == contract_of(spec) && entry.lemnos == method.name)
@@ -119,6 +131,45 @@ fn call(spec: &'static Spec, words: &[&str]) -> Result<Routed, String> {
         name: surface.action,
         args: args.join(" ").into_bytes(),
     })
+}
+
+/// The LED ring's contract.
+const PIXELS: &str = "pixels/1";
+
+/// The most LEDs one `set` takes from a local caller: Lemnos 12207369 contracts/pixels/src/lib.rs:15
+/// (`MAX_LOCAL_LEDS`, (64 - 2 - 4) / 4).
+const MAX_LOCAL_LEDS: usize = 14;
+
+/// A `pixels/1` method of the ring, answered here: its words are checked as the driver checks them, and
+/// nothing is kept (the frame is the caller's; the sim has no strip to light).
+fn pixels(method: &MethodSpec, values: &[&str]) -> Result<Vec<u8>, String> {
+    match (method.name, values) {
+        ("pixel_count", []) => Ok(readings::RING_LEDS.to_string().into_bytes()),
+        ("set", [offset, bytes]) => {
+            let offset: usize = offset
+                .parse()
+                .map_err(|_| format!("{offset:?} isn't an LED offset"))?;
+            if bytes.len() % 8 != 0 || !bytes.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err("pixels are 4 bytes each, as hex".to_owned());
+            }
+            let leds = bytes.len() / 8;
+            if leds == 0 || leds > MAX_LOCAL_LEDS {
+                return Err(format!(
+                    "{leds} LEDs in one set: 1 to {MAX_LOCAL_LEDS} from a local caller"
+                ));
+            }
+            if offset + leds > usize::from(readings::RING_LEDS) {
+                return Err(format!(
+                    "LEDs {offset}..{} are past the ring's {}",
+                    offset + leds,
+                    readings::RING_LEDS
+                ));
+            }
+            Ok(Vec::new())
+        }
+        ("show", []) => Ok(Vec::new()),
+        (name, _) => Err(format!("{name} takes other values")),
+    }
 }
 
 /// A method by `NAME`, or by `TAG:NAME`: the tag is split at the last `:` and compared exactly, as the
@@ -220,4 +271,42 @@ pub fn run(
         deadline_ms,
         detached,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ring(words: &str) -> Option<Result<Routed, String>> {
+        route("lemnos.ring.call", words.as_bytes())
+    }
+
+    /// The opt-in ring takes a frame as Atlas sends it (an offset and up to 14 LEDs a set, then show),
+    /// and refuses what the driver would.
+    #[test]
+    fn the_ring_takes_a_frame_in_sets_of_fourteen() {
+        let fourteen = "11223344".repeat(14);
+        assert_eq!(
+            ring(&format!("pixels/1:set 0 {fourteen}")),
+            Some(Ok(Routed::Reply(Vec::new())))
+        );
+        assert_eq!(
+            ring("pixels/1:set 14 aabbccdd00000000"),
+            Some(Ok(Routed::Reply(Vec::new())))
+        );
+        assert_eq!(ring("pixels/1:show"), Some(Ok(Routed::Reply(Vec::new()))));
+        assert_eq!(ring("pixel_count"), Some(Ok(Routed::Reply(b"16".to_vec()))));
+        assert_eq!(
+            ring("describe"),
+            Some(Ok(Routed::Describe { device: "ring" }))
+        );
+        let fifteen = "11223344".repeat(15);
+        assert!(
+            matches!(ring(&format!("pixels/1:set 0 {fifteen}")), Some(Err(why)) if why.contains("1 to 14"))
+        );
+        assert!(
+            matches!(ring("pixels/1:set 15 1122334455667788"), Some(Err(why)) if why.contains("past"))
+        );
+        assert!(matches!(ring("pixels/1:set 0 112233"), Some(Err(why)) if why.contains("4 bytes")));
+    }
 }

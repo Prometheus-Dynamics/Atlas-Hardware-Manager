@@ -788,6 +788,38 @@ const CAMERA_METHODS: &[MethodSpec] = &[MethodSpec {
     out_buffer: false,
 }];
 
+/// The ring's `pixels/1` methods, by Lemnos 12207369 contracts/pixels/src/lib.rs:20-29 (`pixel_count`, `set`
+/// with an LED offset and 4 bytes per LED, `show`). The bridge answers them (see `crate::bridge`).
+const RING_METHODS: &[MethodSpec] = &[
+    MethodSpec {
+        id: 1,
+        name: "pixel_count",
+        params: &[],
+        returns: "u16",
+        job: false,
+        out_buffer: false,
+    },
+    MethodSpec {
+        id: 2,
+        name: "set",
+        params: &[("offset", "u16"), ("pixels", "bytes")],
+        returns: "null",
+        job: false,
+        out_buffer: false,
+    },
+    MethodSpec {
+        id: 3,
+        name: "show",
+        params: &[],
+        returns: "null",
+        job: false,
+        out_buffer: false,
+    },
+];
+
+/// How many LEDs the simulated ring has.
+pub const RING_LEDS: u16 = 16;
+
 /// Opt-in simulated devices (not listed by default so existing demo tests see the baseline 7
 /// devices; enabled on demand by tests via [`Control::enable`]).
 pub const OPTIONAL_DEVICES: &[Spec] = &[
@@ -921,6 +953,35 @@ pub const OPTIONAL_DEVICES: &[Spec] = &[
             },
         ],
     },
+    // An addressable LED ring (`pixels/1`, kind `light` as Lemnos declares it). The hash is the sim's own:
+    // nothing in Atlas compares it.
+    Spec {
+        id: "ring",
+        label: "LED ring",
+        bus: "spi",
+        address: None,
+        location: "",
+        kind: "light",
+        state: Some(0),
+        reason: "",
+        contract: Some(("pixels/1", "light", 0x7178_656c_7331)),
+        methods: RING_METHODS,
+        status: Some(("ok", "")),
+        items: &[Item {
+            name: "pixel_count",
+            field: Some("pixel_count"),
+            kind: Kind::Float,
+            sample: Sample::Float {
+                base: RING_LEDS as f64,
+                span: 0.0,
+                period: 1,
+            },
+            unit_state: UnitState::Dimensionless,
+            method: Some(1),
+            reading: Some(Reading::Number),
+            ..PLAIN
+        }],
+    },
 ];
 
 /// A change to a simulated device's description: its state and reason, or its label. Each one
@@ -979,7 +1040,7 @@ impl Control {
         }
     }
 
-    /// Enables an opt-in device from [`OPTIONAL_DEVICES`] (for example `"stats"` or `"cam0"`).
+    /// Enables an opt-in device from [`OPTIONAL_DEVICES`] (for example `"stats"`, `"cam0"` or `"ring"`).
     /// Listed on the next tick.
     pub fn enable(&self, device: &str) {
         if let Ok(mut enabled) = self.enabled.lock() {

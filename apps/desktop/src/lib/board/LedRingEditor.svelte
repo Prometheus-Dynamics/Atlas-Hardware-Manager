@@ -352,8 +352,15 @@
   }
 
   let inflight = false;
+  // A frame asked for while another is on its way is sent after it: the newest one only, so the last
+  // brightness or frame the user chose is the one the ring ends on.
+  let pending: { frame: RgbaPixel[]; quiet: boolean } | null = null;
   async function pushFrame(frame: RgbaPixel[], quiet = false) {
-    if (!boardId || !canWriteRing || inflight) return;
+    if (!boardId || !canWriteRing) return;
+    if (inflight) {
+      pending = { frame, quiet: quiet && (pending?.quiet ?? true) };
+      return;
+    }
     const scaled = scaleByBrightness(frame);
     inflight = true;
     if (!quiet) sending = true;
@@ -373,6 +380,16 @@
       inflight = false;
       if (!quiet) sending = false;
     }
+    const next = pending;
+    pending = null;
+    if (next) void pushFrame(next.frame, next.quiet);
+  }
+
+  // The brightness is sent when it is set: the frame on show goes out again at the new level. While a
+  // sequence plays, its next frame takes the new level.
+  function sendBrightness() {
+    if (playing || !canWriteRing) return;
+    void pushFrame(displayedPixels, false);
   }
 
   async function runLocate() {
@@ -614,7 +631,7 @@
       </div>
 
       <div class="rgbw-grid">
-        <StudioControl label="Brightness" bind:value={masterBrightness} min={0} max={100} step={5} unit="%" />
+        <StudioControl label="Brightness" bind:value={masterBrightness} min={0} max={100} step={5} unit="%" onchange={sendBrightness} />
         <StudioControl label="Red" bind:value={brush[0]} min={0} max={255} step={1} />
         <StudioControl label="Green" bind:value={brush[1]} min={0} max={255} step={1} />
         <StudioControl label="Blue" bind:value={brush[2]} min={0} max={255} step={1} />
