@@ -14,7 +14,9 @@
 //! - `board.software.restart`: answers null and adds the line a restart leaves;
 //! - `board.nt4.get`, `.set`, `.reset` and `board.hostname.get`, `.set`: the NT4 link and the network name
 //!   the board keeps, in helios-api's shapes (`orion_bridge.rs` `nt4_now_json`, `hostname_now_json`). A
-//!   set changes what it is given and leaves the rest as it is; `off` switches client mode off.
+//!   set changes what it is given and leaves the rest as it is; `off` switches client mode off;
+//! - `board.pipeline.list` and `.catalog`: no daedalusd, in helios-api's `pipeline_list` and
+//!   `pipeline_catalog` shapes (`available` false, with the reason).
 //!
 //! The checks and their words are helios-api's (`journal.rs` `Ask::from_args`, `orion_bridge.rs`
 //! `Nt4Request::from_args` and `hostname_request` at HeliOS 4ca583c2). It is a test aid for the
@@ -38,7 +40,7 @@ use serde_json::{Value, json};
 /// The program name it connects as (a board's is `helios-api`).
 pub const PROGRAM: &str = "helios-api";
 /// The calls it offers.
-pub const CALLS: [&str; 8] = [
+pub const CALLS: [&str; 10] = [
     "board.journal",
     "board.journal.units",
     "board.software.restart",
@@ -47,7 +49,11 @@ pub const CALLS: [&str; 8] = [
     "board.nt4.reset",
     "board.hostname.get",
     "board.hostname.set",
+    "board.pipeline.list",
+    "board.pipeline.catalog",
 ];
+/// Why the simulated board has no pipelines: it runs no daedalusd.
+pub const NO_PIPELINES: &str = "daedalusd is not running on the simulated board";
 /// The network name the simulated board has from its image.
 pub const IMAGE_HOSTNAME: &str = "sim-board";
 /// How often a new journal line comes.
@@ -416,6 +422,18 @@ impl Journal {
                 self.hostname = hostname_request(&args)?;
                 Ok(self.hostname_json())
             }
+            "board.pipeline.list" => Ok(json!({
+                "available": false,
+                "reason": NO_PIPELINES,
+                "host": Value::Null,
+                "active": Value::Null,
+            })),
+            "board.pipeline.catalog" => Ok(json!({
+                "available": false,
+                "reason": NO_PIPELINES,
+                "count": 0,
+                "nodes": [],
+            })),
             other => Err(format!("no call named `{other}`")),
         }
     }

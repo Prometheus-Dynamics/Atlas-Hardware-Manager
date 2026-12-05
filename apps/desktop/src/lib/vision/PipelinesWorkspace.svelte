@@ -607,7 +607,12 @@
 
   function isRpcMissingError(err: unknown): boolean {
     const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
-    return msg.includes("no call named") || msg.includes("unknown call") || msg.includes("not implemented");
+    return (
+      msg.includes("no call named") ||
+      msg.includes("unknown call") ||
+      msg.includes("not implemented") ||
+      msg.includes("is not on this board")
+    );
   }
 
   function inferTemplateForRemote(id: string, name: string, kind?: string): TemplateKey {

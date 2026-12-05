@@ -57,3 +57,21 @@ for (const colorScheme of ["light", "dark"] as const) {
     });
   });
 }
+
+// The pipeline calls reach the board over Orion, as actions of its `helios-*` resource: the simulated helios-api
+// answers with no daedalusd. A board without that resource refuses them in Orion's words; nothing goes over HTTP.
+test("board.pipeline.* goes to the board's helios-api over Orion", async ({ app, bridge }) => {
+  await demoSettled(app);
+  const id = BOARD.id;
+  await expect(bridge.call("board.pipeline.list", { id })).rejects.toThrow(
+    "board.pipeline.list is not on this board: no helios-api answers it over Orion",
+  );
+  await bridge.call("sim.node", { helios: true });
+  await expect
+    .poll(async () => ((await bridge.call("board.helios.offers", { id })) as { calls: string[] }).calls, SETTLE)
+    .toContain("board.pipeline.list");
+  const list = (await bridge.call("board.pipeline.list", { id })) as { available: boolean; reason: string };
+  expect(list).toMatchObject({ available: false, reason: "daedalusd is not running on the simulated board" });
+  const catalog = (await bridge.call("board.pipeline.catalog", { id })) as { nodes: unknown[] };
+  expect(catalog.nodes).toEqual([]);
+});

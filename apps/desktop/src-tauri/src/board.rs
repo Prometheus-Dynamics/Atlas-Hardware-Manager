@@ -2288,16 +2288,6 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 None => Ok(Value::Null),
             }
         }
-        "board.pipeline.list"
-        | "board.pipeline.catalog"
-        | "board.pipeline.activate"
-        | "board.pipeline.stop"
-        | "board.pipeline.patch"
-        | "board.pipeline.deploy"
-        | "board.pipeline.rename"
-        | "board.pipeline.delete"
-        | "board.pipeline.heatmap"
-        | "board.pipeline.detections" => proxy_board_pipeline_call(core, name, arguments).await,
         "board.locate" => {
             let OnBoard { id } = args(name, arguments)?;
             let target = target(core, &id)?;
@@ -2644,7 +2634,19 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 .map_err(CallError)?;
             Ok(json!({ "calls": calls }))
         }
-        "board.journal" | "board.journal.units" | "board.software.restart" => {
+        "board.journal"
+        | "board.journal.units"
+        | "board.software.restart"
+        | "board.pipeline.list"
+        | "board.pipeline.catalog"
+        | "board.pipeline.activate"
+        | "board.pipeline.stop"
+        | "board.pipeline.patch"
+        | "board.pipeline.deploy"
+        | "board.pipeline.rename"
+        | "board.pipeline.delete"
+        | "board.pipeline.heatmap"
+        | "board.pipeline.detections" => {
             let OnBoard { id } = args(name, arguments.clone())?;
             let target = target(core, &id)?;
             let handle = connected(core, &target)?;
@@ -3248,81 +3250,6 @@ pub(crate) fn wake_readers(core: &Core) {
     for entry in lock(&core.boards().open).values() {
         entry.dirty.notify_one();
     }
-}
-
-/// Proxies `board.pipeline.*` calls directly to a HeliOS board's `helios-api` HTTP RPC endpoint
-/// (`http://<board-ip>:5800/call`), unwrapping `{ "ok": ... }` / `{ "error": ... }` cleanly.
-async fn proxy_board_pipeline_call(core: &Core, name: &str, arguments: Value) -> CallResult {
-    let id = arguments
-        .get("id")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim()
-        .to_owned();
-    if id.is_empty() {
-        return Err(CallError(format!("{name}: missing board `id`")));
-    }
-    if *core.mode() == crate::core::Mode::Sim {
-        return Err(CallError(format!(
-            "{name}: live daedalusd pipeline RPC is not running on simulated board `{id}`"
-        )));
-    }
-    let key = DeviceKey::parse(&id)
-        .ok_or_else(|| CallError(format!("`{id}` is not a valid device key")))?;
-    let base_url = core
-        .with_inventory(|inv| {
-            let rec = inv.get(&key)?;
-            // Prefer explicit app_url if published, else derive http://<ip>:5800 from board address/links.
-            if let Some(app_url) = rec.identity.attributes.get("app_url")
-                && (app_url.starts_with("http://") || app_url.starts_with("https://"))
-            {
-                return Some(app_url.trim_end_matches('/').to_owned());
-            }
-            let candidates = std::iter::once(rec.identity.address.as_str())
-                .chain(rec.links.iter().map(|l| l.address.as_str()));
-            for addr in candidates {
-                let stripped = addr.split_once("://").map_or(addr, |(_, r)| r);
-                let host = stripped.split('/').next().unwrap_or(stripped);
-                let host = host.split(':').next().unwrap_or(host).trim();
-                if !host.is_empty() && host != "127.0.0.1" {
-                    return Some(format!("http://{host}:5800"));
-                }
-            }
-            None
-        })
-        .ok_or_else(|| CallError(format!("board `{id}` has no reachable HTTP API address")))?;
-
-    let endpoint = format!("{base_url}/call");
-    let body_bytes = serde_json::to_vec(&json!({ "name": name, "args": arguments }))
-        .map_err(|e| CallError(format!("pipeline request encode error: {e}")))?;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(4))
-        .build()
-        .map_err(|e| CallError(format!("pipeline http client error: {e}")))?;
-    let resp = client
-        .post(&endpoint)
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .body(body_bytes)
-        .send()
-        .await
-        .map_err(|e| CallError(format!("{name} ({endpoint}): {e}")))?;
-    let status = resp.status();
-    let resp_bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| CallError(format!("{name} ({status}): failed reading reply: {e}")))?;
-    let payload: Value = serde_json::from_slice(&resp_bytes)
-        .map_err(|e| CallError(format!("{name} ({status}): invalid JSON reply: {e}")))?;
-    if let Some(err) = payload.get("error").and_then(Value::as_str) {
-        return Err(CallError(err.to_owned()));
-    }
-    if let Some(ok) = payload.get("ok") {
-        return Ok(ok.clone());
-    }
-    if !status.is_success() {
-        return Err(CallError(format!("{name} returned HTTP {status}")));
-    }
-    Ok(payload)
 }
 
 /// Saves a camera snapshot directly to disk (`~/Pictures/Atlas/` or fallback `~/Downloads/Atlas/`)

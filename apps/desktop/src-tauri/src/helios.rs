@@ -84,7 +84,16 @@ pub async fn call(
         Value::Object(object) if object.is_empty() => Vec::new(),
         other => serde_json::to_vec(other).map_err(|e| e.to_string())?,
     };
-    let output = crate::board::run_action(handle, call, Target::Resource(resource), bytes).await?;
+    // Orion's word for a call no program registered on the resource is only "not found": say what it means.
+    let output = crate::board::run_action(handle, call, Target::Resource(resource), bytes)
+        .await
+        .map_err(|why| {
+            if why == "not found" {
+                format!("{call} is not on this board: no helios-api answers it over Orion")
+            } else {
+                why
+            }
+        })?;
     if output.iter().all(u8::is_ascii_whitespace) {
         return Ok(Value::Null);
     }
