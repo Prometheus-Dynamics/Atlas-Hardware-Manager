@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Page } from "@playwright/test";
 import { DEMO, SETTLE, demoSettled, expect, test, type Bridge, type Scene } from "./bridge";
+import { hostedWithFault } from "./hosted";
 
 const OUT = process.env.ATLAS_SCREENS_DIR ?? "";
 const MOCKUPS = resolve(import.meta.dirname, "../../../docs/mockups");
@@ -56,6 +57,16 @@ async function settingsOpen(page: Page) {
 }
 
 export const SCREENS: Screen[] = [
+  {
+    // A served microcontroller with its previous fault open (hosted.spec.ts).
+    name: "board-mcu",
+    hash: "#/devices",
+    ready: async (page, bridge) => {
+      await hostedWithFault(page, bridge);
+      await page.locator("[data-last-fault]").click();
+      await expect(page.locator("[data-fault-text]")).toBeVisible();
+    },
+  },
   {
     name: "settings",
     hash: "#/settings",

@@ -248,7 +248,8 @@ impl BoardDriver {
             .await
             .map_err(|error| unreachable(&candidate.address, &error.to_string()))?
             .map_err(|reason| unreachable(&candidate.address, &reason))?;
-        hosted::identity(resource, &board, &candidate.link, host).map_err(DriverError::Incompatible)
+        hosted::identity(resource, &board, &candidate.link, &candidate.address)
+            .map_err(DriverError::Incompatible)
     }
 }
 

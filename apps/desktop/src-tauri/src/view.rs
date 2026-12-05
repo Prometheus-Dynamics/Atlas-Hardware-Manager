@@ -105,6 +105,14 @@ fn extract_ip(address: &str) -> Option<String> {
 }
 
 fn resolved_ip(record: &DeviceRecord) -> Option<String> {
+    // A microcontroller on a USB serial port has no network address: its address is the app's own local server.
+    if record
+        .identity
+        .attributes
+        .contains_key(atlas_board::hosted::RESOURCE)
+    {
+        return None;
+    }
     // Prefer the record's current address, then the most recently seen network/usb-network sighting.
     if let Some(ip) = extract_ip(&record.identity.address) {
         return Some(ip);

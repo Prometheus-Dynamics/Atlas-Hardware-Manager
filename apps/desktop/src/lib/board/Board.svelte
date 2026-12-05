@@ -23,7 +23,7 @@
   import { app, breadcrumb, inventory, logUiError, scan, topic } from "../stores/app.svelte";
   import { go, route } from "../stores/route.svelte";
   import { clock, dayTime, eventTime, size } from "../ui/format";
-  import { nameOf, pageOf, reachedBy, stateOf } from "../devices/state";
+  import { isHosted, nameOf, pageOf, reachedBy, stateOf } from "../devices/state";
   import { tree } from "../devices/tree";
   import type { BoardCamera, BoardReading, BoardView, Slot } from "./types";
 
@@ -63,6 +63,19 @@
   const offered = $derived(online && board?.actions ? board.actions : undefined);
   const locate = $derived(offered?.find((a) => a.name === "locate" && a.direct));
   const canLocate = $derived(online && Boolean(board?.can_locate || locate));
+
+  // A microcontroller the app's local server serves (atlas-board `hosted`): its page is the Overview, its journal
+  // when it has the `board` module, and Locate. It has no OS, slots, files or shell, and reboots by its own rule.
+  const hostedDevice = $derived(device ? isHosted(device) : false);
+  const hosted = $derived(board?.hosted ?? null);
+  const hostedModules = $derived((device?.identity.attributes["hosted.modules"] ?? "").split(" ").filter(Boolean));
+  // The fault's text starts open while the fault is current, closed once the board is back; a click turns it.
+  let faultOpenFor = $state<{ at: number; open: boolean } | null>(null);
+  const faultShown = $derived.by(() => {
+    const fault = hosted?.last_fault;
+    if (!fault) return false;
+    return faultOpenFor?.at === fault.at_ms ? faultOpenFor.open : fault.current;
+  });
   const reboot = $derived(offered?.find((a) => a.name === "system.reboot.reboot" && a.direct));
   const said = $derived(board?.said);
   const results = $derived(
@@ -448,6 +461,10 @@
     const out: { id: Workspace; label: string; icon: WsIcon }[] = [
       { id: "overview", label: "Overview", icon: "chip" },
     ];
+    if (hostedDevice) {
+      if (hostedModules.includes("board")) out.push({ id: "logs", label: "Logs", icon: "log" });
+      return out;
+    }
     if (hasVisionStudio) {
       out.push({ id: "pipelines", label: "Pipelines", icon: "bolt" });
     }
@@ -1367,10 +1384,12 @@
           <Icon name="retry" />{busy === "software-restart" ? "Restarting…" : "Restart Software"}
         </button>
       {/if}
+      {#if !hostedDevice}
       <button class="btn" class:dis={!reboot} disabled={!reboot || !!busy} onclick={triggerReboot}>
         <Icon name="power" />{rebootPhase === "rebooting" ? "Rebooting…" : "Reboot"}
       </button>
-      {#if !IS_WEB_MODE}
+      {/if}
+      {#if !IS_WEB_MODE && !hostedDevice}
         <button class="btn pri" data-open-update onclick={() => go("flash", id)}>
           <Icon name="bolt" />Update
         </button>
@@ -2104,6 +2123,27 @@
               <Icon name="external" />Open Web UI
             </button>
           {/if}
+          {#if hostedDevice}
+            {@const chip = device.identity.attributes["hosted.chip"]}
+            {@const firmware = device.identity.versions["firmware"]}
+            {#if chip}<span class="meta-item"><span class="faint">Chip</span><span class="mono" data-hosted-chip>{chip}</span></span>{/if}
+            {#if firmware}<span class="meta-item"><span class="faint">Firmware</span><span class="mono" data-hosted-firmware>{firmware}</span></span>{/if}
+            {#if hosted?.port}<span class="meta-item ell"><span class="faint">Port</span><span class="mono ell" data-hosted-port>{hosted.port}</span></span>{/if}
+            {#if hostedModules.length > 0}<span class="meta-item"><span class="faint">Modules</span><span class="mono" data-hosted-modules>{hostedModules.join(" ")}</span></span>{/if}
+            {#if hosted?.last_fault}
+              {@const fault = hosted.last_fault}
+              <button
+                type="button"
+                class="chip fault-chip {fault.current ? 'err' : 'neu'}"
+                class:previous={!fault.current}
+                data-last-fault={fault.current ? "current" : "previous"}
+                aria-expanded={faultShown}
+                onclick={() => (faultOpenFor = { at: fault.at_ms, open: !faultShown })}
+              >
+                <span class="dot {fault.current ? 'err' : ''}"></span>{fault.current ? "Last fault" : "Previous fault"} {clock(fault.at_ms)}
+              </button>
+            {/if}
+          {/if}
           <span class="grow"></span>
           {#if device.serial}
             <span class="meta-item ell">
@@ -2112,13 +2152,19 @@
             </span>
           {/if}
         </div>
+        {#if hosted?.last_fault && faultShown}
+          <!-- The board's own bytes: plain text, never read for meaning. -->
+          <pre class="fault-text mono" data-fault-text>{hosted.last_fault.text}</pre>
+        {/if}
       </section>
 
       <!-- Executive Overview Dashboard: Live 3D IMU + Expanded Live Board Log -->
-      <div class="ov-grid" data-panel="overview-dash">
+      <div class="ov-grid" class:solo={hostedDevice} data-panel="overview-dash">
+        {#if !hostedDevice}
         <div class="ov-left">
           <ImuViewer boardId={id} {isRaze} hardware={board?.hardware ?? []} hasImu={hasImuHardware} />
         </div>
+        {/if}
 
         <section class="panel fill" style="min-height:0">
           <div class="ph">
@@ -2305,6 +2351,26 @@
     .ov-grid {
       grid-template-columns: 1fr;
     }
+  }
+  .ov-grid.solo {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .fault-chip {
+    cursor: pointer;
+    font: inherit;
+  }
+  .fault-chip.previous {
+    opacity: 0.7;
+  }
+  .fault-text {
+    margin: 0;
+    padding: 6px 12px;
+    max-height: 160px;
+    overflow: auto;
+    border-top: 1px solid var(--hairline);
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-size: 11px;
   }
   .ov-left {
     min-height: 0;

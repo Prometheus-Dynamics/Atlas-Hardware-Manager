@@ -7,9 +7,10 @@
 //!   stays a plain, flashable port.
 //! - **The key** is `<board>:<chip id>`, from the resource's name. Who the board says it is (its shown name, chip,
 //!   firmware version and modules) is the `board` entry of its `snapshot` call.
-//! - **The address** of the identity is the host's: a page reaches the board through the host's session and the
-//!   resource's actions, as it reaches a Linux board's `helios-*` resource (`board` and `helios` in the app). The
-//!   candidate's address adds `#<resource>`, so each device is its own candidate.
+//! - **The address** is the host's with `#<resource>` added ([`candidate_address`]), the candidate's and the
+//!   identity's alike: each device is seen at an address of its own, so a scan that lists it keeps it, and one that
+//!   does not lets it go. A page reaches the board through the host's session ([`host_of`] the address) and the
+//!   resource's actions, as it reaches a Linux board's `helios-*` resource (`board` and `helios` in the app).
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
@@ -117,6 +118,12 @@ pub fn split_candidate(address: &str) -> Option<(&str, &str)> {
     address.split_once(SEPARATOR)
 }
 
+/// The address a session is opened to for a device at `address`: the host's for a hosted device, else `address`.
+#[must_use]
+pub fn host_of(address: &str) -> &str {
+    split_candidate(address).map_or(address, |(host, _)| host)
+}
+
 /// The HeliOS device resources the host has Ready now, by name.
 ///
 /// # Errors
@@ -176,7 +183,8 @@ pub fn board_entry(orion: &Orion, resource: &str) -> Result<Result<Value, String
         .ok_or_else(|| format!("snapshot has no board:{resource} entry")))
 }
 
-/// The identity of the hosted device on resource `resource`, at the host `host` on `link`, from its board entry.
+/// The identity of the hosted device on resource `resource`, at candidate address `address` on `link`, from its
+/// board entry.
 ///
 /// # Errors
 ///
@@ -185,7 +193,7 @@ pub fn identity(
     resource: &str,
     board: &Value,
     link: &LinkId,
-    host: &str,
+    address: &str,
 ) -> Result<Identity, String> {
     let key =
         key_of(resource).ok_or_else(|| format!("{resource:?} is not a HeliOS device's name"))?;
@@ -219,7 +227,7 @@ pub fn identity(
         versions,
         name: text("shown").or_else(|| Some(resource.to_owned())),
         link: link.clone(),
-        address: host.to_owned(),
+        address: address.to_owned(),
         attributes,
     })
 }
@@ -265,16 +273,12 @@ mod tests {
         let board = json!({"id": "helios-esp32-c5-147-0a1b2c3d4e5f", "board": "esp32-c5-147", "shown": "Bench C5",
             "chip": "esp32c5", "version": "0.4.1", "api": 1, "modules": ["core", "board"]});
         let link = LinkId::new("usb-serial");
-        let id = identity(
-            "helios-esp32-c5-147-0a1b2c3d4e5f",
-            &board,
-            &link,
-            "orion+tcp://127.0.0.1:4100",
-        )
-        .unwrap();
+        let address = "orion+tcp://127.0.0.1:4100#helios-esp32-c5-147-0a1b2c3d4e5f";
+        let id = identity("helios-esp32-c5-147-0a1b2c3d4e5f", &board, &link, address).unwrap();
         assert_eq!(id.key.to_string(), "esp32-c5-147:0a1b2c3d4e5f");
         assert_eq!(id.name.as_deref(), Some("Bench C5"));
-        assert_eq!(id.address, "orion+tcp://127.0.0.1:4100");
+        assert_eq!(id.address, address);
+        assert_eq!(host_of(&id.address), "orion+tcp://127.0.0.1:4100");
         assert_eq!(
             id.versions.get("firmware").map(String::as_str),
             Some("0.4.1")
@@ -296,5 +300,9 @@ mod tests {
             Some((host.to_string().as_str(), "helios-esp32-0a1b2c3d4e5f"))
         );
         assert_eq!(split_candidate("orion+tcp://10.0.0.2:9200"), None);
+        assert_eq!(
+            host_of("orion+tcp://10.0.0.2:9200"),
+            "orion+tcp://10.0.0.2:9200"
+        );
     }
 }

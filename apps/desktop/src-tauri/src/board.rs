@@ -372,7 +372,8 @@ pub(crate) fn target(core: &Core, id: &str) -> Result<Target, CallError> {
         Ok(Target {
             id: id.to_owned(),
             key: record.key.clone(),
-            address: record.identity.address.clone(),
+            // A hosted device's address names its resource after the host's: the session is the host's.
+            address: atlas_board::hosted::host_of(&record.identity.address).to_owned(),
             link: record.identity.link.clone(),
             family: record
                 .key

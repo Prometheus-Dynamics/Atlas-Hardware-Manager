@@ -832,9 +832,13 @@ async fn a_served_microcontroller_is_a_device_reached_through_its_resource() {
     assert!(
         record["identity"]["address"]
             .as_str()
-            .is_some_and(|address| address.starts_with("orion+tcp://127.0.0.1:")),
+            .is_some_and(|address| {
+                address.starts_with("orion+tcp://127.0.0.1:")
+                    && address.ends_with("#helios-bench-c5-0a1b2c3d4e00")
+            }),
         "{record}"
     );
+    assert!(record["ip"].is_null(), "{record}");
 
     let offers = ask(&core, "board.helios.offers", json!({ "id": MCU })).await;
     assert!(
@@ -866,7 +870,19 @@ async fn a_served_microcontroller_is_a_device_reached_through_its_resource() {
     let located = ask(&core, "board.locate", json!({ "id": MCU })).await;
     assert_eq!(located, "flashing the lights");
 
-    // It panics and starts again: the page says the fault, the previous one once the board is back.
+    // Served all along, it never went offline: each scan lists it at its own address (host#resource).
+    let activity = core.topics()["inventory"]["activity"].clone();
+    assert!(
+        !activity
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| { line["device"] == MCU && line["message"] == "not seen on any link" }),
+        "{activity}"
+    );
+
+    // It panics and starts again (gone for that moment, then back): the page says the fault, the previous one
+    // once the board is back.
     ask(
         &core,
         "sim.mcu",

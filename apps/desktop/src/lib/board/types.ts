@@ -161,4 +161,13 @@ export type BoardView = {
   actions_error?: string;
   slots?: Slots | null;
   install?: Install;
+  /** A microcontroller the app's local server serves on a USB serial port (atlas-board `hosted`). */
+  hosted?: {
+    resource: string;
+    offers: string[];
+    port: string | null;
+    /** What the board said outside any frame as its last session ended: its own bytes, shown as plain text.
+     *  `current` while the board has not come back since. */
+    last_fault: { text: string; at_ms: number; current: boolean } | null;
+  };
 };
