@@ -664,6 +664,74 @@ fn catalog_nodes(count: usize) -> Vec<Value> {
 mod tests {
     use super::*;
 
+    /// The API the simulated helios-api stands in for: HeliOS's `api/board.toml` at the pinned `helios` submodule.
+    fn board_api() -> toml::Table {
+        let file = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../helios/api/board.toml"
+        );
+        std::fs::read_to_string(file)
+            .unwrap_or_else(|error| panic!("{file}: {error}"))
+            .parse()
+            .expect("board.toml parses")
+    }
+
+    /// Every call it offers is a call of the API, and every answer it gives has only the fields of the call's answer
+    /// shape, each one that may not be absent there: what Atlas is tested against is what a board answers.
+    #[test]
+    fn every_answer_fits_the_board_api() {
+        let api = board_api();
+        let calls = api["call"].as_array().unwrap();
+        let shapes = api["shape"].as_table().unwrap();
+        let mut journal = Journal::new();
+        let mut paged = Journal {
+            catalog: catalog_nodes(3),
+            ..Journal::new()
+        };
+        for name in CALLS {
+            let call = calls
+                .iter()
+                .find(|call| call["name"].as_str() == Some(name))
+                .unwrap_or_else(|| panic!("{name} is not in helios/api/board.toml"));
+            let ok = call["ok"].as_str().unwrap();
+            let answers: Vec<Value> = [&mut journal, &mut paged]
+                .into_iter()
+                .filter_map(|state| state.answer(name, b"").ok())
+                .collect();
+            for answer in answers {
+                let Some(shape) = shapes.get(ok.trim_start_matches('?')) else {
+                    assert!(
+                        ok == "null" && answer.is_null(),
+                        "{name}: answers {answer}, the API {ok}"
+                    );
+                    continue;
+                };
+                let fields = shape["fields"].as_array().unwrap();
+                let object = answer
+                    .as_object()
+                    .unwrap_or_else(|| panic!("{name}: {answer} is not an object"));
+                for key in object.keys() {
+                    assert!(
+                        fields
+                            .iter()
+                            .any(|field| field["name"].as_str() == Some(key)),
+                        "{name}: `{key}` is not a field of {ok}"
+                    );
+                }
+                for field in fields {
+                    let (field_name, ty) = (
+                        field["name"].as_str().unwrap(),
+                        field["type"].as_str().unwrap(),
+                    );
+                    assert!(
+                        ty.starts_with('?') || object.contains_key(field_name),
+                        "{name}: {ok} field `{field_name}` is left out"
+                    );
+                }
+            }
+        }
+    }
+
     /// With no daedalusd the catalog is one empty page; with nodes it is paged as helios-api pages it, every
     /// node once, `next` null on the last page.
     #[test]

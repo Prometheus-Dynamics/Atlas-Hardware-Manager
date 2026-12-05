@@ -1545,17 +1545,14 @@
 
     const send = async () => {
       patchTimers.delete(timerKey);
-      const payload: Record<string, unknown> = {
-        id: bid,
-        name: pipeId,
-        pipeline: pipeId,
-        patch: { [param.key]: nextVal },
-      };
-      // Populate exact HeliOS `helios-api` 6c8b28ae top-level patch fields too:
+      // board.pipeline.patch takes the active pipeline's settings by name (helios/api/board.toml); a node
+      // parameter that is none of them is not the board's to change, so nothing is sent for it.
+      const payload: Record<string, unknown> = { id: bid, name: pipeId };
       if (param.key === "family") payload.family = String(nextVal);
       else if (param.key === "decimate") payload.pyramid_level = Math.max(0, Math.round(Number(nextVal)) - 1);
       else if (param.key === "tag_size_m") payload.tag_size_m = Number(nextVal);
       else if (param.key === "tracked") payload.tracked = Boolean(nextVal);
+      else return;
 
       try {
         await call("board.pipeline.patch", payload);
@@ -1886,7 +1883,6 @@
           await call("board.pipeline.activate", {
             id: boardId,
             name: pipe.id,
-            pipeline: pipe.id,
             family: cfg.family,
             tracked: cfg.tracked,
             pyramid_level: cfg.pyramid_level,

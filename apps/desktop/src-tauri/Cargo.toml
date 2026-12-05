@@ -44,6 +44,9 @@ custom-protocol = ["tauri/custom-protocol"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+# Reads HeliOS's api/board.toml (the pinned helios submodule) into the contract the board calls are checked
+# against (build.rs, crate::contract). Already in the lock through Tauri's build.
+toml = "1"
 
 [dependencies]
 atlas-driver = { path = "../../../crates/core/driver" }

@@ -350,6 +350,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tempfile",
  "tokio",
+ "toml",
 ]
 
 [[package]]
@@ -937,6 +938,7 @@ dependencies = [
  "sha2 0.10.9",
  "tar",
  "tempfile",
+ "toml",
 ]
 
 [[package]]

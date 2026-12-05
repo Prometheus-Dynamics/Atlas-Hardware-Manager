@@ -1,4 +1,9 @@
-//! The app's build: the version it reports, and Tauri's own build step.
+//! The app's build: the version it reports, the HeliOS board API it speaks, and Tauri's own build step.
+//!
+//! The board API is HeliOS's `api/board.toml` at the pinned `helios` submodule: its calls (each argument's name,
+//! type and whether it is required, and the answer's type) and its shapes are written to
+//! `$OUT_DIR/helios_contract.in` for `crate::contract`, so a pin move that changes the API changes what the app
+//! checks its calls against.
 //!
 //! The version is the workspace rule (scripts/version-rule.sh, `atlas_version`): a tagged release
 //! sets `ATLAS_VERSION`; a build from a checkout is `<release>-dev.<commit count>+<commit>`. A
@@ -34,7 +39,68 @@ fn main() {
             "<!doctype html><title>Atlas</title><p>The UI is not built. Run <code>bun run build</code> in apps/desktop.</p>\n",
         );
     }
+    helios_contract(&root);
     tauri_build::build();
+}
+
+/// Writes `$OUT_DIR/helios_contract.in` from the pinned `helios/api/board.toml`: `CALLS` and `SHAPES`.
+fn helios_contract(root: &Path) {
+    let file = root.join("helios/api/board.toml");
+    println!("cargo:rerun-if-changed={}", file.display());
+    let text = std::fs::read_to_string(&file).unwrap_or_else(|error| {
+        panic!(
+            "{}: {error} (the helios submodule is not checked out: git submodule update --init helios)",
+            file.display()
+        )
+    });
+    let api: toml::Table = text
+        .parse()
+        .unwrap_or_else(|error| panic!("{}: {error}", file.display()));
+    let text_of = |value: &toml::Value, what: &str| -> String {
+        value
+            .as_str()
+            .unwrap_or_else(|| panic!("board.toml: {what} is not a string"))
+            .to_owned()
+    };
+    let mut out = String::from("// Written by build.rs from helios/api/board.toml; do not edit.\n");
+    out.push_str("pub const CALLS: &[Call] = &[\n");
+    for call in api
+        .get("call")
+        .and_then(toml::Value::as_array)
+        .expect("board.toml has [[call]]s")
+    {
+        let name = text_of(&call["name"], "a call's name");
+        let ok = text_of(&call["ok"], &format!("{name}: ok"));
+        out.push_str(&format!(
+            "    Call {{ name: {name:?}, ok: {ok:?}, args: &[\n"
+        ));
+        for arg in call["args"].as_array().expect("a call's args") {
+            let arg_name = text_of(&arg["name"], &format!("{name}: an argument's name"));
+            let ty = text_of(&arg["type"], &format!("{name}.{arg_name}: type"));
+            let required = arg.get("default").is_none();
+            out.push_str(&format!(
+                "        Arg {{ name: {arg_name:?}, ty: {ty:?}, required: {required} }},\n"
+            ));
+        }
+        out.push_str("    ] },\n");
+    }
+    out.push_str("];\npub const SHAPES: &[Shape] = &[\n");
+    for (name, shape) in api
+        .get("shape")
+        .and_then(toml::Value::as_table)
+        .expect("board.toml has [shape.*]s")
+    {
+        out.push_str(&format!("    Shape {{ name: {name:?}, fields: &[\n"));
+        for field in shape["fields"].as_array().expect("a shape's fields") {
+            let field_name = text_of(&field["name"], &format!("{name}: a field's name"));
+            let ty = text_of(&field["type"], &format!("{name}.{field_name}: type"));
+            out.push_str(&format!("        ({field_name:?}, {ty:?}),\n"));
+        }
+        out.push_str("    ] },\n");
+    }
+    out.push_str("];\n");
+    let dest = Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR")).join("helios_contract.in");
+    std::fs::write(&dest, out).unwrap_or_else(|error| panic!("{}: {error}", dest.display()));
 }
 
 /// The files whose change means a new commit: this checkout's own HEAD, the branch file it names

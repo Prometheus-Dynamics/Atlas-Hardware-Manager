@@ -60,11 +60,12 @@ pub async fn offers(handle: &Handle, board_id: &str) -> Result<Vec<String>, Stri
 
 /// Runs call `call` of board `board_id` with `args` (a JSON object; `id`, which picks the board here, is
 /// taken out) and gives its JSON result, or the board's words when it fails. A call the board does not
-/// offer is refused by Orion with its own words.
+/// offer is refused by Orion with its own words. A call or argument the HeliOS board API does not have is not
+/// sent ([`crate::contract::check`]).
 ///
 /// # Errors
 ///
-/// The board's words, or why the call did not reach it or come back.
+/// The board's words, why the call does not fit the API, or why it did not reach the board or come back.
 pub async fn call(
     handle: &Handle,
     board_id: &str,
@@ -75,6 +76,8 @@ pub async fn call(
     let resource: ResourceName = name
         .parse()
         .map_err(|e| format!("{name:?} is not a resource name: {e}"))?;
+    // What the API does not take is not sent: the refusal says what does not fit (crate::contract).
+    crate::contract::check(call, args)?;
     let mut args = args.clone();
     if let Some(object) = args.as_object_mut() {
         object.remove("id");

@@ -36,6 +36,8 @@ orion-stubs = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = 
 
 [dev-dependencies]
 tempfile = "3"
+# Reads HeliOS's api/board.toml (the pinned helios submodule) to check the simulated helios-api against it.
+toml = "1"
 
 [lints]
 workspace = true
