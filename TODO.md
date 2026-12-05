@@ -19,12 +19,12 @@ Round 1: finish what was in flight and have it on `next`.
 Round 2, on the coordinator's revs:
 
 - [x] **`devices/` leaves Atlas.** HeliOS is its only home, here as the git submodule `helios/`
-  at `4df019e6`. The app's board catalog, the first-flash address scheme and the Pi boot files
+  at `b7840137`. The app's board catalog, the first-flash address scheme and the Pi boot files
   read `helios/devices`. Atlas's copy, its recipe checks and the gate's recipe lanes are gone;
   the checks about the recipes are HeliOS's.
 - [x] **Lemnos re-pinned** to `553b481c` (from `46143a55`), by
   [`docs/pin-move-checklist.md`](docs/pin-move-checklist.md). The recipes stay at HeliOS
-  `4df019e6`. The Gaia pin is HeliOS's.
+  `b7840137`. The Gaia pin is HeliOS's.
 - [x] **Orion re-pinned** to `6dff3e2f` (from `eff90c72`): no interface change.
 - [x] **The protocol-2 `atlas flasher` is retired**: `crates/flash/flasher`, `flasher-client` and
   `flasher-proto`, the `atlas flasher` command and `docs/flasher.md` are gone. The Lemnos flasher
