@@ -174,6 +174,8 @@
 
   const activeKf = $derived(keyframes[activeKfIdx] ?? keyframes[0]!);
   const displayedPixels = $derived(livePreviewPixels ?? activeKf.pixels);
+  // The ring is drawn as it is lit: at the brightness the frame is sent with.
+  const shownPixels = $derived(scaleByBrightness(displayedPixels));
   const totalDurationMs = $derived(
     Math.max(100, keyframes.reduce((acc, k) => acc + k.durationMs, 0)),
   );
@@ -543,10 +545,12 @@
         <circle cx="120" cy="120" r="99" fill="none" stroke="var(--hairline)" stroke-width="1.2" />
         <circle cx="120" cy="120" r="65" fill="none" stroke="var(--hairline)" stroke-width="1" stroke-dasharray="3 4" />
         {#each ringCoords as pt (pt.i)}
-          {@const px = displayedPixels[pt.i] ?? [0, 0, 0, 0]}
+          {@const px = shownPixels[pt.i] ?? [0, 0, 0, 0]}
           {@const lit = px[0] + px[1] + px[2] + px[3] > 18}
           <g
             class="led-pt"
+            data-led={pt.i}
+            data-rgbw={px.join(",")}
             role="button"
             tabindex="-1"
             aria-label="Paint LED {pt.i}"

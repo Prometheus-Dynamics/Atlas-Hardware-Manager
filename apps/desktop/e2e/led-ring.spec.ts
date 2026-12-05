@@ -1,5 +1,6 @@
 // The LED ring editor on a board with a ring (the simulated node's opt-in `ring`, `pixels/1`): setting
-// the brightness sends the frame on show at that level. Before, it only scaled the next frame sent.
+// the brightness sends the frame on show at that level, and the ring is drawn at that level. Before, it only
+// scaled the next frame sent, and the drawing stayed at full.
 import type { Page } from "@playwright/test";
 import { type Bridge, DEMO, SETTLE, acted, demoSettled, expect, test } from "./bridge";
 
@@ -19,7 +20,7 @@ for (const colorScheme of ["light", "dark"] as const) {
   test.describe(colorScheme, () => {
     test.use({ colorScheme });
 
-    test(`the brightness slider sends the ring's frame at its level (${colorScheme})`, async ({ app, bridge }) => {
+    test(`the brightness slider sends the ring's frame at its level, and the ring is drawn so (${colorScheme})`, async ({ app, bridge }) => {
       await openRing(app, bridge);
       const panel = app.locator('[data-panel="led-ring"]');
       // One colour on every LED, so the frame sent is easy to check.
@@ -42,6 +43,9 @@ for (const colorScheme of ["light", "dark"] as const) {
       const brush = [229, 72, 77, 0].map((v) => Math.round(v * k));
       expect(sent.pixels).toHaveLength(16);
       for (const pixel of sent.pixels) expect(pixel).toEqual(brush);
+      // The ring is drawn as it is lit: at the level sent, not at full.
+      await expect(panel.locator('[data-led="0"]')).toHaveAttribute("data-rgbw", brush.join(","));
+      await expect(panel.locator('[data-led="15"]')).toHaveAttribute("data-rgbw", brush.join(","));
     });
   });
 }
