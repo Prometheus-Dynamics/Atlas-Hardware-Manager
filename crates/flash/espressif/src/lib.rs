@@ -10,16 +10,23 @@
 //! - [`runner`] drives the external `espflash` CLI behind [`EspflashRunner`] so unit
 //!   tests run deterministically with fakes while production runs use pinned `espflash`.
 //!   It probes a board, flashes a verified image, and recovers a board into download mode.
+//! - [`firmware`] checks Gaia's `gaia.firmware-manifest` v1 beside a `.image` (size, SHA-256, chip,
+//!   merged layout) before that image is written.
 //! - [`image_check`] validates the merged ESP image layout that [`manifest`] and [`runner`]
 //!   check before writing.
 
 pub mod error;
+pub mod firmware;
 pub mod image_check;
 pub mod manifest;
 pub mod port;
 pub mod runner;
 
 pub use error::EspError;
+pub use firmware::{
+    CheckedFirmware, FIRMWARE_MANIFEST_EXTENSION, FIRMWARE_MANIFEST_FORMAT,
+    FIRMWARE_MANIFEST_VERSION, firmware_beside,
+};
 pub use image_check::{
     ESP_IMAGE_MAGIC, EspMergedSummary, MIN_MERGED_IMAGE_BYTES, PARTITION_TABLE_MAGIC,
     PARTITION_TABLE_OFFSET, bootloader_offset_for_chip, chip_id_for_chip, synthetic_esp_merged,

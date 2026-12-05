@@ -627,4 +627,61 @@ async fn esp_calls_list_probe_flash_recover_and_flash_bin_under_a_device_claim()
         .map(|args| args[0].clone())
         .collect();
     assert_eq!(ran, ["board-info", "write-bin"]);
+
+    // A Gaia `.image` with its `.manifest` beside it: checked, and written for the manifest's chip, no probe.
+    let image = dir.path().join("helios-esp32-c3-board.image");
+    let image_bytes = synthetic_esp_merged("esp32c3", b"gaia-image");
+    std::fs::write(&image, &image_bytes).unwrap();
+    let manifest = json!({
+        "format": "gaia.firmware-manifest",
+        "version": 1,
+        "chip": "esp32c3",
+        "image": { "kind": "bin", "size_bytes": image_bytes.len(), "sha256": sha256_hex(&image_bytes) },
+    });
+    std::fs::write(image.with_extension("manifest"), manifest.to_string()).unwrap();
+    let calls_before = runner_calls.lock().unwrap().len();
+    let checked = call(
+        &core,
+        "esp.flash_bin",
+        json!({ "device": native_id, "path": image }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(checked["verified"]["format"], "gaia.firmware-manifest");
+    assert_eq!(checked["verified"]["chip"], "esp32c3");
+    wait_for_topic(&core, esp::TOPIC, done(checked["job"].as_u64().unwrap())).await;
+    let ran: Vec<String> = runner_calls.lock().unwrap()[calls_before..]
+        .iter()
+        .map(|args| args[0].clone())
+        .collect();
+    assert_eq!(ran, ["write-bin"]);
+
+    // The image changed after its manifest was written, or asked for another chip: refused, the port untouched.
+    let calls_before = runner_calls.lock().unwrap().len();
+    let wrong_chip = call(
+        &core,
+        "esp.flash_bin",
+        json!({ "device": native_id, "path": image, "chip": "esp32s3" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        wrong_chip.0.contains("built for esp32c3"),
+        "{}",
+        wrong_chip.0
+    );
+    std::fs::write(&image, synthetic_esp_merged("esp32c3", b"gaia-changed")).unwrap();
+    let changed = call(
+        &core,
+        "esp.flash_bin",
+        json!({ "device": native_id, "path": image }),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        changed.0.contains("sha256") || changed.0.contains("bytes"),
+        "{}",
+        changed.0
+    );
+    assert_eq!(runner_calls.lock().unwrap().len(), calls_before);
 }

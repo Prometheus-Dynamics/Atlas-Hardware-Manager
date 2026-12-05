@@ -512,7 +512,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn sha256_file_hex(path: &Path) -> Result<String, EspError> {
+pub(crate) fn sha256_file_hex(path: &Path) -> Result<String, EspError> {
     let mut file = File::open(path)
         .map_err(|err| EspError::Io(format!("opening {}: {err}", path.display())))?;
     let mut sha = Sha256::new();

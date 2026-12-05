@@ -423,7 +423,7 @@
           <Icon name="bolt" sm={false} />
           <div style="font-weight:600;color:var(--fg)">Flash {espName} with espflash</div>
           <div class="muted" style="max-width:380px">
-            A merged `.bin` is written at 0x0. A Gaia `flash-manifest.json` is checked (SHA-256, CRC-32C) before the port is opened.
+            A merged `.bin` or Gaia `.image` is written at 0x0. A Gaia manifest (an image's `.manifest`, or `flash-manifest.json`) is checked before the port is opened.
           </div>
           <button class="btn pri" data-esp-pick disabled={busy || espBusy} onclick={pickEspFirmware}>
             <Icon name="folder" />Choose firmware…

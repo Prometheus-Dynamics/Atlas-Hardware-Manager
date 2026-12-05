@@ -7,7 +7,8 @@
 //!   its path and USB serial.
 //! - **The calls**: `esp.ports` (the same list, once), `esp.probe` (the ROM loader's board info), `esp.flash` (a
 //!   Gaia `flash-manifest.json`, verified before the port is touched), `esp.flash_bin` (a `.bin` written at an
-//!   offset, 0 by default), `esp.recover` (erase, then write; a manifest), `esp.pick_firmware` (the file dialog).
+//!   offset, 0 by default; a Gaia `.image` is checked against the `gaia.firmware-manifest` beside it first, and
+//!   written for its chip), `esp.recover` (erase, then write; a manifest), `esp.pick_firmware` (the file dialog).
 //!   Each runs as an `atlas-jobs` job ([`KIND`]) under a quiet [`DeviceClaim`] on the chip; its state is in the
 //!   topic's `devices`.
 //! - **The local server lets the port go first.** It holds a port exclusively while it serves it, so the job asks
@@ -22,9 +23,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use atlas_driver::DriverError;
 use atlas_espressif::{
-    BoardInfo, EspError, EspflashRunner, FlashOptions, FlashOutcome, PortSelector, PortSource,
-    RecoverOutcome, ResetAfter, ResetBefore, SerialPortInfo, SubprocessRunner, SysfsPortSource,
-    UsbFilter, discover_ports, flash_bin, probe_board, recover_board, select_port, verify_manifest,
+    BoardInfo, EspError, EspflashRunner, FIRMWARE_MANIFEST_FORMAT, FlashOptions, FlashOutcome,
+    PortSelector, PortSource, RecoverOutcome, ResetAfter, ResetBefore, SerialPortInfo,
+    SubprocessRunner, SysfsPortSource, UsbFilter, discover_ports, firmware_beside, flash_bin,
+    probe_board, recover_board, select_port, verify_manifest,
 };
 use atlas_jobs::{DeviceClaim, Event, JobKind, JobRecord, JobStatus};
 use atlas_types::DeviceKey;
@@ -827,18 +829,30 @@ async fn start_flash_bin(core: &Core, arguments: Value) -> CallResult {
             req.path.display()
         )));
     }
+    // A Gaia `.image` is checked against the manifest beside it before the port is touched.
+    let checked = firmware_beside(&req.path).map_err(|err| CallError(err.to_string()))?;
+    let asked = req.chip.filter(|chip| !chip.trim().is_empty());
+    if let (Some(asked), Some(checked)) = (&asked, &checked)
+        && !asked.eq_ignore_ascii_case(&checked.chip)
+    {
+        return Err(CallError(format!(
+            "{} is built for {}, not {asked}",
+            req.path.display(),
+            checked.chip
+        )));
+    }
     let opts = req.target.opts(None)?;
     let (key, port) = req.target.resolve(core).await?;
-    let chip = req
-        .chip
-        .filter(|chip| !chip.trim().is_empty())
+    let chip = asked
+        .or_else(|| checked.as_ref().map(|c| c.chip.clone()))
         .or_else(|| chip_named_in(&req.path).map(str::to_owned));
     let offset = req.offset.unwrap_or(0);
     let verified_json = json!({
         "image": req.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         "chip": chip,
         "offset": format!("0x{offset:x}"),
-        "format": "raw-bin",
+        "format": if checked.is_some() { FIRMWARE_MANIFEST_FORMAT } else { "raw-bin" },
+        "sha256": checked.as_ref().map(|c| c.sha256.clone()),
         "size_bytes": std::fs::metadata(&req.path).map(|m| m.len()).unwrap_or(0),
     });
     let spec = OpSpec::Write {
@@ -852,9 +866,15 @@ async fn start_flash_bin(core: &Core, arguments: Value) -> CallResult {
     submit_esp_op(core, key, port, spec, Some(verified_json)).await
 }
 
-/// The chip a firmware file's name says (`…-esp32c5-….bin`).
+/// The chip a firmware file's name says (`…-esp32c5-….bin`, Gaia's `helios-esp32-c5-….image`).
 fn chip_named_in(path: &Path) -> Option<&'static str> {
-    let name = path.file_name()?.to_string_lossy().to_ascii_lowercase();
+    let name: String = path
+        .file_name()?
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| !matches!(c, '-' | '_'))
+        .collect();
     CHIPS.into_iter().find(|chip| name.contains(chip))
 }
 
@@ -865,8 +885,8 @@ async fn pick_firmware(core: &Core) -> CallResult {
         .ok_or_else(|| CallError("this build has no file picker for MCU firmware".into()))?;
     let chosen = tokio::task::spawn_blocking(move || {
         picker.pick(
-            "Choose MCU firmware (.bin or flash-manifest.json)",
-            &["bin", "json"],
+            "Choose MCU firmware (.bin, Gaia .image or flash-manifest.json)",
+            &["bin", "image", "json"],
         )
     })
     .await
@@ -877,12 +897,21 @@ async fn pick_firmware(core: &Core) -> CallResult {
     let is_manifest = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+    // A Gaia `.image` says its chip in the manifest beside it, checked here so a bad pair is refused at once.
+    let checked = if is_manifest {
+        None
+    } else {
+        firmware_beside(&path).map_err(|err| CallError(err.to_string()))?
+    };
+    let chip = checked
+        .map(|c| c.chip)
+        .or_else(|| chip_named_in(&path).map(str::to_owned));
     Ok(json!({
         "path": path.display().to_string(),
         "name": path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         "size": std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
         "kind": if is_manifest { "manifest" } else { "bin" },
-        "chip": chip_named_in(&path),
+        "chip": chip,
     }))
 }
 
@@ -1059,6 +1088,14 @@ mod tests {
         assert_eq!(
             chip_named_in(Path::new("/x/ESP32C5_app.bin")),
             Some("esp32c5")
+        );
+        assert_eq!(
+            chip_named_in(Path::new("/x/helios-esp32-c5-lcd-147.image")),
+            Some("esp32c5")
+        );
+        assert_eq!(
+            chip_named_in(Path::new("/x/helios-esp32-s3-lcd-316.image")),
+            Some("esp32s3")
         );
         assert_eq!(chip_named_in(Path::new("/x/esp32.bin")), Some("esp32"));
         assert_eq!(chip_named_in(Path::new("/x/firmware.bin")), None);
