@@ -33,6 +33,8 @@
 //! What the shelf holds is `shelf()`.
 //! - [`styx`]: a simulated Styx beside the node logic (`SimNode::start_styx`): its `styx.*` actions,
 //!   camera listing and SPV1 previews, in Styx's own shapes.
+//! - [`helios`]: a simulated helios-api beside the node logic (`SimNode::start_helios`): the board API's
+//!   journal and restart calls as actions of the board's `helios-<family>-<serial>` resource.
 //! - [`script`]: scripted failures: refuse, fail, stall, restart, and link faults.
 //! - [`names`]: the one table of names the node answers to and publishes.
 //!
@@ -42,6 +44,8 @@ pub mod access;
 pub mod bridge;
 pub mod bundle;
 pub mod describe;
+#[cfg(target_os = "linux")]
+pub mod helios;
 pub mod image;
 mod lease;
 pub mod model;
@@ -53,7 +57,6 @@ pub mod ports;
 pub mod readings;
 pub mod script;
 pub mod slots;
-#[cfg(target_os = "linux")]
 pub mod styx;
 
 /// The socket-path check and the node directory every rig makes (atlas-types::socket).

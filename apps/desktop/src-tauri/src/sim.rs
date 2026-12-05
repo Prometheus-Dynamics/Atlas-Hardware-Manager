@@ -1168,6 +1168,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 /// Starts (`true`) or stops a simulated Styx on the board: its `styx.*` actions, the
                 /// `styx.cameras` listing and two cameras' previews (atlas-sim-node `styx`).
                 styx: Option<bool>,
+                /// Starts (`true`) or stops a simulated helios-api on the board: the board API's journal
+                /// and restart calls as actions of its `helios-*` resource (atlas-sim-node `helios`).
+                helios: Option<bool>,
                 /// How many of the next trial boots do not reach the daemon: the board then runs its
                 /// default with the trial pending, its restart still to come.
                 boots_without_daemon: Option<u32>,
@@ -1214,12 +1217,20 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                         }
                         None => Ok(()),
                     };
+                    let helios = match hook.helios {
+                        Some(true) => node.start_helios(),
+                        Some(false) => {
+                            node.stop_helios();
+                            Ok(())
+                        }
+                        None => Ok(()),
+                    };
                     match hook.lemnos {
                         Some(true) => node.resume_lemnos(),
                         Some(false) => node.stop_lemnos(),
                         None => {}
                     }
-                    styx.map(|()| {
+                    styx.and(helios).map(|()| {
                         hook.runs
                             .as_deref()
                             .map_or(Value::Null, |action| Value::from(node.runs_started(action)))

@@ -26,6 +26,7 @@ pub mod core;
 pub mod drivers;
 pub mod esp;
 pub mod flash;
+pub mod helios;
 pub mod local_server;
 pub mod open;
 pub mod paths;

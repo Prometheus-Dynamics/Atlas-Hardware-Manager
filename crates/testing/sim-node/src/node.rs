@@ -271,6 +271,8 @@ pub struct SimNode {
     proxy: Option<JoinHandle<()>>,
     /// The simulated Styx, while one runs (see [`SimNode::start_styx`]).
     styx: Mutex<Option<crate::styx::SimStyx>>,
+    /// The simulated helios-api, while one runs (see [`SimNode::start_helios`]).
+    helios: Mutex<Option<crate::helios::SimHelios>>,
     /// The directory given by [`SimNode::start_owned`], removed after the node stops (declared last).
     owned: Option<atlas_types::socket::NodeDir>,
 }
@@ -443,6 +445,7 @@ impl SimNode {
             node: Some(node),
             proxy: Some(proxy),
             styx: Mutex::new(None),
+            helios: Mutex::new(None),
             owned: None,
         })
     }
@@ -560,6 +563,33 @@ impl SimNode {
     /// Stops the simulated Styx: its actions and topics go with its session.
     pub fn stop_styx(&self) {
         lock(&self.styx).take();
+    }
+
+    /// Starts a simulated helios-api beside the node logic, as its own Orion program (see
+    /// [`crate::helios`]): the board's `helios-<family>-<serial>` resource with its journal and restart
+    /// calls. One that runs already is kept.
+    ///
+    /// # Errors
+    ///
+    /// If it cannot connect to the comm core, register its actions or write its record.
+    pub fn start_helios(&self) -> Result<(), String> {
+        let mut helios = lock(&self.helios);
+        if helios.is_none() {
+            let board_id = {
+                let hello = lock(&self.shared.hello);
+                format!("{}:{}", hello.family, hello.serial)
+            };
+            *helios = Some(crate::helios::SimHelios::start(
+                self.board.socket(),
+                &board_id,
+            )?);
+        }
+        Ok(())
+    }
+
+    /// Stops the simulated helios-api: its actions go with its session.
+    pub fn stop_helios(&self) {
+        lock(&self.helios).take();
     }
 
     /// Enables an opt-in simulated device (`"stats"`, `"cam0"`). Listed on the next tick.
@@ -722,6 +752,7 @@ impl Drop for SimNode {
     fn drop(&mut self) {
         // Styx's session goes first, while the comm core is still there to end it.
         self.stop_styx();
+        self.stop_helios();
         self.shared.stop.store(true, Ordering::SeqCst);
         if let Some(node) = self.node.take() {
             let _ = node.join();

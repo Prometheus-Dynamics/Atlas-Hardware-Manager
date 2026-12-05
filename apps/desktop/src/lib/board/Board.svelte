@@ -20,7 +20,7 @@
   import OrionTopicsWorkspace from "../vision/OrionTopicsWorkspace.svelte";
   import { call } from "../api/client";
   import { IS_WEB_MODE } from "../api/mode";
-  import { app, breadcrumb, inventory, scan, topic } from "../stores/app.svelte";
+  import { app, breadcrumb, inventory, logUiError, scan, topic } from "../stores/app.svelte";
   import { go, route } from "../stores/route.svelte";
   import { clock, dayTime, eventTime, size } from "../ui/format";
   import { nameOf, pageOf, reachedBy, stateOf } from "../devices/state";
@@ -483,6 +483,11 @@
   const logUnits = $derived.by((): { id: string; label: string }[] => {
     const seen = new Set<string>();
     const list: { id: string; label: string }[] = [{ id: "all", label: "All" }];
+    if (journalOffered) {
+      for (const u of journalUnits) list.push({ id: u, label: u });
+      if (logUnit !== "all" && !journalUnits.includes(logUnit)) list.push({ id: logUnit, label: logUnit });
+      return list;
+    }
     for (const u of board?.units ?? []) {
       if (u && !seen.has(u)) {
         seen.add(u);
@@ -557,6 +562,107 @@
     }
   });
 
+  // ----- The board API over Orion (its `helios-*` resource): what it offers, its journal, a software restart --------
+  // The board's record lists the calls it offers; a board without them keeps the older pieces above.
+  let heliosCalls = $state<string[]>([]);
+  let heliosCallsFor = "";
+  const journalOffered = $derived(online && heliosCalls.includes("board.journal"));
+  const softwareRestartOffered = $derived(online && heliosCalls.includes("board.software.restart"));
+
+  $effect(() => {
+    const activeId = id;
+    if (!online || !activeId || heliosCallsFor === activeId) return;
+    heliosCallsFor = activeId;
+    untrack(() => {
+      call<{ calls: string[] }>("board.helios.offers", { id: activeId })
+        .then((res) => {
+          if (id === activeId) heliosCalls = res.calls ?? [];
+        })
+        .catch((e) => {
+          heliosCallsFor = "";
+          logUiError("board.helios.offers", e);
+        });
+    });
+  });
+
+  type JournalEntry = { ts_ms: number; unit: string; level: string; text: string };
+  /** The most journal lines the page keeps while following. */
+  const JOURNAL_KEEP = 2000;
+  let journalEntries = $state<JournalEntry[]>([]);
+  let journalUnits = $state<string[]>([]);
+  let journalError = $state("");
+  let journalReading = $state(false);
+  let journalCursor: string | null = null;
+  let journalFor = "";
+
+  /** Reads the board's journal: the newest lines of the chosen unit (`fresh`), or those after the last read. */
+  async function readJournal(fresh: boolean) {
+    if (!journalOffered || journalReading) return;
+    const targetId = id;
+    const unit = logUnit === "all" ? "" : logUnit;
+    journalReading = true;
+    try {
+      if (fresh) {
+        const units = await call<{ units: string[] }>("board.journal.units", { id: targetId });
+        if (id === targetId) journalUnits = units.units ?? [];
+      }
+      const res = await call<{ entries: JournalEntry[]; cursor: string | null }>("board.journal", {
+        id: targetId,
+        unit,
+        lines: 300,
+        after: fresh ? "" : (journalCursor ?? ""),
+      });
+      if (id !== targetId || unit !== (logUnit === "all" ? "" : logUnit)) return;
+      journalEntries = fresh ? res.entries : [...journalEntries, ...res.entries].slice(-JOURNAL_KEEP);
+      journalCursor = res.cursor ?? journalCursor;
+      journalError = "";
+    } catch (e) {
+      journalError = e instanceof Error ? e.message : String(e);
+      logUiError("board.journal", e);
+    } finally {
+      journalReading = false;
+    }
+  }
+
+  // A fresh read when the Logs page opens on a board that offers its journal, and when the unit changes.
+  $effect(() => {
+    const key = `${id}|${logUnit}`;
+    if (workspace !== "logs" || !journalOffered) return;
+    if (journalFor === key) return;
+    journalFor = key;
+    untrack(() => void readJournal(true));
+  });
+  $effect(() => {
+    if (workspace !== "logs") journalFor = "";
+  });
+
+  /** How often the page asks for the lines after the last it has, while the Logs page shows and is not paused. */
+  const JOURNAL_FOLLOW_MS = 2000;
+  $effect(() => {
+    if (workspace !== "logs" || !journalOffered || logsPaused) return;
+    const timer = setInterval(() => void readJournal(false), JOURNAL_FOLLOW_MS);
+    return () => clearInterval(timer);
+  });
+
+  let softwareRestart = $state<{ tone: "ok" | "err"; text: string } | null>(null);
+  async function restartSoftware() {
+    if (!softwareRestartOffered || busy) return;
+    busy = "software-restart";
+    softwareRestart = null;
+    breadcrumb(`board.software.restart on ${id}`);
+    try {
+      await call("board.software.restart", { id });
+      softwareRestart = { tone: "ok", text: "Software restarting" };
+      setTimeout(() => {
+        if (softwareRestart?.tone === "ok") softwareRestart = null;
+      }, 6000);
+    } catch (e) {
+      softwareRestart = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+    } finally {
+      busy = "";
+    }
+  }
+
   async function exportBoardDiagnostics() {
     if (exportingDiag) return;
     exportingDiag = true;
@@ -619,6 +725,20 @@
         ts: r.at_ms,
       });
     });
+    if (journalOffered) {
+      journalEntries.forEach((entry, i) => {
+        if (clearedAtMs && entry.ts_ms < clearedAtMs) return;
+        out.push({
+          key: `journal-${i}-${entry.ts_ms}`,
+          time: clock(entry.ts_ms),
+          unit: entry.unit,
+          level: entry.level === "error" ? "err" : entry.level === "warn" ? "warn" : "info",
+          text: entry.text,
+          ts: entry.ts_ms,
+        });
+      });
+      return out;
+    }
     if (rawLogs.length > 0) {
       rawLogs.forEach((line, i) => {
         const hasValidWall = line.wall_ms !== null && line.wall_ms >= MIN_VALID_EPOCH_MS;
@@ -690,7 +810,9 @@
     return base.filter((row) => {
       if (logFilter === "warn" && row.level !== "warn" && row.level !== "err") return false;
       if (logFilter === "err" && row.level !== "err") return false;
-      if (logUnit !== "all") {
+      if (logUnit !== "all" && journalOffered) {
+        if (row.unit !== logUnit) return false;
+      } else if (logUnit !== "all") {
         const lo = row.text.toLowerCase();
         const u = (row.unit ?? "").toLowerCase();
         const matchUnit =
@@ -1219,6 +1341,11 @@
       {:else if word}
         <span class="chip {word.tone}"><span class="dot {word.dot} {word.tone === 'ok' ? 'pulse' : ''}"></span>{word.word}</span>
       {/if}
+      {#if softwareRestart}
+        <span class="chip {softwareRestart.tone} ell" style="max-width:420px" data-software-restart-said={softwareRestart.tone} title={softwareRestart.text}>
+          <span class="dot {softwareRestart.tone}"></span>{softwareRestart.text}
+        </span>
+      {/if}
       {#if locating}
         <span class="chip acc" data-locate-active><span class="dot acc pulse"></span>Locating board…</span>
       {/if}
@@ -1235,6 +1362,11 @@
       <button class="btn" class:dis={!canLocate} disabled={!canLocate || !!busy} onclick={triggerLocate}>
         <Icon name="locate" />{locating ? "Locating…" : "Locate"}
       </button>
+      {#if softwareRestartOffered}
+        <button class="btn" data-software-restart disabled={!!busy} onclick={restartSoftware}>
+          <Icon name="retry" />{busy === "software-restart" ? "Restarting…" : "Restart Software"}
+        </button>
+      {/if}
       <button class="btn" class:dis={!reboot} disabled={!reboot || !!busy} onclick={triggerReboot}>
         <Icon name="power" />{rebootPhase === "rebooting" ? "Rebooting…" : "Reboot"}
       </button>
@@ -1644,9 +1776,15 @@
             <span class="chip ok mono">{rootLogFiles.length} root {rootLogFiles.length === 1 ? "file" : "files"}</span>
           {/if}
           <span class="grow"></span>
-          <button type="button" class="btn sm quiet" disabled={!online || rootLogsFetching} onclick={() => void fetchRootLogs(true)}>
-            <Icon name="retry" />{rootLogsFetching ? "Reading…" : "Refresh"}
-          </button>
+          {#if journalOffered}
+            <button type="button" class="btn sm quiet" data-journal-refresh disabled={journalReading} onclick={() => void readJournal(true)}>
+              <Icon name="retry" />{journalReading ? "Reading…" : "Refresh"}
+            </button>
+          {:else}
+            <button type="button" class="btn sm quiet" disabled={!online || rootLogsFetching} onclick={() => void fetchRootLogs(true)}>
+              <Icon name="retry" />{rootLogsFetching ? "Reading…" : "Refresh"}
+            </button>
+          {/if}
           <button type="button" class="btn sm quiet" onclick={togglePauseLogs}>
             <Icon name={logsPaused ? "play" : "pause"} />{logsPaused ? "Resume" : "Pause"}
           </button>
@@ -1695,7 +1833,12 @@
             ondismiss={() => (boardLogsNotice = null)}
           />
         {/if}
-        {#if clockUnset && !clockNoticeDismissed}
+        {#if journalError}
+          <Notice tone="err" text={journalError} style="margin:6px 10px 0" ondismiss={() => (journalError = "")} />
+        {/if}
+        {#if journalOffered}
+          <!-- The board's own journal: no stand-in notice. -->
+        {:else if clockUnset && !clockNoticeDismissed}
           <Notice
             tone="info"
             text="Board RTC is not yet synced — timestamps show relative boot time instead of wall clock."

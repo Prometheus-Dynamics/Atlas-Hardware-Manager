@@ -2684,6 +2684,26 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 "supported": true,
             }))
         }
+        // The board API's calls over Orion, as actions of the board's `helios-*` resource: the board checks
+        // them and its words are the answer (see `crate::helios`).
+        "board.helios.offers" => {
+            let OnBoard { id } = args(name, arguments)?;
+            let target = target(core, &id)?;
+            let handle = connected(core, &target)?;
+            let calls = crate::helios::offers(&handle, &id)
+                .await
+                .map_err(CallError)?;
+            Ok(json!({ "calls": calls }))
+        }
+        "board.journal" | "board.journal.units" | "board.software.restart" => {
+            let OnBoard { id } = args(name, arguments.clone())?;
+            let target = target(core, &id)?;
+            let handle = connected(core, &target)?;
+            core.log().breadcrumb(&format!("{name} on {id}"));
+            crate::helios::call(&handle, &id, name, &arguments)
+                .await
+                .map_err(CallError)
+        }
         _ if name.starts_with("board.files.") => {
             crate::board_files::call(core, name, arguments).await
         }
@@ -2777,11 +2797,26 @@ async fn call_device_method(
     words: &[u8],
 ) -> Result<Vec<u8>, String> {
     let call = lemnos::method_call(resource, contract, method, words)?;
+    run_action(handle, &call.name, call.target, call.args).await
+}
+
+/// Runs action `name` on `target` with `args` and gives its output, or the board's words.
+///
+/// # Errors
+///
+/// The board's detail when the run did not succeed, or why it did not reach the board or come back.
+pub(crate) async fn run_action(
+    handle: &Handle,
+    name: &str,
+    target: OrionTarget,
+    args: Vec<u8>,
+) -> Result<Vec<u8>, String> {
     let call_wait = handle.call_wait();
     let wait = call_wait
         .saturating_sub(atlas_session::ANSWER_MARGIN)
         .max(call_wait / 2)
         .min(atlas_session::BRIDGE_RUN_WAIT);
+    let name = name.to_owned();
     enum Reply {
         Ok(Vec<u8>),
         Err(String),
@@ -2789,9 +2824,9 @@ async fn call_device_method(
     let answered = handle
         .with_bridge(move |orion| {
             let mut run = orion.run(&ActionCall {
-                name: &call.name,
-                target: call.target.clone(),
-                args: &call.args,
+                name: &name,
+                target: target.clone(),
+                args: &args,
                 deadline_ms: 0,
                 detached: false,
             })?;
