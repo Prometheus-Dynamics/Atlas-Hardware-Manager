@@ -805,7 +805,7 @@
               {/if}
             </div>
             <div class="cal-facts mono">
-              {#if latest}<span>preview {latest.fps} fps</span>{/if}
+              {#if latest}<span data-cal-preview-fps>preview {latest.fps} fps</span>{/if}
               <span data-cal-overlay-state>{overlayText}</span>
             </div>
             <div class="cal-state" class:ok={frame?.acceptable} class:warn={frame && !frame.acceptable} data-cal-state>

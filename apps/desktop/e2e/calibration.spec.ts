@@ -86,6 +86,11 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(tab.locator("[data-cal-overlay-state]")).toHaveText(/Corners drawn on the frame they were found on|No target found/, SETTLE);
       await expect(tab.locator("[data-cal-overlay] circle")).toHaveCount(54, SETTLE);
       await expectNoOverflow(app);
+      // The preview's rate is the camera's (15 fps in the simulation), not how often the frame is read: a read that
+      // gives the same frame again (same capture time) is no new frame. It read 40 to 50 fps when repeats counted.
+      const rate = async () => Number((await tab.locator("[data-cal-preview-fps]").textContent())?.match(/(\d+)/)?.[1] ?? 0);
+      await expect.poll(rate, SETTLE).toBeGreaterThan(5);
+      expect(await rate()).toBeLessThanOrEqual(20);
 
       // Capture until 12 views are kept (a repeated pose is refused, in the board's words).
       const views = tab.locator("[data-cal-views]");

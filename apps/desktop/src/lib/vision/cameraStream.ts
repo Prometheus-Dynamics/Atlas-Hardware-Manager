@@ -49,6 +49,14 @@ export function startCameraStream(
   let smoothFps = 0;
   let smoothBps = 0;
   let consecutiveErrs = 0;
+  /** The capture time of the last frame handed on: a read that gives the same frame again is not a new frame, so it
+   *  is neither shown again nor counted in the rate (a preview that names its frames; one that does not counts every
+   *  read, as before). */
+  let lastTs: number | null = null;
+  /** The frames of about the last second: (arrival ms, capture ms or null). The rate is counted over them, from their
+   *  capture times when the preview names them (the camera's own spacing, not the transport's jitter), else from when
+   *  they arrived. */
+  const recent: [number, number | null][] = [];
   // 0 = uncapped (zero artificial sleep floor so live feeds run toward full sensor FPS)
   const minGapMs = opts?.intervalMs ?? 0;
 
@@ -70,20 +78,27 @@ export function startCameraStream(
         } | null>("board.camera.frame", args);
         if (!alive) break;
         const b64 = res?.data_base64 ?? res?.data;
-        if (b64) {
+        const ts = typeof res?.preview?.timestamp_ns === "number" ? res.preview.timestamp_ns : null;
+        const repeat = ts !== null && ts === lastTs;
+        if (repeat) consecutiveErrs = 0;
+        if (b64 && !repeat) {
+          lastTs = ts;
           consecutiveErrs = 0;
           const now = performance.now();
           const frameSize = res?.bytes ?? Math.round((b64.length * 3) / 4);
           if (lastFrameAt > 0) {
             const dt = now - lastFrameAt;
             if (dt > 4) {
-              const instFps = 1000 / dt;
               const instBps = (frameSize * 1000) / dt;
-              smoothFps = smoothFps === 0 ? instFps : smoothFps * 0.65 + instFps * 0.35;
               smoothBps = smoothBps === 0 ? instBps : smoothBps * 0.65 + instBps * 0.35;
             }
           }
           lastFrameAt = now;
+          recent.push([now, ts === null ? null : ts / 1e6]);
+          while (recent.length > 2 && now - recent[0]![0] > 1000) recent.shift();
+          const first = recent[0]!;
+          const span = ts !== null && first[1] !== null ? ts / 1e6 - first[1] : now - first[0];
+          if (recent.length > 1 && span > 0) smoothFps = ((recent.length - 1) * 1000) / span;
           onFrame({
             src: `data:${res!.mime};base64,${b64}`,
             fps: Math.round(smoothFps),
