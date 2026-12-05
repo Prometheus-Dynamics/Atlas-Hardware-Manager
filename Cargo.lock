@@ -953,6 +953,7 @@ dependencies = [
  "orion",
  "orion-msg-topics",
  "orion-wire",
+ "serde_json",
  "tokio",
 ]
 

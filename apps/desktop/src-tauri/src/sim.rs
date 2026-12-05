@@ -1165,6 +1165,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 remove_device: Option<String>,
                 /// Enables an opt-in simulated device (for example `stats` or `cam0`).
                 enable_device: Option<String>,
+                /// Starts (`true`) or stops a simulated Styx on the board: its `styx.*` actions, the
+                /// `styx.cameras` listing and two cameras' previews (atlas-sim-node `styx`).
+                styx: Option<bool>,
                 /// How many of the next trial boots do not reach the daemon: the board then runs its
                 /// default with the trial pending, its restart still to come.
                 boots_without_daemon: Option<u32>,
@@ -1203,19 +1206,30 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                     if let Some(count) = hook.boots_without_daemon {
                         node.slot_boots_without_daemon(count);
                     }
+                    let styx = match hook.styx {
+                        Some(true) => node.start_styx(),
+                        Some(false) => {
+                            node.stop_styx();
+                            Ok(())
+                        }
+                        None => Ok(()),
+                    };
                     match hook.lemnos {
                         Some(true) => node.resume_lemnos(),
                         Some(false) => node.stop_lemnos(),
                         None => {}
                     }
-                    hook.runs
-                        .as_deref()
-                        .map_or(Value::Null, |action| Value::from(node.runs_started(action)))
+                    styx.map(|()| {
+                        hook.runs
+                            .as_deref()
+                            .map_or(Value::Null, |action| Value::from(node.runs_started(action)))
+                    })
                 })
             })
             .await
             .map_err(|error| CallError(error.to_string()))?
-            .ok_or_else(|| CallError::from("the simulated node is not running"));
+            .ok_or_else(|| CallError::from("the simulated node is not running"))
+            .and_then(|answer| answer.map_err(CallError));
             // The board's page reads the change now, not at its next tick (up to a second on).
             crate::board::wake_readers(core);
             answer

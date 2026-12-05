@@ -16,7 +16,7 @@
   import { inventory, topic } from "../stores/app.svelte";
   import { nameOf } from "../devices/state";
   import type { BoardCamera, BoardView } from "../board/types";
-  import { fallbackStyxCameraName, openPopoutStream, resolveStyxCameraId, startCameraStream } from "./cameraStream";
+  import { openPopoutStream, startCameraStream, styxCameraId } from "./cameraStream";
 
   type ChartKind = "macbeth24" | "nano" | "passport" | "spyder";
   const CHARTS: Record<ChartKind, { label: string; cols: number; rows: number; refNeutralIdx: number }> = {
@@ -78,27 +78,16 @@
   const activeEntry = $derived(boardsWithMeta.find((x) => x.board.id === selectedBoardId) ?? boardsWithMeta[0]);
   const boardTopic = $derived(activeEntry?.bv);
   const cameras = $derived<BoardCamera[]>(activeEntry?.cameras ?? []);
-  const activeCamera = $derived(cameras.find((c) => c.id === selectedCamId) ?? cameras[0] ?? null);
-  const actionNames = $derived(new Set((boardTopic?.actions ?? []).map((a) => a.name)));
-  const hasStyxSetControl = $derived(actionNames.has("styx.set_control"));
-  const styxCameraName = $derived(fallbackStyxCameraName(activeCamera));
-  let resolvedStyxId = $state("");
-  const styxTargetId = $derived(resolvedStyxId || styxCameraName);
-  let resolvedForKey = "";
-
-  $effect(() => {
-    const bid = selectedBoardId;
-    const stem = styxCameraName;
-    const hasList = actionNames.has("styx.list");
-    const key = `${bid}|${stem}|${hasList}`;
-    if (!bid || !hasList || resolvedForKey === key) return;
-    resolvedForKey = key;
-    const camSnap = untrack(() => activeCamera);
-    const actSnap = untrack(() => actionNames);
-    void resolveStyxCameraId(bid, camSnap, actSnap).then((id) => {
-      resolvedStyxId = id;
-    });
-  });
+  // The first real camera, as on the Cameras page: Styx's first, else a PhotonVision stream.
+  const activeCamera = $derived(
+    cameras.find((c) => c.id === selectedCamId) ??
+      cameras.find((c) => (c.kind === "topic" && c.styx) || c.kind === "http") ??
+      cameras[0] ??
+      null,
+  );
+  // The Styx camera, as Styx's listing names it; a camera Styx does not list takes no `styx.set_control`.
+  const styxTargetId = $derived(styxCameraId(activeCamera));
+  const hasStyxSetControl = $derived(styxTargetId.length > 0);
 
   // Primitive stream key — ZERO flicker on unrelated topic updates!
   const activeCamKey = $derived(
@@ -352,20 +341,22 @@
     applying = true;
     try {
       if (hasStyxSetControl) {
-        const calls: [string, number | boolean][] = [
-          ["awb", false],
-          ["red_gain", wbR],
-          ["blue_gain", wbB],
-          ["colour_temperature", colorTempK],
-          ["saturation", saturation],
-          ["contrast", contrast],
+        // Styx 89fea20d's one shape: `{camera, name, value: {kind, value}}`.
+        type Wire = { kind: "bool"; value: boolean } | { kind: "int" | "float"; value: number };
+        const calls: [string, Wire][] = [
+          ["awb", { kind: "bool", value: false }],
+          ["red_gain", { kind: "float", value: wbR }],
+          ["blue_gain", { kind: "float", value: wbB }],
+          ["colour_temperature", { kind: "int", value: Math.round(colorTempK) }],
+          ["saturation", { kind: "float", value: saturation }],
+          ["contrast", { kind: "float", value: contrast }],
         ];
-        if (lockExposureGain) calls.unshift(["ae", false]);
-        for (const [control, value] of calls) {
+        if (lockExposureGain) calls.unshift(["ae", { kind: "bool", value: false }]);
+        for (const [name, value] of calls) {
           await call("board.action", {
             id: selectedBoardId,
             action: "styx.set_control",
-            args: JSON.stringify({ camera: styxTargetId, control, value }),
+            args: JSON.stringify({ camera: styxTargetId, name, value }),
           });
         }
         notice = { tone: "ok", text: `Pushed live WB & ISP calibration to ${styxTargetId} via styx.set_control.` };

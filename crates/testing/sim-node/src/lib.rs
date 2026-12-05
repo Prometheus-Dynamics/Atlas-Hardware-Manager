@@ -31,6 +31,8 @@
 //!
 //! The file pushes are not counted per byte: the stub's file receiver keeps no per-chunk record.
 //! What the shelf holds is `shelf()`.
+//! - [`styx`]: a simulated Styx beside the node logic (`SimNode::start_styx`): its `styx.*` actions,
+//!   camera listing and SPV1 previews, in Styx's own shapes.
 //! - [`script`]: scripted failures: refuse, fail, stall, restart, and link faults.
 //! - [`names`]: the one table of names the node answers to and publishes.
 //!
@@ -51,6 +53,8 @@ pub mod ports;
 pub mod readings;
 pub mod script;
 pub mod slots;
+#[cfg(target_os = "linux")]
+pub mod styx;
 
 /// The socket-path check and the node directory every rig makes (atlas-types::socket).
 pub use atlas_types::socket;

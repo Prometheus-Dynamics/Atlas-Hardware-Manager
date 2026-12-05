@@ -1,0 +1,69 @@
+// The Cameras page on a board running Styx (the simulated Styx, atlas-sim-node `styx`): the camera list is Styx's own
+// listing (`styx.cameras`), the page opens on its first camera, a control is set in Styx's one shape and read back,
+// a camera without a processed stream refuses rotation in Styx's words, and Pause stops every moving figure.
+import type { Page } from "@playwright/test";
+import { DEMO, SETTLE, acted, demoSettled, expect, test } from "./bridge";
+
+const BOARD = DEMO.running;
+
+async function openCameras(page: Page, bridge: { call(name: string, args?: unknown): Promise<unknown> }) {
+  await demoSettled(page);
+  await bridge.call("sim.node", { styx: true });
+  await acted(bridge as never, "board.open", BOARD.id, () =>
+    page.locator("aside.side").getByText(BOARD.name, { exact: true }).click(),
+  );
+  await expect(page.locator("header.top h1")).toHaveText(BOARD.name);
+  await page.locator('[data-ws="cameras"]').click();
+  await expect(page.locator('[data-workspace="cameras"]')).toBeVisible();
+}
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test.describe(colorScheme, () => {
+    test.use({ colorScheme });
+
+    test(`the camera list is Styx's, and a control is set and read back (${colorScheme})`, async ({ app, bridge }) => {
+      await openCameras(app, bridge);
+      const picker = app.locator("[data-camera-select]");
+      // Styx's cameras, in its listing's order, named by their Styx ids; the page opens on the first.
+      await expect(picker.locator("option")).toHaveText([/^lemnos:cam0/, /^lemnos:cam1/], SETTLE);
+      await expect(picker).toHaveValue("topic:styx.cam0.preview:preview");
+      const img = app.locator(".cam-stage img.cam-img");
+      await expect(img).toHaveAttribute("src", /^data:image\/jpeg;base64,/, SETTLE);
+      await expect(app.locator('.cam-ph .chip.neu.mono', { hasText: "160×120" })).toBeVisible();
+      // Latency from the preview's capture time (SPV1 v2).
+      await expect(app.locator("[data-stream-latency]")).toHaveText(/^\d+ ms$/, SETTLE);
+
+      // A quarter turn, in Styx's shape; the page shows what Styx reads back, and the picture turns.
+      const rotation = app.getByLabel("Rotation", { exact: true });
+      await expect(rotation).toBeVisible();
+      await rotation.selectOption("90");
+      await expect(app.locator(".cam-side")).toContainText("Rotation = 90 deg");
+      await expect(rotation).toHaveValue("90");
+      await expect(app.locator('.cam-ph .chip.neu.mono', { hasText: "120×160" })).toBeVisible(SETTLE);
+      await app.getByLabel("Colour", { exact: true }).selectOption("mono");
+      await expect(app.locator(".cam-side")).toContainText("Colour = mono");
+
+      // The second camera has no processed stream: rotation stays on the page and Styx's refusal is shown.
+      await picker.selectOption("topic:styx.cam1.preview:preview");
+      await expect(app.locator(".cam-side .chip.neu.mono", { hasText: "lemnos:cam1" })).toBeVisible();
+      await app.getByLabel("Rotation", { exact: true }).selectOption("90");
+      await expect(app.locator(".cam-side")).toContainText(
+        "camera lemnos:cam1 has no processed stream (isp is not set)",
+      );
+    });
+
+    test(`Pause stops the picture and every moving figure (${colorScheme})`, async ({ app, bridge }) => {
+      await openCameras(app, bridge);
+      await expect(app.locator("[data-stream-latency]")).toBeVisible(SETTLE);
+      await expect(app.locator("[data-foot-fps]")).toBeVisible(SETTLE);
+      await app.locator("[data-stream-pause]").click();
+      await expect(app.locator("[data-stream-fps]")).toHaveText("Paused");
+      await expect(app.locator("[data-stream-latency]")).toHaveCount(0);
+      await expect(app.locator("[data-stream-bandwidth]")).toHaveCount(0);
+      await expect(app.locator("[data-foot-fps]")).toHaveCount(0);
+      await expect(app.locator(".cam-foot")).toContainText("Paused");
+      await app.locator("[data-stream-pause]").click();
+      await expect(app.locator("[data-foot-fps]")).toBeVisible(SETTLE);
+    });
+  });
+}

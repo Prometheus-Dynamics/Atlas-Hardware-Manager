@@ -269,6 +269,8 @@ pub struct SimNode {
     shared: Shared,
     node: Option<JoinHandle<()>>,
     proxy: Option<JoinHandle<()>>,
+    /// The simulated Styx, while one runs (see [`SimNode::start_styx`]).
+    styx: Mutex<Option<crate::styx::SimStyx>>,
     /// The directory given by [`SimNode::start_owned`], removed after the node stops (declared last).
     owned: Option<atlas_types::socket::NodeDir>,
 }
@@ -440,6 +442,7 @@ impl SimNode {
             shared,
             node: Some(node),
             proxy: Some(proxy),
+            styx: Mutex::new(None),
             owned: None,
         })
     }
@@ -537,6 +540,26 @@ impl SimNode {
     /// device. Its description is then refused.
     pub fn remove_device(&self, device: &str) {
         self.shared.devices.remove(device);
+    }
+
+    /// Starts a simulated Styx beside the node logic, as its own Orion program (see
+    /// [`crate::styx`]): the `styx.*` actions, the `styx.cameras` topic and two cameras' previews.
+    /// One that runs already is kept.
+    ///
+    /// # Errors
+    ///
+    /// If it cannot connect to the comm core or register its actions and topics.
+    pub fn start_styx(&self) -> Result<(), String> {
+        let mut styx = lock(&self.styx);
+        if styx.is_none() {
+            *styx = Some(crate::styx::SimStyx::start(self.board.socket())?);
+        }
+        Ok(())
+    }
+
+    /// Stops the simulated Styx: its actions and topics go with its session.
+    pub fn stop_styx(&self) {
+        lock(&self.styx).take();
     }
 
     /// Enables an opt-in simulated device (`"stats"`, `"cam0"`). Listed on the next tick.
@@ -697,6 +720,8 @@ impl SimNode {
 
 impl Drop for SimNode {
     fn drop(&mut self) {
+        // Styx's session goes first, while the comm core is still there to end it.
+        self.stop_styx();
         self.shared.stop.store(true, Ordering::SeqCst);
         if let Some(node) = self.node.take() {
             let _ = node.join();

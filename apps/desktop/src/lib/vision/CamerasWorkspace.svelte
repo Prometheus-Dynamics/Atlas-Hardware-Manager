@@ -16,10 +16,7 @@
   import type { BoardAction, BoardCamera } from "../board/types";
   import {
     directMjpegUrl,
-    fallbackStyxCameraName,
     openPopoutStream,
-    resolveStyxCameraId,
-    styxEntryFor,
     styxListEntries,
     startCameraStream,
   } from "./cameraStream";
@@ -47,6 +44,8 @@
   let savingSnapshot = $state(false);
   let camStatus = $state<"waiting" | "live" | "error">("waiting");
   let streamFps = $state(0);
+  // Capture to screen, from the preview's own capture time (Styx SPV1 v2); null when the board does not say.
+  let latencyMs = $state<number | null>(null);
   let frameBytes = $state(0);
   let bytesPerSec = $state(0);
   let styxPreviewStats = $state<{
@@ -321,29 +320,24 @@
   let recording = $state(false);
   let note = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
 
-  const activeCamera = $derived(cameras.find((c) => c.id === selectedCamId) ?? cameras[0] ?? null);
-  const styxCameraName = $derived(fallbackStyxCameraName(activeCamera));
-  let resolvedStyxId = $state("");
-  const styxTargetId = $derived(resolvedStyxId || styxCameraName);
+  // The page opens on the first real camera: Styx's first (the list puts them first), else a PhotonVision stream,
+  // else whatever frames the board publishes.
+  const activeCamera = $derived(
+    cameras.find((c) => c.id === selectedCamId) ??
+      cameras.find((c) => (c.kind === "topic" && c.styx) || c.kind === "http") ??
+      cameras[0] ??
+      null,
+  );
+  // The Styx camera is the one Styx's listing names for this preview (`styx.cameras`), never a guess from a name.
+  const styxCamera = $derived(activeCamera?.kind === "topic" ? (activeCamera.styx ?? null) : null);
+  const styxTargetId = $derived(styxCamera?.camera ?? "");
 
-  const actionNames = $derived(new Set(actions.map((a) => a.name)));
-  const isStyxTopic = $derived(activeCamera?.kind === "topic" && activeCamera.topic.startsWith("styx."));
-  const hasStyxControls = $derived(
-    actionNames.has("styx.controls") || actionNames.has("styx.set_control") || isStyxTopic,
-  );
-  const hasStyxModes = $derived(
-    actionNames.has("styx.modes") || actionNames.has("styx.switch_mode") || isStyxTopic,
-  );
-  const previewActionName = $derived.by(() => {
-    const perCam = `styx.${styxCameraName}.set_preview`;
-    if (actionNames.has(perCam)) return perCam;
-    if (actionNames.has("styx.set_preview") || isStyxTopic) return "styx.set_preview";
-    return "";
-  });
+  const isStyxTopic = $derived(styxCamera !== null);
+  const hasStyxControls = $derived(isStyxTopic);
+  const hasStyxModes = $derived(isStyxTopic);
+  const previewActionName = $derived(isStyxTopic ? "styx.set_preview" : "");
   const hasStyxPreview = $derived(previewActionName.length > 0 && activeCamera !== null);
-  const hasStyxRecord = $derived(
-    (actionNames.has("styx.record.start") && actionNames.has("styx.record.stop")) || isStyxTopic,
-  );
+  const hasStyxRecord = $derived(isStyxTopic);
 
   const candidateMjpeg = $derived(
     !paused && online && activeCamera ? directMjpegUrl(activeCamera, appUrl) : null,
@@ -394,7 +388,7 @@
     try {
       const raw = await call<string>("board.action", { id: bid, action: "styx.list" });
       if (bid !== boardId || target !== styxTargetId) return;
-      const match: any = styxEntryFor(styxListEntries(tryJson(raw)), activeCamera, target);
+      const match: any = styxListEntries(tryJson(raw)).find((entry: any) => entry?.id === target) ?? null;
       if (match && typeof match === "object") {
         const bps =
           typeof match.preview_bytes_per_sec === "number" && Number.isFinite(match.preview_bytes_per_sec)
@@ -444,7 +438,8 @@
     const target = styxTargetId;
     const isOnline = online;
     const active = styxLoaded || isStyxTopic;
-    if (!bid || !target || !isOnline || !active) {
+    // Paused, nothing moves: the fps and rate figures stop with the picture.
+    if (!bid || !target || !isOnline || !active || paused) {
       styxPreviewStats = null;
       return;
     }
@@ -512,6 +507,7 @@
       (u) => {
         if (u.src) camSrc = u.src;
         streamFps = u.fps;
+        latencyMs = u.latencyMs;
         frameBytes = u.bytes;
         bytesPerSec = u.bytesPerSec;
         camStatus = u.status;
@@ -538,7 +534,7 @@
   $effect(() => {
     const cam = activeCamera;
     const isOnline = online;
-    const camKey = cam ? `${boardId}|${cam.id}|${styxCameraName}` : "";
+    const camKey = cam ? `${boardId}|${cam.id}|${styxTargetId}` : "";
     if (!isOnline || !boardId || !cam || styxLoadedFor === camKey) return;
     const mayHaveStyx = untrack(() => hasStyxControls || hasStyxModes || hasStyxPreview);
     if (!mayHaveStyx) {
@@ -550,13 +546,11 @@
     }
     styxLoadedFor = camKey;
     styxLoading = true;
-    const actSnap = untrack(() => actionNames);
     const prevAct = untrack(() => previewActionName);
+    const targetId = untrack(() => styxTargetId);
 
     void (async () => {
       try {
-        const targetId = await resolveStyxCameraId(boardId, cam, actSnap);
-        resolvedStyxId = targetId;
         const camArg = JSON.stringify({ camera: targetId });
 
         // 1. Live preview config
@@ -737,6 +731,9 @@
               let wireKind: StyxStandardControl["wireKind"];
               if (controlType === "flag") {
                 wireKind = "bool";
+              } else if (controlType === "enum" && options && options.every((o) => /^-?\d+$/.test(o))) {
+                // A menu of numbers is sent as a number (Styx 89fea20d: `rotation` is an int).
+                wireKind = "int";
               } else if (controlType === "enum" || controlType === "text") {
                 wireKind = "text";
               } else if (explicitInt) {
@@ -832,7 +829,9 @@
               const idNum = Number(d.id);
               const name = String(d.name ?? "").trim();
               if (!Number.isFinite(idNum) || !name || isDuplicatePreviewControl(name)) continue;
-              const kind = (d.kind === "menu" || d.kind === "bool" ? d.kind : "range") as StyxDeviceControl["kind"];
+              // Styx names a device control's kind `integer`, `boolean`, `menu`, ... (`device_kind_name`).
+              const kind: StyxDeviceControl["kind"] =
+                d.kind === "menu" ? "menu" : d.kind === "boolean" || d.kind === "bool" ? "bool" : "range";
               const dMin = typeof d.min === "number" && Number.isFinite(d.min) ? d.min : undefined;
               const dMax = typeof d.max === "number" && Number.isFinite(d.max) ? d.max : undefined;
               const dDefScalar = extractControlScalar(d.default);
@@ -864,6 +863,31 @@
             }
           }
 
+          // Styx lists `rotation` and `colour` only on a camera with a processed stream; on another it refuses them
+          // ("has no processed stream"). They stay on the page, and that refusal is shown when one is set.
+          if (cam.kind === "topic" && cam.styx && !cam.styx.processed) {
+            const unlisted: [string, string, string[], StyxStandardControl["wireKind"]][] = [
+              ["rotation", "deg", ["0", "90", "180", "270"], "int"],
+              ["colour", "", ["colour", "mono"], "text"],
+            ];
+            for (const [name, unit, options, wireKind] of unlisted) {
+              if (stdList.some((c) => c.name === name)) continue;
+              stdList.push({
+                name,
+                label: humanizeName(name),
+                controlType: "enum",
+                wireKind,
+                value: options[0]!,
+                auto: false,
+                supportsAuto: false,
+                unit,
+                step: 1,
+                options,
+                range_text: options.join("|"),
+                access: "read_write",
+              });
+            }
+          }
           styxStandardControls = stdList;
           styxDeviceControls = devList;
           styxLoaded = stdList.length > 0 || devList.length > 0 || styxModes.length > 0;
@@ -917,24 +941,31 @@
   async function pushStandardAuto(ctl: StyxStandardControl, quiet = false): Promise<boolean> {
     if (!online) return false;
     try {
-      try {
-        await call("board.action", {
-          id: boardId,
-          action: "styx.set_control",
-          args: JSON.stringify({ camera: styxTargetId, name: ctl.name, value: { kind: "auto" } }),
-        });
-      } catch {
-        await call("board.action", {
-          id: boardId,
-          action: "styx.set_control",
-          args: JSON.stringify({ camera: styxTargetId, name: ctl.name, value: "auto" }),
-        });
-      }
+      await call("board.action", {
+        id: boardId,
+        action: "styx.set_control",
+        args: JSON.stringify({ camera: styxTargetId, name: ctl.name, value: { kind: "auto" } }),
+      });
       if (!quiet) note = { tone: "ok", text: `Updated ${ctl.label} = Auto` };
       return true;
     } catch (e) {
       if (!quiet) note = { tone: "err", text: e instanceof Error ? e.message : String(e) };
       return false;
+    }
+  }
+
+  /** A control's value as `styx.controls` gives it now; undefined when the camera does not list it. */
+  async function readBackControl(camera: string, name: string): Promise<number | boolean | string | undefined> {
+    try {
+      const raw = await call<string>("board.action", {
+        id: boardId,
+        action: "styx.controls",
+        args: JSON.stringify({ camera }),
+      });
+      const entry = (tryJson(raw)?.standard ?? []).find((c: any) => c?.name === name);
+      return entry ? extractControlScalar(entry.value) : undefined;
+    } catch {
+      return undefined;
     }
   }
 
@@ -963,16 +994,25 @@
     if (!online) return false;
     try {
       const tagged = encodeStandardWireValue(ctl, nextVal);
+      const camera = styxTargetId;
       await call("board.action", {
         id: boardId,
         action: "styx.set_control",
-        args: JSON.stringify({ camera: styxTargetId, name: ctl.name, value: tagged }),
+        args: JSON.stringify({ camera, name: ctl.name, value: tagged }),
       });
+      // What Styx holds now, read back (`styx.controls`): the page shows that, not what was sent.
+      const held = await readBackControl(camera, ctl.name);
+      if (held !== undefined) {
+        styxStandardControls = styxStandardControls.map((c) =>
+          c.name === ctl.name ? { ...c, value: c.controlType === "enum" ? String(held) : held } : c,
+        );
+      }
       if (!quiet) {
-        note = {
-          tone: "ok",
-          text: `Updated ${ctl.label} = ${String(tagged.value)}${ctl.unit ? ` ${ctl.unit}` : ""}`,
-        };
+        const unit = ctl.unit ? ` ${ctl.unit}` : "";
+        note =
+          held === undefined || String(held) === String(tagged.value)
+            ? { tone: "ok", text: `${ctl.label} = ${String(held ?? tagged.value)}${unit}` }
+            : { tone: "err", text: `${ctl.label}: sent ${String(tagged.value)}${unit}, the camera holds ${String(held)}${unit}` };
       }
       return true;
     } catch (e) {
@@ -1020,21 +1060,12 @@
         ctl.kind === "bool"
           ? { kind: "bool", value: Boolean(nextVal) }
           : { kind: "int", value: Math.round(Number(nextVal)) };
-      try {
-        await call("board.action", {
-          id: boardId,
-          action: "styx.set_control",
-          args: JSON.stringify({ camera: styxTargetId, id: ctl.id, value: taggedValue }),
-        });
-      } catch {
-        // Clean fallback for legacy Styx builds expecting raw numeric device control values
-        const numeric = typeof nextVal === "boolean" ? (nextVal ? 1 : 0) : Math.round(Number(nextVal));
-        await call("board.action", {
-          id: boardId,
-          action: "styx.set_control",
-          args: JSON.stringify({ camera: styxTargetId, id: ctl.id, value: numeric }),
-        });
-      }
+      // One shape (Styx 89fea20d): `{camera, id, value: {kind, value}}`. A refusal is shown as Styx gives it.
+      await call("board.action", {
+        id: boardId,
+        action: "styx.set_control",
+        args: JSON.stringify({ camera: styxTargetId, id: ctl.id, value: taggedValue }),
+      });
       if (!quiet) note = { tone: "ok", text: `Updated ${ctl.name} = ${String(nextVal)}` };
       return true;
     } catch (e) {
@@ -1126,6 +1157,7 @@
     naturalRes = "";
     bytesPerSec = 0;
     streamFps = 0;
+    latencyMs = null;
     styxPreviewStats = null;
     styxLoadedFor = "";
     streamNonce += 1;
@@ -1184,7 +1216,7 @@
   async function saveSnapshot() {
     if (!activeCamera || savingSnapshot) return;
     savingSnapshot = true;
-    const filename = `atlas-${styxCameraName}-${Date.now()}.jpg`;
+    const filename = `atlas-${(styxTargetId || activeCamera.name).replace(/[^A-Za-z0-9_-]+/g, "-")}-${Date.now()}.jpg`;
     const activeDataUrl =
       (paused ? frozenSrc : camSrc)?.startsWith("data:")
         ? (paused ? frozenSrc : camSrc)
@@ -1541,10 +1573,13 @@
               Connecting…
             {/if}
           </span>
+          {#if !paused && latencyMs !== null}
+            <span class="chip neu mono" title="From capture on the board to this screen" data-stream-latency>{Math.round(latencyMs)} ms</span>
+          {/if}
           {#if naturalRes}
             <span class="chip neu mono">{naturalRes}</span>
           {/if}
-          {#if bandwidthText}
+          {#if bandwidthText && !paused}
             <span class="chip info mono" data-stream-bandwidth>{bandwidthText}</span>
           {/if}
         </div>
@@ -1648,13 +1683,17 @@
         {/if}
       </span>
       <span class="sp"></span>
-      {#if effectiveFps > 0}
-        <span>{effectiveFps} fps</span>
+      {#if paused}
+        <span>Paused</span>
+      {:else}
+        {#if effectiveFps > 0}
+          <span data-foot-fps>{effectiveFps} fps</span>
+        {/if}
+        {#if bandwidthText}
+          <span>· {bandwidthText}</span>
+        {/if}
       {/if}
-      {#if bandwidthText}
-        <span>· {bandwidthText}</span>
-      {/if}
-      {#if effectiveFrameBytes > 0}
+      {#if effectiveFrameBytes > 0 && !paused}
         <span>· {(effectiveFrameBytes / 1024).toFixed(1)} KB/frame</span>
       {/if}
       {#if styxPreviewStats?.encodeUs}

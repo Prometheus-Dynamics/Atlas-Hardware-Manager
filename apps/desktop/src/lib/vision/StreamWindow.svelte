@@ -9,6 +9,7 @@
   import type { BoardCamera, BoardView } from "../board/types";
   import {
     directMjpegUrl,
+    styxCameraId,
     styxEntryFor,
     styxListEntries,
     startCameraStream,
@@ -132,7 +133,7 @@
   $effect(() => {
     const bid = parsed.boardId;
     const cam = activeCamera;
-    if (!bid || !cam || cam.kind !== "topic" || !cam.topic.startsWith("styx.")) {
+    if (!bid || !styxCameraId(cam)) {
       styxStats = null;
       return;
     }
@@ -141,7 +142,7 @@
       try {
         const raw = await call<string>("board.action", { id: bid, action: "styx.list" });
         if (!alive) return;
-        const match: any = styxEntryFor(styxListEntries(JSON.parse(raw)), cam);
+        const match: any = styxEntryFor(styxListEntries(JSON.parse(raw)), styxCameraId(cam));
         if (match && typeof match === "object") {
           styxStats = {
             bytesPerSec: typeof match.preview_bytes_per_sec === "number" ? match.preview_bytes_per_sec : undefined,

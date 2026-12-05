@@ -38,5 +38,5 @@ pub use device::{
 };
 pub use hardware::{Connection, DEVICE_GRACE, Hardware, Snapshot};
 pub use logs::{BoardClock, CLOCK_TOPIC, LOG_CAPACITY, LOG_TOPIC, LogLine};
-pub use read::CameraTopic;
+pub use read::{CameraTopic, STYX_CAMERAS, StyxCamera};
 pub use value::{ItemKind, ReadingKind, Reported, Scalar, UnitState};

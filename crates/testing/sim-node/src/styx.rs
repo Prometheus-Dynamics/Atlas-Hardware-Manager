@@ -1,0 +1,883 @@
+//! A simulated Styx on the simulated node: its own Orion program beside the node logic, as
+//! `styx-orion-bridge` is beside lemnosd on a board. It offers what Atlas reads from Styx, in
+//! Styx's own shapes (Styx 89fea20d, `crates/out/orion/src/control/wire.rs` and
+//! `crates/out/service/src/control.rs`):
+//!
+//! - topic `styx.cameras`: `generation`, `count`, `cameras_json` (the cameras as `styx.list`
+//!   gives them), published again when a camera changes;
+//! - node actions `styx.list`, `styx.modes`, `styx.controls`, `styx.set_control`,
+//!   `styx.set_preview`, JSON in and out;
+//! - each camera's preview topic (`preview_topic`, field `preview`): an SPV1 version 2 header
+//!   (64 bytes, the capture time on the wall clock at 56..64) and a JPEG.
+//!
+//! Two cameras: `lemnos:cam0` has a processed stream, so it takes `rotation` (0|90|180|270, a
+//! quarter turn swaps width and height) and `colour` (colour|mono), and its preview shows them;
+//! `lemnos:cam1` has none, and refuses both as Styx does ("has no processed stream (isp is not
+//! set)"). A refusal ends the run as Styx ends it: the outcome and code of Styx's
+//! `map_control_error`, and the service's words after "control socket: ".
+//!
+//! It is a test aid for the app's camera pages; nothing here stands for a board's behaviour
+//! beyond these shapes.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use orion::actions::{ActionDecl, Outcome, Registration, Request};
+use orion::fields;
+use orion::topics::{FieldId, OnSubscribe, Publisher, SampleTime, TopicDecl};
+use orion::{Address, Orion};
+use serde_json::{Value, json};
+
+/// The program name the simulated Styx connects as (a board's is `styx-orion-bridge`).
+pub const PROGRAM: &str = "styx-orion-bridge";
+/// The node actions it registers.
+pub const ACTIONS: [&str; 5] = [
+    "styx.list",
+    "styx.modes",
+    "styx.controls",
+    "styx.set_control",
+    "styx.set_preview",
+];
+/// The topic of the camera listing.
+pub const CAMERAS_TOPIC: &str = "styx.cameras";
+
+/// Styx's action status codes (`wire.rs`, `mod code`).
+mod code {
+    pub const NOT_FOUND: u32 = 1;
+    pub const RANGE: u32 = 2;
+    pub const INVALID: u32 = 4;
+    pub const SERVICE: u32 = 8;
+}
+
+/// How often the loop wakes when nothing is asked.
+const TICK: Duration = Duration::from_millis(20);
+/// The preview rate when none was set: Styx's default (15 fps).
+const PREVIEW_FPS_MILLI: u32 = 15_000;
+/// The SPV1 header: version 2, 64 bytes (Styx `crates/tools/preview/src/header.rs`).
+const HEADER_LEN: usize = 64;
+
+/// The device control the simulated cameras list, by its V4L2 id (horizontal flip).
+const FLIP_ID: u32 = 0x0098_0914;
+
+const CAM0: [&[u8]; 4] = [
+    include_bytes!("../assets/styx-cam0-0.jpg"),
+    include_bytes!("../assets/styx-cam0-90.jpg"),
+    include_bytes!("../assets/styx-cam0-180.jpg"),
+    include_bytes!("../assets/styx-cam0-270.jpg"),
+];
+const CAM0_MONO: [&[u8]; 4] = [
+    include_bytes!("../assets/styx-cam0-0-mono.jpg"),
+    include_bytes!("../assets/styx-cam0-90-mono.jpg"),
+    include_bytes!("../assets/styx-cam0-180-mono.jpg"),
+    include_bytes!("../assets/styx-cam0-270-mono.jpg"),
+];
+const CAM1: &[u8] = include_bytes!("../assets/styx-cam1.jpg");
+
+/// One simulated camera's state.
+#[derive(Clone, Debug)]
+struct Camera {
+    id: &'static str,
+    preview_topic: &'static str,
+    /// Whether it has a processed stream (an `isp` in its config).
+    isp: bool,
+    rotation: u32,
+    mono: bool,
+    exposure_us: u32,
+    gain_milli: u32,
+    ae: bool,
+    flip: i64,
+    fps_milli: u32,
+    max_width: u32,
+    quality: u8,
+    /// Controls changed: moves with each change, as Styx's `controls_seq`.
+    controls_seq: u64,
+    sequence: u64,
+}
+
+impl Camera {
+    const fn new(id: &'static str, preview_topic: &'static str, isp: bool) -> Self {
+        Self {
+            id,
+            preview_topic,
+            isp,
+            rotation: 0,
+            mono: false,
+            exposure_us: 10_000,
+            gain_milli: 1_000,
+            ae: true,
+            flip: 0,
+            fps_milli: PREVIEW_FPS_MILLI,
+            max_width: 640,
+            quality: 80,
+            controls_seq: 1,
+            sequence: 0,
+        }
+    }
+
+    /// The JPEG it shows now, and its size.
+    fn picture(&self) -> (&'static [u8], u32, u32) {
+        if !self.isp {
+            return (CAM1, 160, 120);
+        }
+        let turn = (self.rotation / 90) as usize % 4;
+        let jpeg = if self.mono {
+            CAM0_MONO[turn]
+        } else {
+            CAM0[turn]
+        };
+        if turn % 2 == 1 {
+            (jpeg, 120, 160)
+        } else {
+            (jpeg, 160, 120)
+        }
+    }
+
+    /// The camera as `styx.list` and `styx.cameras` give it (`CameraSummary`).
+    fn summary(&self) -> Value {
+        let (_, width, height) = self.picture();
+        let isp = self.isp.then(|| format!("rotation={}", self.rotation));
+        let fps = f64::from(self.fps_milli) / 1000.0;
+        json!({
+            "id": self.id,
+            "resource": format!("styx.{}", self.id),
+            "state": "streaming",
+            "owner": null,
+            "health": "ok",
+            "socket": format!("/run/styx/{}.sock", self.id.replace(':', "-")),
+            "isp0_socket": self.isp.then(|| format!("/run/styx/{}-isp0.sock", self.id.replace(':', "-"))),
+            "isp1_socket": null,
+            "frames": self.sequence,
+            "last_id": self.sequence,
+            "controls_seq": self.controls_seq,
+            "requested_milli": 60_000,
+            "achieved_milli": 60_000,
+            "measured_milli": 59_900,
+            "mode_asked": "1280x800",
+            "switches": 0,
+            "isp": isp,
+            "isp_out0": self.isp.then(|| format!("NV12 {width}x{height}")),
+            "isp_out1": null,
+            "isp_changes": 0,
+            "isp_3a": self.isp.then_some("on"),
+            "ae_state": if self.ae { "converged" } else { "off" },
+            "wb_gains": null,
+            "colour_temperature": null,
+            "flicker": null,
+            "gain_requested": self.gain_milli,
+            "gain_applied": self.gain_milli,
+            "preview_topic": self.preview_topic,
+            "preview_viewers": 0,
+            "preview_encode_us": 900,
+            "preview_bytes_per_sec": 40_000,
+            "preview_mbps": 0.32,
+            "preview_avg_frame_bytes": 2_600,
+            "preview_achieved_fps": fps,
+            "last_error": null,
+            "recording": false,
+        })
+    }
+
+    /// The camera's controls as `styx.controls` gives them (`ControlsReply`).
+    fn controls(&self) -> Value {
+        let mut standard = vec![
+            json!({
+                "name": "exposure",
+                "value": {"kind": "manual", "value": self.exposure_us},
+                "unit": "us",
+                "range": {"kind": "range", "min": 100, "max": 33_000},
+                "step": 1,
+                "default": {"kind": "manual", "value": 10_000},
+                "effective": null,
+                "auto": self.ae,
+                "access": "read_write",
+            }),
+            json!({
+                "name": "gain",
+                "value": {"kind": "manual", "value": self.gain_milli},
+                "unit": "milli",
+                "range": {"kind": "range", "min": 1_000, "max": 16_000},
+                "step": 1,
+                "default": {"kind": "manual", "value": 1_000},
+                "effective": null,
+                "auto": self.ae,
+                "access": "read_write",
+            }),
+            json!({
+                "name": "ae",
+                "value": {"kind": "flag", "value": self.ae},
+                "unit": null,
+                "range": {"kind": "flag"},
+                "step": null,
+                "default": {"kind": "flag", "value": true},
+                "effective": null,
+                "auto": null,
+                "access": "read_write",
+            }),
+        ];
+        // The processed stream's own controls, listed only where there is one
+        // (`processed_lines`): menus, the value in force.
+        if self.isp {
+            standard.push(json!({
+                "name": "rotation",
+                "value": {"kind": "manual", "value": self.rotation},
+                "unit": "deg",
+                "range": null,
+                "range_text": "0|90|180|270",
+                "step": null,
+                "default": {"kind": "manual", "value": 0},
+                "effective": null,
+                "auto": false,
+                "access": "read_write",
+            }));
+            standard.push(json!({
+                "name": "colour",
+                "value": {"kind": "text", "value": if self.mono { "mono" } else { "colour" }},
+                "unit": null,
+                "range": null,
+                "range_text": "colour|mono",
+                "step": null,
+                "default": {"kind": "text", "value": "colour"},
+                "effective": null,
+                "auto": false,
+                "access": "read_write",
+            }));
+        }
+        json!({
+            "seq": self.controls_seq,
+            "standard": standard,
+            "device": [{
+                "id": FLIP_ID,
+                "name": "Horizontal Flip",
+                "kind": "boolean",
+                "access": "read_write",
+                "min": 0, "max": 1, "step": 1, "default": 0,
+                "effective": null,
+                "value": self.flip,
+                "real_min": null, "real_max": null, "real_default": null, "real_value": null,
+                "standard": null,
+                "menu": [],
+            }],
+        })
+    }
+
+    /// The preview settings as `styx.set_preview` answers them.
+    fn preview(&self) -> Value {
+        json!({
+            "topic": self.preview_topic,
+            "fps_milli": self.fps_milli,
+            "max_width": self.max_width,
+            "quality": self.quality,
+        })
+    }
+}
+
+/// How a run ends: Styx's outcome, code and words.
+type Refusal = (Outcome, u32, String);
+
+/// A refusal from the service, as Styx's control client words it (`Error::from_service`) and
+/// its bridge ends the run (`map_control_error`).
+fn service(outcome: Outcome, code: u32, why: impl std::fmt::Display) -> Refusal {
+    (outcome, code, format!("control socket: {why}"))
+}
+
+/// A malformed request, as Styx's bridge refuses one before it reaches the service.
+fn invalid(why: impl std::fmt::Display) -> Refusal {
+    (
+        Outcome::Rejected,
+        code::INVALID,
+        format!("invalid arguments: {why}"),
+    )
+}
+
+/// The simulated Styx's state, shared by its runs and its previews.
+#[derive(Debug)]
+struct Styx {
+    cameras: Vec<Camera>,
+}
+
+impl Styx {
+    fn new() -> Self {
+        Self {
+            cameras: vec![
+                Camera::new("lemnos:cam0", "styx.cam0.preview", true),
+                Camera::new("lemnos:cam1", "styx.cam1.preview", false),
+            ],
+        }
+    }
+
+    fn camera(&mut self, args: &Value) -> Result<&mut Camera, Refusal> {
+        let id = args.get("camera").and_then(Value::as_str).unwrap_or("");
+        self.cameras
+            .iter_mut()
+            .find(|camera| camera.id == id)
+            .ok_or_else(|| {
+                service(
+                    Outcome::Rejected,
+                    code::NOT_FOUND,
+                    format!("no camera {id}"),
+                )
+            })
+    }
+
+    fn listing(&self) -> Value {
+        Value::Array(self.cameras.iter().map(Camera::summary).collect())
+    }
+
+    /// Answers one run: its output, or how it was refused.
+    fn answer(&mut self, name: &str, args: &[u8]) -> Result<Value, Refusal> {
+        let args: Value = if args.is_empty() {
+            json!({})
+        } else {
+            serde_json::from_slice(args).map_err(invalid)?
+        };
+        match name {
+            "styx.list" => Ok(json!({"cameras": self.listing(), "copies": []})),
+            "styx.modes" => {
+                self.camera(&args)?;
+                Ok(json!({
+                    "modes": [{"index": 0, "width": 1280, "height": 800, "max_fps_milli": 120_000, "bits": 10, "format": "RG10", "current": true}],
+                    "ranges": [],
+                }))
+            }
+            "styx.controls" => Ok(self.camera(&args)?.controls()),
+            "styx.set_control" => {
+                let camera = self.camera(&args)?;
+                set_control(camera, &args)?;
+                camera.controls_seq += 1;
+                Ok(json!({"ok": true}))
+            }
+            "styx.set_preview" => {
+                let camera = self.camera(&args)?;
+                set_preview(camera, &args)?;
+                Ok(camera.preview())
+            }
+            _ => Err((
+                Outcome::Rejected,
+                code::NOT_FOUND,
+                format!("no action {name}"),
+            )),
+        }
+    }
+}
+
+/// A control's value as `set` takes it: `{"kind", "value"}` or bare; a bool is `on`/`off`, a
+/// number its decimal text, `auto` the word (Styx `ValueWire::text`).
+fn value_text(value: &Value) -> Option<String> {
+    let value = match value.get("kind").and_then(Value::as_str) {
+        Some("auto") => return Some("auto".into()),
+        Some(_) => value.get("value")?,
+        None => value,
+    };
+    match value {
+        Value::Bool(b) => Some(if *b { "on" } else { "off" }.into()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::String(s) => Some(s.clone()),
+        _ => None,
+    }
+}
+
+/// `styx.set_control`, by name (`{camera, name, value}`), by device id (`{camera, id, value}`), or
+/// tagged (`{camera, kind: named|device, ...}`).
+fn set_control(camera: &mut Camera, args: &Value) -> Result<(), Refusal> {
+    let value = args
+        .get("value")
+        .ok_or_else(|| invalid("missing field `value`"))?;
+    let text =
+        value_text(value).ok_or_else(|| invalid("the value is not a bool, number or text"))?;
+    if let Some(id) = args.get("id").and_then(Value::as_u64) {
+        if id != u64::from(FLIP_ID) {
+            return Err(service(
+                Outcome::Rejected,
+                code::NOT_FOUND,
+                format!("the camera has no device control {id:#x}"),
+            ));
+        }
+        let flip = text
+            .parse::<i64>()
+            .ok()
+            .or(match text.as_str() {
+                "on" => Some(1),
+                "off" => Some(0),
+                _ => None,
+            })
+            .ok_or_else(|| invalid(format!("device control {id}: {text:?} is not a number")))?;
+        if !(0..=1).contains(&flip) {
+            return Err(service(
+                Outcome::Rejected,
+                code::RANGE,
+                format!("OutOfRange {flip} (0..=1)"),
+            ));
+        }
+        camera.flip = flip;
+        return Ok(());
+    }
+    let name = args
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("neither `name` nor `id`"))?;
+    let no_processed = || {
+        service(
+            Outcome::Failed,
+            code::SERVICE,
+            format!(
+                "camera {} has no processed stream (isp is not set)",
+                camera.id
+            ),
+        )
+    };
+    let number = |range: std::ops::RangeInclusive<u32>| {
+        let n = text.parse::<u32>().map_err(|_| {
+            service(
+                Outcome::Rejected,
+                code::INVALID,
+                "the value is the wrong kind",
+            )
+        })?;
+        if range.contains(&n) {
+            Ok(n)
+        } else {
+            Err(service(
+                Outcome::Rejected,
+                code::RANGE,
+                format!("OutOfRange {n} ({}..={})", range.start(), range.end()),
+            ))
+        }
+    };
+    match name {
+        "rotation" => {
+            if !camera.isp {
+                return Err(no_processed());
+            }
+            camera.rotation = match text.as_str() {
+                "0" => 0,
+                "90" => 90,
+                "180" => 180,
+                "270" => 270,
+                _ => {
+                    return Err(service(
+                        Outcome::Failed,
+                        code::SERVICE,
+                        format!("rotation={text} is not 0, 90, 180 or 270"),
+                    ));
+                }
+            };
+        }
+        "colour" => {
+            if !camera.isp {
+                return Err(no_processed());
+            }
+            camera.mono = match text.as_str() {
+                "colour" | "color" => false,
+                "mono" => true,
+                _ => {
+                    return Err(service(
+                        Outcome::Failed,
+                        code::SERVICE,
+                        "colour takes colour or mono",
+                    ));
+                }
+            };
+        }
+        "exposure" => {
+            camera.exposure_us = number(100..=33_000)?;
+            camera.ae = false;
+        }
+        "gain" => {
+            camera.gain_milli = number(1_000..=16_000)?;
+            camera.ae = false;
+        }
+        "ae" => {
+            camera.ae = match text.as_str() {
+                "on" | "auto" => true,
+                "off" => false,
+                _ => {
+                    return Err(service(
+                        Outcome::Rejected,
+                        code::INVALID,
+                        "the value is the wrong kind",
+                    ));
+                }
+            };
+        }
+        other => {
+            return Err(service(
+                Outcome::Rejected,
+                code::INVALID,
+                format!("no control named {other}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `styx.set_preview`: the fields given change, the rest stay.
+fn set_preview(camera: &mut Camera, args: &Value) -> Result<(), Refusal> {
+    let field =
+        |name: &str, range: std::ops::RangeInclusive<u64>| -> Result<Option<u64>, Refusal> {
+            match args.get(name) {
+                None | Some(Value::Null) => Ok(None),
+                Some(value) => {
+                    let n = value
+                        .as_u64()
+                        .ok_or_else(|| invalid(format!("`{name}` is not a number")))?;
+                    if range.contains(&n) {
+                        Ok(Some(n))
+                    } else {
+                        Err(service(
+                            Outcome::Rejected,
+                            code::RANGE,
+                            format!("preview.{name} must be {}..={}", range.start(), range.end()),
+                        ))
+                    }
+                }
+            }
+        };
+    let fps = field("fps_milli", 1..=120_000)?;
+    let width = field("max_width", 16..=1920)?;
+    let quality = field("quality", 1..=100)?;
+    if let Some(fps) = fps {
+        camera.fps_milli = u32::try_from(fps).unwrap_or(PREVIEW_FPS_MILLI);
+    }
+    if let Some(width) = width {
+        camera.max_width = u32::try_from(width).unwrap_or(640);
+    }
+    if let Some(quality) = quality {
+        camera.quality = u8::try_from(quality).unwrap_or(80);
+    }
+    Ok(())
+}
+
+/// One preview sample: the SPV1 version 2 header, then the JPEG.
+fn preview_sample(camera: &Camera, monotonic_ns: u64, wall_ns: u64) -> Vec<u8> {
+    let (jpeg, width, height) = camera.picture();
+    let mut out = vec![0u8; HEADER_LEN];
+    out[0..4].copy_from_slice(b"SPV1");
+    out[4..6].copy_from_slice(&2u16.to_le_bytes());
+    out[6..8].copy_from_slice(&(HEADER_LEN as u16).to_le_bytes());
+    out[8..12].copy_from_slice(&width.to_le_bytes());
+    out[12..16].copy_from_slice(&height.to_le_bytes());
+    out[16..24].copy_from_slice(&monotonic_ns.to_le_bytes());
+    out[24..32].copy_from_slice(&camera.sequence.to_le_bytes());
+    out[32..40].copy_from_slice(&0u64.to_le_bytes());
+    out[40..44].copy_from_slice(&60_000u32.to_le_bytes());
+    out[44..48].copy_from_slice(&camera.exposure_us.to_le_bytes());
+    out[48..52].copy_from_slice(&camera.gain_milli.to_le_bytes());
+    out[52..56].copy_from_slice(&u32::try_from(jpeg.len()).unwrap_or(0).to_le_bytes());
+    out[56..64].copy_from_slice(&wall_ns.to_le_bytes());
+    out.extend_from_slice(jpeg);
+    out
+}
+
+/// The simulated Styx program, running on its own thread until dropped.
+#[derive(Debug)]
+pub struct SimStyx {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl SimStyx {
+    /// Connects to the node's comm core at `socket`, registers the actions and topics, and
+    /// serves them on a thread.
+    ///
+    /// # Errors
+    ///
+    /// If it cannot connect, or the comm core refuses an action or topic.
+    pub fn start(socket: &std::path::Path) -> Result<Self, String> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let socket = socket.to_path_buf();
+        let flag = Arc::clone(&stop);
+        let thread = std::thread::Builder::new()
+            .name("sim-styx".into())
+            .spawn(move || match Served::open(&socket) {
+                Ok(mut served) => {
+                    let _ = ready_tx.send(Ok(()));
+                    served.run(&flag);
+                }
+                Err(error) => {
+                    let _ = ready_tx.send(Err(error));
+                }
+            })
+            .map_err(|error| error.to_string())?;
+        ready_rx
+            .recv_timeout(crate::DEADLINE)
+            .map_err(|_| "the simulated Styx did not start".to_owned())??;
+        Ok(Self {
+            stop,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for SimStyx {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// What the thread holds: the session, the registration, the topics and the state.
+struct Served {
+    _orion: Orion,
+    requests: Registration,
+    cameras_topic: Publisher,
+    previews: Vec<Publisher>,
+    generation: i64,
+    said: String,
+    styx: Styx,
+    started: Instant,
+    last_preview: Vec<Instant>,
+}
+
+impl Served {
+    fn open(socket: &std::path::Path) -> Result<Self, String> {
+        let orion = Orion::connect(&Address::Local(socket.to_path_buf()), PROGRAM)
+            .map_err(|e| e.to_string())?;
+        let mut requests = None;
+        for name in ACTIONS {
+            requests = Some(
+                orion
+                    .register_action(
+                        &ActionDecl {
+                            name,
+                            target: crate::node::target(),
+                            description: "simulated Styx",
+                        },
+                        crate::bridge::policy(),
+                    )
+                    .map_err(|e| e.to_string())?,
+            );
+        }
+        let cameras_topic = orion
+            .declare(&TopicDecl {
+                name: CAMERAS_TOPIC,
+                fields: &fields![generation: Int, count: Int, cameras_json: Text],
+                history: 1,
+                expiry_ms: 0,
+                max_payload: 16 * 1024,
+                on_subscribe: OnSubscribe::Latest,
+            })
+            .map_err(|e| e.to_string())?;
+        let styx = Styx::new();
+        let mut previews = Vec::new();
+        for camera in &styx.cameras {
+            previews.push(
+                orion
+                    .declare(&TopicDecl {
+                        name: camera.preview_topic,
+                        fields: &fields![preview: Bytes],
+                        history: 2,
+                        expiry_ms: 2_000,
+                        max_payload: 16 * 1024,
+                        on_subscribe: OnSubscribe::Latest,
+                    })
+                    .map_err(|e| e.to_string())?,
+            );
+        }
+        let now = Instant::now();
+        let last_preview = vec![now; styx.cameras.len()];
+        Ok(Self {
+            _orion: orion,
+            requests: requests.expect("ACTIONS is not empty"),
+            cameras_topic,
+            previews,
+            generation: 0,
+            said: String::new(),
+            styx,
+            started: now,
+            last_preview,
+        })
+    }
+
+    fn run(&mut self, stop: &AtomicBool) {
+        while !stop.load(Ordering::SeqCst) {
+            if self.publish().is_err() {
+                return;
+            }
+            match self.requests.wait(TICK) {
+                Ok(Some(Request::Run {
+                    call, name, args, ..
+                })) => {
+                    let (outcome, code, output, detail) = match self.styx.answer(&name, &args) {
+                        Ok(value) => (Outcome::Succeeded, 0, value.to_string(), String::new()),
+                        Err((outcome, code, detail)) => (outcome, code, String::new(), detail),
+                    };
+                    if self
+                        .requests
+                        .finish_with_code(call, outcome, code, output.as_bytes(), &detail)
+                        .is_err()
+                    {
+                        return;
+                    }
+                }
+                Ok(_) => {}
+                Err(_) => return,
+            }
+        }
+    }
+
+    /// Publishes the camera listing when it changed, and each camera's preview at its rate.
+    fn publish(&mut self) -> Result<(), orion::Error> {
+        let listing = self.styx.listing();
+        // The listing without the counters that move with every frame: a change is a camera's.
+        let mut steady = listing.clone();
+        for camera in steady.as_array_mut().into_iter().flatten() {
+            camera["frames"] = Value::Null;
+            camera["last_id"] = Value::Null;
+        }
+        let steady = steady.to_string();
+        let time = SampleTime::now();
+        if steady != self.said {
+            self.generation += 1;
+            let count = i64::try_from(self.styx.cameras.len()).unwrap_or(0);
+            self.cameras_topic
+                .publish(FieldId(0), time, &self.generation.to_le_bytes())?;
+            self.cameras_topic
+                .publish(FieldId(1), time, &count.to_le_bytes())?;
+            self.cameras_topic
+                .publish(FieldId(2), time, listing.to_string().as_bytes())?;
+            self.said = steady;
+        }
+        let monotonic = u64::try_from(self.started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        let wall = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| {
+                u64::try_from(since.as_nanos()).unwrap_or(u64::MAX)
+            });
+        for (index, camera) in self.styx.cameras.iter_mut().enumerate() {
+            let every = Duration::from_micros(1_000_000_000 / u64::from(camera.fps_milli.max(1)));
+            if self.last_preview[index].elapsed() < every {
+                continue;
+            }
+            self.last_preview[index] = Instant::now();
+            let sample = preview_sample(camera, monotonic, wall);
+            self.previews[index].publish(FieldId(0), time, &sample)?;
+            camera.sequence += 1;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(styx: &mut Styx, name: &str, args: &str) -> Result<Value, Refusal> {
+        styx.answer(name, args.as_bytes())
+    }
+
+    /// The control shape Atlas sends (`{camera, name|id, value: {kind, value}}`) is taken, a
+    /// bare value too, and `styx.controls` reads the change back.
+    #[test]
+    fn a_control_set_by_name_or_id_reads_back() {
+        let mut styx = Styx::new();
+        run(
+            &mut styx,
+            "styx.set_control",
+            r#"{"camera":"lemnos:cam0","name":"rotation","value":{"kind":"int","value":90}}"#,
+        )
+        .unwrap();
+        run(
+            &mut styx,
+            "styx.set_control",
+            r#"{"camera":"lemnos:cam0","name":"colour","value":{"kind":"text","value":"mono"}}"#,
+        )
+        .unwrap();
+        run(
+            &mut styx,
+            "styx.set_control",
+            r#"{"camera":"lemnos:cam0","id":9963796,"value":{"kind":"bool","value":true}}"#,
+        )
+        .unwrap();
+        run(
+            &mut styx,
+            "styx.set_control",
+            r#"{"camera":"lemnos:cam0","name":"exposure","value":12000}"#,
+        )
+        .unwrap();
+        let controls = run(&mut styx, "styx.controls", r#"{"camera":"lemnos:cam0"}"#).unwrap();
+        let named = |name: &str| {
+            controls["standard"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["name"] == name)
+                .unwrap()["value"]
+                .clone()
+        };
+        assert_eq!(named("rotation"), json!({"kind": "manual", "value": 90}));
+        assert_eq!(named("colour"), json!({"kind": "text", "value": "mono"}));
+        assert_eq!(named("exposure"), json!({"kind": "manual", "value": 12000}));
+        assert_eq!(controls["device"][0]["value"], 1);
+        // A quarter turn swaps width and height.
+        let (_, width, height) = styx.cameras[0].picture();
+        assert_eq!((width, height), (120, 160));
+    }
+
+    /// A camera with no processed stream refuses rotation and colour in Styx's words, and does
+    /// not list them.
+    #[test]
+    fn a_camera_without_a_processed_stream_refuses_rotation_and_colour() {
+        let mut styx = Styx::new();
+        for control in [
+            r#""rotation","value":{"kind":"int","value":90}"#,
+            r#""colour","value":{"kind":"text","value":"mono"}"#,
+        ] {
+            let refused = run(
+                &mut styx,
+                "styx.set_control",
+                &format!(r#"{{"camera":"lemnos:cam1","name":{control}}}"#),
+            )
+            .unwrap_err();
+            assert_eq!(
+                refused,
+                (
+                    Outcome::Failed,
+                    code::SERVICE,
+                    "control socket: camera lemnos:cam1 has no processed stream (isp is not set)"
+                        .to_owned()
+                )
+            );
+        }
+        let controls = run(&mut styx, "styx.controls", r#"{"camera":"lemnos:cam1"}"#).unwrap();
+        assert!(
+            controls["standard"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c["name"] != "rotation" && c["name"] != "colour")
+        );
+        let refused = run(
+            &mut styx,
+            "styx.set_control",
+            r#"{"camera":"lemnos:cam0","name":"rotation","value":45}"#,
+        )
+        .unwrap_err();
+        assert_eq!(
+            refused.2,
+            "control socket: rotation=45 is not 0, 90, 180 or 270"
+        );
+    }
+
+    /// A preview sample is Styx's version 2: 64 bytes of header, the JPEG's length at 52..56, the
+    /// wall-clock capture time at 56..64, the JPEG after.
+    #[test]
+    fn a_preview_is_an_spv1_version_2_sample() {
+        let styx = Styx::new();
+        let sample = preview_sample(&styx.cameras[0], 5, 1_764_000_000_000_000_000);
+        assert_eq!(&sample[0..4], b"SPV1");
+        assert_eq!(u16::from_le_bytes([sample[4], sample[5]]), 2);
+        assert_eq!(u16::from_le_bytes([sample[6], sample[7]]), 64);
+        let len = u32::from_le_bytes(sample[52..56].try_into().unwrap()) as usize;
+        assert_eq!(sample.len(), 64 + len);
+        assert_eq!(
+            u64::from_le_bytes(sample[56..64].try_into().unwrap()),
+            1_764_000_000_000_000_000
+        );
+        assert_eq!(&sample[64..67], &[0xFF, 0xD8, 0xFF]);
+    }
+}

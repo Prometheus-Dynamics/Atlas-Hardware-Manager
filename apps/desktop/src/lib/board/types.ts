@@ -45,8 +45,11 @@ export type BoardHealth = {
   issues: BoardHealthIssue[];
 };
 
+/** A camera as Styx lists it (`styx.cameras`): its id for `styx.*` calls, and whether it has a processed stream. */
+export type StyxCamera = { camera: string; processed: boolean; state: string | null };
+
 export type BoardCamera =
-  | { id: string; name: string; kind: "topic"; topic: string; field: string; live: boolean }
+  | { id: string; name: string; kind: "topic"; topic: string; field: string; live: boolean; styx?: StyxCamera | null }
   | { id: string; name: string; kind: "http"; url: string; live: boolean };
 
 export type BoardAction = { name: string; label: string | null; description: string | null; direct: boolean; args: number | null };

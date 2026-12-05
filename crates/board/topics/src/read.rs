@@ -25,7 +25,7 @@ use atlas_session::lemnos as session_lemnos;
 use atlas_types::{Identity, LemnosState, LinkId};
 use orion::Orion;
 use orion::provider::ResourceState;
-use orion::topics::{FieldId, FieldType, Next, Status, Subscriber, TopicsUnder, Under};
+use orion::topics::{FieldId, FieldType, Next, Status, Subscriber};
 use orion::types::NodeName;
 use orion_msg_topics::Declare;
 use orion_wire::Decode;
@@ -69,6 +69,56 @@ pub struct CameraTopic {
     pub resource: String,
     /// Whether the publisher is currently live.
     pub live: bool,
+    /// The Styx camera whose preview this is, as Styx lists it; `None` for a device's own frames.
+    pub styx: Option<StyxCamera>,
+}
+
+/// Styx's camera listing topic. board: Styx 89fea20d crates/out/orion/src/control/wire.rs:21
+/// (`TOPIC_CAMERAS`); its field `cameras_json` is the cameras as `styx.list` gives them
+/// (`bridge.rs:440`).
+pub const STYX_CAMERAS: &str = "styx.cameras";
+
+/// A camera as Styx lists it (Styx 89fea20d `CameraSummary`), the fields Atlas reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StyxCamera {
+    /// The camera's id in Styx (`styx.set_control`'s `camera`).
+    pub id: String,
+    /// Its Orion resource (`styx.<camera>`).
+    pub resource: String,
+    /// The topic its previews are published on, when it has a preview.
+    pub preview_topic: Option<String>,
+    /// Whether it has a processed stream (an ISP): only then does it take `rotation` and `colour`.
+    pub processed: bool,
+    /// Its state (`streaming`, `stopped`, ...), as Styx says it.
+    pub state: Option<String>,
+}
+
+impl StyxCamera {
+    /// The cameras of a `cameras_json` text; nothing from a text that is not the listing.
+    #[must_use]
+    pub fn listing(text: &str) -> Vec<Self> {
+        let Ok(serde_json::Value::Array(cameras)) = serde_json::from_str(text) else {
+            return Vec::new();
+        };
+        let text = |camera: &serde_json::Value, key: &str| {
+            camera
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        };
+        cameras
+            .iter()
+            .filter_map(|camera| {
+                Some(Self {
+                    id: text(camera, "id")?,
+                    resource: text(camera, "resource").unwrap_or_default(),
+                    preview_topic: text(camera, "preview_topic"),
+                    processed: camera.get("isp").is_some_and(|isp| !isp.is_null()),
+                    state: text(camera, "state"),
+                })
+            })
+            .collect()
+    }
 }
 
 /// What one read of a node found, as plain data the caller takes off the thread.
@@ -102,10 +152,6 @@ struct Live {
     identity: Option<Identity>,
     /// Each topic's subscriber, with when it was subscribed.
     topics: BTreeMap<String, (Subscriber, Instant)>,
-    /// Live prefix watches for standalone camera/vision topics published without a resource
-    /// (e.g. `styx.cam0.preview` from `styx-service`).
-    preview_watches: Vec<TopicsUnder>,
-    preview_watches_init: bool,
     logs: Option<Subscriber>,
     /// The board's `orion.time`, for its clock (see [`BoardClock`]). A board that does not
     /// publish it is waited for, as Orion's subscribe does.
@@ -244,6 +290,7 @@ impl Live {
                                 field,
                                 resource: resource.name.clone(),
                                 live: topic.live == TopicLive::Live,
+                                styx: None,
                             });
                         }
                     }
@@ -273,64 +320,18 @@ impl Live {
                 description,
             });
         }
-        // Also discover standalone camera / vision preview resources AND standalone preview topics
-        // (e.g. `styx.cam0.preview` published by `styx-service` without declaring a `styx.*` resource).
+        // Styx's cameras, as Styx lists them: each camera's preview topic is named in its listing
+        // (`preview_topic`). A topic is never taken for a camera by its name.
         let mut seen_cam_topics: BTreeSet<(String, String)> = camera_topics
             .iter()
             .map(|c| (c.topic.clone(), c.field.clone()))
             .collect();
-        let mut standalone_candidates: BTreeSet<(String, String)> = BTreeSet::new();
-        for prefix in ["camera.", "styx."] {
-            for resource in orion.resources(prefix)? {
-                for name in &resource.topics {
-                    standalone_candidates.insert((name.clone(), resource.name.clone()));
-                }
-            }
-        }
-        if !self.preview_watches_init {
-            self.preview_watches_init = true;
-            for prefix in ["styx.", "camera."] {
-                if let Ok(watch) = orion.watch(prefix) {
-                    self.preview_watches.push(watch);
-                }
-            }
-        }
-        for watch in &mut self.preview_watches {
-            // Advance up to 64 notifications per read so newly declared topics appear immediately.
-            for _ in 0..64 {
-                match watch.next() {
-                    Under::Empty => break,
-                    Under::Appeared(_)
-                    | Under::Gone(_)
-                    | Under::Sample(_, _)
-                    | Under::Lost(_, _) => {}
-                }
-            }
-            for name in watch.names() {
-                if name.ends_with(".preview") || name.contains("preview") || name.contains("frame")
-                {
-                    let res = name.strip_suffix(".preview").unwrap_or(name).to_owned();
-                    standalone_candidates.insert((name.to_owned(), res));
-                }
-            }
-        }
-        // Fallback for nodes below Orion level 9 (no TopicWatch): infer `styx.<cam>.preview`
-        // whenever a Lemnos camera sensor resource (`lemnos.cam0-sensor`, `lemnos.cam0`) is present.
-        for res_name in &listed {
-            if let Some(stem) = res_name.strip_prefix(RESOURCE_PREFIX)
-                && stem.starts_with("cam")
-            {
-                let cam_id = stem.split('-').next().unwrap_or(stem);
-                if !cam_id.is_empty() {
-                    standalone_candidates
-                        .insert((format!("styx.{cam_id}.preview"), format!("styx.{cam_id}")));
-                }
-            }
-        }
-        for (name, res_name) in standalone_candidates {
-            if !self.topics.contains_key(&name)
-                && let Ok(subscriber) = orion.subscribe(&name)
-            {
+        for camera in self.styx_cameras(orion)? {
+            let Some(name) = camera.preview_topic.clone() else {
+                continue;
+            };
+            if !self.topics.contains_key(&name) {
+                let subscriber = orion.subscribe(&name)?;
                 self.topics
                     .insert(name.clone(), (subscriber, Instant::now()));
             }
@@ -341,8 +342,9 @@ impl Live {
                         camera_topics.push(CameraTopic {
                             topic: name.clone(),
                             field,
-                            resource: res_name.clone(),
+                            resource: camera.resource.clone(),
                             live: topic.live == TopicLive::Live,
+                            styx: Some(camera.clone()),
                         });
                     }
                 }
@@ -596,6 +598,31 @@ pub(crate) fn read_bytes(
 
 /// One topic as it is now: its publisher's state, each scalar field's newest value, and the names
 /// of any `FieldType::Bytes` fields (for on-demand camera preview).
+impl Live {
+    /// Styx's cameras as its listing (`styx.cameras`) last said; none from a node without Styx,
+    /// whose topic is waited for as Orion's subscribe does.
+    fn styx_cameras(&mut self, orion: &Orion) -> Result<Vec<StyxCamera>, orion::Error> {
+        if !self.topics.contains_key(STYX_CAMERAS) {
+            let subscriber = orion.subscribe(STYX_CAMERAS)?;
+            self.topics
+                .insert(STYX_CAMERAS.to_owned(), (subscriber, Instant::now()));
+        }
+        let Some((subscriber, _)) = self.topics.get_mut(STYX_CAMERAS) else {
+            return Ok(Vec::new());
+        };
+        let (topic, _) = read_topic(STYX_CAMERAS, subscriber);
+        Ok(topic
+            .fields
+            .iter()
+            .find(|field| field.name == "cameras_json")
+            .and_then(|field| match &field.value {
+                Some(Scalar::Text(text)) => Some(StyxCamera::listing(text)),
+                _ => None,
+            })
+            .unwrap_or_default())
+    }
+}
+
 fn read_topic(name: &str, subscriber: &mut Subscriber) -> (RawTopic, Vec<String>) {
     let live = match subscriber.status() {
         Status::Waiting => TopicLive::Waiting,
@@ -712,6 +739,39 @@ fn read_logs(subscriber: &mut Subscriber) -> (Vec<(u64, String)>, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Styx's listing names each camera's preview topic and says whether it has a processed stream (`isp`); an
+    /// entry without an id, or a text that is not a list, gives nothing.
+    #[test]
+    fn styx_listing_gives_each_camera_its_preview_topic() {
+        let text = r#"[
+            {"id":"lemnos:cam0","resource":"styx.lemnos:cam0","state":"streaming","isp":"rotation=0","preview_topic":"styx.cam0.preview"},
+            {"id":"lemnos:cam1","resource":"styx.lemnos:cam1","state":"stopped","isp":null},
+            {"resource":"no id"}
+        ]"#;
+        let cameras = StyxCamera::listing(text);
+        assert_eq!(
+            cameras,
+            [
+                StyxCamera {
+                    id: "lemnos:cam0".into(),
+                    resource: "styx.lemnos:cam0".into(),
+                    preview_topic: Some("styx.cam0.preview".into()),
+                    processed: true,
+                    state: Some("streaming".into()),
+                },
+                StyxCamera {
+                    id: "lemnos:cam1".into(),
+                    resource: "styx.lemnos:cam1".into(),
+                    preview_topic: None,
+                    processed: false,
+                    state: Some("stopped".into()),
+                },
+            ]
+        );
+        assert!(StyxCamera::listing("{\"cameras\":[]}").is_empty());
+        assert!(StyxCamera::listing("not json").is_empty());
+    }
 
     fn topic(live: TopicLive, fields: &[(&str, Option<Scalar>)]) -> RawTopic {
         RawTopic {

@@ -823,18 +823,34 @@ fn health_json(snapshot: &Snapshot) -> Value {
     })
 }
 
-/// Camera preview sources discovered on this node — Orion topics carrying `FieldType::Bytes`
-/// frames, plus any HTTP/MJPEG stream URLs published in device readings (e.g. `preview_url`,
-/// `stream_url`, `mjpeg_url`).
+/// Camera preview sources on this node: Styx's cameras first, in its listing's order, each with
+/// its preview topic and what Styx says of it (`styx`); then a device's own `Bytes` frames; then
+/// any HTTP/MJPEG stream URLs published in device readings (e.g. `preview_url`, `stream_url`,
+/// `mjpeg_url`).
 fn cameras_json(snapshot: &Snapshot) -> Value {
     let mut cameras = Vec::new();
-    for topic in &snapshot.camera_topics {
-        let name = topic
-            .resource
-            .strip_prefix("lemnos.")
-            .or_else(|| topic.resource.strip_prefix("camera."))
-            .or_else(|| topic.resource.strip_prefix("styx."))
-            .unwrap_or(&topic.resource);
+    let mut topics: Vec<&atlas_topics::CameraTopic> = snapshot.camera_topics.iter().collect();
+    // A stable sort: Styx's cameras keep their listing's order ahead of the rest.
+    topics.sort_by_key(|topic| topic.styx.is_none());
+    for topic in topics {
+        let (name, styx) = match &topic.styx {
+            Some(camera) => (
+                camera.id.clone(),
+                json!({
+                    "camera": camera.id,
+                    "processed": camera.processed,
+                    "state": camera.state,
+                }),
+            ),
+            None => (
+                topic
+                    .resource
+                    .strip_prefix("lemnos.")
+                    .unwrap_or(&topic.resource)
+                    .to_owned(),
+                Value::Null,
+            ),
+        };
         cameras.push(json!({
             "id": format!("topic:{}:{}", topic.topic, topic.field),
             "name": name,
@@ -842,6 +858,7 @@ fn cameras_json(snapshot: &Snapshot) -> Value {
             "topic": topic.topic,
             "field": topic.field,
             "live": topic.live,
+            "styx": styx,
         }));
     }
     for device in &snapshot.devices {
@@ -876,13 +893,10 @@ fn cameras_json(snapshot: &Snapshot) -> Value {
     Value::Array(cameras)
 }
 
-/// Probes live PhotonVision MJPEG stream ports (1181..=1184) on a PhotonVision board so
-/// Cameras, Pipelines, and Calibration show live video alongside Orion preview topics.
-async fn probe_pv_mjpeg_streams(address: &str, product: &str) -> Vec<Value> {
-    let prod_lo = product.to_ascii_lowercase();
-    if !prod_lo.contains("photonvision") && !prod_lo.contains("pv20") {
-        return Vec::new();
-    }
+/// Probes PhotonVision's MJPEG stream ports (1181..=1184) on a board, so Cameras, Pipelines, and
+/// Calibration show its streams beside Styx's cameras. A board's streams are found by answering,
+/// on any board, never by its product's name; a board without them refuses the connects at once.
+async fn probe_pv_mjpeg_streams(address: &str) -> Vec<Value> {
     let host = address
         .split_once("://")
         .map_or(address, |(_, rest)| rest)
@@ -931,14 +945,8 @@ fn board_units_json(snapshot: &Snapshot, product: &str) -> Value {
         units.push("lemnosd");
     }
     let prod_lo = product.to_ascii_lowercase();
-    let has_styx = snapshot
-        .camera_topics
-        .iter()
-        .any(|t| t.topic.starts_with("styx."))
-        || snapshot
-            .devices
-            .iter()
-            .any(|d| d.name.to_ascii_lowercase().contains("styx"));
+    // Styx runs where its listing names a camera (`styx.cameras`).
+    let has_styx = snapshot.camera_topics.iter().any(|t| t.styx.is_some());
     let has_daedalus = snapshot.devices.iter().any(|d| {
         let lo = d.name.to_ascii_lowercase();
         lo.contains("daedalus") || lo.contains("eidos")
@@ -1538,7 +1546,7 @@ async fn read(core: Core, first: Target) {
             view["hardware"] = hardware_json(&snapshot, &mut history, live);
             view["health"] = health_json(&snapshot);
             if pv_cameras.is_none() && *core.mode() == crate::core::Mode::Real {
-                pv_cameras = Some(probe_pv_mjpeg_streams(&target.address, &target.product).await);
+                pv_cameras = Some(probe_pv_mjpeg_streams(&target.address).await);
             }
             let mut cams = cameras_json(&snapshot);
             if let (Some(arr), Some(extra)) = (cams.as_array_mut(), pv_cameras.as_ref()) {
