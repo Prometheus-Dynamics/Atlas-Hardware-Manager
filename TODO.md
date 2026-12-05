@@ -1,19 +1,39 @@
-# Atlas `next`: the PR list
+# Atlas `next`: what is open
 
-Every PR has a brief in `docs/prs/`. `python3 scripts/pr-status.py` shows what is ready.
-Needs named `X<n>` are outside blocks, listed in `docs/design.md`.
+Open work is under "Now". The lettered groups below (A to G) are the build-out list; a row's brief
+is in `docs/prs/`. `[x]` is done, `[ ]` is open, `[~]` is obsolete.
 
-Status of every item, checked on 2026-11-22 against `origin/next` f9daf4c2 and every `origin/pr/*` branch. On 2026-11-23,
-every open row was checked again against `origin/next` a98a2cf6, and the work in hand is listed under "Now":
-- **Done**: the brief's deliverables are on `next`; the landing commits are named.
-- **Partly**: names what is missing, including work that exists only on an unmerged branch.
-- **Not started**: nothing of it is on any branch.
+## Now (2026-12-04)
 
-Totals: 65 done, 13 partly, 14 not started, 2 obsolete (94 items: the 88 of 2026-11-22 and the six added that day,
-B42-B46 and D19). Every row that was not done was checked again on 2026-11-23 against its brief and origin/next
-a98a2cf6. `[~]` marks an obsolete row.
+Round 1: finish what was in flight and have it on `next`.
 
-## Now (2026-11-30)
+- [x] The gate's names check covers the general layers only (`crates/core`, `crates/flash`,
+  `crates/board`); names elsewhere are allowed.
+- [x] Licence: GPL-2.0-or-later.
+- [x] Docs to the current shape: `README.md`, `AGENTS.md`, `docs/design.md`,
+  `docs/design-language.md`, this file.
+- [x] The web UI bundle has one build command from a clean checkout:
+  `(cd apps/desktop && bun install --frozen-lockfile && bun run build:web)`, output
+  `apps/desktop/dist-web/`. HeliOS builds it from a pinned Atlas commit with a Gaia component.
+
+Round 2, on the coordinator's revs:
+
+- [ ] **`devices/` leaves Atlas.** HeliOS is its only home. The app's board catalog and any check
+  that needs the recipes read HeliOS's `devices/` at a pinned HeliOS commit; checks that are about
+  the recipes themselves move to HeliOS. Waits for the HeliOS rev.
+- [ ] **Re-pin Lemnos and Gaia** to the revs the coordinator sends
+  ([`docs/pin-move-checklist.md`](docs/pin-move-checklist.md)).
+- [ ] **Retire the protocol-2 `atlas flasher`** (`crates/flash/flasher*`, `docs/flasher.md`). The
+  Lemnos flasher (`atlas flash --lemnos-flasher`, `system.flash/1`) is the one flasher.
+
+Next in the UI line:
+
+- [ ] The web UI talks to Orion's WebSocket directly (today: `helios-api`'s `/call` and `/updates`).
+- [ ] The Pipelines screen edits live daedalusd graphs; calibration and NT4 pose publishing.
+
+Board runs (G1 onward, and "Board checks owed" below) wait for a board slot from the coordinator.
+
+## Earlier list (2026-11-30)
 
 In order, as the coordinator approved them on 2026-11-30. Each lands on next by itself, through the local gate.
 
@@ -78,7 +98,8 @@ In order, as the coordinator approved them on 2026-11-30. Each lands on next by 
     booted once the scan sees it run the slot. Unproven on a board: that the boot ROM's USB serial is the tail of the
     serial the running board reports (the first boot's match), the console restart from the app, and the boot files'
     first fetch from the app (reqwest).
-- [ ] **Converge or retire** (coordinator 2026-11-30):
+- [ ] **Converge or retire** (coordinator 2026-11-30). **Ruling 2026-12-04: the Lemnos flasher is the one flasher;
+  protocol 2 is retired in round 2 (see "Now").**
   - `atlas flasher` (protocol 2, `crates/flash/flasher*`, docs/flasher.md): a flasher that runs on the board over a
     vendor USB interface. What it is for today: health (eMMC life time), a read of any range, the data backup, the
     write and `reboot --into emmc|usb-boot`, all in one boot with no button after the first; proven on Raze #1

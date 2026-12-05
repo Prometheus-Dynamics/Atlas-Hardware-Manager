@@ -1,8 +1,40 @@
-# Atlas `next`
+# Atlas
 
-A clean-slate rebuild of Atlas, the one tool for the hardware: find every board, flash it, update
-it, watch it, recover it. `dev` is the frozen reference.
+Atlas is the one UI for the hardware, on the desktop and on the web, and the tool that finds every
+board, flashes it, updates it, watches it and recovers it.
+
+- **Desktop app** (`apps/desktop`, Svelte on Tauri): Raze cameras, SystemCores, ESP32 boards,
+  sensors, boot ROM devices and disks, with the board, camera, pipeline, field, calibration and
+  dashboard screens.
+- **Web UI**: the same source built for a browser. Boards serve it: HeliOS's `helios-api` hosts it
+  on `:5800` on a Raze and `:5808` on a SystemCore.
+- **CLI** (`atlas`, `atlas-next`): list, flash, slots, boot history, rollback, the SystemCore
+  package install, ESP32 flashing.
+
+## Build
+
+```bash
+# The web UI bundle, from a clean checkout. Output: apps/desktop/dist-web/
+(cd apps/desktop && bun install --frozen-lockfile && bun run build:web)
+
+# The desktop app
+(cd apps/desktop && bun install --frozen-lockfile && bun run build)
+cargo build -p atlas-app --features custom-protocol --release
+
+# The app with simulated devices
+(cd apps/desktop && bun run app:sim)
+```
+
+`scripts/gate.sh` is the local check. Run it before a push to `next`.
+
+## Read next
 
 - [`docs/design.md`](docs/design.md): what Atlas is and how it is built.
-- [`TODO.md`](TODO.md): the PR list. `python3 scripts/pr-status.py` shows what is ready.
-- [`AGENTS.md`](AGENTS.md): how to work a PR, and the rules.
+- [`docs/guide/`](docs/guide/README.md): the app, the CLI, platforms, boards.
+- [`AGENTS.md`](AGENTS.md): how to work here, and the rules.
+- [`TODO.md`](TODO.md): what is open.
+
+## Licence
+
+GPL-2.0-or-later, see [`LICENSE`](LICENSE). `vendor/ext4-view` is third-party code under its own
+licence.

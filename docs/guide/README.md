@@ -1,6 +1,6 @@
 # Atlas User & Operator Guide
 
-Atlas is the single desktop app and CLI for Prometheus Dynamics hardware: plug in a board over USB or reach it on the local network, inspect its health and telemetry, manage OS slots, and flash or recover it without SSH commands or manual IP math.
+Atlas is the single UI (desktop app and the web UI that boards serve) and CLI for Prometheus Dynamics hardware: plug in a board over USB or reach it on the local network, inspect its health and telemetry, manage OS slots, and flash or recover it without SSH commands or manual IP math.
 
 - **[Desktop App Guide](desktop.md)** — zero-math discovery, board observability, `system.stats/1` tiles, `F4` camera preview, slots, flashing, NetworkTables, and settings.
 - **[CLI Reference (`atlas`)](cli.md)** — cross-platform Orion commands (Linux, Windows, macOS) and Linux USB flashing (`atlas flash`, D6 `--lemnos-flasher`, `--wipe`, `atlas flasher`, `atlas doctor usb`).
