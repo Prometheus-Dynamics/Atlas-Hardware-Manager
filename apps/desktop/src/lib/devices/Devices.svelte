@@ -1,6 +1,6 @@
 <script lang="ts">
   // Unified Fleet / All Devices view:
-  // - Single clean status display next to device icon (no duplicate State column, no Watching chip)
+  // - The status said once, in words beside the name (no State column, no dot on the icon, no Watching chip)
   // - Every column boundary drags; the widths are saved and kept at every window width
   // - Real `board.locate` action (only shown on boards that support locate / pixels/1 ring)
   // - Resizable & expandable System Log drawer
@@ -453,7 +453,6 @@
                       style={ccol ? `color:${ccol};border-color:${ccol}66;background:${ccol}18` : ""}
                     >
                       <Icon name={deviceIconOf(device)} sm={false} />
-                      <span class="ico-dot dot {state.dot}"></span>
                     </span>
                     <div class="ell" style="min-width:0">
                       <div class="dev-name-row">
@@ -634,11 +633,6 @@
     border-left: 2px solid transparent;
     transition: background 110ms ease, border-color 110ms ease;
   }
-  /* Override `.tr > * { overflow: hidden }` from atlas.css on `.dev-cell` so the status dot badge
-     sitting on the corner of `.dev-ico` is never clipped horizontally or vertically. */
-  .tr.dev > .dev-cell {
-    overflow: visible;
-  }
   .tr.dev:hover {
     background: var(--glass-hover);
     border-left-color: var(--accent);
@@ -715,16 +709,6 @@
   }
   .dev-ico.acc {
     color: var(--accent-text);
-  }
-  .ico-dot {
-    position: absolute;
-    right: -3px;
-    bottom: -3px;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    z-index: 2;
-    box-shadow: 0 0 0 2px var(--glass);
   }
   .dev-name-row {
     display: flex;

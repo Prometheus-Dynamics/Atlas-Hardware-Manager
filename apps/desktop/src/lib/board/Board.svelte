@@ -417,6 +417,11 @@
       return { n: b.n, time: t, slot: shortSlotLabel(b.slot), rawSlot: slotName(b.slot), outcome: b.outcome, reset: b.reset };
     });
   });
+  // Last boots is a short strip under the slots (the user, 2026-12-04: it "takes up a lot of space"): the newest
+  // few, and the rest of the twelve on a click.
+  const BOOTS_SHOWN = 3;
+  let bootsAll = $state(false);
+  const bootsShown = $derived(bootsAll ? boots : boots.slice(0, BOOTS_SHOWN));
 
   // In standalone On-Board Web Mode (1 single board, no peer fleet), the Sidebar acts as the
   // board's primary navigation rail, so we hide the duplicate horizontal `.ws-bar`.
@@ -2058,7 +2063,7 @@
         </div>
       </section>
     {:else if workspace === "slots"}
-      <!-- Dedicated OS & Slots Workspace: Slots + Side-by-Side Last Boots card -->
+      <!-- OS & Slots: the slots, then a short strip of the last boots under them -->
       <section class="panel fill" style="min-height:0" data-panel="slots">
         <div class="ph">
           <h2>OS Slots &amp; Boot History</h2>
@@ -2193,11 +2198,17 @@
 
             <aside class="boots-card" data-boots>
               <div class="boots-card-head">
-                <b>Last Boots</b>
+                <b>Last boots</b>
                 <span class="chip neu mono">{boots.length}</span>
+                <span class="grow"></span>
+                {#if boots.length > BOOTS_SHOWN}
+                  <button type="button" class="btn sm quiet" data-boots-more aria-expanded={bootsAll} onclick={() => (bootsAll = !bootsAll)}>
+                    {bootsAll ? "Show the newest 3" : `Show all ${boots.length}`}
+                  </button>
+                {/if}
               </div>
               <div class="boots-card-body">
-                {#each boots as boot (boot.n)}
+                {#each bootsShown as boot (boot.n)}
                   {@const bTone = boot.outcome === "confirmed" ? "ok" : boot.outcome === "on-trial" ? "warn" : boot.outcome === "fell-back" ? "err" : "neu"}
                   <div class="boot-row mono">
                     <span class="faint ell">{boot.time}</span>
@@ -2469,55 +2480,42 @@
   .slots-grid {
     flex: 1;
     min-height: 0;
-    display: grid;
-    grid-template-columns: minmax(0, 1.55fr) minmax(260px, 0.85fr);
-    overflow: hidden;
-  }
-  @media (max-width: 1080px) {
-    .slots-grid {
-      grid-template-columns: 1fr;
-      overflow-y: auto;
-    }
-    .slots-main {
-      border-right: 0;
-      border-bottom: 1px solid var(--hairline);
-    }
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
   }
   .slots-main {
     display: flex;
     flex-direction: column;
-    min-height: 0;
+    flex: 1 0 auto;
     min-width: 0;
-    border-right: 1px solid var(--hairline);
   }
   .boots-card {
     display: flex;
     flex-direction: column;
-    min-height: 0;
+    flex: none;
+    border-top: 1px solid var(--hairline);
     background: var(--inset);
   }
   .boots-card-head {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: 8px;
-    padding: 8px 12px;
+    padding: 4px 12px;
     border-bottom: 1px solid var(--hairline);
     background: var(--glass);
     font-size: 11.5px;
     flex: none;
   }
-  .boots-card-body {
+  .boots-card-head .grow {
     flex: 1;
-    min-height: 0;
-    overflow-y: auto;
   }
   .boot-row {
     display: grid;
-    grid-template-columns: 74px minmax(96px, 1.15fr) minmax(0, 1fr);
+    grid-template-columns: 88px minmax(96px, 220px) minmax(0, 1fr);
     align-items: center;
     gap: 8px;
-    padding: 6px 12px;
+    padding: 3px 12px;
     font-size: 10.5px;
     border-bottom: 1px solid var(--hairline);
   }

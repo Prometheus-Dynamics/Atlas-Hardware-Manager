@@ -67,6 +67,13 @@ test("Dedicated Board Logs tab shows live logs with unit & severity filters, and
   await app.locator('[data-ws="slots"]').click();
   const boots = app.locator("[data-boots]");
   await expect(boots).toBeVisible();
+  // A short strip under the slots, not a column beside them (the user, 2026-12-04: "takes up a lot of space"): the
+  // newest three at most until "Show all" is clicked.
+  const slots = await app.locator(".slots-main").boundingBox();
+  const strip = await boots.boundingBox();
+  expect(strip && slots && strip.y >= slots.y + slots.height - 1).toBe(true);
+  expect(strip && slots && strip.width >= slots.width - 1).toBe(true);
+  expect(await boots.locator(".boot-row").count()).toBeLessThanOrEqual(3);
 });
 
 test("Hardware workspace displays unified interactive Canvas charts, controls, and 3D CAD IMU viewer", async ({ app, bridge }) => {
