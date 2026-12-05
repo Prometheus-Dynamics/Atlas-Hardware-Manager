@@ -36,13 +36,18 @@ pub struct Place {
 
 pub const RECOVERY_BOARD: &str = "SIM-REC-1";
 pub const OLD_BOARD: &str = "SIM-OLD-1";
+/// The demo controller's own Orion node, at the controller's address: what a SystemCore with the Prometheus package
+/// shows on the network. It starts off; a test brings it up (`sim.set_online`) to see the controller read "Orion
+/// ready" (the "Needs Orion while Orion is up" fix, core::controller_orion_ready).
+pub const CONTROLLER_NODE: &str = "SIM-SC-NODE";
+const CONTROLLER_NODE_ADDRESS: &str = "orion+tcp://10.99.99.2:9200";
 /// The network link the old board also answered on (the app's network link).
 pub const NETWORK_LINK: &str = "lan";
 
 /// The USB ports the bench boards sit on, as links: id, label.
 pub const USB_LINKS: [(&str, &str); 2] = [("usb-1-4", "USB 1-4"), ("usb-1-6", "USB 1-6")];
 
-const PLACES: [Place; 3] = [
+const PLACES: [Place; 4] = [
     Place {
         serial: RECOVERY_BOARD,
         link: "usb-1-6",
@@ -61,6 +66,12 @@ const PLACES: [Place; 3] = [
         address: "10.42.1.9",
         usb_port: None,
     },
+    Place {
+        serial: CONTROLLER_NODE,
+        link: NETWORK_LINK,
+        address: CONTROLLER_NODE_ADDRESS,
+        usb_port: None,
+    },
 ];
 
 /// The links a board is placed on, each a place of its own.
@@ -76,7 +87,7 @@ pub fn key(serial: &'static str) -> DeviceKey {
     DeviceKey::from_static(FAMILY, serial)
 }
 
-/// The two bench boards, as the demo world has them.
+/// The bench boards, as the demo world has them, and the controller's Orion node (off).
 #[must_use]
 pub fn boards() -> MockFleet {
     let board = |serial, state| MockDevice {
@@ -89,6 +100,10 @@ pub fn boards() -> MockFleet {
             .named("old-bench")
             .with_version("product", "demo-os")
             .with_version("os", "2026.10.20"),
+        MockDevice {
+            online: false,
+            ..board(CONTROLLER_NODE, DeviceState::Running).named("sc-practice-orion")
+        },
     ])
 }
 
@@ -154,7 +169,12 @@ impl Driver for BenchDriver {
             key: device.key,
             model: Some(device.model),
             state: device.state,
-            lemnos: LemnosState::Absent,
+            // An Orion node answers with its Lemnos; the bench boards have none.
+            lemnos: if place.serial == CONTROLLER_NODE {
+                LemnosState::Answering
+            } else {
+                LemnosState::Absent
+            },
             versions: device.versions,
             name: device.name,
             link: candidate.link.clone(),

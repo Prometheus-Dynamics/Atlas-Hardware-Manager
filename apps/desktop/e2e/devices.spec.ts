@@ -53,6 +53,29 @@ test("clicking any device row opens its unified screen", async ({ app }) => {
   }
 });
 
+// A controller whose own Orion node answers reads "Orion ready", in the list and on its page; when the node goes, it
+// reads "Needs Orion" again. Before, the controller's :9200 probe (not run yet, or timed out) replaced what the node
+// showed, and it read "Needs Orion" while Orion was up.
+const CONTROLLER_NODE = "sim-bench:SIM-SC-NODE";
+for (const colorScheme of ["light", "dark"] as const) {
+  test.describe(colorScheme, () => {
+    test.use({ colorScheme });
+    test(`a controller whose Orion answers reads Orion ready, not Needs Orion (${colorScheme})`, async ({ app, bridge }) => {
+      await demoSettled(app);
+      const state = row(app, DEMO.controller).locator(".state-inline");
+      await expect(state).toHaveText("Needs Orion");
+      await bridge.call("sim.set_online", { id: CONTROLLER_NODE, online: true });
+      await expect(state).toHaveText("Orion ready");
+      await expect(app.locator(`.tr.dev[data-device="${CONTROLLER_NODE}"]`)).toHaveCount(0);
+      await row(app, DEMO.controller).click();
+      await expect(app.locator('[data-orion-state="installed"]')).toHaveText("Orion live");
+      await app.locator("aside.side").getByText("All devices").click();
+      await bridge.call("sim.set_online", { id: CONTROLLER_NODE, online: false });
+      await expect(state).toHaveText("Needs Orion");
+    });
+  });
+}
+
 for (const size of SIZES) {
   test(`devices screen does not overflow at ${size.width}x${size.height}`, async ({ app }) => {
     await app.setViewportSize(size);

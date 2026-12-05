@@ -182,10 +182,10 @@
   const orionBoard = $derived(orionBoardId ? topic<BoardView>(`board:${orionBoardId}`) : undefined);
   const orionReadMs = $derived(orionBoard?.read_ms ?? 0);
 
+  // The controller's own Orion node answering (the inventory's `orion_ready`) is proof Orion is up; the SSH status
+  // can only add to it. Before, a status read replaced it, and a controller whose node answered read "Needs Orion".
   const hasOrion = $derived(
-    status !== null
-      ? Boolean(status.orion_installed || status.orion_reachable)
-      : device?.orion_ready === true,
+    device?.orion_ready === true || (status !== null && Boolean(status.orion_installed || status.orion_reachable)),
   );
   // Pure primitive effect triggers (Svelte 5 `===` equality prevents inventory-tick teardown storms).
   const openBoardTarget = $derived(app.ready && hasDevice && hasOrion ? orionBoardId : "");

@@ -218,6 +218,19 @@ pub fn now_ms() -> u64 {
         })
 }
 
+/// Whether a controller's Orion answers, from the two ways Atlas knows it: `merged`, set when the controller's own
+/// Orion node is in the list and online (`view::deduplicate_devices`), and `probed`, the last connect to its :9200
+/// (`controller::probe_orion`, or `controller.status`). The node answering is proof: a probe that has not run yet or
+/// that timed out does not undo it. Before, the probe's value replaced the merge's, and a missing probe (`None`) wiped
+/// a `true`, so a controller whose Orion was up read "Needs Orion".
+fn controller_orion_ready(merged: Option<bool>, probed: Option<bool>) -> Option<bool> {
+    match (merged, probed) {
+        (Some(true), _) => Some(true),
+        (_, Some(probed)) => Some(probed),
+        (merged, None) => merged,
+    }
+}
+
 struct BuiltParts {
     parts: Parts,
     #[cfg(feature = "sim")]
@@ -673,7 +686,8 @@ impl Core {
         for device in &mut view.devices {
             device.default_version = defaults.get(&device.id).cloned();
             if device.role == Some("controller") {
-                device.orion_ready = ready_map.get(&device.id).copied();
+                device.orion_ready =
+                    controller_orion_ready(device.orion_ready, ready_map.get(&device.id).copied());
             }
         }
         self.publish_as(topic::INVENTORY, &view);
@@ -1019,5 +1033,19 @@ async fn open_jobs(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod controller_orion_ready_tests {
+    use super::controller_orion_ready;
+
+    #[test]
+    fn a_live_orion_node_is_not_undone_by_a_missing_or_failed_probe() {
+        assert_eq!(controller_orion_ready(Some(true), None), Some(true));
+        assert_eq!(controller_orion_ready(Some(true), Some(false)), Some(true));
+        assert_eq!(controller_orion_ready(None, Some(true)), Some(true));
+        assert_eq!(controller_orion_ready(None, Some(false)), Some(false));
+        assert_eq!(controller_orion_ready(None, None), None);
     }
 }
