@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Prints the workspace crates a change touches: each changed file belongs to the crate whose directory holds it, and
 # the selection is those crates plus every workspace crate that depends on one of them (reverse dependencies,
-# transitively). A change to Cargo.toml, Cargo.lock or rust-toolchain.toml selects every crate. Reads
+# transitively). A change to Cargo.toml, Cargo.lock, rust-toolchain.toml or the recipes' pin selects every crate. Reads
 # `cargo metadata --no-deps` on stdin; the changed files are argument 1, one per line. Used by scripts/check-scoped.sh.
 #
 # It fails when its input says nothing (no metadata, no workspace member, no changed file), so a broken pipe never
@@ -23,7 +23,8 @@ if not pkgs:
 changed = [line for line in sys.argv[1].splitlines() if line]
 if not changed:
     sys.exit("check-scoped: no changed file given")
-if any(f in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml") for f in changed):
+# The recipes' pin (the helios submodule) is a workspace-wide input too: the catalog is built from it.
+if any(f in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "helios", ".gitmodules") for f in changed):
     print("\n".join(sorted(pkgs)))
     sys.exit()
 dirs = {name: os.path.relpath(os.path.dirname(p["manifest_path"]), root) for name, p in pkgs.items()}

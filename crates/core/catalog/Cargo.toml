@@ -1,6 +1,6 @@
 [package]
 name = "atlas-catalog"
-description = "Atlas's device catalog: how to recognise a board from its USB ids and hostname, and what it looks like. Read from devices/ at build time and embedded in the app."
+description = "Atlas's device catalog: how to recognise a board from its USB ids and hostname, and what it looks like. Read from the device recipes (helios/devices) at build time and embedded in the app."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -69,8 +69,9 @@ page; app logs; Settings.
    maskrom, K230 burn, Allwinner FEL), starts the flasher image, and writes through
    `system.flash/1` over Orion with an on-board verify. SD cards and removable disks are written
    directly. ESP32 boards are flashed with `espflash`.
-4. **Board descriptions are HeliOS's.** Atlas reads them at a pinned HeliOS commit for its board
-   catalog. (Until that pin lands, a copy is still under `devices/` here.)
+4. **Board descriptions are HeliOS's.** Atlas reads them at a pinned HeliOS commit (the git
+   submodule `helios/`) for its board catalog, the first-flash address scheme and the Pi boot
+   files. The recipes' checks and the image builds are HeliOS's.
 5. **Slots.** Root slots are EROFS image files on one ext4 data partition, checked by dm-verity,
    any number side by side. Install, set default, trial boot (falls back if not confirmed),
    guarded remove, keep-last-N with pins. One OS image per product is the only download.
@@ -98,5 +99,5 @@ crates/flash/*        boot ROM protocols, image formats, the disk writer, ESP32 
 crates/tools/*        the CLIs, the gateway, the privileged disk helper
 crates/testing/*      the simulated node and Orion test helpers
 scripts/              the gate, the board check, the work area
-devices/              the copy of the board descriptions, until Atlas reads HeliOS's
+helios/               HeliOS at a pinned commit (a git submodule): its devices/ is read, nothing is built
 ```

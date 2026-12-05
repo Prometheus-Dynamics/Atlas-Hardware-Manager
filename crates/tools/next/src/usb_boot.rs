@@ -58,10 +58,10 @@ pub const RAMOOPS_LINE: &str = "dtoverlay=ramoops-pi5";
 pub const RAMOOPS_OVERLAY: &str = "overlays/ramoops-pi5.dtbo";
 /// The Pi's second-stage bootloader the boot ROM sends first.
 pub const SECOND_STAGE: &str = "bootcode5.bin";
-/// The default folder of `bootcode5.bin`: the repository's Pi flasher files.
+/// The default folder of `bootcode5.bin`: the Pi flasher files of the pinned device recipes.
 pub const DEFAULT_BOOTFILES: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../../devices/families/bcm2712/flasher"
+    "/../../../helios/devices/families/bcm2712/flasher"
 );
 /// The bay sets of the boot partition: the default, the previous and the one being installed.
 const BAY_SETS: usize = 3;

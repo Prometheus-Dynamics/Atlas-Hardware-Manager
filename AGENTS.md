@@ -20,9 +20,11 @@ updating, watching and recovering boards. Read [`docs/design.md`](docs/design.md
 - **Orion and Lemnos** are pinned by full commit in the workspace `Cargo.toml`. Moving a pin
   follows [`docs/pin-move-checklist.md`](docs/pin-move-checklist.md), on the revs the coordinator
   sends.
-- **Gaia** is pinned in `devices/gaia.lock`.
-- **HeliOS** is the home of the device recipes. Atlas's `devices/` is a copy that goes away when
-  Atlas reads HeliOS's at a pinned commit (see `TODO.md`).
+- **HeliOS** is the home of the device recipes (`devices/`), their checks and the image builds.
+  Atlas reads the recipes at a pinned commit: HeliOS is the git submodule `helios/`, and the board
+  catalog, the first-flash address scheme and the Pi boot files come from `helios/devices`. After
+  a clone or a pull that moved the pin: `git submodule update --init`. Atlas keeps no recipe and
+  no recipe check of its own; the Gaia pin is HeliOS's.
 - **The web UI bundle** is built here and packaged by HeliOS:
   `(cd apps/desktop && bun install --frozen-lockfile && bun run build:web)` writes
   `apps/desktop/dist-web/` from a clean checkout.

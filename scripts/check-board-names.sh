@@ -7,7 +7,7 @@
 #   scripts/check-board-names.sh --self-test  the checker on fixtures: each failure is caught, and a clean one passes
 #
 # The pinned revs are read from the workspace Cargo.toml (the `rev =` of every git dependency on Lemnos.git or
-# Orion.git) and from devices/components/*/component.toml (their `ref =`; a directory named orion* is Orion, one named
+# Orion.git) and from the pinned recipes, helios/devices/components/*/component.toml (their `ref =`; a directory named orion* is Orion, one named
 # lemnos* or flasher-lemnos* is Lemnos). A rev matches a pinned one by prefix, at least seven hex digits.
 #
 # Rules (every tracked text file is read, except docs/prs/, which is PR history, and this script, whose rule text and
@@ -28,6 +28,7 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 exec python3 -I - "$@" <<'PY'
+import glob
 import re
 import subprocess
 import sys
@@ -182,7 +183,12 @@ def run_tree():
         except (OSError, UnicodeDecodeError):
             continue
     root_text = files.get("Cargo.toml", "")
-    components = {p: t for p, t in files.items() if re.match(r"devices/components/[^/]+/component\.toml$", p)}
+    # The recipes are a submodule (helios, at its pinned commit): its files are not this tree's, so they are read
+    # for their pins only.
+    components = {}
+    for path in sorted(glob.glob(f"{root}/helios/devices/components/*/component.toml")):
+        with open(path, encoding="utf-8") as handle:
+            components[path[len(root) + len("/helios/"):]] = handle.read()
     return files, root_text, components
 
 

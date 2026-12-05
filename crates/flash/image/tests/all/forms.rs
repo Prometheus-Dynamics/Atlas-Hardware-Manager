@@ -350,7 +350,8 @@ fn an_extended_partition_and_a_disk_with_no_table_are_refused() {
 fn every_scheme_a_board_declares_has_a_reader_that_reads_a_disk_of_it() {
     // The boards' own layouts: `scheme = "..."` under [layout]; a board that states none is GPT
     // (Gaia's default). A board whose scheme has no disk here fails this test, not a bench.
-    let boards = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../devices/boards");
+    let boards =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../helios/devices/boards");
     let mut schemes = std::collections::BTreeMap::new();
     for entry in std::fs::read_dir(&boards).expect("the boards") {
         let file = entry.expect("a board").path().join("board.toml");

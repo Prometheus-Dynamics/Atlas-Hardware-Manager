@@ -89,7 +89,7 @@ def self_test():
         ("comment only", "src/a.rs", "// reads scripts/area.sh\n/* and scripts/deb-fast.sh */\nfn f() {}\n", False),
         ("a kept script", "src/a.rs", 'const G: &str = include_str!("../../scripts/gate.sh");\n', False),
         ("include_str of another", "src/a.rs", 'const A: &str = include_str!("../../../scripts/area.sh");\n', True),
-        ("a path in a string", "tests/t.rs", 'fn t() { std::fs::read("scripts/check-devices.sh").unwrap(); }\n', True),
+        ("a path in a string", "tests/t.rs", 'fn t() { std::fs::read("scripts/check-board-names.sh").unwrap(); }\n', True),
         ("a TypeScript string", "e2e/x.ts", "const p = `${root}/scripts/bundle.sh`;\n", True),
         ("a TOML value", "Cargo.toml", 'build = "../scripts/x.sh" # scripts/y.sh\n', True),
         ("a TOML comment", "Cargo.toml", "# scripts/y.sh\n", False),

@@ -1,6 +1,6 @@
-//! Reads the repository's `devices/` folder and writes the catalog the app
-//! embeds. The reader is the same code the library and its tests use (see
-//! `src/load.rs`), so a file that fails here fails the build.
+//! Reads the device recipes' `devices/` folder (HeliOS's, the `helios` submodule at its pinned
+//! commit) and writes the catalog the app embeds. The reader is the same code the library and
+//! its tests use (see `src/load.rs`), so a file that fails here fails the build.
 
 #[allow(dead_code)]
 #[path = "src/load.rs"]
@@ -13,11 +13,15 @@ use std::path::PathBuf;
 
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets it"));
-    let devices = manifest.join("../../../devices");
+    let devices = manifest.join("../../../helios/devices");
+    // The recipes are a submodule. A checkout without it would build an app that knows no board.
+    assert!(
+        devices.join("usb-ids.json").is_file(),
+        "device catalog: {} is missing: run `git submodule update --init`",
+        devices.display()
+    );
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("cargo sets it")).join("catalog.json");
 
-    // Both may be absent (no boards yet): cargo then reruns this script each
-    // build, and the reader returns an empty catalog. Never an error.
     println!(
         "cargo:rerun-if-changed={}",
         devices.join("usb-ids.json").display()

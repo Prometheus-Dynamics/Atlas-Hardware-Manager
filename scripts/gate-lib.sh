@@ -18,20 +18,14 @@ GATE_TOOLS_ONLY=(scripts/area.sh scripts/bundle.sh scripts/deb-fast.sh scripts/f
   scripts/cargo-home.sh)
 for _tool in "${GATE_TOOLS_ONLY[@]}"; do GATE_CODE+=(":(exclude)$_tool"); done
 unset _tool
-# The scripts a code lane (clippy, alone, tests, ui) runs; no build or test reads any other script (the crates name
-# scripts only in comments). A code lane's key is the tree without the other scripts, so a change to a data lane's
-# check (check-devices.sh, the kernel and u-boot checks) does not rerun the code lanes.
+# The scripts a lane (clippy, alone, tests, ui) runs; no build or test reads any other script (the crates name
+# scripts only in comments). A lane's key is the tree without the other scripts.
 GATE_CODE_LANE_SCRIPTS=(scripts/gate.sh scripts/gate-lib.sh scripts/ui-gate.sh scripts/doc-crates.py scripts/cargo-seed.sh
   scripts/seed-strip-members.py scripts/bin-key.py)
 
-gate_paths() {  # <code|data> <array name>: sets the array to that kind of lane's pathspecs
+gate_paths() {  # code <array name>: sets the array to a lane's pathspecs
   local -n _out=$2
   local file keep
-  if [ "$1" = data ]; then
-    _out=(devices scripts ':(exclude)*.md')
-    for file in "${GATE_TOOLS_ONLY[@]}"; do _out+=(":(exclude)$file"); done
-    return
-  fi
   _out=("${GATE_CODE[@]}")
   while IFS= read -r file; do
     for keep in "${GATE_CODE_LANE_SCRIPTS[@]}"; do [ "$file" = "$keep" ] && continue 2; done
@@ -53,7 +47,10 @@ gate_tree_key() {  # <label> <pathspec...>: prints the key of the files those pa
     rustc --version 2>/dev/null || true
     cargo --version 2>/dev/null || true
     printf 'flags %s|%s|%s\n' "${RUSTFLAGS:-}" "${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:-}" "${CARGO_INCREMENTAL:-}"
-    git ls-files -co --exclude-standard -z -- "$@" | sort -z | xargs -0 -r sha256sum
+    # The device recipes (the helios submodule) are in the key as the commit they are at; git lists a submodule as
+    # one entry, a directory, which has no bytes to hash.
+    printf 'recipes %s\n' "$(gate_recipes_rev)"
+    git ls-files -co --exclude-standard -z -- "$@" ':(exclude)helios' | sort -z | xargs -0 -r sha256sum
   } >"$tmp"
   key=$(sha256sum <"$tmp" | cut -c1-32)
   mv -f "$tmp" "$dir/$key"
@@ -62,8 +59,12 @@ gate_tree_key() {  # <label> <pathspec...>: prints the key of the files those pa
   printf '%s\n' "$key"
 }
 
+# The commit the recipes are checked out at, as `git submodule status` gives it: with a leading `-` when the submodule
+# is not there, `+` when it is at another commit than the one this tree pins.
+gate_recipes_rev() { git submodule status -- helios 2>/dev/null | awk '{ print $1; exit }'; }
+
 # The data key: every file the code lanes' key reads but the Rust sources. A built test program holds what its Rust
-# sources compile to (scripts/bin-key.py keys that); anything else a test may read when it runs (fixtures, devices/,
+# sources compile to (scripts/bin-key.py keys that); anything else a test may read when it runs (fixtures,
 # the scripts, Cargo.toml and Cargo.lock, the UI and its specs) is in this key, so a change there runs every keyed step
 # again. That holds while no test reads a .rs file when it runs: the static check "no test reads a Rust source when
 # it runs" (scripts/gate.sh) refuses a path literal ending in .rs, or the extension "rs", in crate code.

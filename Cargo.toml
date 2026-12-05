@@ -13,11 +13,11 @@ license = "GPL-2.0-or-later"
 rust-version = "1.100.1"
 
 [workspace.dependencies]
-# Locked by commit. Moving a lock is its own PR.
+# Locked by commit.
 # Orion eff90c72 (protocol level 12: live nt4_config / set_nt4_config / reset_nt4_config); before: d409789e
 orion = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "eff90c72718fb2ec9bbedbb093959c7177844b95", default-features = false }
 # Lemnos's slot-bundle format: the signing record, the signed message, the manifest's bytes and the bundle rules.
-# Its rev is the image's Lemnos pin (devices/); scripts/check-devices.sh holds the two equal. Moving it is its own PR.
+# Moving it follows docs/pin-move-checklist.md, on the rev the coordinator sends.
 lemnos-slot-store = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "46143a551b48720bdcde229445119011f1ec52a7", default-features = false }
 # The contract crates Atlas reads a method's tag and names from (the same rev, no new rev): `lemnos-core` is their trait.
 lemnos-core = { git = "https://github.com/Prometheus-Dynamics/Lemnos.git", rev = "46143a551b48720bdcde229445119011f1ec52a7", default-features = false }

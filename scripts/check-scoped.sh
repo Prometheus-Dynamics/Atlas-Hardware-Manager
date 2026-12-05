@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # The inner loop: only the checks a change can affect, each one a gate command (scripts/gate.sh) narrowed to the
-# changed crates or boards. It is a worker's check; the full gate (scripts/gate.sh) is the lander's, on the merged
-# result (AGENTS.md, "Workers and the landing gate").
+# changed crates. The full gate (scripts/gate.sh) is the whole check.
 #
 # Usage:
 #   scripts/check-scoped.sh            the changes against origin/next (committed, staged, unstaged and untracked)
@@ -16,14 +15,9 @@
 #   Cargo.toml, Cargo.lock,  every crate (a workspace-wide input).
 #   rust-toolchain.toml
 #   any .rs file             cargo fmt --all --check (the gate's step; it takes about a second).
-#   devices/                 check-devices.sh (the whole tree: its checks are cross-file) and, when a product, board,
-#                            family or component changed, check-config-only.sh.
-#   devices/boards/B/        check-kernel-fragments.sh --only B and check-uboot-fragments.sh --only B (the real
-#                            checks for that board; no self-tests).
-#   devices/families/F/      check-kernel-fragments.sh and check-uboot-fragments.sh for every board (a family is
-#                            shared: a family fragment changes every product of it, RK-FASTBOOT).
+#   helios (the recipes' pin) every crate: the catalog and the files built in from the recipes move with it.
 #   scripts/                 nothing scoped: the script says to run the full gate (a check itself changed).
-# Left to the full gate: the device, kernel and U-Boot self-tests, the portable classification and the grep guards.
+# Left to the full gate: the portable classification, the grep guards and the UI gate.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -31,7 +25,7 @@ dry=0 base=origin/next
 for a in "$@"; do
   case $a in
     --dry-run) dry=1 ;;
-    -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) base=$a ;;
   esac
 done
@@ -60,20 +54,8 @@ fi
 # and every workspace crate that depends on one of them (reverse dependencies, transitively), from cargo metadata.
 crates=$(cargo metadata --format-version 1 --locked --offline --no-deps | python3 -I scripts/scoped-crates.py "$changed")
 
-boards=() all_kernels=0 devices=0 config_only=0
-while IFS= read -r f; do
-  case $f in
-    devices/boards/*/*) b=${f#devices/boards/}; boards+=("${b%%/*}"); devices=1; config_only=1 ;;
-    devices/families/*) all_kernels=1; devices=1; config_only=1 ;;
-    devices/products/*|devices/components/*) devices=1; config_only=1 ;;
-    devices/*) devices=1 ;;
-  esac
-done <<<"$changed"
-mapfile -t boards < <(printf '%s\n' "${boards[@]+"${boards[@]}"}" | sed '/^$/d' | sort -u)
-
-# Three lanes, as in the gate: cargo; the device descriptions (then the config-only build, which uses the gaia binary
-# the device check builds); the kernel. They run side by side, each logged apart, printed in this order.
-cargo_lane=() devices_lane=() kernel_lane=()
+# Two lanes: cargo, and the names at the pin. They run side by side, each logged apart, printed in this order.
+cargo_lane=() names_lane=()
 if grep -q '\.rs$' <<<"$changed"; then cargo_lane+=("cargo fmt --all --check"); fi
 if [[ -n $crates ]]; then
   # The build stays workspace-wide, as the gate's: selecting crates with -p changes feature unification and rebuilds
@@ -88,37 +70,12 @@ if [[ -n $crates ]]; then
   fi
   cargo_lane+=("cargo test --locked --workspace --doc")
 fi
-if [[ $devices -eq 1 ]]; then
-  devices_lane+=("scripts/check-devices.sh")
-  # The gate's small data checks over devices/ (each about a second).
-  for py in check-lemnos-gadget check-usb-ifname check-lemnos0-address check-wired-ethernet check-mdns-responder check-console-gate check-orion-link check-board-ids check-data-owners check-health-sources check-runtime-hostname; do
-    [[ -f scripts/$py.py ]] && devices_lane+=("python3 scripts/$py.py")
-  done
-  [[ -f scripts/product-view.py ]] && devices_lane+=("python3 -I scripts/product-view.py --self-test")
-fi
-# The board names at the pin (docs/pin-move-checklist.md, step 15): a whole-tree read, cheap, run for any change.
-devices_lane+=("scripts/check-board-names.sh")
-[[ $config_only -eq 1 ]] && devices_lane+=("scripts/check-config-only.sh")
-if [[ $all_kernels -eq 1 ]]; then
-  kernel_lane+=("scripts/check-kernel-fragments.sh")
-  [[ -x scripts/check-uboot-fragments.sh ]] && kernel_lane+=("scripts/check-uboot-fragments.sh")
-else
-  for b in "${boards[@]+"${boards[@]}"}"; do
-    # The kernel check resolves a board whose board.toml extends a family (the app-only board directories do not).
-    if grep -qs '^extends' "devices/boards/$b/board.toml"; then
-      kernel_lane+=("scripts/check-kernel-fragments.sh --only $b")
-      [[ -x scripts/check-uboot-fragments.sh ]] && kernel_lane+=("scripts/check-uboot-fragments.sh --only $b")
-    fi
-  done
-fi
+# The board names at the pin (docs/pin-move-checklist.md): a whole-tree read, cheap, run for any change.
+names_lane+=("scripts/check-board-names.sh")
 
 echo "check-scoped: $(wc -l <<<"$changed") changed file(s) against $base; the full gate still runs before landing"
-if [[ $(( ${#cargo_lane[@]} + ${#devices_lane[@]} + ${#kernel_lane[@]} )) -eq 0 ]]; then
-  echo "check-scoped: nothing scoped to run for these files (docs or other files no check reads)"
-  exit 0
-fi
 [[ -n $crates ]] && echo "  tests of: $(paste -sd' ' - <<<"$crates")"
-for c in "${cargo_lane[@]+"${cargo_lane[@]}"}" "${devices_lane[@]+"${devices_lane[@]}"}" "${kernel_lane[@]+"${kernel_lane[@]}"}"; do
+for c in "${cargo_lane[@]+"${cargo_lane[@]}"}" "${names_lane[@]}"; do
   echo "  $c"
 done
 [[ $dry -eq 1 ]] && exit 0
@@ -134,7 +91,7 @@ run_lane() {  # <command>...: each in order, stopping at the first failure
   done
 }
 pids=() logs=()
-for lane in cargo devices kernel; do
+for lane in cargo names; do
   declare -n cmds=${lane}_lane
   [[ ${#cmds[@]} -gt 0 ]] || continue
   logs+=("$TMPDIR/$lane.log")

@@ -1,11 +1,11 @@
 //! The board's own address on its USB network, scheme serial-hash-v1, and the [`Reach`] that finds a flasher there.
 //!
-//! The board and Atlas read ONE data file for the scheme, `devices/components/lemnos0-addressing/files/
-//! lemnos0-addressing.conf`, built in here, so the PC side has no copy of its own and needs no configuration: the
-//! board takes the address from its serial at boot (`lemnos0-address`) and listens there, and Atlas works out the
-//! same address from the same serial. No network profile is made on the PC; its stock DHCP client takes a lease on
-//! the rest of the board's /29. `scripts/check-lemnos0-address.py` runs the board's script on the same vectors this
-//! module's tests use.
+//! The board and Atlas read ONE data file for the scheme, the device recipes'
+//! `components/lemnos0-addressing/files/lemnos0-addressing.conf`, built in here from the pinned recipes, so the PC
+//! side has no copy of its own and needs no configuration: the board takes the address from its serial at boot
+//! (`lemnos0-address`) and listens there, and Atlas works out the same address from the same serial. No network
+//! profile is made on the PC; its stock DHCP client takes a lease on the rest of the board's /29. The recipes' own
+//! check runs the board's script on the same vectors this module's tests use.
 
 use std::net::Ipv4Addr;
 use std::str::FromStr;
@@ -20,8 +20,9 @@ use sha2::{Digest, Sha256};
 use crate::orion::Reach;
 
 /// The scheme's data file, as the board image installs it.
-pub const SCHEME_FILE: &str =
-    include_str!("../../../../devices/components/lemnos0-addressing/files/lemnos0-addressing.conf");
+pub const SCHEME_FILE: &str = include_str!(
+    "../../../../helios/devices/components/lemnos0-addressing/files/lemnos0-addressing.conf"
+);
 /// The scheme this reads.
 pub const SCHEME: &str = "serial-hash-v1";
 

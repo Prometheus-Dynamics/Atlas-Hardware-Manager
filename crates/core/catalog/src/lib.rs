@@ -3,7 +3,8 @@
 //!
 //! # The app data
 //!
-//! The data lives under the repository's `devices/` folder, beside each
+//! The data lives under the device recipes' `devices/` folder (a submodule of
+//! this repository, at a pinned commit), beside each
 //! board's description (`devices/boards/<board>/`, the Gaia format). The
 //! reader takes exactly two kinds of file and ignores everything else:
 //!
@@ -82,8 +83,8 @@
 //!
 //! # The embedded catalog
 //!
-//! The build script reads `devices/` (from the repository this crate is in)
-//! and writes the whole catalog as JSON into the build output. [`embedded`]
+//! The build script reads the recipes' `devices/` (the submodule of the
+//! repository this crate is in) and writes the whole catalog as JSON into the build output. [`embedded`]
 //! returns it. A bad file fails the build, so the app never embeds data it
 //! could not read.
 

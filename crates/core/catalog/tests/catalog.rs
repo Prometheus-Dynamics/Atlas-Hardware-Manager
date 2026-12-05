@@ -1,5 +1,5 @@
 //! Proof for the device catalog: every board in the fixture tree, and under
-//! the repository's `devices/` when that folder exists, is recognised from
+//! the device recipes' `devices/` (the `helios` submodule), is recognised from
 //! its own USB ids and hostname; the embedded catalog is the one read from
 //! `devices/` at build time, and its size is printed.
 
@@ -11,7 +11,7 @@ use atlas_catalog::{Catalog, Overrides, UsbState, embedded, embedded_size, read_
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/devices");
 
 fn repo_devices() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../devices")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../helios/devices")
 }
 
 /// Every board's own USB ids, in every state it lists them, must recognise

@@ -17,10 +17,7 @@
 # The home's config.toml sets cargo offline and turns its automatic cleaning of the package cache off (written here
 # when missing or different). Each fetch writes fetch-<key>.log in the home: each lock file's sha256, the sources (the
 # registry, each git source at its commit), the number of registry crate files and a sha256 over their sums. The key
-# is the lock files' hashes, the config, the Gaia pin and the products' Lemnos revs: a home already fetched for that key is not fetched again.
-# The Gaia binary the devices lane runs is built here too, when the pin's build is missing (scripts/check-devices.sh
-# --gaia-only), so its clone and its crates are fetched before the lanes, not in one; so is the products' lemnos-ctl
-# (--lemnos-only, PR B45).
+# is the lock files' hashes and the config: a home already fetched for that key is not fetched again.
 # ~/.cargo itself is never written: only its programs (the cargo and rustup proxies) are run.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
@@ -45,14 +42,10 @@ auto-clean-frequency = \"never\""
 [ "$(cat "$home/config.toml" 2>/dev/null)" = "$config" ] || printf '%s\n' "$config" > "$home/config.toml"
 
 mapfile -t locks < <(git ls-files '*Cargo.lock')
-gaia_commit=$(sed -n 's/^commit = "\(.*\)"$/\1/p' devices/gaia.lock 2>/dev/null || true)
-# The products' Lemnos revs (the lemnos-ctl check-devices builds, PR B45): a moved pin is fetched and built again.
-lemnos_commits=$(awk '/^\[/ { lem = 0 } /^url = .*Prometheus-Dynamics\/Lemnos/ { lem = 1 } /^commit = / && lem { print $3 }' \
-  devices/products/*/gaia.lock 2>/dev/null | sort -u | tr -d '"' | tr '\n' ' ' || true)
-key=$( { for lock in "${locks[@]}"; do sha256sum "$lock"; done; printf '%s\n' "$config" "gaia $gaia_commit" "lemnos $lemnos_commits"; } | sha256sum | cut -c1-16)
+key=$( { for lock in "${locks[@]}"; do sha256sum "$lock"; done; printf '%s\n' "$config"; } | sha256sum | cut -c1-16)
 log=$home/fetch-$key.log
 
-summary() { grep -E '^fetch: ' "$log" | grep -vE '^fetch: (CARGO_HOME|gaia:)' | cut -c1-240; }
+summary() { grep -E '^fetch: ' "$log" | grep -vE '^fetch: CARGO_HOME' | cut -c1-240; }
 # Each lane's home: the fetched crates copied in (reflinks where the disk has them) when its key is not this fetch's.
 lane_homes() {
   local lane dst
@@ -92,16 +85,6 @@ fetch() {
   crates=$(cd "$home/registry/cache" 2>/dev/null && find . -name '*.crate' -print0 | LC_ALL=C sort -z | xargs -0r sha256sum)
   echo "fetch: $(printf '%s' "$crates" | grep -c .) registry crate files, sha256 over their sums $(printf '%s\n' "$crates" | sha256sum | cut -c1-64)"
   echo "fetch: $(find "$home/git/checkouts" -mindepth 2 -maxdepth 2 -type d 2>/dev/null | wc -l) git checkouts"
-  # The pinned Gaia, built online here when its build is missing, so the devices lane finds it built.
-  if [ -n "$gaia_commit" ] && [ -x scripts/check-devices.sh ]; then
-    CARGO_HOME=$home CARGO_NET_OFFLINE=false scripts/check-devices.sh --gaia-only 2>&1 | sed 's/^/fetch: gaia: /' \
-      || { echo "fetch: the pinned Gaia could not be built"; rc=1; }
-  fi
-  # The products' Lemnos's lemnos-ctl (PR B45), built online here when its build is missing, for the same reason.
-  if [ -x scripts/check-devices.sh ]; then
-    CARGO_HOME=$home CARGO_NET_OFFLINE=false scripts/check-devices.sh --lemnos-only 2>&1 | sed 's/^/fetch: lemnos-ctl: /' \
-      || { echo "fetch: the products' lemnos-ctl could not be built"; rc=1; }
-  fi
   [ "$rc" = 0 ] && echo "fetch: done"
   return "$rc"
 }

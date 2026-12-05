@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The check every PR into next must pass. CI runs exactly this.
+# The local check before a push to next. CI runs exactly this.
 #
 # Shape (the one-minute rule, 2026-11-24): the cheap static checks first, all at once, failing fast; then the lanes,
 # all at once, each in its own target directory so none waits on another's cargo lock. A lane whose inputs did not
@@ -74,7 +74,7 @@ fi
 # Each cargo lane runs in its own copy of that home (GATE_LANE_HOMES/<lane>, lane_cmd): lanes sharing one home wait on
 # each other's resolves for cargo's package-cache lock, even offline. The static checks before the lanes use the home.
 # The shipped-paths static check builds a probe beside the portable classification's cargo metadata: its own home too.
-GATE_CARGO_LANES=(devices clippy alone tests ui shipped-paths)
+GATE_CARGO_LANES=(clippy alone tests ui shipped-paths)
 if [ -n "${ATLAS_CARGO_HOME:-}" ]; then
   scripts/cargo-home.sh fetch "${GATE_CARGO_LANES[@]}" || exit 1
   export CARGO_HOME=$ATLAS_CARGO_HOME GATE_LANE_HOMES=$ATLAS_CARGO_HOME.lanes
@@ -152,8 +152,8 @@ cached() {
 
 # --- The static checks: each reads a few files and takes about a second; all of them run at once, first. ---------
 
-# Nothing that runs on a board lives here except the flasher image description
-# and the SystemCore package description, which are data under devices/.
+# Nothing that runs on a board lives here. The device recipes are HeliOS's (the helios submodule, at its pinned
+# commit); their checks are HeliOS's too.
 #
 # no_match passes only when grep finds nothing (status 1). A match (0) fails, and so does a grep error (2): with
 # `! grep` an error counted as a pass, and grep reports 2 even when it also matched, so a glob that named a missing
@@ -204,107 +204,32 @@ lane_failure_self_test() {
     || { rm -r "${d:?}"; echo "gate self-test: a passing step did not pass or recorded no pass" >&2; return 1; }
   rm -r "${d:?}"
 }
-# The devices lane fails when either of its checks fails, run beside each other or one after the other: stand-in
-# scripts in a scratch tree, the lane's own function read from this file.
+# The files a lane's key reads: the gate's own scripts and the lock file, the pinned recipes by their commit, and not a
+# person's tools.
 lane_keys_self_test() {
-  # The files each kind of lane's key reads: a code lane holds the gate's own scripts but no data check and no tool;
-  # a data lane holds every check but no tool.
-  local code=() data=() listed
+  local code=() listed
   . scripts/gate-lib.sh
   gate_paths code code
-  gate_paths data data
   listed=$(git ls-files -co --exclude-standard -- "${code[@]}")
   grep -qx scripts/gate.sh <<<"$listed" && grep -qx scripts/ui-gate.sh <<<"$listed" && grep -qx Cargo.lock <<<"$listed" || return 1
-  ! grep -qx -e scripts/area.sh -e scripts/check-devices.sh -e scripts/check-kernel-fragments.sh <<<"$listed" || return 1
-  listed=$(git ls-files -co --exclude-standard -- "${data[@]}")
-  grep -qx scripts/check-devices.sh <<<"$listed" && grep -qx scripts/gate.sh <<<"$listed" || return 1
-  ! grep -qx -e scripts/area.sh -e scripts/deb-fast.sh <<<"$listed"
+  ! grep -qx -e scripts/area.sh -e scripts/deb-fast.sh -e scripts/check-scoped.sh <<<"$listed" || return 1
+  # The recipes are in the key as the commit the submodule is at.
+  local key
+  key=$(gate_tree_key self-test "${code[@]}") || return 1
+  grep -qx "recipes $(gate_recipes_rev)" "$(gate_pass_dir)/inputs/$key" && [ -n "$(gate_recipes_rev)" ]
 }
-
-devices_lane_self_test() {
-  local d body dv co rc want
-  body=$(awk '/^step\(\) \{/,/^}/; /^devices_then_config_only\(\) \{/,/^}/' scripts/gate.sh)
-  for dv in 0 1; do
-    for co in 0 1; do
-      d=$(mktemp -d "${TMPDIR:-/tmp}/gate-devices-lane.XXXXXX")
-      mkdir "$d/scripts"
-      printf '#!/bin/bash\nexit %s\n' "$dv" > "$d/scripts/check-devices.sh"
-      printf '#!/bin/bash\n[ "${1:-}" = --ready ] && exit 0\nexit %s\n' "$co" > "$d/scripts/check-config-only.sh"
-      chmod +x "$d/scripts/check-devices.sh" "$d/scripts/check-config-only.sh"
-      rc=0; (cd "$d" && TMPDIR=$d bash -c "$body"$'\n''devices_then_config_only' >/dev/null 2>&1) || rc=$?
-      rm -r "${d:?}"
-      want=$(( dv || co ))
-      if { [ "$want" -eq 0 ] && [ "$rc" -ne 0 ]; } || { [ "$want" -ne 0 ] && [ "$rc" -eq 0 ]; }; then
-        echo "gate self-test: the devices lane gave exit $rc with descriptions exit $dv and config-only exit $co" >&2; return 1
-      fi
-    done
-  done
-}
-export -f no_match socket_room_ok socket_room_self_test no_match_self_test lane_failure_self_test devices_lane_self_test lane_keys_self_test step cached
+export -f no_match socket_room_ok socket_room_self_test no_match_self_test lane_failure_self_test lane_keys_self_test step cached
 export SUN_PATH_BYTES SOCKET_SUFFIX_BYTES
 
 static_checks() {
   local s=()
   have_crates() { compgen -G "crates/*/*/Cargo.toml" > /dev/null || compgen -G "apps/*/src-tauri/Cargo.toml" > /dev/null; }
   have_crates && s+=("format|cargo fmt --all --check")
-  # The Lemnos gadget drop-in (R1d): installed exactly where the installed board file has a usb-gadget device.
-  [ -f scripts/check-lemnos-gadget.py ] && s+=("lemnos gadget drop-in pairing|python3 scripts/check-lemnos-gadget.py")
-  # The board-side USB network interface name (L2b): a networkd file that names the gadget's interface must name lemnos0.
-  [ -f scripts/check-usb-ifname.py ] && s+=("usb gadget interface name|python3 scripts/check-usb-ifname.py")
-  # The Raze's lemnos0 address (serial-hash-v1): the script's six vectors, Raze #1 (172.31.12.81/29), and its refusals.
-  [ -f scripts/check-lemnos0-address.py ] && s+=("lemnos0 address (serial-hash-v1)|python3 scripts/check-lemnos0-address.py")
-  # The data roots a start check insists on (orion-comm's /data/app, /data/orion...) are made by tmpfiles lines of their own.
-  # Every file: health source a slot trial waits for is made at a unit's start and removed at its stop.
-  if [ -f scripts/check-health-sources.py ]; then
-    s+=("trial health sources made by the image|python3 -I scripts/check-health-sources.py")
-    s+=("trial health sources self-test|python3 -I scripts/check-health-sources.py --self-test")
-  fi
-  if [ -f scripts/check-runtime-hostname.py ]; then
-    s+=("images named at runtime carry no static hostname|python3 -I scripts/check-runtime-hostname.py")
-    s+=("runtime hostname self-test|python3 -I scripts/check-runtime-hostname.py --self-test")
-  fi
-  if [ -f scripts/check-data-owners.py ]; then
-    s+=("data roots made by their own tmpfiles lines|python3 -I scripts/check-data-owners.py")
-    s+=("data roots self-test|python3 -I scripts/check-data-owners.py --self-test")
-  fi
-  if [ -f scripts/check-slots-files.py ]; then
-    s+=("bridge files (every file-taking device is given its directory)|python3 -I scripts/check-slots-files.py")
-    s+=("bridge files self-test|python3 -I scripts/check-slots-files.py --self-test")
-  fi
-  # The Raze's wired Ethernet: one network file by type, the USB gadget's link matched by none.
-  if [ -f scripts/check-wired-ethernet.py ]; then
-    s+=("wired ethernet (not the gadget's link)|python3 scripts/check-wired-ethernet.py")
-    s+=("wired ethernet self-test|python3 scripts/check-wired-ethernet.py --self-test")
-  fi
-  # Every product whose networkd files ask for MulticastDNS=yes must enable systemd-resolved (PR B42).
-  if [ -f scripts/check-mdns-responder.py ]; then
-    s+=("mDNS responder enabled where networkd asks for mDNS|python3 -I scripts/check-mdns-responder.py")
-    s+=("mDNS responder self-test|python3 -I scripts/check-mdns-responder.py --self-test")
-  fi
-  # Every shell script an image ships calls only commands its product lists, and the list is held to the product's
-  # BusyBox config where that is a whole file (board-journal called chown on an image without it, 2026-11-23).
-  if [ -f scripts/check-script-commands.py ]; then
-    s+=("shipped scripts' commands|python3 -I scripts/check-script-commands.py")
-    s+=("shipped scripts' commands self-test|python3 -I scripts/check-script-commands.py --self-test")
-  fi
-  # The board's small boot scripts (the Orion name from the serial, the journal's bind), run against made-up inputs.
-  [ -f scripts/check-boot-scripts.sh ] && s+=("boot scripts|scripts/check-boot-scripts.sh")
-  # Every board name and marker at the pinned revs (docs/pin-move-checklist.md, step 15).
+  # Every Lemnos and Orion marker, citation and board-facing constant names the pinned rev (docs/pin-move-checklist.md).
   if [ -f scripts/check-board-names.sh ]; then
     s+=("board names at the pin|scripts/check-board-names.sh")
     s+=("board names self-test|scripts/check-board-names.sh --self-test")
   fi
-  # Every product's console follows the board's security switch (PR B44; LOCK: Lemnos 46143a55 drivers/system-security/src/flow.rs:499): the getty's ExecCondition reads the view.
-  if [ -f scripts/check-console-gate.py ]; then
-    s+=("console follows the security view|python3 -I scripts/check-console-gate.py")
-    s+=("console gate self-test|python3 -I scripts/check-console-gate.py --self-test")
-  fi
-  # The Raze's Orion USB link: one name in orion.conf and in the bridge's LEMNOS_ORION_LINKS, from a usb-gadget device.
-  [ -f scripts/check-orion-link.py ] && s+=("orion usb link: one name on both sides|python3 scripts/check-orion-link.py")
-  # The board id: one string per board (directory, Gaia name, Lemnos [board] id, bring-up family line). PR B24.
-  [ -f scripts/check-board-ids.py ] && s+=("board ids agree|python3 scripts/check-board-ids.py")
-  # An extending product (Gaia's `extends`) is read whole by every check above: the merge proves itself.
-  [ -f scripts/product-view.py ] && s+=("product view merges as Gaia does|python3 -I scripts/product-view.py --self-test")
   # What must build on Windows and macOS (PR G9): the Orion-bound list against the graph.
   [ -x scripts/check-portable.sh ] && s+=("portable crates classification|scripts/check-portable.sh --classify")
   # SHIPPED-PATHS: the release and installer builds remap CARGO_HOME out of the programs; a probe built from two homes
@@ -315,12 +240,12 @@ static_checks() {
     s+=("the socket path room check refuses a TMPDIR too long for sun_path|socket_room_self_test")
     s+=("the grep guard refuses a match even with a missing directory|no_match_self_test")
     s+=("a failing step fails its lane and records no pass|lane_failure_self_test")
-    s+=("the devices lane fails when either of its checks fails|devices_lane_self_test")
     s+=("a lane's key holds the scripts it runs and not a person's tools|lane_keys_self_test")
     s+=("no build, test or app reads a script outside the code lanes' key|. scripts/gate-lib.sh && python3 -I scripts/check-script-reads.py --self-test >/dev/null && python3 -I scripts/check-script-reads.py \"\${GATE_CODE_LANE_SCRIPTS[@]}\"")
     # Names in code are allowed where they make the thing work (the app, the tools, the controller driver). The layers
     # every board goes through stay general: the core, the loaders and image formats, and the board path over Orion.
-    s+=("no board or product names in the general layers (core, flash, board)|no_match -rn -i -E '\\b(raze|helios|photonvision|zero-?3e|rock-?5c|cubie|luckfox|k230d)\\b' -- 'crates/core/*/src' 'crates/flash/*/src' 'crates/board/*/src'")
+    # The path of the pinned recipes (helios/devices) is where data is read from, not a name in code.
+    s+=("no board or product names in the general layers (core, flash, board)|no_match -rn -i -P '\\b(raze|helios(?!/devices/)|photonvision|zero-?3e|rock-?5c|cubie|luckfox|k230d)\\b' -- 'crates/core/*/src' 'crates/flash/*/src' 'crates/board/*/src'")
     # The tests lane and the ui lane key a built test program on what it loads plus every file but the Rust sources
     # (gate_data_key): a test that read a .rs file when it ran would not run again when that file changed alone. A
     # build script reads them at build time (its outputs are keyed), and #[path] and include_str! compile them in.
@@ -358,30 +283,6 @@ echo "    static checks: $((SECONDS - static_start)) s"
 
 # --- The lanes: all at once, each cached on what it reads. --------------------------------------------------------
 
-# The data checks read devices/ and the scripts (and their own caches), never the cargo target.
-devices_then_config_only() {
-  # Board files are data. The config-only build of every product (PR B32, Gaia #120): each image's Buildroot
-  # configuration resolves, every fragment line takes as written, nothing is compiled. A cold GAIA_STORE fetches the
-  # kernel sources (network); a warm one is offline. It needs the gaia binary and recipes check-devices.sh builds and
-  # fetches: when they are already there (--ready) the two run at once, else config-only runs after. Either failing
-  # fails the lane (each step's code is handed on; the function's own status is not just the last step's).
-  local cfg_pid="" rc=0 cfg_rc=0
-  if [ -x scripts/check-config-only.sh ] && scripts/check-config-only.sh --ready 2>/dev/null; then
-    step "config-only build (every product, beside the descriptions)" scripts/check-config-only.sh >"$TMPDIR/config-only.log" 2>&1 &
-    cfg_pid=$!
-  fi
-  if [ -x scripts/check-devices.sh ]; then
-    step "device descriptions" scripts/check-devices.sh || rc=$?
-  fi
-  if [ -n "$cfg_pid" ]; then
-    wait "$cfg_pid" || cfg_rc=$?
-    [ "$rc" -ne 0 ] || rc=$cfg_rc
-    cat "$TMPDIR/config-only.log"
-  elif [ "$rc" -eq 0 ] && [ -x scripts/check-config-only.sh ]; then
-    step "config-only build (every product)" scripts/check-config-only.sh || rc=$?
-  fi
-  return "$rc"
-}
 # Doctests: only the crates whose library has a doc example (scripts/doc-crates.py, scanned each run); rustdoc over
 # the other ~40 had nothing to run and cost ~40 s.
 doctests() {
@@ -437,14 +338,14 @@ tests_by_program() {
   for key in "${selected[@]}"; do gate_mark tests-program "${key%% *}"; done
 }
 export -f tests_by_program
-export -f devices_then_config_only cached gate_tree_key gate_known gate_mark gate_known_since gate_pass_dir
+export -f cached gate_tree_key gate_recipes_rev gate_known gate_mark gate_known_since gate_pass_dir
 
 # Each cargo lane builds in its own target directory under this worktree's target, so the lanes run at once instead
 # of one after another behind a single cargo lock. sccache shares their compiled dependencies.
 export GATE_TARGET=$target
 lane_target() { printf '%s/lane-%s' "$GATE_TARGET" "$1"; }
 
-run_cached() {  # <lane> <kind: data|code> <command...> (in a lane's subshell)
+run_cached() {  # <lane> <kind: code> <command...> (in a lane's subshell)
   local name=$1 kind=$2
   shift 2
   local paths
@@ -469,40 +370,11 @@ clippy_lane() {
 }
 export -f clippy_lane
 
-# The relock lane: a --write-locks run that moves the products' Lemnos rev reports on the new rev
-# (scripts/check-devices-relock-test.sh; it once failed a lemnos-ctl self-check falsely). It takes minutes, so it is
-# selected: it runs when the change moves Lemnos (a Lemnos source line in a product's gaia.lock or in Cargo.lock) or
-# touches the two scripts it tests, and is recorded "not run (no Lemnos move)" otherwise. The change is the diff from
-# GATE_BASE (CI: the push's before) or else from the merge base with origin/next; with no base to diff against it runs.
-relock_lane() {
-  local base old moved
-  base=${GATE_BASE:-$(git merge-base HEAD origin/next 2>/dev/null || true)}
-  if [ -n "$base" ] && [ "$base" != 0000000000000000000000000000000000000000 ] && git cat-file -e "$base^{commit}" 2>/dev/null; then
-    moved=$( { git diff "$base" HEAD -- 'devices/products/*/gaia.lock' Cargo.lock | grep -E '^[-+].*Prometheus-Dynamics/Lemnos' || true
-               git diff --name-only "$base" HEAD -- scripts/check-devices.sh scripts/check-devices-relock-test.sh; } | head -n 1)
-    if [ -z "$moved" ]; then
-      echo "    relock: not run (no Lemnos move since ${base:0:8})"
-      return 0
-    fi
-    echo "    relock: runs (since ${base:0:8}: ${moved:0:120})"
-    old=$(git show "$base:devices/components/lemnosd/component.toml" 2>/dev/null | sed -n 's/^ref = "\([0-9a-f]\{40\}\)".*/\1/p' | head -n 1)
-    [ "$old" != "$(sed -n 's/^ref = "\([0-9a-f]\{40\}\)".*/\1/p' devices/components/lemnosd/component.toml | head -n 1)" ] || old=""
-  else
-    echo "    relock: no base to diff against (GATE_BASE '${GATE_BASE:-}'), so it runs"
-  fi
-  step "relock (a --write-locks run moving Lemnos reports on the new rev)" scripts/check-devices-relock-test.sh ${old:+"$old"}
-}
-export -f relock_lane
-
 lane_cmd() {  # the body of a lane, by name
   if [ -n "${GATE_LANE_HOMES:-}" ] && [ -d "$GATE_LANE_HOMES/$1" ]; then
     export CARGO_HOME=$GATE_LANE_HOMES/$1
   fi
   case $1 in
-    devices) run_cached devices data devices_then_config_only ;;
-    relock) if [ -x scripts/check-devices-relock-test.sh ]; then relock_lane; fi ;;
-    kernel) if [ -x scripts/check-kernel-fragments.sh ]; then run_cached kernel data step "kernel fragments (the check, then its self-test)" scripts/check-kernel-fragments.sh --self-test; fi ;;
-    uboot) if [ -x scripts/check-uboot-fragments.sh ]; then run_cached uboot data step "u-boot fragments (the check, then its self-test)" scripts/check-uboot-fragments.sh --self-test; fi ;;
     clippy)
       # Cargo.lock is committed. --locked fails the gate when it is stale: run `cargo update -w` and commit it.
       CARGO_TARGET_DIR=$(lane_target clippy) run_cached clippy code clippy_lane ;;
@@ -531,10 +403,6 @@ lane_cmd() {  # the body of a lane, by name
 export -f lane_cmd
 
 have_crates() { compgen -G "crates/*/*/Cargo.toml" > /dev/null || compgen -G "apps/*/src-tauri/Cargo.toml" > /dev/null; }
-lane devices lane_cmd devices
-lane relock lane_cmd relock
-lane kernel lane_cmd kernel
-lane uboot lane_cmd uboot
 if have_crates; then
   lane clippy lane_cmd clippy
   lane alone lane_cmd alone

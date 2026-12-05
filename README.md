@@ -14,6 +14,9 @@ board, flashes it, updates it, watches it and recovers it.
 ## Build
 
 ```bash
+# The device recipes (HeliOS, a submodule at a pinned commit): needed by every cargo build, not by the web bundle
+git submodule update --init
+
 # The web UI bundle, from a clean checkout. Output: apps/desktop/dist-web/
 (cd apps/desktop && bun install --frozen-lockfile && bun run build:web)
 

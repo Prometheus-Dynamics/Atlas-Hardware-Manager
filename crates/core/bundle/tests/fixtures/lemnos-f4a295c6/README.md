@@ -38,7 +38,6 @@ Lemnos's own check, which passes on this file:
 lemnos-ctl bundle --verify slot-a1.bundle --layout-of board.toml --socs socs --pubkey test-key.pub
 ```
 
-Refresh when the Lemnos pin moves (`devices/` and the `lemnos-slot-store` rev in the workspace
-`Cargo.toml`, which `scripts/check-devices.sh` holds equal): rebuild `lemnos-ctl` from the new pin, make
+Refresh when the Lemnos pin moves (the `lemnos-slot-store` rev in the workspace `Cargo.toml`): rebuild `lemnos-ctl` from the new pin, make
 the bundle again with the same inputs and command, and replace this file. The Atlas test fails if the
 format moves, so a refresh that the reader refuses is a real finding.

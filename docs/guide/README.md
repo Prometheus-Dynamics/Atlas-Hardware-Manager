@@ -29,7 +29,7 @@ Plug a Lemnos/Orion board into a PC over USB or Ethernet — you do not need to 
 
 ## Ready-to-Flash Image Layout
 
-Product images are built hermetically with Gaia (`scripts/build-product.sh <product> --out <dir>`). Two image formats are produced depending on the board:
+Product images are built hermetically with Gaia, in HeliOS (its `scripts/build-product.sh <product> --out <dir>`). Two image formats are produced depending on the board:
 
 - **`.flash` (signed multi-block XZ, slot-disk boards such as Raze / ZERO 3E):** One file serves both first-flash eMMC/SD writes and live slot installs (`atlas slots <addr> install <file>`). Every `scripts/build-product.sh` run verifies the slot mounts, users/IDs, set-id strip list, `libseccomp` / `CONFIG_SECCOMP_FILTER`, shipped script commands, and reads the slot back out of the `.flash` file via `atlas-bundle` to confirm byte-for-byte equality with the signed `.bundle`.
 - **`.img` (raw GPT microSD image, bring-up / single-partition boards such as Luckfox Aura, K230D Zero, K230D AI-CAM):** Write directly to a removable microSD card after verifying `SHA256SUMS`.
