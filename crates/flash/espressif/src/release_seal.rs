@@ -783,6 +783,133 @@ pub struct ReleasePreflightReport {
     pub gspd: Option<GspdPreflightInfo>,
 }
 
+/// The pinhole intrinsics a sealed bundle's `calib.dmca.bin` carries (`DMCA` v1, 128 bytes, little-endian,
+/// a CRC-32C at the end). The preflight reads it to show what a release would calibrate a board to. Moved here
+/// from the deleted `ui_net` module, the only reader left.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DmcaCalibration {
+    pub width: u16,
+    pub height: u16,
+    pub fx: f64,
+    pub fy: f64,
+    pub cx: f64,
+    pub cy: f64,
+}
+
+const DMCA_LEN: usize = 128;
+const DMCA_MAGIC: [u8; 4] = *b"DMCA";
+const DMCA_VERSION: u16 = 1;
+/// The frame sizes and intrinsics a calibration may have, in pixels.
+const DMCA_DIM: std::ops::RangeInclusive<u16> = 16..=16_384;
+
+/// Parses and checks a `DMCA` v1 blob: length, not erased, CRC-32C, magic, version, source code, sizes in
+/// [`DMCA_DIM`], intrinsics finite, positive and within the largest size, the principal point in the frame.
+fn parse_dmca(bytes: &[u8]) -> Result<DmcaCalibration, String> {
+    if bytes.len() != DMCA_LEN {
+        return Err(format!(
+            "invalid DMCA calibration blob length {} (expected {DMCA_LEN} bytes)",
+            bytes.len()
+        ));
+    }
+    if bytes.iter().all(|&b| b == 0xFF) || bytes.iter().all(|&b| b == 0x00) {
+        return Err("DMCA calibration blob is erased (all 0xFF or 0x00)".into());
+    }
+    let expected_crc = crate::manifest::crc32c(&bytes[..DMCA_LEN - 4]);
+    let actual_crc = u32::from_le_bytes([bytes[124], bytes[125], bytes[126], bytes[127]]);
+    if expected_crc != actual_crc {
+        return Err(format!(
+            "DMCA calibration blob CRC-32C mismatch: expected 0x{expected_crc:08x}, got 0x{actual_crc:08x}"
+        ));
+    }
+    if bytes[0..4] != DMCA_MAGIC {
+        return Err(format!(
+            "invalid DMCA calibration magic {:?} (expected {DMCA_MAGIC:?})",
+            &bytes[0..4]
+        ));
+    }
+    let version = u16::from_le_bytes([bytes[4], bytes[5]]);
+    if version != DMCA_VERSION {
+        return Err(format!(
+            "unsupported DMCA calibration version {version} (expected {DMCA_VERSION})"
+        ));
+    }
+    if bytes[6] > 3 {
+        return Err(format!(
+            "invalid DMCA calibration source code {} (expected 0..=3)",
+            bytes[6]
+        ));
+    }
+    let f32_at = |at: usize| {
+        f64::from(f32::from_le_bytes([
+            bytes[at],
+            bytes[at + 1],
+            bytes[at + 2],
+            bytes[at + 3],
+        ]))
+    };
+    let calib = DmcaCalibration {
+        width: u16::from_le_bytes([bytes[12], bytes[13]]),
+        height: u16::from_le_bytes([bytes[14], bytes[15]]),
+        fx: f32_at(16),
+        fy: f32_at(20),
+        cx: f32_at(24),
+        cy: f32_at(28),
+    };
+    for (name, size) in [("width", calib.width), ("height", calib.height)] {
+        if !DMCA_DIM.contains(&size) {
+            return Err(format!(
+                "invalid calibration {name} {size} (expected {}..={})",
+                DMCA_DIM.start(),
+                DMCA_DIM.end()
+            ));
+        }
+    }
+    let max_f = f64::from(*DMCA_DIM.end());
+    for (name, val) in [
+        ("fx", calib.fx),
+        ("fy", calib.fy),
+        ("cx", calib.cx),
+        ("cy", calib.cy),
+    ] {
+        if !val.is_finite() || val <= 0.0 || val > max_f {
+            return Err(format!(
+                "invalid calibration {name}={val} (expected finite value in (0.0, {max_f}])"
+            ));
+        }
+    }
+    if calib.cx > f64::from(calib.width) || calib.cy > f64::from(calib.height) {
+        return Err(format!(
+            "DMCA principal point ({:.1}, {:.1}) out of bounds for {}x{}",
+            calib.cx, calib.cy, calib.width, calib.height
+        ));
+    }
+    Ok(calib)
+}
+
+/// A `DMCA` v1 blob of `calib`, for the tests' sealed bundles (here and the app's `esp.release_preflight`).
+///
+/// # Errors
+///
+/// When `calib` would not parse back.
+pub fn encode_dmca(calib: &DmcaCalibration) -> Result<[u8; DMCA_LEN], String> {
+    let mut out = [0u8; DMCA_LEN];
+    out[0..4].copy_from_slice(&DMCA_MAGIC);
+    out[4..6].copy_from_slice(&DMCA_VERSION.to_le_bytes());
+    out[6] = 1;
+    out[8..12].copy_from_slice(&1u32.to_le_bytes());
+    out[12..14].copy_from_slice(&calib.width.to_le_bytes());
+    out[14..16].copy_from_slice(&calib.height.to_le_bytes());
+    out[16..20].copy_from_slice(&(calib.fx as f32).to_le_bytes());
+    out[20..24].copy_from_slice(&(calib.fy as f32).to_le_bytes());
+    out[24..28].copy_from_slice(&(calib.cx as f32).to_le_bytes());
+    out[28..32].copy_from_slice(&(calib.cy as f32).to_le_bytes());
+    out[74..76].copy_from_slice(&i16::MAX.to_le_bytes());
+    let crc = crate::manifest::crc32c(&out[..124]);
+    out[124..128].copy_from_slice(&crc.to_le_bytes());
+    parse_dmca(&out)?;
+    Ok(out)
+}
+
 /// Encodes a valid `64 B` LE `DMBH` v1 boot-health blob with trailing Castagnoli CRC-32C
 /// (byte-for-byte compatible with Gaia's `gaia.firmware.boot-health-pack` v1).
 #[allow(clippy::too_many_arguments)]
@@ -1289,7 +1416,7 @@ pub fn preflight_release_bundle(
                     ));
                 }
                 let bytes = read_verified_leaf_bytes(bundle_dir, leaf)?;
-                let calib = crate::ui_net::parse_dmca_calibration_blob(&bytes)?;
+                let calib = parse_dmca(&bytes)?;
                 let stored_crc =
                     u32::from_le_bytes([bytes[124], bytes[125], bytes[126], bytes[127]]);
                 let hfov_deg = 2.0
@@ -1585,9 +1712,7 @@ mod tests {
 
     #[test]
     fn preflight_validates_merkle_plus_dmca_dmbh_gspd_and_rejects_corrupt_blobs() {
-        use crate::ui_net::{CameraCalibrationPayload, encode_dmca_calibration_blob};
-
-        let dmca_bytes = encode_dmca_calibration_blob(&CameraCalibrationPayload {
+        let dmca_bytes = encode_dmca(&DmcaCalibration {
             width: 640,
             height: 480,
             fx: 554.256,

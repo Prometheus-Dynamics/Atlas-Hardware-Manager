@@ -5,7 +5,7 @@
 //! `O_RDONLY | O_NOCTTY | O_NONBLOCK`, clears `HUPCL` in raw termios so closing does not drop
 //! modem lines, and polls with a short timeout so cancellation exits promptly.
 
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -235,26 +235,6 @@ pub(crate) fn open_serial_reader(
     }
 }
 
-/// Independent reader and writer stream pair for full-duplex serial transports.
-pub(crate) type SerialRwPair = (Box<dyn Read + Send>, Box<dyn Write + Send>);
-
-/// Opens a serial port read-write (DTR/RTS-safe) as an independent reader and writer pair for
-/// full-duplex transports such as the `HMCU` v1 USB-UART tunnel.
-pub(crate) fn open_serial_rw(path: &std::path::Path, baud: u32) -> Result<SerialRwPair, EspError> {
-    #[cfg(target_os = "linux")]
-    {
-        let (rx, tx) = linux::LinuxSerialPort::open_rw_pair(path, baud)?;
-        Ok((Box::new(rx), Box::new(tx)))
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (path, baud);
-        Err(EspError::Unsupported(
-            "direct bidirectional serial I/O is implemented on Linux only".into(),
-        ))
-    }
-}
-
 /// Opens an already-allowlisted serial port read-only (without toggling DTR/RTS) and streams
 /// plain UTF-8 lines to `on_line` until `stop` is set, `config.max_lines` is reached, or EOF.
 pub fn watch_port<F>(
@@ -273,14 +253,13 @@ where
 #[cfg(target_os = "linux")]
 mod linux {
     use std::ffi::CString;
-    use std::io::{self, Read, Write};
+    use std::io::{self, Read};
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
 
     use crate::EspError;
 
     const POLL_TIMEOUT_MS: libc::c_int = 50;
-    const WRITE_POLL_TIMEOUT_MS: libc::c_int = 100;
 
     pub(super) struct LinuxSerialPort {
         fd: libc::c_int,
@@ -293,25 +272,6 @@ mod linux {
                 baud,
                 libc::O_RDONLY | libc::O_NOCTTY | libc::O_NONBLOCK,
             )
-        }
-
-        pub(super) fn open_rw_pair(path: &Path, baud: u32) -> Result<(Self, Self), EspError> {
-            let rx = Self::open_with_flags(
-                path,
-                baud,
-                libc::O_RDWR | libc::O_NOCTTY | libc::O_NONBLOCK,
-            )?;
-            // SAFETY: `rx.fd` is a valid open file descriptor; `dup` returns an independent fd
-            // referencing the same open file description so RX and TX threads never contend.
-            let dup_fd = unsafe { libc::dup(rx.fd) };
-            if dup_fd < 0 {
-                let err = io::Error::last_os_error();
-                return Err(EspError::Io(format!(
-                    "duplicating serial fd for {}: {err}",
-                    path.display()
-                )));
-            }
-            Ok((rx, Self { fd: dup_fd }))
         }
 
         fn open_with_flags(path: &Path, baud: u32, flags: libc::c_int) -> Result<Self, EspError> {
@@ -407,49 +367,6 @@ mod linux {
             } else {
                 Ok(n as usize)
             }
-        }
-    }
-
-    impl Write for LinuxSerialPort {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            if buf.is_empty() {
-                return Ok(0);
-            }
-            let mut pfd = libc::pollfd {
-                fd: self.fd,
-                events: libc::POLLOUT,
-                revents: 0,
-            };
-            // SAFETY: `pfd` points to one valid `pollfd` struct with an open fd.
-            let ready = unsafe { libc::poll(&mut pfd, 1, WRITE_POLL_TIMEOUT_MS) };
-            if ready < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            if ready == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "serial write poll timeout",
-                ));
-            }
-            if (pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)) != 0
-                && (pfd.revents & libc::POLLOUT) == 0
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::BrokenPipe,
-                    "serial port disconnected",
-                ));
-            }
-            // SAFETY: `buf` is a valid readable byte slice and `self.fd` is open.
-            let n = unsafe { libc::write(self.fd, buf.as_ptr().cast(), buf.len()) };
-            if n < 0 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(n as usize)
-            }
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
         }
     }
 
