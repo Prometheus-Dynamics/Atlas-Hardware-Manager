@@ -207,6 +207,22 @@ pub const READS: &[(&str, &[&str])] = &[
     ("calibration.frames", &["session", "frame", "result"]),
     ("calibration.capture", &[]),
     ("calibration.drop_views", &["dropped"]),
+    // A kept view's corners as kept and reprojected, and its frame's image (the view inspector).
+    (
+        "calibration.view",
+        &[
+            "view_id",
+            "timestamp_ns",
+            "detected",
+            "reprojected",
+            "rms_px",
+            "image.mime",
+            "image.data_base64",
+            "image.width",
+            "image.height",
+            "image.timestamp_ns",
+        ],
+    ),
     (
         "calibration.get",
         &["camera", "width", "height", "calibration"],
@@ -292,16 +308,6 @@ pub const READS: &[(&str, &[&str])] = &[
     ("board.pipeline.patch", &[]),
     ("board.pipeline.delete", &[]),
     ("board.pipeline.heatmap", &["active", "heatmap"]),
-    (
-        "board.pipeline.detections",
-        &[
-            "detections",
-            "poses",
-            "family",
-            "frame_width",
-            "frame_height",
-        ],
-    ),
 ];
 
 /// The fields Atlas reads from a board's update topics: `(topic, fields)`, checked against the topic's data shape.
@@ -314,6 +320,26 @@ pub const TOPIC_READS: &[(&str, &[&str])] = &[
         &["shown", "version", "api", "modules", "chip", "last_panic"],
     ),
     ("board_fast:*", &["ts_ms", "live", "scalars"]),
+    // The Pipelines preview's overlay (each result drawn on the frame of its `timestamp_ns`) and its rate.
+    (
+        "detections:*",
+        &[
+            "active",
+            "detections",
+            "poses",
+            "family",
+            "frame_width",
+            "frame_height",
+            "timestamp_ns",
+            "sequence",
+            "rate_hz",
+        ],
+    ),
+    // The Calibration tab's frames and solves as they come.
+    (
+        "calibration:*",
+        &["session", "timestamp_ns", "sequence", "frame", "result"],
+    ),
     ("settings", &["brightness"]),
 ];
 

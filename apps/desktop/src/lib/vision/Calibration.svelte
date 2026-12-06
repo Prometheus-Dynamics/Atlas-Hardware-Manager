@@ -10,12 +10,14 @@
   //   camera's mode (`styx.switch_mode`); the target as an SVG to print.
   // - Capture: the camera's preview with the target's corners drawn on the very frame Eidos found them on (paired by
   //   the frame's capture time, `timestamp_ns`, which the preview's SPV1 header carries too); the frame's state, the
-  //   coverage of the image, the kept views (each can be dropped), and Capture, Reset, Solve, Save and Stop. The
-  //   newest frame is read five times a second.
+  //   coverage of the image, the kept views as the board lists them (each with its frame's image; dropped, or opened to
+  //   see its corners and where the last solve puts them), and Capture, Reset, Solve, Save and Stop. Each frame message
+  //   and solve comes as the board makes it, on its `calibration` topic (HeliOS aad1ad1b).
   // - Distortion & verify: the solve's results and uncertainty, the held-out error, each view's error, the lens's
-  //   distortion drawn from its own coefficients, and export to Eidos, OpenCV or PhotonVision files; for the last
-  //   solve or a calibration saved on the board.
+  //   distortion drawn from its own coefficients, where the target was in each view (the solve's per-view pose), and
+  //   export to Eidos, OpenCV or PhotonVision files; for the last solve or a calibration saved on the board.
   import { call } from "../api/client";
+  import { followBoardTopic } from "../api/live";
   import { IS_WEB_MODE } from "../api/mode";
   import type { BoardCamera } from "../board/types";
   import Icon from "../ui/Icon.svelte";
@@ -62,7 +64,11 @@
     solving?: boolean;
     coverage?: { grid?: number; cells?: number; counts?: number[][] };
     boards?: Board[];
+    /** Every kept view, in fit order, with the capture time of the frame it was kept from (Eidos `frame_json`). */
+    kept?: { view_id: number; tag?: number; corner_count?: number; tilt_deg?: number; timestamp_ns?: number }[];
   };
+  /** A pose as Eidos gives it: the target in the camera's optical frame (x right, y down, z forward), metres. */
+  type Pose = { translation: { x: number; y: number; z: number }; rotation: { w: number; x: number; y: number; z: number } };
   type Report = {
     pass?: boolean;
     reasons?: string[];
@@ -88,12 +94,24 @@
     focal_asymmetry?: number;
     iterations?: number;
     converged?: boolean;
-    per_view?: { view_id: number; tag?: number; rms_px: number }[];
+    per_view?: { view_id: number; tag?: number; rms_px: number; camera_from_target?: Pose }[];
   };
   type Result = { report?: Report; calibration?: unknown };
   type Session = { id: string; camera: string; width?: number; height?: number };
   type Mode = { index: number; width: number; height: number; fps_milli: number; format: string; current: boolean };
-  type Kept = { id: number; corners: number; rms?: number };
+  type Kept = { id: number; corners: number; rms?: number; tilt?: number };
+  /** One frame message or solve result of the `calibration` topic (`calibration_update`). */
+  type Update = { session: string; timestamp_ns?: number | null; sequence?: number | null; frame?: Frame | null; result?: unknown };
+  type ViewImage = { mime: string; data_base64: string; width?: number | null; height?: number | null; timestamp_ns?: number | null };
+  /** `calibration.view`: a kept view's corners as kept and where the last solve that fitted it puts them. */
+  type ViewAnswer = {
+    view_id: number;
+    timestamp_ns?: number | null;
+    detected: ([number, number] | null)[];
+    reprojected: ([number, number] | null)[];
+    rms_px?: number | null;
+    image?: ViewImage | null;
+  };
 
   /** What the board said when asked for its session: not asked yet, no calibration calls, or the calls are there. */
   let offered = $state<"asking" | "none" | "yes">("asking");
@@ -246,7 +264,13 @@
     const next = answer.frame ?? null;
     if (next?.timestamp_ns !== undefined && next.timestamp_ns !== frame?.timestamp_ns) movedAt = Date.now();
     frame = next;
-    remember(next);
+    if (next?.kept) {
+      // The board's own list: every kept view, also those kept before this tab opened or from elsewhere.
+      const known = new Map(kept.map((k) => [k.id, k]));
+      kept = next.kept.map((v) => ({ id: v.view_id, corners: v.corner_count ?? 0, tilt: v.tilt_deg, rms: known.get(v.view_id)?.rms }));
+    } else {
+      remember(next);
+    }
     takeResult(answer.result);
     pair();
   }
@@ -278,16 +302,28 @@
     })();
   });
 
-  // While a session runs: its newest frame, five times a second (one ask at a time).
+  /** How long the calibration topic may be silent before the board is asked whether the session still runs. */
+  const SILENT_MS = 3000;
+
+  // While a session runs: each frame message and solve result as the board makes it (its `calibration` topic). While
+  // the topic is silent, the board is asked every few seconds whether the session still runs, and for its newest frame.
   $effect(() => {
     const running = session?.id;
+    const board = boardId;
     if (!running) return;
     let stopped = false;
-    let asking = false;
+    let checking = false;
+    let checkedAt = Date.now();
+    const off = followBoardTopic<Update>(board, "calibration", (u) => {
+      if (stopped || u.session !== running || session?.id !== running) return;
+      if (u.frame) takeFrames({ frame: u.frame });
+      if (u.result) takeResult(u.result);
+    });
     const timer = window.setInterval(async () => {
       now = Date.now();
-      if (busy || asking) return;
-      asking = true;
+      if (stopped || busy || checking || now - movedAt < SILENT_MS || now - checkedAt < SILENT_MS) return;
+      checking = true;
+      checkedAt = now;
       try {
         const answer = await ask<{ session: string; frame?: Frame; result?: unknown }>("frames", { session: running });
         if (!stopped && session?.id === running) takeFrames(answer);
@@ -303,13 +339,62 @@
           note = { tone: "err", text };
         }
       } finally {
-        asking = false;
+        checking = false;
       }
-    }, 200);
+    }, 1000);
     return () => {
       stopped = true;
+      off();
       window.clearInterval(timer);
     };
+  });
+
+  // ---- Kept views: each one's frame image, and its corners against the last solve ----------------------------------
+
+  const dataUrl = (image: ViewImage) => `data:${image.mime};base64,${image.data_base64}`;
+  /** Each kept view's image as a data URL (null: the board had none), by session and view: asked once each. */
+  let thumbs = $state<Record<string, string | null>>({});
+  let fetchingThumbs = $state(false);
+  $effect(() => {
+    const running = session?.id;
+    if (!running || step !== "capture" || fetchingThumbs) return;
+    const missing = kept.map((k) => k.id).filter((id) => !(`${running}:${id}` in thumbs));
+    if (!missing.length) return;
+    fetchingThumbs = true;
+    void (async () => {
+      for (const id of missing) {
+        if (session?.id !== running) break;
+        let src: string | null = null;
+        try {
+          const view = await ask<ViewAnswer>("view", { session: running, view_id: id });
+          src = view.image ? dataUrl(view.image) : null;
+        } catch {
+          // A view dropped meanwhile has no image: none is shown.
+        }
+        thumbs = { ...thumbs, [`${running}:${id}`]: src };
+      }
+      fetchingThumbs = false;
+    })();
+  });
+  const thumbOf = (id: number) => thumbs[`${session?.id}:${id}`] ?? null;
+
+  /** The kept view opened in place of the live preview, as the board answered `calibration.view`. */
+  let inspected = $state<ViewAnswer | null>(null);
+  /** The reprojection errors are a fraction of a pixel: drawn this many times longer to be seen. */
+  const ARROW_SCALE = 20;
+  const inspect = (id: number) =>
+    act(async () => {
+      inspected = await ask<ViewAnswer>("view", { session: session?.id, view_id: id });
+    });
+  const arrows = $derived(
+    (inspected?.detected ?? []).flatMap((d, i) => {
+      const r = inspected?.reprojected[i];
+      if (!d || !r) return [];
+      return [{ x1: d[0], y1: d[1], x2: d[0] + (r[0] - d[0]) * ARROW_SCALE, y2: d[1] + (r[1] - d[1]) * ARROW_SCALE }];
+    }),
+  );
+  $effect(() => {
+    if (!session || step !== "capture") inspected = null;
   });
 
   function target(): Record<string, unknown> {
@@ -344,6 +429,7 @@
       frame = null;
       result = null;
       kept = [];
+      inspected = null;
       movedAt = Date.now();
       step = "capture";
       note = { tone: "ok", text: `Session ${answer.session} started on ${answer.camera ?? "the camera"} at ${answer.width}×${answer.height}.` };
@@ -480,6 +566,38 @@
   const vcal = $derived<Calib | null>(verifySource === "solve" ? solvedCal : readCalibration(saved[verifySource]));
   const vreport = $derived(verifySource === "solve" ? report : null);
   const canVerify = $derived(!!solvedCal || savedSizes.length > 0);
+
+  // Where the target was in each view the solve fitted (`per_view[].camera_from_target`): its distance, and how far
+  // it was turned and tilted from facing the camera, from its normal (the target's z axis) in the camera's frame.
+  const poses = $derived(
+    (vreport?.per_view ?? []).flatMap((v) => {
+      const p = v.camera_from_target;
+      if (!p) return [];
+      const { w, x, y, z } = p.rotation;
+      const axis = (ax: number, ay: number, az: number) => [
+        (1 - 2 * (y * y + z * z)) * ax + 2 * (x * y - w * z) * ay + 2 * (x * z + w * y) * az,
+        2 * (x * y + w * z) * ax + (1 - 2 * (x * x + z * z)) * ay + 2 * (y * z - w * x) * az,
+        2 * (x * z - w * y) * ax + 2 * (y * z + w * x) * ay + (1 - 2 * (x * x + y * y)) * az,
+      ];
+      const [nx, ny, nz] = axis(0, 0, 1) as [number, number, number];
+      const facing = nz < 0 ? -1 : 1;
+      const deg = (r: number) => (r * 180) / Math.PI;
+      return [
+        {
+          id: v.view_id,
+          t: p.translation,
+          across: axis(1, 0, 0) as [number, number, number],
+          down: axis(0, 1, 0) as [number, number, number],
+          turn: deg(Math.atan2(nx * facing, nz * facing)),
+          tilt: deg(Math.atan2(ny * facing, nz * facing)),
+        },
+      ];
+    }),
+  );
+  const span = (values: number[]) => (values.length ? { lo: Math.min(...values), hi: Math.max(...values) } : null);
+  const poseSpan = $derived({ depth: span(poses.map((p) => p.t.z)), turn: span(poses.map((p) => p.turn)), tilt: span(poses.map((p) => p.tilt)) });
+  /** The plots' scale: the farthest target, with room. */
+  const poseReach = $derived(Math.max(0.1, ...poses.map((p) => Math.hypot(p.t.x, p.t.y, p.t.z))) * 1.15);
   $effect(() => {
     if (verifySource === "solve" && !solvedCal && savedSizes.length) verifySource = savedSizes[0]!;
   });
@@ -921,6 +1039,35 @@
                 {#each styxCams as c (c.id)}<option value={c.id}>{c.name}</option>{/each}
               </select>
             {/if}
+            {#if inspected}
+              {@const fw = session.width ?? inspected.image?.width ?? 4}
+              {@const fh = session.height ?? inspected.image?.height ?? 3}
+              <div class="cal-preview" style="aspect-ratio:{fw} / {fh}" data-cal-inspect={inspected.view_id}>
+                {#if inspected.image}
+                  <img src={dataUrl(inspected.image)} alt="The frame view {inspected.view_id} was kept from" />
+                {:else}
+                  <div class="cal-preview-empty faint">The board kept no image of this view's frame.</div>
+                {/if}
+                <svg viewBox="0 0 {fw} {fh}" preserveAspectRatio="none" data-cal-inspect-overlay>
+                  {#each inspected.detected as d, j (j)}
+                    {#if d}<circle class="cal-corner ok" cx={d[0]} cy={d[1]} r={Math.max(fw, fh) / 260} />{/if}
+                  {/each}
+                  {#each arrows as a, j (j)}
+                    <line class="cal-arrow" x1={a.x1} y1={a.y1} x2={a.x2} y2={a.y2} stroke-width={Math.max(fw, fh) / 400} />
+                  {/each}
+                </svg>
+              </div>
+              <div class="cal-facts mono">
+                <span data-cal-inspect-facts>{`view ${inspected.view_id} · ${inspected.detected.length} corners · ${
+                  inspected.rms_px != null
+                    ? `${inspected.rms_px.toFixed(3)} px after the last solve · arrows ×${ARROW_SCALE}`
+                    : "no solve has fitted this view yet"
+                }`}</span>
+              </div>
+              <div class="cal-actions">
+                <button type="button" class="btn quiet" data-cal-live onclick={() => (inspected = null)}>Back to the live preview</button>
+              </div>
+            {:else}
             <div class="cal-preview" style="aspect-ratio:{session.width ?? 4} / {session.height ?? 3}" data-cal-preview>
               {#if shown}
                 <img src={shown.src} alt="Camera preview" />
@@ -966,6 +1113,7 @@
                 <span class="err" data-cal-stalled>no new frame for {stalledFor} s</span>
               {/if}
             </div>
+            {/if}
             <div class="cal-actions">
               <button type="button" class="btn pri" data-cal-capture disabled={busy} onclick={captureView}>Capture</button>
               <button type="button" class="btn quiet" data-cal-reset disabled={busy} onclick={reset}>Reset views</button>
@@ -998,7 +1146,10 @@
                 <ul data-cal-kept>
                   {#each kept as k (k.id)}
                     <li data-cal-view={k.id}>
-                      <span class="mono">view {k.id}</span>
+                      <button type="button" class="cal-view-open" class:on={inspected?.view_id === k.id} aria-label="Open view {k.id}" data-cal-open={k.id} disabled={busy} onclick={() => inspect(k.id)}>
+                        {#if thumbOf(k.id)}<img src={thumbOf(k.id)} alt="" data-cal-thumb={k.id} />{:else}<span class="cal-thumb-empty"></span>{/if}
+                        <span class="mono">#{k.id}</span>
+                      </button>
                       <span class="mono faint">{k.rms !== undefined ? `${k.rms.toFixed(3)} px` : ""}</span>
                       <button type="button" class="btn sm quiet" aria-label="Drop view {k.id}" data-cal-drop={k.id} disabled={busy} onclick={() => dropView(k.id)}>Drop</button>
                     </li>
@@ -1124,6 +1275,41 @@
               </h3>
               <canvas bind:this={gridCanvas} width={CW} height={ch} class="cal-canvas"></canvas>
               <div class="faint mono cal-small">grey: straight · colour: as the camera sees them{amp === 3 ? " (shift ×3)" : ""}</div>
+            </div>
+
+            <div class="cal-card" data-cal-poses>
+              <h3>Target poses</h3>
+              {#if poses.length}
+                {@const R = poseReach}
+                <div class="cal-poses">
+                  <svg viewBox="{-R} {-0.05 * R} {2 * R} {1.1 * R}" aria-label="The target in each view, from above" data-cal-poses-above>
+                    <line class="axis" x1="0" y1="0" x2="0" y2={R} />
+                    <polygon class="cal-cam" points="0,0 {-0.06 * R},{-0.04 * R} {0.06 * R},{-0.04 * R}" />
+                    {#each poses as p (p.id)}
+                      {@const h = 0.07 * R}
+                      <line class="cal-pose" x1={p.t.x - p.across[0] * h} y1={p.t.z - p.across[2] * h} x2={p.t.x + p.across[0] * h} y2={p.t.z + p.across[2] * h} stroke-width={0.012 * R} data-cal-pose={p.id} />
+                    {/each}
+                  </svg>
+                  <svg viewBox="{-0.05 * R} {-R / 2} {1.1 * R} {R}" aria-label="The target in each view, from the side">
+                    <line class="axis" x1="0" y1="0" x2={R} y2="0" />
+                    <polygon class="cal-cam" points="0,0 {-0.04 * R},{-0.06 * R} {-0.04 * R},{0.06 * R}" />
+                    {#each poses as p (p.id)}
+                      {@const h = 0.07 * R}
+                      <line class="cal-pose" x1={p.t.z - p.down[2] * h} y1={p.t.y - p.down[1] * h} x2={p.t.z + p.down[2] * h} y2={p.t.y + p.down[1] * h} stroke-width={0.012 * R} />
+                    {/each}
+                  </svg>
+                </div>
+                <div class="faint mono cal-small cal-poses-legend"><span>from above</span><span>from the side</span></div>
+                {#if poseSpan.depth && poseSpan.turn && poseSpan.tilt}
+                  <dl class="cal-dl mono" data-cal-pose-span>
+                    <dt>Distance</dt><dd>{n(poseSpan.depth.lo)} to {n(poseSpan.depth.hi)} m</dd>
+                    <dt>Turned</dt><dd>{n(poseSpan.turn.lo, 0)}° to {n(poseSpan.turn.hi, 0)}°</dd>
+                    <dt>Tilted</dt><dd>{n(poseSpan.tilt.lo, 0)}° to {n(poseSpan.tilt.hi, 0)}°</dd>
+                  </dl>
+                {/if}
+              {:else}
+                <p class="faint">{vreport ? "This solve gives no pose per view." : "A saved calibration keeps no views. Solve again to see where the target was."}</p>
+              {/if}
             </div>
 
             <div class="cal-card" data-cal-radial>
@@ -1258,6 +1444,61 @@
     gap: 8px 12px;
     align-items: end;
   }
+  .cal-view-open {
+    min-width: 0;
+    overflow: hidden;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: 2px;
+    background: none;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  .cal-view-open.on {
+    border-color: var(--accent);
+  }
+  .cal-view-open img,
+  .cal-thumb-empty {
+    display: block;
+    width: 28px;
+    height: 21px;
+    object-fit: cover;
+    border-radius: 2px;
+    background: var(--line);
+  }
+  .cal-arrow {
+    stroke: var(--err, #c0392b);
+  }
+  .cal-poses {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+  }
+  .cal-poses svg {
+    width: 100%;
+    height: 110px;
+  }
+  .cal-poses .axis {
+    stroke: var(--line);
+    stroke-width: 0.004;
+    vector-effect: non-scaling-stroke;
+  }
+  .cal-poses-legend {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    text-align: center;
+  }
+  .cal-pose {
+    stroke: var(--accent);
+    stroke-linecap: round;
+  }
+  .cal-cam {
+    fill: var(--fg-muted);
+  }
   .cal-form3 {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
@@ -1389,10 +1630,11 @@
   }
   .cal-kept li {
     display: grid;
-    grid-template-columns: 1fr auto auto;
+    grid-template-columns: minmax(0, 1fr) auto auto;
     align-items: center;
-    gap: 6px;
-    font-size: 12px;
+    gap: 4px;
+    font-size: 11.5px;
+    white-space: nowrap;
   }
   .cal-actions {
     display: flex;

@@ -60,15 +60,13 @@ export function slerp(a: Quat, b: Quat, t: number): Quat {
   ]);
 }
 
-/** Tilt quaternion aligning measured gravity vector (ax, ay, az) with world +z. */
+/** The tilt a measured gravity vector (ax, ay, az, the accelerometer at rest) gives: roll and pitch, yaw 0 (gravity
+ *  says nothing of heading). Not the shortest turn onto +z: for an IMU mounted near upside down (the Raze's) that
+ *  turn is near 180° and its axis spins with every small sway, so the heading jumped by tens of degrees. */
 export function fromGravity(ax: number, ay: number, az: number): Quat {
-  const n = Math.hypot(ax, ay, az) || 1;
-  const [x, y, z] = [ax / n, ay / n, az / n];
-  const half = Math.acos(Math.max(-1, Math.min(1, z))) / 2;
-  const s = Math.hypot(x, y);
-  if (s < 1e-9) return z >= 0 ? [1, 0, 0, 0] : [0, 1, 0, 0];
-  const k = Math.sin(half) / s;
-  return normalize([Math.cos(half), y * k, -x * k, 0]);
+  const roll = (Math.atan2(ay, az) * 180) / Math.PI;
+  const pitch = (Math.atan2(-ax, Math.hypot(ay, az)) * 180) / Math.PI;
+  return fromEulerDeg(roll, pitch, 0);
 }
 
 /** Construct unit quaternion from ZYX Euler angles in degrees. */

@@ -14,6 +14,7 @@
   import { call } from "../api/client";
   import { IS_WEB_MODE } from "../api/mode";
   import { inventory, topic } from "../stores/app.svelte";
+  import { followBoardTopic } from "../api/live";
   import type { BoardCamera, BoardDevice, BoardView } from "../board/types";
   import { openPopoutStream, startCameraStream, styxListEntries, styxPreviewTopic } from "./cameraStream";
   import {
@@ -36,14 +37,12 @@
     online = true,
     hardware = [],
     cameras = [],
-    appUrl = null,
   }: {
     boardId: string;
     boardName?: string;
     online?: boolean;
     hardware?: BoardDevice[];
     cameras?: BoardCamera[];
-    appUrl?: string | null;
   } = $props();
 
   type GraphNode = {
@@ -547,10 +546,6 @@
   let previewNonce = $state(0);
   let notice = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
 
-  const deviceRec = $derived(inventory().devices.find((d) => d.id === boardId));
-  const resolvedAppUrl = $derived(
-    appUrl ?? deviceRec?.app_url ?? (deviceRec?.ip ? `http://${deviceRec.ip}:5800` : null),
-  );
   const boardView = $derived(topic<BoardView>(`board:${boardId}`));
   const activePipe = $derived(pipelines.find((p) => p.id === activePipeId) ?? pipelines[0]!);
   const selectedNode = $derived(activePipe.nodes.find((n) => n.uid === selectedNodeUid) ?? null);
@@ -1003,7 +998,7 @@
     void loadBoardCatalog(bid, false);
   });
 
-  // ── Live 1 Hz Polling: `board.pipeline.heatmap` & `board.pipeline.detections` ──
+  // ── Live 1 Hz Polling: `board.pipeline.heatmap` (the results come on the detections topic, below) ──
   function parseNodeTimingRow(row: any): NodeTiming | null {
     if (!row || typeof row !== "object") return null;
     const src =
@@ -1065,7 +1060,7 @@
   }
 
   function parseDetectionsResponse(raw: unknown): { items: LiveDetection[]; fw?: number; fh?: number } | null {
-    // `pipeline_detections` (helios/api/board.toml): the active pipeline's `detections` and `poses` (each an
+    // A `pipeline_detections` sample of the detections topic (helios/api/board.toml): `detections` and `poses` (each an
     // AprilTag item as Eidos gives it), its `family` and the frame size.
     const parsed = tryParseJson(raw);
     if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.detections)) return null;
@@ -1219,7 +1214,6 @@
     if (!bid || !isOnline || !activeRun || skip) {
       liveHeatmapByKey = null;
       liveHeatmapTotalUs = null;
-      liveBoardDetections = null;
       return;
     }
 
@@ -1241,24 +1235,6 @@
           return;
         }
       }
-
-      try {
-        const detRaw = await call<unknown>("board.pipeline.detections", { id: bid });
-        if (!alive) return;
-        const parsedDet = parseDetectionsResponse(detRaw);
-        if (parsedDet) {
-          hasLiveDaedalus = true;
-          liveBoardDetections = parsedDet.items;
-          if (parsedDet.fw && parsedDet.fh) {
-            liveFrameSize = { w: parsedDet.fw, h: parsedDet.fh };
-          }
-        }
-      } catch (err) {
-        if (!alive) return;
-        if (isRpcMissingError(err)) {
-          daedalusRpcMissingFor = bid;
-        }
-      }
     };
 
     void poll();
@@ -1268,6 +1244,109 @@
       clearInterval(timer);
     };
   });
+
+  // ── Live results (`<resource>.detections`, helios/api/board.toml) on the preview frame they were found on ──────
+  // The board pushes one `pipeline_detections` per result of the running graph, each named by its source frame's
+  // capture time (`timestamp_ns`). The preview names its frames the same way (SPV1), so a result is drawn on its own
+  // frame: whichever of the two comes in second makes the pair. `sequence` is only read for results that never came.
+  type Shot = { ts: number; src: string };
+  type Result = { ts: number; items: LiveDetection[]; fw?: number; fh?: number };
+  /** The preview frames and results of the last few seconds, by capture time. Not reactive: read by `pairShot`. */
+  let shotRing: Shot[] = [];
+  let resultRing: Result[] = [];
+  /** The newest preview frame's capture time; null while the preview names no frames (an MJPEG `<img>`, a camera
+   *  without a Styx header): then a result is drawn on whatever frame shows, as it comes. */
+  let newestShotTs = $state<number | null>(null);
+  /** The newest result whose own preview frame came in, with that frame. */
+  let pairedShot = $state<Shot | null>(null);
+  /** Results per second: the board's own `rate_hz`, else counted on the results' frame times. */
+  let resultRate = $state<number | null>(null);
+  /** Results the board made that never reached the app (gaps in `sequence`) since the run started. */
+  let missedResults = $state(0);
+  let lastSequence: number | null = null;
+  let resultTimes: number[] = [];
+
+  function resetLiveResults() {
+    shotRing = [];
+    resultRing = [];
+    newestShotTs = null;
+    pairedShot = null;
+    resultRate = null;
+    missedResults = 0;
+    lastSequence = null;
+    resultTimes = [];
+    liveBoardDetections = null;
+  }
+
+  function showResult(r: Result, shot: Shot | null) {
+    liveBoardDetections = r.items;
+    if (r.fw && r.fh) liveFrameSize = { w: r.fw, h: r.fh };
+    if (shot) pairedShot = shot;
+  }
+
+  function takeShot(ts: number, src: string) {
+    newestShotTs = ts;
+    shotRing.push({ ts, src });
+    if (shotRing.length > 40) shotRing.shift();
+    const r = resultRing.find((x) => x.ts === ts);
+    if (r) showResult(r, { ts, src });
+  }
+
+  function takeResult(raw: unknown) {
+    const sample = tryParseJson(raw);
+    if (!sample || typeof sample !== "object") return;
+    if (sample.active !== true) {
+      liveBoardDetections = null;
+      return;
+    }
+    const parsed = parseDetectionsResponse(sample);
+    if (!parsed) return;
+    hasLiveDaedalus = true;
+    const ts = typeof sample.timestamp_ns === "number" ? sample.timestamp_ns : null;
+    const seq = typeof sample.sequence === "number" ? sample.sequence : null;
+    if (seq !== null) {
+      if (lastSequence !== null && seq > lastSequence + 1) missedResults += seq - lastSequence - 1;
+      if (lastSequence === null || seq > lastSequence) lastSequence = seq;
+    }
+    if (ts !== null) {
+      resultTimes.push(ts);
+      while (resultTimes.length > 2 && ts - resultTimes[0]! > 2e9) resultTimes.shift();
+    }
+    const span = resultTimes.length > 1 ? resultTimes[resultTimes.length - 1]! - resultTimes[0]! : 0;
+    const counted = span > 0 ? ((resultTimes.length - 1) * 1e9) / span : null;
+    resultRate = typeof sample.rate_hz === "number" && sample.rate_hz > 0 ? sample.rate_hz : counted;
+    const r: Result = { ts: ts ?? -1, items: parsed.items, fw: parsed.fw, fh: parsed.fh };
+    if (ts === null || newestShotTs === null) {
+      showResult(r, null);
+      return;
+    }
+    resultRing.push(r);
+    if (resultRing.length > 64) resultRing.shift();
+    const shot = shotRing.find((x) => x.ts === ts);
+    if (shot) showResult(r, shot);
+  }
+
+  $effect(() => {
+    const bid = boardId;
+    const run = runningPipeId;
+    if (!bid || !online || !run || daedalusRpcMissingFor === bid) {
+      untrack(resetLiveResults);
+      return;
+    }
+    untrack(resetLiveResults);
+    return followBoardTopic<unknown>(bid, "detections", takeResult);
+  });
+
+  /** A paired frame is shown while it is recent (a second behind the newest), and its result with it; past that the
+   *  newest frame shows bare, never under a result found on another frame. */
+  const pairedFresh = $derived(
+    pairedShot !== null && newestShotTs !== null && newestShotTs - pairedShot.ts < 1e9,
+  );
+  const resultRateText = $derived(
+    resultRate === null
+      ? ""
+      : `results ${resultRate >= 10 ? Math.round(resultRate) : resultRate.toFixed(1)}/s${missedResults > 0 ? ` · ${missedResults} missed` : ""}`,
+  );
 
   // ── Live Parameter Patch (`board.pipeline.patch`) ───────────────────────────
   function schedulePipelinePatch(node: GraphNode, param: CatalogParam, nextVal: number | string, immediate = false) {
@@ -1520,14 +1599,9 @@
     if (!online) return null;
     const topic = liveCameraTopic;
     if (!topic) return null;
+    // Atlas served by the board's own app streams the topic from that same origin. Otherwise the preview is read over
+    // Orion (`board.camera.frame`, below), the one way to a board: never from an HTTP port guessed beside it.
     if (IS_WEB_MODE) return `/stream?topic=${encodeURIComponent(topic)}`;
-    if (
-      (hasLiveDaedalus || activeCamera?.kind === "topic") &&
-      resolvedAppUrl &&
-      (resolvedAppUrl.startsWith("http://") || resolvedAppUrl.startsWith("https://"))
-    ) {
-      return `${resolvedAppUrl.replace(/\/+$/, "")}/stream?topic=${encodeURIComponent(topic)}`;
-    }
     return null;
   });
 
@@ -1541,6 +1615,8 @@
     if (usePipelinePreviewMjpeg && pipelinePreviewUrl) {
       return previewNonce > 0 ? `${pipelinePreviewUrl}&_t=${previewNonce}` : pipelinePreviewUrl;
     }
+    // A result paired with its own frame shows on that frame (at most a second behind the newest).
+    if (pairedFresh && pairedShot) return pairedShot.src;
     return camSrc;
   });
 
@@ -1561,6 +1637,7 @@
       if (u.src) camSrc = u.src;
       streamFps = u.fps;
       camStatus = u.status;
+      if (u.src && u.source) takeShot(u.source.timestampNs, u.src);
     });
   });
 
@@ -1589,10 +1666,10 @@
   const isDetectionsLive = $derived(isActiveRunning && liveBoardDetections !== null);
 
   const liveDetections = $derived.by((): LiveDetection[] => {
-    if (isActiveRunning && liveBoardDetections !== null) {
-      return liveBoardDetections;
-    }
-    return [];
+    if (!isActiveRunning || liveBoardDetections === null) return [];
+    // While the preview names its frames, a result is drawn only on the frame it was found on.
+    if (newestShotTs !== null && !usePipelinePreviewMjpeg && !pairedFresh) return [];
+    return liveBoardDetections;
   });
 
 
@@ -2096,21 +2173,27 @@
 {#snippet annotatedOverlaySvg(compact?: boolean)}
   {@const vw = isDetectionsLive ? liveFrameSize.w : 1280}
   {@const vh = isDetectionsLive ? liveFrameSize.h : 720}
+  <!-- Drawn in the frame's own pixels. The marks and labels keep about one size on screen whatever the frame's: they
+       are sized for the preview as shown (about 380 px wide floating and compact, 640 px otherwise). -->
+  {@const k = vw / (compact ? 380 : 640)}
   {@const midX = vw / 2}
   {@const midY = vh / 2}
   <svg class="annot-svg" viewBox="0 0 {vw} {vh}" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
     <!-- Center reticle -->
-    <line x1={midX - 24} y1={midY} x2={midX + 24} y2={midY} stroke="rgba(255,255,255,0.45)" stroke-width="1.5" />
-    <line x1={midX} y1={midY - 24} x2={midX} y2={midY + 24} stroke="rgba(255,255,255,0.45)" stroke-width="1.5" />
-    <circle cx={midX} cy={midY} r="18" fill="none" stroke="rgba(255,255,255,0.25)" stroke-width="1.2" stroke-dasharray="4 4" />
+    <line x1={midX - 24 * k} y1={midY} x2={midX + 24 * k} y2={midY} stroke="rgba(255,255,255,0.45)" stroke-width={1.5 * k} />
+    <line x1={midX} y1={midY - 24 * k} x2={midX} y2={midY + 24 * k} stroke="rgba(255,255,255,0.45)" stroke-width={1.5 * k} />
+    <circle cx={midX} cy={midY} r={18 * k} fill="none" stroke="rgba(255,255,255,0.25)" stroke-width={1.2 * k} stroke-dasharray="{4 * k} {4 * k}" />
 
     {#if activeOverlayStyle !== "Crosshair Only"}
       {#each liveDetections as det (det.id)}
         {@const col = pipelineKind === "fiducial" ? "#10b981" : "#f59e0b"}
         {@const cx = det.x + det.w / 2}
         {@const cy = det.y + det.h / 2}
-        {@const pillW = compact ? 186 : 236}
-        {@const pillY = Math.max(4, det.y - 34)}
+        {@const pillW = (compact ? 186 : 236) * k}
+        {@const pillH = 28 * k}
+        {@const pillY = Math.max(4 * k, det.y - 34 * k)}
+        {@const pillX = Math.max(4 * k, Math.min(vw - pillW - 4 * k, det.x))}
+        {@const line = (compact ? 4 : 3) * k}
         <g>
           <!-- Real 4-corner polygon when reported by eidos:detections, else bounding box -->
           {#if det.corners && det.corners.length >= 4}
@@ -2118,10 +2201,10 @@
               points={det.corners.map((pt) => `${pt[0].toFixed(1)},${pt[1].toFixed(1)}`).join(" ")}
               fill={pipelineKind === "fiducial" ? "rgba(16, 185, 129, 0.14)" : "rgba(245, 158, 11, 0.16)"}
               stroke={col}
-              stroke-width={compact ? 4 : 3}
+              stroke-width={line}
             />
             {#each det.corners as pt, ci (`c-${ci}`)}
-              <circle cx={pt[0]} cy={pt[1]} r="4.5" fill={col} />
+              <circle cx={pt[0]} cy={pt[1]} r={4.5 * k} fill={col} />
             {/each}
           {:else}
             <rect
@@ -2129,43 +2212,34 @@
               y={det.y}
               width={det.w}
               height={det.h}
-              rx={pipelineKind === "color" ? 28 : 4}
+              rx={(pipelineKind === "color" ? 28 : 4) * k}
               fill={pipelineKind === "fiducial" ? "rgba(16, 185, 129, 0.12)" : "rgba(245, 158, 11, 0.16)"}
               stroke={col}
-              stroke-width={compact ? 4 : 3}
+              stroke-width={line}
             />
-            <circle cx={det.x} cy={det.y} r="5" fill={col} />
-            <circle cx={det.x + det.w} cy={det.y} r="5" fill={col} />
-            <circle cx={det.x + det.w} cy={det.y + det.h} r="5" fill={col} />
-            <circle cx={det.x} cy={det.y + det.h} r="5" fill={col} />
+            <circle cx={det.x} cy={det.y} r={5 * k} fill={col} />
+            <circle cx={det.x + det.w} cy={det.y} r={5 * k} fill={col} />
+            <circle cx={det.x + det.w} cy={det.y + det.h} r={5 * k} fill={col} />
+            <circle cx={det.x} cy={det.y + det.h} r={5 * k} fill={col} />
           {/if}
 
           <!-- 3D Axis Gizmo for fiducials when 3D Axes + IDs -->
           {#if pipelineKind === "fiducial" && activeOverlayStyle === "3D Axes + IDs"}
-            <line x1={cx} y1={cy} x2={cx + 52} y2={cy - 8} stroke="#ef4444" stroke-width="3.5" stroke-linecap="round" />
-            <line x1={cx} y1={cy} x2={cx - 8} y2={cy - 52} stroke="#22c55e" stroke-width="3.5" stroke-linecap="round" />
-            <line x1={cx} y1={cy} x2={cx + 26} y2={cy + 36} stroke="#38bdf8" stroke-width="3.5" stroke-linecap="round" />
+            <line x1={cx} y1={cy} x2={cx + 52 * k} y2={cy - 8 * k} stroke="#ef4444" stroke-width={3.5 * k} stroke-linecap="round" />
+            <line x1={cx} y1={cy} x2={cx - 8 * k} y2={cy - 52 * k} stroke="#22c55e" stroke-width={3.5 * k} stroke-linecap="round" />
+            <line x1={cx} y1={cy} x2={cx + 26 * k} y2={cy + 36 * k} stroke="#38bdf8" stroke-width={3.5 * k} stroke-linecap="round" />
           {:else}
-            <line x1={cx - 12} y1={cy} x2={cx + 12} y2={cy} stroke={col} stroke-width="2.5" />
-            <line x1={cx} y1={cy - 12} x2={cx} y2={cy + 12} stroke={col} stroke-width="2.5" />
+            <line x1={cx - 12 * k} y1={cy} x2={cx + 12 * k} y2={cy} stroke={col} stroke-width={2.5 * k} />
+            <line x1={cx} y1={cy - 12 * k} x2={cx} y2={cy + 12 * k} stroke={col} stroke-width={2.5 * k} />
           {/if}
 
           <!-- Tag / Target ID label pill -->
-          <rect
-            x={Math.max(4, Math.min(vw - pillW - 4, det.x))}
-            y={pillY}
-            width={pillW}
-            height="28"
-            rx="6"
-            fill="rgba(9, 12, 16, 0.88)"
-            stroke={col}
-            stroke-width="1.6"
-          />
+          <rect x={pillX} y={pillY} width={pillW} height={pillH} rx={6 * k} fill="rgba(9, 12, 16, 0.88)" stroke={col} stroke-width={1.6 * k} />
           <text
-            x={Math.max(4, Math.min(vw - pillW - 4, det.x)) + 10}
-            y={pillY + 19}
+            x={pillX + 10 * k}
+            y={pillY + 19 * k}
             fill="#f8fafc"
-            font-size={compact ? "15" : "14"}
+            font-size={(compact ? 15 : 14) * k}
             font-weight="700"
             font-family="ui-monospace, Menlo, monospace"
           >
@@ -2689,6 +2763,9 @@
                 {estFps} fps est
               {/if}
             </span>
+            {#if resultRateText}
+              <span class="chip {missedResults > 0 ? 'warn' : 'ok'} mono" data-pipeline-result-rate>{resultRateText}</span>
+            {/if}
             <button
               type="button"
               class="btn sm quiet"
@@ -3140,7 +3217,7 @@
                 <span class="live-dot-sm" style="background:{previewLiveNow ? 'var(--ok)' : 'var(--fg-faint)'}"></span>
                 <b style="font-size:11px;white-space:nowrap">Live Preview</b>
                 <span class="faint mono" style="font-size:10.5px;white-space:nowrap">
-                  · {liveDetections.length} {liveDetections.length === 1 ? "tag" : "tags"} · {displayFps} fps
+                  · {liveDetections.length} {liveDetections.length === 1 ? "tag" : "tags"} · {displayFps} fps{resultRateText ? ` · ${resultRateText}` : ""}
                 </span>
                 <button
                   type="button"
@@ -3188,7 +3265,9 @@
                   <span class="chip {isDetectionsLive ? 'ok' : 'neu'} mono" style="font-size:10px">
                     {liveDetections.length} {liveDetections.length === 1 ? "tag" : "tags"}
                   </span>
-                  <span class="faint mono" style="font-size:10px;white-space:nowrap">{displayFps} fps</span>
+                  <span class="faint mono" style="font-size:10px;white-space:nowrap" data-pipeline-rates>
+                    {camStatus === "live" && streamFps > 0 ? `camera ${streamFps} fps` : `${estFps} fps est`}{resultRateText ? ` · ${resultRateText}` : ""}
+                  </span>
                   <span class="sp"></span>
                   <button
                     type="button"

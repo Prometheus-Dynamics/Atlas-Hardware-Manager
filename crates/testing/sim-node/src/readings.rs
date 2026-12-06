@@ -407,6 +407,11 @@ const UNIT_METHODS: &[MethodSpec] = &[
     },
 ];
 
+// The motion unit's acceleration is the simulated board's resting IMU, as the app reads it for the 3D view: a
+// simulated board is drawn as the Raze, whose IMU sits turned in the case (Atlas `CASE_IN_IMU`: 180° about the
+// x = -y axis, so (x, y, z) in the case reads (-y, -x, -z) in the IMU). The case stands upright, tilted 6° about its
+// x, so the IMU reads gravity as (-9.81 sin 6°, 0, -9.81 cos 6°) and sways by a few tenths, a new sample every tick.
+// Read upright (+9.8 on z), the case was drawn upside down.
 const UNIT: &[Item] = &[
     Item {
         name: "accel_x",
@@ -419,10 +424,10 @@ const UNIT: &[Item] = &[
         group: Some("accel"),
         method: Some(1),
         reading: Some(Reading::ThreeAxes),
-        sample: Sample::Float {
-            base: 0.0,
-            span: 1.0,
-            period: 8,
+        sample: Sample::Wave {
+            base: -1.03,
+            span: 0.3,
+            period: 150,
         },
         ..PLAIN
     },
@@ -437,10 +442,10 @@ const UNIT: &[Item] = &[
         group: Some("accel"),
         method: Some(2),
         reading: Some(Reading::ThreeAxes),
-        sample: Sample::Float {
+        sample: Sample::Wave {
             base: 0.0,
-            span: 1.0,
-            period: 6,
+            span: 0.3,
+            period: 200,
         },
         ..PLAIN
     },
@@ -455,10 +460,10 @@ const UNIT: &[Item] = &[
         group: Some("accel"),
         method: Some(3),
         reading: Some(Reading::ThreeAxes),
-        sample: Sample::Float {
-            base: 9.8,
-            span: 0.2,
-            period: 4,
+        sample: Sample::Wave {
+            base: -9.76,
+            span: 0.05,
+            period: 100,
         },
         ..PLAIN
     },

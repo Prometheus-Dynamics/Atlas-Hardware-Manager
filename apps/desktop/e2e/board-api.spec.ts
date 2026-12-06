@@ -2,7 +2,7 @@
 // resource): the Logs page reads the board's journal, by unit, and follows it; Restart Software asks the
 // board, and the board's journal says so. A board without that resource shows neither.
 import type { Page } from "@playwright/test";
-import { type Bridge, DEMO, SETTLE, demoSettled, expect, test } from "./bridge";
+import { type Bridge, DEMO, SETTLE, demoSettled, expect, expectNoOverflow, test } from "./bridge";
 
 const BOARD = DEMO.running;
 
@@ -111,11 +111,12 @@ test("board.pipeline.catalog pages, and the Nodes list holds every page's nodes"
 
 // With daedalusd running, the Pipelines page reads the board's answers by helios/api/board.toml's shapes: the
 // stored pipelines (`graphs`), and once one is activated by a click, its step timings (`heatmap`, 1200 + 800 µs)
-// and its tag (`detections`).
+// and its tag, from the board's detections topic (`<resource>.detections`, one result per camera frame): drawn on the
+// preview frame of the same capture time, at the results' own rate (15 a second, the simulated camera's).
 test("Pipelines lists the board's stored pipelines, and an activated one shows its timings and tag", async ({ app, bridge }) => {
   await demoSettled(app);
   const id = BOARD.id;
-  await bridge.call("sim.node", { helios_catalog: 3 });
+  await bridge.call("sim.node", { helios_catalog: 3, styx: true });
   await expect
     .poll(async () => ((await bridge.call("board.helios.offers", { id })) as { calls: string[] }).calls, SETTLE)
     .toContain("board.pipeline.activate");
@@ -129,5 +130,13 @@ test("Pipelines lists the board's stored pipelines, and an activated one shows i
   await expect(stored.locator(".state-pill.running")).toBeVisible(SETTLE);
   const workspace = app.locator('[data-workspace="pipelines"]');
   await expect(workspace).toContainText("2.0 ms · 120 fps · live", SETTLE);
-  await expect(workspace).toContainText("1 tag");
+  await expect(workspace).toContainText("1 tag", SETTLE);
+  // The camera's rate (its preview frames' capture times) beside the results' own: both 15 a second in the simulation.
+  await expect(workspace.locator("[data-pipeline-rates]")).toHaveText(/^camera 1[3-7] fps · results 15\/s$/, SETTLE);
+  // The tag is drawn in the frame's own pixels (160 x 120), on the frame it was found on: while the preview names its
+  // frames, a result is drawn only over its own frame, so the tag being there means it was paired.
+  const overlay = workspace.locator("[data-pipeline-preview-pane] .annot-svg");
+  await expect(overlay).toHaveAttribute("viewBox", "0 0 160 120", SETTLE);
+  await expect(overlay.locator("polygon")).toHaveCount(1);
+  await expectNoOverflow(app);
 });

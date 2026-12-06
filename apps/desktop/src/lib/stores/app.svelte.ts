@@ -31,24 +31,43 @@ export type FastTelemetry = {
   scalars: Record<string, number>;
 };
 
-const fastLatest = new Map<string, FastTelemetry>();
-const fastSubs = new Map<string, Set<(frame: FastTelemetry) => void>>();
+/** Topics read sample by sample, outside Svelte's reactivity: a board's 20 Hz hardware/IMU frames, and each tag
+ * result and calibration message as the board makes it (HeliOS `detections:*`, `calibration:*`). */
+const LIVE = ["board_fast:", "detections:", "calibration:"];
+const isLive = (name: string) => LIVE.some((prefix) => name.startsWith(prefix));
+const liveLatest = new Map<string, unknown>();
+const liveSubs = new Map<string, Set<(sample: unknown) => void>>();
+
+/** Each sample of live topic `name` as it comes (the newest one at once, when there is one). */
+export function subscribeLive<T>(name: string, fn: (sample: T) => void): () => void {
+  let set = liveSubs.get(name);
+  if (!set) {
+    set = new Set();
+    liveSubs.set(name, set);
+  }
+  const each = fn as (sample: unknown) => void;
+  set.add(each);
+  const existing = liveLatest.get(name);
+  if (existing !== undefined) each(existing);
+  return () => {
+    set?.delete(each);
+    if (set && set.size === 0) liveSubs.delete(name);
+  };
+}
+
+function takeLive(name: string, data: unknown) {
+  if (data === null || data === undefined) {
+    liveLatest.delete(name);
+    return;
+  }
+  if (typeof data !== "object") return;
+  liveLatest.set(name, data);
+  liveSubs.get(name)?.forEach((fn) => fn(data));
+}
 
 /** Subscribe to 20 Hz non-reactive hardware/IMU frames (zero Svelte DOM churn). */
 export function subscribeFast(boardId: string, fn: (frame: FastTelemetry) => void): () => void {
-  const key = `board_fast:${boardId}`;
-  let set = fastSubs.get(key);
-  if (!set) {
-    set = new Set();
-    fastSubs.set(key, set);
-  }
-  set.add(fn);
-  const existing = fastLatest.get(key);
-  if (existing) fn(existing);
-  return () => {
-    set?.delete(fn);
-    if (set && set.size === 0) fastSubs.delete(key);
-  };
+  return subscribeLive<FastTelemetry>(`board_fast:${boardId}`, fn);
 }
 
 export function topic<T>(name: string): T | undefined {
@@ -73,12 +92,8 @@ function onSnapshot(snapshot: Snapshot) {
   app.mode = snapshot.mode;
   for (const name of Object.keys(topics)) if (!(name in snapshot.topics)) delete topics[name];
   for (const [name, data] of Object.entries(snapshot.topics)) {
-    if (name.startsWith("board_fast:")) {
-      if (data && typeof data === "object") {
-        const frame = data as FastTelemetry;
-        fastLatest.set(name, frame);
-        fastSubs.get(name)?.forEach((fn) => fn(frame));
-      }
+    if (isLive(name)) {
+      takeLive(name, data);
     } else {
       topics[name] = data;
     }
@@ -89,14 +104,8 @@ function onSnapshot(snapshot: Snapshot) {
 }
 
 function onUpdate(update: Update) {
-  if (update.topic.startsWith("board_fast:")) {
-    if (update.data === null) {
-      fastLatest.delete(update.topic);
-    } else {
-      const frame = update.data as FastTelemetry;
-      fastLatest.set(update.topic, frame);
-      fastSubs.get(update.topic)?.forEach((fn) => fn(frame));
-    }
+  if (isLive(update.topic)) {
+    takeLive(update.topic, update.data);
     return;
   }
   if (update.data === null) delete topics[update.topic];

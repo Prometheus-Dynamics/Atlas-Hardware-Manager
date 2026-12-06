@@ -110,6 +110,8 @@ for (const colorScheme of ["light", "dark"] as const) {
       // Every kept view is in sight, none cut off by the list's height.
       for (const view of await tab.locator("[data-cal-view]").all()) await expect(view).toBeInViewport({ ratio: 1 });
       await expect(tab.locator("[data-cal-cells]")).toContainText("of 64 cells hold kept corners");
+      // Each kept view shows the frame it was kept from (`calibration.view`'s image), asked one at a time.
+      await expect(tab.locator("[data-cal-thumb]")).toHaveCount(12, SETTLE);
 
       // Drop the first view: the board drops it, the list loses it; one more capture brings 12 back.
       await tab.locator('[data-cal-drop="0"]').click();
@@ -118,11 +120,29 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(views).toHaveText(/^11 views kept/, SETTLE);
       await fill(12);
 
+      // The kept list is the board's (`frame.kept`): the page reloaded finds the same 12 views, not an empty list.
+      await app.reload();
+      await demoSettled(app);
+      await app.locator("aside.side").getByText(BOARD.name, { exact: true }).click();
+      await app.locator('[data-ws="calibration"]').click();
+      await expect(tab.locator("[data-cal-view]")).toHaveCount(12, SETTLE);
+      await expect(tab.locator('[data-cal-view="0"]')).toHaveCount(0);
+
       await tab.locator("[data-cal-solve]").click();
       await expect(tab.locator("[data-cal-note]")).toHaveText("Solved: 0.183 px over 12 views.", SETTLE);
       await expect(tab.locator("[data-cal-report]")).toContainText("held out 0.204 px");
       // Each kept view now carries its error from the solve.
       await expect(tab.locator('[data-cal-view="1"]')).toContainText(" px");
+      // A kept view opened shows its own frame, its corners and where the solve puts them (arrows, enlarged).
+      await tab.locator('[data-cal-open="1"]').click();
+      const inspect = tab.locator('[data-cal-inspect="1"]');
+      await expect(inspect.locator("img")).toBeVisible(SETTLE);
+      await expect(inspect.locator("circle")).toHaveCount(54);
+      await expect(inspect.locator(".cal-arrow")).toHaveCount(54);
+      await expect(tab.locator("[data-cal-inspect-facts]")).toHaveText(/^view 1 · 54 corners · \d\.\d{3} px after the last solve · arrows ×20$/);
+      await expectNoOverflow(app);
+      await tab.locator("[data-cal-live]").click();
+      await expect(tab.locator("[data-cal-preview]")).toBeVisible();
       await tab.locator("[data-cal-save]").click();
       await expect(tab.locator("[data-cal-note]")).toHaveText(
         // What became of the tag graph is said too (HeliOS 5a512da7): the simulated board runs none here.
@@ -139,6 +159,9 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(tab.locator("[data-cal-bars] .cal-bar")).toHaveCount(12);
       await expect(tab.locator("[data-cal-heatmap] canvas")).toBeVisible();
       await expect(tab.locator("[data-cal-warp] canvas")).toBeVisible();
+      // Where the target was in each view (the solve's per-view pose): one mark a view, and the span they cover.
+      await expect(tab.locator("[data-cal-poses] [data-cal-pose]")).toHaveCount(12);
+      await expect(tab.locator("[data-cal-pose-span]")).toContainText(/Distance[\s\S]* m[\s\S]*Turned[\s\S]*°[\s\S]*Tilted/);
       // Every card of the step fits the window: nothing scrolls.
       await expectNoOverflow(app);
       await expect(tab.locator("[data-cal-radial-curve]")).toHaveAttribute("d", /^M34\.0,60\.0 L/);

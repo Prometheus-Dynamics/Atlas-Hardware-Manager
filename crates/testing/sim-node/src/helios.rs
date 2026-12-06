@@ -43,6 +43,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use orion::actions::{ActionDecl, Outcome, Registration, Request, Target};
 use orion::provider::ResourceState;
 use orion::records::{RecordClass, RecordEntry};
+use orion::topics::{Field, FieldId, FieldType, OnSubscribe, Publisher, SampleTime, TopicDecl};
 use orion::types::{HlcTimestamp, ResourceName};
 use orion::{Address, Orion};
 use orion_msg_records::{Offered, ResourceDescription, ResourceRecord};
@@ -53,7 +54,7 @@ use serde_json::{Value, json};
 /// The program name it connects as (a board's is `helios-api`).
 pub const PROGRAM: &str = "helios-api";
 /// The calls it offers.
-pub const CALLS: [&str; 26] = [
+pub const CALLS: [&str; 27] = [
     "board.journal",
     "board.journal.units",
     "board.software.restart",
@@ -72,6 +73,7 @@ pub const CALLS: [&str; 26] = [
     "calibration.frames",
     "calibration.capture",
     "calibration.drop_views",
+    "calibration.view",
     "calibration.reset",
     "calibration.solve",
     "calibration.save",
@@ -100,8 +102,21 @@ pub const CATALOG_PER_PAGE: usize = 2;
 pub const LINE_EVERY: Duration = Duration::from_secs(1);
 /// helios-api's most lines in one answer (`journal.rs` `MAX_LINES`).
 const MAX_LINES: u64 = 5000;
-/// How often the loop wakes when nothing is asked.
-const TICK: Duration = Duration::from_millis(20);
+/// How often the loop wakes when nothing is asked: under a frame period of the simulated camera, so each frame's
+/// tag result and calibration message go out as that frame comes (helios-api's loop wakes every 5 ms).
+const TICK: Duration = Duration::from_millis(5);
+/// The live topics after the resource's name, their largest sample and the samples each keeps, as helios-api
+/// declares them (`orion_api.rs` `TOPICS` at HeliOS aad1ad1b): `detections` one sample per tag result, `calibration`
+/// one per calibration frame message or solve result.
+const TOPICS: [(&str, u32, u32); 2] =
+    [("detections", 64 * 1024, 8), ("calibration", 256 * 1024, 8)];
+/// Each topic's one field: the JSON text.
+const FIELDS: [Field<'static>; 1] = [Field {
+    name: "json",
+    ty: FieldType::Text,
+    unit: "",
+    type_name: "",
+}];
 
 /// The board's resource: `helios-` and its board id (`<family>:<serial>`), every character a resource
 /// name may not hold, and the `:`, made a `-`; at most 48 bytes (HeliOS `orion_api.rs`
@@ -440,24 +455,47 @@ impl Journal {
         })
     }
 
-    /// `pipeline_detections`: the one tag the active pipeline sees, and its pose.
+    /// `pipeline_detections`: the active pipeline's result for the newest camera frame (what the detections topic
+    /// carried last, as helios-api answers it).
     fn detections(&self) -> Value {
+        self.detections_at(crate::calibration::newest_frame_ns())
+    }
+
+    /// The active pipeline's result for the simulated camera frame captured at `timestamp_ns`: its one tag, moving
+    /// across the frame, and its pose, stamped with that frame's capture time and sequence so a viewer draws it on
+    /// that very preview frame.
+    fn detections_at(&self, timestamp_ns: u64) -> Value {
         let Some(active) = &self.active else {
             return json!({ "active": false, "detections": [], "poses": [] });
         };
+        let period = crate::styx::frame_period_ns(crate::styx::CAM0_FPS_MILLI);
+        let (width, height) = crate::calibration::SIZE;
+        let phase = (timestamp_ns % 6_000_000_000) as f64 / 6e9 * std::f64::consts::TAU;
+        let (x, y, side) = (
+            f64::from(width) * (0.5 + 0.25 * phase.sin()),
+            f64::from(height) * 0.5,
+            20.0,
+        );
+        let r = |v: f64| (v * 100.0).round() / 100.0;
+        let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+            .map(|(dx, dy)| json!([r(x + dx * side / 2.0), r(y + dy * side / 2.0)]));
         json!({
             "active": true,
             "graph": active.graph,
             "run_id": active.run_id,
+            "camera": CALIBRATION_STREAM,
             "family": active.family,
             "tracked": active.tracked,
-            "frame_width": 1280,
-            "frame_height": 720,
+            "sequence": timestamp_ns / period,
+            "timestamp_ns": timestamp_ns,
+            "frame_width": width,
+            "frame_height": height,
+            "rate_hz": f64::from(crate::styx::CAM0_FPS_MILLI) / 1000.0,
+            "at_ms": wall_ms(),
             "detections": [{
-                "id": TAG_ID, "family": active.family, "hamming": 0, "decision_margin": 61.5,
-                "corners": [[560.0, 300.0], [720.0, 300.0], [720.0, 460.0], [560.0, 460.0]],
+                "id": TAG_ID, "family": active.family, "hamming": 0, "decision_margin": 61.5, "corners": corners,
             }],
-            "poses": [{ "id": TAG_ID, "pose": { "translation": [0.1, -0.05, 1.5] } }],
+            "poses": [{ "id": TAG_ID, "pose": { "translation": [r(0.25 * phase.sin()), -0.05, 1.5] } }],
         })
     }
 
@@ -763,6 +801,10 @@ struct Served {
     _orion: Orion,
     requests: Registration,
     journal: Journal,
+    /// The `detections` and `calibration` topics, in [`TOPICS`]' order.
+    topics: Vec<Publisher>,
+    /// The capture time of the last camera frame whose updates went out.
+    last_frame: u64,
 }
 
 impl Served {
@@ -787,9 +829,27 @@ impl Served {
                     .map_err(|e| e.to_string())?,
             );
         }
+        let mut topics = Vec::with_capacity(TOPICS.len());
+        for (topic, max_payload, history) in TOPICS {
+            let full = format!("{name}.{topic}");
+            topics.push(
+                orion
+                    .declare(&TopicDecl {
+                        name: &full,
+                        fields: &FIELDS,
+                        history,
+                        expiry_ms: 0,
+                        max_payload,
+                        on_subscribe: OnSubscribe::Latest,
+                    })
+                    .map_err(|e| format!("declare {full}: {e}"))?,
+            );
+        }
         write_record(&orion, &resource)?;
         Ok(Self {
             _orion: orion,
+            topics,
+            last_frame: 0,
             requests: requests.expect("CALLS is not empty"),
             journal: Journal {
                 catalog: catalog_nodes(nodes),
@@ -807,7 +867,15 @@ impl Served {
                 Ok(Some(Request::Run {
                     call, name, args, ..
                 })) => {
-                    let (outcome, output, detail) = match self.journal.answer(&name, &args) {
+                    let answered = self.journal.answer(&name, &args);
+                    // A solve's result goes out on the calibration topic as it is made.
+                    if name == "calibration.solve"
+                        && answered.is_ok()
+                        && let Some(update) = self.journal.calibration.result_update()
+                    {
+                        self.give(1, &update);
+                    }
+                    let (outcome, output, detail) = match answered {
                         Ok(value) => (Outcome::Succeeded, value.to_string(), String::new()),
                         Err(detail) => (Outcome::Failed, String::new(), detail),
                     };
@@ -822,7 +890,35 @@ impl Served {
                 Ok(_) => {}
                 Err(_) => return,
             }
+            self.each_frame();
         }
+    }
+
+    /// Once per simulated camera frame: the running pipeline's tag result and the calibration session's frame
+    /// message for it, each on its topic, as helios-api gives them from daedalusd's output watch.
+    fn each_frame(&mut self) {
+        let at = crate::calibration::newest_frame_ns();
+        if at == self.last_frame {
+            return;
+        }
+        self.last_frame = at;
+        if self.journal.active.is_some() {
+            let result = self.journal.detections_at(at);
+            self.give(0, &result);
+        }
+        if let Some(update) = self.journal.calibration.update_at(at) {
+            self.give(1, &update);
+        }
+    }
+
+    /// Publishes `value` on topic `index` of [`TOPICS`], stamped now. A sample that does not go out is left: the
+    /// next frame's does.
+    fn give(&mut self, index: usize, value: &Value) {
+        let _ = self.topics[index].publish(
+            FieldId(0),
+            SampleTime::from_nanos(crate::styx::monotonic_ns()),
+            value.to_string().as_bytes(),
+        );
     }
 }
 
@@ -831,8 +927,13 @@ fn write_record(orion: &Orion, resource: &ResourceName) -> Result<(), String> {
     let name = resource.as_str();
     let actions: Vec<String> = CALLS.iter().map(|call| format!("{name}.{call}")).collect();
     let actions: Vec<Offered<'_>> = actions.iter().map(|name| Offered { name }).collect();
+    let topics: Vec<String> = TOPICS
+        .iter()
+        .map(|(topic, ..)| format!("{name}.{topic}"))
+        .collect();
+    let topics: Vec<Offered<'_>> = topics.iter().map(|name| Offered { name }).collect();
     let description = ResourceDescription {
-        topics: List::default(),
+        topics: List::new(&topics),
         actions: List::new(&actions),
         labels: List::default(),
     };
@@ -991,6 +1092,107 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// `value` has only the fields of shape `shape` in board.toml, and each that may not be absent.
+    fn assert_fits(api: &toml::Table, shape: &str, value: &Value) {
+        let fields = api["shape"][shape]["fields"].as_array().unwrap();
+        let object = value
+            .as_object()
+            .unwrap_or_else(|| panic!("{shape}: {value} is not an object"));
+        for key in object.keys() {
+            assert!(
+                fields.iter().any(|f| f["name"].as_str() == Some(key)),
+                "`{key}` is not a field of {shape}"
+            );
+        }
+        for field in fields {
+            let (name, ty) = (
+                field["name"].as_str().unwrap(),
+                field["type"].as_str().unwrap(),
+            );
+            assert!(
+                ty.starts_with('?') || object.contains_key(name),
+                "{shape} field `{name}` is left out"
+            );
+        }
+    }
+
+    /// The live topics and `calibration.view` give helios-api's shapes (HeliOS aad1ad1b): a tag result stamped with
+    /// its frame's capture time and sequence; a calibration frame message per frame, its kept views listed with
+    /// their frames' times; a solve's result with each view's pose; a kept view's corners as kept and reprojected,
+    /// with its frame's image.
+    #[test]
+    fn the_live_topics_and_a_kept_view_fit_the_board_api() {
+        let api = board_api();
+        let mut journal = Journal {
+            catalog: catalog_nodes(1),
+            ..Journal::new()
+        };
+        journal
+            .answer("board.pipeline.activate", br#"{"name":"sim-apriltag"}"#)
+            .unwrap();
+        let period = crate::styx::frame_period_ns(crate::styx::CAM0_FPS_MILLI);
+        let result = journal.detections_at(40 * period);
+        assert_fits(&api, "pipeline_detections", &result);
+        assert_eq!(
+            (result["timestamp_ns"].as_u64(), result["sequence"].as_u64()),
+            (Some(40 * period), Some(40))
+        );
+
+        assert!(
+            journal.calibration.update_at(period).is_none(),
+            "no session, no update"
+        );
+        journal.calibration.set_target(true);
+        journal
+            .answer(
+                "calibration.start",
+                br#"{"target":{"kind":"chessboard","cols":9,"rows":6,"square_m":0.025},"capture":"auto"}"#,
+            )
+            .unwrap();
+        // Auto capture keeps each new pose as its frame comes: walk the target's sweep a frame at a time.
+        let mut last = Value::Null;
+        for n in 0..(9_000_000_000 / period) {
+            last = journal.calibration.update_at(n * period).unwrap();
+            assert_fits(&api, "calibration_update", &last);
+        }
+        let kept = last["frame"]["kept"].as_array().unwrap().clone();
+        assert!(
+            kept.len() >= crate::calibration::MIN_VIEWS,
+            "{} views kept",
+            kept.len()
+        );
+        assert!(kept[1]["timestamp_ns"].as_u64() > kept[0]["timestamp_ns"].as_u64());
+
+        let view = br#"{"view_id":1}"#;
+        let before = journal.answer("calibration.view", view).unwrap();
+        assert_fits(&api, "calibration_view", &before);
+        assert_fits(&api, "calibration_image", &before["image"]);
+        assert_eq!(
+            before["reprojected"],
+            json!([]),
+            "no solve has fitted it yet"
+        );
+        assert_eq!(before["timestamp_ns"], kept[1]["timestamp_ns"]);
+
+        journal.answer("calibration.solve", b"").unwrap();
+        let solved = journal.calibration.result_update().unwrap();
+        assert_fits(&api, "calibration_update", &solved);
+        let pose = &solved["result"]["report"]["per_view"][0]["camera_from_target"];
+        assert!(pose["translation"]["z"].as_f64().unwrap() > 0.1, "{pose}");
+        let after = journal.answer("calibration.view", view).unwrap();
+        assert_eq!(
+            after["reprojected"].as_array().unwrap().len(),
+            after["detected"].as_array().unwrap().len()
+        );
+        assert!(after["rms_px"].is_number());
+        assert_eq!(
+            journal
+                .answer("calibration.view", br#"{"view_id":999}"#)
+                .unwrap_err(),
+            "no kept view has the id 999"
+        );
     }
 
     /// With no daedalusd the catalog is one empty page; with nodes it is paged as helios-api pages it, every

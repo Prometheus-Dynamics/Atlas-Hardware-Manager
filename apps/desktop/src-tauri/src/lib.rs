@@ -19,6 +19,7 @@
 
 pub mod board;
 pub mod board_files;
+pub mod board_live;
 pub mod board_terminal;
 pub mod call;
 pub mod contract;

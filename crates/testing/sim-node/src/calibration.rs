@@ -22,7 +22,7 @@ const SWEEP_NS: u64 = 9_000_000_000;
 
 const NO_SESSION: &str = "no calibration session is running: calibration.start begins one";
 
-/// One kept view: its id, its corners' pixels and its tilt.
+/// One kept view: its id, its corners' pixels, its pose and the capture time of the frame it was kept from.
 #[derive(Debug, Clone)]
 struct View {
     id: u64,
@@ -30,6 +30,7 @@ struct View {
     centre: (f64, f64),
     scale: f64,
     tilt_deg: f64,
+    timestamp_ns: u64,
 }
 
 /// A running session.
@@ -38,6 +39,8 @@ struct Session {
     id: String,
     /// The target's inner corners across and down.
     grid: (u32, u32),
+    /// The target's square (or tag) side, in metres: what a view's distance is worked out from.
+    square_m: f64,
     lens: String,
     capture: String,
     views: Vec<View>,
@@ -88,6 +91,15 @@ fn corners(grid: (u32, u32), centre: (f64, f64), scale: f64, tilt_deg: f64) -> V
 
 fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
+}
+
+/// The square (or tag) side of an `eidos:calibration_target`, in metres.
+fn square_of(target: &Value) -> f64 {
+    ["square_m", "tag_size_m"]
+        .iter()
+        .find_map(|key| target.get(*key).and_then(Value::as_f64))
+        .filter(|side| *side > 0.0)
+        .unwrap_or(0.025)
 }
 
 /// The inner corners across and down of an `eidos:calibration_target`.
@@ -194,6 +206,7 @@ impl Calibration {
                 self.session = Some(Session {
                     id: id.clone(),
                     grid: grid_of(target),
+                    square_m: square_of(target),
                     lens: lens.clone(),
                     capture: capture.clone(),
                     views: Vec::new(),
@@ -226,13 +239,10 @@ impl Calibration {
         };
         match name {
             "calibration.frames" => {
-                let mut frame = frame(session, target, false);
-                // Every keepable view is kept as it comes when the capture is `auto`.
-                if session.capture == "auto" && frame["acceptable"] == true {
-                    frame = frame_kept(session, target);
-                }
+                let frame = next_frame(session, target, newest_frame_ns());
                 Ok(json!({"session": session.id, "frame": frame, "result": session.result}))
             }
+            "calibration.view" => view(session, args),
             "calibration.capture" => {
                 if !target {
                     return Err(
@@ -240,7 +250,7 @@ impl Calibration {
                             .to_owned(),
                     );
                 }
-                Ok(frame_kept(session, target))
+                Ok(frame_kept(session, target, newest_frame_ns()))
             }
             "calibration.drop_views" => {
                 let ids: Vec<u64> = args
@@ -318,6 +328,30 @@ impl Calibration {
 }
 
 impl Calibration {
+    /// The `calibration` topic's update for the camera frame captured at `timestamp_ns`, while a session runs:
+    /// `calibration_update` with that frame's message (helios-api `calibration.rs` `update`). A view that would be
+    /// kept is kept as it comes when the capture is `auto`.
+    pub fn update_at(&mut self, timestamp_ns: u64) -> Option<Value> {
+        let target = self.target;
+        let session = self.session.as_mut()?;
+        let frame = next_frame(session, target, timestamp_ns);
+        Some(json!({
+            "session": session.id, "camera": STREAM, "timestamp_ns": frame["timestamp_ns"],
+            "sequence": frame["sequence"], "frame": frame, "result": Value::Null,
+        }))
+    }
+
+    /// The `calibration` topic's update for the running session's last solve, or `None` with none.
+    pub fn result_update(&self) -> Option<Value> {
+        let session = self.session.as_ref()?;
+        (!session.result.is_null()).then(|| {
+            json!({
+                "session": session.id, "camera": STREAM, "timestamp_ns": Value::Null, "sequence": Value::Null,
+                "frame": Value::Null, "result": session.result,
+            })
+        })
+    }
+
     /// `calibration.put`: an imported calibration of the camera for `width` x `height`, checked as helios-api checks
     /// it and stored as a solve's is.
     fn put(&mut self, args: &Value) -> Result<Value, String> {
@@ -456,20 +490,44 @@ fn check_calibration(calibration: &Value, width: u64, height: u64) -> Result<Val
 }
 
 /// The newest simulated camera frame a reader has: the frame before the one being captured now.
-fn newest_frame_ns() -> u64 {
+pub(crate) fn newest_frame_ns() -> u64 {
     frame_time_ns(
         monotonic_ns().saturating_sub(frame_period_ns(CAM0_FPS_MILLI)),
         CAM0_FPS_MILLI,
     )
 }
 
-/// The newest frame's `frame_json`, as Eidos gives it.
-fn frame(session: &Session, target: bool, accepted: bool) -> Value {
+/// The frame message of the frame captured at `timestamp_ns`, kept as it comes when the capture is `auto`.
+fn next_frame(session: &mut Session, target: bool, timestamp_ns: u64) -> Value {
+    let frame = frame(session, target, false, timestamp_ns);
+    if session.capture == "auto" && frame["acceptable"] == true {
+        return frame_kept(session, target, timestamp_ns);
+    }
+    frame
+}
+
+/// The camera's frame sequence of the frame captured at `timestamp_ns`: frames come on a grid of one period.
+fn sequence_of(timestamp_ns: u64) -> u64 {
+    timestamp_ns / frame_period_ns(CAM0_FPS_MILLI)
+}
+
+/// The `frame_json` of the frame captured at `timestamp_ns`, as Eidos gives it, its kept views listed.
+fn frame(session: &Session, target: bool, accepted: bool, timestamp_ns: u64) -> Value {
     let (width, height) = SIZE;
-    let timestamp_ns = newest_frame_ns();
+    let kept: Vec<Value> = session
+        .views
+        .iter()
+        .map(|v| {
+            json!({
+                "view_id": v.id, "tag": 0, "corner_count": v.corners.len(), "tilt_deg": round2(v.tilt_deg.abs()),
+                "timestamp_ns": v.timestamp_ns,
+            })
+        })
+        .collect();
     let base = |detected: bool| {
         json!({
-            "timestamp_ns": timestamp_ns, "width": width, "height": height, "capture_mode": session.capture,
+            "timestamp_ns": timestamp_ns, "sequence": sequence_of(timestamp_ns), "kept": kept,
+            "width": width, "height": height, "capture_mode": session.capture,
             "detected": detected, "targets": u32::from(detected), "corner_count": 0, "accepted": accepted,
             "acceptable": false, "accepted_count": 0, "view_id": Value::Null, "cells_added": 0, "sharpness": 0.0,
             "reason": Value::Null, "views": session.views.len(), "coverage": session.coverage(),
@@ -505,13 +563,13 @@ fn frame(session: &Session, target: bool, accepted: bool) -> Value {
     frame
 }
 
-/// Keeps the newest frame's view, if it would be kept, and gives that frame's message.
-fn frame_kept(session: &mut Session, target: bool) -> Value {
-    let probe = frame(session, target, false);
+/// Keeps the view of the frame captured at `timestamp_ns`, if it would be kept, and gives that frame's message.
+fn frame_kept(session: &mut Session, target: bool, timestamp_ns: u64) -> Value {
+    let probe = frame(session, target, false, timestamp_ns);
     if probe["acceptable"] != true {
         return probe;
     }
-    let (centre, scale, tilt_deg) = pose(probe["timestamp_ns"].as_u64().unwrap_or(0));
+    let (centre, scale, tilt_deg) = pose(timestamp_ns);
     let before = session.coverage()["cells"].as_u64().unwrap_or(0);
     let id = session.next_view;
     session.next_view += 1;
@@ -521,8 +579,9 @@ fn frame_kept(session: &mut Session, target: bool) -> Value {
         centre,
         scale,
         tilt_deg,
+        timestamp_ns,
     });
-    let mut kept = frame(session, target, true);
+    let mut kept = frame(session, target, true, timestamp_ns);
     kept["acceptable"] = json!(true);
     kept["reason"] = Value::Null;
     kept["accepted_count"] = json!(1);
@@ -557,7 +616,12 @@ fn solve(session: &Session) -> Value {
     let per_view: Vec<Value> = session
         .views
         .iter()
-        .map(|v| json!({"view_id": v.id, "tag": 0, "rms_px": 0.14 + 0.013 * (v.id % 7) as f64}))
+        .map(|v| {
+            json!({
+                "view_id": v.id, "tag": 0, "rms_px": 0.14 + 0.013 * (v.id % 7) as f64,
+                "camera_from_target": camera_from_target(v, session.square_m, (fx, fy, cx, cy)),
+            })
+        })
         .collect();
     let mut calibration = json!({
         "lens": if fisheye { "fisheye" } else { "pinhole" }, "fx": fx, "fy": fy, "cx": cx, "cy": cy,
@@ -592,4 +656,91 @@ fn solve(session: &Session) -> Value {
         },
         "calibration": calibration,
     })
+}
+
+/// A kept view's pose from the simulation's own lens: the target's centre at the distance its corner spacing says
+/// (`fx * square / spacing`), tilted about the camera's x axis by the view's tilt and turned about its y axis by
+/// where it sits across the image. Eidos's `camera_from_target` (optical frame, metres, a unit quaternion).
+fn camera_from_target(view: &View, square_m: f64, (fx, fy, cx, cy): (f64, f64, f64, f64)) -> Value {
+    let z = fx * square_m / view.scale.max(0.1);
+    let x = (view.centre.0 - cx) * z / fx;
+    let y = (view.centre.1 - cy) * z / fy;
+    let tilt = view.tilt_deg.to_radians() / 2.0;
+    let turn = ((view.centre.0 / f64::from(SIZE.0)) - 0.5) * 50f64.to_radians() / 2.0;
+    // Turn about y, then tilt about x: q = q_y * q_x.
+    let (w, qx, qy, qz) = (
+        turn.cos() * tilt.cos(),
+        turn.cos() * tilt.sin(),
+        turn.sin() * tilt.cos(),
+        -turn.sin() * tilt.sin(),
+    );
+    json!({
+        "translation": {"x": round4(x), "y": round4(y), "z": round4(z)},
+        "rotation": {"w": round4(w), "x": round4(qx), "y": round4(qy), "z": round4(qz)},
+    })
+}
+
+fn round4(v: f64) -> f64 {
+    (v * 10_000.0).round() / 10_000.0
+}
+
+/// `calibration.view`: one kept view's corners as kept and as the last solve that fitted it puts them, with the
+/// preview image of its frame (helios-api `calibration.rs` `view`, Eidos `view_json`).
+fn view(session: &Session, args: &Value) -> Result<Value, String> {
+    let view_id = args
+        .get("view_id")
+        .and_then(Value::as_u64)
+        .ok_or("`view_id` names no view")?;
+    let view = session
+        .views
+        .iter()
+        .find(|v| v.id == view_id)
+        .ok_or_else(|| format!("no kept view has the id {view_id}"))?;
+    let fitted = session.result["report"]["per_view"]
+        .as_array()
+        .and_then(|views| views.iter().find(|v| v["view_id"] == view_id));
+    let detected: Vec<Value> = view.corners.iter().map(|&(x, y)| json!([x, y])).collect();
+    // Where the simulated solve puts each corner: a small, steady miss per corner (the simulation's own).
+    let reprojected: Vec<Value> = match fitted {
+        Some(_) => view
+            .corners
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, y))| {
+                let a = (i as f64 + view_id as f64) * 1.7;
+                json!([round2(x + 0.35 * a.sin()), round2(y + 0.3 * a.cos())])
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    let (jpeg, width, height) = crate::styx::cam0_picture();
+    Ok(json!({
+        "session": session.id, "view_id": view_id, "tag": 0, "timestamp_ns": view.timestamp_ns,
+        "detected": detected, "reprojected": reprojected,
+        "rms_px": fitted.map_or(Value::Null, |v| v["rms_px"].clone()), "error": Value::Null,
+        "image": {
+            "mime": "image/jpeg", "data_base64": base64(jpeg), "bytes": jpeg.len(),
+            "timestamp_ns": view.timestamp_ns, "width": width, "height": height,
+        },
+    }))
+}
+
+/// Standard base64 with padding, as helios-api's `base64_encode`.
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ABC[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
 }

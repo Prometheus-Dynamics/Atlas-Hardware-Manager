@@ -86,6 +86,12 @@ pub fn frame_time_ns(monotonic_ns: u64, fps_milli: u32) -> u64 {
     monotonic_ns / period * period
 }
 
+/// The simulated `lemnos:cam0`'s picture as its preview carries it upright and in colour: the JPEG and its size.
+#[must_use]
+pub fn cam0_picture() -> (&'static [u8], u32, u32) {
+    (CAM0[0], 160, 120)
+}
+
 /// The simulated `lemnos:cam0`'s preview rate when none was set, in milli-fps.
 pub const CAM0_FPS_MILLI: u32 = PREVIEW_FPS_MILLI;
 

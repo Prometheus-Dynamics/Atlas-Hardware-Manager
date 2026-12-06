@@ -738,6 +738,65 @@ fn fast_json(snapshot: &Snapshot) -> Value {
     })
 }
 
+/// The reading names `fast_json` takes as an IMU's acceleration, angular rate or quaternion axes.
+const IMU_AXES: &[&str] = &[
+    "quaternion.w",
+    "qw",
+    "quat_w",
+    "orientation_w",
+    "orientation.w",
+    "quaternion.x",
+    "qx",
+    "quat_x",
+    "orientation_x",
+    "orientation.x",
+    "quaternion.y",
+    "qy",
+    "quat_y",
+    "orientation_y",
+    "orientation.y",
+    "quaternion.z",
+    "qz",
+    "quat_z",
+    "orientation_z",
+    "orientation.z",
+    "acceleration.x",
+    "accel_x",
+    "accel.x",
+    "ax",
+    "linear_accel_x",
+    "acceleration.y",
+    "accel_y",
+    "accel.y",
+    "ay",
+    "linear_accel_y",
+    "acceleration.z",
+    "accel_z",
+    "accel.z",
+    "az",
+    "linear_accel_z",
+    "angular_rate.x",
+    "gyro_x",
+    "gyro.x",
+    "gx",
+    "angular_vel_x",
+    "angular_rate.y",
+    "gyro_y",
+    "gyro.y",
+    "gy",
+    "angular_vel_y",
+    "angular_rate.z",
+    "gyro_z",
+    "gyro.z",
+    "gz",
+    "angular_vel_z",
+];
+
+/// Whether `fast_json` reads a reading of this name as one of an IMU's axes.
+fn is_imu_axis(name: &str) -> bool {
+    IMU_AXES.contains(&name.to_ascii_lowercase().as_str())
+}
+
 fn hardware_json(snapshot: &Snapshot, history: &mut History, live: bool) -> Value {
     let devices: Vec<Value> = snapshot
         .devices
@@ -1872,6 +1931,21 @@ fn follow_orientation(reader: &Hardware, snapshot: &Snapshot) -> Option<(u64, Ar
     if resources.is_empty() {
         resources = with(&["accelerometer/", "gyroscope/"]);
     }
+    // A device with no IMU contract whose readings `fast_json` still takes as the IMU's axes (by their names) is
+    // followed too: else the 3D view of such a board moves only at the full read's pace (1 Hz in the simulation).
+    if resources.is_empty() {
+        resources = snapshot
+            .devices
+            .iter()
+            .filter(|device| {
+                device
+                    .readings
+                    .iter()
+                    .any(|reading| is_imu_axis(&reading.name))
+            })
+            .map(|device| device.name.clone())
+            .collect();
+    }
     if resources.is_empty() {
         return None;
     }
@@ -2940,8 +3014,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         | "board.pipeline.deploy"
         | "board.pipeline.rename"
         | "board.pipeline.delete"
-        | "board.pipeline.heatmap"
-        | "board.pipeline.detections" => {
+        | "board.pipeline.heatmap" => {
             let OnBoard { id } = args(name, arguments.clone())?;
             let target = target(core, &id)?;
             let handle = connected(core, &target)?;
@@ -2957,6 +3030,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         | "board.calibration.frames"
         | "board.calibration.capture"
         | "board.calibration.drop_views"
+        | "board.calibration.view"
         | "board.calibration.get"
         | "board.calibration.reset"
         | "board.calibration.solve"
@@ -2976,6 +3050,7 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 .await
                 .map_err(CallError)
         }
+        "board.live.watch" => crate::board_live::call(core, name, arguments),
         _ if name.starts_with("board.files.") => {
             crate::board_files::call(core, name, arguments).await
         }
