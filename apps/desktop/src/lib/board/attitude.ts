@@ -91,7 +91,12 @@ export function fromEulerDeg(rollDeg: number, pitchDeg: number, yawDeg: number):
   ]);
 }
 
-/** One Mahony fusion step (gyro rad/s, accel m/s², dt s). */
+/** One Mahony fusion step (gyro rad/s, accel m/s², dt s).
+ *
+ *  Predicts forward with the gyro over `dt` first, then evaluates the gravity error against the
+ *  predicted attitude (both at the new sample's time). Evaluating gravity at `q` before the gyro
+ *  step compares the new sample's accelerometer against the old attitude, which at 4 Hz (`dt = 0.25 s`)
+ *  adds a forward kick on top of the gyro and overshoots reversals. */
 export function mahonyStep(
   q: Quat,
   gyro: [number, number, number],
@@ -99,25 +104,37 @@ export function mahonyStep(
   dt: number,
 ): Quat {
   const clampedDt = Math.max(0, Math.min(MAX_DT, dt));
-  let [gx, gy, gz] = gyro;
-  const [w, x, y, z] = q;
+  const [gx, gy, gz] = gyro;
+
+  // 1. Predict attitude at the new sample's time using the exact gyro rotation over `clampedDt`.
+  const omega = Math.hypot(gx, gy, gz);
+  let pred = q;
+  if (omega > 1e-9 && clampedDt > 0) {
+    const half = 0.5 * omega * clampedDt;
+    const s = Math.sin(half) / omega;
+    pred = normalize(multiply(q, [Math.cos(half), gx * s, gy * s, gz * s]));
+  }
+
+  // 2. Correct tilt at the new sample's time against measured gravity.
   const an = Math.hypot(accel[0], accel[1], accel[2]);
-  if (an > G_BAND[0] && an < G_BAND[1]) {
+  if (an > G_BAND[0] && an < G_BAND[1] && clampedDt > 0) {
+    const [w, x, y, z] = pred;
     const [ax, ay, az] = [accel[0] / an, accel[1] / an, accel[2] / an];
     const vx = 2 * (x * z - w * y);
     const vy = 2 * (w * x + y * z);
     const vz = w * w - x * x - y * y + z * z;
-    gx += KP * (ay * vz - az * vy);
-    gy += KP * (az * vx - ax * vz);
-    gz += KP * (ax * vy - ay * vx);
+    const gain = Math.min(1, KP * clampedDt);
+    const ex = gain * (ay * vz - az * vy);
+    const ey = gain * (az * vx - ax * vz);
+    const ez = gain * (ax * vy - ay * vx);
+    const emag = Math.hypot(ex, ey, ez);
+    if (emag > 1e-9) {
+      const half = 0.5 * emag;
+      const s = Math.sin(half) / emag;
+      pred = normalize(multiply(pred, [Math.cos(half), ex * s, ey * s, ez * s]));
+    }
   }
-  const h = 0.5 * clampedDt;
-  return normalize([
-    w + h * (-x * gx - y * gy - z * gz),
-    x + h * (w * gx + y * gz - z * gy),
-    y + h * (w * gy - x * gz + z * gx),
-    z + h * (w * gz + x * gy - y * gx),
-  ]);
+  return pred;
 }
 
 /** Roll, pitch, yaw in degrees (ZYX). */
