@@ -145,6 +145,10 @@
 
   let hasLivePose = $state(false);
   let poseRateHz = $state<number | null>(null);
+  let poseSource = $state<"vision+imu" | "imu_coast" | "vision" | null>(null);
+  let poseImuFused = $state<boolean | null>(null);
+  let poseInlierTags = $state<number | null>(null);
+  let poseRmsPx = $state<number | null>(null);
   let activeGraphName = $state<string | null>(null);
   let pose = $state({ x: 0, y: 0, headingDeg: 0, visibleTags: [] as TagKey[] });
   let robotInTagPose = $state({ x: 0, y: 0, z: 0, distM: 0 });
@@ -714,6 +718,10 @@
     liveState = { hasPose: false, x: 0, y: 0, headingDeg: 0, detections: [], rxAtMs: 0 };
     hasLivePose = false;
     poseRateHz = null;
+    poseSource = null;
+    poseImuFused = null;
+    poseInlierTags = null;
+    poseRmsPx = null;
     pose = { x: 0, y: 0, headingDeg: 0, visibleTags: [] };
     robotInTagPose = { x: 0, y: 0, z: 0, distM: 0 };
     detections = [];
@@ -770,6 +778,11 @@
 
     const explicitRobot = (sample.robot_pose ?? sample.field_to_robot ?? sample.field_pose) as Record<string, unknown> | undefined;
     const hasExplicitRobotObj = Boolean(explicitRobot && typeof explicitRobot === "object");
+    let nextPoseSource: "vision+imu" | "imu_coast" | "vision" | null = null;
+    let nextPoseImuFused: boolean | null = null;
+    let nextPoseInliers: number | null = null;
+    let nextPoseRms: number | null = null;
+
     if (explicitRobot && typeof explicitRobot === "object" && explicitRobot.valid !== false) {
       const tr = extractVec3(explicitRobot.translation ?? explicitRobot);
       if (tr) {
@@ -784,6 +797,24 @@
         solvedCos = Math.cos(yawRad);
         solvedSin = Math.sin(yawRad);
         poseCount = 1;
+
+        const rawSrc = typeof explicitRobot.source === "string" ? explicitRobot.source.toLowerCase() : "";
+        nextPoseImuFused = typeof explicitRobot.imu_fused === "boolean" ? explicitRobot.imu_fused : null;
+        if (rawSrc === "vision+imu" || rawSrc === "imu_coast" || rawSrc === "vision") {
+          nextPoseSource = rawSrc;
+        } else if (nextPoseImuFused === true) {
+          nextPoseSource = "vision+imu";
+        } else if (nextPoseImuFused === false) {
+          nextPoseSource = "vision";
+        }
+        if (typeof explicitRobot.inlier_tags === "number" && Number.isFinite(explicitRobot.inlier_tags)) {
+          nextPoseInliers = Math.round(explicitRobot.inlier_tags);
+        } else if (Array.isArray(explicitRobot.inlier_ids)) {
+          nextPoseInliers = explicitRobot.inlier_ids.length;
+        }
+        if (typeof explicitRobot.rms_px === "number" && Number.isFinite(explicitRobot.rms_px)) {
+          nextPoseRms = explicitRobot.rms_px;
+        }
       }
     }
 
@@ -886,6 +917,10 @@
     };
     if (hasPoseNow) pushTrailPoint(rx, ry, 0.06);
     hasLivePose = hasPoseNow;
+    poseSource = hasPoseNow ? (nextPoseSource ?? "vision") : null;
+    poseImuFused = hasPoseNow ? nextPoseImuFused : null;
+    poseInlierTags = hasPoseNow ? nextPoseInliers : null;
+    poseRmsPx = hasPoseNow ? nextPoseRms : null;
     pose = {
       x: rx,
       y: ry,
@@ -2953,6 +2988,20 @@
       <span class="chip ok mono" data-loc-status="live">
         X {pose.x.toFixed(2)}m · Y {pose.y.toFixed(2)}m · {pose.headingDeg}°
       </span>
+      {#if poseSource}
+        <span
+          class="chip {poseSource === 'vision+imu' ? 'ok' : poseSource === 'imu_coast' ? 'warn' : 'neu'} mono"
+          data-pose-source={poseSource}
+          title={poseImuFused ? "Vision pose fused with live Lemnos IMU" : "Vision-only pose"}
+        >
+          {poseSource === "vision+imu" ? "Vision + IMU" : poseSource === "imu_coast" ? "IMU Coast" : "Vision Only"}
+        </span>
+      {/if}
+      {#if poseInlierTags !== null || poseRmsPx !== null}
+        <span class="chip neu mono" data-pose-quality>
+          {#if poseInlierTags !== null}{poseInlierTags} {poseInlierTags === 1 ? "tag" : "tags"}{/if}{#if poseInlierTags !== null && poseRmsPx !== null} · {/if}{#if poseRmsPx !== null}{poseRmsPx.toFixed(2)} px{/if}
+        </span>
+      {/if}
       {#if poseRateHz !== null}
         <span class="chip neu mono">{poseRateHz.toFixed(1)} Hz</span>
       {/if}

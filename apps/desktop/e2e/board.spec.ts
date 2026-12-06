@@ -92,6 +92,12 @@ test("Workbench bar switches cleanly across Pipelines, Cameras, Localization, Ca
   await app.locator('[data-ws="pipelines"]').click();
   await expect(app.locator('[data-workspace="pipelines"]')).toBeVisible();
   await expect(app.locator('[data-pipe-mode="simple"]')).toBeVisible();
+  await app.locator('[data-pipe-mode="graph"]').click();
+  await app.locator('[data-workspace="pipelines"]').getByRole("tab", { name: /Nodes/i }).click();
+  await expect(app.locator('[data-node-library]')).toContainText("Sensors");
+  await expect(app.locator('[data-node-library]')).toContainText("Lemnos IMU");
+  await app.locator('[data-node-library]').getByRole("button", { name: /Pose & Geometry/i }).click();
+  await expect(app.locator('[data-node-library]')).toContainText("IMU Pose Fusion");
 
   await app.locator('[data-ws="cameras"]').click();
   await expect(app.locator('[data-workspace="cameras"]')).toBeVisible();

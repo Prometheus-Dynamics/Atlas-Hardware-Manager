@@ -2,20 +2,22 @@
   // Unified shell: Sidebar + active screen, or solo full-viewport popped-out Terminal window.
   import Sidebar from "./lib/shell/Sidebar.svelte";
   import Devices from "./lib/devices/Devices.svelte";
-  import ElasticDashboard from "./lib/dashboard/ElasticDashboard.svelte";
-  import ColorCalibration from "./lib/vision/ColorCalibration.svelte";
   import Board from "./lib/board/Board.svelte";
-  import Flash from "./lib/flash/Flash.svelte";
-  import Disk from "./lib/flash/Disk.svelte";
-  import Systemcore from "./lib/robot/Systemcore.svelte";
-  import AppLogs from "./lib/settings/AppLogs.svelte";
-  import Settings from "./lib/settings/Settings.svelte";
-  import TerminalWindow from "./lib/board/TerminalWindow.svelte";
-  import StreamWindow from "./lib/vision/StreamWindow.svelte";
   import CommandPalette from "./lib/shell/CommandPalette.svelte";
+  import Lazy from "./lib/ui/Lazy.svelte";
   import { IS_WEB_MODE } from "./lib/api/mode";
   import { app, inventory } from "./lib/stores/app.svelte";
   import { go, route } from "./lib/stores/route.svelte";
+
+  const loadElastic = () => import("./lib/dashboard/ElasticDashboard.svelte");
+  const loadColor = () => import("./lib/vision/ColorCalibration.svelte");
+  const loadFlash = () => import("./lib/flash/Flash.svelte");
+  const loadDisk = () => import("./lib/flash/Disk.svelte");
+  const loadSystemcore = () => import("./lib/robot/Systemcore.svelte");
+  const loadAppLogs = () => import("./lib/settings/AppLogs.svelte");
+  const loadSettings = () => import("./lib/settings/Settings.svelte");
+  const loadTerminalWin = () => import("./lib/board/TerminalWindow.svelte");
+  const loadStreamWin = () => import("./lib/vision/StreamWindow.svelte");
 
   // Adaptive On-Board Web Mode (`dist-web/` on :5800):
   // - Single standalone board (1 board, no peer fleet): auto-open straight into its Board Cockpit.
@@ -45,15 +47,15 @@
 
 {#if route.page === "terminal"}
   <div class="app solo">
-    {#key route.arg}<TerminalWindow id={route.arg} />{/key}
+    {#key route.arg}<Lazy load={loadTerminalWin} id={route.arg} />{/key}
   </div>
 {:else if route.page === "stream"}
   <div class="app solo">
-    {#key route.arg}<StreamWindow arg={route.arg} />{/key}
+    {#key route.arg}<Lazy load={loadStreamWin} arg={route.arg} />{/key}
   </div>
 {:else if route.page === "dashboard-win"}
   <div class="app solo">
-    <ElasticDashboard solo={true} />
+    <Lazy load={loadElastic} solo={true} />
   </div>
 {:else}
   <div class="app">
@@ -61,21 +63,21 @@
     {#if route.page === "devices"}
       <Devices />
     {:else if route.page === "dashboard"}
-      <ElasticDashboard />
+      <Lazy load={loadElastic} />
     {:else if route.page === "color"}
-      <ColorCalibration />
+      <Lazy load={loadColor} />
     {:else if route.page === "board"}
       {#key route.arg}<Board id={route.arg} />{/key}
     {:else if route.page === "flash"}
-      <Flash id={route.arg} />
+      <Lazy load={loadFlash} id={route.arg} />
     {:else if route.page === "disk"}
-      <Disk id={route.arg} />
+      <Lazy load={loadDisk} id={route.arg} />
     {:else if route.page === "systemcore"}
-      {#key route.arg}<Systemcore id={route.arg} />{/key}
+      {#key route.arg}<Lazy load={loadSystemcore} id={route.arg} />{/key}
     {:else if route.page === "logs"}
-      <AppLogs />
+      <Lazy load={loadAppLogs} />
     {:else}
-      <Settings />
+      <Lazy load={loadSettings} />
     {/if}
   </div>
   <CommandPalette />

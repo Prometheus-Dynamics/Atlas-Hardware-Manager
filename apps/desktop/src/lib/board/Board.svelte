@@ -1,3 +1,13 @@
+<script module lang="ts">
+  const loadHardware = () => import("./HardwareCharts.svelte");
+  const loadImuViewer = () => import("./ImuViewer.svelte");
+  const loadPipelines = () => import("../vision/PipelinesWorkspace.svelte");
+  const loadCameras = () => import("../vision/CamerasWorkspace.svelte");
+  const loadField3D = () => import("../vision/Field3DWorkspace.svelte");
+  const loadCalibration = () => import("../vision/CalibrationWorkspace.svelte");
+  const loadOrionTopics = () => import("../vision/OrionTopicsWorkspace.svelte");
+</script>
+
 <script lang="ts">
   // Unified Board Screen:
   // - Overview: Vitals (CPU, Temp, Memory, Power, FPS — no "updated X s ago", Stale chip only when stale),
@@ -10,14 +20,8 @@
   import Spark from "../ui/Spark.svelte";
   import Skel from "../ui/Skel.svelte";
   import Notice from "../ui/Notice.svelte";
-  import HardwareCharts from "./HardwareCharts.svelte";
-  import ImuViewer from "./ImuViewer.svelte";
+  import Lazy from "../ui/Lazy.svelte";
   import TerminalPane from "./TerminalPane.svelte";
-  import PipelinesWorkspace from "../vision/PipelinesWorkspace.svelte";
-  import CamerasWorkspace from "../vision/CamerasWorkspace.svelte";
-  import Field3DWorkspace from "../vision/Field3DWorkspace.svelte";
-  import CalibrationWorkspace from "../vision/CalibrationWorkspace.svelte";
-  import OrionTopicsWorkspace from "../vision/OrionTopicsWorkspace.svelte";
   import { call } from "../api/client";
   import { IS_WEB_MODE } from "../api/mode";
   import { app, breadcrumb, inventory, logUiError, scan, topic } from "../stores/app.svelte";
@@ -1534,21 +1538,23 @@
     {/if}
 
     {#if workspace === "pipelines"}
-      <PipelinesWorkspace boardId={id} boardName={nameOf(device)} {online} hardware={board?.hardware ?? []} {cameras} />
+      <Lazy load={loadPipelines} boardId={id} boardName={nameOf(device)} {online} hardware={board?.hardware ?? []} {cameras} />
     {:else if workspace === "cameras"}
-      <CamerasWorkspace boardId={id} {online} {cameras} actions={board?.actions ?? []} appUrl={webUiUrl} />
+      <Lazy load={loadCameras} boardId={id} {online} {cameras} actions={board?.actions ?? []} appUrl={webUiUrl} />
     {:else if workspace === "field"}
-      <Field3DWorkspace
+      <Lazy
+        load={loadField3D}
         boardId={id}
         boardName={nameOf(device)}
         {cameras}
-        onNavigate={(ws) => selectWorkspace(ws)}
+        onNavigate={(ws: Workspace) => selectWorkspace(ws)}
       />
     {:else if workspace === "calibration"}
-      <CalibrationWorkspace boardId={id} boardName={nameOf(device)} {cameras} />
+      <Lazy load={loadCalibration} boardId={id} boardName={nameOf(device)} {cameras} />
     {:else if workspace === "hardware"}
       <section class="panel fill" style="min-height:0;overflow:hidden" data-panel="hardware">
-        <HardwareCharts
+        <Lazy
+          load={loadHardware}
           boardId={id}
           {isRaze}
           {online}
@@ -2193,7 +2199,8 @@
         {/if}
       </section>
     {:else if workspace === "orion"}
-      <OrionTopicsWorkspace
+      <Lazy
+        load={loadOrionTopics}
         boardId={id}
         boardName={nameOf(device)}
         ip={device.ip}
@@ -2332,7 +2339,7 @@
       <div class="ov-grid" class:solo={hostedDevice} data-panel="overview-dash">
         {#if !hostedDevice}
         <div class="ov-left">
-          <ImuViewer boardId={id} {isRaze} hardware={board?.hardware ?? []} hasImu={hasImuHardware} />
+          <Lazy load={loadImuViewer} boardId={id} {isRaze} hardware={board?.hardware ?? []} hasImu={hasImuHardware} />
         </div>
         {/if}
 

@@ -511,6 +511,7 @@
   let libQuery = $state("");
   let openCategories = $state<Record<string, boolean>>({
     "Camera & Input": true,
+    Sensors: true,
     "Filters & Preprocess": true,
     "Color & Threshold": true,
     "Contours & Morphology": false,
@@ -810,10 +811,10 @@
     if (s.includes("gray") || s.includes("luma") || s === "r8" || s === "y8") return "Gray";
     if (s.includes("mask") || s.includes("bin")) return "Mask";
     if (s.includes("det") || s.includes("tag") || s.includes("blob") || s.includes("contour") || s.includes("corner")) return "Detections";
-    if (s.includes("pose") || s.includes("tf") || s.includes("transform")) return "Pose";
-    if (s.includes("bool") || s.includes("flag")) return "Bool";
+    if (s.includes("pose") || s.includes("tf") || s.includes("transform") || s.includes("orient") || s.includes("quat")) return "Pose";
+    if (s.includes("bool") || s.includes("flag") || s.includes("trigger")) return "Bool";
     if (s.includes("mesh") || s.includes("cloud") || s.includes("map")) return "Mesh";
-    if (s.includes("scalar") || s.includes("num") || s.includes("float") || s.includes("int") || s.includes("count")) return "Scalar";
+    if (s.includes("scalar") || s.includes("num") || s.includes("float") || s.includes("int") || s.includes("count") || s.includes("imu") || s.includes("accel") || s.includes("gyro") || s.includes("mag") || s.includes("temp") || s.includes("volt") || s.includes("watt") || s.includes("power")) return "Scalar";
     return "Frame";
   }
 
@@ -837,7 +838,7 @@
       if (!id) continue;
       const rawName = String(item.label ?? item.title ?? item.name ?? id).trim();
       const name = rawName === id
-        ? id.replace(/^(eidos|styx|daedalus)[:.]/i, "").replace(/[._-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
+        ? id.replace(/^(eidos|styx|daedalus|lemnos)[:.]/i, "").replace(/[._-]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())
         : rawName;
       const rawSrc = String(item.source ?? item.provider ?? item.namespace ?? "").toLowerCase();
       const source: NodeSource =

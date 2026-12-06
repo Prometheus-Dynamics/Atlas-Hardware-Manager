@@ -34,6 +34,7 @@ export type NodeSource = "Eidos" | "Styx" | "Daedalus" | "Lemnos";
 
 export type PaletteCategory =
   | "Camera & Input"
+  | "Sensors"
   | "Filters & Preprocess"
   | "Color & Threshold"
   | "Contours & Morphology"
@@ -51,12 +52,13 @@ export type CategoryMeta = {
 
 export const PALETTE_CATEGORIES: CategoryMeta[] = [
   { id: "Camera & Input",        label: "Camera & Input",        color: "#38bdf8", shortDesc: "Camera feeds, undistort, crop, flip & resize" },
+  { id: "Sensors",               label: "Sensors",               color: "#f97316", shortDesc: "Lemnos IMU, orientation, magnetometer, power, thermal & LEDs" },
   { id: "Filters & Preprocess",  label: "Filters & Preprocess",  color: "#06b6d4", shortDesc: "Blur, denoise, gradients, edges & corners" },
   { id: "Color & Threshold",     label: "Color & Threshold",     color: "#f59e0b", shortDesc: "HSV, LAB, RGB, grayscale & binary thresholds" },
   { id: "Contours & Morphology", label: "Contours & Morphology", color: "#14b8a6", shortDesc: "Erode, dilate, CCL, blobs & target ranking" },
   { id: "AprilTag & Fiducials",  label: "AprilTag & Fiducials",  color: "#10b981", shortDesc: "AprilTag / ArUco detection, refine & tag pose" },
-  { id: "Pose & Geometry",       label: "Pose & Geometry",       color: "#a855f7", shortDesc: "PnP, multi-cam fusion, transforms & Kalman" },
-  { id: "Outputs & Publish",     label: "Outputs & Publish",     color: "#e5484d", shortDesc: "Annotated streams, Orion, NT4, record & LEDs" },
+  { id: "Pose & Geometry",       label: "Pose & Geometry",       color: "#a855f7", shortDesc: "PnP, IMU fusion, multi-tag pose, transforms & Kalman" },
+  { id: "Outputs & Publish",     label: "Outputs & Publish",     color: "#e5484d", shortDesc: "Annotated streams, Orion, NT4, map/depth export & record" },
   { id: "Math & Logic",          label: "Math & Logic",          color: "#ec4899", shortDesc: "Gates, debouncing, boolean logic & smoothing" },
 ];
 
@@ -65,7 +67,18 @@ export const CATEGORY_COLOR: Record<string, string> = Object.fromEntries(
 );
 
 export function inferPaletteCategory(rawCat: string, rawId = ""): PaletteCategory {
-  const hay = `${rawCat} ${rawId}`.toLowerCase();
+  const idLo = rawId.trim().toLowerCase();
+  const catLo = rawCat.trim().toLowerCase();
+  const hay = `${catLo} ${idLo}`;
+  if (idLo.startsWith("lemnos.") || catLo === "sensors" || catLo === "sensor") {
+    return "Sensors";
+  }
+  if (hay.includes("imu_fuse") || hay.includes("multi_tag_pose") || hay.includes("localization")) {
+    return "Pose & Geometry";
+  }
+  if (hay.includes("imu") || hay.includes("magnetometer") || hay.includes("thermal") || hay.includes("power_monitor") || hay.includes("orientation")) {
+    return "Sensors";
+  }
   if (hay.includes("cam") || hay.includes("styx.source") || hay.includes("stereo") || hay.includes("undistort") || hay.includes("crop") || hay.includes("resize") || hay.includes("flip") || hay.includes("input")) {
     return "Camera & Input";
   }
@@ -84,7 +97,7 @@ export function inferPaletteCategory(rawCat: string, rawId = ""): PaletteCategor
   if (hay.includes("pose") || hay.includes("geom") || hay.includes("pnp") || hay.includes("kalman") || hay.includes("triangul") || hay.includes("transform")) {
     return "Pose & Geometry";
   }
-  if (hay.includes("publish") || hay.includes("sink") || hay.includes("preview") || hay.includes("annotate") || hay.includes("nt4") || hay.includes("orion") || hay.includes("record") || hay.includes("led") || hay.includes("out")) {
+  if (hay.includes("export") || hay.includes("publish") || hay.includes("sink") || hay.includes("preview") || hay.includes("annotate") || hay.includes("nt4") || hay.includes("orion") || hay.includes("record") || hay.includes("led") || hay.includes("out")) {
     return "Outputs & Publish";
   }
   return "Math & Logic";
@@ -129,6 +142,93 @@ export type CatalogNode = {
 };
 
 export const EIDOS_CATALOG: CatalogNode[] = [
+  // ── Sensors (#f97316 — Lemnos Daedalus sources) ─────────────────────────────
+  {
+    id: "lemnos.imu",
+    name: "Lemnos IMU",
+    source: "Lemnos",
+    category: "Sensors",
+    desc: "Streams live board accelerometer and gyroscope readings from Lemnos.",
+    inputs: [],
+    outputs: [
+      { name: "accel", type: "Scalar" },
+      { name: "gyro", type: "Scalar" },
+    ],
+    params: [],
+    baseUs: 40,
+  },
+  {
+    id: "lemnos.orientation",
+    name: "Lemnos Orientation",
+    source: "Lemnos",
+    category: "Sensors",
+    desc: "Streams hardware-fused board quaternion and roll/pitch/yaw heading.",
+    inputs: [],
+    outputs: [{ name: "orientation", type: "Pose" }],
+    params: [],
+    baseUs: 35,
+  },
+  {
+    id: "lemnos.magnetometer",
+    name: "Lemnos Magnetometer",
+    source: "Lemnos",
+    category: "Sensors",
+    desc: "Streams 3-axis magnetic field vector for heading stabilization.",
+    inputs: [],
+    outputs: [{ name: "mag", type: "Scalar" }],
+    params: [],
+    baseUs: 40,
+  },
+  {
+    id: "lemnos.power",
+    name: "Lemnos Power",
+    source: "Lemnos",
+    category: "Sensors",
+    desc: "Streams live supply bus voltage, current, and power readings.",
+    inputs: [],
+    outputs: [
+      { name: "volts", type: "Scalar" },
+      { name: "watts", type: "Scalar" },
+    ],
+    params: [],
+    baseUs: 30,
+  },
+  {
+    id: "lemnos.thermal",
+    name: "Lemnos Thermal",
+    source: "Lemnos",
+    category: "Sensors",
+    desc: "Streams SoC and board temperature sensors from Lemnos.",
+    inputs: [],
+    outputs: [{ name: "temp_c", type: "Scalar" }],
+    params: [],
+    baseUs: 25,
+  },
+  {
+    id: "lemnos.lights",
+    name: "Lemnos Lights",
+    source: "Lemnos",
+    category: "Sensors",
+    desc: "Drives the board LED ring / status indicator from pipeline state.",
+    inputs: [{ name: "trigger", type: "Bool" }],
+    outputs: [],
+    params: [],
+    baseUs: 30,
+  },
+  {
+    id: "eidos:localization.imu_fuse",
+    name: "IMU Pose Fusion",
+    source: "Eidos",
+    category: "Pose & Geometry",
+    desc: "Fuses vision robot pose with live Lemnos IMU orientation and coasts smoothly during brief occlusions.",
+    inputs: [
+      { name: "pose", type: "Pose" },
+      { name: "orientation", type: "Pose" },
+    ],
+    outputs: [{ name: "robot_pose", type: "Pose" }],
+    params: [],
+    baseUs: 120,
+  },
   // ── Camera & Input (#38bdf8) ────────────────────────────────────────────────
   {
     id: "styx.camera_source",

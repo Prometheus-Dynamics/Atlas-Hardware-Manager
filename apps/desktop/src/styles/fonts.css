@@ -1,9 +1,6 @@
-/* The UI's fonts: IBM Plex Sans (400, 500, 600) and IBM Plex Mono (400), latin and latin-ext, from @fontsource.
- * These are @fontsource's own @font-face rules (family, style, display, weight, in the order main.ts imported
- * them), with one change: only the .woff2 file is named. @fontsource's rules also name a .woff for browsers
- * without woff2, which made the build carry every font twice (138,676 bytes of .woff). Every engine the UI runs
- * in reads woff2: the desktop app's web view and any browser that can run this build's ES2022. The web build is
- * also stored in a board's flash, so the second copy is not carried. */
+/* The UI's fonts: IBM Plex Sans (400, 500, 600) and IBM Plex Mono (400), latin subset, from @fontsource.
+ * Only woff2 latin subsets are carried (no legacy .woff, no latin-ext duplicate blocks): every engine the UI runs
+ * in reads woff2, and the web build is also stored in a board's flash. */
 
 /* ibm-plex-sans-latin-400-normal */
 @font-face {
@@ -32,33 +29,6 @@
   src: url("@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-600-normal.woff2") format("woff2");
 }
 
-/* ibm-plex-sans-latin-ext-400-normal */
-@font-face {
-  font-family: "IBM Plex Sans";
-  font-style: normal;
-  font-display: swap;
-  font-weight: 400;
-  src: url("@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-ext-400-normal.woff2") format("woff2");
-}
-
-/* ibm-plex-sans-latin-ext-500-normal */
-@font-face {
-  font-family: "IBM Plex Sans";
-  font-style: normal;
-  font-display: swap;
-  font-weight: 500;
-  src: url("@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-ext-500-normal.woff2") format("woff2");
-}
-
-/* ibm-plex-sans-latin-ext-600-normal */
-@font-face {
-  font-family: "IBM Plex Sans";
-  font-style: normal;
-  font-display: swap;
-  font-weight: 600;
-  src: url("@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-ext-600-normal.woff2") format("woff2");
-}
-
 /* ibm-plex-mono-latin-400-normal */
 @font-face {
   font-family: "IBM Plex Mono";
@@ -66,13 +36,4 @@
   font-display: swap;
   font-weight: 400;
   src: url("@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2") format("woff2");
-}
-
-/* ibm-plex-mono-latin-ext-400-normal */
-@font-face {
-  font-family: "IBM Plex Mono";
-  font-style: normal;
-  font-display: swap;
-  font-weight: 400;
-  src: url("@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-ext-400-normal.woff2") format("woff2");
 }

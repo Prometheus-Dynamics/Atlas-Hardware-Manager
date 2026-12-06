@@ -53,8 +53,10 @@ opt-level = 3
 opt-level = 3
 
 [profile.release]
+opt-level = "s"
 lto = "thin"
 codegen-units = 1
+panic = "abort"
 strip = true
 
 # The Atlas release being worked toward. A build from a checkout reports
