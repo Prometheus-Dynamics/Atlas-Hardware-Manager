@@ -1174,6 +1174,9 @@ function getRazeTemplate(): Promise<THREE.Group | null> {
           const mesh = node as THREE.Mesh;
           if (mesh.isMesh) {
             mesh.geometry = markShared(toCreasedNormals(mesh.geometry, Math.PI / 6));
+            // The board's parts carry their own material from the model (devices/tools/case_model.py on dev: each
+            // edge part coloured by its KiCad footprint, the PCB green). Every copy draws with it, so none frees it.
+            for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) markShared(m);
           }
         });
         return gltf.scene;
@@ -1185,7 +1188,8 @@ function getRazeTemplate(): Promise<THREE.Group | null> {
 
 /**
  * Creates a studio-shaded Raze camera CAD mesh (reusing the cached `/models/raze-case.glb`
- * geometry and PBR materials from ImuViewer) plus optional multi-element optical lens assembly.
+ * geometry and PBR materials from ImuViewer) plus an optional lens. The case, its board slab and edge connectors
+ * are the CAD's; the lens is a drawn stand-in (the model has no camera module) that shows which way it faces.
  * Falls back cleanly to a studio-shaded PCB/sensor enclosure if the GLB is unavailable.
  */
 export async function loadRazeCameraMesh(opts: RazeCameraOptions = {}): Promise<THREE.Group> {
@@ -1222,12 +1226,10 @@ export async function loadRazeCameraMesh(opts: RazeCameraOptions = {}): Promise<
       const mesh = node as THREE.Mesh;
       if (!mesh.isMesh) return;
       const part = mesh.name || mesh.parent?.name || "";
-      const chosen = partMats[part];
-      if (chosen) {
-        mesh.material = chosen;
-      } else {
-        mesh.material = mats.top;
-      }
+      // The case's own parts take the studio's materials; the board and its connectors keep the model's (named
+      // after the part), so the openings show what plugs in there. A part with neither is case plastic.
+      const own = mesh.material as THREE.Material;
+      mesh.material = partMats[part] ?? (own?.name ? own : mats.top);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       if (edgeLines && (part === "TOP" || part === "BOTTOM")) {
