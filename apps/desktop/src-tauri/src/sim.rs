@@ -560,6 +560,25 @@ impl ControllerNode {
     }
 }
 
+impl ControllerNode {
+    /// Makes its IMU roll steadily, read `hz` times a second (`None`: sway again). Refused while it is off.
+    fn imu_sweep(&self, sweep: Option<(f64, f64, f64)>) -> Result<(), CallError> {
+        let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        let node = running
+            .as_ref()
+            .ok_or_else(|| CallError::from("the controller's node is off: sim.set_online first"))?;
+        node.imu_sweep(sweep.map(|(hz, deg_per_s, amplitude_deg)| {
+            atlas_sim_node::readings::ImuSweep {
+                hz,
+                deg_per_s,
+                amplitude_deg,
+                from: std::time::Instant::now(),
+            }
+        }));
+        Ok(())
+    }
+}
+
 impl std::fmt::Debug for Node {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Node")
@@ -1297,6 +1316,34 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             tokio::task::spawn_blocking(move || world.set_online(&id, online))
                 .await
                 .map_err(|error| CallError(error.to_string()))??;
+            Ok(Value::Null)
+        }
+        // Makes the controller's own IMU roll steadily about x at `deg_per_s`, a new sample `hz` times a second, each
+        // held until the next, turning back at ±`amplitude_deg` when one is given (no `hz`: it sways again): a view
+        // that follows it must move smoothly at 4 Hz and 50 Hz.
+        "sim.imu_sweep" => {
+            #[derive(Deserialize)]
+            struct Sweep {
+                hz: Option<f64>,
+                #[serde(default)]
+                deg_per_s: f64,
+                #[serde(default)]
+                amplitude_deg: f64,
+            }
+            let Sweep {
+                hz,
+                deg_per_s,
+                amplitude_deg,
+            } = args(name, arguments)?;
+            if hz.is_some_and(|hz| !(hz > 0.0 && hz <= 1000.0)) {
+                return Err(CallError::from("sim.imu_sweep: hz is from above 0 to 1000"));
+            }
+            world
+                .inner
+                .controller_node
+                .as_ref()
+                .ok_or_else(|| CallError::from("the controller's node has no place"))?
+                .imu_sweep(hz.map(|hz| (hz, deg_per_s, amplitude_deg)))?;
             Ok(Value::Null)
         }
         // Makes a controller's hardware read fail with a reason (`null` reads again): the page must say why it is

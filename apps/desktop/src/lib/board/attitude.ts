@@ -6,7 +6,10 @@
 export type Quat = [number, number, number, number];
 
 const KP = 2;
-const MAX_DT = 0.1;
+/** The longest step between two samples that is integrated whole: a board that publishes at 4 Hz gives 250 ms. It
+ *  was 100 ms, so each 4 Hz sample turned the view by only 40% of the gyro's rate while the view between samples
+ *  ran on the whole rate, and every new sample pulled it back (the user, 2026-12-05: it "bounces"). */
+export const MAX_DT = 0.5;
 const G_BAND: [number, number] = [6, 13.6];
 
 /** Case frame in IMU frame (measured on Raze hardware: lens -z, power terminal +x). */

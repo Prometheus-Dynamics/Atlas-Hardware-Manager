@@ -1403,6 +1403,52 @@ pub struct Control {
     enabled: Arc<Mutex<BTreeSet<String>>>,
     /// The power switches turned off (`power-switch/1` `set false`); every other switch is on.
     switched_off: Arc<Mutex<BTreeSet<String>>>,
+    /// A steady roll sweep the `imu` device reads in place of its sway (see [`Control::imu_sweep`]).
+    sweep: Arc<Mutex<Option<ImuSweep>>>,
+}
+
+/// A steady roll of the `imu` device about its x axis at `deg_per_s`, from level at `from`, read `hz` times a
+/// second: each sample holds until the next one is due, as a board that publishes at that rate gives it. With an
+/// `amplitude_deg` the roll turns back at ±that many degrees (a triangle at the same speed), else it goes on. A test
+/// aid for a view that has to move smoothly between slow samples (the user, 2026-12-05: the SystemCore IMU "bounces
+/// between a few positions" at 4 Hz).
+#[derive(Clone, Copy, Debug)]
+pub struct ImuSweep {
+    pub hz: f64,
+    pub deg_per_s: f64,
+    pub amplitude_deg: f64,
+    pub from: std::time::Instant,
+}
+
+impl ImuSweep {
+    /// The six `imu` fields (accel x, y, z in m/s², gyro x, y, z in rad/s) of the sample due at `now`: gravity
+    /// (+9.81 on z when level) turned by the roll so far, and the roll's rate.
+    #[must_use]
+    pub fn fields(&self, now: std::time::Instant) -> [f64; 6] {
+        let held = (now.duration_since(self.from).as_secs_f64() * self.hz).floor() / self.hz;
+        let a = self.amplitude_deg;
+        let (deg, rate) = if a > 0.0 {
+            // Up from level to +a, down to -a, up again: `s` runs over the four quarter turns.
+            let s = (self.deg_per_s * held + a).rem_euclid(4.0 * a);
+            if s < 2.0 * a {
+                (s - a, self.deg_per_s)
+            } else {
+                (3.0 * a - s, -self.deg_per_s)
+            }
+        } else {
+            (self.deg_per_s * held, self.deg_per_s)
+        };
+        let roll = deg.to_radians();
+        let g = 9.81;
+        [
+            0.0,
+            g * roll.sin(),
+            g * roll.cos(),
+            rate.to_radians(),
+            0.0,
+            0.0,
+        ]
+    }
 }
 
 impl Control {
@@ -1455,6 +1501,17 @@ impl Control {
 
     /// Enables an opt-in device from [`OPTIONAL_DEVICES`] (for example `"stats"`, `"cam0"` or `"ring"`).
     /// Listed on the next tick.
+    /// Makes the `imu` device sweep (see [`ImuSweep`]), or sway again with `None`. From the next tick.
+    pub fn imu_sweep(&self, sweep: Option<ImuSweep>) {
+        if let Ok(mut held) = self.sweep.lock() {
+            *held = sweep;
+        }
+    }
+
+    fn sweep(&self) -> Option<ImuSweep> {
+        self.sweep.lock().ok().and_then(|held| *held)
+    }
+
     pub fn enable(&self, device: &str) {
         if let Ok(mut enabled) = self.enabled.lock() {
             enabled.insert(device.to_owned());
@@ -1607,6 +1664,10 @@ impl Devices {
             }
         }
         let tick = self.ticks;
+        let sweep = self
+            .control
+            .sweep()
+            .map(|s| s.fields(std::time::Instant::now()));
         for listed in &mut self.listed {
             let spec = self.models[listed.model].spec;
             // The values topic numbers its fields in the order the items that publish one give them.
@@ -1615,6 +1676,11 @@ impl Devices {
             for (field, item) in published.enumerate() {
                 let payload = if item.sample == Sample::PowerSwitch {
                     vec![u8::from(self.control.switch(spec.id))]
+                } else if let (Some(fields), "imu", Some(axis)) = (sweep, spec.id, item.method) {
+                    // The imu's methods 1..=6 are its six axes in field order (`IMU_METHODS`).
+                    fields[(axis as usize).saturating_sub(1).min(5)]
+                        .to_le_bytes()
+                        .to_vec()
                 } else {
                     payload(item.sample, tick)
                 };

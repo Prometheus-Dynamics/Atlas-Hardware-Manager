@@ -121,6 +121,74 @@ for (const colorScheme of ["light", "dark"] as const) {
   });
 }
 
+// The controller's IMU at a slow and a fast rate (the user, 2026-12-05: on the bench SystemCore the view "bounces
+// between a few positions" while it turns; its bridge publishes at 4 Hz). The simulated controller's IMU rolls back
+// and forth between ±30° at a steady 40°/s, a new sample 4 or 50 times a second, each held until the next
+// (`sim.imu_sweep`). The view's roll is read off its readout, timed by the frame it was drawn on, for 3.2 s once the
+// sweep has settled. It never goes past where the samples go (±30°, give or take 1.5°): no running ahead of a
+// sample and snapping back. It turns back only where the sweep does (at most 3 turns in 3.2 s). It never holds
+// still for 200 ms away from a turn, and never runs away: at most 2.5 times the sweep over any 240 ms (a sample the
+// page gets late, as a loaded gate delivers them, is caught up within its period: 60°/s was seen). Before, a 4 Hz
+// sample was integrated for 100 ms of its 250 ms with its own rate, and the view ran 180 ms ahead on that rate, so
+// at every turn it overshot and was pulled back.
+for (const hz of [4, 50]) {
+  test(`the controller's IMU view follows a steady ${hz} Hz sweep smoothly, never past a sample`, async ({ app, bridge }) => {
+    await demoSettled(app);
+    await bridge.call("sim.set_online", { id: CONTROLLER_NODE, online: true });
+    await app.locator("aside.side").getByText(DEMO.controller.name, { exact: true }).click();
+    const imu = app.locator('[data-panel="controller-imu"] [data-imu-viewer]');
+    await expect(imu.locator(".imu-head .chip")).toContainText("Hz", SETTLE);
+    await bridge.call("sim.imu_sweep", { hz, deg_per_s: 40, amplitude_deg: 30 });
+    const rate = async () => Number((await imu.locator(".imu-head .chip").textContent())?.match(/(\d+) Hz/)?.[1] ?? 0);
+    await expect.poll(rate, SETTLE).toBe(hz);
+    // Settled: the view has caught up with the sweep from the resting tilt (the fusion's pull takes about 1 s).
+    await app.waitForTimeout(1500);
+    // Each reading with the time of the frame it was drawn on (the readout's `data-at`): the page's own timers run
+    // late under a gate's load, so the motion is timed by the view's frames, not by when the test looked.
+    const rolls = await imu.locator(".imu-readouts b").first().evaluate(
+      (el) =>
+        new Promise<[number, number][]>((done) => {
+          const out: [number, number][] = [];
+          const timer = setInterval(() => {
+            const at = Number((el as HTMLElement).dataset.at ?? NaN);
+            if (!out.length || at !== out[out.length - 1]![0]) out.push([at, parseFloat(el.textContent ?? "NaN")]);
+            if (out.length > 2 && out[out.length - 1]![0] - out[0]![0] > 3200) {
+              clearInterval(timer);
+              done(out);
+            }
+          }, 40);
+        }),
+    );
+    const shown = `(ms, roll) ${rolls.map(([at, r]) => `${(at - rolls[0]![0]).toFixed(0)}:${r.toFixed(1)}`).join(" ")}`;
+    const values = rolls.map(([, r]) => r);
+    expect(Math.max(...values), `never past +30: ${shown}`).toBeLessThan(31.5);
+    expect(Math.min(...values), `never past -30: ${shown}`).toBeGreaterThan(-31.5);
+    // Turns: changes of direction between steps of more than 0.15°.
+    let turns = 0;
+    let way = 0;
+    for (let i = 1; i < rolls.length; i++) {
+      const d = rolls[i]![1] - rolls[i - 1]![1];
+      if (Math.abs(d) < 0.15) continue;
+      if (way && Math.sign(d) !== way) turns++;
+      way = Math.sign(d);
+    }
+    expect(turns, `turns only where the sweep does: ${shown}`).toBeLessThanOrEqual(3);
+    for (let i = 0; i < rolls.length; i++) {
+      const j = rolls.findIndex(([at]) => at - rolls[i]![0] >= 240);
+      if (j <= i) continue;
+      const [t0, r0] = rolls[i]!;
+      const [t1, r1] = rolls[j]!;
+      expect((Math.abs(r1 - r0) / (t1 - t0)) * 1000, `never running away: ${shown}`).toBeLessThan(100);
+      const k = rolls.findIndex(([at]) => at - t0 >= 200);
+      // Away from a turn (more than a 4 Hz sample's 10° from ±30°), it is never still for 200 ms.
+      if (k > i && Math.max(Math.abs(r0), Math.abs(rolls[k]![1])) < 20) {
+        expect(Math.abs(rolls[k]![1] - r0), `never holding: ${shown}`).toBeGreaterThan(0.5);
+      }
+    }
+    await bridge.call("sim.imu_sweep", {});
+  });
+}
+
 test("unknown controller id shows clean empty state", async ({ app }) => {
   await demoSettled(app);
   await app.evaluate(() => (location.hash = "#/systemcore/systemcore%3A1"));

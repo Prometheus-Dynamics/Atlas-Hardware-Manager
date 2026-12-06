@@ -651,6 +651,11 @@ impl SimNode {
         lock(&self.helios).take();
     }
 
+    /// Makes the `imu` device roll steadily (see [`readings::ImuSweep`]), or sway again with `None`.
+    pub fn imu_sweep(&self, sweep: Option<readings::ImuSweep>) {
+        self.shared.devices.imu_sweep(sweep);
+    }
+
     /// Enables an opt-in simulated device (`"stats"`, `"cam0"`). Listed on the next tick.
     pub fn enable_device(&self, device: &str) {
         self.shared.devices.enable(device);
