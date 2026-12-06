@@ -481,6 +481,7 @@ impl Controllers {
                         2_101_256.0,
                         2_088_789.0,
                     ),
+                    sim_imu(),
                     HardwareDeviceRow {
                         name: "lemnos.usb".into(),
                         shown: "USB Topology".into(),
@@ -521,6 +522,36 @@ impl Controllers {
             },
             ssh_error: None,
         }
+    }
+}
+
+/// The controller's IMU as the bench SystemCore's Lemnos reads it (`lemnos.imu`, kind `sensor`, contracts
+/// `accelerometer/1` and `gyroscope/1`, read 2026-12-05): three acceleration axes in m/s² and three rates in rad/s.
+/// The resting values are the bench controller's own (tilted about 20° toward +Y); `controller.hardware` sways them in
+/// the simulation so the Overview's IMU viewer moves.
+fn sim_imu() -> HardwareDeviceRow {
+    let axis = |name: &str, value: f64, unit: &str| HardwareReadingRow {
+        name: name.into(),
+        number: Some(value),
+        text: None,
+        unit: Some(unit.into()),
+    };
+    HardwareDeviceRow {
+        name: "lemnos.imu".into(),
+        shown: "imu".into(),
+        kind: Some("sensor".into()),
+        bus: None,
+        state: Some("running".into()),
+        health: Some("ok".into()),
+        contracts: vec!["accelerometer/1".into(), "gyroscope/1".into()],
+        readings: vec![
+            axis("accel_x", 0.44, "m/s²"),
+            axis("accel_y", 3.78, "m/s²"),
+            axis("accel_z", 9.19, "m/s²"),
+            axis("gyro_x", 0.0, "rad/s"),
+            axis("gyro_y", 0.0, "rad/s"),
+            axis("gyro_z", 0.0, "rad/s"),
+        ],
     }
 }
 
@@ -913,6 +944,11 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                                         .round()
                                 }
                                 "used_mb" => *n = (*n + phase * 24.0).clamp(256.0, 1800.0).round(),
+                                // A slow sway of a few degrees about each horizontal axis, its rate on the gyro.
+                                "accel_x" => *n += phase * 1.2,
+                                "accel_y" => *n += bus_phase * 0.9,
+                                "gyro_x" => *n += bus_phase * 0.05,
+                                "gyro_y" => *n += phase * 0.08,
                                 "rx_frames" => {
                                     *n += (ticks * (14.0 * rate_scale) + bus_phase.abs() * 18.0)
                                         .round()

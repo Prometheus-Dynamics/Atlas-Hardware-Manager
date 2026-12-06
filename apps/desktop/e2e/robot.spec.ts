@@ -82,6 +82,33 @@ test("the CAN view shows the five CAN buses by Lemnos's is_can, each bus's state
   await expect(can.locator("[data-can-vitals]")).toContainText(/5\s*\/\s*5/);
 });
 
+// The controller's Overview shows its IMU (the coordinator's C5, 2026-12-05): the SystemCore's Lemnos reads
+// `lemnos.imu` (accelerometer/1, gyroscope/1), and the viewer the Raze's Overview has turns with it. The simulated
+// controller rests tilted about 22° about one axis, as the bench SystemCore does, and sways a few degrees.
+for (const colorScheme of ["light", "dark"] as const) {
+  test.describe(colorScheme, () => {
+    test.use({ colorScheme });
+    test(`the controller Overview shows its IMU live, turned by its tilt (${colorScheme})`, async ({ app }) => {
+      await demoSettled(app);
+      await app.locator("aside.side").getByText(DEMO.controller.name, { exact: true }).click();
+      await app.locator("[data-controller-install]").click();
+      await expect(app.locator('[data-orion-state="installed"]')).toBeVisible();
+      const imu = app.locator('[data-panel="controller-imu"] [data-imu-viewer]');
+      await expect(imu).toBeVisible();
+      await expect(imu.locator("[data-imu-unavailable]")).toHaveCount(0);
+      await expect(imu.locator(".imu-head .chip")).toContainText(/Hz/, SETTLE);
+      // Its tilt shows as an angle well away from level on roll or pitch.
+      await expect
+        .poll(async () => {
+          const [roll, pitch] = await imu.locator(".imu-readouts b").allTextContents();
+          return Math.max(Math.abs(parseFloat(roll ?? "0")), Math.abs(parseFloat(pitch ?? "0")));
+        }, SETTLE)
+        .toBeGreaterThan(12);
+      await expectNoOverflow(app);
+    });
+  });
+}
+
 test("unknown controller id shows clean empty state", async ({ app }) => {
   await demoSettled(app);
   await app.evaluate(() => (location.hash = "#/systemcore/systemcore%3A1"));

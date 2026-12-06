@@ -13,6 +13,7 @@
   import Notice from "../ui/Notice.svelte";
   import Spark from "../ui/Spark.svelte";
   import HardwareCharts from "../board/HardwareCharts.svelte";
+  import ImuViewer from "../board/ImuViewer.svelte";
   import OrionTopicsWorkspace from "../vision/OrionTopicsWorkspace.svelte";
   import { call } from "../api/client";
   import { IS_WEB_MODE } from "../api/mode";
@@ -997,6 +998,16 @@
     });
   });
 
+  // The controller's IMU (the SystemCore's Lemnos `lemnos.imu`: `accelerometer/1` and `gyroscope/1`). Until the
+  // hardware has been read it is assumed, so the viewer's place on the Overview does not jump when it arrives.
+  const hasImu = $derived(
+    boardDevices.length === 0 ||
+      boardDevices.some(
+        (d) =>
+          (d.contracts ?? []).some((c) => c.startsWith("accelerometer/") || c.startsWith("gyroscope/")) ||
+          d.name.toLowerCase().includes("imu"),
+      ),
+  );
   const vitals = $derived(extractVitals(boardDevices));
   const canBuses = $derived(extractCanBuses(boardDevices, canBusRates));
   const canSummary = $derived.by(() => {
@@ -1776,11 +1787,15 @@
             {/if}
           </section>
 
-          <!-- Compact Orion Resources & Packages + Boards Behind Gateway (preserves E2E flow on Overview) -->
-          <div class="sc-two-col">
+          <!-- The controller's IMU, its Orion resources and packages, and the boards behind its gateway: three columns.
+               The titles are short so all three fit at 1280 px without being cut. -->
+          <div class="sc-three-col">
+            <div class="sc-imu" data-panel="controller-imu">
+              <ImuViewer boardId={orionBoardId} isRaze={false} hardware={boardDevices} {hasImu} />
+            </div>
             <section class="panel" data-panel="controller-products">
               <div class="ph">
-                <h2>Orion Resources &amp; Extensions</h2>
+                <h2>Extensions</h2>
                 <span class="grow"></span>
                 {#if status}<span class="chip neu">{status.resources.length} resources</span>{/if}
                 <button type="button" class="btn sm quiet" onclick={() => (tab = "orion")}>Orion &amp; NT4</button>
@@ -1827,7 +1842,7 @@
 
             <section class="panel" data-panel="controller-behind">
               <div class="ph">
-                <h2>Boards Behind Controller Gateway</h2>
+                <h2>Boards Behind Gateway</h2>
                 <span class="grow"></span>
                 {#if status}<span class="chip neu">{status.boards_behind.length} USB ports</span>{/if}
               </div>
@@ -2393,14 +2408,20 @@
   .sc-block {
     flex: none;
   }
-  .sc-two-col {
+  .sc-three-col {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 6px;
     flex: none;
   }
+  .sc-imu {
+    min-width: 0;
+    min-height: 260px;
+    display: flex;
+    flex-direction: column;
+  }
   @media (max-width: 960px) {
-    .sc-two-col {
+    .sc-three-col {
       grid-template-columns: 1fr;
     }
   }
