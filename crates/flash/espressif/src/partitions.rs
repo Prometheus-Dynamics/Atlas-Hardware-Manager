@@ -44,12 +44,26 @@ impl std::fmt::Display for Span {
 #[must_use]
 pub fn entries(table: &[u8]) -> Option<Vec<(u8, u8, Span)>> {
     let mut out = Vec::new();
-    for entry in table.chunks_exact(ENTRY).take(TABLE_BYTES / ENTRY) {
+    for entry in table
+        .as_chunks::<ENTRY>()
+        .0
+        .iter()
+        .take(TABLE_BYTES / ENTRY)
+    {
         if entry[..2] != MAGIC {
             break;
         }
-        let word = |at: usize| u32::from_le_bytes([entry[at], entry[at + 1], entry[at + 2], entry[at + 3]]);
-        out.push((entry[2], entry[3], Span { offset: word(4), size: word(8) }));
+        let word = |at: usize| {
+            u32::from_le_bytes([entry[at], entry[at + 1], entry[at + 2], entry[at + 3]])
+        };
+        out.push((
+            entry[2],
+            entry[3],
+            Span {
+                offset: word(4),
+                size: word(8),
+            },
+        ));
     }
     (!out.is_empty()).then_some(out)
 }
@@ -57,7 +71,9 @@ pub fn entries(table: &[u8]) -> Option<Vec<(u8, u8, Span)>> {
 /// The NVS partition in `table`, when the table has exactly one.
 #[must_use]
 pub fn nvs(table: &[u8]) -> Option<Span> {
-    let mut found = entries(table)?.into_iter().filter(|(kind, sub, _)| *kind == DATA && *sub == NVS);
+    let mut found = entries(table)?
+        .into_iter()
+        .filter(|(kind, sub, _)| *kind == DATA && *sub == NVS);
     let first = found.next()?.2;
     found.next().is_none().then_some(first)
 }
@@ -96,21 +112,43 @@ impl SettingsPlan {
 #[must_use]
 pub fn settings_plan(image: &[u8], board: Option<&[u8]>) -> SettingsPlan {
     let Some(mine) = nvs(image_table(image)) else {
-        return SettingsPlan::Erase { why: "the image's partition table names no single nvs partition".to_owned() };
+        return SettingsPlan::Erase {
+            why: "the image's partition table names no single nvs partition".to_owned(),
+        };
     };
     let Some(board) = board else {
-        return SettingsPlan::Erase { why: "the board's partition table could not be read".to_owned() };
+        return SettingsPlan::Erase {
+            why: "the board's partition table could not be read".to_owned(),
+        };
     };
     let Some(theirs) = nvs(board) else {
-        return SettingsPlan::Erase { why: "the board has no partition table with one nvs partition".to_owned() };
+        return SettingsPlan::Erase {
+            why: "the board has no partition table with one nvs partition".to_owned(),
+        };
     };
     if theirs != mine {
         return SettingsPlan::Erase {
-            why: format!("the board's nvs ({theirs}) is not the image's ({mine}): the new table moves it"),
+            why: format!(
+                "the board's nvs ({theirs}) is not the image's ({mine}): the new table moves it"
+            ),
         };
     }
-    if (mine.offset as usize) <= PARTITION_TABLE_OFFSET + TABLE_BYTES || image.len() <= mine.offset as usize {
-        return SettingsPlan::Erase { why: format!("the image's nvs ({mine}) is not past its table and inside the image") };
+    if mine.size == 0 || mine.offset.checked_add(mine.size).is_none() {
+        return SettingsPlan::Erase {
+            why: format!("the image's nvs ({mine}) has an invalid span"),
+        };
+    }
+    if mine.offset % 0x1000 != 0 || mine.size % 0x1000 != 0 {
+        return SettingsPlan::Erase {
+            why: format!("the image's nvs ({mine}) is not 4 KiB sector-aligned"),
+        };
+    }
+    if (mine.offset as usize) <= PARTITION_TABLE_OFFSET + TABLE_BYTES
+        || image.len() <= mine.offset as usize
+    {
+        return SettingsPlan::Erase {
+            why: format!("the image's nvs ({mine}) is not past its table and inside the image"),
+        };
     }
     SettingsPlan::Keep { nvs: mine }
 }
@@ -148,7 +186,12 @@ mod tests {
 
     /// An A/B table (nvs, otadata, two app slots) as its bootloader prints it.
     pub(crate) fn ab() -> Vec<u8> {
-        table(&[(1, 2, 0x9000, 0x6000), (1, 0, 0xf000, 0x2000), (0, 0x10, 0x20000, 0x1e0000), (0, 0x11, 0x200000, 0x1e0000)])
+        table(&[
+            (1, 2, 0x9000, 0x6000),
+            (1, 0, 0xf000, 0x2000),
+            (0, 0x10, 0x20000, 0x1e0000),
+            (0, 0x11, 0x200000, 0x1e0000),
+        ])
     }
 
     fn image(table: &[u8], len: usize) -> Vec<u8> {
@@ -159,7 +202,13 @@ mod tests {
 
     #[test]
     fn reads_the_ab_table() {
-        assert_eq!(nvs(&ab()), Some(Span { offset: 0x9000, size: 0x6000 }));
+        assert_eq!(
+            nvs(&ab()),
+            Some(Span {
+                offset: 0x9000,
+                size: 0x6000
+            })
+        );
         assert_eq!(entries(&ab()).map(|e| e.len()), Some(4));
         assert_eq!(nvs(&[0xFF; TABLE_BYTES]), None);
     }
@@ -168,9 +217,29 @@ mod tests {
     fn same_nvs_is_kept_and_the_parts_skip_only_it() {
         let img = image(&ab(), 0x30000);
         let plan = settings_plan(&img, Some(&ab()));
-        assert_eq!(plan, SettingsPlan::Keep { nvs: Span { offset: 0x9000, size: 0x6000 } });
-        let parts = parts_around(&img, Span { offset: 0x9000, size: 0x6000 });
-        assert_eq!(parts.iter().map(|(at, b)| (*at, b.len())).collect::<Vec<_>>(), [(0, 0x9000), (0xf000, 0x21000)]);
+        assert_eq!(
+            plan,
+            SettingsPlan::Keep {
+                nvs: Span {
+                    offset: 0x9000,
+                    size: 0x6000
+                }
+            }
+        );
+        let parts = parts_around(
+            &img,
+            Span {
+                offset: 0x9000,
+                size: 0x6000,
+            },
+        );
+        assert_eq!(
+            parts
+                .iter()
+                .map(|(at, b)| (*at, b.len()))
+                .collect::<Vec<_>>(),
+            [(0, 0x9000), (0xf000, 0x21000)]
+        );
     }
 
     #[test]
@@ -178,10 +247,35 @@ mod tests {
         let img = image(&ab(), 0x30000);
         let other = table(&[(1, 2, 0x9000, 0x5000), (0, 0x10, 0x10000, 0x100000)]);
         match settings_plan(&img, Some(&other)) {
-            SettingsPlan::Erase { why } => assert!(why.contains("0x9000+0x5000") && why.contains("0x9000+0x6000"), "{why}"),
+            SettingsPlan::Erase { why } => assert!(
+                why.contains("0x9000+0x5000") && why.contains("0x9000+0x6000"),
+                "{why}"
+            ),
             keep => panic!("{keep:?}"),
         }
-        assert!(matches!(settings_plan(&img, Some(&[0xFF; TABLE_BYTES])), SettingsPlan::Erase { .. }));
-        assert!(matches!(settings_plan(&img, None), SettingsPlan::Erase { .. }));
+        assert!(matches!(
+            settings_plan(&img, Some(&[0xFF; TABLE_BYTES])),
+            SettingsPlan::Erase { .. }
+        ));
+        assert!(matches!(
+            settings_plan(&img, None),
+            SettingsPlan::Erase { .. }
+        ));
+    }
+
+    #[test]
+    fn unaligned_or_empty_nvs_is_erased_safely() {
+        let unaligned = table(&[(1, 2, 0x9100, 0x6000), (0, 0x10, 0x20000, 0x10000)]);
+        let img = image(&unaligned, 0x30000);
+        match settings_plan(&img, Some(&unaligned)) {
+            SettingsPlan::Erase { why } => assert!(why.contains("sector-aligned"), "{why}"),
+            keep => panic!("{keep:?}"),
+        }
+        let empty = table(&[(1, 2, 0x9000, 0), (0, 0x10, 0x20000, 0x10000)]);
+        let img = image(&empty, 0x30000);
+        assert!(matches!(
+            settings_plan(&img, Some(&empty)),
+            SettingsPlan::Erase { .. }
+        ));
     }
 }

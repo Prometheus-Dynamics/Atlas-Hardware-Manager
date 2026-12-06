@@ -6,12 +6,41 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
 use crate::EspError;
 use crate::error::MANUAL_BOOT_HINT;
+use crate::image_check::PARTITION_TABLE_OFFSET;
+use crate::partitions::{self, SettingsPlan, TABLE_BYTES};
 use crate::port::SerialPortInfo;
+
+/// RAII temporary directory for reading a board's partition table and staging split image parts
+/// without adding a runtime dependency on `tempfile`.
+struct ScratchDir(PathBuf);
+
+impl ScratchDir {
+    fn new() -> Result<Self, EspError> {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let id = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("atlas-esp-{}-{id}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|err| {
+            EspError::Io(format!("creating scratch dir {}: {err}", dir.display()))
+        })?;
+        Ok(Self(dir))
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 /// Default serial baud rate for UART and USB-Serial-JTAG (flashing, recovery and probing).
 pub const DEFAULT_BAUD: u32 = 115_200;
@@ -297,6 +326,9 @@ pub struct FlashOutcome {
     pub image: PathBuf,
     pub command_args: Vec<String>,
     pub output: String,
+    /// Summary of what the flash did to the board's NVS settings when flashing a merged image.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<String>,
 }
 
 /// Outcome of a completed recovery run (`erase-flash` + full `write-bin`).
@@ -486,6 +518,40 @@ pub fn probe_board(
     parse_board_info(&out.combined())
 }
 
+/// Builds the exact `espflash read-flash` argv for reading a flash region (such as the partition
+/// table at `0x8000`) into `out_path`.
+pub fn build_read_flash_args(
+    port: &SerialPortInfo,
+    chip: &str,
+    offset: u32,
+    size: u32,
+    out_path: &Path,
+    opts: &FlashOptions,
+) -> Result<Vec<String>, EspError> {
+    let chip = validate_chip_name(chip)?;
+    let mut args = vec![
+        "read-flash".to_owned(),
+        "--port".to_owned(),
+        port.path.display().to_string(),
+        "--chip".to_owned(),
+        chip,
+        "--before".to_owned(),
+        opts.before.as_flag().to_owned(),
+        "--after".to_owned(),
+        opts.after.as_flag().to_owned(),
+        "--non-interactive".to_owned(),
+        "--skip-update-check".to_owned(),
+    ];
+    if let Some(baud) = opts.baud {
+        args.push("--baud".to_owned());
+        args.push(baud.to_string());
+    }
+    args.push(format!("0x{offset:x}"));
+    args.push(format!("0x{size:x}"));
+    args.push(out_path.display().to_string());
+    Ok(args)
+}
+
 /// Builds the exact `espflash write-bin` argv (used for both execution and `--dry-run` preview).
 pub fn build_write_bin_args(
     port: &SerialPortInfo,
@@ -517,7 +583,44 @@ pub fn build_write_bin_args(
     Ok(args)
 }
 
+fn write_bin_whole(
+    runner: &dyn EspflashRunner,
+    port: &SerialPortInfo,
+    image_path: &Path,
+    norm_chip: &str,
+    offset: u32,
+    opts: &FlashOptions,
+) -> Result<FlashOutcome, EspError> {
+    let args = build_write_bin_args(port, image_path, norm_chip, offset, opts)?;
+    let (out, args) = run_with_baud_fallback(runner, args)?;
+    if !out.success() {
+        return Err(map_command_error("write-bin", &out));
+    }
+    Ok(FlashOutcome {
+        port: port.path.clone(),
+        chip: norm_chip.to_owned(),
+        offset_hex: format!("0x{offset:x}"),
+        image: image_path.to_path_buf(),
+        command_args: args,
+        output: out.combined(),
+        settings: None,
+    })
+}
+
+fn prepend_line(line: &str, body: &str) -> String {
+    if body.is_empty() {
+        line.to_owned()
+    } else {
+        format!("{line}\n{body}")
+    }
+}
+
 /// Flashes a verified binary image at `offset` on an already-allowlisted port.
+///
+/// When `offset == 0` and the merged image's partition table names a single `nvs` partition, reads
+/// the board's current partition table (`0x8000`, `0xc00` bytes) first: if both tables place `nvs`
+/// at the same sector-aligned span, writes the image in parts around `nvs` so the board's settings
+/// stay intact; otherwise writes the whole image and records why settings were erased.
 pub fn flash_bin(
     runner: &dyn EspflashRunner,
     port: &SerialPortInfo,
@@ -533,22 +636,119 @@ pub fn flash_bin(
         )));
     }
     let norm_chip = validate_chip_name(chip)?;
-    if offset == 0 {
-        crate::image_check::validate_esp_merged_file(image_path, Some(&norm_chip))?;
+    if offset != 0 {
+        return write_bin_whole(runner, port, image_path, &norm_chip, offset, opts);
     }
-    let args = build_write_bin_args(port, image_path, &norm_chip, offset, opts)?;
-    let (out, args) = run_with_baud_fallback(runner, args)?;
-    if !out.success() {
-        return Err(map_command_error("write-bin", &out));
+    crate::image_check::validate_esp_merged_file(image_path, Some(&norm_chip))?;
+    let image_bytes = std::fs::read(image_path)
+        .map_err(|err| EspError::Io(format!("reading {}: {err}", image_path.display())))?;
+    if partitions::nvs(partitions::image_table(&image_bytes)).is_none() {
+        return write_bin_whole(runner, port, image_path, &norm_chip, offset, opts);
     }
-    Ok(FlashOutcome {
-        port: port.path.clone(),
-        chip: norm_chip,
-        offset_hex: format!("0x{offset:x}"),
-        image: image_path.to_path_buf(),
-        command_args: args,
-        output: out.combined(),
-    })
+
+    let scratch = ScratchDir::new()?;
+    let table_path = scratch.path("board-partitions.bin");
+    let read_opts = FlashOptions {
+        baud: opts.baud,
+        before: opts.before,
+        after: ResetAfter::NoReset,
+    };
+    let table_offset = u32::try_from(PARTITION_TABLE_OFFSET)
+        .map_err(|_| EspError::InvalidArg("partition table offset exceeds u32".into()))?;
+    let table_len = u32::try_from(TABLE_BYTES)
+        .map_err(|_| EspError::InvalidArg("partition table size exceeds u32".into()))?;
+    let read_args = build_read_flash_args(
+        port,
+        &norm_chip,
+        table_offset,
+        table_len,
+        &table_path,
+        &read_opts,
+    )?;
+    let (read_out, read_args) = run_with_baud_fallback(runner, read_args)?;
+    let mut active_baud = if read_args.iter().any(|a| a == "--baud") {
+        opts.baud
+    } else {
+        None
+    };
+
+    let (board_table, in_bootloader) = if read_out.success() {
+        (std::fs::read(&table_path).ok(), true)
+    } else if detect_manual_boot_needed(&read_out.combined()) {
+        return Err(map_command_error("read-flash", &read_out));
+    } else {
+        (None, false)
+    };
+
+    let plan = partitions::settings_plan(&image_bytes, board_table.as_deref());
+    let said = plan.said();
+    let first_before = if in_bootloader {
+        ResetBefore::NoReset
+    } else {
+        opts.before
+    };
+
+    match plan {
+        SettingsPlan::Keep { nvs } => {
+            let parts = partitions::parts_around(&image_bytes, nvs);
+            let mut outputs = vec![said.clone()];
+            let mut last_args = Vec::new();
+            for (idx, (part_offset, slice)) in parts.iter().enumerate() {
+                let part_path = scratch.path(&format!("part-{idx}.bin"));
+                std::fs::write(&part_path, slice).map_err(|err| {
+                    EspError::Io(format!("writing {}: {err}", part_path.display()))
+                })?;
+                let part_opts = FlashOptions {
+                    baud: active_baud,
+                    before: if idx == 0 {
+                        first_before
+                    } else {
+                        ResetBefore::NoReset
+                    },
+                    after: if idx + 1 == parts.len() {
+                        opts.after
+                    } else {
+                        ResetAfter::NoReset
+                    },
+                };
+                let args =
+                    build_write_bin_args(port, &part_path, &norm_chip, *part_offset, &part_opts)?;
+                let (out, args) = run_with_baud_fallback(runner, args)?;
+                if !out.success() {
+                    return Err(map_command_error("write-bin", &out));
+                }
+                if !args.iter().any(|a| a == "--baud") {
+                    active_baud = None;
+                }
+                let combined = out.combined();
+                if !combined.is_empty() {
+                    outputs.push(combined);
+                }
+                last_args = args;
+            }
+            Ok(FlashOutcome {
+                port: port.path.clone(),
+                chip: norm_chip,
+                offset_hex: format!("0x{offset:x}"),
+                image: image_path.to_path_buf(),
+                command_args: last_args,
+                output: outputs.join("\n"),
+                settings: Some(said),
+            })
+        }
+        SettingsPlan::Erase { .. } => {
+            let write_opts = FlashOptions {
+                baud: active_baud,
+                before: first_before,
+                after: opts.after,
+            };
+            let mut outcome =
+                write_bin_whole(runner, port, image_path, &norm_chip, offset, &write_opts)?;
+            outcome.output = prepend_line(&said, &outcome.output);
+            outcome.settings = Some(said);
+            Ok(outcome)
+        }
+    }
 }
 
 /// Recovers a board by erasing its flash (`--after no-reset`) and writing a full image at `offset`
@@ -600,7 +800,7 @@ pub fn recover_board(
         before: ResetBefore::NoReset,
         after: opts.after,
     };
-    let flashed = flash_bin(runner, port, image_path, &norm_chip, offset, &write_opts)?;
+    let flashed = write_bin_whole(runner, port, image_path, &norm_chip, offset, &write_opts)?;
     Ok(RecoverOutcome {
         port: port.path.clone(),
         chip: norm_chip,
@@ -861,6 +1061,246 @@ MAC address:       CC:68:C7:15:57:30
         );
         assert_eq!(
             (calls[2][0].as_str(), baud_of(&calls[2])),
+            ("write-bin", None)
+        );
+    }
+
+    /// Fake runner that also handles `read-flash` (writing a board partition table to the output
+    /// file) and captures the bytes passed to each `write-bin` call before scratch dirs drop.
+    #[derive(Debug)]
+    struct NvsRunner {
+        board_table: Option<Vec<u8>>,
+        calls: Mutex<Vec<Vec<String>>>,
+        written: Mutex<Vec<(String, Vec<u8>)>>,
+        responses: Mutex<Vec<Result<CommandOutput, EspError>>>,
+    }
+
+    impl NvsRunner {
+        fn new(
+            board_table: Option<Vec<u8>>,
+            responses: Vec<Result<CommandOutput, EspError>>,
+        ) -> Self {
+            Self {
+                board_table,
+                calls: Mutex::new(Vec::new()),
+                written: Mutex::new(Vec::new()),
+                responses: Mutex::new(responses),
+            }
+        }
+    }
+
+    impl EspflashRunner for NvsRunner {
+        fn run(&self, args: &[String]) -> Result<CommandOutput, EspError> {
+            self.calls.lock().unwrap().push(args.to_vec());
+            let resp = self.responses.lock().unwrap().remove(0)?;
+            if args.first().map(String::as_str) == Some("read-flash")
+                && resp.success()
+                && let (Some(table), Some(out_file)) = (&self.board_table, args.last())
+            {
+                std::fs::write(out_file, table).unwrap();
+            }
+            if args.first().map(String::as_str) == Some("write-bin")
+                && resp.success()
+                && args.len() >= 2
+            {
+                let offset = args[args.len() - 2].clone();
+                let bytes = std::fs::read(&args[args.len() - 1]).unwrap();
+                self.written.lock().unwrap().push((offset, bytes));
+            }
+            Ok(resp)
+        }
+    }
+
+    fn merged_with_nvs(chip: &str, table: &[u8]) -> (tempfile::NamedTempFile, Vec<u8>) {
+        let mut bytes = crate::image_check::synthetic_esp_merged(chip, b"app");
+        bytes.resize(0x30000, 0x5A);
+        // Mark the NVS region with 0xFF and the app region past 0xf000 with distinct payload.
+        bytes[PARTITION_TABLE_OFFSET..PARTITION_TABLE_OFFSET + TABLE_BYTES].copy_from_slice(table);
+        bytes[0x9000..0xf000].fill(0xFF);
+        bytes[0xf000..0x30000].fill(0xA5);
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(tmp.path(), &bytes).unwrap();
+        (tmp, bytes)
+    }
+
+    #[test]
+    fn nvs_preserving_flash_reads_board_table_and_writes_parts_around_nvs() {
+        let ab = partitions::table(&[
+            (1, 2, 0x9000, 0x6000),
+            (1, 0, 0xf000, 0x2000),
+            (0, 0x10, 0x20000, 0x1e0000),
+        ]);
+        let (tmp, bytes) = merged_with_nvs("esp32s3", &ab);
+        let runner = NvsRunner::new(
+            Some(ab),
+            vec![
+                said(0, "Read flash"),
+                said(0, "Part 0 written"),
+                said(0, "Part 1 written"),
+            ],
+        );
+        let outcome = flash_bin(
+            &runner,
+            &fake_port(),
+            tmp.path(),
+            "esp32s3",
+            0,
+            &FlashOptions::default(),
+        )
+        .unwrap();
+
+        let calls = runner.calls.lock().unwrap();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[0][0], "read-flash");
+        assert!(calls[0].windows(2).any(|w| w == ["--after", "no-reset"]));
+        assert!(calls[0].windows(2).any(|w| w == ["0x8000", "0xc00"]));
+        assert_eq!(calls[1][0], "write-bin");
+        assert!(calls[1].windows(2).any(|w| w == ["--before", "no-reset"]));
+        assert!(calls[1].windows(2).any(|w| w == ["--after", "no-reset"]));
+        assert_eq!(calls[2][0], "write-bin");
+        assert!(calls[2].windows(2).any(|w| w == ["--before", "no-reset"]));
+        assert!(calls[2].windows(2).any(|w| w == ["--after", "hard-reset"]));
+
+        let written = runner.written.lock().unwrap();
+        assert_eq!(written.len(), 2);
+        assert_eq!(written[0].0, "0x0");
+        assert_eq!(written[0].1, bytes[..0x9000]);
+        assert_eq!(written[1].0, "0xf000");
+        assert_eq!(written[1].1, bytes[0xf000..]);
+        assert_eq!(
+            outcome.settings.as_deref(),
+            Some("settings kept: the board's nvs (0x9000+0x6000) was not written")
+        );
+        assert!(outcome.output.starts_with("settings kept:"));
+    }
+
+    #[test]
+    fn moved_nvs_writes_whole_image_and_reports_settings_erased() {
+        let img_table = partitions::table(&[(1, 2, 0x9000, 0x6000), (0, 0x10, 0x20000, 0x1e0000)]);
+        let old_board_table =
+            partitions::table(&[(1, 2, 0x9000, 0x5000), (0, 0x10, 0x10000, 0x100000)]);
+        let (tmp, bytes) = merged_with_nvs("esp32s3", &img_table);
+        let runner = NvsRunner::new(
+            Some(old_board_table),
+            vec![said(0, "Read flash"), said(0, "Whole written")],
+        );
+        let outcome = flash_bin(
+            &runner,
+            &fake_port(),
+            tmp.path(),
+            "esp32s3",
+            0,
+            &FlashOptions::default(),
+        )
+        .unwrap();
+
+        let calls = runner.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0][0], "read-flash");
+        assert_eq!(calls[1][0], "write-bin");
+        assert!(calls[1].windows(2).any(|w| w == ["--before", "no-reset"]));
+        let written = runner.written.lock().unwrap();
+        assert_eq!(written.len(), 1);
+        assert_eq!(written[0].0, "0x0");
+        assert_eq!(written[0].1.len(), bytes.len());
+        assert!(
+            outcome
+                .settings
+                .as_deref()
+                .is_some_and(|s| s.starts_with("settings erased:") && s.contains("moves it")),
+            "{:?}",
+            outcome.settings
+        );
+    }
+
+    #[test]
+    fn read_flash_non_sync_failure_falls_back_to_whole_image_and_sync_failure_stops() {
+        let ab = partitions::table(&[(1, 2, 0x9000, 0x6000), (0, 0x10, 0x20000, 0x1e0000)]);
+        let (tmp, bytes) = merged_with_nvs("esp32p4", &ab);
+
+        // Non-sync failure on read-flash falls back to whole write with original `--before`.
+        let runner = NvsRunner::new(
+            None,
+            vec![said(1, "Error: unsupported stub read"), said(0, "Written")],
+        );
+        let outcome = flash_bin(
+            &runner,
+            &fake_port(),
+            tmp.path(),
+            "esp32p4",
+            0,
+            &FlashOptions {
+                baud: None,
+                before: ResetBefore::UsbReset,
+                after: ResetAfter::HardReset,
+            },
+        )
+        .unwrap();
+        let calls = runner.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1].windows(2).any(|w| w == ["--before", "usb-reset"]));
+        assert_eq!(runner.written.lock().unwrap()[0].1.len(), bytes.len());
+        assert!(
+            outcome
+                .settings
+                .as_deref()
+                .is_some_and(|s| s.contains("could not be read")),
+            "{:?}",
+            outcome.settings
+        );
+
+        // Sync failure on read-flash returns SyncFailed immediately without writing.
+        let sync_runner = NvsRunner::new(
+            None,
+            vec![said(
+                1,
+                "Error: Failed to connect: timed out waiting for packet header",
+            )],
+        );
+        let err = flash_bin(
+            &sync_runner,
+            &fake_port(),
+            tmp.path(),
+            "esp32p4",
+            0,
+            &FlashOptions::default(),
+        )
+        .unwrap_err();
+        assert!(err.needs_manual_boot());
+        assert_eq!(sync_runner.calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn read_flash_baud_refusal_propagates_to_split_writes() {
+        let ab = partitions::table(&[(1, 2, 0x9000, 0x6000), (0, 0x10, 0x20000, 0x1e0000)]);
+        let (tmp, _) = merged_with_nvs("esp32p4", &ab);
+        let runner = NvsRunner::new(
+            Some(ab),
+            vec![
+                said(1, "Error: Timeout while running ChangeBaudrate command"),
+                said(0, "Read flash"),
+                said(0, "Part 0 written"),
+                said(0, "Part 1 written"),
+            ],
+        );
+        let opts = FlashOptions::default().for_port(&bridge_port());
+        flash_bin(&runner, &bridge_port(), tmp.path(), "esp32p4", 0, &opts).unwrap();
+        let calls = runner.calls.lock().unwrap();
+        assert_eq!(calls.len(), 4);
+        assert_eq!(
+            (calls[0][0].as_str(), baud_of(&calls[0])),
+            ("read-flash", Some("921600"))
+        );
+        assert_eq!(
+            (calls[1][0].as_str(), baud_of(&calls[1])),
+            ("read-flash", None)
+        );
+        assert_eq!(
+            (calls[2][0].as_str(), baud_of(&calls[2])),
+            ("write-bin", None)
+        );
+        assert_eq!(
+            (calls[3][0].as_str(), baud_of(&calls[3])),
             ("write-bin", None)
         );
     }

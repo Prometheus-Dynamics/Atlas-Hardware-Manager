@@ -14,11 +14,14 @@
 //!   merged layout) before that image is written.
 //! - [`image_check`] validates the merged ESP image layout that [`manifest`] and [`runner`]
 //!   check before writing.
+//! - [`partitions`] parses ESP-IDF partition tables so a merged USB flash keeps the board's NVS
+//!   settings when both tables place `nvs` at the same sector-aligned span.
 
 pub mod error;
 pub mod firmware;
 pub mod image_check;
 pub mod manifest;
+pub mod partitions;
 pub mod port;
 pub mod runner;
 
@@ -38,13 +41,17 @@ pub use manifest::{
     VerifiedManifest, crc32c, load_manifest, parse_flash_offset_hex, sha256_hex,
     verify_image_entry, verify_manifest, verify_sha256sums,
 };
+pub use partitions::{
+    SettingsPlan, Span, TABLE_BYTES, entries as partition_entries, image_table, nvs, parts_around,
+    settings_plan,
+};
 pub use port::{
     AllowUsbEntry, ESPRESSIF_VID, PortSelector, PortSource, SerialPortInfo, SysfsPortSource,
     UsbFilter, discover_ports, select_port,
 };
 pub use runner::{
     BRIDGE_BAUD, BoardInfo, CommandOutput, DEFAULT_BAUD, EspflashRunner, FlashOptions,
-    FlashOutcome, RecoverOutcome, ResetAfter, ResetBefore, SubprocessRunner,
+    FlashOutcome, RecoverOutcome, ResetAfter, ResetBefore, SubprocessRunner, build_read_flash_args,
     check_espflash_version, detect_manual_boot_needed, flash_bin, parse_board_info, probe_board,
     recover_board,
 };
