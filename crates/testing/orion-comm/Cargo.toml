@@ -13,7 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 # Orion's own program at the pinned rev (the `orion` binary of crates/bins/orion): the comm core, with the shell.
-orion-bin = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "51b190b18ed93654f32ba314942fce95aa3b46fc" }
+orion-bin = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "8046956e79ec0079f6424feb007e01d9d12c0b68" }
 
 [dev-dependencies]
 atlas-access = { path = "../../board/access" }

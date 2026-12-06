@@ -9,7 +9,7 @@
 //!   device, left alone (not a device's), waiting (busy or not ours to open), or let go for a flasher. A port with
 //!   no device stays a plain port that can be flashed.
 //! - **Why a device's session ended**: Orion keeps the bytes that were not frames around a session that ended as
-//!   the port's last fault (Orion 51b190b1 `PortStatus::last_fault`): what a firmware prints as it panics. Atlas
+//!   the port's last fault (Orion 8046956e `PortStatus::last_fault`): what a firmware prints as it panics. Atlas
 //!   keeps every such text whole, as the port's last words, and logs each new one. It is the device's fault only
 //!   when those words say a panic, a watchdog or a brownout ([`fault_kind`]); a reset the board was asked for is
 //!   none, and its words are only last words. Shown as plain text, they stay until another session ends with some.

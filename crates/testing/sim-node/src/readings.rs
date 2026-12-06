@@ -16,7 +16,7 @@
 //! Each listing is a new appearance, so the generation moves. Their topics stay declared, as they
 //! do on a real bridge.
 //!
-//! // The status and the generation are provider topics (`Describing::topic`). At Orion 51b190b1 that call
+//! // The status and the generation are provider topics (`Describing::topic`). At Orion 8046956e that call
 //! // declares every topic with `on_subscribe: FromNow` and takes no argument for it
 //! // (`crates/client/provider/src/lib.rs:124`, and :130-136 refuses `Latest` there), so a late subscriber gets
 //! // nothing until the next write. They are written on every tick until the provider can declare `Latest`;
@@ -33,10 +33,10 @@ use orion::topics::{Field, FieldId, FieldType, Publisher, SampleTime};
 use crate::describe::{self, ItemKind, Reading, UnitState};
 
 /// The kind every device resource is written as. A provider's own word, not an Orion one.
-// board: Lemnos 5f54787b service/orion/src/lib.rs:54 (RESOURCE_KIND)
+// board: Lemnos d4208d91 service/orion/src/lib.rs:54 (RESOURCE_KIND)
 pub const DEVICE_KIND: &str = "lemnos.device";
 /// The values topic's last field (READINGS-AGREE): true when its values are real readings.
-// board: Lemnos 5f54787b service/orion/src/publish.rs:166 (LIVE_FIELD)
+// board: Lemnos d4208d91 service/orion/src/publish.rs:166 (LIVE_FIELD)
 pub const LIVE_FIELD: &str = "live";
 /// How many samples of each value the values topic keeps.
 const HISTORY: u32 = 16;
@@ -833,7 +833,7 @@ const CAMERA_METHODS: &[MethodSpec] = &[MethodSpec {
     out_buffer: false,
 }];
 
-/// The ring's `pixels/1` methods, by Lemnos 5f54787b contracts/pixels/src/lib.rs:20-30 (`pixel_count`, `set`
+/// The ring's `pixels/1` methods, by Lemnos d4208d91 contracts/pixels/src/lib.rs:20-30 (`pixel_count`, `set`
 /// with an LED offset and 4 bytes per LED, `show`). The bridge answers them (see `crate::bridge`).
 const RING_METHODS: &[MethodSpec] = &[
     MethodSpec {
@@ -1693,7 +1693,7 @@ impl Devices {
             if let Some(values) = listed.values.as_mut() {
                 let _ = values.publish(FieldId(count), now, &[1]);
             }
-            // Provider topics declare `FromNow` at Orion 51b190b1 (provider lib.rs:124); see the module note.
+            // Provider topics declare `FromNow` at Orion 8046956e (provider lib.rs:124); see the module note.
             // The status and the generation are written on every tick until they can declare Latest.
             // Every declared field, `pushes` too: a reader that subscribes after the first write waits for each one.
             if let (Some(status), Some(values)) = (&mut listed.status, status_values(spec)) {
@@ -1938,7 +1938,7 @@ fn list_one(
         })
         .collect();
     // The values topic's last field says its values are real readings (READINGS-AGREE):
-    // board: Lemnos 5f54787b service/orion/src/publish.rs:1531
+    // board: Lemnos d4208d91 service/orion/src/publish.rs:1737
     // It is true with every write here, as on a bridge that has read the device.
     let mut fields = fields;
     if !fields.is_empty() {
@@ -1973,7 +1973,7 @@ fn list_one(
         .map_err(|error| error.to_string())?;
     let status = match status_values(spec) {
         Some(values) => {
-            // The pin's status fields (Lemnos 5f54787b service/orion/src/publish.rs:319-320): `refusal` is
+            // The pin's status fields (Lemnos d4208d91 service/orion/src/publish.rs:318-323): `refusal` is
             // the refusal kind in decimal, 0 for none, which a running device says; `pushes` is empty for a
             // device that takes no files and `accepted` for one the bridge has a place for (the slots
             // device, whose contract has `accept`: Lemnos engine/wire/src/text.rs, `takes_files`).
