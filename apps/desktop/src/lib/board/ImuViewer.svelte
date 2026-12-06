@@ -425,7 +425,7 @@
           frameAt = now;
           // Continuous gyro dead-reckoning between Orion packets + critically damped 60 FPS SLERP
           // eliminates visible stepping on both 4 Hz and 30 Hz boards.
-          const ageSec = lastSamplePerfMs > 0 ? (now - lastSamplePerfMs) / 1000 : 0;
+          const ageSec = lastSamplePerfMs > 0 ? Math.max(0, (now - lastSamplePerfMs) / 1000) : 0;
           const period = samplePeriod();
           // A slow source (4 Hz) is shown gliding from where the view was when its newest sample came to that
           // sample, over one sample period: it lags a period but never runs past a sample and snaps back, which a

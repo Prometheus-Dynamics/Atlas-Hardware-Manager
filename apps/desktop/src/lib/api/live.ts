@@ -9,7 +9,11 @@ import { call } from "./client";
 const ASK_EVERY_MS = 4000;
 
 /** Each sample of board `boardId`'s live topic `name` as it comes, until the returned function is called. */
-export function followBoardTopic<T>(boardId: string, name: "detections" | "calibration", fn: (sample: T) => void): () => void {
+export function followBoardTopic<T>(
+  boardId: string,
+  name: "detections" | "calibration" | "map" | "depth",
+  fn: (sample: T) => void,
+): () => void {
   const ask = () => call("board.live.watch", { id: boardId, topic: name }).catch(() => {});
   void ask();
   const timer = window.setInterval(ask, ASK_EVERY_MS);

@@ -167,7 +167,10 @@ impl BoardDriver {
         let held = match known.get(address) {
             Some(last)
                 if last.identity.key.is_board()
-                    && !fresh.key.is_board()
+                    && (!fresh.key.is_board()
+                        || (fresh.key == last.identity.key
+                            && fresh.model.is_none()
+                            && last.identity.model.is_some()))
                     && now.duration_since(last.seen) < BLIP_HOLD =>
             {
                 let mut held = last.identity.clone();

@@ -98,10 +98,24 @@ test("Workbench bar switches cleanly across Pipelines, Cameras, Localization, Ca
 
   await app.locator('[data-ws="field"]').click();
   await expect(app.locator('[data-workspace="field"]')).toBeVisible();
-  // Localization never fabricates poses or detections when no pose pipeline is publishing.
+  // Localization never fabricates poses, detections, map points, or depth points when idle.
   await expect(app.locator('[data-workspace="field"] [data-loc-status="standby"]')).toBeVisible();
   await expect(app.locator('[data-workspace="field"] [data-det-count]')).toHaveText("0");
   await expect(app.locator('[data-workspace="field"] [data-loc-standby]')).toBeVisible();
+  const mapping = app.locator('[data-workspace="field"] [data-mapping-panel]');
+  await expect(mapping).toBeVisible();
+  await expect(mapping.locator("[data-map-pts]")).toHaveText("0");
+  await expect(mapping.locator("[data-depth-pts]")).toHaveText("0");
+  await expect(mapping.locator("[data-traj-pts]")).toHaveText("0");
+  // Layer toggles (Field, 3D Map, Depth Cloud, Trajectory) toggle cleanly by pointer click.
+  for (const layer of ["field", "map", "depth", "trajectory"]) {
+    const btn = app.locator(`[data-loc-layers] [data-layer="${layer}"]`);
+    await expect(btn).toHaveClass(/\bon\b/);
+    await btn.click();
+    await expect(btn).not.toHaveClass(/\bon\b/);
+    await btn.click();
+    await expect(btn).toHaveClass(/\bon\b/);
+  }
 
   await app.locator('[data-ws="calibration"]').click();
   await expect(app.locator('[data-workspace="calibration"]')).toBeVisible();

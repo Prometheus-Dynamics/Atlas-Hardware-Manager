@@ -24,7 +24,7 @@ use crate::call::{CallError, CallResult, args};
 use crate::core::{Core, now_ms};
 
 /// The topics a page may follow, by their names after the board's resource.
-pub const TOPICS: [&str; 2] = ["detections", "calibration"];
+pub const TOPICS: [&str; 4] = ["detections", "calibration", "map", "depth"];
 /// A stream nobody asked for in this long stops.
 const KEEP_FOR: Duration = Duration::from_secs(12);
 /// How long a stream waits between tries to reach a board it cannot reach now (the failure rule: never give up,

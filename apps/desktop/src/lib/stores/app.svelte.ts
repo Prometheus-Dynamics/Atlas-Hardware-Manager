@@ -32,8 +32,8 @@ export type FastTelemetry = {
 };
 
 /** Topics read sample by sample, outside Svelte's reactivity: a board's 20 Hz hardware/IMU frames, and each tag
- * result and calibration message as the board makes it (HeliOS `detections:*`, `calibration:*`). */
-const LIVE = ["board_fast:", "detections:", "calibration:"];
+ * result, calibration message, 3D map, and stereo depth frame as the board makes it. */
+const LIVE = ["board_fast:", "detections:", "calibration:", "map:", "depth:"];
 const isLive = (name: string) => LIVE.some((prefix) => name.startsWith(prefix));
 const liveLatest = new Map<string, unknown>();
 const liveSubs = new Map<string, Set<(sample: unknown) => void>>();

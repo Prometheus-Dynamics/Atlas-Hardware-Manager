@@ -150,8 +150,28 @@
   let robotInTagPose = $state({ x: 0, y: 0, z: 0, distM: 0 });
   let liveImuYaw: number | null = null;
 
-  // Non-reactive live localization snapshot consumed directly by the 3D render loop (zero fake simulation!).
+  // Live 3D Mapping & Stereo Depth layer toggles and stats (zero fake points!).
+  let showFieldLayer = $state(true);
+  let showMapLayer = $state(true);
+  let showDepthLayer = $state(true);
+  let showTrajLayer = $state(true);
+
+  let mapStateLabel = $state<string | null>(null);
+  let mapPointCount = $state(0);
+  let depthPointCount = $state(0);
+  let trajPointCount = $state(0);
+  let depthRangeM = $state<[number, number]>([0.2, 6.0]);
+  let depthPreviewSrc = $state<string | null>(null);
+  let depthCanvasEl = $state<HTMLCanvasElement | null>(null);
+  let hasDepthStream = $state(false);
+
+  // Non-reactive live localization & mapping snapshot consumed directly by the 3D render loop (zero fake simulation!).
   const LIVE_STALE_MS = 2500;
+  const MAP_STALE_MS = 10000;
+  const MAX_MAP_PTS = 32768;
+  const MAX_DEPTH_PTS = 65536;
+  const MAX_TRAJ_PTS = 2048;
+
   let liveState: {
     hasPose: boolean;
     x: number;
@@ -167,6 +187,32 @@
     detections: [],
     rxAtMs: 0,
   };
+
+  let mapRxAtMs = 0;
+  let depthRxAtMs = 0;
+  let lastTrailX = Number.NaN;
+  let lastTrailY = Number.NaN;
+  let trailCoords: [number, number, number][] = [];
+
+  let uploadMapPointsFn: ((pts: Float32Array, cols: Float32Array, count: number) => void) | null = null;
+  let uploadDepthPointsFn: ((pts: Float32Array, cols: Float32Array, count: number) => void) | null = null;
+  let uploadTrajPointsFn: ((pts: Float32Array, count: number) => void) | null = null;
+
+  // Pre-allocated CPU staging buffers for incoming 3D map, depth cloud, and trajectory payloads (zero RAF allocs).
+  const stageMapPos = new Float32Array(MAX_MAP_PTS * 3);
+  const stageMapCol = new Float32Array(MAX_MAP_PTS * 3);
+  const stageDepthPos = new Float32Array(MAX_DEPTH_PTS * 3);
+  const stageDepthCol = new Float32Array(MAX_DEPTH_PTS * 3);
+  const stageTrajPos = new Float32Array(MAX_TRAJ_PTS * 3);
+
+  /** Fast perceptual Turbo colormap approximation mapping normalized t in [0, 1] -> [r, g, b] in [0, 1]. */
+  function turboRgb(t: number): [number, number, number] {
+    const x = Math.max(0, Math.min(1, t));
+    const r = Math.max(0, Math.min(1, 0.1357 + x * (4.6154 + x * (-42.6603 + x * (132.1311 + x * (-152.9424 + x * 59.2864))))));
+    const g = Math.max(0, Math.min(1, 0.0914 + x * (2.1942 + x * (4.8430 + x * (-14.1850 + x * (4.2773 + x * 2.8296))))));
+    const b = Math.max(0, Math.min(1, 0.1067 + x * (12.6419 + x * (-60.5820 + x * (110.3628 + x * (-89.9031 + x * 27.3482))))));
+    return [r, g, b];
+  }
 
   function clearNotice() {
     if (noticeTimer !== null) {
@@ -457,6 +503,212 @@
     return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) ? [x, y, z] : null;
   }
 
+  function clearTrail() {
+    trailCoords = [];
+    lastTrailX = Number.NaN;
+    lastTrailY = Number.NaN;
+    trajPointCount = 0;
+    uploadTrajPointsFn?.(stageTrajPos, 0);
+    markDirtyFn?.(false);
+  }
+
+  function clearMapState() {
+    const had = mapPointCount > 0 || mapStateLabel !== null;
+    mapRxAtMs = 0;
+    mapStateLabel = null;
+    mapPointCount = 0;
+    uploadMapPointsFn?.(stageMapPos, stageMapCol, 0);
+    if (had) markDirtyFn?.(false);
+  }
+
+  function clearDepthState() {
+    const had = depthPointCount > 0 || hasDepthStream || depthPreviewSrc !== null;
+    depthRxAtMs = 0;
+    depthPointCount = 0;
+    hasDepthStream = false;
+    depthPreviewSrc = null;
+    uploadDepthPointsFn?.(stageDepthPos, stageDepthCol, 0);
+    if (had) markDirtyFn?.(false);
+  }
+
+  function pushTrailPoint(wx: number, wy: number, wz = 0.06) {
+    if (!Number.isFinite(wx) || !Number.isFinite(wy)) return;
+    if (Number.isFinite(lastTrailX) && Math.hypot(wx - lastTrailX, wy - lastTrailY) < 0.04) return;
+    lastTrailX = wx;
+    lastTrailY = wy;
+    trailCoords.push([wx, wy, wz]);
+    if (trailCoords.length > MAX_TRAJ_PTS) trailCoords.shift();
+    for (let i = 0; i < trailCoords.length; i++) {
+      const pt = trailCoords[i]!;
+      stageTrajPos[i * 3] = pt[0];
+      stageTrajPos[i * 3 + 1] = Math.max(0.05, pt[2]);
+      stageTrajPos[i * 3 + 2] = FIELD_W - pt[1];
+    }
+    trajPointCount = trailCoords.length;
+    uploadTrajPointsFn?.(stageTrajPos, trailCoords.length);
+  }
+
+  /** Ingest live 3D map payload (`eidos:export.map_json`): sparse map points, keyframes, and SLAM pose. */
+  function ingestMapSample(raw: unknown) {
+    if (!raw || typeof raw !== "object") return;
+    const m = raw as Record<string, unknown>;
+    mapRxAtMs = performance.now();
+    mapStateLabel = typeof m.state === "string" && m.state ? m.state : "tracking";
+
+    // Sparse 3D map points: [[x, y, z], ...] or [[x, y, z, r, g, b], ...]
+    const pts = Array.isArray(m.points) ? (m.points as unknown[]) : [];
+    let count = 0;
+    for (let i = 0; i < pts.length && count < MAX_MAP_PTS; i++) {
+      const p = pts[i];
+      if (!Array.isArray(p) || p.length < 3) continue;
+      const x = Number(p[0]), y = Number(p[1]), z = Number(p[2]);
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+      const b = count * 3;
+      stageMapPos[b] = x;
+      stageMapPos[b + 1] = z;
+      stageMapPos[b + 2] = FIELD_W - y;
+      if (p.length >= 6 && Number.isFinite(Number(p[3]))) {
+        const sc = Number(p[3]) > 1 || Number(p[4]) > 1 || Number(p[5]) > 1 ? 1 / 255 : 1;
+        stageMapCol[b] = Math.max(0, Math.min(1, Number(p[3]) * sc));
+        stageMapCol[b + 1] = Math.max(0, Math.min(1, Number(p[4]) * sc));
+        stageMapCol[b + 2] = Math.max(0, Math.min(1, Number(p[5]) * sc));
+      } else {
+        const [cr, cg, cb] = turboRgb(Math.max(0, Math.min(1, z / 2.5)));
+        stageMapCol[b] = cr;
+        stageMapCol[b + 1] = cg;
+        stageMapCol[b + 2] = cb;
+      }
+      count++;
+    }
+    mapPointCount = count;
+    uploadMapPointsFn?.(stageMapPos, stageMapCol, count);
+
+    // Keyframe trajectory from map if supplied.
+    const kfs = Array.isArray(m.keyframes) ? (m.keyframes as Record<string, unknown>[]) : [];
+    if (kfs.length > 0) {
+      let kCount = 0;
+      const start = Math.max(0, kfs.length - MAX_TRAJ_PTS);
+      for (let i = start; i < kfs.length; i++) {
+        const tr = extractVec3(kfs[i]?.translation ?? kfs[i]);
+        if (!tr) continue;
+        const b = kCount * 3;
+        stageTrajPos[b] = tr[0];
+        stageTrajPos[b + 1] = Math.max(0.06, tr[2]);
+        stageTrajPos[b + 2] = FIELD_W - tr[1];
+        kCount++;
+      }
+      trajPointCount = kCount;
+      uploadTrajPointsFn?.(stageTrajPos, kCount);
+    }
+
+    // If map reports a valid pose and no recent tag localization pose is overriding it, drive robot pose from map.
+    const mp = m.pose as Record<string, unknown> | undefined;
+    if (mp && typeof mp === "object" && mp.valid !== false) {
+      const tr = extractVec3(mp.translation ?? mp);
+      if (tr) {
+        const rq = extractQuat(mp.quat ?? mp.rotation ?? mp);
+        const headingDeg = rq
+          ? Math.round(wpiQuatToRpyDeg(rq[0], rq[1], rq[2], rq[3]).yaw)
+          : Math.round(liveImuYaw ?? liveState.headingDeg);
+        if (kfs.length === 0) pushTrailPoint(tr[0], tr[1], Math.max(0.06, tr[2]));
+        if (!liveState.hasPose || performance.now() - liveState.rxAtMs > 500) {
+          liveState = { ...liveState, hasPose: true, x: tr[0], y: tr[1], headingDeg, rxAtMs: performance.now() };
+          hasLivePose = true;
+          pose = { ...pose, x: tr[0], y: tr[1], headingDeg };
+        }
+      }
+    }
+    markDirtyFn?.(false);
+  }
+
+  /** Ingest live stereo / dense depth payload (`eidos:export.depth_json`): 3D colored point cloud + 2D depth preview. */
+  function ingestDepthSample(raw: unknown) {
+    if (!raw || typeof raw !== "object") return;
+    const d = raw as Record<string, unknown>;
+    depthRxAtMs = performance.now();
+    hasDepthStream = true;
+
+    const minM = typeof d.min_m === "number" && Number.isFinite(d.min_m) ? d.min_m : 0.2;
+    const maxM = typeof d.max_m === "number" && Number.isFinite(d.max_m) && d.max_m > minM ? d.max_m : 6.0;
+    depthRangeM = [round2(minM), round2(maxM)];
+
+    // Optional pre-rendered 2D depth/disparity preview image from the board.
+    const imgObj = d.image as Record<string, unknown> | undefined;
+    if (imgObj && typeof imgObj.data_base64 === "string" && imgObj.data_base64) {
+      const mime = typeof imgObj.mime === "string" && imgObj.mime ? imgObj.mime : "image/jpeg";
+      depthPreviewSrc = `data:${mime};base64,${imgObj.data_base64}`;
+    } else if (typeof d.preview_base64 === "string" && d.preview_base64) {
+      depthPreviewSrc = d.preview_base64.startsWith("data:") ? d.preview_base64 : `data:image/jpeg;base64,${d.preview_base64}`;
+    } else {
+      depthPreviewSrc = null;
+    }
+
+    const pts = Array.isArray(d.points) ? (d.points as unknown[]) : [];
+    const span = Math.max(0.1, maxM - minM);
+    let count = 0;
+
+    // Optional 2D projection into the sidebar depth canvas when no image is sent.
+    const canSplat = !depthPreviewSrc && depthCanvasEl !== null && pts.length > 0;
+    const cw = canSplat ? depthCanvasEl!.width : 0;
+    const ch = canSplat ? depthCanvasEl!.height : 0;
+    const ctx = canSplat ? depthCanvasEl!.getContext("2d") : null;
+    const imgData = ctx ? ctx.createImageData(cw, ch) : null;
+    if (imgData) {
+      for (let i = 3; i < imgData.data.length; i += 4) imgData.data[i] = 255;
+    }
+
+    for (let i = 0; i < pts.length && count < MAX_DEPTH_PTS; i++) {
+      const p = pts[i];
+      if (!Array.isArray(p) || p.length < 3) continue;
+      const x = Number(p[0]), y = Number(p[1]), z = Number(p[2]);
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+      const b = count * 3;
+      stageDepthPos[b] = x;
+      stageDepthPos[b + 1] = z;
+      stageDepthPos[b + 2] = FIELD_W - y;
+
+      const dist = Math.hypot(x - liveState.x, y - liveState.y, z);
+      const normD = Math.max(0, Math.min(1, (dist - minM) / span));
+      const [tr, tg, tb] = turboRgb(1 - normD);
+      let cr = tr, cg = tg, cb = tb;
+      if (p.length >= 6 && Number.isFinite(Number(p[3]))) {
+        const rRaw = Number(p[3]), gRaw = Number(p[4]), bRaw = Number(p[5]);
+        if (rRaw !== 0 || gRaw !== 0 || bRaw !== 0) {
+          const sc = rRaw > 1 || gRaw > 1 || bRaw > 1 ? 1 / 255 : 1;
+          cr = Math.max(0, Math.min(1, rRaw * sc));
+          cg = Math.max(0, Math.min(1, gRaw * sc));
+          cb = Math.max(0, Math.min(1, bRaw * sc));
+        }
+      }
+      stageDepthCol[b] = cr;
+      stageDepthCol[b + 1] = cg;
+      stageDepthCol[b + 2] = cb;
+
+      if (imgData && cw > 0 && ch > 0) {
+        // Project into simple forward-looking azimuth/elevation viewport for live 2D stereo depth preview.
+        const dx = x - liveState.x;
+        const dy = y - liveState.y;
+        const az = Math.atan2(-dy, Math.max(0.05, Math.hypot(dx, dy))) / 0.8;
+        const el = Math.atan2(z - 0.5, Math.max(0.05, Math.hypot(dx, dy))) / 0.6;
+        const u = Math.round((0.5 + az * 0.5) * (cw - 1));
+        const v = Math.round((0.5 - el * 0.5) * (ch - 1));
+        if (u >= 0 && u < cw && v >= 0 && v < ch) {
+          const off = (v * cw + u) * 4;
+          imgData.data[off] = Math.round(tr * 255);
+          imgData.data[off + 1] = Math.round(tg * 255);
+          imgData.data[off + 2] = Math.round(tb * 255);
+          imgData.data[off + 3] = 255;
+        }
+      }
+      count++;
+    }
+
+    if (ctx && imgData) ctx.putImageData(imgData, 0, 0);
+    depthPointCount = count;
+    uploadDepthPointsFn?.(stageDepthPos, stageDepthCol, count);
+    markDirtyFn?.(false);
+  }
+
   function clearLiveTracking() {
     const hadAnything = liveState.hasPose || liveState.detections.length > 0 || hasLivePose || detections.length > 0;
     liveState = { hasPose: false, x: 0, y: 0, headingDeg: 0, detections: [], rxAtMs: 0 };
@@ -632,6 +884,7 @@
       detections: nextRows,
       rxAtMs: performance.now(),
     };
+    if (hasPoseNow) pushTrailPoint(rx, ry, 0.06);
     hasLivePose = hasPoseNow;
     pose = {
       x: rx,
@@ -640,6 +893,10 @@
       visibleTags: nextRows.map((d) => d.tagKey).sort((a, b) => a.localeCompare(b)),
     };
     detections = [...nextRows].sort((a, b) => a.distM - b.distM);
+
+    // Also consume optional `map` and `depth` payloads forwarded inside `detections` by HeliOS (`Eidos b4fc12c5`).
+    if (sample.map && typeof sample.map === "object") ingestMapSample(sample.map);
+    if (sample.depth && typeof sample.depth === "object") ingestDepthSample(sample.depth);
     markDirtyFn?.(true);
   }
 
@@ -1156,7 +1413,12 @@
   $effect(() => {
     const bid = boardId;
     liveImuYaw = null;
-    untrack(() => clearLiveTracking());
+    untrack(() => {
+      clearLiveTracking();
+      clearMapState();
+      clearDepthState();
+      clearTrail();
+    });
     if (!bid) return;
     const offFast = subscribeFast(bid, (frame) => {
       if (frame.imu.euler) {
@@ -1166,13 +1428,28 @@
     const offDet = followBoardTopic<unknown>(bid, "detections", (sample) => {
       ingestDetectionsSample(sample);
     });
+    const offMap = followBoardTopic<unknown>(bid, "map", (sample) => {
+      ingestMapSample(sample);
+    });
+    const offDepth = followBoardTopic<unknown>(bid, "depth", (sample) => {
+      ingestDepthSample(sample);
+    });
     const staleTimer = setInterval(() => {
-      if (liveState.rxAtMs > 0 && performance.now() - liveState.rxAtMs > LIVE_STALE_MS) {
+      const now = performance.now();
+      if (liveState.rxAtMs > 0 && now - liveState.rxAtMs > LIVE_STALE_MS) {
         clearLiveTracking();
+      }
+      if (mapRxAtMs > 0 && now - mapRxAtMs > MAP_STALE_MS) {
+        clearMapState();
+      }
+      if (depthRxAtMs > 0 && now - depthRxAtMs > LIVE_STALE_MS) {
+        clearDepthState();
       }
     }, 500);
     return () => {
       clearInterval(staleTimer);
+      offDepth();
+      offMap();
       offDet();
       offFast();
     };
@@ -1874,6 +2151,105 @@
         sightlines.frustumCulled = false;
         scene.add(sightlines);
 
+        // Live 3D Mapping (`eidos:export.map_json`), Stereo/Dense Depth (`eidos:export.depth_json`), and
+        // Robot Keyframe Trajectory GPU buffers — pre-allocated once on mount (ZERO per-frame RAF allocs!).
+        const mapGeo = new THREE.BufferGeometry();
+        const mapPosBuf = new Float32Array(MAX_MAP_PTS * 3);
+        const mapColBuf = new Float32Array(MAX_MAP_PTS * 3);
+        mapGeo.setAttribute("position", new THREE.BufferAttribute(mapPosBuf, 3));
+        mapGeo.setAttribute("color", new THREE.BufferAttribute(mapColBuf, 3));
+        mapGeo.setDrawRange(0, 0);
+        const mapPointsMat = new THREE.PointsMaterial({
+          size: 0.055,
+          vertexColors: true,
+          sizeAttenuation: true,
+          transparent: true,
+          opacity: 0.92,
+        });
+        const mapPointsObj = new THREE.Points(mapGeo, mapPointsMat);
+        mapPointsObj.frustumCulled = false;
+        mapPointsObj.visible = false;
+        worldRoot.add(mapPointsObj);
+
+        const depthGeo = new THREE.BufferGeometry();
+        const depthPosBuf = new Float32Array(MAX_DEPTH_PTS * 3);
+        const depthColBuf = new Float32Array(MAX_DEPTH_PTS * 3);
+        depthGeo.setAttribute("position", new THREE.BufferAttribute(depthPosBuf, 3));
+        depthGeo.setAttribute("color", new THREE.BufferAttribute(depthColBuf, 3));
+        depthGeo.setDrawRange(0, 0);
+        const depthPointsMat = new THREE.PointsMaterial({
+          size: 0.032,
+          vertexColors: true,
+          sizeAttenuation: true,
+          transparent: true,
+          opacity: 0.88,
+        });
+        const depthPointsObj = new THREE.Points(depthGeo, depthPointsMat);
+        depthPointsObj.frustumCulled = false;
+        depthPointsObj.visible = false;
+        worldRoot.add(depthPointsObj);
+
+        const trajGeo = new THREE.BufferGeometry();
+        const trajPosBuf = new Float32Array(MAX_TRAJ_PTS * 3);
+        trajGeo.setAttribute("position", new THREE.BufferAttribute(trajPosBuf, 3));
+        trajGeo.setDrawRange(0, 0);
+        const trajLineMat = new THREE.LineBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.9 });
+        const trajLineObj = new THREE.Line(trajGeo, trajLineMat);
+        trajLineObj.frustumCulled = false;
+        trajLineObj.visible = false;
+        worldRoot.add(trajLineObj);
+
+        const kfPointsMat = new THREE.PointsMaterial({
+          size: 0.08,
+          color: 0x38bdf8,
+          sizeAttenuation: true,
+          transparent: true,
+          opacity: 0.95,
+        });
+        const kfPointsObj = new THREE.Points(trajGeo, kfPointsMat);
+        kfPointsObj.frustumCulled = false;
+        kfPointsObj.visible = false;
+        worldRoot.add(kfPointsObj);
+
+        let gpuMapCount = 0;
+        let gpuDepthCount = 0;
+        let gpuTrajCount = 0;
+
+        uploadMapPointsFn = (pts, cols, count) => {
+          const n = Math.min(count, MAX_MAP_PTS);
+          if (n > 0) {
+            mapPosBuf.set(pts.subarray(0, n * 3));
+            mapColBuf.set(cols.subarray(0, n * 3));
+            mapGeo.attributes.position!.needsUpdate = true;
+            mapGeo.attributes.color!.needsUpdate = true;
+          }
+          gpuMapCount = n;
+          mapGeo.setDrawRange(0, n);
+          markDirty(false);
+        };
+        uploadDepthPointsFn = (pts, cols, count) => {
+          const n = Math.min(count, MAX_DEPTH_PTS);
+          if (n > 0) {
+            depthPosBuf.set(pts.subarray(0, n * 3));
+            depthColBuf.set(cols.subarray(0, n * 3));
+            depthGeo.attributes.position!.needsUpdate = true;
+            depthGeo.attributes.color!.needsUpdate = true;
+          }
+          gpuDepthCount = n;
+          depthGeo.setDrawRange(0, n);
+          markDirty(false);
+        };
+        uploadTrajPointsFn = (pts, count) => {
+          const n = Math.min(count, MAX_TRAJ_PTS);
+          if (n > 0) {
+            trajPosBuf.set(pts.subarray(0, n * 3));
+            trajGeo.attributes.position!.needsUpdate = true;
+          }
+          gpuTrajCount = n;
+          trajGeo.setDrawRange(0, n);
+          markDirty(false);
+        };
+
         // Shared Standardized High-Detail Studio Swerve Robot Chassis (cached geometries & materials!)
         const robot = createStudioRobotMesh({
           chassisL: 0.76,
@@ -2096,6 +2472,10 @@
         let lastSelectedTagKey: TagKey | null = selectedTagKey;
         let lastIsolatedCamId: string | null = isolatedCamId;
         let lastShowFrustums = prefs.showFrustums;
+        let lastShowFieldLayer = showFieldLayer;
+        let lastShowMapLayer = showMapLayer;
+        let lastShowDepthLayer = showDepthLayer;
+        let lastShowTrajLayer = showTrajLayer;
         let lastGizmoMode: GizmoMode = gizmoMode;
         let raf = 0;
         let inView = true;
@@ -2116,10 +2496,15 @@
           }
 
           const effectiveSpace: CoordSpace = workspaceMode === "editor" ? "field" : coordSpace;
-          const showField = effectiveSpace === "field";
+          const showField = effectiveSpace === "field" && (workspaceMode === "editor" || showFieldLayer);
           const spaceChanged = lastSpace !== effectiveSpace || lastWorkspaceMode !== workspaceMode;
           const tagFocusChanged = effectiveSpace === "tag" && (lastFocusedTagKey !== focusedTagKey || pendingTagReframe);
           const selectionChanged = lastSelectedTagKey !== selectedTagKey;
+          const layersChanged =
+            lastShowFieldLayer !== showFieldLayer ||
+            lastShowMapLayer !== showMapLayer ||
+            lastShowDepthLayer !== showDepthLayer ||
+            lastShowTrajLayer !== showTrajLayer;
           const stateChanged =
             spaceChanged ||
             tagFocusChanged ||
@@ -2127,6 +2512,7 @@
             selectionChanged ||
             lastIsolatedCamId !== isolatedCamId ||
             lastShowFrustums !== prefs.showFrustums ||
+            layersChanged ||
             lastGizmoMode !== gizmoMode;
 
           if (selectionChanged && selectedTagKey !== null) {
@@ -2135,7 +2521,7 @@
 
           if (stateChanged) {
             needsRender = true;
-            if (spaceChanged) shadowDirty = true;
+            if (spaceChanged || layersChanged) shadowDirty = true;
           }
 
           const ringAnimating = now < ringPulseUntil;
@@ -2152,6 +2538,10 @@
           lastSelectedTagKey = selectedTagKey;
           lastIsolatedCamId = isolatedCamId;
           lastShowFrustums = prefs.showFrustums;
+          lastShowFieldLayer = showFieldLayer;
+          lastShowMapLayer = showMapLayer;
+          lastShowDepthLayer = showDepthLayer;
+          lastShowTrajLayer = showTrajLayer;
 
           // Position robot strictly from real live localization poses (zero fake animation!).
           const showRobot =
@@ -2169,6 +2559,10 @@
           fieldGroup.visible = showField;
           studio.setGroundVisible(!showField);
           originAxes.visible = !showField;
+          mapPointsObj.visible = workspaceMode === "live" && showMapLayer && gpuMapCount > 0;
+          depthPointsObj.visible = workspaceMode === "live" && showDepthLayer && gpuDepthCount > 0;
+          trajLineObj.visible = workspaceMode === "live" && showTrajLayer && gpuTrajCount >= 2;
+          kfPointsObj.visible = workspaceMode === "live" && showTrajLayer && gpuTrajCount > 0;
           controls.maxPolarAngle = Math.PI * 0.495;
           if (effectiveSpace === "field") {
             controls.minDistance = 0.6;
@@ -2502,6 +2896,16 @@
           cancelAnimationFrame(raf);
           markDirtyFn = null;
           rebuildCamsFn = null;
+          uploadMapPointsFn = null;
+          uploadDepthPointsFn = null;
+          uploadTrajPointsFn = null;
+          mapGeo.dispose();
+          mapPointsMat.dispose();
+          depthGeo.dispose();
+          depthPointsMat.dispose();
+          trajGeo.dispose();
+          trajLineMat.dispose();
+          kfPointsMat.dispose();
           io.disconnect();
           document.removeEventListener("visibilitychange", syncRun);
           renderer.domElement.removeEventListener("pointerdown", onDomDown);
@@ -2611,6 +3015,37 @@
             <span class="cam-swatch" style="background:{c.colorHex}"></span>{c.label}
           </button>
         {/each}
+      </div>
+
+      <div class="seg" role="group" aria-label="3D scene layers" data-loc-layers>
+        <button
+          type="button"
+          class:on={showFieldLayer}
+          data-layer="field"
+          title="Toggle FRC arena field geometry"
+          onclick={() => { showFieldLayer = !showFieldLayer; markDirtyFn?.(true); }}
+        >Field</button>
+        <button
+          type="button"
+          class:on={showMapLayer}
+          data-layer="map"
+          title="Toggle live sparse 3D map point cloud"
+          onclick={() => { showMapLayer = !showMapLayer; markDirtyFn?.(false); }}
+        >3D Map</button>
+        <button
+          type="button"
+          class:on={showDepthLayer}
+          data-layer="depth"
+          title="Toggle live stereo / dense depth point cloud"
+          onclick={() => { showDepthLayer = !showDepthLayer; markDirtyFn?.(false); }}
+        >Depth Cloud</button>
+        <button
+          type="button"
+          class:on={showTrajLayer}
+          data-layer="trajectory"
+          title="Toggle robot keyframe trajectory trail"
+          onclick={() => { showTrajLayer = !showTrajLayer; markDirtyFn?.(false); }}
+        >Trajectory</button>
       </div>
 
       <button
@@ -2742,7 +3177,7 @@
       {:else}
         <div class="three-host" bind:this={hostEl}></div>
 
-        {#if workspaceMode === "live" && !hasLivePose && detections.length === 0}
+        {#if workspaceMode === "live" && !hasLivePose && detections.length === 0 && mapPointCount === 0 && depthPointCount === 0}
           <div class="loc-standby" data-loc-standby>
             <div class="loc-standby-row">
               <span class="dot off"></span>
@@ -2867,6 +3302,58 @@
             </div>
           </div>
         {/if}
+
+        <!-- Live 3D Map & Stereo Depth Telemetry -->
+        <div class="fd-sec" data-mapping-panel>
+          <div class="fd-head">
+            <b>3D Map &amp; Stereo Depth</b>
+            <span class="sp"></span>
+            {#if mapStateLabel}
+              <span class="chip {mapStateLabel === 'tracking' || mapStateLabel === 'relocalized' ? 'ok' : mapStateLabel === 'lost' ? 'err' : 'warn'} mono" data-map-state>
+                {mapStateLabel}
+              </span>
+            {:else if hasDepthStream}
+              <span class="chip ok mono" data-map-state>depth live</span>
+            {:else}
+              <span class="chip neu mono" data-map-state>Standby</span>
+            {/if}
+          </div>
+          <div class="map-kv mono">
+            <span>Map pts: <b data-map-pts>{mapPointCount}</b></span>
+            <span>Depth pts: <b data-depth-pts>{depthPointCount}</b></span>
+            <span>Trail: <b data-traj-pts>{trajPointCount}</b></span>
+            {#if trajPointCount > 0}
+              <button type="button" class="btn sm quiet" style="justify-self:end;height:18px;padding:0 6px" onclick={clearTrail}>
+                Clear
+              </button>
+            {:else}
+              <span class="faint" style="justify-self:end">{depthRangeM[0]}–{depthRangeM[1]}m</span>
+            {/if}
+          </div>
+          {#if depthPreviewSrc}
+            <div class="depth-preview-box" data-depth-preview>
+              <img class="depth-img" src={depthPreviewSrc} alt="Live stereo depth map" />
+              <div class="depth-scale mono">
+                <span>{depthRangeM[0]}m</span>
+                <span class="depth-bar"></span>
+                <span>{depthRangeM[1]}m</span>
+              </div>
+            </div>
+          {:else if hasDepthStream && depthPointCount > 0}
+            <div class="depth-preview-box" data-depth-preview>
+              <canvas bind:this={depthCanvasEl} class="depth-img" width="160" height="100"></canvas>
+              <div class="depth-scale mono">
+                <span>{depthRangeM[0]}m</span>
+                <span class="depth-bar"></span>
+                <span>{depthRangeM[1]}m</span>
+              </div>
+            </div>
+          {:else}
+            <div class="faint" style="font-size:10.5px;padding:2px 0">
+              No live 3D map or stereo depth stream.
+            </div>
+          {/if}
+        </div>
 
         <!-- Camera Isolation -->
         <div class="fd-sec">
@@ -3327,6 +3814,52 @@
   }
   .frame-kv b {
     color: var(--fg);
+  }
+  .map-kv {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 6px;
+    align-items: center;
+    padding: 5px 7px;
+    border-radius: var(--r);
+    border: 1px solid var(--hairline);
+    background: var(--glass);
+    font-size: 10.5px;
+    color: var(--fg-muted);
+  }
+  .map-kv b {
+    color: var(--fg);
+  }
+  .depth-preview-box {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    border-radius: var(--r);
+    border: 1px solid var(--hairline);
+    background: var(--inset);
+    padding: 4px;
+    overflow: hidden;
+  }
+  .depth-img {
+    width: 100%;
+    aspect-ratio: 16 / 10;
+    object-fit: cover;
+    border-radius: calc(var(--r) - 2px);
+    background: #0b0f17;
+    display: block;
+  }
+  .depth-scale {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 9.5px;
+    color: var(--fg-faint);
+  }
+  .depth-bar {
+    flex: 1;
+    height: 4px;
+    border-radius: 2px;
+    background: linear-gradient(90deg, #9a1b1b 0%, #f59e0b 28%, #10b981 55%, #06b6d4 78%, #1e3a8a 100%);
   }
   .cam-iso-list {
     display: flex;

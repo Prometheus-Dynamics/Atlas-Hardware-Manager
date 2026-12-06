@@ -56,8 +56,9 @@ export function multiply(a: Quat, b: Quat): Quat {
   ];
 }
 
-/** Smooth spherical linear interpolation between unit quaternions a and b. */
+/** Smooth spherical linear interpolation between unit quaternions a and b (`t` clamped to [0, 1]). */
 export function slerp(a: Quat, b: Quat, t: number): Quat {
+  const u = Math.max(0, Math.min(1, t));
   let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
   let bx = b[1],
     by = b[2],
@@ -72,16 +73,16 @@ export function slerp(a: Quat, b: Quat, t: number): Quat {
   }
   if (dot > 0.9995) {
     return normalize([
-      a[0] + t * (bw - a[0]),
-      a[1] + t * (bx - a[1]),
-      a[2] + t * (by - a[2]),
-      a[3] + t * (bz - a[3]),
+      a[0] + u * (bw - a[0]),
+      a[1] + u * (bx - a[1]),
+      a[2] + u * (by - a[2]),
+      a[3] + u * (bz - a[3]),
     ]);
   }
   const theta0 = Math.acos(Math.max(-1, Math.min(1, dot)));
   const sin0 = Math.sin(theta0);
-  const s0 = Math.sin((1 - t) * theta0) / sin0;
-  const s1 = Math.sin(t * theta0) / sin0;
+  const s0 = Math.sin((1 - u) * theta0) / sin0;
+  const s1 = Math.sin(u * theta0) / sin0;
   return normalize([
     s0 * a[0] + s1 * bw,
     s0 * a[1] + s1 * bx,
