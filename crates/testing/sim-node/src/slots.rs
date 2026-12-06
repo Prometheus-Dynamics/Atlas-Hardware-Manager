@@ -20,7 +20,7 @@ pub mod code {
     pub const ENOSPC: i32 = -28;
     /// `NOT_SUPPORTED` (-95): a slot built for another board.
     pub const NOT_SUPPORTED: i32 = -95;
-    /// `TIMED_OUT` (-110): a call lemnosd ended at its bound (Lemnos d4208d91 engine/abi/src/status.rs:31).
+    /// `TIMED_OUT` (-110): a call lemnosd ended at its bound (Lemnos 5c5e3634 engine/abi/src/status.rs:31).
     pub const TIMED_OUT: i32 = -110;
     pub const CANCELLED: i32 = -125;
     /// `BUFFER_TOO_SMALL` (-4098): a reply over the bridge's bound.
@@ -182,7 +182,7 @@ pub struct Slots {
     /// `list` never shows it. Off, a signature that does not verify with a key on the list is
     /// refused, an unknown key is `not_checked_unknown_key`, and nothing else is refused. On, an
     /// install that is unsigned or signed by an untrusted key is refused.
-    // The pin's security switch: on, a bundle not signed by a trusted key is refused at install (board: Lemnos d4208d91 drivers/system-slots/src/lib.rs:43, and drivers/slot-store/src/signing.rs:340).
+    // The pin's security switch: on, a bundle not signed by a trusted key is refused at install (board: Lemnos 5c5e3634 drivers/system-slots/src/lib.rs:43, and drivers/slot-store/src/signing.rs:340).
     pub board_security: bool,
     /// The board this node is, as its hello `family` fact. A slot built for another board is
     /// refused for set-default and trial.
@@ -394,7 +394,7 @@ impl Slots {
 
     /// With security on, a slot whose signature is not verified is not made the default or tried
     /// (I5g). The refusal names the reason in `error`, as every refusal does.
-    // The pin's set_default and trial check the slot's signature too (board: Lemnos d4208d91
+    // The pin's set_default and trial check the slot's signature too (board: Lemnos 5c5e3634
     // drivers/system-slots/src/lib.rs:2609 and :2639, `fits_signature`).
     fn check_signature_policy(&self, entry: &Entry) -> Result<(), Status> {
         if self.board_security && !matches!(entry.signed, Signed::Trusted { .. }) {
@@ -444,7 +444,7 @@ impl Slots {
         match signed {
             Signed::Trusted { .. } => Ok(()),
             // The pin refuses an install whose bundle is not signed by a trusted key while security is on
-            // (board: Lemnos d4208d91 drivers/system-slots/src/lib.rs:43).
+            // (board: Lemnos 5c5e3634 drivers/system-slots/src/lib.rs:43).
             _ if self.board_security => Err(Status::new(
                 code::NOT_PERMITTED,
                 "security is on and the bundle is not signed by a trusted key",
@@ -825,7 +825,7 @@ impl Slots {
                     "pinned": entry.pinned,
                     "failures": entry.failures,
                     "failed": entry.failed,
-                    // board: Lemnos d4208d91 drivers/system-slots/src/lib.rs:1473 (the `signature` word of a slot).
+                    // board: Lemnos 5c5e3634 drivers/system-slots/src/lib.rs:1473 (the `signature` word of a slot).
                     "signature": outcome_label(&entry.signed),
                 })
             })

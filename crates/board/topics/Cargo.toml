@@ -13,8 +13,8 @@ atlas-types = { path = "../../core/types" }
 orion = { workspace = true, features = ["topics", "provider"] }
 # The same rev as the locked `orion` crate: the declaration of a topic is decoded with them, as
 # Orion's own tools do.
-orion-msg-topics = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "8046956e79ec0079f6424feb007e01d9d12c0b68" }
-orion-wire = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "8046956e79ec0079f6424feb007e01d9d12c0b68" }
+orion-msg-topics = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "6bd4d28f51faf549110414cc5186446f526fa574" }
+orion-wire = { git = "https://github.com/Prometheus-Dynamics/Orion.git", rev = "6bd4d28f51faf549110414cc5186446f526fa574" }
 # Styx's camera listing (`styx.cameras`, `cameras_json`) is JSON.
 serde_json = "1"
 tokio = { version = "1", features = ["sync", "time"] }

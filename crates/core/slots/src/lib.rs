@@ -32,7 +32,7 @@ pub use stage::Stage;
 
 /// The Lemnos contract name a board offers for slots. Read from `hello.offers`, which lists
 /// contract ids separated by spaces.
-// board: Lemnos d4208d91 contracts/system-slots/src/lib.rs:84 (the contract tag)
+// board: Lemnos 5c5e3634 contracts/system-slots/src/lib.rs:84 (the contract tag)
 pub const SUPPORTED_CONTRACT: &str = "system.slots/1";
 
 /// Whether a board's `offers` text includes the slot contract. An absent offers text is "no".
