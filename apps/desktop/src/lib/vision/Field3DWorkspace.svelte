@@ -550,8 +550,8 @@
     c.width = 2048;
     c.height = 1024;
     const ctx = c.getContext("2d")!;
-    // Crisp dark-slate arena carpet
-    ctx.fillStyle = "#343e4f";
+    // Charcoal arena carpet: neutral, so the alliance tints and tape read as colour (a blue-slate base read pale blue)
+    ctx.fillStyle = "#2e3238";
     ctx.fillRect(0, 0, c.width, c.height);
 
     // Subtle woven carpet texture
@@ -928,7 +928,9 @@
         const floorTex = new THREE.CanvasTexture(makeProceduralFieldFloor());
         floorTex.colorSpace = THREE.SRGBColorSpace;
         floorTex.anisotropy = 4;
-        const carpetMat = new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.88, metalness: 0.03 });
+        // Matte, and only half the room's reflection: at full it lit the carpet from every side, so it read as pale
+        // plastic and the key light's shading and shadows washed out.
+        const carpetMat = new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.95, metalness: 0, envMapIntensity: 0.5 });
         const lowCarpetMat = new THREE.MeshBasicMaterial({ color: 0x2b323e });
         const carpet = new THREE.Mesh(
           new THREE.PlaneGeometry(FIELD_L, FIELD_W),
@@ -1073,8 +1075,60 @@
         };
         fieldGroup.add(buildSideRail(-0.03), buildSideRail(FIELD_W + 0.03));
 
-        const applyQuality = (q: Quality3D) => {
+        // The arena floor around the field, fading out at its edges, so the field stands on a floor and not in a void.
+        // Unlit (one texture read a pixel): it adds no light or shadow work over the pixels it covers.
+        const makeApronTex = () => {
+          const c = document.createElement("canvas");
+          c.width = 256;
+          c.height = 256;
+          const ctx = c.getContext("2d")!;
+          const g = ctx.createRadialGradient(128, 128, 0, 128, 128, 128);
+          g.addColorStop(0, "rgba(46, 51, 60, 0.92)");
+          g.addColorStop(0.55, "rgba(46, 51, 60, 0.78)");
+          g.addColorStop(1, "rgba(46, 51, 60, 0)");
+          ctx.fillStyle = g;
+          ctx.fillRect(0, 0, 256, 256);
+          const t = new THREE.CanvasTexture(c);
+          t.colorSpace = THREE.SRGBColorSpace;
+          return t;
+        };
+        const apron = new THREE.Mesh(
+          new THREE.PlaneGeometry(FIELD_L + 18, FIELD_W + 16),
+          new THREE.MeshBasicMaterial({ map: makeApronTex(), transparent: true, depthWrite: false }),
+        );
+        apron.rotation.x = -Math.PI / 2;
+        apron.position.set(FIELD_L / 2, -0.012, FIELD_W / 2);
+        apron.renderOrder = -1;
+        fieldGroup.add(apron);
+
+        // Field Space is lit as an arena: one warm overhead key that casts the shadows, the room's fill turned down so
+        // the field keeps its shading. Robot Space and Tag Space keep the studio's own levels. Low keeps the studio's
+        // low rig (no shadows, no room light) either way.
+        let litAsArena = false;
+        const applyLook = (onField: boolean) => {
+          litAsArena = onField;
+          const q = prefs.quality3d;
           studio.setQuality(q);
+          const key = studio.keyLight;
+          // High gets a 2048 shadow map: drawn only when something moves (at most ~18 a second), read once a pixel.
+          const mapSize = q === "high" ? 2048 : 1024;
+          if (key.shadow.mapSize.x !== mapSize) {
+            key.shadow.mapSize.set(mapSize, mapSize);
+            key.shadow.map?.dispose();
+            key.shadow.map = null;
+          }
+          key.color.setHex(onField && q !== "low" ? 0xfff2e0 : 0xffffff);
+          if (!onField || q === "low") return;
+          scene.environmentIntensity = 0.55;
+          studio.hemiLight.intensity = 0.3;
+          key.intensity = q === "high" ? 3.3 : 3.1;
+          studio.fillLight.intensity = 0.36;
+          studio.rimLight.intensity = 0.55;
+          renderer.toneMappingExposure = 1.0;
+        };
+
+        const applyQuality = (q: Quality3D) => {
+          applyLook(litAsArena);
           carpet.material = q === "low" ? lowCarpetMat : carpetMat;
           markDirty(true);
         };
@@ -1504,6 +1558,29 @@
           camAnchors.set(c.id, mount);
           robot.add(mount);
         }
+        // A soft contact shadow under the robot: where its frame meets the carpet, the key light's map is too coarse to
+        // darken. One small transparent quad that moves with the robot; nothing to redraw.
+        const makeContactTex = () => {
+          const c = document.createElement("canvas");
+          c.width = 128;
+          c.height = 128;
+          const ctx = c.getContext("2d")!;
+          const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+          g.addColorStop(0, "rgba(0, 0, 0, 0.7)");
+          g.addColorStop(0.55, "rgba(0, 0, 0, 0.55)");
+          g.addColorStop(0.8, "rgba(0, 0, 0, 0.18)");
+          g.addColorStop(1, "rgba(0, 0, 0, 0)");
+          ctx.fillStyle = g;
+          ctx.fillRect(0, 0, 128, 128);
+          return new THREE.CanvasTexture(c);
+        };
+        const contact = new THREE.Mesh(
+          new THREE.PlaneGeometry(1.7, 1.7),
+          new THREE.MeshBasicMaterial({ map: makeContactTex(), transparent: true, depthWrite: false }),
+        );
+        contact.rotation.x = -Math.PI / 2;
+        contact.position.y = 0.004;
+        robot.add(contact);
         worldRoot.add(robot);
 
         // Raycaster STRICTLY on click (pointerdown -> pointerup with <= 6px travel; NEVER on pointermove!)
@@ -1568,12 +1645,17 @@
 
         const positionLightForSpace = (centeredOnField: boolean) => {
           if (centeredOnField) {
-            studio.setFocus([FIELD_L * 0.5, 0, FIELD_W * 0.5], 10.5, 13.5);
+            // The shadow's square covers the field's half diagonal (9.2 m) and no more: every texel on the field.
+            studio.setFocus([FIELD_L * 0.5, 0, FIELD_W * 0.5], 9.4, 13.5);
+            // The key about 45° up, not the studio's 57°: a robot's and a wall's shadows then fall beside them, seen.
+            studio.keyLight.position.set(FIELD_L * 0.5 + 13.5 * 0.75, 13.5 * 1.05, FIELD_W * 0.5 + 13.5 * 0.55);
           } else {
             studio.setFocus([0, 0, 0], 3.4, 5.5);
           }
+          applyLook(centeredOnField);
           markDirty(true);
         };
+        positionLightForSpace(workspaceMode === "editor" || coordSpace === "field");
 
         let pendingTagReframe = false;
         reframeTagSpaceFn = () => {
