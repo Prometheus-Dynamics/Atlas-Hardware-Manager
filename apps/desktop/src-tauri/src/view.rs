@@ -537,25 +537,22 @@ fn deduplicate_devices(mut devices: Vec<DeviceView>) -> Vec<DeviceView> {
             continue;
         }
 
-        // Offline duplicates & offline `@sha256:` reboot ghosts:
+        // Offline duplicates & offline `@sha256:` reboot ghosts: suppress a fingerprint-keyed
+        // record ONLY when it matches an online named (`family:serial`) board by IP or mDNS, so a
+        // legitimate offline Orion node without Lemnos stays visible.
         let dup = online_sigs.iter().any(|sig| {
             let same_fam = fam.is_some() && fam == sig.family;
             let ser_match = same_fam && ser.is_some() && ser == sig.serial;
             let tail_match = same_fam && tail.is_some() && tail == sig.tail;
-            let ghost_ip_match = is_fingerprint_ghost && dev.ip.is_some() && dev.ip == sig.ip;
-            let ghost_mdns_match = is_fingerprint_ghost && mdns.is_some() && mdns == sig.mdns;
+            let ghost_ip_match = is_fingerprint_ghost
+                && sig.family.is_some()
+                && dev.ip.is_some()
+                && dev.ip == sig.ip;
+            let ghost_mdns_match =
+                is_fingerprint_ghost && sig.family.is_some() && mdns.is_some() && mdns == sig.mdns;
             ser_match || tail_match || ghost_ip_match || ghost_mdns_match
         });
-        let orphan_reboot_ghost = is_fingerprint_ghost
-            && dev.role.is_none()
-            && dev.serial.is_none()
-            && !dev.identity.versions.contains_key("product")
-            && dev
-                .identity
-                .name
-                .as_deref()
-                .is_none_or(|n| n.starts_with("@sha256:") || n.is_empty());
-        if dup || orphan_reboot_ghost {
+        if dup {
             consumed[i] = true;
         }
     }
@@ -737,5 +734,84 @@ mod tests {
         assert_eq!(ctrl.serial.as_deref(), Some("e9957f8c880f3c99"));
         assert!(view.devices.iter().any(|d| d.id == board_now.to_string()));
         assert!(!view.devices.iter().any(|d| d.id == board_old.to_string()));
+    }
+
+    #[test]
+    fn offline_orion_node_without_lemnos_stays_visible_while_matched_ghost_is_hidden() {
+        let mut inventory = Inventory::new();
+        // Legitimate Orion node without Lemnos (fingerprint key, no serial/product/name).
+        let pc_key = DeviceKey::parse(
+            "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        )
+        .unwrap();
+        inventory.observe(
+            Identity {
+                key: pc_key.clone(),
+                model: None,
+                state: DeviceState::Running,
+                lemnos: LemnosState::Absent,
+                versions: BTreeMap::new(),
+                name: None,
+                link: LinkId::new("network"),
+                address: "orion+tcp://10.0.0.42:9200".into(),
+                attributes: BTreeMap::new(),
+            },
+            LinkKind::Ethernet,
+            CapabilitySet::default(),
+            100,
+        );
+        // Transient fingerprint ghost at the same IP as an online named board.
+        let ghost_key = DeviceKey::parse(
+            "@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+        )
+        .unwrap();
+        let named_key = DeviceKey::board("test-family", "a317bcbee5226d57").unwrap();
+        inventory.observe(
+            Identity {
+                key: ghost_key.clone(),
+                model: None,
+                state: DeviceState::Running,
+                lemnos: LemnosState::Absent,
+                versions: BTreeMap::new(),
+                name: None,
+                link: LinkId::new("usb-network"),
+                address: "orion+tcp://172.31.12.81:9200".into(),
+                attributes: BTreeMap::new(),
+            },
+            LinkKind::UsbNetwork,
+            CapabilitySet::default(),
+            100,
+        );
+        inventory.observe(
+            Identity {
+                key: named_key.clone(),
+                model: None,
+                state: DeviceState::Running,
+                lemnos: LemnosState::Answering,
+                versions: BTreeMap::new(),
+                name: Some("bench-a".into()),
+                link: LinkId::new("usb-network"),
+                address: "orion+tcp://172.31.12.81:9200".into(),
+                attributes: BTreeMap::new(),
+            },
+            LinkKind::UsbNetwork,
+            CapabilitySet::default(),
+            120,
+        );
+        // Both fingerprint records go offline; only `named_key` remains online.
+        let mut seen = std::collections::BTreeSet::new();
+        seen.insert(named_key.clone());
+        inventory.mark_absent(&seen, 130);
+
+        let view = InventoryView::of(&inventory, 140);
+        assert!(
+            view.devices.iter().any(|d| d.id == pc_key.to_string()),
+            "offline Lemnos-less Orion node must remain visible"
+        );
+        assert!(
+            !view.devices.iter().any(|d| d.id == ghost_key.to_string()),
+            "fingerprint ghost matching an online named board's IP must be hidden"
+        );
+        assert!(view.devices.iter().any(|d| d.id == named_key.to_string()));
     }
 }
