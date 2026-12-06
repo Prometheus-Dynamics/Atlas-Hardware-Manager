@@ -58,11 +58,24 @@ pub const RAMOOPS_LINE: &str = "dtoverlay=ramoops-pi5";
 pub const RAMOOPS_OVERLAY: &str = "overlays/ramoops-pi5.dtbo";
 /// The Pi's second-stage bootloader the boot ROM sends first.
 pub const SECOND_STAGE: &str = "bootcode5.bin";
-/// The default folder of `bootcode5.bin`: the Pi flasher files of the pinned device recipes.
-pub const DEFAULT_BOOTFILES: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../../helios/devices/families/bcm2712/flasher"
-);
+/// The default folder of `bootcode5.bin`: the Pi flasher files of the pinned device recipes,
+/// resolved relative to the current working directory (never embedding a builder's checkout path).
+pub const DEFAULT_BOOTFILES: &str = "helios/devices/families/bcm2712/flasher";
+
+fn default_bootfiles() -> PathBuf {
+    if let Ok(mut dir) = std::env::current_dir() {
+        loop {
+            let candidate = dir.join(DEFAULT_BOOTFILES);
+            if candidate.is_dir() {
+                return candidate;
+            }
+            if !dir.pop() {
+                break;
+            }
+        }
+    }
+    PathBuf::from(DEFAULT_BOOTFILES)
+}
 /// The bay sets of the boot partition: the default, the previous and the one being installed.
 const BAY_SETS: usize = 3;
 const POLL: Duration = Duration::from_millis(500);
@@ -358,10 +371,7 @@ pub fn make_plan(opts: &UsbBootOptions) -> Result<Plan, Vec<String>> {
         }
     }
 
-    let bootfiles = opts
-        .bootfiles
-        .clone()
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_BOOTFILES));
+    let bootfiles = opts.bootfiles.clone().unwrap_or_else(default_bootfiles);
     let second_stage_path = bootfiles.join(SECOND_STAGE);
     let second_stage = match std::fs::read(&second_stage_path) {
         Ok(bytes) => Some(bytes),
