@@ -1649,7 +1649,7 @@ async fn read(core: Core, first: Target) {
             "read": number,
         });
         if let (Some(handle), Some(resource)) = (&handle, &target.hosted) {
-            hosted_view(&core, &id, resource, handle, &mut view).await;
+            hosted_view(&core, &id, resource, handle, &mut history, &mut view).await;
             answered = true;
             slots_read = true;
         } else if let Some(handle) = handle {
@@ -1962,10 +1962,18 @@ fn follow_orientation(reader: &Hardware, snapshot: &Snapshot) -> Option<(u64, Ar
     Some((session, wake))
 }
 
-/// The page of a device a host serves (a microcontroller on the app's local server), from its resource and its
-/// port: the calls it offers, whether it can be located, and its port's last fault. Nothing of the host itself
-/// (its hardware, its logs, its slots) is the board's, so none of it is read.
-async fn hosted_view(core: &Core, id: &str, resource: &str, handle: &Handle, view: &mut Value) {
+/// The page of a device a host serves (a microcontroller on the app's local server), from its resource, its
+/// port, and the HeliOS board topics/calls it offers: hardware (from `<resource>.board` or paginated
+/// `board.hardware`, falling back to live `board_fast` scalars), cameras, LED ring, slots, actions, health,
+/// settings, live `board_fast:<id>` telemetry, and its port's last fault. Nothing of the host itself is read.
+async fn hosted_view(
+    core: &Core,
+    id: &str,
+    resource: &str,
+    handle: &Handle,
+    history: &mut History,
+    view: &mut Value,
+) {
     let found = matches!(handle.presence(), Presence::Found(_));
     let offers = if found {
         crate::helios::offers(handle, id).await.unwrap_or_default()
@@ -1985,18 +1993,82 @@ async fn hosted_view(core: &Core, id: &str, resource: &str, handle: &Handle, vie
         json!({ "live": true })
     };
     view["can_locate"] = json!(offers.iter().any(|call| call == "board.locate"));
-    let (fast, settings, last_panic) = if found {
+
+    let (fast_raw, settings, board_entry) = if found {
         (
-            hosted_fast(handle, resource).await,
+            helios_sample(handle, format!("{resource}.{HELIOS_FAST}")).await,
             helios_settings(handle, resource).await,
-            helios_last_panic(handle, resource).await,
+            helios_board(handle, resource).await,
         )
     } else {
-        (Value::Null, Value::Null, None)
+        (None, Value::Null, None)
     };
+
+    let fast = fast_raw.as_deref().map_or(Value::Null, fast_of);
+    if let Some(bytes) = fast_raw.as_deref()
+        && let Some(frame) = hosted_fast_frame(bytes, resource)
+    {
+        core.publish(&fast_topic(id), frame);
+    }
+
+    let last_panic = board_entry
+        .as_ref()
+        .and_then(|board| board["last_panic"].as_str())
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned);
     if let Some(text) = &last_panic {
         note_last_panic(core, id, text);
     }
+
+    let mut raw_hardware: Vec<Value> = board_entry
+        .as_ref()
+        .and_then(|board| board["hardware"].as_array())
+        .cloned()
+        .unwrap_or_default();
+    if found && raw_hardware.is_empty() && offers.iter().any(|call| call == "board.hardware") {
+        raw_hardware = fetch_hosted_hardware(handle, id).await;
+    }
+
+    let shown_name = board_entry
+        .as_ref()
+        .and_then(|board| board["shown"].as_str())
+        .filter(|name| !name.is_empty());
+    let fast_scalars = fast["scalars"].as_object();
+    view["hardware"] =
+        hosted_hardware_json(&raw_hardware, resource, shown_name, fast_scalars, history);
+
+    if let Some(cameras) = board_entry
+        .as_ref()
+        .and_then(|board| board["cameras"].as_array())
+    {
+        view["cameras"] = Value::Array(cameras.clone());
+    }
+    if let Some(ring) = board_entry
+        .as_ref()
+        .map(|board| &board["ring"])
+        .filter(|value| value.is_object())
+    {
+        view["ring"] = ring.clone();
+    }
+    if let Some(health) = board_entry
+        .as_ref()
+        .map(|board| &board["health"])
+        .filter(|value| value.is_object())
+    {
+        view["health"] = health.clone();
+    }
+    view["slots"] = board_entry
+        .as_ref()
+        .map(|board| &board["slots"])
+        .filter(|value| value.is_object())
+        .cloned()
+        .unwrap_or_else(|| json!({ "state": "none" }));
+    view["actions"] = board_entry
+        .as_ref()
+        .and_then(|board| board["actions"].as_array())
+        .map_or(Value::Null, |items| Value::Array(items.clone()));
+
     view["board_settings"] = settings;
     view["hosted"] = json!({
         "resource": resource,
@@ -2006,10 +2078,7 @@ async fn hosted_view(core: &Core, id: &str, resource: &str, handle: &Handle, vie
         "last_panic": last_panic,
         "fast": fast,
     });
-    view["hardware"] = json!([]);
     view["logs"] = json!([]);
-    view["slots"] = json!({ "state": "none" });
-    view["actions"] = Value::Null;
 }
 
 /// A HeliOS board's live numbers, the topic `<resource>.board_fast` (HeliOS api/board.toml `shape.board_fast`): one
@@ -2020,18 +2089,273 @@ const HELIOS_SETTINGS: &str = "settings";
 /// A HeliOS board's entry, the topic `<resource>.board` (board.toml `shape.board`): one JSON field.
 const HELIOS_BOARD: &str = "board";
 
-/// The panic that ended the board's boot before, as the board kept it (board.toml `shape.board` `last_panic`: the
-/// message, where, and the backtrace's addresses). An MCU board serves it in its first `board` sample after the
-/// restart and not again, so it is read from the newest sample of that topic, which holds it until the board says
-/// who it is again. None when the board said no panic.
-async fn helios_last_panic(handle: &Handle, resource: &str) -> Option<String> {
+/// The newest `<resource>.board` JSON object (HeliOS api/board.toml `shape.board`), or None before the first sample.
+async fn helios_board(handle: &Handle, resource: &str) -> Option<Value> {
     let bytes = helios_sample(handle, format!("{resource}.{HELIOS_BOARD}")).await?;
-    let board: Value = serde_json::from_slice(&bytes).ok()?;
-    board["last_panic"]
-        .as_str()
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(str::to_owned)
+    serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .filter(Value::is_object)
+}
+
+/// Paginated `board.hardware` fetch for a hosted board that advertises `board.hardware` (bounded to 16 pages).
+async fn fetch_hosted_hardware(handle: &Handle, id: &str) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut after = String::new();
+    for _ in 0..16 {
+        let Ok(page) =
+            crate::helios::call(handle, id, "board.hardware", &json!({ "after": after })).await
+        else {
+            break;
+        };
+        if let Some(items) = page["hardware"].as_array() {
+            out.extend(items.iter().cloned());
+        }
+        match page["next"].as_str().filter(|next| !next.is_empty()) {
+            Some(next) if next != after => after = next.to_owned(),
+            _ => break,
+        }
+    }
+    out
+}
+
+/// Builds a `board_fast:<id>` frame from a hosted board's `<resource>.board_fast` sample so live IMU viewers
+/// and high-rate scalar charts work identically on hosted MCUs and Linux boards.
+fn hosted_fast_frame(bytes: &[u8], resource: &str) -> Option<Value> {
+    let sample = serde_json::from_slice::<Value>(bytes).ok()?;
+    if sample["live"].as_bool() != Some(true) {
+        return None;
+    }
+    let ts_ms = sample["ts_ms"].as_u64()?;
+    let mut scalars = serde_json::Map::new();
+    if let Some(map) = sample["scalars"].as_object() {
+        for (name, value) in map {
+            if value.is_number() {
+                scalars.insert(name.clone(), value.clone());
+                scalars.insert(format!("{resource}:{name}"), value.clone());
+            }
+        }
+    }
+    let imu = sample.get("imu").filter(|value| value.is_object());
+    let imu_json = json!({
+        "quat": imu.and_then(|v| v.get("quat")).cloned().unwrap_or(Value::Null),
+        "accel": imu.and_then(|v| v.get("accel")).cloned().unwrap_or(Value::Null),
+        "gyro": imu.and_then(|v| v.get("gyro")).cloned().unwrap_or(Value::Null),
+        "mag": imu.and_then(|v| v.get("mag")).cloned().unwrap_or(Value::Null),
+        "euler": imu.and_then(|v| v.get("euler")).cloned().unwrap_or(Value::Null),
+        "euler_fused": imu.and_then(|v| v["euler_fused"].as_bool()).unwrap_or(false),
+    });
+    Some(json!({
+        "ts_ms": ts_ms,
+        "live": true,
+        "imu": imu_json,
+        "scalars": scalars,
+        "pipeline": sample.get("pipeline").cloned().unwrap_or(Value::Null),
+    }))
+}
+
+fn infer_scalar_unit(name: &str) -> Option<&'static str> {
+    let lo = name.to_ascii_lowercase();
+    if lo.ends_with("_c") || lo.contains("temp") {
+        Some("°C")
+    } else if lo.ends_with("_ms") {
+        Some("ms")
+    } else if lo.ends_with("_us") {
+        Some("µs")
+    } else if lo.ends_with("_kb") || lo.ends_with("_kib") {
+        Some("KB")
+    } else if lo.ends_with("_mb") || lo.ends_with("_mib") {
+        Some("MB")
+    } else if lo == "fps" || lo.ends_with("_fps") {
+        Some("fps")
+    } else if lo.ends_with("_hz") {
+        Some("Hz")
+    } else if lo.ends_with("_v") || lo.contains("voltage") {
+        Some("V")
+    } else if lo.ends_with("_a") || lo.contains("current") {
+        Some("A")
+    } else if lo.ends_with("_w") || lo.contains("power") {
+        Some("W")
+    } else if lo.ends_with("_pct") || lo.contains("percent") {
+        Some("%")
+    } else {
+        None
+    }
+}
+
+/// Normalizes hosted hardware entries into the `BoardDevice[]` shape `HardwareCharts` expects, maintaining
+/// rolling history for numeric readings. When the board has not published hardware entries yet, falls back
+/// to its live `board_fast` scalars so the Hardware tab always renders real telemetry.
+fn hosted_hardware_json(
+    raw: &[Value],
+    resource: &str,
+    shown_name: Option<&str>,
+    fast_scalars: Option<&serde_json::Map<String, Value>>,
+    history: &mut History,
+) -> Value {
+    if !raw.is_empty() {
+        let devices: Vec<Value> = raw
+            .iter()
+            .filter_map(|entry| {
+                let obj = entry.as_object()?;
+                let name = obj.get("name").and_then(Value::as_str)?.to_owned();
+                let shown = obj
+                    .get("shown")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&name)
+                    .to_owned();
+                let kind = obj
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                let health = obj
+                    .get("health")
+                    .and_then(|h| h.as_str().or_else(|| h.get("status").and_then(Value::as_str)))
+                    .map(str::to_owned);
+                let health_reason = obj
+                    .get("health_reason")
+                    .and_then(Value::as_str)
+                    .or_else(|| {
+                        obj.get("health")
+                            .and_then(|h| h.get("reason").and_then(Value::as_str))
+                    })
+                    .map(str::to_owned);
+                let contracts = obj
+                    .get("contracts")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let readings: Vec<Value> = obj
+                    .get("readings")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|r| {
+                                let ro = r.as_object()?;
+                                let rname = ro.get("name").and_then(Value::as_str)?;
+                                let mut number = ro.get("number").and_then(Value::as_f64);
+                                let mut text =
+                                    ro.get("text").and_then(Value::as_str).map(str::to_owned);
+                                let mut unit =
+                                    ro.get("unit").and_then(Value::as_str).map(str::to_owned);
+                                if number.is_none()
+                                    && text.is_none()
+                                    && let Some(val) = ro.get("value")
+                                {
+                                    if let Some(n) = val.as_f64() {
+                                        number = Some(n);
+                                    } else if let Some(s) = val.as_str() {
+                                        let trimmed = s.trim();
+                                        let mut parts = trimmed.split_whitespace();
+                                        if let Some(first) = parts.next()
+                                            && let Ok(parsed) = first.parse::<f64>()
+                                            && parsed.is_finite()
+                                        {
+                                            number = Some(parsed);
+                                            if unit.is_none() {
+                                                let rest: Vec<&str> = parts.collect();
+                                                if !rest.is_empty() {
+                                                    unit = Some(rest.join(" "));
+                                                }
+                                            }
+                                        } else {
+                                            text = Some(trimmed.to_owned());
+                                        }
+                                    }
+                                }
+                                if unit.is_none() && number.is_some() {
+                                    unit = infer_scalar_unit(rname).map(str::to_owned);
+                                }
+                                let hist: Vec<f64> = ro
+                                    .get("history")
+                                    .and_then(Value::as_array)
+                                    .map(|arr| {
+                                        arr.iter().filter_map(Value::as_f64).collect::<Vec<f64>>()
+                                    })
+                                    .filter(|h| !h.is_empty())
+                                    .unwrap_or_else(|| {
+                                        number.map_or_else(Vec::new, |n| {
+                                            history.note(&name, rname, n)
+                                        })
+                                    });
+                                Some(json!({
+                                    "name": rname,
+                                    "number": number,
+                                    "text": text,
+                                    "unit": unit,
+                                    "kind": ro.get("kind").cloned().unwrap_or(Value::Null),
+                                    "item": ro.get("item").cloned().unwrap_or(Value::Null),
+                                    "low": ro.get("low").cloned().unwrap_or(Value::Null),
+                                    "high": ro.get("high").cloned().unwrap_or(Value::Null),
+                                    "warn_low": ro.get("warn_low").cloned().unwrap_or(Value::Null),
+                                    "warn_high": ro.get("warn_high").cloned().unwrap_or(Value::Null),
+                                    "settable": ro.get("settable").cloned().unwrap_or(Value::Null),
+                                    "history": hist,
+                                }))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                Some(json!({
+                    "name": name,
+                    "shown": shown,
+                    "bus": obj.get("bus").cloned().unwrap_or(Value::Null),
+                    "kind": kind,
+                    "state": obj.get("state").cloned().unwrap_or_else(|| json!("running")),
+                    "reason": obj.get("reason").cloned().unwrap_or(Value::Null),
+                    "health": health,
+                    "health_reason": health_reason,
+                    "contracts": contracts,
+                    "listed": obj.get("listed").and_then(Value::as_bool).unwrap_or(true),
+                    "not_answering_for": obj.get("not_answering_for").cloned().unwrap_or(Value::Null),
+                    "readings": readings,
+                }))
+            })
+            .collect();
+        return Value::Array(devices);
+    }
+
+    let Some(scalars) = fast_scalars.filter(|map| !map.is_empty()) else {
+        return json!([]);
+    };
+    let readings: Vec<Value> = scalars
+        .iter()
+        .filter_map(|(name, value)| {
+            let n = value.as_f64().filter(|v| v.is_finite())?;
+            let hist = history.note(resource, name, n);
+            Some(json!({
+                "name": name,
+                "number": n,
+                "text": Value::Null,
+                "unit": infer_scalar_unit(name),
+                "kind": Value::Null,
+                "item": "value",
+                "low": Value::Null,
+                "high": Value::Null,
+                "warn_low": Value::Null,
+                "warn_high": Value::Null,
+                "settable": false,
+                "history": hist,
+            }))
+        })
+        .collect();
+    if readings.is_empty() {
+        return json!([]);
+    }
+    json!([{
+        "name": resource,
+        "shown": shown_name.unwrap_or("Board Telemetry"),
+        "bus": "usb",
+        "kind": "mcu",
+        "state": "running",
+        "reason": Value::Null,
+        "health": "ok",
+        "health_reason": Value::Null,
+        "contracts": [],
+        "listed": true,
+        "not_answering_for": Value::Null,
+        "readings": readings,
+    }])
 }
 
 /// One app log line for each panic text a board says it ended its boot before with, the text whole on one line.
@@ -2075,14 +2399,6 @@ async fn helios_sample(handle: &Handle, topic: String) -> Option<Vec<u8>> {
         .await
         .ok()
         .flatten()
-}
-
-/// The newest `board_fast` sample of hosted board `resource`, as its page reads it: `ts_ms` and `scalars` (the board's
-/// numbers by name). Null until a live sample has come, or when the sample is not the shape the API gives.
-async fn hosted_fast(handle: &Handle, resource: &str) -> Value {
-    helios_sample(handle, format!("{resource}.{HELIOS_FAST}"))
-        .await
-        .map_or(Value::Null, |bytes| fast_of(&bytes))
 }
 
 /// The board's UI settings (an object), or null until its `settings` topic has said them. Every helios-api session
@@ -3723,6 +4039,55 @@ mod tests {
         assert!(super::fast_of(br#"{"ts_ms":1,"live":false,"scalars":{}}"#).is_null());
         assert!(super::fast_of(br#"{"uptime_ms":5}"#).is_null());
         assert!(super::fast_of(b"E\xff\xfe{").is_null());
+
+        // `hosted_fast_frame` forwards imu + scalars (bare and resource-qualified) for live charts/IMU.
+        let frame = super::hosted_fast_frame(sample, "helios-c5-abc").expect("live frame");
+        assert_eq!(
+            frame["imu"]["euler"],
+            serde_json::json!([118.4, 33.9, -17.7])
+        );
+        assert_eq!(
+            frame["scalars"]["helios-c5-abc:fps"],
+            serde_json::json!(72.6)
+        );
+
+        // `hosted_hardware_json` falls back to live scalars when no `board.hardware` entries exist,
+        // and normalizes `shape.hardware` readings when present.
+        let mut hist = super::History::default();
+        let scalars = super::fast_of(sample)["scalars"].as_object().cloned();
+        let fallback = super::hosted_hardware_json(
+            &[],
+            "helios-c5-abc",
+            Some("ESP32-C5"),
+            scalars.as_ref(),
+            &mut hist,
+        );
+        let fallback_arr = fallback.as_array().expect("fallback array");
+        assert_eq!(fallback_arr.len(), 1);
+        assert_eq!(fallback_arr[0]["shown"], "ESP32-C5");
+
+        let raw_hw = vec![serde_json::json!({
+            "name": "mcu.led",
+            "shown": "Status LED",
+            "kind": "pixels",
+            "health": "ok",
+            "contracts": ["pixels/1"],
+            "readings": [{ "name": "temp_c", "value": "41.5 °C" }]
+        })];
+        let normalized = super::hosted_hardware_json(
+            &raw_hw,
+            "helios-c5-abc",
+            Some("ESP32-C5"),
+            scalars.as_ref(),
+            &mut hist,
+        );
+        let norm_arr = normalized.as_array().expect("normalized array");
+        assert_eq!(norm_arr.len(), 1);
+        assert_eq!(
+            norm_arr[0]["readings"][0]["number"],
+            serde_json::json!(41.5)
+        );
+        assert_eq!(norm_arr[0]["readings"][0]["unit"], serde_json::json!("°C"));
     }
 
     #[test]

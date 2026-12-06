@@ -98,6 +98,10 @@ test("Workbench bar switches cleanly across Pipelines, Cameras, Localization, Ca
 
   await app.locator('[data-ws="field"]').click();
   await expect(app.locator('[data-workspace="field"]')).toBeVisible();
+  // Localization never fabricates poses or detections when no pose pipeline is publishing.
+  await expect(app.locator('[data-workspace="field"] [data-loc-status="standby"]')).toBeVisible();
+  await expect(app.locator('[data-workspace="field"] [data-det-count]')).toHaveText("0");
+  await expect(app.locator('[data-workspace="field"] [data-loc-standby]')).toBeVisible();
 
   await app.locator('[data-ws="calibration"]').click();
   await expect(app.locator('[data-workspace="calibration"]')).toBeVisible();

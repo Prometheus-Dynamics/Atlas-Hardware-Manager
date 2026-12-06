@@ -1577,7 +1577,6 @@
             {/each}
           </select>
         {:else}
-          <h2>Live Camera</h2>
           <span class="chip neu mono">
             <span class="dot off"></span>No cameras detected
           </span>
@@ -1729,7 +1728,7 @@
   <!-- Studio Camera & ISP Controls Panel (100% Real Hardware Truth — Zero Invented Controls!) -->
   <aside class="panel fill cam-side" style="min-height:0">
     <div class="ph cam-side-ph">
-      <h2>Camera &amp; ISP Studio</h2>
+      <h2>ISP &amp; Controls</h2>
       <span class="sp"></span>
       {#if anyIspHasDefault}
         <button
@@ -2003,12 +2002,6 @@
   }
   .cam-ph-left {
     flex: 0 1 auto;
-  }
-  .cam-ph-left h2 {
-    margin: 0;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--fg);
   }
   .cam-picker {
     height: 24px;

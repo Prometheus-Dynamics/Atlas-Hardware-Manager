@@ -11,8 +11,10 @@
   import { prefs } from "../stores/prefs.svelte";
   import type { BoardDevice } from "./types";
   import {
+    type MahonyState,
     type Quat,
     caseOrientation,
+    createMahonyState,
     euler,
     fromEulerDeg,
     fromGravity,
@@ -69,6 +71,8 @@
   let frameAt = 0;
   /** The gyro of the last sample fused (rad/s). */
   let lastGyroIn: [number, number, number] | null = null;
+  /** Stationary gyro bias & stillness dwell state for fallback client-side Mahony fusion. */
+  let mahonyState: MahonyState = createMahonyState();
   /** Where the view's goal was (IMU frame) when the newest sample came, and the goal it last drew. */
   let glideFrom: Quat | null = null;
   let shownRaw: Quat | null = null;
@@ -126,7 +130,7 @@
       next =
         lastSampleMs === 0
           ? fromGravity(imu.accel[0], imu.accel[1], imu.accel[2])
-          : mahonyStep(rawQuat, rate, imu.accel, dt);
+          : mahonyStep(rawQuat, rate, imu.accel, dt, mahonyState, g);
       sourceKind = "mahony";
     } else if (imu.accel) {
       next = fromGravity(imu.accel[0], imu.accel[1], imu.accel[2]);
@@ -151,7 +155,17 @@
       Math.abs(next[3] - rawQuat[3]) > 1e-5;
 
     if (imu.gyro) {
-      latestGyro = imu.gyro;
+      if (sourceKind === "mahony") {
+        latestGyro = mahonyState.stationary
+          ? [0, 0, 0]
+          : [
+              imu.gyro[0] - mahonyState.bias[0],
+              imu.gyro[1] - mahonyState.bias[1],
+              imu.gyro[2] - mahonyState.bias[2],
+            ];
+      } else {
+        latestGyro = imu.gyro;
+      }
     }
 
     if (!changed) return;
@@ -232,6 +246,12 @@
   $effect(() => {
     if (!boardId) return;
     fastStreamActive = false;
+    mahonyState = createMahonyState();
+    lastSampleMs = 0;
+    lastGyroIn = null;
+    lastInput = "";
+    latestGyro = null;
+    sampleTimes = [];
     return subscribeFast(boardId, (frame) => {
       if (frame.imu.quat || frame.imu.euler || frame.imu.accel) {
         fastStreamActive = true;

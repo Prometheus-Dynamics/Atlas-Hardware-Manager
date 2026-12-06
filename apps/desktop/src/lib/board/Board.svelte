@@ -494,7 +494,7 @@
   );
   const hasImuHardware = $derived.by(() => {
     const hw = board?.hardware ?? [];
-    if (hw.length === 0) return true; // Wait until hardware snapshot arrives before declaring absent.
+    if (hw.length === 0) return !hostedDevice; // Wait until hardware snapshot arrives on Linux boards.
     return hw.some((dev) => {
       const n = dev.name.toLowerCase();
       const k = (dev.kind ?? "").toLowerCase();
@@ -516,7 +516,13 @@
       { id: "overview", label: "Overview", icon: "chip" },
     ];
     if (hostedDevice) {
+      if (hostedModules.includes("vision")) out.push({ id: "pipelines", label: "Pipelines", icon: "bolt" });
+      if (hostedModules.includes("camera")) out.push({ id: "cameras", label: "Cameras", icon: "camera" });
+      if (hostedModules.includes("board") || hostedModules.includes("hardware")) {
+        out.push({ id: "hardware", label: "Hardware", icon: "activity" });
+      }
       if (hostedModules.includes("board")) out.push({ id: "logs", label: "Logs", icon: "log" });
+      if (hostedModules.includes("slots")) out.push({ id: "slots", label: "OS & Slots", icon: "drive" });
       return out;
     }
     if (hasVisionStudio) {
@@ -1532,11 +1538,16 @@
     {:else if workspace === "cameras"}
       <CamerasWorkspace boardId={id} {online} {cameras} actions={board?.actions ?? []} appUrl={webUiUrl} />
     {:else if workspace === "field"}
-      <Field3DWorkspace boardId={id} boardName={nameOf(device)} />
+      <Field3DWorkspace
+        boardId={id}
+        boardName={nameOf(device)}
+        {cameras}
+        onNavigate={(ws) => selectWorkspace(ws)}
+      />
     {:else if workspace === "calibration"}
       <CalibrationWorkspace boardId={id} boardName={nameOf(device)} {cameras} />
     {:else if workspace === "hardware"}
-      <section class="panel fill" style="min-height:0;overflow:hidden">
+      <section class="panel fill" style="min-height:0;overflow:hidden" data-panel="hardware">
         <HardwareCharts
           boardId={id}
           {isRaze}
@@ -1546,13 +1557,13 @@
           ring={board?.ring ?? null}
           stale={Boolean(stale)}
           productName={device.identity.versions["product"] ?? ""}
+          showImu={!hostedDevice || hasImuHardware}
         />
       </section>
     {:else if workspace === "files"}
       <!-- Dedicated Full-Height File Explorer -->
       <section class="panel fill" style="min-height:0" data-panel="dock" data-panel-files>
         <div class="ph">
-          <h2>Board File Explorer</h2>
           <span class="chip neu mono">{activeRoot ? `/${activeRoot}${activeDir ? `/${activeDir}` : ""}` : "/"}</span>
           <span class="grow"></span>
           <button type="button" class="btn sm quiet" onclick={() => loadRoots()} title="Refresh files">
@@ -1902,7 +1913,6 @@
       <!-- Dedicated Board Logs Workspace (100% Capability-Based Units + Full Wrapping Lines) -->
       <section class="panel fill" style="min-height:0" data-panel="board-logs">
         <div class="ph">
-          <h2>Board Service Logs</h2>
           <span class="chip neu mono">{shownLogs.filter((row) => !row.cut).length} lines</span>
           {#if rootLogFiles.length > 0}
             <span class="chip ok mono">{rootLogFiles.length} root {rootLogFiles.length === 1 ? "file" : "files"}</span>
@@ -2019,7 +2029,6 @@
       <!-- OS & Slots: the slots, then a short strip of the last boots under them -->
       <section class="panel fill" style="min-height:0" data-panel="slots">
         <div class="ph">
-          <h2>OS Slots &amp; Boot History</h2>
           {#if list && online}<span class="chip neu">{list.slots.length + (installing ? 1 : 0)} kept</span>{/if}
           <span class="grow"></span>
           {#if IS_WEB_MODE}

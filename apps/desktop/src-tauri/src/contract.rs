@@ -181,6 +181,7 @@ fn kind(value: &Value) -> &'static str {
 /// from `board_fast`.
 pub const READS: &[(&str, &[&str])] = &[
     ("snapshot", &["topics"]),
+    ("board.hardware", &["hardware", "next"]),
     ("board.locate", &[]),
     ("board.software.restart", &[]),
     (
@@ -317,9 +318,25 @@ pub const READS: &[(&str, &[&str])] = &[
 pub const TOPIC_READS: &[(&str, &[&str])] = &[
     (
         "board:*",
-        &["shown", "version", "api", "modules", "chip", "last_panic"],
+        &[
+            "shown",
+            "version",
+            "api",
+            "modules",
+            "chip",
+            "last_panic",
+            "hardware",
+            "cameras",
+            "ring",
+            "slots",
+            "actions",
+            "health",
+        ],
     ),
-    ("board_fast:*", &["ts_ms", "live", "scalars"]),
+    (
+        "board_fast:*",
+        &["ts_ms", "live", "imu", "scalars", "pipeline"],
+    ),
     // The Pipelines preview's overlay (each result drawn on the frame of its `timestamp_ns`) and its rate.
     (
         "detections:*",

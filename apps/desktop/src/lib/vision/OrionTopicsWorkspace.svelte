@@ -298,7 +298,7 @@
   <!-- Left: Searchable Subsystem Tree + Pinned Watchlist -->
   <section class="panel fill" style="min-height:0">
     <div class="ph">
-      <h2>Orion Subsystems &amp; Watchlist</h2>
+      <h2>Subsystems &amp; Watchlist</h2>
       <span class="chip ok mono">{deviceCards.length} subsystems</span>
       <span class="chip neu mono">{allItems.length} topics</span>
       <span class="sp"></span>

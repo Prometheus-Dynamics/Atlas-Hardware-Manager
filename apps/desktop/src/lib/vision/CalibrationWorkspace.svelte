@@ -2555,38 +2555,7 @@
 <svelte:window onkeydown={onKeyDown} />
 
 <section class="panel fill" style="min-height:0;overflow:hidden" data-workspace="calibration">
-  <div class="ph" style="flex-wrap:wrap">
-    <h2>Calibration &amp; Robot Mount Studio</h2>
-    <span class="sp"></span>
-    {#if subTab === "mount"}
-      <span class="chip {mountState === 'kept' ? 'ok' : mountState === 'changed' ? 'warn' : 'neu'} mono" data-calib-mount={mountState}>
-        {mountState === "kept" ? `Kept on ${boardName}` : mountState === "changed" ? "Changed, not saved" : mountState === "none" ? "No mount kept" : mountState === "absent" ? "No mount on this board" : "Asking the board…"}
-      </span>
-      <PrefsControls showUnits={true} compact={true} />
-    {/if}
-    <div class="header-io" data-calib-io>
-      <button
-        type="button"
-        class="btn sm"
-        onclick={handleImportClick}
-        title="Import HeliOS / Atlas, OpenCV, or PhotonVision calibration JSON"
-        data-calib-import
-      >
-        <Icon name="upload" />Import…
-      </button>
-      <button
-        type="button"
-        class="btn sm pri"
-        onclick={() => (showExportModal = true)}
-        title="Export calibration JSON"
-        data-calib-export
-      >
-        <Icon name="download" />Export…
-      </button>
-    </div>
-  </div>
-
-  <!-- Non-Intrusive 4-Step Calibration Flow Rail -->
+  <!-- Unified 4-Step Calibration Flow & Actions Rail (no redundant tab title bar) -->
   <div class="cal-subbar" role="tablist" aria-label="Calibration flow" data-calib-flow>
     <button type="button" role="tab" aria-selected={subTab === "mount"} class="cal-tab" class:on={subTab === "mount"} onclick={() => (subTab = "mount")}>
       <span class="step-num">1</span><Icon name="cube" /><span>Mount</span>
@@ -2612,7 +2581,33 @@
       <span class="step-num">4</span><Icon name="eye" /><span>Distortion &amp; Verify</span>
     </button>
     <span class="sp"></span>
+    {#if subTab === "mount"}
+      <span class="chip {mountState === 'kept' ? 'ok' : mountState === 'changed' ? 'warn' : 'neu'} mono" data-calib-mount={mountState}>
+        {mountState === "kept" ? `Kept on ${boardName}` : mountState === "changed" ? "Changed, not saved" : mountState === "none" ? "No mount kept" : mountState === "absent" ? "No mount on this board" : "Asking the board…"}
+      </span>
+      <PrefsControls showUnits={true} compact={true} />
+    {/if}
     <HelpTip text="Follow steps 1 → 4: set your camera's 3D robot mount offset, configure & print your DataMatrix calibration target, capture 12+ varied poses across the lens, then verify 3D coverage, reprojection error vectors & distortion." />
+    <div class="header-io" data-calib-io>
+      <button
+        type="button"
+        class="btn sm"
+        onclick={handleImportClick}
+        title="Import HeliOS / Atlas, OpenCV, or PhotonVision calibration JSON"
+        data-calib-import
+      >
+        <Icon name="upload" />Import…
+      </button>
+      <button
+        type="button"
+        class="btn sm pri"
+        onclick={() => (showExportModal = true)}
+        title="Export calibration JSON"
+        data-calib-export
+      >
+        <Icon name="download" />Export…
+      </button>
+    </div>
   </div>
 
   {#if notice}

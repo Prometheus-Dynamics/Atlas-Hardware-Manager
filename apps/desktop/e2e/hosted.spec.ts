@@ -5,7 +5,7 @@
 // was asked for is no fault, and its journal is read a bounded page at a time (the coordinator's MCU fixes,
 // 2026-12-05): the same page size as every board's, Older going back to its first line, and a page the board cut
 // to fit its answer marked. The page offers no brightness slider (the coordinator, 2026-12-05: not needed).
-import { SETTLE, demoSettled, expect, test } from "./bridge";
+import { SETTLE, demoSettled, expect, expectNoOverflow, test } from "./bridge";
 import { MCU_FAULT, MCU_NAME } from "./hosted";
 
 for (const colorScheme of ["light", "dark"] as const) {
@@ -23,9 +23,9 @@ for (const colorScheme of ["light", "dark"] as const) {
       await entry.click();
       await expect(app.locator("header.top h1")).toHaveText(MCU_NAME);
 
-      // Only what the board has: no OS, slots, files, shell or reboot. Update is its row on the Flash page
-      // (esp-flash.spec.ts).
-      await expect(app.locator("[data-workspace-bar] [data-ws]")).toHaveText(["Overview", "Logs"], SETTLE);
+      // Only what the board's modules expose (`core board` -> Overview, Hardware, Logs; no files, shell or reboot).
+      // Update is its row on the Flash page (esp-flash.spec.ts).
+      await expect(app.locator("[data-workspace-bar] [data-ws]")).toHaveText(["Overview", "Hardware", "Logs"], SETTLE);
       await expect(app.getByRole("button", { name: "Reboot" })).toHaveCount(0);
       await expect(app.locator("[data-open-update]")).toHaveCount(1);
       await expect(app.locator("[data-hosted-chip]")).toHaveText("esp32-sim");
@@ -47,6 +47,13 @@ for (const colorScheme of ["light", "dark"] as const) {
       await expect(app.locator('[data-reading="p99_ms"]')).toContainText("ms");
       await expect(app.locator('[data-reading="fps"]')).toContainText("fps");
       await expect(app.locator("[data-hosted-uptime]")).toHaveText(/^\+\d+:\d\d:\d\d$/);
+
+      // Hardware tab opens on hosted MCUs and renders live sensor/telemetry cards with no fake IMU or overflow.
+      await app.locator('[data-ws="hardware"]').click();
+      await expect(app.locator('[data-panel="hardware"]')).toBeVisible(SETTLE);
+      await expect(app.locator('[data-panel="hardware"]')).toContainText(/temp_c|Temp/i, SETTLE);
+      await expectNoOverflow(app);
+      await app.locator('[data-ws="overview"]').click();
 
       // Locate asks the board; the event is the board's own resource's, not lemnosd's.
       const sim = async () =>

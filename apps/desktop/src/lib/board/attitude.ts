@@ -6,11 +6,38 @@
 export type Quat = [number, number, number, number];
 
 const KP = 2;
+/** Faster gravity pull once the board is confirmed stationary (snaps flat onto a table without slow creep). */
+const KP_STILL = 5;
 /** The longest step between two samples that is integrated whole: a board that publishes at 4 Hz gives 250 ms. It
  *  was 100 ms, so each 4 Hz sample turned the view by only 40% of the gyro's rate while the view between samples
  *  ran on the whole rate, and every new sample pulled it back (the user, 2026-12-05: it "bounces"). */
 export const MAX_DT = 0.5;
 const G_BAND: [number, number] = [6, 13.6];
+const G_NOMINAL = 9.80665;
+/** Accel magnitude band around 1g (m/s²) and corrected gyro threshold (rad/s) for detecting a resting board. */
+const STILL_ACCEL_ERR = 0.65;
+const STILL_GYRO_RAD = 0.08;
+/** Maximum accel (m/s²) and gyro (rad/s) deviation from the quiet-anchor vector to count as genuinely still.
+ *  Prevents slow swaying motion from being misclassified as a stationary desk rest. */
+const STILL_ACCEL_DRIFT = 0.14;
+const STILL_GYRO_DRIFT = 0.025;
+/** Continuous quiet time (s) before clamping stationary yaw drift and adapting gyro bias. */
+export const STILL_DWELL_S = 0.35;
+/** Maximum learned stationary gyro bias per axis (rad/s) so a slow deliberate turn cannot poison the bias. */
+const MAX_BIAS_RAD = 0.25;
+
+/** Mutable per-stream state for client-side Mahony fusion: tracks stationary gyro bias and stillness dwell. */
+export type MahonyState = {
+  bias: [number, number, number];
+  stillSec: number;
+  stationary: boolean;
+  anchorAccel: [number, number, number] | null;
+  anchorGyro: [number, number, number] | null;
+};
+
+export function createMahonyState(): MahonyState {
+  return { bias: [0, 0, 0], stillSec: 0, stationary: false, anchorAccel: null, anchorGyro: null };
+}
 
 /** Case frame in IMU frame (measured on Raze hardware: lens -z, power terminal +x). */
 export const CASE_IN_IMU: Quat = [0, Math.SQRT1_2, -Math.SQRT1_2, 0];
@@ -96,15 +123,97 @@ export function fromEulerDeg(rollDeg: number, pitchDeg: number, yawDeg: number):
  *  Predicts forward with the gyro over `dt` first, then evaluates the gravity error against the
  *  predicted attitude (both at the new sample's time). Evaluating gravity at `q` before the gyro
  *  step compares the new sample's accelerometer against the old attitude, which at 4 Hz (`dt = 0.25 s`)
- *  adds a forward kick on top of the gyro and overshoots reversals. */
+ *  adds a forward kick on top of the gyro and overshoots reversals.
+ *
+ *  When `state` is supplied, also tracks resting gyro bias, clamps residual gyro noise to zero while
+ *  stationary (eliminating table yaw drift), and boosts gravity convergence so setting a board down
+ *  settles crisply instead of creeping. Pass `rawGyro` when `gyro` is a two-sample average so a
+ *  mid-reversal zero average is never mistaken for stillness. */
 export function mahonyStep(
   q: Quat,
   gyro: [number, number, number],
   accel: [number, number, number],
   dt: number,
+  state?: MahonyState,
+  rawGyro?: [number, number, number],
 ): Quat {
   const clampedDt = Math.max(0, Math.min(MAX_DT, dt));
-  const [gx, gy, gz] = gyro;
+  const an = Math.hypot(accel[0], accel[1], accel[2]);
+
+  const bx = state ? state.bias[0] : 0;
+  const by = state ? state.bias[1] : 0;
+  const bz = state ? state.bias[2] : 0;
+
+  let gx = gyro[0] - bx;
+  let gy = gyro[1] - by;
+  let gz = gyro[2] - bz;
+
+  let stationary = false;
+  if (state && clampedDt > 0) {
+    const check = rawGyro ?? gyro;
+    const rawOmega = Math.hypot(check[0] - bx, check[1] - by, check[2] - bz);
+    const stepOmega = Math.hypot(gx, gy, gz);
+    const steadyAccel =
+      state.anchorAccel === null ||
+      Math.hypot(
+        accel[0] - state.anchorAccel[0],
+        accel[1] - state.anchorAccel[1],
+        accel[2] - state.anchorAccel[2],
+      ) < STILL_ACCEL_DRIFT;
+    const steadyGyro =
+      state.anchorGyro === null ||
+      Math.hypot(
+        check[0] - state.anchorGyro[0],
+        check[1] - state.anchorGyro[1],
+        check[2] - state.anchorGyro[2],
+      ) < STILL_GYRO_DRIFT;
+    const isQuiet =
+      Math.abs(an - G_NOMINAL) < STILL_ACCEL_ERR &&
+      rawOmega < STILL_GYRO_RAD &&
+      stepOmega < STILL_GYRO_RAD &&
+      steadyAccel &&
+      steadyGyro;
+    if (isQuiet) {
+      if (state.anchorAccel === null) {
+        state.anchorAccel = [accel[0], accel[1], accel[2]];
+        state.anchorGyro = [check[0], check[1], check[2]];
+      } else if (state.stationary) {
+        // Track very slow thermal/gravity settling once confirmed stationary.
+        const sAlpha = Math.min(0.15, clampedDt / 2.0);
+        state.anchorAccel = [
+          state.anchorAccel[0] + (accel[0] - state.anchorAccel[0]) * sAlpha,
+          state.anchorAccel[1] + (accel[1] - state.anchorAccel[1]) * sAlpha,
+          state.anchorAccel[2] + (accel[2] - state.anchorAccel[2]) * sAlpha,
+        ];
+        if (state.anchorGyro) {
+          state.anchorGyro = [
+            state.anchorGyro[0] + (check[0] - state.anchorGyro[0]) * sAlpha,
+            state.anchorGyro[1] + (check[1] - state.anchorGyro[1]) * sAlpha,
+            state.anchorGyro[2] + (check[2] - state.anchorGyro[2]) * sAlpha,
+          ];
+        }
+      }
+      state.stillSec = Math.min(10, state.stillSec + clampedDt);
+    } else {
+      state.stillSec = 0;
+      state.anchorAccel = [accel[0], accel[1], accel[2]];
+      state.anchorGyro = [check[0], check[1], check[2]];
+    }
+    stationary = state.stillSec >= STILL_DWELL_S;
+    state.stationary = stationary;
+    if (stationary) {
+      // Gently track residual resting gyro offset while stationary, bounded to realistic MEMS bias.
+      const alpha = Math.min(0.25, clampedDt / 1.5);
+      for (let i = 0; i < 3; i++) {
+        const nextB = state.bias[i]! + (check[i]! - state.bias[i]!) * alpha;
+        state.bias[i] = Math.max(-MAX_BIAS_RAD, Math.min(MAX_BIAS_RAD, nextB));
+      }
+      // Zero residual angular rate while confirmed resting so yaw never creeps on a table.
+      gx = 0;
+      gy = 0;
+      gz = 0;
+    }
+  }
 
   // 1. Predict attitude at the new sample's time using the exact gyro rotation over `clampedDt`.
   const omega = Math.hypot(gx, gy, gz);
@@ -116,14 +225,14 @@ export function mahonyStep(
   }
 
   // 2. Correct tilt at the new sample's time against measured gravity.
-  const an = Math.hypot(accel[0], accel[1], accel[2]);
   if (an > G_BAND[0] && an < G_BAND[1] && clampedDt > 0) {
     const [w, x, y, z] = pred;
     const [ax, ay, az] = [accel[0] / an, accel[1] / an, accel[2] / an];
     const vx = 2 * (x * z - w * y);
     const vy = 2 * (w * x + y * z);
     const vz = w * w - x * x - y * y + z * z;
-    const gain = Math.min(1, KP * clampedDt);
+    const kp = stationary ? KP_STILL : KP;
+    const gain = Math.min(1, kp * clampedDt);
     const ex = gain * (ay * vz - az * vy);
     const ey = gain * (az * vx - ax * vz);
     const ez = gain * (ax * vy - ay * vx);

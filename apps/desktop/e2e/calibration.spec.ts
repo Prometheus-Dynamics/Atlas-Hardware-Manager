@@ -33,7 +33,7 @@ async function open(app: Page) {
   await app.locator("aside.side").getByText(BOARD.name, { exact: true }).click();
   await app.locator('[data-ws="calibration"]').click();
   const tab = app.locator('[data-workspace="calibration"]');
-  await expect(tab.getByRole("heading", { name: /Calibration & Robot Mount Studio/ })).toBeVisible();
+  await expect(tab.locator("[data-calib-flow]")).toBeVisible();
   return tab;
 }
 
