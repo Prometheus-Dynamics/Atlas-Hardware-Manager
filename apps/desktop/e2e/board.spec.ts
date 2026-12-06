@@ -101,7 +101,10 @@ test("Workbench bar switches cleanly across Pipelines, Cameras, Localization, Ca
 
   await app.locator('[data-ws="calibration"]').click();
   await expect(app.locator('[data-workspace="calibration"]')).toBeVisible();
-  await expect(app.locator('[data-calibration="unavailable"]')).toBeVisible();
+  await app.locator('[data-workspace="calibration"]').getByRole("tab", { name: /Capture/i }).click();
+  await app.locator('[data-workspace="calibration"]').getByRole("button", { name: /Print \/ Board/i }).click();
+  await expect(app.getByRole("dialog", { name: /Print calibration target/i })).toContainText("Print 100%");
+  await app.getByRole("dialog", { name: /Print calibration target/i }).getByRole("button", { name: /Close/i }).click();
 
   await app.locator('[data-ws="hardware"]').click();
   await expect(app.locator("[data-imu-viewer]")).toBeVisible();
@@ -181,21 +184,5 @@ for (const size of SIZES) {
     await app.locator('[data-ws="hardware"]').click();
     await expect(app.locator("[data-imu-viewer]")).toBeVisible();
     await expectNoOverflow(app);
-  });
-}
-
-// The Calibration tab shows no numbers until the board offers Eidos's calibration actions. The page it replaced made up
-// six views, their errors and the lens values, and called nothing on the board.
-for (const colorScheme of ["light", "dark"] as const) {
-  test.describe(colorScheme, () => {
-    test.use({ colorScheme });
-    test(`the Calibration tab says calibration is not available and shows no made-up values (${colorScheme})`, async ({ app }) => {
-      await demoSettled(app);
-      await app.locator("aside.side").getByText(DEMO.running.name, { exact: true }).click();
-      await app.locator('[data-ws="calibration"]').click();
-      const tab = app.locator('[data-workspace="calibration"]');
-      await expect(tab.locator('[data-calibration="unavailable"]')).toContainText(`Calibration is not available on ${DEMO.running.name}`);
-      await expect(tab).not.toContainText(/reprojection|px error|Capture \(|fx|Export/i);
-    });
   });
 }
