@@ -2382,31 +2382,27 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 // what it runs.
                 "board.slots.confirm" => slots.confirm().await,
                 "board.slots.rollback" => slots.roll_back().await,
-                _ => {
-                    // Best-effort LED indicator notification before trial reboot.
-                    set_indicator_reboot_best_effort(handle.clone());
-                    match core.boards().follower.clone() {
-                        Some(follower) => {
-                            let started = follower
-                                .start_trial(
-                                    &slots,
-                                    &handle,
-                                    TrialStart {
-                                        id: &slot,
-                                        keep_default: false,
-                                        keep_old: false,
-                                        force: false,
-                                        now_ms: now_ms(),
-                                    },
-                                )
-                                .await
-                                .map(drop);
-                            follow_trial(core, &id, slots.clone(), handle.clone());
-                            started
-                        }
-                        None => slots.start_trial(&slot, false, false, false).await,
+                _ => match core.boards().follower.clone() {
+                    Some(follower) => {
+                        let started = follower
+                            .start_trial(
+                                &slots,
+                                &handle,
+                                TrialStart {
+                                    id: &slot,
+                                    keep_default: false,
+                                    keep_old: false,
+                                    force: false,
+                                    now_ms: now_ms(),
+                                },
+                            )
+                            .await
+                            .map(drop);
+                        follow_trial(core, &id, slots.clone(), handle.clone());
+                        started
                     }
-                }
+                    None => slots.start_trial(&slot, false, false, false).await,
+                },
             };
             let what = match name.trim_start_matches("board.slots.") {
                 "rollback" => "roll back",
@@ -2494,7 +2490,6 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 entry.install = Some(Following { job, file });
                 entry.dirty.notify_one();
             }
-            spawn_install_indicator(core.clone(), id.clone(), job);
             Ok(json!({ "job": job.0 }))
         }
         // Clears a finished install's line from the page.
@@ -3254,132 +3249,24 @@ async fn send_ring_pixels(
     Ok(())
 }
 
-/// Best-effort helper to drive a board's `indicator/1` (`lemnos.lights`) state without ever
-/// blocking or failing the caller.
-async fn set_indicator_state(handle: &Handle, resource: &str, state: &str, progress: u16) -> bool {
-    let payload = format!("{state} {progress}");
-    tokio::time::timeout(
-        Duration::from_millis(900),
-        call_device_method(handle, resource, "indicator/1", "set", payload.as_bytes()),
-    )
-    .await
-    .is_ok_and(|res| res.is_ok())
+/// Duration in seconds for `indicator/1` `locate` (bounded by Lemnos `MAX_LOCATE_SECONDS = 600`).
+const LOCATE_SECONDS: u16 = 5;
+
+/// Encodes the Lemnos `indicator/1` `locate` call (`<resource>.call` with `indicator/1:locate <seconds>`).
+fn locate_indicator_call(resource: &str, seconds: u16) -> Result<lemnos::Call, String> {
+    let words = seconds.to_string();
+    lemnos::method_call(resource, "indicator/1", "locate", words.as_bytes())
 }
 
-/// Best-effort notification to `indicator/1` when a board begins a slot trial reboot.
-fn set_indicator_reboot_best_effort(handle: Handle) {
-    tokio::spawn(async move {
-        let Ok(Ok(Some(res))) = tokio::time::timeout(
-            Duration::from_millis(900),
-            find_contract_resource(&handle, "indicator/1"),
-        )
-        .await
-        else {
-            return;
-        };
-        if !set_indicator_state(&handle, &res, "reboot", 65535).await {
-            let _ = set_indicator_state(&handle, &res, "verifying", 65535).await;
-        }
-    });
-}
-
-/// Drives the board's `indicator/1` (`lemnos.lights`) LED ring smoothly during an OTA slot
-/// upload & install (`set writing <permille 0..1000>`), then shows `done` -> `idle` or `failed`.
-fn spawn_install_indicator(core: Core, id: String, job: JobId) {
-    tokio::spawn(async move {
-        let Ok(t) = target(&core, &id) else { return };
-        let Some(handle) = handle(&core, &t) else {
-            return;
-        };
-        let Ok(Ok(Some(res))) = tokio::time::timeout(
-            Duration::from_millis(1200),
-            find_contract_resource(&handle, "indicator/1"),
-        )
-        .await
-        else {
-            return;
-        };
-
-        let mut last_state: Option<(&'static str, u16)> = None;
-        let deadline = Instant::now() + Duration::from_secs(60 * 15);
-        while Instant::now() < deadline {
-            let stage = core
-                .boards()
-                .installs
-                .get()
-                .and_then(|opt| opt.as_ref())
-                .and_then(|inst| inst.stage(job));
-            let Some(stage) = stage else {
-                break;
-            };
-            match stage {
-                Stage::Preparing | Stage::WaitingForBoard { .. } => {
-                    let want = ("writing", 20u16);
-                    if last_state != Some(want) {
-                        let _ = set_indicator_state(&handle, &res, want.0, want.1).await;
-                        last_state = Some(want);
-                    }
-                }
-                Stage::Sending { sent, total } => {
-                    #[allow(clippy::cast_precision_loss)]
-                    let frac = if total == 0 {
-                        0.0
-                    } else {
-                        (sent as f64 / total as f64).clamp(0.0, 1.0)
-                    };
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let raw = 50 + (frac * 650.0).round() as u16;
-                    // Quantize to 20-permille (2%) steps for smooth sweep without flooding Orion.
-                    let permille = ((raw / 20) * 20).clamp(50, 700);
-                    let want = ("writing", permille);
-                    if last_state != Some(want) {
-                        let _ = set_indicator_state(&handle, &res, want.0, want.1).await;
-                        last_state = Some(want);
-                    }
-                }
-                Stage::Installing { percent, .. } => {
-                    let frac = f64::from(percent.unwrap_or(50)).clamp(0.0, 100.0) / 100.0;
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                    let raw = 700 + (frac * 280.0).round() as u16;
-                    let permille = ((raw / 20) * 20).clamp(700, 980);
-                    let want = ("writing", permille);
-                    if last_state != Some(want) {
-                        let _ = set_indicator_state(&handle, &res, want.0, want.1).await;
-                        last_state = Some(want);
-                    }
-                }
-                Stage::Unknown { .. } => {}
-                Stage::Done { .. } => {
-                    let _ = set_indicator_state(&handle, &res, "writing", 1000).await;
-                    tokio::time::sleep(Duration::from_millis(400)).await;
-                    let _ = set_indicator_state(&handle, &res, "done", 65535).await;
-                    tokio::time::sleep(Duration::from_millis(1800)).await;
-                    let _ = set_indicator_state(&handle, &res, "idle", 65535).await;
-                    break;
-                }
-                Stage::Failed { .. } => {
-                    let _ = set_indicator_state(&handle, &res, "failed", 65535).await;
-                    break;
-                }
-                Stage::Cancelled => {
-                    let _ = set_indicator_state(&handle, &res, "idle", 65535).await;
-                    break;
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(350)).await;
-        }
-    });
-}
-
-/// Runs locate on a board: prefers Lemnos's layered `indicator/1` (`lemnos.lights` `locate 5`)
-/// so Locate cleanly overrides app-layer LED animations at the driver layer with zero fighting,
-/// then falls back to a board-provided `locate` action (simulated boards / custom handlers),
-/// and finally to flashing the raw `pixels/1` LED ring.
+/// Runs locate on a board: prefers Lemnos's layered `indicator/1` (`locate 5`) so Locate cleanly
+/// overrides app-layer LED animations at the driver layer, then falls back to a board-provided
+/// `locate` action (simulated boards / custom handlers), and finally to flashing `pixels/1`.
 async fn run_locate(handle: Handle) -> Result<String, String> {
     if let Ok(Some(indicator_res)) = find_contract_resource(&handle, "indicator/1").await {
-        call_device_method(&handle, &indicator_res, "indicator/1", "locate", b"5").await?;
+        let call = locate_indicator_call(&indicator_res, LOCATE_SECONDS)?;
+        run_action(&handle, &call.name, call.target, call.args).await?;
         return Ok(format!(
-            "locate indicator active on {} (5 s)",
+            "locate indicator active on {} ({LOCATE_SECONDS} s)",
             indicator_res.trim_start_matches(lemnos::RESOURCE_PREFIX)
         ));
     }
@@ -4010,5 +3897,28 @@ mod tests {
         let written = std::fs::read(path).expect("snapshot file written");
         assert_eq!(written, [0xFF, 0xD8, 0xFF, 0xD9]);
         let _ = std::fs::remove_file(path);
+    }
+
+    /// Verifies `run_locate`'s `indicator/1` call encoding matches Lemnos's Orion bridge contract
+    /// (`service/orion/src/calls.rs:10-18` and `contracts/indicator/src/lib.rs:72,91`):
+    /// action `<resource>.call`, targeted to the resource, args `indicator/1:locate <seconds>` with
+    /// `seconds` within `1..=600` (`MAX_LOCATE_SECONDS`).
+    #[test]
+    fn indicator_locate_call_matches_lemnos_contract() {
+        let call = super::locate_indicator_call("lemnos.lights", super::LOCATE_SECONDS)
+            .expect("valid indicator resource call");
+        assert_eq!(call.name, "lemnos.lights.call");
+        assert_eq!(
+            call.target,
+            orion::actions::Target::Resource(
+                orion::types::ResourceName::new("lemnos.lights").expect("valid resource name")
+            )
+        );
+        let text = std::str::from_utf8(&call.args).expect("UTF-8 text call");
+        assert_eq!(text, "indicator/1:locate 5");
+        let (method, secs_word) = text.split_once(' ').expect("method and seconds argument");
+        assert_eq!(method, "indicator/1:locate");
+        let secs: u16 = secs_word.parse().expect("u16 seconds");
+        assert!((1..=600).contains(&secs));
     }
 }
