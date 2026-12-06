@@ -316,10 +316,10 @@ async fn route(core: &Core, name: &str, arguments: Value) -> CallResult {
             } else {
                 args(name, arguments)?
             };
-            let Some(picker) = core.boards().picker().filter(|p| p.has_native_dialog()) else {
-                return Err(CallError(
-                    "native file dialog is unavailable in this environment".into(),
-                ));
+            // Any picker opens: the window's is the system dialog, the UI bridge's answers with the file the
+            // simulated world queued (`sim.pick_calibration`), or with none.
+            let Some(picker) = core.boards().picker() else {
+                return Err(CallError("no file picker in this build".into()));
             };
             let title = req
                 .title

@@ -53,7 +53,7 @@ use serde_json::{Value, json};
 /// The program name it connects as (a board's is `helios-api`).
 pub const PROGRAM: &str = "helios-api";
 /// The calls it offers.
-pub const CALLS: [&str; 23] = [
+pub const CALLS: [&str; 26] = [
     "board.journal",
     "board.journal.units",
     "board.software.restart",
@@ -76,6 +76,9 @@ pub const CALLS: [&str; 23] = [
     "calibration.solve",
     "calibration.save",
     "calibration.get",
+    "calibration.put",
+    "camera.mount.get",
+    "camera.mount.set",
     "calibration.stop",
 ];
 /// The stream a simulated calibration session reads, and its frame size (the simulated camera's).
@@ -368,6 +371,7 @@ impl Journal {
 
     /// A calibration call, in helios-api's shapes and words (see [`crate::calibration`]).
     fn calibrate(&mut self, name: &str, args: &Value) -> Result<Value, String> {
+        self.calibration.set_graph(self.active.is_some());
         self.calibration.answer(name, args)
     }
 
@@ -670,7 +674,10 @@ impl Journal {
                     "run_id": stopped.map(|active| active.run_id),
                 }))
             }
-            calibration if calibration.starts_with("calibration.") => {
+            calibration
+                if calibration.starts_with("calibration.")
+                    || calibration.starts_with("camera.mount.") =>
+            {
                 self.calibrate(calibration, &args)
             }
             other => Err(format!("no call named `{other}`")),

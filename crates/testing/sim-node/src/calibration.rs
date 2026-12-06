@@ -52,6 +52,10 @@ pub struct Calibration {
     sessions: u64,
     saved: Vec<((u32, u32), Value)>,
     target: bool,
+    /// Where the camera sits on the robot (`camera.mount.set`), `None` before one is set.
+    mount: Option<Value>,
+    /// Whether the board's tag graph runs (a pipeline is active): a store says it reloaded it.
+    graph: bool,
 }
 
 /// The target's pose in the frame at `t_ns`: its centre, its scale (corner spacing in px) and its tilt.
@@ -141,7 +145,22 @@ impl Calibration {
         self.target = on;
     }
 
-    /// Answers a `calibration.*` call, in helios-api's shapes and words.
+    /// Whether the board's tag graph runs now (the simulated board's one pipeline reads this camera's stream).
+    pub fn set_graph(&mut self, running: bool) {
+        self.graph = running;
+    }
+
+    /// What became of the tag graph after a calibration or the mount was stored, in helios-api's words
+    /// (`pipeline_bridge.rs` at HeliOS 5a512da7): it runs again with it when it reads this stream.
+    fn tag_graph(&self) -> &'static str {
+        if self.graph {
+            "reloaded with it"
+        } else {
+            "not running"
+        }
+    }
+
+    /// Answers a `calibration.*` or `camera.mount.*` call, in helios-api's shapes and words.
     ///
     /// # Errors
     ///
@@ -188,6 +207,16 @@ impl Calibration {
                 }));
             }
             "calibration.get" => return self.get(args),
+            "calibration.put" => return self.put(args),
+            "camera.mount.get" => return Ok(json!({"camera": STREAM, "transform": self.mount})),
+            "camera.mount.set" => {
+                let transform = check_transform(args.get("transform").unwrap_or(&Value::Null))?;
+                self.mount = Some(transform.clone());
+                return Ok(json!({
+                    "camera": STREAM, "transform": transform,
+                    "path": format!("/data/calibrations/{STREAM}/mount.json"), "tag_graph": self.tag_graph(),
+                }));
+            }
             _ => {}
         }
         let target = self.target;
@@ -249,9 +278,11 @@ impl Calibration {
                 let size = SIZE;
                 self.saved.retain(|(s, _)| *s != size);
                 self.saved.push((size, calibration));
-                Ok(
-                    json!({"camera": STREAM, "path": format!("/data/calibrations/{STREAM}/{}x{}.json", size.0, size.1)}),
-                )
+                let tag_graph = self.tag_graph();
+                Ok(json!({
+                    "camera": STREAM, "path": format!("/data/calibrations/{STREAM}/{}x{}.json", size.0, size.1),
+                    "tag_graph": tag_graph,
+                }))
             }
             "calibration.stop" => {
                 let id = session.id.clone();
@@ -284,6 +315,144 @@ impl Calibration {
             "camera": STREAM, "width": calibration["width"], "height": calibration["height"], "calibration": calibration,
         }))
     }
+}
+
+impl Calibration {
+    /// `calibration.put`: an imported calibration of the camera for `width` x `height`, checked as helios-api checks
+    /// it and stored as a solve's is.
+    fn put(&mut self, args: &Value) -> Result<Value, String> {
+        let size = |key: &str| {
+            args.get(key)
+                .and_then(Value::as_u64)
+                .filter(|v| *v > 0 && *v <= u64::from(u32::MAX))
+        };
+        let (Some(width), Some(height)) = (size("width"), size("height")) else {
+            return Err(
+                "`width` and `height` are the image size the calibration is for, in pixels".into(),
+            );
+        };
+        let calibration = check_calibration(
+            args.get("calibration").unwrap_or(&Value::Null),
+            width,
+            height,
+        )?;
+        #[allow(clippy::cast_possible_truncation)]
+        let size = (width as u32, height as u32);
+        self.saved.retain(|(s, _)| *s != size);
+        self.saved.push((size, calibration));
+        Ok(json!({
+            "camera": STREAM, "path": format!("/data/calibrations/{STREAM}/{width}x{height}.json"),
+            "tag_graph": self.tag_graph(),
+        }))
+    }
+}
+
+/// What a mount must be, in helios-api's words (`check_transform` at HeliOS 5a512da7): `rig_from_camera`, the camera's
+/// optical frame (x right, y down, z forward) in the robot's frame. Answers it with the quaternion made unit length.
+fn check_transform(transform: &Value) -> Result<Value, String> {
+    const SHAPE: &str = "`transform` is {\"translation\": {x, y, z} in metres, \"rotation\": {w, x, y, z} a quaternion}: the camera's optical frame (x right, y down, z forward) in the robot's frame";
+    let part = |value: &Value, name: &str, keys: &[&str]| -> Result<Vec<f64>, String> {
+        let fields = value.as_object().ok_or(SHAPE)?;
+        if let Some(other) = fields.keys().find(|k| !keys.contains(&k.as_str())) {
+            return Err(format!(
+                "`transform.{name}.{other}` is not a field; {SHAPE}"
+            ));
+        }
+        keys.iter()
+            .map(|k| {
+                fields
+                    .get(*k)
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite())
+                    .ok_or_else(|| format!("`transform.{name}.{k}` is a finite number"))
+            })
+            .collect()
+    };
+    let fields = transform.as_object().ok_or(SHAPE)?;
+    if let Some(other) = fields
+        .keys()
+        .find(|k| *k != "translation" && *k != "rotation")
+    {
+        return Err(format!("`transform.{other}` is not a field; {SHAPE}"));
+    }
+    let t = part(&transform["translation"], "translation", &["x", "y", "z"])?;
+    let q = part(&transform["rotation"], "rotation", &["w", "x", "y", "z"])?;
+    let norm = q.iter().map(|v| v * v).sum::<f64>().sqrt();
+    if norm < 1e-9 {
+        return Err("`transform.rotation` is all zero, no rotation".into());
+    }
+    Ok(json!({
+        "translation": { "x": t[0], "y": t[1], "z": t[2] },
+        "rotation": { "w": q[0] / norm, "x": q[1] / norm, "y": q[2] / norm, "z": q[3] / norm },
+    }))
+}
+
+/// What an imported calibration must be, in helios-api's words (`check_calibration` at HeliOS 5a512da7): an
+/// `eidos:camera_calibration` for `width` x `height`. Answers it with its size set.
+fn check_calibration(calibration: &Value, width: u64, height: u64) -> Result<Value, String> {
+    const NUMBERS: [&str; 13] = [
+        "fx", "fy", "cx", "cy", "skew", "k1", "k2", "k3", "k4", "k5", "k6", "p1", "p2",
+    ];
+    let fields = calibration.as_object().ok_or(
+        "`calibration` is an eidos:camera_calibration: {lens, fx, fy, cx, cy, skew, k1 to k6, p1, p2}",
+    )?;
+    let mut out = serde_json::Map::new();
+    for (key, value) in fields {
+        match key.as_str() {
+            "lens" => match value.as_str() {
+                Some(lens @ ("pinhole" | "fisheye")) => {
+                    out.insert(key.clone(), json!(lens));
+                }
+                _ => return Err("`calibration.lens` is pinhole or fisheye".into()),
+            },
+            "width" | "height" => {
+                let given = if key == "width" { width } else { height };
+                if value.as_u64() != Some(given) {
+                    return Err(format!(
+                        "`calibration.{key}` is {value}, not the {key} given ({given})"
+                    ));
+                }
+            }
+            "uncertainty" | "prior" if value.is_object() || value.is_null() => {
+                out.insert(key.clone(), value.clone());
+            }
+            name if NUMBERS.contains(&name) => {
+                let n = value
+                    .as_f64()
+                    .filter(|v| v.is_finite())
+                    .ok_or_else(|| format!("`calibration.{name}` is a finite number"))?;
+                out.insert(key.clone(), json!(n));
+            }
+            other => {
+                return Err(format!(
+                    "`calibration.{other}` is not a field of eidos:camera_calibration"
+                ));
+            }
+        }
+    }
+    if !out.contains_key("lens") {
+        return Err("`calibration.lens` is pinhole or fisheye (it says what k1 to k4 mean)".into());
+    }
+    let number = |key: &str| out.get(key).and_then(Value::as_f64);
+    for key in ["fx", "fy"] {
+        if !number(key).is_some_and(|v| v > 0.0) {
+            return Err(format!(
+                "`calibration.{key}` is the focal length in pixels, over 0"
+            ));
+        }
+    }
+    for (key, size) in [("cx", width), ("cy", height)] {
+        #[allow(clippy::cast_precision_loss)]
+        let inside = number(key).is_some_and(|v| v > 0.0 && v < size as f64);
+        if !inside {
+            return Err(format!(
+                "`calibration.{key}` is the principal point in pixels, inside the image (0 to {size})"
+            ));
+        }
+    }
+    out.insert("width".into(), json!(width));
+    out.insert("height".into(), json!(height));
+    Ok(Value::Object(out))
 }
 
 /// The newest simulated camera frame a reader has: the frame before the one being captured now.

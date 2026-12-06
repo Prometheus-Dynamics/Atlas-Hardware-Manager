@@ -1759,6 +1759,66 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             world.queue_pick(path.clone());
             Ok(Value::String(path.display().to_string()))
         }
+        // Queues a camera calibration file as the next file the person chooses, for the Calibration tab's import: one
+        // 1280x800 pinhole calibration written as each tool writes it (`eidos`, `opencv`, `photonvision`, the forms
+        // the tab exports), one whose principal point is outside the image (`off-image`, which the board refuses), or a
+        // file that is not one (`broken`).
+        "sim.pick_calibration" => {
+            #[derive(Deserialize)]
+            struct Pick {
+                format: String,
+            }
+            let Pick { format } = args(name, arguments)?;
+            let (fx, fy, cx, cy) = (905.2, 904.8, 641.3, 398.7);
+            let k = [-0.0512, 0.1123, 0.00031, -0.00022, -0.0418];
+            let camera = [fx, 0.0, cx, 0.0, fy, cy, 0.0, 0.0, 1.0];
+            let eidos = |cx: f64| {
+                serde_json::json!({
+                    "lens": "pinhole", "width": 1280, "height": 800, "fx": fx, "fy": fy, "cx": cx, "cy": cy,
+                    "skew": 0.0, "k1": k[0], "k2": k[1], "p1": k[2], "p2": k[3], "k3": k[4],
+                })
+                .to_string()
+            };
+            let (file, text) = match format.as_str() {
+                "eidos" => ("bench-cam-1280x800.eidos.json", eidos(cx)),
+                "off-image" => ("bench-cam-off-image.eidos.json", eidos(1400.5)),
+                "opencv" => (
+                    "bench-cam-1280x800.opencv.json",
+                    serde_json::json!({
+                        "image_width": 1280, "image_height": 800, "distortion_model": "plumb_bob",
+                        "camera_matrix": { "type_id": "opencv-matrix", "rows": 3, "cols": 3, "dt": "d", "data": camera },
+                        "distortion_coefficients": { "type_id": "opencv-matrix", "rows": 1, "cols": 5, "dt": "d", "data": k },
+                    })
+                    .to_string(),
+                ),
+                "photonvision" => (
+                    "bench-cam-1280x800.photonvision.json",
+                    serde_json::json!({
+                        "resolution": { "width": 1280, "height": 800 },
+                        "cameraIntrinsics": { "rows": 3, "cols": 3, "type": 6, "data": camera },
+                        "distCoeffs": { "rows": 1, "cols": 5, "type": 6, "data": k },
+                        "calobjectWarp": [],
+                    })
+                    .to_string(),
+                ),
+                "broken" => ("notes.json", "{ this is not a calibration".to_string()),
+                other => {
+                    return Err(CallError(format!(
+                        "no calibration file `{other}`: eidos, opencv, photonvision, off-image or broken"
+                    )));
+                }
+            };
+            let dir = core
+                .dirs()
+                .map(|dirs| dirs.data.join("sim-files"))
+                .ok_or_else(|| CallError::from("the app has no data directory"))?;
+            let path = dir.join(file);
+            std::fs::create_dir_all(&dir)
+                .and_then(|()| std::fs::write(&path, text))
+                .map_err(|error| CallError(error.to_string()))?;
+            world.queue_pick(path.clone());
+            Ok(Value::String(path.display().to_string()))
+        }
         // Sets what the simulated release feed holds (`nothing`, `newer`, `stranger`, `down`),
         // or takes the feed away (`off`); how this copy says it was installed; and whether an
         // installer download is held after its first pieces. The feed's key joins this

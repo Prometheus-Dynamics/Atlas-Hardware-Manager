@@ -24,6 +24,9 @@
     EXPORT_FORMATS,
     coefficientList,
     exportCalibration,
+    formatLabel,
+    importCalibration,
+    mountTransform,
     radialProfile,
     readCalibration,
     shiftPx,
@@ -31,6 +34,10 @@
     warpPx,
     type Calib,
     type ExportFormat,
+    type Imported,
+    type Mount,
+    type Transform,
+    transformMount,
   } from "./calibrationMath";
 
   let {
@@ -382,8 +389,8 @@
 
   const save = () =>
     act(async () => {
-      const answer = await ask<{ path?: string }>("save", { session: session?.id, force: false });
-      note = { tone: "ok", text: `Saved on the board${answer.path ? `: ${answer.path}` : ""}.` };
+      const answer = await ask<{ path?: string; tag_graph?: string }>("save", { session: session?.id, force: false });
+      note = { tone: "ok", text: `Saved on the board${answer.path ? `: ${answer.path}` : ""}.${graphWords(answer.tag_graph)}` };
       const c = readCalibration(result?.calibration);
       if (c) saved = { ...saved, [sizeKey(c.width, c.height)]: result?.calibration ?? null };
     });
@@ -620,6 +627,90 @@
       if (where) note = { tone: "ok", text: `Target saved to ${where}: print it at 100 %.` };
     });
 
+  // ---- Where the camera sits on the robot, and a calibration from a file -------------------------------------------
+
+  /** What became of the board's running tag graph (HeliOS: not running, running on another camera, reloaded with it,
+   * not reloaded), after a sentence. */
+  const graphWords = (word: string | undefined) => (word ? ` Tag graph ${word}.` : "");
+
+  const ZERO_MOUNT: Mount = { forward: 0, left: 0, up: 0, turn: 0, tilt: 0, roll: 0 };
+  let mount = $state<Mount>({ ...ZERO_MOUNT });
+  /** What the board said of the mount: not asked yet, none kept, kept (and where), or no mount calls on this board. */
+  let mountState = $state<{ kind: "asking" | "none" | "kept" | "absent"; path?: string; graph?: string }>({ kind: "asking" });
+  $effect(() => {
+    const camera = styxId;
+    const board = boardId;
+    if (offered !== "yes" || !camera) return;
+    void (async () => {
+      try {
+        const answer = await call<{ transform?: Transform | null }>("board.camera.mount.get", { id: board, camera });
+        if (board !== boardId || camera !== styxId) return;
+        mount = answer.transform ? roundMount(transformMount(answer.transform)) : { ...ZERO_MOUNT };
+        mountState = { kind: answer.transform ? "kept" : "none" };
+      } catch (e) {
+        if (board !== boardId || camera !== styxId) return;
+        mountState = { kind: words(e).includes(NOT_OFFERED) ? "absent" : "none" };
+        if (mountState.kind !== "absent") note = { tone: "err", text: `The camera's mount: ${words(e)}` };
+      }
+    })();
+  });
+  const roundMount = (m: Mount): Mount => {
+    const r = (v: number, d: number) => Math.round(v * 10 ** d) / 10 ** d;
+    return { forward: r(m.forward, 3), left: r(m.left, 3), up: r(m.up, 3), turn: r(m.turn, 1), tilt: r(m.tilt, 1), roll: r(m.roll, 1) };
+  };
+  const saveMount = () =>
+    act(async () => {
+      const answer = await call<{ transform?: Transform | null; path?: string; tag_graph?: string }>("board.camera.mount.set", {
+        id: boardId,
+        camera: styxId,
+        transform: mountTransform(mount),
+      });
+      if (answer.transform) mount = roundMount(transformMount(answer.transform));
+      mountState = { kind: "kept", path: answer.path, graph: answer.tag_graph };
+      note = { tone: "ok", text: `Mount kept on the board${answer.path ? `: ${answer.path}` : ""}.${graphWords(answer.tag_graph)}` };
+    });
+
+  /** The file chosen for import, read: what it holds, or why it is not a calibration. */
+  let imported = $state<{ name: string; read: Imported | { error: string } } | null>(null);
+  let fileInput = $state<HTMLInputElement | null>(null);
+  const importedCal = $derived(imported && !("error" in imported.read) ? imported.read : null);
+  const importedView = $derived(importedCal ? readCalibration({ ...importedCal.calibration, width: importedCal.width, height: importedCal.height }) : null);
+
+  const chooseImport = () =>
+    act(async () => {
+      if (IS_WEB_MODE) {
+        fileInput?.click();
+        return;
+      }
+      const res = await call<{ opened: boolean; name?: string; content?: string }>("file.open_text", {
+        title: "Import a calibration",
+        extensions: ["json"],
+      });
+      if (res?.opened && typeof res.content === "string") imported = { name: res.name ?? "file", read: importCalibration(res.content) };
+    });
+  async function webPicked(e: Event) {
+    const file = (e.currentTarget as HTMLInputElement).files?.[0];
+    if (file) imported = { name: file.name, read: importCalibration(await file.text()) };
+    (e.currentTarget as HTMLInputElement).value = "";
+  }
+  const putImport = () =>
+    act(async () => {
+      const c = importedCal;
+      const name = imported?.name ?? "the file";
+      if (!c) return;
+      const answer = await call<{ path?: string; tag_graph?: string }>("board.calibration.put", {
+        id: boardId,
+        camera: styxId,
+        width: c.width,
+        height: c.height,
+        calibration: c.calibration,
+      });
+      note = { tone: "ok", text: `${name} saved on the board${answer.path ? `: ${answer.path}` : ""}.${graphWords(answer.tag_graph)}` };
+      imported = null;
+      // What the board keeps now, read back: the mode at that size says it is calibrated, and Verify offers it.
+      await readSaved(c.width, c.height);
+    });
+
   const n = (v: number | undefined, digits = 2) => (typeof v === "number" ? v.toFixed(digits) : "–");
   const sigmas = $derived.by(() => {
     const u = (vcal?.raw.uncertainty ?? null) as { kind?: string; sigma?: Record<string, unknown> } | null;
@@ -772,6 +863,54 @@
                 <button type="button" class="btn quiet" data-cal-print-save disabled={busy} onclick={savePrintable}>Save SVG</button>
               </div>
             {/if}
+          </div>
+
+          <div class="cal-card" data-cal-mount={mountState.kind}>
+            <h3>Where the camera sits</h3>
+            {#if mountState.kind === "absent"}
+              <p class="faint">{boardName} keeps no camera mount.</p>
+            {:else}
+              <p class="faint">From the robot's centre on the floor, as the robot faces. The tag graph places the robot from it.</p>
+              <div class="cal-form cal-form3">
+                <label class="cal-field"><span>Forward (m)</span><input class="inp mono" type="number" step="0.01" aria-label="Forward (m)" bind:value={mount.forward} /></label>
+                <label class="cal-field"><span>Left (m)</span><input class="inp mono" type="number" step="0.01" aria-label="Left (m)" bind:value={mount.left} /></label>
+                <label class="cal-field"><span>Up (m)</span><input class="inp mono" type="number" step="0.01" aria-label="Up (m)" bind:value={mount.up} /></label>
+                <label class="cal-field"><span>Turned left (°)</span><input class="inp mono" type="number" step="1" aria-label="Turned left (°)" bind:value={mount.turn} /></label>
+                <label class="cal-field"><span>Tilted up (°)</span><input class="inp mono" type="number" step="1" aria-label="Tilted up (°)" bind:value={mount.tilt} /></label>
+                <label class="cal-field"><span>Rolled (°)</span><input class="inp mono" type="number" step="1" aria-label="Rolled (°)" bind:value={mount.roll} /></label>
+              </div>
+              <div class="cal-actions">
+                <span class="faint mono" data-cal-mount-state>
+                  {mountState.kind === "asking" ? "asking the board…" : mountState.kind === "kept" ? `kept${mountState.graph ? ` · tag graph ${mountState.graph}` : ""}` : "none kept yet"}
+                </span>
+                <span class="grow"></span>
+                <button type="button" class="btn quiet" data-cal-mount-save disabled={busy || mountState.kind === "asking"} onclick={saveMount}>Keep on the board</button>
+              </div>
+            {/if}
+          </div>
+
+          <div class="cal-card" data-cal-import>
+            <h3>Import a calibration</h3>
+            <p class="faint">A file from Eidos, OpenCV (JSON) or PhotonVision, for one frame size.</p>
+            {#if imported && "error" in imported.read}
+              <p class="err" data-cal-import-error>{imported.name}: {imported.read.error}</p>
+            {:else if importedCal && importedView}
+              <dl class="cal-dl mono" data-cal-import-preview>
+                <dt>File</dt><dd>{imported?.name} ({formatLabel(importedCal.format)})</dd>
+                <dt>Size</dt><dd>{importedCal.width}×{importedCal.height}</dd>
+                <dt>Lens</dt><dd>{importedView.lens}</dd>
+                <dt>fx, fy</dt><dd>{n(importedView.fx)}, {n(importedView.fy)} px</dd>
+                <dt>cx, cy</dt><dd>{n(importedView.cx)}, {n(importedView.cy)} px</dd>
+              </dl>
+            {:else if importedCal}
+              <p class="faint" data-cal-import-preview>{imported?.name}: {importedCal.width}×{importedCal.height} ({formatLabel(importedCal.format)}); the board checks its values.</p>
+            {/if}
+            <div class="cal-actions">
+              <input type="file" accept=".json,application/json" hidden bind:this={fileInput} onchange={webPicked} />
+              <button type="button" class="btn quiet" data-cal-import-choose disabled={busy} onclick={chooseImport}>Choose file…</button>
+              <span class="grow"></span>
+              <button type="button" class="btn pri" data-cal-import-save disabled={busy || !importedCal || !styxId} onclick={putImport}>Save on the board</button>
+            </div>
           </div>
         </div>
       {:else if step === "capture" && session}
@@ -1118,6 +1257,9 @@
     grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
     gap: 8px 12px;
     align-items: end;
+  }
+  .cal-form3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .cal-field {
     display: grid;

@@ -213,8 +213,13 @@ pub const READS: &[(&str, &[&str])] = &[
     ),
     ("calibration.reset", &[]),
     ("calibration.solve", &[]),
-    ("calibration.save", &["path"]),
+    ("calibration.save", &["path", "tag_graph"]),
+    ("calibration.put", &["path", "tag_graph"]),
     ("calibration.stop", &["stopped"]),
+    // The Mount card: the transform kept (null before one is set), and where a set kept it and what became of the
+    // tag graph.
+    ("camera.mount.get", &["transform"]),
+    ("camera.mount.set", &["transform", "path", "tag_graph"]),
     ("settings.set", &[]),
     (
         "board.nt4.get",
@@ -448,8 +453,9 @@ mod tests {
         );
         assert!(refused("board.pipeline.delete", json!({})).contains("`name` is required"));
         assert!(
-            refused("settings.set", json!({ "brightness": "dim" }))
-                .contains("`brightness` is a string, not u8")
+            // `keep_last`: a setting every board has (`brightness` is an MCU board's alone since HeliOS 22744798).
+            refused("settings.set", json!({ "keep_last": "all" }))
+                .contains("`keep_last` is a string, not u32")
         );
         assert!(refused("settings.set", json!({ "glow": 1 })).contains("`glow` is not a setting"));
         assert!(

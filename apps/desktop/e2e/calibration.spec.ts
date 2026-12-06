@@ -124,7 +124,11 @@ for (const colorScheme of ["light", "dark"] as const) {
       // Each kept view now carries its error from the solve.
       await expect(tab.locator('[data-cal-view="1"]')).toContainText(" px");
       await tab.locator("[data-cal-save]").click();
-      await expect(tab.locator("[data-cal-note]")).toHaveText("Saved on the board: /data/calibrations/lemnos_cam0-sim.isp1/160x120.json.", SETTLE);
+      await expect(tab.locator("[data-cal-note]")).toHaveText(
+        // What became of the tag graph is said too (HeliOS 5a512da7): the simulated board runs none here.
+        "Saved on the board: /data/calibrations/lemnos_cam0-sim.isp1/160x120.json. Tag graph not running.",
+        SETTLE,
+      );
 
       await tab.locator('[data-cal-step="verify"]').click();
       await expect(tab.locator("[data-cal-results]")).toContainText("141.20, 140.90 px");
@@ -159,6 +163,84 @@ for (const colorScheme of ["light", "dark"] as const) {
       await tab.locator('[data-cal-step="verify"]').click();
       await expect(tab.locator("[data-cal-source] option")).toHaveText(["Last solve (160×120)", "Saved on the board at 160×120"]);
       await expect(tab.locator("[data-cal-results]")).toContainText("141.20, 140.90 px");
+    });
+
+    // Where the camera sits on the robot (HeliOS `camera.mount.*`, 5a512da7) in the robot's words, kept on the board as
+    // rig_from_camera and read back the same; a calibration file from another tool imported (`calibration.put`): read
+    // here, checked by the board, refused in the board's words or saved and offered to Verify.
+    test(`the camera's mount is kept and read back; a calibration file is imported, refused or saved (${colorScheme})`, async ({ app, bridge }) => {
+      await demoSettled(app);
+      await bridge.call("sim.node", { helios: true, styx: true });
+      await app.locator("aside.side").getByText(BOARD.name, { exact: true }).click();
+      await app.locator('[data-ws="calibration"]').click();
+      const tab = app.locator('[data-workspace="calibration"]');
+      await expect(tab.locator('[data-calibration="idle"]')).toBeVisible(SETTLE);
+
+      const mount = tab.locator("[data-cal-mount]");
+      await expect(mount).toHaveAttribute("data-cal-mount", "none", SETTLE);
+      await expect(mount.locator("[data-cal-mount-state]")).toHaveText("none kept yet");
+      for (const [label, value] of [["Forward (m)", "0.3"], ["Left (m)", "-0.12"], ["Up (m)", "0.5"], ["Turned left (°)", "15"], ["Tilted up (°)", "20"], ["Rolled (°)", "5"]]) {
+        await mount.getByLabel(label!).fill(value!);
+      }
+      await mount.locator("[data-cal-mount-save]").click();
+      await expect(tab.locator("[data-cal-note]")).toHaveText(
+        /^Mount kept on the board: \/data\/calibrations\/lemnos_cam0-sim\.isp1\/mount\.json\. Tag graph (not running|reloaded with it)\.$/,
+        SETTLE,
+      );
+      await expect(mount).toHaveAttribute("data-cal-mount", "kept");
+      // Leaving and coming back reads the mount from the board: the same numbers, through the quaternion it keeps.
+      await app.locator('[data-ws="overview"]').click();
+      await app.locator('[data-ws="calibration"]').click();
+      await expect(mount).toHaveAttribute("data-cal-mount", "kept", SETTLE);
+      await expect(mount.getByLabel("Forward (m)")).toHaveValue("0.3");
+      await expect(mount.getByLabel("Left (m)")).toHaveValue("-0.12");
+      await expect(mount.getByLabel("Turned left (°)")).toHaveValue("15");
+      await expect(mount.getByLabel("Tilted up (°)")).toHaveValue("20");
+      await expect(mount.getByLabel("Rolled (°)")).toHaveValue("5");
+
+      const card = tab.locator("[data-cal-import]");
+      const choose = card.locator("[data-cal-import-choose]");
+      const put = card.locator("[data-cal-import-save]");
+      await expect(put).toBeDisabled();
+      // A file that is not a calibration: said here, nothing to save.
+      await bridge.call("sim.pick_calibration", { format: "broken" });
+      await choose.click();
+      await expect(card.locator("[data-cal-import-error]")).toHaveText(/^notes\.json: This file is not JSON\./, SETTLE);
+      await expect(put).toBeDisabled();
+      // An OpenCV file, read.
+      await bridge.call("sim.pick_calibration", { format: "opencv" });
+      await choose.click();
+      await expect(card.locator("[data-cal-import-preview]")).toContainText("bench-cam-1280x800.opencv.json (OpenCV)", SETTLE);
+      await expect(card.locator("[data-cal-import-preview]")).toContainText("905.20, 904.80 px");
+      // One whose principal point is outside the image: the board refuses it, naming the field.
+      await bridge.call("sim.pick_calibration", { format: "off-image" });
+      await choose.click();
+      await expect(card.locator("[data-cal-import-preview]")).toContainText("1400.50, 398.70 px", SETTLE);
+      await put.click();
+      await expect(tab.locator("[data-cal-note]")).toContainText("`calibration.cx` is the principal point in pixels, inside the image (0 to 1280)", SETTLE);
+      await expect(tab.locator("[data-cal-note]")).toHaveClass(/err/);
+      // A PhotonVision file: saved, and the camera's 1280×800 mode is calibrated now.
+      const mode = tab.locator('[data-cal-mode="1280x800"]');
+      await expect(mode.locator("[data-cal-saved]")).toHaveText("not calibrated", SETTLE);
+      await bridge.call("sim.pick_calibration", { format: "photonvision" });
+      await choose.click();
+      await expect(card.locator("[data-cal-import-preview]")).toContainText("bench-cam-1280x800.photonvision.json (PhotonVision)", SETTLE);
+      await expect(card.locator("[data-cal-import-preview]")).toContainText("1280×800");
+      await expectNoOverflow(app);
+      await put.click();
+      await expect(tab.locator("[data-cal-note]")).toHaveText(
+        /^bench-cam-1280x800\.photonvision\.json saved on the board: \/data\/calibrations\/lemnos_cam0-sim\.isp1\/1280x800\.json\. Tag graph (not running|reloaded with it)\.$/,
+        SETTLE,
+      );
+      await expect(mode.locator("[data-cal-saved]")).toHaveText("calibrated", SETTLE);
+      await expect(card.locator("[data-cal-import-preview]")).toHaveCount(0);
+
+      // Verify offers what the board keeps now, read back.
+      await tab.locator('[data-cal-step="verify"]').click();
+      await expect(tab.locator("[data-cal-source] option")).toHaveText(["Saved on the board at 1280×800"]);
+      await expect(tab.locator("[data-cal-results]")).toContainText("905.20, 904.80 px");
+      await expect(tab.locator("[data-cal-results]")).toContainText("1280×800");
+      await expectNoOverflow(app);
     });
   });
 }

@@ -152,6 +152,141 @@ export function exportCalibration(
   return { content: JSON.stringify(doc, null, 2), filename: `${slug}-${size}.photonvision.json` };
 }
 
+// ---- Import ----------------------------------------------------------------------------------------------------
+
+/** A calibration file read for `calibration.put`: the size it is for and the `eidos:camera_calibration` it holds. */
+export type Imported = { format: ExportFormat; width: number; height: number; calibration: Record<string, unknown> };
+
+const EIDOS_FIELDS = ["lens", "fx", "fy", "cx", "cy", "skew", "k1", "k2", "k3", "k4", "k5", "k6", "p1", "p2", "uncertainty", "prior"];
+const numbers = (v: unknown): number[] | null =>
+  Array.isArray(v) && v.every((x) => typeof x === "number" && Number.isFinite(x)) ? (v as number[]) : null;
+
+/** A 3 x 3 camera matrix and its coefficients in OpenCV's order as an eidos calibration (the inverse of the export). */
+function fromMatrix(lens: Lens, camera: number[] | null, coeffs: number[] | null): Record<string, unknown> | string {
+  if (!camera || camera.length !== 9) return "its camera matrix is not 3 × 3 numbers";
+  if (!coeffs) return "its distortion coefficients are not numbers";
+  const names = COEFFICIENTS[lens];
+  if (coeffs.length > names.length) return `it has ${coeffs.length} distortion coefficients, and the ${lens} model takes ${names.length}`;
+  const out: Record<string, unknown> = { lens, fx: camera[0], fy: camera[4], cx: camera[2], cy: camera[5], skew: camera[1] };
+  coeffs.forEach((value, i) => (out[names[i]!] = value));
+  return out;
+}
+
+/**
+ * A calibration file another tool wrote, in one of the forms the export writes (Eidos, OpenCV FileStorage JSON,
+ * PhotonVision JSON), read for the board; or why it is not one. Only what the form says is carried: the board checks
+ * the rest (focal lengths, principal point inside the image) and refuses in its own words.
+ */
+export function importCalibration(text: string): Imported | { error: string } {
+  let doc: unknown;
+  try {
+    doc = JSON.parse(text);
+  } catch {
+    return { error: "This file is not JSON. Atlas reads Eidos, OpenCV (JSON) and PhotonVision calibration files." };
+  }
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) return { error: "This file holds no calibration." };
+  const d = doc as Record<string, unknown>;
+  const size = (w: unknown, h: unknown) => (typeof w === "number" && typeof h === "number" && w > 0 && h > 0 ? { width: w, height: h } : null);
+  const pack = (format: ExportFormat, s: { width: number; height: number } | null, c: Record<string, unknown> | string) => {
+    if (typeof c === "string") return { error: `This ${EXPORT_LABEL[format]} file cannot be read: ${c}.` };
+    if (!s) return { error: `This ${EXPORT_LABEL[format]} file does not say the image size it is for.` };
+    return { format, ...s, calibration: c };
+  };
+  if (d.camera_matrix && d.distortion_coefficients) {
+    const lens: Lens = d.distortion_model === "fisheye" ? "fisheye" : "pinhole";
+    const m = d.camera_matrix as Record<string, unknown>;
+    const k = d.distortion_coefficients as Record<string, unknown>;
+    return pack("opencv", size(d.image_width, d.image_height), fromMatrix(lens, numbers(m?.data), numbers(k?.data)));
+  }
+  if (d.cameraIntrinsics && d.distCoeffs) {
+    const r = (d.resolution ?? {}) as Record<string, unknown>;
+    const m = d.cameraIntrinsics as Record<string, unknown>;
+    const k = d.distCoeffs as Record<string, unknown>;
+    return pack("photonvision", size(r.width, r.height), fromMatrix("pinhole", numbers(m?.data), numbers(k?.data)));
+  }
+  if ("fx" in d && "fy" in d) {
+    const c: Record<string, unknown> = {};
+    for (const key of EIDOS_FIELDS) if (key in d) c[key] = d[key];
+    return pack("eidos", size(d.width, d.height), c);
+  }
+  return { error: "This file holds no calibration Atlas reads: an Eidos, OpenCV (JSON) or PhotonVision one." };
+}
+
+const EXPORT_LABEL: Record<ExportFormat, string> = { eidos: "Eidos", opencv: "OpenCV", photonvision: "PhotonVision" };
+export const formatLabel = (f: ExportFormat) => EXPORT_LABEL[f];
+
+// ---- Where the camera sits on the robot ---------------------------------------------------------------------------
+
+/**
+ * A camera's mount in the robot's words: metres forward, left and up of the robot's origin, and degrees turned left,
+ * tilted up and rolled (the robot frame x forward, y left, z up, as WPILib's). The board keeps it as rig_from_camera,
+ * the camera's optical frame (x right, y down, z forward) in the robot's frame.
+ */
+export type Mount = { forward: number; left: number; up: number; turn: number; tilt: number; roll: number };
+export type Transform = { translation: { x: number; y: number; z: number }; rotation: { w: number; x: number; y: number; z: number } };
+type M3 = number[][];
+
+const mul = (a: M3, b: M3): M3 => a.map((row) => [0, 1, 2].map((j) => row[0]! * b[0]![j]! + row[1]! * b[1]![j]! + row[2]! * b[2]![j]!));
+const transpose = (a: M3): M3 => [0, 1, 2].map((i) => [0, 1, 2].map((j) => a[j]![i]!));
+const rad = (deg: number) => (deg * Math.PI) / 180;
+const deg = (r: number) => (r * 180) / Math.PI;
+const rz = (a: number): M3 => [[Math.cos(a), -Math.sin(a), 0], [Math.sin(a), Math.cos(a), 0], [0, 0, 1]];
+const ry = (a: number): M3 => [[Math.cos(a), 0, Math.sin(a)], [0, 1, 0], [-Math.sin(a), 0, Math.cos(a)]];
+const rx = (a: number): M3 => [[1, 0, 0], [0, Math.cos(a), -Math.sin(a)], [0, Math.sin(a), Math.cos(a)]];
+/** The optical axes in the robot's frame for a camera looking straight ahead: x right = -y, y down = -z, z forward = x. */
+const OPTICAL: M3 = [[0, 0, 1], [-1, 0, 0], [0, -1, 0]];
+
+function toQuaternion(m: M3): Transform["rotation"] {
+  const [[a, b, c], [d, e, f], [g, h, i]] = m as [[number, number, number], [number, number, number], [number, number, number]];
+  const trace = a + e + i;
+  let q: [number, number, number, number];
+  if (trace > 0) {
+    const s = Math.sqrt(trace + 1) * 2;
+    q = [s / 4, (h - f) / s, (c - g) / s, (d - b) / s];
+  } else if (a > e && a > i) {
+    const s = Math.sqrt(1 + a - e - i) * 2;
+    q = [(h - f) / s, s / 4, (b + d) / s, (c + g) / s];
+  } else if (e > i) {
+    const s = Math.sqrt(1 + e - a - i) * 2;
+    q = [(c - g) / s, (b + d) / s, s / 4, (f + h) / s];
+  } else {
+    const s = Math.sqrt(1 + i - a - e) * 2;
+    q = [(d - b) / s, (c + g) / s, (f + h) / s, s / 4];
+  }
+  if (q[0] < 0) q = q.map((v) => -v) as typeof q;
+  return { w: q[0], x: q[1], y: q[2], z: q[3] };
+}
+
+function fromQuaternion({ w, x, y, z }: Transform["rotation"]): M3 {
+  const n = Math.hypot(w, x, y, z) || 1;
+  [w, x, y, z] = [w / n, x / n, y / n, z / n];
+  return [
+    [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+    [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+    [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)],
+  ];
+}
+
+/** The mount as the board keeps it (rig_from_camera). */
+export function mountTransform(m: Mount): Transform {
+  const r = mul(mul(mul(rz(rad(m.turn)), ry(-rad(m.tilt))), rx(rad(m.roll))), OPTICAL);
+  return { translation: { x: m.forward, y: m.left, z: m.up }, rotation: toQuaternion(r) };
+}
+
+/** The board's rig_from_camera in the robot's words. */
+export function transformMount(t: Transform): Mount {
+  const r = mul(fromQuaternion(t.rotation), transpose(OPTICAL));
+  const clean = (v: number) => (Math.abs(v) < 1e-9 ? 0 : v);
+  return {
+    forward: t.translation.x,
+    left: t.translation.y,
+    up: t.translation.z,
+    turn: clean(deg(Math.atan2(r[1]![0]!, r[0]![0]!))),
+    tilt: clean(-deg(Math.asin(Math.max(-1, Math.min(1, -r[2]![0]!))))),
+    roll: clean(deg(Math.atan2(r[2]![1]!, r[2]![2]!))),
+  };
+}
+
 // ---- Printable target -------------------------------------------------------------------------------------------
 
 export type TargetSpec = {

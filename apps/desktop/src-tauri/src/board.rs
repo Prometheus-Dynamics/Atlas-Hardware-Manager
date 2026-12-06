@@ -2950,8 +2950,9 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                 .await
                 .map_err(CallError)
         }
-        // The board's calibration session (HeliOS board.toml `calibration.*`, Eidos docs/calibration-session.md),
-        // asked as `board.calibration.<call>` with the board's `id`: the Calibration tab.
+        // The board's calibration session (HeliOS board.toml `calibration.*`, Eidos docs/calibration-session.md), an
+        // imported calibration (`calibration.put`) and where a camera sits on the robot (`camera.mount.*`), asked as
+        // `board.<call>` with the board's `id`: the Calibration tab.
         "board.calibration.start"
         | "board.calibration.frames"
         | "board.calibration.capture"
@@ -2960,7 +2961,10 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
         | "board.calibration.reset"
         | "board.calibration.solve"
         | "board.calibration.save"
-        | "board.calibration.stop" => {
+        | "board.calibration.put"
+        | "board.calibration.stop"
+        | "board.camera.mount.get"
+        | "board.camera.mount.set" => {
             let OnBoard { id } = args(name, arguments.clone())?;
             let target = target(core, &id)?;
             let handle = connected(core, &target)?;
