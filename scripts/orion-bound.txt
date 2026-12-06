@@ -33,6 +33,7 @@ atlas-orion-comm      # binds on: orion-bin (direct; a test crate that runs Orio
 atlas-session       # binds on: orion (direct, the client facade)
 atlas-sim-node      # binds on: orion and orion-stubs (direct; the simulated node's comm core)
 atlas-topics        # binds on: orion (direct, the client facade)
+atlas-usb-gateway   # binds on: orion (direct, local-server and serial device hosting)
 
 [does-not-build x86_64-pc-windows-msvc]
 

@@ -333,6 +333,7 @@ dependencies = [
  "atlas-topics",
  "atlas-types",
  "atlas-usb",
+ "atlas-usb-gateway",
  "base64 0.22.1",
  "http-body-util",
  "hyper",
@@ -458,6 +459,7 @@ dependencies = [
  "atlas-session",
  "atlas-sim-node",
  "atlas-usb",
+ "atlas-usb-gateway",
  "nix 0.31.4",
  "orion",
  "serde_json",
@@ -993,6 +995,17 @@ dependencies = [
  "nusb",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "atlas-usb-gateway"
+version = "2026.1.0-dev"
+dependencies = [
+ "orion",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
