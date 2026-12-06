@@ -343,6 +343,7 @@ fn export_diagnostics(
             ("orion/scan.json", "scan"),
             ("orion/jobs.json", "jobs"),
             ("orion/local-server.json", crate::local_server::TOPIC),
+            ("orion/usb-gateway.json", crate::mcu::GATEWAY_TOPIC),
         ] {
             let payload = topics
                 .get(topic)

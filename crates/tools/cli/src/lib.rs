@@ -12,6 +12,7 @@ pub mod doctor;
 #[cfg(target_os = "linux")]
 pub mod flash;
 pub mod flash_choice;
+pub mod gateway;
 #[cfg(target_os = "linux")]
 pub mod https;
 #[cfg(target_os = "linux")]

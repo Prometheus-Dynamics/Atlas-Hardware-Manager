@@ -104,6 +104,8 @@ export type Settings = {
   subscribed_channels?: string[];
   theme: "system" | "light" | "dark";
   custom_channels?: CustomChannel[];
+  gateway_port?: number;
+  gateway_lan?: boolean;
 };
 
 export type LocalServerStatus = {
@@ -114,4 +116,34 @@ export type LocalServerStatus = {
   topics: number;
   started_at_ms: number | null;
   last_error?: string | null;
+};
+
+export type UsbGatewayPort = {
+  path: string;
+  usb?: {
+    vid: string;
+    pid: string;
+    serial?: string | null;
+    product?: string | null;
+  } | null;
+  state: "listening" | "serving" | "left_alone" | "waiting" | "released";
+  device?: string | null;
+  why?: string | null;
+};
+
+export type UsbGatewayStatus = {
+  running: boolean;
+  bind: string;
+  port: number;
+  requested_port: number;
+  lan: boolean;
+  url: string | null;
+  lan_urls: string[];
+  clients: number;
+  serving_devices: number;
+  started_at_ms: number | null;
+  discovery_path?: string | null;
+  note?: string | null;
+  last_error?: string | null;
+  ports: UsbGatewayPort[];
 };

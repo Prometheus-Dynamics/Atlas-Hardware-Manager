@@ -14,7 +14,7 @@
   import DiagnosticsModal from "./DiagnosticsModal.svelte";
   import { call } from "../api/client";
   import { IS_WEB_MODE } from "../api/mode";
-  import type { CustomChannel, LocalServerStatus, Settings } from "../api/types";
+  import type { CustomChannel, LocalServerStatus, Settings, UsbGatewayStatus } from "../api/types";
   import { app, breadcrumb, inventory, logUiError, settings, topic } from "../stores/app.svelte";
   import { prefs, setPref } from "../stores/prefs.svelte";
   import { go } from "../stores/route.svelte";
@@ -119,6 +119,54 @@
   let bundle = $state<Bundle | null>(null);
   let diagZip = $state<{ path: string; bytes: number; files: { name: string }[] } | null>(null);
   let diagModalOpen = $state(false);
+
+  // ----- Built-in Orion / USB Gateway (`atlas-usb-gateway`) --------------------------------
+  const usbGw = $derived(topic<UsbGatewayStatus>("usb_gateway"));
+  let gwPortDraft = $state(9210);
+  let gwPortTouched = false;
+  let gwBusy = $state(false);
+  let gwCopied = $state("");
+  let gwNote = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
+
+  $effect(() => {
+    const saved = current?.gateway_port ?? usbGw?.requested_port;
+    if (!gwPortTouched && saved && saved >= 1024) {
+      gwPortDraft = saved;
+    }
+  });
+
+  async function configureGateway(patch: { port?: number; lan?: boolean }) {
+    if (gwBusy) return;
+    gwBusy = true;
+    gwNote = null;
+    try {
+      const res = await call<UsbGatewayStatus>("usb_gateway.configure", patch);
+      gwPortTouched = false;
+      if (patch.port !== undefined) gwPortDraft = patch.port;
+      gwNote = {
+        tone: "ok",
+        text: res.lan
+          ? `Orion/USB gateway sharing on LAN (${res.bind}).`
+          : `Orion/USB gateway bound to loopback (${res.bind}).`,
+      };
+    } catch (error) {
+      gwNote = { tone: "err", text: words(error) };
+    } finally {
+      gwBusy = false;
+    }
+  }
+
+  async function copyGatewayUrl(url: string) {
+    try {
+      await navigator.clipboard.writeText(url);
+      gwCopied = url;
+      setTimeout(() => {
+        if (gwCopied === url) gwCopied = "";
+      }, 1800);
+    } catch {
+      gwNote = { tone: "info", text: `Copy URL: ${url}` };
+    }
+  }
 
   // ----- Built-in Local Atlas NT4 Server (`atlas-nt` / `orion-nt4`) -------------------------
   const localSrv = $derived(topic<LocalServerStatus>("local_server"));
@@ -673,6 +721,136 @@
           {/if}
         </div>
       </section>
+
+      <!-- Built-in Orion / USB Gateway (exposes USB-attached serial boards over Orion) -->
+      {#if !IS_WEB_MODE}
+        <section class="panel" style="grid-column:1/-1" data-panel="usb-gateway">
+          <div class="ph">
+            <h2>Built-in Orion / USB Gateway</h2>
+            <HelpTip text="Exposes USB-attached serial boards directly over Orion so `atlas`, `orion`, and remote Atlas hosts can connect via orion+tcp:// without a separate daemon. Loopback-only by default; enable LAN Share to expose on 0.0.0.0." />
+            {#if usbGw?.running}
+              <span class="chip ok" data-usb-gw-status>
+                <span class="dot ok pulse"></span>{usbGw.lan ? "LAN Shared" : "Loopback"} · {usbGw.bind}
+              </span>
+              <span class="chip neu mono">{usbGw.serving_devices} USB {usbGw.serving_devices === 1 ? "board" : "boards"}</span>
+              <span class="chip neu mono">{usbGw.clients} {usbGw.clients === 1 ? "client" : "clients"}</span>
+            {:else}
+              <span class="chip neu" data-usb-gw-status>Inactive</span>
+            {/if}
+            <span class="grow"></span>
+            <label class="board-pick-lbl" style="cursor:pointer">
+              <input
+                type="checkbox"
+                data-usb-gw-lan
+                aria-label="Share Orion/USB gateway on LAN"
+                disabled={gwBusy || !usbGw?.running}
+                checked={Boolean(usbGw?.lan)}
+                onchange={(e) => void configureGateway({ lan: e.currentTarget.checked })}
+              />
+              <span class="faint">LAN Share (0.0.0.0)</span>
+            </label>
+          </div>
+          <div class="pb" style="gap:8px">
+            <div class="local-srv-row">
+              <div class="faint" style="font-size:11.5px;flex:1;min-width:220px">
+                Local CLI tools auto-discover this gateway via <code class="mono">gateway.json</code>. Turn on LAN Share or run <code class="mono">atlas tunnel</code> on another machine to reach USB boards remotely.
+              </div>
+              <label class="board-pick-lbl">
+                <span class="faint">Port</span>
+                <input
+                  type="number"
+                  class="inp mono"
+                  style="width:82px;height:24px"
+                  min="1024"
+                  max="65535"
+                  aria-label="Orion USB Gateway Port"
+                  disabled={gwBusy || !usbGw?.running}
+                  value={gwPortDraft}
+                  oninput={(e) => {
+                    gwPortTouched = true;
+                    gwPortDraft = Number(e.currentTarget.value);
+                  }}
+                />
+              </label>
+              <button
+                type="button"
+                class="btn sm"
+                data-usb-gw-apply
+                disabled={gwBusy || !usbGw?.running}
+                onclick={() =>
+                  void configureGateway({
+                    port: Math.max(1024, Math.min(65535, Math.round(Number(gwPortDraft) || 9210))),
+                    lan: Boolean(usbGw?.lan),
+                  })}
+              >
+                <Icon name="check" />{gwBusy ? "Applying…" : "Apply Port"}
+              </button>
+            </div>
+
+            {#if usbGw?.url}
+              <div class="gw-urls" data-usb-gw-urls>
+                <div class="gw-url-row">
+                  <span class="chip neu mono">Local</span>
+                  <code class="mono gw-url-code" data-usb-gw-url>{usbGw.url}</code>
+                  <button
+                    type="button"
+                    class="btn sm quiet"
+                    data-usb-gw-copy
+                    onclick={() => usbGw?.url && copyGatewayUrl(usbGw.url)}
+                  >
+                    <Icon name={gwCopied === usbGw.url ? "check" : "copy"} />
+                    {gwCopied === usbGw.url ? "Copied" : "Copy"}
+                  </button>
+                </div>
+                {#if usbGw.lan && usbGw.lan_urls.length > 0}
+                  {#each usbGw.lan_urls as lanUrl (lanUrl)}
+                    <div class="gw-url-row">
+                      <span class="chip ok mono">LAN</span>
+                      <code class="mono gw-url-code">{lanUrl}</code>
+                      <button
+                        type="button"
+                        class="btn sm quiet"
+                        onclick={() => copyGatewayUrl(lanUrl)}
+                      >
+                        <Icon name={gwCopied === lanUrl ? "check" : "copy"} />
+                        {gwCopied === lanUrl ? "Copied" : "Copy"}
+                      </button>
+                    </div>
+                  {/each}
+                {/if}
+              </div>
+            {/if}
+
+            {#if usbGw && usbGw.ports.length > 0}
+              <div class="gw-ports" data-usb-gw-ports>
+                {#each usbGw.ports as p (p.path)}
+                  <div class="gw-port-row mono">
+                    <span class="chip {p.state === 'serving' ? 'ok' : p.state === 'waiting' ? 'warn' : 'neu'}">{p.state}</span>
+                    <b>{p.device ?? p.path}</b>
+                    <span class="faint">{p.path}</span>
+                    {#if p.usb?.product}<span class="faint">· {p.usb.product}</span>{/if}
+                    {#if p.why}<span class="faint">· {p.why}</span>{/if}
+                  </div>
+                {/each}
+              </div>
+            {:else if usbGw?.running}
+              <div class="faint mono" style="font-size:11px" data-usb-gw-empty>
+                No USB-serial boards attached right now. Plug in a board to serve it automatically over Orion.
+              </div>
+            {/if}
+
+            {#if usbGw?.note}
+              <Notice tone="info" text={usbGw.note} dismissible={false} />
+            {/if}
+            {#if gwNote}
+              <Notice tone={gwNote.tone} text={gwNote.text} ondismiss={() => (gwNote = null)} />
+            {/if}
+            {#if usbGw?.last_error}
+              <Notice tone="err" text={usbGw.last_error} dismissible={false} />
+            {/if}
+          </div>
+        </section>
+      {/if}
 
       <!-- Built-in Local Atlas NT4 Server (separate from Per-Board Orion/NT4 config!) -->
       {#if !IS_WEB_MODE}
@@ -1245,6 +1423,30 @@
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
+  }
+  .gw-urls,
+  .gw-ports {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .gw-url-row,
+  .gw-port-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 4px 8px;
+    border-radius: var(--r);
+    background: var(--inset);
+    border: 1px solid var(--hairline);
+    font-size: 11px;
+  }
+  .gw-url-code {
+    flex: 1;
+    min-width: 180px;
+    color: var(--fg);
+    word-break: break-all;
   }
   .ch-list {
     display: flex;

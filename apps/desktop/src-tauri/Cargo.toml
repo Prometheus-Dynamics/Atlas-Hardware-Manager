@@ -74,6 +74,7 @@ atlas-board-slots = { path = "../../../crates/drivers/board-slots" }
 atlas-nt = { path = "../../../crates/board/nt" }
 atlas-slots = { path = "../../../crates/core/slots" }
 atlas-topics = { path = "../../../crates/board/topics" }
+atlas-usb-gateway = { path = "../../../crates/board/usb-gateway" }
 # The in-process local server finds the microcontrollers on this computer's USB serial ports by their hello
 # (src/mcu.rs, the coordinator's MCU ruling 2026-12-05).
 orion = { workspace = true, features = ["local-server-devices"] }

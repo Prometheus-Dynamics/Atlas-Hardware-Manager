@@ -367,6 +367,9 @@ async fn route(core: &Core, name: &str, arguments: Value) -> CallResult {
         _ if name.starts_with("board.") => crate::board::call(core, name, arguments).await,
         _ if name.starts_with("esp.") => crate::esp::call(core, name, arguments).await,
         _ if name.starts_with("device_ports.") => crate::mcu::call(core, name, arguments),
+        _ if name.starts_with("usb_gateway.") => {
+            crate::mcu::call_gateway(core, name, arguments).await
+        }
         _ if name.starts_with("flash.") || name.starts_with("disk.") => {
             crate::flash::call(core, name, arguments).await
         }

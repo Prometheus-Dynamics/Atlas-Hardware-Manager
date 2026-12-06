@@ -23,18 +23,19 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
 
-use orion::local_server::{
-    CommSecurity, LocalServer, LocalServerConfig, PortSource, PortState, PortStatus, PortsConfig,
-};
-use serde::Serialize;
+use atlas_usb_gateway::{GatewayConfig, GatewayStatus, UsbGateway};
+use orion::local_server::{PortSource, PortState, PortStatus};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::call::{CallError, CallResult, args};
-use crate::core::{Core, now_ms};
+use crate::core::{Core, Mode, now_ms};
 
 /// The topic that says what each port is doing.
 pub const TOPIC: &str = "device_ports";
-/// How often the ports are read for the topic.
+/// The topic publishing the built-in Orion/USB gateway's live state and attached ports.
+pub const GATEWAY_TOPIC: &str = "usb_gateway";
+/// How often the ports and gateway state are read for the topics.
 const READ_EVERY: Duration = Duration::from_millis(500);
 
 /// One USB serial port, as the app shows it.
@@ -161,21 +162,22 @@ fn fault_kind(text: &str) -> Option<&'static str> {
     None
 }
 
-/// The local server and what it found, or why there is none.
+/// The built-in Orion/USB gateway and what it found, or why there is none.
 pub struct DevicePorts {
-    server: Option<LocalServer>,
-    address: Option<String>,
-    problem: Option<String>,
+    gateway: Mutex<UsbGateway>,
     last: Mutex<Vec<PortView>>,
+    last_gateway: Mutex<Option<GatewayStatus>>,
     /// When each serving port was last seen to start serving its board (ms since the epoch), by path.
     serving_since: Mutex<std::collections::BTreeMap<String, u64>>,
 }
 
 impl std::fmt::Debug for DevicePorts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let status = self.gateway_status();
         f.debug_struct("DevicePorts")
-            .field("address", &self.address)
-            .field("problem", &self.problem)
+            .field("url", &status.url)
+            .field("bind", &status.bind)
+            .field("last_error", &status.last_error)
             .finish_non_exhaustive()
     }
 }
@@ -185,72 +187,97 @@ impl DevicePorts {
     #[must_use]
     pub fn none() -> Self {
         Self {
-            server: None,
-            address: None,
-            problem: None,
+            gateway: Mutex::new(UsbGateway::inactive(GatewayConfig {
+                port: 0,
+                lan: false,
+                bind_ip: None,
+                fallback_ephemeral: true,
+                discovery_path: None,
+                owner: "atlas-app".into(),
+            })),
             last: Mutex::new(Vec::new()),
+            last_gateway: Mutex::new(None),
             serving_since: Mutex::default(),
         }
     }
 
-    /// Starts the local server in this process, finding devices on the ports `source` gives.
+    /// Starts the local server on an ephemeral loopback port (tests and isolated runs).
     #[must_use]
     pub fn start(source: PortSource) -> Self {
-        let config = LocalServerConfig {
-            peer_listen: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
-            ws_listen: None,
-            mdns: false,
-            nt4: None,
-            // On loopback only, so no one but this computer reaches it.
-            security: CommSecurity::Off,
-            devices: Some(PortsConfig {
-                source,
-                ..PortsConfig::default()
-            }),
-            ..LocalServerConfig::default()
-        };
-        match LocalServer::start(config) {
-            Ok(server) => {
-                let address = format!("orion+tcp://{}", server.peer_addr());
-                Self {
-                    server: Some(server),
-                    address: Some(address),
-                    problem: None,
-                    last: Mutex::new(Vec::new()),
-                    serving_since: Mutex::default(),
-                }
-            }
-            Err(error) => Self {
-                server: None,
-                address: None,
-                problem: Some(format!(
-                    "the devices on USB serial ports are not listened to: {error}"
-                )),
-                last: Mutex::new(Vec::new()),
-                serving_since: Mutex::default(),
+        Self::start_with_config(
+            source,
+            GatewayConfig {
+                port: 0,
+                lan: false,
+                bind_ip: None,
+                fallback_ephemeral: true,
+                discovery_path: None,
+                owner: "atlas-app".into(),
             },
+        )
+    }
+
+    /// Starts the built-in Orion/USB gateway with the given bind, LAN, and discovery settings.
+    #[must_use]
+    pub fn start_with_config(source: PortSource, config: GatewayConfig) -> Self {
+        let gateway = UsbGateway::start(source, config);
+        Self {
+            gateway: Mutex::new(gateway),
+            last: Mutex::new(Vec::new()),
+            last_gateway: Mutex::new(None),
+            serving_since: Mutex::default(),
         }
     }
 
-    /// The local server's Orion address, when it runs.
+    /// The local server's loopback Orion address (`orion+tcp://127.0.0.1:<port>`), when it runs.
     #[must_use]
-    pub fn address(&self) -> Option<&str> {
-        self.address.as_deref()
+    pub fn address(&self) -> Option<String> {
+        self.gateway
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .local_connect_url()
     }
 
     /// Why there is no local server, when it could not start.
     #[must_use]
-    pub fn problem(&self) -> Option<&str> {
-        self.problem.as_deref()
+    pub fn problem(&self) -> Option<String> {
+        self.gateway
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .problem()
+            .map(ToOwned::to_owned)
+    }
+
+    /// Live status snapshot of the built-in Orion/USB gateway.
+    #[must_use]
+    pub fn gateway_status(&self) -> GatewayStatus {
+        self.gateway
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .status()
+    }
+
+    /// Rebinds the built-in Orion/USB gateway to `port` and `lan`.
+    ///
+    /// # Errors
+    ///
+    /// Returns plain words when the new socket address cannot be bound.
+    pub fn reconfigure(&self, port: u16, lan: bool) -> Result<GatewayStatus, String> {
+        self.gateway
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .reconfigure(port, lan)
     }
 
     /// Every port and what it is doing, by path.
     #[must_use]
     pub fn ports(&self) -> Vec<PortView> {
-        let Some(server) = &self.server else {
-            return Vec::new();
-        };
-        let mut ports: Vec<PortView> = server.device_ports().iter().map(PortView::of).collect();
+        let raw = self
+            .gateway
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .device_ports();
+        let mut ports: Vec<PortView> = raw.iter().map(PortView::of).collect();
         ports.sort_by(|a, b| a.path.cmp(&b.path));
         self.mark_returns(&mut ports, now_ms());
         ports
@@ -305,36 +332,59 @@ impl DevicePorts {
 
     /// Lets the port at `path` go, ending a device's session on it, for a flasher. Whether it was known.
     pub fn release(&self, path: &str) -> bool {
-        self.server
-            .as_ref()
-            .is_some_and(|server| server.release_port(PathBuf::from(path)))
+        self.gateway
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .release_port(PathBuf::from(path))
     }
 
     /// Listens to the port at `path` again. Whether it was known.
     pub fn listen_again(&self, path: &str) -> bool {
-        self.server
-            .as_ref()
-            .is_some_and(|server| server.listen_again(PathBuf::from(path)))
+        self.gateway
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .listen_again(PathBuf::from(path))
     }
 
     fn snapshot(&self) -> Value {
         serde_json::json!({
             "ports": self.ports(),
-            "problem": self.problem,
+            "problem": self.problem(),
         })
     }
 
-    /// Keeps the [`TOPIC`] topic equal to what the ports are doing, publishing when it changes.
+    /// Combined gateway status and attached USB serial ports for the `usb_gateway` topic and calls.
+    #[must_use]
+    pub fn gateway_snapshot(&self) -> Value {
+        let status = self.gateway_status();
+        let ports = self.ports();
+        serde_json::json!({
+            "running": status.running,
+            "bind": status.bind,
+            "port": status.port,
+            "requested_port": status.requested_port,
+            "lan": status.lan,
+            "url": status.url,
+            "lan_urls": status.lan_urls,
+            "clients": status.clients,
+            "serving_devices": status.serving_devices,
+            "started_at_ms": status.started_at_ms,
+            "discovery_path": status.discovery_path,
+            "note": status.note,
+            "last_error": status.last_error,
+            "ports": ports,
+        })
+    }
+
+    /// Keeps [`TOPIC`] and [`GATEWAY_TOPIC`] equal to live gateway state, and refreshes `gateway.json`.
     pub async fn follow(self: Arc<Self>, core: Core) {
         core.publish(TOPIC, self.snapshot());
-        if self.server.is_none() {
-            return;
-        }
+        core.publish(GATEWAY_TOPIC, self.gateway_snapshot());
         let mut tick = tokio::time::interval(READ_EVERY);
         loop {
             tick.tick().await;
             let now = self.ports();
-            let changed = {
+            let ports_changed = {
                 let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
                 for line in new_last_words(&last, &now) {
                     core.log().breadcrumb(&line);
@@ -343,8 +393,25 @@ impl DevicePorts {
                 *last = now;
                 changed
             };
-            if changed {
+            if ports_changed {
+                self.gateway
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .sync_discovery();
                 core.publish(TOPIC, self.snapshot());
+            }
+            let status_now = self.gateway_status();
+            let gateway_changed = {
+                let mut last = self
+                    .last_gateway
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let changed = last.as_ref() != Some(&status_now);
+                *last = Some(status_now);
+                changed
+            };
+            if ports_changed || gateway_changed {
+                core.publish(GATEWAY_TOPIC, self.gateway_snapshot());
             }
         }
     }
@@ -403,6 +470,86 @@ pub fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
                     "{path} is not a USB serial port this computer lists"
                 )))
             }
+        }
+        _ => Err(CallError(format!("unknown call {name}"))),
+    }
+}
+
+/// The `usb_gateway.*` calls: inspect status or live-reconfigure the built-in Orion/USB gateway.
+///
+/// # Errors
+///
+/// An unknown call, invalid arguments, or a bind error on the requested socket.
+pub async fn call_gateway(core: &Core, name: &str, arguments: Value) -> CallResult {
+    let ports = core.device_ports();
+    match name {
+        "usb_gateway.status" => {
+            let snap = ports.gateway_snapshot();
+            core.publish(GATEWAY_TOPIC, snap.clone());
+            Ok(snap)
+        }
+        "usb_gateway.configure" => {
+            #[derive(Deserialize, Default)]
+            struct ConfigureArgs {
+                #[serde(default)]
+                port: Option<u16>,
+                #[serde(default)]
+                lan: Option<bool>,
+            }
+            let opts: ConfigureArgs = if arguments.is_null() {
+                ConfigureArgs::default()
+            } else {
+                args(name, arguments)?
+            };
+            let current = core.settings();
+            let current_status = ports.gateway_status();
+            let desired_lan = opts.lan.unwrap_or(current.gateway_lan);
+            let desired_port = opts.port.unwrap_or(current.gateway_port);
+            if !atlas_usb_gateway::PORT_RANGE.contains(&desired_port) {
+                return Err(CallError(format!(
+                    "port {desired_port} must be between {} and {}",
+                    atlas_usb_gateway::PORT_RANGE.start(),
+                    atlas_usb_gateway::PORT_RANGE.end()
+                )));
+            }
+
+            // In simulated mode with no explicit port override, keep an ephemeral port (`0`) so
+            // parallel UI-gate workers never collide on port 9210 when toggling LAN share.
+            let bind_port = if *core.mode() == Mode::Sim
+                && opts.port.is_none()
+                && current_status.requested_port == 0
+            {
+                0
+            } else {
+                desired_port
+            };
+
+            let ports_clone = Arc::clone(ports);
+            let status = tokio::task::spawn_blocking(move || {
+                ports_clone.reconfigure(bind_port, desired_lan)
+            })
+            .await
+            .map_err(|error| CallError(format!("gateway reconfigure task failed: {error}")))?
+            .map_err(CallError)?;
+
+            if let (Some(host), Some(address)) = (core.device_host(), ports.address())
+                && let Ok(parsed) = address.parse()
+            {
+                host.set(parsed);
+            }
+
+            let mut updated = current;
+            updated.gateway_port = desired_port;
+            updated.gateway_lan = desired_lan;
+            let _ = core.set_settings(updated).await;
+
+            core.log().breadcrumb(&format!(
+                "Orion/USB gateway configured: {} (lan={})",
+                status.bind, status.lan
+            ));
+            let snap = ports.gateway_snapshot();
+            core.publish(GATEWAY_TOPIC, snap.clone());
+            Ok(snap)
         }
         _ => Err(CallError(format!("unknown call {name}"))),
     }

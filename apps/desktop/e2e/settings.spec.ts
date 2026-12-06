@@ -182,3 +182,22 @@ for (const colorScheme of ["light", "dark"] as const) {
     });
   });
 }
+
+test("Built-in Orion/USB Gateway starts loopback-only and toggles LAN sharing live", async ({ app }) => {
+  await open(app);
+  const panel = app.locator('[data-panel="usb-gateway"]');
+  await expect(panel).toBeVisible();
+  await expect(panel.locator("[data-usb-gw-status]")).toContainText("Loopback", SETTLE);
+  await expect(panel.locator("[data-usb-gw-url]")).toHaveText(/^orion\+tcp:\/\/127\.0\.0\.1:\d+$/);
+
+  const lan = panel.locator("[data-usb-gw-lan]");
+  await expect(lan).not.toBeChecked();
+  await lan.click();
+  await expect(panel.locator("[data-usb-gw-status]")).toContainText("LAN Shared · 0.0.0.0:", SETTLE);
+  await expect(lan).toBeChecked();
+  await expectNoOverflow(app);
+
+  await lan.click();
+  await expect(panel.locator("[data-usb-gw-status]")).toContainText("Loopback · 127.0.0.1:", SETTLE);
+  await expect(lan).not.toBeChecked();
+});

@@ -188,6 +188,7 @@ struct Inner {
     controllers: crate::controller::Controllers,
     esp: crate::esp::EspManager,
     device_ports: Arc<crate::mcu::DevicePorts>,
+    device_host: Option<Arc<atlas_board::DeviceHost>>,
     flashes: crate::flash::Flashes,
     app_update: crate::update::Updates,
     trust: crate::trust::Trust,
@@ -372,12 +373,31 @@ impl Core {
             device_host,
             ports_seen,
         } = parts;
-        let device_ports = Arc::new(device_ports.map_or_else(
-            crate::mcu::DevicePorts::none,
-            crate::mcu::DevicePorts::start,
-        ));
+        let gateway_config = match mode {
+            Mode::Real => atlas_usb_gateway::GatewayConfig {
+                port: settings.gateway_port,
+                lan: settings.gateway_lan,
+                bind_ip: None,
+                fallback_ephemeral: true,
+                discovery_path: dirs.as_ref().map(|d| d.state.join("gateway.json")),
+                owner: "atlas-app".into(),
+            },
+            Mode::Sim => atlas_usb_gateway::GatewayConfig {
+                port: 0,
+                lan: false,
+                bind_ip: None,
+                fallback_ephemeral: true,
+                discovery_path: None,
+                owner: "atlas-app-sim".into(),
+            },
+        };
+        let device_ports = Arc::new(
+            device_ports.map_or_else(crate::mcu::DevicePorts::none, |source| {
+                crate::mcu::DevicePorts::start_with_config(source, gateway_config)
+            }),
+        );
         if let Some(problem) = device_ports.problem() {
-            log.notice(problem);
+            log.notice(&problem);
         }
         ports_seen.set(Arc::clone(&device_ports));
         if let (Some(host), Some(address)) = (&device_host, device_ports.address()) {
@@ -452,6 +472,7 @@ impl Core {
                 controllers: crate::controller::Controllers::new(),
                 esp,
                 device_ports,
+                device_host,
                 flashes,
                 app_update,
                 trust,
@@ -593,13 +614,20 @@ impl Core {
         &self.inner.trust
     }
 
-    /// The built-in local NT4 server for bench use.
-    #[must_use]
     /// The devices on this computer's USB serial ports, through the in-process local server.
+    #[must_use]
     pub fn device_ports(&self) -> &Arc<crate::mcu::DevicePorts> {
         &self.inner.device_ports
     }
 
+    /// The board driver's host for the in-process local server, updated when the gateway rebinds.
+    #[must_use]
+    pub fn device_host(&self) -> Option<&Arc<atlas_board::DeviceHost>> {
+        self.inner.device_host.as_ref()
+    }
+
+    /// The built-in local NT4 server for bench use.
+    #[must_use]
     pub fn local_server(&self) -> &crate::local_server::LocalNt4Server {
         &self.inner.local_server
     }

@@ -35,6 +35,11 @@ mod linux {
                                                             why a board does not show: local ports and gateway boards
   atlas controller status|install|remove|products|boards|flash ...
                                                             manage a SystemCore controller and boards behind its gateway
+  atlas gateway [--port <9210>] [--lan] [--bind <ip:port>] [--json]
+                                                            host USB-attached serial boards over Orion (default 127.0.0.1:9210)
+  atlas gateway status [--json]                             show the active local Orion/USB gateway (from gateway.json)
+  atlas tunnel <remote-orion-addr> [--port <9210>] [--lan] [--listen <ip:port>] [--json]
+                                                            tunnel a remote Orion/USB gateway to a local port
   atlas slots <device> list|install <file>|trial <slot>|confirm <slot>|remove <slot>|rollback
                                                             a board's slots, through atlas-next's commands (one core)
   atlas last-boot <device> [--json]                          why the board's last boot ended
@@ -298,6 +303,20 @@ options:
                     }
                 } else {
                     println!("{}", ls::text(&rows));
+                    if let Some(rec) = atlas_usb_gateway::discovery::default_discovery_path()
+                        .as_deref()
+                        .and_then(atlas_usb_gateway::discovery::discover_live)
+                    {
+                        let serving: Vec<_> =
+                            rec.ports.iter().filter(|p| p.state == "serving").collect();
+                        if !serving.is_empty() {
+                            println!("USB serial boards via local gateway ({}):", rec.url);
+                            for port in serving {
+                                let dev = port.device.as_deref().unwrap_or("unknown");
+                                println!("  {}  {}", port.path, dev);
+                            }
+                        }
+                    }
                     if !gw_boards.is_empty() {
                         println!("boards behind gateways:");
                         for board in &gw_boards {
@@ -683,6 +702,40 @@ options:
         }
     }
 
+    fn gateway_main(args: &[String]) -> ExitCode {
+        let runtime = match tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                eprintln!("atlas: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let mut stdout = std::io::stdout().lock();
+        let code = runtime.block_on(atlas_cli::gateway::run_gateway(args, &mut stdout));
+        let _ = std::io::Write::flush(&mut stdout);
+        ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(1))
+    }
+
+    fn tunnel_main(args: &[String]) -> ExitCode {
+        let runtime = match tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                eprintln!("atlas: {error}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let mut stdout = std::io::stdout().lock();
+        let code = runtime.block_on(atlas_cli::gateway::run_tunnel(args, &mut stdout));
+        let _ = std::io::Write::flush(&mut stdout);
+        ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(1))
+    }
+
     pub fn main() -> ExitCode {
         let args: Vec<String> = std::env::args().skip(1).collect();
         if args.first().map(String::as_str) == Some("console") {
@@ -693,6 +746,12 @@ options:
         }
         if args.first().map(String::as_str) == Some("controller") {
             return controller_main(&args[1..]);
+        }
+        if args.first().map(String::as_str) == Some("gateway") {
+            return gateway_main(&args[1..]);
+        }
+        if args.first().map(String::as_str) == Some("tunnel") {
+            return tunnel_main(&args[1..]);
         }
         if args.first().map(String::as_str) == Some("ls") {
             return ls_main(&args[1..]);
@@ -1066,6 +1125,38 @@ fn main() -> std::process::ExitCode {
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
+        Some("gateway") => {
+            let runtime = match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(error) => {
+                    eprintln!("atlas: could not start runtime: {error}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let mut stdout = std::io::stdout().lock();
+            let code = runtime.block_on(atlas_cli::gateway::run_gateway(&args[1..], &mut stdout));
+            let _ = std::io::Write::flush(&mut stdout);
+            ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(1))
+        }
+        Some("tunnel") => {
+            let runtime = match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(error) => {
+                    eprintln!("atlas: could not start runtime: {error}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let mut stdout = std::io::stdout().lock();
+            let code = runtime.block_on(atlas_cli::gateway::run_tunnel(&args[1..], &mut stdout));
+            let _ = std::io::Write::flush(&mut stdout);
+            ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(1))
+        }
         Some("controller") => {
             let runtime = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
