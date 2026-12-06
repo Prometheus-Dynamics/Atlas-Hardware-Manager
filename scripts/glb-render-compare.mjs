@@ -10,7 +10,7 @@
 // CAD's round coordinates do not fall on pixel centres. For each view it counts:
 //   - silhouette: pixels covered in one render and not the other;
 //   - changed: pixels whose colour differs by more than 2 of 255 in any channel, and the largest difference;
-// and the same for a control: the old model moved by --control (default 0.01 mm, the bound slim-glb.mjs packs to;
+// and the same for a control: the old model moved by --control (default 0.01 mm, the tolerance a packed model is held to;
 // about 0.08 px here) along the diagonal. A pixel whose centre sits on an edge flips for any shift at all (0.1 um of
 // the unchanged model flipped 22 pixels of one view), so "the same" means: no more change than moving the original by
 // the bound. Exit 1 when a view's silhouette or changed share is above the control's

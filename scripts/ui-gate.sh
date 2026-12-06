@@ -65,8 +65,8 @@ if grep -nE '#[0-9a-fA-F]{3,8}\b|rgba?\(' $app/src/styles/app.css; then
 fi
 
 stage "the UI's models are packed"
-# The web build is also stored in a board's flash: a model ships simplified within 0.01 mm, quantized and
-# meshopt-compressed (scripts/slim-glb.py says how it is made; scripts/slim-glb.mjs packs it).
+# The web build is also stored in a board's flash: a model ships meshopt-compressed, without loss (scripts/slim-glb.py
+# says how it is made; scripts/slim-glb.mjs packs it).
 for model in $app/public/models/*.glb; do
   [ -e "$model" ] || continue
   python3 scripts/slim-glb.py --check "$model"

@@ -7,9 +7,9 @@
 import * as THREE from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-// The case model is packed (scripts/slim-glb.mjs): int16 positions (KHR_mesh_quantization) compressed with
-// EXT_meshopt_compression. three's loader reads the quantization itself; the compression needs this decoder,
-// which lives in this chunk with the scene that loads the model.
+// The case model is packed without loss (scripts/slim-glb.mjs): every buffer compressed with EXT_meshopt_compression,
+// every position and normal the CAD's bit for bit. The compression needs this decoder, which lives in this chunk with
+// the scene that loads the model.
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
 import { toCreasedNormals } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 
