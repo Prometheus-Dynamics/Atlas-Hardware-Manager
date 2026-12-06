@@ -1209,6 +1209,11 @@ impl Node {
                 self.finish(call, Outcome::Succeeded, &bytes, "");
                 return;
             }
+            Some(Ok(crate::bridge::Routed::Switch { device, on })) => {
+                self.shared.devices.set_switch(device, on);
+                self.finish(call, Outcome::Succeeded, &[], "");
+                return;
+            }
             Some(Ok(crate::bridge::Routed::Describe { device })) => {
                 // The session ends with this call unanswered: the node is published again on a new
                 // session, as a node that reconnects is (the old connection is closed by the drop).

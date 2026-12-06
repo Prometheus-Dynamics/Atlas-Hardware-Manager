@@ -40,6 +40,8 @@ pub enum Routed {
     Describe { device: &'static str },
     /// Answered without a board action: the reply's bytes (empty for `set` and `power`).
     Reply(Vec<u8>),
+    /// A `power-switch/1` `set`: the node turns the switch on or off, and answers with nothing.
+    Switch { device: &'static str, on: bool },
 }
 
 /// The device id and verb of a device action name `lemnos.<device>.<verb>`, for a device the node has.
@@ -101,6 +103,9 @@ fn call(spec: &'static Spec, words: &[&str]) -> Result<Routed, String> {
     if contract_of(spec) == Some(PIXELS) {
         return pixels(method, values).map(Routed::Reply);
     }
+    if contract_of(spec) == Some(SWITCH) {
+        return switch(spec, method, values);
+    }
     let surface = names::SURFACE
         .iter()
         .find(|entry| Some(entry.contract) == contract_of(spec) && entry.lemnos == method.name)
@@ -131,6 +136,25 @@ fn call(spec: &'static Spec, words: &[&str]) -> Result<Routed, String> {
         name: surface.action,
         args: args.join(" ").into_bytes(),
     })
+}
+
+/// A USB port power switch's contract.
+const SWITCH: &str = "power-switch/1";
+
+/// A `power-switch/1` method: `set true|false` turns it on or off, `is_on` is answered from the readings.
+fn switch(spec: &'static Spec, method: &MethodSpec, values: &[&str]) -> Result<Routed, String> {
+    match (method.name, values) {
+        ("set", ["true"]) => Ok(Routed::Switch {
+            device: spec.id,
+            on: true,
+        }),
+        ("set", ["false"]) => Ok(Routed::Switch {
+            device: spec.id,
+            on: false,
+        }),
+        ("set", _) => Err("set takes true or false".to_owned()),
+        (other, _) => Err(format!("{other} is not answered by the simulated node")),
+    }
 }
 
 /// The LED ring's contract.

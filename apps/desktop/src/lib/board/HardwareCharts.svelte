@@ -4,6 +4,7 @@
   // - Interactive 16-Pixel RGBW LED Ring Studio (`pixels/1`) + real USB-A/USB-C Power Switches (`power-switch/1`)
   // - Cohesive Power IC (INA238) card, structured Memory breakdown card, combined Load (1m/5m/15m) chart
   // - Strictly excludes useless static/monotonic graphs (`pixels`, `uptime_s`, config registers)
+  import { untrack } from "svelte";
   import { call } from "../api/client";
   import Icon from "../ui/Icon.svelte";
   import Notice from "../ui/Notice.svelte";
@@ -23,7 +24,6 @@
     productName = "",
     showImu = true,
     showRing = true,
-    showUsbPower = true,
     showBoardControls = true,
     emptyText = "Waiting for live IMU & sensor streams from Orion…",
   }: {
@@ -37,7 +37,6 @@
     productName?: string;
     showImu?: boolean;
     showRing?: boolean;
-    showUsbPower?: boolean;
     showBoardControls?: boolean;
     emptyText?: string;
   } = $props();
@@ -169,13 +168,9 @@
     for (const dev of hardware) {
       const lo = dev.name.toLowerCase();
       const hasSwitch = (dev.contracts ?? []).some((c) => c.startsWith("power-switch/"));
-      if (!hasSwitch && !(lo.includes("usb") && lo.includes("power"))) continue;
-      const label =
-        lo.includes("usb-a") || lo.includes("usb_a")
-          ? "USB-A Port Power"
-          : lo.includes("usb-c") || lo.includes("usb_c")
-            ? "USB-C Port Power"
-            : dev.shown.replace(/^lemnos\./, "");
+      // A USB port's switch only: a camera's or another rail's switch is no port (Raze `lemnos.cam0-power`).
+      if (!lo.includes("usb") || !(hasSwitch || lo.includes("power"))) continue;
+      const label = portName(dev);
       const sw = dev.readings.find(
         (r) => r.text === "on" || r.text === "off" || r.name === "on" || r.name.includes("enabled") || r.name.includes("power"),
       );
@@ -402,13 +397,6 @@
     errors: number;
   };
 
-  type NetUsbEntry = {
-    id: string;
-    device: string;
-    label: string;
-    value: string;
-  };
-
   const isCanDevice = (d: BoardDevice) =>
     (d.kind ?? "").toLowerCase() === "can" ||
     (d.contracts ?? []).some((c) => c.startsWith("can/")) ||
@@ -419,20 +407,6 @@
     (d.contracts ?? []).some((c) => c.startsWith("thermal/")) ||
     d.name.toLowerCase().includes("thermal") ||
     d.name.toLowerCase().includes("temp");
-
-  const isNetOrUsbDevice = (d: BoardDevice) => {
-    const k = (d.kind ?? "").toLowerCase();
-    const lo = d.name.toLowerCase();
-    if (isCanDevice(d)) return false;
-    if ((d.contracts ?? []).some((c) => c.startsWith("power-switch/"))) return false;
-    return (
-      k === "network" ||
-      k === "usb" ||
-      (d.contracts ?? []).some((c) => c.startsWith("network/") || c.startsWith("usb/")) ||
-      lo.includes(".net") ||
-      lo.endsWith(".usb")
-    );
-  };
 
   const canBusSummary = $derived.by((): { badges: CanBusBadge[]; combinedChart: ChartGroup | null } => {
     const canDevs = hardware.filter(isCanDevice).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
@@ -498,23 +472,129 @@
     };
   });
 
-  const netUsbEntries = $derived.by((): NetUsbEntry[] => {
-    const out: NetUsbEntry[] = [];
+  // ---- Interfaces and ports: one card each (C4) -------------------------------------------------------------------
+  // A network interface is a `system.netdev/1` device (Lemnos linux-netdev: `lemnos.net-<iface>`; a CAN controller is
+  // one too, and stays with the CAN buses); a USB port is a `power-switch/1` device named for USB (a Raze's
+  // `lemnos.usb-a-power`); the board's USB as a whole is `system.usb/1`; a USB gadget function is `usb.function/1`.
+  // Lemnos's netdev and USB contracts only read: the one control a port has is its power switch.
+  const hasContract = (d: BoardDevice, prefix: string) => (d.contracts ?? []).some((c) => c.startsWith(prefix));
+  const readingOf = (d: BoardDevice, name: string) => d.readings.find((r) => r.name === name);
+  const numberOf = (d: BoardDevice, name: string) => readingOf(d, name)?.number ?? null;
+  const onOf = (d: BoardDevice, name: string): boolean | null => {
+    const r = readingOf(d, name);
+    if (r?.text === "on") return true;
+    if (r?.text === "off") return false;
+    return r?.number !== null && r?.number !== undefined ? r.number > 0 : null;
+  };
+  const isNetdev = (d: BoardDevice) => hasContract(d, "system.netdev/") && onOf(d, "is_can") !== true && !isCanDevice(d);
+  const isUsbPort = (d: BoardDevice) => hasContract(d, "power-switch/") && d.name.toLowerCase().includes("usb");
+  const isPortDevice = (d: BoardDevice) =>
+    isNetdev(d) || isUsbPort(d) || hasContract(d, "system.usb/") || hasContract(d, "usb.function/");
+
+  /** A port's name for people: `lemnos.usb-a-power` is "USB-A port". */
+  function portName(d: BoardDevice): string {
+    const id = d.name.replace(/^lemnos\./, "").replace(/[-_]power$/, "");
+    const usb = id.match(/^usb[-_]?(.*)$/i);
+    if (usb) return usb[1] ? `USB-${usb[1].toUpperCase()} port` : "USB port";
+    return d.shown.replace(/^lemnos\./, "");
+  }
+  /** An interface's name: `lemnos.net-eth0` is eth0. */
+  const ifaceName = (d: BoardDevice) => d.name.replace(/^lemnos\./, "").replace(/^net-/, "");
+
+  // Linux `operstate` codes (Lemnos contracts/system-netdev `OPERSTATE_*`).
+  const OPERSTATE = ["unknown", "up", "down", "lower layer down", "dormant", "testing", "not present"];
+
+  /** Bytes per second per counter (`<device>:<reading>`), from the last two values seen and the time between them. */
+  let rates = $state<Record<string, number>>({});
+  const lastSeen = new Map<string, { t: number; v: number }>();
+  $effect(() => {
+    const now = performance.now();
+    const next: Record<string, number> = {};
+    let moved = false;
     for (const dev of hardware) {
-      if (!isNetOrUsbDevice(dev)) continue;
-      const devName = dev.shown.replace(/^lemnos\./, "");
-      for (const r of dev.readings) {
-        const val =
-          r.text !== null && r.text !== undefined
-            ? r.text
-            : r.number !== null
-              ? `${Number.isInteger(r.number) ? r.number : r.number.toFixed(1)}${r.unit ? ` ${r.unit}` : ""}`
-              : "—";
-        out.push({ id: `${dev.name}:${r.name}`, device: devName, label: r.name, value: val });
+      if (!isNetdev(dev)) continue;
+      for (const name of ["rx_bytes", "tx_bytes"]) {
+        const v = numberOf(dev, name);
+        if (v === null) continue;
+        const key = `${dev.name}:${name}`;
+        const seen = lastSeen.get(key);
+        if (seen && v !== seen.v && now - seen.t > 200) {
+          // A counter that went back (the interface was reset) gives no rate until it moves again.
+          if (v > seen.v) next[key] = ((v - seen.v) * 1000) / (now - seen.t);
+          lastSeen.set(key, { t: now, v });
+          moved = true;
+        } else if (!seen) {
+          lastSeen.set(key, { t: now, v });
+        }
       }
     }
-    return out;
+    if (moved) rates = { ...untrack(() => rates), ...next };
   });
+
+  const fmtBytes = (n: number) =>
+    n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(2)} GiB` : n >= 1024 ** 2 ? `${(n / 1024 ** 2).toFixed(1)} MiB` : n >= 1024 ? `${(n / 1024).toFixed(1)} KiB` : `${Math.round(n)} B`;
+  const fmtRate = (n: number | undefined) => (n === undefined ? "–" : `${fmtBytes(n)}/s`);
+  const fmtCount = (n: number | null) =>
+    n === null ? "–" : n >= 1e6 ? `${(n / 1e6).toFixed(2)} M` : n >= 1e4 ? `${(n / 1e3).toFixed(1)} k` : String(Math.round(n));
+
+  type NetCard = {
+    id: string;
+    name: string;
+    state: string;
+    up: boolean;
+    carrier: boolean | null;
+    speed: number | null;
+    mtu: number | null;
+    rx: { rate?: number; bytes: number | null; packets: number | null; errors: number; dropped: number };
+    tx: { rate?: number; bytes: number | null; packets: number | null; errors: number; dropped: number };
+  };
+  const netCards = $derived.by((): NetCard[] =>
+    hardware
+      .filter(isNetdev)
+      .sort((a, b) => ifaceName(a).localeCompare(ifaceName(b), undefined, { numeric: true }))
+      .map((d) => {
+        const op = numberOf(d, "operstate");
+        const side = (dir: "rx" | "tx") => ({
+          rate: rates[`${d.name}:${dir}_bytes`],
+          bytes: numberOf(d, `${dir}_bytes`),
+          packets: numberOf(d, `${dir}_packets`),
+          errors: numberOf(d, `${dir}_errors`) ?? 0,
+          dropped: numberOf(d, `${dir}_dropped`) ?? 0,
+        });
+        return {
+          id: d.name,
+          name: ifaceName(d),
+          state: op !== null ? (OPERSTATE[op] ?? `state ${op}`) : (d.state ?? "unknown"),
+          up: op === 1,
+          carrier: onOf(d, "carrier"),
+          speed: numberOf(d, "speed_mbps"),
+          mtu: numberOf(d, "mtu"),
+          rx: side("rx"),
+          tx: side("tx"),
+        };
+      }),
+  );
+
+  const usbSummary = $derived.by(() => {
+    const d = hardware.find((x) => hasContract(x, "system.usb/"));
+    if (!d) return null;
+    return {
+      id: d.name,
+      devices: numberOf(d, "device_count"),
+      configured: numberOf(d, "configured_count"),
+      superSpeed: numberOf(d, "super_speed_count"),
+      highSpeed: numberOf(d, "high_speed_count"),
+      fullLow: numberOf(d, "full_or_low_speed_count"),
+      maxPowerMa: numberOf(d, "max_power_ma"),
+      hubs: numberOf(d, "root_hub_count"),
+    };
+  });
+  const gadgets = $derived(
+    hardware
+      .filter((d) => hasContract(d, "usb.function/"))
+      .map((d) => ({ id: d.name, ifname: readingOf(d, "ifname")?.text ?? null, state: d.state ?? "unknown", health: d.health })),
+  );
+  const portCount = $derived(netCards.length + usbControls.length + gadgets.length + (usbSummary ? 1 : 0));
 
   const grouped = $derived.by(() => {
     const consumed = new Set<string>();
@@ -528,7 +608,7 @@
       }
     }
     for (const dev of hardware) {
-      if (isCanDevice(dev)) {
+      if (isCanDevice(dev) || isPortDevice(dev)) {
         for (const r of dev.readings) consumed.add(`${dev.name}:${r.name}`);
       }
     }
@@ -886,7 +966,7 @@
   {/if}
 
   <!-- Accordion 2: Power & Thermal (Power IC, USB Port Power, Thermal Charts) -->
-  {#if powerIc || (showUsbPower && (isRaze || usbControls.length > 0)) || ((!showImu || grouped.imuCharts.length > 0) && grouped.thermalCharts.length > 0)}
+  {#if powerIc || ((!showImu || grouped.imuCharts.length > 0) && grouped.thermalCharts.length > 0)}
     <details class="hw-section hw-fold" open data-hw-group="power-thermal">
       <summary class="hw-subhead hw-acc-sum">
         <Icon name="bolt" /><b>Power &amp; Thermal</b>
@@ -923,37 +1003,6 @@
         {/if}
 
         <div class="sys-grid">
-          {#if showUsbPower && (isRaze || usbControls.length > 0)}
-            <div class="ctrl-card">
-              <div class="hw-subhead">
-                <Icon name="plug" /><b>USB Port Power</b>
-                <span class="sp"></span>
-                <span class="chip neu">{usbControls.length} {usbControls.length === 1 ? "port" : "ports"}</span>
-              </div>
-              <div class="ctrl-body">
-                {#each usbControls as ctrl (ctrl.id)}
-                  <div class="ctrl-row" data-usb-power={ctrl.id}>
-                    <div>
-                      <b>{ctrl.label}</b>
-                      <div class="faint mono" style="font-size:10.5px">{ctrl.detail}</div>
-                    </div>
-                    <button
-                      type="button"
-                      class="sw {ctrl.isOn ? 'on' : ''}"
-                      role="switch"
-                      aria-checked={Boolean(ctrl.isOn)}
-                      aria-label={ctrl.label}
-                      disabled={!online || !!busy}
-                      onclick={() => toggleUsbPower(ctrl)}
-                    ></button>
-                  </div>
-                {:else}
-                  <div class="faint" style="font-size:11px">No switchable USB power rails reported on this board.</div>
-                {/each}
-              </div>
-            </div>
-          {/if}
-
           {#if !showImu || grouped.imuCharts.length > 0}
             {#each grouped.thermalCharts as spec (spec.id)}
               <UnifiedChart
@@ -1010,23 +1059,104 @@
     </details>
   {/if}
 
-  <!-- Accordion 4: Network & USB (compact collapsible summary) -->
-  {#if netUsbEntries.length > 0}
-    <details class="hw-section hw-fold" data-hw-group="net-usb">
+  <!-- Accordion 4: one card per network interface and USB port (C4), as the CAN buses and the IMU group theirs -->
+  {#if portCount > 0}
+    <details class="hw-section hw-fold" open data-hw-group="net-usb">
       <summary class="hw-subhead hw-acc-sum">
-        <Icon name="plug" /><b>Network &amp; USB</b>
-        <span class="chip neu">{netUsbEntries.length} {netUsbEntries.length === 1 ? "item" : "items"}</span>
+        <Icon name="plug" /><b>Interfaces &amp; Ports</b>
+        <span class="chip neu">{portCount} {portCount === 1 ? "card" : "cards"}</span>
         <span class="sp"></span>
         <span class="faint hw-chevron">▾</span>
       </summary>
-      <div class="hw-table">
-        {#each netUsbEntries as item (item.id)}
-          <div class="net-row mono">
-            <span class="faint">{item.device}</span>
-            <b>{item.label}</b>
-            <span>{item.value}</span>
-          </div>
-        {/each}
+      <div class="hw-acc-body">
+        <div class="port-grid">
+          {#each netCards as n (n.id)}
+            <div class="ctrl-card port-card" data-port={n.name} data-port-kind="netdev">
+              <div class="hw-subhead">
+                <Icon name="plug" /><b class="mono">{n.name}</b>
+                <span class="sp"></span>
+                <span class="chip {n.up ? 'ok' : 'neu'}" data-port-link>{n.state}{n.carrier === false && n.up ? " · no carrier" : ""}</span>
+              </div>
+              <div class="ctrl-body port-body mono">
+                <div class="port-rates">
+                  <div><span class="faint">RX</span><b data-port-rx>{fmtRate(n.rx.rate)}</b></div>
+                  <div><span class="faint">TX</span><b data-port-tx>{fmtRate(n.tx.rate)}</b></div>
+                </div>
+                <div class="port-facts">
+                  <span class="faint">Received</span><span>{n.rx.bytes !== null ? fmtBytes(n.rx.bytes) : "–"} · {fmtCount(n.rx.packets)} pkts</span>
+                  <span class="faint">Sent</span><span>{n.tx.bytes !== null ? fmtBytes(n.tx.bytes) : "–"} · {fmtCount(n.tx.packets)} pkts</span>
+                  <span class="faint">Errors</span><span class:warn-text={n.rx.errors + n.tx.errors > 0} data-port-errors>{n.rx.errors} in · {n.tx.errors} out</span>
+                  <span class="faint">Dropped</span><span class:warn-text={n.rx.dropped + n.tx.dropped > 0}>{n.rx.dropped} in · {n.tx.dropped} out</span>
+                  <span class="faint">Link</span><span>{n.speed ? `${n.speed} Mb/s` : "speed not given"}{n.mtu ? ` · MTU ${n.mtu}` : ""}</span>
+                </div>
+              </div>
+            </div>
+          {/each}
+
+          {#each usbControls as ctrl (ctrl.id)}
+            <div class="ctrl-card port-card" data-port={ctrl.label} data-port-kind="usb" data-usb-power={ctrl.id}>
+              <div class="hw-subhead">
+                <Icon name="plug" /><b>{ctrl.label}</b>
+                <span class="sp"></span>
+                <span class="chip {ctrl.isOn ? 'ok' : 'neu'}" data-port-power>{ctrl.isOn ? "power on" : ctrl.isOn === false ? "power off" : "power not read"}</span>
+              </div>
+              <div class="ctrl-body port-body">
+                <div class="ctrl-row">
+                  <div>
+                    <b>Power</b>
+                    <div class="faint mono" style="font-size:10.5px">{ctrl.detail}</div>
+                  </div>
+                  <button
+                    type="button"
+                    class="sw {ctrl.isOn ? 'on' : ''}"
+                    role="switch"
+                    aria-checked={Boolean(ctrl.isOn)}
+                    aria-label="{ctrl.label} power"
+                    disabled={!online || !!busy}
+                    onclick={() => toggleUsbPower(ctrl)}
+                  ></button>
+                </div>
+                <div class="faint port-note">No data counters: Lemnos reports none for a USB port.</div>
+              </div>
+            </div>
+          {/each}
+
+          {#each gadgets as g (g.id)}
+            <div class="ctrl-card port-card" data-port-kind="gadget">
+              <div class="hw-subhead">
+                <Icon name="plug" /><b>USB gadget</b>
+                {#if g.ifname}<span class="chip neu mono">{g.ifname}</span>{/if}
+                <span class="sp"></span>
+                <span class="chip {g.state === 'running' ? 'ok' : 'neu'}">{g.state}</span>
+              </div>
+              <div class="ctrl-body port-body">
+                <div class="faint port-note">The board's link to this computer. No data counters: Lemnos gives none for the gadget, and lists no network interface for {g.ifname ?? "it"}.</div>
+              </div>
+            </div>
+          {/each}
+
+          {#if usbSummary}
+            <div class="ctrl-card port-card" data-port-kind="usb-summary">
+              <div class="hw-subhead">
+                <Icon name="plug" /><b>USB</b>
+                <span class="sp"></span>
+                <span class="chip neu mono">{usbSummary.devices ?? "–"} devices</span>
+              </div>
+              <div class="ctrl-body port-body mono">
+                <div class="port-facts">
+                  <span class="faint">Configured</span><span>{usbSummary.configured ?? "–"}</span>
+                  <span class="faint">Speeds</span><span>{usbSummary.superSpeed ?? 0} super · {usbSummary.highSpeed ?? 0} high · {usbSummary.fullLow ?? 0} full/low</span>
+                  <span class="faint">Power asked</span><span>{usbSummary.maxPowerMa ?? "–"} mA</span>
+                  <span class="faint">Root hubs</span><span>{usbSummary.hubs ?? "–"}</span>
+                </div>
+                <div class="faint port-note">Counted over every port: Lemnos gives no figures per port here.</div>
+              </div>
+            </div>
+          {/if}
+        </div>
+        {#if netCards.length}
+          <div class="faint port-note">Network interfaces have no controls here: Lemnos's network driver only reads them.</div>
+        {/if}
       </div>
     </details>
   {/if}
@@ -1224,16 +1354,36 @@
     background: var(--glass);
     font-size: 11px;
   }
-  .net-row {
+  .port-grid {
     display: grid;
-    grid-template-columns: minmax(90px, 0.7fr) minmax(90px, 0.8fr) minmax(0, 1.5fr);
-    align-items: center;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
     gap: 8px;
-    padding: 6px 10px;
-    border-bottom: 1px solid var(--hairline);
-    font-size: 11px;
   }
-  .net-row:last-child {
-    border-bottom: 0;
+  .port-body {
+    gap: 6px;
+    font-size: 11.5px;
+  }
+  .port-rates {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+  .port-rates > div {
+    display: grid;
+    gap: 1px;
+  }
+  .port-rates b {
+    font-size: 15px;
+  }
+  .port-facts {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 2px 10px;
+  }
+  .port-note {
+    font-size: 10.5px;
+  }
+  .warn-text {
+    color: var(--warn, #c98a1b);
   }
 </style>

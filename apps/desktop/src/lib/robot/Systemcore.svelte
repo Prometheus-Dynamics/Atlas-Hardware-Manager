@@ -1867,7 +1867,6 @@
             actions={boardActions}
             showImu={false}
             showRing={false}
-            showUsbPower={false}
             showBoardControls={false}
             emptyText={hardwareProblem
               ? `Hardware not read: ${hardwareProblem}`

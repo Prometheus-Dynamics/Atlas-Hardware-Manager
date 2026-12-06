@@ -106,6 +106,9 @@ for (const colorScheme of ["light", "dark"] as const) {
       };
       await fill(12);
       await expect(tab.locator("[data-cal-view]")).toHaveCount(12);
+      await expect(tab.locator("[data-cal-kept-count]")).toHaveText("12");
+      // Every kept view is in sight, none cut off by the list's height.
+      for (const view of await tab.locator("[data-cal-view]").all()) await expect(view).toBeInViewport({ ratio: 1 });
       await expect(tab.locator("[data-cal-cells]")).toContainText("of 64 cells hold kept corners");
 
       // Drop the first view: the board drops it, the list loses it; one more capture brings 12 back.

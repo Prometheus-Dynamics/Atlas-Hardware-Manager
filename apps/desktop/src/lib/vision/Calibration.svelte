@@ -854,14 +854,13 @@
               {/if}
             </div>
             <div class="cal-card cal-kept">
-              <h3>Kept views</h3>
+              <h3>Kept views <span class="faint mono" data-cal-kept-count>{kept.length}</span></h3>
               {#if kept.length}
                 <ul data-cal-kept>
                   {#each kept as k (k.id)}
                     <li data-cal-view={k.id}>
                       <span class="mono">view {k.id}</span>
-                      <span class="faint mono">{k.corners ? `${k.corners} corners` : ""}</span>
-                      <span class="mono">{k.rms !== undefined ? `${k.rms.toFixed(3)} px` : ""}</span>
+                      <span class="mono faint">{k.rms !== undefined ? `${k.rms.toFixed(3)} px` : ""}</span>
                       <button type="button" class="btn sm quiet" aria-label="Drop view {k.id}" data-cal-drop={k.id} disabled={busy} onclick={() => dropView(k.id)}>Drop</button>
                     </li>
                   {/each}
@@ -1237,18 +1236,18 @@
     background: var(--accent, #38bdf8);
     border-radius: 1px;
   }
+  /* Every kept view in sight: two to a row, no inner scroll. */
   .cal-kept ul {
     list-style: none;
     margin: 0;
     padding: 0;
     display: grid;
-    gap: 2px;
-    max-height: 220px;
-    overflow-y: auto;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 2px 10px;
   }
   .cal-kept li {
     display: grid;
-    grid-template-columns: 64px 1fr 72px auto;
+    grid-template-columns: 1fr auto auto;
     align-items: center;
     gap: 6px;
     font-size: 12px;

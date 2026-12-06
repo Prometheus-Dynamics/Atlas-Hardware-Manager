@@ -75,6 +75,13 @@ pub enum Sample {
     Floats([f64; 3]),
     /// Raw bytes.
     Bytes(&'static [u8]),
+    /// A count that only grows: `base`, and `per_tick` more at every tick (a netdev's byte and packet
+    /// counters).
+    Counter { base: f64, per_tick: f64 },
+    /// A flag that stays as it is.
+    Flag(bool),
+    /// A power switch's state: on until a `power-switch/1` `set` turns it off (see [`Control::set_switch`]).
+    PowerSwitch,
 }
 
 /// One item of a simulated device: its description, its value field and what it reads.
@@ -770,6 +777,36 @@ const SIM_CAMERA_PNG: &[u8] = &[
     0x44, 0xAE, 0x42, 0x60, 0x82,
 ];
 
+/// `system.netdev/1`'s one method (Lemnos contracts/system-netdev).
+const NETDEV_METHODS: &[MethodSpec] = &[MethodSpec {
+    id: 1,
+    name: "read",
+    params: &[],
+    returns: "NetdevStats",
+    job: false,
+    out_buffer: false,
+}];
+
+/// `power-switch/1`'s methods (Lemnos contracts/power-switch: `set`, `is_on`).
+const SWITCH_METHODS: &[MethodSpec] = &[
+    MethodSpec {
+        id: 1,
+        name: "set",
+        params: &[("on", "bool")],
+        returns: "()",
+        job: false,
+        out_buffer: false,
+    },
+    MethodSpec {
+        id: 2,
+        name: "is_on",
+        params: &[],
+        returns: "bool",
+        job: false,
+        out_buffer: false,
+    },
+];
+
 const STATS_METHODS: &[MethodSpec] = &[MethodSpec {
     id: 1,
     name: "read",
@@ -953,6 +990,222 @@ pub const OPTIONAL_DEVICES: &[Spec] = &[
             },
         ],
     },
+    // A network interface (`system.netdev/1`, kind `system`, as Lemnos's linux-netdev driver gives it on a
+    // SystemCore: `lemnos.net-<iface>`), its counters growing as traffic would; the hash is the sim's own.
+    Spec {
+        id: "net-eth0",
+        label: "",
+        bus: "",
+        address: None,
+        location: "",
+        kind: "system",
+        state: Some(0),
+        reason: "",
+        contract: Some(("system.netdev/1", "system", 0x006e_6574_6465_7631)),
+        methods: NETDEV_METHODS,
+        status: Some(("ok", "")),
+        items: &[
+            Item {
+                name: "operstate",
+                field: Some("operstate"),
+                kind: Kind::Float,
+                sample: Sample::Float {
+                    base: 1.0,
+                    span: 0.0,
+                    period: 1,
+                },
+                unit_state: UnitState::Dimensionless,
+                method: Some(1),
+                reading: Some(Reading::Number),
+                ..PLAIN
+            },
+            Item {
+                name: "carrier",
+                field: Some("carrier"),
+                kind: Kind::Bool,
+                sample: Sample::Flag(true),
+                unit_state: UnitState::Dimensionless,
+                method: Some(1),
+                reading: Some(Reading::Switch),
+                ..PLAIN
+            },
+            Item {
+                name: "if_type",
+                field: Some("if_type"),
+                kind: Kind::Float,
+                sample: Sample::Float {
+                    base: 1.0,
+                    span: 0.0,
+                    period: 1,
+                },
+                unit_state: UnitState::Dimensionless,
+                method: Some(1),
+                reading: Some(Reading::Number),
+                ..PLAIN
+            },
+            Item {
+                name: "speed_mbps",
+                field: Some("speed_mbps"),
+                kind: Kind::Float,
+                sample: Sample::Float {
+                    base: 1000.0,
+                    span: 0.0,
+                    period: 1,
+                },
+                unit_state: UnitState::Dimensionless,
+                method: Some(1),
+                reading: Some(Reading::Number),
+                ..PLAIN
+            },
+            Item {
+                name: "mtu",
+                field: Some("mtu"),
+                kind: Kind::Float,
+                sample: Sample::Float {
+                    base: 1500.0,
+                    span: 0.0,
+                    period: 1,
+                },
+                unit_state: UnitState::Dimensionless,
+                method: Some(1),
+                reading: Some(Reading::Number),
+                ..PLAIN
+            },
+            Item {
+                name: "rx_bytes",
+                field: Some("rx_bytes"),
+                kind: Kind::Float,
+                sample: Sample::Counter {
+                    base: 360_638_193.0,
+                    per_tick: 2_500.0,
+                },
+                unit_state: UnitState::Dimensionless,
+                method: Some(1),
+                reading: Some(Reading::Number),
+                ..PLAIN
+            },
+            Item {
+                name: "tx_bytes",
+                field: Some("tx_bytes"),
+                kind: Kind::Float,
+                sample: Sample::Counter {
+                    base: 1_409_670_848.0,
+                    per_tick: 800.0,
+                },
+                unit_state: UnitState::Dimensionless,
+                method: Some(1),
+                reading: Some(Reading::Number),
+                ..PLAIN
+            },
+            Item {
+                name: "rx_packets",
+                field: Some("rx_packets"),
+                kind: Kind::Float,
+                sample: Sample::Counter {
+                    base: 2_840_199.0,
+                    per_tick: 3.0,
+                },
+                unit_state: UnitState::Dimensionless,
+                method: Some(1),
+                reading: Some(Reading::Number),
+                ..PLAIN
+            },
+            Item {
+                name: "tx_packets",
+                field: Some("tx_packets"),
+                kind: Kind::Float,
+                sample: Sample::Counter {
+                    base: 3_041_891.0,
+                    per_tick: 1.0,
+                },
+                unit_state: UnitState::Dimensionless,
+                method: Some(1),
+                reading: Some(Reading::Number),
+                ..PLAIN
+            },
+            Item {
+                name: "rx_errors",
+                field: Some("rx_errors"),
+                kind: Kind::Float,
+                sample: Sample::Float {
+                    base: 0.0,
+                    span: 0.0,
+                    period: 1,
+                },
+                unit_state: UnitState::Dimensionless,
+                method: Some(1),
+                reading: Some(Reading::Number),
+                ..PLAIN
+            },
+            Item {
+                name: "tx_errors",
+                field: Some("tx_errors"),
+                kind: Kind::Float,
+                sample: Sample::Float {
+                    base: 0.0,
+                    span: 0.0,
+                    period: 1,
+                },
+                unit_state: UnitState::Dimensionless,
+                method: Some(1),
+                reading: Some(Reading::Number),
+                ..PLAIN
+            },
+            Item {
+                name: "rx_dropped",
+                field: Some("rx_dropped"),
+                kind: Kind::Float,
+                sample: Sample::Float {
+                    base: 12.0,
+                    span: 0.0,
+                    period: 1,
+                },
+                unit_state: UnitState::Dimensionless,
+                method: Some(1),
+                reading: Some(Reading::Number),
+                ..PLAIN
+            },
+            Item {
+                name: "tx_dropped",
+                field: Some("tx_dropped"),
+                kind: Kind::Float,
+                sample: Sample::Float {
+                    base: 0.0,
+                    span: 0.0,
+                    period: 1,
+                },
+                unit_state: UnitState::Dimensionless,
+                method: Some(1),
+                reading: Some(Reading::Number),
+                ..PLAIN
+            },
+        ],
+    },
+    // A USB port's power switch (`power-switch/1`, kind `power`, as a Raze's `lemnos.usb-a-power`): `set`
+    // turns it on and off and `power.on` follows.
+    Spec {
+        id: "usb-a-power",
+        label: "",
+        bus: "",
+        address: None,
+        location: "",
+        kind: "power",
+        state: Some(0),
+        reason: "",
+        contract: Some(("power-switch/1", "power", 0x0070_7772_7377_3100)),
+        methods: SWITCH_METHODS,
+        status: Some(("ok", "")),
+        items: &[Item {
+            name: "power.on",
+            field: Some("power.on"),
+            kind: Kind::Bool,
+            sample: Sample::PowerSwitch,
+            unit_state: UnitState::Dimensionless,
+            method: Some(2),
+            reading: Some(Reading::Switch),
+            ..PLAIN
+        }],
+    },
     // An addressable LED ring (`pixels/1`, kind `light` as Lemnos declares it). The hash is the sim's own:
     // nothing in Atlas compares it.
     Spec {
@@ -1012,9 +1265,33 @@ pub struct Control {
     removed: Arc<Mutex<BTreeSet<String>>>,
     /// Opt-in devices enabled by a test (from [`OPTIONAL_DEVICES`]).
     enabled: Arc<Mutex<BTreeSet<String>>>,
+    /// The power switches turned off (`power-switch/1` `set false`); every other switch is on.
+    switched_off: Arc<Mutex<BTreeSet<String>>>,
 }
 
 impl Control {
+    /// Turns power switch `device` on or off: its `power.on` says so from the next tick.
+    pub fn set_switch(&self, device: &str, on: bool) {
+        let mut off = self
+            .switched_off
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if on {
+            off.remove(device);
+        } else {
+            off.insert(device.to_owned());
+        }
+    }
+
+    /// Whether power switch `device` is on.
+    pub fn switch(&self, device: &str) -> bool {
+        !self
+            .switched_off
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(device)
+    }
+
     /// Withdraws the devices (`true`) or lists them again (`false`).
     pub fn hold(&self, hold: bool) {
         self.hold.store(hold, Ordering::SeqCst);
@@ -1200,7 +1477,11 @@ impl Devices {
             let published = spec.items.iter().filter(|item| item.field.is_some());
             let mut count = 0u16;
             for (field, item) in published.enumerate() {
-                let payload = payload(item.sample, tick);
+                let payload = if item.sample == Sample::PowerSwitch {
+                    vec![u8::from(self.control.switch(spec.id))]
+                } else {
+                    payload(item.sample, tick)
+                };
                 if let Some(values) = listed.values.as_mut() {
                     let _ = values.publish(FieldId(field as u16), now, &payload);
                 }
@@ -1387,6 +1668,12 @@ fn payload(sample: Sample, tick: u64) -> Vec<u8> {
         Sample::Text(text) => text.as_bytes().to_vec(),
         Sample::Floats(values) => values.iter().flat_map(|v| v.to_le_bytes()).collect(),
         Sample::Bytes(bytes) => bytes.to_vec(),
+        Sample::Counter { base, per_tick } => {
+            (base + per_tick * tick as f64).to_le_bytes().to_vec()
+        }
+        Sample::Flag(on) => vec![u8::from(on)],
+        // The switch's state is the control's; `tick` publishes it from there.
+        Sample::PowerSwitch => vec![1],
     }
 }
 
