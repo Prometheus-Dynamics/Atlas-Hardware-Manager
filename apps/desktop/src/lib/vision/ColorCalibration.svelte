@@ -204,7 +204,7 @@
         awb: held("awb")?.value === true,
         redMilli: num(gains[0]) ?? manualMilli("red_gain"),
         blueMilli: num(gains[1]) ?? manualMilli("blue_gain"),
-        tempK: num(summary?.colour_temperature) ?? manualMilli("colour_temperature"),
+        tempK: num(summary?.colour_temperature) ?? num(held("colour_temperature")?.value),
         saturation: num(held("saturation")?.value),
         contrast: num(held("contrast")?.value),
       };

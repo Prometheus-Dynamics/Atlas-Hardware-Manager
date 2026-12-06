@@ -47,7 +47,7 @@ app=apps/desktop
 
 case $triple in
   *linux*) all=(deb rpm appimage) exe="" ;;
-  *windows*) all=(nsis) exe=.exe ;;
+  *windows*) all=(msi nsis) exe=.exe ;;
   *apple*) all=(dmg) exe="" ;;
   *) echo "bundle: no installers for $triple" >&2; exit 1 ;;
 esac
@@ -93,7 +93,7 @@ if [ ${#tauri_kinds[@]} -gt 0 ]; then
     echo "bundle: atlas-app was built with the simulated devices (feature sim): do not ship these" >&2
     exit 1
   fi
-  while IFS= read -r file; do made+=("$file"); done < <(find "$target/release/bundle" -newer "$app/src-tauri/binaries/atlas-helper-$triple$exe" -type f \( -name '*.AppImage' -o -name '*-setup.exe' -o -name '*.dmg' \))
+  while IFS= read -r file; do made+=("$file"); done < <(find "$target/release/bundle" -newer "$app/src-tauri/binaries/atlas-helper-$triple$exe" -type f \( -name '*.AppImage' -o -name '*.msi' -o -name '*-setup.exe' -o -name '*.dmg' \))
 fi
 
 [ ${#made[@]} -gt 0 ] || { echo "bundle: no installer was made" >&2; exit 1; }

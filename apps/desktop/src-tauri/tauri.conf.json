@@ -30,7 +30,12 @@
     }
   },
   "bundle": {
-    "active": false,
+    "active": true,
+    "targets": "all",
+    "publisher": "Prometheus Dynamics",
+    "category": "Utility",
+    "shortDescription": "Find, flash, update and watch your boards",
+    "longDescription": "Atlas Hardware Manager finds every board on your computer and your robot, flashes it, updates it and manages its slots, and gets you in when it is broken.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -38,6 +43,40 @@
       "icons/icon.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "linux": {
+      "deb": {
+        "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0", "pkexec | policykit-1"],
+        "files": {
+          "/usr/lib/atlas-hardware-manager/install-kind": "bundle/linux/install-kind-deb",
+          "/usr/lib/udev/rules.d/61-atlas-flash.rules": "bundle/linux/61-atlas-flash.rules"
+        }
+      },
+      "rpm": {
+        "depends": ["webkit2gtk4.1", "gtk3", "polkit"],
+        "files": {
+          "/usr/lib/atlas-hardware-manager/install-kind": "bundle/linux/install-kind-rpm",
+          "/usr/lib/udev/rules.d/61-atlas-flash.rules": "bundle/linux/61-atlas-flash.rules"
+        }
+      },
+      "appimage": {
+        "bundleMediaFramework": false
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "11.0",
+      "dmg": {
+        "windowSize": {
+          "width": 600,
+          "height": 400
+        }
+      }
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "perMachine"
+      },
+      "wix": {}
+    }
   }
 }
