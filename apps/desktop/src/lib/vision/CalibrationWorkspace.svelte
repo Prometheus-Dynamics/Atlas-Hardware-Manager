@@ -487,6 +487,8 @@
   let savedCalibration = $state<unknown | null>(null);
   let busy = $state(false);
   let kept = $state<KeptView[]>([]);
+  /** View IDs already dropped in the active session so an in-flight topic frame from before `drop_views` cannot resurrect them. */
+  let droppedIds = new Set<number>();
   /** Each kept view's answer (its frame's image, its corners against the last solve), by `session:view`. */
   let viewAnswers = $state<Record<string, ViewAnswer | null>>({});
   let movedAt = 0;
@@ -521,13 +523,27 @@
 
   function takeFrame(next: EFrame | null | undefined) {
     if (!next) return;
+    if (
+      next.timestamp_ns !== undefined &&
+      liveFrame?.timestamp_ns !== undefined &&
+      next.timestamp_ns < liveFrame.timestamp_ns
+    ) {
+      return;
+    }
     if (next.timestamp_ns !== liveFrame?.timestamp_ns) movedAt = Date.now();
     liveFrame = next;
     if (next.kept) {
       // The board's own list: every kept view, those kept before this page opened too.
       const rms = new Map(kept.map((k) => [k.id, k.rms]));
-      kept = next.kept.map((v) => ({ id: v.view_id, corners: v.corner_count ?? 0, tilt: v.tilt_deg ?? null, rms: rms.get(v.view_id) ?? null }));
-    } else if (next.accepted && typeof next.view_id === "number" && !kept.some((k) => k.id === next.view_id)) {
+      kept = next.kept
+        .filter((v) => !droppedIds.has(v.view_id))
+        .map((v) => ({ id: v.view_id, corners: v.corner_count ?? 0, tilt: v.tilt_deg ?? null, rms: rms.get(v.view_id) ?? null }));
+    } else if (
+      next.accepted &&
+      typeof next.view_id === "number" &&
+      !droppedIds.has(next.view_id) &&
+      !kept.some((k) => k.id === next.view_id)
+    ) {
       kept = [...kept, { id: next.view_id, corners: next.corner_count ?? 0, tilt: null, rms: null }];
     }
     pairPreview();
@@ -541,6 +557,7 @@
     liveFrame = null;
     result = null;
     kept = [];
+    droppedIds = new Set();
     if (!board) return;
     void (async () => {
       try {
@@ -668,6 +685,7 @@
     liveFrame = null;
     result = null;
     kept = [];
+    droppedIds = new Set();
     movedAt = Date.now();
     notice = { tone: "ok", text: `Session ${answer.session} started on ${answer.camera ?? "the camera"} at ${answer.width}×${answer.height}.` };
     return answer.session;
@@ -706,6 +724,7 @@
   const dropView = (id: number) =>
     act(async () => {
       await ask("drop_views", { session: session?.id, views: [id] });
+      droppedIds.add(id);
       kept = kept.filter((k) => k.id !== id);
       notice = { tone: "ok", text: `View ${id} dropped.` };
     });
@@ -723,6 +742,7 @@
       session = null;
       liveFrame = null;
       kept = [];
+      droppedIds = new Set();
       notice = { tone: "ok", text: `Session ${answer.stopped ?? ""} stopped.` };
     });
 
@@ -781,6 +801,7 @@
       session = null;
       liveFrame = null;
       kept = [];
+      droppedIds = new Set();
       await call("board.action", {
         id: boardId,
         action: "styx.switch_mode",
