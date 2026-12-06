@@ -13,6 +13,7 @@
   //    Per-Frame RMSE chart, and OpenCV / PhotonVision / HeliOS JSON Export.
   import { untrack } from "svelte";
   import { call } from "../api/client";
+  import { followBoardTopic } from "../api/live";
   import { IS_WEB_MODE } from "../api/mode";
   import Icon from "../ui/Icon.svelte";
   import Notice from "../ui/Notice.svelte";
@@ -22,6 +23,18 @@
   import type { BoardCamera } from "../board/types";
   import { tag36h11Matrix } from "./tag36h11";
   import { openPopoutStream, startCameraStream } from "./cameraStream";
+  import {
+    EXPORT_FORMATS,
+    coefficientList,
+    exportCalibration,
+    importCalibration,
+    mountTransform,
+    readCalibration,
+    shiftPx,
+    transformMount,
+    type ExportFormat,
+    type Transform,
+  } from "./calibrationMath";
 
   let {
     boardId = "",
@@ -35,7 +48,6 @@
 
   type SubTab = "mount" | "capture" | "maps";
   type GridCompareMode = "split" | "overlay";
-  type ExportFormat = "helios" | "opencv" | "photonvision";
   type CornerResidual = {
     col: number;
     row: number;
@@ -51,11 +63,9 @@
   let splitPct = $state(50);
   let gridAmp = $state<1 | 3>(1);
   let errVecScale = $state<20 | 40 | 80>(40);
-  let exportFormat = $state<ExportFormat>("helios");
+  let exportFormat = $state<ExportFormat>("eidos");
   let showExportModal = $state(false);
-  let includeVerifyMetrics = $state(true);
   let exportSaving = $state(false);
-  let webImportInputEl = $state<HTMLInputElement | null>(null);
   let notice = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
 
   // Exact Prometheus Dynamics crimson flame SVG path (viewBox 0 0 400 400, fill #a51d2d, fill-rule evenodd)
@@ -337,91 +347,13 @@
     pose: BoardPose3D;
     imgUrl: string | null;
     cornerErrors?: CornerResidual[];
+    /** A view of the board's solve (its pose and corners are the board's). */
+    fromBoard?: boolean;
   };
 
-  let nextFrameId = 7;
-  let frames = $state<CalibFrame[]>([
-    {
-      id: 1,
-      capturedAt: "00:01",
-      capturedCorners: null,
-      cornerRatio: 1.0,
-      targetSpec: null,
-      reprojPx: 0.19,
-      cx: 0.28,
-      cy: 0.34,
-      tiltDeg: -14,
-      pose: { tx: -0.22, ty: 0.13, tz: 0.82, rxDeg: 16, ryDeg: -22, rzDeg: -14 },
-      imgUrl: null,
-    },
-    {
-      id: 2,
-      capturedAt: "00:04",
-      capturedCorners: null,
-      cornerRatio: 1.0,
-      targetSpec: null,
-      reprojPx: 0.21,
-      cx: 0.72,
-      cy: 0.31,
-      tiltDeg: 16,
-      pose: { tx: 0.23, ty: 0.15, tz: 0.88, rxDeg: -14, ryDeg: 24, rzDeg: 16 },
-      imgUrl: null,
-    },
-    {
-      id: 3,
-      capturedAt: "00:08",
-      capturedCorners: null,
-      cornerRatio: 1.0,
-      targetSpec: null,
-      reprojPx: 0.24,
-      cx: 0.5,
-      cy: 0.52,
-      tiltDeg: 4,
-      pose: { tx: 0.0, ty: -0.02, tz: 0.68, rxDeg: 24, ryDeg: 4, rzDeg: 4 },
-      imgUrl: null,
-    },
-    {
-      id: 4,
-      capturedAt: "00:12",
-      capturedCorners: null,
-      cornerRatio: 0.96,
-      targetSpec: null,
-      reprojPx: 0.29,
-      cx: 0.25,
-      cy: 0.72,
-      tiltDeg: -18,
-      pose: { tx: -0.24, ty: -0.17, tz: 0.96, rxDeg: -22, ryDeg: -16, rzDeg: -18 },
-      imgUrl: null,
-    },
-    {
-      id: 5,
-      capturedAt: "00:16",
-      capturedCorners: null,
-      cornerRatio: 1.0,
-      targetSpec: null,
-      reprojPx: 0.17,
-      cx: 0.74,
-      cy: 0.7,
-      tiltDeg: 12,
-      pose: { tx: 0.21, ty: -0.15, tz: 0.76, rxDeg: 19, ryDeg: 18, rzDeg: 12 },
-      imgUrl: null,
-    },
-    {
-      id: 6,
-      capturedAt: "00:21",
-      capturedCorners: null,
-      cornerRatio: 0.94,
-      targetSpec: null,
-      reprojPx: 0.37,
-      cx: 0.52,
-      cy: 0.26,
-      tiltDeg: -9,
-      pose: { tx: 0.03, ty: 0.21, tz: 1.12, rxDeg: -26, ryDeg: -12, rzDeg: -9 },
-      imgUrl: null,
-    },
-  ]);
+  let frames = $state<CalibFrame[]>([]);
 
-  let selectedFrameId = $state(1);
+  let selectedFrameId = $state(0);
 
   function frameCorners(f: CalibFrame): number {
     if (f.capturedCorners !== null) return f.capturedCorners;
@@ -437,33 +369,21 @@
 
   const selectedFrame = $derived(frames.find((f) => f.id === selectedFrameId) ?? frames[0] ?? null);
 
-  let livePreviewUrl = $state<string | null>(null);
-  let calibRes = $state("1280×800");
-  const CALIB_RESOLUTIONS = ["1280×800", "1920×1080", "640×400", "640×480"] as const;
-  function setCalibRes(res: string) {
-    calibRes = res;
-    const [w, h] = res.split("×").map(Number);
-    if (w && h) {
-      solved = { ...solved, width: w, height: h, cx: Number((w / 2).toFixed(1)), cy: Number((h / 2).toFixed(1)) };
-    }
-  }
   let solved = $state({
     width: 1280,
     height: 800,
-    rmsPx: 0.245,
-    fx: 912.4,
-    fy: 911.8,
-    cx: 641.2,
-    cy: 398.7,
-    k1: -0.0642,
-    k2: 0.0185,
-    p1: -0.0004,
-    p2: 0.0006,
-    k3: -0.0031,
+    rmsPx: 0,
+    fx: 1000,
+    fy: 1000,
+    cx: 640,
+    cy: 400,
+    k1: 0,
+    k2: 0,
+    p1: 0,
+    p2: 0,
+    k3: 0,
   });
 
-  const fovH = $derived(Number(((2 * Math.atan(solved.width / (2 * Math.max(1, solved.fx))) * 180) / Math.PI).toFixed(1)));
-  const fovV = $derived(Number(((2 * Math.atan(solved.height / (2 * Math.max(1, solved.fy))) * 180) / Math.PI).toFixed(1)));
   // True camera sensor aspect ratio & proportional backing resolution for ALL Verify canvases (ZERO stretched squares!)
   const VERIFY_FRAME_ASPECT = 16 / 10;
   const camAspect = $derived(Math.max(0.25, solved.width / Math.max(1, solved.height)));
@@ -480,509 +400,677 @@
       ? 100
       : Number(((camAspect / VERIFY_FRAME_ASPECT) * 100).toFixed(4)),
   );
-  const suggestedExportFilename = $derived.by(() => {
-    const safeSlug = boardName.replace(/[^a-z0-9-_]+/gi, "_") || "camera";
-    const prefix =
-      exportFormat === "helios"
-        ? "helios-atlas-calib"
-        : exportFormat === "opencv"
-          ? "opencv-calib"
-          : "photonvision-calib";
-    return `${prefix}-${safeSlug}-${solved.width}x${solved.height}.json`;
-  });
 
   // Poll live camera preview when on Capture tab via flicker-free `startCameraStream` (Orion + PV MJPEG!)
+
+  // ---- The board's calibration session ---------------------------------------------------------------------------
+  // Everything this page shows of a calibration is the board's: a session on the board (HeliOS board.toml
+  // `calibration.*`, Eidos docs/calibration-session.md, asked as `board.calibration.<call>`) looks for the target in
+  // the camera's frames, keeps views and solves the lens; each frame message and solve comes on the board's
+  // `calibration` topic as it is made, and a frame's corners are drawn on the preview frame they were found on (both
+  // carry the frame's capture time, `timestamp_ns`). Where the board has given nothing yet, the view waits in place.
+  type EBoard = { tag?: number; acceptable?: boolean; corners?: [number, number][]; outline?: [number, number][] };
+  type EFrame = {
+    timestamp_ns?: number;
+    width?: number;
+    height?: number;
+    detected?: boolean;
+    accepted?: boolean;
+    view_id?: number | null;
+    reason?: string | null;
+    views?: number;
+    corner_count?: number;
+    boards?: EBoard[];
+    /** Every kept view, in fit order (Eidos `frame_json`). */
+    kept?: { view_id: number; corner_count?: number; tilt_deg?: number; timestamp_ns?: number }[];
+  };
+  /** A pose as Eidos gives it: the target in the camera's optical frame (x right, y down, z forward), metres. */
+  type EPose = { translation: { x: number; y: number; z: number }; rotation: { w: number; x: number; y: number; z: number } };
+  type Report = {
+    pass?: boolean;
+    reasons?: string[];
+    error?: string | null;
+    lens?: string;
+    width?: number;
+    height?: number;
+    fov_horizontal_deg?: number;
+    fov_vertical_deg?: number;
+    fov_diagonal_deg?: number;
+    views?: number;
+    rms_px?: number;
+    mean_px?: number;
+    held_out_px?: number;
+    focal_sigma?: number;
+    principal_sigma_px?: [number, number];
+    focal_asymmetry?: number;
+    per_view?: { view_id: number; rms_px: number; camera_from_target?: EPose }[];
+  };
+  type Result = { report?: Report; calibration?: unknown };
+  type ViewImage = { mime: string; data_base64: string };
+  /** `calibration.view`: a kept view's corners as kept and where the last solve that fitted it puts them. */
+  type ViewAnswer = {
+    view_id: number;
+    detected: ([number, number] | null)[];
+    reprojected: ([number, number] | null)[];
+    rms_px?: number | null;
+    image?: ViewImage | null;
+  };
+  type Update = { session: string; frame?: EFrame | null; result?: unknown };
+  type KeptView = { id: number; corners: number; tilt: number | null; rms: number | null };
+  type Mode = { width: number; height: number; fps_milli: number; format: string; current: boolean };
+
+  const NOT_OFFERED = "is not on this board";
+  const NO_SESSION = "no calibration session is running";
+  const NOT_SAVED = "no calibration is saved";
+  /** The fewest views a solve takes (Eidos `min_views`). */
+  const MIN_VIEWS = 12;
+  const REASONS: Record<string, string> = {
+    not_detected: "No target in view",
+    too_small: "The target is too small: bring it closer",
+    duplicate_pose: "Same pose as a kept view: move or tilt the target",
+    blurry: "The picture is blurred: hold the target still",
+    partial: "Only part of the target is in view",
+    too_oblique: "The target is tilted too far",
+  };
+  /** What became of the board's tag graph when a calibration or mount was kept (HeliOS 5a512da7). */
+  const graphWords = (word: string | undefined) => (word ? ` Tag graph ${word}.` : "");
+  const reasonText = (reason: string | null | undefined) => (reason ? (REASONS[reason] ?? `No view kept: ${reason}`) : "");
+  const words = (e: unknown) => (e instanceof Error ? e.message : String(e));
+  const ask = <T,>(name: string, args: Record<string, unknown> = {}) => call<T>(`board.calibration.${name}`, { id: boardId, ...args });
+
+  /** Whether the board has the calibration calls: not asked yet, no, or yes. */
+  let offered = $state<"asking" | "none" | "yes">("asking");
+  let session = $state<{ id: string; width?: number; height?: number; target: string } | null>(null);
+  let liveFrame = $state<EFrame | null>(null);
+  let result = $state<Result | null>(null);
+  /** The calibration the board keeps for the camera's current size (`calibration.get`), null when none. */
+  let savedCalibration = $state<unknown | null>(null);
+  let busy = $state(false);
+  let kept = $state<KeptView[]>([]);
+  /** Each kept view's answer (its frame's image, its corners against the last solve), by `session:view`. */
+  let viewAnswers = $state<Record<string, ViewAnswer | null>>({});
+  let movedAt = 0;
+
+  // The camera: the first Styx camera (the one a session reads), else the first camera.
+  type StyxCam = Extract<BoardCamera, { kind: "topic" }>;
+  const calibCam = $derived(cameras.find((c): c is StyxCam => c.kind === "topic" && !!c.styx) ?? null);
+  const styxId = $derived(calibCam?.styx?.camera ?? "");
+
+  async function act(what: () => Promise<void>) {
+    if (busy) return;
+    busy = true;
+    try {
+      await what();
+    } catch (e) {
+      notice = { tone: "err", text: words(e) };
+    } finally {
+      busy = false;
+    }
+  }
+
+  function takeResult(raw: unknown) {
+    if (!raw || typeof raw !== "object" || !("report" in raw)) return;
+    result = raw as Result;
+    const byId = new Map(kept.map((k) => [k.id, k]));
+    for (const v of result.report?.per_view ?? []) {
+      const k = byId.get(v.view_id);
+      byId.set(v.view_id, { id: v.view_id, corners: k?.corners ?? 0, tilt: k?.tilt ?? null, rms: v.rms_px });
+    }
+    kept = [...byId.values()].sort((a, b) => a.id - b.id);
+  }
+
+  function takeFrame(next: EFrame | null | undefined) {
+    if (!next) return;
+    if (next.timestamp_ns !== liveFrame?.timestamp_ns) movedAt = Date.now();
+    liveFrame = next;
+    if (next.kept) {
+      // The board's own list: every kept view, those kept before this page opened too.
+      const rms = new Map(kept.map((k) => [k.id, k.rms]));
+      kept = next.kept.map((v) => ({ id: v.view_id, corners: v.corner_count ?? 0, tilt: v.tilt_deg ?? null, rms: rms.get(v.view_id) ?? null }));
+    } else if (next.accepted && typeof next.view_id === "number" && !kept.some((k) => k.id === next.view_id)) {
+      kept = [...kept, { id: next.view_id, corners: next.corner_count ?? 0, tilt: null, rms: null }];
+    }
+    pairPreview();
+  }
+
+  // Opening the page: whether the board has the calls, and a session it already runs.
+  $effect(() => {
+    const board = boardId;
+    offered = "asking";
+    session = null;
+    liveFrame = null;
+    result = null;
+    kept = [];
+    if (!board) return;
+    void (async () => {
+      try {
+        const answer = await call<{ session: string; frame?: EFrame; result?: unknown }>("board.calibration.frames", { id: board });
+        if (board !== boardId) return;
+        offered = "yes";
+        session = { id: answer.session, width: answer.frame?.width, height: answer.frame?.height, target: "" };
+        takeFrame(answer.frame);
+        takeResult(answer.result);
+      } catch (e) {
+        if (board !== boardId) return;
+        offered = words(e).includes(NOT_OFFERED) ? "none" : "yes";
+      }
+    })();
+  });
+
+  // While a session runs: its frames and solves as the board makes them; while its topic is quiet, the board is
+  // asked every few seconds whether the session still runs.
+  $effect(() => {
+    const running = session?.id;
+    const board = boardId;
+    if (!running) return;
+    let stopped = false;
+    let checking = false;
+    const off = followBoardTopic<Update>(board, "calibration", (u) => {
+      if (stopped || u.session !== running) return;
+      takeFrame(u.frame);
+      takeResult(u.result);
+    });
+    const timer = window.setInterval(async () => {
+      if (stopped || busy || checking || Date.now() - movedAt < 3000) return;
+      checking = true;
+      try {
+        const answer = await ask<{ frame?: EFrame; result?: unknown }>("frames", { session: running });
+        if (!stopped) {
+          takeFrame(answer.frame);
+          takeResult(answer.result);
+        }
+      } catch (e) {
+        if (!stopped && words(e).includes(NO_SESSION)) {
+          session = null;
+          liveFrame = null;
+          notice = { tone: "err", text: `The session ended on the board: ${words(e)}` };
+        }
+      } finally {
+        checking = false;
+        movedAt = Date.now();
+      }
+    }, 1000);
+    return () => {
+      stopped = true;
+      off();
+      window.clearInterval(timer);
+    };
+  });
+
+  // Each kept view's answer, asked once each: its image for the list and the inspector, its corners for the vectors.
+  let askingViews = $state(false);
+  $effect(() => {
+    const running = session?.id;
+    const solvedAt = result;
+    if (!running || askingViews) return;
+    void solvedAt;
+    const missingNow = () => kept.map((k) => k.id).filter((id) => !(`${running}:${id}` in viewAnswers));
+    if (!missingNow().length) return;
+    askingViews = true;
+    // Asked until none is missing: views kept (or answers cleared by a solve) while this runs are asked too, since
+    // the flag keeps a second run from starting meanwhile.
+    void (async () => {
+      try {
+        for (let id = untrack(missingNow)[0]; id !== undefined && session?.id === running; id = untrack(missingNow)[0]) {
+          let answer: ViewAnswer | null = null;
+          try {
+            answer = await ask<ViewAnswer>("view", { session: running, view_id: id });
+          } catch {
+            // A view dropped meanwhile has no answer: none is shown.
+          }
+          viewAnswers = { ...viewAnswers, [`${running}:${id}`]: answer };
+        }
+      } finally {
+        askingViews = false;
+      }
+    })();
+  });
+  // A new solve moves where each view's corners land: their answers are asked again.
+  let answersFor: unknown = null;
+  $effect(() => {
+    if (result !== answersFor) {
+      answersFor = result;
+      untrack(() => (viewAnswers = {}));
+    }
+  });
+  const viewOf = (id: number) => viewAnswers[`${session?.id}:${id}`] ?? null;
+  const imageOf = (id: number) => {
+    const img = viewOf(id)?.image;
+    return img ? `data:${img.mime};base64,${img.data_base64}` : null;
+  };
+
+  // ---- The target, as Eidos takes it (`eidos:calibration_target`, metres on the wire) ----
+  function eidosTarget(): Record<string, unknown> | string {
+    const m = (mm: number) => Number((mm / 1000).toFixed(5));
+    if (pattern === "checkerboard") return { kind: "chessboard", cols: safeCols - 1, rows: safeRows - 1, square_m: m(safeSquareMm) };
+    if (pattern === "charuco")
+      return { kind: "charuco", squares_x: safeCols, squares_y: safeRows, square_m: m(safeSquareMm), marker_m: m(safeMarkerMm), dictionary: "aprilTag36h11" };
+    return "Eidos takes a chessboard, a ChArUco board or single tags; an AprilGrid is not one of them. Pick ChArUco or Checkerboard.";
+  }
+
+  /** Starts a session for the target set here, or starts it again when the target changed and no view is kept. */
+  async function ensureSession(): Promise<string | null> {
+    const target = eidosTarget();
+    if (typeof target === "string") {
+      notice = { tone: "err", text: target };
+      return null;
+    }
+    const spec = JSON.stringify(target);
+    if (session && (session.target === spec || session.target === "" || kept.length > 0)) return session.id;
+    if (session) await ask("stop", { session: session.id });
+    const answer = await ask<{ session: string; camera?: string; width?: number; height?: number }>("start", {
+      camera: styxId,
+      target,
+      lens: "auto",
+      capture: "manual",
+    });
+    session = { id: answer.session, width: answer.width, height: answer.height, target: spec };
+    liveFrame = null;
+    result = null;
+    kept = [];
+    movedAt = Date.now();
+    notice = { tone: "ok", text: `Session ${answer.session} started on ${answer.camera ?? "the camera"} at ${answer.width}×${answer.height}.` };
+    return answer.session;
+  }
+
+  const startSession = () => act(async () => void (await ensureSession()));
+
+  const captureFrame = () =>
+    act(async () => {
+      const id = await ensureSession();
+      if (!id) return;
+      const answer = await ask<EFrame>("capture", { session: id });
+      takeFrame(answer);
+      notice = answer.accepted
+        ? { tone: "ok", text: `View ${answer.view_id} kept (${answer.views ?? kept.length} kept).` }
+        : { tone: "err", text: reasonText(answer.reason) || "No view kept." };
+    });
+
+  const solveIntrinsics = () =>
+    act(async () => {
+      if (!session) {
+        notice = { tone: "err", text: `Capture views first: a solve takes ${MIN_VIEWS}.` };
+        return;
+      }
+      const answer = await ask<Result>("solve", { session: session.id });
+      takeResult(answer);
+      const r = answer.report;
+      notice = r?.error
+        ? { tone: "err", text: `No fit: ${r.error}` }
+        : r?.pass
+          ? { tone: "ok", text: `Solved: ${r.rms_px?.toFixed(3)} px over ${r.views} views.` }
+          : { tone: "err", text: `Solved, but it fails its checks: ${(r?.reasons ?? []).join(", ")}` };
+      if (answer.calibration) subTab = "maps";
+    });
+
+  const dropView = (id: number) =>
+    act(async () => {
+      await ask("drop_views", { session: session?.id, views: [id] });
+      kept = kept.filter((k) => k.id !== id);
+      notice = { tone: "ok", text: `View ${id} dropped.` };
+    });
+
+  const saveOnBoard = () =>
+    act(async () => {
+      const answer = await ask<{ path?: string; tag_graph?: string }>("save", { session: session?.id, force: false });
+      savedCalibration = result?.calibration ?? savedCalibration;
+      notice = { tone: "ok", text: `Saved on the board${answer.path ? `: ${answer.path}` : ""}.${graphWords(answer.tag_graph)}` };
+    });
+
+  const stopSession = () =>
+    act(async () => {
+      const answer = await ask<{ stopped?: string }>("stop", { session: session?.id });
+      session = null;
+      liveFrame = null;
+      kept = [];
+      notice = { tone: "ok", text: `Session ${answer.stopped ?? ""} stopped.` };
+    });
+
+  // ---- The camera's modes (Styx `styx.modes`) and the calibration saved at its size ----
+  let modes = $state<Mode[]>([]);
+  const currentMode = $derived(modes.find((m) => m.current) ?? null);
+  const modeKey = (m: { width: number; height: number; fps_milli?: number }) => `${m.width}x${m.height}@${m.fps_milli ?? 0}`;
+  const modeLabel = (m: Mode) => `${m.width}×${m.height}${m.fps_milli ? ` @ ${Math.round(m.fps_milli / 1000)} fps` : ""}`;
+
+  $effect(() => {
+    const camera = styxId;
+    const board = boardId;
+    if (offered !== "yes" || !camera) return;
+    void (async () => {
+      try {
+        const raw = await call<string>("board.action", { id: board, action: "styx.modes", args: JSON.stringify({ camera }) });
+        const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+        const items: Record<string, unknown>[] = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.modes) ? parsed.modes : [];
+        if (board !== boardId) return;
+        modes = items.map((m) => ({
+          width: Number(m.width ?? 0),
+          height: Number(m.height ?? 0),
+          fps_milli: Number(m.max_fps_milli ?? 0),
+          format: String(m.format ?? ""),
+          current: Boolean(m.current),
+        }));
+      } catch (e) {
+        notice = { tone: "err", text: `The camera's modes: ${words(e)}` };
+      }
+    })();
+  });
+
+  // The calibration the board keeps for the size the camera runs at (the session's, else the current mode's).
+  $effect(() => {
+    const camera = styxId;
+    const w = session?.width ?? currentMode?.width;
+    const h = session?.height ?? currentMode?.height;
+    if (offered !== "yes" || !camera || !w || !h) return;
+    void (async () => {
+      try {
+        const answer = await ask<{ calibration?: unknown }>("get", { camera, width: w, height: h });
+        savedCalibration = answer.calibration ?? null;
+      } catch (e) {
+        savedCalibration = null;
+        if (!words(e).includes(NOT_SAVED)) notice = { tone: "err", text: words(e) };
+      }
+    })();
+  });
+
+  /** Switches the camera's mode (for every pipeline on the board, not only calibration): refused while views are kept. */
+  const switchMode = (key: string) =>
+    act(async () => {
+      const m = modes.find((x) => modeKey(x) === key);
+      if (!m) return;
+      if (session) await ask("stop", { session: session.id });
+      session = null;
+      liveFrame = null;
+      kept = [];
+      await call("board.action", {
+        id: boardId,
+        action: "styx.switch_mode",
+        args: JSON.stringify({ camera: styxId, width: m.width, height: m.height, fps_milli: m.fps_milli || undefined, format: m.format || undefined }),
+      });
+      modes = modes.map((x) => ({ ...x, current: modeKey(x) === key }));
+      notice = { tone: "ok", text: `${styxId} now runs at ${modeLabel(m)} for every pipeline on ${boardName}.` };
+    });
+
+  // ---- The calibration shown: the last solve, else the one the board keeps ----
+  const calib = $derived(readCalibration(result?.calibration) ?? readCalibration(savedCalibration));
+  const calibSource = $derived(readCalibration(result?.calibration) ? "solve" : calib ? "saved" : null);
+  const report = $derived(calibSource === "solve" ? (result?.report ?? null) : null);
+  $effect(() => {
+    const c = calib;
+    if (!c) return;
+    solved = {
+      width: c.width,
+      height: c.height,
+      rmsPx: Number((report?.rms_px ?? 0).toFixed(3)),
+      fx: c.fx,
+      fy: c.fy,
+      cx: c.cx,
+      cy: c.cy,
+      k1: c.k.k1 ?? 0,
+      k2: c.k.k2 ?? 0,
+      p1: c.k.p1 ?? 0,
+      p2: c.k.p2 ?? 0,
+      k3: c.k.k3 ?? 0,
+    };
+  });
+
+  /** A pose of Eidos's (optical frame) as this page's board pose: x right, y up, z forward; the angles of
+   *  R = Ry · Rx · Rz in that frame, as the views below draw a pose. */
+  function poseOf(p: EPose): BoardPose3D {
+    const { w, x, y, z } = p.rotation;
+    const n = Math.hypot(w, x, y, z) || 1;
+    const [qw, qx, qy, qz] = [w / n, x / n, y / n, z / n];
+    const r = [
+      [1 - 2 * (qy * qy + qz * qz), 2 * (qx * qy - qw * qz), 2 * (qx * qz + qw * qy)],
+      [2 * (qx * qy + qw * qz), 1 - 2 * (qx * qx + qz * qz), 2 * (qy * qz - qw * qx)],
+      [2 * (qx * qz - qw * qy), 2 * (qy * qz + qw * qx), 1 - 2 * (qx * qx + qy * qy)],
+    ];
+    // y flipped on both sides (y down → y up).
+    const f = [1, -1, 1];
+    const m = r.map((row, i) => row.map((v, j) => v * f[i]! * f[j]!));
+    const d = (a: number) => Number(((a * 180) / Math.PI).toFixed(1));
+    return {
+      tx: p.translation.x,
+      ty: -p.translation.y,
+      tz: p.translation.z,
+      rxDeg: d(Math.asin(Math.max(-1, Math.min(1, -m[1]![2]!)))),
+      ryDeg: d(Math.atan2(m[0]![2]!, m[2]![2]!)),
+      rzDeg: d(Math.atan2(m[1]![0]!, m[1]![1]!)),
+    };
+  }
+
+  // The per-view results of the last solve, as the views below take them.
+  $effect(() => {
+    const per = report?.per_view ?? [];
+    const c = calib;
+    const list: CalibFrame[] = [];
+    for (const v of per) {
+      if (!v.camera_from_target || !c) continue;
+      const pose = poseOf(v.camera_from_target);
+      const k = kept.find((x) => x.id === v.view_id);
+      const answer = untrack(() => viewOf(v.view_id));
+      const cornerErrors: CornerResidual[] = [];
+      answer?.detected.forEach((dpt, i) => {
+        const rp = answer.reprojected[i];
+        if (!dpt || !rp) return;
+        const du = rp[0] - dpt[0];
+        const dv = rp[1] - dpt[1];
+        cornerErrors.push({ col: i, row: 0, u: dpt[0], v: dpt[1], du, dv, errPx: Math.hypot(du, dv) });
+      });
+      list.push({
+        id: v.view_id,
+        capturedAt: "",
+        capturedCorners: k?.corners ?? answer?.detected.filter(Boolean).length ?? 0,
+        cornerRatio: 1,
+        targetSpec: null,
+        reprojPx: Number(v.rms_px.toFixed(3)),
+        cx: Math.max(0, Math.min(1, (c.cx + (c.fx * pose.tx) / Math.max(0.05, pose.tz)) / c.width)),
+        cy: Math.max(0, Math.min(1, (c.cy - (c.fy * pose.ty) / Math.max(0.05, pose.tz)) / c.height)),
+        tiltDeg: Math.round(k?.tilt ?? pose.rzDeg),
+        pose,
+        imgUrl: untrack(() => imageOf(v.view_id)),
+        cornerErrors,
+        fromBoard: true,
+      });
+    }
+    frames = list;
+  });
+  // A view's answer coming in fills its corners and image in.
+  $effect(() => {
+    void viewAnswers;
+    untrack(() => {
+      if (!frames.some((f) => f.fromBoard)) return;
+      frames = frames.map((f) => {
+        const answer = viewOf(f.id);
+        if (!answer || (f.cornerErrors?.length && f.imgUrl)) return f;
+        const cornerErrors: CornerResidual[] = [];
+        answer.detected.forEach((dpt, i) => {
+          const rp = answer.reprojected[i];
+          if (!dpt || !rp) return;
+          const du = rp[0] - dpt[0];
+          const dv = rp[1] - dpt[1];
+          cornerErrors.push({ col: i, row: 0, u: dpt[0], v: dpt[1], du, dv, errPx: Math.hypot(du, dv) });
+        });
+        return { ...f, cornerErrors, imgUrl: imageOf(f.id) };
+      });
+    });
+  });
+
+  // ---- The preview, and the board's corners on the very frame they were found on ----
+  type Shot = { ts: number; src: string };
+  /** The preview frames of the last second or so, by capture time. Not reactive: read by `pairPreview`. */
+  let ring: Shot[] = [];
+  let latestShot = $state<{ src: string; ts: number | null } | null>(null);
+  let paired = $state<{ shot: Shot; frame: EFrame } | null>(null);
+  function pairPreview() {
+    const f = liveFrame;
+    if (!f || f.timestamp_ns === undefined || paired?.frame.timestamp_ns === f.timestamp_ns) return;
+    const shot = ring.find((s) => s.ts === f.timestamp_ns);
+    if (shot) paired = { shot, frame: f };
+  }
+  /** What the preview shows: the frame the board read while it is recent (a second), else the newest frame. */
+  const shownPreview = $derived.by(() => {
+    if (paired && latestShot?.ts != null && latestShot.ts - paired.shot.ts < 1e9) return { src: paired.shot.src, frame: paired.frame };
+    return latestShot ? { src: latestShot.src, frame: null } : null;
+  });
+  const frameState = $derived(
+    !session
+      ? offered === "none"
+        ? `${boardName} has no calibration session`
+        : "No session running"
+      : !liveFrame
+        ? "Waiting for the board's first frame"
+        : liveFrame.detected
+          ? liveFrame.accepted === false && liveFrame.reason
+            ? reasonText(liveFrame.reason)
+            : "Target found"
+          : reasonText(liveFrame.reason) || "No target in view",
+  );
+
+  // The field of view: the solve's own (Eidos works it out for the lens it fitted); for a kept pinhole calibration,
+  // from its focal lengths; a kept fisheye's needs its model, so none is shown.
+  const pinholeFov = (size: number, f: number) => Number(((2 * Math.atan(size / (2 * Math.max(1, f))) * 180) / Math.PI).toFixed(1));
+  const fovH = $derived(report?.fov_horizontal_deg ?? (calib?.lens === "pinhole" ? pinholeFov(solved.width, solved.fx) : null));
+  const fovV = $derived(report?.fov_vertical_deg ?? (calib?.lens === "pinhole" ? pinholeFov(solved.height, solved.fy) : null));
+  const fovText = $derived(fovH !== null && fovV !== null ? `FOV ${Number(fovH).toFixed(1)}°×${Number(fovV).toFixed(1)}°` : "FOV —");
+  const exportFile = $derived(calib ? buildCalibExportPayload(exportFormat) : null);
+
+  // ---- Where the camera sits on the robot: the board keeps it (`camera.mount.get` / `camera.mount.set`, as
+  // rig_from_camera); the robot's own size (frame, bumpers) is this computer's, for the drawing only.
+  /** What the board said of the mount: asking, none kept, kept, changed here since, or no mount calls. */
+  let mountState = $state<"asking" | "none" | "kept" | "changed" | "absent">("asking");
+  let mountLoaded = "";
+  $effect(() => {
+    const board = boardId;
+    const camera = styxId;
+    if (!board || !camera || `${board}|${camera}` === mountLoaded) return;
+    mountLoaded = `${board}|${camera}`;
+    mountState = "asking";
+    void (async () => {
+      try {
+        const answer = await call<{ transform?: Transform | null }>("board.camera.mount.get", { id: board, camera });
+        if (answer.transform) {
+          const m = transformMount(answer.transform);
+          const r = (v: number, d: number) => Number(v.toFixed(d));
+          mountX = r(m.forward, 3);
+          mountY = r(m.left, 3);
+          mountZ = r(m.up, 3);
+          yawDeg = r(m.turn, 1);
+          // This page's pitch turns the lens down (its drawing's rotation.x); the board's tilt turns it up.
+          pitchDeg = r(-m.tilt, 1);
+          rollDeg = r(m.roll, 1);
+        }
+        mountState = answer.transform ? "kept" : "none";
+      } catch (e) {
+        mountState = words(e).includes(NOT_OFFERED) ? "absent" : "none";
+      }
+    })();
+  });
+  // An edit after the board's answer is not kept until it is saved.
+  $effect(() => {
+    void [mountX, mountY, mountZ, rollDeg, pitchDeg, yawDeg];
+    untrack(() => {
+      if (mountState === "kept" || mountState === "none") mountState = "changed";
+    });
+  });
+  const saveMountOnBoard = () =>
+    act(async () => {
+      const answer = await call<{ path?: string; tag_graph?: string }>("board.camera.mount.set", {
+        id: boardId,
+        camera: styxId,
+        transform: mountTransform({ forward: mountX, left: mountY, up: mountZ, turn: yawDeg, tilt: -pitchDeg, roll: rollDeg }),
+      });
+      persistMount();
+      mountState = "kept";
+      notice = { tone: "ok", text: `Mount kept on ${boardName}${answer.path ? `: ${answer.path}` : ""}.${graphWords(answer.tag_graph)}` };
+    });
+
   const captureCamKey = $derived(
-    subTab === "capture" && boardId && cameras[0]
-      ? `${boardId}|${cameras[0].id}|${cameras[0].kind === "http" ? cameras[0].url : cameras[0].topic}`
+    subTab === "capture" && boardId && (calibCam ?? cameras[0])
+      ? `${boardId}|${(calibCam ?? cameras[0])!.id}`
       : "",
   );
   $effect(() => {
     const key = captureCamKey;
     if (!key) return;
-    const cam = untrack(() => cameras[0]);
+    const cam = untrack(() => calibCam ?? cameras[0]);
     const bid = untrack(() => boardId);
     if (!cam || !bid) return;
+    ring = [];
+    paired = null;
+    latestShot = null;
     return startCameraStream(bid, cam, (u) => {
-      if (u.src) livePreviewUrl = u.src;
+      if (u.status !== "live" || !u.src) return;
+      const ts = u.source?.timestampNs ?? null;
+      latestShot = { src: u.src, ts };
+      if (ts !== null) {
+        ring.push({ ts, src: u.src });
+        if (ring.length > 40) ring.shift();
+        pairPreview();
+      }
     });
   });
 
-  function captureFrame() {
-    const id = nextFrameId++;
-    const cx = Number((0.18 + ((id * 0.29) % 0.64)).toFixed(2));
-    const cy = Number((0.2 + ((id * 0.37) % 0.62)).toFixed(2));
-    const reprojPx = Number((0.16 + ((id * 7) % 19) * 0.012).toFixed(2));
-    const tz = Number((0.64 + ((id * 17) % 52) * 0.01).toFixed(2));
-    const tx = Number(((cx - 0.5) * tz * 0.95).toFixed(3));
-    const ty = Number(((0.5 - cy) * tz * 0.72).toFixed(3));
-    const rxDeg = ((id * 19) % 52) - 26;
-    const ryDeg = ((id * 23) % 56) - 28;
-    const rzDeg = ((id * 11) % 36) - 18;
-    const now = new Date();
-    const ts = `${String(now.getMinutes()).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}`;
-    frames = [
-      ...frames,
-      {
-        id,
-        capturedAt: ts,
-        capturedCorners: expectedCorners,
-        cornerRatio: 1.0,
-        targetSpec: boardSpecCode,
-        reprojPx,
-        cx,
-        cy,
-        tiltDeg: rzDeg,
-        pose: { tx, ty, tz, rxDeg, ryDeg, rzDeg },
-        imgUrl: livePreviewUrl,
-      },
-    ];
-    selectedFrameId = id;
-    notice = {
-      tone: "ok",
-      text: `Captured frame #${id} (${expectedCorners} corners · ${boardSpecCode} · ${reprojPx} px RMS).`,
-    };
+  function computeFrameCornerResiduals(frame: CalibFrame): CornerResidual[] {
+    return frame.cornerErrors ?? [];
   }
 
-  function solveIntrinsics() {
-    if (frames.length < 4) {
-      notice = { tone: "err", text: "Capture at least 4 calibration frames covering all corners before solving." };
+  /** A calibration file (Eidos, OpenCV or PhotonVision) put on the board for the camera (`calibration.put`), and
+   *  read back from it: what it holds is then the calibration shown. A file that is not one is refused in plain words. */
+  async function parseAndApplyCalibJson(rawText: string, sourceName: string) {
+    const imported = importCalibration(rawText);
+    if ("error" in imported) {
+      notice = { tone: "err", text: `${sourceName}: ${imported.error}` };
       return;
     }
-    const meanErr = frames.reduce((a, f) => a + f.reprojPx, 0) / frames.length;
-    solved = { ...solved, rmsPx: Number(meanErr.toFixed(3)) };
-    notice = { tone: "ok", text: `Solved intrinsics from ${frames.length} frames (RMS ${solved.rmsPx} px).` };
-    subTab = "maps";
-  }
-
-  function computeFrameCornerResiduals(
-    frame: CalibFrame,
-    params: typeof solved = solved,
-    cols = safeCols,
-    rows = safeRows,
-    sqMm = safeSquareMm,
-  ): CornerResidual[] {
-    if (frame.cornerErrors && frame.cornerErrors.length > 0) {
-      return frame.cornerErrors;
-    }
-    const { fx, fy, cx, cy } = params;
-    const rx = (frame.pose.rxDeg * Math.PI) / 180;
-    const ry = (frame.pose.ryDeg * Math.PI) / 180;
-    const rz = (frame.pose.rzDeg * Math.PI) / 180;
-    const cxR = Math.cos(rx), sxR = Math.sin(rx);
-    const cyR = Math.cos(ry), syR = Math.sin(ry);
-    const czR = Math.cos(rz), szR = Math.sin(rz);
-    const bwM = (cols * sqMm) / 1000;
-    const bhM = (rows * sqMm) / 1000;
-    const nCols = Math.max(1, cols - 1);
-    const nRows = Math.max(1, rows - 1);
-    const detectedLimit = Math.min(nCols * nRows, frameCorners(frame));
-    const list: CornerResidual[] = [];
-    let idx = 0;
-
-    for (let r = 1; r <= nRows; r++) {
-      for (let c = 1; c <= nCols; c++) {
-        if (idx >= detectedLimit) break;
-        const bx = -bwM / 2 + (c * sqMm) / 1000;
-        const by = bhM / 2 - (r * sqMm) / 1000;
-        const x1 = bx * czR - by * szR;
-        const y1 = bx * szR + by * czR;
-        const y2 = y1 * cxR;
-        const z2 = y1 * sxR;
-        const x3 = x1 * cyR + z2 * syR + frame.pose.tx;
-        const y3 = y2 + frame.pose.ty;
-        const z3 = Math.max(0.25, -x1 * syR + z2 * cyR + frame.pose.tz);
-        const u0 = cx + (x3 / z3) * fx;
-        const v0 = cy - (y3 / z3) * fy;
-        const [ddu, ddv] = brownConradyDelta(u0, v0, params, 1);
-
-        const normR = Math.hypot(
-          (c - (nCols + 1) / 2) / Math.max(1, nCols / 2),
-          (r - (nRows + 1) / 2) / Math.max(1, nRows / 2),
-        );
-        const seed = Math.sin(frame.id * 91.7 + r * 37.3 + c * 17.9) * 43758.5453;
-        const frac = seed - Math.floor(seed);
-        const angle = frac * Math.PI * 2;
-        const errPx =
-          frame.reprojPx * (0.55 + 0.55 * normR) * (0.65 + (0.7 * ((idx * 13 + frame.id * 7) % 10)) / 9);
-        const du = Math.cos(angle) * errPx;
-        const dv = Math.sin(angle) * errPx;
-        list.push({
-          col: c,
-          row: r,
-          u: Number((u0 + ddu).toFixed(2)),
-          v: Number((v0 + ddv).toFixed(2)),
-          du: Number(du.toFixed(4)),
-          dv: Number(dv.toFixed(4)),
-          errPx: Number(errPx.toFixed(4)),
-        });
-        idx++;
-      }
-    }
-    return list;
-  }
-
-  function buildVerificationExportBlock() {
-    return {
-      overallRmsePx: solved.rmsPx,
-      fovDeg: { horizontal: fovH, vertical: fovV },
-      peakDistortionPx: maxDistPx,
-      coverage: { ...poseCoverageStats },
-      radialDistortionCurve: radialCurvePoints.map((pt) => ({
-        r: Number(pt.r.toFixed(4)),
-        drPx: Number(pt.dr.toFixed(4)),
-      })),
-      perFrameRmse: frames.map((f) => ({
-        frameId: f.id,
-        capturedAt: f.capturedAt,
-        corners: frameCorners(f),
-        rmsePx: f.reprojPx,
-      })),
-      boardPoses: frames.map((f) => ({
-        frameId: f.id,
-        capturedAt: f.capturedAt,
-        corners: frameCorners(f),
-        reprojPx: f.reprojPx,
-        cx: f.cx,
-        cy: f.cy,
-        tiltDeg: f.tiltDeg,
-        pose: { ...f.pose },
-      })),
-      cornerReprojectionErrors: frames.map((f) => {
-        const corners = computeFrameCornerResiduals(f);
-        const maxPx = corners.reduce((m, c) => Math.max(m, c.errPx), 0);
-        return {
-          frameId: f.id,
-          rmsePx: f.reprojPx,
-          maxPx: Number(maxPx.toFixed(4)),
-          corners,
-        };
-      }),
-    };
-  }
-
-  // Parse & restore HeliOS / Atlas Full JSON, OpenCV JSON, or PhotonVision JSON — restoring full Verify analysis!
-  function parseAndApplyCalibJson(rawText: string, sourceName: string) {
-    try {
-      const obj = JSON.parse(rawText) as Record<string, any>;
-      const camMat: number[] | undefined =
-        obj.cameraIntrinsics?.data ??
-        (Array.isArray(obj.cameraMatrix)
-          ? obj.cameraMatrix.flat()
-          : Array.isArray(obj.camera_matrix)
-            ? obj.camera_matrix.flat()
-            : undefined);
-      const dist: number[] | undefined =
-        obj.distCoeffs?.data ??
-        (Array.isArray(obj.distortion?.coefficients)
-          ? obj.distortion.coefficients
-          : Array.isArray(obj.distortion_coefficients)
-            ? obj.distortion_coefficients.flat()
-            : Array.isArray(obj.dist_coeffs)
-              ? obj.dist_coeffs.flat()
-              : Array.isArray(obj.distortion)
-                ? obj.distortion
-                : undefined);
-      const width = Number(obj.resolution?.width ?? obj.image_width ?? obj.width ?? solved.width);
-      const height = Number(obj.resolution?.height ?? obj.image_height ?? obj.height ?? solved.height);
-      const fx = Number(camMat?.[0] ?? obj.intrinsics?.fx ?? obj.fx ?? solved.fx);
-      const fy = Number(camMat?.[4] ?? obj.intrinsics?.fy ?? obj.fy ?? solved.fy);
-      const cx = Number(camMat?.[2] ?? obj.intrinsics?.cx ?? obj.cx ?? solved.cx);
-      const cy = Number(camMat?.[5] ?? obj.intrinsics?.cy ?? obj.cy ?? solved.cy);
-      const k1 = Number(dist?.[0] ?? obj.distortion?.k1 ?? obj.k1 ?? solved.k1);
-      const k2 = Number(dist?.[1] ?? obj.distortion?.k2 ?? obj.k2 ?? solved.k2);
-      const p1 = Number(dist?.[2] ?? obj.distortion?.p1 ?? obj.p1 ?? solved.p1);
-      const p2 = Number(dist?.[3] ?? obj.distortion?.p2 ?? obj.p2 ?? solved.p2);
-      const k3 = Number(dist?.[4] ?? obj.distortion?.k3 ?? obj.k3 ?? solved.k3);
-
-      const verif = obj.verification ?? obj.atlasMeta?.verification;
-      const rmsPx = Number(verif?.overallRmsePx ?? obj.meanError ?? obj.rms ?? obj.rmsPx ?? solved.rmsPx);
-      if (![fx, fy, cx, cy, k1, k2].every(Number.isFinite)) {
-        throw new Error("Could not find valid intrinsics (fx/fy/cx/cy/k1/k2) in JSON.");
-      }
-
-      solved = {
-        width: Math.max(64, Math.round(width)),
-        height: Math.max(64, Math.round(height)),
-        rmsPx: Number(rmsPx.toFixed(4)),
-        fx,
-        fy,
-        cx,
-        cy,
-        k1,
-        k2,
-        p1: Number.isFinite(p1) ? p1 : 0,
-        p2: Number.isFinite(p2) ? p2 : 0,
-        k3: Number.isFinite(k3) ? k3 : 0,
-      };
-      const matchedRes = `${solved.width}×${solved.height}`;
-      if ((CALIB_RESOLUTIONS as readonly string[]).includes(matchedRes)) {
-        calibRes = matchedRes;
-      }
-
-      // Restore board spec if present
-      const bSpec = obj.boardSpec ?? obj.atlasMeta?.boardSpec ?? (typeof obj.board_spec === "object" ? obj.board_spec : null);
-      if (bSpec && typeof bSpec === "object") {
-        if (bSpec.pattern === "charuco" || bSpec.pattern === "aprilgrid" || bSpec.pattern === "checkerboard") {
-          pattern = bSpec.pattern;
-        }
-        if (typeof bSpec.cols === "number" && Number.isFinite(bSpec.cols)) boardCols = Math.max(3, Math.min(20, Math.round(bSpec.cols)));
-        if (typeof bSpec.rows === "number" && Number.isFinite(bSpec.rows)) boardRows = Math.max(3, Math.min(16, Math.round(bSpec.rows)));
-        if (typeof bSpec.squareMm === "number" && Number.isFinite(bSpec.squareMm)) squareMm = Math.max(8, Math.min(80, bSpec.squareMm));
-        if (typeof bSpec.markerMm === "number" && Number.isFinite(bSpec.markerMm)) markerMm = Math.max(4, Math.min(squareMm - 2, bSpec.markerMm));
-      }
-
-      // Restore camera mount pose if present
-      const mPose = obj.mountMeters ?? obj.atlasMeta?.mountMeters;
-      if (mPose && typeof mPose === "object") {
-        if (typeof mPose.x === "number" && Number.isFinite(mPose.x)) mountX = mPose.x;
-        if (typeof mPose.y === "number" && Number.isFinite(mPose.y)) mountY = mPose.y;
-        if (typeof mPose.z === "number" && Number.isFinite(mPose.z)) mountZ = Math.max(0.06, mPose.z);
-        if (typeof mPose.rollDeg === "number" && Number.isFinite(mPose.rollDeg)) rollDeg = mPose.rollDeg;
-        if (typeof mPose.pitchDeg === "number" && Number.isFinite(mPose.pitchDeg)) pitchDeg = mPose.pitchDeg;
-        if (typeof mPose.yawDeg === "number" && Number.isFinite(mPose.yawDeg)) yawDeg = mPose.yawDeg;
-      }
-
-      // Restore full frame poses, per-frame RMSE, and corner reprojection errors for Verify suite
-      const cornerErrByFrame = new Map<number, CornerResidual[]>();
-      if (Array.isArray(verif?.cornerReprojectionErrors)) {
-        for (const entry of verif.cornerReprojectionErrors) {
-          const fid = Number(entry?.frameId ?? entry?.id);
-          if (Number.isFinite(fid) && Array.isArray(entry?.corners)) {
-            const parsedCorners: CornerResidual[] = [];
-            for (const c of entry.corners) {
-              if (
-                typeof c?.u === "number" &&
-                typeof c?.v === "number" &&
-                typeof c?.du === "number" &&
-                typeof c?.dv === "number" &&
-                typeof c?.errPx === "number"
-              ) {
-                parsedCorners.push({
-                  col: Number(c.col ?? 0),
-                  row: Number(c.row ?? 0),
-                  u: c.u,
-                  v: c.v,
-                  du: c.du,
-                  dv: c.dv,
-                  errPx: c.errPx,
-                });
-              }
-            }
-            if (parsedCorners.length > 0) cornerErrByFrame.set(fid, parsedCorners);
-          }
-        }
-      }
-
-      const rawPoses: any[] | undefined =
-        (Array.isArray(verif?.boardPoses) ? verif.boardPoses : undefined) ??
-        (Array.isArray(obj.observations) ? obj.observations : undefined) ??
-        (Array.isArray(verif?.perFrameRmse) ? verif.perFrameRmse : undefined);
-
-      let restoredFramesCount = 0;
-      if (rawPoses && rawPoses.length > 0) {
-        const restored: CalibFrame[] = [];
-        const expCorners = Math.max(1, (safeCols - 1) * (safeRows - 1));
-        rawPoses.forEach((rawF, idx) => {
-          const id = Number(rawF?.frameId ?? rawF?.id ?? idx + 1);
-          const reprojPx = Number(rawF?.reprojPx ?? rawF?.rmsePx ?? rmsPx);
-          const corners = typeof rawF?.corners === "number" && Number.isFinite(rawF.corners) ? Math.max(1, Math.round(rawF.corners)) : expCorners;
-          const p = rawF?.pose ?? {};
-          const tz = typeof p.tz === "number" && Number.isFinite(p.tz) ? p.tz : Number((0.72 + (idx % 5) * 0.1).toFixed(2));
-          const tx = typeof p.tx === "number" && Number.isFinite(p.tx) ? p.tx : Number((((idx % 3) - 1) * 0.2).toFixed(3));
-          const ty = typeof p.ty === "number" && Number.isFinite(p.ty) ? p.ty : Number(((idx % 2 === 0 ? 1 : -1) * 0.14).toFixed(3));
-          const rxDeg = typeof p.rxDeg === "number" && Number.isFinite(p.rxDeg) ? p.rxDeg : ((idx * 17) % 44) - 22;
-          const ryDeg = typeof p.ryDeg === "number" && Number.isFinite(p.ryDeg) ? p.ryDeg : ((idx * 23) % 48) - 24;
-          const rzDeg = typeof p.rzDeg === "number" && Number.isFinite(p.rzDeg) ? p.rzDeg : Number(rawF?.tiltDeg ?? 0);
-          const cxNorm = typeof rawF?.cx === "number" && Number.isFinite(rawF.cx) ? rawF.cx : Math.max(0.1, Math.min(0.9, 0.5 + tx / Math.max(0.4, tz)));
-          const cyNorm = typeof rawF?.cy === "number" && Number.isFinite(rawF.cy) ? rawF.cy : Math.max(0.1, Math.min(0.9, 0.5 - ty / Math.max(0.4, tz)));
-          restored.push({
-            id: Number.isFinite(id) ? Math.round(id) : idx + 1,
-            capturedAt: typeof rawF?.capturedAt === "string" ? rawF.capturedAt : `00:${String(idx * 4).padStart(2, "0")}`,
-            capturedCorners: corners,
-            cornerRatio: Math.min(1, corners / expCorners),
-            targetSpec: typeof bSpec?.code === "string" ? bSpec.code : null,
-            reprojPx: Number.isFinite(reprojPx) ? Number(reprojPx.toFixed(3)) : solved.rmsPx,
-            cx: Number(cxNorm.toFixed(2)),
-            cy: Number(cyNorm.toFixed(2)),
-            tiltDeg: Math.round(rzDeg),
-            pose: { tx, ty, tz, rxDeg, ryDeg, rzDeg },
-            imgUrl: null,
-            cornerErrors: cornerErrByFrame.get(Math.round(id)),
-          });
-        });
-        if (restored.length > 0) {
-          frames = restored;
-          nextFrameId = restored.reduce((m, f) => Math.max(m, f.id), 0) + 1;
-          selectedFrameId = restored[0]!.id;
-          restoredFramesCount = restored.length;
-        }
-      }
-
-      // Sync format selector to detected schema
-      if (obj.schema?.includes("atlas") || obj.schema?.includes("helios") || obj.format === "helios") {
-        exportFormat = "helios";
-      } else if (obj.format === "opencv" || Array.isArray(obj.camera_matrix)) {
-        exportFormat = "opencv";
-      } else if (obj.cameraIntrinsics?.data) {
-        exportFormat = "photonvision";
-      }
-
+    await act(async () => {
+      const answer = await call<{ path?: string }>("board.calibration.put", {
+        id: boardId,
+        camera: styxId,
+        width: imported.width,
+        height: imported.height,
+        calibration: imported.calibration,
+      });
+      const back = await ask<{ calibration?: unknown }>("get", { camera: styxId, width: imported.width, height: imported.height });
+      savedCalibration = back.calibration ?? null;
+      result = null;
       notice = {
         tone: "ok",
-        text: `Imported calibration from ${sourceName} (${solved.width}×${solved.height}, RMS ${solved.rmsPx} px${restoredFramesCount > 0 ? `, ${restoredFramesCount} poses restored` : ""}).`,
+        text: `${sourceName} (${imported.format}, ${imported.width}×${imported.height}) is kept on the board${answer.path ? `: ${answer.path}` : ""}.`,
       };
       subTab = "maps";
-    } catch (e) {
-      notice = { tone: "err", text: `Calibration import failed: ${e instanceof Error ? e.message : String(e)}` };
-    }
+    });
   }
 
+  // One picker for the window and the UI bridge: the window's is the system dialog, the bridge's answers with the
+  // file the simulated world queued (`sim.pick_calibration`).
   async function handleImportClick() {
-    if (IS_WEB_MODE) {
-      webImportInputEl?.click();
-      return;
-    }
     try {
       const res = await call<{ opened: boolean; name?: string; path?: string; content?: string }>("file.open_text", {
         title: "Import Calibration JSON",
         extensions: ["json"],
       });
       if (!res?.opened || typeof res.content !== "string") return; // cancelled silently
-      parseAndApplyCalibJson(res.content, res.name || res.path || "calibration.json");
+      await parseAndApplyCalibJson(res.content, res.name || res.path || "calibration.json");
     } catch (e) {
       notice = { tone: "err", text: `Calibration import failed: ${e instanceof Error ? e.message : String(e)}` };
     }
   }
 
-  async function importCalibFileEvent(event: Event) {
-    const input = event.currentTarget as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file) return;
-    try {
-      parseAndApplyCalibJson(await file.text(), file.name);
-    } finally {
-      input.value = "";
-    }
-  }
-
-  function buildCalibExportPayload(fmt: ExportFormat = exportFormat): { content: string; filename: string } {
-    const safeSlug = boardName.replace(/[^a-z0-9-_]+/gi, "_") || "camera";
-    const boardSpecObj = {
-      code: boardSpecCode,
-      pattern,
-      cols: safeCols,
-      rows: safeRows,
-      squareMm: safeSquareMm,
-      markerMm: safeMarkerMm,
-      family: boardFamily,
-      internalCorners: expectedCorners,
-    };
-    const mountObj = { x: mountX, y: mountY, z: mountZ, rollDeg, pitchDeg, yawDeg };
-    const verification = buildVerificationExportBlock();
-
-    let payload: Record<string, unknown>;
-    let filename: string;
-
-    if (fmt === "opencv") {
-      payload = {
-        format: "opencv",
-        camera_name: boardName,
-        exported_at: new Date().toISOString(),
-        board_spec_code: boardSpecCode,
-        boardSpec: boardSpecObj,
-        image_width: solved.width,
-        image_height: solved.height,
-        camera_matrix: [
-          [solved.fx, 0, solved.cx],
-          [0, solved.fy, solved.cy],
-          [0, 0, 1],
-        ],
-        distortion_model: "plumb_bob",
-        distortion_coefficients: [solved.k1, solved.k2, solved.p1, solved.p2, solved.k3],
-        rms: solved.rmsPx,
-        frames_used: frames.length,
-        mountMeters: mountObj,
-      };
-      filename = `opencv-calib-${safeSlug}-${solved.width}x${solved.height}.json`;
-    } else if (fmt === "helios") {
-      payload = {
-        schema: "atlas.calibration.v2",
-        format: "helios",
-        board: boardName,
-        teamNumber: Number(teamNumber) || prefs.defaultTeam,
-        exportedAt: new Date().toISOString(),
-        boardSpec: boardSpecObj,
-        resolution: { width: solved.width, height: solved.height },
-        cameraMatrix: [
-          [solved.fx, 0, solved.cx],
-          [0, solved.fy, solved.cy],
-          [0, 0, 1],
-        ],
-        intrinsics: { fx: solved.fx, fy: solved.fy, cx: solved.cx, cy: solved.cy },
-        distortion: {
-          model: "brown-conrady",
-          k1: solved.k1,
-          k2: solved.k2,
-          p1: solved.p1,
-          p2: solved.p2,
-          k3: solved.k3,
-          coefficients: [solved.k1, solved.k2, solved.p1, solved.p2, solved.k3],
-        },
-        rmsPx: solved.rmsPx,
-        fovDeg: { horizontal: fovH, vertical: fovV },
-        mountMeters: mountObj,
-        ...(includeVerifyMetrics ? { verification } : {}),
-        observations: frames.map((f) => ({
-          id: f.id,
-          capturedAt: f.capturedAt,
-          corners: frameCorners(f),
-          reprojPx: f.reprojPx,
-          cx: f.cx,
-          cy: f.cy,
-          tiltDeg: f.tiltDeg,
-          pose: f.pose,
-        })),
-      };
-      filename = `helios-atlas-calib-${safeSlug}-${solved.width}x${solved.height}.json`;
-    } else {
-      // PhotonVision native calibration JSON schema + additive atlasMeta
-      payload = {
-        resolution: { width: solved.width, height: solved.height },
-        cameraIntrinsics: {
-          rows: 3,
-          cols: 3,
-          type: 6,
-          data: [solved.fx, 0, solved.cx, 0, solved.fy, solved.cy, 0, 0, 1],
-        },
-        distCoeffs: {
-          rows: 1,
-          cols: 5,
-          type: 6,
-          data: [solved.k1, solved.k2, solved.p1, solved.p2, solved.k3],
-        },
-        calobjectWarp: [0, 0],
-        meanError: solved.rmsPx,
-        board: boardName,
-        boardSpecCode,
-        mountMeters: mountObj,
-        atlasMeta: {
-          schema: "atlas.calibration.v2",
-          boardSpec: boardSpecObj,
-          mountMeters: mountObj,
-        },
-      };
-      filename = `photonvision-calib-${safeSlug}-${solved.width}x${solved.height}.json`;
-    }
-
-    return { content: JSON.stringify(payload, null, 2), filename };
+  function buildCalibExportPayload(fmt: ExportFormat = exportFormat): { content: string; filename: string } | { error: string } {
+    if (!calib) return { error: "There is no calibration yet: solve one, or import a file." };
+    return exportCalibration(fmt, calib, { camera: styxId || boardName, rmsPx: report?.rms_px ?? null });
   }
 
   async function saveCalibExport() {
     if (exportSaving) return;
     exportSaving = true;
     try {
-      const { content, filename } = buildCalibExportPayload(exportFormat);
+      const file = buildCalibExportPayload(exportFormat);
+      if ("error" in file) {
+        notice = { tone: "err", text: file.error };
+        return;
+      }
+      const { content, filename } = file;
       if (!IS_WEB_MODE) {
         const res = await call<{ saved: boolean; path?: string; display_path?: string }>("file.save_text", {
           title: "Save Calibration JSON",
@@ -1202,6 +1290,7 @@
     p: typeof solved,
     amp = 1,
   ): [number, number] {
+    if (calib) return shiftPx(calib, u, v, amp);
     const x = (u - p.cx) / Math.max(1, p.fx);
     const y = (v - p.cy) / Math.max(1, p.fy);
     const r2 = x * x + y * y;
@@ -2012,6 +2101,8 @@
       const bwM = (cols * sqMm) / 1000;
       const bhM = (rows * sqMm) / 1000;
 
+      // A view of the board's is drawn over its own frame's picture: no board is drawn for it.
+      if (!frame.fromBoard) {
       // Draw perspective-projected board outline & subtle square fill
       const b0 = projectBoardPt(-bwM / 2, bhM / 2);
       const b1 = projectBoardPt(bwM / 2, bhM / 2);
@@ -2066,9 +2157,10 @@
         }
       }
 
+      }
       // Draw all detected internal corners + magnified green/amber/crimson error vectors
       // Uses imported per-corner residuals when present, else deterministic Brown-Conrady residuals.
-      const residuals = computeFrameCornerResiduals(frame, params, cols, rows, sqMm);
+      const residuals = computeFrameCornerResiduals(frame);
       let sumSq = 0;
       let peakErr = 0;
       let greenCnt = 0;
@@ -2446,19 +2538,12 @@
     <h2>Calibration &amp; Robot Mount Studio</h2>
     <span class="sp"></span>
     {#if subTab === "mount"}
-      <span class="chip {saveStatus === 'saved' ? 'ok' : 'warn'} mono">
-        {saveStatus === "saved" ? "Saved ✓" : "Unsaved"}
+      <span class="chip {mountState === 'kept' ? 'ok' : mountState === 'changed' ? 'warn' : 'neu'} mono" data-calib-mount={mountState}>
+        {mountState === "kept" ? `Kept on ${boardName}` : mountState === "changed" ? "Changed, not saved" : mountState === "none" ? "No mount kept" : mountState === "absent" ? "No mount on this board" : "Asking the board…"}
       </span>
       <PrefsControls showUnits={true} compact={true} />
     {/if}
     <div class="header-io" data-calib-io>
-      <input
-        bind:this={webImportInputEl}
-        type="file"
-        accept=".json"
-        style="display:none"
-        onchange={importCalibFileEvent}
-      />
       <button
         type="button"
         class="btn sm"
@@ -2634,15 +2719,11 @@
           type="button"
           class="btn pri"
           style="margin-top:auto"
-          onclick={() => {
-            persistMount();
-            notice = {
-              tone: "ok",
-              text: `Saved mount pose (${dispLen(mountX)}, ${dispLen(mountY)}, ${dispLen(mountZ)} ${prefs.unitLength}; RPY ${rollDeg}°/${pitchDeg}°/${yawDeg}°) for ${boardName}.`,
-            };
-          }}
+          disabled={busy || !styxId || mountState === "absent" || mountState === "asking"}
+          onclick={saveMountOnBoard}
+          data-calib-mount-save
         >
-          <Icon name="check" />Save Camera Transform
+          <Icon name="check" />Save on {boardName}
         </button>
       </aside>
     </div>
@@ -2651,7 +2732,7 @@
     <div class="cap-split">
       <div class="cap-main">
         <div class="cap-bar">
-          <select class="sel" bind:value={pattern} aria-label="Target pattern">
+          <select class="sel" bind:value={pattern} aria-label="Target pattern" disabled={kept.length > 0}>
             <option value="charuco">ChArUco (tag36h11)</option>
             <option value="aprilgrid">AprilGrid (tag36h11)</option>
             <option value="checkerboard">Checkerboard</option>
@@ -2659,12 +2740,16 @@
           <select
             class="sel mono"
             aria-label="Calibration resolution"
-            title="Camera resolution for intrinsics calibration"
-            value={calibRes}
-            onchange={(e) => setCalibRes((e.currentTarget as HTMLSelectElement).value)}
+            data-calib-mode
+            disabled={busy || !modes.length || kept.length > 0}
+            value={currentMode ? modeKey(currentMode) : ""}
+            onchange={(e) => switchMode((e.currentTarget as HTMLSelectElement).value)}
           >
-            {#each CALIB_RESOLUTIONS as r (r)}
-              <option value={r}>{r}</option>
+            {#if !modes.length}
+              <option value="">{offered === "none" ? "No camera modes" : "Asking the camera…"}</option>
+            {/if}
+            {#each modes as m (modeKey(m))}
+              <option value={modeKey(m)}>{modeLabel(m)}{savedCalibration && m.current ? " · calibrated" : ""}</option>
             {/each}
           </select>
           <button type="button" class="btn cal-cta" onclick={() => (showPrintModal = true)}>
@@ -2680,12 +2765,21 @@
               <Icon name="external" />Pop-out
             </button>
           {/if}
-          <button type="button" class="btn cal-cta" onclick={captureFrame}>
-            <Icon name="camera" />Capture Frame ({frames.length})
-          </button>
-          <button type="button" class="btn pri cal-cta" onclick={solveIntrinsics}>
-            <Icon name="check" />Run Calibration
-          </button>
+          {#if session}
+            <button type="button" class="btn cal-cta" disabled={busy} onclick={captureFrame} data-calib-capture>
+              <Icon name="camera" />Capture Frame ({kept.length})
+            </button>
+            <button type="button" class="btn pri cal-cta" disabled={busy || kept.length < MIN_VIEWS} onclick={solveIntrinsics} data-calib-solve>
+              <Icon name="check" />Run Calibration
+            </button>
+            <button type="button" class="btn quiet" disabled={busy} onclick={stopSession} data-calib-stop>
+              <Icon name="x" />Stop
+            </button>
+          {:else}
+            <button type="button" class="btn pri cal-cta" disabled={busy || offered !== "yes" || !styxId} onclick={startSession} data-calib-start>
+              <Icon name="camera" />Start Session
+            </button>
+          {/if}
         </div>
 
         <!-- Reactive Active Target Summary Banner (updates live with EVERY custom board parameter!) -->
@@ -2707,56 +2801,78 @@
             {expectedCorners} internal corners ({safeCols - 1}×{safeRows - 1})
           </span>
           <span class="sp"></span>
-          <span class="faint mono" style="font-size:10px">Auto-ID Synced</span>
+          <span class="faint mono" style="font-size:10px" data-calib-session>{session ? `session ${session.id} · ${session.width}×${session.height}` : "no session"}</span>
         </div>
 
         <div class="cap-preview">
-          {#if livePreviewUrl}
-            <img src={livePreviewUrl} alt="Live calibration camera feed" class="cap-img" />
+          {#if shownPreview}
+            <img src={shownPreview.src} alt="Live calibration camera feed" class="cap-img" />
+            {#if shownPreview.frame?.width && shownPreview.frame.height}
+              <!-- The corners the board found, drawn on the very frame it found them on (paired by timestamp_ns). -->
+              <svg class="cap-overlay" viewBox="0 0 {shownPreview.frame.width} {shownPreview.frame.height}" preserveAspectRatio="xMidYMid meet" data-calib-corners>
+                {#each shownPreview.frame.boards ?? [] as b, bi (bi)}
+                  {#if b.outline?.length}
+                    <polygon points={b.outline.map((p) => p.join(",")).join(" ")} class="ov-outline" class:ok={b.acceptable !== false} />
+                  {/if}
+                  {#each b.corners ?? [] as c, ci (ci)}
+                    <circle cx={c[0]} cy={c[1]} r={Math.max(1.5, shownPreview.frame.width / 320)} class="ov-corner" />
+                  {/each}
+                {/each}
+              </svg>
+            {/if}
           {:else}
             <div class="cap-placeholder">
               <Icon name="camera" sm={false} />
-              <div>Live camera preview appears here when an Orion or MJPEG stream is running.</div>
-              <div class="faint" style="font-size:11px">
-                Targeting <b class="mono">{boardSpecCode}</b> ({expectedCorners} corners) — hold board at varied angles and click <b>Capture Frame</b>.
-              </div>
+              <div>{calibCam || cameras[0] ? "Waiting for the camera's preview…" : `${boardName} lists no camera.`}</div>
             </div>
           {/if}
         </div>
         <div class="cap-foot mono">
-          <span>{boardSpecCode} · {patternLabel} {safeCols}×{safeRows} ({safeSquareMm}mm{#if pattern !== "checkerboard"}/{safeMarkerMm}mm{/if}) · {expectedCorners} corners</span>
+          <span data-calib-state>{frameState}</span>
           <span class="sp"></span>
-          <span>{frames.length} captured frames · RMS {solved.rmsPx} px</span>
+          <span data-calib-views>{kept.length} views kept · a solve needs {MIN_VIEWS}{report?.rms_px !== undefined ? ` · RMS ${report.rms_px.toFixed(3)} px` : ""}</span>
         </div>
       </div>
 
       <aside class="cap-gallery">
         <div class="gal-head">
-          <b>Captured Frames</b>
-          <span class="chip neu mono">{frames.length}</span>
+          <b>Kept Views</b>
+          <span class="chip neu mono">{kept.length}</span>
         </div>
-        <div class="gal-list">
-          {#each frames as f (f.id)}
-            <div class="gal-row">
-              <div class="gal-thumb">
-                {#if f.imgUrl}
-                  <img src={f.imgUrl} alt="Frame {f.id}" />
-                {:else}
-                  <span class="mono faint">#{f.id}</span>
-                {/if}
-              </div>
-              <div style="min-width:0;flex:1">
-                <div class="mono" style="font-size:11px"><b>Frame #{f.id}</b> · {frameCorners(f)}/{expectedCorners} corners</div>
-                <div class="faint mono" style="font-size:10px">RMS {f.reprojPx} px · tilt {f.tiltDeg}° · z={f.pose.tz.toFixed(2)}m</div>
-              </div>
+        <div class="gal-list" data-calib-kept>
+          {#each kept as k (k.id)}
+            {@const img = imageOf(k.id)}
+            <div class="gal-row" data-calib-view={k.id}>
               <button
                 type="button"
-                class="btn sm quiet"
-                title="Discard frame"
-                onclick={() => (frames = frames.filter((x) => x.id !== f.id))}
+                class="gal-thumb"
+                aria-label="Inspect view {k.id}"
+                disabled={!frames.some((f) => f.id === k.id)}
+                onclick={() => {
+                  selectedFrameId = k.id;
+                  subTab = "maps";
+                }}
+                data-calib-inspect={k.id}
               >
+                {#if img}
+                  <img src={img} alt="View {k.id}" />
+                {:else}
+                  <span class="mono faint">#{k.id}</span>
+                {/if}
+              </button>
+              <div style="min-width:0;flex:1">
+                <div class="mono" style="font-size:11px"><b>View #{k.id}</b> · {k.corners} corners</div>
+                <div class="faint mono" style="font-size:10px">
+                  {k.rms !== null ? `RMS ${k.rms.toFixed(3)} px` : "not solved yet"}{k.tilt !== null ? ` · tilt ${Math.round(k.tilt)}°` : ""}
+                </div>
+              </div>
+              <button type="button" class="btn sm quiet" aria-label="Drop view {k.id}" disabled={busy} onclick={() => dropView(k.id)}>
                 <Icon name="x" />
               </button>
+            </div>
+          {:else}
+            <div class="gal-empty faint" data-calib-kept-empty>
+              {session ? "No view kept yet: hold the target in view and Capture Frame." : "Start a session to keep views."}
             </div>
           {/each}
         </div>
@@ -2766,11 +2882,26 @@
     <!-- Step 4: Optical Verification & Distortion Inspection Suite (4 Separate Spacious Cards + RMSE & Summary) -->
     <div class="verify-wrap" data-verify-suite>
       <div class="verify-toolbar">
-        <span class="chip ok mono">RMS {solved.rmsPx} px</span>
-        <span class="chip neu mono">{solved.width}×{solved.height} ({camAspect.toFixed(2)}:1) · FOV {fovH}°×{fovV}°</span>
-        <span class="chip {poseCoverageStats.score >= 70 ? 'ok' : 'warn'} mono">Coverage {poseCoverageStats.score}%</span>
-        <span class="chip acc mono">Peak {maxDistPx} px</span>
-        <span class="chip neu mono">{boardSpecCode}</span>
+        {#if calib}
+          <span class="chip {calibSource === 'solve' ? (report?.pass ? 'ok' : 'warn') : 'neu'} mono" data-calib-source>
+            {calibSource === "solve" ? (report?.pass ? "Solved · passes its checks" : "Solved · fails its checks") : "Kept on the board"}
+          </span>
+          {#if report?.rms_px !== undefined}<span class="chip ok mono">RMS {report.rms_px.toFixed(3)} px</span>{/if}
+          <span class="chip neu mono">{solved.width}×{solved.height} · {calib.lens} · {fovText}</span>
+          {#if frames.length}<span class="chip {poseCoverageStats.score >= 70 ? 'ok' : 'warn'} mono">Coverage {poseCoverageStats.score}%</span>{/if}
+          <span class="chip acc mono">Peak {maxDistPx} px</span>
+          <span class="sp"></span>
+          {#if calibSource === "solve" && session}
+            <button type="button" class="btn sm pri" disabled={busy} onclick={saveOnBoard} data-calib-save>
+              <Icon name="check" />Save on {boardName}
+            </button>
+          {/if}
+        {:else}
+          <span class="chip neu mono" data-calib-source>Waiting for a calibration</span>
+          <span class="faint mono" style="font-size:11px">
+            {offered === "none" ? `${boardName} has no calibration session.` : "Solve one in Capture, or import a file: none is kept on the board for this size."}
+          </span>
+        {/if}
       </div>
 
       <div class="maps-grid">
@@ -2793,6 +2924,7 @@
                 class="dist-canvas verify-canvas-fit"
                 style="--cam-aspect:{solved.width} / {solved.height};--canvas-fit-w:{verifyCanvasWidthPct}%"
               ></canvas>
+              {#if !calib}<div class="wait-over" data-calib-waiting>Waiting for a calibration</div>{/if}
             </div>
             <div class="heat-legend mono">
               <span>0 px</span>
@@ -2838,6 +2970,7 @@
                 onpointerup={() => (draggingCurtain = false)}
                 onpointercancel={() => (draggingCurtain = false)}
               ></canvas>
+              {#if !calib}<div class="wait-over" data-calib-waiting>Waiting for a calibration</div>{/if}
             </div>
             <div class="grid-controls mono">
               {#if gridCompareMode === "split"}
@@ -2869,6 +3002,7 @@
             {:else}
               <div class="pose-three-host" bind:this={poseHostEl}></div>
             {/if}
+            {#if !frames.length}<div class="wait-over" data-calib-waiting>{calib ? "The target's poses come with a solve on the board" : "Waiting for a solve"}</div>{/if}
             <div class="pose-hud mono">
               <span>Pitch Δ{poseCoverageStats.pitchSpan}°</span>
               <span>Yaw Δ{poseCoverageStats.yawSpan}°</span>
@@ -2905,13 +3039,14 @@
                 class="dist-canvas verify-canvas-fit"
                 style="--cam-aspect:{solved.width} / {solved.height};--canvas-fit-w:{verifyCanvasWidthPct}%"
               ></canvas>
+              {#if !selectedFrame}<div class="wait-over" data-calib-waiting>{calib ? "Each view's corners come with a solve on the board" : "Waiting for a solve"}</div>{/if}
             </div>
             <div class="vec-legend mono" style="font-size:9.5px;line-height:1.35">
               <span><i class="dot dot-ok"></i>&lt;0.25px ({overlayStats.greenCnt})</span>
               <span><i class="dot dot-warn"></i>0.25–0.40 ({overlayStats.amberCnt})</span>
               <span><i class="dot dot-err"></i>&gt;0.40px ({overlayStats.redCnt})</span>
               <span class="sp"></span>
-              <span>Max {overlayStats.maxPx}px · {selectedFrame ? frameCorners(selectedFrame) : 0}/{expectedCorners}c</span>
+              <span>Max {overlayStats.maxPx}px · {selectedFrame?.cornerErrors?.length ?? 0} corners</span>
             </div>
           </div>
         </div>
@@ -2926,6 +3061,7 @@
             <span class="faint mono" style="font-size:10px">Click frame to inspect in 3D &amp; vectors</span>
           </div>
           <div class="reproj-bars">
+            {#if !frames.length}<div class="gal-empty faint" data-calib-waiting>{calib ? "Each view's error comes with a solve on the board." : "Waiting for a solve."}</div>{/if}
             {#each frames as f (f.id)}
               {@const pct = Math.min(100, (f.reprojPx / 0.5) * 100)}
               {@const tone = f.reprojPx > 0.35 ? "err" : f.reprojPx > 0.25 ? "warn" : "ok"}
@@ -2939,7 +3075,7 @@
                 <div class="rb-track">
                   <div class="rb-fill {tone}" style="width:{pct}%"></div>
                 </div>
-                <span class="faint rb-meta">{frameCorners(f)}c</span>
+                <span class="faint rb-meta">{f.capturedCorners}c</span>
                 <b>{f.reprojPx.toFixed(2)} px</b>
               </button>
             {/each}
@@ -2967,11 +3103,27 @@
             <text x="170" y="160" text-anchor="middle" fill="#94a3b8" font-size="9" font-family="monospace">r=0.5</text>
             <text x="308" y="160" text-anchor="end" fill="#cbd5e1" font-size="9.5" font-family="monospace">Corner (r=1.0)</text>
           </svg>
-          <div class="intr-grid mono">
-            <div><span class="faint">fx / fy</span><b>{solved.fx.toFixed(1)} / {solved.fy.toFixed(1)}</b></div>
-            <div><span class="faint">cx / cy</span><b>{solved.cx.toFixed(1)} / {solved.cy.toFixed(1)}</b></div>
-            <div><span class="faint">k1 / k2</span><b>{solved.k1.toFixed(4)} / {solved.k2.toFixed(4)}</b></div>
-            <div><span class="faint">p1 / p2 / k3</span><b>{solved.p1.toFixed(4)} / {solved.p2.toFixed(4)} / {solved.k3.toFixed(4)}</b></div>
+          <div class="intr-grid mono" data-calib-intrinsics>
+            {#if calib}
+              <div><span class="faint">fx / fy</span><b>{calib.fx.toFixed(1)} / {calib.fy.toFixed(1)}</b></div>
+              <div><span class="faint">cx / cy</span><b>{calib.cx.toFixed(1)} / {calib.cy.toFixed(1)}</b></div>
+              <div style="grid-column:1 / -1">
+                <span class="faint">{calib.lens} coefficients</span>
+                <b>{coefficientList(calib).map((c) => `${c.name} ${c.value.toFixed(4)}`).join(" · ")}</b>
+              </div>
+              {#if report}
+                <div data-calib-uncertainty>
+                  <span class="faint">σ focal / σ principal</span>
+                  <b>{report.focal_sigma !== undefined ? `${(report.focal_sigma * 100).toFixed(2)} %` : "—"} / {report.principal_sigma_px ? `${report.principal_sigma_px[0].toFixed(2)}, ${report.principal_sigma_px[1].toFixed(2)} px` : "—"}</b>
+                </div>
+                <div>
+                  <span class="faint">held out / mean</span>
+                  <b>{report.held_out_px !== undefined ? `${report.held_out_px.toFixed(3)} px` : "—"} / {report.mean_px !== undefined ? `${report.mean_px.toFixed(3)} px` : "—"}</b>
+                </div>
+              {/if}
+            {:else}
+              <div style="grid-column:1 / -1"><span class="faint">Waiting for a calibration</span><b>—</b></div>
+            {/if}
           </div>
         </div>
       </div>
@@ -3023,35 +3175,31 @@
             aria-label="Calibration JSON export format"
             data-calib-format
           >
-            <option value="helios">HeliOS / Atlas Full JSON</option>
-            <option value="opencv">OpenCV JSON</option>
-            <option value="photonvision">PhotonVision JSON</option>
+            {#each EXPORT_FORMATS as f (f.id)}
+              <option value={f.id}>{f.label}</option>
+            {/each}
           </select>
         </label>
-
-        {#if exportFormat === "helios"}
-          <label class="export-check">
-            <input type="checkbox" bind:checked={includeVerifyMetrics} />
-            <span>Include full Verify metrics &amp; distortion curve</span>
-          </label>
-        {:else}
-          <div class="faint export-hint">
-            {exportFormat === "opencv"
-              ? "Exports standard OpenCV camera_matrix, plumb_bob distortion_coefficients, and board metadata."
-              : "Exports native PhotonVision cameraIntrinsics & distCoeffs JSON schema."}
-          </div>
-        {/if}
+        <div class="faint export-hint">
+          {#if !calib}
+            There is no calibration to export yet: solve one in Capture, or import a file.
+          {:else if exportFile && "error" in exportFile}
+            {exportFile.error}
+          {:else}
+            The {calibSource === "solve" ? "last solve's" : "board's kept"} calibration ({calib.width}×{calib.height}, {calib.lens}), as a file for another tool.
+          {/if}
+        </div>
 
         <div class="export-preview">
           <span class="faint">Suggested Filename</span>
-          <code class="export-filename mono">{suggestedExportFilename}</code>
+          <code class="export-filename mono">{exportFile && "filename" in exportFile ? exportFile.filename : "—"}</code>
         </div>
       </div>
       <div class="export-modal-foot">
-        <span class="faint mono" style="font-size:10.5px">{solved.width}×{solved.height} · RMS {solved.rmsPx} px</span>
+        <span class="faint mono" style="font-size:10.5px">{calib ? `${calib.width}×${calib.height}${report?.rms_px !== undefined ? ` · RMS ${report.rms_px.toFixed(3)} px` : ""}` : "no calibration"}</span>
         <span class="sp"></span>
         <button type="button" class="btn sm quiet" onclick={() => (showExportModal = false)}>Cancel</button>
-        <button type="button" class="btn sm pri" disabled={exportSaving} onclick={saveCalibExport} data-calib-save-as>
+        <button type="button" class="btn sm pri" disabled={exportSaving || !exportFile || "error" in exportFile} onclick={saveCalibExport} data-calib-save-as>
           <Icon name="download" />{exportSaving ? "Saving…" : "Save As…"}
         </button>
       </div>
@@ -3278,6 +3426,7 @@
     flex-wrap: wrap;
   }
   .pose3d-stage {
+    position: relative;
     padding: 10px;
     display: flex;
     flex-direction: column;
@@ -3536,6 +3685,41 @@
     justify-content: center;
     overflow: hidden;
   }
+  .cap-overlay {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+  .ov-corner {
+    fill: #22d3ee;
+  }
+  .ov-outline {
+    fill: none;
+    stroke: #f59e0b;
+    stroke-width: 1.5;
+    vector-effect: non-scaling-stroke;
+  }
+  .ov-outline.ok {
+    stroke: #10b981;
+  }
+  .wait-over {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 12px;
+    background: var(--panel);
+    color: var(--fg-muted);
+    font-size: 12px;
+  }
+  .gal-empty {
+    padding: 12px;
+    font-size: 11.5px;
+  }
   .cap-img {
     width: 100%;
     height: 100%;
@@ -3617,6 +3801,12 @@
     overflow: hidden;
     flex: none;
     font-size: 10px;
+    padding: 0;
+    border: 1px solid var(--hairline);
+    cursor: pointer;
+  }
+  .gal-thumb:disabled {
+    cursor: default;
   }
   .gal-thumb img {
     width: 100%;
@@ -3669,6 +3859,7 @@
     flex: none;
   }
   .verify-canvas-frame {
+    position: relative;
     width: 100%;
     aspect-ratio: 16 / 10;
     border-radius: 5px;
@@ -3791,21 +3982,6 @@
     flex-direction: column;
     gap: 12px;
     background: var(--bg);
-  }
-  .export-check {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 12px;
-    color: var(--fg);
-    cursor: pointer;
-    user-select: none;
-  }
-  .export-check input[type="checkbox"] {
-    accent-color: var(--accent);
-    width: 14px;
-    height: 14px;
-    margin: 0;
   }
   .export-hint {
     font-size: 11px;
