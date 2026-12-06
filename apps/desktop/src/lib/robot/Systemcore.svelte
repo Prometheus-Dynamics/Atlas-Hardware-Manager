@@ -1791,7 +1791,9 @@
                The titles are short so all three fit at 1280 px without being cut. -->
           <div class="sc-three-col">
             <div class="sc-imu" data-panel="controller-imu">
-              <ImuViewer boardId={orionBoardId} isRaze={false} hardware={boardDevices} {hasImu} />
+              <!-- Fed only by the board's fast topic (each IMU sample over Orion), never by the 1.2 s hardware read,
+                   which is for the readings table: a view on that read moves twice a second (the coordinator, C5). -->
+              <ImuViewer boardId={orionBoardId} isRaze={false} hardware={[]} {hasImu} />
             </div>
             <section class="panel" data-panel="controller-products">
               <div class="ph">

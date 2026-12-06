@@ -1475,3 +1475,44 @@ fn a_push_outside_the_bridge_sink_stays_on_the_node_and_its_install_is_not_found
         "nothing was installed"
     );
 }
+
+/// A node given its devices lists only those, and an IMU among them sends a sample on every tick (20 ms): a
+/// controller's Lemnos IMU, whose view must follow each sample (the coordinator's C5, 2026-12-05).
+#[test]
+fn a_node_with_only_an_imu_sends_a_sample_every_tick() {
+    let dir = atlas_sim_node::socket::node_dir("imu-only").expect("a node directory");
+    let hello = Hello {
+        family: String::new(),
+        serial: String::new(),
+        ..Hello::default()
+    };
+    let node = SimNode::start_with_devices(&dir, &Kind::WithLemnos(hello), None, &["imu"])
+        .expect("the simulated node starts");
+    let orion = node.connect("imu-reader").expect("a session");
+    let mut values = orion
+        .subscribe("lemnos.imu.values")
+        .expect("the imu's values");
+    wait_for("a first imu sample", || {
+        values.wait(POLL).expect("the topic waits");
+        values.latest(FieldId(0)).map(|_| ())
+    });
+    let mut seen = std::collections::BTreeSet::new();
+    let until = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < until {
+        values.wait(POLL).expect("the topic waits");
+        if let Some(sample) = values.latest(FieldId(0)) {
+            seen.insert(sample.seq);
+        }
+    }
+    assert!(seen.len() >= 40, "{} imu samples in a second", seen.len());
+    assert!(
+        orion.subscribe("lemnos.vane0.values").is_err() || {
+            let mut vane = orion.subscribe("lemnos.vane0.values").expect("subscribed");
+            vane.wait(Duration::from_millis(300)).ok();
+            vane.latest(FieldId(0)).is_none()
+        },
+        "a device the node was not given is not listed"
+    );
+    drop(node);
+    let _ = std::fs::remove_dir_all(&*dir);
+}

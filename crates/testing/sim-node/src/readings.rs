@@ -82,6 +82,9 @@ pub enum Sample {
     Flag(bool),
     /// A power switch's state: on until a `power-switch/1` `set` turns it off (see [`Control::set_switch`]).
     PowerSwitch,
+    /// A float that swings smoothly about `base` by up to `span`, once every `period` ticks (a sine): an
+    /// IMU axis on a board that sways, so a view that follows it moves without jumps.
+    Wave { base: f64, span: f64, period: u64 },
 }
 
 /// One item of a simulated device: its description, its value field and what it reads.
@@ -857,6 +860,48 @@ const RING_METHODS: &[MethodSpec] = &[
 /// How many LEDs the simulated ring has.
 pub const RING_LEDS: u16 = 16;
 
+const IMU_METHODS: &[MethodSpec] = &[
+    imu_method(1, "accel_x"),
+    imu_method(2, "accel_y"),
+    imu_method(3, "accel_z"),
+    imu_method(4, "gyro_x"),
+    imu_method(5, "gyro_y"),
+    imu_method(6, "gyro_z"),
+];
+
+const fn imu_method(id: u32, name: &'static str) -> MethodSpec {
+    MethodSpec {
+        id,
+        name,
+        params: &[],
+        returns: "f64",
+        job: false,
+        out_buffer: false,
+    }
+}
+
+/// One IMU axis: `name` in `unit`, in its `group` (`accel` or `gyro`), swaying as `sample` says.
+const fn imu_axis(
+    name: &'static str,
+    method: u32,
+    unit: &'static str,
+    group: &'static str,
+    sample: Sample,
+) -> Item {
+    Item {
+        name,
+        field: Some(name),
+        kind: Kind::Float,
+        unit,
+        unit_state: UnitState::Known,
+        method: Some(method),
+        reading: Some(Reading::ThreeAxes),
+        group: Some(group),
+        sample,
+        ..PLAIN
+    }
+}
+
 /// Opt-in simulated devices (not listed by default so existing demo tests see the baseline 7
 /// devices; enabled on demand by tests via [`Control::enable`]).
 pub const OPTIONAL_DEVICES: &[Spec] = &[
@@ -1205,6 +1250,92 @@ pub const OPTIONAL_DEVICES: &[Spec] = &[
             reading: Some(Reading::Switch),
             ..PLAIN
         }],
+    },
+    // An IMU as a SystemCore's Lemnos serves it (`lemnos.imu`, kind `sensor`, read off the bench controller
+    // 2026-12-05): three acceleration axes in m/s² and three rates in rad/s, a new sample every tick (50 a
+    // second). The real device has two contracts, `accelerometer/1` and `gyroscope/1`; a simulated device
+    // carries one, so it is `accelerometer/1`. It rests tilted about 22° about x, as the bench controller
+    // does, and sways a few degrees, its rates following. The hash is the sim's own.
+    Spec {
+        id: "imu",
+        label: "",
+        bus: "",
+        address: None,
+        location: "",
+        kind: "sensor",
+        state: Some(0),
+        reason: "",
+        contract: Some(("accelerometer/1", "sensor", 0x0061_6363_656c_3100)),
+        methods: IMU_METHODS,
+        status: Some(("ok", "")),
+        items: &[
+            imu_axis(
+                "accel_x",
+                1,
+                "m/s²",
+                "accel",
+                Sample::Wave {
+                    base: 0.44,
+                    span: 1.0,
+                    period: 200,
+                },
+            ),
+            imu_axis(
+                "accel_y",
+                2,
+                "m/s²",
+                "accel",
+                Sample::Wave {
+                    base: 3.78,
+                    span: 0.8,
+                    period: 150,
+                },
+            ),
+            imu_axis(
+                "accel_z",
+                3,
+                "m/s²",
+                "accel",
+                Sample::Wave {
+                    base: 9.19,
+                    span: 0.1,
+                    period: 100,
+                },
+            ),
+            imu_axis(
+                "gyro_x",
+                4,
+                "rad/s",
+                "gyro",
+                Sample::Wave {
+                    base: 0.0,
+                    span: 0.07,
+                    period: 150,
+                },
+            ),
+            imu_axis(
+                "gyro_y",
+                5,
+                "rad/s",
+                "gyro",
+                Sample::Wave {
+                    base: 0.0,
+                    span: 0.06,
+                    period: 200,
+                },
+            ),
+            imu_axis(
+                "gyro_z",
+                6,
+                "rad/s",
+                "gyro",
+                Sample::Wave {
+                    base: 0.0,
+                    span: 0.01,
+                    period: 300,
+                },
+            ),
+        ],
     },
     // An addressable LED ring (`pixels/1`, kind `light` as Lemnos declares it). The hash is the sim's own:
     // nothing in Atlas compares it.
@@ -1674,6 +1805,12 @@ fn payload(sample: Sample, tick: u64) -> Vec<u8> {
         Sample::Flag(on) => vec![u8::from(on)],
         // The switch's state is the control's; `tick` publishes it from there.
         Sample::PowerSwitch => vec![1],
+        Sample::Wave { base, span, period } => {
+            let turn = (tick % period) as f64 / period as f64;
+            (base + span * (turn * std::f64::consts::TAU).sin())
+                .to_le_bytes()
+                .to_vec()
+        }
     }
 }
 

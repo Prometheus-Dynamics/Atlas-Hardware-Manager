@@ -59,6 +59,9 @@ const TEAM: u16 = 9999;
 /// within this plus one scan.
 const SIM_ROBOT_CACHE_FOR: std::time::Duration = std::time::Duration::from_secs(1);
 const CONTROLLER: Ipv4Addr = Ipv4Addr::new(10, 99, 99, 2);
+/// What a test names the controller's own Orion node by (`sim.set_online`): the node says no family or serial, so its
+/// record is keyed by its Orion key fingerprint, which changes with each test's data directory.
+const CONTROLLER_NODE: &str = "sim:controller-node";
 /// The controller's own API port and path (what a controller without Orion answers on).
 const CONTROLLER_API: (u16, &str) = (4800, "/api/team");
 
@@ -492,6 +495,71 @@ struct Node {
     running: Mutex<Option<Arc<SimNode>>>,
 }
 
+/// The controller's own Orion node with its Lemnos: an IMU only (`lemnos.imu`, a sample every 20 ms tick). Its
+/// hello names the model (`systemcore`) and no family or serial, so it is keyed by its Orion key, and the board
+/// driver reports it: a `systemcore` family belongs to the robot driver on these links (`scan.rs` `serves`). It is
+/// reached by name (`localhost`), as a controller found by its host name is, so its record has no address of its
+/// own and joins the controller's row by its model (`view.rs` `matches_controller`, the fingerprint-keyed case). It is off at first, so the controller reads "Needs Orion" as before; a
+/// test brings it up with `sim.set_online` to see the controller's live readings over Orion (its Overview's IMU).
+struct ControllerNode {
+    dir: NodeDir,
+    port: u16,
+    running: Mutex<Option<SimNode>>,
+}
+
+impl std::fmt::Debug for ControllerNode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ControllerNode")
+            .field("port", &self.port)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ControllerNode {
+    const DEVICES: &[&str] = &["imu"];
+
+    fn new() -> Result<Self, String> {
+        let dir = atlas_sim_node::socket::node_dir("atlas-app-sim-sc").map_err(|error| {
+            format!("the controller's node has no place for its socket: {error}")
+        })?;
+        Ok(Self {
+            dir,
+            port: atlas_sim_node::ports::node_port(),
+            running: Mutex::new(None),
+        })
+    }
+
+    fn address(&self) -> String {
+        format!("orion+tcp://localhost:{}", self.port)
+    }
+
+    fn set_online(&self, online: bool) -> Result<(), CallError> {
+        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        match (online, running.is_some()) {
+            (false, _) => *running = None,
+            (true, true) => {}
+            (true, false) => {
+                let hello = Hello {
+                    family: String::new(),
+                    serial: String::new(),
+                    model: SYSTEMCORE_FAMILY.into(),
+                    offers: vec!["accelerometer/1".into()],
+                    ..Hello::default()
+                };
+                let started = SimNode::start_with_devices(
+                    &self.dir,
+                    &Kind::WithLemnos(hello),
+                    Some(self.port),
+                    Self::DEVICES,
+                )
+                .map_err(|error| CallError(format!("the controller's node: {error}")))?;
+                *running = Some(started);
+            }
+        }
+        Ok(())
+    }
+}
+
 impl std::fmt::Debug for Node {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Node")
@@ -525,6 +593,8 @@ struct Inner {
     node: Option<Node>,
     /// The key of the simulated node's board, as the board driver reports it.
     node_id: String,
+    /// The controller's own Orion node, off until a test brings it up (`sim.set_online`).
+    controller_node: Option<ControllerNode>,
     picks: Arc<Picks>,
     feed: Arc<feed::SimFeed>,
     /// The simulated boards on this computer's USB serial ports (atlas-sim-node `mcu`).
@@ -837,6 +907,15 @@ impl World {
                 }
             }
         }
+        let controller_node = demo
+            .then(ControllerNode::new)
+            .and_then(|made| made.map_err(|error| problems.push(error)).ok());
+        if let Some(controller_node) = &controller_node {
+            match Seed::new(LinkId::new(NETWORK_LINK), &controller_node.address()) {
+                Ok(seed) => seeds.push(seed),
+                Err(error) => problems.push(format!("the controller's node: {error}")),
+            }
+        }
         let sessions = Arc::new(Sessions::new(Arc::new(RealPause)));
         let host = Arc::new(atlas_board::DeviceHost::new(LinkId::new(SERIAL_LINK)));
         parts.registry.register(Arc::new(
@@ -867,6 +946,7 @@ impl World {
                 net,
                 node,
                 node_id,
+                controller_node,
                 picks: Arc::new(Picks::default()),
                 feed: Arc::clone(&sim_feed),
                 mcus,
@@ -1016,6 +1096,13 @@ impl World {
         if id == format!("{SYSTEMCORE_FAMILY}:{TEAM}") {
             inner.net.controller_up.store(online, Ordering::Relaxed);
             return Ok(());
+        }
+        if id == CONTROLLER_NODE {
+            return inner
+                .controller_node
+                .as_ref()
+                .ok_or_else(|| CallError::from("the controller's node has no place"))?
+                .set_online(online);
         }
         if id == format!("{RADIO_FAMILY}:{TEAM}") {
             inner.net.radio_up.store(online, Ordering::Relaxed);

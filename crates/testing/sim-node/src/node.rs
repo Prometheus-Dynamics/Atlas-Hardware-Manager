@@ -299,7 +299,7 @@ impl SimNode {
     /// bound), the directory cannot be made, the port cannot be taken, or the node logic cannot
     /// connect to the comm core or declare its facts.
     pub fn start_with(dir: &Path, kind: &Kind, port: Option<u16>) -> Result<Self, String> {
-        Self::start_inner(dir, kind, port, Security::Off)
+        Self::start_inner(dir, kind, port, Security::Off, None)
     }
 
     /// As [`SimNode::start_with`], with security on, as a board runs by default: a session that
@@ -312,7 +312,7 @@ impl SimNode {
     ///
     /// As [`SimNode::start_with`].
     pub fn start_secured(dir: &Path, kind: &Kind, port: Option<u16>) -> Result<Self, String> {
-        Self::start_inner(dir, kind, port, Security::On)
+        Self::start_inner(dir, kind, port, Security::On, None)
     }
 
     /// As [`SimNode::start_with`], for a directory made by [`atlas_types::socket::node_dir`]: the
@@ -326,7 +326,7 @@ impl SimNode {
         kind: &Kind,
         port: Option<u16>,
     ) -> Result<Self, String> {
-        let mut node = Self::start_inner(&dir, kind, port, Security::Off)?;
+        let mut node = Self::start_inner(&dir, kind, port, Security::Off, None)?;
         node.owned = Some(dir);
         Ok(node)
     }
@@ -370,11 +370,27 @@ impl SimNode {
             .map_err(|error| error.to_string())
     }
 
+    /// As [`SimNode::start_with`], with only `devices` (ids of [`readings::DEVICES`] or of the opt-in devices)
+    /// from its first listing on: another kind of board, such as a controller whose Lemnos serves one IMU.
+    ///
+    /// # Errors
+    ///
+    /// As [`SimNode::start_with`].
+    pub fn start_with_devices(
+        dir: &Path,
+        kind: &Kind,
+        port: Option<u16>,
+        devices: &[&str],
+    ) -> Result<Self, String> {
+        Self::start_inner(dir, kind, port, Security::Off, Some(devices))
+    }
+
     fn start_inner(
         dir: &Path,
         kind: &Kind,
         port: Option<u16>,
         security: Security,
+        only: Option<&[&str]>,
     ) -> Result<Self, String> {
         // The stub panics inside its own thread when the socket path is too long: refuse here, typed,
         // before anything is made or bound.
@@ -419,6 +435,17 @@ impl SimNode {
             follow_boot: Arc::new(AtomicBool::new(false)),
             leases: Arc::new(lease::Leases::new()),
         };
+        // A node given its devices lists only those, from the first listing on.
+        if let Some(devices) = only {
+            for spec in readings::DEVICES {
+                if !devices.contains(&spec.id) {
+                    shared.devices.remove(spec.id);
+                }
+            }
+            for device in devices {
+                shared.devices.enable(device);
+            }
+        }
 
         let (ready, started) = mpsc::channel();
         let socket = board.socket().to_path_buf();

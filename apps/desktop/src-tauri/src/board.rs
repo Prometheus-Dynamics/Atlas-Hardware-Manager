@@ -1771,7 +1771,18 @@ async fn read(core: Core, first: Target) {
             tick += 1;
         }
         let wait = if soon { READ_SOON } else { READ_EVERY };
-        if *core.mode() == crate::core::Mode::Real && !soon {
+        let real = *core.mode() == crate::core::Mode::Real;
+        // The simulation streams a board's fast topic only by its samples: a board whose orientation or IMU is
+        // followed is published on each sample, as a real one is, so the 3D view's live rate is proven against the
+        // simulated node; the 33 ms timer stays off there, so the other simulated boards add no publishes.
+        if !real && !soon && followed.is_none() {
+            let reader = lock(&core.boards().hardware).get(&read_at).cloned();
+            if let Some(reader) = reader {
+                let snap = reader.snapshot().await;
+                followed = follow_orientation(&reader, &snap);
+            }
+        }
+        if !soon && (real || followed.is_some()) {
             // Stream 20 Hz lightweight hardware/IMU snapshots from Orion's live subscriber ring
             // while waiting for the next 1 Hz full metadata/slots cycle.
             let deadline = Instant::now() + wait;
@@ -1788,8 +1799,11 @@ async fn read(core: Core, first: Target) {
                 };
                 let quiet = if pushed.is_some() {
                     PUSH_QUIET
-                } else {
+                } else if real {
                     READ_FAST
+                } else {
+                    // A simulated board whose watch ended with its session: looked at again at the next read.
+                    wait
                 };
                 let step = quiet.min(deadline.saturating_duration_since(Instant::now()));
                 let sample = async {
@@ -1834,22 +1848,30 @@ async fn read(core: Core, first: Target) {
 }
 
 /// Follows the orientation devices of `snapshot` (a contract `orientation/…`) on `reader`'s session:
-/// the returned wake is told of each new sample, for the session whose number comes with it. `None`
-/// when the board has none, or the session is not up.
+/// the returned wake is told of each new sample, for the session whose number comes with it. A board
+/// with no orientation device has its IMU followed instead (`accelerometer/…` or `gyroscope/…`, from
+/// which the 3D view fuses its own orientation), so its view moves on each sample too. `None` when the
+/// board has neither, or the session is not up.
 fn follow_orientation(reader: &Hardware, snapshot: &Snapshot) -> Option<(u64, Arc<Notify>)> {
-    let resources: Vec<String> = snapshot
-        .devices
-        .iter()
-        .filter(|device| {
-            device.contracts.iter().any(|contract| {
-                contract
-                    .tag
-                    .get()
-                    .is_some_and(|tag| tag.starts_with("orientation/"))
+    let with = |prefixes: &[&str]| -> Vec<String> {
+        snapshot
+            .devices
+            .iter()
+            .filter(|device| {
+                device.contracts.iter().any(|contract| {
+                    contract
+                        .tag
+                        .get()
+                        .is_some_and(|tag| prefixes.iter().any(|p| tag.starts_with(p)))
+                })
             })
-        })
-        .map(|device| device.name.clone())
-        .collect();
+            .map(|device| device.name.clone())
+            .collect()
+    };
+    let mut resources = with(&["orientation/"]);
+    if resources.is_empty() {
+        resources = with(&["accelerometer/", "gyroscope/"]);
+    }
     if resources.is_empty() {
         return None;
     }

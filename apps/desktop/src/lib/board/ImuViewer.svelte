@@ -60,6 +60,9 @@
   let lastSampleMs = 0;
   let fastStreamActive = false;
   let sampleTimes: number[] = [];
+  // The last raw accelerometer/gyro sample fused: the board's fast topic is published again with no new sample
+  // (every 250 ms of quiet), and fusing that same sample twice would integrate its rate twice and count it twice.
+  let lastInput = "";
   let resetOrbitFn: (() => void) | null = null;
 
   /** The view's smoothing time constant, in seconds: well under a 30 Hz board's sample period. */
@@ -89,6 +92,9 @@
       sourceKind = imu.euler_fused ? "fused" : "euler";
     } else if (imu.accel && imu.gyro) {
       // Priority 3: Fallback client-side Mahony ONLY when board publishes neither quat nor Euler.
+      const input = `${imu.accel.join(",")}|${imu.gyro.join(",")}`;
+      if (input === lastInput) return;
+      lastInput = input;
       const dt = lastSampleMs > 0 ? (tsMs - lastSampleMs) / 1000 : 0.033;
       next =
         lastSampleMs === 0
@@ -131,7 +137,9 @@
     lastSamplePerfMs = performance.now();
     hasLiveSignal = true;
 
-    const now = performance.now();
+    // The rate is counted on the samples' own stamps (when the app published each one), not on when they reached
+    // the page: frames that arrive bunched (a page busy loading) would otherwise read hundreds of hertz.
+    const now = tsMs;
     sampleTimes.push(now);
     while (sampleTimes.length > 0 && now - (sampleTimes[0] ?? now) > 2000) sampleTimes.shift();
     if (sampleTimes.length >= 2) {
