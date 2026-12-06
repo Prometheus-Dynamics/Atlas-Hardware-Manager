@@ -119,14 +119,14 @@ for kind in "${targets[@]}"; do
       fi
       bin="$target/release/atlas$exe"
       [ -x "$bin" ] || { echo "build-installer: $bin not built" >&2; exit 1; }
-      if [[ $triple == *linux* ]]; then
-        scripts/scan-host-paths.sh "$bin" || { echo "build-installer: $bin held a host path" >&2; exit 1; }
-      fi
       stage=$(mktemp -d "$target/cli-stage.XXXXXX")
       trap 'rm -rf "${stage:?}"' EXIT
       pkgdir="atlas-${ATLAS_VERSION}-${triple}"
       mkdir -p "$stage/$pkgdir"
       cp "$bin" "$stage/$pkgdir/atlas$exe"
+      if [[ $triple == *linux* ]]; then
+        scripts/scan-host-paths.sh "$stage/$pkgdir" || { echo "build-installer: $bin held a host path" >&2; exit 1; }
+      fi
       [ -f LICENSE-MIT ] && cp LICENSE-MIT "$stage/$pkgdir/"
       [ -f README.md ] && cp README.md "$stage/$pkgdir/"
       if [[ $triple == *linux* ]] && [ -f apps/desktop/src-tauri/bundle/linux/61-atlas-flash.rules ]; then

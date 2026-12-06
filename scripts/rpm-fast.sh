@@ -101,8 +101,9 @@ $files
 SPEC
 
 mkdir -p "$out"
-rpmbuild --quiet -bb "$stage/atlas-hardware-manager.spec" \
-  --define "_topdir $stage/rpmbuild" --define "_rpmdir $stage/out" --define "_build_id_links none" >/dev/null
+env -u 'BASH_FUNC_module%%' -u 'BASH_FUNC_ml%%' -u 'BASH_FUNC__module_raw%%' \
+  rpmbuild --quiet -bb "$stage/atlas-hardware-manager.spec" \
+    --define "_topdir $stage/rpmbuild" --define "_rpmdir $stage/out" --define "_build_id_links none" >/dev/null
 made=$(find "$stage/out" -name '*.rpm' -type f)
 [ "$(wc -l <<<"$made")" -eq 1 ] && [ -n "$made" ] || { echo "rpm-fast: rpmbuild made no single package: $made" >&2; exit 1; }
 rpm=$out/$(basename "$made")
