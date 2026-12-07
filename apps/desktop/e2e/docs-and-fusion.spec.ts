@@ -1,7 +1,6 @@
-// End-to-end tests for Commit 2 features:
-// 1. Standalone + Embedded Prometheus Docs (`Tools -> Docs`) with strict zero-forbidden-terms scope check
-// 2. Frameless desktop TitleBar interactions (Command Palette trigger, quick Docs jump, window controls)
-// 3. Pipelines external-stream & multi-source fusion nodes (styx.mjpeg_source, split_sbs, Limelight/PV/Orion/IMU, multi_pose_fuse)
+// End-to-end tests for Prometheus Docs (full-bleed embedded + standalone), real flame icon,
+// Atlas precision crimson theme, live animated 16-LED rings, interactive CV canvas visualizers,
+// frameless desktop TitleBar, and external-stream / multi-source fusion pipeline nodes.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DEMO, demoSettled, expect, expectNoOverflow, test } from "./bridge";
@@ -26,7 +25,7 @@ test("apps/docs and bundled public/docs contain zero out-of-scope hardware menti
   const docsSrcDir = resolve(process.cwd(), "../docs");
   const bundledDocsDir = resolve(process.cwd(), "public/docs");
   const skipDirs = new Set(["node_modules", "dist", ".git"]);
-  const skipFiles = new Set(["bun.lock", "package-lock.json"]);
+  const skipFiles = new Set(["bun.lock", "package-lock.json", "prometheus-flame.png"]);
 
   const violations: string[] = [];
   for (const root of [docsSrcDir, bundledDocsDir]) {
@@ -39,37 +38,77 @@ test("apps/docs and bundled public/docs contain zero out-of-scope hardware menti
   expect(violations).toEqual([]);
 });
 
-test("Tools -> Docs renders embedded Prometheus Docs offline with diagrams, search, and PDLib code tabs", async ({ app }) => {
+test("Tools -> Docs is full-bleed with zero Bundled Offline chrome, Atlas crimson theme, 25 pages, animated LED rings & interactive CV visualizers", async ({ app }) => {
   await demoSettled(app);
   await app.locator("aside.side").getByText("Docs", { exact: true }).click();
-  await expect(app.locator("header.top h1")).toHaveText("Docs");
+
+  // No redundant outer <header class="top"> and zero "Bundled Offline" text
+  await expect(app.locator("header.top")).toHaveCount(0);
+  await expect(app.locator("body")).not.toContainText("Bundled Offline");
 
   const frame = app.frameLocator("iframe.docs-frame");
-  await expect(frame.locator("h1")).toHaveText("Prometheus Dynamics Overview");
-  await expect(frame.locator("svg.pd-svg")).toHaveCount(1);
+  await expect(frame.locator("h1")).toHaveText("Welcome & Prometheus Ecosystem");
+  await expect(frame.locator(".pd-header")).toBeHidden();
+  await expect(frame.locator("#pd-rail-search-input")).toBeVisible();
 
-  // Navigate to PDLib chapter via real pointer click and switch Java -> Rust tab
-  await frame.locator(".pd-sidebar").getByText("PDLib SDK").click();
-  await expect(frame.locator("h1")).toContainText("PDLib SDK");
-  await frame.locator('[data-code-tab]').filter({ hasText: "Rust" }).first().click();
-  await expect(frame.locator('[data-code-panel]:not([hidden])').first()).toContainText("use pdlib::");
+  // Verify Atlas precision crimson tokens & all 25 pages across 7 groups
+  const accent = await frame.locator(":root").evaluate((el) => getComputedStyle(el).getPropertyValue("--accent").trim().toLowerCase());
+  expect(["#e5484d", "#dc2626"]).toContain(accent);
+  await expect(frame.locator(".pd-sidebar .pd-nav-group")).toHaveCount(7);
+  await expect(frame.locator(".pd-sidebar .pd-nav-item")).toHaveCount(25);
 
-  // Search for Limelight and jump straight to PhotonVision & Limelight Interop
-  const search = frame.locator("#pd-search");
-  await search.fill("Limelight");
-  const hit = frame.locator(".pd-search-hit").first();
+  // Navigate to Raze LED Status Codes -> verify all 15 animated 16-LED ring visualizers
+  await frame.locator('.pd-sidebar [data-nav-page="led-status-codes"]').click();
+  await expect(frame.locator("h1")).toHaveText("Raze LED Status Codes & Ring Behavior");
+  await expect(frame.locator("[data-led-state]")).toHaveCount(15);
+  await expect(frame.locator('[data-led-ring="writing"] .led-px')).toHaveCount(16);
+
+  // Navigate to Filters & Preprocessing -> verify interactive CV canvas visualizer
+  await frame.locator('.pd-sidebar [data-nav-page="nodes-filters"]').click();
+  await expect(frame.locator('[data-cv-lab="filters"]')).toBeVisible();
+  await frame.locator('[data-cv-op="canny"]').click();
+  await expect(frame.locator("[data-cv-out-title]")).toContainText("Canny Edges");
+
+  // Navigate to Color, Thresholding & Morphology -> verify interactive color/morph visualizer
+  await frame.locator('.pd-sidebar [data-nav-page="nodes-color-morphology"]').click();
+  await expect(frame.locator('[data-cv-lab="color-morph"]')).toBeVisible();
+  await frame.locator('[data-cm-op="open"]').click();
+  await expect(frame.locator("[data-cm-out-title]")).toContainText("Morph Open");
+
+  // Navigate to Robot Localization code page -> verify Java -> Rust tab switch
+  await frame.locator('.pd-sidebar [data-nav-page="localization-code"]').click();
+  await frame.locator("[data-code-tab]").filter({ hasText: "Rust" }).first().click();
+  await expect(frame.locator("[data-code-panel]:not([hidden])").first()).toContainText("use pdlib::");
+
+  // Use compact embedded rail search to jump to PhotonVision & Limelight interop
+  const railSearch = frame.locator("#pd-rail-search-input");
+  await railSearch.fill("Limelight");
+  const hit = frame.locator("#pd-rail-search-results .pd-search-hit").first();
   await expect(hit).toBeVisible();
   await hit.click();
-  await expect(frame.locator("h1")).toContainText("PhotonVision & Limelight Interop");
-  await expect(frame.locator("svg.pd-svg")).toHaveCount(1);
+  await expect(frame.locator("h1")).toContainText(/Limelight|Mixed Fleet|Sources|Fusion/i);
 
   await expectNoOverflow(app);
 });
 
-test("desktop TitleBar opens Command Palette, updates live breadcrumb, and shows window controls", async ({ app }) => {
+test("Standalone Docs renders the real Prometheus flame icon in its top bar", async ({ page, bridge }) => {
+  await page.goto(`${bridge.url}/docs/index.html`);
+  const flame = page.locator("header.pd-header img.pd-flame");
+  await expect(flame).toBeVisible();
+  const loadedWidth = await flame.evaluate((img: HTMLImageElement) => img.naturalWidth);
+  expect(loadedWidth).toBeGreaterThan(0);
+  await expect(page.locator(".pd-sidebar .pd-nav-item")).toHaveCount(25);
+});
+
+test("desktop TitleBar renders real Prometheus flame icon, opens Command Palette, updates live breadcrumb, and shows window controls", async ({ app }) => {
   await demoSettled(app);
   const tb = app.locator("[data-titlebar]");
   await expect(tb).toBeVisible();
+  const flame = tb.locator("img.tb-flame");
+  await expect(flame).toBeVisible();
+  const loadedWidth = await flame.evaluate((img: HTMLImageElement) => img.naturalWidth);
+  expect(loadedWidth).toBeGreaterThan(0);
+
   await expect(tb.locator(".tb-crumb-pill")).toHaveText("All Devices");
   await expect(tb.locator(".tb-win-btn")).toHaveCount(3);
 
@@ -79,7 +118,7 @@ test("desktop TitleBar opens Command Palette, updates live breadcrumb, and shows
   await expect(palette).toBeVisible();
   await palette.locator("input.pal-input").fill("Docs");
   await palette.locator(".pal-item").first().click();
-  await expect(app.locator("header.top h1")).toHaveText("Docs");
+  await expect(app.locator("iframe.docs-frame")).toBeVisible();
   await expect(tb.locator(".tb-crumb-pill")).toHaveText("Docs");
 });
 

@@ -79,7 +79,13 @@
 <aside class="side" class:has-titlebar={!IS_WEB_MODE}>
   {#if IS_WEB_MODE}
     <div class="brand">
-      <span class="dot acc"></span>
+      <img
+        class="brand-flame"
+        src="./prometheus-flame.png"
+        alt=""
+        aria-hidden="true"
+        draggable="false"
+      />
       <b>Atlas</b>
       <span class="web-pill" title={soloBoard ? "Direct single-board cockpit" : "Multi-device Orion web hub"}>
         {soloBoard ? "On-Board" : fleetCount >= 2 ? "Fleet Hub" : "On-Board Web"}
@@ -227,6 +233,13 @@
 <style>
   .side.has-titlebar {
     padding-top: 4px;
+  }
+  .brand-flame {
+    height: 18px;
+    width: auto;
+    display: block;
+    object-fit: contain;
+    flex: none;
   }
   .cmd-trigger {
     display: flex;

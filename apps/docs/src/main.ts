@@ -1,8 +1,7 @@
 import "./style.css";
-import { DOC_PAGES, type DocPage } from "./content";
-import { DIAGRAMS } from "./diagrams";
-
-const GROUPS: DocPage["group"][] = ["Platform", "SDK & Vision", "Studios & Telemetry"];
+import { DOC_GROUPS, DOC_PAGES } from "./content";
+import { VISUALS } from "./visuals";
+import { mountWidgets, renderWidgetPlaceholder, unmountWidgets } from "./interactive";
 
 let activePageId = resolveInitialPage();
 let activeLang = loadSavedLang();
@@ -30,7 +29,7 @@ function setTheme(theme: "dark" | "light", persist = true) {
     try {
       localStorage.setItem("pd-docs-theme", theme);
     } catch {
-      // ignore storage restrictions in sandboxed embeds
+      // ignore storage restrictions
     }
   }
   const btn = document.getElementById("pd-theme-toggle");
@@ -89,8 +88,8 @@ function runSearch(raw: string): SearchHit[] {
         const start = idx > 30 ? idx - 30 : 0;
         const snippet =
           (start > 0 ? "…" : "") +
-          plain.slice(start, start + 115) +
-          (plain.length > start + 115 ? "…" : "");
+          plain.slice(start, start + 110) +
+          (plain.length > start + 110 ? "…" : "");
         hits.push({
           pageId: page.id,
           sectionId: sec.id,
@@ -103,43 +102,42 @@ function runSearch(raw: string): SearchHit[] {
     }
   }
   hits.sort((a, b) => b.score - a.score);
-  return hits.slice(0, 12);
+  return hits.slice(0, 14);
+}
+
+function searchBoxHtml(inputId: string, resultsId: string, placeholder: string): string {
+  return `
+    <svg class="pd-search-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+      <circle cx="11" cy="11" r="7"></circle>
+      <path d="M20 20l-4-4"></path>
+    </svg>
+    <input id="${inputId}" class="pd-search-input" data-docs-search type="search" placeholder="${placeholder}" autocomplete="off" aria-label="Search documentation" />
+    <span class="pd-search-kbd">/</span>
+    <div id="${resultsId}" class="pd-search-results" data-docs-results hidden></div>`;
 }
 
 function renderShell() {
   const root = document.getElementById("docs-root")!;
-  const isEmbed = document.documentElement.getAttribute("data-embed") === "1";
 
   root.innerHTML = `
     <header class="pd-header">
       <a class="pd-brand" href="#overview" data-nav-page="overview">
-        <span class="pd-mark" aria-hidden="true">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-            <polygon points="12 2 21 7 21 17 12 22 3 17 3 7 12 2"></polygon>
-            <polyline points="12 22 12 12"></polyline>
-            <polyline points="21 7 12 12 3 7"></polyline>
-          </svg>
-        </span>
+        <img class="pd-flame" src="./prometheus-flame.png" alt="" aria-hidden="true" draggable="false" />
         <span>Prometheus Dynamics</span>
         <span class="pd-badge">Docs</span>
       </a>
       <div class="pd-search-wrap">
-        <svg class="pd-search-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <circle cx="11" cy="11" r="7"></circle>
-          <path d="M20 20l-4-4"></path>
-        </svg>
-        <input id="pd-search" class="pd-search-input" type="search" placeholder="Search Atlas, HeliOS, PDLib, Limelight, Stereo…" autocomplete="off" aria-label="Search documentation" />
-        <span class="pd-search-kbd">/</span>
-        <div id="pd-search-results" class="pd-search-results" hidden></div>
+        ${searchBoxHtml("pd-search", "pd-search-results", "Search Raze, LED codes, PDLib, Limelight, Stereo…")}
       </div>
-      ${
-        isEmbed
-          ? ""
-          : `<button id="pd-theme-toggle" class="pd-theme-btn" type="button" title="Switch color theme">${currentTheme() === "dark" ? "Light" : "Dark"}</button>`
-      }
+      <button id="pd-theme-toggle" class="pd-theme-btn" type="button" title="Switch color theme">${currentTheme() === "dark" ? "Light" : "Dark"}</button>
     </header>
     <div class="pd-shell">
-      <nav class="pd-sidebar" id="pd-sidebar" aria-label="Documentation chapters"></nav>
+      <div class="pd-rail-col">
+        <div class="pd-rail-search">
+          ${searchBoxHtml("pd-rail-search-input", "pd-rail-search-results", "Search docs…")}
+        </div>
+        <nav class="pd-sidebar" id="pd-sidebar" aria-label="Documentation chapters"></nav>
+      </div>
       <main class="pd-main" id="pd-main" tabindex="-1"></main>
       <aside class="pd-toc" id="pd-toc" aria-label="On this page"></aside>
     </div>
@@ -155,13 +153,12 @@ function renderSidebar() {
   if (!nav) return;
 
   let html = "";
-  for (const group of GROUPS) {
+  for (const group of DOC_GROUPS) {
     html += `<div class="pd-nav-group">${escapeHtml(group)}</div>`;
     for (const page of DOC_PAGES.filter((p) => p.group === group)) {
       const active = page.id === activePageId ? " active" : "";
       html += `
         <a class="pd-nav-item${active}" href="#${page.id}" data-nav-page="${page.id}">
-          <span class="pd-nav-num">${page.num}</span>
           <span>${escapeHtml(page.title)}</span>
         </a>`;
     }
@@ -174,6 +171,8 @@ function renderArticle(scrollToSectionId?: string) {
   const toc = document.getElementById("pd-toc");
   if (!main || !toc) return;
 
+  unmountWidgets();
+
   const idx = DOC_PAGES.findIndex((p) => p.id === activePageId);
   const page = DOC_PAGES[idx >= 0 ? idx : 0]!;
   const prev = idx > 0 ? DOC_PAGES[idx - 1] : null;
@@ -181,14 +180,11 @@ function renderArticle(scrollToSectionId?: string) {
 
   let sectionsHtml = "";
   for (const sec of page.sections) {
-    let diagramHtml = "";
-    if (sec.diagram) {
-      diagramHtml = `
-        <figure class="pd-figure">
-          ${DIAGRAMS[sec.diagram.id]}
-          <figcaption>${escapeHtml(sec.diagram.caption)}</figcaption>
-        </figure>`;
-    }
+    const visualHtml = sec.visual
+      ? `<figure class="pd-figure">${VISUALS[sec.visual.id]}<figcaption>${escapeHtml(sec.visual.caption)}</figcaption></figure>`
+      : "";
+
+    const widgetHtml = sec.widget ? renderWidgetPlaceholder(sec.widget) : "";
 
     let codeHtml = "";
     if (sec.code && sec.code.tabs.length > 0) {
@@ -228,7 +224,8 @@ function renderArticle(scrollToSectionId?: string) {
       <section id="${sec.id}">
         <h2>${escapeHtml(sec.heading)}</h2>
         ${sec.html}
-        ${diagramHtml}
+        ${visualHtml}
+        ${widgetHtml}
         ${codeHtml}
       </section>`;
   }
@@ -255,7 +252,7 @@ function renderArticle(scrollToSectionId?: string) {
 
   main.innerHTML = `
     <article class="pd-article" data-doc-page="${page.id}">
-      <div class="pd-eyebrow">${escapeHtml(page.group)} · ${page.num}</div>
+      <div class="pd-eyebrow">${escapeHtml(page.group)}</div>
       <h1>${escapeHtml(page.title)}</h1>
       <p class="pd-lead">${escapeHtml(page.lead)}</p>
       ${sectionsHtml}
@@ -270,6 +267,8 @@ function renderArticle(scrollToSectionId?: string) {
           `<a class="pd-toc-link${i === 0 ? " active" : ""}" href="#${page.id}/${sec.id}" data-toc-id="${sec.id}">${escapeHtml(sec.heading)}</a>`,
       )
       .join("")}`;
+
+  mountWidgets(main);
 
   if (scrollToSectionId) {
     const el = document.getElementById(scrollToSectionId);
@@ -298,22 +297,29 @@ function navigateTo(pageId: string, sectionId?: string) {
   }
 }
 
+function activeSearchBoxes(): { input: HTMLInputElement; results: HTMLElement } {
+  const isEmbed = document.documentElement.getAttribute("data-embed") === "1";
+  const input = document.getElementById(isEmbed ? "pd-rail-search-input" : "pd-search") as HTMLInputElement;
+  const results = document.getElementById(isEmbed ? "pd-rail-search-results" : "pd-search-results") as HTMLElement;
+  return { input, results };
+}
+
 function renderSearchDropdown() {
-  const box = document.getElementById("pd-search-results");
-  if (!box) return;
-  if (!searchOpen || !searchQuery.trim()) {
-    box.hidden = true;
-    box.innerHTML = "";
-    return;
-  }
+  document.querySelectorAll<HTMLElement>("[data-docs-results]").forEach((b) => {
+    b.hidden = true;
+    b.innerHTML = "";
+  });
+  const { results } = activeSearchBoxes();
+  if (!results || !searchOpen || !searchQuery.trim()) return;
+
   const hits = runSearch(searchQuery);
-  box.hidden = false;
+  results.hidden = false;
   if (hits.length === 0) {
-    box.innerHTML = `<div class="pd-search-empty">No docs matched "${escapeHtml(searchQuery)}".</div>`;
+    results.innerHTML = `<div class="pd-search-empty">No docs matched "${escapeHtml(searchQuery)}".</div>`;
     return;
   }
   if (searchHighlight >= hits.length) searchHighlight = 0;
-  box.innerHTML = hits
+  results.innerHTML = hits
     .map(
       (h, i) => `
       <button type="button" class="pd-search-hit${i === searchHighlight ? " active" : ""}" data-hit-page="${h.pageId}" data-hit-sec="${h.sectionId}">
@@ -329,7 +335,6 @@ function renderSearchDropdown() {
 
 function bindGlobalEvents() {
   const root = document.getElementById("docs-root")!;
-  const searchInput = document.getElementById("pd-search") as HTMLInputElement | null;
 
   root.addEventListener("click", async (ev) => {
     const target = ev.target as HTMLElement | null;
@@ -409,7 +414,7 @@ function bindGlobalEvents() {
     }
   });
 
-  if (searchInput) {
+  root.querySelectorAll<HTMLInputElement>("[data-docs-search]").forEach((searchInput) => {
     searchInput.addEventListener("input", () => {
       searchQuery = searchInput.value;
       searchOpen = true;
@@ -444,11 +449,11 @@ function bindGlobalEvents() {
         searchInput.blur();
       }
     });
-  }
+  });
 
   document.addEventListener("click", (e) => {
     const t = e.target as HTMLElement | null;
-    if (!t?.closest(".pd-search-wrap")) {
+    if (!t?.closest(".pd-search-wrap") && !t?.closest(".pd-rail-search")) {
       searchOpen = false;
       renderSearchDropdown();
     }
@@ -457,7 +462,7 @@ function bindGlobalEvents() {
   window.addEventListener("keydown", (e) => {
     if (e.key === "/" && document.activeElement?.tagName !== "INPUT" && document.activeElement?.tagName !== "TEXTAREA") {
       e.preventDefault();
-      searchInput?.focus();
+      activeSearchBoxes().input?.focus();
     }
   });
 
@@ -469,7 +474,6 @@ function bindGlobalEvents() {
     }
   });
 
-  // Sync theme seamlessly when embedded inside Atlas (`Tools -> Docs`)
   window.addEventListener("message", (ev) => {
     const data = ev.data as { type?: string; theme?: string } | null;
     if (!data || data.type !== "atlas-theme") return;

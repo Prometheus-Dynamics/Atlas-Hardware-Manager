@@ -173,13 +173,13 @@
         if (!solo) go("devices");
       }}
     >
-      <span class="tb-emblem" aria-hidden="true">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-          <polygon points="12 2 21 7 21 17 12 22 3 17 3 7 12 2"></polygon>
-          <polyline points="12 22 12 12"></polyline>
-          <polyline points="21 7 12 12 3 7"></polyline>
-        </svg>
-      </span>
+      <img
+        class="tb-flame"
+        src="./prometheus-flame.png"
+        alt=""
+        aria-hidden="true"
+        draggable="false"
+      />
       <b>Atlas</b>
       {#if shortVersion}
         <span class="tb-ver ell">{shortVersion}</span>
@@ -377,16 +377,11 @@
   .tb-brand:hover {
     background: var(--glass-hover);
   }
-  .tb-emblem {
-    width: 20px;
-    height: 20px;
-    border-radius: var(--r);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    background: var(--accent-tint);
-    border: 1px solid var(--accent);
-    color: var(--accent-text);
+  .tb-flame {
+    height: 18px;
+    width: auto;
+    display: block;
+    object-fit: contain;
     flex: none;
   }
   .tb-ver {
