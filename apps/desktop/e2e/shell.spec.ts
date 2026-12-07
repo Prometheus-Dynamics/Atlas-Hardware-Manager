@@ -6,9 +6,10 @@ import { join } from "node:path";
 import { DEMO, SETTLE, SIZES, demoSettled, expect, expectNoOverflow, holdSnapshot, startBridge, test } from "./bridge";
 
 test("the simulated devices arrive by events and fill the clean sidebar tree (no Robot section)", async ({ app }) => {
+  const titlebar = app.locator("[data-titlebar]");
   const side = app.locator("aside.side");
-  await expect(side.locator(".brand b")).toHaveText("Atlas");
-  await expect(side.locator(".brand span.ell")).toHaveText(/^\d{4}\.\d+\.\d+-dev/);
+  await expect(titlebar.locator(".tb-brand b")).toHaveText("Atlas");
+  await expect(titlebar.locator(".tb-ver")).toHaveText(/^\d{4}\.\d+\.\d+-dev/);
   await demoSettled(app);
   await expect(side.locator("a.nav .dot.acc")).toHaveCount(1);
   await expect(side.locator("a.nav .t")).toHaveText([
@@ -22,6 +23,7 @@ test("the simulated devices arrive by events and fill the clean sidebar tree (no
     "Telemetry Grid",
     "Color Calibration",
     "LED Studio",
+    "Docs",
     "Atlas Logs",
     "Settings",
   ]);
@@ -46,6 +48,8 @@ test("the tree leads to each screen and back works", async ({ app }) => {
   await expect(app.locator("header.top h1")).toHaveText("Telemetry Grid");
   await side.getByText("Color Calibration").click();
   await expect(app.locator("header.top h1")).toHaveText("Color Calibration");
+  await side.getByText("Docs", { exact: true }).click();
+  await expect(app.locator("header.top h1")).toHaveText("Docs");
   await side.getByText("Settings").click();
   await expect(app.locator("header.top h1")).toHaveText("Settings");
   await side.getByText("Atlas Logs").click();

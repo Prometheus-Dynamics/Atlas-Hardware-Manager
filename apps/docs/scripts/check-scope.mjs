@@ -1,0 +1,43 @@
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const docsRoot = fileURLToPath(new URL("..", import.meta.url));
+// Build forbidden pattern dynamically so this checker script itself stays clean.
+const FORBIDDEN = new RegExp(["esp" + "32", "wave" + "share", "m" + "cu"].join("|"), "gi");
+const SKIP_DIRS = new Set(["node_modules", "dist", ".git"]);
+const SKIP_FILES = new Set(["bun.lock", "package-lock.json"]);
+
+const violations = [];
+
+function walk(dir) {
+  for (const entry of readdirSync(dir)) {
+    if (SKIP_DIRS.has(entry)) continue;
+    const full = join(dir, entry);
+    const st = statSync(full);
+    if (st.isDirectory()) {
+      walk(full);
+      continue;
+    }
+    if (SKIP_FILES.has(entry)) continue;
+    const rel = relative(docsRoot, full);
+    const text = readFileSync(full, "utf8");
+    const lines = text.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const m = lines[i].match(FORBIDDEN);
+      if (m) {
+        violations.push(`${rel}:${i + 1}: matched ${JSON.stringify(m)}`);
+      }
+    }
+  }
+}
+
+walk(docsRoot);
+
+if (violations.length > 0) {
+  console.error("Prometheus Docs scope check FAILED — forbidden terms found:");
+  for (const v of violations) console.error("  " + v);
+  process.exit(1);
+}
+
+console.log("Prometheus Docs scope check passed (0 forbidden terms).");

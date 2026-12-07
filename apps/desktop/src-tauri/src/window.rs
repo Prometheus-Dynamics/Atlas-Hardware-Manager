@@ -232,6 +232,7 @@ impl crate::open::WindowLauncher for TauriWindowLauncher {
             tauri::WebviewUrl::App(url_str.into()),
         )
         .title(title)
+        .decorations(false)
         .inner_size(880.0, 540.0)
         .min_inner_size(560.0, 360.0)
         .build()

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Prometheus Dynamics Documentation</title>
+    <meta
+      name="description"
+      content="Official documentation for Atlas, HeliOS, Raze, SystemCore, PDLib, 6-DOF localization, stereo depth, LED Studio, and Elastic NT4 streaming."
+    />
+    <script>
+      (function () {
+        var params = new URLSearchParams(location.search);
+        var q = params.get("theme");
+        var saved = null;
+        try {
+          saved = localStorage.getItem("pd-docs-theme");
+        } catch (_) {}
+        var dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        var theme = q === "light" || q === "dark" ? q : saved === "light" || saved === "dark" ? saved : dark ? "dark" : "light";
+        document.documentElement.setAttribute("data-theme", theme);
+        if (params.get("embed") === "1") {
+          document.documentElement.setAttribute("data-embed", "1");
+        }
+      })();
+    </script>
+    <script type="module" crossorigin src="./assets/docs.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index.css">
+  </head>
+  <body>
+    <div id="docs-root"></div>
+  </body>
+</html>

@@ -126,6 +126,9 @@ export type CatalogParam = {
   options?: string[];
   /** Currently selected string choice when `options` is provided. */
   choice?: string;
+  /** Optional free-text string value (e.g. MJPEG URL, NT4 table, Orion peer ID). */
+  text?: string;
+  placeholder?: string;
 };
 
 export type CatalogNode = {
@@ -340,6 +343,133 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "sync_tol_ms", label: "Sync Tolerance (ms)", value: 2, min: 1, max: 15, step: 1 },
     ],
     baseUs: 1380,
+  },
+  {
+    id: "styx.mjpeg_source",
+    name: "Remote MJPEG Stream",
+    source: "Styx",
+    category: "Camera & Input",
+    desc: "Ingests an external HTTP MJPEG stream from Limelight, PhotonVision, SystemCore, or a peer Raze.",
+    inputs: [],
+    outputs: [{ name: "frame", type: "Frame" }],
+    params: [
+      {
+        key: "url",
+        label: "Stream URL",
+        value: 0,
+        min: 0,
+        max: 1,
+        step: 1,
+        text: "http://limelight.local:5800/stream.mjpg",
+        placeholder: "http://host:port/stream.mjpg",
+      },
+      { key: "max_fps", label: "Max FPS", value: 30, min: 5, max: 120, step: 5 },
+      { key: "timeout_ms", label: "Reconnect (ms)", value: 2000, min: 250, max: 10000, step: 250 },
+    ],
+    baseUs: 1150,
+  },
+  {
+    id: "eidos:stereo.split_sbs",
+    name: "Side-by-Side Stereo Split",
+    source: "Eidos",
+    category: "Camera & Input",
+    desc: "Splits a side-by-side stereo frame into synchronized left and right camera streams.",
+    inputs: [{ name: "frame", type: "Frame" }],
+    outputs: [
+      { name: "left", type: "Frame" },
+      { name: "right", type: "Frame" },
+    ],
+    params: [
+      { key: "swap_lr", label: "Swap L / R", value: 0, min: 0, max: 1, step: 1, options: ["Normal (L | R)", "Swapped (R | L)"], choice: "Normal (L | R)" },
+      { key: "crop_px", label: "Seam Crop (px)", value: 0, min: 0, max: 64, step: 2 },
+    ],
+    baseUs: 190,
+  },
+  {
+    id: "helios.nt4_limelight_source",
+    name: "NT4 Limelight Source",
+    source: "Daedalus",
+    category: "Pose & Geometry",
+    desc: "Ingests MegaTag2 / botpose_wpiblue robot poses from a Limelight over NetworkTables 4.",
+    inputs: [],
+    outputs: [
+      { name: "pose", type: "Pose" },
+      { name: "detections", type: "Detections" },
+    ],
+    params: [
+      { key: "table", label: "NT4 Table", value: 0, min: 0, max: 1, step: 1, text: "limelight", placeholder: "limelight" },
+      { key: "min_tags", label: "Min Tags", value: 1, min: 1, max: 8, step: 1 },
+      { key: "max_ambiguity", label: "Max Ambiguity", value: 0.25, min: 0.05, max: 0.9, step: 0.05 },
+    ],
+    baseUs: 110,
+  },
+  {
+    id: "helios.nt4_photonvision_source",
+    name: "NT4 PhotonVision Source",
+    source: "Daedalus",
+    category: "Pose & Geometry",
+    desc: "Ingests PhotonVision multi-tag robot pose & fiducial detections over NetworkTables 4.",
+    inputs: [],
+    outputs: [
+      { name: "pose", type: "Pose" },
+      { name: "detections", type: "Detections" },
+    ],
+    params: [
+      { key: "camera_name", label: "PV Camera Name", value: 0, min: 0, max: 1, step: 1, text: "front_cam", placeholder: "front_cam" },
+      { key: "max_ambiguity", label: "Max Ambiguity", value: 0.2, min: 0.05, max: 0.9, step: 0.05 },
+      { key: "min_area", label: "Min Target Area", value: 0.15, min: 0.01, max: 10, step: 0.05 },
+    ],
+    baseUs: 120,
+  },
+  {
+    id: "helios.orion_pose_source",
+    name: "Orion Peer Pose Source",
+    source: "Daedalus",
+    category: "Pose & Geometry",
+    desc: "Subscribes to live 6-DOF robot pose telemetry from a peer Raze or SystemCore over Orion.",
+    inputs: [],
+    outputs: [{ name: "pose", type: "Pose" }],
+    params: [
+      { key: "peer_id", label: "Peer Board ID", value: 0, min: 0, max: 1, step: 1, text: "raze-front", placeholder: "raze-front" },
+      { key: "topic", label: "Orion Topic", value: 0, min: 0, max: 1, step: 1, text: "detections", placeholder: "detections" },
+    ],
+    baseUs: 85,
+  },
+  {
+    id: "helios.orion_imu_source",
+    name: "Orion Peer IMU Source",
+    source: "Lemnos",
+    category: "Sensors",
+    desc: "Streams live fused quaternion and gyro rates from SystemCore or a peer Raze over Orion.",
+    inputs: [],
+    outputs: [
+      { name: "orientation", type: "Pose" },
+      { name: "gyro", type: "Scalar" },
+    ],
+    params: [
+      { key: "peer_id", label: "Peer Board ID", value: 0, min: 0, max: 1, step: 1, text: "systemcore", placeholder: "systemcore" },
+      { key: "topic", label: "IMU Topic", value: 0, min: 0, max: 1, step: 1, text: "lemnos.orientation", placeholder: "lemnos.orientation" },
+    ],
+    baseUs: 60,
+  },
+  {
+    id: "eidos:localization.multi_pose_fuse",
+    name: "Multi-Cam + IMU 6-DOF Fusion",
+    source: "Eidos",
+    category: "Pose & Geometry",
+    desc: "Fuses local AprilTag poses, external Limelight/PhotonVision/Orion poses, and live IMU into one 6-DOF field pose.",
+    inputs: [
+      { name: "primary_pose", type: "Pose" },
+      { name: "external_pose", type: "Pose" },
+      { name: "imu", type: "Pose" },
+    ],
+    outputs: [{ name: "robot_pose", type: "Pose" }],
+    params: [
+      { key: "vision_weight", label: "Vision Weight", value: 0.75, min: 0.05, max: 1.0, step: 0.05 },
+      { key: "imu_weight", label: "IMU Weight", value: 0.85, min: 0.05, max: 1.0, step: 0.05 },
+      { key: "max_age_ms", label: "Max Stale (ms)", value: 250, min: 50, max: 1500, step: 25 },
+    ],
+    baseUs: 320,
   },
   {
     id: "styx.undistort",

@@ -220,6 +220,7 @@
       max: p.max,
       step: p.step,
       ...(p.options ? { options: [...p.options], choice: p.choice ?? p.options[0] } : {}),
+      ...(p.text !== undefined ? { text: p.text, placeholder: p.placeholder } : {}),
     };
   }
 
@@ -2459,6 +2460,22 @@
           <option value={opt}>{opt}</option>
         {/each}
       </select>
+    </label>
+  {:else if param.text !== undefined}
+    <label class="param-sel-row">
+      <span class="param-sel-lbl">{param.label}</span>
+      <input
+        class="inp mono param-sel"
+        type="text"
+        aria-label={param.label}
+        placeholder={param.placeholder ?? ""}
+        value={param.text}
+        onchange={(e) => {
+          const val = (e.currentTarget as HTMLInputElement).value;
+          param.text = val;
+          schedulePipelinePatch(node, param, val, true);
+        }}
+      />
     </label>
   {:else}
     <StudioControl

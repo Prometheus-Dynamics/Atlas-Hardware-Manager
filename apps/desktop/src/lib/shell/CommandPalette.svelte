@@ -95,6 +95,8 @@
       ["tool:devices", "All Devices", "Fleet inventory & discovery", "chip", "fleet home devices", () => go("devices")],
       ["tool:dashboard", "Telemetry Grid", "Elastic live telemetry dashboard", "grid", "elastic widgets charts dashboard", () => go("dashboard")],
       ["tool:color", "Color Calibration", "HSV/LAB target threshold tuner", "palette", "hsv color threshold", () => go("color")],
+      ["tool:leds", "LED Studio", "Multi-zone addressable LED effects, painter & timeline", "bolt", "leds ring strip ws2812 sk6812 gamma", () => go("leds")],
+      ["tool:docs", "Docs", "Offline Prometheus Dynamics documentation & guides", "book", "documentation manual pdlib helios raze systemcore limelight photonvision", () => go("docs")],
       ["tool:logs", "Atlas Logs", "Desktop application log viewer", "log", "app logs debug errors", () => go("logs")],
       ["tool:settings", "Settings", "Orion NT4, Local Server, Channels, Diagnostics", "gear", "preferences theme nt4 server diagnostics", () => go("settings")],
     ];

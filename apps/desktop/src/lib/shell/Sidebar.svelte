@@ -13,7 +13,6 @@
   import type { BoardView } from "../board/types";
 
   const groups = $derived(tree(inventory()));
-  const shortVersion = $derived(app.version.split("+")[0] ?? "");
   const totalVisible = $derived(
     groups.controllers.length +
       groups.boards.length +
@@ -77,30 +76,28 @@
     (route.tab || "overview") === tab;
 </script>
 
-<aside class="side">
-  <div class="brand">
-    <span class="dot acc"></span>
-    <b>Atlas</b>
-    {#if IS_WEB_MODE}
+<aside class="side" class:has-titlebar={!IS_WEB_MODE}>
+  {#if IS_WEB_MODE}
+    <div class="brand">
+      <span class="dot acc"></span>
+      <b>Atlas</b>
       <span class="web-pill" title={soloBoard ? "Direct single-board cockpit" : "Multi-device Orion web hub"}>
         {soloBoard ? "On-Board" : fleetCount >= 2 ? "Fleet Hub" : "On-Board Web"}
       </span>
-    {:else}
-      <span class="ell">{shortVersion}</span>
-    {/if}
-  </div>
+    </div>
 
-  <button
-    type="button"
-    class="cmd-trigger"
-    data-open-palette
-    title="Open Command Palette (Ctrl+K)"
-    onclick={() => window.dispatchEvent(new CustomEvent("atlas:open-palette"))}
-  >
-    <Icon name="search" />
-    <span class="ell">Quick jump…</span>
-    <kbd class="mono">⌘K</kbd>
-  </button>
+    <button
+      type="button"
+      class="cmd-trigger"
+      data-open-palette
+      title="Open Command Palette (Ctrl+K)"
+      onclick={() => window.dispatchEvent(new CustomEvent("atlas:open-palette"))}
+    >
+      <Icon name="search" />
+      <span class="ell">Quick jump…</span>
+      <kbd class="mono">⌘K</kbd>
+    </button>
+  {/if}
 
   {#if soloBoard}
     {@const soloState = stateOf(soloBoard)}
@@ -207,6 +204,9 @@
   <a class="nav" class:on={route.page === "leds"} href={href("leds")} style="--d:0">
     <Icon name="bolt" /><span class="t">LED Studio</span>
   </a>
+  <a class="nav" class:on={route.page === "docs"} href={href("docs")} style="--d:0">
+    <Icon name="book" /><span class="t">Docs</span>
+  </a>
   <a class="nav" class:on={route.page === "logs"} href={href("logs")} style="--d:0">
     <Icon name="log" /><span class="t">Atlas Logs</span>
   </a>
@@ -225,6 +225,9 @@
 </aside>
 
 <style>
+  .side.has-titlebar {
+    padding-top: 4px;
+  }
   .cmd-trigger {
     display: flex;
     align-items: center;
