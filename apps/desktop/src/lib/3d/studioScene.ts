@@ -89,6 +89,13 @@ export interface RazeCameraOptions {
   diffuserIntensity?: number;
 }
 
+export interface SystemcoreMeshOptions {
+  /** Include crisp CAD crease edge lines (35 deg). Default true (disable on low quality / software WebGL). */
+  edgeLines?: boolean;
+  /** Scale multiplier applied to the GLB model. Default 1.0. */
+  scale?: number;
+}
+
 // ---------------------------------------------------------------------------
 // Module-level Shared Geometry / Material / Texture Caches (zero duplicate allocs)
 // ---------------------------------------------------------------------------
@@ -167,8 +174,10 @@ type SharedLensGeos = {
 };
 let cachedLensGeos: SharedLensGeos | null = null;
 
-// Cache parsed /models/raze-case.glb once so all 4 3D views share the same base geometry buffers.
+// Cache parsed /models/raze-case.glb and /models/systemcore.glb once so all 3D views share base geometry buffers.
 let razeGlbTemplatePromise: Promise<THREE.Group | null> | null = null;
+let systemcoreGlbTemplatePromise: Promise<{ group: THREE.Group; edges: Map<string, THREE.EdgesGeometry> } | null> | null = null;
+let cachedSystemcoreMats: { body: THREE.MeshStandardMaterial; edgeLine: THREE.LineBasicMaterial } | null = null;
 
 function getUnitBoxGeo(): THREE.BoxGeometry {
   if (!cachedUnitBoxGeo) cachedUnitBoxGeo = markShared(new THREE.BoxGeometry(1, 1, 1));
@@ -1266,6 +1275,103 @@ export async function loadRazeCameraMesh(opts: RazeCameraOptions = {}): Promise<
     const ic = new THREE.Mesh(lensGeos.fallbackIc, mats.fallbackAccent);
     ic.position.z = 0.007;
     group.add(pcb, ic);
+  }
+
+  if (scale !== 1) {
+    group.scale.setScalar(scale);
+  }
+  return group;
+}
+
+// ---------------------------------------------------------------------------
+// 3b. Cached Official WPILib SystemCore CAD Model Loader (`/models/systemcore.glb`)
+// ---------------------------------------------------------------------------
+
+function getSystemcoreMaterials(): { body: THREE.MeshStandardMaterial; edgeLine: THREE.LineBasicMaterial } {
+  if (!cachedSystemcoreMats) {
+    cachedSystemcoreMats = {
+      body: markShared(
+        new THREE.MeshStandardMaterial({
+          color: 0x20252d,
+          roughness: 0.36,
+          metalness: 0.72,
+        }),
+      ),
+      edgeLine: markShared(
+        new THREE.LineBasicMaterial({
+          color: 0x94a3b8,
+          transparent: true,
+          opacity: 0.24,
+        }),
+      ),
+    };
+  }
+  return cachedSystemcoreMats;
+}
+
+function getSystemcoreTemplate(): Promise<{ group: THREE.Group; edges: Map<string, THREE.EdgesGeometry> } | null> {
+  if (!systemcoreGlbTemplatePromise) {
+    systemcoreGlbTemplatePromise = new GLTFLoader()
+      .setMeshoptDecoder(MeshoptDecoder)
+      .loadAsync("/models/systemcore.glb")
+      .then((gltf) => {
+        const edges = new Map<string, THREE.EdgesGeometry>();
+        let idx = 0;
+        gltf.scene.traverse((node) => {
+          const mesh = node as THREE.Mesh;
+          if (mesh.isMesh) {
+            const key = mesh.name || `sc_${idx++}`;
+            mesh.userData.scEdgeKey = key;
+            mesh.geometry = markShared(toCreasedNormals(mesh.geometry, Math.PI / 6));
+            edges.set(key, markShared(new THREE.EdgesGeometry(mesh.geometry, 35)));
+            for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) markShared(m);
+          }
+        });
+        return { group: gltf.scene, edges };
+      })
+      .catch(() => null);
+  }
+  return systemcoreGlbTemplatePromise;
+}
+
+/**
+ * Loads the official WPILib SystemCore CAD mesh (`/models/systemcore.glb`, 135.5 x 71.5 x 28.6 mm,
+ * centered at (0,0,0) with +Z top face) with matte dark anodized aluminum PBR shading and optional
+ * cached CAD crease lines. Falls back cleanly to a studio-shaded enclosure if the GLB is unavailable.
+ */
+export async function loadSystemcoreMesh(opts: SystemcoreMeshOptions = {}): Promise<THREE.Group> {
+  const edgeLines = opts.edgeLines ?? true;
+  const scale = opts.scale ?? 1.0;
+  const mats = getSystemcoreMaterials();
+  const group = new THREE.Group();
+
+  const template = await getSystemcoreTemplate();
+  if (template) {
+    const instance = template.group.clone(true);
+    instance.traverse((node) => {
+      const mesh = node as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.material = mats.body;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      if (edgeLines) {
+        const key = String(mesh.userData.scEdgeKey ?? mesh.name ?? "");
+        const edgeGeo = template.edges.get(key);
+        if (edgeGeo) {
+          mesh.add(new THREE.LineSegments(edgeGeo, mats.edgeLine));
+        }
+      }
+    });
+    group.add(instance);
+  } else {
+    const fallbackGeo = new THREE.BoxGeometry(0.1355, 0.0715, 0.0286);
+    const body = new THREE.Mesh(fallbackGeo, mats.body);
+    body.castShadow = true;
+    body.receiveShadow = true;
+    group.add(body);
+    if (edgeLines) {
+      group.add(new THREE.LineSegments(new THREE.EdgesGeometry(fallbackGeo, 35), mats.edgeLine));
+    }
   }
 
   if (scale !== 1) {

@@ -36,6 +36,7 @@
     type ExportFormat,
     type Transform,
   } from "./calibrationMath";
+  import { transformFromThreeMountQuat } from "./localizationMath";
 
   let {
     boardId = "",
@@ -2488,10 +2489,13 @@
           mountX = Number(camMount.position.x.toFixed(3));
           mountY = Number((-camMount.position.z).toFixed(3));
           mountZ = Number(Math.max(0.06, camMount.position.y).toFixed(3));
-          const e = camMount.rotation;
-          yawDeg = Number(((e.y * 180) / Math.PI - 90).toFixed(1));
-          pitchDeg = Number(((e.x * 180) / Math.PI).toFixed(1));
-          rollDeg = Number(((e.z * 180) / Math.PI).toFixed(1));
+          const m = transformMount({
+            translation: { x: mountX, y: mountY, z: mountZ },
+            rotation: transformFromThreeMountQuat(camMount.quaternion),
+          });
+          yawDeg = Number(m.turn.toFixed(1));
+          pitchDeg = Number((-m.tilt).toFixed(1));
+          rollDeg = Number(m.roll.toFixed(1));
         });
 
         const resize = () => {

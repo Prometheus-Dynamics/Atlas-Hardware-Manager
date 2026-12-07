@@ -39,7 +39,7 @@ test("top bar, uncluttered vitals, Open Web UI, and Reboot transition work clean
 
   // Sparkline grows live as samples arrive.
   const path = tiles.first().locator("svg.spark path").last();
-  await expect(path).toBeVisible();
+  await expect(path).toBeVisible(SETTLE);
   const before = await path.getAttribute("d");
   await expect.poll(async () => path.getAttribute("d"), SETTLE).not.toBe(before);
 

@@ -88,6 +88,31 @@ export const OPTICAL_TO_ROBOT_Q: Quat = [0.5, -0.5, 0.5, -0.5];
 // (+X right, +Y down, +Z into tag): col0=(0,0,-1), col1=(1,0,0), col2=(0,-1,0), det=+1.
 export const EIDOS_TAG_FROM_WPI_TAG_Q: Quat = [0.5, 0.5, 0.5, -0.5];
 
+/**
+ * Converts a Three.js camera-mount quaternion (where local +Z points along optical forward,
+ * +Y is camera up, -X is camera right, and Three.js world is (+X fwd, +Y up, -Z left))
+ * into WPILib `rig_from_camera` optical quaternion `{ w, x, y, z }` matching `mountTransform`.
+ */
+export function transformFromThreeMountQuat(q: {
+  w: number;
+  x: number;
+  y: number;
+  z: number;
+}): { w: number; x: number; y: number; z: number } {
+  const S = Math.SQRT1_2;
+  const tw = q.w;
+  const tx = q.x;
+  const ty = -q.z;
+  const tz = q.y;
+  // q_wpi = three_to_wpi(q) * [0, 0, S, -S]
+  const w = (-ty + tz) * S;
+  const x = (-ty - tz) * S;
+  const y = (tw + tx) * S;
+  const z = (-tw + tx) * S;
+  const n = Math.hypot(w, x, y, z) || 1;
+  return w < 0 ? { w: -w / n, x: -x / n, y: -y / n, z: -z / n } : { w: w / n, x: x / n, y: y / n, z: z / n };
+}
+
 export function makeTagKey(family: TagFamily, id: number): TagKey {
   return `${family}:${id}`;
 }
@@ -234,10 +259,12 @@ export function solveDetectionSample(
   tags: MapTag[],
   prev: { x: number; y: number; headingDeg: number },
   liveImuYaw: number | null,
+  opts?: { preferClientMountSolve?: boolean },
 ): SolvedSample {
   const camName = typeof sample.camera === "string" && sample.camera ? sample.camera : rigCams[0]?.id ?? "cam0";
   const matchedCam = matchRigCamera(camName, rigCams);
   const mountQ: Quat = matchedCam.mountQuat ?? OPTICAL_TO_ROBOT_Q;
+  const preferClientMountSolve = Boolean(opts?.preferClientMountSolve);
 
   const detArr = Array.isArray(sample.detections) ? (sample.detections as Record<string, unknown>[]) : [];
   const poseArr = Array.isArray(sample.poses) ? (sample.poses as Record<string, unknown>[]) : [];
@@ -259,6 +286,16 @@ export function solveDetectionSample(
   let poseCount = 0;
 
   const explicitRobot = (sample.robot_pose ?? sample.field_to_robot ?? sample.field_pose) as Record<string, unknown> | undefined;
+  let explicitSolved: {
+    x: number;
+    y: number;
+    cos: number;
+    sin: number;
+    source: "vision+imu" | "imu_coast" | "vision" | null;
+    imuFused: boolean | null;
+    inliers: number | null;
+    rms: number | null;
+  } | null = null;
   let hasValidExplicitPose = false;
   let nextPoseSource: "vision+imu" | "imu_coast" | "vision" | null = null;
   let nextPoseImuFused: boolean | null = null;
@@ -268,35 +305,50 @@ export function solveDetectionSample(
   if (explicitRobot && typeof explicitRobot === "object" && explicitRobot.valid !== false) {
     const tr = extractVec3(explicitRobot.translation ?? explicitRobot);
     if (tr) {
-      hasValidExplicitPose = true;
-      solvedX = tr[0];
-      solvedY = tr[1];
       const rq = extractQuat(explicitRobot.quat ?? explicitRobot.rotation ?? explicitRobot);
       const yawRad = rq
         ? (wpiQuatToRpyDeg(rq[0], rq[1], rq[2], rq[3]).yaw * Math.PI) / 180
         : Number.isFinite(Number(explicitRobot.yaw_deg ?? explicitRobot.heading_deg ?? explicitRobot.yaw))
           ? (Number(explicitRobot.yaw_deg ?? explicitRobot.heading_deg ?? explicitRobot.yaw) * Math.PI) / 180
           : ((liveImuYaw ?? 0) * Math.PI) / 180;
-      solvedCos = Math.cos(yawRad);
-      solvedSin = Math.sin(yawRad);
-      poseCount = 1;
-
       const rawSrc = typeof explicitRobot.source === "string" ? explicitRobot.source.toLowerCase() : "";
-      nextPoseImuFused = typeof explicitRobot.imu_fused === "boolean" ? explicitRobot.imu_fused : null;
-      if (rawSrc === "vision+imu" || rawSrc === "imu_coast" || rawSrc === "vision") {
-        nextPoseSource = rawSrc;
-      } else if (nextPoseImuFused === true) {
-        nextPoseSource = "vision+imu";
-      } else if (nextPoseImuFused === false) {
-        nextPoseSource = "vision";
-      }
-      if (typeof explicitRobot.inlier_tags === "number" && Number.isFinite(explicitRobot.inlier_tags)) {
-        nextPoseInliers = Math.round(explicitRobot.inlier_tags);
-      } else if (Array.isArray(explicitRobot.inlier_ids)) {
-        nextPoseInliers = explicitRobot.inlier_ids.length;
-      }
-      if (typeof explicitRobot.rms_px === "number" && Number.isFinite(explicitRobot.rms_px)) {
-        nextPoseRms = explicitRobot.rms_px;
+      const imuFused = typeof explicitRobot.imu_fused === "boolean" ? explicitRobot.imu_fused : null;
+      const source: "vision+imu" | "imu_coast" | "vision" | null =
+        rawSrc === "vision+imu" || rawSrc === "imu_coast" || rawSrc === "vision"
+          ? rawSrc
+          : imuFused === true
+            ? "vision+imu"
+            : imuFused === false
+              ? "vision"
+              : null;
+      const inliers =
+        typeof explicitRobot.inlier_tags === "number" && Number.isFinite(explicitRobot.inlier_tags)
+          ? Math.round(explicitRobot.inlier_tags)
+          : Array.isArray(explicitRobot.inlier_ids)
+            ? explicitRobot.inlier_ids.length
+            : null;
+      const rms = typeof explicitRobot.rms_px === "number" && Number.isFinite(explicitRobot.rms_px) ? explicitRobot.rms_px : null;
+      explicitSolved = {
+        x: tr[0],
+        y: tr[1],
+        cos: Math.cos(yawRad),
+        sin: Math.sin(yawRad),
+        source,
+        imuFused,
+        inliers,
+        rms,
+      };
+      if (!preferClientMountSolve) {
+        hasValidExplicitPose = true;
+        solvedX = explicitSolved.x;
+        solvedY = explicitSolved.y;
+        solvedCos = explicitSolved.cos;
+        solvedSin = explicitSolved.sin;
+        poseCount = 1;
+        nextPoseSource = explicitSolved.source;
+        nextPoseImuFused = explicitSolved.imuFused;
+        nextPoseInliers = explicitSolved.inliers;
+        nextPoseRms = explicitSolved.rms;
       }
     }
   }
@@ -393,6 +445,19 @@ export function solveDetectionSample(
       yawDeg: round1(yawDeg),
       pitchDeg: round1(pitchDeg),
     });
+  }
+
+  // If client-mount solve had no matching map tags (e.g. IMU coast or unmapped tag), fall back cleanly to explicit pose.
+  if (poseCount === 0 && explicitSolved) {
+    solvedX = explicitSolved.x;
+    solvedY = explicitSolved.y;
+    solvedCos = explicitSolved.cos;
+    solvedSin = explicitSolved.sin;
+    poseCount = 1;
+    nextPoseSource = explicitSolved.source;
+    nextPoseImuFused = explicitSolved.imuFused;
+    nextPoseInliers = explicitSolved.inliers;
+    nextPoseRms = explicitSolved.rms;
   }
 
   const hasPoseNow = poseCount > 0;

@@ -1,10 +1,14 @@
 import { expect, test } from "@playwright/test";
+import { mountTransform, transformMount } from "../src/lib/vision/calibrationMath";
 import {
   OPTICAL_TO_ROBOT_Q,
   normalizeTagFamily,
+  quatMul,
   rotateVecByQuat,
   solveDetectionSample,
+  transformFromThreeMountQuat,
   type MapTag,
+  type Quat,
   type SolverRigCam,
 } from "../src/lib/vision/localizationMath";
 
@@ -126,4 +130,153 @@ test("straight-ahead tag (identity Eidos quat) faces back at robot upright and p
   expect(det.tagToRobotPos![0]).toBeCloseTo(1.8, 2);
   expect(det.tagToRobotPos![1]).toBeCloseTo(0, 2);
   expect(det.tagToRobotPos![2]).toBeCloseTo(-0.36, 2);
+});
+
+function qAxis(axis: [number, number, number], deg: number): Quat {
+  const half = ((deg * Math.PI) / 180) * 0.5;
+  const s = Math.sin(half);
+  return [Math.cos(half), axis[0] * s, axis[1] * s, axis[2] * s];
+}
+
+test("all 6 physical DOF motions map accurately in Robot, Tag, and Three.js frames", () => {
+  const runOne = (translation: [number, number, number], quat: Quat) => {
+    const res = solveDetectionSample(
+      {
+        camera: "cam0",
+        family: "apriltag_36h11",
+        poses: [{ id: 1, translation, quat }],
+        robot_pose: { valid: false, inlier_tags: 0 },
+      },
+      [RAZE_CAM],
+      [TAG_1],
+      { x: 0, y: 0, headingDeg: 0 },
+      null,
+    );
+    return res.detections[0]!;
+  };
+
+  // 1. Translations: right (+X_c -> -Y_rob), left (-X_c -> +Y_rob), up (-Y_c -> +Z_rob), down (+Y_c -> -Z_rob), fwd (+Z_c -> +X_rob).
+  const rightDet = runOne([0.4, 0, 1.5], [1, 0, 0, 0]);
+  expect(rightDet.robotY!).toBeCloseTo(-0.4, 3);
+  const leftDet = runOne([-0.4, 0, 1.5], [1, 0, 0, 0]);
+  expect(leftDet.robotY!).toBeCloseTo(0.4, 3);
+  const upDet = runOne([0, -0.25, 1.5], [1, 0, 0, 0]);
+  expect(upDet.robotZ!).toBeCloseTo(0.36 + 0.25, 3);
+  const downDet = runOne([0, 0.25, 1.5], [1, 0, 0, 0]);
+  expect(downDet.robotZ!).toBeCloseTo(0.36 - 0.25, 3);
+  const fwdDet = runOne([0, 0, 2.5], [1, 0, 0, 0]);
+  expect(fwdDet.robotX!).toBeCloseTo(0.3 + 2.5, 3);
+
+  // 2. Yaw left / right (+30 / -30 deg about Eidos +Y down): front normal turns toward +Y_rob / -Y_rob.
+  const yawLeft = runOne([0, 0, 1.5], qAxis([0, 1, 0], 30));
+  const yawLeftNorm = rotateVecByQuat(yawLeft.robotQuat!, 1, 0, 0);
+  expect(yawLeftNorm[1]).toBeCloseTo(0.5, 3);
+  const yawRight = runOne([0, 0, 1.5], qAxis([0, 1, 0], -30));
+  const yawRightNorm = rotateVecByQuat(yawRight.robotQuat!, 1, 0, 0);
+  expect(yawRightNorm[1]).toBeCloseTo(-0.5, 3);
+
+  // 3. Pitch top-toward (+30 deg about Eidos +X right -> normal tilts DOWN -Z_rob) & top-away (-30 deg -> normal tilts UP +Z_rob).
+  const pitchDown = runOne([0, 0, 1.5], qAxis([1, 0, 0], 30));
+  const pitchDownNorm = rotateVecByQuat(pitchDown.robotQuat!, 1, 0, 0);
+  expect(pitchDownNorm[2]).toBeCloseTo(-0.5, 3);
+  const pitchUp = runOne([0, 0, 1.5], qAxis([1, 0, 0], -30));
+  const pitchUpNorm = rotateVecByQuat(pitchUp.robotQuat!, 1, 0, 0);
+  expect(pitchUpNorm[2]).toBeCloseTo(0.5, 3);
+
+  // 4. Roll CW (+30 deg about Eidos +Z into tag -> tag +Z_up tilts RIGHT -Y_rob) & CCW (-30 deg -> tag +Z_up tilts LEFT +Y_rob).
+  const rollCw = runOne([0, 0, 1.5], qAxis([0, 0, 1], 30));
+  const rollCwUp = rotateVecByQuat(rollCw.robotQuat!, 0, 0, 1);
+  expect(rollCwUp[1]).toBeCloseTo(-0.5, 3);
+  expect(rollCwUp[2]).toBeCloseTo(Math.cos(Math.PI / 6), 3);
+  const rollCcw = runOne([0, 0, 1.5], qAxis([0, 0, 1], -30));
+  const rollCcwUp = rotateVecByQuat(rollCcw.robotQuat!, 0, 0, 1);
+  expect(rollCcwUp[1]).toBeCloseTo(0.5, 3);
+  expect(rollCcwUp[2]).toBeCloseTo(Math.cos(Math.PI / 6), 3);
+
+  // 5. Three.js coordinate conversion preserves dot product and right-handedness for Tag Space & Robot Space.
+  const [qw, qx, qy, qz] = rollCw.robotQuat!;
+  const qThree: Quat = [qw, qx, qz, -qy];
+  const threeUp = rotateVecByQuat(qThree, 0, 1, 0); // WPILib +Z_up -> Three +Y
+  expect(threeUp[0]).toBeCloseTo(rollCwUp[0], 4);
+  expect(threeUp[1]).toBeCloseTo(rollCwUp[2], 4);
+  expect(threeUp[2]).toBeCloseTo(-rollCwUp[1], 4);
+});
+
+test("180-deg rolled mount with preferClientMountSolve stays consistent across Field, Robot, and Tag spaces", () => {
+  const rolledMount = mountTransform({ forward: 0.38, left: 0, up: 0.36, turn: 0, tilt: 0, roll: 180 });
+  const rolledCam: SolverRigCam = {
+    ...RAZE_CAM,
+    x: 0.38,
+    y: 0,
+    z: 0.36,
+    rollDeg: 180,
+    mountQuat: [
+      rolledMount.rotation.w,
+      rolledMount.rotation.x,
+      rolledMount.rotation.y,
+      rolledMount.rotation.z,
+    ],
+  };
+
+  // Camera is mounted upside-down (roll=180) looking straight at an upright Tag #1:
+  // in the upside-down image, the tag appears upside-down (180 deg about optical +Z) and shifted slightly right (+X_c -> +Y_rob!).
+  const upsideDownTagQuat = qAxis([0, 0, 1], 180);
+  const payload = {
+    camera: "lemnos_cam0-sensor-b46698758b984a67.isp1",
+    family: "apriltag_36h11",
+    poses: [{ id: 1, translation: [0.2, 0, 1.5], quat: upsideDownTagQuat }],
+    // Board has no saved mount (defaults to roll=0), so board's robot_pose disagrees with rolledCam!
+    robot_pose: {
+      valid: true,
+      translation: [14.5, 4.2, 0],
+      quat: [1, 0, 0, 0],
+      inlier_tags: 1,
+    },
+  };
+
+  const consistent = solveDetectionSample(
+    payload,
+    [rolledCam],
+    [TAG_1],
+    { x: 0, y: 0, headingDeg: 0 },
+    null,
+    { preferClientMountSolve: true },
+  );
+
+  // Robot Space: rolled mount flips camera +X (0.2) to robot +Y (+0.2) and cancels the upside-down tag rotation -> tag is upright!
+  const det = consistent.detections[0]!;
+  expect(det.robotX!).toBeCloseTo(1.88, 2);
+  expect(det.robotY!).toBeCloseTo(0.2, 2);
+  const tagUp = rotateVecByQuat(det.robotQuat!, 0, 0, 1);
+  expect(tagUp[2]).toBeCloseTo(1, 3);
+
+  // Field Space matches the client mount solve (Tag #1 at (16, 4), yaw=180; tag is at robot (+1.88, +0.2) -> robot is at (14.12, 3.80)!)
+  expect(consistent.hasPose).toBe(true);
+  expect(consistent.x).toBeCloseTo(14.12, 2);
+  expect(consistent.y).toBeCloseTo(3.8, 2);
+  expect(consistent.headingDeg).toBe(0);
+
+  // Tag Space: Tag #1's +X faces robot at +1.88, Tag #1's +Y (left of tag = right of robot) sees robot at +0.2.
+  expect(det.tagToRobotPos![0]).toBeCloseTo(1.88, 2);
+  expect(det.tagToRobotPos![1]).toBeCloseTo(0.2, 2);
+});
+
+test("transformFromThreeMountQuat round-trips CalibrationWorkspace gizmo angles without 180-deg roll flips", () => {
+  const cases: [number, number, number][] = [
+    [0, 0, 0],
+    [30, 0, 0],
+    [0, 20, 0],
+    [15, -10, 25],
+    [-45, 12, 179.1],
+    [120, -35, -60],
+  ];
+  for (const [yaw, pitchDown, roll] of cases) {
+    // Replicate CalibrationWorkspace Three.js YXZ Euler: Ry(yaw+90) * Rx(pitchDown) * Rz(roll)
+    const qt = quatMul(quatMul(qAxis([0, 1, 0], yaw + 90), qAxis([1, 0, 0], pitchDown)), qAxis([0, 0, 1], roll));
+    const rotWpi = transformFromThreeMountQuat({ w: qt[0], x: qt[1], y: qt[2], z: qt[3] });
+    const m = transformMount({ translation: { x: 0.3, y: 0, z: 0.36 }, rotation: rotWpi });
+    expect(m.turn).toBeCloseTo(yaw, 2);
+    expect(-m.tilt).toBeCloseTo(pitchDown, 2);
+    expect(m.roll).toBeCloseTo(roll, 2);
+  }
 });

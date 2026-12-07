@@ -306,11 +306,18 @@
       try {
         const THREE = await loadThree();
         const { OrbitControls } = await loadOrbitControls();
-        const { createStudioLighting, disposeStudioObject, loadRazeCameraMesh } = await loadStudioScene();
+        const { createStudioLighting, disposeStudioObject, loadRazeCameraMesh, loadSystemcoreMesh } = await loadStudioScene();
         if (gone || !hostEl) return;
+
+        const resolvedModel = model ?? (isRaze ? "raze" : "board");
+        const isSystemcore = resolvedModel === "systemcore";
 
         const dprCap = prefs.quality3d === "low" ? 1 : 1.5;
         const renderer = new THREE.WebGLRenderer({ antialias: prefs.quality3d !== "low", alpha: true, powerPreference: "high-performance" });
+        const gl = renderer.getContext();
+        const glRenderer = String(gl?.getParameter(gl.RENDERER) ?? "");
+        const isSoftGl = /swiftshader|llvmpipe|software|mesa offscreen/i.test(glRenderer);
+        const effQuality = isSoftGl ? "low" : prefs.quality3d;
         hostEl.appendChild(renderer.domElement);
 
         const scene = new THREE.Scene();
@@ -318,19 +325,19 @@
         let freed = false;
 
         const studio = createStudioLighting(scene, renderer, {
-          scale: 0.12,
-          groundY: -0.042,
+          scale: isSystemcore ? 0.22 : 0.12,
+          groundY: isSystemcore ? -0.055 : -0.042,
           center: [0, 0, 0],
-          quality: prefs.quality3d,
+          quality: effQuality,
           exposure: 1.08,
           envIntensity: 0.9,
           showGround: true,
-          groundSize: 0.45,
-          shadowExtent: 0.075,
-          shadowMapSize: 1024,
+          groundSize: isSystemcore ? 0.75 : 0.45,
+          shadowExtent: isSystemcore ? 0.14 : 0.075,
+          shadowMapSize: effQuality === "high" ? 1024 : 512,
           shadowOpacity: 0.38,
           gridOpacity: 0.36,
-          maxPixelRatio: dprCap,
+          maxPixelRatio: isSoftGl ? 1 : dprCap,
         });
         teardown.push(() => studio.dispose());
 
@@ -344,9 +351,9 @@
           renderer.domElement.remove();
         };
 
-        const camera = new THREE.PerspectiveCamera(32, 1, 0.005, 1.5);
+        const camera = new THREE.PerspectiveCamera(32, 1, 0.005, 2.5);
         const VIEW_FROM = new THREE.Vector3(0.075, 0.07, 0.11).normalize();
-        const FIT_RADIUS = 0.042;
+        const FIT_RADIUS = isSystemcore ? 0.078 : 0.042;
 
         // World z-up mapped onto Three.js y-up via -90° about X (exact match with hardware frame).
         const board = new THREE.Group();
@@ -355,128 +362,12 @@
         world.add(board);
         scene.add(world);
 
-        board.add(new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), 0.052, 0xef4444, 0.008, 0.005));
-        board.add(new THREE.ArrowHelper(new THREE.Vector3(0, 1, 0), new THREE.Vector3(), 0.052, 0x10b981, 0.008, 0.005));
-        board.add(new THREE.ArrowHelper(new THREE.Vector3(0, 0, 1), new THREE.Vector3(), 0.052, 0xf59e0b, 0.008, 0.005));
-
-        const addSystemcoreMesh = () => {
-          const sc = new THREE.Group();
-          const bodyMat = new THREE.MeshPhysicalMaterial({
-            color: 0x1e242c,
-            roughness: 0.34,
-            metalness: 0.78,
-            clearcoat: 0.28,
-            clearcoatRoughness: 0.35,
-          });
-          const lidMat = new THREE.MeshPhysicalMaterial({
-            color: 0x2a313c,
-            roughness: 0.28,
-            metalness: 0.82,
-            clearcoat: 0.35,
-            clearcoatRoughness: 0.28,
-          });
-          const flangeMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.35, metalness: 0.85 });
-          const shieldMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.25, metalness: 0.92 });
-          const headerMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.55, metalness: 0.2 });
-          const pinMat = new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.25, metalness: 0.9 });
-          const accentMat = new THREE.MeshStandardMaterial({
-            color: 0xe5484d,
-            emissive: 0xe5484d,
-            emissiveIntensity: 0.35,
-            roughness: 0.3,
-            metalness: 0.4,
-          });
-          const ledMat = new THREE.MeshStandardMaterial({
-            color: 0x22c55e,
-            emissive: 0x22c55e,
-            emissiveIntensity: 0.9,
-            roughness: 0.2,
-          });
-
-          // Main anodized aluminum chassis (X: 66mm, Y: 50mm, Z: 16mm)
-          const chassisGeo = new THREE.BoxGeometry(0.066, 0.05, 0.015);
-          const chassis = new THREE.Mesh(chassisGeo, bodyMat);
-          chassis.castShadow = true;
-          chassis.receiveShadow = true;
-          sc.add(chassis);
-          sc.add(
-            new THREE.LineSegments(
-              new THREE.EdgesGeometry(chassisGeo),
-              new THREE.LineBasicMaterial({ color: 0x64748b, transparent: true, opacity: 0.4 }),
-            ),
-          );
-
-          // Chamfered top heatsink lid + milled cooling fins
-          const lid = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.042, 0.003), lidMat);
-          lid.position.z = 0.0085;
-          lid.castShadow = true;
-          sc.add(lid);
-          for (let i = -3; i <= 3; i++) {
-            const fin = new THREE.Mesh(new THREE.BoxGeometry(0.0022, 0.036, 0.0018), flangeMat);
-            fin.position.set(i * 0.0065, 0, 0.0105);
-            sc.add(fin);
-          }
-
-          // Top status LED strip + brand emblem bar
-          const emblem = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.005, 0.0012), accentMat);
-          emblem.position.set(0.014, -0.015, 0.0104);
-          const statusLed = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.0024, 0.0014), ledMat);
-          statusLed.position.set(-0.014, -0.015, 0.0104);
-          sc.add(emblem, statusLed);
-
-          // Four corner mounting tabs with stainless standoffs
-          const tabGeo = new THREE.BoxGeometry(0.008, 0.009, 0.003);
-          const holeGeo = new THREE.CylinderGeometry(0.0018, 0.0018, 0.0036, 12);
-          holeGeo.rotateX(Math.PI / 2);
-          for (const sx of [-1, 1]) {
-            for (const sy of [-1, 1]) {
-              const tab = new THREE.Mesh(tabGeo, flangeMat);
-              tab.position.set(sx * 0.035, sy * 0.022, -0.0055);
-              const hole = new THREE.Mesh(holeGeo, headerMat);
-              hole.position.set(sx * 0.036, sy * 0.022, -0.0055);
-              sc.add(tab, hole);
-            }
-          }
-
-          // Front face (+X): Dual RJ45 Ethernet + USB-C + Power/CAN connector block
-          for (const oy of [-0.011, 0.004]) {
-            const rj = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.011, 0.009), shieldMat);
-            rj.position.set(0.0335, oy, -0.0005);
-            const rjCavity = new THREE.Mesh(new THREE.BoxGeometry(0.0015, 0.008, 0.0065), headerMat);
-            rjCavity.position.set(0.0362, oy, -0.0005);
-            sc.add(rj, rjCavity);
-          }
-          const usbc = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.0075, 0.0034), shieldMat);
-          usbc.position.set(0.0335, 0.0165, -0.001);
-          sc.add(usbc);
-
-          // Rear face (-X): 12V Power input (red/black) + Dual CAN-FD headers (yellow/green)
-          const pwrRed = new THREE.Mesh(new THREE.BoxGeometry(0.005, 0.006, 0.007), new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.4 }));
-          pwrRed.position.set(-0.0335, -0.015, 0);
-          const pwrBlk = new THREE.Mesh(new THREE.BoxGeometry(0.005, 0.006, 0.007), headerMat);
-          pwrBlk.position.set(-0.0335, -0.009, 0);
-          const canYel = new THREE.Mesh(new THREE.BoxGeometry(0.005, 0.005, 0.006), new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.4 }));
-          canYel.position.set(-0.0335, 0.004, 0);
-          const canGrn = new THREE.Mesh(new THREE.BoxGeometry(0.005, 0.005, 0.006), new THREE.MeshStandardMaterial({ color: 0x16a34a, roughness: 0.4 }));
-          canGrn.position.set(-0.0335, 0.01, 0);
-          const canYel2 = canYel.clone();
-          canYel2.position.y = 0.016;
-          sc.add(pwrRed, pwrBlk, canYel, canGrn, canYel2);
-
-          // Side banks (+Y and -Y): DIO & PWM 3-pin header rails with gold pins
-          for (const sy of [-1, 1]) {
-            const bank = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.0045, 0.0065), headerMat);
-            bank.position.set(0, sy * 0.0255, 0);
-            sc.add(bank);
-            for (let p = -4; p <= 4; p++) {
-              const pin = new THREE.Mesh(new THREE.BoxGeometry(0.0016, 0.0022, 0.0038), pinMat);
-              pin.position.set(p * 0.0044, sy * 0.0278, 0);
-              sc.add(pin);
-            }
-          }
-
-          board.add(sc);
-        };
+        const axisLen = isSystemcore ? 0.095 : 0.052;
+        const headLen = isSystemcore ? 0.014 : 0.008;
+        const headWid = isSystemcore ? 0.009 : 0.005;
+        board.add(new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), new THREE.Vector3(), axisLen, 0xef4444, headLen, headWid));
+        board.add(new THREE.ArrowHelper(new THREE.Vector3(0, 1, 0), new THREE.Vector3(), axisLen, 0x10b981, headLen, headWid));
+        board.add(new THREE.ArrowHelper(new THREE.Vector3(0, 0, 1), new THREE.Vector3(), axisLen, 0xf59e0b, headLen, headWid));
 
         const addSensorFallback = () => {
           const pcb = new THREE.Mesh(
@@ -493,18 +384,21 @@
           board.add(pcb, ic);
         };
 
-        const resolvedModel = model ?? (isRaze ? "raze" : "board");
         if (resolvedModel === "raze") {
           const razeMesh = await loadRazeCameraMesh({
             includeLensAssembly: true,
-            edgeLines: true,
+            edgeLines: effQuality !== "low",
             diffuserColor: 0xe5484d,
             diffuserIntensity: 0.5,
           });
           if (gone) return;
           board.add(razeMesh);
         } else if (resolvedModel === "systemcore") {
-          addSystemcoreMesh();
+          const scMesh = await loadSystemcoreMesh({
+            edgeLines: effQuality !== "low",
+          });
+          if (gone) return;
+          board.add(scMesh);
         } else {
           addSensorFallback();
         }
@@ -518,12 +412,20 @@
 
         let fit = 0.12;
         let moved = false;
-        controls.addEventListener("start", () => (moved = true));
+        let dirty = true;
+        controls.addEventListener("start", () => {
+          moved = true;
+          dirty = true;
+        });
+        controls.addEventListener("change", () => {
+          dirty = true;
+        });
         const home = () => {
           moved = false;
           camera.position.copy(VIEW_FROM).multiplyScalar(fit);
           camera.lookAt(0, 0, 0);
           controls.update();
+          dirty = true;
         };
         resetOrbitFn = home;
         renderer.domElement.addEventListener("dblclick", home);
@@ -546,12 +448,15 @@
           camera.lookAt(0, 0, 0);
           camera.updateProjectionMatrix();
           controls.update();
+          dirty = true;
         };
         const ro = new ResizeObserver(resize);
         ro.observe(hostEl);
         resize();
 
         const qThree = new THREE.Quaternion();
+        const prevRenderedQuat = new THREE.Quaternion(Number.NaN, 0, 0, 0);
+        const prevCamPos = new THREE.Vector3();
         let raf = 0;
         let inView = true;
         let lastFrameTime = performance.now();
@@ -582,14 +487,22 @@
           // its period; with no gyro to carry the view, over half of it, so it glides from sample to sample.
           const tau =
             period > GLIDE_ABOVE_S
-              ? SMOOTH_S
+              ? 0.045
               : Math.max(SMOOTH_S, (latestGyro || sourceKind !== "mahony" ? 0.12 : 0.35) * period);
           const alpha = 1 - Math.exp(-dt / tau);
           displayQuat = slerp(displayQuat, goal, alpha);
           qThree.set(displayQuat[1], displayQuat[2], displayQuat[3], displayQuat[0]);
-          board.quaternion.copy(qThree);
+          const quatChanged =
+            !Number.isFinite(prevRenderedQuat.x) || 1 - Math.abs(prevRenderedQuat.dot(qThree)) > 1e-8;
+          prevCamPos.copy(camera.position);
           controls.update();
-          renderer.render(scene, camera);
+          const camMoved = prevCamPos.distanceToSquared(camera.position) > 1e-10;
+          if (dirty || quatChanged || camMoved) {
+            board.quaternion.copy(qThree);
+            prevRenderedQuat.copy(qThree);
+            dirty = false;
+            renderer.render(scene, camera);
+          }
           raf = requestAnimationFrame(stepLoop);
         };
         const syncRun = () => {

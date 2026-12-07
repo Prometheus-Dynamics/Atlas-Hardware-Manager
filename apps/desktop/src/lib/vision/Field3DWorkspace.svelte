@@ -40,6 +40,7 @@
     extractQuat,
     extractVec3,
     makeTagKey,
+    matchRigCamera,
     normalizeTagFamily,
     rpyDegToWpiQuat,
     solveDetectionSample,
@@ -192,6 +193,13 @@
   let uploadMapPointsFn: ((pts: Float32Array, cols: Float32Array, count: number) => void) | null = null;
   let uploadDepthPointsFn: ((pts: Float32Array, cols: Float32Array, count: number) => void) | null = null;
   let uploadTrajPointsFn: ((pts: Float32Array, count: number) => void) | null = null;
+  let uploadTagTrajPointsFn: ((pts: Float32Array, count: number) => void) | null = null;
+
+  // Dedicated Tag-Space trajectory trail (cleared whenever focused tag changes or clearTrail() runs).
+  let tagTrajKey: TagKey | null = null;
+  let tagTrajCoords: [number, number, number][] = [];
+  let lastTagTrajPos: [number, number, number] | null = null;
+  const stageTagTrajPos = new Float32Array(MAX_TRAJ_PTS * 3);
 
   // Pre-allocated CPU staging buffers for incoming 3D map, depth cloud, and trajectory payloads (zero RAF allocs).
   const stageMapPos = new Float32Array(MAX_MAP_PTS * 3);
@@ -306,21 +314,21 @@
     { hex: "#a855f7", int: 0xa855f7 },
   ];
 
+  type DecodedMount = {
+    x: number;
+    y: number;
+    z: number;
+    yawDeg: number;
+    pitchDeg: number;
+    rollDeg: number;
+    quat: [number, number, number, number];
+  };
+
   // Saved camera extrinsics keyed by camera id (from `board.camera.mount.get` or Calibration Studio).
-  let savedMounts = $state<
-    Record<
-      string,
-      {
-        x: number;
-        y: number;
-        z: number;
-        yawDeg: number;
-        pitchDeg: number;
-        rollDeg: number;
-        quat: [number, number, number, number];
-      }
-    >
-  >({});
+  let savedMounts = $state<Record<string, DecodedMount>>({});
+  // Exact mount returned by the board itself (`null` = board has no saved mount for this camera).
+  let boardSyncedMounts = $state<Record<string, DecodedMount | null>>({});
+  let rigPanelEl = $state<HTMLDivElement | null>(null);
 
   function styxIdOf(cam: BoardCamera): string {
     return cam.kind === "topic" && cam.styx?.camera ? cam.styx.camera : cam.id;
@@ -501,16 +509,140 @@
     rigNote = `Linked ${entry.label} to shared robot rig.`;
   }
 
-  async function syncOneRig(key: string) {
-    const entry = fleetRig.entries.find((e) => e.key === key);
-    if (!entry) return;
-    rigBusyKey = key;
+  function angleDiffDeg(a: number, b: number): number {
+    let d = ((a - b + 180) % 360 + 360) % 360 - 180;
+    return Math.abs(d);
+  }
+
+  function hasNonZeroMount(c: RigCam): boolean {
+    return (
+      Math.abs(c.yawDeg) > 0.2 ||
+      Math.abs(c.pitchDeg) > 0.2 ||
+      Math.abs(c.rollDeg) > 0.2 ||
+      Math.abs(c.x - 0.34) > 0.005 ||
+      Math.abs(c.y) > 0.005 ||
+      Math.abs(c.z - 0.36) > 0.005
+    );
+  }
+
+  function isCameraUnsynced(c: RigCam): boolean {
+    if (c.id.startsWith("rig:")) return false;
+    const bm = boardSyncedMounts[c.id] ?? boardSyncedMounts[c.styxId];
+    if (bm === undefined) return false; // Still querying board.
+    if (bm === null) return hasNonZeroMount(c);
+    return (
+      Math.hypot(c.x - bm.x, c.y - bm.y, c.z - bm.z) > 0.01 ||
+      angleDiffDeg(c.yawDeg, bm.yawDeg) > 1.0 ||
+      angleDiffDeg(c.pitchDeg, bm.pitchDeg) > 1.0 ||
+      angleDiffDeg(c.rollDeg, bm.rollDeg) > 1.0
+    );
+  }
+
+  const activeMountChip = $derived.by(() => {
+    const primary = rigCams.find((c) => !c.id.startsWith("rig:")) ?? rigCams[0];
+    if (!primary || !hasNonZeroMount(primary)) return null;
+    const unsynced = isCameraUnsynced(primary);
+    const hasAngles =
+      Math.abs(primary.yawDeg) > 0.2 || Math.abs(primary.pitchDeg) > 0.2 || Math.abs(primary.rollDeg) > 0.2;
+    const angParts: string[] = [];
+    if (Math.abs(primary.rollDeg) > 0.2) angParts.push(`R ${Math.round(primary.rollDeg)}°`);
+    if (Math.abs(primary.pitchDeg) > 0.2) angParts.push(`P ${Math.round(primary.pitchDeg)}°`);
+    if (Math.abs(primary.yawDeg) > 0.2) angParts.push(`Y ${Math.round(primary.yawDeg)}°`);
+    const posStr = `${primary.x.toFixed(2)},${primary.y.toFixed(2)},${primary.z.toFixed(2)}`;
+    const text = hasAngles ? `Mount ${posStr} · ${angParts.join(" ")}` : `Mount ${posStr}`;
+    return { cam: primary, text, unsynced };
+  });
+
+  async function syncCamToBoard(rc: RigCam) {
+    const existing = fleetRig.entries.find(
+      (e) =>
+        `rig:${e.key}` === rc.id ||
+        (e.boardId === boardId && (e.cameraId === rc.styxId || e.cameraId === rc.id)),
+    );
+    const entry =
+      existing ??
+      upsertRigEntry({
+        boardId,
+        boardName,
+        cameraId: rc.styxId,
+        label: rc.label,
+        kind: boardId.toLowerCase().includes("raze") ? "raze" : boardId.toLowerCase().includes("esp32") ? "esp32" : "other",
+        forward: rc.x,
+        left: rc.y,
+        up: rc.z,
+        turn: rc.yawDeg,
+        tilt: rc.pitchDeg,
+        roll: rc.rollDeg,
+        linked: true,
+        colorHex: rc.colorHex,
+      });
+    rigBusyKey = entry.key;
     try {
       const res = await syncRigEntryToBoard(entry);
       rigNote = res.message;
+      if (res.ok && entry.boardId === boardId) {
+        const synced = decodeMountTransform(
+          mountTransform({
+            forward: entry.forward,
+            left: entry.left,
+            up: entry.up,
+            turn: entry.turn,
+            tilt: entry.tilt,
+            roll: entry.roll,
+          }),
+        );
+        boardSyncedMounts = { ...boardSyncedMounts, [rc.id]: synced, [rc.styxId]: synced };
+      }
     } finally {
       rigBusyKey = null;
     }
+  }
+
+  function resetCamMountAngles(rc: RigCam) {
+    const existing = fleetRig.entries.find(
+      (e) =>
+        `rig:${e.key}` === rc.id ||
+        (e.boardId === boardId && (e.cameraId === rc.styxId || e.cameraId === rc.id)),
+    );
+    if (existing) {
+      updateRigMount(existing.key, { turn: 0, tilt: 0, roll: 0 });
+    } else {
+      upsertRigEntry({
+        boardId,
+        boardName,
+        cameraId: rc.styxId,
+        label: rc.label,
+        kind: boardId.toLowerCase().includes("raze") ? "raze" : boardId.toLowerCase().includes("esp32") ? "esp32" : "other",
+        forward: rc.x,
+        left: rc.y,
+        up: rc.z,
+        turn: 0,
+        tilt: 0,
+        roll: 0,
+        linked: true,
+        colorHex: rc.colorHex,
+      });
+    }
+    const zeroed = decodeMountTransform(
+      mountTransform({ forward: rc.x, left: rc.y, up: rc.z, turn: 0, tilt: 0, roll: 0 }),
+    );
+    savedMounts = { ...savedMounts, [rc.id]: zeroed, [rc.styxId]: zeroed };
+    // Also clear any stale rotation angles in Calibration Studio's local storage for this board.
+    if (!rc.id.startsWith("rig:") && boardId) {
+      try {
+        const lsKey = `atlas.calib.mount.v2:${boardId}`;
+        const raw = localStorage.getItem(lsKey);
+        const prev = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+        localStorage.setItem(
+          lsKey,
+          JSON.stringify({ ...prev, mountX: rc.x, mountY: rc.y, mountZ: rc.z, yawDeg: 0, pitchDeg: 0, rollDeg: 0 }),
+        );
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    rigNote = `Reset ${rc.label} mount angles to 0° / 0° / 0°.`;
+    markDirtyFn?.(true);
   }
 
   async function syncAllRig() {
@@ -522,9 +654,30 @@
         return;
       }
       let okCount = 0;
+      const syncedPatch: Record<string, DecodedMount | null> = {};
       for (const e of targets) {
         const r = await syncRigEntryToBoard(e);
-        if (r.ok) okCount++;
+        if (r.ok) {
+          okCount++;
+          if (e.boardId === boardId) {
+            const synced = decodeMountTransform(
+              mountTransform({
+                forward: e.forward,
+                left: e.left,
+                up: e.up,
+                turn: e.turn,
+                tilt: e.tilt,
+                roll: e.roll,
+              }),
+            );
+            syncedPatch[e.cameraId] = synced;
+            const cam = cameras.find((c) => c.id === e.cameraId || styxIdOf(c) === e.cameraId);
+            if (cam) syncedPatch[cam.id] = synced;
+          }
+        }
+      }
+      if (Object.keys(syncedPatch).length > 0) {
+        boardSyncedMounts = { ...boardSyncedMounts, ...syncedPatch };
       }
       rigNote = `Synced ${okCount}/${targets.length} linked camera mounts across fleet.`;
     } finally {
@@ -544,11 +697,13 @@
     const list = cameras;
     if (!bid || list.length === 0) {
       if (Object.keys(untrack(() => savedMounts)).length > 0) savedMounts = {};
+      if (Object.keys(untrack(() => boardSyncedMounts)).length > 0) boardSyncedMounts = {};
       return;
     }
     let alive = true;
     void (async () => {
       const next: typeof savedMounts = {};
+      const nextBoard: Record<string, DecodedMount | null> = {};
       const localFallback = readLocalCalibMount(bid);
       for (let i = 0; i < list.length; i++) {
         const cam = list[i]!;
@@ -558,7 +713,7 @@
         for (const c of [sid, baseSid, cam.id, ...(i === 0 ? [""] : [])]) {
           if (!candidates.includes(c)) candidates.push(c);
         }
-        let decoded: ReturnType<typeof decodeMountTransform> | null = null;
+        let boardDecoded: DecodedMount | null = null;
         for (const candidate of candidates) {
           try {
             const res = await call<{ transform?: Transform | null }>("board.camera.mount.get", {
@@ -566,16 +721,17 @@
               camera: candidate,
             });
             if (res?.transform?.translation && res?.transform?.rotation) {
-              decoded = decodeMountTransform(res.transform);
+              boardDecoded = decodeMountTransform(res.transform);
               break;
             }
           } catch {
             // Board may not offer camera.mount.get or no mount saved yet for this id.
           }
         }
-        if (!decoded && i === 0 && localFallback) {
-          decoded = localFallback;
-        }
+        nextBoard[cam.id] = boardDecoded;
+        if (sid !== cam.id) nextBoard[sid] = boardDecoded;
+
+        const decoded = boardDecoded ?? (i === 0 ? localFallback : null);
         if (decoded) {
           next[cam.id] = decoded;
           if (sid !== cam.id) next[sid] = decoded;
@@ -612,6 +768,7 @@
       }
       if (alive) {
         savedMounts = next;
+        boardSyncedMounts = nextBoard;
       }
     })();
     return () => {
@@ -619,12 +776,40 @@
     };
   });
 
+  function clearTagTrail() {
+    tagTrajCoords = [];
+    lastTagTrajPos = null;
+    uploadTagTrajPointsFn?.(stageTagTrajPos, 0);
+  }
+
+  function pushTagTrailPoint(tx: number, ty: number, tz: number) {
+    if (!Number.isFinite(tx) || !Number.isFinite(ty) || !Number.isFinite(tz)) return;
+    if (
+      lastTagTrajPos &&
+      Math.hypot(tx - lastTagTrajPos[0], ty - lastTagTrajPos[1], tz - lastTagTrajPos[2]) < 0.03
+    ) {
+      return;
+    }
+    lastTagTrajPos = [tx, ty, tz];
+    // Tag Space Three.js coords: (tx, tz, -ty)
+    tagTrajCoords.push([tx, tz, -ty]);
+    if (tagTrajCoords.length > MAX_TRAJ_PTS) tagTrajCoords.shift();
+    for (let i = 0; i < tagTrajCoords.length; i++) {
+      const pt = tagTrajCoords[i]!;
+      stageTagTrajPos[i * 3] = pt[0];
+      stageTagTrajPos[i * 3 + 1] = pt[1];
+      stageTagTrajPos[i * 3 + 2] = pt[2];
+    }
+    uploadTagTrajPointsFn?.(stageTagTrajPos, tagTrajCoords.length);
+  }
+
   function clearTrail() {
     trailCoords = [];
     lastTrailX = Number.NaN;
     lastTrailY = Number.NaN;
     trajPointCount = 0;
     uploadTrajPointsFn?.(stageTrajPos, 0);
+    clearTagTrail();
     markDirtyFn?.(false);
   }
 
@@ -851,7 +1036,12 @@
     activeGraphName = typeof sample.graph === "string" && sample.graph ? sample.graph : null;
     poseRateHz = typeof sample.rate_hz === "number" && Number.isFinite(sample.rate_hz) ? sample.rate_hz : null;
 
-    const solved = solveDetectionSample(sample, rigCams, tags, liveState, liveImuYaw);
+    const camName = typeof sample.camera === "string" && sample.camera ? sample.camera : rigCams[0]?.id ?? "cam0";
+    const matchedCam = matchRigCamera(camName, rigCams);
+    const preferClientMountSolve = isCameraUnsynced(matchedCam);
+    const solved = solveDetectionSample(sample, rigCams, tags, liveState, liveImuYaw, {
+      preferClientMountSolve,
+    });
     const nextRows = solved.detections;
 
     if (coordSpace === "tag" && nextRows.length > 0 && !nextRows.some((r) => r.tagKey === focusedTagKey)) {
@@ -867,6 +1057,18 @@
       rxAtMs: performance.now(),
     };
     if (solved.hasPose) pushTrailPoint(solved.x, solved.y, 0.06);
+    if (coordSpace === "tag") {
+      const focusDet =
+        nextRows.find((r) => r.tagKey === focusedTagKey && r.tagToRobotPos !== null) ??
+        nextRows.find((r) => r.tagToRobotPos !== null);
+      if (focusDet?.tagToRobotPos) {
+        if (tagTrajKey !== focusDet.tagKey) {
+          tagTrajKey = focusDet.tagKey;
+          clearTagTrail();
+        }
+        pushTagTrailPoint(focusDet.tagToRobotPos[0], focusDet.tagToRobotPos[1], focusDet.tagToRobotPos[2]);
+      }
+    }
     hasLivePose = solved.hasPose;
     poseSource = solved.poseSource;
     poseImuFused = solved.poseImuFused;
@@ -2115,7 +2317,8 @@
           const badge = new THREE.Sprite(getTagBadgeMat(family, id));
           badge.position.set(0, 0.28, 0);
           badge.scale.set(family === "36h11" ? 0.42 : 0.56, 0.18, 1);
-          node.add(backing, bezel, plate, frame, badge);
+          const tagAxes = new THREE.AxesHelper(0.22);
+          node.add(backing, bezel, plate, frame, tagAxes, badge);
           liveRobotTagsGroup.add(node);
           const entry = { node, frame, badge };
           liveRobotTagNodes.set(key, entry);
@@ -2264,9 +2467,37 @@
         kfPointsObj.visible = false;
         worldRoot.add(kfPointsObj);
 
+        // Dedicated Tag-Space robot trajectory trail (in Tag Space coords: tag at (0,0,0) +X).
+        const tagTrajGeo = new THREE.BufferGeometry();
+        const tagTrajPosBuf = new Float32Array(MAX_TRAJ_PTS * 3);
+        tagTrajGeo.setAttribute("position", new THREE.BufferAttribute(tagTrajPosBuf, 3));
+        tagTrajGeo.setDrawRange(0, 0);
+        const tagTrajLineObj = new THREE.Line(
+          tagTrajGeo,
+          new THREE.LineBasicMaterial({ color: 0x06b6d4, transparent: true, opacity: 0.9 }),
+        );
+        tagTrajLineObj.frustumCulled = false;
+        tagTrajLineObj.visible = false;
+        scene.add(tagTrajLineObj);
+
+        const tagKfPointsObj = new THREE.Points(
+          tagTrajGeo,
+          new THREE.PointsMaterial({
+            size: 0.06,
+            color: 0x38bdf8,
+            sizeAttenuation: true,
+            transparent: true,
+            opacity: 0.9,
+          }),
+        );
+        tagKfPointsObj.frustumCulled = false;
+        tagKfPointsObj.visible = false;
+        scene.add(tagKfPointsObj);
+
         let gpuMapCount = 0;
         let gpuDepthCount = 0;
         let gpuTrajCount = 0;
+        let gpuTagTrajCount = 0;
 
         uploadMapPointsFn = (pts, cols, count) => {
           const n = Math.min(count, MAX_MAP_PTS);
@@ -2300,6 +2531,16 @@
           }
           gpuTrajCount = n;
           trajGeo.setDrawRange(0, n);
+          markDirty(false);
+        };
+        uploadTagTrajPointsFn = (pts, count) => {
+          const n = Math.min(count, MAX_TRAJ_PTS);
+          if (n > 0) {
+            tagTrajPosBuf.set(pts.subarray(0, n * 3));
+            tagTrajGeo.attributes.position!.needsUpdate = true;
+          }
+          gpuTagTrajCount = n;
+          tagTrajGeo.setDrawRange(0, n);
           markDirty(false);
         };
 
@@ -2637,7 +2878,11 @@
           const showRobot =
             workspaceMode === "live" && (effectiveSpace === "robot" || directTagSpace || liveState.hasPose);
           robot.visible = showRobot;
-          if (directTagSpace && liveFocusDet?.tagToRobotPos && liveFocusDet.tagToRobotQuat) {
+          if (effectiveSpace === "robot") {
+            // Robot Space: robot sits directly at (0, 0, 0) facing +X; no Field-Space matrix inversion.
+            robot.position.set(0, 0, 0);
+            robot.quaternion.set(0, 0, 0, 1);
+          } else if (directTagSpace && liveFocusDet?.tagToRobotPos && liveFocusDet.tagToRobotQuat) {
             const [tx, ty, tz] = liveFocusDet.tagToRobotPos;
             const [qw, qx, qy, qz] = liveFocusDet.tagToRobotQuat;
             robot.position.set(tx, tz, -ty);
@@ -2651,14 +2896,22 @@
           }
 
           // Strict Coordinate Space Visibility & Clamped Zoom Bounds (never clip under floor or into void!)
+          const inFieldLive = workspaceMode === "live" && effectiveSpace === "field";
+          const inTagLive = workspaceMode === "live" && effectiveSpace === "tag";
           fieldGroup.visible = showField;
           studio.setGroundVisible(!showField);
+          // Lower the Tag-Space studio floor below the robot when the focused tag is mounted above the robot base.
+          studio.groundGroup.position.y = inTagLive && showRobot ? Math.min(0, robot.position.y - 0.01) : 0;
           originAxes.visible = !showField;
-          mapPointsObj.visible = workspaceMode === "live" && showMapLayer && gpuMapCount > 0;
-          depthPointsObj.visible = workspaceMode === "live" && showDepthLayer && gpuDepthCount > 0;
-          trajLineObj.visible = workspaceMode === "live" && showTrajLayer && gpuTrajCount >= 2;
-          kfPointsObj.visible = workspaceMode === "live" && showTrajLayer && gpuTrajCount > 0;
-          controls.maxPolarAngle = Math.PI * 0.495;
+          // Field-Space map, depth cloud, and field trackline render ONLY in Field Space!
+          mapPointsObj.visible = inFieldLive && showMapLayer && gpuMapCount > 0;
+          depthPointsObj.visible = inFieldLive && showDepthLayer && gpuDepthCount > 0;
+          trajLineObj.visible = inFieldLive && showTrajLayer && gpuTrajCount >= 2;
+          kfPointsObj.visible = inFieldLive && showTrajLayer && gpuTrajCount > 0;
+          // Tag-Space dedicated robot trail renders ONLY in Tag Space (Robot Space has NO robot trackline!).
+          tagTrajLineObj.visible = inTagLive && showTrajLayer && gpuTagTrajCount >= 2;
+          tagKfPointsObj.visible = inTagLive && showTrajLayer && gpuTagTrajCount > 0;
+          controls.maxPolarAngle = inTagLive ? Math.PI * 0.85 : Math.PI * 0.495;
           if (effectiveSpace === "field") {
             controls.minDistance = 0.6;
             controls.maxDistance = 24.0;
@@ -2669,19 +2922,11 @@
 
           // Apply Coordinate Space worldRoot transform
           let activeFocusTagKey: TagKey | null = null;
-          if (effectiveSpace === "field") {
+          if (effectiveSpace === "field" || effectiveSpace === "robot") {
             worldRoot.position.set(0, 0, 0);
             worldRoot.rotation.set(0, 0, 0);
             worldRoot.scale.set(1, 1, 1);
             worldRoot.matrixAutoUpdate = true;
-            worldRoot.updateMatrixWorld(true);
-          } else if (effectiveSpace === "robot") {
-            // Fix Robot strictly at (0, 0, 0) facing +X; live detected tags render in robot frame below.
-            worldRoot.matrixAutoUpdate = false;
-            robot.updateMatrix();
-            tmpInv.copy(robot.matrix).invert();
-            worldRoot.matrix.copy(tmpInv);
-            worldRoot.matrixWorldNeedsUpdate = true;
             worldRoot.updateMatrixWorld(true);
           } else if (directTagSpace && liveFocusDet) {
             // Direct Tag Space: focused AprilTag sits strictly at (0, 0, 0) facing +X; robot is positioned
@@ -2705,6 +2950,10 @@
               worldRoot.matrixWorldNeedsUpdate = true;
               worldRoot.updateMatrixWorld(true);
             }
+          }
+          if (inTagLive && activeFocusTagKey !== null && tagTrajKey !== activeFocusTagKey) {
+            tagTrajKey = activeFocusTagKey;
+            clearTagTrail();
           }
 
           // Manage TransformControls Gizmo in Tag Map Editor Mode (full 3-axis translate & rotate)
@@ -3114,6 +3363,21 @@
         <span class="dot off"></span>{detections.length > 0 ? `${detections.length} tag${detections.length === 1 ? "" : "s"} · No field pose` : "Standby · No live pose"}
       </span>
     {/if}
+    {#if workspaceMode === "live" && activeMountChip}
+      <button
+        type="button"
+        class="chip {activeMountChip.unsynced ? 'warn' : 'neu'} mono mount-chip-btn"
+        data-active-mount-chip
+        title={activeMountChip.unsynced
+          ? "Active camera mount differs from board's saved mount — click to Sync or Reset angles in Camera Rig"
+          : "Active camera mount extrinsics — click to inspect or edit in Camera Rig"}
+        onclick={() => {
+          rigPanelEl?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }}
+      >
+        {#if activeMountChip.unsynced}<span class="dot warn"></span>{/if}{activeMountChip.text}
+      </button>
+    {/if}
     <span class="sp"></span>
 
     {#if workspaceMode === "live"}
@@ -3497,7 +3761,7 @@
         </div>
 
         <!-- Shared Multi-Camera Fleet Extrinsics / Rig Linking (Raze, PhotonVision, ESP32) -->
-        <div class="fd-sec" data-rig-panel>
+        <div class="fd-sec" data-rig-panel bind:this={rigPanelEl}>
           <div class="fd-head">
             <b>Camera Rig &amp; Fleet</b>
             <span class="chip neu mono">{rigCams.length}</span>
@@ -3557,12 +3821,16 @@
               {#each rigCams as rc (rc.id)}
                 {@const rigEntry = fleetRig.entries.find((e) => `rig:${e.key}` === rc.id || (e.boardId === boardId && (e.cameraId === rc.styxId || e.cameraId === rc.id)))}
                 {@const entryKey = rigEntry?.key ?? `${boardId}:${rc.styxId}`}
+                {@const camUnsynced = isCameraUnsynced(rc)}
+                {@const hasRot = Math.abs(rc.yawDeg) > 0.2 || Math.abs(rc.pitchDeg) > 0.2 || Math.abs(rc.rollDeg) > 0.2}
                 <div class="rig-row">
                   <div class="rig-top">
                     <span class="rig-dot" style="background:{rc.colorHex}"></span>
                     <b class="ell">{rc.label}</b>
                     {#if rigEntry?.kind === "photonvision"}
                       <span class="chip info" style="font-size:9px;padding:0 4px">PV</span>
+                    {:else if camUnsynced}
+                      <span class="chip warn" style="font-size:9px;padding:0 4px" title="Local mount differs from board's saved mount">Unsynced</span>
                     {/if}
                     <span class="sp"></span>
                     <button
@@ -3596,15 +3864,6 @@
                       <button
                         type="button"
                         class="btn sm quiet"
-                        style="height:18px;padding:0 5px;font-size:10px"
-                        disabled={rigBusyKey !== null}
-                        onclick={() => void syncOneRig(rigEntry.key)}
-                      >
-                        Sync
-                      </button>
-                      <button
-                        type="button"
-                        class="btn sm quiet"
                         style="height:18px;padding:0 4px;font-size:10px"
                         title="Remove from shared rig"
                         onclick={() => removeRigEntry(rigEntry.key)}
@@ -3616,6 +3875,31 @@
                   <div class="faint mono" style="font-size:10px">
                     X {rc.x.toFixed(2)} · Y {rc.y.toFixed(2)} · Z {rc.z.toFixed(2)}m · YPR {rc.yawDeg.toFixed(0)}°/{rc.pitchDeg.toFixed(0)}°/{rc.rollDeg.toFixed(0)}°
                   </div>
+                  {#if camUnsynced || hasRot}
+                    <div class="rig-quick-acts">
+                      <button
+                        type="button"
+                        class="btn sm {camUnsynced ? 'pri' : 'quiet'}"
+                        style="height:19px;padding:0 6px;font-size:10px"
+                        disabled={rigBusyKey !== null}
+                        onclick={() => void syncCamToBoard(rc)}
+                        data-rig-sync-board
+                      >
+                        Sync to board
+                      </button>
+                      {#if hasRot}
+                        <button
+                          type="button"
+                          class="btn sm quiet"
+                          style="height:19px;padding:0 6px;font-size:10px"
+                          onclick={() => resetCamMountAngles(rc)}
+                          data-rig-reset-angles
+                        >
+                          Reset angles (0°)
+                        </button>
+                      {/if}
+                    </div>
+                  {/if}
                   {#if rigEntry && rigEditKey === rigEntry.key}
                     <div class="rig-edit-grid mono">
                       <label><span>X (m)</span><input type="number" step="0.01" value={rigEntry.forward} onchange={(e) => updateRigMount(rigEntry.key, { forward: Number((e.currentTarget as HTMLInputElement).value) || 0 })} /></label>
@@ -4000,6 +4284,21 @@
     padding: 5px 12px;
     flex-wrap: wrap;
     gap: 6px;
+  }
+  .mount-chip-btn {
+    cursor: pointer;
+    font: inherit;
+    font-size: 10.5px;
+    transition: border-color 0.14s ease, background 0.14s ease;
+  }
+  .mount-chip-btn:hover {
+    border-color: var(--accent);
+  }
+  .rig-quick-acts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding-top: 2px;
   }
   .history-btns {
     display: inline-flex;
