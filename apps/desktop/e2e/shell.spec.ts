@@ -49,7 +49,7 @@ test("the tree leads to each screen and back works", async ({ app }) => {
   await side.getByText("Color Calibration").click();
   await expect(app.locator("header.top h1")).toHaveText("Color Calibration");
   await side.getByText("Docs", { exact: true }).click();
-  await expect(app.locator("iframe.docs-frame")).toBeVisible();
+  await expect(app.locator('[data-panel="docs"] .pd-article')).toBeVisible();
   await side.getByText("Settings").click();
   await expect(app.locator("header.top h1")).toHaveText("Settings");
   await side.getByText("Atlas Logs").click();

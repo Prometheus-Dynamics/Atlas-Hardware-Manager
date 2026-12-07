@@ -2,14 +2,27 @@ import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const distDir = fileURLToPath(new URL("../dist", import.meta.url));
+const srcDir = fileURLToPath(new URL("../src", import.meta.url));
 const desktopPublicDocs = fileURLToPath(new URL("../../desktop/public/docs", import.meta.url));
+const desktopSiteSrc = fileURLToPath(new URL("../../desktop/src/lib/docs/site", import.meta.url));
 
 if (!existsSync(distDir)) {
   console.error("apps/docs/dist does not exist. Run `bun run build` in apps/docs first.");
   process.exit(1);
 }
 
+// 1. Sync standalone static site (`:5800/docs/index.html` & standalone hosting parity)
 rmSync(desktopPublicDocs, { recursive: true, force: true });
 mkdirSync(desktopPublicDocs, { recursive: true });
 cpSync(distDir, desktopPublicDocs, { recursive: true });
+
+// 2. Sync self-contained TypeScript + CSS module for direct zero-iframe mounting in Atlas Desktop/Web
+rmSync(desktopSiteSrc, { recursive: true, force: true });
+mkdirSync(desktopSiteSrc, { recursive: true });
+cpSync(srcDir, desktopSiteSrc, {
+  recursive: true,
+  filter: (src) => !src.endsWith("standalone.ts"),
+});
+
 console.log(`Synced ${distDir} -> ${desktopPublicDocs}`);
+console.log(`Synced ${srcDir} -> ${desktopSiteSrc}`);

@@ -1,25 +1,20 @@
 import type { WidgetId } from "./types";
 
-// Active animation cleanup registry so navigating between pages never leaks RAF loops.
-let activeCleanups: Array<() => void> = [];
-
-export function unmountWidgets() {
-  for (const fn of activeCleanups) fn();
-  activeCleanups = [];
-}
-
 export function renderWidgetPlaceholder(id: WidgetId): string {
   return `<div class="pd-widget-host" data-widget="${id}"></div>`;
 }
 
-export function mountWidgets(container: HTMLElement) {
-  unmountWidgets();
+export function mountWidgets(container: HTMLElement): () => void {
+  const cleanups: Array<() => void> = [];
   container.querySelectorAll<HTMLElement>("[data-widget]").forEach((host) => {
     const id = host.dataset.widget as WidgetId;
-    if (id === "led-rings-showcase") mountLedRingsShowcase(host);
+    if (id === "led-rings-showcase") cleanups.push(mountLedRingsShowcase(host));
     else if (id === "cv-filters-demo") mountCvFiltersDemo(host);
     else if (id === "cv-color-morph-demo") mountCvColorMorphDemo(host);
   });
+  return () => {
+    for (const fn of cleanups) fn();
+  };
 }
 
 // ============================================================================
@@ -178,7 +173,7 @@ function buildRingSvg(stateId: string): string {
   </svg>`;
 }
 
-function mountLedRingsShowcase(host: HTMLElement) {
+function mountLedRingsShowcase(host: HTMLElement): () => void {
   host.innerHTML = `
     <div class="led-grid" data-led-showcase>
       ${LED_STATES.map(
@@ -224,7 +219,7 @@ function mountLedRingsShowcase(host: HTMLElement) {
     }
   };
   raf = requestAnimationFrame(tick);
-  activeCleanups.push(() => cancelAnimationFrame(raf));
+  return () => cancelAnimationFrame(raf);
 }
 
 // ============================================================================

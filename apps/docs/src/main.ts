@@ -1,44 +1,20 @@
 import "./style.css";
 import { DOC_GROUPS, DOC_PAGES } from "./content";
 import { VISUALS } from "./visuals";
-import { mountWidgets, renderWidgetPlaceholder, unmountWidgets } from "./interactive";
+import { mountWidgets, renderWidgetPlaceholder } from "./interactive";
 
-let activePageId = resolveInitialPage();
-let activeLang = loadSavedLang();
-let searchQuery = "";
-let searchOpen = false;
-let searchHighlight = 0;
+export type DocsMountOptions = {
+  embed?: boolean;
+  theme?: "dark" | "light";
+  initialPage?: string;
+  flameSrc?: string;
+};
 
-function resolveInitialPage(): string {
-  const hash = location.hash.replace(/^#\/?/, "").split("/")[0] || "";
-  const match = DOC_PAGES.find((p) => p.id === hash);
-  return match ? match.id : DOC_PAGES[0]!.id;
-}
-
-function loadSavedLang(): string {
-  try {
-    return localStorage.getItem("pd-docs-lang") || "Java";
-  } catch {
-    return "Java";
-  }
-}
-
-function setTheme(theme: "dark" | "light", persist = true) {
-  document.documentElement.setAttribute("data-theme", theme);
-  if (persist) {
-    try {
-      localStorage.setItem("pd-docs-theme", theme);
-    } catch {
-      // ignore storage restrictions
-    }
-  }
-  const btn = document.getElementById("pd-theme-toggle");
-  if (btn) btn.textContent = theme === "dark" ? "Light" : "Dark";
-}
-
-function currentTheme(): "dark" | "light" {
-  return document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
-}
+export type DocsController = {
+  setTheme: (theme: "dark" | "light") => void;
+  navigateTo: (pageId: string, sectionId?: string) => void;
+  destroy: () => void;
+};
 
 function escapeHtml(s: string): string {
   return s
@@ -116,227 +92,279 @@ function searchBoxHtml(inputId: string, resultsId: string, placeholder: string):
     <div id="${resultsId}" class="pd-search-results" data-docs-results hidden></div>`;
 }
 
-function renderShell() {
-  const root = document.getElementById("docs-root")!;
+export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = {}): DocsController {
+  const isEmbed = Boolean(opts.embed);
+  const flameSrc = opts.flameSrc ?? "./prometheus-flame.png";
+
+  let theme: "dark" | "light" = opts.theme ?? "dark";
+  let activePageId = resolveInitialPage();
+  let activeLang = loadSavedLang();
+  let searchQuery = "";
+  let searchOpen = false;
+  let searchHighlight = 0;
+  let cleanupWidgets: () => void = () => {};
+
+  root.classList.add("pd-docs-app");
+  root.setAttribute("data-docs-theme", theme);
+  if (isEmbed) root.setAttribute("data-embed", "1");
+  else root.removeAttribute("data-embed");
+
+  function resolveInitialPage(): string {
+    if (opts.initialPage && DOC_PAGES.some((p) => p.id === opts.initialPage)) {
+      return opts.initialPage;
+    }
+    if (!isEmbed) {
+      const hash = location.hash.replace(/^#\/?/, "").split("/")[0] || "";
+      const match = DOC_PAGES.find((p) => p.id === hash);
+      if (match) return match.id;
+    }
+    return DOC_PAGES[0]!.id;
+  }
+
+  function loadSavedLang(): string {
+    try {
+      return localStorage.getItem("pd-docs-lang") || "Java";
+    } catch {
+      return "Java";
+    }
+  }
+
+  function applyTheme(next: "dark" | "light", persist = false) {
+    theme = next;
+    root.setAttribute("data-docs-theme", theme);
+    if (!isEmbed) {
+      document.documentElement.setAttribute("data-theme", theme);
+      if (document.body) {
+        document.body.style.background = theme === "light" ? "#f3f5f8" : "#0f1217";
+      }
+    }
+    if (persist) {
+      try {
+        localStorage.setItem("pd-docs-theme", theme);
+      } catch {
+        // ignore storage restrictions
+      }
+    }
+    const btn = root.querySelector<HTMLButtonElement>("[data-theme-toggle]");
+    if (btn) btn.textContent = theme === "dark" ? "Light" : "Dark";
+  }
 
   root.innerHTML = `
     <header class="pd-header">
       <a class="pd-brand" href="#overview" data-nav-page="overview">
-        <img class="pd-flame" src="./prometheus-flame.png" alt="" aria-hidden="true" draggable="false" />
+        <img class="pd-flame" src="${escapeHtml(flameSrc)}" alt="" aria-hidden="true" draggable="false" />
         <span>Prometheus Dynamics</span>
         <span class="pd-badge">Docs</span>
       </a>
       <div class="pd-search-wrap">
         ${searchBoxHtml("pd-search", "pd-search-results", "Search Raze, LED codes, PDLib, Limelight, Stereo…")}
       </div>
-      <button id="pd-theme-toggle" class="pd-theme-btn" type="button" title="Switch color theme">${currentTheme() === "dark" ? "Light" : "Dark"}</button>
+      <button class="pd-theme-btn" data-theme-toggle type="button" title="Switch color theme">${theme === "dark" ? "Light" : "Dark"}</button>
     </header>
     <div class="pd-shell">
       <div class="pd-rail-col">
         <div class="pd-rail-search">
           ${searchBoxHtml("pd-rail-search-input", "pd-rail-search-results", "Search docs…")}
         </div>
-        <nav class="pd-sidebar" id="pd-sidebar" aria-label="Documentation chapters"></nav>
+        <nav class="pd-sidebar" data-pd-sidebar aria-label="Documentation chapters"></nav>
       </div>
-      <main class="pd-main" id="pd-main" tabindex="-1"></main>
-      <aside class="pd-toc" id="pd-toc" aria-label="On this page"></aside>
+      <main class="pd-main" data-pd-main tabindex="-1"></main>
+      <aside class="pd-toc" data-pd-toc aria-label="On this page"></aside>
     </div>
   `;
 
-  renderSidebar();
-  renderArticle();
-  bindGlobalEvents();
-}
+  applyTheme(theme, false);
 
-function renderSidebar() {
-  const nav = document.getElementById("pd-sidebar");
-  if (!nav) return;
+  function renderSidebar() {
+    const nav = root.querySelector<HTMLElement>("[data-pd-sidebar]");
+    if (!nav) return;
 
-  let html = "";
-  for (const group of DOC_GROUPS) {
-    html += `<div class="pd-nav-group">${escapeHtml(group)}</div>`;
-    for (const page of DOC_PAGES.filter((p) => p.group === group)) {
-      const active = page.id === activePageId ? " active" : "";
-      html += `
-        <a class="pd-nav-item${active}" href="#${page.id}" data-nav-page="${page.id}">
-          <span>${escapeHtml(page.title)}</span>
-        </a>`;
+    let html = "";
+    for (const group of DOC_GROUPS) {
+      html += `<div class="pd-nav-group">${escapeHtml(group)}</div>`;
+      for (const page of DOC_PAGES.filter((p) => p.group === group)) {
+        const active = page.id === activePageId ? " active" : "";
+        html += `
+          <a class="pd-nav-item${active}" href="#${page.id}" data-nav-page="${page.id}">
+            <span>${escapeHtml(page.title)}</span>
+          </a>`;
+      }
     }
-  }
-  nav.innerHTML = html;
-}
-
-function renderArticle(scrollToSectionId?: string) {
-  const main = document.getElementById("pd-main");
-  const toc = document.getElementById("pd-toc");
-  if (!main || !toc) return;
-
-  unmountWidgets();
-
-  const idx = DOC_PAGES.findIndex((p) => p.id === activePageId);
-  const page = DOC_PAGES[idx >= 0 ? idx : 0]!;
-  const prev = idx > 0 ? DOC_PAGES[idx - 1] : null;
-  const next = idx >= 0 && idx < DOC_PAGES.length - 1 ? DOC_PAGES[idx + 1] : null;
-
-  let sectionsHtml = "";
-  for (const sec of page.sections) {
-    const visualHtml = sec.visual
-      ? `<figure class="pd-figure">${VISUALS[sec.visual.id]}<figcaption>${escapeHtml(sec.visual.caption)}</figcaption></figure>`
-      : "";
-
-    const widgetHtml = sec.widget ? renderWidgetPlaceholder(sec.widget) : "";
-
-    let codeHtml = "";
-    if (sec.code && sec.code.tabs.length > 0) {
-      const selectedIdx = Math.max(
-        0,
-        sec.code.tabs.findIndex((t) => t.label === activeLang),
-      );
-      const selectedTab = sec.code.tabs[selectedIdx]!;
-      const tabsMarkup =
-        sec.code.tabs.length > 1
-          ? `<div class="pd-code-tabs" role="tablist">
-              ${sec.code.tabs
-                .map(
-                  (t, i) =>
-                    `<button type="button" role="tab" class="pd-code-tab${i === selectedIdx ? " active" : ""}" data-code-tab="${i}" data-tab-label="${escapeHtml(t.label)}">${escapeHtml(t.label)}</button>`,
-                )
-                .join("")}
-            </div>`
-          : `<span class="pd-code-lang">${escapeHtml(sec.code.title || selectedTab.label)}</span>`;
-
-      codeHtml = `
-        <div class="pd-code-block" data-code-block>
-          <div class="pd-code-head">
-            ${tabsMarkup}
-            <button type="button" class="pd-copy-btn" data-copy-code>Copy</button>
-          </div>
-          ${sec.code.tabs
-            .map(
-              (t, i) =>
-                `<pre data-code-panel="${i}"${i === selectedIdx ? "" : " hidden"}><code>${escapeHtml(t.code)}</code></pre>`,
-            )
-            .join("")}
-        </div>`;
-    }
-
-    sectionsHtml += `
-      <section id="${sec.id}">
-        <h2>${escapeHtml(sec.heading)}</h2>
-        ${sec.html}
-        ${visualHtml}
-        ${widgetHtml}
-        ${codeHtml}
-      </section>`;
+    nav.innerHTML = html;
   }
 
-  const pagerHtml = `
-    <div class="pd-pager">
-      ${
-        prev
-          ? `<a class="pd-pager-btn prev" href="#${prev.id}" data-nav-page="${prev.id}">
-              <span class="pd-pager-dir">← Previous</span>
-              <span class="pd-pager-title">${escapeHtml(prev.title)}</span>
-            </a>`
-          : `<div></div>`
-      }
-      ${
-        next
-          ? `<a class="pd-pager-btn next" href="#${next.id}" data-nav-page="${next.id}">
-              <span class="pd-pager-dir">Next →</span>
-              <span class="pd-pager-title">${escapeHtml(next.title)}</span>
-            </a>`
-          : `<div></div>`
-      }
-    </div>`;
+  function renderArticle(scrollToSectionId?: string) {
+    const main = root.querySelector<HTMLElement>("[data-pd-main]");
+    const toc = root.querySelector<HTMLElement>("[data-pd-toc]");
+    if (!main || !toc) return;
 
-  main.innerHTML = `
-    <article class="pd-article" data-doc-page="${page.id}">
-      <div class="pd-eyebrow">${escapeHtml(page.group)}</div>
-      <h1>${escapeHtml(page.title)}</h1>
-      <p class="pd-lead">${escapeHtml(page.lead)}</p>
-      ${sectionsHtml}
-      ${pagerHtml}
-    </article>`;
+    cleanupWidgets();
+    cleanupWidgets = () => {};
 
-  toc.innerHTML = `
-    <div class="pd-toc-title">On This Page</div>
-    ${page.sections
+    const idx = DOC_PAGES.findIndex((p) => p.id === activePageId);
+    const page = DOC_PAGES[idx >= 0 ? idx : 0]!;
+    const prev = idx > 0 ? DOC_PAGES[idx - 1] : null;
+    const next = idx >= 0 && idx < DOC_PAGES.length - 1 ? DOC_PAGES[idx + 1] : null;
+
+    let sectionsHtml = "";
+    for (const sec of page.sections) {
+      const visualHtml = sec.visual
+        ? `<figure class="pd-figure">${VISUALS[sec.visual.id]}<figcaption>${escapeHtml(sec.visual.caption)}</figcaption></figure>`
+        : "";
+      const widgetHtml = sec.widget ? renderWidgetPlaceholder(sec.widget) : "";
+
+      let codeHtml = "";
+      if (sec.code && sec.code.tabs.length > 0) {
+        const selectedIdx = Math.max(
+          0,
+          sec.code.tabs.findIndex((t) => t.label === activeLang),
+        );
+        const selectedTab = sec.code.tabs[selectedIdx]!;
+        const tabsMarkup =
+          sec.code.tabs.length > 1
+            ? `<div class="pd-code-tabs" role="tablist">
+                ${sec.code.tabs
+                  .map(
+                    (t, i) =>
+                      `<button type="button" role="tab" class="pd-code-tab${i === selectedIdx ? " active" : ""}" data-code-tab="${i}" data-tab-label="${escapeHtml(t.label)}">${escapeHtml(t.label)}</button>`,
+                  )
+                  .join("")}
+              </div>`
+            : `<span class="pd-code-lang">${escapeHtml(sec.code.title || selectedTab.label)}</span>`;
+
+        codeHtml = `
+          <div class="pd-code-block" data-code-block>
+            <div class="pd-code-head">
+              ${tabsMarkup}
+              <button type="button" class="pd-copy-btn" data-copy-code>Copy</button>
+            </div>
+            ${sec.code.tabs
+              .map(
+                (t, i) =>
+                  `<pre data-code-panel="${i}"${i === selectedIdx ? "" : " hidden"}><code>${escapeHtml(t.code)}</code></pre>`,
+              )
+              .join("")}
+          </div>`;
+      }
+
+      sectionsHtml += `
+        <section data-sec-id="${sec.id}">
+          <h2>${escapeHtml(sec.heading)}</h2>
+          ${sec.html}
+          ${visualHtml}
+          ${widgetHtml}
+          ${codeHtml}
+        </section>`;
+    }
+
+    const pagerHtml = `
+      <div class="pd-pager">
+        ${
+          prev
+            ? `<a class="pd-pager-btn prev" href="#${prev.id}" data-nav-page="${prev.id}">
+                <span class="pd-pager-dir">← Previous</span>
+                <span class="pd-pager-title">${escapeHtml(prev.title)}</span>
+              </a>`
+            : `<div></div>`
+        }
+        ${
+          next
+            ? `<a class="pd-pager-btn next" href="#${next.id}" data-nav-page="${next.id}">
+                <span class="pd-pager-dir">Next →</span>
+                <span class="pd-pager-title">${escapeHtml(next.title)}</span>
+              </a>`
+            : `<div></div>`
+        }
+      </div>`;
+
+    main.innerHTML = `
+      <article class="pd-article" data-doc-page="${page.id}">
+        <div class="pd-eyebrow">${escapeHtml(page.group)}</div>
+        <h1>${escapeHtml(page.title)}</h1>
+        <p class="pd-lead">${escapeHtml(page.lead)}</p>
+        ${sectionsHtml}
+        ${pagerHtml}
+      </article>`;
+
+    toc.innerHTML = `
+      <div class="pd-toc-title">On This Page</div>
+      ${page.sections
+        .map(
+          (sec, i) =>
+            `<a class="pd-toc-link${i === 0 ? " active" : ""}" href="#${page.id}/${sec.id}" data-toc-id="${sec.id}">${escapeHtml(sec.heading)}</a>`,
+        )
+        .join("")}`;
+
+    cleanupWidgets = mountWidgets(main);
+
+    if (scrollToSectionId) {
+      const el = main.querySelector<HTMLElement>(`[data-sec-id="${scrollToSectionId}"]`);
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+      else main.scrollTop = 0;
+    } else {
+      main.scrollTop = 0;
+    }
+
+    if (!isEmbed) {
+      document.title = `${page.title} — Prometheus Dynamics Docs`;
+    }
+  }
+
+  function navigateTo(pageId: string, sectionId?: string) {
+    if (!DOC_PAGES.some((p) => p.id === pageId)) return;
+    const changed = activePageId !== pageId;
+    activePageId = pageId;
+    if (!isEmbed) {
+      const targetHash = sectionId ? `#${pageId}/${sectionId}` : `#${pageId}`;
+      if (location.hash !== targetHash) {
+        history.replaceState(null, "", targetHash);
+      }
+    }
+    if (changed) {
+      renderSidebar();
+      renderArticle(sectionId);
+    } else if (sectionId) {
+      const main = root.querySelector<HTMLElement>("[data-pd-main]");
+      main?.querySelector<HTMLElement>(`[data-sec-id="${sectionId}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }
+
+  function activeSearchBoxes(): { input: HTMLInputElement | null; results: HTMLElement | null } {
+    const input = root.querySelector<HTMLInputElement>(isEmbed ? "#pd-rail-search-input" : "#pd-search");
+    const results = root.querySelector<HTMLElement>(isEmbed ? "#pd-rail-search-results" : "#pd-search-results");
+    return { input, results };
+  }
+
+  function renderSearchDropdown() {
+    root.querySelectorAll<HTMLElement>("[data-docs-results]").forEach((b) => {
+      b.hidden = true;
+      b.innerHTML = "";
+    });
+    const { results } = activeSearchBoxes();
+    if (!results || !searchOpen || !searchQuery.trim()) return;
+
+    const hits = runSearch(searchQuery);
+    results.hidden = false;
+    if (hits.length === 0) {
+      results.innerHTML = `<div class="pd-search-empty">No docs matched "${escapeHtml(searchQuery)}".</div>`;
+      return;
+    }
+    if (searchHighlight >= hits.length) searchHighlight = 0;
+    results.innerHTML = hits
       .map(
-        (sec, i) =>
-          `<a class="pd-toc-link${i === 0 ? " active" : ""}" href="#${page.id}/${sec.id}" data-toc-id="${sec.id}">${escapeHtml(sec.heading)}</a>`,
+        (h, i) => `
+        <button type="button" class="pd-search-hit${i === searchHighlight ? " active" : ""}" data-hit-page="${h.pageId}" data-hit-sec="${h.sectionId}">
+          <span class="pd-search-hit-title">
+            <span>${escapeHtml(h.sectionHeading)}</span>
+            <span class="pd-search-hit-cat">${escapeHtml(h.pageTitle)}</span>
+          </span>
+          <span class="pd-search-hit-snip">${escapeHtml(h.snippet)}</span>
+        </button>`,
       )
-      .join("")}`;
-
-  mountWidgets(main);
-
-  if (scrollToSectionId) {
-    const el = document.getElementById(scrollToSectionId);
-    if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
-    else main.scrollTop = 0;
-  } else {
-    main.scrollTop = 0;
+      .join("");
   }
 
-  document.title = `${page.title} — Prometheus Dynamics Docs`;
-}
-
-function navigateTo(pageId: string, sectionId?: string) {
-  if (!DOC_PAGES.some((p) => p.id === pageId)) return;
-  const changed = activePageId !== pageId;
-  activePageId = pageId;
-  const targetHash = sectionId ? `#${pageId}/${sectionId}` : `#${pageId}`;
-  if (location.hash !== targetHash) {
-    history.replaceState(null, "", targetHash);
-  }
-  if (changed) {
-    renderSidebar();
-    renderArticle(sectionId);
-  } else if (sectionId) {
-    document.getElementById(sectionId)?.scrollIntoView({ behavior: "smooth", block: "start" });
-  }
-}
-
-function activeSearchBoxes(): { input: HTMLInputElement; results: HTMLElement } {
-  const isEmbed = document.documentElement.getAttribute("data-embed") === "1";
-  const input = document.getElementById(isEmbed ? "pd-rail-search-input" : "pd-search") as HTMLInputElement;
-  const results = document.getElementById(isEmbed ? "pd-rail-search-results" : "pd-search-results") as HTMLElement;
-  return { input, results };
-}
-
-function renderSearchDropdown() {
-  document.querySelectorAll<HTMLElement>("[data-docs-results]").forEach((b) => {
-    b.hidden = true;
-    b.innerHTML = "";
-  });
-  const { results } = activeSearchBoxes();
-  if (!results || !searchOpen || !searchQuery.trim()) return;
-
-  const hits = runSearch(searchQuery);
-  results.hidden = false;
-  if (hits.length === 0) {
-    results.innerHTML = `<div class="pd-search-empty">No docs matched "${escapeHtml(searchQuery)}".</div>`;
-    return;
-  }
-  if (searchHighlight >= hits.length) searchHighlight = 0;
-  results.innerHTML = hits
-    .map(
-      (h, i) => `
-      <button type="button" class="pd-search-hit${i === searchHighlight ? " active" : ""}" data-hit-page="${h.pageId}" data-hit-sec="${h.sectionId}">
-        <span class="pd-search-hit-title">
-          <span>${escapeHtml(h.sectionHeading)}</span>
-          <span class="pd-search-hit-cat">${escapeHtml(h.pageTitle)}</span>
-        </span>
-        <span class="pd-search-hit-snip">${escapeHtml(h.snippet)}</span>
-      </button>`,
-    )
-    .join("");
-}
-
-function bindGlobalEvents() {
-  const root = document.getElementById("docs-root")!;
-
-  root.addEventListener("click", async (ev) => {
+  const onRootClick = async (ev: MouseEvent) => {
     const target = ev.target as HTMLElement | null;
     if (!target) return;
 
@@ -351,7 +379,8 @@ function bindGlobalEvents() {
     if (tocEl) {
       ev.preventDefault();
       const id = tocEl.dataset.tocId!;
-      document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+      const main = root.querySelector<HTMLElement>("[data-pd-main]");
+      main?.querySelector<HTMLElement>(`[data-sec-id="${id}"]`)?.scrollIntoView({ behavior: "smooth", block: "start" });
       root.querySelectorAll(".pd-toc-link").forEach((a) => a.classList.toggle("active", a === tocEl));
       return;
     }
@@ -409,10 +438,12 @@ function bindGlobalEvents() {
       return;
     }
 
-    if (target.id === "pd-theme-toggle") {
-      setTheme(currentTheme() === "dark" ? "light" : "dark", true);
+    if (target.closest("[data-theme-toggle]")) {
+      applyTheme(theme === "dark" ? "light" : "dark", true);
     }
-  });
+  };
+
+  root.addEventListener("click", onRootClick);
 
   root.querySelectorAll<HTMLInputElement>("[data-docs-search]").forEach((searchInput) => {
     searchInput.addEventListener("input", () => {
@@ -451,36 +482,66 @@ function bindGlobalEvents() {
     });
   });
 
-  document.addEventListener("click", (e) => {
+  const onDocClick = (e: MouseEvent) => {
     const t = e.target as HTMLElement | null;
     if (!t?.closest(".pd-search-wrap") && !t?.closest(".pd-rail-search")) {
       searchOpen = false;
       renderSearchDropdown();
     }
-  });
+  };
 
-  window.addEventListener("keydown", (e) => {
+  const onWinKeyDown = (e: KeyboardEvent) => {
     if (e.key === "/" && document.activeElement?.tagName !== "INPUT" && document.activeElement?.tagName !== "TEXTAREA") {
-      e.preventDefault();
-      activeSearchBoxes().input?.focus();
+      const input = activeSearchBoxes().input;
+      if (input) {
+        e.preventDefault();
+        input.focus();
+      }
     }
-  });
+  };
 
-  window.addEventListener("hashchange", () => {
+  const onHashChange = () => {
+    if (isEmbed) return;
     const clean = location.hash.replace(/^#\/?/, "");
     const [pageId, secId] = clean.split("/");
     if (pageId && DOC_PAGES.some((p) => p.id === pageId)) {
       navigateTo(pageId, secId);
     }
-  });
+  };
 
-  window.addEventListener("message", (ev) => {
+  const onMessage = (ev: MessageEvent) => {
     const data = ev.data as { type?: string; theme?: string } | null;
     if (!data || data.type !== "atlas-theme") return;
     if (data.theme === "dark" || data.theme === "light") {
-      setTheme(data.theme, false);
+      applyTheme(data.theme, false);
     }
-  });
-}
+  };
 
-renderShell();
+  document.addEventListener("click", onDocClick);
+  window.addEventListener("keydown", onWinKeyDown);
+  if (!isEmbed) {
+    window.addEventListener("hashchange", onHashChange);
+    window.addEventListener("message", onMessage);
+  }
+
+  renderSidebar();
+  renderArticle();
+
+  return {
+    setTheme(next: "dark" | "light") {
+      applyTheme(next, false);
+    },
+    navigateTo,
+    destroy() {
+      cleanupWidgets();
+      root.removeEventListener("click", onRootClick);
+      document.removeEventListener("click", onDocClick);
+      window.removeEventListener("keydown", onWinKeyDown);
+      if (!isEmbed) {
+        window.removeEventListener("hashchange", onHashChange);
+        window.removeEventListener("message", onMessage);
+      }
+      root.innerHTML = "";
+    },
+  };
+}
