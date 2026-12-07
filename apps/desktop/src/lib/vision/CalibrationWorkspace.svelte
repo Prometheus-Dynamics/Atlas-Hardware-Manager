@@ -20,6 +20,7 @@
   import PrefsControls from "../ui/PrefsControls.svelte";
   import HelpTip from "../ui/HelpTip.svelte";
   import { metersToUnit, prefs, unitToMeters } from "../stores/prefs.svelte";
+  import { upsertRigEntry } from "../stores/rig.svelte";
   import type { BoardCamera } from "../board/types";
   import { tag36h11Matrix } from "./tag36h11";
   import { openPopoutStream, startCameraStream } from "./cameraStream";
@@ -979,6 +980,20 @@
           // This page's pitch turns the lens down (its drawing's rotation.x); the board's tilt turns it up.
           pitchDeg = r(-m.tilt, 1);
           rollDeg = r(m.roll, 1);
+          upsertRigEntry({
+            boardId: board,
+            boardName,
+            cameraId: camera,
+            label: `${boardName} · ${camera}`,
+            kind: board.toLowerCase().includes("raze") ? "raze" : board.toLowerCase().includes("esp32") ? "esp32" : "other",
+            forward: m.forward,
+            left: m.left,
+            up: m.up,
+            turn: m.turn,
+            tilt: m.tilt,
+            roll: m.roll,
+            linked: true,
+          });
         }
         mountState = answer.transform ? "kept" : "none";
       } catch (e) {
@@ -1001,6 +1016,20 @@
         transform: mountTransform({ forward: mountX, left: mountY, up: mountZ, turn: yawDeg, tilt: -pitchDeg, roll: rollDeg }),
       });
       persistMount();
+      upsertRigEntry({
+        boardId,
+        boardName,
+        cameraId: styxId,
+        label: `${boardName} · ${styxId}`,
+        kind: boardId.toLowerCase().includes("raze") ? "raze" : boardId.toLowerCase().includes("esp32") ? "esp32" : "other",
+        forward: mountX,
+        left: mountY,
+        up: mountZ,
+        turn: yawDeg,
+        tilt: -pitchDeg,
+        roll: rollDeg,
+        linked: true,
+      });
       mountState = "kept";
       notice = { tone: "ok", text: `Mount kept on ${boardName}${answer.path ? `: ${answer.path}` : ""}.${graphWords(answer.tag_graph)}` };
     });

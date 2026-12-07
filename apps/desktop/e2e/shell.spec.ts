@@ -21,6 +21,7 @@ test("the simulated devices arrive by events and fill the clean sidebar tree (no
     "SD card 64 GB",
     "Telemetry Grid",
     "Color Calibration",
+    "LED Studio",
     "Atlas Logs",
     "Settings",
   ]);

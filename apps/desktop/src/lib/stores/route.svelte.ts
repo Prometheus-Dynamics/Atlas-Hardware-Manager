@@ -8,6 +8,7 @@ export type PageName =
   | "dashboard"
   | "dashboard-win"
   | "color"
+  | "leds"
   | "board"
   | "flash"
   | "disk"
@@ -23,6 +24,7 @@ const PAGES: PageName[] = [
   "dashboard",
   "dashboard-win",
   "color",
+  "leds",
   "board",
   "flash",
   "disk",

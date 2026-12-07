@@ -204,6 +204,9 @@
   <a class="nav" class:on={route.page === "color"} href={href("color")} style="--d:0">
     <Icon name="palette" /><span class="t">Color Calibration</span>
   </a>
+  <a class="nav" class:on={route.page === "leds"} href={href("leds")} style="--d:0">
+    <Icon name="bolt" /><span class="t">LED Studio</span>
+  </a>
   <a class="nav" class:on={route.page === "logs"} href={href("logs")} style="--d:0">
     <Icon name="log" /><span class="t">Atlas Logs</span>
   </a>

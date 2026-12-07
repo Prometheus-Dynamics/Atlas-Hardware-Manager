@@ -21,8 +21,18 @@
   import Icon from "../ui/Icon.svelte";
   import Notice from "../ui/Notice.svelte";
   import PrefsControls from "../ui/PrefsControls.svelte";
-  import { subscribeFast } from "../stores/app.svelte";
+  import { inventory, subscribeFast } from "../stores/app.svelte";
+  import { nameOf } from "../devices/state";
   import { prefs, setPref, type Quality3D } from "../stores/prefs.svelte";
+  import {
+    fleetRig,
+    removeRigEntry,
+    syncRigEntryToBoard,
+    toggleRigLink,
+    updateRigMount,
+    upsertRigEntry,
+    type RigKind,
+  } from "../stores/rig.svelte";
   import { makeTag36h11Canvas } from "./tag36h11";
   import { mountTransform, transformMount, type Transform } from "./calibrationMath";
 
@@ -456,29 +466,144 @@
     }
   }
 
-  // Real board cameras (never fabricated multi-camera rigs): each uses its saved mount when set.
+  // Real board cameras + any linked fleet cameras (Raze, PhotonVision, ESP32) on the shared robot frame.
   const rigCams = $derived.by((): RigCam[] => {
-    if (cameras.length === 0) return [];
-    return cameras.map((cam, idx) => {
+    const out: RigCam[] = [];
+    const seen = new Set<string>();
+    cameras.forEach((cam, idx) => {
       const col = CAM_COLORS[idx % CAM_COLORS.length]!;
       const sid = styxIdOf(cam);
+      const rigHit = fleetRig.entries.find((e) => e.boardId === boardId && (e.cameraId === sid || e.cameraId === cam.id));
       const m = savedMounts[cam.id] ?? savedMounts[sid];
-      return {
+      const x = rigHit ? rigHit.forward : (m?.x ?? 0.34);
+      const y = rigHit ? rigHit.left : (m?.y ?? 0);
+      const z = rigHit ? rigHit.up : (m?.z ?? 0.36);
+      const yawDeg = rigHit ? rigHit.turn : (m?.yawDeg ?? 0);
+      const pitchDeg = rigHit ? rigHit.tilt : (m?.pitchDeg ?? 0);
+      const rollDeg = rigHit ? rigHit.roll : (m?.rollDeg ?? 0);
+      const q = rigHit
+        ? (() => {
+            const tr = mountTransform({ forward: x, left: y, up: z, turn: yawDeg, tilt: pitchDeg, roll: rollDeg }).rotation;
+            return [tr.w, tr.x, tr.y, tr.z] as [number, number, number, number];
+          })()
+        : (m?.quat ?? null);
+      seen.add(`${boardId}:${sid}`);
+      seen.add(`${boardId}:${cam.id}`);
+      out.push({
         id: cam.id,
         styxId: sid,
         label: cam.name || cam.id,
-        colorHex: col.hex,
-        colorInt: col.int,
-        x: m?.x ?? 0.34,
-        y: m?.y ?? 0,
-        z: m?.z ?? 0.36,
-        yawDeg: m?.yawDeg ?? 0,
-        pitchDeg: m?.pitchDeg ?? 0,
-        rollDeg: m?.rollDeg ?? 0,
-        mountQuat: m?.quat ?? null,
-      };
+        colorHex: rigHit?.colorHex ?? col.hex,
+        colorInt: Number.parseInt((rigHit?.colorHex ?? col.hex).replace("#", ""), 16) || col.int,
+        x,
+        y,
+        z,
+        yawDeg,
+        pitchDeg,
+        rollDeg,
+        mountQuat: q,
+      });
     });
+
+    // Append linked cameras from other fleet boards (e.g. PhotonVision, second Raze, ESP32) on the shared robot.
+    for (const entry of fleetRig.entries) {
+      if (!entry.linked || seen.has(entry.key)) continue;
+      if (entry.boardId === boardId && cameras.some((c) => c.id === entry.cameraId || styxIdOf(c) === entry.cameraId)) {
+        continue;
+      }
+      const tr = mountTransform({
+        forward: entry.forward,
+        left: entry.left,
+        up: entry.up,
+        turn: entry.turn,
+        tilt: entry.tilt,
+        roll: entry.roll,
+      }).rotation;
+      out.push({
+        id: `rig:${entry.key}`,
+        styxId: entry.cameraId,
+        label: entry.label,
+        colorHex: entry.colorHex,
+        colorInt: Number.parseInt(entry.colorHex.replace("#", ""), 16) || 0xa855f7,
+        x: entry.forward,
+        y: entry.left,
+        z: entry.up,
+        yawDeg: entry.turn,
+        pitchDeg: entry.tilt,
+        rollDeg: entry.roll,
+        mountQuat: [tr.w, tr.x, tr.y, tr.z],
+      });
+    }
+    return out;
   });
+
+  // Camera Rig / Fleet Extrinsics UI state
+  let rigAddOpen = $state(false);
+  let rigNewBoardId = $state("photonvision");
+  let rigNewCamId = $state("photon_cam_0");
+  let rigNewKind = $state<RigKind>("photonvision");
+  let rigEditKey = $state<string | null>(null);
+  let rigBusyKey = $state<string | null>(null);
+  let rigNote = $state<string | null>(null);
+
+  const fleetDeviceChoices = $derived(
+    inventory().devices.filter((d) => d.identity.state === "running"),
+  );
+
+  function addFleetRigCamera() {
+    const dev = fleetDeviceChoices.find((d) => d.id === rigNewBoardId);
+    const bId = dev ? dev.id : rigNewBoardId.trim() || "photonvision";
+    const bName = dev ? nameOf(dev) : rigNewKind === "photonvision" ? "PhotonVision" : bId;
+    const cId = rigNewCamId.trim() || "cam0";
+    const entry = upsertRigEntry({
+      boardId: bId,
+      boardName: bName,
+      cameraId: cId,
+      label: `${bName} · ${cId}`,
+      kind: rigNewKind,
+      forward: 0.25,
+      left: 0,
+      up: 0.4,
+      turn: 0,
+      tilt: 0,
+      roll: 0,
+      linked: true,
+    });
+    rigEditKey = entry.key;
+    rigAddOpen = false;
+    rigNote = `Linked ${entry.label} to shared robot rig.`;
+  }
+
+  async function syncOneRig(key: string) {
+    const entry = fleetRig.entries.find((e) => e.key === key);
+    if (!entry) return;
+    rigBusyKey = key;
+    try {
+      const res = await syncRigEntryToBoard(entry);
+      rigNote = res.message;
+    } finally {
+      rigBusyKey = null;
+    }
+  }
+
+  async function syncAllRig() {
+    rigBusyKey = "__all__";
+    try {
+      const targets = fleetRig.entries.filter((e) => e.linked);
+      if (targets.length === 0) {
+        rigNote = "No linked cameras in the shared rig yet.";
+        return;
+      }
+      let okCount = 0;
+      for (const e of targets) {
+        const r = await syncRigEntryToBoard(e);
+        if (r.ok) okCount++;
+      }
+      rigNote = `Synced ${okCount}/${targets.length} linked camera mounts across fleet.`;
+    } finally {
+      rigBusyKey = null;
+    }
+  }
 
   // Keep 3D camera meshes & frustums synced whenever cameras or saved extrinsics change.
   $effect(() => {
@@ -3637,6 +3762,152 @@
           {/if}
         </div>
 
+        <!-- Shared Multi-Camera Fleet Extrinsics / Rig Linking (Raze, PhotonVision, ESP32) -->
+        <div class="fd-sec" data-rig-panel>
+          <div class="fd-head">
+            <b>Camera Rig &amp; Fleet</b>
+            <span class="chip neu mono">{rigCams.length}</span>
+            <span class="sp"></span>
+            <button type="button" class="btn sm quiet" style="height:20px;padding:0 6px" onclick={() => (rigAddOpen = !rigAddOpen)}>
+              <Icon name="plus" />Link
+            </button>
+            {#if fleetRig.entries.some((e) => e.linked)}
+              <button
+                type="button"
+                class="btn sm quiet"
+                style="height:20px;padding:0 6px"
+                disabled={rigBusyKey !== null}
+                onclick={syncAllRig}
+                title="Push linked robot-to-camera mounts to connected boards"
+              >
+                {rigBusyKey === "__all__" ? "Syncing…" : "Sync All"}
+              </button>
+            {/if}
+          </div>
+
+          {#if rigNote}
+            <div class="faint mono" style="font-size:10px;padding:2px 0">{rigNote}</div>
+          {/if}
+
+          {#if rigAddOpen}
+            <div class="rig-add-box">
+              <select
+                class="sel mono"
+                aria-label="Fleet camera board"
+                bind:value={rigNewBoardId}
+                onchange={(e) => {
+                  const v = (e.currentTarget as HTMLSelectElement).value;
+                  const lo = v.toLowerCase();
+                  if (v === "photonvision" || lo.includes("photon")) rigNewKind = "photonvision";
+                  else if (lo.includes("raze")) rigNewKind = "raze";
+                  else if (lo.includes("esp32")) rigNewKind = "esp32";
+                  else rigNewKind = "other";
+                }}
+              >
+                <option value="photonvision">PhotonVision (shared robot rig)</option>
+                {#each fleetDeviceChoices as d (d.id)}
+                  <option value={d.id}>{nameOf(d)} ({d.id})</option>
+                {/each}
+              </select>
+              <div class="rig-add-row">
+                <input class="inp mono" placeholder="Camera ID (e.g. front_left)" bind:value={rigNewCamId} />
+                <button type="button" class="btn sm pri" onclick={addFleetRigCamera}>Add</button>
+              </div>
+            </div>
+          {/if}
+
+          <div class="rig-list">
+            {#if fleetRig.entries.length === 0 && rigCams.length === 0}
+              <div class="faint" style="font-size:10.5px">Link Raze, PhotonVision, or ESP32 cameras to share one robot frame.</div>
+            {:else}
+              {#each rigCams as rc (rc.id)}
+                {@const rigEntry = fleetRig.entries.find((e) => `rig:${e.key}` === rc.id || (e.boardId === boardId && (e.cameraId === rc.styxId || e.cameraId === rc.id)))}
+                {@const entryKey = rigEntry?.key ?? `${boardId}:${rc.styxId}`}
+                <div class="rig-row">
+                  <div class="rig-top">
+                    <span class="rig-dot" style="background:{rc.colorHex}"></span>
+                    <b class="ell">{rc.label}</b>
+                    {#if rigEntry?.kind === "photonvision"}
+                      <span class="chip info" style="font-size:9px;padding:0 4px">PV</span>
+                    {/if}
+                    <span class="sp"></span>
+                    <button
+                      type="button"
+                      class="btn sm quiet"
+                      style="height:18px;padding:0 5px;font-size:10px"
+                      onclick={() => {
+                        if (!rigEntry) {
+                          upsertRigEntry({
+                            boardId,
+                            boardName,
+                            cameraId: rc.styxId,
+                            label: rc.label,
+                            kind: boardId.toLowerCase().includes("raze") ? "raze" : boardId.toLowerCase().includes("esp32") ? "esp32" : "other",
+                            forward: rc.x,
+                            left: rc.y,
+                            up: rc.z,
+                            turn: rc.yawDeg,
+                            tilt: rc.pitchDeg,
+                            roll: rc.rollDeg,
+                            linked: true,
+                            colorHex: rc.colorHex,
+                          });
+                        }
+                        rigEditKey = rigEditKey === entryKey ? null : entryKey;
+                      }}
+                    >
+                      {rigEditKey === entryKey ? "Done" : "Edit"}
+                    </button>
+                    {#if rigEntry}
+                      <button
+                        type="button"
+                        class="btn sm quiet"
+                        style="height:18px;padding:0 5px;font-size:10px"
+                        disabled={rigBusyKey !== null}
+                        onclick={() => void syncOneRig(rigEntry.key)}
+                      >
+                        Sync
+                      </button>
+                      <button
+                        type="button"
+                        class="btn sm quiet"
+                        style="height:18px;padding:0 4px;font-size:10px"
+                        title="Remove from shared rig"
+                        onclick={() => removeRigEntry(rigEntry.key)}
+                      >
+                        ×
+                      </button>
+                    {/if}
+                  </div>
+                  <div class="faint mono" style="font-size:10px">
+                    X {rc.x.toFixed(2)} · Y {rc.y.toFixed(2)} · Z {rc.z.toFixed(2)}m · YPR {rc.yawDeg.toFixed(0)}°/{rc.pitchDeg.toFixed(0)}°/{rc.rollDeg.toFixed(0)}°
+                  </div>
+                  {#if rigEntry && rigEditKey === rigEntry.key}
+                    <div class="rig-edit-grid mono">
+                      <label><span>X (m)</span><input type="number" step="0.01" value={rigEntry.forward} onchange={(e) => updateRigMount(rigEntry.key, { forward: Number((e.currentTarget as HTMLInputElement).value) || 0 })} /></label>
+                      <label><span>Y (m)</span><input type="number" step="0.01" value={rigEntry.left} onchange={(e) => updateRigMount(rigEntry.key, { left: Number((e.currentTarget as HTMLInputElement).value) || 0 })} /></label>
+                      <label><span>Z (m)</span><input type="number" step="0.01" value={rigEntry.up} onchange={(e) => updateRigMount(rigEntry.key, { up: Number((e.currentTarget as HTMLInputElement).value) || 0 })} /></label>
+                      <label><span>Yaw°</span><input type="number" step="1" value={rigEntry.turn} onchange={(e) => updateRigMount(rigEntry.key, { turn: Number((e.currentTarget as HTMLInputElement).value) || 0 })} /></label>
+                      <label><span>Pitch°</span><input type="number" step="1" value={rigEntry.tilt} onchange={(e) => updateRigMount(rigEntry.key, { tilt: Number((e.currentTarget as HTMLInputElement).value) || 0 })} /></label>
+                      <label><span>Roll°</span><input type="number" step="1" value={rigEntry.roll} onchange={(e) => updateRigMount(rigEntry.key, { roll: Number((e.currentTarget as HTMLInputElement).value) || 0 })} /></label>
+                    </div>
+                  {/if}
+                </div>
+              {/each}
+              {#each fleetRig.entries.filter((e) => !e.linked) as unlinked (unlinked.key)}
+                <div class="rig-row muted">
+                  <div class="rig-top">
+                    <span class="rig-dot" style="background:{unlinked.colorHex};opacity:0.4"></span>
+                    <span class="ell faint">{unlinked.label}</span>
+                    <span class="sp"></span>
+                    <button type="button" class="btn sm quiet" style="height:18px;padding:0 5px;font-size:10px" onclick={() => toggleRigLink(unlinked.key)}>Link</button>
+                  </div>
+                </div>
+              {/each}
+            {/if}
+          </div>
+        </div>
+
         <!-- Camera Isolation -->
         <div class="fd-sec">
           <div class="fd-head">
@@ -4143,6 +4414,16 @@
     border-radius: 2px;
     background: linear-gradient(90deg, #9a1b1b 0%, #f59e0b 28%, #10b981 55%, #06b6d4 78%, #1e3a8a 100%);
   }
+  .rig-add-box { display: flex; flex-direction: column; gap: 5px; padding: 6px; border: 1px solid var(--border); border-radius: var(--r); background: var(--inset); }
+  .rig-add-row { display: flex; gap: 5px; }
+  .rig-add-row .inp { flex: 1; min-width: 0; height: 24px; font-size: 11px; }
+  .rig-list { display: flex; flex-direction: column; gap: 5px; }
+  .rig-row { display: flex; flex-direction: column; gap: 3px; padding: 5px 6px; border: 1px solid var(--border); border-radius: var(--r); background: var(--inset); }
+  .rig-top { display: flex; align-items: center; gap: 5px; font-size: 11px; }
+  .rig-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+  .rig-edit-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding-top: 4px; }
+  .rig-edit-grid label { display: flex; flex-direction: column; gap: 2px; font-size: 9.5px; color: var(--fg-faint); }
+  .rig-edit-grid input { width: 100%; height: 22px; padding: 0 4px; font-size: 10.5px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel); color: var(--fg); }
   .cam-iso-list {
     display: flex;
     flex-direction: column;

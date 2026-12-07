@@ -11,6 +11,7 @@
 
   const loadElastic = () => import("./lib/dashboard/ElasticDashboard.svelte");
   const loadColor = () => import("./lib/vision/ColorCalibration.svelte");
+  const loadLedStudio = () => import("./lib/led/LedStudio.svelte");
   const loadFlash = () => import("./lib/flash/Flash.svelte");
   const loadDisk = () => import("./lib/flash/Disk.svelte");
   const loadSystemcore = () => import("./lib/robot/Systemcore.svelte");
@@ -66,6 +67,8 @@
       <Lazy load={loadElastic} />
     {:else if route.page === "color"}
       <Lazy load={loadColor} />
+    {:else if route.page === "leds"}
+      <Lazy load={loadLedStudio} boardId={route.arg} />
     {:else if route.page === "board"}
       {#key route.arg}<Board id={route.arg} />{/key}
     {:else if route.page === "flash"}

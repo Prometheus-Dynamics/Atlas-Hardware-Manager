@@ -7,6 +7,7 @@
   //   smooth `fade` / `cut` transition interpolation, scrub playhead, and live playback over `board.ring.set` (`pixels/1`)
   import { onDestroy } from "svelte";
   import { call } from "../api/client";
+  import { go } from "../stores/route.svelte";
   import Icon from "../ui/Icon.svelte";
   import StudioControl from "../ui/StudioControl.svelte";
   import HelpTip from "../ui/HelpTip.svelte";
@@ -32,6 +33,7 @@
     stateSource = "not_reported",
     online = true,
     productName = "",
+    compact = false,
     onNotice,
   }: {
     boardId?: string;
@@ -45,6 +47,7 @@
     stateSource?: "lemnos" | "synced" | "not_reported";
     online?: boolean;
     productName?: string;
+    compact?: boolean;
     onNotice?: (tone: "ok" | "err" | "info", text: string) => void;
   } = $props();
 
@@ -472,9 +475,9 @@
   }
 </script>
 
-<section class="led-studio" data-panel="led-ring">
+<section class="led-studio" class:compact data-panel="led-ring">
   <div class="ph led-ph">
-    <h2>LED Ring Keyframe Studio</h2>
+    <h2>{compact ? "LED Ring" : "LED Ring Keyframe Studio"}</h2>
     <span class="chip neu mono">{count} RGBW LEDs</span>
     <span class="chip {syncedBadge === 'local' ? 'neu' : 'ok'}" data-ring-sync={syncedBadge}>
       {syncedBadge === "lemnos" ? "Live Lemnos sync" : syncedBadge === "synced" ? "Synced with board" : "Local studio"}
@@ -504,22 +507,28 @@
     <button type="button" class="btn sm quiet" disabled={!online || locating} onclick={runLocate}>
       <Icon name="locate" />{locating ? "Flashing…" : "Locate"}
     </button>
-    <button
-      type="button"
-      class="btn sm {playing ? 'danger' : 'pri'}"
-      onclick={() => (playing ? stopPlayback() : startPlayback())}
-    >
-      <Icon name={playing ? "stop" : "play"} />{playing ? "Stop Timeline" : "Play Timeline"}
-    </button>
-    <button
-      type="button"
-      class="btn sm"
-      disabled={!canWriteRing || sending}
-      title={!canWriteRing && isPhotonOwned ? "Enable Override Ring first" : "Push current ring pixels to hardware"}
-      onclick={() => pushFrame(displayedPixels, false)}
-    >
-      <Icon name="bolt" />{sending ? "Pushing…" : "Push to Ring"}
-    </button>
+    {#if compact}
+      <button type="button" class="btn sm pri" onclick={() => go("leds", boardId)} data-open-led-studio>
+        <Icon name="external" />Open in LED Studio
+      </button>
+    {:else}
+      <button
+        type="button"
+        class="btn sm {playing ? 'danger' : 'pri'}"
+        onclick={() => (playing ? stopPlayback() : startPlayback())}
+      >
+        <Icon name={playing ? "stop" : "play"} />{playing ? "Stop Timeline" : "Play Timeline"}
+      </button>
+      <button
+        type="button"
+        class="btn sm"
+        disabled={!canWriteRing || sending}
+        title={!canWriteRing && isPhotonOwned ? "Enable Override Ring first" : "Push current ring pixels to hardware"}
+        onclick={() => pushFrame(displayedPixels, false)}
+      >
+        <Icon name="bolt" />{sending ? "Pushing…" : "Push to Ring"}
+      </button>
+    {/if}
   </div>
 
   <!-- Top Stage: Interactive Ring + Studio Brush & Tools -->
@@ -586,18 +595,23 @@
     <!-- Brush, Pattern Tools, Color Swatches & RGBW Sliders -->
     <div class="led-controls">
       <div class="tool-row">
-        <span class="sec-lbl">Pattern Tools <HelpTip text="Apply patterns directly to the selected keyframe, or click & drag individual LEDs on the ring." /></span>
+        <span class="sec-lbl">{compact ? "Quick Controls" : "Pattern Tools"} {#if !compact}<HelpTip text="Apply patterns directly to the selected keyframe, or click & drag individual LEDs on the ring." />{/if}</span>
         <div class="tool-btns">
           <button type="button" class="btn sm quiet" onclick={() => applyTool("fill")}>Fill All</button>
-          <button type="button" class="btn sm quiet" onclick={() => applyTool("gradient")}>Gradient</button>
-          <button type="button" class="btn sm quiet" onclick={() => applyTool("chase")}>Chase</button>
+          {#if !compact}
+            <button type="button" class="btn sm quiet" onclick={() => applyTool("gradient")}>Gradient</button>
+            <button type="button" class="btn sm quiet" onclick={() => applyTool("chase")}>Chase</button>
+          {/if}
           <button type="button" class="btn sm quiet" onclick={() => applyTool("rainbow")}>Rainbow</button>
-          <button type="button" class="btn sm quiet" onclick={() => applyTool("pulse")}>Dim Pulse</button>
-          <button type="button" class="btn sm quiet" onclick={() => applyTool("alt")}>Alternate</button>
+          {#if !compact}
+            <button type="button" class="btn sm quiet" onclick={() => applyTool("pulse")}>Dim Pulse</button>
+            <button type="button" class="btn sm quiet" onclick={() => applyTool("alt")}>Alternate</button>
+          {/if}
           <button type="button" class="btn sm quiet" onclick={() => applyTool("clear")}>Clear</button>
         </div>
       </div>
 
+      {#if !compact}
       <div class="tool-row">
         <span class="sec-lbl">Brush Color &amp; Swatches</span>
         <div class="swatch-strip">
@@ -633,15 +647,19 @@
           <button type="button" class="btn sm quiet" onclick={() => loadSequencePreset("alliance_blue")}>Alliance Blue</button>
         </div>
       </div>
+      {/if}
 
       <div class="rgbw-grid">
         <StudioControl label="Brightness" bind:value={masterBrightness} min={0} max={100} step={5} unit="%" onchange={sendBrightness} />
-        <StudioControl label="Red" bind:value={brush[0]} min={0} max={255} step={1} />
-        <StudioControl label="Green" bind:value={brush[1]} min={0} max={255} step={1} />
-        <StudioControl label="Blue" bind:value={brush[2]} min={0} max={255} step={1} />
-        <StudioControl label="White (W)" bind:value={brush[3]} min={0} max={255} step={1} />
+        {#if !compact}
+          <StudioControl label="Red" bind:value={brush[0]} min={0} max={255} step={1} />
+          <StudioControl label="Green" bind:value={brush[1]} min={0} max={255} step={1} />
+          <StudioControl label="Blue" bind:value={brush[2]} min={0} max={255} step={1} />
+          <StudioControl label="White (W)" bind:value={brush[3]} min={0} max={255} step={1} />
+        {/if}
       </div>
 
+      {#if !compact}
       <div class="kf-inspector">
         <label class="kf-field">
           <span>Keyframe Name</span>
@@ -684,9 +702,11 @@
           </select>
         </label>
       </div>
+      {/if}
     </div>
   </div>
 
+  {#if !compact}
   <!-- Bottom Horizontal Keyframe Timeline Track -->
   <div class="timeline-dock" data-led-timeline>
     <div class="tl-bar">
@@ -777,6 +797,7 @@
       />
     </div>
   </div>
+  {/if}
 </section>
 
 <style>

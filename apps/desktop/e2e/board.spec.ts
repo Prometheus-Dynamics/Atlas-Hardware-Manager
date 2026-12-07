@@ -110,6 +110,7 @@ test("Workbench bar switches cleanly across Pipelines, Cameras, Localization, Ca
   await expect(app.locator('[data-workspace="field"] [data-loc-standby]')).toBeVisible();
   const mapping = app.locator('[data-workspace="field"] [data-mapping-panel]');
   await expect(mapping).toBeVisible();
+  await expect(app.locator('[data-workspace="field"] [data-rig-panel]')).toBeVisible();
   await expect(mapping.locator("[data-map-pts]")).toHaveText("0");
   await expect(mapping.locator("[data-depth-pts]")).toHaveText("0");
   await expect(mapping.locator("[data-traj-pts]")).toHaveText("0");
@@ -145,6 +146,10 @@ test("Workbench bar switches cleanly across Pipelines, Cameras, Localization, Ca
 
   await app.locator('[data-ws="overview"]').click();
   await expect(app.locator('[data-panel="readings"]')).toBeVisible();
+
+  // Dedicated Tools -> LED Studio opens cleanly via sidebar click.
+  await app.locator("aside.side").getByText("LED Studio", { exact: true }).click();
+  await expect(app.locator('[data-page="led-studio"]')).toBeVisible();
 });
 
 test("Files tab renders two-column tree and file inspector", async ({ app, bridge }) => {

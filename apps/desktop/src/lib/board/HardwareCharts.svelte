@@ -953,6 +953,7 @@
       stateSource={detectedRing?.state_source ?? "not_reported"}
       {online}
       {productName}
+      compact={true}
       onNotice={(tone, text) => (notice = { tone, text })}
     />
   {/if}
