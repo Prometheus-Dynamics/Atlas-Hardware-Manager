@@ -1,16 +1,16 @@
-name: Next
+name: Dev
 
 on:
   push:
     branches:
-      - next
+      - dev
     paths-ignore:
       - "**.md"
       - "docs/**"
       - "LICENSE-*"
   pull_request:
     branches:
-      - next
+      - dev
   # Started by hand: the gate, as a push runs it, or the release .deb.
   workflow_dispatch:
     inputs:
