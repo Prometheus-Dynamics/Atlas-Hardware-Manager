@@ -400,12 +400,18 @@ lane_cmd() {  # the body of a lane, by name
 export -f lane_cmd
 
 have_crates() { compgen -G "crates/*/*/Cargo.toml" > /dev/null || compgen -G "apps/*/src-tauri/Cargo.toml" > /dev/null; }
+gate_cpus=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
 if have_crates; then
   lane clippy lane_cmd clippy
   lane alone lane_cmd alone
   lane tests lane_cmd tests
 else
   echo "no crates yet"
+fi
+# On small runners (e.g. 4-vCPU GitHub Actions), finish the Rust lanes before starting Chromium
+# click tests so 15 fps camera & 4 Hz rAF timing checks are not starved by concurrent compiles.
+if [ "${CI:-}" = "true" ] || [ "$gate_cpus" -le 6 ]; then
+  join_lanes
 fi
 lane ui lane_cmd ui
 join_lanes

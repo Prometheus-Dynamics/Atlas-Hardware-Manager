@@ -521,7 +521,16 @@
     ];
     if (hostedDevice) {
       if (hostedModules.includes("vision")) out.push({ id: "pipelines", label: "Pipelines", icon: "bolt" });
-      if (hostedModules.includes("camera")) out.push({ id: "cameras", label: "Cameras", icon: "camera" });
+      if (
+        hostedModules.includes("camera") ||
+        cameras.length > 0 ||
+        hosted?.offers?.includes("board.camera.frame")
+      ) {
+        out.push({ id: "cameras", label: "Cameras", icon: "camera" });
+      }
+      if (hostedModules.includes("vision")) {
+        out.push({ id: "field", label: "Localization", icon: "locate" });
+      }
       if (hostedModules.includes("board") || hostedModules.includes("hardware")) {
         out.push({ id: "hardware", label: "Hardware", icon: "activity" });
       }

@@ -24,6 +24,7 @@
   import { subscribeFast } from "../stores/app.svelte";
   import { prefs, setPref, type Quality3D } from "../stores/prefs.svelte";
   import { makeTag36h11Canvas } from "./tag36h11";
+  import { mountTransform, transformMount, type Transform } from "./calibrationMath";
 
   let {
     boardId = "",
@@ -111,11 +112,15 @@
     robotX: number | null;
     robotY: number | null;
     robotZ: number | null;
+    robotQuat: [number, number, number, number] | null;
+    tagToRobotPos: [number, number, number] | null;
+    tagToRobotQuat: [number, number, number, number] | null;
     yawDeg: number;
     pitchDeg: number;
   };
   type RigCam = {
     id: string;
+    styxId: string;
     label: string;
     colorHex: string;
     colorInt: number;
@@ -124,6 +129,7 @@
     z: number;
     yawDeg: number;
     pitchDeg: number;
+    rollDeg: number;
     mountQuat: [number, number, number, number] | null;
   };
 
@@ -371,19 +377,95 @@
     { hex: "#a855f7", int: 0xa855f7 },
   ];
 
-  // Saved camera extrinsics keyed by camera id (from `camera.mount.get`).
+  // Saved camera extrinsics keyed by camera id (from `board.camera.mount.get` or Calibration Studio).
   let savedMounts = $state<
-    Record<string, { x: number; y: number; z: number; yawDeg: number; pitchDeg: number; quat: [number, number, number, number] }>
+    Record<
+      string,
+      {
+        x: number;
+        y: number;
+        z: number;
+        yawDeg: number;
+        pitchDeg: number;
+        rollDeg: number;
+        quat: [number, number, number, number];
+      }
+    >
   >({});
+
+  function styxIdOf(cam: BoardCamera): string {
+    return cam.kind === "topic" && cam.styx?.camera ? cam.styx.camera : cam.id;
+  }
+
+  function decodeMountTransform(t: Transform): {
+    x: number;
+    y: number;
+    z: number;
+    yawDeg: number;
+    pitchDeg: number;
+    rollDeg: number;
+    quat: [number, number, number, number];
+  } {
+    const w = Number(t.rotation?.w ?? 1);
+    const qx = Number(t.rotation?.x ?? 0);
+    const qy = Number(t.rotation?.y ?? 0);
+    const qz = Number(t.rotation?.z ?? 0);
+    const norm = Math.hypot(w, qx, qy, qz) || 1;
+    const quat: [number, number, number, number] = [w / norm, qx / norm, qy / norm, qz / norm];
+    const m = transformMount({
+      translation: {
+        x: Number(t.translation?.x ?? 0),
+        y: Number(t.translation?.y ?? 0),
+        z: Number(t.translation?.z ?? 0.36),
+      },
+      rotation: { w: quat[0], x: quat[1], y: quat[2], z: quat[3] },
+    });
+    return {
+      x: m.forward,
+      y: m.left,
+      z: m.up,
+      yawDeg: round1(m.turn),
+      pitchDeg: round1(m.tilt),
+      rollDeg: round1(m.roll),
+      quat,
+    };
+  }
+
+  function readLocalCalibMount(bid: string): ReturnType<typeof decodeMountTransform> | null {
+    try {
+      const raw = localStorage.getItem(`atlas.calib.mount.v2:${bid || "default"}`);
+      if (!raw) return null;
+      const p = JSON.parse(raw) as Record<string, unknown>;
+      if (typeof p.mountX !== "number" || typeof p.mountY !== "number" || typeof p.mountZ !== "number") return null;
+      const yawDeg = typeof p.yawDeg === "number" ? p.yawDeg : 0;
+      // CalibrationWorkspace's pitchDeg tilts the lens down; mountTransform's tilt tilts up.
+      const pitchDownDeg = typeof p.pitchDeg === "number" ? p.pitchDeg : 0;
+      const rollDeg = typeof p.rollDeg === "number" ? p.rollDeg : 0;
+      return decodeMountTransform(
+        mountTransform({
+          forward: p.mountX,
+          left: p.mountY,
+          up: p.mountZ,
+          turn: yawDeg,
+          tilt: -pitchDownDeg,
+          roll: rollDeg,
+        }),
+      );
+    } catch {
+      return null;
+    }
+  }
 
   // Real board cameras (never fabricated multi-camera rigs): each uses its saved mount when set.
   const rigCams = $derived.by((): RigCam[] => {
     if (cameras.length === 0) return [];
     return cameras.map((cam, idx) => {
       const col = CAM_COLORS[idx % CAM_COLORS.length]!;
-      const m = savedMounts[cam.id];
+      const sid = styxIdOf(cam);
+      const m = savedMounts[cam.id] ?? savedMounts[sid];
       return {
         id: cam.id,
+        styxId: sid,
         label: cam.name || cam.id,
         colorHex: col.hex,
         colorInt: col.int,
@@ -392,12 +474,19 @@
         z: m?.z ?? 0.36,
         yawDeg: m?.yawDeg ?? 0,
         pitchDeg: m?.pitchDeg ?? 0,
+        rollDeg: m?.rollDeg ?? 0,
         mountQuat: m?.quat ?? null,
       };
     });
   });
 
-  // Load saved extrinsics (`camera.mount.get`) for each reported camera on this board.
+  // Keep 3D camera meshes & frustums synced whenever cameras or saved extrinsics change.
+  $effect(() => {
+    const list = rigCams;
+    rebuildCamsFn?.(list);
+  });
+
+  // Load saved extrinsics (`board.camera.mount.get`) for each reported camera on this board.
   $effect(() => {
     const bid = boardId;
     const list = cameras;
@@ -408,42 +497,35 @@
     let alive = true;
     void (async () => {
       const next: typeof savedMounts = {};
-      for (const cam of list) {
-        try {
-          const res = await call<{
-            transform?: {
-              translation?: { x?: number; y?: number; z?: number };
-              rotation?: { w?: number; x?: number; y?: number; z?: number };
-            } | null;
-          }>("camera.mount.get", { id: bid, camera: cam.id });
-          const t = res?.transform;
-          if (t?.translation && t?.rotation) {
-            const w = Number(t.rotation.w ?? 1);
-            const qx = Number(t.rotation.x ?? 0);
-            const qy = Number(t.rotation.y ?? 0);
-            const qz = Number(t.rotation.z ?? 0);
-            const norm = Math.hypot(w, qx, qy, qz) || 1;
-            const q: [number, number, number, number] = [w / norm, qx / norm, qy / norm, qz / norm];
-            // Camera optical +Z axis rotated into WPILib robot frame gives pointing yaw & pitch.
-            const fwd = rotateVecByQuat(q, 0, 0, 1);
-            const yawDeg = round1((Math.atan2(fwd[1], fwd[0]) * 180) / Math.PI);
-            const pitchDeg = round1((Math.atan2(fwd[2], Math.hypot(fwd[0], fwd[1])) * 180) / Math.PI);
-            next[cam.id] = {
-              x: Number(t.translation.x ?? 0),
-              y: Number(t.translation.y ?? 0),
-              z: Number(t.translation.z ?? 0.36),
-              yawDeg,
-              pitchDeg,
-              quat: q,
-            };
+      const localFallback = readLocalCalibMount(bid);
+      for (let i = 0; i < list.length; i++) {
+        const cam = list[i]!;
+        const sid = styxIdOf(cam);
+        let decoded: ReturnType<typeof decodeMountTransform> | null = null;
+        for (const candidate of sid !== cam.id ? [sid, cam.id] : [cam.id]) {
+          try {
+            const res = await call<{ transform?: Transform | null }>("board.camera.mount.get", {
+              id: bid,
+              camera: candidate,
+            });
+            if (res?.transform?.translation && res?.transform?.rotation) {
+              decoded = decodeMountTransform(res.transform);
+              break;
+            }
+          } catch {
+            // Board may not offer camera.mount.get or no mount saved yet for this id.
           }
-        } catch {
-          // Board may not offer camera.mount.get or no mount saved yet.
+        }
+        if (!decoded && i === 0 && localFallback) {
+          decoded = localFallback;
+        }
+        if (decoded) {
+          next[cam.id] = decoded;
+          if (sid !== cam.id) next[sid] = decoded;
         }
       }
       if (alive) {
         savedMounts = next;
-        rebuildCamsFn?.(rigCams);
       }
     })();
     return () => {
@@ -741,9 +823,10 @@
 
     const camName = typeof sample.camera === "string" && sample.camera ? sample.camera : rigCams[0]?.id ?? "cam0";
     const matchedCam =
-      rigCams.find((c) => c.id === camName || c.label === camName) ??
+      rigCams.find((c) => c.id === camName || c.styxId === camName || c.label === camName) ??
       rigCams[0] ?? {
         id: camName,
+        styxId: camName,
         label: camName,
         colorHex: CAM_COLORS[0]!.hex,
         colorInt: CAM_COLORS[0]!.int,
@@ -752,6 +835,7 @@
         z: 0.36,
         yawDeg: 0,
         pitchDeg: 0,
+        rollDeg: 0,
         mountQuat: null,
       };
     const mountQ: [number, number, number, number] = matchedCam.mountQuat ?? OPTICAL_TO_ROBOT_Q;
@@ -769,7 +853,8 @@
     const tagLookup = new Map<TagKey, TagDef>();
     for (const t of tags) tagLookup.set(tagKeyOf(t), t);
 
-    // 1. Check for an explicit field-space robot pose on the sample if the pipeline solved multi-tag localization.
+    // 1. Check for an explicit VALID field-space robot pose on the sample if the pipeline solved multi-tag localization.
+    //    When the board sends `{ valid: false, inlier_tags: 0 }`, fall back to solving from the Tag Map below.
     let solvedX = 0;
     let solvedY = 0;
     let solvedSin = 0;
@@ -777,7 +862,7 @@
     let poseCount = 0;
 
     const explicitRobot = (sample.robot_pose ?? sample.field_to_robot ?? sample.field_pose) as Record<string, unknown> | undefined;
-    const hasExplicitRobotObj = Boolean(explicitRobot && typeof explicitRobot === "object");
+    let hasValidExplicitPose = false;
     let nextPoseSource: "vision+imu" | "imu_coast" | "vision" | null = null;
     let nextPoseImuFused: boolean | null = null;
     let nextPoseInliers: number | null = null;
@@ -786,6 +871,7 @@
     if (explicitRobot && typeof explicitRobot === "object" && explicitRobot.valid !== false) {
       const tr = extractVec3(explicitRobot.translation ?? explicitRobot);
       if (tr) {
+        hasValidExplicitPose = true;
         solvedX = tr[0];
         solvedY = tr[1];
         const rq = extractQuat(explicitRobot.quat ?? explicitRobot.rotation ?? explicitRobot);
@@ -841,12 +927,15 @@
       let robX: number | null = null;
       let robY: number | null = null;
       let robZ: number | null = null;
+      let robotQuat: [number, number, number, number] | null = null;
+      let tagToRobotPos: [number, number, number] | null = null;
+      let tagToRobotQuat: [number, number, number, number] | null = null;
       let distM = 0;
       let yawDeg = 0;
       let pitchDeg = 0;
 
       if (trans && Math.hypot(trans[0], trans[1], trans[2]) > 0.01) {
-        // Transform camera-optical translation to WPILib robot frame via camera mount.
+        // Transform camera-optical translation to WPILib robot frame via calibrated camera mount.
         const rotT = rotateVecByQuat(mountQ, trans[0], trans[1], trans[2]);
         robX = rotT[0] + matchedCam.x;
         robY = rotT[1] + matchedCam.y;
@@ -855,17 +944,20 @@
         yawDeg = (Math.atan2(robY, robX) * 180) / Math.PI;
         pitchDeg = (Math.atan2(robZ - matchedCam.z, Math.hypot(robX - matchedCam.x, robY - matchedCam.y)) * 180) / Math.PI;
 
-        // If no explicit robot_pose was sent (or absent), solve field pose from matched Tag Map entry + tag rotation.
+        if (rotQ) {
+          // T_robot_tag = T_robot_cam * T_cam_tag; invert directly for Tag Space (`T_tag_robot`).
+          robotQuat = quatMul(mountQ, rotQ);
+          tagToRobotQuat = quatConj(robotQuat);
+          tagToRobotPos = rotateVecByQuat(tagToRobotQuat, -robX, -robY, -robZ);
+        }
+
+        // If no valid explicit robot_pose was sent, solve field pose from matched Tag Map entry + tag rotation.
         const mapTag = tagLookup.get(tagKey);
-        if (!hasExplicitRobotObj && mapTag && rotQ) {
-          // T_robot_tag = T_robot_cam * T_cam_tag; invert to get T_tag_robot, then apply T_field_tag.
-          const qRobotTag = quatMul(mountQ, rotQ);
-          const qTagRobot = quatConj(qRobotTag);
-          const negRobTag = rotateVecByQuat(qTagRobot, -robX, -robY, -robZ);
+        if (!hasValidExplicitPose && mapTag && tagToRobotQuat && tagToRobotPos) {
           const fqObj = rpyDegToWpiQuat(mapTag.roll, mapTag.pitch, mapTag.yaw);
           const qFieldTag: [number, number, number, number] = [fqObj.W, fqObj.X, fqObj.Y, fqObj.Z];
-          const qFieldRobot = quatMul(qFieldTag, qTagRobot);
-          const tFieldRobot = rotateVecByQuat(qFieldTag, negRobTag[0], negRobTag[1], negRobTag[2]);
+          const qFieldRobot = quatMul(qFieldTag, tagToRobotQuat);
+          const tFieldRobot = rotateVecByQuat(qFieldTag, tagToRobotPos[0], tagToRobotPos[1], tagToRobotPos[2]);
           const fx = mapTag.x + tFieldRobot[0];
           const fy = mapTag.y + tFieldRobot[1];
           if (Number.isFinite(fx) && Number.isFinite(fy) && fx > -2 && fx < FIELD_L + 2 && fy > -2 && fy < FIELD_W + 2) {
@@ -895,9 +987,16 @@
         robotX: robX,
         robotY: robY,
         robotZ: robZ,
+        robotQuat,
+        tagToRobotPos,
+        tagToRobotQuat,
         yawDeg: round1(yawDeg),
         pitchDeg: round1(pitchDeg),
       });
+    }
+
+    if (coordSpace === "tag" && nextRows.length > 0 && !nextRows.some((r) => r.tagKey === focusedTagKey)) {
+      focusedTagKey = nextRows[0]!.tagKey;
     }
 
     const hasPoseNow = poseCount > 0;
@@ -2122,6 +2221,61 @@
         buildTags(tags);
         rebuildTagsFn = buildTags;
 
+        // Dynamic live AprilTag meshes in Robot Space (robot fixed at (0,0,0) facing +X; each live
+        // detection moves freely at its exact T_robot_tag = T_robot_cam * T_cam_tag!) and a dedicated
+        // Tag Space origin tag at (0,0,0) facing +X so Tag Space works even without a field map.
+        const liveRobotTagsGroup = new THREE.Group();
+        liveRobotTagsGroup.visible = false;
+        scene.add(liveRobotTagsGroup);
+        const liveRobotTagNodes = new Map<
+          TagKey,
+          {
+            node: InstanceType<typeof THREE.Group>;
+            frame: InstanceType<typeof THREE.LineSegments>;
+            badge: InstanceType<typeof THREE.Sprite>;
+          }
+        >();
+        const ensureLiveRobotTag = (family: TagFamily, id: number, key: TagKey) => {
+          const hit = liveRobotTagNodes.get(key);
+          if (hit) return hit;
+          const node = new THREE.Group();
+          const plate = new THREE.Mesh(plateGeo, getTagPlateMat(family, id));
+          plate.rotation.y = Math.PI / 2;
+          plate.position.x = 0.01;
+          const backing = new THREE.Mesh(backGeo, backMat);
+          const bezel = new THREE.LineSegments(bezelGeo, bezelMat);
+          const frame = new THREE.LineSegments(
+            hiFrameGeo,
+            new THREE.LineBasicMaterial({ color: 0x06b6d4, transparent: true, opacity: 0.95 }),
+          );
+          const badge = new THREE.Sprite(getTagBadgeMat(family, id));
+          badge.position.set(0, 0.28, 0);
+          badge.scale.set(family === "36h11" ? 0.42 : 0.56, 0.18, 1);
+          node.add(backing, bezel, plate, frame, badge);
+          liveRobotTagsGroup.add(node);
+          const entry = { node, frame, badge };
+          liveRobotTagNodes.set(key, entry);
+          return entry;
+        };
+
+        const liveFocusTagNode = new THREE.Group();
+        const liveFocusPlate = new THREE.Mesh(plateGeo, getTagPlateMat("36h11", 1));
+        liveFocusPlate.rotation.y = Math.PI / 2;
+        liveFocusPlate.position.x = 0.01;
+        const liveFocusBacking = new THREE.Mesh(backGeo, backMat);
+        const liveFocusBezel = new THREE.LineSegments(bezelGeo, bezelMat);
+        const liveFocusFrame = new THREE.LineSegments(
+          hiFrameGeo,
+          new THREE.LineBasicMaterial({ color: 0x06b6d4, transparent: true, opacity: 0.95 }),
+        );
+        const liveFocusBadge = new THREE.Sprite(getTagBadgeMat("36h11", 1));
+        liveFocusBadge.position.set(0, 0.28, 0);
+        liveFocusBadge.scale.set(0.42, 0.18, 1);
+        liveFocusTagNode.add(liveFocusBacking, liveFocusBezel, liveFocusPlate, liveFocusFrame, liveFocusBadge);
+        liveFocusTagNode.visible = false;
+        scene.add(liveFocusTagNode);
+        let liveFocusTagLoadedKey: TagKey | null = null;
+
         syncTagTransformFn = (updated: TagDef) => {
           const key = tagKeyOf(updated);
           const meta = tagMeta.get(key);
@@ -2332,6 +2486,7 @@
               mount.rotation.order = "YXZ";
               mount.rotation.y = ((c.yawDeg + 90) * Math.PI) / 180;
               mount.rotation.x = (-c.pitchDeg * Math.PI) / 180;
+              mount.rotation.z = (c.rollDeg * Math.PI) / 180;
 
               const camModel = await loadRazeCameraMesh({
                 includeLensAssembly: false,
@@ -2578,16 +2733,42 @@
           lastShowDepthLayer = showDepthLayer;
           lastShowTrajLayer = showTrajLayer;
 
+          // Direct live T_tag_robot lookup for Tag Space so the robot ALWAYS renders relative to
+          // any detected AprilTag even when no field map is loaded or robot_pose.valid is false.
+          const liveFocusDet =
+            workspaceMode === "live" && effectiveSpace === "tag"
+              ? liveState.detections.find(
+                  (d) =>
+                    d.tagKey === focusedTagKey &&
+                    d.tagToRobotPos !== null &&
+                    d.tagToRobotQuat !== null &&
+                    (isolatedCamId === null || isolatedCamId === d.camId),
+                ) ??
+                liveState.detections.find(
+                  (d) =>
+                    d.tagToRobotPos !== null &&
+                    d.tagToRobotQuat !== null &&
+                    (isolatedCamId === null || isolatedCamId === d.camId),
+                ) ??
+                null
+              : null;
+          const directTagSpace = liveFocusDet !== null;
+
           // Position robot strictly from real live localization poses (zero fake animation!).
           const showRobot =
-            workspaceMode === "live" && (effectiveSpace === "robot" || liveState.hasPose);
+            workspaceMode === "live" && (effectiveSpace === "robot" || directTagSpace || liveState.hasPose);
           robot.visible = showRobot;
-          if (liveState.hasPose) {
+          if (directTagSpace && liveFocusDet?.tagToRobotPos && liveFocusDet.tagToRobotQuat) {
+            const [tx, ty, tz] = liveFocusDet.tagToRobotPos;
+            const [qw, qx, qy, qz] = liveFocusDet.tagToRobotQuat;
+            robot.position.set(tx, tz, -ty);
+            robot.quaternion.set(qx, qz, -qy, qw);
+          } else if (liveState.hasPose) {
             robot.position.set(liveState.x, 0, FIELD_W - liveState.y);
-            robot.rotation.y = (liveState.headingDeg * Math.PI) / 180;
+            robot.rotation.set(0, (liveState.headingDeg * Math.PI) / 180, 0);
           } else {
             robot.position.set(0, 0, FIELD_W * 0.5);
-            robot.rotation.y = 0;
+            robot.rotation.set(0, 0, 0);
           }
 
           // Strict Coordinate Space Visibility & Clamped Zoom Bounds (never clip under floor or into void!)
@@ -2616,15 +2797,24 @@
             worldRoot.matrixAutoUpdate = true;
             worldRoot.updateMatrixWorld(true);
           } else if (effectiveSpace === "robot") {
-            // Fix Robot strictly at (0, 0, 0) facing +X; transform AprilTags into robot local frame
+            // Fix Robot strictly at (0, 0, 0) facing +X; live detected tags render in robot frame below.
             worldRoot.matrixAutoUpdate = false;
             robot.updateMatrix();
             tmpInv.copy(robot.matrix).invert();
             worldRoot.matrix.copy(tmpInv);
             worldRoot.matrixWorldNeedsUpdate = true;
             worldRoot.updateMatrixWorld(true);
+          } else if (directTagSpace && liveFocusDet) {
+            // Direct Tag Space: focused AprilTag sits strictly at (0, 0, 0) facing +X; robot is positioned
+            // directly at T_tag_robot = inv(T_robot_cam * T_cam_tag).
+            activeFocusTagKey = liveFocusDet.tagKey;
+            worldRoot.position.set(0, 0, 0);
+            worldRoot.rotation.set(0, 0, 0);
+            worldRoot.scale.set(1, 1, 1);
+            worldRoot.matrixAutoUpdate = true;
+            worldRoot.updateMatrixWorld(true);
           } else {
-            // Tag Space: Fix focused AprilTag strictly at (0, 0, 0) facing +X; transform Robot into tag local frame
+            // Field-map Tag Space fallback: Fix focused AprilTag strictly at (0, 0, 0) facing +X; transform Robot into tag local frame
             const targetTag = tagMeta.get(focusedTagKey) ?? tagMeta.values().next().value;
             if (targetTag) {
               activeFocusTagKey = targetTag.key;
@@ -2678,6 +2868,11 @@
           seenBy.clear();
           let rayCount = 0;
 
+          // Update dynamic live AprilTag meshes in Robot Space (positioned at T_robot_tag = T_robot_cam * T_cam_tag).
+          const showLiveRobotTags = workspaceMode === "live" && effectiveSpace === "robot";
+          liveRobotTagsGroup.visible = showLiveRobotTags;
+          for (const entry of liveRobotTagNodes.values()) entry.node.visible = false;
+
           if (workspaceMode === "live" && liveState.detections.length > 0) {
             for (const det of liveState.detections) {
               if (isolatedCamId !== null && isolatedCamId !== det.camId) continue;
@@ -2686,7 +2881,6 @@
               const meta = tagMeta.get(det.tagKey);
               const anchor = camAnchors.get(det.camId) ?? camAnchors.values().next().value;
               const showRay = effectiveSpace !== "tag" || det.tagKey === activeFocusTagKey;
-              if (!showRay || rayCount >= MAX_RAYS || !robot.visible) continue;
 
               if (anchor) {
                 anchor.getWorldPosition(tmpCamPos);
@@ -2695,9 +2889,31 @@
                 tmpCamPos.y += 0.36;
               }
 
+              // In Robot Space, dynamically position & orient each live detected AprilTag in robot local frame!
+              if (showLiveRobotTags && det.robotX !== null && det.robotY !== null && det.robotZ !== null) {
+                const dyn = ensureLiveRobotTag(det.family, det.tagId, det.tagKey);
+                dyn.node.visible = true;
+                dyn.node.position.set(det.robotX, det.robotZ, -det.robotY);
+                if (det.robotQuat) {
+                  const [qw, qx, qy, qz] = det.robotQuat;
+                  dyn.node.quaternion.set(qx, qz, -qy, qw);
+                } else {
+                  // No rotation quaternion reported: orient tag front normal (+X) toward the observing camera.
+                  const dx = tmpCamPos.x - det.robotX;
+                  const dz = tmpCamPos.z - -det.robotY;
+                  dyn.node.rotation.set(0, Math.atan2(-dz, dx), 0);
+                }
+                (dyn.frame.material as InstanceType<typeof THREE.LineBasicMaterial>).color.setHex(det.camColorInt);
+              }
+
+              if (!showRay || rayCount >= MAX_RAYS || !robot.visible) continue;
+
               let haveTarget = false;
               if (effectiveSpace === "robot" && det.robotX !== null && det.robotY !== null && det.robotZ !== null) {
                 tmpTagPos.set(det.robotX, det.robotZ, -det.robotY);
+                haveTarget = true;
+              } else if (directTagSpace && det.tagKey === activeFocusTagKey) {
+                tmpTagPos.set(0, 0, 0);
                 haveTarget = true;
               } else if (meta) {
                 meta.node.getWorldPosition(tmpTagPos);
@@ -2724,6 +2940,20 @@
             }
           }
 
+          // Direct Tag Space origin AprilTag mesh at (0, 0, 0) facing +X.
+          if (directTagSpace && liveFocusDet) {
+            if (liveFocusTagLoadedKey !== liveFocusDet.tagKey) {
+              liveFocusTagLoadedKey = liveFocusDet.tagKey;
+              liveFocusPlate.material = getTagPlateMat(liveFocusDet.family, liveFocusDet.tagId);
+              liveFocusBadge.material = getTagBadgeMat(liveFocusDet.family, liveFocusDet.tagId);
+              liveFocusBadge.scale.set(liveFocusDet.family === "36h11" ? 0.42 : 0.56, 0.18, 1);
+            }
+            (liveFocusFrame.material as InstanceType<typeof THREE.LineBasicMaterial>).color.setHex(liveFocusDet.camColorInt);
+            liveFocusTagNode.visible = true;
+          } else {
+            liveFocusTagNode.visible = false;
+          }
+
           // Per-tag visibility, selection frames, local RGB axes, badges & animated highlight ring
           let ringMeta: { node: InstanceType<typeof THREE.Group> } | null = null;
           for (const [tkey, meta] of tagMeta) {
@@ -2738,14 +2968,14 @@
               meta.badge.visible = true;
               if (isSel) ringMeta = meta;
             } else if (effectiveSpace === "robot") {
-              meta.node.visible = det;
-              meta.frame.visible = det;
-              meta.selFrame.visible = det && isSel;
+              // Static field-map tags are hidden in Robot Space; dynamic liveRobotTagNodes render live tags!
+              meta.node.visible = false;
+              meta.frame.visible = false;
+              meta.selFrame.visible = false;
               meta.localAxes.visible = false;
-              meta.badge.visible = det;
-              if (det && isSel) ringMeta = meta;
+              meta.badge.visible = false;
             } else if (effectiveSpace === "tag") {
-              const isFocused = tkey === activeFocusTagKey;
+              const isFocused = !directTagSpace && tkey === activeFocusTagKey;
               meta.node.visible = isFocused;
               meta.frame.visible = isFocused && det;
               meta.selFrame.visible = isFocused && !det;
@@ -2763,6 +2993,9 @@
             if (colInt !== undefined) {
               (meta.frame.material as InstanceType<typeof THREE.LineBasicMaterial>).color.setHex(colInt);
             }
+          }
+          if (directTagSpace && liveFocusTagNode.visible) {
+            ringMeta = { node: liveFocusTagNode };
           }
 
           if (ringMeta) {
@@ -2890,7 +3123,7 @@
           }
           renderer.render(scene, camera);
 
-          if (workspaceMode === "live" && effectiveSpace === "tag" && liveState.hasPose) {
+          if (workspaceMode === "live" && effectiveSpace === "tag" && robot.visible) {
             robot.getWorldPosition(tmpRobotWorld);
             const nextX = round2(tmpRobotWorld.x);
             const nextY = round2(-tmpRobotWorld.z);

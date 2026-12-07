@@ -298,6 +298,7 @@ async fn run_serve(
             bind_ip,
             fallback_ephemeral: false,
             discovery_path,
+            baud: None,
             owner: "atlas-cli".into(),
         },
     );

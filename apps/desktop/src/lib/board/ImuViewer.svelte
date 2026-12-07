@@ -79,8 +79,8 @@
   /** A source slower than this (s between samples) is shown sample to sample, never ahead of its newest one. */
   const GLIDE_ABOVE_S = 0.05;
 
-  /** The view's smoothing time constant, in seconds: well under a 30 Hz board's sample period. */
-  const SMOOTH_S = 0.012;
+  /** The view's smoothing time constant, in seconds: crisp stop response without overshoot. */
+  const SMOOTH_S = 0.008;
 
   /** The source's sample period in seconds: the median gap between its last samples' own stamps (0.033 before
    *  there are two). Ahead of the newest sample the view is carried by the gyro for at most this long, so it never
@@ -168,7 +168,19 @@
       }
     }
 
-    if (!changed) return;
+    if (!changed) {
+      // Board stopped moving: clear any residual gyro extrapolation so the 3D view halts immediately.
+      latestGyro = [0, 0, 0];
+      return;
+    }
+
+    // If the angular step between consecutive samples is tiny on a fast fused stream, zero gyro lookahead
+    // so coming to rest feels immediate with no trailing glide.
+    const dotStep = Math.min(1, Math.abs(dotPrev));
+    const stepRad = 2 * Math.acos(dotStep);
+    if (sourceKind !== "mahony" && stepRad < 0.002) {
+      latestGyro = [0, 0, 0];
+    }
 
     // A slow source's view glides from where it is now to this sample over one sample period (see `stepLoop`).
     glideFrom = shownRaw ?? next;
@@ -444,7 +456,10 @@
           // was 45 ms (1/22 s), most of the viewer's lag (the user, 2026-12-05: "super laggy").
           // On a slow source (4 Hz) what a sample still changes (the accelerometer's pull) is spread over a share of
           // its period; with no gyro to carry the view, over half of it, so it glides from sample to sample.
-          const tau = period > GLIDE_ABOVE_S ? SMOOTH_S : Math.max(SMOOTH_S, (latestGyro ? 0.15 : 0.5) * period);
+          const tau =
+            period > GLIDE_ABOVE_S
+              ? SMOOTH_S
+              : Math.max(SMOOTH_S, (latestGyro || sourceKind !== "mahony" ? 0.12 : 0.35) * period);
           const alpha = 1 - Math.exp(-dt / tau);
           displayQuat = slerp(displayQuat, goal, alpha);
           qThree.set(displayQuat[1], displayQuat[2], displayQuat[3], displayQuat[0]);

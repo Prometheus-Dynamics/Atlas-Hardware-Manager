@@ -221,10 +221,19 @@ for line in sys.stdin:
   [ -z "$key" ] || gate_mark sim-tests "$key"
 }
 export -f sim_tests
-setsid bash -c '. scripts/gate-lib.sh && cargo clippy --locked -p atlas-app --features sim --all-targets -- -D warnings && sim_tests' \
-  ui-rust >"$rust_log" 2>&1 &
-rust_pid=$!
-bg_pids+=("$rust_pid")
+start_rust_side() {
+  stage "the app's Rust side with the simulated devices (log $target/ui-rust.log)"
+  setsid bash -c '. scripts/gate-lib.sh && cargo clippy --locked -p atlas-app --features sim --all-targets -- -D warnings && sim_tests' \
+    ui-rust >"$rust_log" 2>&1 &
+  rust_pid=$!
+  bg_pids+=("$rust_pid")
+}
+rust_pid=""
+# On small CI runners, run the Rust sim clippy/tests after the click tests so cargo does not starve
+# Chromium's frame-rate and rAF timing checks. On workstations, overlap them.
+if [ "${CI:-}" != "true" ]; then
+  start_rust_side
+fi
 
 if [ -n "$pw_pid" ]; then
   stage "waiting for the click tests"
@@ -233,6 +242,10 @@ if [ -n "$pw_pid" ]; then
     exit 1
   fi
   [ -z "$clicks_key" ] || gate_mark clicks "$clicks_key"
+fi
+
+if [ -z "$rust_pid" ]; then
+  start_rust_side
 fi
 
 # The type-check ran beside the bridge's build and the clicks: they need only the built UI, not

@@ -193,6 +193,7 @@ impl DevicePorts {
                 bind_ip: None,
                 fallback_ephemeral: true,
                 discovery_path: None,
+                baud: None,
                 owner: "atlas-app".into(),
             })),
             last: Mutex::new(Vec::new()),
@@ -212,6 +213,7 @@ impl DevicePorts {
                 bind_ip: None,
                 fallback_ephemeral: true,
                 discovery_path: None,
+                baud: None,
                 owner: "atlas-app".into(),
             },
         )

@@ -1648,6 +1648,10 @@ async fn read(core: Core, first: Target) {
             "read_ms": now_ms(),
             "read": number,
         });
+        let hosted_fast = target
+            .hosted
+            .clone()
+            .and_then(|resource| handle.clone().map(|h| (h, resource)));
         if let (Some(handle), Some(resource)) = (&handle, &target.hosted) {
             hosted_view(&core, &id, resource, handle, &mut history, &mut view).await;
             answered = true;
@@ -1841,8 +1845,35 @@ async fn read(core: Core, first: Target) {
                 followed = follow_orientation(&reader, &snap);
             }
         }
-        if !soon && (real || followed.is_some()) {
-            // Stream 20 Hz lightweight hardware/IMU snapshots from Orion's live subscriber ring
+        if let Some((hosted_handle, hosted_res)) = hosted_fast {
+            // Stream live 20-30 Hz `board_fast` samples from hosted MCUs (IMU + scalars) between
+            // 1 Hz full views, deduplicated by `ts_ms` so idle boards add zero UI churn.
+            let deadline = Instant::now() + wait;
+            let fast_key = fast_topic(&id);
+            let fast_topic_name = format!("{hosted_res}.{HELIOS_FAST}");
+            let mut last_ts: Option<u64> = None;
+            while Instant::now() < deadline {
+                let step = READ_FAST.min(deadline.saturating_duration_since(Instant::now()));
+                tokio::select! {
+                    () = tokio::time::sleep(step) => {
+                        if let Some(bytes) = helios_sample(&hosted_handle, fast_topic_name.clone()).await
+                            && let Some(frame) = hosted_fast_frame(&bytes, &hosted_res)
+                        {
+                            let ts = frame["ts_ms"].as_u64();
+                            if ts != last_ts {
+                                last_ts = ts;
+                                core.publish(&fast_key, frame);
+                            }
+                        }
+                    }
+                    () = dirty.notified() => {
+                        slots = Value::Null;
+                        break;
+                    }
+                }
+            }
+        } else if !soon && (real || followed.is_some()) {
+            // Stream 20-30 Hz lightweight hardware/IMU snapshots from Orion's live subscriber ring
             // while waiting for the next 1 Hz full metadata/slots cycle.
             let deadline = Instant::now() + wait;
             let fast_key = fast_topic(&id);
@@ -1857,7 +1888,11 @@ async fn read(core: Core, first: Target) {
                     _ => None,
                 };
                 let quiet = if pushed.is_some() {
-                    PUSH_QUIET
+                    if real {
+                        Duration::from_millis(50)
+                    } else {
+                        PUSH_QUIET
+                    }
                 } else if real {
                     READ_FAST
                 } else {
@@ -2038,11 +2073,24 @@ async fn hosted_view(
     view["hardware"] =
         hosted_hardware_json(&raw_hardware, resource, shown_name, fast_scalars, history);
 
-    if let Some(cameras) = board_entry
+    let board_cameras = board_entry
         .as_ref()
         .and_then(|board| board["cameras"].as_array())
-    {
+        .filter(|items| !items.is_empty());
+    if let Some(cameras) = board_cameras {
         view["cameras"] = Value::Array(cameras.clone());
+    } else if offers.iter().any(|call| call == "board.camera.frame") {
+        let cam_name = shown_name
+            .map(|name| format!("{name} Camera"))
+            .unwrap_or_else(|| "Onboard Camera".to_owned());
+        view["cameras"] = json!([{
+            "id": "camera",
+            "name": cam_name,
+            "kind": "topic",
+            "topic": format!("{resource}.camera"),
+            "field": "frame",
+            "source": "Board camera",
+        }]);
     }
     if let Some(ring) = board_entry
         .as_ref()
@@ -2875,6 +2923,27 @@ pub async fn call(core: &Core, name: &str, arguments: Value) -> CallResult {
             }
             let target = target(core, &id)?;
             let handle = connected(core, &target)?;
+            if target.hosted.is_some() {
+                let mut answer = crate::helios::call(
+                    &handle,
+                    &id,
+                    "board.camera.frame",
+                    &json!({ "topic": topic, "field": field }),
+                )
+                .await
+                .map_err(CallError)?;
+                if let Some(obj) = answer.as_object_mut() {
+                    if !obj.contains_key("mime") {
+                        obj.insert("mime".into(), json!("image/jpeg"));
+                    }
+                    if !obj.contains_key("data_base64")
+                        && let Some(data) = obj.get("data").cloned()
+                    {
+                        obj.insert("data_base64".into(), data);
+                    }
+                }
+                return Ok(answer);
+            }
             let reader = Arc::clone(
                 lock(&core.boards().hardware)
                     .entry(target.address.clone())

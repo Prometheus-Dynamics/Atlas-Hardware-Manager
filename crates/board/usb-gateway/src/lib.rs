@@ -43,6 +43,9 @@ pub struct GatewayConfig {
     pub fallback_ephemeral: bool,
     /// Optional discovery file path (`~/.local/state/atlas/gateway.json`).
     pub discovery_path: Option<PathBuf>,
+    /// Optional serial baud rate override for USB-to-UART bridges (CDC-ACM ignores baud).
+    /// When `None`, reads `ATLAS_SERIAL_BAUD` from the environment or uses Orion's default.
+    pub baud: Option<u32>,
     /// Owner label written to `gateway.json` (`atlas-app` or `atlas-cli`).
     pub owner: String,
 }
@@ -55,6 +58,7 @@ impl Default for GatewayConfig {
             bind_ip: None,
             fallback_ephemeral: false,
             discovery_path: None,
+            baud: None,
             owner: "atlas".into(),
         }
     }
@@ -198,18 +202,30 @@ impl UsbGateway {
             return;
         };
         let requested = self.config.socket_addr();
-        let make_cfg = |peer_listen: SocketAddr, src: PortSource| LocalServerConfig {
-            peer_listen,
-            ws_listen: None,
-            mdns: false,
-            nt4: None,
-            // Bench/local workstation USB gateway: loopback by default, opt-in LAN share.
-            security: CommSecurity::Off,
-            devices: Some(PortsConfig {
+        let configured_baud = self.config.baud.or_else(|| {
+            std::env::var("ATLAS_SERIAL_BAUD")
+                .ok()
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .filter(|&b| b >= 9_600)
+        });
+        let make_cfg = |peer_listen: SocketAddr, src: PortSource| {
+            let mut ports = PortsConfig {
                 source: src,
                 ..PortsConfig::default()
-            }),
-            ..LocalServerConfig::default()
+            };
+            if let Some(baud) = configured_baud {
+                ports.baud = baud;
+            }
+            LocalServerConfig {
+                peer_listen,
+                ws_listen: None,
+                mdns: false,
+                nt4: None,
+                // Bench/local workstation USB gateway: loopback by default, opt-in LAN share.
+                security: CommSecurity::Off,
+                devices: Some(ports),
+                ..LocalServerConfig::default()
+            }
         };
 
         match LocalServer::start(make_cfg(requested, source.clone())) {
@@ -491,6 +507,7 @@ mod tests {
                 bind_ip: None,
                 fallback_ephemeral: true,
                 discovery_path: Some(disc.clone()),
+                baud: None,
                 owner: "atlas-app".into(),
             },
         );

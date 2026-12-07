@@ -380,6 +380,7 @@ impl Core {
                 bind_ip: None,
                 fallback_ephemeral: true,
                 discovery_path: dirs.as_ref().map(|d| d.state.join("gateway.json")),
+                baud: None,
                 owner: "atlas-app".into(),
             },
             Mode::Sim => atlas_usb_gateway::GatewayConfig {
@@ -388,6 +389,7 @@ impl Core {
                 bind_ip: None,
                 fallback_ephemeral: true,
                 discovery_path: None,
+                baud: None,
                 owner: "atlas-app-sim".into(),
             },
         };

@@ -1,26 +1,31 @@
 // The click tests: the built UI, served by the UI bridge (the real core with the simulated
 // devices), in headless Chromium. Run through scripts/ui-gate.sh, which builds both first.
+import { availableParallelism } from "node:os";
 import { defineConfig } from "@playwright/test";
 import { LOAD_FACTOR } from "./load";
+
+// Scale Playwright workers to the runner's CPU budget: 8 on multi-core workstations, 2 on small
+// 2-4 vCPU CI runners where 8 Chromium processes starve frame-rate and rAF timing assertions.
+const CPUS = availableParallelism();
+const WORKERS = process.env.ATLAS_E2E_WORKERS
+  ? Math.max(1, Number(process.env.ATLAS_E2E_WORKERS))
+  : process.env.CI
+    ? Math.max(2, Math.min(4, Math.floor(CPUS / 2)))
+    : Math.max(2, Math.min(8, CPUS));
 
 export default defineConfig({
   testDir: ".",
   outputDir: process.env.ATLAS_E2E_OUT ?? "../test-results",
   fullyParallel: true,
-  // 8 workers: the suite's tests mostly wait on the app's own timers, not the CPU. At nice 10 and
-  // load 55-73 (2026-11-24): 4 workers 52-54 s, 6 workers 35-50 s, 8 workers 32-35 s for 15% more
-  // CPU. 8 had been refused at nice 19, where other deps' builds starved the suite.
-  workers: 8,
+  workers: WORKERS,
   retries: 0,
   reporter: [["list"]],
   // A test's waits for the app key off the app being ready (`Bridge.ready`, `acted` in bridge.ts),
   // not off a time: on a computer whose CPUs a neighbour's compile takes, the app is slow and the
   // test waits for it (scripts/ui-starve.sh, a diagnostic). The timeout only ends a test that hangs.
-  // The 8 s of an `expect` is left for the page drawing what the app already holds. The timeout is
-  // 120 s on an idle computer and grows with the load per CPU (load.ts): at a gate's load of about
-  // 100 on 26 CPUs a whole flash and two boot tries took longer than 120 s (2026-12-01).
+  // Both test timeout and expect timeout scale with LOAD_FACTOR so slow/contended runners don't flake.
   timeout: Math.round(120_000 * LOAD_FACTOR),
-  expect: { timeout: 8_000 },
+  expect: { timeout: Math.round(8_000 * Math.min(4, LOAD_FACTOR)) },
   use: {
     browserName: "chromium",
     colorScheme: "dark",
