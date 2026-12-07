@@ -1433,3 +1433,61 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* Verified Vision Benchmarks comparison bars */
+.pd-docs-app .pd-bench-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 14px 0 18px;
+}
+.pd-docs-app .pd-bench-row {
+  padding: 10px 12px;
+  border-radius: var(--r);
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pd-docs-app .pd-bench-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  flex-wrap: wrap;
+}
+.pd-docs-app .pd-bench-speedup {
+  color: var(--accent-text);
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 11.5px;
+}
+.pd-docs-app .pd-bench-track {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr) 86px;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.2px;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+}
+.pd-docs-app .pd-bench-bar-bg {
+  height: 8px;
+  border-radius: 99px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+.pd-docs-app .pd-bench-bar {
+  height: 100%;
+  border-radius: 99px;
+  background: var(--accent);
+}
+.pd-docs-app .pd-bench-bar.alt {
+  background: var(--fg-muted);
+  opacity: 0.65;
+}
+.pd-docs-app .pd-bench-val {
+  text-align: right;
+  color: var(--fg-muted);
+}

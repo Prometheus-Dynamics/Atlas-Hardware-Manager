@@ -129,15 +129,24 @@ test("Tools -> Docs mounts directly with 1 hierarchical collapsible tree (6 sect
   await expect(docs.locator("[data-domain-tab]")).toHaveCount(0);
   await expect(docs.locator("[data-sec-hdr]")).toHaveCount(6);
 
-  // Expand all 6 sections and verify exact 62-page count
+  // Expand all 6 sections and verify exact 64-page count
   for (const secId of ["start", "hardware", "controllers", "atlas", "nodes", "pdlib"]) {
     await ensureSectionOpen(docs, secId);
   }
-  await expect(docs.locator(".pd-sidebar .pd-nav-item")).toHaveCount(62);
+  await expect(docs.locator(".pd-sidebar .pd-nav-item")).toHaveCount(64);
 
   // Start -> Overview renders all 3 real WebP visuals (raze-hero, ui-devices, systemcore-hero)
   await expect(docs.locator(".pd-article h1")).toHaveText("Welcome & Ecosystem Overview");
   await expectAllImagesLoaded(docs.locator(".pd-article"));
+
+  // Start -> Vision Benchmarks Catalog renders verified 320p..4K comparison bars & tables
+  await docs.locator('.pd-sidebar [data-nav-page="benchmarks"]').click();
+  await expect(docs.locator(".pd-article .pd-bench-bars")).toBeVisible();
+  await expect(docs.locator(".pd-article")).toContainText("3840 × 2160");
+  await expect(docs.locator(".pd-article")).toContainText("812.8 FPS");
+
+  // Return to Overview before hardware checks
+  await docs.locator('.pd-sidebar [data-nav-page="overview"]').click();
 
   // Hardware -> collapsible Raze subgroup
   const razeSub = docs.locator('[data-sub-hdr="hardware:Raze"]');
@@ -183,7 +192,7 @@ test("Tools -> Docs mounts directly with 1 hierarchical collapsible tree (6 sect
   await docs.locator('.pd-sidebar [data-nav-page="atlas-localization"]').click();
   await expectAllImagesLoaded(docs.locator(".pd-article"));
 
-  // Node Library -> both interactive Canvas CV labs
+  // Node Library -> both interactive Canvas CV labs + AI/ML page
   await docs.locator('.pd-sidebar [data-nav-page="nodes-filtering"]').click();
   await docs.locator('[data-cv-op="canny"]').click();
   await expect(docs.locator("[data-cv-out-title]")).toContainText("Canny Edges");
@@ -191,6 +200,10 @@ test("Tools -> Docs mounts directly with 1 hierarchical collapsible tree (6 sect
   await docs.locator('.pd-sidebar [data-nav-page="nodes-thresholding"]').click();
   await docs.locator('[data-cm-op="open"]').click();
   await expect(docs.locator("[data-cm-out-title]")).toContainText("Morph Open");
+
+  await docs.locator('.pd-sidebar [data-nav-page="nodes-ai-ml"]').click();
+  await expect(docs.locator(".pd-article")).toContainText("eidos:ml.yolo_detect");
+  await expect(docs.locator(".pd-article")).toContainText("/api/models");
 
   // PDLib SDK -> syntax highlighting tokens + multi-language tabs + zero code overflow
   await docs.locator('.pd-sidebar [data-nav-page="pdlib-cookbook-pose"]').click();
@@ -279,6 +292,9 @@ test("Pipelines node palette exposes external MJPEG, stereo SBS, Limelight, Phot
     "Orion Peer Pose Source",
     "Orion Peer IMU Source",
     "Multi-Cam + IMU 6-DOF Fusion",
+    "YOLO Object Detect",
+    "Image Classifier",
+    "Export 2D Detections JSON",
   ];
 
   for (const label of expectedNodes) {
@@ -286,4 +302,13 @@ test("Pipelines node palette exposes external MJPEG, stereo SBS, Limelight, Phot
     await expect(lib.locator(".pal-card").filter({ hasText: label }).first()).toBeVisible();
   }
   await search.fill("");
+
+  // Open on-board AI Models Manager modal and verify simulated /data/models listing + Use Path
+  await app.locator("[data-models-btn]").click();
+  const modal = app.locator("[data-models-modal]");
+  await expect(modal).toBeVisible();
+  await expect(modal.locator('[data-model-row="yolov8n_gamepiece_int8.tflite"]')).toBeVisible();
+  await modal.locator('[data-model-use="yolov8n_gamepiece_int8.tflite"]').click();
+  await modal.getByRole("button", { name: "Done" }).click();
+  await expect(modal).toBeHidden();
 });

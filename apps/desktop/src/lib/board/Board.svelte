@@ -1551,7 +1551,7 @@
     {/if}
 
     {#if workspace === "pipelines"}
-      <Lazy load={loadPipelines} boardId={id} boardName={nameOf(device)} {online} hardware={board?.hardware ?? []} {cameras} />
+      <Lazy load={loadPipelines} boardId={id} boardName={nameOf(device)} {online} hardware={board?.hardware ?? []} {cameras} appUrl={webUiUrl} />
     {:else if workspace === "cameras"}
       <Lazy load={loadCameras} boardId={id} {online} {cameras} actions={board?.actions ?? []} appUrl={webUiUrl} />
     {:else if workspace === "field"}

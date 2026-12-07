@@ -185,6 +185,12 @@ async function captureAtlasScreenshots(browser) {
     await page.waitForTimeout(900);
     pngBufferToWebp(await page.screenshot(), join(outDir, "ui-localization-robot.webp"));
 
+    // Depth & 3D Map Studio
+    await page.goto(`${bridge.url}/#/board/${boardId}?tab=depth3d`);
+    await page.waitForSelector('[data-workspace="depth3d"]', { timeout: 15000 });
+    await page.waitForTimeout(900);
+    pngBufferToWebp(await page.screenshot(), join(outDir, "ui-depth3d.webp"));
+
     // LED Studio
     await page.goto(`${bridge.url}/#/leds`);
     await page.waitForSelector(".main", { timeout: 15000 });

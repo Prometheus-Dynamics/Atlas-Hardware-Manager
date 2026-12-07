@@ -752,7 +752,7 @@ if piece_locked.refresh().as_bool(False):
       {
         id: "recipe-4-stereo-3d",
         heading: "Recipe 4 — Side-by-Side USB Stereo 3D Obstacle Mapping",
-        html: `<p>Turns a single USB side-by-side stereo camera plugged into Raze or SystemCore into a real-time metric 3D obstacle map streamed directly to Atlas Robot/Field Space:</p>`,
+        html: `<p>Turns a single USB side-by-side stereo camera plugged into Raze or SystemCore into a real-time metric 3D obstacle map streamed directly to Atlas Depth &amp; 3D Map Studio:</p>`,
         code: {
           title: "Side-by-Side Stereo SGBM + 3D Map Blueprint",
           tabs: [
@@ -771,6 +771,145 @@ if piece_locked.refresh().as_bool(False):
     { "id": "exp_d",   "op": "eidos:export.depth_json" },
     { "id": "exp_m",   "op": "eidos:export.map_json" }
   ]
+}`,
+            },
+          ],
+        },
+      },
+    ],
+  },
+  {
+    id: "nodes-ai-ml",
+    section: "nodes",
+    title: "AI Object Detection & Classification (`eidos:ml.*`)",
+    lead: "Deploy INT8/FP32 YOLO object detectors and image classifiers on CPU or Edge TPU NPU, manage /data/models from Atlas, and read 2D detections in PDLib.",
+    keywords: ["ai", "ml", "yolo", "tflite", "onnx", "classify", "edgetpu", "npu", "apex_0", "models", "api/models", "detections_2d_json", "game piece"],
+    sections: [
+      {
+        id: "ml-node-catalog",
+        heading: "Eidos AI & ML Node Reference (`eidos:ml.*`)",
+        html: `
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Node ID</th><th>Inputs → Outputs</th><th>Parameters &amp; Behavior</th></tr></thead>
+    <tbody>
+      <tr>
+        <td><code>eidos:ml.yolo_detect</code></td>
+        <td>In: <code>frame</code><br/>Out: <code>detections</code>, <code>overlay</code></td>
+        <td>Runs YOLOv5/v8/v11 TFLite object detection with NMS filtering and optional bounding-box drawing. Params: <code>model_path</code> (<code>/data/models/model.tflite</code>), <code>labels_path</code> (<code>/data/models/labels.txt</code>), <code>confidence</code> (0.05–0.95, default 0.25), <code>iou_threshold</code> (0.05–0.95, default 0.45), <code>accelerator</code> (<code>auto</code> | <code>cpu</code> | <code>npu</code>), <code>npu_device</code> (<code>/dev/apex_0</code>), <code>draw_overlay</code> (bool).</td>
+      </tr>
+      <tr>
+        <td><code>eidos:ml.classify</code></td>
+        <td>In: <code>frame</code><br/>Out: <code>classes</code></td>
+        <td>Runs TFLite image classification (MobileNet, EfficientNet, custom game-state classifiers) returning ranked top-K labels. Params: <code>model_path</code>, <code>labels_path</code>, <code>top_k</code> (1–20, default 5), <code>accelerator</code> (<code>auto</code> | <code>cpu</code> | <code>npu</code>), <code>npu_device</code>.</td>
+      </tr>
+      <tr>
+        <td><code>eidos:export.detections_2d_json</code></td>
+        <td>In: <code>detections</code>, <code>classes</code><br/>Out: <code>json</code></td>
+        <td>Serializes 2D bounding boxes (<code>class_id</code>, <code>label</code>, <code>confidence</code>, <code>cx</code>, <code>cy</code>, <code>w</code>, <code>h</code>) and top-K classes to compact JSON published over Orion &amp; PDLib <code>&lt;resource&gt;.outputs</code>.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>`,
+      },
+      {
+        id: "ml-models-upload",
+        heading: "Managing On-Board Models (`/api/models` → `/data/models`)",
+        html: `
+<p>HeliOS exposes an atomic HTTP model store at <code>/api/models</code> (stored in <code>/data/models</code>, up to <strong>64 MiB</strong> per file, supporting <code>.tflite</code>, <code>.onnx</code>, <code>.txt</code> / <code>.labels</code>, and <code>.json</code>). Open the <strong>Models</strong> button inside Atlas <strong>Pipelines</strong> to upload, delete, and 1-click fill paths into your <code>eidos:ml.*</code> nodes — or automate uploads from CI with <code>curl</code>:</p>`,
+        code: {
+          title: "Uploading & Listing Models via HeliOS /api/models",
+          tabs: [
+            {
+              lang: "bash",
+              label: "HTTP / curl",
+              code: `# Upload an INT8 YOLOv8n TFLite model and its class labels to Raze
+curl -X PUT --data-binary @yolov8n_gamepiece_int8.tflite \\
+  http://raze-front.local:5800/api/models/yolov8n_gamepiece_int8.tflite
+
+curl -X PUT --data-binary @labels.txt \\
+  http://raze-front.local:5800/api/models/labels.txt
+
+# List all stored models on the board
+curl http://raze-front.local:5800/api/models
+
+# Remove an outdated model
+curl -X DELETE http://raze-front.local:5800/api/models/old_model.tflite`,
+            },
+            {
+              lang: "text",
+              label: "labels.txt Format",
+              code: `coral
+algae
+robot
+bumper_red
+bumper_blue`,
+            },
+          ],
+        },
+      },
+      {
+        id: "ml-accelerator",
+        heading: "Accelerator Selection (`auto` / `cpu` / `npu`)",
+        html: `
+<ul>
+  <li><strong><code>auto</code> (Recommended):</strong> Probes for an attached Edge TPU accelerator at <code>npu_device</code> (default <code>/dev/apex_0</code>) and delegates INT8 quantized ops to the NPU automatically, falling back cleanly to multi-threaded NEON/SIMD CPU execution when no NPU is attached.</li>
+  <li><strong><code>npu</code>:</strong> Requires Edge TPU execution; fails loudly during graph validation if the delegate or device node is unavailable so competition robots never silently degrade.</li>
+  <li><strong><code>cpu</code>:</strong> Runs full TFLite inference on CPU cores (best for FP32 models or lightweight INT8 classifiers).</li>
+</ul>`,
+      },
+      {
+        id: "ml-pdlib-consumption",
+        heading: "Reading Live 2D Object Detections in PDLib",
+        html: `<p>Publish the <code>json</code> output of <code>eidos:export.detections_2d_json</code> on your pipeline resource and consume it cleanly in Java, C++20, Python, or Rust via <code>PortSignal</code>:</p>`,
+        code: {
+          title: "Consuming YOLO 2D Detections via PDLib PortSignal",
+          tabs: [
+            {
+              lang: "java",
+              label: "Java",
+              code: `var detJson = intakeRaze.pipeline("yolo-gamepiece").port("detections_2d");
+
+if (detJson.refresh().isFresh(0.15)) {
+  var root = detJson.asJson(); // {"detections":[{"label":"algae","confidence":0.91,"cx":0.54,"cy":0.68,"w":0.18,"h":0.16}]}
+  var best = root.path("detections").path(0);
+  if (!best.isMissingNode() && best.path("confidence").asDouble() > 0.5) {
+    double offsetX = best.path("cx").asDouble() - 0.5; // -0.5 (left) .. +0.5 (right)
+    drive.aimAtGamePiece(offsetX);
+  }
+}`,
+            },
+            {
+              lang: "cpp",
+              label: "C++20",
+              code: `auto det_port = intake_raze.pipeline("yolo-gamepiece").port("detections_2d");
+if (det_port.refresh().is_fresh(150_ms)) {
+  if (auto raw = det_port.as_string()) {
+    // Parse JSON detections array -> drive intake toward highest-confidence target
+    handle_yolo_detections(*raw);
+  }
+}`,
+            },
+            {
+              lang: "python",
+              label: "Python",
+              code: `import json
+det_port = intake_raze.pipeline("yolo-gamepiece").port("detections_2d")
+
+if det_port.refresh().is_fresh(0.15):
+    payload = json.loads(det_port.as_string("{}"))
+    dets = payload.get("detections", [])
+    if dets and dets[0]["confidence"] > 0.5:
+        offset_x = dets[0]["cx"] - 0.5
+        drive.aim_at_game_piece(offset_x)`,
+            },
+            {
+              lang: "rust",
+              label: "Rust",
+              code: `let mut det_port = intake_raze.pipeline("yolo-gamepiece").port("detections_2d");
+det_port.refresh();
+if let Some(json_str) = det_port.as_str() {
+    println!("Live 2D detections: {json_str}");
 }`,
             },
           ],

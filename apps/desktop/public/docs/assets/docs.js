@@ -59,7 +59,80 @@
       <tr><td><strong>+Yaw (about +Z)</strong></td><td>Rotates counter-clockwise (left)</td><td>Rear-facing camera: <code>yaw = 180°</code>; left-facing: <code>yaw = +90°</code></td></tr>
     </tbody>
   </table>
-</div>`,visual:{id:`fluCoordinates`,caption:`Figure 3 — Robot FLU axes, camera mount extrinsic vector, and Tag → Robot → Field transform chain.`}}]}],t=[{id:`raze-overview`,section:`hardware`,subgroup:`Raze`,title:`Raze Overview & Full Specifications`,lead:`Prometheus Dynamics' flagship FRC vision camera — engineered for 120 FPS global-shutter AprilTag localization, 5–24 V DC robot power + PoE, integrated 6-axis IMU, and rugged CNC thermal housing.`,keywords:[`raze`,`specs`,`specifications`,`power`,`5-24v`,`poe`,`global shutter`,`imu`,`emmc`,`led ring`],heroMedia:{file:`raze-hero.webp`,alt:`Prometheus Raze vision camera 3/4 studio render`,caption:`Prometheus Raze — anodized CNC aluminum thermal housing, global-shutter optical assembly, and 16-LED addressable ring.`,badge:`Prometheus Raze`},sections:[{id:`raze-specs`,heading:`Complete Hardware Specifications`,html:`
+</div>`,visual:{id:`fluCoordinates`,caption:`Figure 3 — Robot FLU axes, camera mount extrinsic vector, and Tag → Robot → Field transform chain.`}}]},{id:`benchmarks`,section:`start`,title:`Vision Benchmarks Catalog (Eidos vs OpenCV)`,lead:`Verified, reproducible 320p–4K apples-to-apples throughput, tail latency (AVG/P99), and Peak RSS benchmarks running Eidos vs OpenCV 4.13.0 on identical dumped frames.`,keywords:[`benchmarks`,`fps`,`latency`,`p99`,`opencv`,`4k`,`apriltag`,`stereo`,`sgbm`,`slam`,`rss`,`speedup`,`performance`],sections:[{id:`bench-methodology`,heading:`Methodology & Test Environment`,html:`
+<p>Every number below is measured directly by Eidos's deterministic <code>vision_benchmark_catalog</code> binary and companion <code>bench-vision-opencv-compare.py</code> harness on the <strong>exact same exported PNG frames</strong> (4 AprilTag <code>36h11</code> targets per frame, <strong>100% 4.0/4.0 tag recall</strong> for both engines):</p>
+<ul>
+  <li><strong>Reference Host:</strong> <code>x86_64 Linux</code> · <code>AMD Ryzen 9 5900XT 16-Core</code> · single-thread (<code>1T</code>) comparison shown to isolate algorithmic efficiency without thread-pool variance.</li>
+  <li><strong>Engines Compared:</strong> Eidos release build (<code>cf163915</code>, zero-alloc steady-state pipeline) vs. OpenCV <code>4.13.0</code> (<code>cv2.aruco.ArucoDetector</code> <code>DICT_APRILTAG_36h11</code>, IPPE-Square pose, and <code>cv2.StereoSGBM</code>).</li>
+  <li><strong>Metrics Reported:</strong> Mean FPS, AVG &amp; P99 frame latency in milliseconds (never cherry-picked minimums), and process Peak RSS (<code>VmHWM</code> MiB).</li>
+</ul>
+<div class="pd-callout"><strong>On-Board Hardware Benchmarks:</strong> Verified Raze ARM64 on-hardware and Prometheus PhotonVision A/B comparison tables will populate alongside this x86_64 reference catalog in the upcoming live bench run.</div>`},{id:`bench-apriltag-bars`,heading:`AprilTag 36h11 Speedup Highlights (320p → 4K, 1T)`,html:`
+<div class="pd-bench-bars">
+  <div class="pd-bench-row">
+    <div class="pd-bench-hdr"><span>320 × 240 (QVGA)</span><span class="pd-bench-speedup">14.6× Full · 18.2× Tracked</span></div>
+    <div class="pd-bench-track"><span>Eidos Tracked</span><div class="pd-bench-bar-bg"><div class="pd-bench-bar" style="width:100%"></div></div><span class="pd-bench-val">9,291 FPS</span></div>
+    <div class="pd-bench-track"><span>OpenCV 4.13</span><div class="pd-bench-bar-bg"><div class="pd-bench-bar alt" style="width:5.5%"></div></div><span class="pd-bench-val">508 FPS</span></div>
+  </div>
+  <div class="pd-bench-row">
+    <div class="pd-bench-hdr"><span>1280 × 800 (Raze Native)</span><span class="pd-bench-speedup">17.9× Full · 17.0× Tracked</span></div>
+    <div class="pd-bench-track"><span>Eidos Full</span><div class="pd-bench-bar-bg"><div class="pd-bench-bar" style="width:100%"></div></div><span class="pd-bench-val">2,612 FPS</span></div>
+    <div class="pd-bench-track"><span>OpenCV 4.13</span><div class="pd-bench-bar-bg"><div class="pd-bench-bar alt" style="width:5.6%"></div></div><span class="pd-bench-val">146 FPS</span></div>
+  </div>
+  <div class="pd-bench-row">
+    <div class="pd-bench-hdr"><span>1920 × 1080 (1080p)</span><span class="pd-bench-speedup">19.9× Full · 20.3× Tracked</span></div>
+    <div class="pd-bench-track"><span>Eidos Tracked</span><div class="pd-bench-bar-bg"><div class="pd-bench-bar" style="width:100%"></div></div><span class="pd-bench-val">1,937 FPS</span></div>
+    <div class="pd-bench-track"><span>OpenCV 4.13</span><div class="pd-bench-bar-bg"><div class="pd-bench-bar alt" style="width:4.9%"></div></div><span class="pd-bench-val">96 FPS</span></div>
+  </div>
+  <div class="pd-bench-row">
+    <div class="pd-bench-hdr"><span>3840 × 2160 (4K UHD)</span><span class="pd-bench-speedup">29.5× Full · 30.3× Tracked</span></div>
+    <div class="pd-bench-track"><span>Eidos Tracked</span><div class="pd-bench-bar-bg"><div class="pd-bench-bar" style="width:100%"></div></div><span class="pd-bench-val">851 FPS</span></div>
+    <div class="pd-bench-track"><span>OpenCV 4.13</span><div class="pd-bench-bar-bg"><div class="pd-bench-bar alt" style="width:3.3%"></div></div><span class="pd-bench-val">28 FPS</span></div>
+  </div>
+</div>`},{id:`bench-resolution-table`,heading:`Full 320p → 4K AprilTag 36h11 Resolution Ladder (1T)`,html:`
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead>
+      <tr>
+        <th>Resolution</th>
+        <th>Eidos Full AVG / P99 (FPS)</th>
+        <th>Eidos Tracked AVG / P99 (FPS)</th>
+        <th>OpenCV 4.13 AVG / P99 (FPS)</th>
+        <th>Speedup</th>
+        <th>Peak RSS (Eidos vs OpenCV)</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr><td><code>320 × 240</code></td><td><code>0.14 / 0.20 ms</code> (<strong>7,385</strong>)</td><td><code>0.11 / 0.16 ms</code> (<strong>9,291</strong>)</td><td><code>1.97 / 2.11 ms</code> (508)</td><td><strong>14.6× – 18.2×</strong></td><td><code>9.6</code> vs <code>193.9 MiB</code></td></tr>
+      <tr><td><code>640 × 480</code></td><td><code>0.20 / 0.31 ms</code> (<strong>4,896</strong>)</td><td><code>0.22 / 0.31 ms</code> (<strong>4,612</strong>)</td><td><code>4.24 / 5.53 ms</code> (236)</td><td><strong>20.8× – 19.5×</strong></td><td><code>27.4</code> vs <code>204.3 MiB</code></td></tr>
+      <tr><td><code>1280 × 720</code></td><td><code>0.34 / 0.44 ms</code> (<strong>2,959</strong>)</td><td><code>0.38 / 0.53 ms</code> (<strong>2,617</strong>)</td><td><code>6.33 / 7.30 ms</code> (158)</td><td><strong>18.7× – 16.6×</strong></td><td><code>65.7</code> vs <code>228.1 MiB</code></td></tr>
+      <tr><td><code>1280 × 800</code></td><td><code>0.38 / 0.60 ms</code> (<strong>2,612</strong>)</td><td><code>0.40 / 0.70 ms</code> (<strong>2,491</strong>)</td><td><code>6.83 / 8.59 ms</code> (146)</td><td><strong>17.9× – 17.0×</strong></td><td><code>71.7</code> vs <code>235.6 MiB</code></td></tr>
+      <tr><td><code>1920 × 1080</code></td><td><code>0.52 / 0.74 ms</code> (<strong>1,905</strong>)</td><td><code>0.52 / 0.71 ms</code> (<strong>1,937</strong>)</td><td><code>10.46 / 12.90 ms</code> (96)</td><td><strong>19.9× – 20.3×</strong></td><td><code>135.8</code> vs <code>267.4 MiB</code></td></tr>
+      <tr><td><code>3840 × 2160</code></td><td><code>1.21 / 1.57 ms</code> (<strong>829</strong>)</td><td><code>1.18 / 1.73 ms</code> (<strong>851</strong>)</td><td><code>35.65 / 40.63 ms</code> (28)</td><td><strong>29.5× – 30.3×</strong></td><td><code>201.7</code> vs <code>316.8 MiB</code></td></tr>
+    </tbody>
+  </table>
+</div>`},{id:`bench-pose-stereo-slam`,heading:`6-DOF Pose, Stereo SGBM & Live 3D Mapping (1T)`,html:`
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Workload</th><th>Resolution</th><th>Eidos AVG / P99 (FPS)</th><th>OpenCV 4.13 (FPS)</th><th>Notes</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Tracked + 6-DOF IPPE Pose</strong></td><td><code>1280 × 800</code></td><td><code>0.46 / 0.67 ms</code> (<strong>2,164 FPS</strong>)</td><td><code>6.69 ms</code> (149.5 FPS)</td><td>100% pose lock · <strong>14.5× faster</strong></td></tr>
+      <tr><td><strong>Tracked + 6-DOF IPPE Pose</strong></td><td><code>3840 × 2160</code> (4K)</td><td><code>1.23 / 1.95 ms</code> (<strong>812.8 FPS</strong>)</td><td><code>36.72 ms</code> (27.2 FPS)</td><td>100% pose lock · <strong>29.9× faster</strong></td></tr>
+      <tr><td><strong>Stereo SGBM (64 disp, b=5)</strong></td><td><code>320 × 240</code></td><td><code>7.14 / 8.30 ms</code> (<strong>140.1 FPS</strong>)</td><td><code>7.61 ms</code> (131.4 FPS)</td><td>79% valid disparity · <code>13.8 MiB</code> RSS</td></tr>
+      <tr><td><strong>Stereo SGBM (64 disp, b=5)</strong></td><td><code>640 × 480</code></td><td><code>33.03 / 38.18 ms</code> (<strong>30.3 FPS</strong>)</td><td><code>34.54 ms</code> (28.9 FPS)</td><td>88% valid disparity · <code>14.0 MiB</code> RSS</td></tr>
+      <tr><td><strong>Live 3D Mapping (SLAM)</strong></td><td><code>640 × 400</code></td><td><code>1.47 / 1.80 ms</code> (<strong>682.6 FPS</strong>)</td><td>—</td><td><code>28.7 MiB</code> steady RSS</td></tr>
+      <tr><td><strong>Live 3D Mapping (SLAM)</strong></td><td><code>640 × 480</code></td><td><code>1.47 / 1.97 ms</code> (<strong>678.5 FPS</strong>)</td><td>—</td><td><code>33.2 MiB</code> steady RSS</td></tr>
+    </tbody>
+  </table>
+</div>`,code:{title:`Reproduce Benchmarks Locally`,tabs:[{lang:`bash`,label:`Run Catalog + OpenCV Compare`,code:`# 1. Build and run Eidos benchmark catalog, dumping exact test frames
+cargo run --release -p eidos-benches --bin vision_benchmark_catalog -- \\
+  --dump-frames ./bench-frames \\
+  --json ./bench-frames/eidos.json
+
+# 2. Run OpenCV 4.13.0 on the exact same frames from the Eidos repo checkout
+(cd scripts && python3 bench-vision-opencv-compare.py \\
+  --frames-dir ../bench-frames \\
+  --eidos-json ../bench-frames/eidos.json \\
+  --markdown ../bench-frames/compare.md)`}]}}]}],t=[{id:`raze-overview`,section:`hardware`,subgroup:`Raze`,title:`Raze Overview & Full Specifications`,lead:`Prometheus Dynamics' flagship FRC vision camera — engineered for 120 FPS global-shutter AprilTag localization, 5–24 V DC robot power + PoE, integrated 6-axis IMU, and rugged CNC thermal housing.`,keywords:[`raze`,`specs`,`specifications`,`power`,`5-24v`,`poe`,`global shutter`,`imu`,`emmc`,`led ring`],heroMedia:{file:`raze-hero.webp`,alt:`Prometheus Raze vision camera 3/4 studio render`,caption:`Prometheus Raze — anodized CNC aluminum thermal housing, global-shutter optical assembly, and 16-LED addressable ring.`,badge:`Prometheus Raze`},sections:[{id:`raze-specs`,heading:`Complete Hardware Specifications`,html:`
 <div class="pd-table-wrap">
   <table class="pd-table">
     <thead><tr><th>Subsystem</th><th>Specification</th><th>Competition Advantage</th></tr></thead>
@@ -303,18 +376,30 @@ atlas ls --gateway orion+tcp://127.0.0.1:9210`}]}}]},{id:`roborio-integration`,s
   <li>Convert to luma (<code>eidos:color.to_luma</code>) once at the start of the graph instead of inside multiple branches.</li>
   <li>Downscale (<code>eidos:geometry.resize</code>) or ROI-crop (<code>eidos:geometry.crop</code>) before expensive morphological or stereo operators.</li>
   <li>Use <code>eidos:detectors.aruco_tracked</code> to track confirmed tags across consecutive frames using local search windows.</li>
-</ul>`}]},{id:`atlas-localization`,section:`atlas`,title:`3D Localization, Field Space & Stereo Mapping`,lead:`Inspect live 6-DOF robot poses, multi-camera frustums, AprilTag sightlines, and real-time stereo 3D point clouds in three viewing modes.`,keywords:[`localization`,`3d`,`field space`,`robot space`,`tag space`,`point cloud`,`slam`,`stereo`,`frustum`,`pose`],heroMedia:{file:`ui-localization-field.webp`,alt:`Atlas 3D Localization Field Space view with FRC field, AprilTags, and robot pose`,badge:`Live Atlas UI`,caption:`Field Space view showing the full FRC field, AprilTag placements, live fused 6-DOF robot pose, and camera sightlines.`},sections:[{id:`three-spaces`,heading:`Field Space, Robot Space & Tag Space`,html:`
+</ul>`}]},{id:`atlas-localization`,section:`atlas`,title:`3D Localization, Camera POV & Depth 3D Studio`,lead:`Optional world environments (FRC Field, Open World Grid, Custom Tag Map), calibrated Per-Camera POV with live video overlay, and the dedicated Depth & 3D Map reconstruction studio.`,keywords:[`localization`,`3d`,`field space`,`world space`,`robot space`,`tag space`,`camera pov`,`environment`,`depth3d`,`point cloud`,`ply`,`slam`,`stereo`,`frustum`,`pose`],heroMedia:{file:`ui-localization-field.webp`,alt:`Atlas 3D Localization workspace with optional FRC field environment and live robot pose`,badge:`Live Atlas UI`,caption:`Localization workspace with selectable Environment layer (FRC Field / Open World Grid / Custom Tag Map) and 6-DOF robot pose.`},sections:[{id:`optional-environment`,heading:`Optional Environment Layer & Four Viewing Modes`,html:`
+<p>The FRC field is an <strong>optional environment layer</strong> rather than a hardcoded assumption. Switch environments in one click from the Localization header:</p>
+<ul>
+  <li><strong>FRC Field (2026):</strong> Default for FRC teams — displays full arena geometry and official AprilTag layout.</li>
+  <li><strong>Open World Grid:</strong> Clean infinite metric studio grid with origin axes and zero FRC field geometry — built for indoor SLAM, stereo odometry, and bench testing.</li>
+  <li><strong>Custom Tag Map:</strong> Open metric grid displaying only your configured/detected AprilTags.</li>
+</ul>
 <div class="pd-table-wrap">
   <table class="pd-table">
-    <thead><tr><th>View Mode</th><th>Origin (0, 0, 0)</th><th>Best Used For</th></tr></thead>
+    <thead><tr><th>View Mode</th><th>Origin / Perspective</th><th>Best Used For</th></tr></thead>
     <tbody>
-      <tr><td><strong>Field Space</strong></td><td>Blue Alliance wall corner (WPILib standard)</td><td>Verifying global robot pose, multi-camera agreement, autonomous paths, and dense field obstacle maps</td></tr>
-      <tr><td><strong>Robot Space</strong></td><td>Robot drivetrain center on carpet</td><td>Inspecting camera mount offsets, field-of-view blind spots, robot-relative stereo clouds, and intake target vectors</td></tr>
-      <tr><td><strong>Tag Space</strong></td><td>Observed AprilTag center on ground plane (<code>z = 0</code>)</td><td>Checking single-tag PnP stability, tilt/roll accuracy, and multi-tag convergence on a bench without a full field</td></tr>
+      <tr><td><strong>Field / World Space</strong></td><td>World origin (Blue corner in FRC Field, <code>(0,0,0)</code> in Open Grid)</td><td>Verifying global 6-DOF pose, multi-camera agreement, autonomous paths, and trajectories</td></tr>
+      <tr><td><strong>Robot Space</strong></td><td>Robot drivetrain center on carpet</td><td>Inspecting camera mount offsets, FOV blind spots, and robot-relative tag detections</td></tr>
+      <tr><td><strong>Tag Space</strong></td><td>Observed AprilTag center on ground plane (<code>z = 0</code>)</td><td>Checking single-tag PnP stability and tilt/roll accuracy on a bench</td></tr>
+      <tr><td><strong>Camera POV</strong></td><td>Locked to any mounted camera's 6-DOF pose &amp; calibrated VFOV</td><td>Visualizing the 3D scene from the lens's exact perspective — with <strong>3D Overlay over Live Video</strong> or <strong>Split View</strong> to verify extrinsic alignment in seconds</td></tr>
     </tbody>
   </table>
-</div>`,media:[{file:`ui-localization-robot.webp`,alt:`Atlas 3D Localization Robot Space view showing camera frustums and local obstacle cloud`,badge:`Robot Space`,caption:`Robot Space view displaying camera frustums, FLU coordinate axes, and live stereo 3D reconstruction points.`}]},{id:`stereo-overlays`,heading:`Live Stereo Depth Clouds & 3D Map Voxels`,html:`
-<p>When running <code>mono-depth-live</code>, <code>stereo-depth-live</code>, <code>mapping-3d-live</code>, or <code>stereo-mapping-3d-live</code>, Atlas streams downsampled 3D depth point clouds and occupancy maps directly into the WebGL viewport with depth-mapped coloring so you can validate obstacle avoidance ranges in real time.</p>`}]},{id:`atlas-led-studio`,section:`atlas`,title:`Pro LED Studio, Pixel Painter & Timeline`,lead:`Design multi-zone lighting animations, custom pixel art, and multi-step timelines for Raze's 16-LED ring or auxiliary strips.`,keywords:[`led studio`,`led`,`pixel painter`,`timeline`,`zones`,`effects`,`ring`,`strip`,`matrix`,`lemnos.lights`],heroMedia:{file:`ui-led-studio.webp`,alt:`Atlas Pro LED Studio with ring simulator, effect controls, zones, and timeline`,badge:`Live Atlas UI`,caption:`Atlas Pro LED Studio showing live preview, multi-zone segmentation, 15 built-in effects, and timeline step sequencing.`},sections:[{id:`studio-features`,heading:`LED Studio Capabilities`,html:`
+</div>`,media:[{file:`ui-localization-robot.webp`,alt:`Atlas 3D Localization Robot Space view showing camera frustums and local coordinate frame`,badge:`Robot Space`,caption:`Robot Space displaying mounted camera frustums, FLU coordinate axes, and live target sightlines.`}]},{id:`depth-3d-studio`,heading:`Dedicated Depth & 3D Map Studio`,html:`
+<p>Stereo depth point clouds and 3D feature reconstruction live on their own dedicated <strong>Depth &amp; 3D Map</strong> board tab beside Localization:</p>
+<ul>
+  <li><strong>Automatic Optical &amp; FLU Alignment:</strong> Converts Eidos optical-frame depth clouds (<code>+X right, +Y down, +Z forward</code>) and FLU rig maps cleanly into an upright Y-up studio frame centered straight ahead of the sensor frustum.</li>
+  <li><strong>Multi-Frame Accumulation Ring Buffer:</strong> Switch between <code>Live (1 frame)</code> and <code>10f / 25f / 60f</code> accumulation to sweep a stereo camera into a dense 3D reconstruction, with <strong>Pause/Resume</strong>, <strong>Clear</strong>, <strong>Point Size (1–8 px)</strong>, <strong>Near/Far Depth Clip</strong>, and <strong>Turbo / Height / RGB</strong> color modes.</li>
+  <li><strong>Quick Presets, 2D Stereo PiP &amp; ASCII <code>.ply</code> Export:</strong> Switch between <code>Stereo Depth</code>, <code>Stereo 3D Map</code>, <code>Mono Depth</code>, and <code>3D Mapping</code> in one click, monitor the live 2D stereo feed in the corner PiP, and download your reconstructed cloud as standard ASCII <code>.ply</code> for Blender, MeshLab, or CloudCompare.</li>
+</ul>`,media:[{file:`ui-depth3d.webp`,alt:`Atlas dedicated Depth & 3D Map Studio workspace with reconstruction controls and telemetry`,badge:`Depth & 3D Map`,caption:`Dedicated Depth & 3D Map Studio with quick stereo/SLAM presets, accumulation buffer, depth clip sliders, and .PLY export.`}]}]},{id:`atlas-led-studio`,section:`atlas`,title:`Pro LED Studio, Pixel Painter & Timeline`,lead:`Design multi-zone lighting animations, custom pixel art, and multi-step timelines for Raze's 16-LED ring or auxiliary strips.`,keywords:[`led studio`,`led`,`pixel painter`,`timeline`,`zones`,`effects`,`ring`,`strip`,`matrix`,`lemnos.lights`],heroMedia:{file:`ui-led-studio.webp`,alt:`Atlas Pro LED Studio with ring simulator, effect controls, zones, and timeline`,badge:`Live Atlas UI`,caption:`Atlas Pro LED Studio showing live preview, multi-zone segmentation, 15 built-in effects, and timeline step sequencing.`},sections:[{id:`studio-features`,heading:`LED Studio Capabilities`,html:`
 <ul>
   <li><strong>Topology Templates:</strong> Preview and configure Raze's built-in <code>16-LED Ring</code>, or auxiliary <code>Linear Strip</code>, <code>Dual-Rail</code>, and <code>2D Matrix</code> fixtures.</li>
   <li><strong>Multi-Zone Layering:</strong> Partition pixels into independent logical zones (e.g., upper arc for AprilTag lock, lower arc for battery voltage or alliance color).</li>
@@ -761,7 +846,7 @@ if piece_locked.refresh().as_bool(False):
     { "id": "fuse_ab",    "op": "eidos:localization.multi_pose_fuse", "params": { "vision_weight": 0.75, "imu_weight": 0.85, "max_age_ms": 200 } },
     { "id": "fuse_all",   "op": "eidos:localization.multi_pose_fuse", "params": { "vision_weight": 0.80, "imu_weight": 0.85, "max_age_ms": 200 } }
   ]
-}`}]}},{id:`recipe-4-stereo-3d`,heading:`Recipe 4 — Side-by-Side USB Stereo 3D Obstacle Mapping`,html:`<p>Turns a single USB side-by-side stereo camera plugged into Raze or SystemCore into a real-time metric 3D obstacle map streamed directly to Atlas Robot/Field Space:</p>`,code:{title:`Side-by-Side Stereo SGBM + 3D Map Blueprint`,tabs:[{lang:`json`,label:`Graph Blueprint`,code:`{
+}`}]}},{id:`recipe-4-stereo-3d`,heading:`Recipe 4 — Side-by-Side USB Stereo 3D Obstacle Mapping`,html:`<p>Turns a single USB side-by-side stereo camera plugged into Raze or SystemCore into a real-time metric 3D obstacle map streamed directly to Atlas Depth &amp; 3D Map Studio:</p>`,code:{title:`Side-by-Side Stereo SGBM + 3D Map Blueprint`,tabs:[{lang:`json`,label:`Graph Blueprint`,code:`{
   "name": "sbs-stereo-obstacle-map",
   "nodes": [
     { "id": "sbs_cam", "op": "styx.second",             "params": { "mode": "2560x720@60" } },
@@ -773,6 +858,76 @@ if piece_locked.refresh().as_bool(False):
     { "id": "exp_d",   "op": "eidos:export.depth_json" },
     { "id": "exp_m",   "op": "eidos:export.map_json" }
   ]
+}`}]}}]},{id:`nodes-ai-ml`,section:`nodes`,title:"AI Object Detection & Classification (`eidos:ml.*`)",lead:`Deploy INT8/FP32 YOLO object detectors and image classifiers on CPU or Edge TPU NPU, manage /data/models from Atlas, and read 2D detections in PDLib.`,keywords:[`ai`,`ml`,`yolo`,`tflite`,`onnx`,`classify`,`edgetpu`,`npu`,`apex_0`,`models`,`api/models`,`detections_2d_json`,`game piece`],sections:[{id:`ml-node-catalog`,heading:"Eidos AI & ML Node Reference (`eidos:ml.*`)",html:`
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Node ID</th><th>Inputs → Outputs</th><th>Parameters &amp; Behavior</th></tr></thead>
+    <tbody>
+      <tr>
+        <td><code>eidos:ml.yolo_detect</code></td>
+        <td>In: <code>frame</code><br/>Out: <code>detections</code>, <code>overlay</code></td>
+        <td>Runs YOLOv5/v8/v11 TFLite object detection with NMS filtering and optional bounding-box drawing. Params: <code>model_path</code> (<code>/data/models/model.tflite</code>), <code>labels_path</code> (<code>/data/models/labels.txt</code>), <code>confidence</code> (0.05–0.95, default 0.25), <code>iou_threshold</code> (0.05–0.95, default 0.45), <code>accelerator</code> (<code>auto</code> | <code>cpu</code> | <code>npu</code>), <code>npu_device</code> (<code>/dev/apex_0</code>), <code>draw_overlay</code> (bool).</td>
+      </tr>
+      <tr>
+        <td><code>eidos:ml.classify</code></td>
+        <td>In: <code>frame</code><br/>Out: <code>classes</code></td>
+        <td>Runs TFLite image classification (MobileNet, EfficientNet, custom game-state classifiers) returning ranked top-K labels. Params: <code>model_path</code>, <code>labels_path</code>, <code>top_k</code> (1–20, default 5), <code>accelerator</code> (<code>auto</code> | <code>cpu</code> | <code>npu</code>), <code>npu_device</code>.</td>
+      </tr>
+      <tr>
+        <td><code>eidos:export.detections_2d_json</code></td>
+        <td>In: <code>detections</code>, <code>classes</code><br/>Out: <code>json</code></td>
+        <td>Serializes 2D bounding boxes (<code>class_id</code>, <code>label</code>, <code>confidence</code>, <code>cx</code>, <code>cy</code>, <code>w</code>, <code>h</code>) and top-K classes to compact JSON published over Orion &amp; PDLib <code>&lt;resource&gt;.outputs</code>.</td>
+      </tr>
+    </tbody>
+  </table>
+</div>`},{id:`ml-models-upload`,heading:"Managing On-Board Models (`/api/models` → `/data/models`)",html:`
+<p>HeliOS exposes an atomic HTTP model store at <code>/api/models</code> (stored in <code>/data/models</code>, up to <strong>64 MiB</strong> per file, supporting <code>.tflite</code>, <code>.onnx</code>, <code>.txt</code> / <code>.labels</code>, and <code>.json</code>). Open the <strong>Models</strong> button inside Atlas <strong>Pipelines</strong> to upload, delete, and 1-click fill paths into your <code>eidos:ml.*</code> nodes — or automate uploads from CI with <code>curl</code>:</p>`,code:{title:`Uploading & Listing Models via HeliOS /api/models`,tabs:[{lang:`bash`,label:`HTTP / curl`,code:`# Upload an INT8 YOLOv8n TFLite model and its class labels to Raze
+curl -X PUT --data-binary @yolov8n_gamepiece_int8.tflite \\
+  http://raze-front.local:5800/api/models/yolov8n_gamepiece_int8.tflite
+
+curl -X PUT --data-binary @labels.txt \\
+  http://raze-front.local:5800/api/models/labels.txt
+
+# List all stored models on the board
+curl http://raze-front.local:5800/api/models
+
+# Remove an outdated model
+curl -X DELETE http://raze-front.local:5800/api/models/old_model.tflite`},{lang:`text`,label:`labels.txt Format`,code:`coral
+algae
+robot
+bumper_red
+bumper_blue`}]}},{id:`ml-accelerator`,heading:"Accelerator Selection (`auto` / `cpu` / `npu`)",html:`
+<ul>
+  <li><strong><code>auto</code> (Recommended):</strong> Probes for an attached Edge TPU accelerator at <code>npu_device</code> (default <code>/dev/apex_0</code>) and delegates INT8 quantized ops to the NPU automatically, falling back cleanly to multi-threaded NEON/SIMD CPU execution when no NPU is attached.</li>
+  <li><strong><code>npu</code>:</strong> Requires Edge TPU execution; fails loudly during graph validation if the delegate or device node is unavailable so competition robots never silently degrade.</li>
+  <li><strong><code>cpu</code>:</strong> Runs full TFLite inference on CPU cores (best for FP32 models or lightweight INT8 classifiers).</li>
+</ul>`},{id:`ml-pdlib-consumption`,heading:`Reading Live 2D Object Detections in PDLib`,html:`<p>Publish the <code>json</code> output of <code>eidos:export.detections_2d_json</code> on your pipeline resource and consume it cleanly in Java, C++20, Python, or Rust via <code>PortSignal</code>:</p>`,code:{title:`Consuming YOLO 2D Detections via PDLib PortSignal`,tabs:[{lang:`java`,label:`Java`,code:`var detJson = intakeRaze.pipeline("yolo-gamepiece").port("detections_2d");
+
+if (detJson.refresh().isFresh(0.15)) {
+  var root = detJson.asJson(); // {"detections":[{"label":"algae","confidence":0.91,"cx":0.54,"cy":0.68,"w":0.18,"h":0.16}]}
+  var best = root.path("detections").path(0);
+  if (!best.isMissingNode() && best.path("confidence").asDouble() > 0.5) {
+    double offsetX = best.path("cx").asDouble() - 0.5; // -0.5 (left) .. +0.5 (right)
+    drive.aimAtGamePiece(offsetX);
+  }
+}`},{lang:`cpp`,label:`C++20`,code:`auto det_port = intake_raze.pipeline("yolo-gamepiece").port("detections_2d");
+if (det_port.refresh().is_fresh(150_ms)) {
+  if (auto raw = det_port.as_string()) {
+    // Parse JSON detections array -> drive intake toward highest-confidence target
+    handle_yolo_detections(*raw);
+  }
+}`},{lang:`python`,label:`Python`,code:`import json
+det_port = intake_raze.pipeline("yolo-gamepiece").port("detections_2d")
+
+if det_port.refresh().is_fresh(0.15):
+    payload = json.loads(det_port.as_string("{}"))
+    dets = payload.get("detections", [])
+    if dets and dets[0]["confidence"] > 0.5:
+        offset_x = dets[0]["cx"] - 0.5
+        drive.aim_at_game_piece(offset_x)`},{lang:`rust`,label:`Rust`,code:`let mut det_port = intake_raze.pipeline("yolo-gamepiece").port("detections_2d");
+det_port.refresh();
+if let Some(json_str) = det_port.as_str() {
+    println!("Live 2D detections: {json_str}");
 }`}]}}]}],a=[{id:`pdlib-install`,section:`pdlib`,title:`Installing PDLib (2027 SystemCore & 2026 roboRIO)`,lead:`Drop-in WPILib VendorDep JSONs for Java and C++20, PyPI/RobotPy wheels for Python, and Cargo crates for Rust & C11.`,keywords:[`pdlib`,`install`,`vendordep`,`2027`,`2026`,`gradle`,`cmake`,`python`,`rust`,`systemcore`,`roborio`],sections:[{id:`vendordep-matrix`,heading:`Official Artifacts & Target Architectures`,html:`
 <div class="pd-table-wrap">
   <table class="pd-table">
@@ -1857,7 +2012,7 @@ class VisionSubsystemTest {
     <div class="pd-shell">
       <div class="pd-rail-col">
         <div class="pd-rail-search">
-          ${M(`pd-rail-search-input`,`pd-rail-search-results`,`Search 62 docs pages…`)}
+          ${M(`pd-rail-search-input`,`pd-rail-search-results`,`Search 64 docs pages…`)}
         </div>
         <nav class="pd-sidebar" data-pd-sidebar aria-label="Documentation tree"></nav>
       </div>

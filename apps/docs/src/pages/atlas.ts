@@ -206,44 +206,64 @@ export const ATLAS_PAGES: DocPage[] = [
   {
     id: "atlas-localization",
     section: "atlas",
-    title: "3D Localization, Field Space & Stereo Mapping",
-    lead: "Inspect live 6-DOF robot poses, multi-camera frustums, AprilTag sightlines, and real-time stereo 3D point clouds in three viewing modes.",
-    keywords: ["localization", "3d", "field space", "robot space", "tag space", "point cloud", "slam", "stereo", "frustum", "pose"],
+    title: "3D Localization, Camera POV & Depth 3D Studio",
+    lead: "Optional world environments (FRC Field, Open World Grid, Custom Tag Map), calibrated Per-Camera POV with live video overlay, and the dedicated Depth & 3D Map reconstruction studio.",
+    keywords: ["localization", "3d", "field space", "world space", "robot space", "tag space", "camera pov", "environment", "depth3d", "point cloud", "ply", "slam", "stereo", "frustum", "pose"],
     heroMedia: {
       file: "ui-localization-field.webp",
-      alt: "Atlas 3D Localization Field Space view with FRC field, AprilTags, and robot pose",
+      alt: "Atlas 3D Localization workspace with optional FRC field environment and live robot pose",
       badge: "Live Atlas UI",
-      caption: "Field Space view showing the full FRC field, AprilTag placements, live fused 6-DOF robot pose, and camera sightlines.",
+      caption: "Localization workspace with selectable Environment layer (FRC Field / Open World Grid / Custom Tag Map) and 6-DOF robot pose.",
     },
     sections: [
       {
-        id: "three-spaces",
-        heading: "Field Space, Robot Space & Tag Space",
+        id: "optional-environment",
+        heading: "Optional Environment Layer & Four Viewing Modes",
         html: `
+<p>The FRC field is an <strong>optional environment layer</strong> rather than a hardcoded assumption. Switch environments in one click from the Localization header:</p>
+<ul>
+  <li><strong>FRC Field (2026):</strong> Default for FRC teams — displays full arena geometry and official AprilTag layout.</li>
+  <li><strong>Open World Grid:</strong> Clean infinite metric studio grid with origin axes and zero FRC field geometry — built for indoor SLAM, stereo odometry, and bench testing.</li>
+  <li><strong>Custom Tag Map:</strong> Open metric grid displaying only your configured/detected AprilTags.</li>
+</ul>
 <div class="pd-table-wrap">
   <table class="pd-table">
-    <thead><tr><th>View Mode</th><th>Origin (0, 0, 0)</th><th>Best Used For</th></tr></thead>
+    <thead><tr><th>View Mode</th><th>Origin / Perspective</th><th>Best Used For</th></tr></thead>
     <tbody>
-      <tr><td><strong>Field Space</strong></td><td>Blue Alliance wall corner (WPILib standard)</td><td>Verifying global robot pose, multi-camera agreement, autonomous paths, and dense field obstacle maps</td></tr>
-      <tr><td><strong>Robot Space</strong></td><td>Robot drivetrain center on carpet</td><td>Inspecting camera mount offsets, field-of-view blind spots, robot-relative stereo clouds, and intake target vectors</td></tr>
-      <tr><td><strong>Tag Space</strong></td><td>Observed AprilTag center on ground plane (<code>z = 0</code>)</td><td>Checking single-tag PnP stability, tilt/roll accuracy, and multi-tag convergence on a bench without a full field</td></tr>
+      <tr><td><strong>Field / World Space</strong></td><td>World origin (Blue corner in FRC Field, <code>(0,0,0)</code> in Open Grid)</td><td>Verifying global 6-DOF pose, multi-camera agreement, autonomous paths, and trajectories</td></tr>
+      <tr><td><strong>Robot Space</strong></td><td>Robot drivetrain center on carpet</td><td>Inspecting camera mount offsets, FOV blind spots, and robot-relative tag detections</td></tr>
+      <tr><td><strong>Tag Space</strong></td><td>Observed AprilTag center on ground plane (<code>z = 0</code>)</td><td>Checking single-tag PnP stability and tilt/roll accuracy on a bench</td></tr>
+      <tr><td><strong>Camera POV</strong></td><td>Locked to any mounted camera's 6-DOF pose &amp; calibrated VFOV</td><td>Visualizing the 3D scene from the lens's exact perspective — with <strong>3D Overlay over Live Video</strong> or <strong>Split View</strong> to verify extrinsic alignment in seconds</td></tr>
     </tbody>
   </table>
 </div>`,
         media: [
           {
             file: "ui-localization-robot.webp",
-            alt: "Atlas 3D Localization Robot Space view showing camera frustums and local obstacle cloud",
+            alt: "Atlas 3D Localization Robot Space view showing camera frustums and local coordinate frame",
             badge: "Robot Space",
-            caption: "Robot Space view displaying camera frustums, FLU coordinate axes, and live stereo 3D reconstruction points.",
+            caption: "Robot Space displaying mounted camera frustums, FLU coordinate axes, and live target sightlines.",
           },
         ],
       },
       {
-        id: "stereo-overlays",
-        heading: "Live Stereo Depth Clouds & 3D Map Voxels",
+        id: "depth-3d-studio",
+        heading: "Dedicated Depth & 3D Map Studio",
         html: `
-<p>When running <code>mono-depth-live</code>, <code>stereo-depth-live</code>, <code>mapping-3d-live</code>, or <code>stereo-mapping-3d-live</code>, Atlas streams downsampled 3D depth point clouds and occupancy maps directly into the WebGL viewport with depth-mapped coloring so you can validate obstacle avoidance ranges in real time.</p>`,
+<p>Stereo depth point clouds and 3D feature reconstruction live on their own dedicated <strong>Depth &amp; 3D Map</strong> board tab beside Localization:</p>
+<ul>
+  <li><strong>Automatic Optical &amp; FLU Alignment:</strong> Converts Eidos optical-frame depth clouds (<code>+X right, +Y down, +Z forward</code>) and FLU rig maps cleanly into an upright Y-up studio frame centered straight ahead of the sensor frustum.</li>
+  <li><strong>Multi-Frame Accumulation Ring Buffer:</strong> Switch between <code>Live (1 frame)</code> and <code>10f / 25f / 60f</code> accumulation to sweep a stereo camera into a dense 3D reconstruction, with <strong>Pause/Resume</strong>, <strong>Clear</strong>, <strong>Point Size (1–8 px)</strong>, <strong>Near/Far Depth Clip</strong>, and <strong>Turbo / Height / RGB</strong> color modes.</li>
+  <li><strong>Quick Presets, 2D Stereo PiP &amp; ASCII <code>.ply</code> Export:</strong> Switch between <code>Stereo Depth</code>, <code>Stereo 3D Map</code>, <code>Mono Depth</code>, and <code>3D Mapping</code> in one click, monitor the live 2D stereo feed in the corner PiP, and download your reconstructed cloud as standard ASCII <code>.ply</code> for Blender, MeshLab, or CloudCompare.</li>
+</ul>`,
+        media: [
+          {
+            file: "ui-depth3d.webp",
+            alt: "Atlas dedicated Depth & 3D Map Studio workspace with reconstruction controls and telemetry",
+            badge: "Depth & 3D Map",
+            caption: "Dedicated Depth & 3D Map Studio with quick stereo/SLAM presets, accumulation buffer, depth clip sliders, and .PLY export.",
+          },
+        ],
       },
     ],
   },

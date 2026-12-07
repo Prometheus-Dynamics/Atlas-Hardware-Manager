@@ -39,6 +39,7 @@ export type PaletteCategory =
   | "Color & Threshold"
   | "Contours & Morphology"
   | "AprilTag & Fiducials"
+  | "AI & ML"
   | "Pose & Geometry"
   | "Outputs & Publish"
   | "Math & Logic";
@@ -57,6 +58,7 @@ export const PALETTE_CATEGORIES: CategoryMeta[] = [
   { id: "Color & Threshold",     label: "Color & Threshold",     color: "#f59e0b", shortDesc: "HSV, LAB, RGB, grayscale & binary thresholds" },
   { id: "Contours & Morphology", label: "Contours & Morphology", color: "#14b8a6", shortDesc: "Erode, dilate, CCL, blobs & target ranking" },
   { id: "AprilTag & Fiducials",  label: "AprilTag & Fiducials",  color: "#10b981", shortDesc: "AprilTag / ArUco detection, refine & tag pose" },
+  { id: "AI & ML",               label: "AI & ML",               color: "#8b5cf6", shortDesc: "YOLO object detection, image classification & 2D detection export" },
   { id: "Pose & Geometry",       label: "Pose & Geometry",       color: "#a855f7", shortDesc: "PnP, IMU fusion, multi-tag pose, transforms & Kalman" },
   { id: "Outputs & Publish",     label: "Outputs & Publish",     color: "#e5484d", shortDesc: "Annotated streams, Orion, NT4, map/depth export & record" },
   { id: "Math & Logic",          label: "Math & Logic",          color: "#ec4899", shortDesc: "Gates, debouncing, boolean logic & smoothing" },
@@ -81,6 +83,9 @@ export function inferPaletteCategory(rawCat: string, rawId = ""): PaletteCategor
   }
   if (hay.includes("cam") || hay.includes("styx.source") || hay.includes("stereo") || hay.includes("undistort") || hay.includes("crop") || hay.includes("resize") || hay.includes("flip") || hay.includes("input")) {
     return "Camera & Input";
+  }
+  if (idLo.startsWith("eidos:ml.") || idLo === "eidos:export.detections_2d_json" || catLo === "ml" || catLo === "ai & ml") {
+    return "AI & ML";
   }
   if (hay.includes("apriltag") || hay.includes("aruco") || hay.includes("fiducial") || hay.includes("tag_")) {
     return "AprilTag & Fiducials";
@@ -1370,5 +1375,140 @@ export const EIDOS_CATALOG: CatalogNode[] = [
       { key: "in_max", label: "Input Max", value: 100, min: -100, max: 200, step: 1 },
     ],
     baseUs: 60,
+  },
+  // ── AI & ML (#8b5cf6 — Eidos `eidos-ml` TFLite / Edge TPU nodes) ────────────
+  {
+    id: "eidos:ml.yolo_detect",
+    name: "YOLO Object Detect",
+    source: "Eidos",
+    category: "AI & ML",
+    desc: "Runs YOLOv5/v8/v11 INT8/FP32 TFLite detection on CPU or Edge TPU NPU with live bounding-box overlay.",
+    inputs: [{ name: "frame", type: "Frame" }],
+    outputs: [
+      { name: "detections", type: "Detections" },
+      { name: "overlay", type: "Frame" },
+    ],
+    params: [
+      {
+        key: "model_path",
+        label: "Model Path",
+        value: 0,
+        min: 0,
+        max: 1,
+        step: 1,
+        text: "/data/models/model.tflite",
+        placeholder: "/data/models/model.tflite",
+      },
+      {
+        key: "labels_path",
+        label: "Labels Path",
+        value: 0,
+        min: 0,
+        max: 1,
+        step: 1,
+        text: "/data/models/labels.txt",
+        placeholder: "/data/models/labels.txt",
+      },
+      { key: "confidence", label: "Confidence", value: 0.25, min: 0.05, max: 0.95, step: 0.05 },
+      { key: "iou_threshold", label: "NMS IoU", value: 0.45, min: 0.05, max: 0.95, step: 0.05 },
+      {
+        key: "accelerator",
+        label: "Accelerator",
+        value: 0,
+        min: 0,
+        max: 2,
+        step: 1,
+        options: ["auto", "cpu", "npu"],
+        choice: "auto",
+      },
+      {
+        key: "npu_device",
+        label: "NPU Device",
+        value: 0,
+        min: 0,
+        max: 1,
+        step: 1,
+        text: "/dev/apex_0",
+        placeholder: "/dev/apex_0",
+      },
+      {
+        key: "draw_overlay",
+        label: "Draw Overlay",
+        value: 1,
+        min: 0,
+        max: 1,
+        step: 1,
+        options: ["false", "true"],
+        choice: "true",
+      },
+    ],
+    baseUs: 6800,
+  },
+  {
+    id: "eidos:ml.classify",
+    name: "Image Classifier",
+    source: "Eidos",
+    category: "AI & ML",
+    desc: "Runs TFLite image classification (MobileNet / EfficientNet) on CPU or Edge TPU NPU returning top-K classes.",
+    inputs: [{ name: "frame", type: "Frame" }],
+    outputs: [{ name: "classes", type: "Detections" }],
+    params: [
+      {
+        key: "model_path",
+        label: "Model Path",
+        value: 0,
+        min: 0,
+        max: 1,
+        step: 1,
+        text: "/data/models/classifier.tflite",
+        placeholder: "/data/models/classifier.tflite",
+      },
+      {
+        key: "labels_path",
+        label: "Labels Path",
+        value: 0,
+        min: 0,
+        max: 1,
+        step: 1,
+        text: "/data/models/labels.txt",
+        placeholder: "/data/models/labels.txt",
+      },
+      { key: "top_k", label: "Top-K", value: 5, min: 1, max: 20, step: 1 },
+      {
+        key: "accelerator",
+        label: "Accelerator",
+        value: 0,
+        min: 0,
+        max: 2,
+        step: 1,
+        options: ["auto", "cpu", "npu"],
+        choice: "auto",
+      },
+      {
+        key: "npu_device",
+        label: "NPU Device",
+        value: 0,
+        min: 0,
+        max: 1,
+        step: 1,
+        text: "/dev/apex_0",
+        placeholder: "/dev/apex_0",
+      },
+    ],
+    baseUs: 4200,
+  },
+  {
+    id: "eidos:export.detections_2d_json",
+    name: "Export 2D Detections JSON",
+    source: "Eidos",
+    category: "AI & ML",
+    desc: "Publishes 2D YOLO bounding boxes and top-K classifications as structured JSON over Orion / PDLib.",
+    inputs: [
+      { name: "detections", type: "Detections" },
+      { name: "classes", type: "Detections" },
+    ],
+    outputs: [{ name: "json", type: "Scalar" }],
+    params: [],
+    baseUs: 140,
   },
 ];

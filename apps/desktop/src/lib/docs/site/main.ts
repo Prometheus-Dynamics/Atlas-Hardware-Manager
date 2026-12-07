@@ -220,7 +220,7 @@ export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = 
     <div class="pd-shell">
       <div class="pd-rail-col">
         <div class="pd-rail-search">
-          ${searchBoxHtml("pd-rail-search-input", "pd-rail-search-results", "Search 62 docs pages…")}
+          ${searchBoxHtml("pd-rail-search-input", "pd-rail-search-results", "Search 64 docs pages…")}
         </div>
         <nav class="pd-sidebar" data-pd-sidebar aria-label="Documentation tree"></nav>
       </div>

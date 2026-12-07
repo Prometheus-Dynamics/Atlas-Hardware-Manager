@@ -37,12 +37,14 @@
     online = true,
     hardware = [],
     cameras = [],
+    appUrl = null,
   }: {
     boardId: string;
     boardName?: string;
     online?: boolean;
     hardware?: BoardDevice[];
     cameras?: BoardCamera[];
+    appUrl?: string | null;
   } = $props();
 
   type GraphNode = {
@@ -85,6 +87,179 @@
     p99: number;
     max: number;
   };
+
+  // ── On-Board AI Models Manager (`/api/models`: GET, PUT, DELETE) ───────────
+  type BoardModelEntry = {
+    name: string;
+    path: string;
+    size_bytes: number;
+    kind: string;
+    modified_ms?: number;
+  };
+  let showModelsModal = $state(false);
+  let modelsLoading = $state(false);
+  let modelsBusy = $state(false);
+  let modelsError = $state<string | null>(null);
+  let modelsSimulated = $state(false);
+  let boardModels = $state<BoardModelEntry[]>([]);
+
+  const modelsEndpointBase = $derived.by(() => {
+    if (IS_WEB_MODE) return "";
+    if (appUrl && /^https?:\/\//i.test(appUrl)) return appUrl.replace(/\/+$/, "");
+    return null;
+  });
+
+  function defaultDemoModels(): BoardModelEntry[] {
+    return [
+      { name: "yolov8n_gamepiece_int8.tflite", path: "/data/models/yolov8n_gamepiece_int8.tflite", size_bytes: 3_412_480, kind: "tflite" },
+      { name: "mobilenet_v2_int8.tflite", path: "/data/models/mobilenet_v2_int8.tflite", size_bytes: 2_614_272, kind: "tflite" },
+      { name: "gamepiece_labels.txt", path: "/data/models/gamepiece_labels.txt", size_bytes: 64, kind: "labels" },
+    ];
+  }
+
+  function formatModelBytes(n: number): string {
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MiB`;
+    if (n >= 1024) return `${(n / 1024).toFixed(1)} KiB`;
+    return `${n} B`;
+  }
+
+  async function refreshBoardModels() {
+    modelsError = null;
+    const isSim = boardId.startsWith("simulated:");
+    const base = modelsEndpointBase;
+    if (isSim || base === null) {
+      modelsSimulated = true;
+      if (boardModels.length === 0) boardModels = defaultDemoModels();
+      return;
+    }
+    modelsLoading = true;
+    try {
+      const resp = await fetch(`${base}/api/models`, { method: "GET" });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const json = (await resp.json()) as { models?: BoardModelEntry[] };
+      boardModels = Array.isArray(json.models) ? json.models : [];
+      modelsSimulated = false;
+    } catch (err) {
+      modelsError = `Could not reach ${base}/api/models (${err instanceof Error ? err.message : String(err)}).`;
+      modelsSimulated = false;
+    } finally {
+      modelsLoading = false;
+    }
+  }
+
+  function openModelsModal() {
+    showModelsModal = true;
+    void refreshBoardModels();
+  }
+
+  async function uploadBoardModel(ev: Event) {
+    const input = ev.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    input.value = "";
+    modelsError = null;
+    if (file.size === 0) {
+      modelsError = "Model file is empty.";
+      return;
+    }
+    if (file.size > 64 * 1024 * 1024) {
+      modelsError = "Model exceeds the 64 MiB on-board storage limit.";
+      return;
+    }
+    const cleanName = file.name.replace(/[^a-zA-Z0-9._-]+/g, "_");
+    const ext = cleanName.toLowerCase();
+    const kind = ext.endsWith(".tflite")
+      ? "tflite"
+      : ext.endsWith(".onnx")
+        ? "onnx"
+        : ext.endsWith(".txt") || ext.endsWith(".labels")
+          ? "labels"
+          : ext.endsWith(".json")
+            ? "metadata"
+            : null;
+    if (!kind) {
+      modelsError = "Unsupported file type (allowed: .tflite, .onnx, .txt, .labels, .json).";
+      return;
+    }
+
+    if (modelsSimulated || modelsEndpointBase === null) {
+      const entry: BoardModelEntry = {
+        name: cleanName,
+        path: `/data/models/${cleanName}`,
+        size_bytes: file.size,
+        kind,
+        modified_ms: Date.now(),
+      };
+      boardModels = [...boardModels.filter((m) => m.name !== cleanName), entry].sort((a, b) => a.name.localeCompare(b.name));
+      notice = { tone: "ok", text: `Uploaded ${cleanName} to /data/models (simulated).` };
+      return;
+    }
+
+    modelsBusy = true;
+    try {
+      const buf = await file.arrayBuffer();
+      const resp = await fetch(`${modelsEndpointBase}/api/models/${encodeURIComponent(cleanName)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: buf,
+      });
+      if (!resp.ok) {
+        const errBody = await resp.text().catch(() => "");
+        throw new Error(`HTTP ${resp.status}${errBody ? `: ${errBody}` : ""}`);
+      }
+      notice = { tone: "ok", text: `Uploaded ${cleanName} to ${boardName} (/data/models/${cleanName}).` };
+      await refreshBoardModels();
+    } catch (err) {
+      modelsError = `Upload failed: ${err instanceof Error ? err.message : String(err)}`;
+    } finally {
+      modelsBusy = false;
+    }
+  }
+
+  async function deleteBoardModel(name: string) {
+    modelsError = null;
+    if (modelsSimulated || modelsEndpointBase === null) {
+      boardModels = boardModels.filter((m) => m.name !== name);
+      notice = { tone: "info", text: `Deleted ${name} from /data/models.` };
+      return;
+    }
+    modelsBusy = true;
+    try {
+      const resp = await fetch(`${modelsEndpointBase}/api/models/${encodeURIComponent(name)}`, {
+        method: "DELETE",
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      notice = { tone: "info", text: `Deleted ${name} from ${boardName}.` };
+      await refreshBoardModels();
+    } catch (err) {
+      modelsError = `Delete failed: ${err instanceof Error ? err.message : String(err)}`;
+    } finally {
+      modelsBusy = false;
+    }
+  }
+
+  function applyModelToNode(entry: BoardModelEntry) {
+    const paramKey = entry.kind === "labels" ? "labels_path" : "model_path";
+    const targetNode =
+      (selectedNode && selectedNode.params.some((p) => p.key === paramKey) ? selectedNode : null) ??
+      activePipe.nodes.find((n) => n.params.some((p) => p.key === paramKey)) ??
+      null;
+    if (targetNode) {
+      const param = targetNode.params.find((p) => p.key === paramKey);
+      if (param) {
+        param.text = entry.path;
+        schedulePipelinePatch(targetNode, param, entry.path, true);
+      }
+      selectedNodeUid = targetNode.uid;
+      notice = { tone: "ok", text: `Set ${targetNode.name}.${paramKey} = ${entry.path}` };
+      showModelsModal = false;
+      return;
+    }
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(entry.path).catch(() => {});
+    }
+    notice = { tone: "info", text: `Copied ${entry.path} (add a YOLO Detect or Classifier node to auto-fill).` };
+  }
 
   type LiveDetection = {
     id: number;
@@ -2829,6 +3004,16 @@
 
       <button
         type="button"
+        class="btn sm {showModelsModal ? 'pri' : 'quiet'}"
+        data-models-btn
+        title="Manage on-board AI models (/data/models)"
+        onclick={openModelsModal}
+      >
+        <Icon name="cube" />Models
+      </button>
+
+      <button
+        type="button"
         class="btn sm pri"
         data-new-pipeline
         onclick={openNewPipelineModal}
@@ -3864,6 +4049,110 @@
     {/if}
   </section>
 </div>
+
+<!-- On-Board AI Models Manager Modal (`/api/models` -> `/data/models`) -->
+{#if showModelsModal}
+  <div
+    class="modal-backdrop"
+    role="presentation"
+    onclick={(e) => {
+      if (e.target === e.currentTarget) showModelsModal = false;
+    }}
+    onkeydown={(e) => {
+      if (e.key === "Escape") showModelsModal = false;
+    }}
+  >
+    <div class="modal-card models-card" role="dialog" aria-modal="true" aria-label="On-board AI Models" data-models-modal>
+      <div class="modal-hdr">
+        <div>
+          <h3>AI Models (<span class="mono">/data/models</span>)</h3>
+          <p class="faint" style="margin:2px 0 0;font-size:12px">
+            Upload INT8/FP32 <code>.tflite</code>, <code>.onnx</code>, <code>labels.txt</code>, or metadata <code>.json</code> files (up to 64 MiB) to {boardName} and fill into <code>eidos:ml.*</code> nodes.
+          </p>
+        </div>
+        <button type="button" class="btn sm quiet" aria-label="Close models dialog" onclick={() => (showModelsModal = false)}>
+          <Icon name="x" />
+        </button>
+      </div>
+
+      <div class="models-bar">
+        <label class="btn sm pri models-upload-btn">
+          <Icon name="upload" />Upload Model / Labels
+          <input
+            type="file"
+            accept=".tflite,.onnx,.txt,.labels,.json"
+            style="display:none"
+            disabled={modelsBusy}
+            data-models-upload-input
+            onchange={uploadBoardModel}
+          />
+        </label>
+        <button type="button" class="btn sm quiet" disabled={modelsLoading || modelsBusy} onclick={() => void refreshBoardModels()}>
+          <Icon name="retry" />Refresh
+        </button>
+        <span class="sp"></span>
+        {#if modelsSimulated}
+          <span class="chip neu mono">Simulated /data/models</span>
+        {:else}
+          <span class="chip ok mono">{boardModels.length} file{boardModels.length === 1 ? "" : "s"}</span>
+        {/if}
+      </div>
+
+      {#if modelsError}
+        <Notice tone="err" text={modelsError} style="margin:0 18px 10px" ondismiss={() => (modelsError = null)} />
+      {/if}
+
+      <div class="models-list" data-models-list>
+        {#if modelsLoading}
+          <div class="faint" style="padding:20px;text-align:center">Loading models from {boardName}…</div>
+        {:else if boardModels.length === 0}
+          <div class="faint" style="padding:24px;text-align:center">
+            No AI models stored in <code>/data/models</code> yet. Click <b>Upload Model / Labels</b> above to deploy a <code>.tflite</code> model.
+          </div>
+        {:else}
+          {#each boardModels as entry (entry.name)}
+            <div class="model-row" data-model-row={entry.name}>
+              <div class="model-meta">
+                <div class="model-name mono">
+                  <span class="chip {entry.kind === 'tflite' || entry.kind === 'onnx' ? 'acc' : 'neu'} mono" style="font-size:10px;padding:1px 5px">{entry.kind}</span>
+                  <span class="ell">{entry.name}</span>
+                </div>
+                <div class="faint mono" style="font-size:11px">{entry.path} · {formatModelBytes(entry.size_bytes)}</div>
+              </div>
+              <div class="model-acts">
+                <button
+                  type="button"
+                  class="btn sm"
+                  data-model-use={entry.name}
+                  title="Fill into selected ML node's model_path / labels_path (or copy path)"
+                  onclick={() => applyModelToNode(entry)}
+                >
+                  Use Path
+                </button>
+                <button
+                  type="button"
+                  class="btn sm quiet"
+                  disabled={modelsBusy}
+                  data-model-delete={entry.name}
+                  title="Delete model from /data/models"
+                  onclick={() => void deleteBoardModel(entry.name)}
+                >
+                  <Icon name="trash" />
+                </button>
+              </div>
+            </div>
+          {/each}
+        {/if}
+      </div>
+
+      <div class="modal-ftr">
+        <span class="faint mono" style="font-size:11px">HTTP API: GET/PUT/DELETE /api/models/&lt;name&gt;</span>
+        <span class="sp"></span>
+        <button type="button" class="btn sm" onclick={() => (showModelsModal = false)}>Done</button>
+      </div>
+    </div>
+  </div>
+{/if}
 
 <!-- Spacious Centered "New Pipeline" Modal -->
 {#if showNewModal}
@@ -5685,5 +5974,57 @@
   }
   .sp {
     flex: 1;
+  }
+  .models-card {
+    max-width: 620px;
+  }
+  .models-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 18px;
+    border-bottom: 1px solid var(--hairline);
+    flex-wrap: wrap;
+  }
+  .models-upload-btn {
+    cursor: pointer;
+  }
+  .models-list {
+    max-height: 320px;
+    overflow-y: auto;
+    padding: 10px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .model-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: var(--r);
+    border: 1px solid var(--hairline);
+    background: var(--inset);
+  }
+  .model-meta {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .model-name {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    min-width: 0;
+  }
+  .model-acts {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
   }
 </style>
