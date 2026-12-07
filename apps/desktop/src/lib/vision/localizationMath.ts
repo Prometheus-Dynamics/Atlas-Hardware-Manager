@@ -89,6 +89,15 @@ export const OPTICAL_TO_ROBOT_Q: Quat = [0.5, -0.5, 0.5, -0.5];
 export const EIDOS_TAG_FROM_WPI_TAG_Q: Quat = [0.5, 0.5, 0.5, -0.5];
 
 /**
+ * In Tag Space the focused tag sits strictly fixed at (0, 0, 0) and the studio ground reference grid
+ * MUST remain strictly stationary at Y = 0 regardless of the robot's vertical offset (`tagToRobotPos.z`).
+ * Never chase `robot.position.y`, or the stationary tag appears to bob up and down.
+ */
+export function tagSpaceGroundY(_robotY: number): number {
+  return 0;
+}
+
+/**
  * Converts a Three.js camera-mount quaternion (where local +Z points along optical forward,
  * +Y is camera up, -X is camera right, and Three.js world is (+X fwd, +Y up, -Z left))
  * into WPILib `rig_from_camera` optical quaternion `{ w, x, y, z }` matching `mountTransform`.

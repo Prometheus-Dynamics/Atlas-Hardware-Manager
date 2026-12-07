@@ -1,37 +1,41 @@
 <script lang="ts">
-  // Dedicated Tools -> LED Studio workspace:
-  // Full-room LED pattern, procedural effect generator, keyframe timeline, 60 FPS live preview
-  // (Ring or Linear Strip layout), saved animation library, and live board upload via `board.ring.set`.
+  // Pro-Grade FRC / Robotics LED Studio (`Tools -> LED Studio`):
+  // - 4 Hardware Layouts: Circular Ring (PCB + glow + index tooltips), Linear Strip (zoomable),
+  //   Dual Mirrored Strip (L+R robot rails), and 2D Matrix (W x H).
+  // - Multi-Zone Segments: independent effect, colors, speed, tail, reverse, and meter % per range.
+  // - 15 Procedural Effects + Gamma 2.2 + RGBW White channels + Live 5-30 Hz Orion board streaming.
+  // - Full Pixel Painter (Brush, Eraser, Eyedropper, Bucket Fill, Gradient Fill, Mirror Symmetry,
+  //   Shift/Flip/Invert/Clear, Undo/Redo Ctrl+Z/Ctrl+Y, FRC Swatches).
+  // - Upgraded Timeline (inline rename, duration, Cut/Linear/Ease, Duplicate/Reorder, Loop/Ping-Pong/Once,
+  //   scrubbable playhead, mini pixel-bar thumbnails, Bake Steps 4..24) + JSON I/O + PDLib Code Export.
   import { onDestroy, untrack } from "svelte";
   import { call } from "../api/client";
-  import { inventory } from "../stores/app.svelte";
+  import { inventory, topic } from "../stores/app.svelte";
   import { nameOf } from "../devices/state";
+  import type { BoardView } from "../board/types";
   import Icon from "../ui/Icon.svelte";
   import Notice from "../ui/Notice.svelte";
   import StudioControl from "../ui/StudioControl.svelte";
-
-  type RgbaPixel = [number, number, number, number];
-  type EffectKind = "solid" | "breathe" | "chase" | "rainbow" | "comet" | "strobe" | "scanner" | "alliance";
-  type Keyframe = {
-    id: number;
-    name: string;
-    durationMs: number;
-    transition: "cut" | "fade";
-    pixels: RgbaPixel[];
-  };
-  type SavedAnim = {
-    id: string;
-    name: string;
-    mode: "effect" | "timeline";
-    effect?: EffectKind;
-    primary?: RgbaPixel;
-    secondary?: RgbaPixel;
-    speed?: number;
-    tail?: number;
-    brightness: number;
-    keyframes?: Keyframe[];
-    builtIn?: boolean;
-  };
+  import {
+    EFFECTS,
+    FRC_SWATCHES,
+    applyMasterAndGamma,
+    clampByte,
+    evalTimelineFrame,
+    evalZonesFrame,
+    generatePdLibCode,
+    lerpPixel,
+    type CodeLang,
+    type EasingKind,
+    type EffectKind,
+    type Keyframe,
+    type LayoutKind,
+    type LedZone,
+    type PaintTool,
+    type PlaybackMode,
+    type RgbaPixel,
+    type SavedAnim,
+  } from "./ledEngine";
 
   let { boardId = "" }: { boardId?: string } = $props();
 
@@ -51,41 +55,170 @@
     }
   });
   const activeBoard = $derived(onlineBoards.find((d) => d.id === selectedBoardId) ?? null);
+  const activeBoardView = $derived(selectedBoardId ? topic<BoardView>(`board:${selectedBoardId}`) : undefined);
 
-  let layout = $state<"ring" | "strip">("ring");
+  // Auto-sync `ledCount` when the selected board reports `ring.pixel_count`.
+  let syncedBoardKey = "";
+  $effect(() => {
+    const bid = selectedBoardId;
+    const reported = activeBoardView?.ring?.pixel_count;
+    if (bid && typeof reported === "number" && reported >= 1 && reported <= 256) {
+      const key = `${bid}:${reported}`;
+      if (syncedBoardKey !== key) {
+        syncedBoardKey = key;
+        untrack(() => {
+          ledCount = reported;
+          clampZonesToLedCount(reported);
+        });
+      }
+    }
+  });
+
+  let layout = $state<LayoutKind>("ring");
   let ledCount = $state(16);
+  let stripZoom = $state<1 | 1.5 | 2>(1);
+  let matrixCols = $state(8);
+  let matrixRows = $state(4);
   let studioMode = $state<"effect" | "timeline">("effect");
-  let effectKind = $state<EffectKind>("comet");
-  let primary = $state<RgbaPixel>([229, 72, 77, 0]);
-  let secondary = $state<RgbaPixel>([37, 99, 235, 0]);
-  let speed = $state(1.2);
-  let tailLen = $state(5);
   let masterBrightness = $state(85);
+  let useGamma = $state(true);
   let playing = $state(true);
   let liveStream = $state(false);
-  let painting = $state(false);
+  let streamHz = $state(15);
+  let achievedFps = $state(0);
   let sending = $state(false);
   let notice = $state<{ tone: "ok" | "err" | "info"; text: string } | null>(null);
+  let hoveredIdx = $state<number | null>(null);
+
+  // Multi-zone segments
+  let nextZoneId = 1;
+  const makeZone = (
+    name: string,
+    start: number,
+    end: number,
+    effect: EffectKind = "comet",
+    primary: RgbaPixel = [229, 72, 77, 0],
+    secondary: RgbaPixel = [18, 22, 34, 0],
+  ): LedZone => ({
+    id: nextZoneId++,
+    name,
+    start,
+    end,
+    effect,
+    primary,
+    secondary,
+    speed: 1.2,
+    tail: 5,
+    reverse: false,
+    meterPct: 72,
+  });
+
+  let zones = $state<LedZone[]>([makeZone("Full Strip", 0, 15, "comet", [229, 72, 77, 0], [18, 22, 34, 0])]);
+  let activeZoneId = $state(1);
+  const activeZone = $derived(zones.find((z) => z.id === activeZoneId) ?? zones[0]!);
+
+  function updateActiveZone(patch: Partial<LedZone>) {
+    const tid = activeZone.id;
+    zones = zones.map((z) => (z.id === tid ? { ...z, ...patch } : z));
+  }
+
+  function clampZonesToLedCount(n: number) {
+    const last = Math.max(0, n - 1);
+    if (zones.length === 1) {
+      zones = [{ ...zones[0]!, start: 0, end: last }];
+    } else {
+      zones = zones.map((z) => ({
+        ...z,
+        start: Math.max(0, Math.min(last, z.start)),
+        end: Math.max(0, Math.min(last, z.end)),
+      }));
+    }
+  }
+
+  function splitIntoTwoZones() {
+    const mid = Math.max(1, Math.floor(ledCount / 2));
+    const z1 = makeZone("Left / Front", 0, mid - 1, activeZone.effect, [...activeZone.primary], [...activeZone.secondary]);
+    const z2 = makeZone("Right / Rear", mid, Math.max(mid, ledCount - 1), "breathe", [37, 99, 235, 0], [10, 16, 36, 0]);
+    zones = [z1, z2];
+    activeZoneId = z1.id;
+    studioMode = "effect";
+    notice = { tone: "info", text: `Split ${ledCount} LEDs into 2 independent zones (0–${mid - 1} & ${mid}–${ledCount - 1}).` };
+  }
+
+  function addZone() {
+    const last = Math.max(0, ledCount - 1);
+    const z = makeZone(`Zone ${zones.length + 1}`, Math.floor(last / 2), last, "rainbow", [16, 185, 129, 0], [0, 0, 0, 0]);
+    zones = [...zones, z];
+    activeZoneId = z.id;
+    studioMode = "effect";
+  }
+
+  function removeZone(id: number) {
+    if (zones.length <= 1) return;
+    zones = zones.filter((z) => z.id !== id);
+    if (activeZoneId === id) activeZoneId = zones[0]!.id;
+  }
+
+  // Paint & Timeline state
+  let paintTool = $state<PaintTool>("brush");
+  let mirrorPaint = $state(false);
+  let painting = $state(false);
+  let bakeSteps = $state(8);
+  let playbackMode = $state<PlaybackMode>("loop");
+  let showCodeModal = $state(false);
+  let codeLang = $state<CodeLang>("java");
+  let codeCopied = $state(false);
 
   let nextKfId = 1;
   const blankFrame = (n: number): RgbaPixel[] => Array.from({ length: n }, () => [0, 0, 0, 0]);
   const solidFrame = (n: number, c: RgbaPixel): RgbaPixel[] => Array.from({ length: n }, () => [...c] as RgbaPixel);
+  const cloneFrames = (list: Keyframe[]): Keyframe[] =>
+    list.map((k) => ({ ...k, pixels: k.pixels.map((p) => [...p] as RgbaPixel) }));
 
   let keyframes = $state<Keyframe[]>([
-    { id: nextKfId++, name: "Crimson Peak", durationMs: 450, transition: "fade", pixels: solidFrame(16, [229, 72, 77, 0]) },
-    { id: nextKfId++, name: "Ember Glow", durationMs: 450, transition: "fade", pixels: solidFrame(16, [85, 20, 24, 0]) },
-    { id: nextKfId++, name: "White Flash", durationMs: 250, transition: "fade", pixels: solidFrame(16, [255, 220, 195, 160]) },
+    { id: nextKfId++, name: "Crimson Peak", durationMs: 420, easing: "ease", pixels: solidFrame(16, [229, 72, 77, 0]) },
+    { id: nextKfId++, name: "Ember Glow", durationMs: 420, easing: "ease", pixels: solidFrame(16, [85, 20, 24, 0]) },
+    { id: nextKfId++, name: "White Flash", durationMs: 260, easing: "linear", pixels: solidFrame(16, [255, 220, 195, 160]) },
   ]);
   let activeKfIdx = $state(0);
+  let undoStack = $state<Keyframe[][]>([]);
+  let redoStack = $state<Keyframe[][]>([]);
   let saveName = $state("Custom Pattern");
+
+  function pushUndo() {
+    undoStack = [...undoStack.slice(-29), cloneFrames(keyframes)];
+    redoStack = [];
+  }
+
+  function undo() {
+    if (undoStack.length === 0) return;
+    const prev = undoStack[undoStack.length - 1]!;
+    redoStack = [...redoStack.slice(-29), cloneFrames(keyframes)];
+    undoStack = undoStack.slice(0, -1);
+    keyframes = prev;
+    activeKfIdx = Math.min(activeKfIdx, Math.max(0, keyframes.length - 1));
+    if (!playing && studioMode === "timeline") previewPixels = keyframes[activeKfIdx]!.pixels;
+  }
+
+  function redo() {
+    if (redoStack.length === 0) return;
+    const next = redoStack[redoStack.length - 1]!;
+    undoStack = [...undoStack.slice(-29), cloneFrames(keyframes)];
+    redoStack = redoStack.slice(0, -1);
+    keyframes = next;
+    activeKfIdx = Math.min(activeKfIdx, Math.max(0, keyframes.length - 1));
+    if (!playing && studioMode === "timeline") previewPixels = keyframes[activeKfIdx]!.pixels;
+  }
 
   const BUILTIN_ANIMS: SavedAnim[] = [
     { id: "bi-comet", name: "Prometheus Comet", mode: "effect", effect: "comet", primary: [229, 72, 77, 0], secondary: [30, 8, 10, 0], speed: 1.4, tail: 6, brightness: 90, builtIn: true },
-    { id: "bi-rainbow", name: "Spectrum Wheel", mode: "effect", effect: "rainbow", primary: [229, 72, 77, 0], secondary: [0, 0, 0, 0], speed: 0.9, tail: 5, brightness: 85, builtIn: true },
-    { id: "bi-breathe-ok", name: "Target Lock Breathe", mode: "effect", effect: "breathe", primary: [16, 185, 129, 0], secondary: [0, 0, 0, 0], speed: 1.0, tail: 4, brightness: 80, builtIn: true },
-    { id: "bi-scanner", name: "Cylon Scanner", mode: "effect", effect: "scanner", primary: [245, 158, 11, 0], secondary: [0, 0, 0, 0], speed: 1.6, tail: 5, brightness: 85, builtIn: true },
+    { id: "bi-rainbow-wave", name: "Rainbow Wave", mode: "effect", effect: "rainbow_wave", primary: [229, 72, 77, 0], secondary: [0, 0, 0, 0], speed: 1.0, tail: 5, brightness: 85, builtIn: true },
+    { id: "bi-fire", name: "Ember Fire", mode: "effect", effect: "fire", primary: [249, 115, 22, 0], secondary: [0, 0, 0, 0], speed: 1.1, tail: 5, brightness: 90, builtIn: true },
+    { id: "bi-plasma", name: "Plasma Field", mode: "effect", effect: "plasma", primary: [147, 51, 234, 0], secondary: [6, 182, 212, 0], speed: 1.0, tail: 5, brightness: 85, builtIn: true },
+    { id: "bi-meter", name: "Battery / Intake Meter", mode: "effect", effect: "meter", primary: [16, 185, 129, 0], secondary: [15, 23, 42, 0], speed: 1.0, tail: 4, meterPct: 78, brightness: 85, builtIn: true },
+    { id: "bi-heartbeat", name: "Status Heartbeat", mode: "effect", effect: "heartbeat", primary: [16, 185, 129, 0], secondary: [6, 24, 18, 0], speed: 1.0, tail: 4, brightness: 85, builtIn: true },
+    { id: "bi-scanner", name: "Cylon Scanner", mode: "effect", effect: "scanner", primary: [245, 158, 11, 0], secondary: [18, 12, 4, 0], speed: 1.5, tail: 5, brightness: 85, builtIn: true },
     { id: "bi-alliance", name: "Alliance Split", mode: "effect", effect: "alliance", primary: [220, 38, 38, 0], secondary: [37, 99, 235, 0], speed: 0.7, tail: 4, brightness: 85, builtIn: true },
-    { id: "bi-strobe", name: "Pit Alert Strobe", mode: "effect", effect: "strobe", primary: [255, 180, 0, 80], secondary: [0, 0, 0, 0], speed: 2.5, tail: 3, brightness: 75, builtIn: true },
   ];
 
   function loadUserLibrary(): SavedAnim[] {
@@ -105,65 +238,8 @@
     try {
       localStorage.setItem(LIB_KEY, JSON.stringify(userLibrary));
     } catch {
-      // Ignore storage quota errors.
+      // Ignore quota errors.
     }
-  }
-
-  function hsvToRgb(h: number, s: number, v: number): [number, number, number] {
-    const c = v * s;
-    const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
-    const m = v - c;
-    let r = 0, g = 0, b = 0;
-    if (h < 60) [r, g, b] = [c, x, 0];
-    else if (h < 120) [r, g, b] = [x, c, 0];
-    else if (h < 180) [r, g, b] = [0, c, x];
-    else if (h < 240) [r, g, b] = [0, x, c];
-    else if (h < 300) [r, g, b] = [x, 0, c];
-    else [r, g, b] = [c, 0, x];
-    return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)];
-  }
-
-  function evalEffectFrame(tSec: number, n: number): RgbaPixel[] {
-    const out: RgbaPixel[] = [];
-    const ph = tSec * speed;
-    for (let i = 0; i < n; i++) {
-      if (effectKind === "solid") {
-        out.push([...primary]);
-      } else if (effectKind === "breathe") {
-        const k = 0.15 + 0.85 * (0.5 + 0.5 * Math.sin(ph * Math.PI * 2));
-        out.push([Math.round(primary[0] * k), Math.round(primary[1] * k), Math.round(primary[2] * k), Math.round(primary[3] * k)]);
-      } else if (effectKind === "rainbow") {
-        const [r, g, b] = hsvToRgb(((i / n) * 360 + ph * 180) % 360, 1, 0.95);
-        out.push([r, g, b, 0]);
-      } else if (effectKind === "chase") {
-        const idx = Math.floor(ph * n) % n;
-        const hit = (i - idx + n) % Math.max(2, Math.round(n / 4)) === 0;
-        out.push(hit ? [...primary] : [...secondary]);
-      } else if (effectKind === "comet") {
-        const head = (ph * n) % n;
-        const dist = (head - i + n) % n;
-        const k = dist <= tailLen ? Math.pow(1 - dist / Math.max(1, tailLen), 1.8) : 0;
-        out.push([
-          Math.round(secondary[0] + (primary[0] - secondary[0]) * k),
-          Math.round(secondary[1] + (primary[1] - secondary[1]) * k),
-          Math.round(secondary[2] + (primary[2] - secondary[2]) * k),
-          Math.round(secondary[3] + (primary[3] - secondary[3]) * k),
-        ]);
-      } else if (effectKind === "scanner") {
-        const pos = (0.5 + 0.5 * Math.sin(ph * Math.PI)) * (n - 1);
-        const d = Math.abs(i - pos);
-        const k = Math.max(0, 1 - d / Math.max(1, tailLen * 0.65));
-        out.push([Math.round(primary[0] * k), Math.round(primary[1] * k), Math.round(primary[2] * k), Math.round(primary[3] * k)]);
-      } else if (effectKind === "strobe") {
-        const on = Math.sin(ph * Math.PI * 6) > 0;
-        out.push(on ? [...primary] : [0, 0, 0, 0]);
-      } else {
-        const rot = Math.floor(ph * 4) % n;
-        const half = ((i + rot) % n) < n / 2;
-        out.push(half ? [...primary] : [...secondary]);
-      }
-    }
-    return out;
   }
 
   function resizeFrame(px: RgbaPixel[], n: number): RgbaPixel[] {
@@ -179,15 +255,10 @@
   });
 
   const activeKf = $derived(keyframes[Math.min(activeKfIdx, Math.max(0, keyframes.length - 1))] ?? keyframes[0]!);
-  const totalDurationMs = $derived(keyframes.reduce((s, k) => s + k.durationMs, 0));
+  const totalDurationMs = $derived(Math.max(100, keyframes.reduce((s, k) => s + Math.max(20, k.durationMs), 0)));
 
   let previewPixels = $state<RgbaPixel[]>(solidFrame(16, [229, 72, 77, 0]));
   let playheadMs = $state(0);
-
-  function scalePixels(px: RgbaPixel[]): RgbaPixel[] {
-    const k = Math.max(0, Math.min(1, masterBrightness / 100));
-    return px.map(([r, g, b, w]) => [Math.round(r * k), Math.round(g * k), Math.round(b * k), Math.round(w * k)]);
-  }
 
   function rgbwToCss(p: RgbaPixel): string {
     const r = Math.min(255, Math.round(p[0] + p[3] * 0.85));
@@ -197,7 +268,7 @@
   }
 
   function toHex(p: RgbaPixel): string {
-    return `#${[p[0], p[1], p[2]].map((v) => Math.max(0, Math.min(255, v)).toString(16).padStart(2, "0")).join("")}`;
+    return `#${[p[0], p[1], p[2]].map((v) => clampByte(v).toString(16).padStart(2, "0")).join("")}`;
   }
 
   function parseHex(hex: string, curW: number): RgbaPixel {
@@ -210,6 +281,7 @@
   let startedAt = performance.now();
   let lastStreamPushAt = 0;
   let streamInFlight = false;
+  let streamPushStamps: number[] = [];
 
   async function pushToBoard(px: RgbaPixel[], quiet = false) {
     if (!activeBoard) {
@@ -220,8 +292,24 @@
     if (quiet) streamInFlight = true;
     else sending = true;
     try {
-      await call("board.ring.set", { id: activeBoard.id, pixels: scalePixels(px) });
-      if (!quiet) notice = { tone: "ok", text: `Applied LED frame to ${nameOf(activeBoard)} (${masterBrightness}% brightness).` };
+      await call("board.ring.set", {
+        id: activeBoard.id,
+        pixels: applyMasterAndGamma(px, masterBrightness, useGamma),
+      });
+      if (quiet) {
+        const now = performance.now();
+        streamPushStamps.push(now);
+        while (streamPushStamps.length > 0 && now - streamPushStamps[0]! > 1500) streamPushStamps.shift();
+        if (streamPushStamps.length >= 2) {
+          const span = (streamPushStamps[streamPushStamps.length - 1]! - streamPushStamps[0]!) / 1000;
+          achievedFps = span > 0.1 ? Math.round((streamPushStamps.length - 1) / span) : 0;
+        }
+      } else {
+        notice = {
+          tone: "ok",
+          text: `Applied ${px.length} RGBW pixels to ${nameOf(activeBoard)} (${masterBrightness}%${useGamma ? " · γ2.2" : ""}).`,
+        };
+      }
     } catch (e) {
       if (!quiet) notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
     } finally {
@@ -231,50 +319,39 @@
   }
 
   $effect(() => {
+    if (!liveStream) {
+      streamPushStamps = [];
+      achievedFps = 0;
+    }
+  });
+
+  $effect(() => {
     const running = playing;
     const mode = studioMode;
     cancelAnimationFrame(rafId);
-    startedAt = performance.now();
+    startedAt = performance.now() - playheadMs;
     if (!running && mode === "timeline") {
       previewPixels = untrack(() => activeKf.pixels);
       return;
     }
     const tick = (now: number) => {
-      const elapsedSec = (now - startedAt) / 1000;
+      const elapsedMs = now - startedAt;
       let frame: RgbaPixel[];
       if (mode === "effect") {
-        frame = evalEffectFrame(running ? elapsedSec : 0, ledCount);
+        frame = evalZonesFrame(zones, running ? elapsedMs / 1000 : 0, ledCount);
       } else {
-        const total = Math.max(100, totalDurationMs);
-        const ms = ((now - startedAt) % total + total) % total;
-        playheadMs = Math.round(ms);
-        let acc = 0;
-        let idx = 0;
-        for (let i = 0; i < keyframes.length; i++) {
-          if (ms < acc + keyframes[i]!.durationMs) {
-            idx = i;
-            break;
-          }
-          acc += keyframes[i]!.durationMs;
+        const ev = evalTimelineFrame(keyframes, elapsedMs, playbackMode);
+        frame = ev.frame;
+        playheadMs = ev.playheadMs;
+        if (ev.done) {
+          previewPixels = frame;
+          playing = false;
+          return;
         }
-        const cur = keyframes[idx]!;
-        const nxt = keyframes[(idx + 1) % keyframes.length]!;
-        const u = Math.max(0, Math.min(1, (ms - acc) / Math.max(1, cur.durationMs)));
-        frame =
-          cur.transition === "fade"
-            ? cur.pixels.map((p, i) => {
-                const q = nxt.pixels[i] ?? [0, 0, 0, 0];
-                return [
-                  Math.round(p[0] + (q[0] - p[0]) * u),
-                  Math.round(p[1] + (q[1] - p[1]) * u),
-                  Math.round(p[2] + (q[2] - p[2]) * u),
-                  Math.round(p[3] + (q[3] - p[3]) * u),
-                ];
-              })
-            : cur.pixels;
       }
       previewPixels = frame;
-      if (liveStream && activeBoard && now - lastStreamPushAt >= 66) {
+      const minGapMs = Math.max(33, Math.round(1000 / Math.max(5, Math.min(30, streamHz))));
+      if (liveStream && activeBoard && now - lastStreamPushAt >= minGapMs) {
         lastStreamPushAt = now;
         void pushToBoard(frame, true);
       }
@@ -288,31 +365,125 @@
 
   onDestroy(() => cancelAnimationFrame(rafId));
 
+  function scrubTimeline(ms: number) {
+    studioMode = "timeline";
+    playing = false;
+    playheadMs = ms;
+    const ev = evalTimelineFrame(keyframes, ms, "once");
+    previewPixels = ev.frame;
+  }
+
   function bakeEffectToTimeline() {
-    const steps = 6;
+    pushUndo();
+    const steps = Math.max(4, Math.min(24, Math.round(bakeSteps)));
+    const baseSpeed = Math.max(0.2, activeZone.speed);
     const baked: Keyframe[] = [];
     for (let i = 0; i < steps; i++) {
       baked.push({
         id: nextKfId++,
-        name: `${effectKind} #${i + 1}`,
-        durationMs: 220,
-        transition: "fade",
-        pixels: evalEffectFrame(i / (steps * Math.max(0.2, speed)), ledCount),
+        name: `${activeZone.effect} #${i + 1}`,
+        durationMs: 200,
+        easing: "linear",
+        pixels: evalZonesFrame(zones, i / (steps * baseSpeed), ledCount),
       });
     }
     keyframes = baked;
     activeKfIdx = 0;
     studioMode = "timeline";
-    notice = { tone: "ok", text: `Baked ${steps} keyframes from "${effectKind}" into the timeline.` };
+    notice = { tone: "ok", text: `Baked ${steps} keyframes into the timeline.` };
   }
 
-  function paintPixel(idx: number) {
+  function pixelsEqual(a: RgbaPixel, b: RgbaPixel): boolean {
+    return a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3];
+  }
+
+  function applyPaintAt(idx: number, recordUndo = false) {
+    if (idx < 0 || idx >= ledCount) return;
+    if (paintTool === "eyedropper") {
+      const picked = previewPixels[idx] ?? [0, 0, 0, 0];
+      updateActiveZone({ primary: [...picked] });
+      paintTool = "brush";
+      notice = { tone: "info", text: `Picked pixel #${idx} (${toHex(picked)} W:${picked[3]}).` };
+      return;
+    }
+
     if (studioMode !== "timeline") studioMode = "timeline";
     playing = false;
-    keyframes = keyframes.map((k, ki) =>
-      ki !== activeKfIdx ? k : { ...k, pixels: k.pixels.map((p, pi) => (pi === idx ? ([...primary] as RgbaPixel) : p)) },
-    );
-    previewPixels = keyframes[activeKfIdx]!.pixels;
+    if (recordUndo) pushUndo();
+
+    const curPx = activeKf.pixels.map((p) => [...p] as RgbaPixel);
+    const paintColor: RgbaPixel = paintTool === "eraser" ? [0, 0, 0, 0] : [...activeZone.primary];
+
+    if (paintTool === "gradient") {
+      for (let i = 0; i < curPx.length; i++) {
+        const u = curPx.length > 1 ? i / (curPx.length - 1) : 0;
+        curPx[i] = lerpPixel(activeZone.primary, activeZone.secondary, u);
+      }
+    } else if (paintTool === "bucket") {
+      const targetCol = curPx[idx]!;
+      let l = idx;
+      while (l > 0 && pixelsEqual(curPx[l - 1]!, targetCol)) l--;
+      let r = idx;
+      while (r < curPx.length - 1 && pixelsEqual(curPx[r + 1]!, targetCol)) r++;
+      for (let i = l; i <= r; i++) curPx[i] = [...paintColor];
+    } else {
+      curPx[idx] = [...paintColor];
+      if (mirrorPaint) {
+        const mirrorIdx = ledCount - 1 - idx;
+        if (mirrorIdx >= 0 && mirrorIdx < curPx.length) curPx[mirrorIdx] = [...paintColor];
+      }
+    }
+
+    keyframes = keyframes.map((k, ki) => (ki === activeKfIdx ? { ...k, pixels: curPx } : k));
+    previewPixels = curPx;
+  }
+
+  function transformActiveFrame(op: "shift-l" | "shift-r" | "flip" | "invert" | "clear" | "fill") {
+    if (studioMode !== "timeline") studioMode = "timeline";
+    playing = false;
+    pushUndo();
+    const px = activeKf.pixels.map((p) => [...p] as RgbaPixel);
+    let next: RgbaPixel[];
+    if (op === "shift-l") next = [...px.slice(1), px[0]!];
+    else if (op === "shift-r") next = [px[px.length - 1]!, ...px.slice(0, -1)];
+    else if (op === "flip") next = [...px].reverse();
+    else if (op === "invert") next = px.map(([r, g, b, w]) => [255 - r, 255 - g, 255 - b, 255 - w]);
+    else if (op === "fill") next = solidFrame(ledCount, activeZone.primary);
+    else next = blankFrame(ledCount);
+    keyframes = keyframes.map((k, ki) => (ki === activeKfIdx ? { ...k, pixels: next } : k));
+    previewPixels = next;
+  }
+
+  function duplicateKeyframe(idx: number) {
+    pushUndo();
+    const src = keyframes[idx]!;
+    const copy: Keyframe = {
+      id: nextKfId++,
+      name: `${src.name} copy`,
+      durationMs: src.durationMs,
+      easing: src.easing,
+      pixels: src.pixels.map((p) => [...p] as RgbaPixel),
+    };
+    keyframes = [...keyframes.slice(0, idx + 1), copy, ...keyframes.slice(idx + 1)];
+    activeKfIdx = idx + 1;
+  }
+
+  function moveKeyframe(idx: number, delta: -1 | 1) {
+    const dest = idx + delta;
+    if (dest < 0 || dest >= keyframes.length) return;
+    pushUndo();
+    const list = [...keyframes];
+    const [item] = list.splice(idx, 1);
+    list.splice(dest, 0, item!);
+    keyframes = list;
+    activeKfIdx = dest;
+  }
+
+  function deleteKeyframe(idx: number) {
+    if (keyframes.length <= 1) return;
+    pushUndo();
+    keyframes = keyframes.filter((_, i) => i !== idx);
+    activeKfIdx = Math.min(activeKfIdx, keyframes.length - 1);
   }
 
   function saveCurrentAnimation() {
@@ -321,13 +492,13 @@
       id: `user-${Date.now()}`,
       name: trimmed,
       mode: studioMode,
-      effect: effectKind,
-      primary: [...primary],
-      secondary: [...secondary],
-      speed,
-      tail: tailLen,
+      ledCount,
+      layout,
       brightness: masterBrightness,
-      keyframes: studioMode === "timeline" ? keyframes.map((k) => ({ ...k, pixels: k.pixels.map((p) => [...p] as RgbaPixel) })) : undefined,
+      gamma: useGamma,
+      zones: zones.map((z) => ({ ...z, primary: [...z.primary], secondary: [...z.secondary] })),
+      keyframes: studioMode === "timeline" ? cloneFrames(keyframes) : undefined,
+      playbackMode,
     };
     userLibrary = [item, ...userLibrary];
     persistLibrary();
@@ -336,14 +507,42 @@
 
   function loadAnimation(item: SavedAnim) {
     studioMode = item.mode;
-    if (item.effect) effectKind = item.effect;
-    if (item.primary) primary = [...item.primary];
-    if (item.secondary) secondary = [...item.secondary];
-    if (typeof item.speed === "number") speed = item.speed;
-    if (typeof item.tail === "number") tailLen = item.tail;
+    if (item.layout) layout = item.layout;
+    if (typeof item.gamma === "boolean") useGamma = item.gamma;
     masterBrightness = item.brightness;
+    if (item.playbackMode) playbackMode = item.playbackMode;
+    if (item.zones && item.zones.length > 0) {
+      zones = item.zones.map((z) => ({
+        ...z,
+        id: nextZoneId++,
+        primary: [...z.primary] as RgbaPixel,
+        secondary: [...z.secondary] as RgbaPixel,
+      }));
+      clampZonesToLedCount(ledCount);
+      activeZoneId = zones[0]!.id;
+    } else if (item.effect) {
+      const z = makeZone(
+        "Full Strip",
+        0,
+        Math.max(0, ledCount - 1),
+        item.effect,
+        item.primary ? ([...item.primary] as RgbaPixel) : [229, 72, 77, 0],
+        item.secondary ? ([...item.secondary] as RgbaPixel) : [0, 0, 0, 0],
+      );
+      if (typeof item.speed === "number") z.speed = item.speed;
+      if (typeof item.tail === "number") z.tail = item.tail;
+      if (typeof item.reverse === "boolean") z.reverse = item.reverse;
+      if (typeof item.meterPct === "number") z.meterPct = item.meterPct;
+      zones = [z];
+      activeZoneId = z.id;
+    }
     if (item.keyframes && item.keyframes.length > 0) {
-      keyframes = item.keyframes.map((k) => ({ ...k, id: nextKfId++, pixels: resizeFrame(k.pixels, ledCount) }));
+      keyframes = item.keyframes.map((k) => ({
+        ...k,
+        id: nextKfId++,
+        easing: (k as Keyframe).easing ?? "linear",
+        pixels: resizeFrame(k.pixels, ledCount),
+      }));
       activeKfIdx = 0;
     }
     playing = true;
@@ -355,26 +554,107 @@
     persistLibrary();
   }
 
-  const shownPixels = $derived(scalePixels(previewPixels));
-  const ringCoords = $derived(
-    Array.from({ length: ledCount }, (_, i) => {
-      const a = (i / ledCount) * Math.PI * 2 - Math.PI / 2;
-      const r = 96;
-      return { i, x: 130 + Math.cos(a) * r, y: 130 + Math.sin(a) * r };
+  function exportPresetJson() {
+    const payload: SavedAnim = {
+      id: `export-${Date.now()}`,
+      name: saveName.trim() || "atlas-led-preset",
+      mode: studioMode,
+      ledCount,
+      layout,
+      brightness: masterBrightness,
+      gamma: useGamma,
+      zones,
+      keyframes: studioMode === "timeline" ? keyframes : undefined,
+      playbackMode,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${payload.name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-")}.led.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    notice = { tone: "ok", text: `Exported preset JSON (${payload.name}).` };
+  }
+
+  async function importPresetJson(ev: Event) {
+    const inp = ev.currentTarget as HTMLInputElement;
+    const file = inp.files?.[0];
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text()) as SavedAnim;
+      if (!parsed || typeof parsed !== "object" || (parsed.mode !== "effect" && parsed.mode !== "timeline")) {
+        throw new Error("Invalid Atlas LED Studio preset JSON.");
+      }
+      loadAnimation(parsed);
+      notice = { tone: "ok", text: `Imported preset "${parsed.name || file.name}".` };
+    } catch (e) {
+      notice = { tone: "err", text: e instanceof Error ? e.message : String(e) };
+    }
+    inp.value = "";
+  }
+
+  const generatedCode = $derived(
+    generatePdLibCode({
+      lang: codeLang,
+      mode: studioMode,
+      ledCount,
+      brightness: masterBrightness,
+      gamma: useGamma,
+      zone: activeZone,
+      pixels: previewPixels,
+      boardName: activeBoard ? nameOf(activeBoard) : "raze-0",
     }),
   );
 
-  const EFFECTS: { id: EffectKind; label: string }[] = [
-    { id: "solid", label: "Solid" },
-    { id: "breathe", label: "Breathe" },
-    { id: "chase", label: "Chase" },
-    { id: "rainbow", label: "Rainbow" },
-    { id: "comet", label: "Comet" },
-    { id: "scanner", label: "Scanner" },
-    { id: "strobe", label: "Strobe" },
-    { id: "alliance", label: "Alliance Split" },
-  ];
+  async function copyCodeSnippet() {
+    try {
+      await navigator.clipboard.writeText(generatedCode);
+      codeCopied = true;
+      setTimeout(() => (codeCopied = false), 1600);
+    } catch {
+      notice = { tone: "info", text: "Clipboard unavailable — select and copy directly from the code box." };
+    }
+  }
+
+  function onKeyDown(ev: KeyboardEvent) {
+    const tag = (ev.target as HTMLElement | null)?.tagName;
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (ev.key === "Escape" && showCodeModal) {
+      showCodeModal = false;
+      return;
+    }
+    if (ev.metaKey || ev.ctrlKey) {
+      const k = ev.key.toLowerCase();
+      if (k === "z") {
+        ev.preventDefault();
+        if (ev.shiftKey) redo();
+        else undo();
+      } else if (k === "y") {
+        ev.preventDefault();
+        redo();
+      }
+    }
+  }
+
+  const shownPixels = $derived(applyMasterAndGamma(previewPixels, masterBrightness, useGamma));
+  const ringCoords = $derived(
+    Array.from({ length: ledCount }, (_, i) => {
+      const a = (i / ledCount) * Math.PI * 2 - Math.PI / 2;
+      const r = 102;
+      return { i, x: 140 + Math.cos(a) * r, y: 140 + Math.sin(a) * r };
+    }),
+  );
+  const dualHalf = $derived(Math.max(1, Math.ceil(ledCount / 2)));
+  const matrixCells = $derived.by(() => {
+    const cols = Math.max(2, Math.min(32, matrixCols));
+    const rows = Math.max(2, Math.min(16, matrixRows));
+    const total = cols * rows;
+    return Array.from({ length: total }, (_, i) => i);
+  });
 </script>
+
+<svelte:window onkeydown={onKeyDown} onpointerup={() => (painting = false)} />
 
 <main class="main led-page" data-page="led-studio">
   <div class="led-bar">
@@ -389,9 +669,11 @@
       <button type="button" class:on={studioMode === "timeline"} onclick={() => (studioMode = "timeline")}>Timeline ({keyframes.length})</button>
     </div>
 
-    <div class="seg" role="tablist" aria-label="LED layout preview">
+    <div class="seg" role="tablist" aria-label="LED layout preview" data-led-layouts>
       <button type="button" class:on={layout === "ring"} onclick={() => (layout = "ring")}>Ring</button>
       <button type="button" class:on={layout === "strip"} onclick={() => (layout = "strip")}>Strip</button>
+      <button type="button" class:on={layout === "dual"} onclick={() => (layout = "dual")}>Dual</button>
+      <button type="button" class:on={layout === "matrix"} onclick={() => { layout = "matrix"; ledCount = matrixCols * matrixRows; clampZonesToLedCount(ledCount); }}>Matrix</button>
     </div>
 
     <select class="sel mono" aria-label="Target board" bind:value={selectedBoardId} data-led-board-select>
@@ -406,15 +688,29 @@
 
     <span class="grow"></span>
 
-    <label class="stream-chk">
+    <label class="stream-chk" title="Continuously stream rendered LED frames to the board over Orion">
       <input type="checkbox" bind:checked={liveStream} disabled={!activeBoard} />
-      <span>Live Stream</span>
+      <span>Stream</span>
+      <select class="sel mono hz-sel" aria-label="Live stream rate Hz" bind:value={streamHz}>
+        <option value={5}>5 Hz</option>
+        <option value={10}>10 Hz</option>
+        <option value={15}>15 Hz</option>
+        <option value={20}>20 Hz</option>
+        <option value={30}>30 Hz</option>
+      </select>
+      {#if liveStream}
+        <span class="chip ok mono" data-led-stream-fps>{achievedFps} fps</span>
+      {/if}
     </label>
+
+    <button type="button" class="btn sm quiet" data-led-code-btn onclick={() => (showCodeModal = true)}>
+      <Icon name="copy" />Copy Code
+    </button>
     <button type="button" class="btn sm {playing ? 'quiet' : 'pri'}" onclick={() => (playing = !playing)}>
-      <Icon name={playing ? "stop" : "play"} />{playing ? "Pause" : "Play"}
+      <Icon name={playing ? "pause" : "play"} />{playing ? "Pause" : "Play"}
     </button>
     <button type="button" class="btn sm pri" disabled={!activeBoard || sending} onclick={() => void pushToBoard(previewPixels)}>
-      <Icon name="bolt" />{sending ? "Sending…" : "Apply to Board"}
+      <Icon name="bolt" />{sending ? "Sending…" : "Apply"}
     </button>
   </div>
 
@@ -423,19 +719,58 @@
   {/if}
 
   <div class="led-grid">
-    <!-- Left Column: Effect Generator & Colors -->
+    <!-- Left Column: Multi-Zone Segments, 15 Effects, RGBW Colors & Hardware Options -->
     <aside class="panel led-side">
-      <div class="ph"><h2>Pattern &amp; Colors</h2></div>
+      <div class="ph">
+        <h2>Zones &amp; Effects</h2>
+        <span class="sp"></span>
+        <button type="button" class="btn sm quiet" style="height:20px;padding:0 6px" onclick={splitIntoTwoZones} title="Split into 2 independent zones">
+          Split 2
+        </button>
+        <button type="button" class="btn sm quiet" style="height:20px;padding:0 6px" onclick={addZone} title="Add custom segment zone">
+          + Zone
+        </button>
+      </div>
       <div class="side-body">
-        <div class="field-lbl">Effect Generator</div>
-        <div class="fx-grid">
+        <!-- Zone Tabs -->
+        <div class="zone-list" data-led-zones>
+          {#each zones as z (z.id)}
+            <div class="zone-pill" class:on={z.id === activeZone.id}>
+              <button type="button" class="zone-sel" onclick={() => { activeZoneId = z.id; studioMode = "effect"; }}>
+                <span class="z-sw" style="background:{toHex(z.primary)}"></span>
+                <b class="ell">{z.name}</b>
+                <span class="mono faint">[{z.start}–{z.end}]</span>
+              </button>
+              {#if zones.length > 1}
+                <button type="button" class="btn sm quiet" style="height:18px;padding:0 4px" onclick={() => removeZone(z.id)}>×</button>
+              {/if}
+            </div>
+          {/each}
+        </div>
+
+        {#if zones.length > 1}
+          <div class="zone-range mono">
+            <label>
+              <span>Start</span>
+              <input type="number" min="0" max={ledCount - 1} value={activeZone.start} onchange={(e) => updateActiveZone({ start: Math.max(0, Math.min(ledCount - 1, Number((e.currentTarget as HTMLInputElement).value) || 0)) })} />
+            </label>
+            <label>
+              <span>End</span>
+              <input type="number" min="0" max={ledCount - 1} value={activeZone.end} onchange={(e) => updateActiveZone({ end: Math.max(0, Math.min(ledCount - 1, Number((e.currentTarget as HTMLInputElement).value) || 0)) })} />
+            </label>
+          </div>
+        {/if}
+
+        <!-- 15 Procedural Effects -->
+        <div class="field-lbl">Effects ({EFFECTS.length})</div>
+        <div class="fx-grid" data-led-effects>
           {#each EFFECTS as fx (fx.id)}
             <button
               type="button"
-              class="btn sm {studioMode === 'effect' && effectKind === fx.id ? 'pri' : 'quiet'}"
+              class="btn sm {studioMode === 'effect' && activeZone.effect === fx.id ? 'pri' : 'quiet'}"
               onclick={() => {
                 studioMode = "effect";
-                effectKind = fx.id;
+                updateActiveZone({ effect: fx.id });
                 playing = true;
               }}
             >
@@ -444,174 +779,405 @@
           {/each}
         </div>
 
+        <!-- FRC Quick Swatches -->
+        <div class="field-lbl">FRC Palette</div>
+        <div class="swatch-row">
+          {#each FRC_SWATCHES as sw (sw.name)}
+            <button
+              type="button"
+              class="swatch-btn"
+              style="background:{sw.hex}"
+              title="{sw.name} (Click: Primary · Shift+Click: Secondary)"
+              onclick={(e) => {
+                if (e.shiftKey) updateActiveZone({ secondary: [...sw.color] });
+                else updateActiveZone({ primary: [...sw.color] });
+              }}
+            ></button>
+          {/each}
+        </div>
+
+        <!-- Primary & Secondary RGB + White channel -->
         <div class="color-pair">
           <label class="col-pick">
             <span>Primary</span>
-            <input type="color" value={toHex(primary)} oninput={(e) => (primary = parseHex((e.currentTarget as HTMLInputElement).value, primary[3]))} />
+            <input type="color" value={toHex(activeZone.primary)} oninput={(e) => updateActiveZone({ primary: parseHex((e.currentTarget as HTMLInputElement).value, activeZone.primary[3]) })} />
+            <span class="mono faint">{toHex(activeZone.primary)}</span>
           </label>
           <label class="col-pick">
             <span>Secondary</span>
-            <input type="color" value={toHex(secondary)} oninput={(e) => (secondary = parseHex((e.currentTarget as HTMLInputElement).value, secondary[3]))} />
+            <input type="color" value={toHex(activeZone.secondary)} oninput={(e) => updateActiveZone({ secondary: parseHex((e.currentTarget as HTMLInputElement).value, activeZone.secondary[3]) })} />
+            <span class="mono faint">{toHex(activeZone.secondary)}</span>
           </label>
         </div>
 
-        <StudioControl label="Brightness" bind:value={masterBrightness} min={0} max={100} step={5} unit="%" />
-        <StudioControl label="Speed" bind:value={speed} min={0.1} max={4} step={0.1} unit="×" />
-        <StudioControl label="Tail Length" bind:value={tailLen} min={1} max={16} step={1} unit=" LEDs" />
-        <StudioControl label="LED Count" bind:value={ledCount} min={8} max={64} step={1} />
-        <StudioControl label="White (W)" bind:value={primary[3]} min={0} max={255} step={5} />
+        <StudioControl label="Primary White (W)" value={activeZone.primary[3]} min={0} max={255} step={1} onchange={(v) => updateActiveZone({ primary: [activeZone.primary[0], activeZone.primary[1], activeZone.primary[2], Math.round(v)] })} />
+        <StudioControl label="Secondary White (W)" value={activeZone.secondary[3]} min={0} max={255} step={1} onchange={(v) => updateActiveZone({ secondary: [activeZone.secondary[0], activeZone.secondary[1], activeZone.secondary[2], Math.round(v)] })} />
 
-        <div class="btn-row">
-          <button type="button" class="btn sm" onclick={bakeEffectToTimeline}>Bake to Timeline</button>
-          <button type="button" class="btn sm quiet" onclick={() => void pushToBoard(blankFrame(ledCount))}>All Off</button>
+        <StudioControl label="Master Brightness" value={masterBrightness} min={0} max={100} step={1} unit="%" onchange={(v) => (masterBrightness = Math.round(v))} />
+        <StudioControl label="Effect Speed" value={activeZone.speed} min={0.1} max={4} step={0.1} decimals={1} unit="×" onchange={(v) => updateActiveZone({ speed: v })} />
+        <StudioControl label="Tail / Spacing" value={activeZone.tail} min={1} max={Math.max(2, ledCount)} step={1} onchange={(v) => updateActiveZone({ tail: Math.round(v) })} />
+
+        {#if activeZone.effect === "meter"}
+          <StudioControl label="Meter Fill Level" value={activeZone.meterPct} min={0} max={100} step={1} unit="%" onchange={(v) => updateActiveZone({ meterPct: Math.round(v) })} />
+        {/if}
+
+        {#if layout === "matrix"}
+          <div class="zone-range mono">
+            <label>
+              <span>Matrix W</span>
+              <input type="number" min="2" max="32" value={matrixCols} onchange={(e) => { matrixCols = Math.max(2, Math.min(32, Number((e.currentTarget as HTMLInputElement).value) || 8)); ledCount = matrixCols * matrixRows; clampZonesToLedCount(ledCount); }} />
+            </label>
+            <label>
+              <span>Matrix H</span>
+              <input type="number" min="2" max="16" value={matrixRows} onchange={(e) => { matrixRows = Math.max(2, Math.min(16, Number((e.currentTarget as HTMLInputElement).value) || 4)); ledCount = matrixCols * matrixRows; clampZonesToLedCount(ledCount); }} />
+            </label>
+          </div>
+        {:else}
+          <StudioControl
+            label="LED Count"
+            value={ledCount}
+            min={4}
+            max={120}
+            step={1}
+            onchange={(v) => {
+              ledCount = Math.max(4, Math.min(120, Math.round(v)));
+              clampZonesToLedCount(ledCount);
+            }}
+          />
+        {/if}
+
+        <div class="toggle-row">
+          <label class="chk-mini">
+            <input type="checkbox" checked={activeZone.reverse} onchange={(e) => updateActiveZone({ reverse: (e.currentTarget as HTMLInputElement).checked })} />
+            <span>Reverse</span>
+          </label>
+          <label class="chk-mini">
+            <input type="checkbox" bind:checked={useGamma} />
+            <span>Gamma 2.2</span>
+          </label>
+        </div>
+
+        <div class="bake-row">
+          <label class="bake-steps mono" title="Keyframes to sample when baking effect into timeline">
+            <span>Steps</span>
+            <input type="number" min="4" max="24" bind:value={bakeSteps} />
+          </label>
+          <button type="button" class="btn sm" style="flex:1" onclick={bakeEffectToTimeline}>
+            <Icon name="layers" />Bake → Timeline
+          </button>
         </div>
       </div>
     </aside>
 
-    <!-- Center Stage: Large 60 FPS Preview + Keyframe Timeline -->
-    <section class="panel led-center">
-      <div class="ph">
-        <h2>Live 60 FPS Preview</h2>
-        <span class="chip neu mono">{layout === "ring" ? "Circular Ring" : "Linear Strip"}</span>
-        <span class="grow"></span>
-        <span class="faint mono" style="font-size:11px">{studioMode === "timeline" ? `Playhead ${playheadMs} / ${totalDurationMs} ms` : `Effect: ${effectKind}`}</span>
-      </div>
+    <!-- Center Column: Interactive Stage (4 Layouts + Painter Toolbar) & Upgraded Timeline -->
+    <section class="led-center">
+      <div class="panel led-stage-panel">
+        <div class="ph">
+          <h2>
+            {#if layout === "ring"}Circular Ring{:else if layout === "strip"}Linear Strip{:else if layout === "dual"}Dual Mirrored Rails{:else}2D Matrix ({matrixCols}×{matrixRows}){/if}
+          </h2>
+          {#if hoveredIdx !== null}
+            <span class="chip acc mono">LED #{hoveredIdx} · {toHex(shownPixels[hoveredIdx] ?? [0, 0, 0, 0])}</span>
+          {/if}
+          <span class="sp"></span>
 
-      <div
-        class="preview-stage"
-        role="application"
-        aria-label="Interactive LED preview canvas"
-        onpointerup={() => (painting = false)}
-        onpointerleave={() => (painting = false)}
-      >
-        {#if layout === "ring"}
-          <svg class="studio-ring" viewBox="0 0 260 260">
-            <circle cx="130" cy="130" r="114" fill="none" stroke="var(--hairline)" stroke-width="1.2" />
-            <circle cx="130" cy="130" r="78" fill="none" stroke="var(--hairline)" stroke-width="1" stroke-dasharray="3 4" />
-            {#each ringCoords as pt (pt.i)}
-              {@const px = shownPixels[pt.i] ?? [0, 0, 0, 0]}
-              {@const lit = px[0] + px[1] + px[2] + px[3] > 18}
-              <g
-                class="led-dot"
-                role="button"
-                tabindex="-1"
-                aria-label="Paint LED {pt.i}"
-                onpointerdown={() => {
-                  painting = true;
-                  paintPixel(pt.i);
-                }}
-                onpointerenter={() => {
-                  if (painting) paintPixel(pt.i);
-                }}
-              >
-                {#if lit}
-                  <circle cx={pt.x} cy={pt.y} r="13" fill={rgbwToCss(px)} opacity="0.28" />
-                {/if}
-                <circle
-                  cx={pt.x}
-                  cy={pt.y}
-                  r={ledCount > 32 ? 5.5 : 8.5}
-                  fill={lit ? rgbwToCss(px) : "var(--inset)"}
-                  stroke="var(--border)"
-                  stroke-width="1.2"
-                />
-              </g>
-            {/each}
-            <text x="130" y="126" text-anchor="middle" fill="var(--fg)" font-size="13" font-weight="700">{masterBrightness}%</text>
-            <text x="130" y="142" text-anchor="middle" fill="var(--fg-faint)" font-size="9.5">{activeBoard ? nameOf(activeBoard) : "Preview"}</text>
-          </svg>
-        {:else}
-          <div class="strip-wrap">
-            {#each shownPixels as px, i (i)}
-              {@const lit = px[0] + px[1] + px[2] + px[3] > 18}
-              <button
-                type="button"
-                class="strip-led"
-                aria-label="Paint LED {i}"
-                style="background:{lit ? rgbwToCss(px) : 'var(--inset)'}; box-shadow:{lit ? `0 0 12px ${rgbwToCss(px)}` : 'none'}"
-                onpointerdown={() => {
-                  painting = true;
-                  paintPixel(i);
-                }}
-                onpointerenter={() => {
-                  if (painting) paintPixel(i);
-                }}
-              ></button>
-            {/each}
+          <!-- Paint Tools Bar -->
+          <div class="seg" role="radiogroup" aria-label="Pixel paint tool" data-paint-tools>
+            <button type="button" class:on={paintTool === "brush"} onclick={() => (paintTool = "brush")} title="Brush">Brush</button>
+            <button type="button" class:on={paintTool === "eraser"} onclick={() => (paintTool = "eraser")} title="Eraser">Erase</button>
+            <button type="button" class:on={paintTool === "eyedropper"} onclick={() => (paintTool = "eyedropper")} title="Pick pixel color">Pick</button>
+            <button type="button" class:on={paintTool === "bucket"} onclick={() => (paintTool = "bucket")} title="Contiguous bucket fill">Fill</button>
+            <button type="button" class:on={paintTool === "gradient"} onclick={() => (paintTool = "gradient")} title="Gradient across strip">Grad</button>
           </div>
-        {/if}
+
+          <button type="button" class="btn sm {mirrorPaint ? 'pri' : 'quiet'}" onclick={() => (mirrorPaint = !mirrorPaint)} title="Mirror symmetry painting">
+            Mirror
+          </button>
+
+          {#if layout === "strip"}
+            <div class="seg" role="radiogroup" aria-label="Strip zoom">
+              <button type="button" class:on={stripZoom === 1} onclick={() => (stripZoom = 1)}>1×</button>
+              <button type="button" class:on={stripZoom === 1.5} onclick={() => (stripZoom = 1.5)}>1.5×</button>
+              <button type="button" class:on={stripZoom === 2} onclick={() => (stripZoom = 2)}>2×</button>
+            </div>
+          {/if}
+        </div>
+
+        <!-- Frame Transform Strip -->
+        <div class="paint-strip">
+          <button type="button" class="btn sm quiet" onclick={() => transformActiveFrame("shift-l")} title="Shift pixels left">← Shift</button>
+          <button type="button" class="btn sm quiet" onclick={() => transformActiveFrame("shift-r")} title="Shift pixels right">Shift →</button>
+          <button type="button" class="btn sm quiet" onclick={() => transformActiveFrame("flip")} title="Reverse pixel order">Flip</button>
+          <button type="button" class="btn sm quiet" onclick={() => transformActiveFrame("invert")} title="Invert RGBW channels">Invert</button>
+          <button type="button" class="btn sm quiet" onclick={() => transformActiveFrame("fill")} title="Fill frame with Primary">Fill All</button>
+          <button type="button" class="btn sm quiet" onclick={() => transformActiveFrame("clear")} title="Clear frame to off">Clear</button>
+          <span class="sp"></span>
+          <button type="button" class="btn sm quiet" disabled={undoStack.length === 0} onclick={undo} title="Undo (Ctrl+Z)">↶</button>
+          <button type="button" class="btn sm quiet" disabled={redoStack.length === 0} onclick={redo} title="Redo (Ctrl+Y)">↷</button>
+        </div>
+
+        <div class="led-canvas">
+          {#if layout === "ring"}
+            <svg viewBox="0 0 280 280" class="ring-svg" aria-label="LED Ring Preview">
+              <defs>
+                <radialGradient id="pcb-bg" cx="50%" cy="50%" r="50%">
+                  <stop offset="60%" stop-color="#11161f" />
+                  <stop offset="100%" stop-color="#090c12" />
+                </radialGradient>
+              </defs>
+              <!-- Realistic matte dark PCB ring + copper mounting holes & index tick -->
+              <circle cx="140" cy="140" r="118" fill="none" stroke="url(#pcb-bg)" stroke-width="34" />
+              <circle cx="140" cy="140" r="134" fill="none" stroke="rgba(148,163,184,0.22)" stroke-width="1.2" />
+              <circle cx="140" cy="140" r="102" fill="none" stroke="rgba(148,163,184,0.14)" stroke-width="0.8" stroke-dasharray="3 3" />
+              <circle cx="140" cy="140" r="70" fill="none" stroke="rgba(148,163,184,0.2)" stroke-width="1.2" />
+              <text x="140" y="135" text-anchor="middle" fill="var(--fg-muted)" font-size="11" font-family="monospace">{ledCount} RGBW</text>
+              <text x="140" y="151" text-anchor="middle" fill="var(--fg-faint)" font-size="9.5" font-family="monospace">
+                {studioMode === "effect" ? (zones.length > 1 ? `${zones.length} ZONES` : activeZone.effect.toUpperCase()) : `KF ${activeKfIdx + 1}/${keyframes.length}`}
+              </text>
+              {#each ringCoords as pt (pt.i)}
+                {@const px = shownPixels[pt.i] ?? [0, 0, 0, 0]}
+                {@const css = rgbwToCss(px)}
+                {@const lit = px[0] + px[1] + px[2] + px[3] > 24}
+                <g
+                  role="button"
+                  tabindex="0"
+                  aria-label="LED pixel {pt.i}"
+                  onpointerdown={() => { painting = true; applyPaintAt(pt.i, true); }}
+                  onpointerenter={() => { hoveredIdx = pt.i; if (painting) applyPaintAt(pt.i, false); }}
+                  onpointerleave={() => { if (hoveredIdx === pt.i) hoveredIdx = null; }}
+                  onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") applyPaintAt(pt.i, true); }}
+                  style="cursor:crosshair"
+                >
+                  <title>LED #{pt.i} — {toHex(px)} (W:{px[3]})</title>
+                  {#if lit}
+                    <circle cx={pt.x} cy={pt.y} r="17" fill={css} opacity="0.24" />
+                  {/if}
+                  <rect x={pt.x - 8} y={pt.y - 8} width="16" height="16" rx="3" fill="#181f2a" stroke="rgba(255,255,255,0.16)" stroke-width="0.9" />
+                  <circle cx={pt.x} cy={pt.y} r="6.2" fill={css} stroke={hoveredIdx === pt.i ? "#fff" : "rgba(255,255,255,0.28)"} stroke-width={hoveredIdx === pt.i ? "1.6" : "0.8"} />
+                </g>
+              {/each}
+            </svg>
+          {:else if layout === "strip"}
+            <div class="strip-scroll">
+              <div class="strip-bar" style="gap:{Math.round(4 * stripZoom)}px">
+                {#each shownPixels as px, i (i)}
+                  {@const css = rgbwToCss(px)}
+                  {@const lit = px[0] + px[1] + px[2] + px[3] > 24}
+                  <button
+                    type="button"
+                    class="strip-led"
+                    style="width:{Math.round(24 * stripZoom)}px;height:{Math.round(38 * stripZoom)}px;background:{css};box-shadow:{lit ? `0 0 12px ${css}` : 'none'}"
+                    title="LED #{i} — {toHex(px)} W:{px[3]}"
+                    onpointerdown={() => { painting = true; applyPaintAt(i, true); }}
+                    onpointerenter={() => { hoveredIdx = i; if (painting) applyPaintAt(i, false); }}
+                    onpointerleave={() => { if (hoveredIdx === i) hoveredIdx = null; }}
+                  >
+                    <span class="mono">{i}</span>
+                  </button>
+                {/each}
+              </div>
+            </div>
+          {:else if layout === "dual"}
+            <div class="dual-rails">
+              <div class="dual-row">
+                <span class="dual-lbl mono">LEFT RAIL (0–{dualHalf - 1})</span>
+                <div class="strip-bar">
+                  {#each shownPixels.slice(0, dualHalf) as px, i (i)}
+                    {@const css = rgbwToCss(px)}
+                    {@const lit = px[0] + px[1] + px[2] + px[3] > 24}
+                    <button
+                      type="button"
+                      class="strip-led"
+                      style="background:{css};box-shadow:{lit ? `0 0 10px ${css}` : 'none'}"
+                      title="Left #{i} — {toHex(px)}"
+                      onpointerdown={() => { painting = true; applyPaintAt(i, true); }}
+                      onpointerenter={() => { hoveredIdx = i; if (painting) applyPaintAt(i, false); }}
+                      onpointerleave={() => { if (hoveredIdx === i) hoveredIdx = null; }}
+                    ><span class="mono">{i}</span></button>
+                  {/each}
+                </div>
+              </div>
+              <div class="dual-row">
+                <span class="dual-lbl mono">RIGHT RAIL ({dualHalf}–{ledCount - 1})</span>
+                <div class="strip-bar">
+                  {#each shownPixels.slice(dualHalf) as px, offset (offset)}
+                    {@const idx = dualHalf + offset}
+                    {@const css = rgbwToCss(px)}
+                    {@const lit = px[0] + px[1] + px[2] + px[3] > 24}
+                    <button
+                      type="button"
+                      class="strip-led"
+                      style="background:{css};box-shadow:{lit ? `0 0 10px ${css}` : 'none'}"
+                      title="Right #{idx} — {toHex(px)}"
+                      onpointerdown={() => { painting = true; applyPaintAt(idx, true); }}
+                      onpointerenter={() => { hoveredIdx = idx; if (painting) applyPaintAt(idx, false); }}
+                      onpointerleave={() => { if (hoveredIdx === idx) hoveredIdx = null; }}
+                    ><span class="mono">{idx}</span></button>
+                  {/each}
+                </div>
+              </div>
+            </div>
+          {:else}
+            <div class="matrix-grid" style="grid-template-columns: repeat({matrixCols}, minmax(18px, 28px));">
+              {#each matrixCells as idx (idx)}
+                {@const px = shownPixels[idx] ?? [0, 0, 0, 0]}
+                {@const css = rgbwToCss(px)}
+                {@const lit = px[0] + px[1] + px[2] + px[3] > 24}
+                <button
+                  type="button"
+                  class="mat-led"
+                  style="background:{css};box-shadow:{lit ? `0 0 8px ${css}` : 'none'}"
+                  title="Pixel #{idx} — {toHex(px)}"
+                  onpointerdown={() => { painting = true; applyPaintAt(idx, true); }}
+                  onpointerenter={() => { hoveredIdx = idx; if (painting) applyPaintAt(idx, false); }}
+                  onpointerleave={() => { if (hoveredIdx === idx) hoveredIdx = null; }}
+                ></button>
+              {/each}
+            </div>
+          {/if}
+        </div>
       </div>
 
-      <!-- Keyframe Timeline Dock -->
-      <div class="tl-box">
-        <div class="tl-hdr">
-          <b>Keyframe Timeline</b>
-          <span class="chip neu mono">{keyframes.length} keys · {totalDurationMs} ms</span>
-          <span class="grow"></span>
+      <!-- Upgraded Keyframe Timeline & Interactive Scrubbable Playhead -->
+      <div class="panel led-timeline">
+        <div class="ph">
+          <h2>Keyframe Timeline</h2>
+          <span class="chip neu mono">{playheadMs} / {totalDurationMs} ms</span>
+          <span class="sp"></span>
+          <div class="seg" role="radiogroup" aria-label="Timeline playback mode">
+            <button type="button" class:on={playbackMode === "loop"} onclick={() => (playbackMode = "loop")}>Loop</button>
+            <button type="button" class:on={playbackMode === "pingpong"} onclick={() => (playbackMode = "pingpong")}>Ping-Pong</button>
+            <button type="button" class:on={playbackMode === "once"} onclick={() => (playbackMode = "once")}>Once</button>
+          </div>
           <button
             type="button"
-            class="btn sm"
+            class="btn sm quiet"
             onclick={() => {
-              keyframes = [...keyframes, { id: nextKfId++, name: `Key ${keyframes.length + 1}`, durationMs: 350, transition: "fade", pixels: resizeFrame(activeKf.pixels, ledCount) }];
+              pushUndo();
+              keyframes = [...keyframes, { id: nextKfId++, name: `Frame ${keyframes.length + 1}`, durationMs: 350, easing: "ease", pixels: previewPixels.map((p) => [...p] as RgbaPixel) }];
               activeKfIdx = keyframes.length - 1;
               studioMode = "timeline";
             }}
           >
-            <Icon name="plus" />Add Keyframe
+            <Icon name="plus" />Add Frame
           </button>
-          {#if keyframes.length > 1}
-            <button
-              type="button"
-              class="btn sm quiet"
-              onclick={() => {
-                keyframes = keyframes.filter((_, i) => i !== activeKfIdx);
-                activeKfIdx = Math.max(0, activeKfIdx - 1);
-              }}
-            >
-              Delete
-            </button>
-          {/if}
         </div>
-        <div class="tl-cards">
+
+        <!-- Scrubbable Playhead Bar -->
+        <div class="scrub-row">
+          <input
+            type="range"
+            class="scrub-slider"
+            aria-label="Timeline playhead"
+            min="0"
+            max={Math.max(1, totalDurationMs - 1)}
+            value={playheadMs}
+            oninput={(e) => scrubTimeline(Number((e.currentTarget as HTMLInputElement).value))}
+          />
+        </div>
+
+        <div class="kf-row">
           {#each keyframes as kf, i (kf.id)}
-            <button
-              type="button"
-              class="kf-pill"
-              class:on={studioMode === "timeline" && i === activeKfIdx}
-              onclick={() => {
-                studioMode = "timeline";
-                activeKfIdx = i;
-                playing = false;
-                previewPixels = kf.pixels;
-              }}
-            >
-              <span class="kf-swatch" style="background:{rgbwToCss(kf.pixels[0] ?? [0, 0, 0, 0])}"></span>
-              <span class="ell">{kf.name}</span>
-              <span class="faint mono">{kf.durationMs}ms</span>
-            </button>
+            <div class="kf-card" class:on={studioMode === "timeline" && activeKfIdx === i}>
+              <div class="kf-top">
+                <input
+                  class="kf-name mono"
+                  aria-label="Keyframe name"
+                  value={kf.name}
+                  onfocus={() => { studioMode = "timeline"; activeKfIdx = i; }}
+                  onchange={(e) => {
+                    const val = (e.currentTarget as HTMLInputElement).value;
+                    keyframes = keyframes.map((item, idx) => (idx === i ? { ...item, name: val } : item));
+                  }}
+                />
+                <div class="kf-acts">
+                  <button type="button" class="btn sm quiet" style="height:17px;padding:0 4px" disabled={i === 0} title="Move left" onclick={() => moveKeyframe(i, -1)}>◀</button>
+                  <button type="button" class="btn sm quiet" style="height:17px;padding:0 4px" disabled={i === keyframes.length - 1} title="Move right" onclick={() => moveKeyframe(i, 1)}>▶</button>
+                  <button type="button" class="btn sm quiet" style="height:17px;padding:0 4px" title="Duplicate keyframe" onclick={() => duplicateKeyframe(i)}>⧉</button>
+                  {#if keyframes.length > 1}
+                    <button type="button" class="btn sm quiet" style="height:17px;padding:0 4px" title="Delete keyframe" onclick={() => deleteKeyframe(i)}>×</button>
+                  {/if}
+                </div>
+              </div>
+
+              <!-- Miniature Pixel-Bar Thumbnail -->
+              <button
+                type="button"
+                class="kf-thumb"
+                title="Select keyframe {kf.name}"
+                onclick={() => { studioMode = "timeline"; activeKfIdx = i; playing = false; previewPixels = kf.pixels; }}
+              >
+                {#each kf.pixels.slice(0, 32) as px, pi (pi)}
+                  <span style="background:{rgbwToCss(px)}"></span>
+                {/each}
+              </button>
+
+              <div class="kf-meta">
+                <input
+                  class="kf-ms mono"
+                  type="number"
+                  min="40"
+                  max="10000"
+                  step="50"
+                  aria-label="Duration ms"
+                  value={kf.durationMs}
+                  onchange={(e) => {
+                    const v = Math.max(40, Number((e.currentTarget as HTMLInputElement).value) || 300);
+                    keyframes = keyframes.map((item, idx) => (idx === i ? { ...item, durationMs: v } : item));
+                  }}
+                />
+                <span class="faint mono">ms</span>
+                <select
+                  class="kf-ease mono"
+                  aria-label="Keyframe easing"
+                  value={kf.easing}
+                  onchange={(e) => {
+                    const easing = (e.currentTarget as HTMLSelectElement).value as EasingKind;
+                    keyframes = keyframes.map((item, idx) => (idx === i ? { ...item, easing } : item));
+                  }}
+                >
+                  <option value="cut">Cut</option>
+                  <option value="linear">Linear</option>
+                  <option value="ease">Ease</option>
+                </select>
+              </div>
+            </div>
           {/each}
         </div>
       </div>
     </section>
 
-    <!-- Right Column: Saved Animation Library -->
-    <aside class="panel led-side">
-      <div class="ph"><h2>Animation Library</h2></div>
-      <div class="side-body">
+    <!-- Right Column: Saved Library & JSON Import/Export -->
+    <aside class="panel led-lib">
+      <div class="ph">
+        <h2>Library</h2>
+        <span class="chip neu mono">{allLibrary.length}</span>
+        <span class="sp"></span>
+        <button type="button" class="btn sm quiet" style="height:20px;padding:0 6px" onclick={exportPresetJson} title="Export active preset JSON">
+          <Icon name="download" />JSON
+        </button>
+        <label class="btn sm quiet" style="height:20px;padding:0 6px;cursor:pointer" title="Import preset JSON">
+          <Icon name="upload" />Import
+          <input type="file" accept=".json" style="display:none" onchange={importPresetJson} />
+        </label>
+      </div>
+      <div class="lib-body">
         <div class="save-row">
-          <input class="inp" placeholder="Animation name…" bind:value={saveName} />
+          <input class="inp" placeholder="Pattern name…" bind:value={saveName} />
           <button type="button" class="btn sm pri" onclick={saveCurrentAnimation}>Save</button>
         </div>
         <div class="lib-list">
           {#each allLibrary as item (item.id)}
             <div class="lib-item">
-              <div class="lib-meta">
-                <b class="ell">{item.name}</b>
-                <span class="faint mono" style="font-size:10px">{item.mode === "effect" ? item.effect : `${item.keyframes?.length ?? 0} keys`} · {item.brightness}%</span>
-              </div>
-              <button type="button" class="btn sm quiet" onclick={() => loadAnimation(item)}>Load</button>
+              <button type="button" class="lib-load" onclick={() => loadAnimation(item)}>
+                <span class="lib-swatch" style="background:{item.primary ? toHex(item.primary) : item.zones?.[0] ? toHex(item.zones[0].primary) : '#e5484d'}"></span>
+                <div class="lib-txt">
+                  <b class="ell">{item.name}</b>
+                  <span class="faint mono">{item.mode === "effect" ? (item.zones && item.zones.length > 1 ? `${item.zones.length} zones` : item.effect ?? "effect") : `${item.keyframes?.length ?? 0} frames`}</span>
+                </div>
+              </button>
               {#if !item.builtIn}
-                <button type="button" class="btn sm quiet" aria-label="Delete {item.name}" onclick={() => deleteAnimation(item.id)}>×</button>
+                <button type="button" class="btn sm quiet" style="height:22px;padding:0 5px" onclick={() => deleteAnimation(item.id)}>×</button>
               {/if}
             </div>
           {/each}
@@ -619,40 +1185,112 @@
       </div>
     </aside>
   </div>
+
+  <!-- Copy PDLib Code Modal (Java / C++20 / Python / Rust) -->
+  {#if showCodeModal}
+    <div
+      class="code-modal-bg"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Copy PDLib LED Code"
+      tabindex="-1"
+      onclick={(e) => { if (e.target === e.currentTarget) showCodeModal = false; }}
+      onkeydown={(e) => { if (e.key === "Escape") showCodeModal = false; }}
+    >
+      <div class="code-modal">
+        <div class="ph">
+          <h2>Copy PDLib LED Code</h2>
+          <span class="sp"></span>
+          <div class="seg" role="tablist" aria-label="PDLib language">
+            <button type="button" class:on={codeLang === "java"} onclick={() => (codeLang = "java")}>Java</button>
+            <button type="button" class:on={codeLang === "cpp"} onclick={() => (codeLang = "cpp")}>C++20</button>
+            <button type="button" class:on={codeLang === "python"} onclick={() => (codeLang = "python")}>Python</button>
+            <button type="button" class:on={codeLang === "rust"} onclick={() => (codeLang = "rust")}>Rust</button>
+          </div>
+          <button type="button" class="btn sm pri" onclick={copyCodeSnippet}>
+            <Icon name={codeCopied ? "check" : "copy"} />{codeCopied ? "Copied!" : "Copy"}
+          </button>
+          <button type="button" class="btn sm quiet" onclick={() => (showCodeModal = false)}>Close</button>
+        </div>
+        <pre class="code-pre mono" data-led-code-output>{generatedCode}</pre>
+      </div>
+    </div>
+  {/if}
 </main>
 
 <style>
-  .led-page { display: flex; flex-direction: column; gap: 10px; height: 100%; overflow: hidden; }
-  .led-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--border); }
-  .led-title { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
-  .stream-chk { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--fg-muted); cursor: pointer; }
-  .led-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 270px minmax(0, 1fr) 260px; gap: 10px; padding: 0 12px 12px; }
-  .led-side { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
-  .side-body { flex: 1; min-height: 0; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 10px; }
-  .field-lbl { font-size: 10.5px; font-weight: 600; color: var(--fg-faint); text-transform: uppercase; letter-spacing: 0.04em; }
-  .fx-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
-  .color-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-  .col-pick { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--fg-muted); padding: 4px 8px; border: 1px solid var(--border); border-radius: var(--r); }
-  .col-pick input { width: 28px; height: 22px; border: 0; background: transparent; cursor: pointer; }
-  .btn-row { display: flex; gap: 6px; flex-wrap: wrap; }
-  .led-center { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
-  .preview-stage { flex: 1; min-height: 0; display: grid; place-items: center; padding: 12px; background: var(--inset); }
-  .studio-ring { width: min(320px, 100%); height: min(320px, 100%); }
-  .led-dot { cursor: pointer; }
-  .strip-wrap { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; max-width: 560px; padding: 16px; border: 1px solid var(--border); border-radius: var(--r); background: var(--panel); }
-  .strip-led { width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--border); cursor: pointer; }
-  .tl-box { border-top: 1px solid var(--border); padding: 10px; display: flex; flex-direction: column; gap: 8px; }
-  .tl-hdr { display: flex; align-items: center; gap: 8px; }
-  .tl-cards { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
-  .kf-pill { display: inline-flex; align-items: center; gap: 6px; padding: 6px 9px; border-radius: var(--r); border: 1px solid var(--border); background: var(--inset); color: var(--fg); font-size: 11px; cursor: pointer; white-space: nowrap; }
-  .kf-pill.on { border-color: var(--acc); background: var(--panel); }
-  .kf-swatch { width: 10px; height: 10px; border-radius: 50%; border: 1px solid var(--border); }
-  .save-row { display: flex; gap: 6px; }
-  .save-row .inp { flex: 1; min-width: 0; }
-  .lib-list { display: flex; flex-direction: column; gap: 6px; }
-  .lib-item { display: flex; align-items: center; gap: 6px; padding: 7px 8px; border-radius: var(--r); border: 1px solid var(--border); background: var(--inset); }
-  .lib-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 11.5px; }
-  @media (max-width: 1100px) {
-    .led-grid { grid-template-columns: 1fr; overflow-y: auto; }
-  }
+  .led-page { display: flex; flex-direction: column; height: 100%; min-height: 0; gap: 8px; padding: 10px 12px; overflow: hidden; }
+  .led-bar { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; min-height: 36px; }
+  .led-title { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; }
+  .stream-chk { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--fg-muted); }
+  .hz-sel { height: 22px; font-size: 10.5px; padding: 0 4px; }
+  .led-grid { display: grid; grid-template-columns: 286px minmax(0, 1fr) 232px; gap: 8px; flex: 1; min-height: 0; overflow: hidden; }
+  @media (max-width: 1120px) { .led-grid { grid-template-columns: 256px minmax(0, 1fr); } .led-lib { display: none; } }
+  @media (max-width: 780px) { .led-grid { grid-template-columns: minmax(0, 1fr); overflow-y: auto; } }
+  .led-side, .led-lib { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+  .side-body, .lib-body { padding: 9px 10px; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; min-height: 0; flex: 1; }
+  .field-lbl { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--fg-faint); }
+  .zone-list { display: flex; flex-direction: column; gap: 4px; }
+  .zone-pill { display: flex; align-items: center; gap: 4px; padding: 3px 5px; border: 1px solid var(--border); border-radius: var(--r); background: var(--inset); }
+  .zone-pill.on { border-color: var(--accent); background: var(--accent-tint); }
+  .zone-sel { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; background: none; border: none; color: var(--fg); font-size: 11px; cursor: pointer; text-align: left; }
+  .z-sw { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+  .zone-range { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .zone-range label { display: flex; flex-direction: column; gap: 2px; font-size: 10px; color: var(--fg-faint); }
+  .zone-range input { height: 24px; padding: 0 6px; border: 1px solid var(--border); border-radius: var(--r); background: var(--inset); color: var(--fg); }
+  .fx-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; }
+  .swatch-row { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; }
+  .swatch-btn { height: 20px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.22); cursor: pointer; padding: 0; }
+  .swatch-btn:hover { transform: scale(1.08); }
+  .color-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .col-pick { display: flex; flex-direction: column; gap: 3px; font-size: 10.5px; color: var(--fg-muted); }
+  .col-pick input[type="color"] { width: 100%; height: 24px; border: 1px solid var(--border); border-radius: var(--r); background: var(--inset); padding: 2px; cursor: pointer; }
+  .toggle-row { display: flex; align-items: center; gap: 12px; }
+  .chk-mini { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--fg-muted); cursor: pointer; }
+  .bake-row { display: flex; align-items: center; gap: 6px; }
+  .bake-steps { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; color: var(--fg-muted); }
+  .bake-steps input { width: 46px; height: 24px; padding: 0 5px; border: 1px solid var(--border); border-radius: var(--r); background: var(--inset); color: var(--fg); }
+
+  .led-center { display: flex; flex-direction: column; gap: 8px; min-height: 0; min-width: 0; }
+  .led-stage-panel { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+  .paint-strip { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; padding: 4px 10px; border-bottom: 1px solid var(--hairline); background: var(--inset); }
+  .led-canvas { flex: 1; display: flex; align-items: center; justify-content: center; padding: 12px; min-height: 210px; background: radial-gradient(circle at center, rgba(229,72,77,0.06), transparent 68%); overflow: auto; }
+  .ring-svg { width: min(280px, 100%); height: auto; max-height: 280px; }
+  .strip-scroll { width: 100%; overflow-x: auto; padding: 12px 4px; display: flex; justify-content: center; }
+  .strip-bar { display: flex; flex-wrap: nowrap; gap: 4px; align-items: center; padding: 8px; border-radius: var(--r); border: 1px solid var(--border); background: #0d1118; }
+  .strip-led { width: 24px; height: 38px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.2); cursor: crosshair; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 2px; font-size: 8.5px; color: rgba(255,255,255,0.72); flex: none; }
+  .dual-rails { display: flex; flex-direction: column; gap: 12px; width: 100%; max-width: 100%; overflow-x: auto; align-items: center; }
+  .dual-row { display: flex; flex-direction: column; gap: 4px; align-items: center; max-width: 100%; }
+  .dual-lbl { font-size: 10px; color: var(--fg-faint); }
+  .matrix-grid { display: grid; gap: 4px; padding: 10px; border-radius: var(--r); border: 1px solid var(--border); background: #0d1118; }
+  .mat-led { aspect-ratio: 1; border-radius: 4px; border: 1px solid rgba(255,255,255,0.18); cursor: crosshair; padding: 0; }
+
+  .led-timeline { flex: none; display: flex; flex-direction: column; max-height: 196px; }
+  .scrub-row { padding: 4px 10px 0; }
+  .scrub-slider { width: 100%; accent-color: var(--accent); cursor: pointer; }
+  .kf-row { display: flex; gap: 6px; padding: 6px 10px 8px; overflow-x: auto; }
+  .kf-card { display: flex; flex-direction: column; gap: 5px; min-width: 158px; padding: 6px 7px; border: 1px solid var(--border); border-radius: var(--r); background: var(--inset); flex: none; }
+  .kf-card.on { border-color: var(--accent); background: var(--accent-tint); }
+  .kf-top { display: flex; align-items: center; gap: 4px; }
+  .kf-name { flex: 1; min-width: 0; height: 20px; padding: 0 4px; border: 1px solid transparent; border-radius: 3px; background: transparent; color: var(--fg); font-size: 11px; font-weight: 600; }
+  .kf-name:focus { border-color: var(--accent); background: var(--panel); outline: none; }
+  .kf-acts { display: inline-flex; gap: 2px; flex: none; }
+  .kf-thumb { display: flex; height: 12px; width: 100%; border-radius: 3px; overflow: hidden; border: 1px solid var(--border); padding: 0; cursor: pointer; background: #0b0e14; }
+  .kf-thumb span { flex: 1; height: 100%; }
+  .kf-meta { display: flex; align-items: center; gap: 4px; font-size: 10px; }
+  .kf-ms { width: 52px; height: 20px; padding: 0 4px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel); color: var(--fg); font-size: 10px; }
+  .kf-ease { height: 20px; padding: 0 3px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel); color: var(--fg); font-size: 10px; flex: 1; }
+
+  .save-row { display: flex; gap: 5px; }
+  .save-row .inp { flex: 1; min-width: 0; height: 26px; font-size: 11.5px; }
+  .lib-list { display: flex; flex-direction: column; gap: 5px; }
+  .lib-item { display: flex; align-items: center; gap: 4px; padding: 4px; border: 1px solid var(--border); border-radius: var(--r); background: var(--inset); }
+  .lib-load { flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; background: none; border: none; color: var(--fg); text-align: left; cursor: pointer; padding: 2px; }
+  .lib-swatch { width: 14px; height: 14px; border-radius: 4px; flex: none; border: 1px solid rgba(255,255,255,0.2); }
+  .lib-txt { display: flex; flex-direction: column; min-width: 0; font-size: 11px; }
+  .lib-txt span { font-size: 9.5px; }
+
+  .code-modal-bg { position: fixed; inset: 0; z-index: 90; background: rgba(6, 9, 14, 0.72); backdrop-filter: blur(4px); display: flex; align-items: center; justify-content: center; padding: 16px; }
+  .code-modal { width: min(680px, 100%); max-height: 85vh; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--border); border-radius: var(--r); overflow: hidden; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5); }
+  .code-pre { margin: 0; padding: 14px; overflow: auto; font-size: 12px; line-height: 1.5; background: var(--inset); color: var(--fg); }
 </style>

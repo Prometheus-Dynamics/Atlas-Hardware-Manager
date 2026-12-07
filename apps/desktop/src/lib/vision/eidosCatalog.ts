@@ -288,6 +288,27 @@ export const EIDOS_CATALOG: CatalogNode[] = [
     ],
     baseUs: 3400,
   },
+  {
+    id: "eidos:depth.stereo_sgbm",
+    name: "Stereo Depth & 3D Map",
+    source: "Eidos",
+    category: "Pose & Geometry",
+    desc: "Computes dense metric stereo disparity depth clouds & 3D reconstruction maps (`stereo-depth-live` / `stereo-mapping-3d-live`).",
+    inputs: [
+      { name: "left", type: "Frame" },
+      { name: "right", type: "Frame" },
+      { name: "orientation", type: "Pose" },
+    ],
+    outputs: [
+      { name: "depth", type: "Frame" },
+      { name: "map", type: "Pose" },
+    ],
+    params: [
+      { key: "num_disparities", label: "Disparities", value: 64, min: 16, max: 160, step: 16 },
+      { key: "max_depth_m", label: "Max Depth (m)", value: 6, min: 1, max: 15, step: 0.5 },
+    ],
+    baseUs: 4100,
+  },
   // ── Camera & Input (#38bdf8) ────────────────────────────────────────────────
   {
     id: "styx.camera_source",

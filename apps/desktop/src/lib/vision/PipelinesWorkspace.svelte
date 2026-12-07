@@ -111,7 +111,15 @@
   };
 
   type NewPipeSource = "template" | "blank" | "clone-local" | "clone-device";
-  type TemplateKey = "apriltag" | "hsv" | "multicam" | "mono_depth" | "contour";
+  type TemplateKey =
+    | "apriltag"
+    | "hsv"
+    | "multicam"
+    | "stereo-mapping-3d-live"
+    | "stereo-depth-live"
+    | "mono-depth-live"
+    | "mapping-3d-live"
+    | "contour";
 
   const NODE_W = 204;
   const HEADER_H = 34;
@@ -157,13 +165,40 @@
       badge: "Multi-Cam · NT4",
     },
     {
-      id: "mono_depth",
-      name: "Mono Keyframe Depth & 3D Map",
-      desc: "Single-camera monocular keyframe depth & sparse 3D mapping (`mono-depth-live` / `mapping-3d-live`) with live IMU fusion.",
+      id: "stereo-mapping-3d-live",
+      name: "Stereo 3D Reconstruction",
+      desc: "Synchronized stereo pair dense depth cloud + live 3D map reconstruction (`stereo-mapping-3d-live`) with IMU fusion.",
+      icon: "cube",
+      color: "#06b6d4",
+      nodesCount: 5,
+      badge: "Stereo · 3D Map",
+    },
+    {
+      id: "stereo-depth-live",
+      name: "Stereo Depth Cloud",
+      desc: "Metric stereo disparity depth cloud (`stereo-depth-live`) rendered live in Robot & Field Space.",
+      icon: "layers",
+      color: "#0284c7",
+      nodesCount: 3,
+      badge: "Stereo Depth",
+    },
+    {
+      id: "mono-depth-live",
+      name: "Mono Depth Cloud",
+      desc: "Single-camera monocular keyframe depth cloud (`mono-depth-live`) with live IMU fusion.",
       icon: "locate",
       color: "#0ea5e9",
+      nodesCount: 4,
+      badge: "Mono Depth",
+    },
+    {
+      id: "mapping-3d-live",
+      name: "3D SLAM Mapping",
+      desc: "Sparse 3D feature map & keyframe trajectory reconstruction (`mapping-3d-live`) with live IMU fusion.",
+      icon: "grid",
+      color: "#14b8a6",
       nodesCount: 5,
-      badge: "Mono Depth · 3D Map",
+      badge: "3D SLAM · Map",
     },
     {
       id: "contour",
@@ -266,7 +301,41 @@
         ],
       };
     }
-    if (kind === "mono_depth") {
+    if (kind === "stereo-mapping-3d-live") {
+      return {
+        cameraIds: ["cam0", "cam1"],
+        nodes: [
+          makeNode(`${prefix}1`, "styx.stereo_source", 24, 72, 1380),
+          makeNode(`${prefix}2`, "lemnos.orientation", 24, 232, 35),
+          makeNode(`${prefix}3`, "eidos:depth.stereo_sgbm", 300, 120, 4100),
+          makeNode(`${prefix}4`, "eidos:export.depth_json", 576, 68, 180),
+          makeNode(`${prefix}5`, "eidos:export.map_json", 576, 214, 140),
+        ],
+        edges: [
+          { id: `${prefix}e1`, fromNode: `${prefix}1`, fromPort: 0, toNode: `${prefix}3`, toPort: 0, type: "Frame" },
+          { id: `${prefix}e2`, fromNode: `${prefix}1`, fromPort: 1, toNode: `${prefix}3`, toPort: 1, type: "Frame" },
+          { id: `${prefix}e3`, fromNode: `${prefix}2`, fromPort: 0, toNode: `${prefix}3`, toPort: 2, type: "Pose" },
+          { id: `${prefix}e4`, fromNode: `${prefix}3`, fromPort: 0, toNode: `${prefix}4`, toPort: 0, type: "Frame" },
+          { id: `${prefix}e5`, fromNode: `${prefix}3`, fromPort: 1, toNode: `${prefix}5`, toPort: 0, type: "Pose" },
+        ],
+      };
+    }
+    if (kind === "stereo-depth-live") {
+      return {
+        cameraIds: ["cam0", "cam1"],
+        nodes: [
+          makeNode(`${prefix}1`, "styx.stereo_source", 24, 120, 1380),
+          makeNode(`${prefix}2`, "eidos:depth.stereo_sgbm", 300, 120, 4100),
+          makeNode(`${prefix}3`, "eidos:export.depth_json", 576, 120, 180),
+        ],
+        edges: [
+          { id: `${prefix}e1`, fromNode: `${prefix}1`, fromPort: 0, toNode: `${prefix}2`, toPort: 0, type: "Frame" },
+          { id: `${prefix}e2`, fromNode: `${prefix}1`, fromPort: 1, toNode: `${prefix}2`, toPort: 1, type: "Frame" },
+          { id: `${prefix}e3`, fromNode: `${prefix}2`, fromPort: 0, toNode: `${prefix}3`, toPort: 0, type: "Frame" },
+        ],
+      };
+    }
+    if (kind === "mono-depth-live" || kind === "mapping-3d-live") {
       return {
         cameraIds: ["cam0"],
         nodes: [

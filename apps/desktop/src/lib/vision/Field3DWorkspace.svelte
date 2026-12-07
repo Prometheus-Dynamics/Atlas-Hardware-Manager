@@ -37,13 +37,16 @@
   import { makeTag36h11Canvas } from "./tag36h11";
   import { mountTransform, transformMount, type Transform } from "./calibrationMath";
   import {
+    OPTICAL_TO_ROBOT_Q,
     extractQuat,
     extractVec3,
     makeTagKey,
     matchRigCamera,
     normalizeTagFamily,
+    rotateVecByQuat,
     rpyDegToWpiQuat,
     solveDetectionSample,
+    tagSpaceGroundY,
     wpiQuatToRpyDeg,
     type SolvedDetectionRow,
     type SolverRigCam,
@@ -190,8 +193,8 @@
   let lastTrailY = Number.NaN;
   let trailCoords: [number, number, number][] = [];
 
-  let uploadMapPointsFn: ((pts: Float32Array, cols: Float32Array, count: number) => void) | null = null;
-  let uploadDepthPointsFn: ((pts: Float32Array, cols: Float32Array, count: number) => void) | null = null;
+  let uploadMapPointsFn: ((fieldPts: Float32Array, robotPts: Float32Array, cols: Float32Array, count: number) => void) | null = null;
+  let uploadDepthPointsFn: ((fieldPts: Float32Array, robotPts: Float32Array, cols: Float32Array, count: number) => void) | null = null;
   let uploadTrajPointsFn: ((pts: Float32Array, count: number) => void) | null = null;
   let uploadTagTrajPointsFn: ((pts: Float32Array, count: number) => void) | null = null;
 
@@ -202,9 +205,12 @@
   const stageTagTrajPos = new Float32Array(MAX_TRAJ_PTS * 3);
 
   // Pre-allocated CPU staging buffers for incoming 3D map, depth cloud, and trajectory payloads (zero RAF allocs).
+  // Both Field-Space and Robot-Space buffers are populated so depth/map clouds render cleanly in BOTH spaces!
   const stageMapPos = new Float32Array(MAX_MAP_PTS * 3);
+  const stageRobotMapPos = new Float32Array(MAX_MAP_PTS * 3);
   const stageMapCol = new Float32Array(MAX_MAP_PTS * 3);
   const stageDepthPos = new Float32Array(MAX_DEPTH_PTS * 3);
+  const stageRobotDepthPos = new Float32Array(MAX_DEPTH_PTS * 3);
   const stageDepthCol = new Float32Array(MAX_DEPTH_PTS * 3);
   const stageTrajPos = new Float32Array(MAX_TRAJ_PTS * 3);
 
@@ -818,7 +824,7 @@
     mapRxAtMs = 0;
     mapStateLabel = null;
     mapPointCount = 0;
-    uploadMapPointsFn?.(stageMapPos, stageMapCol, 0);
+    uploadMapPointsFn?.(stageMapPos, stageRobotMapPos, stageMapCol, 0);
     if (had) markDirtyFn?.(false);
   }
 
@@ -828,7 +834,7 @@
     depthPointCount = 0;
     hasDepthStream = false;
     depthPreviewSrc = null;
-    uploadDepthPointsFn?.(stageDepthPos, stageDepthCol, 0);
+    uploadDepthPointsFn?.(stageDepthPos, stageRobotDepthPos, stageDepthCol, 0);
     if (had) markDirtyFn?.(false);
   }
 
@@ -857,6 +863,16 @@
     mapStateLabel = typeof m.state === "string" && m.state ? m.state : "tracking";
 
     // Sparse 3D map points: [[x, y, z], ...] or [[x, y, z, r, g, b], ...]
+    const mapFrame = typeof m.frame === "string" ? m.frame.toLowerCase() : "";
+    const mapCamName = typeof m.camera === "string" && m.camera ? m.camera : rigCams[0]?.id ?? "cam0";
+    const mapCam = matchRigCamera(mapCamName, rigCams);
+    const mapMountQ = mapCam.mountQuat ?? OPTICAL_TO_ROBOT_Q;
+    const isMapOptical = mapFrame === "optical" || mapFrame === "camera";
+    const isMapRobotLocal = mapFrame === "robot" || isMapOptical || !liveState.hasPose;
+    const hRad = (liveState.headingDeg * Math.PI) / 180;
+    const cosH = Math.cos(hRad);
+    const sinH = Math.sin(hRad);
+
     const pts = Array.isArray(m.points) ? (m.points as unknown[]) : [];
     let count = 0;
     for (let i = 0; i < pts.length && count < MAX_MAP_PTS; i++) {
@@ -865,16 +881,44 @@
       const x = Number(p[0]), y = Number(p[1]), z = Number(p[2]);
       if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
       const b = count * 3;
-      stageMapPos[b] = x;
-      stageMapPos[b + 1] = z;
-      stageMapPos[b + 2] = FIELD_W - y;
+      let fx = x, fy = y, fz = z;
+      let rx = x, ry = y, rz = z;
+      if (isMapOptical) {
+        const rt = rotateVecByQuat(mapMountQ, x, y, z);
+        rx = rt[0] + mapCam.x;
+        ry = rt[1] + mapCam.y;
+        rz = rt[2] + mapCam.z;
+        fx = liveState.hasPose ? liveState.x + rx * cosH - ry * sinH : rx;
+        fy = liveState.hasPose ? liveState.y + rx * sinH + ry * cosH : FIELD_W * 0.5 + ry;
+        fz = rz;
+      } else if (isMapRobotLocal) {
+        rx = x;
+        ry = y;
+        rz = z;
+        fx = liveState.hasPose ? liveState.x + rx * cosH - ry * sinH : rx;
+        fy = liveState.hasPose ? liveState.y + rx * sinH + ry * cosH : FIELD_W * 0.5 + ry;
+        fz = rz;
+      } else {
+        // Field-space map points -> also project into Robot Space relative to live robot pose!
+        const dx = x - liveState.x;
+        const dy = y - liveState.y;
+        rx = dx * cosH + dy * sinH;
+        ry = -dx * sinH + dy * cosH;
+        rz = z;
+      }
+      stageMapPos[b] = fx;
+      stageMapPos[b + 1] = fz;
+      stageMapPos[b + 2] = FIELD_W - fy;
+      stageRobotMapPos[b] = rx;
+      stageRobotMapPos[b + 1] = rz;
+      stageRobotMapPos[b + 2] = -ry;
       if (p.length >= 6 && Number.isFinite(Number(p[3]))) {
         const sc = Number(p[3]) > 1 || Number(p[4]) > 1 || Number(p[5]) > 1 ? 1 / 255 : 1;
         stageMapCol[b] = Math.max(0, Math.min(1, Number(p[3]) * sc));
         stageMapCol[b + 1] = Math.max(0, Math.min(1, Number(p[4]) * sc));
         stageMapCol[b + 2] = Math.max(0, Math.min(1, Number(p[5]) * sc));
       } else {
-        const [cr, cg, cb] = turboRgb(Math.max(0, Math.min(1, z / 2.5)));
+        const [cr, cg, cb] = turboRgb(Math.max(0, Math.min(1, fz / 2.5)));
         stageMapCol[b] = cr;
         stageMapCol[b + 1] = cg;
         stageMapCol[b + 2] = cb;
@@ -882,7 +926,7 @@
       count++;
     }
     mapPointCount = count;
-    uploadMapPointsFn?.(stageMapPos, stageMapCol, count);
+    uploadMapPointsFn?.(stageMapPos, stageRobotMapPos, stageMapCol, count);
 
     // Keyframe trajectory from map if supplied.
     const kfs = Array.isArray(m.keyframes) ? (m.keyframes as Record<string, unknown>[]) : [];
@@ -958,17 +1002,55 @@
       for (let i = 3; i < imgData.data.length; i += 4) imgData.data[i] = 255;
     }
 
+    const depthFrame = typeof d.frame === "string" ? d.frame.toLowerCase() : "";
+    const depthCamName = typeof d.camera === "string" && d.camera ? d.camera : rigCams[0]?.id ?? "cam0";
+    const depthCam = matchRigCamera(depthCamName, rigCams);
+    const depthMountQ = depthCam.mountQuat ?? OPTICAL_TO_ROBOT_Q;
+    const isDepthOptical = depthFrame === "optical" || depthFrame === "camera";
+    const isDepthField = depthFrame === "field" || (depthFrame === "" && liveState.hasPose);
+    const hRad = (liveState.headingDeg * Math.PI) / 180;
+    const cosH = Math.cos(hRad);
+    const sinH = Math.sin(hRad);
+
     for (let i = 0; i < pts.length && count < MAX_DEPTH_PTS; i++) {
       const p = pts[i];
       if (!Array.isArray(p) || p.length < 3) continue;
       const x = Number(p[0]), y = Number(p[1]), z = Number(p[2]);
       if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
       const b = count * 3;
-      stageDepthPos[b] = x;
-      stageDepthPos[b + 1] = z;
-      stageDepthPos[b + 2] = FIELD_W - y;
+      let fx = x, fy = y, fz = z;
+      let rx = x, ry = y, rz = z;
+      if (isDepthOptical) {
+        const rt = rotateVecByQuat(depthMountQ, x, y, z);
+        rx = rt[0] + depthCam.x;
+        ry = rt[1] + depthCam.y;
+        rz = rt[2] + depthCam.z;
+        fx = liveState.hasPose ? liveState.x + rx * cosH - ry * sinH : rx;
+        fy = liveState.hasPose ? liveState.y + rx * sinH + ry * cosH : FIELD_W * 0.5 + ry;
+        fz = rz;
+      } else if (isDepthField) {
+        const dx = x - liveState.x;
+        const dy = y - liveState.y;
+        rx = dx * cosH + dy * sinH;
+        ry = -dx * sinH + dy * cosH;
+        rz = z;
+      } else {
+        // Robot-local FLU depth cloud (works immediately in Robot Space with zero AprilTags!)
+        rx = x;
+        ry = y;
+        rz = z;
+        fx = liveState.hasPose ? liveState.x + rx * cosH - ry * sinH : rx;
+        fy = liveState.hasPose ? liveState.y + rx * sinH + ry * cosH : FIELD_W * 0.5 + ry;
+        fz = rz;
+      }
+      stageDepthPos[b] = fx;
+      stageDepthPos[b + 1] = fz;
+      stageDepthPos[b + 2] = FIELD_W - fy;
+      stageRobotDepthPos[b] = rx;
+      stageRobotDepthPos[b + 1] = rz;
+      stageRobotDepthPos[b + 2] = -ry;
 
-      const dist = Math.hypot(x - liveState.x, y - liveState.y, z);
+      const dist = Math.hypot(rx, ry, rz);
       const normD = Math.max(0, Math.min(1, (dist - minM) / span));
       const [tr, tg, tb] = turboRgb(1 - normD);
       let cr = tr, cg = tg, cb = tb;
@@ -986,11 +1068,9 @@
       stageDepthCol[b + 2] = cb;
 
       if (imgData && cw > 0 && ch > 0) {
-        // Project into simple forward-looking azimuth/elevation viewport for live 2D stereo depth preview.
-        const dx = x - liveState.x;
-        const dy = y - liveState.y;
-        const az = Math.atan2(-dy, Math.max(0.05, Math.hypot(dx, dy))) / 0.8;
-        const el = Math.atan2(z - 0.5, Math.max(0.05, Math.hypot(dx, dy))) / 0.6;
+        // Project into forward-looking azimuth/elevation viewport for live 2D stereo depth preview.
+        const az = Math.atan2(-ry, Math.max(0.05, Math.hypot(rx, ry))) / 0.8;
+        const el = Math.atan2(rz - 0.5, Math.max(0.05, Math.hypot(rx, ry))) / 0.6;
         const u = Math.round((0.5 + az * 0.5) * (cw - 1));
         const v = Math.round((0.5 - el * 0.5) * (ch - 1));
         if (u >= 0 && u < cw && v >= 0 && v < ch) {
@@ -1006,7 +1086,7 @@
 
     if (ctx && imgData) ctx.putImageData(imgData, 0, 0);
     depthPointCount = count;
-    uploadDepthPointsFn?.(stageDepthPos, stageDepthCol, count);
+    uploadDepthPointsFn?.(stageDepthPos, stageRobotDepthPos, stageDepthCol, count);
     markDirtyFn?.(false);
   }
 
@@ -1703,7 +1783,13 @@
         const { OrbitControls } = await loadOrbitControls();
         const { TransformControls } = await loadTransformControls();
         const { GLTFLoader } = await loadGltfLoader();
-        const { createStudioLighting, createStudioRobotMesh, disposeStudioObject, loadRazeCameraMesh } = await loadStudioScene();
+        const {
+          createStudioLighting,
+          createStudioRobotMesh,
+          disposeStudioObject,
+          loadRazeCameraMesh,
+          loadSystemcoreMesh,
+        } = await loadStudioScene();
         if (gone || !hostEl) return;
 
         const renderer = new THREE.WebGLRenderer({
@@ -2445,6 +2531,27 @@
         depthPointsObj.visible = false;
         worldRoot.add(depthPointsObj);
 
+        // Robot-Space counterparts for live 3D map & stereo depth (render directly in front of the robot at (0,0,0) +X!).
+        const robotMapGeo = new THREE.BufferGeometry();
+        const robotMapPosBuf = new Float32Array(MAX_MAP_PTS * 3);
+        robotMapGeo.setAttribute("position", new THREE.BufferAttribute(robotMapPosBuf, 3));
+        robotMapGeo.setAttribute("color", new THREE.BufferAttribute(mapColBuf, 3));
+        robotMapGeo.setDrawRange(0, 0);
+        const robotMapPointsObj = new THREE.Points(robotMapGeo, mapPointsMat);
+        robotMapPointsObj.frustumCulled = false;
+        robotMapPointsObj.visible = false;
+        scene.add(robotMapPointsObj);
+
+        const robotDepthGeo = new THREE.BufferGeometry();
+        const robotDepthPosBuf = new Float32Array(MAX_DEPTH_PTS * 3);
+        robotDepthGeo.setAttribute("position", new THREE.BufferAttribute(robotDepthPosBuf, 3));
+        robotDepthGeo.setAttribute("color", new THREE.BufferAttribute(depthColBuf, 3));
+        robotDepthGeo.setDrawRange(0, 0);
+        const robotDepthPointsObj = new THREE.Points(robotDepthGeo, depthPointsMat);
+        robotDepthPointsObj.frustumCulled = false;
+        robotDepthPointsObj.visible = false;
+        scene.add(robotDepthPointsObj);
+
         const trajGeo = new THREE.BufferGeometry();
         const trajPosBuf = new Float32Array(MAX_TRAJ_PTS * 3);
         trajGeo.setAttribute("position", new THREE.BufferAttribute(trajPosBuf, 3));
@@ -2499,28 +2606,36 @@
         let gpuTrajCount = 0;
         let gpuTagTrajCount = 0;
 
-        uploadMapPointsFn = (pts, cols, count) => {
+        uploadMapPointsFn = (fieldPts, robotPts, cols, count) => {
           const n = Math.min(count, MAX_MAP_PTS);
           if (n > 0) {
-            mapPosBuf.set(pts.subarray(0, n * 3));
+            mapPosBuf.set(fieldPts.subarray(0, n * 3));
+            robotMapPosBuf.set(robotPts.subarray(0, n * 3));
             mapColBuf.set(cols.subarray(0, n * 3));
             mapGeo.attributes.position!.needsUpdate = true;
             mapGeo.attributes.color!.needsUpdate = true;
+            robotMapGeo.attributes.position!.needsUpdate = true;
+            robotMapGeo.attributes.color!.needsUpdate = true;
           }
           gpuMapCount = n;
           mapGeo.setDrawRange(0, n);
+          robotMapGeo.setDrawRange(0, n);
           markDirty(false);
         };
-        uploadDepthPointsFn = (pts, cols, count) => {
+        uploadDepthPointsFn = (fieldPts, robotPts, cols, count) => {
           const n = Math.min(count, MAX_DEPTH_PTS);
           if (n > 0) {
-            depthPosBuf.set(pts.subarray(0, n * 3));
+            depthPosBuf.set(fieldPts.subarray(0, n * 3));
+            robotDepthPosBuf.set(robotPts.subarray(0, n * 3));
             depthColBuf.set(cols.subarray(0, n * 3));
             depthGeo.attributes.position!.needsUpdate = true;
             depthGeo.attributes.color!.needsUpdate = true;
+            robotDepthGeo.attributes.position!.needsUpdate = true;
+            robotDepthGeo.attributes.color!.needsUpdate = true;
           }
           gpuDepthCount = n;
           depthGeo.setDrawRange(0, n);
+          robotDepthGeo.setDrawRange(0, n);
           markDirty(false);
         };
         uploadTrajPointsFn = (pts, count) => {
@@ -2571,6 +2686,17 @@
         };
         rebuildRobotChassisFn = rebuildRobotChassis;
         rebuildRobotChassis();
+
+        // Mount the textured official WPILib SystemCore controller cleanly on the robot electronics deck.
+        const deckControllerGroup = new THREE.Group();
+        deckControllerGroup.position.set(-0.14, 0.146, 0);
+        deckControllerGroup.rotation.x = -Math.PI / 2;
+        robot.add(deckControllerGroup);
+        void loadSystemcoreMesh({ edgeLines: prefs.quality3d !== "low", scale: 1.0 }).then((scMesh) => {
+          if (gone) return;
+          deckControllerGroup.add(scMesh);
+          markDirty(true);
+        });
 
         // Camera FOV Frustums: apex at lens (0, 0, 0), widening outward along local +Z
         const frustums = new Map<string, InstanceType<typeof THREE.Group>>();
@@ -2897,15 +3023,20 @@
 
           // Strict Coordinate Space Visibility & Clamped Zoom Bounds (never clip under floor or into void!)
           const inFieldLive = workspaceMode === "live" && effectiveSpace === "field";
+          const inRobotLive = workspaceMode === "live" && effectiveSpace === "robot";
           const inTagLive = workspaceMode === "live" && effectiveSpace === "tag";
           fieldGroup.visible = showField;
           studio.setGroundVisible(!showField);
-          // Lower the Tag-Space studio floor below the robot when the focused tag is mounted above the robot base.
-          studio.groundGroup.position.y = inTagLive && showRobot ? Math.min(0, robot.position.y - 0.01) : 0;
+          // Keep the studio ground strictly fixed at Y = 0 in Tag Space (never chase robot.position.y,
+          // which made the stationary tag at (0,0,0) appear to bob up and down!).
+          studio.groundGroup.position.y = inTagLive ? tagSpaceGroundY(robot.position.y) : 0;
           originAxes.visible = !showField;
-          // Field-Space map, depth cloud, and field trackline render ONLY in Field Space!
+          // Field-Space map, depth cloud, and field trackline render in Field Space; Robot-Space map/depth
+          // clouds render directly in front of the robot in Robot Space even with zero AprilTags visible!
           mapPointsObj.visible = inFieldLive && showMapLayer && gpuMapCount > 0;
           depthPointsObj.visible = inFieldLive && showDepthLayer && gpuDepthCount > 0;
+          robotMapPointsObj.visible = inRobotLive && showMapLayer && gpuMapCount > 0;
+          robotDepthPointsObj.visible = inRobotLive && showDepthLayer && gpuDepthCount > 0;
           trajLineObj.visible = inFieldLive && showTrajLayer && gpuTrajCount >= 2;
           kfPointsObj.visible = inFieldLive && showTrajLayer && gpuTrajCount > 0;
           // Tag-Space dedicated robot trail renders ONLY in Tag Space (Robot Space has NO robot trackline!).
@@ -3582,8 +3713,15 @@
               <span style="color:{pose.visibleTags.length > 0 ? 'var(--ok)' : 'var(--fg-muted)'}">
                 {pose.visibleTags.length > 0
                   ? `Tracking: ${pose.visibleTags.map((k) => (k.startsWith("36h11:") ? `#${k.slice(6)}` : k.replace(":", " #"))).join(", ")}`
-                  : "Standby"}
+                  : depthPointCount > 0 || mapPointCount > 0
+                    ? "3D Cloud Live"
+                    : "Standby"}
               </span>
+              {#if depthPointCount > 0 || mapPointCount > 0}
+                <span data-hud-cloud-stats style="color:var(--accent-text)">
+                  {#if depthPointCount > 0} · Depth {depthPointCount.toLocaleString()} pts{/if}{#if mapPointCount > 0} · Map {mapPointCount.toLocaleString()} pts{/if}
+                </span>
+              {/if}
             </div>
             <div class="faint">
               {#if coordSpace === "robot"}

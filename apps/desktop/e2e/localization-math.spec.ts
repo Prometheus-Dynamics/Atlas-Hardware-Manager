@@ -6,6 +6,7 @@ import {
   quatMul,
   rotateVecByQuat,
   solveDetectionSample,
+  tagSpaceGroundY,
   transformFromThreeMountQuat,
   type MapTag,
   type Quat,
@@ -278,5 +279,29 @@ test("transformFromThreeMountQuat round-trips CalibrationWorkspace gizmo angles 
     expect(m.turn).toBeCloseTo(yaw, 2);
     expect(-m.tilt).toBeCloseTo(pitchDown, 2);
     expect(m.roll).toBeCloseTo(roll, 2);
+  }
+});
+
+test("Tag Space ground reference Y stays strictly invariant at 0 across vertical robot motion", () => {
+  // Simulate robot moving vertically relative to Tag #1 (tag mounted above or below camera).
+  const cameraHeights = [-0.6, -0.36, 0.0, 0.45, 1.1];
+  for (const ty of cameraHeights) {
+    const res = solveDetectionSample(
+      {
+        camera: "cam0",
+        family: "apriltag_36h11",
+        poses: [{ id: 1, translation: [0, ty, 1.5], quat: [1, 0, 0, 0] }],
+        robot_pose: { valid: false, inlier_tags: 0 },
+      },
+      [RAZE_CAM],
+      [TAG_1],
+      { x: 0, y: 0, headingDeg: 0 },
+      null,
+    );
+    const det = res.detections[0]!;
+    expect(det.tagToRobotPos).not.toBeNull();
+    const robotThreeY = det.tagToRobotPos![2];
+    // Tag stays locked at (0,0,0) and studio ground stays strictly at Y = 0 regardless of robotThreeY.
+    expect(tagSpaceGroundY(robotThreeY)).toBe(0);
   }
 });
