@@ -26,6 +26,7 @@
   import { prefs, setPref, type Quality3D } from "../stores/prefs.svelte";
   import {
     fleetRig,
+    robotChassis,
     removeRigEntry,
     syncRigEntryToBoard,
     toggleRigLink,
@@ -35,6 +36,19 @@
   } from "../stores/rig.svelte";
   import { makeTag36h11Canvas } from "./tag36h11";
   import { mountTransform, transformMount, type Transform } from "./calibrationMath";
+  import {
+    extractQuat,
+    extractVec3,
+    makeTagKey,
+    normalizeTagFamily,
+    rpyDegToWpiQuat,
+    solveDetectionSample,
+    wpiQuatToRpyDeg,
+    type SolvedDetectionRow,
+    type SolverRigCam,
+    type TagFamily,
+    type TagKey,
+  } from "./localizationMath";
 
   let {
     boardId = "",
@@ -51,8 +65,6 @@
   const FIELD_L = 16.54;
   const FIELD_W = 8.21;
 
-  type TagFamily = "36h11" | "16h5" | "25h9" | "36h10" | "aruco_4x4" | "aruco_5x5" | "aruco_6x6";
-  type TagKey = string; // `${TagFamily}:${number}`
   const TAG_FAMILIES: readonly { id: TagFamily; label: string; bits: number; maxId: number }[] = [
     { id: "36h11", label: "36h11", bits: 6, maxId: 586 },
     { id: "16h5", label: "16h5", bits: 4, maxId: 29 },
@@ -79,12 +91,8 @@
     0x01e74c9, 0x00b9e53, 0x1fe32a5,
   ];
 
-  function makeTagKey(family: TagFamily, id: number): TagKey {
-    return `${family}:${id}`;
-  }
-
   function tagKeyOf(t: Pick<TagDef, "family" | "id">): TagKey {
-    return `${t.family}:${t.id}`;
+    return makeTagKey(t.family, t.id);
   }
 
   type TagDef = {
@@ -107,41 +115,8 @@
   type GizmoMode = "translate" | "rotate";
   type CamView = string;
   type CoordSpace = "field" | "robot" | "tag";
-  type DetectionRow = {
-    tagKey: TagKey;
-    tagId: number;
-    family: TagFamily;
-    camId: string;
-    camLabel: string;
-    camColor: string;
-    camColorInt: number;
-    distM: number;
-    x: number;
-    y: number;
-    z: number;
-    robotX: number | null;
-    robotY: number | null;
-    robotZ: number | null;
-    robotQuat: [number, number, number, number] | null;
-    tagToRobotPos: [number, number, number] | null;
-    tagToRobotQuat: [number, number, number, number] | null;
-    yawDeg: number;
-    pitchDeg: number;
-  };
-  type RigCam = {
-    id: string;
-    styxId: string;
-    label: string;
-    colorHex: string;
-    colorInt: number;
-    x: number;
-    y: number;
-    z: number;
-    yawDeg: number;
-    pitchDeg: number;
-    rollDeg: number;
-    mountQuat: [number, number, number, number] | null;
-  };
+  type DetectionRow = SolvedDetectionRow;
+  type RigCam = SolverRigCam;
 
   let workspaceMode = $state<WorkspaceMode>("live");
   let gizmoMode = $state<GizmoMode>("translate");
@@ -320,64 +295,8 @@
     applySnapshot(next);
   }
 
-  function normalizeTagFamily(raw: unknown): TagFamily {
-    if (typeof raw !== "string") return "36h11";
-    const s = raw.trim().toLowerCase().replace(/^tag/, "").replace(/[\s-]+/g, "_");
-    if (s === "36h11") return "36h11";
-    if (s === "16h5") return "16h5";
-    if (s === "25h9") return "25h9";
-    if (s === "36h10") return "36h10";
-    if (s === "aruco_4x4" || s === "aruco4x4" || s === "4x4") return "aruco_4x4";
-    if (s === "aruco_5x5" || s === "aruco5x5" || s === "5x5") return "aruco_5x5";
-    if (s === "aruco_6x6" || s === "aruco6x6" || s === "6x6") return "aruco_6x6";
-    return "36h11";
-  }
-
   function tagFamilyLabel(fam: TagFamily): string {
     return TAG_FAMILIES.find((f) => f.id === fam)?.label ?? fam;
-  }
-
-  // WPILib FRC intrinsic ZYX (roll-X, pitch-Y, yaw-Z) <-> WPILib Quaternion {W, X, Y, Z}
-  // Mapping WPILib (+X fwd, +Y left, +Z up) -> Three.js (+X, +Y up = +Z_w, +Z = -Y_w):
-  // q_three = (x: q_w.X, y: q_w.Z, z: -q_w.Y, w: q_w.W)
-  function rpyDegToWpiQuat(rollDeg: number, pitchDeg: number, yawDeg: number): { W: number; X: number; Y: number; Z: number } {
-    const hr = ((rollDeg * Math.PI) / 180) * 0.5;
-    const hp = ((pitchDeg * Math.PI) / 180) * 0.5;
-    const hy = ((yawDeg * Math.PI) / 180) * 0.5;
-    const cr = Math.cos(hr);
-    const sr = Math.sin(hr);
-    const cp = Math.cos(hp);
-    const sp = Math.sin(hp);
-    const cy = Math.cos(hy);
-    const sy = Math.sin(hy);
-    return {
-      W: cr * cp * cy + sr * sp * sy,
-      X: sr * cp * cy - cr * sp * sy,
-      Y: cr * sp * cy + sr * cp * sy,
-      Z: cr * cp * sy - sr * sp * cy,
-    };
-  }
-
-  function wpiQuatToRpyDeg(W: number, X: number, Y: number, Z: number): { roll: number; pitch: number; yaw: number } {
-    const norm = Math.hypot(W, X, Y, Z) || 1;
-    const w = W / norm;
-    const x = X / norm;
-    const y = Y / norm;
-    const z = Z / norm;
-    const sinrCosp = 2 * (w * x + y * z);
-    const cosrCosp = 1 - 2 * (x * x + y * y);
-    const roll = (Math.atan2(sinrCosp, cosrCosp) * 180) / Math.PI;
-    const sinp = 2 * (w * y - z * x);
-    const pitch =
-      (Math.abs(sinp) >= 1 ? Math.sign(sinp) * (Math.PI / 2) : Math.asin(sinp)) * (180 / Math.PI);
-    const sinyCosp = 2 * (w * z + x * y);
-    const cosyCosp = 1 - 2 * (y * y + z * z);
-    const yaw = (Math.atan2(sinyCosp, cosyCosp) * 180) / Math.PI;
-    return {
-      roll: normDeg(roll),
-      pitch: normDeg(pitch),
-      yaw: normDeg(yaw),
-    };
   }
 
   const CAM_COLORS: readonly { hex: string; int: number }[] = [
@@ -473,7 +392,15 @@
     cameras.forEach((cam, idx) => {
       const col = CAM_COLORS[idx % CAM_COLORS.length]!;
       const sid = styxIdOf(cam);
-      const rigHit = fleetRig.entries.find((e) => e.boardId === boardId && (e.cameraId === sid || e.cameraId === cam.id));
+      const baseSid = sid.replace(/\.(isp\d+|preview|main|sub)$/i, "");
+      const rigHit = fleetRig.entries.find(
+        (e) =>
+          e.boardId === boardId &&
+          (e.cameraId === sid ||
+            e.cameraId === cam.id ||
+            e.cameraId === baseSid ||
+            e.cameraId.replace(/\.(isp\d+|preview|main|sub)$/i, "") === baseSid),
+      );
       const m = savedMounts[cam.id] ?? savedMounts[sid];
       const x = rigHit ? rigHit.forward : (m?.x ?? 0.34);
       const y = rigHit ? rigHit.left : (m?.y ?? 0);
@@ -626,8 +553,13 @@
       for (let i = 0; i < list.length; i++) {
         const cam = list[i]!;
         const sid = styxIdOf(cam);
+        const baseSid = sid.replace(/\.(isp\d+|preview|main|sub)$/i, "");
+        const candidates: string[] = [];
+        for (const c of [sid, baseSid, cam.id, ...(i === 0 ? [""] : [])]) {
+          if (!candidates.includes(c)) candidates.push(c);
+        }
         let decoded: ReturnType<typeof decodeMountTransform> | null = null;
-        for (const candidate of sid !== cam.id ? [sid, cam.id] : [cam.id]) {
+        for (const candidate of candidates) {
           try {
             const res = await call<{ transform?: Transform | null }>("board.camera.mount.get", {
               id: bid,
@@ -647,6 +579,35 @@
         if (decoded) {
           next[cam.id] = decoded;
           if (sid !== cam.id) next[sid] = decoded;
+          // Seed shared fleet rig when board has a saved mount not yet recorded in local rig state.
+          const hasRig = untrack(() =>
+            fleetRig.entries.some(
+              (e) =>
+                e.boardId === bid &&
+                (e.cameraId === sid ||
+                  e.cameraId === cam.id ||
+                  e.cameraId.replace(/\.(isp\d+|preview|main|sub)$/i, "") === baseSid),
+            ),
+          );
+          if (!hasRig) {
+            const lo = bid.toLowerCase();
+            untrack(() =>
+              upsertRigEntry({
+                boardId: bid,
+                boardName,
+                cameraId: sid,
+                label: cam.name || cam.id,
+                kind: lo.includes("raze") ? "raze" : lo.includes("esp32") ? "esp32" : "other",
+                forward: decoded.x,
+                left: decoded.y,
+                up: decoded.z,
+                turn: decoded.yawDeg,
+                tilt: decoded.pitchDeg,
+                roll: decoded.rollDeg,
+                linked: true,
+              }),
+            );
+          }
         }
       }
       if (alive) {
@@ -657,62 +618,6 @@
       alive = false;
     };
   });
-
-  function rotateVecByQuat(q: [number, number, number, number], vx: number, vy: number, vz: number): [number, number, number] {
-    const [w, x, y, z] = q;
-    const tx = 2 * (y * vz - z * vy);
-    const ty = 2 * (z * vx - x * vz);
-    const tz = 2 * (x * vy - y * vx);
-    return [
-      vx + w * tx + (y * tz - z * ty),
-      vy + w * ty + (z * tx - x * tz),
-      vz + w * tz + (x * ty - y * tx),
-    ];
-  }
-
-  function quatMul(a: [number, number, number, number], b: [number, number, number, number]): [number, number, number, number] {
-    return [
-      a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
-      a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
-      a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
-      a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
-    ];
-  }
-
-  function quatConj(q: [number, number, number, number]): [number, number, number, number] {
-    return [q[0], -q[1], -q[2], -q[3]];
-  }
-
-  // Optical camera frame (+X right, +Y down, +Z forward) -> WPILib robot frame (+X fwd, +Y left, +Z up).
-  const OPTICAL_TO_ROBOT_Q: [number, number, number, number] = [0.5, -0.5, 0.5, -0.5];
-
-  function extractQuat(rot: unknown): [number, number, number, number] | null {
-    if (!rot || typeof rot !== "object") return null;
-    if (Array.isArray(rot) && rot.length >= 4) {
-      const w = Number(rot[0]), x = Number(rot[1]), y = Number(rot[2]), z = Number(rot[3]);
-      const n = Math.hypot(w, x, y, z);
-      return Number.isFinite(n) && n > 1e-6 ? [w / n, x / n, y / n, z / n] : null;
-    }
-    const r = rot as Record<string, unknown>;
-    const qObj = (r.quaternion && typeof r.quaternion === "object" ? r.quaternion : r) as Record<string, unknown>;
-    const w = Number(qObj.W ?? qObj.w);
-    const x = Number(qObj.X ?? qObj.x);
-    const y = Number(qObj.Y ?? qObj.y);
-    const z = Number(qObj.Z ?? qObj.z);
-    const n = Math.hypot(w, x, y, z);
-    return Number.isFinite(n) && n > 1e-6 ? [w / n, x / n, y / n, z / n] : null;
-  }
-
-  function extractVec3(v: unknown): [number, number, number] | null {
-    if (!v || typeof v !== "object") return null;
-    if (Array.isArray(v) && v.length >= 3) {
-      const x = Number(v[0]), y = Number(v[1]), z = Number(v[2]);
-      return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) ? [x, y, z] : null;
-    }
-    const o = v as Record<string, unknown>;
-    const x = Number(o.x), y = Number(o.y), z = Number(o.z);
-    return Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z) ? [x, y, z] : null;
-  }
 
   function clearTrail() {
     trailCoords = [];
@@ -946,209 +851,31 @@
     activeGraphName = typeof sample.graph === "string" && sample.graph ? sample.graph : null;
     poseRateHz = typeof sample.rate_hz === "number" && Number.isFinite(sample.rate_hz) ? sample.rate_hz : null;
 
-    const camName = typeof sample.camera === "string" && sample.camera ? sample.camera : rigCams[0]?.id ?? "cam0";
-    const matchedCam =
-      rigCams.find((c) => c.id === camName || c.styxId === camName || c.label === camName) ??
-      rigCams[0] ?? {
-        id: camName,
-        styxId: camName,
-        label: camName,
-        colorHex: CAM_COLORS[0]!.hex,
-        colorInt: CAM_COLORS[0]!.int,
-        x: 0.34,
-        y: 0,
-        z: 0.36,
-        yawDeg: 0,
-        pitchDeg: 0,
-        rollDeg: 0,
-        mountQuat: null,
-      };
-    const mountQ: [number, number, number, number] = matchedCam.mountQuat ?? OPTICAL_TO_ROBOT_Q;
-
-    const detArr = Array.isArray(sample.detections) ? (sample.detections as Record<string, unknown>[]) : [];
-    const poseArr = Array.isArray(sample.poses) ? (sample.poses as Record<string, unknown>[]) : [];
-    const defaultFam = normalizeTagFamily(typeof sample.family === "string" ? sample.family : "36h11");
-
-    const poseById = new Map<number, Record<string, unknown>>();
-    for (const p of poseArr) {
-      const pid = Number(p?.id ?? p?.tag_id ?? NaN);
-      if (Number.isFinite(pid)) poseById.set(pid, p);
-    }
-
-    const tagLookup = new Map<TagKey, TagDef>();
-    for (const t of tags) tagLookup.set(tagKeyOf(t), t);
-
-    // 1. Check for an explicit VALID field-space robot pose on the sample if the pipeline solved multi-tag localization.
-    //    When the board sends `{ valid: false, inlier_tags: 0 }`, fall back to solving from the Tag Map below.
-    let solvedX = 0;
-    let solvedY = 0;
-    let solvedSin = 0;
-    let solvedCos = 0;
-    let poseCount = 0;
-
-    const explicitRobot = (sample.robot_pose ?? sample.field_to_robot ?? sample.field_pose) as Record<string, unknown> | undefined;
-    let hasValidExplicitPose = false;
-    let nextPoseSource: "vision+imu" | "imu_coast" | "vision" | null = null;
-    let nextPoseImuFused: boolean | null = null;
-    let nextPoseInliers: number | null = null;
-    let nextPoseRms: number | null = null;
-
-    if (explicitRobot && typeof explicitRobot === "object" && explicitRobot.valid !== false) {
-      const tr = extractVec3(explicitRobot.translation ?? explicitRobot);
-      if (tr) {
-        hasValidExplicitPose = true;
-        solvedX = tr[0];
-        solvedY = tr[1];
-        const rq = extractQuat(explicitRobot.quat ?? explicitRobot.rotation ?? explicitRobot);
-        const yawRad = rq
-          ? (wpiQuatToRpyDeg(rq[0], rq[1], rq[2], rq[3]).yaw * Math.PI) / 180
-          : Number.isFinite(Number(explicitRobot.yaw_deg ?? explicitRobot.heading_deg ?? explicitRobot.yaw))
-            ? (Number(explicitRobot.yaw_deg ?? explicitRobot.heading_deg ?? explicitRobot.yaw) * Math.PI) / 180
-            : ((liveImuYaw ?? 0) * Math.PI) / 180;
-        solvedCos = Math.cos(yawRad);
-        solvedSin = Math.sin(yawRad);
-        poseCount = 1;
-
-        const rawSrc = typeof explicitRobot.source === "string" ? explicitRobot.source.toLowerCase() : "";
-        nextPoseImuFused = typeof explicitRobot.imu_fused === "boolean" ? explicitRobot.imu_fused : null;
-        if (rawSrc === "vision+imu" || rawSrc === "imu_coast" || rawSrc === "vision") {
-          nextPoseSource = rawSrc;
-        } else if (nextPoseImuFused === true) {
-          nextPoseSource = "vision+imu";
-        } else if (nextPoseImuFused === false) {
-          nextPoseSource = "vision";
-        }
-        if (typeof explicitRobot.inlier_tags === "number" && Number.isFinite(explicitRobot.inlier_tags)) {
-          nextPoseInliers = Math.round(explicitRobot.inlier_tags);
-        } else if (Array.isArray(explicitRobot.inlier_ids)) {
-          nextPoseInliers = explicitRobot.inlier_ids.length;
-        }
-        if (typeof explicitRobot.rms_px === "number" && Number.isFinite(explicitRobot.rms_px)) {
-          nextPoseRms = explicitRobot.rms_px;
-        }
-      }
-    }
-
-    // 2. Parse each real tag detection + camera-to-target 3D pose from the board.
-    const nextRows: DetectionRow[] = [];
-    const seenKeys = new Set<TagKey>();
-    const sourceItems = detArr.length > 0 ? detArr : poseArr;
-
-    for (let idx = 0; idx < sourceItems.length; idx++) {
-      const item = sourceItems[idx]!;
-      const idNum = Number(item.id ?? item.tag_id ?? item.fiducial_id ?? NaN);
-      if (!Number.isFinite(idNum)) continue;
-      const tagId = Math.round(idNum);
-      const family = normalizeTagFamily(String(item.family ?? item.tag_family ?? defaultFam));
-      const tagKey = makeTagKey(family, tagId);
-      if (seenKeys.has(tagKey)) continue;
-      seenKeys.add(tagKey);
-
-      const poseItem = poseById.get(tagId) ?? (detArr.length > 0 ? poseArr[idx] : item) ?? null;
-      const poseObj = (poseItem?.pose ?? item.pose ?? item.camera_to_target ?? poseItem) as Record<string, unknown> | null;
-      const trans = extractVec3(poseObj?.translation ?? item.translation);
-      const rotQ = extractQuat(poseObj?.rotation ?? item.rotation);
-
-      let robX: number | null = null;
-      let robY: number | null = null;
-      let robZ: number | null = null;
-      let robotQuat: [number, number, number, number] | null = null;
-      let tagToRobotPos: [number, number, number] | null = null;
-      let tagToRobotQuat: [number, number, number, number] | null = null;
-      let distM = 0;
-      let yawDeg = 0;
-      let pitchDeg = 0;
-
-      if (trans && Math.hypot(trans[0], trans[1], trans[2]) > 0.01) {
-        // Transform camera-optical translation to WPILib robot frame via calibrated camera mount.
-        const rotT = rotateVecByQuat(mountQ, trans[0], trans[1], trans[2]);
-        robX = rotT[0] + matchedCam.x;
-        robY = rotT[1] + matchedCam.y;
-        robZ = rotT[2] + matchedCam.z;
-        distM = Math.hypot(trans[0], trans[1], trans[2]);
-        yawDeg = (Math.atan2(robY, robX) * 180) / Math.PI;
-        pitchDeg = (Math.atan2(robZ - matchedCam.z, Math.hypot(robX - matchedCam.x, robY - matchedCam.y)) * 180) / Math.PI;
-
-        if (rotQ) {
-          // T_robot_tag = T_robot_cam * T_cam_tag; invert directly for Tag Space (`T_tag_robot`).
-          robotQuat = quatMul(mountQ, rotQ);
-          tagToRobotQuat = quatConj(robotQuat);
-          tagToRobotPos = rotateVecByQuat(tagToRobotQuat, -robX, -robY, -robZ);
-        }
-
-        // If no valid explicit robot_pose was sent, solve field pose from matched Tag Map entry + tag rotation.
-        const mapTag = tagLookup.get(tagKey);
-        if (!hasValidExplicitPose && mapTag && tagToRobotQuat && tagToRobotPos) {
-          const fqObj = rpyDegToWpiQuat(mapTag.roll, mapTag.pitch, mapTag.yaw);
-          const qFieldTag: [number, number, number, number] = [fqObj.W, fqObj.X, fqObj.Y, fqObj.Z];
-          const qFieldRobot = quatMul(qFieldTag, tagToRobotQuat);
-          const tFieldRobot = rotateVecByQuat(qFieldTag, tagToRobotPos[0], tagToRobotPos[1], tagToRobotPos[2]);
-          const fx = mapTag.x + tFieldRobot[0];
-          const fy = mapTag.y + tFieldRobot[1];
-          if (Number.isFinite(fx) && Number.isFinite(fy) && fx > -2 && fx < FIELD_L + 2 && fy > -2 && fy < FIELD_W + 2) {
-            const rYawRad = (wpiQuatToRpyDeg(qFieldRobot[0], qFieldRobot[1], qFieldRobot[2], qFieldRobot[3]).yaw * Math.PI) / 180;
-            solvedX += fx;
-            solvedY += fy;
-            solvedCos += Math.cos(rYawRad);
-            solvedSin += Math.sin(rYawRad);
-            poseCount++;
-          }
-        }
-      }
-
-      const mapTag = tagLookup.get(tagKey);
-      nextRows.push({
-        tagKey,
-        tagId,
-        family,
-        camId: matchedCam.id,
-        camLabel: matchedCam.label,
-        camColor: matchedCam.colorHex,
-        camColorInt: matchedCam.colorInt,
-        distM: round2(distM),
-        x: round2(robX ?? mapTag?.x ?? 0),
-        y: round2(robY ?? mapTag?.y ?? 0),
-        z: round2(robZ ?? mapTag?.z ?? 0),
-        robotX: robX,
-        robotY: robY,
-        robotZ: robZ,
-        robotQuat,
-        tagToRobotPos,
-        tagToRobotQuat,
-        yawDeg: round1(yawDeg),
-        pitchDeg: round1(pitchDeg),
-      });
-    }
+    const solved = solveDetectionSample(sample, rigCams, tags, liveState, liveImuYaw);
+    const nextRows = solved.detections;
 
     if (coordSpace === "tag" && nextRows.length > 0 && !nextRows.some((r) => r.tagKey === focusedTagKey)) {
       focusedTagKey = nextRows[0]!.tagKey;
     }
 
-    const hasPoseNow = poseCount > 0;
-    const rx = hasPoseNow ? solvedX / poseCount : liveState.x;
-    const ry = hasPoseNow ? solvedY / poseCount : liveState.y;
-    const headingDeg = hasPoseNow
-      ? Math.round((Math.atan2(solvedSin, solvedCos) * 180) / Math.PI)
-      : liveState.headingDeg;
-
     liveState = {
-      hasPose: hasPoseNow,
-      x: rx,
-      y: ry,
-      headingDeg,
+      hasPose: solved.hasPose,
+      x: solved.x,
+      y: solved.y,
+      headingDeg: solved.headingDeg,
       detections: nextRows,
       rxAtMs: performance.now(),
     };
-    if (hasPoseNow) pushTrailPoint(rx, ry, 0.06);
-    hasLivePose = hasPoseNow;
-    poseSource = hasPoseNow ? (nextPoseSource ?? "vision") : null;
-    poseImuFused = hasPoseNow ? nextPoseImuFused : null;
-    poseInlierTags = hasPoseNow ? nextPoseInliers : null;
-    poseRmsPx = hasPoseNow ? nextPoseRms : null;
+    if (solved.hasPose) pushTrailPoint(solved.x, solved.y, 0.06);
+    hasLivePose = solved.hasPose;
+    poseSource = solved.poseSource;
+    poseImuFused = solved.poseImuFused;
+    poseInlierTags = solved.poseInlierTags;
+    poseRmsPx = solved.poseRmsPx;
     pose = {
-      x: rx,
-      y: ry,
-      headingDeg,
+      x: solved.x,
+      y: solved.y,
+      headingDeg: solved.headingDeg,
       visibleTags: nextRows.map((d) => d.tagKey).sort((a, b) => a.localeCompare(b)),
     };
     detections = [...nextRows].sort((a, b) => a.distM - b.distM);
@@ -1160,6 +887,7 @@
   }
 
   let rebuildCamsFn: ((cams: RigCam[]) => void) | null = null;
+  let rebuildRobotChassisFn: (() => void) | null = null;
 
   const selectedTag = $derived(tags.find((t) => tagKeyOf(t) === selectedTagKey) ?? null);
   const selectedTagQuat = $derived(
@@ -1716,6 +1444,17 @@
 
   $effect(() => {
     rebuildCamsFn?.(rigCams);
+  });
+
+  $effect(() => {
+    // Track shared chassis geometry & bumper prefs so Calibration & Localization share one exact robot model.
+    void robotChassis.chassisL;
+    void robotChassis.chassisW;
+    void robotChassis.bumperH;
+    void robotChassis.wheelbase;
+    void robotChassis.bumperColor;
+    void prefs.defaultTeam;
+    rebuildRobotChassisFn?.();
   });
 
   onMount(() => {
@@ -2564,18 +2303,33 @@
           markDirty(false);
         };
 
-        // Shared Standardized High-Detail Studio Swerve Robot Chassis (cached geometries & materials!)
-        const robot = createStudioRobotMesh({
-          chassisL: 0.76,
-          chassisW: 0.76,
-          bumperH: 0.135,
-          wheelbase: 0.62,
-          bumperColor: "red",
-          teamNumber: prefs.defaultTeam !== null ? String(prefs.defaultTeam) : "",
-          showTeamDecals: prefs.defaultTeam !== null,
-          showForwardChevron: true,
-          showMast: true,
-        });
+        // Shared Standardized High-Detail Studio Swerve Robot Chassis (identical geometry & bumper style to Calibration Studio!)
+        const robot = new THREE.Group();
+        const robotChassisGroup = new THREE.Group();
+        robot.add(robotChassisGroup);
+        const rebuildRobotChassis = () => {
+          while (robotChassisGroup.children.length > 0) {
+            const old = robotChassisGroup.children[0]!;
+            robotChassisGroup.remove(old);
+            disposeStudioObject(old);
+          }
+          robotChassisGroup.add(
+            createStudioRobotMesh({
+              chassisL: robotChassis.chassisL,
+              chassisW: robotChassis.chassisW,
+              bumperH: robotChassis.bumperH,
+              wheelbase: robotChassis.wheelbase,
+              bumperColor: robotChassis.bumperColor,
+              teamNumber: prefs.defaultTeam !== null ? String(prefs.defaultTeam) : "",
+              showTeamDecals: prefs.defaultTeam !== null,
+              showForwardChevron: true,
+              showMast: false,
+            }),
+          );
+          markDirty(true);
+        };
+        rebuildRobotChassisFn = rebuildRobotChassis;
+        rebuildRobotChassis();
 
         // Camera FOV Frustums: apex at lens (0, 0, 0), widening outward along local +Z
         const frustums = new Map<string, InstanceType<typeof THREE.Group>>();
@@ -3352,16 +3106,8 @@
           data-pose-source={poseSource}
           title={poseImuFused ? "Vision pose fused with live Lemnos IMU" : "Vision-only pose"}
         >
-          {poseSource === "vision+imu" ? "Vision + IMU" : poseSource === "imu_coast" ? "IMU Coast" : "Vision Only"}
+          {poseSource === "vision+imu" ? "Vision + IMU" : poseSource === "imu_coast" ? "IMU Coast" : "Vision"}
         </span>
-      {/if}
-      {#if poseInlierTags !== null || poseRmsPx !== null}
-        <span class="chip neu mono" data-pose-quality>
-          {#if poseInlierTags !== null}{poseInlierTags} {poseInlierTags === 1 ? "tag" : "tags"}{/if}{#if poseInlierTags !== null && poseRmsPx !== null} · {/if}{#if poseRmsPx !== null}{poseRmsPx.toFixed(2)} px{/if}
-        </span>
-      {/if}
-      {#if poseRateHz !== null}
-        <span class="chip neu mono">{poseRateHz.toFixed(1)} Hz</span>
       {/if}
     {:else}
       <span class="chip neu mono" data-loc-status="standby">
@@ -3370,101 +3116,13 @@
     {/if}
     <span class="sp"></span>
 
-    <!-- Top Mode Toggle: Live View | Tag Map Editor -->
-    <div class="seg" role="radiogroup" aria-label="Workspace mode" data-view-mode>
-      <button type="button" class:on={workspaceMode === "live"} onclick={() => setWorkspaceMode("live")}>
-        Live View
-      </button>
-      <button type="button" class:on={workspaceMode === "editor"} onclick={() => setWorkspaceMode("editor")}>
-        Tag Map Editor
-      </button>
-    </div>
-
     {#if workspaceMode === "live"}
       <div class="seg" role="radiogroup" aria-label="Coordinate space" data-coord-space>
-        <button type="button" class:on={coordSpace === "field"} onclick={() => setCoordSpace("field")}>Field Space</button>
-        <button type="button" class:on={coordSpace === "robot"} onclick={() => setCoordSpace("robot")}>Robot Space</button>
-        <button type="button" class:on={coordSpace === "tag"} onclick={() => setCoordSpace("tag")}>Tag Space</button>
+        <button type="button" class:on={coordSpace === "field"} onclick={() => setCoordSpace("field")}>Field</button>
+        <button type="button" class:on={coordSpace === "robot"} onclick={() => setCoordSpace("robot")}>Robot</button>
+        <button type="button" class:on={coordSpace === "tag"} onclick={() => setCoordSpace("tag")}>Tag</button>
       </div>
-
-      {#if coordSpace === "tag"}
-        <label class="focus-pill" title="Focused AprilTag fixed at (0, 0, 0) facing +X">
-          <Icon name="target" />
-          <select
-            class="sel mono focus-sel"
-            aria-label="Focused AprilTag"
-            data-focus-tag
-            value={focusedTagKey}
-            onchange={(e) => {
-              const key = (e.currentTarget as HTMLSelectElement).value;
-              if (key) {
-                focusedTagKey = key;
-                selectedTagKey = key;
-                reframeTagSpaceFn?.();
-              }
-            }}
-          >
-            {#each tags as t (tagKeyOf(t))}
-              {@const tkey = tagKeyOf(t)}
-              <option value={tkey}>
-                Tag #{t.id}{t.family !== "36h11" ? ` (${tagFamilyLabel(t.family)})` : ""}{visibleTagSet.has(tkey) ? " ● Live" : ""}
-              </option>
-            {/each}
-          </select>
-        </label>
-      {/if}
-
-      <div class="seg" role="radiogroup" aria-label="Camera viewpoint">
-        <button type="button" class:on={camView === "orbit"} onclick={() => { camView = "orbit"; markDirtyFn?.(false); }}>Orbit</button>
-        <button type="button" class:on={camView === "top"} onclick={() => { camView = "top"; markDirtyFn?.(false); }}>Top</button>
-        {#each rigCams as c (c.id)}
-          <button type="button" class:on={camView === c.id} onclick={() => { camView = c.id; markDirtyFn?.(false); }}>
-            <span class="cam-swatch" style="background:{c.colorHex}"></span>{c.label}
-          </button>
-        {/each}
-      </div>
-
-      <div class="seg" role="group" aria-label="3D scene layers" data-loc-layers>
-        <button
-          type="button"
-          class:on={showFieldLayer}
-          data-layer="field"
-          title="Toggle FRC arena field geometry"
-          onclick={() => { showFieldLayer = !showFieldLayer; markDirtyFn?.(true); }}
-        >Field</button>
-        <button
-          type="button"
-          class:on={showMapLayer}
-          data-layer="map"
-          title="Toggle live sparse 3D map point cloud"
-          onclick={() => { showMapLayer = !showMapLayer; markDirtyFn?.(false); }}
-        >3D Map</button>
-        <button
-          type="button"
-          class:on={showDepthLayer}
-          data-layer="depth"
-          title="Toggle live stereo / dense depth point cloud"
-          onclick={() => { showDepthLayer = !showDepthLayer; markDirtyFn?.(false); }}
-        >Depth Cloud</button>
-        <button
-          type="button"
-          class:on={showTrajLayer}
-          data-layer="trajectory"
-          title="Toggle robot keyframe trajectory trail"
-          onclick={() => { showTrajLayer = !showTrajLayer; markDirtyFn?.(false); }}
-        >Trajectory</button>
-      </div>
-
-      <button
-        type="button"
-        class="btn sm {prefs.showFrustums ? '' : 'quiet'}"
-        title="Show or hide camera FOV frustum cones"
-        onclick={() => { setPref("showFrustums", !prefs.showFrustums); markDirtyFn?.(false); }}
-      >
-        <Icon name={prefs.showFrustums ? "eye" : "eyeOff"} />Frustums
-      </button>
     {:else}
-      <!-- Tag Map Editor Undo / Redo & Gizmo Controls -->
       <div class="history-btns" data-editor-history>
         <button
           type="button"
@@ -3489,21 +3147,28 @@
       </div>
       <div class="seg" role="radiogroup" aria-label="3D Gizmo mode" data-gizmo-mode>
         <button type="button" class:on={gizmoMode === "translate"} onclick={() => { gizmoMode = "translate"; markDirtyFn?.(false); }}>
-          <Icon name="move" />Translate (T)
+          <Icon name="move" />Move (T)
         </button>
         <button type="button" class:on={gizmoMode === "rotate"} onclick={() => { gizmoMode = "rotate"; markDirtyFn?.(false); }}>
           <Icon name="retry" />Rotate (R)
         </button>
       </div>
-      <div class="seg" role="radiogroup" aria-label="Editor camera viewpoint">
-        <button type="button" class:on={camView === "orbit"} onclick={() => { camView = "orbit"; markDirtyFn?.(false); }}>Orbit</button>
-        <button type="button" class:on={camView === "top"} onclick={() => { camView = "top"; markDirtyFn?.(false); }}>Top</button>
-      </div>
     {/if}
+
+    <!-- Top Mode Toggle: Live | Map Editor -->
+    <div class="seg" role="radiogroup" aria-label="Workspace mode" data-view-mode>
+      <button type="button" class:on={workspaceMode === "live"} onclick={() => setWorkspaceMode("live")}>
+        Live
+      </button>
+      <button type="button" class:on={workspaceMode === "editor"} onclick={() => setWorkspaceMode("editor")}>
+        Map Editor
+      </button>
+    </div>
 
     <button
       type="button"
       class="btn sm {showAssets ? 'pri' : 'quiet'}"
+      title="Custom 3D Field Assets & AprilTag JSON"
       onclick={() => (showAssets = !showAssets)}
     >
       <Icon name="upload" />Assets
@@ -3673,6 +3338,74 @@
     <!-- Floating Translucent Overlay Drawer: Live Localization Telemetry OR Dedicated AprilTag Map Editor -->
     <aside class="field-dock" class:editor-drawer={workspaceMode === "editor"} class:live-drawer={workspaceMode === "live"}>
       {#if workspaceMode === "live"}
+        <!-- Viewpoint & Scene Layers (moved out of header for a clean single-row topbar) -->
+        <div class="fd-sec">
+          <div class="fd-head">
+            <b>View &amp; Layers</b>
+            <span class="sp"></span>
+            {#if poseRateHz !== null}
+              <span class="chip neu mono">{poseRateHz.toFixed(1)} Hz</span>
+            {/if}
+            {#if poseInlierTags !== null || poseRmsPx !== null}
+              <span class="chip neu mono" data-pose-quality>
+                {#if poseInlierTags !== null}{poseInlierTags}t{/if}{#if poseInlierTags !== null && poseRmsPx !== null} · {/if}{#if poseRmsPx !== null}{poseRmsPx.toFixed(1)}px{/if}
+              </span>
+            {/if}
+            <button
+              type="button"
+              class="btn sm {prefs.showFrustums ? '' : 'quiet'}"
+              style="height:20px;padding:0 6px"
+              title="Show or hide camera FOV frustum cones"
+              onclick={() => { setPref("showFrustums", !prefs.showFrustums); markDirtyFn?.(false); }}
+            >
+              <Icon name={prefs.showFrustums ? "eye" : "eyeOff"} />FOV
+            </button>
+          </div>
+          <div class="dock-seg-row" role="radiogroup" aria-label="Camera viewpoint">
+            <button type="button" class="dock-pill" class:on={camView === "orbit"} onclick={() => { camView = "orbit"; markDirtyFn?.(false); }}>Orbit</button>
+            <button type="button" class="dock-pill" class:on={camView === "top"} onclick={() => { camView = "top"; markDirtyFn?.(false); }}>Top</button>
+            {#each rigCams as c (c.id)}
+              <button type="button" class="dock-pill" class:on={camView === c.id} onclick={() => { camView = c.id; markDirtyFn?.(false); }}>
+                <span class="cam-swatch" style="background:{c.colorHex}"></span><span class="ell">{c.label}</span>
+              </button>
+            {/each}
+          </div>
+          <div class="dock-seg-row" role="group" aria-label="3D scene layers" data-loc-layers>
+            <button
+              type="button"
+              class="dock-pill"
+              class:on={showFieldLayer}
+              data-layer="field"
+              title="Toggle FRC arena field geometry"
+              onclick={() => { showFieldLayer = !showFieldLayer; markDirtyFn?.(true); }}
+            >Field</button>
+            <button
+              type="button"
+              class="dock-pill"
+              class:on={showMapLayer}
+              data-layer="map"
+              title="Toggle live sparse 3D map point cloud"
+              onclick={() => { showMapLayer = !showMapLayer; markDirtyFn?.(false); }}
+            >3D Map</button>
+            <button
+              type="button"
+              class="dock-pill"
+              class:on={showDepthLayer}
+              data-layer="depth"
+              title="Toggle live stereo / dense depth point cloud"
+              onclick={() => { showDepthLayer = !showDepthLayer; markDirtyFn?.(false); }}
+            >Depth</button>
+            <button
+              type="button"
+              class="dock-pill"
+              class:on={showTrajLayer}
+              data-layer="trajectory"
+              title="Toggle robot keyframe trajectory trail"
+              onclick={() => { showTrajLayer = !showTrajLayer; markDirtyFn?.(false); }}
+            >Trail</button>
+          </div>
+        </div>
+
         {#if coordSpace === "tag"}
           <!-- Tag Space Focus Panel -->
           <div class="fd-sec">
@@ -3683,7 +3416,8 @@
             </div>
             <select
               class="sel mono"
-              aria-label="Select focused tag"
+              aria-label="Focused AprilTag"
+              data-focus-tag
               value={focusedTagKey}
               onchange={(e) => {
                 const key = (e.currentTarget as HTMLSelectElement).value;
@@ -4263,7 +3997,7 @@
   .field-ph {
     height: auto;
     min-height: 36px;
-    padding: 6px 12px;
+    padding: 5px 12px;
     flex-wrap: wrap;
     gap: 6px;
   }
@@ -4277,17 +4011,35 @@
     opacity: 0.78;
     margin-left: 2px;
   }
-  .focus-pill {
+  .dock-seg-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  .dock-pill {
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    color: var(--accent-text);
-  }
-  .focus-sel {
     height: 22px;
+    padding: 0 7px;
+    max-width: 112px;
+    border-radius: var(--r);
+    border: 1px solid var(--hairline);
+    background: var(--glass);
+    color: var(--fg-muted);
     font-size: 10.5px;
-    padding: 0 6px;
-    max-width: 148px;
+    font-weight: 500;
+    cursor: pointer;
+    min-width: 0;
+  }
+  .dock-pill:hover {
+    color: var(--fg);
+    border-color: var(--border);
+  }
+  .dock-pill.on {
+    color: var(--accent-text);
+    border-color: var(--accent);
+    background: var(--accent-tint);
   }
   .field-split {
     position: relative;

@@ -2708,18 +2708,18 @@
       <button
         type="button"
         class="btn sm {showLeftPanel ? '' : 'quiet'}"
-        title="Toggle Graphs & Nodes drawer"
+        title={showLeftPanel ? "Hide Graphs & Nodes drawer" : "Show Graphs & Nodes drawer"}
         onclick={() => (showLeftPanel = !showLeftPanel)}
       >
-        <Icon name="layers" />{showLeftPanel ? "Hide Panel" : "Graphs & Nodes"}
+        <Icon name="layers" />{showLeftPanel ? "Panel" : "Graphs"}
       </button>
 
       <span class="pipe-dot" style="background:{activePipe.color}"></span>
-      <h2 class="ell" style="max-width:170px">{activePipe.name}</h2>
+      <h2 class="ell" style="max-width:155px">{activePipe.name}</h2>
 
       {#if isActiveRunning}
         <span class="run-pill is-active" data-pipeline-status="active">
-          <span class="live-dot"></span>ACTIVE · RUNNING
+          <span class="live-dot"></span>LIVE
         </span>
       {:else}
         <span class="run-pill is-stored" data-pipeline-status="stored">STORED</span>
@@ -2732,7 +2732,7 @@
         onclick={() => togglePipelineRuntime(activePipe.id)}
       >
         <Icon name={isActiveRunning ? "stop" : "play"} />
-        {isActiveRunning ? "Stop Pipeline" : "Activate"}
+        {isActiveRunning ? "Stop" : "Activate"}
       </button>
 
       <span class="chip {isHeatmapLive ? 'ok' : 'neu'} mono" title={isHeatmapLive ? "Live per-frame board execution timing" : "Estimated frame processing time"}>
@@ -2771,7 +2771,7 @@
             previewExpanded = false;
           }}
         >
-          <Icon name="layers" />Advanced Graph
+          <Icon name="layers" />Graph
         </button>
       </div>
 
@@ -2782,7 +2782,7 @@
           title="Toggle per-node execution timing heatmap"
           onclick={() => (showHeatmap = !showHeatmap)}
         >
-          <Icon name="thermometer" />Heatmap
+          <Icon name="thermometer" />Heat
         </button>
         <button
           type="button"
@@ -2790,7 +2790,7 @@
           title="Show wire data transfer and format conversions"
           onclick={() => (showTransfers = !showTransfers)}
         >
-          <Icon name="activity" />Transfers
+          <Icon name="activity" />Wires
         </button>
         <button
           type="button"
@@ -2812,12 +2812,13 @@
           title="Toggle selected node inspector"
           onclick={() => (showInspector = !showInspector)}
         >
-          Inspector
+          Inspect
         </button>
-        <button type="button" class="btn sm quiet" onclick={autoArrange}>Arrange</button>
+        <button type="button" class="btn sm quiet" title="Auto-arrange graph nodes" onclick={autoArrange}>Arrange</button>
         <button
           type="button"
           class="btn sm quiet"
+          title="Reset canvas zoom and pan"
           onclick={() => {
             zoom = 0.86;
             panX = 18;

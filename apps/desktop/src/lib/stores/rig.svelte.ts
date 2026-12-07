@@ -28,7 +28,55 @@ export type RigEntry = {
 };
 
 const STORAGE_KEY = "atlas.fleet.rig.v1";
+const ROBOT_KEY = "atlas.fleet.robot.v1";
 const RIG_PALETTE = ["#06b6d4", "#f59e0b", "#10b981", "#a855f7", "#ec4899", "#38bdf8"];
+
+export type RobotChassisConfig = {
+  chassisL: number;
+  chassisW: number;
+  bumperH: number;
+  wheelbase: number;
+  bumperColor: "red" | "blue";
+};
+
+function loadRobotChassis(): RobotChassisConfig {
+  const defaults: RobotChassisConfig = {
+    chassisL: 0.76,
+    chassisW: 0.76,
+    bumperH: 0.13,
+    wheelbase: 0.62,
+    bumperColor: "red",
+  };
+  try {
+    const raw = localStorage.getItem(ROBOT_KEY);
+    if (!raw) return defaults;
+    const p = JSON.parse(raw) as Partial<RobotChassisConfig>;
+    return {
+      chassisL: typeof p.chassisL === "number" && Number.isFinite(p.chassisL) ? p.chassisL : defaults.chassisL,
+      chassisW: typeof p.chassisW === "number" && Number.isFinite(p.chassisW) ? p.chassisW : defaults.chassisW,
+      bumperH: typeof p.bumperH === "number" && Number.isFinite(p.bumperH) ? p.bumperH : defaults.bumperH,
+      wheelbase: typeof p.wheelbase === "number" && Number.isFinite(p.wheelbase) ? p.wheelbase : defaults.wheelbase,
+      bumperColor: p.bumperColor === "blue" ? "blue" : "red",
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export const robotChassis = $state<RobotChassisConfig>(loadRobotChassis());
+
+export function setRobotChassis(next: Partial<RobotChassisConfig>) {
+  if (typeof next.chassisL === "number" && Number.isFinite(next.chassisL)) robotChassis.chassisL = next.chassisL;
+  if (typeof next.chassisW === "number" && Number.isFinite(next.chassisW)) robotChassis.chassisW = next.chassisW;
+  if (typeof next.bumperH === "number" && Number.isFinite(next.bumperH)) robotChassis.bumperH = next.bumperH;
+  if (typeof next.wheelbase === "number" && Number.isFinite(next.wheelbase)) robotChassis.wheelbase = next.wheelbase;
+  if (next.bumperColor === "red" || next.bumperColor === "blue") robotChassis.bumperColor = next.bumperColor;
+  try {
+    localStorage.setItem(ROBOT_KEY, JSON.stringify({ ...robotChassis }));
+  } catch {
+    // Ignore storage errors.
+  }
+}
 
 function loadInitial(): RigEntry[] {
   try {

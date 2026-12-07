@@ -687,7 +687,7 @@ impl Handle {
     }
 
     /// Sends `call` and waits for its answer. A board that answers Busy had no room for the call
-    /// yet and did not take it (Orion 6bd4d28f, `is_busy`: "never a final no"), so the call is sent
+    /// yet and did not take it (Orion 880ab1c2, `is_busy`: "never a final no"), so the call is sent
     /// again after the failure rule's next delay ([`Backoff`]). The wait is listed for the page once
     /// it will have lasted [`busy::SHOWN_AFTER`], and it ends as the refusal it is only when a person
     /// stops it: a board with no room now has room later. A refusal because

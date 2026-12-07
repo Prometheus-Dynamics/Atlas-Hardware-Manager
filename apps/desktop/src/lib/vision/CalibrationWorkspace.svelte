@@ -20,7 +20,7 @@
   import PrefsControls from "../ui/PrefsControls.svelte";
   import HelpTip from "../ui/HelpTip.svelte";
   import { metersToUnit, prefs, unitToMeters } from "../stores/prefs.svelte";
-  import { upsertRigEntry } from "../stores/rig.svelte";
+  import { setRobotChassis, upsertRigEntry } from "../stores/rig.svelte";
   import type { BoardCamera } from "../board/types";
   import { tag36h11Matrix } from "./tag36h11";
   import { openPopoutStream, startCameraStream } from "./cameraStream";
@@ -147,6 +147,23 @@
     };
     try {
       localStorage.setItem(MOUNT_KEY, JSON.stringify(payload));
+      setRobotChassis({ chassisL, chassisW, bumperH, wheelbase, bumperColor });
+      if (boardId && styxId) {
+        upsertRigEntry({
+          boardId,
+          boardName,
+          cameraId: styxId,
+          label: `${boardName} · ${styxId}`,
+          kind: boardId.toLowerCase().includes("raze") ? "raze" : boardId.toLowerCase().includes("esp32") ? "esp32" : "other",
+          forward: mountX,
+          left: mountY,
+          up: mountZ,
+          turn: yawDeg,
+          tilt: -pitchDeg,
+          roll: rollDeg,
+          linked: true,
+        });
+      }
       saveStatus = "saved";
     } catch {
       // Storage unavailable
@@ -166,7 +183,7 @@
     void pitchDeg;
     void yawDeg;
     if (prefs.autoSaveMounts) {
-      persistMount();
+      untrack(() => persistMount());
     } else {
       saveStatus = "idle";
     }

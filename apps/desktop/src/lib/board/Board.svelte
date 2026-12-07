@@ -1497,8 +1497,8 @@
       {#if locating}
         <span class="chip acc" data-locate-active><span class="dot acc pulse"></span>Locating board…</span>
       {/if}
-      {#if runningSlot}<span class="chip neu">{slotName(runningSlot.id, true)}</span>{/if}
-      {#if device.identity.versions["os"]}<span class="chip neu">{device.identity.versions["product"] ?? ""} {device.identity.versions["os"]}</span>{/if}
+      {#if runningSlot}<span class="chip neu hide-narrow">{slotName(runningSlot.id, true)}</span>{/if}
+      {#if device.identity.versions["os"]}<span class="chip neu hide-narrow">{device.identity.versions["product"] ?? ""} {device.identity.versions["os"]}</span>{/if}
       {#each reach as r, idx (`${idx}-${r}`)}<span class="chip neu" class:hide-narrow={idx > 0}>{r}</span>{/each}
     {/snippet}
 
