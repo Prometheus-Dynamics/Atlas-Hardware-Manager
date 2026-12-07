@@ -11,6 +11,7 @@
   import { customColorOf } from "../devices/prefs.svelte";
   import { tree } from "../devices/tree";
   import type { BoardView } from "../board/types";
+  import { sidebarState, toggleSidebar } from "./sidebarState.svelte";
 
   const groups = $derived(tree(inventory()));
   const totalVisible = $derived(
@@ -76,7 +77,7 @@
     (route.tab || "overview") === tab;
 </script>
 
-<aside class="side" class:has-titlebar={!IS_WEB_MODE}>
+<aside class="side" class:has-titlebar={!IS_WEB_MODE} class:collapsed={sidebarState.collapsed} data-sidebar-collapsed={sidebarState.collapsed ? "1" : "0"}>
   {#if IS_WEB_MODE}
     <div class="brand">
       <img
@@ -135,7 +136,7 @@
   {:else}
   <div class="rows" style="flex:0 1 auto" data-tree>
     <div class="sec up">Devices</div>
-    <a class="nav" class:on={route.page === "devices"} href={href("devices")} style="--d:0">
+    <a class="nav" class:on={route.page === "devices"} href={href("devices")} title="All devices" style="--d:0">
       <Icon name="chip" /><span class="t">All devices</span>
       {#if app.ready && totalVisible > 0}<span class="meta num">{totalVisible}</span>{/if}
     </a>
@@ -201,33 +202,47 @@
   {/if}
 
   <div class="sec up">Tools</div>
-  <a class="nav" class:on={route.page === "dashboard"} href={href("dashboard")} style="--d:0">
+  <a class="nav" class:on={route.page === "dashboard"} href={href("dashboard")} title="Telemetry Grid" style="--d:0">
     <Icon name="grid" /><span class="t">Telemetry Grid</span>
   </a>
-  <a class="nav" class:on={route.page === "color"} href={href("color")} style="--d:0">
+  <a class="nav" class:on={route.page === "color"} href={href("color")} title="Color Calibration" style="--d:0">
     <Icon name="palette" /><span class="t">Color Calibration</span>
   </a>
-  <a class="nav" class:on={route.page === "leds"} href={href("leds")} style="--d:0">
+  <a class="nav" class:on={route.page === "leds"} href={href("leds")} title="LED Studio" style="--d:0">
     <Icon name="bolt" /><span class="t">LED Studio</span>
   </a>
-  <a class="nav" class:on={route.page === "docs"} href={href("docs")} style="--d:0">
+  <a class="nav" class:on={route.page === "docs"} href={href("docs")} title="Docs" style="--d:0">
     <Icon name="book" /><span class="t">Docs</span>
   </a>
-  <a class="nav" class:on={route.page === "logs"} href={href("logs")} style="--d:0">
+  <a class="nav" class:on={route.page === "logs"} href={href("logs")} title="Atlas Logs" style="--d:0">
     <Icon name="log" /><span class="t">Atlas Logs</span>
   </a>
-  <a class="nav" class:on={route.page === "settings"} href={href("settings")} style="--d:0">
+  <a class="nav" class:on={route.page === "settings"} href={href("settings")} title="Settings" style="--d:0">
     <Icon name="gear" /><span class="t">Settings</span>
   </a>
 
   {#if soloBoard}
     <div class="solo-foot">
-      <a class="nav" class:on={route.page === "devices"} href={href("devices")} style="--d:0">
+      <a class="nav" class:on={route.page === "devices"} href={href("devices")} title="Network Devices" style="--d:0">
         <Icon name="chip" /><span class="t">Network Devices</span>
         <span class="meta num">{fleetCount}</span>
       </a>
     </div>
   {/if}
+
+  <div class="side-foot">
+    <button
+      type="button"
+      class="side-collapse-btn"
+      data-side-collapse-btn
+      title={sidebarState.collapsed ? "Expand sidebar" : "Collapse sidebar"}
+      aria-label={sidebarState.collapsed ? "Expand sidebar" : "Collapse sidebar"}
+      onclick={toggleSidebar}
+    >
+      <Icon name="sidebar" />
+      <span class="t">{sidebarState.collapsed ? "Expand" : "Collapse"}</span>
+    </button>
+  </div>
 </aside>
 
 <style>
@@ -331,5 +346,63 @@
     margin-top: auto;
     padding-top: 6px;
     border-top: 1px solid var(--hairline);
+  }
+  .side-foot {
+    margin-top: auto;
+    padding: 6px 8px 0;
+    border-top: 1px solid var(--hairline);
+    flex: none;
+  }
+  .side-collapse-btn {
+    width: 100%;
+    height: 26px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 0 6px;
+    border-radius: var(--r);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--fg-faint);
+    font: inherit;
+    font-size: 11px;
+    cursor: pointer;
+    transition: background 110ms ease, color 110ms ease;
+  }
+  .side-collapse-btn:hover {
+    background: var(--glass-hover);
+    color: var(--fg);
+  }
+  .side.collapsed .sec,
+  .side.collapsed .t,
+  .side.collapsed .meta,
+  .side.collapsed .brand b,
+  .side.collapsed .web-pill,
+  .side.collapsed .cmd-trigger span,
+  .side.collapsed .cmd-trigger kbd,
+  .side.collapsed .solo-sub {
+    display: none;
+  }
+  .side.collapsed .brand {
+    justify-content: center;
+    padding: 0;
+  }
+  .side.collapsed .cmd-trigger {
+    justify-content: center;
+    padding: 5px;
+    margin: 4px 6px 6px;
+  }
+  .side.collapsed :global(.nav) {
+    justify-content: center;
+    padding: 0;
+    margin: 1px 6px;
+    border-radius: var(--r);
+  }
+  .side.collapsed .side-foot {
+    padding: 6px 6px 0;
+  }
+  .side.collapsed .side-collapse-btn {
+    justify-content: center;
+    padding: 0;
   }
 </style>

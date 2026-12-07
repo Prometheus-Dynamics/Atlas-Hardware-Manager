@@ -1,9 +1,14 @@
-export type DocDomainId = "start" | "hardware" | "atlas" | "nodes" | "pdlib";
+export type DocSectionGroupId =
+  | "start"
+  | "hardware"
+  | "controllers"
+  | "atlas"
+  | "nodes"
+  | "pdlib";
 
-export type DocDomain = {
-  id: DocDomainId;
+export type DocSectionGroup = {
+  id: DocSectionGroupId;
   label: string;
-  tagline: string;
 };
 
 export type CodeTab = {
@@ -29,11 +34,22 @@ export type VisualId =
 
 export type WidgetId = "led-rings-showcase" | "cv-filters-demo" | "cv-color-morph-demo";
 
+export type MediaCallout = {
+  /** Target point X/Y in percentage (0–100) on the image */
+  x: number;
+  y: number;
+  /** Label badge X/Y in percentage (0–100) on the image */
+  lx: number;
+  ly: number;
+  label: string;
+};
+
 export type DocMediaFigure = {
   file: string;
   alt: string;
   caption: string;
   badge?: string;
+  callouts?: MediaCallout[];
 };
 
 export type DocSection = {
@@ -48,13 +64,12 @@ export type DocSection = {
 
 export type DocPage = {
   id: string;
-  domain: DocDomainId;
-  /** Optional collapsible subgroup inside a domain (e.g. "Raze", "SystemCore", "External & Third-Party Cameras"). */
+  section: DocSectionGroupId;
+  /** Optional nested subgroup inside a top-level section (e.g. "Raze" under Prometheus Hardware). */
   subgroup?: string;
   title: string;
   lead: string;
   keywords: string[];
-  /** Optional hero media rendered prominently right under the page lead. */
   heroMedia?: DocMediaFigure;
   sections: DocSection[];
 };

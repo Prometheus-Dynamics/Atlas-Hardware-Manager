@@ -297,106 +297,144 @@
   border-color: var(--accent);
 }
 
-/* Top 5-Domain Switcher Strip (works in BOTH standalone & embedded Atlas mode!) */
-.pd-docs-app .pd-domains {
-  flex: none;
-  height: 36px;
+/* Single Hierarchical Collapsible Sidebar Tree (no redundant top tabs!) */
+.pd-docs-app .pd-sec-hdr {
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 0 10px;
-  background: var(--rail);
-  border-bottom: 1px solid var(--hairline);
-  overflow-x: auto;
-  scrollbar-width: none;
-  user-select: none;
-  -webkit-user-select: none;
-}
-
-.pd-docs-app .pd-domain-tab {
-  position: relative;
-  height: 100%;
-  padding: 0 11px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: transparent;
-  color: var(--fg-muted);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-  display: inline-flex;
-  align-items: center;
+  justify-content: space-between;
   gap: 6px;
-  transition: color 100ms ease, border-color 100ms ease, background 100ms ease;
+  width: 100%;
+  margin-top: 8px;
+  padding: 6px 9px 5px;
+  border: 0;
+  border-radius: var(--r);
+  background: transparent;
+  color: var(--fg);
+  font-family: "IBM Plex Sans", sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  text-align: left;
+  transition: background 100ms ease, color 100ms ease;
 }
 
-.pd-docs-app .pd-domain-tab:hover {
-  color: var(--fg);
+.pd-docs-app .pd-sec-hdr:first-child {
+  margin-top: 2px;
+}
+
+.pd-docs-app .pd-sec-hdr:hover {
   background: var(--surface-2);
 }
 
-.pd-docs-app .pd-domain-tab.active {
-  color: var(--fg);
-  border-bottom-color: var(--accent);
-  font-weight: 600;
-}
-
-.pd-docs-app .pd-domain-cnt {
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
-  font-size: 9.5px;
-  padding: 0 4px;
-  border-radius: var(--r);
-  background: var(--inset);
-  border: 1px solid var(--hairline);
-  color: var(--fg-faint);
-}
-
-.pd-docs-app .pd-domain-tab.active .pd-domain-cnt {
-  background: var(--accent-soft);
-  border-color: rgba(229, 72, 77, 0.35);
+.pd-docs-app .pd-sec-hdr.has-active {
   color: var(--accent-text);
 }
 
-/* Collapsible Nested Hardware Subgroup Headers */
+.pd-docs-app .pd-sec-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.pd-docs-app .pd-sec-cnt {
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 9.5px;
+  color: var(--fg-faint);
+}
+
 .pd-docs-app .pd-sub-hdr {
   display: flex;
   align-items: center;
   justify-content: space-between;
   width: 100%;
-  margin-top: 8px;
-  padding: 6px 10px 4px;
+  margin-top: 4px;
+  padding: 5px 8px 4px;
   border: 0;
+  border-radius: var(--r);
   background: transparent;
-  color: var(--fg-faint);
+  color: var(--fg-muted);
   font-family: "IBM Plex Mono", ui-monospace, monospace;
   font-size: 10px;
   font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
   cursor: pointer;
   text-align: left;
 }
 
 .pd-docs-app .pd-sub-hdr:hover {
   color: var(--fg);
+  background: var(--surface-2);
 }
 
 .pd-docs-app .pd-sub-chev {
   font-size: 10px;
+  color: var(--fg-faint);
   transition: transform 120ms ease;
 }
 
+.pd-docs-app .pd-sec-hdr[aria-expanded="true"] .pd-sub-chev,
 .pd-docs-app .pd-sub-hdr[aria-expanded="true"] .pd-sub-chev {
   transform: rotate(90deg);
+}
+
+.pd-docs-app .pd-sec-list {
+  padding-left: 4px;
+  margin-bottom: 2px;
 }
 
 .pd-docs-app .pd-sub-list {
   padding-left: 6px;
   border-left: 1px solid var(--hairline);
-  margin-left: 10px;
+  margin-left: 9px;
 }
+
+/* Annotated Callout SVG Overlay on Port / Hardware Renders */
+.pd-docs-app .pd-callout-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.pd-docs-app .pd-co-line {
+  stroke: var(--accent);
+  stroke-width: 1.8;
+  stroke-dasharray: 4 2;
+}
+
+.pd-docs-app .pd-co-dot {
+  fill: var(--accent);
+  stroke: #ffffff;
+  stroke-width: 1.5;
+}
+
+.pd-docs-app .pd-co-pill {
+  fill: rgba(15, 18, 23, 0.9);
+  stroke: var(--accent);
+  stroke-width: 1.2;
+}
+
+.pd-docs-app .pd-co-txt {
+  fill: #f8fafc;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* Syntax Highlighting Token Palette (Crisp dark-surface contrast) */
+.pd-docs-app .tok-kw { color: #ff7b80; font-weight: 600; }
+.pd-docs-app .tok-type { color: #7dd3fc; }
+.pd-docs-app .tok-str { color: #86efac; }
+.pd-docs-app .tok-num { color: #fbbf24; }
+.pd-docs-app .tok-com { color: #64748b; font-style: italic; }
+.pd-docs-app .tok-fn { color: #c4b5fd; }
+.pd-docs-app .tok-ann { color: #f472b6; }
+.pd-docs-app .tok-key { color: #93c5fd; }
 
 /* Real UI Screenshot & 3D Studio Render Figure Cards + Lightbox */
 .pd-docs-app .pd-media-grid {
@@ -687,7 +725,14 @@
 
 .pd-docs-app .pd-article {
   max-width: 860px;
+  width: 100%;
+  min-width: 0;
   margin: 0 auto;
+  overflow-wrap: break-word;
+}
+
+.pd-docs-app .pd-article section {
+  min-width: 0;
 }
 
 .pd-docs-app .pd-eyebrow {
@@ -758,12 +803,14 @@
 
 .pd-docs-app .pd-article code {
   font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 11.8px;
+  font-size: 11.6px;
   padding: 1px 5px;
   border-radius: var(--r);
   background: var(--inset);
   border: 1px solid var(--hairline);
   color: var(--accent-text);
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .pd-docs-app .pd-article a[data-nav-page] {
@@ -870,6 +917,8 @@
   border-radius: var(--r);
   border: 1px solid var(--border);
   background: var(--surface-1);
+  min-width: 0;
+  overflow-wrap: break-word;
 }
 
 .pd-docs-app .pd-card h4 {
@@ -965,6 +1014,8 @@
   border: 1px solid var(--border-strong);
   background: var(--code-bg);
   overflow: hidden;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .pd-docs-app .pd-code-head {
@@ -1030,11 +1081,13 @@
 .pd-docs-app .pd-code-block pre {
   margin: 0;
   padding: 12px 14px;
+  max-width: 100%;
   overflow-x: auto;
   font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11.8px;
   line-height: 1.54;
   color: var(--code-fg);
+  scrollbar-width: thin;
 }
 
 .pd-docs-app .pd-code-block pre code {
@@ -1043,6 +1096,8 @@
   background: transparent;
   color: inherit;
   font-size: inherit;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
 /* Numbered Step List */

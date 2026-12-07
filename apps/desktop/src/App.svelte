@@ -11,6 +11,7 @@
   import { app, inventory } from "./lib/stores/app.svelte";
   import { go, route } from "./lib/stores/route.svelte";
   import { nameOf } from "./lib/devices/state";
+  import { sidebarState } from "./lib/shell/sidebarState.svelte";
 
   const loadElastic = () => import("./lib/dashboard/ElasticDashboard.svelte");
   const loadColor = () => import("./lib/vision/ColorCalibration.svelte");
@@ -80,7 +81,7 @@
     </div>
   {:else}
     {#if !IS_WEB_MODE}<TitleBar />{/if}
-    <div class="app">
+    <div class="app" class:side-collapsed={sidebarState.collapsed}>
       <Sidebar />
       {#if route.page === "devices"}
         <Devices />
@@ -130,5 +131,8 @@
     flex: 1 1 0%;
     min-height: 0;
     height: auto;
+  }
+  .shell-root :global(.app.side-collapsed) {
+    grid-template-columns: 50px minmax(0, 1fr);
   }
 </style>

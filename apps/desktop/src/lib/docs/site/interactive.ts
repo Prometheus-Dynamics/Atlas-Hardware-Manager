@@ -18,7 +18,7 @@ export function mountWidgets(container: HTMLElement): () => void {
 }
 
 // ============================================================================
-// 1. LIVE ANIMATED 16-LED SK6812 RING VISUALIZERS (All 15 Lemnos indicator/1 states)
+// 1. LIVE ANIMATED 16-LED RING VISUALIZERS (All 15 Lemnos indicator/1 states)
 // ============================================================================
 
 type Rgb = [number, number, number];
@@ -550,7 +550,7 @@ function mountCvFiltersDemo(host: HTMLElement) {
           <input type="range" data-cv-slider min="1" max="4" step="1" value="2" />
           <strong data-cv-param-val>2</strong>
         </label>
-        <span class="cv-stat" data-cv-stat>~180 µs on CM5</span>
+        <span class="cv-stat" data-cv-stat>~180 µs on Raze</span>
         <div class="cv-explain" data-cv-explain></div>
       </div>
     </div>`;
@@ -579,7 +579,7 @@ function mountCvFiltersDemo(host: HTMLElement) {
     nodeLbl.textContent = spec.node;
     paramLbl.textContent = spec.paramLabel;
     paramValEl.textContent = String(paramVal);
-    statEl.textContent = spec.us === 0 ? "0 µs (passthrough)" : `~${spec.us} µs on CM5`;
+    statEl.textContent = spec.us === 0 ? "0 µs (passthrough)" : `~${spec.us} µs on Raze`;
     explainEl.textContent = spec.explain;
   };
 

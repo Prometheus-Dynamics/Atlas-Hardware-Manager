@@ -1,21 +1,24 @@
-import type { DocDomain, DocPage } from "./types";
+import type { DocPage, DocSectionGroup } from "./types";
 import { START_PAGES } from "./pages/start";
 import { HARDWARE_PAGES } from "./pages/hardware";
+import { CONTROLLER_PAGES } from "./pages/controllers";
 import { ATLAS_PAGES } from "./pages/atlas";
 import { NODE_PAGES } from "./pages/nodes";
 import { PDLIB_PAGES } from "./pages/pdlib";
 
-export const DOC_DOMAINS: DocDomain[] = [
-  { id: "start", label: "Start", tagline: "Overview, quickstart & architecture" },
-  { id: "hardware", label: "Hardware", tagline: "Raze, SystemCore & external cameras" },
-  { id: "atlas", label: "Atlas", tagline: "Desktop & on-board web cockpit" },
-  { id: "nodes", label: "Node Library", tagline: "Presets, CV labs & Eidos operators" },
-  { id: "pdlib", label: "PDLib SDK", tagline: "Java, C++20, Python, Rust & C11 API" },
+export const DOC_SECTIONS: DocSectionGroup[] = [
+  { id: "start", label: "Start" },
+  { id: "hardware", label: "Prometheus Hardware" },
+  { id: "controllers", label: "Controllers & External Cameras" },
+  { id: "atlas", label: "Atlas Software & CLI" },
+  { id: "nodes", label: "Vision Pipelines & Node Library" },
+  { id: "pdlib", label: "PDLib SDK & FRC Code Cookbook" },
 ];
 
 export const DOC_PAGES: DocPage[] = [
   ...START_PAGES,
   ...HARDWARE_PAGES,
+  ...CONTROLLER_PAGES,
   ...ATLAS_PAGES,
   ...NODE_PAGES,
   ...PDLIB_PAGES,

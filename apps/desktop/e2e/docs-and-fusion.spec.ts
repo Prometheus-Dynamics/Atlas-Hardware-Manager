@@ -1,7 +1,9 @@
-// End-to-end tests for flagship Prometheus Docs (5-domain scalable IA, real 3D CAD renders &
-// live Atlas UI screenshots, click-to-zoom lightbox, direct zero-iframe mount + standalone parity,
-// real Prometheus flame icon, Atlas precision crimson theme, 15 animated LED rings, interactive
-// CV visualizers, authoritative PDLib SDK API reference) and Pipelines fusion nodes.
+// End-to-end tests for flagship Prometheus Docs (single hierarchical collapsible tree with 6
+// sections & 62 pages, zero top domain tabs, collapsible Atlas main sidebar, real 3D CAD renders
+// & multi-angle Raze port/mounting callouts, live Atlas UI screenshots, click-to-zoom lightbox,
+// direct zero-iframe mount + standalone parity, real syntax highlighting, zero horizontal overflow
+// across all 3 window sizes, 15 animated LED rings, 2 interactive Canvas CV labs, authoritative
+// PDLib SDK API reference + cookbooks) and Pipelines fusion nodes.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Locator } from "@playwright/test";
@@ -38,13 +40,41 @@ async function expectAllImagesLoaded(container: Locator) {
     .toBe(true);
 }
 
-test("apps/docs, public/docs, and synced lib/docs/site contain zero forbidden mentions and zero CSP-breaking inline scripts", () => {
-  const forbidden = new RegExp(["esp" + "32", "wave" + "share", "m" + "cu"].join("|"), "gi");
+async function ensureSectionOpen(docs: Locator, sectionId: string) {
+  const hdr = docs.locator(`[data-sec-hdr="${sectionId}"]`);
+  await expect(hdr).toBeVisible();
+  if ((await hdr.getAttribute("aria-expanded")) !== "true") {
+    await hdr.click();
+    await expect(hdr).toHaveAttribute("aria-expanded", "true");
+  }
+}
+
+test("apps/docs, public/docs, and synced lib/docs/site contain zero forbidden MCU/commodity-IC mentions and zero CSP-breaking inline scripts", () => {
+  const forbidden = new RegExp(
+    [
+      "esp" + "32",
+      "wave" + "share",
+      "\\bm" + "cu\\b",
+      "rasp" + "berry\\s*pi",
+      "\\bc" + "m5\\b",
+      "bc" + "m2712",
+      "ov" + "9782",
+      "bm" + "i088",
+      "bm" + "m150",
+      "in" + "a238",
+      "sk" + "6812",
+      "\\br" + "p1\\b",
+      "\\bpi" + "sp\\b",
+      "omni" + "vision",
+      "\\bbo" + "sch\\b",
+    ].join("|"),
+    "gi",
+  );
   const docsSrcDir = resolve(process.cwd(), "../docs");
   const bundledDocsDir = resolve(process.cwd(), "public/docs");
   const syncedSiteDir = resolve(process.cwd(), "src/lib/docs/site");
   const skipDirs = new Set(["node_modules", "dist", ".git"]);
-  const skipFiles = new Set(["bun.lock", "package-lock.json"]);
+  const skipFiles = new Set(["bun.lock", "package-lock.json", "check-scope.mjs"]);
 
   const violations: string[] = [];
   for (const root of [docsSrcDir, bundledDocsDir, syncedSiteDir]) {
@@ -64,7 +94,26 @@ test("apps/docs, public/docs, and synced lib/docs/site contain zero forbidden me
   }
 });
 
-test("Tools -> Docs mounts directly with 5 domains, nested Hardware tree, real 3D/UI media, lightbox, LED rings, CV labs & full PDLib SDK docs", async ({ app }) => {
+test("Atlas main sidebar collapses cleanly to a 50px icon rail and expands back", async ({ app }) => {
+  await demoSettled(app);
+  const side = app.locator("aside.side");
+  const expandedWidth = await side.evaluate((el) => el.getBoundingClientRect().width);
+  expect(expandedWidth).toBeGreaterThan(180);
+
+  // Collapse via TitleBar toggle button
+  await app.locator("[data-toggle-sidebar]").click();
+  await expect(side).toHaveClass(/collapsed/);
+  const collapsedWidth = await side.evaluate((el) => el.getBoundingClientRect().width);
+  expect(collapsedWidth).toBeLessThanOrEqual(56);
+
+  // Expand back via bottom sidebar collapse button
+  await app.locator("[data-side-collapse-btn]").click();
+  await expect(side).not.toHaveClass(/collapsed/);
+  const restoredWidth = await side.evaluate((el) => el.getBoundingClientRect().width);
+  expect(restoredWidth).toBeGreaterThan(180);
+});
+
+test("Tools -> Docs mounts directly with 1 hierarchical collapsible tree (6 sections, 62 pages), annotated Raze renders, syntax highlighting, lightbox, LED rings, CV labs & zero overflow", async ({ app }) => {
   await demoSettled(app);
   await app.locator("aside.side").getByText("Docs", { exact: true }).click();
 
@@ -74,30 +123,33 @@ test("Tools -> Docs mounts directly with 5 domains, nested Hardware tree, real 3
   await expect(app.locator("header.top")).toHaveCount(0);
   await expect(app.locator("body")).not.toContainText("Bundled Offline");
 
-  // Exact Atlas precision crimson theme + 5 top-level domains
+  // Exact Atlas precision crimson theme + single tree (0 top domain tabs, 6 collapsible sections)
   const accent = await docs.evaluate((el) => getComputedStyle(el).getPropertyValue("--accent").trim().toLowerCase());
   expect(["#e5484d", "#dc2626"]).toContain(accent);
-  await expect(docs.locator("[data-domain-tab]")).toHaveCount(5);
+  await expect(docs.locator("[data-domain-tab]")).toHaveCount(0);
+  await expect(docs.locator("[data-sec-hdr]")).toHaveCount(6);
 
-  // Start -> Overview showcase renders all 3 real WebP visuals (raze-hero, systemcore-hero, ui-devices)
-  await expect(docs.locator(".pd-article h1")).toHaveText("Welcome & Prometheus Ecosystem");
+  // Expand all 6 sections and verify exact 62-page count
+  for (const secId of ["start", "hardware", "controllers", "atlas", "nodes", "pdlib"]) {
+    await ensureSectionOpen(docs, secId);
+  }
+  await expect(docs.locator(".pd-sidebar .pd-nav-item")).toHaveCount(62);
+
+  // Start -> Overview renders all 3 real WebP visuals (raze-hero, ui-devices, systemcore-hero)
+  await expect(docs.locator(".pd-article h1")).toHaveText("Welcome & Ecosystem Overview");
   await expectAllImagesLoaded(docs.locator(".pd-article"));
 
-  // Switch to Hardware domain -> verify nested collapsible subgroups & real 3D renders
-  await docs.locator('[data-domain-tab="hardware"]').click();
-  await expect(docs.locator(".pd-article h1")).toHaveText("Hardware Lineup & Comparison");
-  await expectAllImagesLoaded(docs.locator(".pd-article"));
-  await expect(docs.locator("[data-sub-hdr]")).toHaveCount(3);
-
-  // Collapse & re-expand Raze subgroup
+  // Hardware -> collapsible Raze subgroup
   const razeSub = docs.locator('[data-sub-hdr="hardware:Raze"]');
+  await expect(razeSub).toBeVisible();
   await razeSub.click();
   await expect(razeSub).toHaveAttribute("aria-expanded", "false");
   await razeSub.click();
   await expect(razeSub).toHaveAttribute("aria-expanded", "true");
 
-  // Open Raze Overview & test click-to-zoom lightbox on real 3D render
+  // Open Raze Overview & test click-to-zoom lightbox on real 3D render + 5-24 V DC spec
   await docs.locator('.pd-sidebar [data-nav-page="raze-overview"]').click();
+  await expect(docs.locator(".pd-article")).toContainText("5 V – 24 V DC");
   await expectAllImagesLoaded(docs.locator(".pd-article"));
   await docs.locator("[data-zoom-src]").first().click();
   const lb = docs.locator("[data-pd-lightbox]");
@@ -105,42 +157,59 @@ test("Tools -> Docs mounts directly with 5 domains, nested Hardware tree, real 3
   await docs.locator("[data-lb-close]").click();
   await expect(lb).toBeHidden();
 
-  // Verify SystemCore 3D render & 15 animated 16-LED rings
-  await docs.locator('.pd-sidebar [data-nav-page="systemcore-overview"]').click();
+  // Verify multi-angle Raze port & mounting renders + annotated SVG callouts
+  await docs.locator('.pd-sidebar [data-nav-page="raze-ports-wiring"]').click();
   await expectAllImagesLoaded(docs.locator(".pd-article"));
+  expect(await docs.locator(".pd-callout-svg").count()).toBeGreaterThanOrEqual(2);
 
+  await docs.locator('.pd-sidebar [data-nav-page="raze-mounting"]').click();
+  await expectAllImagesLoaded(docs.locator(".pd-article"));
+  expect(await docs.locator(".pd-callout-svg").count()).toBeGreaterThanOrEqual(1);
+
+  // Verify 15 animated 16-LED rings
   await docs.locator('.pd-sidebar [data-nav-page="raze-leds"]').click();
   await expect(docs.locator("[data-led-state]")).toHaveCount(15);
   await expect(docs.locator('[data-led-ring="writing"] .led-px')).toHaveCount(16);
 
-  // Switch to Atlas domain -> verify real Atlas UI screenshots & 3D robot rig
-  await docs.locator('[data-domain-tab="atlas"]').click();
+  // Controllers -> clean SystemCore 3D render & Prometheus PhotonVision page
+  await docs.locator('.pd-sidebar [data-nav-page="systemcore-setup"]').click();
   await expectAllImagesLoaded(docs.locator(".pd-article"));
+  await docs.locator('.pd-sidebar [data-nav-page="prometheus-photonvision"]').click();
+  await expect(docs.locator(".pd-article h1")).toContainText(/PhotonVision/i);
+
+  // Atlas -> UI screenshots & 3D robot rig
   await docs.locator('.pd-sidebar [data-nav-page="atlas-calibration"]').click();
   await expectAllImagesLoaded(docs.locator(".pd-article"));
   await docs.locator('.pd-sidebar [data-nav-page="atlas-localization"]').click();
   await expectAllImagesLoaded(docs.locator(".pd-article"));
 
-  // Switch to Node Library -> verify both interactive Canvas CV labs
-  await docs.locator('[data-domain-tab="nodes"]').click();
-  await docs.locator('.pd-sidebar [data-nav-page="nodes-filters"]').click();
+  // Node Library -> both interactive Canvas CV labs
+  await docs.locator('.pd-sidebar [data-nav-page="nodes-filtering"]').click();
   await docs.locator('[data-cv-op="canny"]').click();
   await expect(docs.locator("[data-cv-out-title]")).toContainText("Canny Edges");
 
-  await docs.locator('.pd-sidebar [data-nav-page="nodes-color-morphology"]').click();
+  await docs.locator('.pd-sidebar [data-nav-page="nodes-thresholding"]').click();
   await docs.locator('[data-cm-op="open"]').click();
   await expect(docs.locator("[data-cm-out-title]")).toContainText("Morph Open");
 
-  // Switch to PDLib SDK domain -> verify authoritative Java/C++20/Python/Rust reference pages
-  await docs.locator('[data-domain-tab="pdlib"]').click();
-  await expect(docs.locator(".pd-sidebar .pd-nav-item")).toHaveCount(7);
-  await docs.locator('.pd-sidebar [data-nav-page="pdlib-java"]').click();
-  await expect(docs.locator(".pd-article")).toContainText("ca.pd.lib.wpilib.PDGeometry");
-  await docs.locator('.pd-sidebar [data-nav-page="pdlib-cpp"]').click();
-  await expect(docs.locator(".pd-article")).toContainText("pdlib::wpilib::to_pose2d");
-  await docs.locator('.pd-sidebar [data-nav-page="pdlib-multi-camera"]').click();
-  await docs.locator("[data-code-tab]").filter({ hasText: "Rust" }).first().click();
-  await expect(docs.locator("[data-code-panel]:not([hidden])").first()).toContainText("use pdlib::");
+  // PDLib SDK -> syntax highlighting tokens + multi-language tabs + zero code overflow
+  await docs.locator('.pd-sidebar [data-nav-page="pdlib-cookbook-pose"]').click();
+  expect(await docs.locator(".pd-code-block code span.tok-kw").count()).toBeGreaterThan(3);
+  await docs.locator("[data-code-tab]").filter({ hasText: "Python" }).first().click();
+  await expect(docs.locator("[data-code-panel]:not([hidden])").first()).toContainText("import pdlib");
+
+  // Zero horizontal overflow inside docs article & viewport across all 3 standard window sizes
+  for (const vp of [
+    { width: 1024, height: 680 },
+    { width: 1320, height: 860 },
+    { width: 1830, height: 1030 },
+  ]) {
+    await app.setViewportSize(vp);
+    await expectNoOverflow(app);
+    const articleOverflow = await docs.locator(".pd-article").evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(articleOverflow).toBeLessThanOrEqual(1);
+  }
+  await app.setViewportSize({ width: 1320, height: 860 });
 
   // Theme sync + rail search + clean remount
   const beforeTheme = await docs.getAttribute("data-docs-theme");
@@ -152,22 +221,22 @@ test("Tools -> Docs mounts directly with 5 domains, nested Hardware tree, real 3
   const hit = docs.locator("#pd-rail-search-results .pd-search-hit").first();
   await expect(hit).toBeVisible();
   await hit.click();
-  await expect(docs.locator(".pd-article h1")).toContainText(/Limelight|PhotonVision|Sources|Fusion/i);
+  await expect(docs.locator(".pd-article h1")).toContainText(/Limelight|Sources|Fusion|Mixed/i);
 
   await app.locator("aside.side").getByText("Settings").click();
   await expect(app.locator("header.top h1")).toHaveText("Settings");
   await app.locator("aside.side").getByText("Docs", { exact: true }).click();
-  await expect(docs.locator(".pd-article h1")).toHaveText("Welcome & Prometheus Ecosystem");
-  await expectNoOverflow(app);
+  await expect(docs.locator(".pd-article h1")).toHaveText("Welcome & Ecosystem Overview");
 });
 
-test("Standalone Docs renders the real Prometheus flame icon and all hero WebP images cleanly", async ({ page, bridge }) => {
+test("Standalone Docs renders the real Prometheus flame icon, 6 collapsible sections, and all hero WebP images cleanly", async ({ page, bridge }) => {
   await page.goto(`${bridge.url}/docs/index.html`);
   const flame = page.locator("header.pd-header img.pd-flame");
   await expect(flame).toBeVisible();
   const loadedWidth = await flame.evaluate((img: HTMLImageElement) => img.naturalWidth);
   expect(loadedWidth).toBeGreaterThan(0);
-  await expect(page.locator("[data-domain-tab]")).toHaveCount(5);
+  await expect(page.locator("[data-domain-tab]")).toHaveCount(0);
+  await expect(page.locator("[data-sec-hdr]")).toHaveCount(6);
   await expectAllImagesLoaded(page.locator(".pd-article"));
 });
 

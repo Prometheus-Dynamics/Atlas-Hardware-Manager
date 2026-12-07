@@ -1,860 +1,1127 @@
-(function(){let e=document.createElement(`link`).relList;if(e&&e.supports&&e.supports(`modulepreload`))return;for(let e of document.querySelectorAll(`link[rel="modulepreload"]`))n(e);new MutationObserver(e=>{for(let t of e)if(t.type===`childList`)for(let e of t.addedNodes)e.tagName===`LINK`&&e.rel===`modulepreload`&&n(e)}).observe(document,{childList:!0,subtree:!0});function t(e){let t={};return e.integrity&&(t.integrity=e.integrity),e.referrerPolicy&&(t.referrerPolicy=e.referrerPolicy),t.credentials=e.crossOrigin===`use-credentials`?`include`:e.crossOrigin===`anonymous`?`omit`:`same-origin`,t}function n(e){if(e.ep)return;e.ep=!0;let n=t(e);fetch(e.href,n)}})();var e=[{id:`overview`,domain:`start`,title:`Welcome & Prometheus Ecosystem`,lead:`One cohesive FRC robotics stack spanning Atlas, HeliOS, Raze, SystemCore, PDLib, and full PhotonVision / Limelight interoperability.`,keywords:[`welcome`,`ecosystem`,`atlas`,`helios`,`raze`,`systemcore`,`pdlib`,`orion`,`nt4`,`overview`],sections:[{id:`product-showcase`,heading:`Hardware & Software Showcase`,html:`
-<p>Explore the Prometheus Dynamics platform — every hardware product, Atlas workspace, vision operator, and PDLib binding works together over Orion with zero host setup:</p>
+(function(){let e=document.createElement(`link`).relList;if(e&&e.supports&&e.supports(`modulepreload`))return;for(let e of document.querySelectorAll(`link[rel="modulepreload"]`))n(e);new MutationObserver(e=>{for(let t of e)if(t.type===`childList`)for(let e of t.addedNodes)e.tagName===`LINK`&&e.rel===`modulepreload`&&n(e)}).observe(document,{childList:!0,subtree:!0});function t(e){let t={};return e.integrity&&(t.integrity=e.integrity),e.referrerPolicy&&(t.referrerPolicy=e.referrerPolicy),t.credentials=e.crossOrigin===`use-credentials`?`include`:e.crossOrigin===`anonymous`?`omit`:`same-origin`,t}function n(e){if(e.ep)return;e.ep=!0;let n=t(e);fetch(e.href,n)}})();var e=[{id:`overview`,section:`start`,title:`Welcome & Ecosystem Overview`,lead:`Complete engineering documentation for Prometheus Dynamics hardware (Raze), Atlas, HeliOS, the Eidos vision node library, PDLib SDK, and first-class support for WPILib SystemCore, roboRIO, Prometheus PhotonVision, and Limelight.`,keywords:[`welcome`,`ecosystem`,`raze`,`atlas`,`helios`,`pdlib`,`systemcore`,`roborio`,`photonvision`,`limelight`],sections:[{id:`ecosystem-showcase`,heading:`Prometheus Platform & Supported FRC Ecosystem`,html:`
+<p>Prometheus Dynamics builds <strong>Raze</strong>, <strong>HeliOS</strong>, <strong>Atlas</strong>, <strong>Eidos / Daedalus</strong>, and <strong>PDLib</strong> — engineered to integrate cleanly with FIRST's <strong>WPILib SystemCore</strong> (2027), <strong>roboRIO</strong> (2026), USB stereo/UVC cameras, our <strong>Prometheus PhotonVision</strong> fork, and existing <strong>Limelight</strong> units:</p>
 <div class="pd-showcase-grid">
   <a class="pd-showcase-card" href="#raze-overview" data-nav-page="raze-overview">
-    <img data-media="raze-hero.webp" alt="Raze vision coprocessor 3D render" />
+    <img data-media="raze-hero.webp" alt="Prometheus Raze vision camera 3D studio render" />
     <div class="pd-showcase-body">
-      <div class="pd-showcase-title"><span>Raze Coprocessor</span><span class="pd-tag">CM5 + OV9782</span></div>
-      <div class="pd-showcase-sub">Global-shutter CSI camera, BMI088 IMU, INA238 power monitor, 16-LED SK6812 ring, and PoE.</div>
-    </div>
-  </a>
-  <a class="pd-showcase-card" href="#systemcore-overview" data-nav-page="systemcore-overview">
-    <img data-media="systemcore-hero.webp" alt="WPILib SystemCore controller 3D render" />
-    <div class="pd-showcase-body">
-      <div class="pd-showcase-title"><span>SystemCore</span><span class="pd-tag">WPILib 2027</span></div>
-      <div class="pd-showcase-sub">Next-gen robot controller with local zero-copy Orion SHM, CAN-FD, and onboard NT4 broker.</div>
+      <div class="pd-showcase-title"><span>Prometheus Raze</span><span class="pd-tag">Prometheus Hardware</span></div>
+      <div class="pd-showcase-sub">Flagship global-shutter FRC vision camera (5–24 V DC + PoE), 6-axis IMU, 16-LED ring, and A/B HeliOS slots.</div>
     </div>
   </a>
   <a class="pd-showcase-card" href="#atlas-cockpit" data-nav-page="atlas-cockpit">
     <img data-media="ui-devices.webp" alt="Atlas Hardware Manager devices cockpit" />
     <div class="pd-showcase-body">
-      <div class="pd-showcase-title"><span>Atlas Cockpit</span><span class="pd-tag">Desktop + :5800</span></div>
-      <div class="pd-showcase-sub">Discover, flash, calibrate, tune pipelines, inspect 3D localization, and export diagnostics.</div>
+      <div class="pd-showcase-title"><span>Atlas Software</span><span class="pd-tag">Desktop + :5800</span></div>
+      <div class="pd-showcase-sub">Zero-setup fleet discovery, flashing, calibration, visual pipeline studio, 3D localization, LED Studio &amp; diagnostics.</div>
     </div>
   </a>
-</div>`},{id:`ecosystem-diagram`,heading:`End-to-End Architecture`,html:`
-<p>Every board runs deterministic HeliOS services over <strong>Orion (:9200)</strong> while bridging automatically to <strong>WPILib NetworkTables 4 (:5810)</strong> and <strong>Elastic / Glass</strong>:</p>`,visual:{id:`architecture`,caption:`Figure 1 — SystemCore, Raze (HeliOS), Orion/NT4 transport, Atlas, and Elastic Dashboard topology.`}}]},{id:`quickstart`,domain:`start`,title:`10-Minute Robot Vision Quickstart`,lead:`Go from unboxing a Raze coprocessor to feeding fused 6-DOF AprilTag poses into your WPILib SwerveDrivePoseEstimator in ten minutes.`,keywords:[`quickstart`,`getting started`,`setup`,`bringup`,`checklist`,`first flash`,`apriltag`],sections:[{id:`quickstart-steps`,heading:`Step-by-Step Bring-Up`,html:`
+  <a class="pd-showcase-card" href="#systemcore-setup" data-nav-page="systemcore-setup">
+    <img data-media="systemcore-hero.webp" alt="WPILib SystemCore robot controller 3D render" />
+    <div class="pd-showcase-body">
+      <div class="pd-showcase-title"><span>WPILib SystemCore</span><span class="pd-tag">Supported Controller</span></div>
+      <div class="pd-showcase-sub">FIRST / WPILib's 2027 controller — first-class Atlas management, local Orion SHM zero-copy transport, and PDLib.</div>
+    </div>
+  </a>
+</div>`},{id:`ecosystem-topology`,heading:`How Everything Connects on an FRC Robot`,html:`<p>All Prometheus boards and services communicate over <strong>Orion</strong> (<code>:9200</code> over Ethernet/USB or local zero-copy shared memory on SystemCore) while bridging automatically to <strong>WPILib NetworkTables 4 (:5810)</strong> and <strong>Elastic / Glass</strong>:</p>`,visual:{id:`architecture`,caption:`Figure 1 — Robot network topology connecting WPILib SystemCore, Raze (HeliOS), Orion/NT4, Atlas, and Elastic.`}}]},{id:`quickstart`,section:`start`,title:`10-Minute FRC Quickstart`,lead:`Go from unboxing a Raze vision camera to feeding live 6-DOF AprilTag measurements into your WPILib SwerveDrivePoseEstimator in ten minutes.`,keywords:[`quickstart`,`setup`,`bringup`,`first time`,`apriltag`,`swerve`,`checklist`],sections:[{id:`bringup-checklist`,heading:`Step-by-Step Bring-Up Checklist`,html:`
 <ol class="pd-steps">
-  <li><strong>Power &amp; Connect:</strong> Supply clean <strong>≥ 5.0 V</strong> (PoE splitter or dedicated 5 V / 5 A VRM) and connect Ethernet to the robot switch or USB-C directly to your pit laptop. Atlas discovers the board automatically.</li>
-  <li><strong>Flash or Verify HeliOS:</strong> If the board is blank or needs a release update, open <a href="#raze-flashing-ota" data-nav-page="raze-flashing-ota">Flashing &amp; A/B OTA Slots</a>. A/B slots protect every update with hardware watchdog rollback.</li>
-  <li><strong>Assign Team Number &amp; Hostname:</strong> Open <em>Board → Orion &amp; NT4</em>, enter your team number (e.g. <code>254</code> → <code>10.2.54.2</code>), and set a role-based hostname like <code>raze-front</code>.</li>
-  <li><strong>Lock Manual Shutter Exposure:</strong> In <a href="#atlas-cameras" data-nav-page="atlas-cameras">Camera Controls</a>, switch Auto-Exposure OFF and set exposure to <code>800–2000 µs</code> with <code>3–8 dB</code> gain so AprilTags stay crisp during fast swerve spins.</li>
-  <li><strong>Calibrate Intrinsics &amp; Mount:</strong> Capture 15–25 ChArUco frames in <a href="#atlas-calibration" data-nav-page="atlas-calibration">Calibration</a> (target RMS &lt; 0.35 px) and enter your WPILib FLU camera mount offset.</li>
-  <li><strong>Activate Preset &amp; Add PDLib:</strong> Select <code>apriltag-live</code> in <a href="#atlas-pipelines" data-nav-page="atlas-pipelines">Pipelines Studio</a>, verify the robot tracks smoothly in <a href="#atlas-localization" data-nav-page="atlas-localization">3D Localization</a>, and drop <a href="#pdlib-install" data-nav-page="pdlib-install">PDLib</a> into your robot code.</li>
-</ol>`,media:[{file:`ui-localization-field.webp`,alt:`Atlas 3D Localization Field Space view`,caption:`Verify live 6-DOF robot pose, tag rays, and field alignment in Atlas 3D Localization.`,badge:`Live 3D Field`}]}]},{id:`architecture`,domain:`start`,title:`Platform Architecture`,lead:`How Atlas, HeliOS, Styx, Eidos, Daedalus, Lemnos, Orion, and PDLib divide responsibilities cleanly across robot and pit.`,keywords:[`architecture`,`styx`,`eidos`,`daedalus`,`lemnos`,`orion`,`helios`,`pdlib`,`layers`],sections:[{id:`software-layers`,heading:`Software Stack Breakdown`,html:`
+  <li><strong>Mount &amp; Power Raze:</strong> Bolt Raze rigidly to aluminum structure and connect <strong>5–24 V DC</strong> (12 V nominal robot battery via PDH/VRM or PoE Ethernet) — or plug USB-C straight into your laptop for bench bring-up.</li>
+  <li><strong>Discover in Atlas:</strong> Launch Atlas Desktop (or browse to <code>http://&lt;hostname&gt;.local:5800</code>). Your board appears automatically under <em>Boards &amp; Sensors</em> (or <em>Bootloaders</em> if blank).</li>
+  <li><strong>Verify OS &amp; Name the Camera:</strong> Open <em>Orion &amp; NT4</em>, set your FRC team number (e.g. <code>254</code> → <code>10.2.54.2</code>), and assign a role-based hostname like <code>raze-front</code>.</li>
+  <li><strong>Lock Manual Shutter Exposure:</strong> In <a href="#atlas-cameras" data-nav-page="atlas-cameras">Camera Controls</a>, switch Auto-Exposure OFF and set exposure to <code>800–2000 µs</code> with analog gain <code>3–8 dB</code> so tags never blur while spinning.</li>
+  <li><strong>Calibrate Intrinsics &amp; Extrinsic Mount:</strong> Capture 15–25 ChArUco views in <a href="#atlas-calibration" data-nav-page="atlas-calibration">Intrinsic Calibration</a> (RMS &lt; 0.35 px) and enter your FLU mount offset in <a href="#atlas-mounting-solve" data-nav-page="atlas-mounting-solve">Extrinsic Mounting</a>.</li>
+  <li><strong>Deploy <code>apriltag-live</code> &amp; Add PDLib:</strong> Select the <code>apriltag-live</code> preset in <a href="#atlas-pipelines" data-nav-page="atlas-pipelines">Pipelines Studio</a>, confirm live 3D tracking in <a href="#atlas-localization" data-nav-page="atlas-localization">3D Localization</a>, and drop <a href="#pdlib-install" data-nav-page="pdlib-install">PDLib</a> into your robot project.</li>
+</ol>`,media:[{file:`ui-localization-field.webp`,alt:`Atlas 3D Localization Field Space`,caption:`Confirm smooth 6-DOF robot tracking and AprilTag sightlines in Atlas 3D Localization before driving.`,badge:`3D Localization`}]}]},{id:`architecture`,section:`start`,title:`Platform Architecture`,lead:`Clear separation of responsibilities across Lemnos, Styx, Daedalus, Eidos, Orion, HeliOS, Atlas, and PDLib.`,keywords:[`architecture`,`lemnos`,`styx`,`daedalus`,`eidos`,`orion`,`helios`,`atlas`,`pdlib`],sections:[{id:`component-matrix`,heading:`Core Software Components`,html:`
 <div class="pd-table-wrap">
   <table class="pd-table">
-    <thead><tr><th>Layer</th><th>Runs On</th><th>Responsibility</th></tr></thead>
+    <thead><tr><th>Component</th><th>Role &amp; Architectural Responsibility</th></tr></thead>
     <tbody>
-      <tr><td><strong>Lemnos (<code>lemnosd</code>)</strong></td><td>Raze / SystemCore</td><td>Board hardware kernel: BMI088 IMU, BMM150 mag, INA238 power monitor, 16-LED ring priority stack, A/B slot health &amp; watchdog.</td></tr>
-      <tr><td><strong>Styx</strong></td><td>HeliOS</td><td>Low-latency camera capture &amp; ISP daemon supporting global-shutter CSI, hot-plug UVC/stereo USB, external MJPEG sources, and MCAP recording.</td></tr>
-      <tr><td><strong>Daedalus (<code>daedalusd</code>)</strong></td><td>HeliOS</td><td>Zero-allocation steady-state vision graph executor with per-node microsecond profiling and hot graph swaps.</td></tr>
-      <tr><td><strong>Eidos</strong></td><td>HeliOS</td><td>Built-in CV &amp; robotics node library: filters, HSV/morphology, AprilTag IPPE/SQPnP, SGBM stereo depth, dense 3D mapping, and multi-pose fusion.</td></tr>
-      <tr><td><strong>Orion (<code>:9200</code> / SHM)</strong></td><td>All Nodes</td><td>Zero-config typed actions, low-latency pub/sub topics, file/image streaming, and local POSIX shared memory on SystemCore.</td></tr>
-      <tr><td><strong>Atlas (Desktop &amp; <code>:5800</code>)</strong></td><td>Laptop &amp; Board</td><td>Unified fleet cockpit, flasher, visual pipeline studio, 3D calibration/localization, LED Studio, Telemetry Grid, and diagnostics exporter.</td></tr>
-      <tr><td><strong>PDLib</strong></td><td>Robot Code</td><td>Pure Rust core + C11, C++20, Java, and Python bindings with zero <code>connect()</code> ceremony and deterministic <code>.refresh()</code> freshness guards.</td></tr>
+      <tr><td><strong>Lemnos (<code>lemnosd</code>)</strong></td><td>Board hardware kernel: manages the integrated 6-axis IMU, 3-axis magnetometer, voltage/current monitor, 16-LED ring 5-layer priority stack, thermal sensors, and A/B slot watchdog health.</td></tr>
+      <tr><td><strong>Styx</strong></td><td>Low-latency camera capture &amp; ISP daemon driving Raze's global-shutter sensor, hot-plug USB UVC/stereo cameras, external HTTP MJPEG ingestion, and synchronized MCAP recording (<code>styx-record</code>).</td></tr>
+      <tr><td><strong>Daedalus (<code>daedalusd</code>)</strong></td><td>Zero-allocation steady-state vision graph runtime supporting hot pipeline swaps, typed port validation, per-node microsecond timing heatmaps, and custom <code>&lt;resource&gt;.outputs</code> publishing.</td></tr>
+      <tr><td><strong>Eidos</strong></td><td>Comprehensive built-in CV &amp; robotics node library: color/pixel ops, thresholding, blurring/denoising, edges/features, morphology, contours, AprilTag/ArUco, PnP/calibration, stereo depth, dense 3D mapping, optical flow, and multi-pose fusion.</td></tr>
+      <tr><td><strong>Orion</strong></td><td>Zero-config typed transport (<code>:9200</code> over Ethernet/USB and local POSIX SHM <code>/run/orion/orion.sock</code> on SystemCore) carrying actions, low-latency telemetry topics, OTA images, and NT4 bridging.</td></tr>
+      <tr><td><strong>HeliOS</strong></td><td>Immutable dual-slot (A/B) Linux robotics OS packaging Lemnos, Styx, Daedalus, Eidos, Orion, and the On-Board Atlas Web UI (<code>:5800</code>) with hardware watchdog auto-rollback.</td></tr>
+      <tr><td><strong>Atlas</strong></td><td>Cross-platform desktop app, CLI (<code>atlas</code>), and on-board web cockpit for fleet discovery, USB/OTA flashing, calibration, pipeline editing, 3D localization, LED Studio, and 1-click diagnostics export.</td></tr>
+      <tr><td><strong>PDLib</strong></td><td>Pure Rust core feeding flat C11, C++20, Java, and Python bindings with zero <code>connect()</code> ceremony, chainable per-signal <code>.refresh()</code>, freshness guards, and pure SI + FLU geometry.</td></tr>
     </tbody>
   </table>
-</div>`,visual:{id:`pdlibLifecycle`,caption:`Figure 2 — End-to-end zero-blocking signal path from HeliOS sensors into 50–250 Hz robot loops.`}}]}],t=[{id:`hardware-lineup`,domain:`hardware`,title:`Hardware Lineup & Comparison`,lead:`Supported Prometheus Dynamics coprocessors, WPILib controllers, USB stereo sensors, and third-party vision interop — structured to scale as new hardware joins the lineup.`,keywords:[`hardware`,`lineup`,`comparison`,`raze`,`systemcore`,`usb stereo`,`photonvision`,`limelight`,`matrix`],sections:[{id:`product-grid`,heading:`Product Family Overview`,html:`
-<div class="pd-showcase-grid">
-  <a class="pd-showcase-card" href="#raze-overview" data-nav-page="raze-overview">
-    <img data-media="raze-hero.webp" alt="Raze vision coprocessor" />
-    <div class="pd-showcase-body">
-      <div class="pd-showcase-title"><span>Raze</span><span class="pd-tag">Vision Coprocessor</span></div>
-      <div class="pd-showcase-sub">CM5 SoM, OV9782 120 FPS global-shutter CSI, BMI088 IMU, 16-LED ring, Gigabit PoE, USB stereo host.</div>
-    </div>
-  </a>
-  <a class="pd-showcase-card" href="#systemcore-overview" data-nav-page="systemcore-overview">
-    <img data-media="systemcore-hero.webp" alt="WPILib SystemCore robot controller" />
-    <div class="pd-showcase-body">
-      <div class="pd-showcase-title"><span>SystemCore</span><span class="pd-tag">Robot Controller</span></div>
-      <div class="pd-showcase-sub">2027 WPILib controller running robot code + optional local HeliOS / Orion SHM zero-copy hub.</div>
-    </div>
-  </a>
-  <a class="pd-showcase-card" href="#usb-stereo-cameras" data-nav-page="usb-stereo-cameras">
-    <img data-media="robot-rig-3d.webp" alt="Multi-camera robot rig with SystemCore and Raze" />
-    <div class="pd-showcase-body">
-      <div class="pd-showcase-title"><span>Multi-Cam &amp; Stereo Rigs</span><span class="pd-tag">USB + Mixed Fleet</span></div>
-      <div class="pd-showcase-sub">Hot-plug UVC &amp; side-by-side stereo cameras plus PhotonVision &amp; Limelight NT4 fusion.</div>
-    </div>
-  </a>
-</div>`},{id:`comparison-matrix`,heading:`Platform Capabilities Matrix`,html:`
+</div>`},{id:`data-plane`,heading:`Zero-Blocking Data Plane`,html:`<p>Every layer is architected so slow cables, unplugged cameras, or rebooting boards never block robot loops or freeze the Atlas interface. Signals update atomically on background threads and carry monotonic sequence numbers and FPGA-synchronized timestamps.</p>`,visual:{id:`pdlibLifecycle`,caption:`Figure 2 — Lock-free background Orion reception feeding deterministic 50–250 Hz robot loops.`}}]},{id:`coordinates-flu`,section:`start`,title:`Coordinate Systems & Conventions (WPILib FLU)`,lead:`Pure SI units (meters, radians, seconds) and WPILib right-handed FLU axes across CAD, Atlas 3D, HeliOS solvers, and PDLib.`,keywords:[`flu`,`coordinates`,`axes`,`roll`,`pitch`,`yaw`,`right hand rule`,`si units`,`quaternion`,`transform`],sections:[{id:`flu-rules`,heading:`Right-Handed FLU Axes & Rotation Signs`,html:`
+<p>Every Prometheus tool and API uses standard WPILib / FRC <strong>FLU (Forward-Left-Up)</strong> coordinates and pure SI units:</p>
 <div class="pd-table-wrap">
   <table class="pd-table">
-    <thead><tr><th>Platform</th><th>Primary Role</th><th>Transport</th><th>A/B OTA</th><th>PDLib Support</th></tr></thead>
+    <thead><tr><th>Axis / Angle</th><th>Direction / Sign</th><th>Common FRC Example</th></tr></thead>
     <tbody>
-      <tr><td><strong>Raze (HeliOS)</strong></td><td>Dedicated 6-DOF AprilTag, Stereo 3D &amp; CV</td><td>Orion <code>:9200</code> + NT4 + Web <code>:5800</code></td><td>Yes (Watchdog rollback)</td><td>Full (<code>Raze</code>, <code>Pipeline</code>, <code>Imu</code>, <code>LedRing</code>, <code>Sensor</code>)</td></tr>
-      <tr><td><strong>SystemCore</strong></td><td>WPILib Robot Controller + Optional Vision Hub</td><td>Local <code>/run/orion/orion.sock</code> SHM + Ethernet</td><td>Package updates via Atlas</td><td>Native <code>linuxarm64</code> VendorDep (<code>PDLib-2027.json</code>)</td></tr>
-      <tr><td><strong>USB UVC / Stereo</strong></td><td>Secondary cameras &amp; dense depth sensing</td><td>USB Host → Raze / SystemCore Styx</td><td>N/A (Peripheral)</td><td>Exposed via host board pipelines</td></tr>
-      <tr><td><strong>PhotonVision / Limelight</strong></td><td>Third-party vision interop</td><td>NT4 <code>:5810</code> &amp; HTTP MJPEG</td><td>Slot-switchable on Raze</td><td>Fused via <code>eidos:localization.multi_pose_fuse</code></td></tr>
+      <tr><td><strong>+X (Forward)</strong></td><td>Toward front bumper / intake</td><td>Front camera at <code>tx = +0.28 m</code>; rear camera at <code>tx = -0.26 m</code></td></tr>
+      <tr><td><strong>+Y (Left)</strong></td><td>Toward robot's left side facing forward</td><td>Left swerve module corner at <code>ty = +0.30 m</code>; right side is negative</td></tr>
+      <tr><td><strong>+Z (Up)</strong></td><td>Vertically upward from carpet (<code>z = 0</code>)</td><td>Camera mounted 36 cm off carpet: <code>tz = +0.36 m</code></td></tr>
+      <tr><td><strong>+Roll (about +X)</strong></td><td>Right side tilts down</td><td>Upside-down inverted mount: <code>roll = 180°</code> (<code>π rad</code>)</td></tr>
+      <tr><td><strong>+Pitch (about +Y)</strong></td><td>Camera nose tilts <strong>downward</strong></td><td>Upward-tilted 20° AprilTag camera has <strong><code>pitch = -20°</code></strong></td></tr>
+      <tr><td><strong>+Yaw (about +Z)</strong></td><td>Rotates counter-clockwise (left)</td><td>Rear-facing camera: <code>yaw = 180°</code>; left-facing: <code>yaw = +90°</code></td></tr>
     </tbody>
   </table>
-</div>`}]},{id:`raze-overview`,domain:`hardware`,subgroup:`Raze`,title:`Raze Overview & Specifications`,lead:`CNC-machined robotics vision coprocessor combining Raspberry Pi CM5 compute, OV9782 global-shutter imaging, BMI088 IMU, INA238 power sensing, and a 16-LED SK6812 ring.`,keywords:[`raze`,`specs`,`cm5`,`ov9782`,`bmi088`,`bmm150`,`ina238`,`sk6812`,`power`,`5v`,`thermal`],heroMedia:{file:`raze-hero.webp`,alt:`Raze vision coprocessor 3/4 studio hero render`,caption:`Raze — anodized CNC thermal chassis, OV9782 global-shutter M12 optics, and 16-LED SK6812 status & illumination ring.`,badge:`3D CAD Render`},sections:[{id:`raze-block-diagram`,heading:`Internal Hardware Architecture`,html:`<p>Every sensor on Raze is managed directly by <code>lemnosd</code> and published over Orion so Atlas, Daedalus pipelines, and PDLib share one coherent hardware truth.</p>`,visual:{id:`razeHardware`,caption:`Figure 3 — Raze internal compute, imaging, inertial, power, and I/O subsystem architecture.`}},{id:`raze-specs-table`,heading:`Hardware Specifications`,html:`
+</div>`,visual:{id:`fluCoordinates`,caption:`Figure 3 — Robot FLU axes, camera mount extrinsic vector, and Tag → Robot → Field transform chain.`}}]}],t=[{id:`raze-overview`,section:`hardware`,subgroup:`Raze`,title:`Raze Overview & Full Specifications`,lead:`Prometheus Dynamics' flagship FRC vision camera — engineered for 120 FPS global-shutter AprilTag localization, 5–24 V DC robot power + PoE, integrated 6-axis IMU, and rugged CNC thermal housing.`,keywords:[`raze`,`specs`,`specifications`,`power`,`5-24v`,`poe`,`global shutter`,`imu`,`emmc`,`led ring`],heroMedia:{file:`raze-hero.webp`,alt:`Prometheus Raze vision camera 3/4 studio render`,caption:`Prometheus Raze — anodized CNC aluminum thermal housing, global-shutter optical assembly, and 16-LED addressable ring.`,badge:`Prometheus Raze`},sections:[{id:`raze-specs`,heading:`Complete Hardware Specifications`,html:`
 <div class="pd-table-wrap">
   <table class="pd-table">
-    <thead><tr><th>Subsystem</th><th>Component / Spec</th><th>Operational Guidance</th></tr></thead>
+    <thead><tr><th>Subsystem</th><th>Specification</th><th>Competition Advantage</th></tr></thead>
     <tbody>
-      <tr><td>Compute</td><td>Raspberry Pi CM5 (Quad Cortex-A76, eMMC)</td><td>Immutable A/B HeliOS OS slots + persistent <code>/data</code> calibration storage.</td></tr>
-      <tr><td>Primary Camera</td><td>OmniVision OV9782 Global-Shutter CSI</td><td>1280×800 up to 120 FPS; eliminates rolling-shutter skew during high-rate spins.</td></tr>
-      <tr><td>6-Axis IMU</td><td>Bosch BMI088 (Gyro + Accel)</td><td>Vibration-tolerant MEMS IMU feeding Mahony orientation &amp; 6-DOF vision heading fusion.</td></tr>
-      <tr><td>Magnetometer</td><td>Bosch BMM150 (3-Axis Mag)</td><td>Accessible via <code>lemnos.magnetometer</code> for bench heading checks.</td></tr>
-      <tr><td>Power Monitor</td><td>TI INA238 (I²C Bus Monitor)</td><td>Live rail voltage, current, and wattage logged continuously to Atlas Vitals.</td></tr>
-      <tr><td>LED Ring</td><td>16× SK6812 RGBW Ring</td><td>15 hardware status codes, camera lamp override, and LED Studio / PDLib animations.</td></tr>
-      <tr><td>Networking</td><td>Gigabit Ethernet (PoE) + USB-C NCM</td><td>Single-cable FRC switch PoE or direct pit laptop USB-C tether.</td></tr>
-      <tr><td>USB Expansion</td><td>High-Speed USB Host</td><td>Plug-and-play external UVC monocular and side-by-side stereo cameras.</td></tr>
+      <tr><td><strong>Vision Processor</strong></td><td>Quad-core 64-bit ARM vision processor with hardware ISP &amp; JPEG/video encoding</td><td>Runs 60–120 FPS AprilTag localization or real-time stereo depth with zero thermal throttling.</td></tr>
+      <tr><td><strong>Optical Sensor</strong></td><td>Global-shutter monochrome optical sensor, 1280×800 up to 120 FPS, M12 interchangeable lens</td><td>Zero rolling-shutter skew or jello distortion during aggressive swerve spins and impacts.</td></tr>
+      <tr><td><strong>Inertial Sensing</strong></td><td>Integrated 6-axis IMU (high-rate gyro + accel) &amp; 3-axis magnetometer</td><td>Feeds onboard orientation and 6-DOF vision heading fusion directly inside HeliOS.</td></tr>
+      <tr><td><strong>Internal Storage</strong></td><td>16 GB high-endurance internal eMMC (immutable A/B OS slots + persistent <code>/data</code>)</td><td>Immune to SD-card vibration ejection; supports automatic watchdog A/B rollback.</td></tr>
+      <tr><td><strong>Power Input</strong></td><td><strong>Wide DC Robot Power Input (5 V – 24 V DC, 12 V nominal FRC battery) + Gigabit PoE</strong></td><td>Wire straight from a PDH / PDP breaker or PoE switch — no fragile external 5 V buck converter required.</td></tr>
+      <tr><td><strong>Power Telemetry</strong></td><td>Built-in bus voltage, current, and power monitor</td><td>Logs live input voltage and wattage continuously in Atlas Vitals and diagnostic bundles.</td></tr>
+      <tr><td><strong>Status &amp; Lamp Ring</strong></td><td>16-LED addressable RGBW ring with hardware diffuser</td><td>Displays 15 instant diagnostic status codes, camera lamp override, and custom PDLib / LED Studio effects.</td></tr>
+      <tr><td><strong>Connectivity</strong></td><td>Gigabit Ethernet (with PoE), USB-C (direct tether + USB Boot), USB Host port</td><td>Single-cable PoE robot link, driverless USB-C pit tether, and hot-plug USB UVC / stereo expansion.</td></tr>
     </tbody>
   </table>
 </div>
-<div class="pd-callout warn">
-  <div class="pd-callout-title">Power Supply Requirement: ≥ 5.0 V Under Load</div>
-  Always supply Raze at <strong>5.0–5.25 V</strong> (5 A capability) from an FRC PoE injector or dedicated buck regulator. Brownouts below 4.75 V during peak drive current cause thermal/clock throttling or resets — verify your voltage floor under load in Atlas's <em>Hardware → Power</em> chart.
-</div>`}]},{id:`raze-ports-boot`,domain:`hardware`,subgroup:`Raze`,title:`Ports, Wiring & USB Boot Mode`,lead:`Rear connector layout, PoE & USB-C power wiring, USB stereo host port, and entering USB Boot Mode with or without the hardware BOOT button.`,keywords:[`ports`,`wiring`,`poe`,`ethernet`,`usb-c`,`usb-boot`,`boot button`,`mounting`],heroMedia:{file:`raze-rear-ports.webp`,alt:`Raze rear and side ports 3D studio render`,caption:`Raze rear & side I/O geometry — Gigabit Ethernet/PoE, USB-C (NCM + USB Boot), USB Host for stereo/UVC cameras, and rigid M3/M4 mounting faces.`,badge:`Rear / Side CAD`},sections:[{id:`connector-reference`,heading:`Connector & Wiring Reference`,html:`
+<div class="pd-callout ok">
+  <div class="pd-callout-title">Robot Power vs. Bench USB-C Power</div>
+  On the robot, Raze accepts <strong>5 V – 24 V DC</strong> directly (12 V nominal FRC battery power or PoE) with full onboard regulation. When running strictly on a bench over <strong>USB-C alone</strong> with no DC or PoE power attached, use a solid <strong>≥ 5.0 V</strong> USB port or powered hub so voltage stays above the brownout floor under full vision load.
+</div>`},{id:`raze-architecture`,heading:`Subsystem Block Diagram`,html:`<p>Every onboard sensor and peripheral is exposed cleanly through <code>lemnosd</code> over Orion:</p>`,visual:{id:`razeHardware`,caption:`Figure 4 — Raze integrated compute, global-shutter imaging, inertial sensing, wide-range DC power, and I/O.`}}]},{id:`raze-ports-wiring`,section:`hardware`,subgroup:`Raze`,title:`Ports, Power & Wiring`,lead:`Annotated multi-angle port guide covering Gigabit Ethernet/PoE, wide-range 5–24 V DC power, USB-C tether/bootloader port, cooling louvers, and USB host expansion.`,keywords:[`ports`,`wiring`,`ethernet`,`poe`,`usb-c`,`dc power`,`5-24v`,`boot button`,`vents`],sections:[{id:`annotated-port-views`,heading:`Annotated Port & Connector Views`,html:`<p>Click either view below to open the full-resolution zoom lightbox:</p>`,media:[{file:`raze-ports-side.webp`,alt:`Close-up of Raze right side showing Gigabit Ethernet PoE port and cooling louvers`,caption:`Side I/O face — Gigabit Ethernet / PoE jack and machined aluminum cooling louvers.`,badge:`Side Port Face`,callouts:[{x:54,y:63,lx:22,ly:20,label:`Gigabit Ethernet + PoE`},{x:75,y:62,lx:82,ly:22,label:`Thermal Louvers`},{x:35,y:50,lx:20,ly:82,label:`16-LED Diffuser + Lens`}]},{file:`raze-ports-top.webp`,alt:`Close-up of Raze top connector face showing recessed USB-C port and flanking screw holes`,caption:`Top/edge connector face — recessed USB-C port (direct laptop USB-NCM tether + USB Boot flashing) with flanking strain-relief holes.`,badge:`USB-C & Top Face`,callouts:[{x:27,y:23,lx:64,ly:16,label:`USB-C (NCM Tether + USB Boot)`},{x:17,y:27,lx:20,ly:56,label:`Strain-Relief Threads`},{x:27,y:76,lx:74,ly:80,label:`Rear Mounting Holes`}]}]},{id:`wiring-best-practices`,heading:`FRC Competition Wiring Checklist`,html:`
+<ul>
+  <li><strong>Option A — Single-Cable PoE (Cleanest):</strong> Connect a Gigabit PoE switch/injector to Raze's RJ45 jack for simultaneous power and 1 Gbps robot networking.</li>
+  <li><strong>Option B — Direct 12 V Robot Power + Ethernet:</strong> Wire a dedicated 5 A or 10 A PDH/PDP channel (5–24 V DC) and standard Cat5e/6 patch cable.</li>
+  <li><strong>Cable Strain Relief:</strong> Always zip-tie Ethernet and USB cables to the robot frame within 5 cm of the enclosure so defensive collisions never flex connector solder joints.</li>
+  <li><strong>Bench USB-C Mode:</strong> Plugging USB-C into a laptop creates a driverless USB-NCM network link automatically — no Ethernet dongle or router needed in the pits.</li>
+</ul>`}]},{id:`raze-mounting`,section:`hardware`,subgroup:`Raze`,title:`Mechanical Mounting & Field of View`,lead:`Rear bolt pattern, rigid aluminum mounting guidance, thermal clearance, and AprilTag working-distance / FOV planning table.`,keywords:[`mounting`,`bolts`,`m3`,`m4`,`fov`,`field of view`,`thermal`,`dimensions`,`rigidity`],sections:[{id:`rear-bolt-pattern`,heading:`Rear Mounting Face & Structural Rigidity`,html:`<p>Bolt Raze directly to rigid aluminum box tubing or gusset plate using the countersunk rear mounting holes. Avoid thin 3D-printed arms: a mere <strong>1.0°</strong> bracket flex produces <strong>7 cm</strong> of field pose error at 4 meters!</p>`,media:[{file:`raze-mounting.webp`,alt:`Raze rear mounting face showing countersunk bolt holes, side louvers, and recessed BOOT pinhole`,caption:`Rear mounting face — countersunk structural bolt holes, recessed BOOT pinhole, thermal louvers, and rear/side I/O access.`,badge:`Mounting Face`,callouts:[{x:54,y:37,lx:24,ly:18,label:`Countersunk Mount Holes`},{x:77,y:47,lx:84,ly:20,label:`BOOT Button Pinhole`},{x:65,y:67,lx:28,ly:84,label:`Thermal Airflow Louvers`}]}]},{id:`fov-range-table`,heading:`Optical FOV & AprilTag Range Planning`,html:`
 <div class="pd-table-wrap">
   <table class="pd-table">
-    <thead><tr><th>Port</th><th>Function</th><th>Competition Best Practice</th></tr></thead>
+    <thead><tr><th>Mount Pitch</th><th>Typical Use Case</th><th>Effective 36h11 Tag Range</th><th>Notes</th></tr></thead>
     <tbody>
-      <tr><td><strong>RJ45 Gigabit Ethernet (PoE)</strong></td><td>Robot network data + IEEE PoE power</td><td>Use a locking snagless Cat5e/6 patch cable with zip-tie strain relief 5 cm from the chassis.</td></tr>
-      <tr><td><strong>USB-C Port</strong></td><td>Direct USB-NCM tether + USB Boot flashing</td><td>Connect directly to a pit laptop for zero-router discovery, logs, and recovery flashing.</td></tr>
-      <tr><td><strong>USB-A Host Port</strong></td><td>Secondary UVC or side-by-side stereo camera</td><td>Supports hot-plug cameras enumerated automatically by Styx without rebooting.</td></tr>
-      <tr><td><strong>Recessed BOOT Button</strong></td><td>Hardware Boot-ROM entry</td><td>Hold while applying USB-C power to force clean <code>rpiboot</code> recovery on any blank/faulted board.</td></tr>
+      <tr><td><code>0° to -10°</code> (slightly up)</td><td>Mid-field &amp; reef AprilTags</td><td><code>0.5 m – 5.5 m</code></td><td>Ideal all-around swerve localization orientation.</td></tr>
+      <tr><td><code>-15° to -25°</code> (tilted up)</td><td>High speaker / stage tags</td><td><code>0.8 m – 6.0 m</code></td><td>Remember WPILib FLU: upward tilt is <strong>negative pitch</strong>!</td></tr>
+      <tr><td><code>+15° to +30°</code> (tilted down)</td><td>Floor game-piece intake tracking</td><td><code>0.2 m – 2.5 m</code></td><td>Pair with HSV/morphology pipeline + custom output ports.</td></tr>
     </tbody>
   </table>
-</div>`},{id:`entering-usb-boot`,heading:`Entering USB Boot Mode (Buttonless vs Hardware Button)`,html:`
+</div>`}]},{id:`raze-leds`,section:`hardware`,subgroup:`Raze`,title:`LED Ring Status Codes`,lead:`Live animated reference for all 15 Lemnos indicator/1 status animations on Raze's 16-LED ring, plus the 5-layer priority stack and brightness ceiling.`,keywords:[`led`,`ring`,`status`,`codes`,`indicator`,`lemnos`,`locate`,`link_lost`,`writing`,`verifying`,`image_refused`],sections:[{id:`live-15-rings`,heading:`All 15 Live Indicator States (indicator/1)`,html:`<p>Every Raze board communicates boot, flashing, verification, connectivity, and fault states instantaneously on its 16-LED ring without plugging in a laptop:</p>`,widget:`led-rings-showcase`},{id:`ring-arbitration`,heading:`5-Layer Priority Stack & Brightness Ceiling`,html:`
+<ul>
+  <li><strong>Strict Arbitration:</strong> <code>idle &lt; app / LED Studio &lt; state &lt; lamp &lt; locate</code>. Clicking <em>Locate</em> in Atlas always overrides active animations or faults with a 250 ms white blink so you can identify a physical board instantly.</li>
+  <li><strong>Safety Override:</strong> Link loss (<code>link_lost</code>) and storage/signature faults (<code>write_failed</code>, <code>verify_mismatch</code>, <code>image_refused</code>) supersede Layer 2 robot code automatically.</li>
+  <li><strong>Brightness Ceiling:</strong> Tune the board's peak LED brightness cap under <em>Board → Hardware → LED Ring</em> to balance visibility against glare and power draw.</li>
+</ul>`}]},{id:`raze-bootloader`,section:`hardware`,subgroup:`Raze`,title:`Entering Bootloader (USB Boot Mode)`,lead:`Step-by-step guide to placing Raze into USB Boot Mode via the physical BOOT button or buttonless atlas usb-boot, verifying detection in Atlas & atlas ls, and recovering boards stuck in bootloader.`,keywords:[`bootloader`,`usb-boot`,`boot button`,`boot rom`,`recovery`,`atlas ls`,`stuck`,`flashable`],sections:[{id:`two-ways-bootloader`,heading:`Two Ways to Enter USB Boot Mode`,html:`
 <div class="pd-grid">
-  <div class="pd-card"><h4>Buttonless (Board Running) <span class="pd-tag">Recommended</span></h4><p>Connect USB-C and run <code>atlas usb-boot &lt;board-id&gt;</code> or click <em>Enter USB Boot</em> in Atlas. No tools or enclosure disassembly required.</p></div>
-  <div class="pd-card"><h4>BOOT Button (Blank / Recovery) <span class="pd-tag">Always Works</span></h4><p>Disconnect power, hold <strong>BOOT</strong>, plug USB-C into your laptop for 2 seconds, then release. Atlas immediately displays the board under <em>Bootloaders</em>.</p></div>
-</div>`,visual:{id:`bootFlashFlow`,caption:`Figure 4 — Four-stage USB Boot entry, signed flasher upload, eMMC write/verify, and auto-reboot.`}}]},{id:`raze-leds`,domain:`hardware`,subgroup:`Raze`,title:`LED Ring Status Codes`,lead:`Live animated reference for all 15 Lemnos indicator/1 states on the 16-LED SK6812 ring, plus the 5-layer priority stack and brightness ceiling.`,keywords:[`led`,`ring`,`status`,`codes`,`indicator`,`lemnos`,`locate`,`link_lost`,`writing`,`verifying`,`image_refused`],sections:[{id:`live-15-states`,heading:`All 15 Live Indicator States (indicator/1)`,html:`
-<p>Every Raze board communicates boot, flashing, verification, link health, and fault states directly on its 16-LED SK6812 ring. Each live animated ring below matches <code>lemnosd</code>'s exact timing:</p>`,widget:`led-rings-showcase`},{id:`priority-ceiling`,heading:`Priority Rules & Brightness Ceiling`,html:`
-<ul>
-  <li><strong>5-Layer Arbitration:</strong> <code>idle &lt; app / LED Studio &lt; state &lt; lamp &lt; locate</code>. Clicking <em>Locate</em> in Atlas (or <code>Ctrl+K → Locate</code>) always wins so you can spot a specific camera immediately.</li>
-  <li><strong>Fault Safety:</strong> Hardware faults (<code>link_lost</code>, <code>write_failed</code>, <code>verify_mismatch</code>, <code>image_refused</code>) override robot LED code so pit crew never overlook a faulted coprocessor.</li>
-  <li><strong>Brightness Ceiling:</strong> Atlas enforces a safe peak brightness ceiling by default to control thermal load and 5 V rail current; adjust it in <em>Board → Hardware → LED Ring</em>.</li>
-</ul>`}]},{id:`raze-flashing-ota`,domain:`hardware`,subgroup:`Raze`,title:`Flashing, A/B OTA Slots & Recovery`,lead:`Flash signed HeliOS images over USB or Ethernet OTA with automatic trial boots, hardware watchdog rollback, and /data preservation.`,keywords:[`flashing`,`ota`,`slots`,`a/b`,`fresh`,`wipe`,`backup`,`rollback`,`watchdog`,`trusted keys`],sections:[{id:`ota-slots-screen`,heading:`A/B Slots & Trial-Boot Rollback`,html:`
-<p>HeliOS keeps two complete root OS partitions (<strong>Slot A</strong> and <strong>Slot B</strong>) alongside persistent <code>/data</code> (calibrations, camera mounts, pipelines, hostname). Installing an OTA update writes only to the <strong>inactive slot</strong> and reboots into a watchdog-guarded trial boot:</p>`,media:[{file:`ui-slots-flash.webp`,alt:`Atlas OS and A/B Slots workspace`,caption:`Atlas OS & Slots workspace showing active/standby partitions, signed update installation, and 1-click slot switching.`,badge:`Atlas UI`}],visual:{id:`otaRollback`,caption:`Figure 5 — Safe A/B OTA update lifecycle with automatic hardware watchdog rollback on boot fault.`}},{id:`flash-cli-flags`,heading:`First-Time Flash, --fresh, --wipe & /data Backup`,html:`
-<ul>
-  <li><strong>Default Slot Update:</strong> Preserves <code>/data</code> completely — your ChArUco calibrations and camera mounts survive every OS upgrade.</li>
-  <li><strong><code>--fresh</code>:</strong> Rebuilds the GPT &amp; A/B partition layout cleanly on brand-new eMMC storage.</li>
-  <li><strong><code>--wipe</code>:</strong> Resets <code>/data</code> to factory defaults (run <code>atlas data backup</code> first if you want a snapshot).</li>
-  <li><strong>Signature Enforcement:</strong> Untrusted or corrupted <code>.flash</code> images are refused before writing (solid orange <code>image_refused</code> ring).</li>
-</ul>`,code:{title:`Atlas CLI flashing, OTA & /data backup commands`,tabs:[{lang:`bash`,label:`Atlas CLI`,code:`# Buttonless USB Boot entry on a running board
-atlas usb-boot raze-front
-
-# Flash signed .flash preserving /data (calibrations & pipelines)
-atlas flash raze-front helios-raze-2026.1.0.flash
-
-# Clean factory repartition + reset /data
-atlas flash --fresh --wipe raze-front helios-raze-2026.1.0.flash
-
-# Export & restore /data archive
-atlas data backup raze-front ./raze-front-data.tar.zst
-atlas data restore raze-front ./raze-front-data.tar.zst`}]}}]},{id:`systemcore-overview`,domain:`hardware`,subgroup:`SystemCore`,title:`SystemCore & HeliOS Runtime`,lead:`WPILib 2027 SystemCore integration in Atlas: live 3D IMU & vitals cockpit, local zero-copy /run/orion/orion.sock SHM, package deployment, and multi-camera hub operation.`,keywords:[`systemcore`,`wpilib`,`2027`,`shm`,`orion.sock`,`can-fd`,`packages`,`controller`,`hub`],heroMedia:{file:`systemcore-hero.webp`,alt:`Official WPILib SystemCore 3D studio render`,caption:`WPILib SystemCore — CNC gunmetal enclosure, OLED status screen, CAN-FD interfaces, and native Orion local SHM transport.`,badge:`3D CAD Render`},sections:[{id:`systemcore-capabilities`,heading:`SystemCore + Atlas + PDLib Integration`,html:`
-<ul>
-  <li><strong>Local Zero-Copy Orion SHM:</strong> When robot code running on SystemCore (<code>linuxarm64</code>) constructs any PDLib handle (<code>Raze</code>, <code>Pipeline</code>, <code>Imu</code>, <code>Sensor</code>), PDLib automatically detects <code>/run/orion/orion.sock</code> and switches to zero-copy shared-memory rings with sub-millisecond latency.</li>
-  <li><strong>Atlas Hardware Cockpit:</strong> Inspect real-time SystemCore IMU orientation, rail voltages, CPU/thermal load, and CAN-FD bus health directly from Atlas's <em>Controllers</em> section.</li>
-  <li><strong>Non-Destructive Package Deployment:</strong> Never reflash the SystemCore OS image to add Prometheus services — install or upgrade HeliOS/Orion packages cleanly over Orion from Atlas.</li>
-  <li><strong>Centralized Multi-Camera Hub:</strong> SystemCore can also run <code>daedalusd</code> locally to aggregate poses from multiple Raze units, PhotonVision cameras, and Limelights via <code>eidos:localization.multi_pose_fuse</code>.</li>
-</ul>`}]},{id:`usb-stereo-cameras`,domain:`hardware`,subgroup:`External & Third-Party Cameras`,title:`USB UVC & Side-by-Side Stereo Cameras`,lead:`Hot-plug USB monocular and synchronized side-by-side stereo cameras for secondary AprilTag coverage, driver views, and live metric 3D stereo depth.`,keywords:[`usb`,`uvc`,`stereo`,`side-by-side`,`sbs`,`split_sbs`,`stereo-depth-live`,`stereo-mapping-3d-live`,`yuyv`,`mjpg`],sections:[{id:`usb-stereo-workflow`,heading:`Hot-Plug Setup & Side-by-Side Stereo Splitting`,html:`
-<p>Plug any standard UVC monocular camera (e.g. OV9281 USB) or synchronized side-by-side stereo module (e.g. <code>2560×720</code> or <code>2560×800</code> YUYV/MJPG) into Raze's USB host port. Styx enumerates the camera live with no reboot required.</p>
+  <div class="pd-card"><h4>Method 1 · Buttonless (Board Running) <span class="pd-tag">Fastest</span></h4><p>No enclosure access needed! While Raze is reachable over USB-C or Ethernet, run <code>atlas usb-boot &lt;orion-addr&gt;</code> or click <em>Enter USB Boot</em> in Atlas. Raze reboots straight into its USB Boot ROM.</p></div>
+  <div class="pd-card"><h4>Method 2 · Physical BOOT Button <span class="pd-tag">Always Works</span></h4><p>Works even on blank eMMC or a broken OS! Unplug all power (DC, PoE, USB-C), press and hold the recessed <strong>BOOT</strong> button through the side pinhole, plug USB-C into your laptop, wait 2 seconds, then release.</p></div>
+</div>`,visual:{id:`bootFlashFlow`,caption:`Figure 5 — Complete USB Boot ROM entry, signed flasher upload, eMMC write/verify, and auto-reboot flow.`}},{id:`verifying-and-recovering-bootloader`,heading:`Verifying Detection & Recovering a Board Stuck in Bootloader`,html:`
 <ol class="pd-steps">
-  <li>Open <strong>Board → Cameras</strong> and confirm the USB device appears alongside the primary CSI sensor. Pick a high-FPS mode (e.g. <code>2560×720 @ 60 FPS MJPG</code> for SBS stereo).</li>
-  <li>Open <strong>Board → Pipelines</strong> and select the built-in <code>stereo-depth-live</code> or <code>stereo-mapping-3d-live</code> preset — or wire <code>styx.second</code> → <code>eidos:stereo.split_sbs</code> → <code>eidos:depth.stereo</code> manually.</li>
-  <li>Inspect live metric depth clouds immediately in <strong>Localization → Robot Space</strong> (egocentric depth) and <strong>Field Space</strong> (accumulated 3D map).</li>
-</ol>`,visual:{id:`stereoSlam`,caption:`Figure 6 — Side-by-side stereo splitting through SGBM disparity into Robot Space & Field Space 3D clouds.`}}]},{id:`photonvision-limelight`,domain:`hardware`,subgroup:`External & Third-Party Cameras`,title:`PhotonVision & Limelight Guide`,lead:`Run PhotonVision on Raze or SystemCore slots, share OpenCV calibrations & FLU mounts, ingest remote MJPEG streams, and fuse Limelight/PhotonVision NT4 poses.`,keywords:[`photonvision`,`limelight`,`megatag`,`nt4`,`mjpeg`,`slots`,`interop`,`multi_pose_fuse`],sections:[{id:`mixed-fleet-interop`,heading:`Seamless Mixed-Fleet Operation`,html:`
-<p>Teams transitioning to Raze or mixing hardware across mechanisms can combine native Raze cameras, PhotonVision coprocessors, and Limelight units in one unified localization pipeline:</p>
-<ul>
-  <li><strong>Running PhotonVision on Raze Slots:</strong> Install HeliOS in Slot A and PhotonVision in Slot B and switch cleanly from <em>OS &amp; Slots</em> while preserving <code>/data</code> calibrations.</li>
-  <li><strong>Sharing Calibrations &amp; Mounts:</strong> Export OpenCV intrinsic JSON from Atlas Calibration Studio and reuse the exact WPILib FLU mount coordinates across both stacks.</li>
-  <li><strong>Fusing Limelight &amp; PhotonVision Poses:</strong> Drop <code>helios.nt4_limelight_source</code> (reads <code>botpose_wpiblue</code> / MegaTag2) and <code>helios.nt4_photonvision_source</code> (reads NT4 <code>struct:Pose3d</code>) into <code>eidos:localization.multi_pose_fuse</code> alongside your Raze cameras and IMU.</li>
-  <li><strong>Centralized MJPEG Ingestion:</strong> Pull raw PhotonVision (<code>:1182/stream.mjpg</code>) or Limelight streams via <code>styx.mjpeg_source</code> to run custom Eidos operators on a central HeliOS/SystemCore host.</li>
-</ul>`,visual:{id:`multiSourceFusion`,caption:`Figure 7 — Mixed-fleet fusion combining Raze, Limelight, PhotonVision, Orion peers, and IMU.`}}]}],n=[{id:`atlas-cockpit`,domain:`atlas`,title:`Atlas Desktop & Web Cockpit`,lead:`Find, watch, configure, and recover every board on your bench or robot from the native desktop app or directly in any browser on port 5800.`,keywords:[`atlas`,`cockpit`,`devices`,`discovery`,`command palette`,`networking`,`mdns`,`5800`,`orion`],heroMedia:{file:`ui-devices.webp`,alt:`Atlas Hardware Manager All Devices screen`,caption:`Atlas All Devices cockpit — live discovery of SystemCore controllers, Raze boards, bootloaders, offline history, and removable disks.`,badge:`Atlas UI`},sections:[{id:`navigation-and-networking`,heading:`Fleet Discovery, Command Palette & Networking`,html:`
-<ul>
-  <li><strong>Zero-Setup Discovery:</strong> Atlas automatically finds Orion peers (<code>:9200</code>), USB-NCM tethered boards, USB Boot ROM targets, and removable disks asynchronously without ever blocking the UI.</li>
-  <li><strong>Command Palette (<code>Ctrl+K</code> / <code>⌘K</code>):</strong> Click the centered top bar search pill or press <code>Ctrl+K</code> to jump instantaneously to any board workspace, tool, Locate blink, or Local Atlas NT4 Server toggle.</li>
-  <li><strong>On-Board Web Mode (<code>:5800</code>):</strong> Every HeliOS board serves the exact same Atlas UI at <code>http://&lt;hostname&gt;.local:5800</code> — adapting automatically into a focused Single-Board Cockpit on standalone units or full Fleet Hub on multi-board robots.</li>
-</ul>
+  <li><strong>Confirm in Atlas UI:</strong> Within 2 seconds of entering USB Boot, a red/amber-dot entry appears under <strong>Bootloaders</strong> in Atlas's left sidebar (labeled <em>Boot ROM, waiting</em>) with a one-click <strong>Flash</strong> button.</li>
+  <li><strong>Confirm in CLI:</strong> Run <code>atlas ls</code> to verify the USB Boot serial and port path, or run <code>atlas doctor usb</code> if Linux udev permissions or a charge-only USB cable is blocking detection.</li>
+  <li><strong>Board Stuck in Bootloader?</strong> If a board powers up directly into Boot ROM every time (for example after an interrupted power loss mid-flash), simply select it under <em>Bootloaders</em> in Atlas and flash a signed HeliOS image with <code>--fresh</code>. Boards cannot be permanently bricked!</li>
+</ol>`,code:{title:`Verify bootloader detection & buttonless reboot via CLI`,tabs:[{lang:`bash`,label:`Atlas CLI`,code:`# 1. Reboot a running board straight into USB Boot (no button needed)
+atlas usb-boot orion+tcp://raze-front.local:9200
+
+# 2. List every board currently in USB Boot or storage gadget mode
+atlas ls
+
+# 3. Diagnose missing USB devices (checks cables, ports & Linux udev rules)
+atlas doctor usb`}]}}]},{id:`raze-flashing`,section:`hardware`,subgroup:`Raze`,title:`First-Time Flashing & Storage Backup`,lead:`Flash signed HeliOS images cleanly over USB, preserve or wipe /data calibrations, inspect image manifests, and create full /data backups.`,keywords:[`flash`,`atlas flash`,`fresh`,`wipe`,`backup-data`,`sha256`,`signed`,`emmc`],sections:[{id:`flash-modes`,heading:`Flashing Modes: Slot Update vs --fresh vs --wipe`,html:`
 <div class="pd-table-wrap">
   <table class="pd-table">
-    <thead><tr><th>Port / Link</th><th>Service</th><th>Recommended FRC Static Plan (Team 1234)</th></tr></thead>
+    <thead><tr><th>Flag / Mode</th><th>What It Writes</th><th>Effect on <code>/data</code> (Calibrations &amp; Config)</th></tr></thead>
     <tbody>
-      <tr><td><code>:9200</code> / SHM</td><td>Orion control, topics &amp; PDLib</td><td>SystemCore <code>10.12.34.2</code> · Raze <code>10.12.34.11–19</code></td></tr>
-      <tr><td><code>:5800</code></td><td>On-Board Atlas Web UI</td><td><code>http://raze-front.local:5800</code></td></tr>
-      <tr><td><code>:5810</code></td><td>WPILib NT4 Broker</td><td>SystemCore NT4 or Atlas Local NT4 Server</td></tr>
+      <tr><td><strong>Default (no flags)</strong></td><td>Writes the image's OS slot on running boards, or full disk on blank Boot ROM boards</td><td><strong>Preserves <code>/data</code></strong> and Orion board identity on running boards.</td></tr>
+      <tr><td><code>--fresh</code></td><td>Restarts into Boot ROM and writes the entire eMMC partition table cleanly</td><td><strong>Replaces <code>/data</code></strong> and Orion identity (use for brand-new/factory rebuilds).</td></tr>
+      <tr><td><code>--wipe</code></td><td>Opt-in full-disk zeroing past the compact image footprint</td><td>Zeroes all residual eMMC sectors (off by default for fast flashing).</td></tr>
+      <tr><td><code>--backup-data &lt;dir&gt;</code></td><td>Copies <code>/data</code> (or a subpath via <code>--path</code>) off the board safely</td><td>Read-only backup before a <code>--fresh</code> rebuild.</td></tr>
     </tbody>
   </table>
-</div>`}]},{id:`atlas-cameras`,domain:`atlas`,title:`Camera Controls & Recording`,lead:`Tune OV9782 global-shutter exposure, analog gain, 3A/ISP controls, resolution/FPS modes, hot-plug USB cameras, and styx-record MCAP clips.`,keywords:[`cameras`,`exposure`,`gain`,`isp`,`3a`,`ov9782`,`styx-record`,`mcap`,`motion blur`],heroMedia:{file:`ui-cameras.webp`,alt:`Atlas Camera Controls workspace`,caption:`Atlas Cameras studio — live stream preview, sensor mode selector, manual exposure/gain sliders, and ISP controls.`,badge:`Atlas UI`},sections:[{id:`exposure-and-recording`,heading:`Eliminating Motion Blur & Capturing MCAP Clips`,html:`
+</div>`,code:{title:`Inspect, back up /data, and flash signed HeliOS images`,tabs:[{lang:`bash`,label:`Atlas CLI`,code:`# Inspect an image manifest, target board, slot & digest without touching hardware
+atlas image helios-raze-2026.1.0.img.xz
+
+# Back up /data (calibrations, mounts, pipelines) before a fresh flash
+atlas flash --backup-data ./raze-backup --board 0123456789abcdef
+
+# Flash the single board currently in USB Boot with SHA-256 verification
+atlas flash --image helios-raze-2026.1.0.img.xz --sha256 <expected-hex>
+
+# Full factory rebuild + zero residual eMMC sectors
+atlas flash --image helios-raze-2026.1.0.img.xz --device 0123456789abcdef --fresh --wipe`}]}}]},{id:`raze-ota-slots`,section:`hardware`,subgroup:`Raze`,title:`Over-the-Air (OTA) Updates & A/B Slots`,lead:`Update every Raze camera over robot Ethernet without unplugging a wire — protected by trial boots, hardware watchdog auto-rollback, and cryptographic signing.`,keywords:[`ota`,`slots`,`a/b`,`trial`,`rollback`,`watchdog`,`confirm`,`trusted keys`],sections:[{id:`slots-overview`,heading:`How A/B Trial Boots & Watchdog Rollback Protect Your Robot`,html:`<p>Every Raze board maintains two complete OS root partitions (Slot A and Slot B) plus a shared persistent <code>/data</code> partition. Installing an OTA update writes strictly to the inactive slot while your active slot keeps running:</p>`,media:[{file:`ui-slots-flash.webp`,alt:`Atlas OS and A/B Slots screen`,caption:`Atlas OS & Slots workspace — active/standby slot health, OTA installation, trial confirmation, and 1-click slot switching.`,badge:`Atlas UI`}],visual:{id:`otaRollback`,caption:`Figure 6 — Safe A/B OTA update with automatic hardware watchdog rollback on fault.`},code:{title:`Manage A/B slots over Orion from the CLI`,tabs:[{lang:`bash`,label:`Atlas CLI`,code:`# List installed OS slots & active/default flags
+atlas slots orion+tcp://raze-front.local:9200 list
+
+# Stream a signed image into the inactive slot over Ethernet
+atlas slots orion+tcp://raze-front.local:9200 install helios-raze-2026.2.0.img.xz
+
+# Reboot into trial mode, then confirm once verified (or roll back instantly)
+atlas slots orion+tcp://raze-front.local:9200 trial slot-b
+atlas slots orion+tcp://raze-front.local:9200 confirm slot-b
+atlas rollback orion+tcp://raze-front.local:9200`}]}}]},{id:`raze-networking`,section:`hardware`,subgroup:`Raze`,title:`Networking, Static IPs & mDNS`,lead:`Configure FRC competition static IPs (10.TE.AM.x), USB-NCM direct tethering, mDNS hostnames, Orion :9200, and On-Board Web UI :5800.`,keywords:[`networking`,`static ip`,`dhcp`,`mdns`,`usb-ncm`,`orion`,`9200`,`5800`,`hostname`],sections:[{id:`ports-and-ips`,heading:`Port Reference & Recommended FRC Static IP Plan`,html:`
 <div class="pd-table-wrap">
   <table class="pd-table">
-    <thead><tr><th>Control</th><th>AprilTag Localization</th><th>Driver / Game-Piece View</th></tr></thead>
+    <thead><tr><th>Device / Service</th><th>Address / Port</th><th>Notes</th></tr></thead>
     <tbody>
-      <tr><td>Auto-Exposure (3A)</td><td><strong>OFF (Manual)</strong></td><td>ON (bounded)</td></tr>
-      <tr><td>Exposure (µs)</td><td><code>600 – 2000 µs</code></td><td><code>4000 – 12000 µs</code></td></tr>
-      <tr><td>Analog Gain</td><td><code>3.0 – 10.0 dB</code></td><td><code>1.0 – 4.0 dB</code></td></tr>
-      <tr><td>Mode</td><td><code>1280×800 @ 60–120 FPS</code></td><td><code>640×480 @ 30 FPS</code></td></tr>
+      <tr><td><strong>WPILib SystemCore / roboRIO</strong></td><td><code>10.TE.AM.2</code> · NT4 <code>:5810</code></td><td>Primary robot controller &amp; NT4 broker.</td></tr>
+      <tr><td><strong>Raze Cameras (Ethernet)</strong></td><td><code>10.TE.AM.11 – 10.TE.AM.19</code></td><td>Assign static IPs in <em>Board → Orion &amp; NT4</em> so boards never wait on DHCP after power cycles.</td></tr>
+      <tr><td><strong>Orion Control &amp; PDLib</strong></td><td>TCP/UDP <code>:9200</code></td><td>Auto-discovered via mDNS (<code>&lt;hostname&gt;.local</code>) and reachable by IP or board ID.</td></tr>
+      <tr><td><strong>On-Board Atlas Web UI</strong></td><td>HTTP <code>:5800</code></td><td>Full browser cockpit served directly by every HeliOS board.</td></tr>
+      <tr><td><strong>USB-C Tether (USB-NCM)</strong></td><td>Dedicated USB link-local subnet</td><td>Zero-config direct laptop Ethernet over USB-C; always uses a never-default route profile.</td></tr>
     </tbody>
   </table>
+</div>`}]}],n=[{id:`systemcore-setup`,section:`controllers`,title:`WPILib SystemCore Setup & HeliOS Installation`,lead:`FIRST / WPILib's 2027 robot controller — install Prometheus Orion/HeliOS services non-destructively via Atlas, use local /run/orion/orion.sock zero-copy SHM, and monitor live vitals.`,keywords:[`systemcore`,`wpilib`,`2027`,`atlas controller`,`shm`,`orion.sock`,`can-fd`,`install`],heroMedia:{file:`systemcore-hero.webp`,alt:`Official WPILib SystemCore robot controller 3D CAD render`,caption:`WPILib SystemCore (FIRST / WPILib's 2027 robot controller) — supported natively in Atlas with non-destructive package installation and zero-copy Orion SHM.`,badge:`WPILib Controller`},sections:[{id:`systemcore-install`,heading:`Installing Prometheus Packages on SystemCore`,html:`
+<div class="pd-callout info">
+  <div class="pd-callout-title">Never Reflash SystemCore's OS</div>
+  WPILib SystemCore is FIRST / WPILib's official 2027 robot controller — never overwrite its base OS image! Atlas installs and upgrades Prometheus Orion/HeliOS services as clean, removable packages directly over the network.
 </div>
-<p>Record synchronized camera frames, IMU samples, and detections with <code>styx-record</code> for offline algorithm tuning:</p>`,code:{title:`Capture a 30-second synchronized MCAP replay clip`,tabs:[{lang:`bash`,label:`Board Terminal`,code:`styx-record --duration 30s --topics styx.source,lemnos.imu,detections \\
-  --out /data/recordings/practice-match-04.mcap`}]}}]},{id:`atlas-calibration`,domain:`atlas`,title:`Intrinsic Calibration & Extrinsic Mounting`,lead:`Calibrate lens intrinsics with ChArUco boards to < 0.35 px RMS, configure WPILib FLU camera mounts, and verify alignment with 1-click Mount Solve.`,keywords:[`calibration`,`charuco`,`rms`,`intrinsics`,`extrinsics`,`flu`,`mount solve`,`coordinate frame`],sections:[{id:`intrinsic-studio`,heading:`Intrinsic Lens Calibration Studio`,html:`
-<p>Print a rigid 1:1 ChArUco sheet from Atlas, lock manual focus/exposure, capture 15–25 tilted views spanning all four image corners, and click <strong>Solve Intrinsics</strong>. Aim for mean reprojection RMS <strong>&lt; 0.35 px</strong> (re-capture if &gt; 1.0 px).</p>`,media:[{file:`ui-calibration.webp`,alt:`Atlas Camera Calibration Studio`,caption:`Atlas Calibration Studio — live ChArUco detection overlay, coverage tracking, and per-resolution intrinsic solve.`,badge:`Atlas UI`}],visual:{id:`calibrationCoverage`,caption:`Figure 8 — Corner/tilt capture coverage and reprojection RMS quality thresholds.`}},{id:`extrinsic-mounting`,heading:`Extrinsic Camera Mounting (WPILib FLU) & 1-Click Mount Solve`,html:`
-<p>Atlas, HeliOS, and PDLib follow WPILib's right-handed <strong>FLU</strong> convention: <strong>+X Forward</strong> (red), <strong>+Y Left</strong> (green), <strong>+Z Up</strong> (blue). Positive pitch tilts the camera nose <em>downward</em> (an upward-angled AprilTag camera has <em>negative</em> pitch); positive yaw turns counter-clockwise (left).</p>`,media:[{file:`robot-rig-3d.webp`,alt:`3D robot rig showing SystemCore, mounted Raze cameras, and RGB FLU coordinate axes`,caption:`Robot extrinsic coordinate rig — SystemCore deck, front/rear Raze mounts, and WPILib FLU axes (+X red, +Y green, +Z blue).`,badge:`3D Rig Render`}],visual:{id:`fluCoordinates`,caption:`Figure 9 — WPILib FLU axes, camera extrinsic mount vector, and Tag → Robot → Field transform chain.`}}]},{id:`atlas-pipelines`,domain:`atlas`,title:`Pipelines Studio & Heatmap`,lead:`Build zero-allocation Daedalus / Eidos vision graphs, drag typed nodes from the categorized palette, deploy hot to daedalusd, and profile microsecond timings.`,keywords:[`pipelines`,`graph`,`nodes`,`heatmap`,`daedalusd`,`eidos`,`timing`,`deploy`],heroMedia:{file:`ui-pipelines.webp`,alt:`Atlas Pipelines Visual Graph Editor and Nodes Palette`,caption:`Atlas Pipelines Studio — Graph mode with categorized Nodes drawer, typed port wiring, parameter inspector, and live timing telemetry.`,badge:`Atlas UI`},sections:[{id:`graph-editing-workflow`,heading:`Composing, Profiling & Hot-Deploying Vision Graphs`,html:`
 <ol class="pd-steps">
-  <li><strong>Pick a preset or start in Graph mode:</strong> Clone any built-in preset (<code>apriltag-live</code>, <code>stereo-mapping-3d-live</code>) or wire custom nodes from the left <em>Nodes</em> palette.</li>
-  <li><strong>Edit sliders &amp; text params:</strong> Tune numeric thresholds, dropdown modes, or string targets (MJPEG URLs, NT4 table names, Orion peer IDs) in the inspector.</li>
-  <li><strong>Click Apply:</strong> Hot-swaps the compiled graph inside <code>daedalusd</code> with zero board reboot and zero steady-state heap allocations.</li>
-  <li><strong>Inspect the Heatmap:</strong> Watch per-node microsecond timings to keep full-frame pipeline latency well under 10 ms.</li>
-</ol>`}]},{id:`atlas-localization`,domain:`atlas`,title:`3D Localization Studio`,lead:`Inspect live 6-DOF robot poses, AprilTag sightlines, camera frustums, and stereo/mono 3D point clouds across Field Space, Robot Space, and Tag Space.`,keywords:[`localization`,`3d`,`field space`,`robot space`,`tag space`,`point cloud`,`depth`,`apriltag`],sections:[{id:`three-3d-modes`,heading:`Field Space, Robot Space & Tag Space`,html:`
-<p>Switch seamlessly between three synchronized 3D reference frames to isolate optical PnP noise, mount extrinsics, and full-field multi-camera convergence independently:</p>`,media:[{file:`ui-localization-field.webp`,alt:`Atlas 3D Localization Field Space`,caption:`Field Space — WPILib blue-origin field map, 3D robot pose, AprilTag sightlines, and accumulated 3D map cloud.`,badge:`Field Space`},{file:`ui-localization-robot.webp`,alt:`Atlas 3D Localization Robot Space`,caption:`Robot Space — robot chassis with SystemCore deck, camera frustum, live stereo depth cloud, and HUD point-count stats.`,badge:`Robot Space`}]}]},{id:`atlas-led-studio`,domain:`atlas`,title:`LED Studio`,lead:`Author multi-zone addressable LED animations with Ring/Strip/Dual-Rail/Matrix layouts, 15 procedural effects, Gamma 2.2 & RGBW, Pixel Painter, Timeline baking, and PDLib code export.`,keywords:[`led studio`,`ring`,`strip`,`matrix`,`segments`,`gamma`,`rgbw`,`pixel painter`,`timeline`,`export`],heroMedia:{file:`ui-led-studio.webp`,alt:`Atlas Pro LED Studio workspace`,caption:`Atlas LED Studio — interactive 16-LED Ring canvas, multi-zone segment stack, 15 procedural effects, Pixel Painter, scrubbable Timeline, and PDLib export.`,badge:`Atlas UI`},sections:[{id:`led-studio-highlights`,heading:`Studio Capabilities`,html:`
-<div class="pd-grid">
-  <div class="pd-card"><h4>4 Geometry Layouts</h4><p>Ring (auto-syncs Raze pixel count), Linear Strip, Dual Chassis Rail, and 2D Matrix.</p></div>
-  <div class="pd-card"><h4>Multi-Zone Segments</h4><p>Partition one strip into independent address ranges with separate effects, speeds, and palettes.</p></div>
-  <div class="pd-card"><h4>Gamma 2.2 &amp; RGBW</h4><p>Smooth perceptual brightness fades and true white-channel extraction for SK6812 LEDs.</p></div>
-  <div class="pd-card"><h4>Painter, Timeline &amp; Codegen</h4><p>Frame-by-frame Pixel Painter (Undo/Redo + FRC swatches), Bake Steps (4–24), live 5–30 Hz preview, and PDLib code export.</p></div>
-</div>`}]},{id:`atlas-dashboards`,domain:`atlas`,title:`Elastic, Glass & NT4 /CameraPublisher`,lead:`Auto-published /CameraPublisher/<hostname>/streams for Elastic and Glass, ?fps= FMS bandwidth pacing, Local Atlas NT4 Server, and Telemetry Grid.`,keywords:[`elastic`,`glass`,`nt4`,`camerapublisher`,`fps`,`fms`,`bandwidth`,`telemetry grid`],sections:[{id:`elastic-streaming`,heading:`Automatic /CameraPublisher Discovery & ?fps= Pacing`,html:`
-<p>HeliOS automatically publishes WPILib <code>/CameraPublisher/&lt;hostname&gt;/streams</code> topics to the configured NT4 broker so Elastic and Glass display every camera with zero manual URLs. Append <code>?fps=15</code> to stay comfortably inside the 4 Mbps FMS radio budget while keeping internal vision processing at 60–120 FPS.</p>`,visual:{id:`elasticCameraPublisher`,caption:`Figure 10 — HeliOS MJPEG streaming into NT4 /CameraPublisher, Elastic Dashboard, and Atlas Telemetry Grid.`}}]},{id:`atlas-diagnostics`,domain:`atlas`,title:`Logs, Diagnostics Export (.zip) & Recovery`,lead:`Capture complete 1-click support bundles (.zip) with app logs, board systemd journals, and pstore crash dumps, plus atlas doctor and emergency recovery.`,keywords:[`diagnostics`,`zip`,`logs`,`systemd`,`pstore`,`doctor`,`last-boot`,`recovery`],heroMedia:{file:`ui-diagnostics.webp`,alt:`Atlas Logs and Export Diagnostics screen`,caption:`Atlas Logs screen — live filtered app diagnostics, breadcrumbs, and 1-click Export Diagnostics (.zip).`,badge:`Atlas UI`},sections:[{id:`diag-bundle-and-cli`,heading:`1-Click Support Bundles & Pit-Crew CLI Triage`,html:`
-<p>Click <strong>Export Diagnostics (.zip)</strong> in <em>Tools → Atlas Logs</em>, <em>Settings</em>, or via <code>Ctrl+K</code> to archive Atlas session logs, board <code>systemd</code> journals (<code>lemnosd</code>, <code>styx</code>, <code>daedalusd</code>), kernel <code>pstore</code> crash dumps, INA238 power/brownout history, and trust/signature reports in one file.</p>`,visual:{id:`diagnosticsFlow`,caption:`Figure 11 — Diagnostics .zip contents, CLI inspection tools, and four-tier board recovery.`},code:{title:`Essential pit-crew diagnostic & recovery commands`,tabs:[{lang:`bash`,label:`Atlas CLI`,code:`atlas doctor                      # Check USB rules, ports & Orion discovery
-atlas last-boot raze-front        # Inspect prior watchdog reset / kernel pstore
-atlas logs raze-front --unit daedalusd --follow
-atlas slot switch raze-front      # Instant rollback to previous A/B slot`}]}}]}],r=[{id:`presets`,domain:`nodes`,title:`Built-In Vision Presets`,lead:`Five production-ready HeliOS presets ready to run in one click or clone into Graph mode: apriltag-live, mapping-3d-live, mono-depth-live, stereo-depth-live, and stereo-mapping-3d-live.`,keywords:[`presets`,`apriltag-live`,`mapping-3d-live`,`mono-depth-live`,`stereo-depth-live`,`stereo-mapping-3d-live`],sections:[{id:`preset-blueprints`,heading:`Preset Graph Topologies`,html:`<p>Select any preset from <strong>Board → Pipelines</strong> to deploy immediately, or click <em>Graph</em> to inspect and customize individual stages:</p>`,visual:{id:`pipelinePresets`,caption:`Figure 12 — Node-graph topologies for apriltag-live (top) and stereo-mapping-3d-live (bottom).`}},{id:`preset-table`,heading:`All 5 Built-In Presets Compared`,html:`
+  <li>Connect SystemCore to your robot switch or laptop; Atlas discovers it automatically under <em>Controllers</em>.</li>
+  <li>Click <strong>Install Prometheus Package</strong> in the SystemCore workspace (or run <code>atlas controller install</code> from the CLI).</li>
+  <li>Once installed, robot code using <a href="#pdlib-install" data-nav-page="pdlib-install">PDLib (<code>PDLib-2027.json</code>)</a> automatically binds to <code>/run/orion/orion.sock</code> for zero-copy shared-memory rings with sub-millisecond latency.</li>
+</ol>`,code:{title:`Manage SystemCore packages and attached boards from Atlas CLI`,tabs:[{lang:`bash`,label:`Atlas CLI`,code:`# Check SystemCore controller status & installed Prometheus services
+atlas controller status
+
+# Install or upgrade Prometheus Orion/HeliOS runtime packages cleanly
+atlas controller install
+
+# List available product packages or remove cleanly
+atlas controller products
+atlas controller remove`}]}}]},{id:`systemcore-fleet`,section:`controllers`,title:`Managing Camera Fleets Behind SystemCore`,lead:`Discover, monitor, update, and flash Raze cameras connected behind SystemCore's gateway using Atlas UI, atlas controller boards, atlas gateway, and atlas tunnel.`,keywords:[`systemcore`,`fleet`,`gateway`,`tunnel`,`boards`,`atlas controller`,`multi-camera`],sections:[{id:`gateway-and-tunnels`,heading:`Seamless Fleet Access Through SystemCore`,html:`
+<p>On competition robots where Raze cameras sit on SystemCore's internal Ethernet or USB bus, SystemCore acts as an <strong>Orion Gateway</strong> so Atlas on your driver-station laptop can discover, inspect, stream, and flash every board behind it without rewiring:</p>
+<ul>
+  <li><strong>In Atlas UI:</strong> Open your SystemCore controller card to view live CAN-FD health, voltage rails, and every camera attached behind its gateway in one unified tree.</li>
+  <li><strong>In Atlas CLI:</strong> Pass <code>--gateway orion+tcp://10.TE.AM.2:9210</code> to <code>atlas ls</code>, <code>atlas flash</code>, or <code>atlas doctor</code> — or use <code>atlas tunnel</code> to forward a remote gateway onto a local port.</li>
+</ul>`,code:{title:`List, flash, and tunnel boards behind a SystemCore gateway`,tabs:[{lang:`bash`,label:`Atlas CLI`,code:`# List all boards visible behind SystemCore
+atlas controller boards
+
+# Flash a specific Raze board behind SystemCore's gateway
+atlas controller flash --device 0123456789abcdef --image helios-raze-2026.1.0.img.xz
+
+# Or tunnel SystemCore's Orion gateway to your laptop's localhost:9210
+atlas tunnel orion+tcp://10.12.34.2:9210 --port 9210
+atlas ls --gateway orion+tcp://127.0.0.1:9210`}]}}]},{id:`roborio-integration`,section:`controllers`,title:`roboRIO Integration & Networking`,lead:`Connect Raze cameras to 2026 roboRIO robots using PDLib-2026.json (linuxathena), orion+tcp://, NT4 bridging, and FMS bandwidth budgets.`,keywords:[`roborio`,`2026`,`linuxathena`,`PDLib-2026.json`,`nt4`,`bandwidth`,`orion+tcp`],sections:[{id:`roborio-setup`,heading:`Using Raze + PDLib on roboRIO (2026)`,html:`
+<ol class="pd-steps">
+  <li><strong>Install VendorDep:</strong> Add <code>vendordeps/PDLib-2026.json</code> (which bundles <code>linuxathena</code> native JNI/C++ libraries plus desktop simulation binaries).</li>
+  <li><strong>Configure Team Number on Raze:</strong> Open <em>Board → Orion &amp; NT4</em> in Atlas and enter your team number so Raze publishes <code>/CameraPublisher</code> to your roboRIO at <code>10.TE.AM.2:5810</code>.</li>
+  <li><strong>Construct Devices by Name or Static IP:</strong> In robot code, <code>new Raze("raze-front")</code> or <code>new Raze("10.12.34.11")</code> automatically connects over <code>orion+tcp://</code> on port <code>:9200</code> with background reconnects.</li>
+  <li><strong>Keep FMS Radio Clean:</strong> Orion binary pose topics consume &lt; 60 Kbps per camera; cap driver MJPEG preview streams to <code>640×480 @ 15 FPS</code> (<code>?fps=15</code>) to stay comfortably under the 4 Mbps FMS radio limit.</li>
+</ol>`}]},{id:`usb-stereo-cameras`,section:`controllers`,title:`USB UVC & Side-by-Side Stereo Cameras`,lead:`Plug in hot-plug USB UVC monocular or synchronized side-by-side stereo cameras for secondary views and live metric 3D stereo depth reconstruction.`,keywords:[`usb`,`uvc`,`stereo`,`side-by-side`,`sbs`,`yuyv`,`mjpg`,`stereo-depth-live`,`stereo-mapping-3d-live`],sections:[{id:`usb-stereo-steps`,heading:`Hot-Plug Discovery & Side-by-Side Stereo Setup`,html:`
+<p>Plug any UVC monocular camera or synchronized side-by-side stereo camera (e.g. <code>2560×720</code> or <code>2560×800</code> MJPG/YUYV) into Raze's USB host port or a SystemCore USB port. Styx enumerates it automatically with zero reboot.</p>
+<ol class="pd-steps">
+  <li>Open <strong>Board → Cameras</strong> and pick the double-width stereo resolution/FPS mode.</li>
+  <li>Open <strong>Board → Pipelines</strong> and select the <code>stereo-depth-live</code> or <code>stereo-mapping-3d-live</code> preset — which runs <code>eidos:stereo.split_sbs</code> → <code>eidos:depth.stereo</code> → live Robot &amp; Field Space point clouds.</li>
+  <li>Switch to <strong>Localization → Robot Space</strong> to inspect live metric depth point clouds and point counts in real time.</li>
+</ol>`,visual:{id:`stereoSlam`,caption:`Figure 7 — Side-by-side stereo splitting through SGBM disparity into Robot & Field Space 3D maps.`}}]},{id:`prometheus-photonvision`,section:`controllers`,title:`Prometheus PhotonVision (Our Fork)`,lead:`Our maintained Prometheus Dynamics fork of PhotonVision — native Atlas/Orion management, A/B slot switching on Raze & SystemCore, shared calibrations & mounts, and full LED ring support.`,keywords:[`prometheus photonvision`,`photonvision`,`fork`,`slots`,`orion`,`atlas`,`calibration`,`led ring`,`elastic`],sections:[{id:`fork-differences`,heading:`How Prometheus PhotonVision Differs from Upstream PhotonVision`,html:`
+<p><strong>Prometheus PhotonVision</strong> is Prometheus Dynamics' dedicated fork of PhotonVision engineered specifically to run cleanly on Raze and SystemCore alongside Atlas and HeliOS:</p>
 <div class="pd-table-wrap">
   <table class="pd-table">
-    <thead><tr><th>Preset ID</th><th>Inputs Required</th><th>Core Nodes</th><th>Best Use Case</th></tr></thead>
+    <thead><tr><th>Capability</th><th>Upstream PhotonVision</th><th>Prometheus PhotonVision (Our Fork)</th></tr></thead>
     <tbody>
-      <tr><td><code>apriltag-live</code></td><td>1× calibrated CSI/USB camera + onboard IMU</td><td><code>styx.source</code> → <code>eidos:apriltag</code> → <code>eidos:localization.imu_fuse</code></td><td>Primary competition FRC 6-DOF field localization at 60–120 FPS.</td></tr>
-      <tr><td><code>mono-depth-live</code></td><td>1× calibrated camera</td><td><code>styx.source</code> → monocular depth estimator → <code>eidos:export.depth_json</code></td><td>Single-camera obstacle range visualization in Robot Space.</td></tr>
-      <tr><td><code>stereo-depth-live</code></td><td>Dual sync cameras or SBS stereo USB</td><td><code>styx.stereo_source</code> / <code>split_sbs</code> → <code>eidos:depth.stereo</code> → <code>export.depth_json</code></td><td>Real-time metric disparity &amp; dense colored 3D depth cloud in Robot Space.</td></tr>
-      <tr><td><code>mapping-3d-live</code></td><td>Depth cloud + 6-DOF pose</td><td><code>eidos:dense.map</code> + <code>eidos:mapping.live_map</code> → <code>export.map_json</code></td><td>Accumulating a world-aligned 3D field obstacle map from live poses.</td></tr>
-      <tr><td><code>stereo-mapping-3d-live</code></td><td>Stereo pair + AprilTag / IMU pose</td><td><code>depth.stereo</code> + <code>apriltag</code> + <code>mapping.live_map</code> → <code>export.depth_json</code> &amp; <code>export.map_json</code></td><td>Simultaneous Robot Space live depth cloud AND Field Space 3D reconstruction.</td></tr>
+      <tr><td><strong>Atlas &amp; Orion Discovery</strong></td><td>Manual browser IP / mDNS only</td><td>Native Orion agent — appears right in Atlas's fleet tree with vitals, logs, and 1-click diagnostics.</td></tr>
+      <tr><td><strong>A/B Slot Switching</strong></td><td>Full SD reflash required</td><td>Install HeliOS in Slot A and Prometheus PhotonVision in Slot B; switch slots in seconds with watchdog rollback.</td></tr>
+      <tr><td><strong>Shared <code>/data</code> Calibrations</strong></td><td>Isolated config folder</td><td>Shares OpenCV intrinsic JSON &amp; WPILib FLU camera mounts seamlessly across slot switches.</td></tr>
+      <tr><td><strong>Raze 16-LED Ring</strong></td><td>No hardware ring integration</td><td>Full Lemnos 5-layer priority stack (status codes, Locate blink, and safe illumination brightness ceiling).</td></tr>
+      <tr><td><strong>Elastic &amp; HeliOS Fusion</strong></td><td>Standard NT4 only</td><td>Publishes clean <code>/CameraPublisher</code> streams AND feeds directly into <code>helios.nt4_photonvision_source</code> for mixed-fleet fusion.</td></tr>
     </tbody>
   </table>
-</div>`}]},{id:`nodes-sources`,domain:`nodes`,title:`Sources & External Feeds`,lead:`Ingest native CSI/USB cameras, stereo pairs, remote HTTP MJPEG streams, Limelight NT4 tables, PhotonVision poses, and peer Orion nodes.`,keywords:[`sources`,`styx.source`,`styx.second`,`styx.stereo_source`,`styx.mjpeg_source`,`limelight`,`photonvision`,`orion_pose_source`,`orion_imu_source`],sections:[{id:`sources-reference`,heading:`Source Nodes Reference`,html:`
-<div class="pd-table-wrap">
-  <table class="pd-table">
-    <thead><tr><th>Node ID</th><th>Outputs</th><th>Key Parameters</th><th>Description</th></tr></thead>
-    <tbody>
-      <tr><td><code>styx.source</code></td><td><code>frame: Frame</code></td><td><code>camera</code>, <code>mode</code>, <code>exposure_us</code></td><td>Primary CSI (OV9782) or default USB UVC camera capture.</td></tr>
-      <tr><td><code>styx.second</code></td><td><code>frame: Frame</code></td><td><code>camera</code>, <code>mode</code></td><td>Secondary hot-plug USB UVC or second CSI camera on the same board.</td></tr>
-      <tr><td><code>styx.stereo_source</code></td><td><code>left: Frame</code>, <code>right: Frame</code></td><td><code>left_cam</code>, <code>right_cam</code>, <code>sync_ms</code></td><td>Synchronized dual-camera stereo pair feeding disparity/depth nodes.</td></tr>
-      <tr><td><code>styx.mjpeg_source</code></td><td><code>frame: Frame</code></td><td><code>url</code>, <code>max_fps</code>, <code>timeout_ms</code></td><td>Pulls any HTTP MJPEG feed (e.g. PhotonVision <code>:1182/stream.mjpg</code> or peer Raze <code>:5800</code>) for centralized processing.</td></tr>
-      <tr><td><code>helios.nt4_limelight_source</code></td><td><code>pose: Pose</code>, <code>detections</code></td><td><code>table</code>, <code>min_tags</code>, <code>max_ambiguity</code></td><td>Reads Limelight <code>botpose_wpiblue</code> / MegaTag2 from NT4 with tag-count &amp; ambiguity filtering.</td></tr>
-      <tr><td><code>helios.nt4_photonvision_source</code></td><td><code>pose: Pose</code>, <code>detections</code></td><td><code>camera_name</code>, <code>max_ambiguity</code>, <code>min_area</code></td><td>Subscribes to PhotonVision NT4 <code>struct:Pose3d</code> &amp; targets for multi-camera fusion.</td></tr>
-      <tr><td><code>helios.orion_pose_source</code></td><td><code>pose: Pose</code></td><td><code>peer_id</code>, <code>topic</code></td><td>Imports a solved 6-DOF pose from a peer Raze board or SystemCore odometry over Orion.</td></tr>
-      <tr><td><code>helios.orion_imu_source</code></td><td><code>orientation: Pose</code>, <code>gyro: Scalar</code></td><td><code>peer_id</code>, <code>topic</code></td><td>Streams high-rate IMU orientation and angular rate from SystemCore or another Raze board.</td></tr>
-    </tbody>
-  </table>
-</div>`,code:{title:`Example URL & topic values for external sources`,tabs:[{lang:`json`,label:`Node Params`,code:`{
-  "styx.mjpeg_source": {
-    "url": "http://photonvision.local:1182/stream.mjpg",
-    "max_fps": 30,
-    "timeout_ms": 2000
-  },
+</div>`}]},{id:`limelight-interop`,section:`controllers`,title:`Connecting a Limelight to HeliOS`,lead:`Pull Limelight's :5800 MJPEG stream via styx.mjpeg_source, ingest NT4 botpose_wpiblue / botpose_orb_wpiblue via helios.nt4_limelight_source, and fuse Limelight + Raze + IMU.`,keywords:[`limelight`,`megatag`,`botpose_wpiblue`,`botpose_orb_wpiblue`,`mjpeg_source`,`nt4_limelight_source`,`fusion`],sections:[{id:`limelight-setup-steps`,heading:`Step-by-Step Limelight Integration`,html:`
+<ol class="pd-steps">
+  <li><strong>Share one NT4 broker:</strong> Confirm your Limelight and Raze boards all point to your robot controller's NT4 server (<code>10.TE.AM.2:5810</code>).</li>
+  <li><strong>Ingest Limelight 6-DOF poses into HeliOS:</strong> In Atlas <em>Pipelines → Graph</em>, drop <code>helios.nt4_limelight_source</code> and set <code>table = "limelight"</code> (or your custom Limelight name like <code>limelight-front</code>). HeliOS reads <code>botpose_wpiblue</code> / MegaTag2 (<code>botpose_orb_wpiblue</code>), checks <code>min_tags</code> &amp; <code>max_ambiguity</code>, and outputs a timestamped <code>Pose</code>.</li>
+  <li><strong>Optional — Pull Raw MJPEG Video:</strong> Drop <code>styx.mjpeg_source</code> with <code>url = "http://limelight.local:5800"</code> if you want to run custom Eidos CV operators centrally on Limelight's video feed.</li>
+  <li><strong>Fuse with Raze &amp; IMU:</strong> Wire your native Raze pose, <code>helios.nt4_limelight_source</code>, and <code>helios.orion_imu_source</code> into <code>eidos:localization.multi_pose_fuse</code> for one unified, glitch-free robot pose.</li>
+</ol>`,code:{title:`Node parameters for Limelight NT4 Pose & MJPEG ingestion`,tabs:[{lang:`json`,label:`Pipeline Params`,code:`{
   "helios.nt4_limelight_source": {
     "table": "limelight-front",
+    "pose_key": "botpose_orb_wpiblue",
     "min_tags": 1,
     "max_ambiguity": 0.25
   },
-  "helios.nt4_photonvision_source": {
-    "camera_name": "rear_ov9281",
-    "max_ambiguity": 0.20
+  "styx.mjpeg_source": {
+    "url": "http://limelight-front.local:5800",
+    "max_fps": 30,
+    "timeout_ms": 2000
   }
-}`}]}}]},{id:`nodes-filters`,domain:`nodes`,title:`Filters & Preprocessing`,lead:`Interactive CV workbench and reference for Gaussian blur, median denoise, Sobel gradients, Canny edges, pyramid downscaling, and radial undistortion.`,keywords:[`filters`,`gaussian`,`median`,`sobel`,`canny`,`pyramid`,`undistort`,`preprocessing`,`cv`,`visualizer`],sections:[{id:`interactive-filters`,heading:`Interactive Before → After Filter Visualizer`,html:`<p>Click any operation below and drag the parameter slider to inspect live pixel-level transformations on a synthetic FRC AprilTag + game-piece frame:</p>`,widget:`cv-filters-demo`},{id:`filters-table`,heading:`Filter & Preprocessing Nodes Reference`,html:`
+}`}]}}]},{id:`mixed-fleet-architecture`,section:`controllers`,title:`Multi-Camera & Mixed-Fleet Architecture`,lead:`Design 360° zero-blind-spot localization rigs combining 2–4 Raze cameras, SystemCore, Prometheus PhotonVision, and Limelight.`,keywords:[`multi-camera`,`mixed fleet`,`fusion`,`multi_pose_fuse`,`360`,`rig`,`topology`],sections:[{id:`mixed-fleet-topology`,heading:`Distributed Pose Fusion Topology`,html:`<p>On a multi-camera robot, let each coprocessor run AprilTag detection locally at full frame rate, then either fuse all poses on-board in <code>eidos:localization.multi_pose_fuse</code> OR drain every camera's <code>PoseSignal</code> directly in your robot's PDLib pose-estimator loop:</p>`,visual:{id:`multiSourceFusion`,caption:`Figure 8 — Multi-camera + Limelight + Prometheus PhotonVision + Orion IMU fusion topology.`}}]}],r=[{id:`atlas-cockpit`,section:`atlas`,title:`Atlas Cockpit & Fleet Discovery`,lead:`One unified interface across Desktop (Windows, macOS, Linux) and On-Board Web Mode (:5800) with zero host-side configuration.`,keywords:[`atlas`,`cockpit`,`discovery`,`sidebar`,`collapsible`,`command palette`,`web mode`,`5800`,`mdns`,`usb`,`fleet`],heroMedia:{file:`ui-devices.webp`,alt:`Atlas Hardware Manager devices cockpit`,badge:`Live Atlas UI`,caption:`Atlas Devices Cockpit showing discovered fleet nodes, USB/Ethernet links, live health telemetry, and quick actions.`},sections:[{id:`desktop-vs-web`,heading:`Desktop App vs. On-Board Web Mode (:5800)`,html:`
+<p>Atlas Desktop and the on-board HeliOS web UI share the exact same Svelte 5 frontend bundle. Both discover fleet devices automatically without static IP tables or driver installers:</p>
 <div class="pd-table-wrap">
   <table class="pd-table">
-    <thead><tr><th>Node ID</th><th>Inputs → Outputs</th><th>Key Parameters</th><th>When to Use</th></tr></thead>
+    <thead><tr><th>Capability</th><th>Atlas Desktop (Native)</th><th>On-Board Web UI (<code>:5800</code>)</th></tr></thead>
     <tbody>
-      <tr><td><code>eidos:filter.gaussian</code></td><td><code>frame → frame</code></td><td><code>sigma</code>, <code>kernel_size</code></td><td>Smooth sensor grain before color masking or Canny edge detection.</td></tr>
-      <tr><td><code>eidos:filter.median</code></td><td><code>frame → frame</code></td><td><code>ksize</code> (3 or 5)</td><td>Remove impulsive hot-pixel or salt-and-pepper noise without blurring tag edges.</td></tr>
-      <tr><td><code>eidos:filter.sobel</code></td><td><code>frame → frame</code></td><td><code>ksize</code>, <code>scale</code></td><td>Extract directional intensity gradients for custom field-line or alignment detectors.</td></tr>
-      <tr><td><code>eidos:filter.canny</code></td><td><code>frame → mask</code></td><td><code>low_thresh</code>, <code>high_thresh</code></td><td>Generate crisp 1-pixel binary edge maps for quad, circle, or polygon fitters.</td></tr>
-      <tr><td><code>eidos:filter.pyramid_down</code></td><td><code>frame → frame</code></td><td><code>levels</code> (1–3)</td><td>Halve width &amp; height per level (4× fewer pixels) for ultra-low-latency blob tracking.</td></tr>
-      <tr><td><code>eidos:calib.undistort</code></td><td><code>frame → frame</code></td><td><code>alpha</code> (crop vs full FOV)</td><td>Straighten wide-angle barrel distortion when downstream nodes assume a pinhole image.</td></tr>
+      <tr><td><strong>Live Cameras, Calibration, Pipelines, 3D &amp; LED Studio</strong></td><td>Full access across every board on the network</td><td>Full access to the board serving <code>:5800</code> and its Orion peers</td></tr>
+      <tr><td><strong>OTA A/B Slot Updates &amp; Rollback</strong></td><td>Yes — single board or fleet batch</td><td>Yes — upload <code>.img.xz</code> directly from any browser</td></tr>
+      <tr><td><strong>USB Bootloader Recovery Flashing</strong></td><td>Yes — native USB bootloader driver + SHA-256 verification</td><td>Not applicable (requires USB host cable)</td></tr>
+      <tr><td><strong>WPILib SystemCore Package Management</strong></td><td>Yes — install/upgrade/remove HeliOS services &amp; Prometheus PhotonVision</td><td>Read/configure services</td></tr>
+      <tr><td><strong>Offline Embedded Documentation</strong></td><td>Bundled locally — zero internet needed at competitions</td><td>Bundled locally — accessible even on pit Wi-Fi / FMS</td></tr>
     </tbody>
   </table>
-</div>`}]},{id:`nodes-color-morphology`,domain:`nodes`,title:`Color, Thresholding & Morphology`,lead:`Interactive visualizer and reference for HSV color masking, Otsu/adaptive thresholding, erode, dilate, morphological open/close, and blob contour extraction.`,keywords:[`hsv`,`color`,`threshold`,`otsu`,`erode`,`dilate`,`morphology`,`open`,`close`,`contours`,`blobs`,`centroid`],sections:[{id:`interactive-color-morph`,heading:`Interactive Color & Morphology Pipeline Visualizer`,html:`<p>Step through every stage of an FRC game-piece detector below. Drag <strong>Target Hue</strong> from <code>24°</code> (orange) toward <code>220°</code> (blue) to watch the mask switch targets cleanly:</p>`,widget:`cv-color-morph-demo`},{id:`color-morph-table`,heading:`Color, Thresholding & Morphology Nodes Reference`,html:`
+</div>`},{id:`navigation-ergonomics`,heading:`Collapsible Sidebar & Command Palette`,html:`
+<ul>
+  <li><strong>Collapsible Left Rail:</strong> Click the sidebar toggle icon in the top title bar (or bottom of the sidebar) to collapse the navigation rail into a compact <code>50 px</code> icon strip — giving maximum canvas room to the 3D Localization viewport, Pipeline Studio, and Embedded Docs on 13-inch pit laptops. Your state persists across launches.</li>
+  <li><strong>Command Palette (<code>Ctrl+K</code> / <code>⌘K</code>):</strong> Jump instantly to any board, workspace panel, action, or recovery command without touching the mouse.</li>
+  <li><strong>Device Identity &amp; Status:</strong> Boards publishing family and serial identifiers key on <code>family:serial</code>; standard Orion nodes without Lemnos (such as a driver station PC or external controller) appear normally using their Orion key fingerprint.</li>
+</ul>`}]},{id:`atlas-cameras`,section:`atlas`,title:`Camera Control, Exposure & Styx Streams`,lead:`Tune Raze's global-shutter sensor and connected USB cameras for crisp, zero-blur AprilTag corners at 4+ m/s robot speeds.`,keywords:[`cameras`,`styx`,`exposure`,`gain`,`global shutter`,`motion blur`,`fps`,`isp`,`styx-record`,`mcap`,`modes`],heroMedia:{file:`ui-cameras.webp`,alt:`Atlas Cameras live preview and exposure controls`,badge:`Live Atlas UI`,caption:`Atlas Cameras workspace displaying live Styx video feeds, sensor mode switching, exposure/gain sliders, and stream diagnostics.`},sections:[{id:`blur-budget`,heading:`Global-Shutter Exposure Math for High-Speed FRC`,html:`
+<p>Rolling-shutter cameras shear AprilTag squares during fast swerve rotation, causing PnP pose spikes. Raze's global shutter captures every pixel simultaneously, so motion blur depends purely on your <strong>exposure time</strong>:</p>
 <div class="pd-table-wrap">
   <table class="pd-table">
-    <thead><tr><th>Node ID</th><th>Inputs → Outputs</th><th>Key Parameters</th><th>Purpose</th></tr></thead>
+    <thead><tr><th>Operating Condition</th><th>Recommended Exposure</th><th>Sensor Gain</th><th>Why</th></tr></thead>
     <tbody>
-      <tr><td><code>eidos:color.hsv_threshold</code></td><td><code>frame → mask</code></td><td><code>h_min/max</code>, <code>s_min/max</code>, <code>v_min/max</code></td><td>Fast hue-selective game-piece masking (tune visually in <em>Tools → Color Calibration</em>).</td></tr>
-      <tr><td><code>eidos:threshold.otsu</code></td><td><code>frame → mask</code></td><td><code>invert</code></td><td>Automatic bimodal luminance thresholding for high-contrast targets.</td></tr>
-      <tr><td><code>eidos:threshold.adaptive</code></td><td><code>frame → mask</code></td><td><code>block_size</code>, <code>c_offset</code></td><td>Handles uneven arena spotlight gradients across the image.</td></tr>
-      <tr><td><code>eidos:morph.erode</code></td><td><code>mask → mask</code></td><td><code>radius</code>, <code>iterations</code></td><td>Shrinks mask edges to delete isolated background speckles.</td></tr>
-      <tr><td><code>eidos:morph.dilate</code></td><td><code>mask → mask</code></td><td><code>radius</code>, <code>iterations</code></td><td>Expands mask regions to bridge broken target silhouettes.</td></tr>
-      <tr><td><code>eidos:morph.open</code></td><td><code>mask → mask</code></td><td><code>radius</code></td><td>Erode → Dilate: wipes speckle noise while preserving true target size.</td></tr>
-      <tr><td><code>eidos:morph.close</code></td><td><code>mask → mask</code></td><td><code>radius</code></td><td>Dilate → Erode: fills internal glare pinholes inside game pieces.</td></tr>
-      <tr><td><code>eidos:contours.extract</code></td><td><code>mask → detections</code></td><td><code>min_area</code>, <code>aspect_min/max</code>, <code>sort_by</code></td><td>Extracts filtered bounding boxes, centroids, target yaw/pitch, and area rankings.</td></tr>
+      <tr><td><strong>Competition Field (Bright LEDs)</strong></td><td><code>1.2 ms – 2.5 ms</code></td><td><code>2 – 6 dB</code></td><td>Freezes tags at 4.5 m/s linear / 360°/s spin with &lt;1.5 px smear</td></tr>
+      <tr><td><strong>Dim Gym / Practice Field</strong></td><td><code>2.5 ms – 4.0 ms</code></td><td><code>6 – 12 dB</code></td><td>Prefer higher analog gain over &gt;5 ms exposure to preserve sharp corners</td></tr>
+      <tr><td><strong>Close-Range Intake Game Piece</strong></td><td><code>1.5 ms – 3.0 ms</code></td><td><code>0 – 4 dB</code></td><td>Prevents blown-out specular highlights under ring light</td></tr>
+      <tr><td><strong>ChArUco Intrinsic Calibration</strong></td><td><code>3.0 ms – 6.0 ms</code></td><td><code>0 – 2 dB</code></td><td>Board is held nearly still; prioritize clean low-noise subpixel corners</td></tr>
     </tbody>
   </table>
-</div>`}]},{id:`nodes-fiducials`,domain:`nodes`,title:`AprilTag & Fiducial Detectors`,lead:`Five-stage AprilTag 36h11 / 16h5 / ArUco detection, subpixel corner refinement, IPPE planar 6-DOF pose estimation, and multi-tag field solving.`,keywords:[`apriltag`,`36h11`,`16h5`,`aruco`,`fiducial`,`ippe`,`sqpnp`,`ambiguity`,`decimate`,`subpixel`],sections:[{id:`apriltag-stages`,heading:`5-Stage Fiducial Pipeline`,html:`<p><code>eidos:apriltag</code> executes quad detection, bit decoding, subpixel refinement, IPPE 6-DOF pose solve, and joint multi-tag field solving inside a single zero-allocation steady-state pass.</p>`,visual:{id:`apriltagPipeline`,caption:`Figure 13 — Quad detection, bit decoding, subpixel refinement, IPPE 6-DOF solve, and multi-tag field solve.`}},{id:`apriltag-tuning`,heading:`Key Parameters & Tuning Tradeoffs`,html:`
+</div>
+<div class="pd-callout pd-callout-warn"><strong>Lock Manual Exposure for Matches:</strong> Disable auto-exposure before qualifying matches. Overhead arena spotlights or glossy polycarbonate reflections can cause auto-exposure to oscillate between frames, dropping detections mid-auto.</div>`},{id:`styx-recording`,heading:`Mode Switching & Synchronized MCAP Recording`,html:`
+<p>Styx exposes every supported resolution/framerate mode per sensor (e.g., <code>1280×800 @ 100 FPS</code> monochrome/color on Raze, or <code>2560×720 @ 60 FPS</code> on side-by-side stereo USB cameras). Use <code>styx-record</code> from the Camera panel or CLI to capture synchronized video + IMU + AprilTag pose MCAP logs for deterministic offline pipeline tuning in the pit.</p>`}]},{id:`atlas-calibration`,section:`atlas`,title:`Camera Calibration Studio (ChArUco)`,lead:`Capture high-precision camera intrinsics and distortion coefficients with real-time spatial coverage guidance and RMS validation.`,keywords:[`calibration`,`charuco`,`intrinsics`,`distortion`,`rms`,`reprojection`,`fx`,`fy`,`cx`,`cy`,`k1`,`k2`],heroMedia:{file:`ui-calibration.webp`,alt:`Atlas Calibration Studio with ChArUco coverage grid and RMS readout`,badge:`Live Atlas UI`,caption:`Atlas Calibration Studio tracking live ChArUco corner detections, spatial coverage quadrants, and reprojection RMS.`},sections:[{id:`coverage-rules`,heading:`How to Capture a Sub-0.35 px Calibration`,html:`
+<p>PnP 3D pose accuracy depends directly on accurate focal length (<code>fx, fy</code>), principal point (<code>cx, cy</code>), and radial/tangential distortion (<code>k1, k2, p1, p2, k3</code>). Follow these steps in Atlas's Calibration Studio:</p>
+<ol>
+  <li><strong>Print a rigid flat ChArUco board:</strong> Mount a laser-printed ChArUco target onto aluminum, acrylic, or thick foamcore — never hold loose curling paper. Measure the printed square size with calipers (e.g., <code>0.0300 m</code>) and verify it matches Atlas's board spec.</li>
+  <li><strong>Cover all 9 zones + corners:</strong> Capture 25–40 frames spanning the center, all 4 edges, and all 4 extreme corners so radial distortion coefficients converge cleanly.</li>
+  <li><strong>Vary tilt &amp; depth:</strong> Include frames pitched ±30°, yawed ±30°, and at 0.5 m, 1.0 m, and 1.8 m distances. Purely fronto-parallel shots leave focal length weakly constrained.</li>
+  <li><strong>Save &amp; verify:</strong> Click <strong>Solve &amp; Push to Board</strong>. Styx immediately persists the intrinsics to <code>/data</code> and reloads active pipelines.</li>
+</ol>`,visual:{id:`calibrationCoverage`,caption:`Figure 7 — Recommended ChArUco spatial coverage grid and target tilt angles across the sensor frame.`}},{id:`rms-guide`,heading:`Interpreting Reprojection RMS Error`,html:`
 <div class="pd-table-wrap">
   <table class="pd-table">
-    <thead><tr><th>Parameter</th><th>Default</th><th>Guidance</th></tr></thead>
+    <thead><tr><th>Mean Reprojection RMS</th><th>Quality Rating</th><th>Action</th></tr></thead>
     <tbody>
-      <tr><td><code>family</code></td><td><code>36h11</code></td><td>Standard FRC competition family (also supports <code>16h5</code> and <code>ArUco</code>).</td></tr>
-      <tr><td><code>tag_size_m</code></td><td><code>0.1651</code> (6.5 in)</td><td>Verify each season's official FRC manual tag inner black-square dimension.</td></tr>
-      <tr><td><code>quad_decimate</code></td><td><code>1.0</code> or <code>2.0</code></td><td><code>2.0</code> runs ~3× faster for near/mid tags; <code>1.0</code> maximizes detection range past 4.5 m.</td></tr>
-      <tr><td><code>refine_edges</code></td><td><code>true</code></td><td>Always keep enabled — subpixel corner refinement cuts 6-DOF distance jitter by &gt; 5×.</td></tr>
-      <tr><td><code>max_ambiguity</code></td><td><code>0.20</code></td><td>Rejects single-tag poses whose secondary IPPE solution is nearly as plausible as the primary.</td></tr>
+      <tr><td><code>&lt; 0.25 px</code></td><td><strong>Competition Gold</strong></td><td>Ready for multi-tag field localization at 5+ m</td></tr>
+      <tr><td><code>0.25 – 0.45 px</code></td><td><strong>Good</strong></td><td>Solid for standard FRC AprilTag ranges</td></tr>
+      <tr><td><code>0.45 – 0.80 px</code></td><td><strong>Marginal</strong></td><td>Check focus ring tightness, motion blur, or bowed board; re-capture corners</td></tr>
+      <tr><td><code>&gt; 0.80 px</code></td><td><strong>Invalid</strong></td><td>Do not deploy — usually caused by wrong square size, wrong dictionary, or out-of-focus lens</td></tr>
     </tbody>
   </table>
-</div>`}]},{id:`nodes-stereo-slam`,domain:`nodes`,title:`Stereo Depth & 3D Reconstruction`,lead:`Split side-by-side stereo feeds, compute metric SGBM disparity and inverse depth, build live Robot Space point clouds, and integrate Field Space 3D maps.`,keywords:[`stereo`,`depth`,`sgbm`,`split_sbs`,`point cloud`,`slam`,`live_map`,`dense.map`,`export.depth_json`,`export.map_json`],sections:[{id:`stereo-nodes-flow`,heading:`Stereo Depth & 3D Mapping Nodes Reference`,html:`<p>Stereo depth recovers metric distance <code>Z = (f · B) / d</code> directly from horizontal pixel disparity <code>d</code> between rectified left and right cameras.</p>`,visual:{id:`stereoSlam`,caption:`Figure 14 — Synchronized L|R stereo frames through SGBM disparity into Robot Space & Field Space 3D maps.`}},{id:`stereo-table`,heading:`Node Parameters & Outputs`,html:`
+</div>`}]},{id:`atlas-mounting-solve`,section:`atlas`,title:`3D Robot Rig & 1-Click Extrinsic Mount Solve`,lead:`Configure camera robot-to-camera extrinsics in WPILib FLU coordinates or solve them automatically from a known calibration tag.`,keywords:[`mounting`,`extrinsics`,`mount solve`,`robot rig`,`3d`,`flu`,`transform`,`cad`,`pitch`,`yaw`,`roll`],heroMedia:{file:`robot-rig-3d.webp`,alt:`3D Robot Rig Studio showing swerve robot with SystemCore and mounted Raze cameras`,badge:`3D Studio Render`,caption:`Atlas 3D Robot Rig showing the swerve drivetrain, WPILib SystemCore, mounted Raze cameras, and live FLU coordinate triad.`},sections:[{id:`cad-vs-solve`,heading:`CAD Entry vs. 1-Click Optical Mount Solve`,html:`
+<p>A 2° camera pitch error creates a <strong>14 cm position error at 4 m</strong>. Atlas provides two complementary ways to lock in millimeter-accurate camera extrinsics:</p>
+<ul>
+  <li><strong>CAD Extrinsics:</strong> Measure from the robot center on the carpet (<code>z = 0</code>) to the Raze optical center in meters (<code>tx, ty, tz</code>) and degrees (<code>roll, pitch, yaw</code>). Remember WPILib FLU sign convention: an upward-tilted camera has <strong>negative pitch</strong> (e.g., <code>-20°</code>).</li>
+  <li><strong>1-Click Mount Solve:</strong> Place the robot at a measured position facing a known field AprilTag (or taped pit reference tag), enter the tag's known pose relative to the robot floor origin, and click <strong>Solve Camera Mount</strong>. Atlas averages 30 frames and computes the exact 6-DOF extrinsic transform — compensating for bracket flex, tilted bumpers, or bent polycarb mounts.</li>
+</ul>`},{id:`verify-in-3d`,heading:`Sanity-Checking Extrinsics in Robot & Tag Space`,html:`
+<p>Open <strong>Localization → Robot Space</strong> and hold an AprilTag 1.0 m straight in front of your bumper at bumper height:</p>
+<ul>
+  <li>If the tag appears tilted toward the ceiling or floor → flip the sign of camera <code>pitch</code>.</li>
+  <li>If moving the tag left makes it move right in 3D → check camera <code>roll</code> (180° inverted mount) or horizontal flip.</li>
+  <li>If the tag floats above or sinks into the carpet plane → check <code>tz</code> height from carpet (<code>z = 0</code>).</li>
+</ul>`}]},{id:`atlas-pipelines`,section:`atlas`,title:`Visual Pipeline Studio & Profiling`,lead:`Build, wire, hot-deploy, and profile real-time Daedalus + Eidos computer-vision graphs with per-node microsecond heatmaps.`,keywords:[`pipelines`,`daedalus`,`eidos`,`graph`,`editor`,`profiling`,`heatmap`,`hot deploy`,`ports`,`nodes`],heroMedia:{file:`ui-pipelines.webp`,alt:`Atlas Visual Pipeline Studio graph editor with live telemetry and node inspector`,badge:`Live Atlas UI`,caption:`Atlas Pipelines workspace with typed node ports, live parameter sliders, execution heatmap, and one-click hot deploy.`},sections:[{id:`workflow`,heading:`Editing, Validating & Hot-Deploying Graphs`,html:`
+<ol>
+  <li><strong>Start from a Preset or Blank Canvas:</strong> Choose a turnkey preset (such as <code>apriltag-live</code>, <code>stereo-depth-live</code>, or <code>stereo-mapping-3d-live</code>) or drag nodes from the categorized Eidos / Styx / Lemnos / HeliOS palette.</li>
+  <li><strong>Typed Port Wiring:</strong> Ports are color-coded by payload type (<code>Frame</code>, <code>Mask</code>, <code>Detections</code>, <code>Pose</code>, <code>Scalar</code>, <code>Bool</code>). Atlas rejects incompatible wires before deployment.</li>
+  <li><strong>Live Parameter Tuning:</strong> Adjust thresholds, morphology kernels, exposure, or fusion weights in the right-hand inspector and see results immediately on the preview stage.</li>
+  <li><strong>Hot Deploy:</strong> Clicking <strong>Deploy</strong> swaps the active Daedalus graph atomically without rebooting the board or dropping NetworkTables / Orion connections.</li>
+</ol>`},{id:`microsecond-heatmap`,heading:`Per-Node Microsecond Profiling`,html:`
+<p>Every node renders its rolling execution time in microseconds (<code>µs</code>) with a green/amber/red thermal badge. To hold a rock-solid <strong>100 FPS</strong> on Raze, keep total graph compute under <code>9,500 µs</code> (9.5 ms). Common quick wins when optimizing custom graphs:</p>
+<ul>
+  <li>Convert to luma (<code>eidos:color.to_luma</code>) once at the start of the graph instead of inside multiple branches.</li>
+  <li>Downscale (<code>eidos:geometry.resize</code>) or ROI-crop (<code>eidos:geometry.crop</code>) before expensive morphological or stereo operators.</li>
+  <li>Use <code>eidos:detectors.aruco_tracked</code> to track confirmed tags across consecutive frames using local search windows.</li>
+</ul>`}]},{id:`atlas-localization`,section:`atlas`,title:`3D Localization, Field Space & Stereo Mapping`,lead:`Inspect live 6-DOF robot poses, multi-camera frustums, AprilTag sightlines, and real-time stereo 3D point clouds in three viewing modes.`,keywords:[`localization`,`3d`,`field space`,`robot space`,`tag space`,`point cloud`,`slam`,`stereo`,`frustum`,`pose`],heroMedia:{file:`ui-localization-field.webp`,alt:`Atlas 3D Localization Field Space view with FRC field, AprilTags, and robot pose`,badge:`Live Atlas UI`,caption:`Field Space view showing the full FRC field, AprilTag placements, live fused 6-DOF robot pose, and camera sightlines.`},sections:[{id:`three-spaces`,heading:`Field Space, Robot Space & Tag Space`,html:`
 <div class="pd-table-wrap">
   <table class="pd-table">
-    <thead><tr><th>Node ID</th><th>Inputs → Outputs</th><th>Key Parameters</th><th>Purpose</th></tr></thead>
+    <thead><tr><th>View Mode</th><th>Origin (0, 0, 0)</th><th>Best Used For</th></tr></thead>
     <tbody>
-      <tr><td><code>eidos:stereo.split_sbs</code></td><td><code>frame → left, right</code></td><td><code>swap_lr</code>, <code>crop_px</code></td><td>Splits a horizontal side-by-side stereo USB stream into separate L &amp; R frames.</td></tr>
-      <tr><td><code>eidos:depth.stereo</code></td><td><code>left, right → depth</code></td><td><code>num_disparities</code>, <code>block_size</code>, <code>uniqueness</code></td><td>SGBM disparity and calibrated metric depth map.</td></tr>
-      <tr><td><code>eidos:dense.map</code></td><td><code>depth, frame → cloud</code></td><td><code>min_z_m</code>, <code>max_z_m</code>, <code>stride</code></td><td>Back-projects RGB + depth pixels into a metric 3D point cloud.</td></tr>
-      <tr><td><code>eidos:mapping.live_map</code></td><td><code>cloud, pose → map</code></td><td><code>voxel_m</code>, <code>max_points</code>, <code>decay_s</code></td><td>Integrates posed clouds into a persistent Field Space voxelized 3D map.</td></tr>
-      <tr><td><code>eidos:export.depth_json</code></td><td><code>cloud → topic</code></td><td><code>max_points</code>, <code>hz</code></td><td>Streams live Robot Space depth clouds to Atlas 3D (with HUD point count).</td></tr>
-      <tr><td><code>eidos:export.map_json</code></td><td><code>map → topic</code></td><td><code>max_points</code>, <code>hz</code></td><td>Streams accumulated Field Space 3D reconstruction clouds to Atlas 3D.</td></tr>
+      <tr><td><strong>Field Space</strong></td><td>Blue Alliance wall corner (WPILib standard)</td><td>Verifying global robot pose, multi-camera agreement, autonomous paths, and dense field obstacle maps</td></tr>
+      <tr><td><strong>Robot Space</strong></td><td>Robot drivetrain center on carpet</td><td>Inspecting camera mount offsets, field-of-view blind spots, robot-relative stereo clouds, and intake target vectors</td></tr>
+      <tr><td><strong>Tag Space</strong></td><td>Observed AprilTag center on ground plane (<code>z = 0</code>)</td><td>Checking single-tag PnP stability, tilt/roll accuracy, and multi-tag convergence on a bench without a full field</td></tr>
     </tbody>
   </table>
-</div>`}]},{id:`nodes-fusion-sensors`,domain:`nodes`,title:`Localization Fusion & Hardware Sensors`,lead:`Combine multiple cameras, PhotonVision, Limelight, and high-rate Lemnos IMU sensors with Mahalanobis outlier gating and IMU heading coasting.`,keywords:[`fusion`,`imu_fuse`,`multi_pose_fuse`,`lemnos.imu`,`lemnos.orientation`,`lemnos.magnetometer`,`lemnos.power`,`lemnos.thermal`,`lemnos.lights`],sections:[{id:`fusion-nodes-ref`,heading:`Fusion & Lemnos Hardware Sensor Nodes`,html:`
+</div>`,media:[{file:`ui-localization-robot.webp`,alt:`Atlas 3D Localization Robot Space view showing camera frustums and local obstacle cloud`,badge:`Robot Space`,caption:`Robot Space view displaying camera frustums, FLU coordinate axes, and live stereo 3D reconstruction points.`}]},{id:`stereo-overlays`,heading:`Live Stereo Depth Clouds & 3D Map Voxels`,html:`
+<p>When running <code>mono-depth-live</code>, <code>stereo-depth-live</code>, <code>mapping-3d-live</code>, or <code>stereo-mapping-3d-live</code>, Atlas streams downsampled 3D depth point clouds and occupancy maps directly into the WebGL viewport with depth-mapped coloring so you can validate obstacle avoidance ranges in real time.</p>`}]},{id:`atlas-led-studio`,section:`atlas`,title:`Pro LED Studio, Pixel Painter & Timeline`,lead:`Design multi-zone lighting animations, custom pixel art, and multi-step timelines for Raze's 16-LED ring or auxiliary strips.`,keywords:[`led studio`,`led`,`pixel painter`,`timeline`,`zones`,`effects`,`ring`,`strip`,`matrix`,`lemnos.lights`],heroMedia:{file:`ui-led-studio.webp`,alt:`Atlas Pro LED Studio with ring simulator, effect controls, zones, and timeline`,badge:`Live Atlas UI`,caption:`Atlas Pro LED Studio showing live preview, multi-zone segmentation, 15 built-in effects, and timeline step sequencing.`},sections:[{id:`studio-features`,heading:`LED Studio Capabilities`,html:`
+<ul>
+  <li><strong>Topology Templates:</strong> Preview and configure Raze's built-in <code>16-LED Ring</code>, or auxiliary <code>Linear Strip</code>, <code>Dual-Rail</code>, and <code>2D Matrix</code> fixtures.</li>
+  <li><strong>Multi-Zone Layering:</strong> Partition pixels into independent logical zones (e.g., upper arc for AprilTag lock, lower arc for battery voltage or alliance color).</li>
+  <li><strong>15 Hardware-Smooth Effects:</strong> Solid, Breathe, Chase, Comet, Rainbow, Larson Scanner, Sparkle, Fire, Ocean, Alliance Pulse, Target Lock, Strobe, Progress Bar, VU Meter, and Twinkle — with speed, intensity, direction, and brightness sliders.</li>
+  <li><strong>Pixel Painter &amp; Timeline Sequencer:</strong> Paint individual LEDs with custom RGB values, assemble multi-step choreography timelines, and click <strong>Bake &amp; Push</strong> to persist your show directly to Lemnos or export code snippets for PDLib <code>LedRing</code>.</li>
+</ul>`}]},{id:`atlas-dashboards`,section:`atlas`,title:`Elastic, Glass & NetworkTables 4 Streaming`,lead:`View low-bandwidth MJPEG streams and typed telemetry in Elastic, Shuffleboard, Glass, and AdvantageScope with zero manual URLs.`,keywords:[`elastic`,`glass`,`nt4`,`networktables`,`camerapublisher`,`mjpeg`,`advantagescope`,`stream`,`fps`,`dashboard`],sections:[{id:`camerapublisher`,heading:`Zero-Config /CameraPublisher Discovery`,html:`
+<p>When NT4 bridging is enabled in Atlas Settings (pointed at your team number or controller IP), HeliOS automatically publishes every active camera and pipeline preview under standard WPILib <code>/CameraPublisher/&lt;board-camera&gt;/streams</code>:</p>
+<ul>
+  <li><strong>Elastic &amp; Shuffleboard:</strong> Drag the camera widget directly from the NetworkTables tree — no manual IP entry required.</li>
+  <li><strong>Bandwidth Cap for FMS (4 Mbps limit):</strong> Append <code>?fps=15&amp;quality=60</code> (or set the dashboard stream cap in Atlas Settings) so pit and driver-station previews stay well below the FRC 4 Mbps radio limit while the on-board pipeline continues running at full 100 FPS.</li>
+  <li><strong>AdvantageScope 3D Field:</strong> Subscribe to <code>Pose3d</code> / <code>Pose2d</code> struct topics published by your robot code or HeliOS NT4 bridge to replay synchronized poses and vision targets alongside match logs.</li>
+</ul>`,visual:{id:`elasticCameraPublisher`,caption:`Figure 8 — Automatic /CameraPublisher stream announcement and FMS-safe bandwidth throttling to Elastic, Glass, and AdvantageScope.`}}]},{id:`atlas-diagnostics`,section:`atlas`,title:`Diagnostics, Live Logs & Crash Telemetry`,lead:`Inspect live systemd journals, supply rails, thermal throttling, dropped frames, and export a 1-click pit diagnostics bundle.`,keywords:[`diagnostics`,`logs`,`journal`,`zip`,`export`,`pstore`,`watchdog`,`telemetry`,`health`,`troubleshoot`],heroMedia:{file:`ui-diagnostics.webp`,alt:`Atlas Diagnostics workspace with live service logs, system vitals, and export bundle`,badge:`Live Atlas UI`,caption:`Atlas Diagnostics panel streaming live Lemnos, Styx, Daedalus, and Orion journals alongside board vitals and 1-click bundle export.`},sections:[{id:`one-click-bundle`,heading:`1-Click Diagnostics Bundle (.zip)`,html:`
+<p>Before filing a support question or swapping a board in the pits, click <strong>Export Diagnostics</strong> in Atlas. In under 3 seconds it gathers:</p>
+<ul>
+  <li>Active and inactive A/B slot versions, boot counter, and last-boot watchdog reason.</li>
+  <li>Filtered <code>journalctl</code> logs for <code>lemnosd</code>, <code>styx</code>, <code>daedalusd</code>, and <code>oriond</code>.</li>
+  <li>Kernel <code>pstore</code> / crash ring buffers (if an unexpected reset occurred).</li>
+  <li>Current camera intrinsics, extrinsics, active pipeline JSON, and 10-second supply voltage/thermal history.</li>
+</ul>`,visual:{id:`diagnosticsFlow`,caption:`Figure 9 — Diagnostics collection flow across Lemnos, Styx, Daedalus, Orion, and kernel pstore.`}}]},{id:`atlas-cli`,section:`atlas`,title:"Atlas CLI Reference (`atlas`)",lead:`Scriptable command-line workflows for headless pit automation, fleet updates, flashing, slots, gateways, and diagnostics.`,keywords:[`cli`,`atlas ls`,`atlas flash`,`atlas slots`,`atlas doctor`,`atlas controller`,`atlas gateway`,`atlas tunnel`,`atlas rollback`,`atlas console`],sections:[{id:`cli-commands`,heading:`Complete Command Reference`,html:`
 <div class="pd-table-wrap">
   <table class="pd-table">
-    <thead><tr><th>Node ID</th><th>Outputs</th><th>Purpose</th></tr></thead>
+    <thead><tr><th>Command</th><th>Purpose &amp; Key Flags</th></tr></thead>
     <tbody>
-      <tr><td><code>eidos:localization.imu_fuse</code></td><td><code>robot_pose: Pose</code></td><td>Fuses single-board AprilTag poses with the onboard BMI088 IMU orientation.</td></tr>
-      <tr><td><code>eidos:localization.multi_pose_fuse</code></td><td><code>robot_pose: Pose</code></td><td>Fuses N native + external poses (Limelight, PhotonVision, peer Orion) + IMU with Mahalanobis outlier gating.</td></tr>
-      <tr><td><code>lemnos.imu</code></td><td><code>accel</code>, <code>gyro</code></td><td>Raw high-rate BMI088 accelerometer (m/s²) and gyroscope (rad/s).</td></tr>
-      <tr><td><code>lemnos.orientation</code></td><td><code>quat</code>, <code>euler</code></td><td>Mahony-fused 3D orientation quaternion and roll/pitch/yaw angles.</td></tr>
-      <tr><td><code>lemnos.magnetometer</code></td><td><code>mag</code></td><td>BMM150 3-axis magnetic field vector (µT).</td></tr>
-      <tr><td><code>lemnos.power</code></td><td><code>volts</code>, <code>amps</code>, <code>watts</code></td><td>INA238 bus voltage, current draw, and power telemetry.</td></tr>
-      <tr><td><code>lemnos.thermal</code></td><td><code>temp_c</code></td><td>CM5 SoC and enclosure thermal sensors.</td></tr>
-      <tr><td><code>lemnos.lights</code></td><td><em>action sink</em></td><td>Drives the 16-LED SK6812 ring (Layer 2) directly from vision state.</td></tr>
-      <tr><td><code>lemnos.catalog / read / write</code></td><td><em>generic I/O</em></td><td>Enumerates and reads/writes any Lemnos hardware attribute on the board.</td></tr>
+      <tr><td><code>atlas ls</code></td><td>Discover all Orion nodes, USB bootloader devices, and controllers. Flags: <code>--gateway &lt;addr&gt;</code>, <code>--json</code>.</td></tr>
+      <tr><td><code>atlas flash</code></td><td>Flash a verified HeliOS image over USB bootloader or OTA. Flags: <code>--image &lt;file.img[.xz]&gt;</code>, <code>--device &lt;serial|path&gt;</code>, <code>--sha256 &lt;hex&gt;</code>, <code>--fresh</code>, <code>--wipe</code>, <code>--no-restart</code>, <code>--backup-data &lt;dir&gt;</code>, <code>--json</code>.</td></tr>
+      <tr><td><code>atlas slots &lt;dev&gt;</code></td><td>Manage A/B OS slots: <code>list</code>, <code>install &lt;file&gt;</code>, <code>trial &lt;slot&gt;</code>, <code>confirm &lt;slot&gt;</code>, <code>remove &lt;slot&gt;</code>, <code>rollback</code>.</td></tr>
+      <tr><td><code>atlas last-boot &lt;dev&gt;</code></td><td>Query the previous boot outcome, active slot, and any watchdog rollback cause (<code>--json</code>).</td></tr>
+      <tr><td><code>atlas rollback &lt;dev&gt;</code></td><td>Immediately arm rollback to the alternate healthy slot and reboot (<code>--json</code>).</td></tr>
+      <tr><td><code>atlas usb-boot &lt;dev&gt;</code></td><td>Reboot a running board into USB bootloader mode without pressing the physical BOOT pinhole.</td></tr>
+      <tr><td><code>atlas doctor [usb]</code></td><td>Diagnose host USB permissions, network links, Orion reachability, and board health. Flags: <code>--gateway &lt;addr&gt;</code>, <code>--watch &lt;secs&gt;</code>.</td></tr>
+      <tr><td><code>atlas controller</code></td><td>Manage WPILib SystemCore packages &amp; fleet flashing: <code>status</code>, <code>install</code>, <code>remove</code>, <code>products</code>, <code>boards</code>, <code>flash</code>.</td></tr>
+      <tr><td><code>atlas gateway</code></td><td>Run a local Orion gateway bridge (<code>--port 9210</code>, <code>--lan</code>, <code>--bind &lt;ip:port&gt;</code>) or check <code>atlas gateway status</code>.</td></tr>
+      <tr><td><code>atlas tunnel &lt;addr&gt;</code></td><td>Forward a remote Orion node to a local port (<code>--port 9210</code>, <code>--lan</code>, <code>--listen &lt;ip:port&gt;</code>).</td></tr>
+      <tr><td><code>atlas image &lt;file&gt;</code></td><td>Inspect and validate a HeliOS <code>.img</code> / <code>.img.xz</code> artifact's manifest, target family, and <code>--sha256</code>.</td></tr>
+      <tr><td><code>atlas leds &lt;addr&gt; dark</code></td><td>Immediately blank a board's LED ring (e.g., for match inspection or dark-field calibration).</td></tr>
+      <tr><td><code>atlas console --board &lt;s&gt;</code></td><td>Inspect low-level board diagnostics: <code>slots</code>, <code>watchdog</code>, or <code>uptime</code>.</td></tr>
     </tbody>
   </table>
-</div>`,visual:{id:`multiSourceFusion`,caption:`Figure 15 — Multi-source pose + IMU fusion topology feeding SystemCore, PDLib, and Atlas 3D.`}}]},{id:`custom-outputs`,domain:`nodes`,title:`Custom Output Ports (<resource>.outputs)`,lead:`Wire any custom Daedalus node output to the Host Bridge so PDLib reads typed doubles, booleans, longs, and JSON directly via pipeline.output("port").`,keywords:[`custom outputs`,`outputs`,`host bridge`,`port`,`portsignal`,`daedalus`,`algae-detector`,`centroid_x`],sections:[{id:`publishing-custom-ports`,heading:`Exposing Custom Signals to Robot Code`,html:`
-<ol class="pd-steps">
-  <li>In <strong>Pipelines → Graph</strong>, wire any scalar, boolean, string, or structured output pin into the <strong>Host Output</strong> sink node and name the port (for example <code>algae_x</code>, <code>algae_seen</code>, or <code>centroid_x</code>).</li>
-  <li>Click <strong>Apply</strong>. HeliOS publishes the port map automatically on Orion topic <code>&lt;resource&gt;.outputs</code>.</li>
-  <li>Bind the named pipeline and port in PDLib using <code>pipeline.output("algae_x")</code> and read with chainable <code>.refresh()</code> freshness &amp; fail-loud guards:</li>
-</ol>`,code:{title:`Reading custom Daedalus output ports via PDLib PortSignal`,tabs:[{lang:`java`,label:`Java`,code:`import ca.pd.lib.*;
+</div>`,code:{title:`Common Pit Automation Workflows`,tabs:[{lang:`bash`,label:`Fleet Inspection & OTA`,code:`# 1. List every Raze and SystemCore on the robot network (JSON for scripts)
+atlas ls --json
 
-Pipeline algae = new Pipeline("raze-front", "algae-detector");
-PortSignal algaeX = algae.output("algae_x");
-PortSignal algaeSeen = algae.output("algae_seen");
+# 2. Verify an image before updating the fleet
+atlas image helios-raze-2027.1.img.xz
 
-if (algaeX.refresh().hasUpdated() && algaeSeen.refresh().isFresh(0.15)) {
-  if (algaeSeen.asBooleanOrThrow()) {
-    double cx = algaeX.asDoubleOrThrow();
-    double ageMs = algaeX.ageMs();
+# 3. Install into inactive slot, trial-boot, and confirm after health checks pass
+atlas slots raze-front install helios-raze-2027.1.img.xz
+atlas slots raze-front list
+atlas last-boot raze-front
+
+# 4. Run continuous pit network/USB health monitor for 60 seconds
+atlas doctor --watch 60`},{lang:`bash`,label:`Recovery Flash & Backup`,code:`# Back up /data (calibrations + pipelines) before a full wipe
+atlas flash --backup-data ./pit-backup-raze-front --board raze-front
+
+# Reboot a running Raze straight into USB bootloader mode
+atlas usb-boot raze-front
+
+# Perform a verified USB bootloader flash (preserves /data unless --wipe is passed)
+atlas flash --image helios-raze-2027.1.img.xz --device raze-front`}]}}]},{id:`atlas-troubleshooting`,section:`atlas`,title:`Troubleshooting & Emergency Recovery`,lead:`Fast symptom-to-fix decision matrix for pit emergencies: discovery, brownouts, AprilTag jitter, and USB bootloader recovery.`,keywords:[`troubleshooting`,`recovery`,`brownout`,`not found`,`jitter`,`no tags`,`rollback`,`usb`,`dhcp`,`fms`],sections:[{id:`symptom-matrix`,heading:`Pit Symptom → Cause → Fix Matrix`,html:`
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Symptom</th><th>Most Likely Cause</th><th>Immediate Fix</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Board missing from <code>atlas ls</code></strong></td><td>Host firewall blocking UDP mDNS/Orion, or unpowered Ethernet without PoE</td><td>Check LED ring power state; connect directly over USB-C (<code>10.99.x.x</code>) or run <code>atlas doctor</code> to inspect host interfaces.</td></tr>
+      <tr><td><strong>Random reboots under drive acceleration</strong></td><td>5–24 V DC feed dipping below 5.0 V on brownout, or loose terminal crimp</td><td>Inspect <code>lemnos.power</code> voltage graph in Diagnostics; wire Raze to a dedicated regulated 12 V / PoE port with ferrules.</td></tr>
+      <tr><td><strong>AprilTags drop whenever robot rotates</strong></td><td>Exposure too high (&gt;4 ms) or auto-exposure enabled</td><td>Switch to manual exposure <code>1.5 – 2.5 ms</code> and raise gain to <code>4 – 8 dB</code> in Atlas Cameras.</td></tr>
+      <tr><td><strong>3D pose shifts 10–25 cm as robot moves away from tag</strong></td><td>Uncalibrated lens or inaccurate camera pitch/yaw mount angle</td><td>Re-run ChArUco calibration (&lt;0.35 px RMS) and execute 1-Click Optical Mount Solve in Robot Space.</td></tr>
+      <tr><td><strong>PDLib returns <code>STALE</code> or throws <code>SignalException</code></strong></td><td>Board rebooting, wrong hostname/device ID, or camera unplugged</td><td>Check <code>signal.getStatus()</code>; verify hostname matches Atlas (e.g., <code>raze-front</code>) and Ethernet link LED is solid.</td></tr>
+      <tr><td><strong>OTA update won't boot after power loss</strong></td><td>Interrupted write or corrupted config</td><td>Power-cycle twice; HeliOS hardware watchdog automatically reverts to the last confirmed slot. If both slots are damaged, hold the rear BOOT pinhole and run <code>atlas flash</code> over USB-C.</td></tr>
+    </tbody>
+  </table>
+</div>`}]}],i=[{id:`nodes-execution`,section:`nodes`,title:`Daedalus Graph Execution & Zero-Alloc Design`,lead:`How Daedalus schedules directed acyclic vision graphs in steady-state zero-allocation memory with deterministic latency.`,keywords:[`daedalus`,`eidos`,`graph`,`dag`,`zero alloc`,`ports`,`types`,`latency`,`hot deploy`,`scheduler`],sections:[{id:`dag-runtime`,heading:`Execution Model & Typed Port Contracts`,html:`
+<p>Every vision pipeline on HeliOS runs inside <code>daedalusd</code> as a compiled Directed Acyclic Graph (DAG) composed of built-in <strong>Eidos</strong>, <strong>Styx</strong>, <strong>Lemnos</strong>, and <strong>HeliOS</strong> nodes:</p>
+<ul>
+  <li><strong>Zero Steady-State Allocations:</strong> Frame buffers, binary masks, and scratch arenas are pre-allocated once on graph activation and recycled across frames, keeping tail latency tight at 60–120 FPS.</li>
+  <li><strong>Strong Port Typing:</strong> Wires connect matching port types (<code>Frame</code>, <code>Mask</code>, <code>Detections</code>, <code>Pose</code>, <code>Scalar</code>, <code>Bool</code>, <code>Contours</code>, <code>Bytes</code>). Type mismatches are rejected before deployment.</li>
+  <li><strong>Atomic Hot-Swap:</strong> Deploying an edited graph compiles the new DAG in the background and swaps frame ownership cleanly on the next shutter boundary with zero dropped Orion/NT4 sessions.</li>
+  <li><strong>Timestamp Preservation:</strong> Every camera frame carries its hardware capture timestamp (<code>capture_ns</code>) through every downstream filter, detector, and pose solver so PDLib receives exact latency-compensated timestamps.</li>
+</ul>`},{id:`naming-conventions`,heading:`Node Namespace Conventions`,html:`
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Namespace</th><th>Domain</th><th>Examples</th></tr></thead>
+    <tbody>
+      <tr><td><code>styx.*</code></td><td>Camera capture, stereo pairing, lens undistortion &amp; MJPEG ingestion</td><td><code>styx.camera_source</code>, <code>styx.stereo_source</code>, <code>styx.mjpeg_source</code></td></tr>
+      <tr><td><code>eidos:*</code></td><td>Core computer vision, geometry, fiducials, stereo depth, 3D mapping &amp; fusion</td><td><code>eidos:detectors.aruco_tracked</code>, <code>eidos:depth.stereo_sgbm</code>, <code>eidos:localization.multi_pose_fuse</code></td></tr>
+      <tr><td><code>lemnos.*</code></td><td>On-board hardware sensors &amp; actuators (IMU, orientation, power, thermal, LEDs)</td><td><code>lemnos.imu</code>, <code>lemnos.orientation</code>, <code>lemnos.lights</code></td></tr>
+      <tr><td><code>helios.*</code></td><td>Cross-board Orion &amp; NetworkTables 4 ingestion sources</td><td><code>helios.nt4_limelight_source</code>, <code>helios.nt4_photonvision_source</code>, <code>helios.orion_pose_source</code></td></tr>
+    </tbody>
+  </table>
+</div>`}]},{id:`presets`,section:`nodes`,title:`Built-In Turnkey Pipeline Presets`,lead:`Five production-validated graphs built directly into HeliOS and Atlas — deploy in one click or fork as your custom starting point.`,keywords:[`presets`,`apriltag-live`,`mapping-3d-live`,`mono-depth-live`,`stereo-depth-live`,`stereo-mapping-3d-live`],sections:[{id:`preset-table`,heading:`Preset Catalog`,html:`
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Preset ID</th><th>Camera Setup</th><th>Primary Outputs</th><th>Typical Frame Budget</th></tr></thead>
+    <tbody>
+      <tr><td><code>apriltag-live</code></td><td>Single global-shutter camera (Raze or UVC)</td><td>Multi-tag 6-DOF robot pose + IMU fusion + tag overlays</td><td><code>~2.8 – 4.5 ms</code> (100 FPS capable)</td></tr>
+      <tr><td><code>mono-depth-live</code></td><td>Single moving camera + Lemnos IMU</td><td>Keyframe dense monocular depth map + 3D point cloud</td><td><code>~6.0 – 9.5 ms</code></td></tr>
+      <tr><td><code>mapping-3d-live</code></td><td>Single camera + IMU / AprilTag anchors</td><td>Live sparse + dense 3D environment reconstruction map</td><td><code>~8.0 – 12.0 ms</code></td></tr>
+      <tr><td><code>stereo-depth-live</code></td><td>Dual or side-by-side stereo camera pair</td><td>Metric SGBM disparity depth map + obstacle point cloud</td><td><code>~5.5 – 8.5 ms</code></td></tr>
+      <tr><td><code>stereo-mapping-3d-live</code></td><td>Stereo camera pair + Lemnos IMU</td><td>Real-time metric 3D voxel/point map in Field &amp; Robot Space</td><td><code>~9.0 – 14.0 ms</code></td></tr>
+    </tbody>
+  </table>
+</div>`,visual:{id:`pipelinePresets`,caption:`Figure 10 — Architecture of the five turnkey HeliOS presets from capture to 3D visualization and PDLib export.`}}]},{id:`custom-outputs`,section:`nodes`,title:"Custom Output Ports (`<resource>.outputs`)",lead:`Expose any scalar, boolean, JSON struct, bounding box, or custom pose from your pipeline straight to PDLib PortSignal and NT4.`,keywords:[`outputs`,`custom outputs`,`portsignal`,`export`,`telemetry`,`game piece`,`resource`],sections:[{id:`publishing-ports`,heading:`Wiring Any Node Port to Robot Code`,html:`
+<p>In addition to the standard AprilTag <code>pose</code> and <code>detections</code> topics, any Daedalus graph can promote arbitrary node outputs onto the board's typed <code>&lt;resource&gt;.outputs</code> topic. PDLib subscribes to these ports directly by name with zero JSON glue code on the robot controller:</p>
+<ol>
+  <li>Right-click any output pin in Atlas Pipeline Studio (for example, <code>largest_contour.centroid_x</code>, <code>largest_contour.area_pct</code>, or <code>has_target</code>) and choose <strong>Publish as Pipeline Output</strong>.</li>
+  <li>Assign a stable lowercase port name (e.g., <code>piece_tx_deg</code>, <code>piece_area</code>, <code>piece_locked</code>).</li>
+  <li>Deploy the graph. Read it immediately in Java, C++20, Python, or Rust using <code>pipeline.port("piece_tx_deg")</code>.</li>
+</ol>`,code:{title:`Reading Custom Output Ports Across Languages`,tabs:[{lang:`java`,label:`Java`,code:`var pieceTx = intakePipeline.port("piece_tx_deg");
+var pieceLocked = intakePipeline.port("piece_locked");
+
+if (pieceLocked.refresh().asBool(false)) {
+  double yawErrorDeg = pieceTx.refresh().asDouble(0.0);
+  intakeAimController.setGoal(yawErrorDeg);
+}`},{lang:`cpp`,label:`C++20`,code:`auto piece_tx = intake_pipeline.port("piece_tx_deg");
+auto piece_locked = intake_pipeline.port("piece_locked");
+
+if (piece_locked.refresh().as_bool().value_or(false)) {
+  double yaw_deg = piece_tx.refresh().as_double().value_or(0.0);
+  aim_intake(yaw_deg);
+}`},{lang:`python`,label:`Python`,code:`piece_tx = intake_pipeline.port("piece_tx_deg")
+piece_locked = intake_pipeline.port("piece_locked")
+
+if piece_locked.refresh().as_bool(False):
+    yaw_deg = piece_tx.refresh().as_double(0.0)
+    aim_intake(yaw_deg)`}]}}]},{id:`nodes-sources`,section:`nodes`,title:`Camera, Stereo & Network Sources`,lead:`Capture local global-shutter frames, synchronized stereo pairs, external HTTP MJPEG streams, and peer NT4/Orion poses.`,keywords:[`styx.camera_source`,`styx.source`,`styx.second`,`styx.stereo_source`,`styx.mjpeg_source`,`styx.undistort`,`helios.nt4_limelight_source`,`helios.nt4_photonvision_source`,`helios.orion_pose_source`,`helios.orion_imu_source`],sections:[{id:`source-nodes`,heading:`Capture & Ingestion Node Reference`,html:`
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Node ID</th><th>Outputs</th><th>Key Parameters &amp; Behavior</th></tr></thead>
+    <tbody>
+      <tr><td><code>styx.camera_source</code> / <code>styx.source</code></td><td><code>frame: Frame</code></td><td>Primary board camera capture with live <code>exposure_us</code> (100–30000 µs) and <code>gain_db</code> (0–24 dB).</td></tr>
+      <tr><td><code>styx.second</code></td><td><code>frame: Frame</code></td><td>Secondary camera input (e.g., USB UVC camera plugged into Raze or second CSI/USB camera on SystemCore).</td></tr>
+      <tr><td><code>styx.stereo_source</code></td><td><code>left: Frame</code>, <code>right: Frame</code></td><td>Hardware or timestamp-paired stereo capture with configurable <code>sync_tol_ms</code> (default <code>2 ms</code>).</td></tr>
+      <tr><td><code>styx.mjpeg_source</code></td><td><code>frame: Frame</code></td><td>Ingests any external HTTP MJPEG stream (Limelight, PhotonVision, SystemCore, or peer Raze) with <code>url</code>, <code>max_fps</code>, and auto-reconnect <code>timeout_ms</code>.</td></tr>
+      <tr><td><code>styx.undistort</code></td><td><code>frame: Frame</code></td><td>Rectifies wide-angle radial/tangential lens distortion using the camera's active ChArUco calibration matrix.</td></tr>
+      <tr><td><code>helios.nt4_limelight_source</code></td><td><code>pose: Pose</code>, <code>detections: Detections</code></td><td>Ingests Limelight MegaTag2 / <code>botpose_wpiblue</code> poses from NT4 (<code>table</code>, <code>min_tags</code>, <code>max_ambiguity</code>).</td></tr>
+      <tr><td><code>helios.nt4_photonvision_source</code></td><td><code>pose: Pose</code>, <code>detections: Detections</code></td><td>Ingests Prometheus PhotonVision or upstream PhotonVision poses and targets from NT4 (<code>camera_name</code>, <code>max_ambiguity</code>, <code>min_area</code>).</td></tr>
+      <tr><td><code>helios.orion_pose_source</code></td><td><code>pose: Pose</code></td><td>Subscribes to 6-DOF pose telemetry from any peer Raze or SystemCore over Orion (<code>peer_id</code>, <code>topic</code>).</td></tr>
+      <tr><td><code>helios.orion_imu_source</code></td><td><code>orientation: Pose</code>, <code>gyro: Scalar</code></td><td>Streams fused quaternion orientation and gyro rates from SystemCore or a peer Raze over Orion.</td></tr>
+    </tbody>
+  </table>
+</div>`}]},{id:`nodes-frame-io`,section:`nodes`,title:`Frame, ROI, Sampling & I/O Operators`,lead:`Zero-copy frame inspection, pixel-format conversion, coordinate grid sampling, and raw PGM/PPM test frame decoding.`,keywords:[`frame`,`io`,`sampling`,`decode_pgm`,`decode_ppm`,`raw_frame`,`bytes`,`sampling.grid`,`sampling.patch`,`sampling.remap`,`frame_to_luma`,`roi`],sections:[{id:`frame-io-table`,heading:`Frame, Sampling & I/O Catalog`,html:`
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Node ID</th><th>Inputs → Outputs</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><code>eidos:io.decode_pgm</code></td><td><code>bytes → frame</code></td><td>Decodes 8-bit/16-bit grayscale PGM buffers for deterministic unit tests and offline replay.</td></tr>
+      <tr><td><code>eidos:io.decode_ppm</code></td><td><code>bytes → frame</code></td><td>Decodes RGB PPM image buffers into standard Eidos frames.</td></tr>
+      <tr><td><code>eidos:io.raw_frame</code></td><td><code>bytes → frame</code></td><td>Wraps tightly packed raw pixel buffers with explicit width, height, stride, and pixel format metadata.</td></tr>
+      <tr><td><code>eidos:bytes</code></td><td><code>frame → bytes</code></td><td>Serializes frame planes or binary payloads into raw byte buffers for custom exporters.</td></tr>
+      <tr><td><code>eidos:frame.size</code></td><td><code>frame → width, height</code></td><td>Extracts active frame dimensions as scalar outputs for dynamic ROI math.</td></tr>
+      <tr><td><code>eidos:frame.ensure_frame</code></td><td><code>frame → frame</code></td><td>Guarantees contiguous memory layout and validates non-empty dimensions before SIMD kernels.</td></tr>
+      <tr><td><code>eidos:frame.copy_luma</code></td><td><code>frame → frame</code></td><td>Copies the Y/luma plane into an independent buffer when downstream nodes mutate pixels in place.</td></tr>
+      <tr><td><code>eidos:frame.to_luma</code></td><td><code>frame → frame</code></td><td>Fast integer-weighted conversion to 8-bit single-channel grayscale.</td></tr>
+      <tr><td><code>eidos:frame.to_format</code></td><td><code>frame → frame</code></td><td>Converts between Y8, RGB24, RGBA32, YUYV, and NV12 planar layouts.</td></tr>
+      <tr><td><code>eidos:frame.to_mask</code></td><td><code>frame → mask</code></td><td>Reinterprets a binary 0/255 luma frame as a typed <code>Mask</code> without copying pixel data.</td></tr>
+      <tr><td><code>eidos:sampling.grid</code></td><td><code>frame, points → samples</code></td><td>Bilinearly samples pixel intensities across a regular subpixel coordinate grid (used by fiducial bit decoders).</td></tr>
+      <tr><td><code>eidos:sampling.patch</code></td><td><code>frame, center → patch</code></td><td>Extracts a rotated or axis-aligned local pixel patch around a keypoint or quad corner.</td></tr>
+      <tr><td><code>eidos:sampling.remap</code></td><td><code>frame, map_x, map_y → frame</code></td><td>Applies a precomputed subpixel lookup table (lens rectification, stereo epipolar alignment, or fisheye unwarping).</td></tr>
+    </tbody>
+  </table>
+</div>`}]},{id:`nodes-color`,section:`nodes`,title:`Color Spaces & Channel Math (17 Nodes)`,lead:`Complete catalog of Eidos color-space conversions, HSV/Lab range masking, Bayer demosaicing, histograms, and channel statistics.`,keywords:[`color`,`hsv`,`rgb`,`yuv`,`bayer`,`histogram`,`color.mask`,`color.convert`,`color.to_luma`,`color.percentiles`,`color.stats`],sections:[{id:`color-catalog`,heading:"All 17 `eidos:color.*` Operators",html:`
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Node ID</th><th>Operation &amp; FRC Use Case</th></tr></thead>
+    <tbody>
+      <tr><td><code>eidos:color.adjust</code></td><td>Adjusts brightness, contrast, saturation, and exposure gain on color frames.</td></tr>
+      <tr><td><code>eidos:color.alpha_premultiply</code></td><td>Premultiplies RGB channels by alpha for fast translucent HUD compositing.</td></tr>
+      <tr><td><code>eidos:color.alpha_unpremultiply</code></td><td>Recovers straight RGB values from premultiplied alpha overlays.</td></tr>
+      <tr><td><code>eidos:color.bayer_demosaic</code></td><td>Debayers raw RGGB/BGGR/GRBG/GBRG sensor frames into full RGB24 images.</td></tr>
+      <tr><td><code>eidos:color.bayer_to_luma</code></td><td>Extracts crisp single-channel grayscale directly from raw Bayer frames at minimum CPU cost.</td></tr>
+      <tr><td><code>eidos:color.channel_swap</code></td><td>Permutes arbitrary channel orderings (RGB, BGR, GRB, etc.).</td></tr>
+      <tr><td><code>eidos:color.convert</code></td><td>Converts between RGB, HSV, HSL, Lab, YCbCr, and Grayscale color spaces.</td></tr>
+      <tr><td><code>eidos:color.histogram</code></td><td>Computes 256-bin per-channel intensity distributions for auto-exposure or scene diagnostics.</td></tr>
+      <tr><td><code>eidos:color.joint_histogram</code></td><td>Computes 2D cross-channel histograms (e.g., Hue vs. Saturation) for robust game-piece color calibration.</td></tr>
+      <tr><td><code>eidos:color.mask</code></td><td>Thresholds RGB/HSV/Lab frames against min/max bounds (with circular Hue wrap-around for red game pieces) to output a binary <code>Mask</code>.</td></tr>
+      <tr><td><code>eidos:color.mask_apply</code></td><td>Zeroes out frame pixels outside a binary mask for clean debug overlays or ROI isolation.</td></tr>
+      <tr><td><code>eidos:color.merge_masks</code></td><td>Combines multiple color range masks via union/intersection (e.g., detecting both red and blue alliance targets).</td></tr>
+      <tr><td><code>eidos:color.percentiles</code></td><td>Computes exact pixel intensity percentiles (P5, P50, P95, P99) for dynamic lighting adaptation.</td></tr>
+      <tr><td><code>eidos:color.stats</code></td><td>Outputs per-channel mean, standard deviation, min, and max intensity statistics.</td></tr>
+      <tr><td><code>eidos:color.swap_red_blue</code></td><td>Zero-overhead SIMD R↔B channel swap between RGB and BGR layouts.</td></tr>
+      <tr><td><code>eidos:color.to_luma</code></td><td>Converts RGB/RGBA/YUV frames into 8-bit grayscale optimized for AprilTag and feature pipelines.</td></tr>
+      <tr><td><code>eidos:color.yuv_to_rgb</code></td><td>Fast YUV420 / NV12 / YUYV hardware stream conversion to RGB24.</td></tr>
+    </tbody>
+  </table>
+</div>`}]},{id:`nodes-thresholding`,section:`nodes`,title:`Thresholding & Binary Masks (Interactive Lab)`,lead:`Global, Otsu, Triangle, Sauvola, Niblack, Bradley-Roth, and hysteresis thresholding — plus an interactive real-time Canvas HSV + Morphology lab.`,keywords:[`threshold`,`mask`,`otsu`,`sauvola`,`niblack`,`bradley_roth`,`adaptive`,`hysteresis`,`interactive`,`hsv`,`binary`],sections:[{id:`interactive-hsv-lab`,heading:`Interactive Lab: HSV Color Masking & Morphology`,html:`<p>Tune hue, saturation, value bounds, and morphological cleanup interactively below to see how <code>eidos:color.mask</code> + <code>eidos:mask.morphology</code> isolates brightly colored FRC game pieces while rejecting arena floor glare:</p>`,widget:`cv-color-morph-demo`},{id:`threshold-catalog`,heading:"Thresholding & Mask Math Reference (`eidos:mask.*`)",html:`
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Node ID</th><th>Algorithm &amp; Best Use Case</th></tr></thead>
+    <tbody>
+      <tr><td><code>eidos:mask.threshold</code></td><td>Fixed global binary / inverted / truncated threshold; fastest option under controlled ring lighting.</td></tr>
+      <tr><td><code>eidos:mask.otsu_threshold</code></td><td>Automatic bimodal variance-maximizing global threshold; great for high-contrast backlit targets.</td></tr>
+      <tr><td><code>eidos:mask.triangle_threshold</code></td><td>Histogram-peak geometric threshold tailored for skewed images with small bright targets on dark backgrounds.</td></tr>
+      <tr><td><code>eidos:mask.adaptive_mean_threshold</code></td><td>Local neighborhood mean threshold handling uneven stadium spotlights across the frame.</td></tr>
+      <tr><td><code>eidos:mask.adaptive_gaussian_threshold</code></td><td>Gaussian-weighted local threshold giving smoother edges than box-mean adaptive thresholding.</td></tr>
+      <tr><td><code>eidos:mask.bradley_roth_threshold</code></td><td>O(1) integral-image relative brightness threshold — extremely fast under rapid arena illumination shifts.</td></tr>
+      <tr><td><code>eidos:mask.niblack_threshold</code> / <code>integral_niblack_threshold</code></td><td>Local mean + <code>k·stddev</code> threshold ideal for thin dark edges and fiducial borders.</td></tr>
+      <tr><td><code>eidos:mask.sauvola_threshold</code> / <code>integral_sauvola_threshold</code></td><td>Dynamic-range-normalized local threshold resisting noise in flat uniform regions (preferred for AprilTag quad extraction).</td></tr>
+      <tr><td><code>eidos:mask.mean_sauvola_cascade_threshold</code></td><td>Two-stage coarse-to-fine Sauvola cascade achieving high quad recall at sub-millisecond cost.</td></tr>
+      <tr><td><code>eidos:mask.hysteresis_threshold</code></td><td>Dual low/high threshold linking weak edge pixels connected to strong seeds (core of Canny and clean contours).</td></tr>
+      <tr><td><code>eidos:mask.gradient_gate</code></td><td>Suppresses threshold responses in low-gradient flat regions to eliminate false floor speckles.</td></tr>
+      <tr><td><code>eidos:mask.combine</code> / <code>invert</code> / <code>copy</code> / <code>fill</code> / <code>downscale</code></td><td>Bitwise AND/OR/XOR/DIFF mask algebra, fast inversion, cloning, ROI fill, and 2×/4× pyramid downscaling.</td></tr>
+      <tr><td><code>eidos:mask.majority</code> / <code>sparse_apply</code> / <code>sparse_prune</code></td><td>Local 3×3 majority vote smoothing and sparse active-tile mask pruning to accelerate downstream stages.</td></tr>
+      <tr><td><code>eidos:mask.grayscale_arithmetic</code></td><td>Saturating pixel-wise add, subtract, abs-diff, min, max, and blend between two grayscale frames.</td></tr>
+    </tbody>
+  </table>
+</div>`}]},{id:`nodes-filtering`,section:`nodes`,title:`Blurring, Filtering & Denoising (34 Nodes + Interactive Lab)`,lead:`Complete catalog of all 34 Eidos spatial filters, CLAHE contrast enhancers, tile normalizers, and edge-preserving denoisers.`,keywords:[`filter`,`gaussian`,`bilateral`,`median`,`clahe`,`sobel`,`canny`,`unsharp`,`denoise`,`pyramid`,`interactive`],sections:[{id:`interactive-filter-lab`,heading:`Interactive Lab: Real-Time Convolution & Edge Filters`,html:`<p>Compare Gaussian Blur, Unsharp Mask, Sobel Gradient, Canny Edges, CLAHE contrast boost, and Bilateral denoising live in your browser:</p>`,widget:`cv-filters-demo`},{id:`filter-catalog`,heading:"Complete 34-Node `eidos:filter.*` Reference",html:`
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Category</th><th>Node IDs &amp; Technical Role</th></tr></thead>
+    <tbody>
+      <tr><td><strong>Smoothing &amp; Denoising</strong></td><td><code>filter.box_blur</code>, <code>filter.gaussian_blur</code>, <code>filter.recursive_gaussian</code> (O(1) large-sigma IIR), <code>filter.median_blur</code> (salt-and-pepper removal), <code>filter.bilateral</code> &amp; <code>filter.fast_guided</code> (edge-preserving), <code>filter.speckle_denoise</code>.</td></tr>
+      <tr><td><strong>Contrast &amp; Illumination Normalization</strong></td><td><code>filter.clahe</code>, <code>filter.clahe64</code> (SIMD 64-bin CLAHE), <code>filter.equalize_histogram</code>, <code>filter.contrast_stretch</code>, <code>filter.min_max_normalize</code>, <code>filter.gamma</code>, <code>filter.log_intensity</code>, <code>filter.apply_lut</code>.</td></tr>
+      <tr><td><strong>Tile &amp; Ring Normalizers (Anti-Glare)</strong></td><td><code>filter.tile_gain_map</code>, <code>filter.tile_mean_stddev_normalize</code>, <code>filter.tile_mean_stddev_normalize_fixed</code>, <code>filter.tile_percentile_stretch</code>, <code>filter.integral_mean_stddev_normalize</code>, <code>filter.row_ring_mean_stddev_normalize</code> — equalize harsh stadium spotlights before AprilTag detection.</td></tr>
+      <tr><td><strong>Sharpening &amp; Bandpass</strong></td><td><code>filter.unsharp_mask</code>, <code>filter.high_boost</code>, <code>filter.difference_of_gaussians</code> (DoG blob/edge bandpass), <code>filter.laplacian_of_gaussian</code> (LoG).</td></tr>
+      <tr><td><strong>Custom Kernels &amp; Pyramids</strong></td><td><code>filter.convolve</code> (8-bit), <code>filter.convolve_f32</code> (floating-point separable/2D), <code>filter.local</code>, <code>filter.pyramid</code> (multi-scale Gaussian/Laplacian downsampling).</td></tr>
+      <tr><td><strong>Edge &amp; Gradient Primitives</strong></td><td><code>filter.sobel</code>, <code>filter.gradient</code> (magnitude + angle), <code>filter.edges</code>, <code>filter.canny</code>, <code>filter.non_max_suppression</code>.</td></tr>
+    </tbody>
+  </table>
+</div>`}]},{id:`nodes-edges-features`,section:`nodes`,title:`Edges, Gradients & Feature Detection`,lead:`FAST, ORB, BRIEF, Shi-Tomasi corners, subpixel refinement, and Hamming/L2 descriptor matching for visual odometry and tracking.`,keywords:[`features`,`orb`,`fast`,`brief`,`corner_subpix`,`good_features`,`match`,`sobel`,`canny`,`keypoints`],sections:[{id:`feature-catalog`,heading:"All 6 `eidos:features.*` Operators",html:`
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Node ID</th><th>Inputs → Outputs</th><th>Description &amp; Use Case</th></tr></thead>
+    <tbody>
+      <tr><td><code>eidos:features.fast</code></td><td><code>luma → keypoints</code></td><td>High-speed FAST-9/12 corner detector with non-maximum suppression for 100 FPS visual odometry.</td></tr>
+      <tr><td><code>eidos:features.good_features</code></td><td><code>luma → keypoints</code></td><td>Shi-Tomasi minimum-eigenvalue corner detector producing well-spaced trackable points for sparse optical flow.</td></tr>
+      <tr><td><code>eidos:features.corner_subpix</code></td><td><code>luma, keypoints → keypoints</code></td><td>Iteratively refines integer corner coordinates to sub-0.05 px accuracy using local image gradients.</td></tr>
+      <tr><td><code>eidos:features.brief</code></td><td><code>luma, keypoints → descriptors</code></td><td>Computes compact binary BRIEF descriptors around detected corners for rapid frame-to-frame matching.</td></tr>
+      <tr><td><code>eidos:features.orb</code></td><td><code>luma → keypoints, descriptors</code></td><td>Oriented FAST + rotated BRIEF extractor providing rotation- and scale-robust keypoints for SLAM &amp; relocalization.</td></tr>
+      <tr><td><code>eidos:features.match</code></td><td><code>desc_a, desc_b → matches</code></td><td>Hamming / L2 brute-force matcher with Lowe's ratio test and optional cross-check filtering.</td></tr>
+    </tbody>
+  </table>
+</div>`}]},{id:`nodes-morphology`,section:`nodes`,title:`Morphology, Flood Fill & Binary Cleanup`,lead:`Clean noisy masks, close split game-piece silhouettes, extract connected components, and compute watershed distance transforms.`,keywords:[`morphology`,`erode`,`dilate`,`open`,`close`,`hole_fill`,`connected_components`,`skeletonize`,`distance_transform`,`watershed`,`flood_fill`],sections:[{id:`morph-catalog`,heading:`14 Binary & Grayscale Morphology Operators`,html:`
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Node ID</th><th>Role</th></tr></thead>
+    <tbody>
+      <tr><td><code>eidos:mask.morphology</code></td><td>Configurable erode, dilate, open, close, morphological gradient, top-hat, and black-hat with box/cross/ellipse kernels.</td></tr>
+      <tr><td><code>eidos:mask.grayscale_morphology</code></td><td>Grayscale min/max/open/close for background illumination estimation and specular highlight suppression.</td></tr>
+      <tr><td><code>eidos:mask.hit_or_miss</code></td><td>Exact binary structural template matching for corner, endpoint, and junction detection.</td></tr>
+      <tr><td><code>eidos:mask.remove_small_noise</code></td><td>Deletes isolated foreground speckles below a configurable pixel area threshold without shrinking valid targets.</td></tr>
+      <tr><td><code>eidos:mask.remove_small_holes</code></td><td>Fills small interior dropouts caused by reflections or markings on a game piece.</td></tr>
+      <tr><td><code>eidos:mask.hole_fill</code></td><td>Fills all enclosed interior voids inside foreground silhouettes regardless of size.</td></tr>
+      <tr><td><code>eidos:mask.border_clear</code></td><td>Removes partial objects touching the image frame border to prevent biased centroid estimates.</td></tr>
+      <tr><td><code>eidos:mask.connected_components</code></td><td>Labels every disjoint blob with area, bounding box, and centroid in a single linear pass.</td></tr>
+      <tr><td><code>eidos:mask.distance_transform</code></td><td>Computes Euclidean/L1 distance from each foreground pixel to the nearest background boundary.</td></tr>
+      <tr><td><code>eidos:mask.watershed_prep</code></td><td>Generates sure-foreground / sure-background markers to separate touching game pieces in a pile.</td></tr>
+      <tr><td><code>eidos:mask.skeletonize</code></td><td>Morphological thinning reducing thick shapes to 1-pixel medial skeletons.</td></tr>
+      <tr><td><code>eidos:mask.reconstruct</code></td><td>Geodesic dilation/erosion reconstruction preserving exact contour shapes after seed filtering.</td></tr>
+      <tr><td><code>eidos:mask.seeded_flood_fill</code> / <code>luma_flood_fill</code></td><td>Region-growing flood fill from explicit seed coordinates or local intensity tolerances.</td></tr>
+    </tbody>
+  </table>
+</div>`}]},{id:`nodes-contours-geometry`,section:`nodes`,title:`Contours, Blobs & 2D Geometry (18 Nodes)`,lead:`Trace silhouettes, compute convex hulls and enclosing circles, rank candidate game pieces, and apply fast 2D warps and crops.`,keywords:[`contour`,`blob`,`convex_hull`,`enclosing_circle`,`quads`,`geometry`,`crop`,`resize`,`rotate`,`flip`,`warp`,`remap`],sections:[{id:`contour-catalog`,heading:"All 12 `eidos:contour.*` Operators",html:`
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Node ID</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><code>eidos:contour.find</code></td><td>Extracts outer and nested contour point chains from a binary <code>Mask</code>.</td></tr>
+      <tr><td><code>eidos:contour.component_boundaries</code></td><td>Extracts exact pixel boundaries directly from <code>mask.connected_components</code> label maps.</td></tr>
+      <tr><td><code>eidos:contour.measure</code> / <code>contour.analyze</code></td><td>Computes area, perimeter, centroid, orientation angle, aspect ratio, circularity, and solidity.</td></tr>
+      <tr><td><code>eidos:contour.filter</code></td><td>Filters contours by min/max area, aspect ratio, fullness, circularity, and vertical screen region.</td></tr>
+      <tr><td><code>eidos:contour.rank</code> / <code>contour.largest</code></td><td>Sorts candidates by area, distance to crosshair, or lowest-Y (closest to intake) and selects top-N or single best target.</td></tr>
+      <tr><td><code>eidos:contour.simplify</code></td><td>Ramer-Douglas-Peucker polygon approximation reducing dense contours to minimal vertex lists.</td></tr>
+      <tr><td><code>eidos:contour.quads</code></td><td>Fits 4-corner perspective quadrilaterals for rectangular vision targets or custom tags.</td></tr>
+      <tr><td><code>eidos:contour.convex_hull</code></td><td>Computes the minimal convex hull polygon around each contour.</td></tr>
+      <tr><td><code>eidos:contour.convexity_defects</code></td><td>Measures indentation depth from the convex hull (useful for detecting ring/donut vs. solid game pieces).</td></tr>
+      <tr><td><code>eidos:contour.enclosing_circle</code></td><td>Computes the minimal bounding circle (center + radius) for spherical or cylindrical game pieces.</td></tr>
+    </tbody>
+  </table>
+</div>`},{id:`geometry-catalog`,heading:"All 6 `eidos:geometry.*` Operators",html:`
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Node ID</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><code>eidos:geometry.crop</code></td><td>Extracts a rectangular Region of Interest (ROI) to skip irrelevant ceiling or bumper pixels.</td></tr>
+      <tr><td><code>eidos:geometry.resize</code></td><td>Bilinear / nearest / area downscaling or upscaling for bandwidth- or compute-constrained stages.</td></tr>
+      <tr><td><code>eidos:geometry.flip</code></td><td>Horizontal, vertical, or 180° flip (for inverted camera mounts before visualization).</td></tr>
+      <tr><td><code>eidos:geometry.rotate</code></td><td>90°/180°/270° lossless rotation or arbitrary-angle bilinear rotation.</td></tr>
+      <tr><td><code>eidos:geometry.warp</code></td><td>2D affine or 3×3 perspective homography warp (e.g., top-down bird's-eye floor projection).</td></tr>
+      <tr><td><code>eidos:geometry.remap</code></td><td>General-purpose per-pixel coordinate warp map.</td></tr>
+    </tbody>
+  </table>
+</div>`}]},{id:`nodes-fiducials`,section:`nodes`,title:`AprilTag, ArUco & Fiducial Detection`,lead:`Both all-in-one high-speed detectors and modular quad-extraction, bit-sampling, and tracking stages for Tag36h11 / Tag16h5 / ArUco.`,keywords:[`apriltag`,`aruco`,`36h11`,`detectors.aruco`,`detectors.aruco_tracked`,`quads`,`decode`,`refine`,`fiducial`],sections:[{id:`fiducial-overview`,heading:`High-Level Detectors vs. Composable Stages`,html:`
+<p>Most FRC pipelines drop in <code>eidos:detectors.aruco_tracked</code> (recommended for 100 FPS tracking) or <code>eidos:detectors.aruco</code>. When customizing for extreme arena glare or tiny long-range tags, you can wire the individual stages directly:</p>`,visual:{id:`apriltagPipeline`,caption:`Figure 11 — End-to-end AprilTag pipeline from global-shutter capture through quad detection, bit decoding, multi-tag PnP, and IMU fusion.`}},{id:`fiducial-catalog`,heading:`Complete Fiducial Node Reference`,html:`
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Node ID</th><th>Role &amp; Tuning Notes</th></tr></thead>
+    <tbody>
+      <tr><td><code>eidos:detectors.aruco</code></td><td>Full single-frame AprilTag (<code>tag36h11</code>, <code>tag16h5</code>, <code>tag25h9</code>) &amp; ArUco detector outputting decoded tag IDs and refined corners.</td></tr>
+      <tr><td><code>eidos:detectors.aruco_tracked</code></td><td>Temporal window-tracked detector re-acquiring confirmed tags in local ROIs before running full-frame scan; boosts throughput by 30–60%.</td></tr>
+      <tr><td><code>eidos:aruco.mask_prep</code> / <code>mask_prep_runs</code></td><td>Prepares adaptive binary masks or run-length encoded (RLE) dark/light boundary runs.</td></tr>
+      <tr><td><code>eidos:aruco.quads</code> / <code>quads_from_runs</code></td><td>Extracts candidate perspective quadrilaterals from masks or RLE runs with perimeter/aspect rejection.</td></tr>
+      <tr><td><code>eidos:aruco.refine</code></td><td>Refines all 4 quad corners to subpixel precision along high-contrast border edges.</td></tr>
+      <tr><td><code>eidos:aruco.sample_bit_grids</code></td><td>Projects perspective sampling grids across candidate quads to read internal payload cells.</td></tr>
+      <tr><td><code>eidos:aruco.decode</code> / <code>decode_bit_grids</code></td><td>Matches sampled bit matrices against the configured dictionary with configurable Hamming error correction (typically 1–2 bits).</td></tr>
+      <tr><td><code>eidos:aruco.validate</code></td><td>Rejects false-positive quads via border contrast ratio, decision margin, and minimum area checks.</td></tr>
+      <tr><td><code>eidos:aruco.track_windows_config</code> / <code>tracked_group_config</code></td><td>Configures temporal ROI padding, coast frames, and multi-tag group association rules.</td></tr>
+    </tbody>
+  </table>
+</div>`}]},{id:`nodes-pose-calibration`,section:`nodes`,title:`Pose Estimation, PnP & Camera Calibration`,lead:`Single-tag IPPE square PnP, multi-tag field bundle solving, RANSAC outlier rejection, and reprojection residual diagnostics.`,keywords:[`pnp`,`pose`,`multi_tag_pose`,`calibration.pnp`,`pnp_ransac`,`pnp_refine`,`pnp_square`,`reprojection_residuals`,`ambiguity`],sections:[{id:`pose-catalog`,heading:`Pose & Calibration Operator Reference`,html:`
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Node ID</th><th>Inputs → Outputs</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><code>eidos:aruco.pose</code></td><td><code>detections, intrinsics → poses</code></td><td>Solves per-tag camera-to-tag 6-DOF pose using planar square IPPE and outputs pose ambiguity ratio.</td></tr>
+      <tr><td><code>eidos:aruco.multi_tag_pose</code></td><td><code>detections, field_layout, intrinsics, extrinsics → robot_pose</code></td><td>Jointly optimizes 6-DOF field-to-robot pose across all visible AprilTags simultaneously — eliminates single-tag flip ambiguity.</td></tr>
+      <tr><td><code>eidos:calibration.pnp</code></td><td><code>obj_pts, img_pts, intrinsics → pose</code></td><td>General Perspective-n-Point 3D pose solver for arbitrary non-planar 3D landmark sets.</td></tr>
+      <tr><td><code>eidos:calibration.pnp_square</code></td><td><code>corners, tag_size, intrinsics → pose_a, pose_b, ambiguity</code></td><td>Specialized analytical IPPE-Square solver returning both planar solutions and their reprojection error ratio.</td></tr>
+      <tr><td><code>eidos:calibration.pnp_ransac</code></td><td><code>obj_pts, img_pts, intrinsics → pose, inliers</code></td><td>Outlier-resistant RANSAC PnP for noisy 3D-to-2D feature correspondences in visual SLAM.</td></tr>
+      <tr><td><code>eidos:calibration.pnp_refine</code></td><td><code>pose, obj_pts, img_pts, intrinsics → pose</code></td><td>Non-linear Levenberg-Marquardt refinement minimizing squared pixel reprojection error.</td></tr>
+      <tr><td><code>eidos:calibration.reprojection_residuals</code></td><td><code>pose, obj_pts, img_pts, intrinsics → rms_px</code></td><td>Computes exact per-point and mean pixel reprojection residuals for live quality gating.</td></tr>
+      <tr><td><code>eidos:calibration.camera</code> / <code>calibration.config</code></td><td><code>charuco_frames → intrinsics</code></td><td>Solves Zhang pinhole intrinsics (<code>fx, fy, cx, cy</code>) and Brown-Conrady distortion (<code>k1, k2, p1, p2, k3</code>).</td></tr>
+    </tbody>
+  </table>
+</div>`}]},{id:`nodes-stereo-depth`,section:`nodes`,title:`Stereo Vision & Depth Maps`,lead:`Split side-by-side stereo feeds, compute metric disparity via Semi-Global Block Matching (SGBM), or estimate keyframe monocular depth.`,keywords:[`stereo`,`depth`,`sgbm`,`disparity`,`split_sbs`,`mono_keyframe`,`point cloud`,`baseline`,`metric`],sections:[{id:`stereo-nodes`,heading:`Stereo & Depth Operator Reference`,html:`
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Node ID</th><th>Inputs → Outputs</th><th>Key Parameters &amp; Notes</th></tr></thead>
+    <tbody>
+      <tr><td><code>eidos:stereo.split_sbs</code></td><td><code>frame → left, right</code></td><td>Splits a single side-by-side stereo camera frame (e.g., <code>2560×720</code>) into synchronized <code>1280×720</code> left and right frames with optional <code>swap_lr</code> and <code>crop_px</code> seam trim.</td></tr>
+      <tr><td><code>eidos:depth.stereo</code></td><td><code>left, right → depth</code></td><td>Lightweight block-matching stereo disparity solver optimized for fast obstacle distance checks.</td></tr>
+      <tr><td><code>eidos:depth.stereo_sgbm</code></td><td><code>left, right, orientation → depth, map</code></td><td>Semi-Global Block Matching (SGBM) producing clean metric depth maps and 3D obstacle point clouds (<code>num_disparities</code>: 16–160, <code>max_depth_m</code>: 1–15 m).</td></tr>
+      <tr><td><code>eidos:depth.mono_keyframe</code></td><td><code>frame, orientation → depth, pose</code></td><td>Monocular multi-view keyframe depth estimator using robot motion parallax (<code>min_parallax_px</code>, <code>max_depth_m</code>).</td></tr>
+    </tbody>
+  </table>
+</div>`,visual:{id:`stereoSlam`,caption:`Figure 12 — Side-by-side stereo splitting, epipolar rectification, SGBM metric disparity, and 3D map fusion.`}}]},{id:`nodes-3d-slam`,section:`nodes`,title:`3D Reconstruction, Dense Mapping & SLAM`,lead:`Fuse keyframe depth clouds and IMU-anchored poses into persistent 3D occupancy maps streamed live to Atlas Field & Robot Space.`,keywords:[`3d`,`slam`,`mapping`,`dense.map`,`mapping.live_map`,`reconstruction`,`voxel`,`point cloud`,`obstacle`],sections:[{id:`slam-nodes`,heading:`3D Mapping & Reconstruction Operators`,html:`
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Node ID</th><th>Inputs → Outputs</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><code>eidos:dense.map</code></td><td><code>depth, pose, intrinsics → cloud</code></td><td>Back-projects valid metric depth pixels into filtered 3D point clouds with ground-plane clipping and voxel downsampling.</td></tr>
+      <tr><td><code>eidos:mapping.live_map</code></td><td><code>cloud, robot_pose → map</code></td><td>Accumulates robot-relative depth clouds into a rolling spatial voxel map anchored in Field Space or Robot Space for dynamic obstacle avoidance.</td></tr>
+      <tr><td><code>eidos:reconstruction.tsdf_fuse</code></td><td><code>depth, pose → surface</code></td><td>Integrates sequential depth frames into a truncated signed distance field to smooth stereo sensor noise into clean obstacle surfaces.</td></tr>
+    </tbody>
+  </table>
+</div>
+<div class="pd-callout"><strong>Tip for FRC Obstacle Detection:</strong> Set a carpet floor clip at <code>z &gt; 0.08 m</code> and ceiling clip at <code>z &lt; 1.8 m</code> inside <code>eidos:dense.map</code> so arena trusses and field carpet never trigger false obstacle hits.</div>`}]},{id:`nodes-motion-tracking`,section:`nodes`,title:`Motion, Optical Flow & Object Tracking (12 Nodes)`,lead:`Detect moving robots, airborne game pieces, and optical flow vectors using all 12 built-in Eidos motion operators.`,keywords:[`motion`,`optical flow`,`block_flow`,`sparse_flow`,`background`,`frame_difference`,`scene_change`,`trail`,`heat_map`],sections:[{id:`motion-catalog`,heading:"All 12 `eidos:motion.*` Operators",html:`
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Node ID</th><th>Description &amp; Use Case</th></tr></thead>
+    <tbody>
+      <tr><td><code>eidos:motion.frame_difference</code></td><td>Signed difference between consecutive frames for fast motion onset detection.</td></tr>
+      <tr><td><code>eidos:motion.absolute_difference</code></td><td>Unsigned pixel-wise delta between current and reference frames.</td></tr>
+      <tr><td><code>eidos:motion.threshold_difference</code></td><td>Binarizes frame deltas directly into a moving-object <code>Mask</code>.</td></tr>
+      <tr><td><code>eidos:motion.running_average_background</code></td><td>Exponentially weighted adaptive background model separating static field walls from moving robots.</td></tr>
+      <tr><td><code>eidos:motion.running_variance_background</code></td><td>Per-pixel statistical background variance model rejecting flickering arena LEDs or shadows.</td></tr>
+      <tr><td><code>eidos:motion.regions</code></td><td>Extracts bounding boxes and centroids of active motion clusters.</td></tr>
+      <tr><td><code>eidos:motion.scene_change</code></td><td>Emits a boolean trigger when global frame energy jumps (e.g., robot collision or camera occlusion).</td></tr>
+      <tr><td><code>eidos:motion.sparse_flow</code></td><td>Lucas-Kanade pyramidal optical flow tracking Shi-Tomasi / FAST features between frames.</td></tr>
+      <tr><td><code>eidos:motion.block_flow</code></td><td>Dense grid block-matching motion vectors ideal for estimating fast robot velocity over carpet texture.</td></tr>
+      <tr><td><code>eidos:motion.heat_map_fade</code></td><td>Accumulates decaying motion density heatmaps for pit practice traffic analysis.</td></tr>
+      <tr><td><code>eidos:motion.highlight</code> / <code>motion.trail</code></td><td>Renders highlighted moving silhouettes and fading motion-history trails onto debug video streams.</td></tr>
+    </tbody>
+  </table>
+</div>`}]},{id:`nodes-fusion-sensors`,section:`nodes`,title:`Localization Fusion & Hardware Sensors`,lead:`Fuse local AprilTag poses, external Limelight/PhotonVision/Orion poses, and live Lemnos IMU, power, thermal, and LED resources.`,keywords:[`fusion`,`imu_fuse`,`multi_pose_fuse`,`lemnos.imu`,`lemnos.orientation`,`lemnos.magnetometer`,`lemnos.power`,`lemnos.thermal`,`lemnos.lights`,`lemnos.read`,`lemnos.write`],sections:[{id:`fusion-nodes`,heading:`Localization Fusion Operators`,html:`
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Node ID</th><th>Inputs → Outputs</th><th>Behavior &amp; Parameters</th></tr></thead>
+    <tbody>
+      <tr><td><code>eidos:localization.imu_fuse</code></td><td><code>pose, orientation → robot_pose</code></td><td>Fuses single-camera vision pose with high-rate Lemnos IMU orientation to eliminate yaw jitter and smoothly coast across 1–4 frame occlusions.</td></tr>
+      <tr><td><code>eidos:localization.multi_pose_fuse</code></td><td><code>primary_pose, external_pose, imu → robot_pose</code></td><td>Inverse-variance 6-DOF pose fusion combining local AprilTags, peer Orion Raze boards, Limelight MegaTag2, and PhotonVision with <code>vision_weight</code>, <code>imu_weight</code>, and <code>max_age_ms</code> staleness rejection.</td></tr>
+    </tbody>
+  </table>
+</div>`,visual:{id:`multiSourceFusion`,caption:`Figure 13 — Multi-camera + external NT4/Orion + Lemnos IMU 6-DOF fusion architecture.`}},{id:`lemnos-nodes`,heading:"All 9 `lemnos.*` Hardware Sensor & Actuator Nodes",html:`
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Node ID</th><th>Outputs / Inputs</th><th>Purpose</th></tr></thead>
+    <tbody>
+      <tr><td><code>lemnos.imu</code></td><td>Out: <code>accel</code>, <code>gyro</code></td><td>Raw 3-axis linear acceleration (m/s²) and angular velocity (rad/s) in FLU.</td></tr>
+      <tr><td><code>lemnos.orientation</code></td><td>Out: <code>orientation: Pose</code></td><td>Hardware-fused board quaternion and roll/pitch/yaw heading.</td></tr>
+      <tr><td><code>lemnos.magnetometer</code></td><td>Out: <code>mag: Scalar</code></td><td>3-axis magnetic field vector for drift stabilization when far from motor magnets.</td></tr>
+      <tr><td><code>lemnos.power</code></td><td>Out: <code>volts</code>, <code>watts</code></td><td>Live 5–24 V supply bus voltage and board power draw for brownout gating.</td></tr>
+      <tr><td><code>lemnos.thermal</code></td><td>Out: <code>temp_c: Scalar</code></td><td>Real-time board temperature in °C.</td></tr>
+      <tr><td><code>lemnos.lights</code></td><td>In: <code>trigger: Bool</code></td><td>Triggers Raze's 16-LED ring directly from pipeline detections (e.g., solid green on AprilTag lock).</td></tr>
+      <tr><td><code>lemnos.read</code> / <code>lemnos.write</code> / <code>lemnos.catalog</code></td><td>Dynamic scalar/pose/bool</td><td>Generic typed access to any Lemnos sensor, actuator, or hardware inventory channel advertised by the board.</td></tr>
+    </tbody>
+  </table>
+</div>`}]},{id:`nodes-draw-export`,section:`nodes`,title:`Drawing Overlays & JSON Exporters (10 Nodes)`,lead:`Annotate driver-station streams with detections, 3D pose axes, flow vectors, and heatmaps, or export compact JSON clouds.`,keywords:[`draw`,`overlay`,`draw.detections`,`draw.pose_axes`,`draw.contours`,`draw.flow_vectors`,`draw.heat_map`,`export.depth_json`,`export.map_json`],sections:[{id:`draw-export-catalog`,heading:"All 8 `eidos:draw.*` + 2 `eidos:export.*` Operators",html:`
+<div class="pd-table-wrap">
+  <table class="pd-table">
+    <thead><tr><th>Node ID</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><code>eidos:draw.detections</code></td><td>Draws AprilTag IDs, corner boxes, confidence badges, and target crosshairs onto preview frames.</td></tr>
+      <tr><td><code>eidos:draw.pose_axes</code></td><td>Projects RGB 3D FLU coordinate axes (<code>X=Red, Y=Green, Z=Blue</code>) directly onto detected tags or objects.</td></tr>
+      <tr><td><code>eidos:draw.contours</code></td><td>Outlines filtered contours, convex hulls, and centroids for game-piece debugging.</td></tr>
+      <tr><td><code>eidos:draw.component_bounds</code></td><td>Renders labeled bounding boxes around connected components.</td></tr>
+      <tr><td><code>eidos:draw.flow_vectors</code></td><td>Overlays sparse or dense optical-flow velocity arrows onto the live stream.</td></tr>
+      <tr><td><code>eidos:draw.heat_map</code> / <code>draw.label_map</code></td><td>Colorizes depth maps, motion density maps, or connected-component IDs with perceptually uniform colormaps.</td></tr>
+      <tr><td><code>eidos:draw.primitives</code></td><td>Draws custom HUD reticles, intake alignment guide rails, and shooter range markers.</td></tr>
+      <tr><td><code>eidos:export.depth_json</code></td><td>Serializes downsampled 3D depth point clouds to Orion for Atlas Robot Space visualization.</td></tr>
+      <tr><td><code>eidos:export.map_json</code></td><td>Publishes incremental 3D reconstruction voxel/point maps for Atlas Field Space rendering and telemetry logs.</td></tr>
+    </tbody>
+  </table>
+</div>`}]},{id:`nodes-recipes`,section:`nodes`,title:`Worked FRC Pipeline Recipes (4 Complete Graphs)`,lead:`Four copy-ready Daedalus/Eidos pipeline blueprints covering competition AprilTags, intake game pieces, mixed-fleet fusion, and stereo 3D mapping.`,keywords:[`recipes`,`examples`,`apriltag`,`game piece`,`intake`,`mixed fleet`,`limelight`,`photonvision`,`stereo`,`3d`],sections:[{id:`recipe-1-apriltag`,heading:`Recipe 1 — Competition 100 FPS AprilTag + IMU Pose`,html:`<p>Ideal for every primary Raze camera on a swerve drivetrain. Runs in ~3.2 ms per frame and automatically illuminates the LED ring when locked onto ≥1 tag:</p>`,code:{title:`Graph Topology & Recommended Parameters`,tabs:[{lang:`json`,label:`Graph Blueprint`,code:`{
+  "name": "comp-apriltag-imu",
+  "nodes": [
+    { "id": "cam",    "op": "styx.camera_source",          "params": { "exposure_us": 2000, "gain_db": 5 } },
+    { "id": "luma",   "op": "eidos:color.to_luma" },
+    { "id": "tags",   "op": "eidos:detectors.aruco_tracked", "params": { "family": "tag36h11", "hamming_max": 1 } },
+    { "id": "pnp",    "op": "eidos:aruco.multi_tag_pose",  "params": { "max_ambiguity": 0.20 } },
+    { "id": "imu",    "op": "lemnos.orientation" },
+    { "id": "fuse",   "op": "eidos:localization.imu_fuse" },
+    { "id": "leds",   "op": "lemnos.lights" },
+    { "id": "hud",    "op": "eidos:draw.pose_axes" }
+  ],
+  "edges": [
+    ["cam.frame",        "luma.frame"],
+    ["luma.frame",       "tags.frame"],
+    ["tags.detections",  "pnp.detections"],
+    ["pnp.robot_pose",   "fuse.pose"],
+    ["imu.orientation",  "fuse.orientation"],
+    ["tags.has_target",  "leds.trigger"],
+    ["cam.frame",        "hud.frame"],
+    ["pnp.robot_pose",   "hud.pose"]
+  ]
+}`}]}},{id:`recipe-2-gamepiece`,heading:`Recipe 2 — Intake Game-Piece Detector with Custom Outputs`,html:`<p>Tracks bright orange/yellow/purple game pieces in front of the intake and publishes <code>piece_tx_deg</code>, <code>piece_area</code>, and <code>piece_locked</code> directly to PDLib <code>PortSignal</code>:</p>`,code:{title:`HSV + Morphology + Contour Ranking Blueprint`,tabs:[{lang:`json`,label:`Graph Blueprint`,code:`{
+  "name": "intake-gamepiece",
+  "nodes": [
+    { "id": "cam",     "op": "styx.camera_source",          "params": { "exposure_us": 2200, "gain_db": 2 } },
+    { "id": "crop",    "op": "eidos:geometry.crop",         "params": { "y_min_pct": 35, "y_max_pct": 100 } },
+    { "id": "hsv",     "op": "eidos:color.convert",         "params": { "to": "hsv" } },
+    { "id": "mask",    "op": "eidos:color.mask",            "params": { "h": [6, 26], "s": [130, 255], "v": [80, 255] } },
+    { "id": "clean",   "op": "eidos:mask.morphology",       "params": { "op": "open", "kernel": 5 } },
+    { "id": "fill",    "op": "eidos:mask.remove_small_holes", "params": { "max_area": 180 } },
+    { "id": "blobs",   "op": "eidos:contour.find" },
+    { "id": "filter",  "op": "eidos:contour.filter",        "params": { "min_area": 350, "min_solidity": 0.65 } },
+    { "id": "best",    "op": "eidos:contour.largest" },
+    { "id": "overlay", "op": "eidos:draw.contours" }
+  ],
+  "published_outputs": {
+    "piece_tx_deg": "best.tx_deg",
+    "piece_ty_deg": "best.ty_deg",
+    "piece_area":   "best.area_pct",
+    "piece_locked": "best.found"
   }
-}`},{lang:`cpp`,label:`C++20`,code:`#include <pdlib/pdlib.hpp>
-
-pdlib::Pipeline algae{"raze-front", "algae-detector"};
-auto algaeX = algae.Output("algae_x");
-auto algaeSeen = algae.Output("algae_seen");
-
-if (algaeX.Refresh().HasUpdated() && algaeSeen.Refresh().IsFresh(0.15)) {
-  if (algaeSeen.AsBoolOrThrow()) {
-    double cx = algaeX.AsDoubleOrThrow();
-  }
-}`},{lang:`python`,label:`Python`,code:`import pdlib
-
-algae = pdlib.Pipeline("raze-front", "algae-detector")
-algae_x = algae.output("algae_x")
-algae_seen = algae.output("algae_seen")
-
-if algae_x.refresh().has_updated() and algae_seen.refresh().is_fresh(0.15):
-    if algae_seen.as_bool(strict=True):
-        cx = algae_x.as_float(strict=True)`},{lang:`rust`,label:`Rust`,code:`use pdlib::Pipeline;
-
-let algae = Pipeline::new("raze-front", "algae-detector");
-let algae_x = algae.output("algae_x");
-if let Ok(cx) = algae_x.refresh().require_f64() {
-    println!("algae_x={cx:.1} age={:.3}s", algae_x.age_seconds());
-}`}]}}]}],i=[{id:`pdlib-install`,domain:`pdlib`,title:`Installation & VendorDeps`,lead:`Install PDLib on WPILib 2027 SystemCore (linuxarm64), 2026 roboRIO (linuxathena), desktop simulation, Python RobotPy, or Rust Cargo.`,keywords:[`pdlib`,`install`,`vendordep`,`PDLib-2027.json`,`PDLib-2026.json`,`gradle`,`cmake`,`pip`,`cargo`,`systemcore`,`roborio`],sections:[{id:`vendordep-urls`,heading:`WPILib VendorDeps (Java & C++20)`,html:`
-<p>In VS Code WPILib, run <em>Manage Vendor Libraries → Install new libraries (online)</em> using the official JSON URL for your controller target, or drop the file directly into <code>vendordeps/</code>:</p>
+}`}]}},{id:`recipe-3-mixed-fleet`,heading:`Recipe 3 — Mixed-Fleet Raze + Limelight + Prometheus PhotonVision Fusion`,html:`<p>Runs on your primary Raze or WPILib SystemCore to combine local AprilTags with an existing Limelight or Prometheus PhotonVision unit into one smooth 6-DOF pose:</p>`,code:{title:`Multi-Source 6-DOF Fusion Blueprint`,tabs:[{lang:`json`,label:`Graph Blueprint`,code:`{
+  "name": "mixed-fleet-fusion",
+  "nodes": [
+    { "id": "local_cam",  "op": "styx.camera_source" },
+    { "id": "local_tags", "op": "eidos:detectors.aruco_tracked" },
+    { "id": "local_pnp",  "op": "eidos:aruco.multi_tag_pose" },
+    { "id": "limelight",  "op": "helios.nt4_limelight_source",    "params": { "table": "limelight", "min_tags": 1, "max_ambiguity": 0.25 } },
+    { "id": "photon",     "op": "helios.nt4_photonvision_source", "params": { "camera_name": "rear_cam", "max_ambiguity": 0.20 } },
+    { "id": "peer_raze",  "op": "helios.orion_pose_source",       "params": { "peer_id": "raze-left", "topic": "detections" } },
+    { "id": "imu",        "op": "helios.orion_imu_source",        "params": { "peer_id": "systemcore" } },
+    { "id": "fuse_ab",    "op": "eidos:localization.multi_pose_fuse", "params": { "vision_weight": 0.75, "imu_weight": 0.85, "max_age_ms": 200 } },
+    { "id": "fuse_all",   "op": "eidos:localization.multi_pose_fuse", "params": { "vision_weight": 0.80, "imu_weight": 0.85, "max_age_ms": 200 } }
+  ]
+}`}]}},{id:`recipe-4-stereo-3d`,heading:`Recipe 4 — Side-by-Side USB Stereo 3D Obstacle Mapping`,html:`<p>Turns a single USB side-by-side stereo camera plugged into Raze or SystemCore into a real-time metric 3D obstacle map streamed directly to Atlas Robot/Field Space:</p>`,code:{title:`Side-by-Side Stereo SGBM + 3D Map Blueprint`,tabs:[{lang:`json`,label:`Graph Blueprint`,code:`{
+  "name": "sbs-stereo-obstacle-map",
+  "nodes": [
+    { "id": "sbs_cam", "op": "styx.second",             "params": { "mode": "2560x720@60" } },
+    { "id": "split",   "op": "eidos:stereo.split_sbs",  "params": { "swap_lr": 0, "crop_px": 0 } },
+    { "id": "imu",     "op": "lemnos.orientation" },
+    { "id": "sgbm",    "op": "eidos:depth.stereo_sgbm", "params": { "num_disparities": 64, "max_depth_m": 6.0 } },
+    { "id": "cloud",   "op": "eidos:dense.map",         "params": { "z_min_m": 0.08, "z_max_m": 1.80 } },
+    { "id": "live3d",  "op": "eidos:mapping.live_map" },
+    { "id": "exp_d",   "op": "eidos:export.depth_json" },
+    { "id": "exp_m",   "op": "eidos:export.map_json" }
+  ]
+}`}]}}]}],a=[{id:`pdlib-install`,section:`pdlib`,title:`Installing PDLib (2027 SystemCore & 2026 roboRIO)`,lead:`Drop-in WPILib VendorDep JSONs for Java and C++20, PyPI/RobotPy wheels for Python, and Cargo crates for Rust & C11.`,keywords:[`pdlib`,`install`,`vendordep`,`2027`,`2026`,`gradle`,`cmake`,`python`,`rust`,`systemcore`,`roborio`],sections:[{id:`vendordep-matrix`,heading:`Official Artifacts & Target Architectures`,html:`
 <div class="pd-table-wrap">
   <table class="pd-table">
-    <thead><tr><th>Target</th><th>File</th><th>Platforms Included</th><th>Artifacts</th></tr></thead>
+    <thead><tr><th>Season / Target</th><th>VendorDep / Package</th><th>Native Binaries Included</th></tr></thead>
     <tbody>
-      <tr><td><strong>2027 WPILib SystemCore</strong></td><td><code>vendordeps/PDLib-2027.json</code></td><td><code>linuxarm64</code>, <code>linuxx86-64</code>, <code>osxuniversal</code>, <code>windowsx86-64</code></td><td><code>ca.pd.lib:pdlib-core-java</code>, <code>ca.pd.lib:pdlib-wpilib-java</code>, <code>pdlib-cpp</code>, <code>pdlib-native</code></td></tr>
-      <tr><td><strong>2026 roboRIO</strong></td><td><code>vendordeps/PDLib-2026.json</code></td><td><code>linuxathena</code>, <code>linuxx86-64</code>, <code>osxuniversal</code>, <code>windowsx86-64</code></td><td><code>ca.pd.lib:pdlib-core-java</code>, <code>ca.pd.lib:pdlib-wpilib-java</code>, <code>pdlib-cpp</code>, <code>pdlib-native</code></td></tr>
+      <tr><td><strong>2027 FRC (WPILib SystemCore)</strong></td><td><code>vendordeps/PDLib-2027.json</code> (<code>2027.0.1.0</code>)</td><td><code>linuxarm64</code> (SystemCore), <code>linuxx86-64</code>, <code>osxuniversal</code>, <code>windowsx86-64</code></td></tr>
+      <tr><td><strong>2026 FRC (roboRIO 1 &amp; 2)</strong></td><td><code>vendordeps/PDLib-2026.json</code> (<code>2026.0.1.0</code>)</td><td><code>linuxathena</code> (roboRIO), <code>linuxx86-64</code>, <code>osxuniversal</code>, <code>windowsx86-64</code></td></tr>
+      <tr><td><strong>Python (RobotPy)</strong></td><td><code>pip install pdlib pdlib-wpilib</code></td><td>Prebuilt manylinux / arm64 / macOS / Windows wheels</td></tr>
+      <tr><td><strong>Rust / C11</strong></td><td><code>pdlib</code> crate / <code>libpdlib.so</code> + <code>pdlib.h</code></td><td>Pure Rust core + flat C11 ABI header</td></tr>
     </tbody>
   </table>
-</div>`,code:{title:`VendorDep JSON, CMake, Python & Rust setup`,tabs:[{lang:`json`,label:`PDLib-2027.json (SystemCore)`,code:`{
+</div>`,code:{title:`Installation Snippets (Gradle / VendorDep, CMake, Python, Rust)`,tabs:[{lang:`json`,label:`PDLib-2027.json`,code:`{
   "fileName": "PDLib-2027.json",
   "name": "PDLib",
   "version": "2027.0.1.0",
   "frcYear": "2027",
-  "uuid": "8b7e4c10-2d4f-4a8e-9b1c-70d11b002027",
+  "uuid": "7b2f8d10-91a4-4f63-9c2d-002700000001",
   "mavenUrls": ["https://maven.prometheusdynamics.ca/releases"],
-  "jsonUrl": "https://raw.githubusercontent.com/Prometheus-Dynamics/PDLib/refs/heads/next/vendordeps/PDLib-2027.json",
   "javaDependencies": [
-    { "groupId": "ca.pd.lib", "artifactId": "pdlib-core-java", "version": "2027.0.1.0" },
+    { "groupId": "ca.pd.lib", "artifactId": "pdlib-core-java",   "version": "2027.0.1.0" },
     { "groupId": "ca.pd.lib", "artifactId": "pdlib-wpilib-java", "version": "2027.0.1.0" }
   ],
-  "jniDependencies": [
-    {
-      "groupId": "ca.pd.lib",
-      "artifactId": "pdlib-native",
-      "version": "2027.0.1.0",
-      "isJar": false,
-      "skipInvalidPlatforms": true,
-      "validPlatforms": ["linuxarm64", "linuxx86-64", "osxuniversal", "windowsx86-64"]
-    }
-  ],
   "cppDependencies": [
-    {
-      "groupId": "ca.pd.lib",
-      "artifactId": "pdlib-cpp",
-      "version": "2027.0.1.0",
-      "libName": "pdlib",
-      "headerClassifier": "headers",
-      "sharedLibrary": true,
-      "skipInvalidPlatforms": true,
-      "binaryPlatforms": ["linuxarm64", "linuxx86-64", "osxuniversal", "windowsx86-64"]
-    }
+    { "groupId": "ca.pd.lib", "artifactId": "pdlib-cpp", "version": "2027.0.1.0",
+      "libName": "pdlib", "headerClassifier": "headers", "sharedLibrary": true,
+      "binaryPlatforms": ["linuxarm64", "linuxx86-64", "osxuniversal", "windowsx86-64"] }
   ]
-}`},{lang:`json`,label:`PDLib-2026.json (roboRIO)`,code:`{
-  "fileName": "PDLib-2026.json",
-  "name": "PDLib",
-  "version": "2026.0.1.0",
-  "frcYear": "2026",
-  "uuid": "8b7e4c10-2d4f-4a8e-9b1c-70d11b002026",
-  "mavenUrls": ["https://maven.prometheusdynamics.ca/releases"],
-  "jsonUrl": "https://raw.githubusercontent.com/Prometheus-Dynamics/PDLib/refs/heads/next/vendordeps/PDLib-2026.json",
-  "javaDependencies": [
-    { "groupId": "ca.pd.lib", "artifactId": "pdlib-core-java", "version": "2026.0.1.0" },
-    { "groupId": "ca.pd.lib", "artifactId": "pdlib-wpilib-java", "version": "2026.0.1.0" }
-  ],
-  "jniDependencies": [
-    {
-      "groupId": "ca.pd.lib",
-      "artifactId": "pdlib-native",
-      "version": "2026.0.1.0",
-      "isJar": false,
-      "skipInvalidPlatforms": true,
-      "validPlatforms": ["linuxathena", "linuxx86-64", "osxuniversal", "windowsx86-64"]
-    }
-  ],
-  "cppDependencies": [
-    {
-      "groupId": "ca.pd.lib",
-      "artifactId": "pdlib-cpp",
-      "version": "2026.0.1.0",
-      "libName": "pdlib",
-      "headerClassifier": "headers",
-      "sharedLibrary": true,
-      "skipInvalidPlatforms": true,
-      "binaryPlatforms": ["linuxathena", "linuxx86-64", "osxuniversal", "windowsx86-64"]
-    }
-  ]
-}`},{lang:`cmake`,label:`CMake (C++20)`,code:`cmake_minimum_required(VERSION 3.20)
-set(CMAKE_CXX_STANDARD 20)
+}`},{lang:`bash`,label:`Python / RobotPy`,code:`# Install PDLib core + WPILib geometry helpers into your RobotPy environment
+pip install pdlib pdlib-wpilib
 
-find_package(PDLib REQUIRED)
-target_link_libraries(robot PRIVATE PDLib::pdlib)`},{lang:`bash`,label:`Python (RobotPy)`,code:`# Install core PDLib + optional RobotPy wpimath geometry converters
-pip install pdlib pdlib-wpilib`},{lang:`toml`,label:`Rust (Cargo.toml)`,code:`[dependencies]
-pdlib = "2027.0"`}]}}]},{id:`pdlib-concepts`,domain:`pdlib`,title:`Core Concepts & Signal Semantics`,lead:`Zero-ceremony target resolution, multiple named pipelines, chainable .refresh(), freshness & deduplication guards, fail-loud *OrThrow() reads, and pure SI + FLU geometry.`,keywords:[`concepts`,`refresh`,`hasUpdated`,`ageSeconds`,`isFresh`,`sequence`,`orThrow`,`flu`,`si`,`simulation`,`useSimulated`],sections:[{id:`design-pillars`,heading:`Five Core Design Principles`,html:`
-<div class="pd-grid">
-  <div class="pd-card"><h4>Zero <code>connect()</code> Ceremony</h4><p>A lazy process-global Orion runtime starts automatically on your first device handle. SystemCore auto-selects <code>/run/orion/orion.sock</code> zero-copy SHM; roboRIO/desktop uses <code>orion+tcp://</code>.</p></div>
-  <div class="pd-card"><h4>Connect by Any Identifier</h4><p>Pass a friendly name (<code>"raze-front"</code>, <code>"systemcore"</code>), mDNS host (<code>"raze-front.local"</code>), IP (<code>"10.12.34.11"</code>), board ID, or Lemnos topic (<code>"lemnos.power"</code>). Sessions pool per endpoint.</p></div>
-  <div class="pd-card"><h4>First-Class Named Pipelines</h4><p>Bind arbitrary simultaneous pipelines on one board: <code>front.pipeline("reef-loc")</code> and <code>new Pipeline("raze-front", "algae-detector")</code>.</p></div>
-  <div class="pd-card"><h4>Chainable <code>.refresh()</code> &amp; Fail-Loud</h4><p>Snapshot any signal inline (<code>sig.refresh().getOrThrow()</code>), deduplicate frames via <code>hasUpdated()</code>, enforce <code>isFresh(0.20)</code>, and catch <code>SignalException</code> on stale/disconnected/mismatched data.</p></div>
-  <div class="pd-card"><h4>Pure SI + FLU, Zero Lock-In</h4><p>Core uses meters, radians, seconds, and right-handed FLU with zero WPILib dependencies. Thin geometry helpers (<code>PDGeometry</code>, <code>pdlib::wpilib</code>, <code>pdlib_wpilib</code>) convert pure value types only.</p></div>
-</div>`,visual:{id:`pdlibLifecycle`,caption:`Figure 16 — Lazy Orion runtime, background lock-free slots, and per-signal .refresh() lifecycle.`}},{id:`signal-status-table`,heading:`SignalStatus Values & Freshness Guards`,html:`
+# Verify native core loads cleanly on desktop simulation
+python3 -c "import pdlib; print(pdlib.__version__)"`},{lang:`toml`,label:`Rust (Cargo.toml)`,code:`[dependencies]
+pdlib = "2027.0.1"`},{lang:`cmake`,label:`C++20 (CMake)`,code:`find_package(pdlib REQUIRED)
+target_link_libraries(robot PRIVATE pdlib::pdlib pdlib::wpilib_geom)
+target_compile_features(robot PRIVATE cxx_std_20)`}]}}]},{id:`pdlib-concepts`,section:`pdlib`,title:`Core Concepts: Targets, Signals & Freshness`,lead:`Zero connect() ceremony, non-blocking background Orion reception, chainable .refresh(), and pure SI + WPILib FLU geometry.`,keywords:[`signals`,`refresh`,`freshness`,`status`,`stale`,`orThrow`,`raze`,`pipeline`,`orion`,`lock-free`],sections:[{id:`design-pillars`,heading:`How PDLib Works Under the Hood`,html:`
+<ul>
+  <li><strong>Zero <code>connect()</code> Ceremony:</strong> Instantiate <code>new Raze("raze-front")</code> in your subsystem constructor and immediately request signals. PDLib discovers and maintains the Orion link automatically in a background Rust runtime — reconnecting seamlessly across brownouts or reboots.</li>
+  <li><strong>Typed Signals &amp; Chainable <code>.refresh()</code>:</strong> Every live value (<code>PoseSignal</code>, <code>PortSignal</code>, <code>ImuSignal</code>, <code>ScalarSignal</code>) pulls the latest atomic snapshot when you call <code>.refresh()</code>, returning <code>this</code> so you can chain <code>poseSignal.refresh().getValue()</code> cleanly.</li>
+  <li><strong>Freshness &amp; Status Codes:</strong> Every signal exposes <code>getStatus()</code> (<code>OK</code>, <code>STALE</code>, <code>WAITING</code>, <code>DISCONNECTED</code>), monotonic sequence numbers, and capture timestamps so you never accidentally feed stale vision data into your pose estimator.</li>
+  <li><strong>Safe Defaults vs. Fail-Loud <code>*OrThrow()</code>:</strong> Use <code>isFresh()</code> / <code>Optional</code> in match code for graceful degradation, or <code>getValueOrThrow()</code> in unit tests and self-checks where missing hardware must fail loudly.</li>
+  <li><strong>Pure SI + FLU:</strong> Every translation is in <strong>meters</strong>, every angle in <strong>radians</strong>, every time in <strong>seconds</strong>, and every frame follows WPILib right-handed FLU.</li>
+</ul>`,visual:{id:`pdlibLifecycle`,caption:`Figure 14 — PDLib zero-blocking lifecycle from Raze / Orion topics through atomic Signal snapshots to WPILib PoseEstimator.`}}]},{id:`pdlib-java`,section:`pdlib`,title:"Java API Reference (`ca.pd.lib.*`)",lead:"Complete class and method reference for `ca.pd.lib.*` and `ca.pd.lib.wpilib.PDGeometry` on SystemCore and roboRIO.",keywords:[`java`,`ca.pd.lib`,`PDLib`,`Raze`,`Pipeline`,`Imu`,`LedRing`,`Sensor`,`PoseSignal`,`PortSignal`,`ImuSignal`,`ScalarSignal`,`PDGeometry`],sections:[{id:`java-classes`,heading:"Core Classes & Signals (`ca.pd.lib`)",html:`
 <div class="pd-table-wrap">
   <table class="pd-table">
-    <thead><tr><th>Status</th><th>Code</th><th>Meaning</th><th><code>*OrThrow()</code> / <code>require()</code> Behavior</th></tr></thead>
+    <thead><tr><th>Class</th><th>Key Methods</th></tr></thead>
     <tbody>
-      <tr><td><code>OK</code></td><td><code>0</code></td><td>Fresh sample within configured stale timeout</td><td>Returns typed value cleanly.</td></tr>
-      <tr><td><code>STALE</code></td><td><code>1</code></td><td>Last sample exceeded <code>maxAgeSeconds</code></td><td>Throws <code>SignalException</code> / returns <code>Err(Stale)</code>.</td></tr>
-      <tr><td><code>DISCONNECTED</code></td><td><code>2</code></td><td>Orion session to target board dropped</td><td>Throws <code>SignalException</code> / returns <code>Err(Disconnected)</code>.</td></tr>
-      <tr><td><code>NOT_AVAILABLE</code></td><td><code>3</code></td><td>No frame received yet or port missing</td><td>Throws <code>SignalException</code> / returns <code>Err(Missing)</code>.</td></tr>
+      <tr><td><code>PDLib</code></td><td><code>refreshAll(Signal...)</code>, <code>useSimulated()</code>, <code>version()</code></td></tr>
+      <tr><td><code>Raze</code></td><td><code>new Raze(String nameOrAddr)</code>, <code>pipeline(String resource)</code>, <code>imu()</code>, <code>leds()</code>, <code>sensor(String name)</code>, <code>isConnected()</code>, <code>close()</code></td></tr>
+      <tr><td><code>Pipeline</code></td><td><code>pose()</code> → <code>PoseSignal</code>, <code>port(String name)</code> → <code>PortSignal</code>, <code>setPreset(String id)</code></td></tr>
+      <tr><td><code>PoseSignal</code></td><td><code>refresh()</code>, <code>getStatus()</code>, <code>isFresh(double maxAgeSec)</code>, <code>getValue()</code> → <code>Optional&lt;PoseEstimate&gt;</code>, <code>getValueOrThrow()</code>, <code>getTimestampSec()</code></td></tr>
+      <tr><td><code>PortSignal</code></td><td><code>refresh()</code>, <code>asDouble(double fallback)</code>, <code>asBool(boolean fallback)</code>, <code>asString(String fallback)</code>, <code>asJson()</code>, <code>getStatus()</code></td></tr>
+      <tr><td><code>Imu</code> / <code>ImuSignal</code></td><td><code>imu.signal()</code> → <code>ImuSignal</code>; <code>ImuSample</code> fields: <code>accelX/Y/Z</code>, <code>gyroX/Y/Z</code>, <code>quatW/X/Y/Z</code>, <code>roll/pitch/yawRad</code></td></tr>
+      <tr><td><code>LedRing</code></td><td><code>setSolid(int r, int g, int b)</code>, <code>setPattern(String name, int r, int g, int b, double speed)</code>, <code>off()</code></td></tr>
+      <tr><td><code>Sensor</code> / <code>ScalarSignal</code></td><td><code>raze.sensor("lemnos.power").channel("volts")</code> → <code>ScalarSignal</code> (<code>refresh()</code>, <code>asDouble()</code>)</td></tr>
+      <tr><td><code>PDGeometry</code></td><td><code>toPose2d(Pose3d)</code>, <code>toPose3d(Pose3d)</code>, <code>toRotation3d(Pose3d)</code>, <code>toTransform3d(Pose3d)</code>, <code>toFpgaTimestamp(PoseEstimate)</code></td></tr>
     </tbody>
   </table>
-</div>
-<div class="pd-callout info">
-  <div class="pd-callout-title">Built-In Deterministic Simulation</div>
-  Call <code>PDLib.useSimulated()</code> (Java), <code>pdlib::use_simulated()</code> (C++/Rust), or <code>pdlib.use_simulated()</code> (Python) in unit tests or WPILib desktop sim to inject poses, custom port JSON, IMU samples, and scalar readings deterministically with zero hardware attached.
-</div>`}]},{id:`pdlib-java`,domain:`pdlib`,title:`Java API Reference & Examples`,lead:`Complete class & method reference for ca.pd.lib.* and ca.pd.lib.wpilib.PDGeometry, plus a full production FRC SwerveDrivePoseEstimator subsystem.`,keywords:[`java`,`ca.pd.lib`,`Raze`,`Pipeline`,`Imu`,`LedRing`,`Sensor`,`PoseSignal`,`PortSignal`,`ImuSignal`,`ScalarSignal`,`PDGeometry`,`PoseEstimate`],sections:[{id:`java-devices`,heading:`Device & Configuration Classes (ca.pd.lib)`,html:`
+</div>`}]},{id:`pdlib-cpp`,section:`pdlib`,title:"C++20 API Reference (`<pdlib/pdlib.hpp>`)",lead:`RAII C++20 handles, std::optional accessors, SignalException fail-loud helpers, and zero-copy WPILib geometry conversions.`,keywords:[`cpp`,`c++`,`c++20`,`pdlib.hpp`,`wpilib_geom.hpp`,`Raze`,`Pipeline`,`PoseSignal`,`PortSignal`,`Imu`,`LedRing`,`SignalException`],sections:[{id:`cpp-classes`,heading:"Headers & Namespace (`pdlib::` & `pdlib::wpilib::`)",html:`
 <div class="pd-table-wrap">
   <table class="pd-table">
-    <thead><tr><th>Class</th><th>Constructors &amp; Methods</th></tr></thead>
+    <thead><tr><th>Type / Function</th><th>Signature &amp; Notes</th></tr></thead>
     <tbody>
-      <tr><td><code>PDLib</code></td><td><code>configure(defaultAddress, keyPath, staleTimeoutMs)</code>, <code>useSimulated()</code>, <code>useLive()</code>, <code>simInjectPose(...)</code>, <code>simInjectPortJson(...)</code>, <code>simInjectImu(...)</code>, <code>simInjectScalar(...)</code></td></tr>
-      <tr><td><code>Raze</code></td><td><code>new Raze(target)</code>, <code>pipeline(name) → Pipeline</code>, <code>robotPose() → PoseSignal</code>, <code>hasTag(id) → boolean</code>, <code>switchPipeline(name)</code>, <code>setMount(x,y,z,qw,qx,qy,qz)</code>, <code>isConnected()</code>, <code>close()</code></td></tr>
-      <tr><td><code>Pipeline</code></td><td><code>new Pipeline(target, pipelineName)</code>, <code>pose() → PoseSignal</code>, <code>poseOn(port) → PoseSignal</code>, <code>output(port) → PortSignal</code>, <code>portsJson() → String</code>, <code>setParamJson(key, valueJson)</code>, <code>activate()</code>, <code>close()</code></td></tr>
-      <tr><td><code>Imu</code></td><td><code>new Imu(target)</code>, <code>sample() → ImuSignal</code>, <code>zeroYaw()</code>, <code>close()</code></td></tr>
-      <tr><td><code>LedRing</code></td><td><code>new LedRing(target)</code>, <code>setSolid(r, g, b)</code>, <code>setBreathe(r, g, b, periodSeconds)</code>, <code>setRainbow(speedHz)</code>, <code>off()</code>, <code>close()</code></td></tr>
-      <tr><td><code>Sensor</code></td><td><code>new Sensor(target)</code>, <code>scalar(field) → ScalarSignal</code>, <code>close()</code></td></tr>
+      <tr><td><code>pdlib::Raze</code></td><td>RAII movable handle: <code>Raze("raze-front")</code>, <code>.pipeline("apriltag")</code>, <code>.imu()</code>, <code>.leds()</code>, <code>.sensor("lemnos.power")</code>.</td></tr>
+      <tr><td><code>pdlib::PoseSignal</code></td><td><code>.refresh()</code>, <code>.value() → std::optional&lt;PoseEstimate&gt;</code>, <code>.value_or_throw()</code>, <code>.is_fresh(units::second_t)</code>.</td></tr>
+      <tr><td><code>pdlib::PortSignal</code></td><td><code>.refresh()</code>, <code>.as_double()</code>, <code>.as_bool()</code>, <code>.as_string()</code> returning <code>std::optional&lt;T&gt;</code>.</td></tr>
+      <tr><td><code>pdlib::Imu</code> / <code>ImuSignal</code></td><td><code>.signal().refresh().value() → std::optional&lt;ImuSample&gt;</code> with FLU accel, gyro, and quaternion.</td></tr>
+      <tr><td><code>pdlib::LedRing</code></td><td><code>.set_solid(r, g, b)</code>, <code>.set_pattern(pattern, r, g, b, speed)</code>, <code>.off()</code>.</td></tr>
+      <tr><td><code>pdlib::refresh_all(...)</code></td><td>Variadic batched refresh pulling consistent snapshots across multiple signals in one call.</td></tr>
+      <tr><td><code>pdlib::wpilib::*</code></td><td><code>to_pose2d(p)</code>, <code>to_pose3d(p)</code>, <code>to_rotation3d(p)</code>, <code>to_transform3d(p)</code>, <code>to_timestamp(est)</code> in <code>&lt;pdlib/wpilib_geom.hpp&gt;</code>.</td></tr>
     </tbody>
   </table>
-</div>`},{id:`java-signals-types`,heading:`Signals, Value Types & PDGeometry`,html:`
+</div>`}]},{id:`pdlib-python`,section:`pdlib`,title:"Python API Reference (`pdlib` & `pdlib_wpilib`)",lead:`Pythonic RobotPy bindings backed by the compiled Rust core with full type stubs and WPILib geometry conversions.`,keywords:[`python`,`robotpy`,`pdlib`,`pdlib_wpilib`,`Raze`,`Pipeline`,`PoseSignal`,`PortSignal`,`Imu`,`LedRing`,`SignalError`],sections:[{id:`python-classes`,heading:`Modules & Core API`,html:`
 <div class="pd-table-wrap">
   <table class="pd-table">
-    <thead><tr><th>Class</th><th>Methods / Public Fields</th></tr></thead>
+    <thead><tr><th>Symbol</th><th>Usage</th></tr></thead>
     <tbody>
-      <tr><td><code>PoseSignal</code></td><td><code>refresh()</code>, <code>get()</code>, <code>getOrThrow()</code>, <code>getOrThrow(maxAgeSeconds)</code>, <code>ageSeconds()</code>, <code>ageMs()</code>, <code>isPresent()</code>, <code>isFresh()</code>, <code>isFresh(maxAgeSeconds)</code>, <code>isStale(maxAgeSeconds)</code>, <code>hasUpdated()</code>, <code>sequence()</code>, <code>timestampNs()</code>, <code>timestampSeconds()</code>, <code>status()</code></td></tr>
-      <tr><td><code>PortSignal</code></td><td><code>refresh()</code>, <code>asDouble() → OptionalDouble</code>, <code>asDouble(fallback)</code>, <code>asDoubleOrThrow()</code>, <code>asDoubleOrThrow(maxAgeS)</code>, <code>asLongOrThrow()</code>, <code>asBooleanOrThrow()</code>, <code>asJson()</code>, plus all freshness/sequence/status methods</td></tr>
-      <tr><td><code>ImuSignal</code></td><td><code>refresh()</code>, <code>get() → ImuSample</code>, <code>getOrThrow()</code>, <code>ageSeconds()</code>, <code>isPresent()</code>, <code>isFresh(maxAgeSeconds)</code>, <code>hasUpdated()</code>, <code>sequence()</code></td></tr>
-      <tr><td><code>ScalarSignal</code></td><td><code>refresh()</code>, <code>get() → double</code>, <code>getOrThrow()</code>, <code>ageSeconds()</code>, <code>isPresent()</code>, <code>hasUpdated()</code>, <code>sequence()</code>, <code>timestampNs()</code>, <code>status()</code></td></tr>
-      <tr><td><code>PoseEstimate</code></td><td>Fields: <code>pose</code> (<code>Pose3d</code>), <code>timestampNs</code>, <code>ageSeconds</code>, <code>sequence</code>, <code>latencyS</code>, <code>tagCount</code>, <code>avgTagDistM</code>, <code>avgTagArea</code>, <code>ambiguity</code>, <code>status</code> · Methods: <code>timestampSeconds()</code>, <code>isFresh()</code></td></tr>
-      <tr><td><code>Pose3d</code></td><td>Fields: <code>x, y, z, qw, qx, qy, qz</code> · <code>Pose3d.fromXyzYaw(x,y,z,yawRad)</code>, <code>yawRad()</code></td></tr>
-      <tr><td><code>ImuSample</code></td><td>Fields: <code>qw..qz</code>, <code>rollRad/pitchRad/yawRad</code>, <code>accelX..Z</code>, <code>gyroX..Z</code>, <code>magX..Z</code>, <code>temperatureC</code>, <code>rateHz</code>, <code>ageSeconds</code>, <code>timestampNs</code>, <code>sequence</code>, <code>status</code> · <code>isFresh()</code></td></tr>
-      <tr><td><code>PDGeometry</code></td><td><code>ca.pd.lib.wpilib.PDGeometry</code>: <code>toRotation3d(Pose3d)</code>, <code>toPose3d(Pose3d)</code>, <code>toPose2d(Pose3d)</code></td></tr>
+      <tr><td><code>pdlib.Raze(name)</code></td><td>Board handle supporting context manager (<code>with Raze("raze-front") as raze:</code>), <code>.pipeline(id)</code>, <code>.imu()</code>, <code>.leds()</code>, <code>.sensor(name)</code>.</td></tr>
+      <tr><td><code>PoseSignal</code> / <code>PortSignal</code></td><td><code>sig.refresh()</code>, <code>sig.value</code> (returns <code>PoseEstimate | None</code>), <code>sig.value_or_raise()</code> (raises <code>pdlib.SignalError</code>), <code>sig.as_double(default)</code>, <code>sig.as_bool(default)</code>.</td></tr>
+      <tr><td><code>pdlib.refresh_all([...])</code></td><td>Atomically refreshes a list of heterogeneous signals in a single native FFI round-trip.</td></tr>
+      <tr><td><code>pdlib_wpilib</code></td><td><code>to_pose2d(pose)</code>, <code>to_pose3d(pose)</code>, <code>to_rotation3d(pose)</code> returning native <code>wpimath.geometry</code> objects.</td></tr>
     </tbody>
   </table>
-</div>`},{id:`java-frc-example`,heading:`Complete FRC Java VisionSubsystem Example`,html:`<p>Real working WPILib example combining AprilTag pose fusion into <code>SwerveDrivePoseEstimator</code>, custom <code>algae-detector</code> port signals, SystemCore IMU, and Raze LED ring feedback:</p>`,code:{title:`RobotVisionExample.java (ca.pd.lib + ca.pd.lib.wpilib.PDGeometry)`,tabs:[{lang:`java`,label:`Java`,code:`package frc.robot;
+</div>`}]},{id:`pdlib-rust-c`,section:`pdlib`,title:"Rust Crate (`pdlib`) & C11 ABI (`pdlib.h`)",lead:`Native zero-overhead Rust API and flat C11 FFI for custom robot frameworks, embedded tools, or non-WPILib projects.`,keywords:[`rust`,`c11`,`pdlib.h`,`ffi`,`VisionCamera`,`Signal`,`refresh_all`,`LedPattern`,`use_simulated`,`PdRaze`],sections:[{id:`rust-and-c-api`,heading:`Native Rust & Flat C11 Usage`,html:`<p>Both the Java, C++20, and Python libraries wrap the same audited Rust core and flat C11 ABI (<code>pdlib.h</code>). Use Rust directly for custom SystemCore binaries or <code>pdlib.h</code> from any language supporting C FFI:</p>`,code:{title:`Rust & C11 Quick Reference`,tabs:[{lang:`rust`,label:`Rust (pdlib crate)`,code:`use pdlib::{Color, LedPattern, Raze, Signal};
 
-import ca.pd.lib.Imu;
-import ca.pd.lib.ImuSignal;
-import ca.pd.lib.LedRing;
-import ca.pd.lib.Pipeline;
-import ca.pd.lib.PortSignal;
+fn main() -> Result<(), pdlib::Error> {
+    let raze = Raze::new("raze-front");
+    let mut pose = raze.pipeline("apriltag").pose();
+    let mut imu  = raze.imu().signal();
+
+    Signal::refresh_all(&mut [&mut pose, &mut imu]);
+
+    if let Some(est) = pose.value() {
+        println!(
+            "x={:.3}m y={:.3}m yaw={:.1}deg tags={}",
+            est.pose.x, est.pose.y, est.pose.yaw.to_degrees(), est.tag_count
+        );
+        raze.leds().set_pattern(LedPattern::Solid, Color::rgb(0, 255, 80), 1.0)?;
+    }
+    Ok(())
+}`},{lang:`c`,label:`C11 (pdlib.h)`,code:`#include <pdlib/pdlib.h>
+#include <stdio.h>
+
+int main(void) {
+    PdRaze *raze = pdlib_raze_new("raze-front");
+    PdPipeline *pipe = pdlib_raze_pipeline(raze, "apriltag");
+    PdPoseSignal *sig = pdlib_pipeline_pose(pipe);
+
+    pdlib_pose_signal_refresh(sig);
+    PdPoseEstimate est;
+    if (pdlib_pose_signal_read(sig, &est) == PDLIB_OK) {
+        printf("x=%.3f y=%.3f tags=%u\\n", est.pose.x, est.pose.y, est.tag_count);
+    }
+
+    pdlib_pose_signal_free(sig);
+    pdlib_pipeline_free(pipe);
+    pdlib_raze_free(raze);
+    return 0;
+}`}]}}]},{id:`pdlib-cookbook-pose`,section:`pdlib`,title:`Cookbook: Swerve & Differential Pose Estimator`,lead:`Complete, drop-in VisionSubsystem feeding Raze multi-tag 6-DOF poses into WPILib SwerveDrivePoseEstimator in Java, C++20, Python, and Rust.`,keywords:[`cookbook`,`swerve`,`pose estimator`,`addVisionMeasurement`,`std devs`,`java`,`cpp`,`python`,`rust`],sections:[{id:`pose-estimator-code`,heading:`Production Swerve Vision Integration`,html:`<p>Always gate single-tag estimates by ambiguity (&lt;0.20) and reject poses outside field bounds or when spinning above 720°/s. Multi-tag estimates carry tighter standard deviations for crisp autonomous alignment:</p>`,code:{title:`SwerveDrivePoseEstimator Integration`,tabs:[{lang:`java`,label:`Java`,code:`package frc.robot.subsystems;
+
 import ca.pd.lib.PoseEstimate;
 import ca.pd.lib.PoseSignal;
 import ca.pd.lib.Raze;
-import ca.pd.lib.SignalException;
 import ca.pd.lib.wpilib.PDGeometry;
+import edu.wpi.first.math.Matrix;
 import edu.wpi.first.math.VecBuilder;
 import edu.wpi.first.math.estimator.SwerveDrivePoseEstimator;
+import edu.wpi.first.math.numbers.N1;
+import edu.wpi.first.math.numbers.N3;
+import edu.wpi.first.wpilibj2.command.SubsystemBase;
 
-public final class RobotVisionExample implements AutoCloseable {
-    private final Raze frontCam = new Raze("raze-front");
-    private final Pipeline reefLoc = frontCam.pipeline("reef-loc");
-    private final Pipeline algaeDetector = new Pipeline("raze-front", "algae-detector");
-    private final Imu systemCoreImu = new Imu("systemcore");
-    private final LedRing statusRing = new LedRing("raze-front");
+public class VisionSubsystem extends SubsystemBase {
+  private final Raze frontRaze = new Raze("raze-front");
+  private final PoseSignal frontPose = frontRaze.pipeline("apriltag").pose();
+  private final SwerveDrivePoseEstimator estimator;
 
-    private final PoseSignal reefPose = reefLoc.pose();
-    private final PortSignal algaeX = algaeDetector.output("algae_x");
-    private final PortSignal algaeSeen = algaeDetector.output("algae_seen");
-    private final ImuSignal imuSample = systemCoreImu.sample();
+  public VisionSubsystem(SwerveDrivePoseEstimator estimator) {
+    this.estimator = estimator;
+  }
 
-    /** Call from your drivetrain subsystem's periodic() loop (50-250 Hz). */
-    public void updateVision(SwerveDrivePoseEstimator poseEstimator) {
-        // 1. Localization pipeline -> feed WPILib SwerveDrivePoseEstimator directly:
-        if (reefPose.refresh().hasUpdated() && reefPose.isFresh(0.20)) {
-            PoseEstimate est = reefPose.getOrThrow();
-            if (est.tagCount >= 1 && est.ambiguity < 0.15) {
-                double xyStd = est.tagCount >= 2 ? 0.35 : 0.90;
-                poseEstimator.addVisionMeasurement(
-                    PDGeometry.toPose2d(est.pose),
-                    est.timestampSeconds(),
-                    VecBuilder.fill(xyStd, xyStd, Math.toRadians(15.0))
-                );
-                statusRing.setSolid(16, 185, 129);
-            }
-        }
+  @Override
+  public void periodic() {
+    if (!frontPose.refresh().isFresh(0.15)) return;
+    frontPose.getValue().ifPresent(this::fuseEstimate);
+  }
 
-        // 2. Custom Daedalus pipeline ("algae-detector") -> chainable .refresh() + fail-loud reads:
-        if (algaeX.refresh().hasUpdated() && algaeSeen.refresh().isFresh(0.15)) {
-            try {
-                if (algaeSeen.asBooleanOrThrow()) {
-                    double targetX = algaeX.asDoubleOrThrow();
-                    double ageMs = algaeX.ageMs();
-                    alignIntake(targetX, ageMs);
-                }
-            } catch (SignalException ex) {
-                stopIntakeAlignment();
-            }
-        }
-    }
+  private void fuseEstimate(PoseEstimate est) {
+    if (est.tagCount() == 0) return;
+    if (est.tagCount() == 1 && (est.ambiguity() > 0.20 || est.avgTagDistMeters() > 3.5)) return;
 
-    public double robotYawRad() {
-        return imuSample.refresh().getOrThrow().yawRad;
-    }
+    double xyStd = est.tagCount() >= 2
+        ? 0.08 * Math.pow(est.avgTagDistMeters(), 1.5)
+        : 0.45 * Math.pow(est.avgTagDistMeters(), 2.0);
+    double thetaStd = est.tagCount() >= 2 ? 0.15 : 999.0; // Trust gyro on single tag
 
-    private void alignIntake(double targetX, double ageMs) {}
-    private void stopIntakeAlignment() {}
-
-    @Override
-    public void close() {
-        statusRing.close();
-        algaeDetector.close();
-        reefLoc.close();
-        frontCam.close();
-        systemCoreImu.close();
-    }
-}`}]}}]},{id:`pdlib-cpp`,domain:`pdlib`,title:`C++20 API Reference & Examples`,lead:`Complete <pdlib/pdlib.hpp> and <pdlib/wpilib_geom.hpp> class & method reference plus C++20 SwerveDrivePoseEstimator integration.`,keywords:[`cpp`,`c++20`,`pdlib.hpp`,`wpilib_geom.hpp`,`pdlib::wpilib`,`Raze`,`Pipeline`,`PoseSignal`,`PortSignal`,`cmake`],sections:[{id:`cpp-api-table`,heading:`Headers, Classes & Methods (<pdlib/pdlib.hpp>)`,html:`
-<div class="pd-table-wrap">
-  <table class="pd-table">
-    <thead><tr><th>Type / Header</th><th>Key Methods &amp; Members</th></tr></thead>
-    <tbody>
-      <tr><td><code>pdlib::Raze</code></td><td><code>Raze(std::string_view target)</code>, <code>pipeline(name) → Pipeline</code>, <code>robot_pose() → PoseEstimate</code>, <code>april_tags()</code>, <code>has_tag(id)</code>, <code>switch_pipeline(name)</code>, <code>set_mount(Transform3d)</code>, <code>is_connected()</code>, <code>wait_connected(timeout_ms)</code></td></tr>
-      <tr><td><code>pdlib::Pipeline</code></td><td><code>Pipeline(target, name)</code>, <code>Pose()</code> / <code>pose()</code>, <code>PoseOn(port)</code>, <code>Output(port)</code>, <code>april_tags()</code>, <code>output_f64_vec(port)</code>, <code>ports_json()</code>, <code>set_param_json(key, json)</code>, <code>activate()</code></td></tr>
-      <tr><td><code>pdlib::PoseSignal</code></td><td><code>Refresh()</code> / <code>refresh()</code>, <code>Get()</code>, <code>GetOrThrow(max_age_s = -1)</code>, <code>AgeSeconds()</code>, <code>IsPresent()</code>, <code>IsFresh(max_age_s)</code>, <code>HasUpdated()</code>, <code>Sequence()</code></td></tr>
-      <tr><td><code>pdlib::PortSignal</code></td><td><code>Refresh()</code>, <code>AsDoubleOrThrow()</code>, <code>AsBoolOrThrow()</code>, <code>AsLongOrThrow()</code>, <code>AsJson()</code>, <code>AgeSeconds()</code>, <code>IsFresh(max_age_s)</code>, <code>HasUpdated()</code></td></tr>
-      <tr><td><code>pdlib::Imu</code> / <code>ImuSignal</code></td><td><code>Imu(target)</code>, <code>Sample() → ImuSignal</code>, <code>ZeroYaw()</code> · <code>Refresh()</code>, <code>GetOrThrow()</code>, <code>yaw_rad</code>, <code>roll_rad</code>, <code>pitch_rad</code>, <code>rate_hz</code></td></tr>
-      <tr><td><code>pdlib::LedRing</code> / <code>Sensor</code></td><td><code>LedRing(target)</code> (<code>SetSolid</code>, <code>SetBreathe</code>, <code>SetRainbow</code>, <code>Off</code>) · <code>Sensor(target)</code> (<code>Scalar(field)</code>)</td></tr>
-      <tr><td><code>&lt;pdlib/wpilib_geom.hpp&gt;</code></td><td><code>pdlib::wpilib::to_rotation3d(q)</code>, <code>to_pose3d(p)</code>, <code>to_pose2d(p)</code>, <code>to_transform3d(t)</code>, <code>to_timestamp(est)</code></td></tr>
-    </tbody>
-  </table>
-</div>`},{id:`cpp-frc-example`,heading:`Complete FRC C++20 VisionSubsystem Example`,html:`<p>Include <code>&lt;pdlib/pdlib.hpp&gt;</code> and <code>&lt;pdlib/wpilib_geom.hpp&gt;</code> to pass converted poses directly to <code>frc::SwerveDrivePoseEstimator</code>:</p>`,code:{title:`RobotVisionExample.hpp (C++20 + WPILib)`,tabs:[{lang:`cpp`,label:`C++20`,code:`#include <pdlib/pdlib.hpp>
-#include <pdlib/wpilib_geom.hpp>
-#include <frc/estimator/SwerveDrivePoseEstimator.h>
-#include <wpi/array.h>
-
-class RobotVisionExample {
-public:
-    RobotVisionExample() = default;
-
-    template <size_t NumModules>
-    void UpdateVision(frc::SwerveDrivePoseEstimator<NumModules> &poseEstimator) {
-        if (m_reefPose.Refresh().HasUpdated() && m_reefPose.IsFresh(0.20)) {
-            pdlib::PoseEstimate est = m_reefPose.GetOrThrow();
-            if (est.tag_count >= 1 && est.ambiguity < 0.15) {
-                double xyStd = est.tag_count >= 2 ? 0.35 : 0.90;
-                poseEstimator.AddVisionMeasurement(
-                    pdlib::wpilib::to_pose2d(est.pose),
-                    pdlib::wpilib::to_timestamp(est),
-                    wpi::array<double, 3>{xyStd, xyStd, 0.26}
-                );
-            }
-        }
-
-        if (m_algaeX.Refresh().HasUpdated() && m_algaeSeen.Refresh().IsFresh(0.15)) {
-            try {
-                if (m_algaeSeen.AsBoolOrThrow()) {
-                    double targetX = m_algaeX.AsDoubleOrThrow();
-                    double ageS = m_algaeX.AgeSeconds();
-                    AlignIntake(targetX, ageS);
-                }
-            } catch (const pdlib::SignalException &) {
-                StopIntakeAlignment();
-            }
-        }
-    }
-
-    [[nodiscard]] double RobotYawRad() {
-        return m_imuSample.Refresh().GetOrThrow().yaw_rad;
-    }
-
-private:
-    void AlignIntake(double /*targetX*/, double /*ageS*/) {}
-    void StopIntakeAlignment() {}
-
-    pdlib::Raze m_frontCam{"raze-front"};
-    pdlib::Pipeline m_reefLoc{m_frontCam.pipeline("reef-loc")};
-    pdlib::Pipeline m_algaeDetector{"raze-front", "algae-detector"};
-    pdlib::Imu m_imu{"systemcore"};
-
-    pdlib::PoseSignal m_reefPose{m_reefLoc.Pose()};
-    pdlib::PortSignal m_algaeX{m_algaeDetector.Output("algae_x")};
-    pdlib::PortSignal m_algaeSeen{m_algaeDetector.Output("algae_seen")};
-    pdlib::ImuSignal m_imuSample{m_imu.Sample()};
-};`}]}}]},{id:`pdlib-python`,domain:`pdlib`,title:`Python (RobotPy) API Reference & Examples`,lead:`Complete pdlib and pdlib_wpilib Python bindings reference plus RobotPy SwerveDrive4PoseEstimator integration.`,keywords:[`python`,`robotpy`,`pdlib`,`pdlib_wpilib`,`to_pose2d`,`require`,`as_float`,`as_bool`],sections:[{id:`python-api-table`,heading:`Modules, Classes & Methods (pdlib & pdlib_wpilib)`,html:`
-<div class="pd-table-wrap">
-  <table class="pd-table">
-    <thead><tr><th>Symbol</th><th>Methods &amp; Attributes</th></tr></thead>
-    <tbody>
-      <tr><td><code>pdlib.Raze(target)</code></td><td><code>pipeline(name) → Pipeline</code>, <code>robot_pose()</code>, <code>has_tag(id)</code>, <code>switch_pipeline(name)</code>, <code>is_connected()</code></td></tr>
-      <tr><td><code>pdlib.Pipeline(target, name)</code></td><td><code>pose() → PoseSignal</code>, <code>pose_on(port)</code>, <code>output(port) → PortSignal</code>, <code>ports_json()</code>, <code>set_param_json(k, v)</code>, <code>activate()</code></td></tr>
-      <tr><td><code>pdlib.PoseSignal</code></td><td><code>refresh()</code>, <code>require(max_age_s=None) → PoseEstimate</code>, <code>get()</code>, <code>has_updated()</code>, <code>is_fresh(max_age_s)</code>, <code>age_seconds()</code>, <code>age_ms()</code>, <code>sequence()</code></td></tr>
-      <tr><td><code>pdlib.PortSignal</code></td><td><code>refresh()</code>, <code>as_float(strict=False)</code>, <code>as_bool(strict=False)</code>, <code>as_int(strict=False)</code>, <code>as_json()</code>, <code>has_updated()</code>, <code>is_fresh(max_age_s)</code>, <code>age_ms()</code></td></tr>
-      <tr><td><code>pdlib.Imu</code> / <code>LedRing</code> / <code>Sensor</code></td><td><code>Imu(target).sample()</code> (<code>ImuSignal</code>), <code>LedRing(target)</code> (<code>set_solid</code>, <code>set_breathe</code>, <code>set_rainbow</code>, <code>off</code>), <code>Sensor(target).scalar(field)</code></td></tr>
-      <tr><td><code>pdlib_wpilib</code></td><td><code>to_pose2d(p)</code>, <code>to_pose3d(p)</code>, <code>to_rotation3d(p)</code> (pure <code>wpimath.geometry</code> converters)</td></tr>
-    </tbody>
-  </table>
-</div>`},{id:`python-frc-example`,heading:`Complete RobotPy Vision Example`,html:`<p>Drop directly into any RobotPy <code>TimedRobot</code> or drivetrain subsystem <code>periodic()</code>:</p>`,code:{title:`robot_vision_example.py (pdlib + pdlib_wpilib)`,tabs:[{lang:`python`,label:`Python`,code:`from __future__ import annotations
-import math
-from typing import Any
-import pdlib
-import pdlib_wpilib
-
-
-class RobotVisionExample:
-    def __init__(self) -> None:
-        self.front_cam = pdlib.Raze("raze-front")
-        self.reef_loc = self.front_cam.pipeline("reef-loc")
-        self.algae_detector = pdlib.Pipeline("raze-front", "algae-detector")
-        self.imu = pdlib.Imu("systemcore")
-
-        self.reef_pose = self.reef_loc.pose()
-        self.algae_x = self.algae_detector.output("algae_x")
-        self.algae_seen = self.algae_detector.output("algae_seen")
-        self.imu_sample = self.imu.sample()
-
-    def update_vision(self, pose_estimator: Any) -> None:
-        if self.reef_pose.refresh().has_updated() and self.reef_pose.is_fresh(0.20):
-            est = self.reef_pose.require()
-            if est.tag_count >= 1 and est.ambiguity < 0.15:
-                xy_std = 0.35 if est.tag_count >= 2 else 0.90
-                pose_estimator.addVisionMeasurement(
-                    pdlib_wpilib.to_pose2d(est.pose),
-                    est.timestamp_s,
-                    (xy_std, xy_std, math.radians(15.0)),
-                )
-
-        if self.algae_x.refresh().has_updated() and self.algae_seen.refresh().is_fresh(0.15):
-            try:
-                if self.algae_seen.as_bool(strict=True):
-                    target_x = self.algae_x.as_float(strict=True)
-                    age_ms = self.algae_x.age_ms()
-                    assert target_x is not None
-                    self._align_intake(target_x, age_ms)
-            except pdlib.SignalError:
-                self._stop_intake_alignment()
-
-    def robot_yaw_rad(self) -> float:
-        return self.imu_sample.refresh().require().yaw_rad
-
-    def _align_intake(self, target_x: float, age_ms: float) -> None:
-        _ = (target_x, age_ms)
-
-    def _stop_intake_alignment(self) -> None:
-        pass`}]}}]},{id:`pdlib-rust-c`,domain:`pdlib`,title:`Rust & C11 API Reference`,lead:`Pure Rust pdlib crate (zero-dependency core powering all language bindings) and the flat, versioned C11 ABI in pdlib.h.`,keywords:[`rust`,`c11`,`pdlib.h`,`abi`,`Signal`,`refresh_all`,`Raze`,`Pipeline`,`LedPattern`,`use_simulated`],sections:[{id:`rust-and-c-overview`,heading:`Rust Crate Exports & C11 ABI`,html:`
-<div class="pd-table-wrap">
-  <table class="pd-table">
-    <thead><tr><th>Layer</th><th>Primary Exports</th></tr></thead>
-    <tbody>
-      <tr><td><strong>Rust <code>pdlib</code> Crate</strong></td><td><code>Raze</code>, <code>Pipeline</code>, <code>Imu</code>, <code>LedRing</code>, <code>Sensor</code>, <code>VisionCamera</code>, <code>Signal</code>, <code>Signal::refresh_all(&amp;[...])</code>, <code>Pose3d</code>, <code>PoseEstimate</code>, <code>ImuSample</code>, <code>LedPattern</code>, <code>Color</code>, <code>SignalError</code>, <code>use_simulated()</code></td></tr>
-      <tr><td><strong>C11 <code>&lt;pdlib.h&gt;</code> ABI</strong></td><td>Flat versioned opaque handles (<code>PdRaze*</code>, <code>PdPipeline*</code>, <code>PdImu*</code>, <code>PdLedRing*</code>, <code>PdSensor*</code>) in <code>libpdlib.so</code> with zero-allocation struct fills (<code>pdlib_pipeline_pose</code>, <code>pdlib_pipeline_output_json</code>, <code>pdlib_imu_sample</code>, <code>pdlib_led_set</code>).</td></tr>
-    </tbody>
-  </table>
-</div>`,code:{title:`Rust quickstart & batched refresh_all() for 200+ Hz loops`,tabs:[{lang:`rust`,label:`Rust`,code:`use pdlib::{Color, Imu, LedPattern, LedRing, Pipeline, Raze, Sensor, Signal};
-use std::time::Duration;
-
-fn run_vision_tick() {
-    let front = Raze::new("raze-front");
-    let reef = front.pipeline("reef-loc");
-    let algae = Pipeline::new("10.12.34.11", "algae-detector");
-    let imu = Imu::new("systemcore");
-    let led = LedRing::new("raze-front");
-    let power = Sensor::new("lemnos.power");
-
-    let reef_pose = reef.pose();
-    let algae_x = algae.output("centroid_x");
-    let imu_sig = imu.sample();
-    let bus_v = power.scalar("bus_voltage");
-
-    // Batch-refresh multiple signals in one call for 200+ Hz loops:
-    Signal::refresh_all(&[&reef_pose, &algae_x, &imu_sig, &bus_v]);
-
-    if let Ok(est) = reef_pose.require() {
-        if reef_pose.has_updated() && reef_pose.is_fresh_within(Duration::from_millis(200)) {
-            println!("reef=({:.2}, {:.2}) tags={}", est.pose.x(), est.pose.y(), est.tag_count);
-            let _ = led.set(LedPattern::Solid(Color::GREEN));
-        }
-    }
-    if let Ok(cx) = algae_x.require_f64() {
-        println!("algae_x={cx:.1} age={:.3}s", algae_x.age_seconds());
-    }
-}`},{lang:`c`,label:`C11 (pdlib.h)`,code:`#include <pdlib.h>
-#include <stdio.h>
-
-void poll_raze(void) {
-    PdRaze *front = pdlib_raze_new("raze-front");
-    PdPipeline *reef = pdlib_raze_pipeline(front, "reef-loc");
-
-    PdPoseEstimate est;
-    if (pdlib_pipeline_pose(reef, &est) == 0 && est.status == PDLIB_STATUS_OK) {
-        printf("pose=(%.2f, %.2f) tags=%d
-", est.x, est.y, est.tag_count);
-    }
-
-    pdlib_pipeline_free(reef);
-    pdlib_raze_free(front);
-}`}]}}]},{id:`pdlib-multi-camera`,domain:`pdlib`,title:`Multi-Camera & Mixed-Fleet Localization Cookbook`,lead:`Fuse 2–4 Raze cameras, SystemCore IMU, PhotonVision, and Limelight with dynamic distance-scaled standard deviations, ambiguity gating, and off-field filtering.`,keywords:[`multi-camera`,`cookbook`,`swervedriveposeestimator`,`std devs`,`ambiguity`,`off-field`,`photonvision`,`limelight`],sections:[{id:`rejection-gates`,heading:`4-Gate Competition Pose Filter`,html:`
-<ol class="pd-steps">
-  <li><strong>Fresh &amp; Deduplicated:</strong> Require <code>sig.refresh().hasUpdated() &amp;&amp; sig.isFresh(0.20)</code> so duplicate frames never over-weight the Kalman filter.</li>
-  <li><strong>Spin-Rate Guard:</strong> Skip vision updates while robot yaw rate exceeds <code>360 deg/s</code> to prevent timestamp-skew artifacts.</li>
-  <li><strong>Ambiguity &amp; Bounds Gate:</strong> Reject single-tag poses with <code>ambiguity &gt; 0.20</code> or <code>avgTagDistM &gt; 4.0</code>, and drop any pose outside field bounds or floating (<code>|z| &gt; 0.6 m</code>).</li>
-  <li><strong>Distance-Scaled Standard Deviations:</strong> Scale XY std dev quadratically with distance divided by <code>tagCount</code>; trust multi-tag heading (<code>~10–15°</code>) while letting your gyro own heading on single-tag frames (<code>9999.0</code>).</li>
-</ol>`,code:{title:`Multi-camera loop fusing 2–4 Raze cameras into SwerveDrivePoseEstimator`,tabs:[{lang:`java`,label:`Java`,code:`import ca.pd.lib.*;
-import ca.pd.lib.wpilib.PDGeometry;
-import edu.wpi.first.math.VecBuilder;
-import edu.wpi.first.math.estimator.SwerveDrivePoseEstimator;
-import java.util.List;
-
-public final class MultiCamLocalization {
-    private final List<PoseSignal> cameras;
-
-    public MultiCamLocalization(String... boardNames) {
-        this.cameras = java.util.Arrays.stream(boardNames)
-            .map(name -> new Raze(name).pipeline("reef-loc").pose())
-            .toList();
-    }
-
-    public void update(SwerveDrivePoseEstimator estimator, double gyroRateDps) {
-        if (Math.abs(gyroRateDps) > 360.0) return;
-
-        for (PoseSignal sig : cameras) {
-            if (!sig.refresh().hasUpdated() || !sig.isFresh(0.20)) continue;
-            PoseEstimate est = sig.getOrThrow();
-            if (est.tagCount == 0) continue;
-            if (est.tagCount == 1 && (est.ambiguity > 0.20 || est.avgTagDistM > 4.0)) continue;
-
-            Pose3d p = est.pose;
-            if (p.x < -0.5 || p.x > 18.0 || p.y < -0.5 || p.y > 8.8 || Math.abs(p.z) > 0.6) continue;
-
-            double d = est.avgTagDistM;
-            double xyStd = (est.tagCount >= 2 ? 0.05 : 0.12) * (d * d) / est.tagCount;
-            double thetaStd = est.tagCount >= 2 ? Math.toRadians(12.0) : 9999.0;
-
-            estimator.addVisionMeasurement(
-                PDGeometry.toPose2d(p),
-                est.timestampSeconds(),
-                VecBuilder.fill(xyStd, xyStd, thetaStd)
-            );
-        }
-    }
+    Matrix<N3, N1> stdDevs = VecBuilder.fill(xyStd, xyStd, thetaStd);
+    estimator.addVisionMeasurement(
+        PDGeometry.toPose2d(est.pose()),
+        PDGeometry.toFpgaTimestamp(est),
+        stdDevs);
+  }
 }`},{lang:`cpp`,label:`C++20`,code:`#include <pdlib/pdlib.hpp>
 #include <pdlib/wpilib_geom.hpp>
 #include <frc/estimator/SwerveDrivePoseEstimator.h>
-#include <cmath>
-#include <vector>
 
-void UpdateMultiCam(std::vector<pdlib::PoseSignal>& cams,
-                    frc::SwerveDrivePoseEstimator<4>& est,
-                    double gyroRateDps) {
-    if (std::abs(gyroRateDps) > 360.0) return;
-    for (auto& sig : cams) {
-        if (!sig.Refresh().HasUpdated() || !sig.IsFresh(0.20)) continue;
-        auto sample = sig.GetOrThrow();
-        if (sample.tag_count == 0) continue;
-        if (sample.tag_count == 1 && (sample.ambiguity > 0.20 || sample.avg_tag_dist_m > 4.0)) continue;
-        const auto& p = sample.pose;
-        if (p.x() < -0.5 || p.x() > 18.0 || std::abs(p.z()) > 0.6) continue;
+void VisionSubsystem::Periodic() {
+  if (!m_frontPose.refresh().is_fresh(150_ms)) return;
+  auto est = m_frontPose.value();
+  if (!est || est->tag_count == 0) return;
+  if (est->tag_count == 1 && (est->ambiguity > 0.20 || est->avg_tag_dist_m > 3.5)) return;
 
-        double d = sample.avg_tag_dist_m;
-        double xyStd = (sample.tag_count >= 2 ? 0.05 : 0.12) * (d * d) / sample.tag_count;
-        double thStd = sample.tag_count >= 2 ? 0.21 : 9999.0;
-        est.AddVisionMeasurement(
-            pdlib::wpilib::to_pose2d(p),
-            pdlib::wpilib::to_timestamp(sample),
-            {xyStd, xyStd, thStd}
-        );
-    }
-}`},{lang:`python`,label:`Python`,code:`import math
-import pdlib
+  double d = est->avg_tag_dist_m;
+  double xy = (est->tag_count >= 2) ? 0.08 * std::pow(d, 1.5) : 0.45 * d * d;
+  double th = (est->tag_count >= 2) ? 0.15 : 999.0;
+
+  m_estimator.AddVisionMeasurement(
+      pdlib::wpilib::to_pose2d(est->pose),
+      pdlib::wpilib::to_timestamp(*est),
+      {xy, xy, th});
+}`},{lang:`python`,label:`Python`,code:`import pdlib
 import pdlib_wpilib
 
-def update_multi_cam(signals: list[pdlib.PoseSignal], estimator, gyro_rate_dps: float) -> None:
-    if abs(gyro_rate_dps) > 360.0:
-        return
-    for sig in signals:
-        if not sig.refresh().has_updated() or not sig.is_fresh(0.20):
-            continue
-        est = sig.require()
-        if est.tag_count == 0:
-            continue
-        if est.tag_count == 1 and (est.ambiguity > 0.20 or est.avg_tag_dist_m > 4.0):
-            continue
-        p = est.pose
-        if not (-0.5 <= p.x <= 18.0 and -0.5 <= p.y <= 8.8 and abs(p.z) <= 0.6):
-            continue
-        d = est.avg_tag_dist_m
-        xy_std = (0.05 if est.tag_count >= 2 else 0.12) * (d * d) / est.tag_count
-        th_std = math.radians(12.0) if est.tag_count >= 2 else 9999.0
-        estimator.addVisionMeasurement(pdlib_wpilib.to_pose2d(p), est.timestamp_s, (xy_std, xy_std, th_std))`},{lang:`rust`,label:`Rust`,code:`use pdlib::{Pose2d, PoseEstimate, Signal};
-use std::time::Duration;
+class VisionSubsystem:
+    def __init__(self, estimator):
+        self.raze = pdlib.Raze("raze-front")
+        self.pose_sig = self.raze.pipeline("apriltag").pose()
+        self.estimator = estimator
 
-pub fn fuse_cameras(
-    cams: &[Signal<PoseEstimate>],
-    gyro_dps: f64,
-    mut apply: impl FnMut(Pose2d, f64, [f64; 3]),
-) {
-    if gyro_dps.abs() > 360.0 { return; }
-    for sig in cams {
-        if !sig.refresh().has_updated() || !sig.is_fresh_within(Duration::from_millis(200)) {
-            continue;
-        }
-        let Ok(est) = sig.require() else { continue };
-        if est.tag_count == 0 || (est.tag_count == 1 && (est.ambiguity > 0.20 || est.avg_tag_dist_m > 4.0)) {
-            continue;
-        }
-        let d = est.avg_tag_dist_m;
-        let xy = if est.tag_count >= 2 { 0.05 } else { 0.12 } * (d * d) / f64::from(est.tag_count);
-        let th = if est.tag_count >= 2 { 0.21 } else { 9999.0 };
-        apply(est.pose.to_pose2d(), est.timestamp_ns as f64 * 1e-9, [xy, xy, th]);
+    def periodic(self):
+        if not self.pose_sig.refresh().is_fresh(0.15):
+            return
+        est = self.pose_sig.value
+        if est is None or est.tag_count == 0:
+            return
+        if est.tag_count == 1 and (est.ambiguity > 0.20 or est.avg_tag_dist_m > 3.5):
+            return
+
+        d = est.avg_tag_dist_m
+        xy = 0.08 * (d ** 1.5) if est.tag_count >= 2 else 0.45 * (d ** 2)
+        th = 0.15 if est.tag_count >= 2 else 999.0
+        self.estimator.addVisionMeasurement(
+            pdlib_wpilib.to_pose2d(est.pose),
+            est.fpga_timestamp_sec,
+            (xy, xy, th),
+        )`}]}}]},{id:`pdlib-cookbook-multicam`,section:`pdlib`,title:`Cookbook: Multi-Camera (2–4 Raze) Fleet Fusion`,lead:`Fuse 2–4 Raze cameras cleanly in one loop with distance-scaled covariance, gyro-rate gating, and zero duplicate frame ingestion.`,keywords:[`multi-camera`,`fleet`,`4 cameras`,`swerve`,`std devs`,`covariance`,`sequence`,`dedup`],sections:[{id:`multicam-pattern`,heading:`Deduplicated Multi-Camera Fusion Loop`,html:`<p>Track each camera's last consumed <code>sequence()</code> number so you never feed the same vision frame twice during a 50–250 Hz robot loop, and reject estimates when drivetrain angular velocity exceeds <code>4.0 rad/s</code>:</p>`,code:{title:`4-Camera Raze Fleet Subsystem (Java)`,tabs:[{lang:`java`,label:`Java`,code:`public class MultiCamVision extends SubsystemBase {
+  private record CamSlot(Raze raze, PoseSignal signal, long[] lastSeq) {}
+
+  private final List<CamSlot> cameras = List.of("raze-fl", "raze-fr", "raze-rl", "raze-rr")
+      .stream()
+      .map(name -> {
+        Raze r = new Raze(name);
+        return new CamSlot(r, r.pipeline("apriltag").pose(), new long[]{-1L});
+      })
+      .toList();
+
+  public void updateEstimator(SwerveDrivePoseEstimator est, double gyroRateRadPerSec) {
+    if (Math.abs(gyroRateRadPerSec) > 4.0) return; // Skip violent spin frames
+
+    // Single batched native refresh across all 4 cameras
+    PDLib.refreshAll(cameras.stream().map(CamSlot::signal).toArray(PoseSignal[]::new));
+
+    for (CamSlot cam : cameras) {
+      var opt = cam.signal().getValue();
+      if (opt.isEmpty()) continue;
+      PoseEstimate e = opt.get();
+      if (e.sequence() == cam.lastSeq()[0]) continue; // Already consumed
+      cam.lastSeq()[0] = e.sequence();
+
+      if (e.tagCount() == 0) continue;
+      if (e.tagCount() == 1 && e.ambiguity() > 0.18) continue;
+
+      double d = Math.max(0.5, e.avgTagDistMeters());
+      double xy = (e.tagCount() >= 2 ? 0.06 : 0.35) * d * d / e.tagCount();
+      double th = e.tagCount() >= 2 ? 0.12 * d : 999.0;
+
+      est.addVisionMeasurement(
+          PDGeometry.toPose2d(e.pose()),
+          PDGeometry.toFpgaTimestamp(e),
+          VecBuilder.fill(xy, xy, th));
     }
-}`}]}}]}],a=[{id:`start`,label:`Start`,tagline:`Overview, quickstart & architecture`},{id:`hardware`,label:`Hardware`,tagline:`Raze, SystemCore & external cameras`},{id:`atlas`,label:`Atlas`,tagline:`Desktop & on-board web cockpit`},{id:`nodes`,label:`Node Library`,tagline:`Presets, CV labs & Eidos operators`},{id:`pdlib`,label:`PDLib SDK`,tagline:`Java, C++20, Python, Rust & C11 API`}],o=[...e,...t,...n,...r,...i],s={architecture:`
+  }
+}`}]}}]},{id:`pdlib-cookbook-gamepiece`,section:`pdlib`,title:"Cookbook: Game-Piece Tracking via `PortSignal`",lead:`Consume custom Daedalus pipeline outputs (piece_tx_deg, piece_area, piece_locked) to drive an automated intake-assist command.`,keywords:[`game piece`,`intake`,`portsignal`,`custom output`,`tracking`,`aim`,`command`],sections:[{id:`gamepiece-intake-cmd`,heading:`Auto-Chase Game Piece Command`,html:`<p>Pair Recipe 2 (<code>intake-gamepiece</code>) on an intake-facing Raze with a WPILib Command that rotates and drives toward the closest game piece while the driver holds a button:</p>`,code:{title:`Intake Chase Command (Java)`,tabs:[{lang:`java`,label:`Java`,code:`public class ChaseGamePieceCommand extends Command {
+  private final Drivetrain drive;
+  private final PortSignal txDeg;
+  private final PortSignal locked;
+  private final PIDController turnPid = new PIDController(0.06, 0.0, 0.004);
+
+  public ChaseGamePieceCommand(Drivetrain drive, Raze intakeRaze) {
+    this.drive = drive;
+    var pipe = intakeRaze.pipeline("intake-gamepiece");
+    this.txDeg = pipe.port("piece_tx_deg");
+    this.locked = pipe.port("piece_locked");
+    addRequirements(drive);
+  }
+
+  @Override
+  public void execute() {
+    PDLib.refreshAll(txDeg, locked);
+    if (!locked.asBool(false)) {
+      drive.driveRobotRelative(0.0, 0.0, 0.0);
+      return;
+    }
+    double omega = MathUtil.clamp(turnPid.calculate(txDeg.asDouble(0.0), 0.0), -3.0, 3.0);
+    drive.driveRobotRelative(1.6, 0.0, omega); // 1.6 m/s forward into intake
+  }
+
+  @Override
+  public void end(boolean interrupted) {
+    drive.driveRobotRelative(0.0, 0.0, 0.0);
+  }
+}`}]}}]},{id:`pdlib-cookbook-autoalign`,section:`pdlib`,title:`Cookbook: Auto-Align & Drive-to-Pose Commands`,lead:`Combine fused field pose with profiled holonomic controllers to snap smoothly onto scoring stations and coral/speaker targets.`,keywords:[`auto-align`,`drive to pose`,`holonomic`,`profiled pid`,`scoring`,`alliance`],sections:[{id:`autoalign-code`,heading:`Profiled Holonomic Alignment to Scoring Pose`,html:`<p>Because PDLib feeds pure WPILib Blue-origin FLU poses directly into <code>SwerveDrivePoseEstimator</code>, your auto-align command works seamlessly even if the AprilTag momentarily leaves the camera FOV during the final 15 cm of approach:</p>`,code:{title:`Drive-to-Scoring-Pose Command (Java)`,tabs:[{lang:`java`,label:`Java`,code:`public Command alignToPose(Supplier<Pose2d> targetSupplier) {
+  var xPid = new ProfiledPIDController(3.2, 0, 0.05, new TrapezoidProfile.Constraints(2.8, 3.5));
+  var yPid = new ProfiledPIDController(3.2, 0, 0.05, new TrapezoidProfile.Constraints(2.8, 3.5));
+  var tPid = new ProfiledPIDController(4.5, 0, 0.08, new TrapezoidProfile.Constraints(4.0, 6.0));
+  tPid.enableContinuousInput(-Math.PI, Math.PI);
+
+  return run(() -> {
+    Pose2d current = drive.getPose();
+    Pose2d target = targetSupplier.get();
+    double vx = xPid.calculate(current.getX(), target.getX());
+    double vy = yPid.calculate(current.getY(), target.getY());
+    double vw = tPid.calculate(current.getRotation().getRadians(), target.getRotation().getRadians());
+    drive.driveFieldRelative(vx, vy, vw);
+  }).until(() ->
+      current.getTranslation().getDistance(targetSupplier.get().getTranslation()) < 0.025
+      && Math.abs(current.getRotation().minus(targetSupplier.get().getRotation()).getDegrees()) < 1.5
+  ).finallyDo(() -> drive.stop());
+}`}]}}]},{id:`pdlib-cookbook-imu-telemetry`,section:`pdlib`,title:`Cookbook: On-Board IMU & Hardware Telemetry`,lead:`Read Raze's integrated 6-axis IMU quaternion, supply bus voltage, power watts, and thermal sensors directly from robot code.`,keywords:[`imu`,`telemetry`,`voltage`,`thermal`,`power`,`lemnos.power`,`lemnos.thermal`,`ImuSignal`,`ScalarSignal`],sections:[{id:`imu-telemetry-code`,heading:`Monitoring IMU Heading, Supply Voltage & Temperature`,html:`<p>Every Raze streams hardware vitals through Lemnos. Reading <code>lemnos.power</code> and <code>lemnos.thermal</code> in robot code lets you raise pit alerts on Elastic before a loose power crimp causes a brownout mid-match:</p>`,code:{title:`Reading IMU & Board Vitals (Java & Python)`,tabs:[{lang:`java`,label:`Java`,code:`ImuSignal imu = frontRaze.imu().signal();
+ScalarSignal volts = frontRaze.sensor("lemnos.power").channel("volts");
+ScalarSignal tempC = frontRaze.sensor("lemnos.thermal").channel("temp_c");
+
+PDLib.refreshAll(imu, volts, tempC);
+
+imu.getValue().ifPresent(sample -> {
+  SmartDashboard.putNumber("Raze/PitchDeg", Math.toDegrees(sample.pitchRad()));
+  SmartDashboard.putNumber("Raze/YawRateDps", Math.toDegrees(sample.gyroZRadPerSec()));
+});
+
+double railVolts = volts.asDouble(0.0);
+SmartDashboard.putNumber("Raze/SupplyVolts", railVolts);
+SmartDashboard.putBoolean("Raze/BrownoutRisk", railVolts > 0.1 && railVolts < 5.1);
+SmartDashboard.putNumber("Raze/TempC", tempC.asDouble(0.0));`},{lang:`python`,label:`Python`,code:`imu = front_raze.imu().signal()
+volts = front_raze.sensor("lemnos.power").channel("volts")
+
+pdlib.refresh_all([imu, volts])
+if imu.value is not None:
+    print(f"yaw={imu.value.yaw_rad:.3f} rad, supply={volts.as_double(0.0):.2f} V")`}]}}]},{id:`pdlib-cookbook-leds`,section:`pdlib`,title:"Cookbook: Controlling the 16-LED Ring (`LedRing`)",lead:`Drive Raze's 16-LED ring directly from robot state (alliance color, target lock, piece intaked, endgame strobe) via Lemnos priority layers.`,keywords:[`led`,`ledring`,`ring`,`alliance`,`status`,`pattern`,`solid`,`rainbow`,`flash`],sections:[{id:`led-state-machine`,heading:`Robot-State LED Feedback Machine`,html:`<p>PDLib <code>LedRing</code> commands target Lemnos's application layer — so critical hardware fault/boot alerts remain protected while your robot code has full creative control during matches:</p>`,code:{title:`Match Feedback LEDs (Java & C++20)`,tabs:[{lang:`java`,label:`Java`,code:`LedRing ring = frontRaze.leds();
+
+if (DriverStation.isDisabled()) {
+  // Subtle alliance breathing pulse while waiting on the field
+  boolean isRed = DriverStation.getAlliance().orElse(Alliance.Blue) == Alliance.Red;
+  ring.setPattern("breathe", isRed ? 220 : 20, 40, isRed ? 30 : 230, 0.7);
+} else if (intake.hasGamePiece() && vision.hasMultiTagLock()) {
+  ring.setSolid(0, 255, 80); // Solid bright green — ready to score!
+} else if (intake.hasGamePiece()) {
+  ring.setPattern("comet", 255, 160, 0, 1.4); // Amber chase — piece onboard
+} else {
+  ring.setPattern("larson", 230, 35, 35, 1.0); // Crimson scan — searching
+}`},{lang:`cpp`,label:`C++20`,code:`auto ring = m_frontRaze.leds();
+if (ready_to_score) {
+  ring.set_solid(0, 255, 80);
+} else {
+  ring.set_pattern("breathe", 220, 38, 38, 0.8);
+}`}]}}]},{id:`pdlib-cookbook-batched-sim`,section:`pdlib`,title:`Cookbook: 200 Hz Batched Loops & Unit Simulation`,lead:"Zero-jitter 200 Hz odometry-synchronized signal refresh with `refreshAll` and deterministic CI unit testing via `useSimulated()`.",keywords:[`200 hz`,`batched`,`refreshAll`,`simulation`,`unit test`,`junit`,`useSimulated`,`deterministic`],sections:[{id:`batched-and-sim`,heading:`200 Hz Batched Refresh & Deterministic Unit Tests`,html:`<p>When running a high-rate swerve odometry thread at 200–250 Hz, batch all signals through <code>PDLib.refreshAll(...)</code> so every camera and IMU sample is snapshotted in a single lock-free call. In JUnit / pytest / cargo tests, switch PDLib into in-memory simulation mode with <code>PDLib.useSimulated()</code> to inject deterministic poses and staleness faults without physical hardware:</p>`,code:{title:`Deterministic JUnit 5 Vision Test (Java)`,tabs:[{lang:`java`,label:`Java (JUnit 5)`,code:`import ca.pd.lib.*;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class VisionSubsystemTest {
+  @BeforeEach
+  void setupSim() {
+    PDLib.useSimulated(); // Zero network sockets — instant deterministic backend
+  }
+
+  @Test
+  void rejectsHighAmbiguitySingleTag() {
+    var simRaze = new Raze("raze-front");
+    var poseSig = simRaze.pipeline("apriltag").pose();
+
+    // Inject a noisy single-tag estimate with ambiguity = 0.42
+    PDLib.simInjectPose("raze-front", "apriltag",
+        new PoseEstimate(new Pose3d(2.0, 3.0, 0.0, 0, 0, 0), 1, 0.42, 4.1, 1.0, 1L));
+
+    poseSig.refresh();
+    PoseEstimate est = poseSig.getValueOrThrow();
+    assertEquals(1, est.tagCount());
+    assertTrue(est.ambiguity() > 0.20, "High-ambiguity single tag should be gated out");
+  }
+}`}]}}]}],o=[{id:`start`,label:`Start`},{id:`hardware`,label:`Prometheus Hardware`},{id:`controllers`,label:`Controllers & External Cameras`},{id:`atlas`,label:`Atlas Software & CLI`},{id:`nodes`,label:`Vision Pipelines & Node Library`},{id:`pdlib`,label:`PDLib SDK & FRC Code Cookbook`}],s=[...e,...t,...n,...r,...i,...a];function c(e){return e.replace(/&/g,`&amp;`).replace(/</g,`&lt;`).replace(/>/g,`&gt;`).replace(/"/g,`&quot;`)}var l={java:new Set(`package.import.public.private.protected.class.interface.enum.final.static.void.return.if.else.for.while.try.catch.throw.new.this.super.extends.implements.boolean.double.int.long.float.var.true.false.null.continue.break.record`.split(`.`)),cpp:new Set(`include.pragma.once.namespace.class.struct.enum.public.private.protected.template.typename.constexpr.const.auto.void.double.int.bool.size_t.uint32_t.uint64_t.int32_t.return.if.else.for.while.try.catch.throw.true.false.nullptr.explicit.noexcept.inline.override.default.continue.break.using.static`.split(`.`)),c:new Set(`include.define.struct.typedef.enum.const.void.double.int.long.char.bool.return.if.else.for.while.true.false.NULL.static.sizeof.uint32_t.uint64_t.int32_t.continue.break`.split(`.`)),python:new Set(`from.import.as.class.def.return.if.elif.else.for.in.while.try.except.raise.with.pass.continue.break.and.or.not.is.None.True.False.assert.self.lambda.async.await.yield`.split(`.`)),rust:new Set(`use.pub.fn.let.mut.struct.enum.impl.trait.for.in.if.else.match.while.loop.return.continue.break.const.static.type.where.as.ref.move.async.await.true.false.self.Self.mod.crate.f64.f32.i32.u32.u64.usize.bool.str`.split(`.`)),bash:new Set([`if`,`then`,`else`,`fi`,`for`,`do`,`done`,`while`,`case`,`esac`,`export`,`local`,`sudo`,`atlas`,`styx-record`,`orion-ctl`,`pip`,`cargo`,`cmake`,`git`]),cmake:new Set([`cmake_minimum_required`,`project`,`set`,`find_package`,`add_executable`,`add_library`,`target_link_libraries`,`target_include_directories`,`REQUIRED`,`PRIVATE`,`PUBLIC`,`VERSION`])};function u(e,t){let n=t.toLowerCase();if(n===`json`)return e.replace(/("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false|null)\b|-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b|\/\/[^\n]*/g,(e,t,n,r)=>e.startsWith(`//`)?`<span class="tok-com">${c(e)}</span>`:t?`<span class="${n?`tok-key`:`tok-str`}">${c(t)}</span>${n??``}`:r?`<span class="tok-kw">${c(r)}</span>`:`<span class="tok-num">${c(e)}</span>`);if(n===`toml`)return e.split(`
+`).map(e=>/^\s*#/.test(e)?`<span class="tok-com">${c(e)}</span>`:/^\s*\[.*\]\s*$/.test(e)?`<span class="tok-type">${c(e)}</span>`:e.replace(/^(\s*[A-Za-z0-9_.-]+)(\s*=\s*)(.*)$/,(e,t,n,r)=>{let i=r.replace(/("(?:\\.|[^"\\])*")|\b(true|false)\b|\b\d+(?:\.\d+)?\b|#.*$/g,(e,t,n)=>e.startsWith(`#`)?`<span class="tok-com">${c(e)}</span>`:t?`<span class="tok-str">${c(t)}</span>`:n?`<span class="tok-kw">${c(n)}</span>`:`<span class="tok-num">${c(e)}</span>`);return`<span class="tok-key">${c(t)}</span>${c(n)}${i}`})).join(`
+`);let r=n===`sh`||n===`shell`?l.bash:l[n]??l.java,i=new RegExp([n!==`python`&&n!==`bash`&&n!==`sh`&&n!==`shell`&&n!==`cmake`?`(\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/)`:`(#[^\\n]*)`,`("(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*')`,`(@[A-Za-z_][A-Za-z0-9_]*|#\\s*(?:include|pragma|define)\\b|<[a-zA-Z0-9_/.+-]+>)`,`\\b(0x[0-9a-fA-F_]+|\\d+(?:_\\d+)*(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b`,`\\b([A-Za-z_][A-Za-z0-9_]*)\\b(\\s*\\()?`].join(`|`),`g`),a=``,o=0,s;for(;(s=i.exec(e))!==null;){s.index>o&&(a+=c(e.slice(o,s.index)));let[t,n,i,l,u,d,f]=s;n?a+=`<span class="tok-com">${c(n)}</span>`:i?a+=`<span class="tok-str">${c(i)}</span>`:l?a+=`<span class="tok-ann">${c(l)}</span>`:u?a+=`<span class="tok-num">${c(u)}</span>`:d?r.has(d)?a+=`<span class="tok-kw">${c(d)}</span>${c(f??``)}`:/^[A-Z][A-Za-z0-9_]*$/.test(d)?a+=`<span class="tok-type">${c(d)}</span>${c(f??``)}`:a+=f?`<span class="tok-fn">${c(d)}</span>${c(f)}`:c(t):a+=c(t),o=s.index+t.length}return o<e.length&&(a+=c(e.slice(o))),a}var d={architecture:`
 <svg class="pd-svg" viewBox="0 0 820 310" role="img" aria-label="Prometheus Dynamics Ecosystem Architecture">
   <defs>
     <marker id="ar-acc" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
@@ -914,35 +1181,35 @@ pub fn fuse_cameras(
 </svg>`,razeHardware:`
 <svg class="pd-svg" viewBox="0 0 820 296" role="img" aria-label="Raze Hardware Block Diagram">
   <rect x="16" y="16" width="788" height="264" rx="3" fill="var(--inset)" stroke="var(--border)" />
-  <text x="32" y="38" class="svg-zone">RAZE VISION COPROCESSOR — HARDWARE ARCHITECTURE</text>
+  <text x="32" y="38" class="svg-zone">RAZE VISION CAMERA — INTEGRATED HARDWARE ARCHITECTURE</text>
 
-  <!-- Central CM5 -->
+  <!-- Central Vision Compute -->
   <rect x="296" y="64" width="228" height="122" rx="2" fill="var(--surface-1)" stroke="var(--accent)" stroke-width="1.6" />
-  <text x="314" y="90" class="svg-title" fill="var(--accent-text)">Raspberry Pi CM5 SoM</text>
-  <text x="314" y="109" class="svg-sub">Quad-core Cortex-A76 · VideoCore VII</text>
-  <text x="314" y="128" class="svg-mono">HeliOS A/B Immutable eMMC</text>
-  <text x="314" y="146" class="svg-tiny">• Hardware ISP + JPEG / H.264 encode</text>
+  <text x="314" y="90" class="svg-title" fill="var(--accent-text)">Quad-Core 64-bit ARM SoC</text>
+  <text x="314" y="109" class="svg-sub">Dedicated Vision Compute + Hardware ISP</text>
+  <text x="314" y="128" class="svg-mono">HeliOS A/B 16 GB Internal eMMC</text>
+  <text x="314" y="146" class="svg-tiny">• Hardware JPEG / video stream encode</text>
   <text x="314" y="163" class="svg-tiny">• lemnosd · styx · daedalusd · orion</text>
 
   <!-- Left: Vision & Sensors -->
   <rect x="34" y="54" width="218" height="58" rx="2" fill="var(--surface-1)" stroke="var(--info)" />
-  <text x="46" y="75" class="svg-mono" fill="var(--info)">OV9782 Global-Shutter CSI</text>
+  <text x="46" y="75" class="svg-mono" fill="var(--info)">Global-Shutter Optical Sensor</text>
   <text x="46" y="92" class="svg-tiny">1280×800 up to 120 FPS · Zero rolling</text>
   <text x="46" y="105" class="svg-tiny">shutter distortion on fast swerve spins</text>
 
   <rect x="34" y="122" width="218" height="58" rx="2" fill="var(--surface-1)" stroke="var(--ok)" />
-  <text x="46" y="143" class="svg-mono" fill="var(--ok)">BMI088 6-Axis IMU + BMM150</text>
-  <text x="46" y="160" class="svg-tiny">High-rate gyro/accel + 3-axis mag</text>
-  <text x="46" y="173" class="svg-tiny">Mahony fusion → 6-DOF heading guard</text>
+  <text x="46" y="143" class="svg-mono" fill="var(--ok)">Integrated 6-Axis IMU + 3-Axis Mag</text>
+  <text x="46" y="160" class="svg-tiny">High-rate gyro/accel + magnetometer</text>
+  <text x="46" y="173" class="svg-tiny">On-board orientation → 6-DOF heading</text>
 
   <rect x="34" y="190" width="218" height="68" rx="2" fill="var(--surface-1)" stroke="var(--warn)" />
-  <text x="46" y="211" class="svg-mono" fill="var(--warn)">INA238 Power Monitor (I²C)</text>
-  <text x="46" y="228" class="svg-tiny">Live rail voltage, current &amp; watts</text>
-  <text x="46" y="242" class="svg-tiny">Required: ≥ 5.0 V supply under load</text>
+  <text x="46" y="211" class="svg-mono" fill="var(--warn)">Wide DC Power + Telemetry</text>
+  <text x="46" y="228" class="svg-tiny">5 V – 24 V DC robot input (12 V nom.)</text>
+  <text x="46" y="242" class="svg-tiny">Built-in voltage, current &amp; watt sensing</text>
 
   <!-- Right: I/O & Ring -->
   <rect x="568" y="54" width="218" height="58" rx="2" fill="var(--surface-1)" stroke="var(--accent)" />
-  <text x="580" y="75" class="svg-mono" fill="var(--accent-text)">16-LED SK6812 RGBW Ring</text>
+  <text x="580" y="75" class="svg-mono" fill="var(--accent-text)">16-LED Addressable RGBW Ring</text>
   <text x="580" y="92" class="svg-tiny">Hardware status + illumination lamp +</text>
   <text x="580" y="105" class="svg-tiny">LED Studio / PDLib custom animations</text>
 
@@ -959,8 +1226,8 @@ pub fn fuse_cameras(
   <!-- Bottom thermal strip -->
   <rect x="296" y="202" width="228" height="56" rx="2" fill="var(--surface-2)" stroke="var(--border)" />
   <text x="312" y="223" class="svg-mono">CNC Anodized Thermal Chassis</text>
-  <text x="312" y="240" class="svg-tiny">Direct CM5 heatsink coupling · M3/M4</text>
-  <text x="312" y="252" class="svg-tiny">rigid mount prevents extrinsic drift</text>
+  <text x="312" y="240" class="svg-tiny">Direct chassis heat coupling · rigid</text>
+  <text x="312" y="252" class="svg-tiny">mounting prevents extrinsic drift</text>
 
   <!-- Lines -->
   <line x1="252" y1="83" x2="296" y2="95" stroke="var(--info)" stroke-width="1.5" />
@@ -1171,17 +1438,17 @@ pub fn fuse_cameras(
   <text x="20" y="26" class="svg-zone">PRESET: apriltag-live  (60–120 FPS COMPETITION LOCALIZATION)</text>
   <rect x="20" y="38" width="150" height="46" rx="2" fill="var(--surface-1)" stroke="var(--info)" />
   <text x="32" y="58" class="svg-mono" fill="var(--info)">styx.source</text>
-  <text x="32" y="73" class="svg-tiny">OV9782 1280×800</text>
+  <text x="32" y="73" class="svg-tiny">Global-Shutter 1280×800</text>
   <line x1="170" y1="61" x2="206" y2="61" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#ar-pp)" />
 
   <rect x="210" y="38" width="174" height="46" rx="2" fill="var(--surface-1)" stroke="var(--accent)" />
-  <text x="222" y="58" class="svg-mono" fill="var(--accent-text)">eidos:apriltag</text>
+  <text x="222" y="58" class="svg-mono" fill="var(--accent-text)">eidos:detectors.aruco</text>
   <text x="222" y="73" class="svg-tiny">36h11 + subpixel + IPPE</text>
   <line x1="384" y1="61" x2="420" y2="61" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#ar-pp)" />
 
   <rect x="424" y="38" width="182" height="46" rx="2" fill="var(--surface-1)" stroke="var(--ok)" />
   <text x="436" y="58" class="svg-mono" fill="var(--ok)">eidos:localization.imu_fuse</text>
-  <text x="436" y="73" class="svg-tiny">BMI088 heading + field map</text>
+  <text x="436" y="73" class="svg-tiny">On-board IMU + field map</text>
   <line x1="606" y1="61" x2="642" y2="61" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#ar-pp)" />
 
   <rect x="646" y="38" width="154" height="46" rx="2" fill="var(--surface-2)" stroke="var(--border-strong)" />
@@ -1481,16 +1748,16 @@ pub fn fuse_cameras(
   <text x="574" y="122" class="svg-mono">Tier 3:</text><text x="622" y="122" class="svg-tiny">atlas usb-boot reflash</text>
   <text x="574" y="146" class="svg-mono">Tier 4:</text><text x="622" y="146" class="svg-tiny">BOOT button + USB-C</text>
   <text x="574" y="172" class="svg-tiny">Boards cannot be permanently bricked.</text>
-</svg>`};function c(e){return`<div class="pd-widget-host" data-widget="${e}"></div>`}function l(e){let t=[];return e.querySelectorAll(`[data-widget]`).forEach(e=>{let n=e.dataset.widget;n===`led-rings-showcase`?t.push(h(e)):n===`cv-filters-demo`?y(e):n===`cv-color-morph-demo`&&w(e)}),()=>{for(let e of t)e()}}var u=(e,t)=>[Math.round(Math.max(0,Math.min(255,e[0]*t))),Math.round(Math.max(0,Math.min(255,e[1]*t))),Math.round(Math.max(0,Math.min(255,e[2]*t)))],d=(e,t,n)=>[Math.round(e[0]+(t[0]-e[0])*n),Math.round(e[1]+(t[1]-e[1])*n),Math.round(e[2]+(t[2]-e[2])*n)],f=[255,224,178],p=[{id:`idle`,label:`idle`,desc:`Off — ready or yielded to app/LED Studio`,render:()=>[22,26,34]},{id:`waiting`,label:`waiting`,desc:`Warm white slow breath (awaiting host / flash)`,render:e=>u(f,.14+.72*(.5+.5*Math.sin(e*2.2)))},{id:`connected`,label:`connected`,desc:`Warm white smooth fade-up (host session active)`,render:e=>{let t=e*.45%1;return u(f,.25+.7*(t<.55?t/.55:1-(t-.55)*.35))}},{id:`receiving`,label:`receiving`,desc:`Blue blink (streaming image over USB/Orion)`,render:e=>Math.floor(e*3.5)%2==0?[59,130,246]:[18,36,72]},{id:`writing`,label:`writing`,desc:`Green progress bar filling over dim green`,render:(e,t,n)=>t<Math.floor(e*.35%1*(n+1))?[16,215,130]:[12,54,38]},{id:`verifying`,label:`verifying`,desc:`Yellow chase (SHA-256 block verification)`,render:(e,t,n)=>{let r=(Math.floor(e*14)%n-t+n)%n;return r===0?[250,204,21]:r<4?u([250,204,21],1-r*.24):[45,38,14]}},{id:`backing_up`,label:`backing_up`,desc:`Teal progress bar (/data backup snapshot)`,render:(e,t,n)=>t<Math.floor(e*.32%1*(n+1))?[20,184,166]:[14,48,48]},{id:`erasing`,label:`erasing`,desc:`Amber comet (clearing partition / slot)`,render:(e,t,n)=>{let r=(Math.floor(e*12)%n-t+n)%n;return r<5?u([245,158,11],(1-r/5)**1.4):[34,24,14]}},{id:`done`,label:`done`,desc:`Solid green (held 5 s on completion)`,render:()=>[16,195,125]},{id:`locate`,label:`locate`,desc:`Fast white 250 ms blink (physical board find)`,render:e=>Math.floor(e*4)%2==0?[255,255,255]:[26,30,38]},{id:`link_lost`,label:`link_lost`,desc:`Red slow breath (Orion/host link dropped)`,render:e=>u([229,72,77],.12+.85*(.5+.5*Math.sin(e*2.5)))},{id:`failed`,label:`failed`,desc:`Fast red 250 ms blink (general fault)`,render:e=>Math.floor(e*4)%2==0?[239,68,68]:[40,16,18]},{id:`write_failed`,label:`write_failed`,desc:`Red stuck bar (eMMC/storage write fault)`,render:(e,t,n)=>t<Math.floor(n*.62)?[229,57,53]:[48,16,18]},{id:`verify_mismatch`,label:`verify_mismatch`,desc:`Red / violet cross-fade (digest mismatch)`,render:e=>d([239,68,68],[168,85,247],.5+.5*Math.sin(e*3.8))},{id:`image_refused`,label:`image_refused`,desc:`Solid orange (untrusted signature or wrong board)`,render:()=>[249,115,22]}];function m(e){let t=``;for(let e=0;e<16;e++){let n=-Math.PI/2+e/16*Math.PI*2,r=(42+Math.cos(n)*31).toFixed(2),i=(42+Math.sin(n)*31).toFixed(2);t+=`<circle class="led-px" data-led-i="${e}" cx="${r}" cy="${i}" r="3.8" fill="#1e2430" />`}return`<svg class="led-ring-svg" viewBox="0 0 84 84" data-led-ring="${e}" aria-hidden="true">
+</svg>`};function f(e){return`<div class="pd-widget-host" data-widget="${e}"></div>`}function p(e){let t=[];return e.querySelectorAll(`[data-widget]`).forEach(e=>{let n=e.dataset.widget;n===`led-rings-showcase`?t.push(y(e)):n===`cv-filters-demo`?C(e):n===`cv-color-morph-demo`&&O(e)}),()=>{for(let e of t)e()}}var m=(e,t)=>[Math.round(Math.max(0,Math.min(255,e[0]*t))),Math.round(Math.max(0,Math.min(255,e[1]*t))),Math.round(Math.max(0,Math.min(255,e[2]*t)))],h=(e,t,n)=>[Math.round(e[0]+(t[0]-e[0])*n),Math.round(e[1]+(t[1]-e[1])*n),Math.round(e[2]+(t[2]-e[2])*n)],g=[255,224,178],_=[{id:`idle`,label:`idle`,desc:`Off — ready or yielded to app/LED Studio`,render:()=>[22,26,34]},{id:`waiting`,label:`waiting`,desc:`Warm white slow breath (awaiting host / flash)`,render:e=>m(g,.14+.72*(.5+.5*Math.sin(e*2.2)))},{id:`connected`,label:`connected`,desc:`Warm white smooth fade-up (host session active)`,render:e=>{let t=e*.45%1;return m(g,.25+.7*(t<.55?t/.55:1-(t-.55)*.35))}},{id:`receiving`,label:`receiving`,desc:`Blue blink (streaming image over USB/Orion)`,render:e=>Math.floor(e*3.5)%2==0?[59,130,246]:[18,36,72]},{id:`writing`,label:`writing`,desc:`Green progress bar filling over dim green`,render:(e,t,n)=>t<Math.floor(e*.35%1*(n+1))?[16,215,130]:[12,54,38]},{id:`verifying`,label:`verifying`,desc:`Yellow chase (SHA-256 block verification)`,render:(e,t,n)=>{let r=(Math.floor(e*14)%n-t+n)%n;return r===0?[250,204,21]:r<4?m([250,204,21],1-r*.24):[45,38,14]}},{id:`backing_up`,label:`backing_up`,desc:`Teal progress bar (/data backup snapshot)`,render:(e,t,n)=>t<Math.floor(e*.32%1*(n+1))?[20,184,166]:[14,48,48]},{id:`erasing`,label:`erasing`,desc:`Amber comet (clearing partition / slot)`,render:(e,t,n)=>{let r=(Math.floor(e*12)%n-t+n)%n;return r<5?m([245,158,11],(1-r/5)**1.4):[34,24,14]}},{id:`done`,label:`done`,desc:`Solid green (held 5 s on completion)`,render:()=>[16,195,125]},{id:`locate`,label:`locate`,desc:`Fast white 250 ms blink (physical board find)`,render:e=>Math.floor(e*4)%2==0?[255,255,255]:[26,30,38]},{id:`link_lost`,label:`link_lost`,desc:`Red slow breath (Orion/host link dropped)`,render:e=>m([229,72,77],.12+.85*(.5+.5*Math.sin(e*2.5)))},{id:`failed`,label:`failed`,desc:`Fast red 250 ms blink (general fault)`,render:e=>Math.floor(e*4)%2==0?[239,68,68]:[40,16,18]},{id:`write_failed`,label:`write_failed`,desc:`Red stuck bar (eMMC/storage write fault)`,render:(e,t,n)=>t<Math.floor(n*.62)?[229,57,53]:[48,16,18]},{id:`verify_mismatch`,label:`verify_mismatch`,desc:`Red / violet cross-fade (digest mismatch)`,render:e=>h([239,68,68],[168,85,247],.5+.5*Math.sin(e*3.8))},{id:`image_refused`,label:`image_refused`,desc:`Solid orange (untrusted signature or wrong board)`,render:()=>[249,115,22]}];function v(e){let t=``;for(let e=0;e<16;e++){let n=-Math.PI/2+e/16*Math.PI*2,r=(42+Math.cos(n)*31).toFixed(2),i=(42+Math.sin(n)*31).toFixed(2);t+=`<circle class="led-px" data-led-i="${e}" cx="${r}" cy="${i}" r="3.8" fill="#1e2430" />`}return`<svg class="led-ring-svg" viewBox="0 0 84 84" data-led-ring="${e}" aria-hidden="true">
     <circle cx="42" cy="42" r="37" fill="#0b0e13" stroke="var(--border)" stroke-width="1.2" />
     <circle cx="42" cy="42" r="22" fill="var(--inset)" stroke="var(--hairline)" stroke-width="1" />
     <circle cx="42" cy="42" r="9" fill="#0a0c10" stroke="var(--border)" stroke-width="1" />
     ${t}
-  </svg>`}function h(e){e.innerHTML=`
+  </svg>`}function y(e){e.innerHTML=`
     <div class="led-grid" data-led-showcase>
-      ${p.map(e=>`
+      ${_.map(e=>`
         <div class="led-card" data-led-state="${e.id}">
-          ${m(e.id)}
+          ${v(e.id)}
           <div class="led-name">${e.label}</div>
           <div class="led-desc">${e.desc}</div>
         </div>`).join(``)}
@@ -1501,10 +1768,10 @@ pub fn fuse_cameras(
       <div class="led-prio-item"><div class="led-prio-rank">LAYER 3</div><div class="led-prio-name">state</div><div class="led-prio-note">Flashing, verify, link_lost &amp; faults</div></div>
       <div class="led-prio-item"><div class="led-prio-rank">LAYER 4</div><div class="led-prio-name">lamp</div><div class="led-prio-note">Camera illumination override</div></div>
       <div class="led-prio-item top"><div class="led-prio-rank">LAYER 5 (TOP)</div><div class="led-prio-name">locate</div><div class="led-prio-note">Always wins for physical board find</div></div>
-    </div>`;let t=new Map;for(let n of p){let r=e.querySelector(`[data-led-ring="${n.id}"]`);r&&t.set(n.id,Array.from(r.querySelectorAll(`.led-px`)))}let n=0,r=0,i=performance.now(),a=e=>{if(n=requestAnimationFrame(a),e-r<40)return;r=e;let o=(e-i)/1e3;for(let e of p){let n=t.get(e.id);if(n)for(let t=0;t<n.length;t++){let[r,i,a]=e.render(o,t,n.length),s=`rgb(${r},${i},${a})`;n[t].setAttribute(`fill`,s)}}};return n=requestAnimationFrame(a),()=>cancelAnimationFrame(n)}var g=[{id:`raw`,label:`Raw Frame`,node:`styx.source`,us:0,paramLabel:`Sensor Noise`,min:0,max:32,def:14,explain:`Synthetic 1280×800 global-shutter preview featuring an AprilTag 36h11 fiducial, orange game piece, and slight barrel lens distortion + sensor noise.`},{id:`gaussian`,label:`Gaussian Blur`,node:`eidos:filter.gaussian`,us:180,paramLabel:`Kernel Radius`,min:1,max:4,def:2,explain:`Separable 2D Gaussian smoothing suppresses high-frequency sensor grain before edge or threshold stages without shifting tag centers.`},{id:`median`,label:`Median Denoise`,node:`eidos:filter.median`,us:340,paramLabel:`Window Size`,min:1,max:2,def:1,explain:`Non-linear rank filter eliminates salt-and-pepper hot pixels while keeping sharp fiducial edges crisp.`},{id:`sobel`,label:`Sobel Gradient`,node:`eidos:filter.sobel`,us:220,paramLabel:`Gain`,min:1,max:4,def:2,explain:`Computes directional X/Y intensity derivatives |∇I| to highlight high-contrast tag borders and field geometry.`},{id:`canny`,label:`Canny Edges`,node:`eidos:filter.canny`,us:390,paramLabel:`Threshold`,min:30,max:140,def:75,explain:`Non-maximum suppression + hysteresis extracts clean 1-pixel binary contours ready for quad or shape detection.`},{id:`pyramid`,label:`Pyramid Downscale`,node:`eidos:filter.pyramid_down`,us:95,paramLabel:`Decimation`,min:2,max:6,def:3,explain:`2×–4× area decimation slashes downstream CPU time by 4×–16× while preserving large fiducial quads.`},{id:`undistort`,label:`Undistort`,node:`eidos:calib.undistort`,us:410,paramLabel:`k1 Correction`,min:10,max:45,def:28,explain:`Applies intrinsic radial/tangential calibration (k1, k2, p1, p2) to straighten curved wide-angle barrel edges back into true straight lines.`}];function _(e,t,n,r){let i=document.createElement(`canvas`);i.width=e,i.height=t;let a=i.getContext(`2d`);a.fillStyle=`#1c222d`,a.fillRect(0,0,e,t),a.strokeStyle=`#334155`,a.lineWidth=2;for(let n=20;n<e;n+=40)a.beginPath(),a.moveTo(n,0),a.lineTo(n,t),a.stroke();a.strokeStyle=`#e5484d`,a.lineWidth=4,a.beginPath(),a.moveTo(0,t-22),a.lineTo(e,t-22),a.stroke(),a.fillStyle=`#f8fafc`,a.fillRect(28,26,112,112),a.fillStyle=`#090b0f`,a.fillRect(36,34,96,96);let o=[[1,0,1,1,0,1],[0,1,1,0,1,0],[1,1,0,1,1,0],[0,0,1,0,0,1],[1,0,1,1,0,1],[0,1,0,1,1,0]];a.fillStyle=`#f8fafc`;for(let e=0;e<6;e++)for(let t=0;t<6;t++)o[e][t]&&a.fillRect(36+(t+1)*12,34+(e+1)*12,12,12);a.beginPath(),a.arc(212,96,34,0,Math.PI*2),a.fillStyle=`#f97316`,a.fill(),a.beginPath(),a.arc(212,96,17,0,Math.PI*2),a.fillStyle=`#1c222d`,a.fill();let s=a.getImageData(0,0,e,t),c=new ImageData(e,t),l=e/2,u=t/2,d=l*l+u*u,f=1337,p=()=>(f=f*1664525+0x3c6ef35f>>>0,(f&65535)/65535);for(let i=0;i<t;i++)for(let a=0;a<e;a++){let o=a-l,f=i-u,m=1+r*((o*o+f*f)/d),h=Math.round(l+o*m),g=Math.round(u+f*m),_=(i*e+a)*4;if(h>=0&&h<e&&g>=0&&g<t){let t=(g*e+h)*4,r=(p()-.5)*2*n,i=p()>.994?140:p()<.005?-140:0;c.data[_]=Math.max(0,Math.min(255,s.data[t]+r+i)),c.data[_+1]=Math.max(0,Math.min(255,s.data[t+1]+r+i)),c.data[_+2]=Math.max(0,Math.min(255,s.data[t+2]+r+i)),c.data[_+3]=255}else c.data[_]=10,c.data[_+1]=13,c.data[_+2]=18,c.data[_+3]=255}return c}function v(e,t,n){let{width:r,height:i,data:a}=e,o=new ImageData(r,i),s=o.data;if(t===`raw`)return s.set(a),o;if(t===`gaussian`){let e=Math.max(1,Math.min(4,Math.round(n))),t=new Uint8ClampedArray(a.length);for(let n=0;n<i;n++)for(let i=0;i<r;i++){let o=0,s=0,c=0,l=0;for(let t=-e;t<=e;t++){let u=Math.max(0,Math.min(r-1,i+t)),d=e+1-Math.abs(t),f=(n*r+u)*4;o+=a[f]*d,s+=a[f+1]*d,c+=a[f+2]*d,l+=d}let u=(n*r+i)*4;t[u]=o/l,t[u+1]=s/l,t[u+2]=c/l,t[u+3]=255}for(let n=0;n<i;n++)for(let a=0;a<r;a++){let o=0,c=0,l=0,u=0;for(let s=-e;s<=e;s++){let d=Math.max(0,Math.min(i-1,n+s)),f=e+1-Math.abs(s),p=(d*r+a)*4;o+=t[p]*f,c+=t[p+1]*f,l+=t[p+2]*f,u+=f}let d=(n*r+a)*4;s[d]=o/u,s[d+1]=c/u,s[d+2]=l/u,s[d+3]=255}return o}if(t===`median`){let e=Math.max(1,Math.min(2,Math.round(n))),t=[],c=[],l=[];for(let n=0;n<i;n++)for(let o=0;o<r;o++){t.length=0,c.length=0,l.length=0;for(let s=-e;s<=e;s++){let u=Math.max(0,Math.min(i-1,n+s));for(let n=-e;n<=e;n++){let e=Math.max(0,Math.min(r-1,o+n)),i=(u*r+e)*4;t.push(a[i]),c.push(a[i+1]),l.push(a[i+2])}}t.sort((e,t)=>e-t),c.sort((e,t)=>e-t),l.sort((e,t)=>e-t);let u=t.length>>1,d=(n*r+o)*4;s[d]=t[u],s[d+1]=c[u],s[d+2]=l[u],s[d+3]=255}return o}if(t===`sobel`||t===`canny`){let e=new Float32Array(r*i);for(let t=0;t<r*i;t++)e[t]=.299*a[t*4]+.587*a[t*4+1]+.114*a[t*4+2];for(let a=1;a<i-1;a++)for(let i=1;i<r-1;i++){let o=-e[(a-1)*r+(i-1)]+e[(a-1)*r+(i+1)]-2*e[a*r+(i-1)]+2*e[a*r+(i+1)]-e[(a+1)*r+(i-1)]+e[(a+1)*r+(i+1)],c=-e[(a-1)*r+(i-1)]-2*e[(a-1)*r+i]-e[(a-1)*r+(i+1)]+e[(a+1)*r+(i-1)]+2*e[(a+1)*r+i]+e[(a+1)*r+(i+1)],l=Math.hypot(o,c),u=(a*r+i)*4;if(t===`sobel`){let e=Math.min(255,.45*n*l);s[u]=e,s[u+1]=e*.92,s[u+2]=e*.96,s[u+3]=255}else{let e=l>n*2.1;s[u]=e?229:11,s[u+1]=e?72:14,s[u+2]=e?77:19,s[u+3]=255}}return o}if(t===`pyramid`){let e=Math.max(2,Math.min(6,Math.round(n)));for(let t=0;t<i;t+=e)for(let n=0;n<r;n+=e){let o=0,c=0,l=0,u=0;for(let s=0;s<e&&t+s<i;s++)for(let i=0;i<e&&n+i<r;i++){let e=((t+s)*r+(n+i))*4;o+=a[e],c+=a[e+1],l+=a[e+2],u++}o/=u,c/=u,l/=u;for(let a=0;a<e&&t+a<i;a++)for(let i=0;i<e&&n+i<r;i++){let e=((t+a)*r+(n+i))*4;s[e]=o,s[e+1]=c,s[e+2]=l,s[e+3]=255}}return o}let c=-(n/100),l=r/2,u=i/2,d=l*l+u*u;for(let e=0;e<i;e++)for(let t=0;t<r;t++){let n=t-l,o=e-u,f=1+c*((n*n+o*o)/d),p=Math.round(l+n*f),m=Math.round(u+o*f),h=(e*r+t)*4;if(p>=0&&p<r&&m>=0&&m<i){let e=(m*r+p)*4;s[h]=a[e],s[h+1]=a[e+1],s[h+2]=a[e+2],s[h+3]=255}else s[h]=10,s[h+1]=13,s[h+2]=18,s[h+3]=255}return o}function y(e){let t=`gaussian`,n=2;e.innerHTML=`
+    </div>`;let t=new Map;for(let n of _){let r=e.querySelector(`[data-led-ring="${n.id}"]`);r&&t.set(n.id,Array.from(r.querySelectorAll(`.led-px`)))}let n=0,r=0,i=performance.now(),a=e=>{if(n=requestAnimationFrame(a),e-r<40)return;r=e;let o=(e-i)/1e3;for(let e of _){let n=t.get(e.id);if(n)for(let t=0;t<n.length;t++){let[r,i,a]=e.render(o,t,n.length),s=`rgb(${r},${i},${a})`;n[t].setAttribute(`fill`,s)}}};return n=requestAnimationFrame(a),()=>cancelAnimationFrame(n)}var b=[{id:`raw`,label:`Raw Frame`,node:`styx.source`,us:0,paramLabel:`Sensor Noise`,min:0,max:32,def:14,explain:`Synthetic 1280×800 global-shutter preview featuring an AprilTag 36h11 fiducial, orange game piece, and slight barrel lens distortion + sensor noise.`},{id:`gaussian`,label:`Gaussian Blur`,node:`eidos:filter.gaussian`,us:180,paramLabel:`Kernel Radius`,min:1,max:4,def:2,explain:`Separable 2D Gaussian smoothing suppresses high-frequency sensor grain before edge or threshold stages without shifting tag centers.`},{id:`median`,label:`Median Denoise`,node:`eidos:filter.median`,us:340,paramLabel:`Window Size`,min:1,max:2,def:1,explain:`Non-linear rank filter eliminates salt-and-pepper hot pixels while keeping sharp fiducial edges crisp.`},{id:`sobel`,label:`Sobel Gradient`,node:`eidos:filter.sobel`,us:220,paramLabel:`Gain`,min:1,max:4,def:2,explain:`Computes directional X/Y intensity derivatives |∇I| to highlight high-contrast tag borders and field geometry.`},{id:`canny`,label:`Canny Edges`,node:`eidos:filter.canny`,us:390,paramLabel:`Threshold`,min:30,max:140,def:75,explain:`Non-maximum suppression + hysteresis extracts clean 1-pixel binary contours ready for quad or shape detection.`},{id:`pyramid`,label:`Pyramid Downscale`,node:`eidos:filter.pyramid_down`,us:95,paramLabel:`Decimation`,min:2,max:6,def:3,explain:`2×–4× area decimation slashes downstream CPU time by 4×–16× while preserving large fiducial quads.`},{id:`undistort`,label:`Undistort`,node:`eidos:calib.undistort`,us:410,paramLabel:`k1 Correction`,min:10,max:45,def:28,explain:`Applies intrinsic radial/tangential calibration (k1, k2, p1, p2) to straighten curved wide-angle barrel edges back into true straight lines.`}];function x(e,t,n,r){let i=document.createElement(`canvas`);i.width=e,i.height=t;let a=i.getContext(`2d`);a.fillStyle=`#1c222d`,a.fillRect(0,0,e,t),a.strokeStyle=`#334155`,a.lineWidth=2;for(let n=20;n<e;n+=40)a.beginPath(),a.moveTo(n,0),a.lineTo(n,t),a.stroke();a.strokeStyle=`#e5484d`,a.lineWidth=4,a.beginPath(),a.moveTo(0,t-22),a.lineTo(e,t-22),a.stroke(),a.fillStyle=`#f8fafc`,a.fillRect(28,26,112,112),a.fillStyle=`#090b0f`,a.fillRect(36,34,96,96);let o=[[1,0,1,1,0,1],[0,1,1,0,1,0],[1,1,0,1,1,0],[0,0,1,0,0,1],[1,0,1,1,0,1],[0,1,0,1,1,0]];a.fillStyle=`#f8fafc`;for(let e=0;e<6;e++)for(let t=0;t<6;t++)o[e][t]&&a.fillRect(36+(t+1)*12,34+(e+1)*12,12,12);a.beginPath(),a.arc(212,96,34,0,Math.PI*2),a.fillStyle=`#f97316`,a.fill(),a.beginPath(),a.arc(212,96,17,0,Math.PI*2),a.fillStyle=`#1c222d`,a.fill();let s=a.getImageData(0,0,e,t),c=new ImageData(e,t),l=e/2,u=t/2,d=l*l+u*u,f=1337,p=()=>(f=f*1664525+0x3c6ef35f>>>0,(f&65535)/65535);for(let i=0;i<t;i++)for(let a=0;a<e;a++){let o=a-l,f=i-u,m=1+r*((o*o+f*f)/d),h=Math.round(l+o*m),g=Math.round(u+f*m),_=(i*e+a)*4;if(h>=0&&h<e&&g>=0&&g<t){let t=(g*e+h)*4,r=(p()-.5)*2*n,i=p()>.994?140:p()<.005?-140:0;c.data[_]=Math.max(0,Math.min(255,s.data[t]+r+i)),c.data[_+1]=Math.max(0,Math.min(255,s.data[t+1]+r+i)),c.data[_+2]=Math.max(0,Math.min(255,s.data[t+2]+r+i)),c.data[_+3]=255}else c.data[_]=10,c.data[_+1]=13,c.data[_+2]=18,c.data[_+3]=255}return c}function S(e,t,n){let{width:r,height:i,data:a}=e,o=new ImageData(r,i),s=o.data;if(t===`raw`)return s.set(a),o;if(t===`gaussian`){let e=Math.max(1,Math.min(4,Math.round(n))),t=new Uint8ClampedArray(a.length);for(let n=0;n<i;n++)for(let i=0;i<r;i++){let o=0,s=0,c=0,l=0;for(let t=-e;t<=e;t++){let u=Math.max(0,Math.min(r-1,i+t)),d=e+1-Math.abs(t),f=(n*r+u)*4;o+=a[f]*d,s+=a[f+1]*d,c+=a[f+2]*d,l+=d}let u=(n*r+i)*4;t[u]=o/l,t[u+1]=s/l,t[u+2]=c/l,t[u+3]=255}for(let n=0;n<i;n++)for(let a=0;a<r;a++){let o=0,c=0,l=0,u=0;for(let s=-e;s<=e;s++){let d=Math.max(0,Math.min(i-1,n+s)),f=e+1-Math.abs(s),p=(d*r+a)*4;o+=t[p]*f,c+=t[p+1]*f,l+=t[p+2]*f,u+=f}let d=(n*r+a)*4;s[d]=o/u,s[d+1]=c/u,s[d+2]=l/u,s[d+3]=255}return o}if(t===`median`){let e=Math.max(1,Math.min(2,Math.round(n))),t=[],c=[],l=[];for(let n=0;n<i;n++)for(let o=0;o<r;o++){t.length=0,c.length=0,l.length=0;for(let s=-e;s<=e;s++){let u=Math.max(0,Math.min(i-1,n+s));for(let n=-e;n<=e;n++){let e=Math.max(0,Math.min(r-1,o+n)),i=(u*r+e)*4;t.push(a[i]),c.push(a[i+1]),l.push(a[i+2])}}t.sort((e,t)=>e-t),c.sort((e,t)=>e-t),l.sort((e,t)=>e-t);let u=t.length>>1,d=(n*r+o)*4;s[d]=t[u],s[d+1]=c[u],s[d+2]=l[u],s[d+3]=255}return o}if(t===`sobel`||t===`canny`){let e=new Float32Array(r*i);for(let t=0;t<r*i;t++)e[t]=.299*a[t*4]+.587*a[t*4+1]+.114*a[t*4+2];for(let a=1;a<i-1;a++)for(let i=1;i<r-1;i++){let o=-e[(a-1)*r+(i-1)]+e[(a-1)*r+(i+1)]-2*e[a*r+(i-1)]+2*e[a*r+(i+1)]-e[(a+1)*r+(i-1)]+e[(a+1)*r+(i+1)],c=-e[(a-1)*r+(i-1)]-2*e[(a-1)*r+i]-e[(a-1)*r+(i+1)]+e[(a+1)*r+(i-1)]+2*e[(a+1)*r+i]+e[(a+1)*r+(i+1)],l=Math.hypot(o,c),u=(a*r+i)*4;if(t===`sobel`){let e=Math.min(255,.45*n*l);s[u]=e,s[u+1]=e*.92,s[u+2]=e*.96,s[u+3]=255}else{let e=l>n*2.1;s[u]=e?229:11,s[u+1]=e?72:14,s[u+2]=e?77:19,s[u+3]=255}}return o}if(t===`pyramid`){let e=Math.max(2,Math.min(6,Math.round(n)));for(let t=0;t<i;t+=e)for(let n=0;n<r;n+=e){let o=0,c=0,l=0,u=0;for(let s=0;s<e&&t+s<i;s++)for(let i=0;i<e&&n+i<r;i++){let e=((t+s)*r+(n+i))*4;o+=a[e],c+=a[e+1],l+=a[e+2],u++}o/=u,c/=u,l/=u;for(let a=0;a<e&&t+a<i;a++)for(let i=0;i<e&&n+i<r;i++){let e=((t+a)*r+(n+i))*4;s[e]=o,s[e+1]=c,s[e+2]=l,s[e+3]=255}}return o}let c=-(n/100),l=r/2,u=i/2,d=l*l+u*u;for(let e=0;e<i;e++)for(let t=0;t<r;t++){let n=t-l,o=e-u,f=1+c*((n*n+o*o)/d),p=Math.round(l+n*f),m=Math.round(u+o*f),h=(e*r+t)*4;if(p>=0&&p<r&&m>=0&&m<i){let e=(m*r+p)*4;s[h]=a[e],s[h+1]=a[e+1],s[h+2]=a[e+2],s[h+3]=255}else s[h]=10,s[h+1]=13,s[h+2]=18,s[h+3]=255}return o}function C(e){let t=`gaussian`,n=2;e.innerHTML=`
     <div class="cv-lab" data-cv-lab="filters">
       <div class="cv-lab-bar">
-        ${g.map(e=>`<button type="button" class="cv-op-btn${e.id===t?` active`:``}" data-cv-op="${e.id}">${e.label}</button>`).join(``)}
+        ${b.map(e=>`<button type="button" class="cv-op-btn${e.id===t?` active`:``}" data-cv-op="${e.id}">${e.label}</button>`).join(``)}
       </div>
       <div class="cv-lab-body">
         <div class="cv-pane">
@@ -1522,13 +1789,13 @@ pub fn fuse_cameras(
           <input type="range" data-cv-slider min="1" max="4" step="1" value="2" />
           <strong data-cv-param-val>2</strong>
         </label>
-        <span class="cv-stat" data-cv-stat>~180 µs on CM5</span>
+        <span class="cv-stat" data-cv-stat>~180 µs on Raze</span>
         <div class="cv-explain" data-cv-explain></div>
       </div>
-    </div>`;let r=e.querySelector(`[data-cv-in]`),i=e.querySelector(`[data-cv-out]`),a=r.getContext(`2d`),o=i.getContext(`2d`),s=e.querySelector(`[data-cv-slider]`),c=e.querySelector(`[data-cv-param-lbl]`),l=e.querySelector(`[data-cv-param-val]`),u=e.querySelector(`[data-cv-out-title]`),d=e.querySelector(`[data-cv-node]`),f=e.querySelector(`[data-cv-stat]`),p=e.querySelector(`[data-cv-explain]`),m=_(280,180,14,.28),h=()=>{let e=g.find(e=>e.id===t),r=t===`raw`?_(280,180,n,.28):m;a.putImageData(r,0,0);let i=v(r,t,n);o.putImageData(i,0,0),u.textContent=`OUTPUT · ${e.label}`,d.textContent=e.node,c.textContent=e.paramLabel,l.textContent=String(n),f.textContent=e.us===0?`0 µs (passthrough)`:`~${e.us} µs on CM5`,p.textContent=e.explain};e.addEventListener(`click`,r=>{let i=r.target?.closest(`[data-cv-op]`);if(!i)return;t=i.dataset.cvOp;let a=g.find(e=>e.id===t);n=a.def,s.min=String(a.min),s.max=String(a.max),s.value=String(a.def),e.querySelectorAll(`[data-cv-op]`).forEach(e=>e.classList.toggle(`active`,e===i)),h()}),s.addEventListener(`input`,()=>{n=Number(s.value),h()}),h()}var b=[{id:`source`,label:`Source Frame`,node:`styx.source`,explain:`FRC field scene with two orange game pieces, reflective glare pinholes, blue alliance bumper clutter, and random bright speckles.`},{id:`hsv`,label:`HSV Color Mask`,node:`eidos:color.hsv_threshold`,explain:`Isolates pixels within the target Hue/Saturation/Value band — drops blue clutter immediately, leaving target shapes plus tiny speckles and glare holes.`},{id:`otsu`,label:`Otsu Threshold`,node:`eidos:threshold.otsu`,explain:`Automatic grayscale luminance thresholding separates bright foreground objects from dark carpet without manual lighting constants.`},{id:`erode`,label:`Erode`,node:`eidos:morph.erode`,explain:`Shrinks white foreground regions by the structuring radius — deletes isolated speckle noise, slightly thinning true targets.`},{id:`dilate`,label:`Dilate`,node:`eidos:morph.dilate`,explain:`Expands white foreground regions — closes tiny internal glare pinholes and bridges split target fragments.`},{id:`open`,label:`Morph Open`,node:`eidos:morph.open`,explain:`Erode → Dilate cleanly wipes away background salt noise while restoring the true game piece area.`},{id:`close`,label:`Morph Close`,node:`eidos:morph.close`,explain:`Dilate → Erode seals internal specular glare holes inside the game piece before contour fitting.`},{id:`contours`,label:`Contours & Centroids`,node:`eidos:contours.extract`,explain:`Connected-component extraction filters blobs by area, fits bounding boxes, and outputs target centroids (cx, cy) & yaw angles for robot aiming.`}];function x(e,t){let n=document.createElement(`canvas`);n.width=e,n.height=t;let r=n.getContext(`2d`);r.fillStyle=`#181d26`,r.fillRect(0,0,e,t),r.fillStyle=`#2563eb`,r.fillRect(14,18,86,30),r.fillStyle=`#64748b`,r.fillRect(184,14,78,22);let i=(e,t,n)=>{r.beginPath(),r.arc(e,t,n,0,Math.PI*2),r.fillStyle=`#f97316`,r.fill(),r.beginPath(),r.arc(e,t,n*.42,0,Math.PI*2),r.fillStyle=`#181d26`,r.fill(),r.fillStyle=`#1e293b`,r.fillRect(e-n*.68,t-3,3,3),r.fillRect(e+n*.55,t+4,3,3)};i(88,114,34),i(204,108,26),r.fillStyle=`#fb923c`;for(let[e,t]of[[28,82],[148,48],[156,152],[254,62],[42,162],[248,156],[132,92]])r.fillRect(e,t,2,2);return r.getImageData(0,0,e,t)}function S(e,t,n){let r=e/255,i=t/255,a=n/255,o=Math.max(r,i,a),s=o-Math.min(r,i,a),c=0;s>0&&(c=o===r?60*((i-a)/s%6):o===i?60*((a-r)/s+2):60*((r-i)/s+4),c<0&&(c+=360));let l=o===0?0:s/o;return[c,l,o]}function C(e,t,n,r,i){let a=new Uint8Array(t*n);for(let o=0;o<n;o++)for(let s=0;s<t;s++){let c=+!i;e:for(let a=-r;a<=r;a++){let l=o+a;if(!(l<0||l>=n))for(let n=-r;n<=r;n++){let r=s+n;if(r<0||r>=t)continue;let a=e[l*t+r];if(i&&a===1){c=1;break e}if(!i&&a===0){c=0;break e}}}a[o*t+s]=c}return a}function w(e){let t=`contours`,n=24,r=2;e.innerHTML=`
+    </div>`;let r=e.querySelector(`[data-cv-in]`),i=e.querySelector(`[data-cv-out]`),a=r.getContext(`2d`),o=i.getContext(`2d`),s=e.querySelector(`[data-cv-slider]`),c=e.querySelector(`[data-cv-param-lbl]`),l=e.querySelector(`[data-cv-param-val]`),u=e.querySelector(`[data-cv-out-title]`),d=e.querySelector(`[data-cv-node]`),f=e.querySelector(`[data-cv-stat]`),p=e.querySelector(`[data-cv-explain]`),m=x(280,180,14,.28),h=()=>{let e=b.find(e=>e.id===t),r=t===`raw`?x(280,180,n,.28):m;a.putImageData(r,0,0);let i=S(r,t,n);o.putImageData(i,0,0),u.textContent=`OUTPUT · ${e.label}`,d.textContent=e.node,c.textContent=e.paramLabel,l.textContent=String(n),f.textContent=e.us===0?`0 µs (passthrough)`:`~${e.us} µs on Raze`,p.textContent=e.explain};e.addEventListener(`click`,r=>{let i=r.target?.closest(`[data-cv-op]`);if(!i)return;t=i.dataset.cvOp;let a=b.find(e=>e.id===t);n=a.def,s.min=String(a.min),s.max=String(a.max),s.value=String(a.def),e.querySelectorAll(`[data-cv-op]`).forEach(e=>e.classList.toggle(`active`,e===i)),h()}),s.addEventListener(`input`,()=>{n=Number(s.value),h()}),h()}var w=[{id:`source`,label:`Source Frame`,node:`styx.source`,explain:`FRC field scene with two orange game pieces, reflective glare pinholes, blue alliance bumper clutter, and random bright speckles.`},{id:`hsv`,label:`HSV Color Mask`,node:`eidos:color.hsv_threshold`,explain:`Isolates pixels within the target Hue/Saturation/Value band — drops blue clutter immediately, leaving target shapes plus tiny speckles and glare holes.`},{id:`otsu`,label:`Otsu Threshold`,node:`eidos:threshold.otsu`,explain:`Automatic grayscale luminance thresholding separates bright foreground objects from dark carpet without manual lighting constants.`},{id:`erode`,label:`Erode`,node:`eidos:morph.erode`,explain:`Shrinks white foreground regions by the structuring radius — deletes isolated speckle noise, slightly thinning true targets.`},{id:`dilate`,label:`Dilate`,node:`eidos:morph.dilate`,explain:`Expands white foreground regions — closes tiny internal glare pinholes and bridges split target fragments.`},{id:`open`,label:`Morph Open`,node:`eidos:morph.open`,explain:`Erode → Dilate cleanly wipes away background salt noise while restoring the true game piece area.`},{id:`close`,label:`Morph Close`,node:`eidos:morph.close`,explain:`Dilate → Erode seals internal specular glare holes inside the game piece before contour fitting.`},{id:`contours`,label:`Contours & Centroids`,node:`eidos:contours.extract`,explain:`Connected-component extraction filters blobs by area, fits bounding boxes, and outputs target centroids (cx, cy) & yaw angles for robot aiming.`}];function T(e,t){let n=document.createElement(`canvas`);n.width=e,n.height=t;let r=n.getContext(`2d`);r.fillStyle=`#181d26`,r.fillRect(0,0,e,t),r.fillStyle=`#2563eb`,r.fillRect(14,18,86,30),r.fillStyle=`#64748b`,r.fillRect(184,14,78,22);let i=(e,t,n)=>{r.beginPath(),r.arc(e,t,n,0,Math.PI*2),r.fillStyle=`#f97316`,r.fill(),r.beginPath(),r.arc(e,t,n*.42,0,Math.PI*2),r.fillStyle=`#181d26`,r.fill(),r.fillStyle=`#1e293b`,r.fillRect(e-n*.68,t-3,3,3),r.fillRect(e+n*.55,t+4,3,3)};i(88,114,34),i(204,108,26),r.fillStyle=`#fb923c`;for(let[e,t]of[[28,82],[148,48],[156,152],[254,62],[42,162],[248,156],[132,92]])r.fillRect(e,t,2,2);return r.getImageData(0,0,e,t)}function E(e,t,n){let r=e/255,i=t/255,a=n/255,o=Math.max(r,i,a),s=o-Math.min(r,i,a),c=0;s>0&&(c=o===r?60*((i-a)/s%6):o===i?60*((a-r)/s+2):60*((r-i)/s+4),c<0&&(c+=360));let l=o===0?0:s/o;return[c,l,o]}function D(e,t,n,r,i){let a=new Uint8Array(t*n);for(let o=0;o<n;o++)for(let s=0;s<t;s++){let c=+!i;e:for(let a=-r;a<=r;a++){let l=o+a;if(!(l<0||l>=n))for(let n=-r;n<=r;n++){let r=s+n;if(r<0||r>=t)continue;let a=e[l*t+r];if(i&&a===1){c=1;break e}if(!i&&a===0){c=0;break e}}}a[o*t+s]=c}return a}function O(e){let t=`contours`,n=24,r=2;e.innerHTML=`
     <div class="cv-lab" data-cv-lab="color-morph">
       <div class="cv-lab-bar">
-        ${b.map(e=>`<button type="button" class="cv-op-btn${e.id===t?` active`:``}" data-cm-op="${e.id}">${e.label}</button>`).join(``)}
+        ${w.map(e=>`<button type="button" class="cv-op-btn${e.id===t?` active`:``}" data-cm-op="${e.id}">${e.label}</button>`).join(``)}
       </div>
       <div class="cv-lab-body">
         <div class="cv-pane">
@@ -1554,41 +1821,45 @@ pub fn fuse_cameras(
         <span class="cv-stat" data-cm-stat>2 blobs detected</span>
         <div class="cv-explain" data-cm-explain></div>
       </div>
-    </div>`;let i=e.querySelector(`[data-cm-in]`),a=e.querySelector(`[data-cm-out]`),o=i.getContext(`2d`),s=a.getContext(`2d`),c=e.querySelector(`[data-cm-hue]`),l=e.querySelector(`[data-cm-rad]`),u=e.querySelector(`[data-cm-hue-val]`),d=e.querySelector(`[data-cm-rad-val]`),f=e.querySelector(`[data-cm-out-title]`),p=e.querySelector(`[data-cm-node]`),m=e.querySelector(`[data-cm-stat]`),h=e.querySelector(`[data-cm-explain]`),g=x(280,180);o.putImageData(g,0,0);let _=()=>{let e=b.find(e=>e.id===t);if(f.textContent=`OUTPUT · ${e.label}`,p.textContent=e.node,u.textContent=`${n}°`,d.textContent=`${r} px`,h.textContent=e.explain,t===`source`){s.putImageData(g,0,0),m.textContent=`RGB passthrough`;return}let i=new Uint8Array(50400);if(t===`otsu`)for(let e=0;e<50400;e++){let t=.299*g.data[e*4]+.587*g.data[e*4+1]+.114*g.data[e*4+2];i[e]=+(t>96)}else for(let e=0;e<50400;e++){let[t,r,a]=S(g.data[e*4],g.data[e*4+1],g.data[e*4+2]),o=Math.min(Math.abs(t-n),360-Math.abs(t-n));i[e]=+(o<=22&&r>=.45&&a>=.45)}if(t===`erode`?i=C(i,280,180,r,!1):t===`dilate`?i=C(i,280,180,r,!0):t===`open`?i=C(C(i,280,180,r,!1),280,180,r,!0):t===`close`?i=C(C(i,280,180,r,!0),280,180,r,!1):t===`contours`&&(i=C(C(i,280,180,r,!1),280,180,r,!0),i=C(C(i,280,180,r,!0),280,180,r,!1)),t===`contours`){s.putImageData(g,0,0);let e=new Uint8Array(50400),t=0,n=new Int32Array(50400);for(let r=0;r<180;r++)for(let a=0;a<280;a++){let o=r*280+a;if(!i[o]||e[o])continue;let c=0,l=0;n[l++]=o,e[o]=1;let u=a,d=a,f=r,p=r,m=0,h=0,g=0;for(;c<l;){let t=n[c++],r=t%280,a=(t-r)/280;g++,m+=r,h+=a,r<u&&(u=r),r>d&&(d=r),a<f&&(f=a),a>p&&(p=a),r>0&&i[t-1]&&!e[t-1]&&(e[t-1]=1,n[l++]=t-1),r<279&&i[t+1]&&!e[t+1]&&(e[t+1]=1,n[l++]=t+1),a>0&&i[t-280]&&!e[t-280]&&(e[t-280]=1,n[l++]=t-280),a<179&&i[t+280]&&!e[t+280]&&(e[t+280]=1,n[l++]=t+280)}if(g<90)continue;t++;let _=m/g,v=h/g;s.strokeStyle=`#10b981`,s.lineWidth=1.6,s.strokeRect(u-1,f-1,d-u+2,p-f+2),s.strokeStyle=`#e5484d`,s.beginPath(),s.moveTo(_-6,v),s.lineTo(_+6,v),s.moveTo(_,v-6),s.lineTo(_,v+6),s.stroke(),s.fillStyle=`#f1f5f9`,s.font=`10px monospace`,s.fillText(`#${t} (${Math.round(_)},${Math.round(v)})`,u,Math.max(11,f-4))}m.textContent=`${t} target${t===1?``:`s`} extracted`;return}let a=new ImageData(280,180),o=0;for(let e=0;e<50400;e++){let t=i[e]===1;t&&o++,a.data[e*4]=t?241:12,a.data[e*4+1]=t?245:15,a.data[e*4+2]=t?249:21,a.data[e*4+3]=255}s.putImageData(a,0,0),m.textContent=`${(o/50400*100).toFixed(1)}% foreground px`};e.addEventListener(`click`,n=>{let r=n.target?.closest(`[data-cm-op]`);r&&(t=r.dataset.cmOp,e.querySelectorAll(`[data-cm-op]`).forEach(e=>e.classList.toggle(`active`,e===r)),_())}),c.addEventListener(`input`,()=>{n=Number(c.value),_()}),l.addEventListener(`input`,()=>{r=Number(l.value),_()}),_()}function T(e){return e.replace(/&/g,`&amp;`).replace(/</g,`&lt;`).replace(/>/g,`&gt;`).replace(/"/g,`&quot;`)}function E(e){return e.replace(/<[^>]+>/g,` `).replace(/\s+/g,` `).trim()}function D(e){let t=e.trim().toLowerCase();if(!t)return[];let n=t.split(/\s+/).filter(Boolean),r=[];for(let e of o){let t=e.title.toLowerCase(),i=e.keywords.join(` `).toLowerCase(),a=`${t} ${e.lead.toLowerCase()} ${i} ${e.subgroup??``}`.toLowerCase();for(let o of e.sections){let s=o.heading.toLowerCase(),c=E(o.html),l=(o.code?.tabs??[]).map(e=>`${e.label} ${e.code}`).join(` `),u=`${a} ${s} ${c.toLowerCase()} ${l.toLowerCase()}`;if(n.every(e=>u.includes(e))){let a=0;for(let e of n)t.includes(e)&&(a+=50),s.includes(e)&&(a+=40),i.includes(e)&&(a+=20),c.toLowerCase().includes(e)&&(a+=5);let l=c.toLowerCase().indexOf(n[0]),u=l>30?l-30:0,d=(u>0?`…`:``)+c.slice(u,u+110)+(c.length>u+110?`…`:``);r.push({pageId:e.id,sectionId:o.id,pageTitle:e.title,sectionHeading:o.heading,snippet:d||e.lead,score:a})}}}return r.sort((e,t)=>t.score-e.score),r.slice(0,14)}function O(e,t,n){return`
+    </div>`;let i=e.querySelector(`[data-cm-in]`),a=e.querySelector(`[data-cm-out]`),o=i.getContext(`2d`),s=a.getContext(`2d`),c=e.querySelector(`[data-cm-hue]`),l=e.querySelector(`[data-cm-rad]`),u=e.querySelector(`[data-cm-hue-val]`),d=e.querySelector(`[data-cm-rad-val]`),f=e.querySelector(`[data-cm-out-title]`),p=e.querySelector(`[data-cm-node]`),m=e.querySelector(`[data-cm-stat]`),h=e.querySelector(`[data-cm-explain]`),g=T(280,180);o.putImageData(g,0,0);let _=()=>{let e=w.find(e=>e.id===t);if(f.textContent=`OUTPUT · ${e.label}`,p.textContent=e.node,u.textContent=`${n}°`,d.textContent=`${r} px`,h.textContent=e.explain,t===`source`){s.putImageData(g,0,0),m.textContent=`RGB passthrough`;return}let i=new Uint8Array(50400);if(t===`otsu`)for(let e=0;e<50400;e++){let t=.299*g.data[e*4]+.587*g.data[e*4+1]+.114*g.data[e*4+2];i[e]=+(t>96)}else for(let e=0;e<50400;e++){let[t,r,a]=E(g.data[e*4],g.data[e*4+1],g.data[e*4+2]),o=Math.min(Math.abs(t-n),360-Math.abs(t-n));i[e]=+(o<=22&&r>=.45&&a>=.45)}if(t===`erode`?i=D(i,280,180,r,!1):t===`dilate`?i=D(i,280,180,r,!0):t===`open`?i=D(D(i,280,180,r,!1),280,180,r,!0):t===`close`?i=D(D(i,280,180,r,!0),280,180,r,!1):t===`contours`&&(i=D(D(i,280,180,r,!1),280,180,r,!0),i=D(D(i,280,180,r,!0),280,180,r,!1)),t===`contours`){s.putImageData(g,0,0);let e=new Uint8Array(50400),t=0,n=new Int32Array(50400);for(let r=0;r<180;r++)for(let a=0;a<280;a++){let o=r*280+a;if(!i[o]||e[o])continue;let c=0,l=0;n[l++]=o,e[o]=1;let u=a,d=a,f=r,p=r,m=0,h=0,g=0;for(;c<l;){let t=n[c++],r=t%280,a=(t-r)/280;g++,m+=r,h+=a,r<u&&(u=r),r>d&&(d=r),a<f&&(f=a),a>p&&(p=a),r>0&&i[t-1]&&!e[t-1]&&(e[t-1]=1,n[l++]=t-1),r<279&&i[t+1]&&!e[t+1]&&(e[t+1]=1,n[l++]=t+1),a>0&&i[t-280]&&!e[t-280]&&(e[t-280]=1,n[l++]=t-280),a<179&&i[t+280]&&!e[t+280]&&(e[t+280]=1,n[l++]=t+280)}if(g<90)continue;t++;let _=m/g,v=h/g;s.strokeStyle=`#10b981`,s.lineWidth=1.6,s.strokeRect(u-1,f-1,d-u+2,p-f+2),s.strokeStyle=`#e5484d`,s.beginPath(),s.moveTo(_-6,v),s.lineTo(_+6,v),s.moveTo(_,v-6),s.lineTo(_,v+6),s.stroke(),s.fillStyle=`#f1f5f9`,s.font=`10px monospace`,s.fillText(`#${t} (${Math.round(_)},${Math.round(v)})`,u,Math.max(11,f-4))}m.textContent=`${t} target${t===1?``:`s`} extracted`;return}let a=new ImageData(280,180),o=0;for(let e=0;e<50400;e++){let t=i[e]===1;t&&o++,a.data[e*4]=t?241:12,a.data[e*4+1]=t?245:15,a.data[e*4+2]=t?249:21,a.data[e*4+3]=255}s.putImageData(a,0,0),m.textContent=`${(o/50400*100).toFixed(1)}% foreground px`};e.addEventListener(`click`,n=>{let r=n.target?.closest(`[data-cm-op]`);r&&(t=r.dataset.cmOp,e.querySelectorAll(`[data-cm-op]`).forEach(e=>e.classList.toggle(`active`,e===r)),_())}),c.addEventListener(`input`,()=>{n=Number(c.value),_()}),l.addEventListener(`input`,()=>{r=Number(l.value),_()}),_()}function k(e){return e.replace(/&/g,`&amp;`).replace(/</g,`&lt;`).replace(/>/g,`&gt;`).replace(/"/g,`&quot;`)}function A(e){return e.replace(/<[^>]+>/g,` `).replace(/\s+/g,` `).trim()}function j(e){let t=e.trim().toLowerCase();if(!t)return[];let n=t.split(/\s+/).filter(Boolean),r=[];for(let e of s){let t=e.title.toLowerCase(),i=e.keywords.join(` `).toLowerCase(),a=`${t} ${e.lead.toLowerCase()} ${i} ${e.subgroup??``}`.toLowerCase();for(let o of e.sections){let s=o.heading.toLowerCase(),c=A(o.html),l=(o.code?.tabs??[]).map(e=>`${e.label} ${e.code}`).join(` `),u=`${a} ${s} ${c.toLowerCase()} ${l.toLowerCase()}`;if(n.every(e=>u.includes(e))){let a=0;for(let e of n)t.includes(e)&&(a+=50),s.includes(e)&&(a+=40),i.includes(e)&&(a+=20),c.toLowerCase().includes(e)&&(a+=5);let l=c.toLowerCase().indexOf(n[0]),u=l>30?l-30:0,d=(u>0?`…`:``)+c.slice(u,u+110)+(c.length>u+110?`…`:``);r.push({pageId:e.id,sectionId:o.id,pageTitle:e.title,sectionHeading:o.heading,snippet:d||e.lead,score:a})}}}return r.sort((e,t)=>t.score-e.score),r.slice(0,16)}function M(e,t,n){return`
     <svg class="pd-search-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
       <circle cx="11" cy="11" r="7"></circle>
       <path d="M20 20l-4-4"></path>
     </svg>
     <input id="${e}" class="pd-search-input" data-docs-search type="search" placeholder="${n}" autocomplete="off" aria-label="Search documentation" />
     <span class="pd-search-kbd">/</span>
-    <div id="${t}" class="pd-search-results" data-docs-results hidden></div>`}function k(e,t={}){let n=!!t.embed,r=t.flameSrc??`./prometheus-flame.png`,i=(t.mediaBase??`./media`).replace(/\/$/,``),u=t.theme??`dark`,d=b(),f=o.find(e=>e.id===d)?.domain??`start`,p=x(),m=``,h=!1,g=0,_=()=>{},v=new Set;e.classList.add(`pd-docs-app`),e.setAttribute(`data-docs-theme`,u),n?e.setAttribute(`data-embed`,`1`):e.removeAttribute(`data-embed`);function y(e){return`${i}/${e}`}function b(){if(t.initialPage&&o.some(e=>e.id===t.initialPage))return t.initialPage;if(!n){let e=location.hash.replace(/^#\/?/,``).split(`/`)[0]||``,t=o.find(t=>t.id===e);if(t)return t.id}return o[0].id}function x(){try{return localStorage.getItem(`pd-docs-lang`)||`Java`}catch{return`Java`}}function S(t,r=!1){if(u=t,e.setAttribute(`data-docs-theme`,u),n||(document.documentElement.setAttribute(`data-theme`,u),document.body&&(document.body.style.background=u===`light`?`#f3f5f8`:`#0f1217`)),r)try{localStorage.setItem(`pd-docs-theme`,u)}catch{}let i=e.querySelector(`[data-theme-toggle]`);i&&(i.textContent=u===`dark`?`Light`:`Dark`)}function C(e){return`<div class="pd-media-grid${e.length===1?` single`:``}">
-      ${e.map(e=>{let t=T(y(e.file)),n=e.badge?`<span class="pd-media-badge">${T(e.badge)}</span>`:``;return`<figure class="pd-media-card">
-            <button type="button" class="pd-media-btn" data-zoom-src="${t}" data-zoom-cap="${T(e.caption)}" aria-label="Zoom image: ${T(e.alt)}">
+    <div id="${t}" class="pd-search-results" data-docs-results hidden></div>`}function N(e,t={}){let n=!!t.embed,r=t.flameSrc??`./prometheus-flame.png`,i=(t.mediaBase??`./media`).replace(/\/$/,``),a=t.theme??`dark`,c=S(),l=C(),m=``,h=!1,g=0,_=()=>{},v=s.find(e=>e.id===c)?.section??`start`,y=new Set([`start`,`hardware`,v]),b=new Set;e.classList.add(`pd-docs-app`),e.setAttribute(`data-docs-theme`,a),n?e.setAttribute(`data-embed`,`1`):e.removeAttribute(`data-embed`);function x(e){return`${i}/${e}`}function S(){if(t.initialPage&&s.some(e=>e.id===t.initialPage))return t.initialPage;if(!n){let e=location.hash.replace(/^#\/?/,``).split(`/`)[0]||``,t=s.find(t=>t.id===e);if(t)return t.id}return s[0].id}function C(){try{return localStorage.getItem(`pd-docs-lang`)||`Java`}catch{return`Java`}}function w(t,r=!1){if(a=t,e.setAttribute(`data-docs-theme`,a),n||(document.documentElement.setAttribute(`data-theme`,a),document.body&&(document.body.style.background=a===`light`?`#f3f5f8`:`#0f1217`)),r)try{localStorage.setItem(`pd-docs-theme`,a)}catch{}let i=e.querySelector(`[data-theme-toggle]`);i&&(i.textContent=a===`dark`?`Light`:`Dark`)}function T(e){return!e.callouts||e.callouts.length===0?``:`<svg class="pd-callout-svg" viewBox="0 0 1000 625" preserveAspectRatio="none" aria-hidden="true">${e.callouts.map(e=>{let t=e.x*10,n=e.y*6.25,r=e.lx*10,i=e.ly*6.25,a=Math.max(88,e.label.length*7.2+18),o=Math.max(8,Math.min(1e3-a-8,r-a/2)),s=Math.max(8,Math.min(599,i-13));return`
+          <line class="pd-co-line" x1="${t}" y1="${n}" x2="${o+a/2}" y2="${s+13}" />
+          <circle class="pd-co-dot" cx="${t}" cy="${n}" r="5.5" />
+          <rect class="pd-co-pill" x="${o}" y="${s}" width="${a}" height="24" rx="2" />
+          <text class="pd-co-txt" x="${o+a/2}" y="${s+15.5}" text-anchor="middle">${k(e.label)}</text>`}).join(``)}</svg>`}function E(e){return`<div class="pd-media-grid${e.length===1?` single`:``}">
+      ${e.map(e=>{let t=k(x(e.file)),n=e.badge?`<span class="pd-media-badge">${k(e.badge)}</span>`:``,r=T(e);return`<figure class="pd-media-card">
+            <button type="button" class="pd-media-btn" data-zoom-src="${t}" data-zoom-cap="${k(e.caption)}" aria-label="Zoom image: ${k(e.alt)}">
               ${n}
-              <img class="pd-media-img" src="${t}" alt="${T(e.alt)}" loading="eager" />
+              <img class="pd-media-img" src="${t}" alt="${k(e.alt)}" loading="eager" />
+              ${r}
               <span class="pd-media-zoom">Click to zoom</span>
             </button>
-            <figcaption class="pd-media-cap">${T(e.caption)}</figcaption>
+            <figcaption class="pd-media-cap">${k(e.caption)}</figcaption>
           </figure>`}).join(``)}
     </div>`}e.innerHTML=`
     <header class="pd-header">
       <a class="pd-brand" href="#overview" data-nav-page="overview">
-        <img class="pd-flame" src="${T(r)}" alt="" aria-hidden="true" draggable="false" />
+        <img class="pd-flame" src="${k(r)}" alt="" aria-hidden="true" draggable="false" />
         <span>Prometheus Dynamics</span>
         <span class="pd-badge">Docs</span>
       </a>
       <div class="pd-search-wrap">
-        ${O(`pd-search`,`pd-search-results`,`Search Raze, SystemCore, LED codes, PDLib, Limelight…`)}
+        ${M(`pd-search`,`pd-search-results`,`Search Raze, Bootloader, SystemCore, Eidos nodes, PDLib…`)}
       </div>
-      <button class="pd-theme-btn" data-theme-toggle type="button" title="Switch color theme">${u===`dark`?`Light`:`Dark`}</button>
+      <button class="pd-theme-btn" data-theme-toggle type="button" title="Switch color theme">${a===`dark`?`Light`:`Dark`}</button>
     </header>
-    <nav class="pd-domains" data-pd-domains aria-label="Documentation domains"></nav>
     <div class="pd-shell">
       <div class="pd-rail-col">
         <div class="pd-rail-search">
-          ${O(`pd-rail-search-input`,`pd-rail-search-results`,`Search all docs…`)}
+          ${M(`pd-rail-search-input`,`pd-rail-search-results`,`Search 62 docs pages…`)}
         </div>
-        <nav class="pd-sidebar" data-pd-sidebar aria-label="Documentation pages"></nav>
+        <nav class="pd-sidebar" data-pd-sidebar aria-label="Documentation tree"></nav>
       </div>
       <main class="pd-main" data-pd-main tabindex="-1"></main>
       <aside class="pd-toc" data-pd-toc aria-label="On this page"></aside>
@@ -1602,54 +1873,54 @@ pub fn fuse_cameras(
         <img class="pd-lightbox-img" data-lb-img alt="" />
       </div>
     </div>
-  `,S(u,!1);function w(){let t=e.querySelector(`[data-pd-domains]`);t&&(t.innerHTML=a.map(e=>{let t=o.filter(t=>t.domain===e.id).length;return`<button type="button" class="pd-domain-tab${e.id===f?` active`:``}" data-domain-tab="${e.id}" title="${T(e.tagline)}">
-        <span>${T(e.label)}</span>
-        <span class="pd-domain-cnt">${t}</span>
-      </button>`}).join(``))}function E(){let t=e.querySelector(`[data-pd-sidebar]`);if(!t)return;let n=a.find(e=>e.id===f),r=o.filter(e=>e.domain===f),i=`<div class="pd-nav-group">${T(n.label)}</div>`,s=r.filter(e=>!e.subgroup);for(let e of s){let t=e.id===d?` active`:``;i+=`<a class="pd-nav-item${t}" href="#${e.id}" data-nav-page="${e.id}"><span>${T(e.title)}</span></a>`}let c=[];for(let e of r)e.subgroup&&!c.includes(e.subgroup)&&c.push(e.subgroup);for(let e of c){let t=`${f}:${e}`,n=!v.has(t),a=r.filter(t=>t.subgroup===e);if(i+=`<button type="button" class="pd-sub-hdr" data-sub-hdr="${T(t)}" aria-expanded="${n}">
-        <span>${T(e)}</span>
-        <span class="pd-sub-chev">▸</span>
-      </button>`,n){i+=`<div class="pd-sub-list">`;for(let e of a){let t=e.id===d?` active`:``;i+=`<a class="pd-nav-item${t}" href="#${e.id}" data-nav-page="${e.id}"><span>${T(e.title)}</span></a>`}i+=`</div>`}}t.innerHTML=i}function k(t,n){let r=e.querySelector(`[data-pd-lightbox]`),i=e.querySelector(`[data-lb-img]`),a=e.querySelector(`[data-lb-caption]`);r&&i&&a&&(i.src=t,i.alt=n,a.textContent=n,r.hidden=!1)}function A(){let t=e.querySelector(`[data-pd-lightbox]`);t&&(t.hidden=!0)}function j(t){let r=e.querySelector(`[data-pd-main]`),i=e.querySelector(`[data-pd-toc]`);if(!r||!i)return;_(),_=()=>{};let u=o.findIndex(e=>e.id===d),f=o[u>=0?u:0],m=u>0?o[u-1]:null,h=u>=0&&u<o.length-1?o[u+1]:null,g=a.find(e=>e.id===f.domain)?.label??f.domain,v=f.subgroup?`${g} · ${f.subgroup}`:g,b=f.heroMedia?C([f.heroMedia]):``,x=``;for(let e of f.sections){let t=e.media&&e.media.length>0?C(e.media):``,n=e.visual?`<figure class="pd-figure">${s[e.visual.id]}<figcaption>${T(e.visual.caption)}</figcaption></figure>`:``,r=e.widget?c(e.widget):``,i=``;if(e.code&&e.code.tabs.length>0){let t=Math.max(0,e.code.tabs.findIndex(e=>e.label===p)),n=e.code.tabs[t];i=`
+  `,w(a,!1);function D(){let t=e.querySelector(`[data-pd-sidebar]`);if(!t)return;let n=``;for(let e of o){let t=s.filter(t=>t.section===e.id),r=y.has(e.id),i=t.some(e=>e.id===c);if(n+=`<button type="button" class="pd-sec-hdr${i?` has-active`:``}" data-sec-hdr="${e.id}" aria-expanded="${r}">
+        <span>${k(e.label)}</span>
+        <span class="pd-sec-meta"><span class="pd-sec-cnt">${t.length}</span><span class="pd-sub-chev">▸</span></span>
+      </button>`,r){n+=`<div class="pd-sec-list">`;let r=t.filter(e=>!e.subgroup);for(let e of r){let t=e.id===c?` active`:``;n+=`<a class="pd-nav-item${t}" href="#${e.id}" data-nav-page="${e.id}"><span>${k(e.title)}</span></a>`}let i=[];for(let e of t)e.subgroup&&!i.includes(e.subgroup)&&i.push(e.subgroup);for(let r of i){let i=`${e.id}:${r}`,a=!b.has(i),o=t.filter(e=>e.subgroup===r);if(n+=`<button type="button" class="pd-sub-hdr" data-sub-hdr="${k(i)}" aria-expanded="${a}">
+            <span>${k(r)}</span>
+            <span class="pd-sub-chev">▸</span>
+          </button>`,a){n+=`<div class="pd-sub-list">`;for(let e of o){let t=e.id===c?` active`:``;n+=`<a class="pd-nav-item${t}" href="#${e.id}" data-nav-page="${e.id}"><span>${k(e.title)}</span></a>`}n+=`</div>`}}n+=`</div>`}}t.innerHTML=n}function O(t,n){let r=e.querySelector(`[data-pd-lightbox]`),i=e.querySelector(`[data-lb-img]`),a=e.querySelector(`[data-lb-caption]`);r&&i&&a&&(i.src=t,i.alt=n,a.textContent=n,r.hidden=!1)}function A(){let t=e.querySelector(`[data-pd-lightbox]`);t&&(t.hidden=!0)}function N(t){let r=e.querySelector(`[data-pd-main]`),i=e.querySelector(`[data-pd-toc]`);if(!r||!i)return;_(),_=()=>{};let a=s.findIndex(e=>e.id===c),m=s[a>=0?a:0],h=a>0?s[a-1]:null,g=a>=0&&a<s.length-1?s[a+1]:null,v=o.find(e=>e.id===m.section)?.label??m.section,y=m.subgroup?`${v} · ${m.subgroup}`:v,b=m.heroMedia?E([m.heroMedia]):``,S=``;for(let e of m.sections){let t=e.media&&e.media.length>0?E(e.media):``,n=e.visual?`<figure class="pd-figure">${d[e.visual.id]}<figcaption>${k(e.visual.caption)}</figcaption></figure>`:``,r=e.widget?f(e.widget):``,i=``;if(e.code&&e.code.tabs.length>0){let t=Math.max(0,e.code.tabs.findIndex(e=>e.label===l)),n=e.code.tabs[t];i=`
           <div class="pd-code-block" data-code-block>
             <div class="pd-code-head">
               ${e.code.tabs.length>1?`<div class="pd-code-tabs" role="tablist">
-                ${e.code.tabs.map((e,n)=>`<button type="button" role="tab" class="pd-code-tab${n===t?` active`:``}" data-code-tab="${n}" data-tab-label="${T(e.label)}">${T(e.label)}</button>`).join(``)}
-              </div>`:`<span class="pd-code-lang">${T(e.code.title||n.label)}</span>`}
+                ${e.code.tabs.map((e,n)=>`<button type="button" role="tab" class="pd-code-tab${n===t?` active`:``}" data-code-tab="${n}" data-tab-label="${k(e.label)}">${k(e.label)}</button>`).join(``)}
+              </div>`:`<span class="pd-code-lang">${k(e.code.title||n.label)}</span>`}
               <button type="button" class="pd-copy-btn" data-copy-code>Copy</button>
             </div>
-            ${e.code.tabs.map((e,n)=>`<pre data-code-panel="${n}"${n===t?``:` hidden`}><code>${T(e.code)}</code></pre>`).join(``)}
-          </div>`}x+=`
+            ${e.code.tabs.map((e,n)=>`<pre data-code-panel="${n}"${n===t?``:` hidden`}><code data-lang="${k(e.lang)}">${u(e.code,e.lang)}</code></pre>`).join(``)}
+          </div>`}S+=`
         <section data-sec-id="${e.id}">
-          <h2>${T(e.heading)}</h2>
+          <h2>${k(e.heading)}</h2>
           ${e.html}
           ${t}
           ${n}
           ${r}
           ${i}
-        </section>`}let S=`
+        </section>`}let C=`
       <div class="pd-pager">
-        ${m?`<a class="pd-pager-btn prev" href="#${m.id}" data-nav-page="${m.id}">
+        ${h?`<a class="pd-pager-btn prev" href="#${h.id}" data-nav-page="${h.id}">
                 <span class="pd-pager-dir">← Previous</span>
-                <span class="pd-pager-title">${T(m.title)}</span>
+                <span class="pd-pager-title">${k(h.title)}</span>
               </a>`:`<div></div>`}
-        ${h?`<a class="pd-pager-btn next" href="#${h.id}" data-nav-page="${h.id}">
+        ${g?`<a class="pd-pager-btn next" href="#${g.id}" data-nav-page="${g.id}">
                 <span class="pd-pager-dir">Next →</span>
-                <span class="pd-pager-title">${T(h.title)}</span>
+                <span class="pd-pager-title">${k(g.title)}</span>
               </a>`:`<div></div>`}
       </div>`;if(r.innerHTML=`
-      <article class="pd-article" data-doc-page="${f.id}">
-        <div class="pd-eyebrow">${T(v)}</div>
-        <h1>${T(f.title)}</h1>
-        <p class="pd-lead">${T(f.lead)}</p>
+      <article class="pd-article" data-doc-page="${m.id}">
+        <div class="pd-eyebrow">${k(y)}</div>
+        <h1>${k(m.title)}</h1>
+        <p class="pd-lead">${k(m.lead)}</p>
         ${b}
-        ${x}
         ${S}
-      </article>`,r.querySelectorAll(`img[data-media]`).forEach(e=>{e.src=y(e.dataset.media)}),i.innerHTML=`
+        ${C}
+      </article>`,r.querySelectorAll(`img[data-media]`).forEach(e=>{e.src=x(e.dataset.media)}),i.innerHTML=`
       <div class="pd-toc-title">On This Page</div>
-      ${f.sections.map((e,t)=>`<a class="pd-toc-link${t===0?` active`:``}" href="#${f.id}/${e.id}" data-toc-id="${e.id}">${T(e.heading)}</a>`).join(``)}`,_=l(r),t){let e=r.querySelector(`[data-sec-id="${t}"]`);e?e.scrollIntoView({behavior:`smooth`,block:`start`}):r.scrollTop=0}else r.scrollTop=0;n||(document.title=`${f.title} — Prometheus Dynamics Docs`)}function M(t,r){let i=o.find(e=>e.id===t);if(!i)return;let a=d!==t,s=f!==i.domain;if(d=t,f=i.domain,i.subgroup&&v.delete(`${i.domain}:${i.subgroup}`),!n){let e=r?`#${t}/${r}`:`#${t}`;location.hash!==e&&history.replaceState(null,``,e)}s&&w(),a||s?(E(),j(r)):r&&e.querySelector(`[data-pd-main]`)?.querySelector(`[data-sec-id="${r}"]`)?.scrollIntoView({behavior:`smooth`,block:`start`})}function N(){return{input:e.querySelector(n?`#pd-rail-search-input`:`#pd-search`),results:e.querySelector(n?`#pd-rail-search-results`:`#pd-search-results`)}}function P(){e.querySelectorAll(`[data-docs-results]`).forEach(e=>{e.hidden=!0,e.innerHTML=``});let{results:t}=N();if(!t||!h||!m.trim())return;let n=D(m);t.hidden=!1,n.length===0?t.innerHTML=`<div class="pd-search-empty">No docs matched "${T(m)}".</div>`:(g>=n.length&&(g=0),t.innerHTML=n.map((e,t)=>`
+      ${m.sections.map((e,t)=>`<a class="pd-toc-link${t===0?` active`:``}" href="#${m.id}/${e.id}" data-toc-id="${e.id}">${k(e.heading)}</a>`).join(``)}`,_=p(r),t){let e=r.querySelector(`[data-sec-id="${t}"]`);e?e.scrollIntoView({behavior:`smooth`,block:`start`}):r.scrollTop=0}else r.scrollTop=0;n||(document.title=`${m.title} — Prometheus Dynamics Docs`)}function P(t,r){let i=s.find(e=>e.id===t);if(!i)return;let a=c!==t;if(c=t,y.add(i.section),i.subgroup&&b.delete(`${i.section}:${i.subgroup}`),!n){let e=r?`#${t}/${r}`:`#${t}`;location.hash!==e&&history.replaceState(null,``,e)}a?(D(),N(r)):r&&e.querySelector(`[data-pd-main]`)?.querySelector(`[data-sec-id="${r}"]`)?.scrollIntoView({behavior:`smooth`,block:`start`})}function F(){return{input:e.querySelector(n?`#pd-rail-search-input`:`#pd-search`),results:e.querySelector(n?`#pd-rail-search-results`:`#pd-search-results`)}}function I(){e.querySelectorAll(`[data-docs-results]`).forEach(e=>{e.hidden=!0,e.innerHTML=``});let{results:t}=F();if(!t||!h||!m.trim())return;let n=j(m);t.hidden=!1,n.length===0?t.innerHTML=`<div class="pd-search-empty">No docs matched "${k(m)}".</div>`:(g>=n.length&&(g=0),t.innerHTML=n.map((e,t)=>`
         <button type="button" class="pd-search-hit${t===g?` active`:``}" data-hit-page="${e.pageId}" data-hit-sec="${e.sectionId}">
           <span class="pd-search-hit-title">
-            <span>${T(e.sectionHeading)}</span>
-            <span class="pd-search-hit-cat">${T(e.pageTitle)}</span>
+            <span>${k(e.sectionHeading)}</span>
+            <span class="pd-search-hit-cat">${k(e.pageTitle)}</span>
           </span>
-          <span class="pd-search-hit-snip">${T(e.snippet)}</span>
-        </button>`).join(``))}let F=async t=>{let n=t.target;if(!n)return;let r=n.closest(`[data-domain-tab]`);if(r){let e=r.dataset.domainTab,t=o.find(t=>t.domain===e);t&&M(t.id);return}let i=n.closest(`[data-sub-hdr]`);if(i){let e=i.dataset.subHdr;v.has(e)?v.delete(e):v.add(e),E();return}let a=n.closest(`[data-zoom-src]`);if(a){k(a.dataset.zoomSrc,a.dataset.zoomCap??``);return}if(n.closest(`[data-lb-close]`)||n.matches(`[data-pd-lightbox]`)){A();return}let s=n.closest(`[data-nav-page]`);if(s){t.preventDefault(),M(s.dataset.navPage);return}let c=n.closest(`[data-toc-id]`);if(c){t.preventDefault();let n=c.dataset.tocId;e.querySelector(`[data-pd-main]`)?.querySelector(`[data-sec-id="${n}"]`)?.scrollIntoView({behavior:`smooth`,block:`start`}),e.querySelectorAll(`.pd-toc-link`).forEach(e=>e.classList.toggle(`active`,e===c));return}let l=n.closest(`[data-hit-page]`);if(l){t.preventDefault(),h=!1,P(),M(l.dataset.hitPage,l.dataset.hitSec);return}let d=n.closest(`[data-code-tab]`);if(d){let e=d.dataset.codeTab,t=d.dataset.tabLabel||``,n=d.closest(`[data-code-block]`);if(n&&(n.querySelectorAll(`[data-code-tab]`).forEach(e=>{e.classList.toggle(`active`,e===d)}),n.querySelectorAll(`[data-code-panel]`).forEach(t=>{t.hidden=t.dataset.codePanel!==e})),t){p=t;try{localStorage.setItem(`pd-docs-lang`,t)}catch{}}return}let f=n.closest(`[data-copy-code]`);if(f){let e=f.closest(`[data-code-block]`)?.querySelector(`[data-code-panel]:not([hidden])`)?.textContent??``;try{await navigator.clipboard.writeText(e),f.textContent=`Copied`,setTimeout(()=>{f.textContent=`Copy`},1400)}catch{f.textContent=`Copy failed`,setTimeout(()=>{f.textContent=`Copy`},1400)}}else n.closest(`[data-theme-toggle]`)&&S(u===`dark`?`light`:`dark`,!0)};e.addEventListener(`click`,F),e.querySelectorAll(`[data-docs-search]`).forEach(e=>{e.addEventListener(`input`,()=>{m=e.value,h=!0,g=0,P()}),e.addEventListener(`focus`,()=>{m.trim()&&(h=!0,P())}),e.addEventListener(`keydown`,t=>{let n=D(m);if(t.key===`ArrowDown`&&n.length>0)t.preventDefault(),g=(g+1)%n.length,P();else if(t.key===`ArrowUp`&&n.length>0)t.preventDefault(),g=(g-1+n.length)%n.length,P();else if(t.key===`Enter`&&n[g]){t.preventDefault();let e=n[g];h=!1,P(),M(e.pageId,e.sectionId)}else t.key===`Escape`&&(h=!1,P(),e.blur())})});let I=e=>{let t=e.target;!t?.closest(`.pd-search-wrap`)&&!t?.closest(`.pd-rail-search`)&&(h=!1,P())},L=e=>{if(e.key===`Escape`)A();else if(e.key===`/`&&document.activeElement?.tagName!==`INPUT`&&document.activeElement?.tagName!==`TEXTAREA`){let t=N().input;t&&(e.preventDefault(),t.focus())}},R=()=>{if(n)return;let[e,t]=location.hash.replace(/^#\/?/,``).split(`/`);e&&o.some(t=>t.id===e)&&M(e,t)},z=e=>{let t=e.data;t&&t.type===`atlas-theme`&&(t.theme===`dark`||t.theme===`light`)&&S(t.theme,!1)};return document.addEventListener(`click`,I),window.addEventListener(`keydown`,L),n||(window.addEventListener(`hashchange`,R),window.addEventListener(`message`,z)),w(),E(),j(),{setTheme(e){S(e,!1)},navigateTo:M,destroy(){_(),e.removeEventListener(`click`,F),document.removeEventListener(`click`,I),window.removeEventListener(`keydown`,L),n||(window.removeEventListener(`hashchange`,R),window.removeEventListener(`message`,z)),e.innerHTML=``}}}var A=document.getElementById(`docs-root`);if(A){let e=new URLSearchParams(location.search),t=e.get(`theme`),n=null;try{n=localStorage.getItem(`pd-docs-theme`)}catch{}let r=typeof window<`u`&&window.matchMedia&&window.matchMedia(`(prefers-color-scheme: dark)`).matches,i=t===`light`||t===`dark`?t:n===`light`||n===`dark`?n:r?`dark`:`light`;k(A,{embed:e.get(`embed`)===`1`,theme:i,flameSrc:`./prometheus-flame.png`,mediaBase:`./media`})}
+          <span class="pd-search-hit-snip">${k(e.snippet)}</span>
+        </button>`).join(``))}let L=async t=>{let n=t.target;if(!n)return;let r=n.closest(`[data-sec-hdr]`);if(r){let e=r.dataset.secHdr;y.has(e)?y.delete(e):y.add(e),D();return}let i=n.closest(`[data-sub-hdr]`);if(i){let e=i.dataset.subHdr;b.has(e)?b.delete(e):b.add(e),D();return}let o=n.closest(`[data-zoom-src]`);if(o){O(o.dataset.zoomSrc,o.dataset.zoomCap??``);return}if(n.closest(`[data-lb-close]`)||n.matches(`[data-pd-lightbox]`)){A();return}let s=n.closest(`[data-nav-page]`);if(s){t.preventDefault(),P(s.dataset.navPage);return}let c=n.closest(`[data-toc-id]`);if(c){t.preventDefault();let n=c.dataset.tocId;e.querySelector(`[data-pd-main]`)?.querySelector(`[data-sec-id="${n}"]`)?.scrollIntoView({behavior:`smooth`,block:`start`}),e.querySelectorAll(`.pd-toc-link`).forEach(e=>e.classList.toggle(`active`,e===c));return}let u=n.closest(`[data-hit-page]`);if(u){t.preventDefault(),h=!1,I(),P(u.dataset.hitPage,u.dataset.hitSec);return}let d=n.closest(`[data-code-tab]`);if(d){let e=d.dataset.codeTab,t=d.dataset.tabLabel||``,n=d.closest(`[data-code-block]`);if(n&&(n.querySelectorAll(`[data-code-tab]`).forEach(e=>{e.classList.toggle(`active`,e===d)}),n.querySelectorAll(`[data-code-panel]`).forEach(t=>{t.hidden=t.dataset.codePanel!==e})),t){l=t;try{localStorage.setItem(`pd-docs-lang`,t)}catch{}}return}let f=n.closest(`[data-copy-code]`);if(f){let e=f.closest(`[data-code-block]`)?.querySelector(`[data-code-panel]:not([hidden])`)?.textContent??``;try{await navigator.clipboard.writeText(e),f.textContent=`Copied`,setTimeout(()=>{f.textContent=`Copy`},1400)}catch{f.textContent=`Copy failed`,setTimeout(()=>{f.textContent=`Copy`},1400)}}else n.closest(`[data-theme-toggle]`)&&w(a===`dark`?`light`:`dark`,!0)};e.addEventListener(`click`,L),e.querySelectorAll(`[data-docs-search]`).forEach(e=>{e.addEventListener(`input`,()=>{m=e.value,h=!0,g=0,I()}),e.addEventListener(`focus`,()=>{m.trim()&&(h=!0,I())}),e.addEventListener(`keydown`,t=>{let n=j(m);if(t.key===`ArrowDown`&&n.length>0)t.preventDefault(),g=(g+1)%n.length,I();else if(t.key===`ArrowUp`&&n.length>0)t.preventDefault(),g=(g-1+n.length)%n.length,I();else if(t.key===`Enter`&&n[g]){t.preventDefault();let e=n[g];h=!1,I(),P(e.pageId,e.sectionId)}else t.key===`Escape`&&(h=!1,I(),e.blur())})});let R=e=>{let t=e.target;!t?.closest(`.pd-search-wrap`)&&!t?.closest(`.pd-rail-search`)&&(h=!1,I())},z=e=>{if(e.key===`Escape`)A();else if(e.key===`/`&&document.activeElement?.tagName!==`INPUT`&&document.activeElement?.tagName!==`TEXTAREA`){let t=F().input;t&&(e.preventDefault(),t.focus())}},B=()=>{if(n)return;let[e,t]=location.hash.replace(/^#\/?/,``).split(`/`);e&&s.some(t=>t.id===e)&&P(e,t)},V=e=>{let t=e.data;t&&t.type===`atlas-theme`&&(t.theme===`dark`||t.theme===`light`)&&w(t.theme,!1)};return document.addEventListener(`click`,R),window.addEventListener(`keydown`,z),n||(window.addEventListener(`hashchange`,B),window.addEventListener(`message`,V)),D(),N(),{setTheme(e){w(e,!1)},navigateTo:P,destroy(){_(),e.removeEventListener(`click`,L),document.removeEventListener(`click`,R),window.removeEventListener(`keydown`,z),n||(window.removeEventListener(`hashchange`,B),window.removeEventListener(`message`,V)),e.innerHTML=``}}}var P=document.getElementById(`docs-root`);if(P){let e=new URLSearchParams(location.search),t=e.get(`theme`),n=null;try{n=localStorage.getItem(`pd-docs-theme`)}catch{}let r=typeof window<`u`&&window.matchMedia&&window.matchMedia(`(prefers-color-scheme: dark)`).matches,i=t===`light`||t===`dark`?t:n===`light`||n===`dark`?n:r?`dark`:`light`;N(P,{embed:e.get(`embed`)===`1`,theme:i,flameSrc:`./prometheus-flame.png`,mediaBase:`./media`})}

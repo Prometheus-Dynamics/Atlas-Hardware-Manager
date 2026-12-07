@@ -4,7 +4,25 @@ import { fileURLToPath } from "node:url";
 
 const docsRoot = fileURLToPath(new URL("..", import.meta.url));
 // Build forbidden pattern dynamically so this checker script itself stays clean.
-const FORBIDDEN = new RegExp(["esp" + "32", "wave" + "share", "m" + "cu"].join("|"), "gi");
+// Enforces zero out-of-scope hardware mentions AND zero commodity IC / SBC part-name drops.
+const FORBIDDEN_PARTS = [
+  "esp" + "32",
+  "wave" + "share",
+  "m" + "cu",
+  "rasp" + "berry\\s*pi",
+  "\\bcm" + "5\\b",
+  "bcm" + "2712",
+  "ov" + "9782",
+  "bmi" + "088",
+  "bmm" + "150",
+  "ina" + "238",
+  "sk" + "6812",
+  "\\brp" + "1\\b",
+  "\\bpi" + "sp\\b",
+  "omni" + "vision",
+  "\\bbos" + "ch\\b",
+];
+const FORBIDDEN = new RegExp(FORBIDDEN_PARTS.join("|"), "gi");
 const SKIP_DIRS = new Set(["node_modules", "dist", ".git"]);
 const SKIP_FILES = new Set(["bun.lock", "package-lock.json"]);
 const BINARY_EXT = /\.(png|webp|jpg|jpeg|gif|ico|woff2?|ttf|glb)$/i;

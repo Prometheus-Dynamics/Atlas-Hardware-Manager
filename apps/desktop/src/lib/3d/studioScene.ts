@@ -180,15 +180,6 @@ let systemcoreGlbTemplatePromise: Promise<{ group: THREE.Group; edges: Map<strin
 type SharedSystemcoreMats = {
   body: THREE.MeshStandardMaterial;
   edgeLine: THREE.LineBasicMaterial;
-  topPlate: THREE.MeshStandardMaterial;
-  silver: THREE.MeshStandardMaterial;
-  cavity: THREE.MeshStandardMaterial;
-  goldPin: THREE.MeshStandardMaterial;
-  powerYellow: THREE.MeshStandardMaterial;
-  ledOk: THREE.MeshStandardMaterial;
-  ledLink: THREE.MeshStandardMaterial;
-  ledCan: THREE.MeshStandardMaterial;
-  chamferAccent: THREE.MeshStandardMaterial;
 };
 let cachedSystemcoreMats: SharedSystemcoreMats | null = null;
 
@@ -1354,210 +1345,25 @@ function makeBrushedAnodizedTextures(): { map: THREE.CanvasTexture; roughnessMap
   return { map: markShared(map), roughnessMap: markShared(roughnessMap) };
 }
 
-function makeSystemcoreTopSilkscreenTexture(): THREE.CanvasTexture {
-  const W = 1024;
-  const H = 512;
-  const canvas = document.createElement("canvas");
-  canvas.width = W;
-  canvas.height = H;
-  const ctx = canvas.getContext("2d")!;
-
-  ctx.clearRect(0, 0, W, H);
-
-  // Subtle machined border frame on the top deck
-  ctx.strokeStyle = "rgba(226, 232, 240, 0.28)";
-  ctx.lineWidth = 3;
-  ctx.strokeRect(20, 20, W - 40, H - 40);
-
-  // Recessed OLED telemetry display window on top-left deck
-  const oledX = 76;
-  const oledY = 128;
-  const oledW = 248;
-  const oledH = 148;
-  ctx.fillStyle = "#090d14";
-  ctx.fillRect(oledX, oledY, oledW, oledH);
-  ctx.strokeStyle = "#94a3b8";
-  ctx.lineWidth = 3;
-  ctx.strokeRect(oledX, oledY, oledW, oledH);
-  // Crisp OLED readout graphics
-  ctx.fillStyle = "#38bdf8";
-  ctx.font = "700 22px monospace";
-  ctx.fillText("SYS  12.4V", oledX + 18, oledY + 42);
-  ctx.fillStyle = "#22c55e";
-  ctx.font = "700 18px monospace";
-  ctx.fillText("CAN-FD  OK", oledX + 18, oledY + 78);
-  ctx.fillStyle = "#e2e8f0";
-  ctx.font = "600 16px monospace";
-  ctx.fillText("ORION  ONLINE", oledX + 18, oledY + 114);
-  ctx.fillStyle = "rgba(56, 189, 248, 0.22)";
-  ctx.fillRect(oledX + 18, oledY + 126, oledW - 36, 8);
-  ctx.fillStyle = "#38bdf8";
-  ctx.fillRect(oledX + 18, oledY + 126, (oledW - 36) * 0.72, 8);
-
-  // Center-right official WPILib SystemCore silkscreen branding
-  ctx.fillStyle = "#f1f5f9";
-  ctx.font = "800 54px sans-serif";
-  ctx.fillText("WPILib", 380, 204);
-
-  // Accent divider bar
-  const grad = ctx.createLinearGradient(380, 0, 880, 0);
-  grad.addColorStop(0, "#e5484d");
-  grad.addColorStop(0.55, "#38bdf8");
-  grad.addColorStop(1, "rgba(148, 163, 184, 0.2)");
-  ctx.fillStyle = grad;
-  ctx.fillRect(380, 222, 510, 5);
-
-  ctx.fillStyle = "#cbd5e1";
-  ctx.font = "700 40px sans-serif";
-  ctx.fillText("SystemCore", 380, 276);
-
-  ctx.fillStyle = "rgba(203, 213, 225, 0.72)";
-  ctx.font = "600 18px monospace";
-  ctx.fillText("ROBOT CONTROLLER · CAN-FD · 1000BASE-T", 380, 312);
-
-  // Top edge (+Y rail) port bank silkscreen labels
-  ctx.fillStyle = "#e2e8f0";
-  ctx.font = "700 20px monospace";
-  ctx.textAlign = "center";
-  const topLabels: [string, number][] = [
-    ["12V IN", 112],
-    ["CAN 0-4", 290],
-    ["PWM 0-9", 540],
-    ["DIO 0-9", 790],
-  ];
-  for (const [lbl, lx] of topLabels) {
-    ctx.fillText(lbl, lx, 62);
-    ctx.fillStyle = "rgba(226, 232, 240, 0.45)";
-    ctx.fillRect(lx - 48, 72, 96, 2);
-    ctx.fillStyle = "#e2e8f0";
-  }
-
-  // Bottom edge (-Y rail) port bank silkscreen labels
-  const botLabels: [string, number][] = [
-    ["ETH", 112],
-    ["USB-C", 252],
-    ["AI 0-3", 470],
-    ["I2C / SPI", 685],
-    ["STATUS", 880],
-  ];
-  for (const [lbl, lx] of botLabels) {
-    ctx.fillText(lbl, lx, 466);
-    ctx.fillStyle = "rgba(226, 232, 240, 0.45)";
-    ctx.fillRect(lx - 44, 434, 88, 2);
-    ctx.fillStyle = "#e2e8f0";
-  }
-
-  // Subtle corner mount callout rings
-  ctx.strokeStyle = "rgba(203, 213, 225, 0.55)";
-  ctx.lineWidth = 2.5;
-  for (const [cx, cy] of [
-    [48, 48],
-    [W - 48, 48],
-    [48, H - 48],
-    [W - 48, H - 48],
-  ] as const) {
-    ctx.beginPath();
-    ctx.arc(cx, cy, 12, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  return markShared(tex);
-}
-
 function getSystemcoreMaterials(): SharedSystemcoreMats {
   if (!cachedSystemcoreMats) {
     const brushed = makeBrushedAnodizedTextures();
-    const topTex = makeSystemcoreTopSilkscreenTexture();
     cachedSystemcoreMats = {
       body: markShared(
         new THREE.MeshStandardMaterial({
           color: 0xdbe3ee,
           map: brushed.map,
           roughnessMap: brushed.roughnessMap,
-          roughness: 0.48,
+          roughness: 0.42,
           metalness: 0.3,
-          envMapIntensity: 0.9,
+          envMapIntensity: 0.92,
         }),
       ),
       edgeLine: markShared(
         new THREE.LineBasicMaterial({
           color: 0xcbd5e1,
           transparent: true,
-          opacity: 0.32,
-        }),
-      ),
-      topPlate: markShared(
-        new THREE.MeshStandardMaterial({
-          map: topTex,
-          transparent: true,
-          roughness: 0.42,
-          metalness: 0.14,
-          polygonOffset: true,
-          polygonOffsetFactor: -2,
-          polygonOffsetUnits: -2,
-          depthWrite: false,
-        }),
-      ),
-      silver: markShared(
-        new THREE.MeshStandardMaterial({
-          color: 0xd0d8e4,
-          roughness: 0.3,
-          metalness: 0.35,
-        }),
-      ),
-      cavity: markShared(
-        new THREE.MeshStandardMaterial({
-          color: 0x11161f,
-          roughness: 0.82,
-          metalness: 0.05,
-        }),
-      ),
-      goldPin: markShared(
-        new THREE.MeshStandardMaterial({
-          color: 0xf0be3c,
-          roughness: 0.28,
-          metalness: 0.35,
-        }),
-      ),
-      powerYellow: markShared(
-        new THREE.MeshStandardMaterial({
-          color: 0xeab308,
-          roughness: 0.42,
-          metalness: 0.12,
-        }),
-      ),
-      ledOk: markShared(
-        new THREE.MeshStandardMaterial({
-          color: 0x22c55e,
-          emissive: 0x22c55e,
-          emissiveIntensity: 1.35,
-          roughness: 0.2,
-        }),
-      ),
-      ledLink: markShared(
-        new THREE.MeshStandardMaterial({
-          color: 0x38bdf8,
-          emissive: 0x38bdf8,
-          emissiveIntensity: 1.2,
-          roughness: 0.2,
-        }),
-      ),
-      ledCan: markShared(
-        new THREE.MeshStandardMaterial({
-          color: 0xf59e0b,
-          emissive: 0xf59e0b,
-          emissiveIntensity: 1.1,
-          roughness: 0.2,
-        }),
-      ),
-      chamferAccent: markShared(
-        new THREE.MeshStandardMaterial({
-          color: 0x9aa8bc,
-          roughness: 0.34,
-          metalness: 0.32,
+          opacity: 0.34,
         }),
       ),
     };
@@ -1611,7 +1417,7 @@ function getSystemcoreTemplate(): Promise<{ group: THREE.Group; edges: Map<strin
             const key = mesh.name || `sc_${idx++}`;
             mesh.userData.scEdgeKey = key;
             mesh.geometry = markShared(ensureBoxProjectedUvs(toCreasedNormals(mesh.geometry, Math.PI / 6)));
-            edges.set(key, markShared(new THREE.EdgesGeometry(mesh.geometry, 35)));
+            edges.set(key, markShared(new THREE.EdgesGeometry(mesh.geometry, 30)));
             for (const m of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) markShared(m);
           }
         });
@@ -1624,17 +1430,14 @@ function getSystemcoreTemplate(): Promise<{ group: THREE.Group; edges: Map<strin
 
 /**
  * Loads the official WPILib SystemCore CAD mesh (`/models/systemcore.glb`, 135.5 x 71.5 x 28.6 mm,
- * centered at (0,0,0) with +Z top face) with brushed anodized gunmetal aluminum PBR shading
- * (metalness <= 0.35 so it never crushes to black in dark/light theme or software GL), crisp
- * WPILib SystemCore top-face silkscreen + OLED overlay, machined silver chamfers, RJ45/USB-C/
- * CAN/PWM/DIO/12V connector accents, glowing status LEDs, and optional cached CAD crease lines.
+ * centered at (0,0,0) with +Z top face) with clean brushed anodized gunmetal aluminum PBR shading
+ * (metalness 0.30, roughness 0.42 so it never crushes to black in dark/light theme or software GL)
+ * and optional crisp 30 deg CAD crease lines — zero artificial floating overlays or proxy boxes.
  */
 export async function loadSystemcoreMesh(opts: SystemcoreMeshOptions = {}): Promise<THREE.Group> {
   const edgeLines = opts.edgeLines ?? true;
   const scale = opts.scale ?? 1.0;
   const mats = getSystemcoreMaterials();
-  const unitBox = getUnitBoxGeo();
-  const unitPlane = getUnitPlaneGeo();
   const group = new THREE.Group();
 
   const template = await getSystemcoreTemplate();
@@ -1662,61 +1465,9 @@ export async function loadSystemcoreMesh(opts: SystemcoreMeshOptions = {}): Prom
     body.receiveShadow = true;
     group.add(body);
     if (edgeLines) {
-      group.add(new THREE.LineSegments(new THREE.EdgesGeometry(fallbackGeo, 35), mats.edgeLine));
+      group.add(new THREE.LineSegments(new THREE.EdgesGeometry(fallbackGeo, 30), mats.edgeLine));
     }
   }
-
-  // Detail helper reusing cached unitBox so all surface accents add zero extra geometry buffers.
-  const addAccent = (
-    sx: number,
-    sy: number,
-    sz: number,
-    px: number,
-    py: number,
-    pz: number,
-    mat: THREE.Material,
-  ) => {
-    const m = new THREE.Mesh(unitBox, mat);
-    m.scale.set(sx, sy, sz);
-    m.position.set(px, py, pz);
-    group.add(m);
-  };
-
-  // 1. Top-face WPILib SystemCore silkscreen + OLED display overlay (+Z = +0.01431 m)
-  const topDecal = new THREE.Mesh(unitPlane, mats.topPlate);
-  topDecal.scale.set(0.124, 0.062, 1);
-  topDecal.position.set(0, 0, 0.01455);
-  group.add(topDecal);
-
-  // 2. Machined silver top chamfer strips along +Y / -Y edges
-  addAccent(0.126, 0.0018, 0.0012, 0, 0.0342, 0.0142, mats.chamferAccent);
-  addAccent(0.126, 0.0018, 0.0012, 0, -0.0342, 0.0142, mats.chamferAccent);
-
-  // 3. End-face (-X) RJ45 Ethernet + USB-C machined silver shrouds & dark recessed cavities
-  addAccent(0.0022, 0.016, 0.0135, -0.0676, -0.016, 0.0, mats.silver);
-  addAccent(0.0012, 0.012, 0.0098, -0.0683, -0.016, 0.0, mats.cavity);
-  addAccent(0.0022, 0.0095, 0.0042, -0.0676, 0.006, -0.001, mats.silver);
-  addAccent(0.0012, 0.0072, 0.0022, -0.0683, 0.006, -0.001, mats.cavity);
-
-  // 4. End-face (+X) Yellow 12V Power Input + Black Ground Terminal + CAN-FD Accent
-  addAccent(0.003, 0.011, 0.011, 0.0674, 0.017, -0.001, mats.powerYellow);
-  addAccent(0.0014, 0.007, 0.007, 0.0684, 0.017, -0.001, mats.cavity);
-  addAccent(0.003, 0.011, 0.011, 0.0674, 0.004, -0.001, mats.cavity);
-  addAccent(0.0022, 0.018, 0.0085, 0.0674, -0.015, -0.001, mats.silver);
-
-  // 5. Side banks (+Y and -Y): Recessed black pin-header shrouds + crisp gold pin rails
-  addAccent(0.092, 0.0026, 0.0088, 0.006, 0.0356, 0.0, mats.cavity);
-  addAccent(0.088, 0.0014, 0.0022, 0.006, 0.0365, 0.0018, mats.goldPin);
-  addAccent(0.088, 0.0014, 0.0022, 0.006, 0.0365, -0.0018, mats.goldPin);
-
-  addAccent(0.072, 0.0026, 0.0082, 0.012, -0.0356, 0.0, mats.cavity);
-  addAccent(0.068, 0.0014, 0.002, 0.012, -0.0365, 0.0016, mats.goldPin);
-  addAccent(0.068, 0.0014, 0.002, 0.012, -0.0365, -0.0016, mats.goldPin);
-
-  // 6. Subtle glowing status LEDs (SYS OK emerald, ETH LINK cyan, CAN amber)
-  addAccent(0.0038, 0.0022, 0.0012, 0.044, -0.0255, 0.0146, mats.ledOk);
-  addAccent(0.0038, 0.0022, 0.0012, 0.037, -0.0255, 0.0146, mats.ledLink);
-  addAccent(0.0038, 0.0022, 0.0012, 0.03, -0.0255, 0.0146, mats.ledCan);
 
   if (scale !== 1) {
     group.scale.setScalar(scale);

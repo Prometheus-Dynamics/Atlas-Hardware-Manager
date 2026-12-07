@@ -223,7 +223,7 @@ async function captureStudio3DRenders(browser) {
     await page.goto(`${vite.url}/index.html`, { waitUntil: "domcontentloaded" });
 
     // Mount clean full-viewport Three.js studio renderer using Atlas's real studioScene.ts & GLB models
-    const shots = ["raze-hero", "raze-rear-ports", "systemcore-hero", "robot-rig-3d"];
+    const shots = ["raze-hero", "raze-ports-side", "raze-ports-top", "raze-mounting", "systemcore-hero", "robot-rig-3d"];
     for (const shot of shots) {
       await page.evaluate(async (shotName) => {
         document.body.innerHTML = "";
@@ -256,18 +256,21 @@ async function captureStudio3DRenders(browser) {
           showGroundPlane: true,
         });
 
-        // Subtle additional rim & front studio fill lights for crisp industrial product silhouette
+        // Crisp industrial studio key + cool rim + subtle fill lighting
         const keyLight = new THREE.DirectionalLight(0xffffff, 1.35);
         keyLight.position.set(2.4, 3.8, 3.0);
         scene.add(keyLight);
-        const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.75);
+        const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.8);
         rimLight.position.set(-2.6, 2.2, -2.5);
         scene.add(rimLight);
+        const sideFill = new THREE.DirectionalLight(0xe2e8f0, 0.55);
+        sideFill.position.set(0.0, 2.5, -3.0);
+        scene.add(sideFill);
 
         const subject = new THREE.Group();
         scene.add(subject);
 
-        if (shotName === "raze-hero" || shotName === "raze-rear-ports") {
+        if (shotName.startsWith("raze-")) {
           const raze = await studio.loadRazeCameraMesh({
             includeLensAssembly: true,
             edgeLines: true,
@@ -275,7 +278,6 @@ async function captureStudio3DRenders(browser) {
             diffuserColor: 0xe5484d,
             diffuserIntensity: 1.15,
           });
-          // Center bottom onto y = 0
           const box = new THREE.Box3().setFromObject(raze);
           const center = box.getCenter(new THREE.Vector3());
           raze.position.set(-center.x, -box.min.y + 0.004, -center.z);
@@ -285,18 +287,24 @@ async function captureStudio3DRenders(browser) {
           const size = fitBox.getSize(new THREE.Vector3());
           const ctr = fitBox.getCenter(new THREE.Vector3());
           const radius = Math.max(size.x, size.y, size.z) * 0.5;
-          const dist = radius * 3.15;
+          const dist = radius * 3.1;
 
           if (shotName === "raze-hero") {
-            camera.position.set(ctr.x + dist * 0.78, ctr.y + dist * 0.46, ctr.z + dist * 0.72);
+            // Front 3/4 view — lens, 16-LED diffuser ring, CNC shell
+            camera.position.set(ctr.x + dist * 0.78, ctr.y + dist * 0.44, ctr.z + dist * 0.72);
+          } else if (shotName === "raze-ports-side") {
+            // Close-up on +X side face: Gigabit Ethernet/PoE RJ45 port & side cooling louvers
+            camera.position.set(ctr.x + dist * 0.96, ctr.y + dist * 0.26, ctr.z + dist * 0.32);
+          } else if (shotName === "raze-ports-top") {
+            // Close-up on top/left USB-C & BOOT button / louver face
+            camera.position.set(ctr.x + dist * 0.22, ctr.y + dist * 0.88, ctr.z - dist * 0.52);
           } else {
-            // Rear / side 3/4 angle showcasing back ports & mounting face
-            camera.position.set(ctr.x - dist * 0.82, ctr.y + dist * 0.42, ctr.z - dist * 0.68);
+            // Rear mounting face showing bolt pattern clearly
+            camera.position.set(ctr.x - dist * 0.82, ctr.y + dist * 0.38, ctr.z - dist * 0.64);
           }
           camera.lookAt(ctr);
         } else if (shotName === "systemcore-hero") {
-          const sc = await studio.loadSystemcoreMesh({ edgeLines: false, scale: 1.0 });
-          // Lay SystemCore flat so the CNC top plate, OLED screen & WPILib silkscreen face upward cleanly
+          const sc = await studio.loadSystemcoreMesh({ edgeLines: true, scale: 1.0 });
           sc.rotation.x = -Math.PI / 2;
           sc.updateMatrixWorld(true);
           const box = new THREE.Box3().setFromObject(sc);
@@ -308,8 +316,8 @@ async function captureStudio3DRenders(browser) {
           const size = fitBox.getSize(new THREE.Vector3());
           const ctr = fitBox.getCenter(new THREE.Vector3());
           const radius = Math.max(size.x, size.y, size.z) * 0.5;
-          const dist = radius * 3.15;
-          camera.position.set(ctr.x + dist * 0.55, ctr.y + dist * 0.88, ctr.z + dist * 0.78);
+          const dist = radius * 3.05;
+          camera.position.set(ctr.x + dist * 0.54, ctr.y + dist * 0.84, ctr.z + dist * 0.78);
           camera.lookAt(ctr);
         } else if (shotName === "robot-rig-3d") {
           const robot = studio.createStudioRobotMesh({
@@ -320,8 +328,7 @@ async function captureStudio3DRenders(browser) {
           });
           subject.add(robot);
 
-          // Mount SystemCore flat on the robot electronics deck
-          const sc = await studio.loadSystemcoreMesh({ edgeLines: false, scale: 1.0 });
+          const sc = await studio.loadSystemcoreMesh({ edgeLines: true, scale: 1.0 });
           sc.rotation.x = -Math.PI / 2;
           sc.updateMatrixWorld(true);
           const scBox = new THREE.Box3().setFromObject(sc);
@@ -329,7 +336,6 @@ async function captureStudio3DRenders(browser) {
           sc.position.set(-scCtr.x, 0.145 - scBox.min.y, -scCtr.z);
           subject.add(sc);
 
-          // Crisp brushed aluminum camera standoffs connecting Raze cameras cleanly to the deck
           const postMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.72, roughness: 0.3 });
           const postGeo = new THREE.BoxGeometry(0.025, 0.21, 0.025);
           const frontPost = new THREE.Mesh(postGeo, postMat);
@@ -339,7 +345,6 @@ async function captureStudio3DRenders(browser) {
           rearPost.position.set(-0.24, 0.24, 0);
           subject.add(rearPost);
 
-          // Mount front + rear Raze cameras on top of the standoffs
           const frontRaze = await studio.loadRazeCameraMesh({
             includeLensAssembly: true,
             edgeLines: false,
@@ -362,7 +367,6 @@ async function captureStudio3DRenders(browser) {
           rearRaze.rotation.set(0, Math.PI, 0.16);
           subject.add(rearRaze);
 
-          // Crisp RGB WPILib FLU coordinate axes (+X forward = Red, +Y left = Green [-Z in Three], +Z up = Blue [+Y in Three])
           const origin = new THREE.Vector3(0, 0.21, 0);
           subject.add(new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), origin, 0.62, 0xef4444, 0.09, 0.045));
           subject.add(new THREE.ArrowHelper(new THREE.Vector3(0, 0, -1), origin, 0.60, 0x10b981, 0.09, 0.045));
@@ -404,7 +408,9 @@ async function main() {
   console.log("\n=== Captured Media Inventory ===");
   const expected = [
     "raze-hero.webp",
-    "raze-rear-ports.webp",
+    "raze-ports-side.webp",
+    "raze-ports-top.webp",
+    "raze-mounting.webp",
     "systemcore-hero.webp",
     "robot-rig-3d.webp",
     "ui-devices.webp",

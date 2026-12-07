@@ -11,6 +11,7 @@
   import { app, breadcrumb, inventory, logUiError, settings } from "../stores/app.svelte";
   import { go, route } from "../stores/route.svelte";
   import { nameOf } from "../devices/state";
+  import { sidebarState, toggleSidebar } from "./sidebarState.svelte";
 
   type ResizeDir =
     | "North"
@@ -165,6 +166,19 @@
   onmousedown={onBarMouseDown}
 >
   <div class="tb-left" data-tauri-drag-region>
+    {#if !solo}
+      <button
+        type="button"
+        class="tb-icon-btn"
+        class:on={sidebarState.collapsed}
+        data-toggle-sidebar
+        title={sidebarState.collapsed ? "Expand sidebar" : "Collapse sidebar"}
+        aria-label="Toggle sidebar"
+        onclick={toggleSidebar}
+      >
+        <Icon name="sidebar" />
+      </button>
+    {/if}
     <button
       type="button"
       class="tb-brand"

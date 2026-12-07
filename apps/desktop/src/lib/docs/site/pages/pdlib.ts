@@ -3,126 +3,71 @@ import type { DocPage } from "../types";
 export const PDLIB_PAGES: DocPage[] = [
   {
     id: "pdlib-install",
-    domain: "pdlib",
-    title: "Installation & VendorDeps",
-    lead: "Install PDLib on WPILib 2027 SystemCore (linuxarm64), 2026 roboRIO (linuxathena), desktop simulation, Python RobotPy, or Rust Cargo.",
-    keywords: ["pdlib", "install", "vendordep", "PDLib-2027.json", "PDLib-2026.json", "gradle", "cmake", "pip", "cargo", "systemcore", "roborio"],
+    section: "pdlib",
+    title: "Installing PDLib (2027 SystemCore & 2026 roboRIO)",
+    lead: "Drop-in WPILib VendorDep JSONs for Java and C++20, PyPI/RobotPy wheels for Python, and Cargo crates for Rust & C11.",
+    keywords: ["pdlib", "install", "vendordep", "2027", "2026", "gradle", "cmake", "python", "rust", "systemcore", "roborio"],
     sections: [
       {
-        id: "vendordep-urls",
-        heading: "WPILib VendorDeps (Java & C++20)",
+        id: "vendordep-matrix",
+        heading: "Official Artifacts & Target Architectures",
         html: `
-<p>In VS Code WPILib, run <em>Manage Vendor Libraries → Install new libraries (online)</em> using the official JSON URL for your controller target, or drop the file directly into <code>vendordeps/</code>:</p>
 <div class="pd-table-wrap">
   <table class="pd-table">
-    <thead><tr><th>Target</th><th>File</th><th>Platforms Included</th><th>Artifacts</th></tr></thead>
+    <thead><tr><th>Season / Target</th><th>VendorDep / Package</th><th>Native Binaries Included</th></tr></thead>
     <tbody>
-      <tr><td><strong>2027 WPILib SystemCore</strong></td><td><code>vendordeps/PDLib-2027.json</code></td><td><code>linuxarm64</code>, <code>linuxx86-64</code>, <code>osxuniversal</code>, <code>windowsx86-64</code></td><td><code>ca.pd.lib:pdlib-core-java</code>, <code>ca.pd.lib:pdlib-wpilib-java</code>, <code>pdlib-cpp</code>, <code>pdlib-native</code></td></tr>
-      <tr><td><strong>2026 roboRIO</strong></td><td><code>vendordeps/PDLib-2026.json</code></td><td><code>linuxathena</code>, <code>linuxx86-64</code>, <code>osxuniversal</code>, <code>windowsx86-64</code></td><td><code>ca.pd.lib:pdlib-core-java</code>, <code>ca.pd.lib:pdlib-wpilib-java</code>, <code>pdlib-cpp</code>, <code>pdlib-native</code></td></tr>
+      <tr><td><strong>2027 FRC (WPILib SystemCore)</strong></td><td><code>vendordeps/PDLib-2027.json</code> (<code>2027.0.1.0</code>)</td><td><code>linuxarm64</code> (SystemCore), <code>linuxx86-64</code>, <code>osxuniversal</code>, <code>windowsx86-64</code></td></tr>
+      <tr><td><strong>2026 FRC (roboRIO 1 &amp; 2)</strong></td><td><code>vendordeps/PDLib-2026.json</code> (<code>2026.0.1.0</code>)</td><td><code>linuxathena</code> (roboRIO), <code>linuxx86-64</code>, <code>osxuniversal</code>, <code>windowsx86-64</code></td></tr>
+      <tr><td><strong>Python (RobotPy)</strong></td><td><code>pip install pdlib pdlib-wpilib</code></td><td>Prebuilt manylinux / arm64 / macOS / Windows wheels</td></tr>
+      <tr><td><strong>Rust / C11</strong></td><td><code>pdlib</code> crate / <code>libpdlib.so</code> + <code>pdlib.h</code></td><td>Pure Rust core + flat C11 ABI header</td></tr>
     </tbody>
   </table>
 </div>`,
         code: {
-          title: "VendorDep JSON, CMake, Python & Rust setup",
+          title: "Installation Snippets (Gradle / VendorDep, CMake, Python, Rust)",
           tabs: [
             {
               lang: "json",
-              label: "PDLib-2027.json (SystemCore)",
+              label: "PDLib-2027.json",
               code: `{
   "fileName": "PDLib-2027.json",
   "name": "PDLib",
   "version": "2027.0.1.0",
   "frcYear": "2027",
-  "uuid": "8b7e4c10-2d4f-4a8e-9b1c-70d11b002027",
+  "uuid": "7b2f8d10-91a4-4f63-9c2d-002700000001",
   "mavenUrls": ["https://maven.prometheusdynamics.ca/releases"],
-  "jsonUrl": "https://raw.githubusercontent.com/Prometheus-Dynamics/PDLib/refs/heads/next/vendordeps/PDLib-2027.json",
   "javaDependencies": [
-    { "groupId": "ca.pd.lib", "artifactId": "pdlib-core-java", "version": "2027.0.1.0" },
+    { "groupId": "ca.pd.lib", "artifactId": "pdlib-core-java",   "version": "2027.0.1.0" },
     { "groupId": "ca.pd.lib", "artifactId": "pdlib-wpilib-java", "version": "2027.0.1.0" }
   ],
-  "jniDependencies": [
-    {
-      "groupId": "ca.pd.lib",
-      "artifactId": "pdlib-native",
-      "version": "2027.0.1.0",
-      "isJar": false,
-      "skipInvalidPlatforms": true,
-      "validPlatforms": ["linuxarm64", "linuxx86-64", "osxuniversal", "windowsx86-64"]
-    }
-  ],
   "cppDependencies": [
-    {
-      "groupId": "ca.pd.lib",
-      "artifactId": "pdlib-cpp",
-      "version": "2027.0.1.0",
-      "libName": "pdlib",
-      "headerClassifier": "headers",
-      "sharedLibrary": true,
-      "skipInvalidPlatforms": true,
-      "binaryPlatforms": ["linuxarm64", "linuxx86-64", "osxuniversal", "windowsx86-64"]
-    }
+    { "groupId": "ca.pd.lib", "artifactId": "pdlib-cpp", "version": "2027.0.1.0",
+      "libName": "pdlib", "headerClassifier": "headers", "sharedLibrary": true,
+      "binaryPlatforms": ["linuxarm64", "linuxx86-64", "osxuniversal", "windowsx86-64"] }
   ]
 }`,
-            },
-            {
-              lang: "json",
-              label: "PDLib-2026.json (roboRIO)",
-              code: `{
-  "fileName": "PDLib-2026.json",
-  "name": "PDLib",
-  "version": "2026.0.1.0",
-  "frcYear": "2026",
-  "uuid": "8b7e4c10-2d4f-4a8e-9b1c-70d11b002026",
-  "mavenUrls": ["https://maven.prometheusdynamics.ca/releases"],
-  "jsonUrl": "https://raw.githubusercontent.com/Prometheus-Dynamics/PDLib/refs/heads/next/vendordeps/PDLib-2026.json",
-  "javaDependencies": [
-    { "groupId": "ca.pd.lib", "artifactId": "pdlib-core-java", "version": "2026.0.1.0" },
-    { "groupId": "ca.pd.lib", "artifactId": "pdlib-wpilib-java", "version": "2026.0.1.0" }
-  ],
-  "jniDependencies": [
-    {
-      "groupId": "ca.pd.lib",
-      "artifactId": "pdlib-native",
-      "version": "2026.0.1.0",
-      "isJar": false,
-      "skipInvalidPlatforms": true,
-      "validPlatforms": ["linuxathena", "linuxx86-64", "osxuniversal", "windowsx86-64"]
-    }
-  ],
-  "cppDependencies": [
-    {
-      "groupId": "ca.pd.lib",
-      "artifactId": "pdlib-cpp",
-      "version": "2026.0.1.0",
-      "libName": "pdlib",
-      "headerClassifier": "headers",
-      "sharedLibrary": true,
-      "skipInvalidPlatforms": true,
-      "binaryPlatforms": ["linuxathena", "linuxx86-64", "osxuniversal", "windowsx86-64"]
-    }
-  ]
-}`,
-            },
-            {
-              lang: "cmake",
-              label: "CMake (C++20)",
-              code: `cmake_minimum_required(VERSION 3.20)
-set(CMAKE_CXX_STANDARD 20)
-
-find_package(PDLib REQUIRED)
-target_link_libraries(robot PRIVATE PDLib::pdlib)`,
             },
             {
               lang: "bash",
-              label: "Python (RobotPy)",
-              code: `# Install core PDLib + optional RobotPy wpimath geometry converters
-pip install pdlib pdlib-wpilib`,
+              label: "Python / RobotPy",
+              code: `# Install PDLib core + WPILib geometry helpers into your RobotPy environment
+pip install pdlib pdlib-wpilib
+
+# Verify native core loads cleanly on desktop simulation
+python3 -c "import pdlib; print(pdlib.__version__)"`,
             },
             {
               lang: "toml",
               label: "Rust (Cargo.toml)",
               code: `[dependencies]
-pdlib = "2027.0"`,
+pdlib = "2027.0.1"`,
+            },
+            {
+              lang: "cmake",
+              label: "C++20 (CMake)",
+              code: `find_package(pdlib REQUIRED)
+target_link_libraries(robot PRIVATE pdlib::pdlib pdlib::wpilib_geom)
+target_compile_features(robot PRIVATE cxx_std_20)`,
             },
           ],
         },
@@ -131,441 +76,169 @@ pdlib = "2027.0"`,
   },
   {
     id: "pdlib-concepts",
-    domain: "pdlib",
-    title: "Core Concepts & Signal Semantics",
-    lead: "Zero-ceremony target resolution, multiple named pipelines, chainable .refresh(), freshness & deduplication guards, fail-loud *OrThrow() reads, and pure SI + FLU geometry.",
-    keywords: ["concepts", "refresh", "hasUpdated", "ageSeconds", "isFresh", "sequence", "orThrow", "flu", "si", "simulation", "useSimulated"],
+    section: "pdlib",
+    title: "Core Concepts: Targets, Signals & Freshness",
+    lead: "Zero connect() ceremony, non-blocking background Orion reception, chainable .refresh(), and pure SI + WPILib FLU geometry.",
+    keywords: ["signals", "refresh", "freshness", "status", "stale", "orThrow", "raze", "pipeline", "orion", "lock-free"],
     sections: [
       {
         id: "design-pillars",
-        heading: "Five Core Design Principles",
+        heading: "How PDLib Works Under the Hood",
         html: `
-<div class="pd-grid">
-  <div class="pd-card"><h4>Zero <code>connect()</code> Ceremony</h4><p>A lazy process-global Orion runtime starts automatically on your first device handle. SystemCore auto-selects <code>/run/orion/orion.sock</code> zero-copy SHM; roboRIO/desktop uses <code>orion+tcp://</code>.</p></div>
-  <div class="pd-card"><h4>Connect by Any Identifier</h4><p>Pass a friendly name (<code>"raze-front"</code>, <code>"systemcore"</code>), mDNS host (<code>"raze-front.local"</code>), IP (<code>"10.12.34.11"</code>), board ID, or Lemnos topic (<code>"lemnos.power"</code>). Sessions pool per endpoint.</p></div>
-  <div class="pd-card"><h4>First-Class Named Pipelines</h4><p>Bind arbitrary simultaneous pipelines on one board: <code>front.pipeline("reef-loc")</code> and <code>new Pipeline("raze-front", "algae-detector")</code>.</p></div>
-  <div class="pd-card"><h4>Chainable <code>.refresh()</code> &amp; Fail-Loud</h4><p>Snapshot any signal inline (<code>sig.refresh().getOrThrow()</code>), deduplicate frames via <code>hasUpdated()</code>, enforce <code>isFresh(0.20)</code>, and catch <code>SignalException</code> on stale/disconnected/mismatched data.</p></div>
-  <div class="pd-card"><h4>Pure SI + FLU, Zero Lock-In</h4><p>Core uses meters, radians, seconds, and right-handed FLU with zero WPILib dependencies. Thin geometry helpers (<code>PDGeometry</code>, <code>pdlib::wpilib</code>, <code>pdlib_wpilib</code>) convert pure value types only.</p></div>
-</div>`,
+<ul>
+  <li><strong>Zero <code>connect()</code> Ceremony:</strong> Instantiate <code>new Raze("raze-front")</code> in your subsystem constructor and immediately request signals. PDLib discovers and maintains the Orion link automatically in a background Rust runtime — reconnecting seamlessly across brownouts or reboots.</li>
+  <li><strong>Typed Signals &amp; Chainable <code>.refresh()</code>:</strong> Every live value (<code>PoseSignal</code>, <code>PortSignal</code>, <code>ImuSignal</code>, <code>ScalarSignal</code>) pulls the latest atomic snapshot when you call <code>.refresh()</code>, returning <code>this</code> so you can chain <code>poseSignal.refresh().getValue()</code> cleanly.</li>
+  <li><strong>Freshness &amp; Status Codes:</strong> Every signal exposes <code>getStatus()</code> (<code>OK</code>, <code>STALE</code>, <code>WAITING</code>, <code>DISCONNECTED</code>), monotonic sequence numbers, and capture timestamps so you never accidentally feed stale vision data into your pose estimator.</li>
+  <li><strong>Safe Defaults vs. Fail-Loud <code>*OrThrow()</code>:</strong> Use <code>isFresh()</code> / <code>Optional</code> in match code for graceful degradation, or <code>getValueOrThrow()</code> in unit tests and self-checks where missing hardware must fail loudly.</li>
+  <li><strong>Pure SI + FLU:</strong> Every translation is in <strong>meters</strong>, every angle in <strong>radians</strong>, every time in <strong>seconds</strong>, and every frame follows WPILib right-handed FLU.</li>
+</ul>`,
         visual: {
           id: "pdlibLifecycle",
-          caption: "Figure 16 — Lazy Orion runtime, background lock-free slots, and per-signal .refresh() lifecycle.",
+          caption: "Figure 14 — PDLib zero-blocking lifecycle from Raze / Orion topics through atomic Signal snapshots to WPILib PoseEstimator.",
         },
-      },
-      {
-        id: "signal-status-table",
-        heading: "SignalStatus Values & Freshness Guards",
-        html: `
-<div class="pd-table-wrap">
-  <table class="pd-table">
-    <thead><tr><th>Status</th><th>Code</th><th>Meaning</th><th><code>*OrThrow()</code> / <code>require()</code> Behavior</th></tr></thead>
-    <tbody>
-      <tr><td><code>OK</code></td><td><code>0</code></td><td>Fresh sample within configured stale timeout</td><td>Returns typed value cleanly.</td></tr>
-      <tr><td><code>STALE</code></td><td><code>1</code></td><td>Last sample exceeded <code>maxAgeSeconds</code></td><td>Throws <code>SignalException</code> / returns <code>Err(Stale)</code>.</td></tr>
-      <tr><td><code>DISCONNECTED</code></td><td><code>2</code></td><td>Orion session to target board dropped</td><td>Throws <code>SignalException</code> / returns <code>Err(Disconnected)</code>.</td></tr>
-      <tr><td><code>NOT_AVAILABLE</code></td><td><code>3</code></td><td>No frame received yet or port missing</td><td>Throws <code>SignalException</code> / returns <code>Err(Missing)</code>.</td></tr>
-    </tbody>
-  </table>
-</div>
-<div class="pd-callout info">
-  <div class="pd-callout-title">Built-In Deterministic Simulation</div>
-  Call <code>PDLib.useSimulated()</code> (Java), <code>pdlib::use_simulated()</code> (C++/Rust), or <code>pdlib.use_simulated()</code> (Python) in unit tests or WPILib desktop sim to inject poses, custom port JSON, IMU samples, and scalar readings deterministically with zero hardware attached.
-</div>`,
       },
     ],
   },
   {
     id: "pdlib-java",
-    domain: "pdlib",
-    title: "Java API Reference & Examples",
-    lead: "Complete class & method reference for ca.pd.lib.* and ca.pd.lib.wpilib.PDGeometry, plus a full production FRC SwerveDrivePoseEstimator subsystem.",
-    keywords: ["java", "ca.pd.lib", "Raze", "Pipeline", "Imu", "LedRing", "Sensor", "PoseSignal", "PortSignal", "ImuSignal", "ScalarSignal", "PDGeometry", "PoseEstimate"],
+    section: "pdlib",
+    title: "Java API Reference (`ca.pd.lib.*`)",
+    lead: "Complete class and method reference for `ca.pd.lib.*` and `ca.pd.lib.wpilib.PDGeometry` on SystemCore and roboRIO.",
+    keywords: ["java", "ca.pd.lib", "PDLib", "Raze", "Pipeline", "Imu", "LedRing", "Sensor", "PoseSignal", "PortSignal", "ImuSignal", "ScalarSignal", "PDGeometry"],
     sections: [
       {
-        id: "java-devices",
-        heading: "Device & Configuration Classes (ca.pd.lib)",
+        id: "java-classes",
+        heading: "Core Classes & Signals (`ca.pd.lib`)",
         html: `
 <div class="pd-table-wrap">
   <table class="pd-table">
-    <thead><tr><th>Class</th><th>Constructors &amp; Methods</th></tr></thead>
+    <thead><tr><th>Class</th><th>Key Methods</th></tr></thead>
     <tbody>
-      <tr><td><code>PDLib</code></td><td><code>configure(defaultAddress, keyPath, staleTimeoutMs)</code>, <code>useSimulated()</code>, <code>useLive()</code>, <code>simInjectPose(...)</code>, <code>simInjectPortJson(...)</code>, <code>simInjectImu(...)</code>, <code>simInjectScalar(...)</code></td></tr>
-      <tr><td><code>Raze</code></td><td><code>new Raze(target)</code>, <code>pipeline(name) → Pipeline</code>, <code>robotPose() → PoseSignal</code>, <code>hasTag(id) → boolean</code>, <code>switchPipeline(name)</code>, <code>setMount(x,y,z,qw,qx,qy,qz)</code>, <code>isConnected()</code>, <code>close()</code></td></tr>
-      <tr><td><code>Pipeline</code></td><td><code>new Pipeline(target, pipelineName)</code>, <code>pose() → PoseSignal</code>, <code>poseOn(port) → PoseSignal</code>, <code>output(port) → PortSignal</code>, <code>portsJson() → String</code>, <code>setParamJson(key, valueJson)</code>, <code>activate()</code>, <code>close()</code></td></tr>
-      <tr><td><code>Imu</code></td><td><code>new Imu(target)</code>, <code>sample() → ImuSignal</code>, <code>zeroYaw()</code>, <code>close()</code></td></tr>
-      <tr><td><code>LedRing</code></td><td><code>new LedRing(target)</code>, <code>setSolid(r, g, b)</code>, <code>setBreathe(r, g, b, periodSeconds)</code>, <code>setRainbow(speedHz)</code>, <code>off()</code>, <code>close()</code></td></tr>
-      <tr><td><code>Sensor</code></td><td><code>new Sensor(target)</code>, <code>scalar(field) → ScalarSignal</code>, <code>close()</code></td></tr>
+      <tr><td><code>PDLib</code></td><td><code>refreshAll(Signal...)</code>, <code>useSimulated()</code>, <code>version()</code></td></tr>
+      <tr><td><code>Raze</code></td><td><code>new Raze(String nameOrAddr)</code>, <code>pipeline(String resource)</code>, <code>imu()</code>, <code>leds()</code>, <code>sensor(String name)</code>, <code>isConnected()</code>, <code>close()</code></td></tr>
+      <tr><td><code>Pipeline</code></td><td><code>pose()</code> → <code>PoseSignal</code>, <code>port(String name)</code> → <code>PortSignal</code>, <code>setPreset(String id)</code></td></tr>
+      <tr><td><code>PoseSignal</code></td><td><code>refresh()</code>, <code>getStatus()</code>, <code>isFresh(double maxAgeSec)</code>, <code>getValue()</code> → <code>Optional&lt;PoseEstimate&gt;</code>, <code>getValueOrThrow()</code>, <code>getTimestampSec()</code></td></tr>
+      <tr><td><code>PortSignal</code></td><td><code>refresh()</code>, <code>asDouble(double fallback)</code>, <code>asBool(boolean fallback)</code>, <code>asString(String fallback)</code>, <code>asJson()</code>, <code>getStatus()</code></td></tr>
+      <tr><td><code>Imu</code> / <code>ImuSignal</code></td><td><code>imu.signal()</code> → <code>ImuSignal</code>; <code>ImuSample</code> fields: <code>accelX/Y/Z</code>, <code>gyroX/Y/Z</code>, <code>quatW/X/Y/Z</code>, <code>roll/pitch/yawRad</code></td></tr>
+      <tr><td><code>LedRing</code></td><td><code>setSolid(int r, int g, int b)</code>, <code>setPattern(String name, int r, int g, int b, double speed)</code>, <code>off()</code></td></tr>
+      <tr><td><code>Sensor</code> / <code>ScalarSignal</code></td><td><code>raze.sensor("lemnos.power").channel("volts")</code> → <code>ScalarSignal</code> (<code>refresh()</code>, <code>asDouble()</code>)</td></tr>
+      <tr><td><code>PDGeometry</code></td><td><code>toPose2d(Pose3d)</code>, <code>toPose3d(Pose3d)</code>, <code>toRotation3d(Pose3d)</code>, <code>toTransform3d(Pose3d)</code>, <code>toFpgaTimestamp(PoseEstimate)</code></td></tr>
     </tbody>
   </table>
 </div>`,
-      },
-      {
-        id: "java-signals-types",
-        heading: "Signals, Value Types & PDGeometry",
-        html: `
-<div class="pd-table-wrap">
-  <table class="pd-table">
-    <thead><tr><th>Class</th><th>Methods / Public Fields</th></tr></thead>
-    <tbody>
-      <tr><td><code>PoseSignal</code></td><td><code>refresh()</code>, <code>get()</code>, <code>getOrThrow()</code>, <code>getOrThrow(maxAgeSeconds)</code>, <code>ageSeconds()</code>, <code>ageMs()</code>, <code>isPresent()</code>, <code>isFresh()</code>, <code>isFresh(maxAgeSeconds)</code>, <code>isStale(maxAgeSeconds)</code>, <code>hasUpdated()</code>, <code>sequence()</code>, <code>timestampNs()</code>, <code>timestampSeconds()</code>, <code>status()</code></td></tr>
-      <tr><td><code>PortSignal</code></td><td><code>refresh()</code>, <code>asDouble() → OptionalDouble</code>, <code>asDouble(fallback)</code>, <code>asDoubleOrThrow()</code>, <code>asDoubleOrThrow(maxAgeS)</code>, <code>asLongOrThrow()</code>, <code>asBooleanOrThrow()</code>, <code>asJson()</code>, plus all freshness/sequence/status methods</td></tr>
-      <tr><td><code>ImuSignal</code></td><td><code>refresh()</code>, <code>get() → ImuSample</code>, <code>getOrThrow()</code>, <code>ageSeconds()</code>, <code>isPresent()</code>, <code>isFresh(maxAgeSeconds)</code>, <code>hasUpdated()</code>, <code>sequence()</code></td></tr>
-      <tr><td><code>ScalarSignal</code></td><td><code>refresh()</code>, <code>get() → double</code>, <code>getOrThrow()</code>, <code>ageSeconds()</code>, <code>isPresent()</code>, <code>hasUpdated()</code>, <code>sequence()</code>, <code>timestampNs()</code>, <code>status()</code></td></tr>
-      <tr><td><code>PoseEstimate</code></td><td>Fields: <code>pose</code> (<code>Pose3d</code>), <code>timestampNs</code>, <code>ageSeconds</code>, <code>sequence</code>, <code>latencyS</code>, <code>tagCount</code>, <code>avgTagDistM</code>, <code>avgTagArea</code>, <code>ambiguity</code>, <code>status</code> · Methods: <code>timestampSeconds()</code>, <code>isFresh()</code></td></tr>
-      <tr><td><code>Pose3d</code></td><td>Fields: <code>x, y, z, qw, qx, qy, qz</code> · <code>Pose3d.fromXyzYaw(x,y,z,yawRad)</code>, <code>yawRad()</code></td></tr>
-      <tr><td><code>ImuSample</code></td><td>Fields: <code>qw..qz</code>, <code>rollRad/pitchRad/yawRad</code>, <code>accelX..Z</code>, <code>gyroX..Z</code>, <code>magX..Z</code>, <code>temperatureC</code>, <code>rateHz</code>, <code>ageSeconds</code>, <code>timestampNs</code>, <code>sequence</code>, <code>status</code> · <code>isFresh()</code></td></tr>
-      <tr><td><code>PDGeometry</code></td><td><code>ca.pd.lib.wpilib.PDGeometry</code>: <code>toRotation3d(Pose3d)</code>, <code>toPose3d(Pose3d)</code>, <code>toPose2d(Pose3d)</code></td></tr>
-    </tbody>
-  </table>
-</div>`,
-      },
-      {
-        id: "java-frc-example",
-        heading: "Complete FRC Java VisionSubsystem Example",
-        html: `<p>Real working WPILib example combining AprilTag pose fusion into <code>SwerveDrivePoseEstimator</code>, custom <code>algae-detector</code> port signals, SystemCore IMU, and Raze LED ring feedback:</p>`,
-        code: {
-          title: "RobotVisionExample.java (ca.pd.lib + ca.pd.lib.wpilib.PDGeometry)",
-          tabs: [
-            {
-              lang: "java",
-              label: "Java",
-              code: `package frc.robot;
-
-import ca.pd.lib.Imu;
-import ca.pd.lib.ImuSignal;
-import ca.pd.lib.LedRing;
-import ca.pd.lib.Pipeline;
-import ca.pd.lib.PortSignal;
-import ca.pd.lib.PoseEstimate;
-import ca.pd.lib.PoseSignal;
-import ca.pd.lib.Raze;
-import ca.pd.lib.SignalException;
-import ca.pd.lib.wpilib.PDGeometry;
-import edu.wpi.first.math.VecBuilder;
-import edu.wpi.first.math.estimator.SwerveDrivePoseEstimator;
-
-public final class RobotVisionExample implements AutoCloseable {
-    private final Raze frontCam = new Raze("raze-front");
-    private final Pipeline reefLoc = frontCam.pipeline("reef-loc");
-    private final Pipeline algaeDetector = new Pipeline("raze-front", "algae-detector");
-    private final Imu systemCoreImu = new Imu("systemcore");
-    private final LedRing statusRing = new LedRing("raze-front");
-
-    private final PoseSignal reefPose = reefLoc.pose();
-    private final PortSignal algaeX = algaeDetector.output("algae_x");
-    private final PortSignal algaeSeen = algaeDetector.output("algae_seen");
-    private final ImuSignal imuSample = systemCoreImu.sample();
-
-    /** Call from your drivetrain subsystem's periodic() loop (50-250 Hz). */
-    public void updateVision(SwerveDrivePoseEstimator poseEstimator) {
-        // 1. Localization pipeline -> feed WPILib SwerveDrivePoseEstimator directly:
-        if (reefPose.refresh().hasUpdated() && reefPose.isFresh(0.20)) {
-            PoseEstimate est = reefPose.getOrThrow();
-            if (est.tagCount >= 1 && est.ambiguity < 0.15) {
-                double xyStd = est.tagCount >= 2 ? 0.35 : 0.90;
-                poseEstimator.addVisionMeasurement(
-                    PDGeometry.toPose2d(est.pose),
-                    est.timestampSeconds(),
-                    VecBuilder.fill(xyStd, xyStd, Math.toRadians(15.0))
-                );
-                statusRing.setSolid(16, 185, 129);
-            }
-        }
-
-        // 2. Custom Daedalus pipeline ("algae-detector") -> chainable .refresh() + fail-loud reads:
-        if (algaeX.refresh().hasUpdated() && algaeSeen.refresh().isFresh(0.15)) {
-            try {
-                if (algaeSeen.asBooleanOrThrow()) {
-                    double targetX = algaeX.asDoubleOrThrow();
-                    double ageMs = algaeX.ageMs();
-                    alignIntake(targetX, ageMs);
-                }
-            } catch (SignalException ex) {
-                stopIntakeAlignment();
-            }
-        }
-    }
-
-    public double robotYawRad() {
-        return imuSample.refresh().getOrThrow().yawRad;
-    }
-
-    private void alignIntake(double targetX, double ageMs) {}
-    private void stopIntakeAlignment() {}
-
-    @Override
-    public void close() {
-        statusRing.close();
-        algaeDetector.close();
-        reefLoc.close();
-        frontCam.close();
-        systemCoreImu.close();
-    }
-}`,
-            },
-          ],
-        },
       },
     ],
   },
   {
     id: "pdlib-cpp",
-    domain: "pdlib",
-    title: "C++20 API Reference & Examples",
-    lead: "Complete <pdlib/pdlib.hpp> and <pdlib/wpilib_geom.hpp> class & method reference plus C++20 SwerveDrivePoseEstimator integration.",
-    keywords: ["cpp", "c++20", "pdlib.hpp", "wpilib_geom.hpp", "pdlib::wpilib", "Raze", "Pipeline", "PoseSignal", "PortSignal", "cmake"],
+    section: "pdlib",
+    title: "C++20 API Reference (`<pdlib/pdlib.hpp>`)",
+    lead: "RAII C++20 handles, std::optional accessors, SignalException fail-loud helpers, and zero-copy WPILib geometry conversions.",
+    keywords: ["cpp", "c++", "c++20", "pdlib.hpp", "wpilib_geom.hpp", "Raze", "Pipeline", "PoseSignal", "PortSignal", "Imu", "LedRing", "SignalException"],
     sections: [
       {
-        id: "cpp-api-table",
-        heading: "Headers, Classes & Methods (<pdlib/pdlib.hpp>)",
+        id: "cpp-classes",
+        heading: "Headers & Namespace (`pdlib::` & `pdlib::wpilib::`)",
         html: `
 <div class="pd-table-wrap">
   <table class="pd-table">
-    <thead><tr><th>Type / Header</th><th>Key Methods &amp; Members</th></tr></thead>
+    <thead><tr><th>Type / Function</th><th>Signature &amp; Notes</th></tr></thead>
     <tbody>
-      <tr><td><code>pdlib::Raze</code></td><td><code>Raze(std::string_view target)</code>, <code>pipeline(name) → Pipeline</code>, <code>robot_pose() → PoseEstimate</code>, <code>april_tags()</code>, <code>has_tag(id)</code>, <code>switch_pipeline(name)</code>, <code>set_mount(Transform3d)</code>, <code>is_connected()</code>, <code>wait_connected(timeout_ms)</code></td></tr>
-      <tr><td><code>pdlib::Pipeline</code></td><td><code>Pipeline(target, name)</code>, <code>Pose()</code> / <code>pose()</code>, <code>PoseOn(port)</code>, <code>Output(port)</code>, <code>april_tags()</code>, <code>output_f64_vec(port)</code>, <code>ports_json()</code>, <code>set_param_json(key, json)</code>, <code>activate()</code></td></tr>
-      <tr><td><code>pdlib::PoseSignal</code></td><td><code>Refresh()</code> / <code>refresh()</code>, <code>Get()</code>, <code>GetOrThrow(max_age_s = -1)</code>, <code>AgeSeconds()</code>, <code>IsPresent()</code>, <code>IsFresh(max_age_s)</code>, <code>HasUpdated()</code>, <code>Sequence()</code></td></tr>
-      <tr><td><code>pdlib::PortSignal</code></td><td><code>Refresh()</code>, <code>AsDoubleOrThrow()</code>, <code>AsBoolOrThrow()</code>, <code>AsLongOrThrow()</code>, <code>AsJson()</code>, <code>AgeSeconds()</code>, <code>IsFresh(max_age_s)</code>, <code>HasUpdated()</code></td></tr>
-      <tr><td><code>pdlib::Imu</code> / <code>ImuSignal</code></td><td><code>Imu(target)</code>, <code>Sample() → ImuSignal</code>, <code>ZeroYaw()</code> · <code>Refresh()</code>, <code>GetOrThrow()</code>, <code>yaw_rad</code>, <code>roll_rad</code>, <code>pitch_rad</code>, <code>rate_hz</code></td></tr>
-      <tr><td><code>pdlib::LedRing</code> / <code>Sensor</code></td><td><code>LedRing(target)</code> (<code>SetSolid</code>, <code>SetBreathe</code>, <code>SetRainbow</code>, <code>Off</code>) · <code>Sensor(target)</code> (<code>Scalar(field)</code>)</td></tr>
-      <tr><td><code>&lt;pdlib/wpilib_geom.hpp&gt;</code></td><td><code>pdlib::wpilib::to_rotation3d(q)</code>, <code>to_pose3d(p)</code>, <code>to_pose2d(p)</code>, <code>to_transform3d(t)</code>, <code>to_timestamp(est)</code></td></tr>
+      <tr><td><code>pdlib::Raze</code></td><td>RAII movable handle: <code>Raze("raze-front")</code>, <code>.pipeline("apriltag")</code>, <code>.imu()</code>, <code>.leds()</code>, <code>.sensor("lemnos.power")</code>.</td></tr>
+      <tr><td><code>pdlib::PoseSignal</code></td><td><code>.refresh()</code>, <code>.value() → std::optional&lt;PoseEstimate&gt;</code>, <code>.value_or_throw()</code>, <code>.is_fresh(units::second_t)</code>.</td></tr>
+      <tr><td><code>pdlib::PortSignal</code></td><td><code>.refresh()</code>, <code>.as_double()</code>, <code>.as_bool()</code>, <code>.as_string()</code> returning <code>std::optional&lt;T&gt;</code>.</td></tr>
+      <tr><td><code>pdlib::Imu</code> / <code>ImuSignal</code></td><td><code>.signal().refresh().value() → std::optional&lt;ImuSample&gt;</code> with FLU accel, gyro, and quaternion.</td></tr>
+      <tr><td><code>pdlib::LedRing</code></td><td><code>.set_solid(r, g, b)</code>, <code>.set_pattern(pattern, r, g, b, speed)</code>, <code>.off()</code>.</td></tr>
+      <tr><td><code>pdlib::refresh_all(...)</code></td><td>Variadic batched refresh pulling consistent snapshots across multiple signals in one call.</td></tr>
+      <tr><td><code>pdlib::wpilib::*</code></td><td><code>to_pose2d(p)</code>, <code>to_pose3d(p)</code>, <code>to_rotation3d(p)</code>, <code>to_transform3d(p)</code>, <code>to_timestamp(est)</code> in <code>&lt;pdlib/wpilib_geom.hpp&gt;</code>.</td></tr>
     </tbody>
   </table>
 </div>`,
-      },
-      {
-        id: "cpp-frc-example",
-        heading: "Complete FRC C++20 VisionSubsystem Example",
-        html: `<p>Include <code>&lt;pdlib/pdlib.hpp&gt;</code> and <code>&lt;pdlib/wpilib_geom.hpp&gt;</code> to pass converted poses directly to <code>frc::SwerveDrivePoseEstimator</code>:</p>`,
-        code: {
-          title: "RobotVisionExample.hpp (C++20 + WPILib)",
-          tabs: [
-            {
-              lang: "cpp",
-              label: "C++20",
-              code: `#include <pdlib/pdlib.hpp>
-#include <pdlib/wpilib_geom.hpp>
-#include <frc/estimator/SwerveDrivePoseEstimator.h>
-#include <wpi/array.h>
-
-class RobotVisionExample {
-public:
-    RobotVisionExample() = default;
-
-    template <size_t NumModules>
-    void UpdateVision(frc::SwerveDrivePoseEstimator<NumModules> &poseEstimator) {
-        if (m_reefPose.Refresh().HasUpdated() && m_reefPose.IsFresh(0.20)) {
-            pdlib::PoseEstimate est = m_reefPose.GetOrThrow();
-            if (est.tag_count >= 1 && est.ambiguity < 0.15) {
-                double xyStd = est.tag_count >= 2 ? 0.35 : 0.90;
-                poseEstimator.AddVisionMeasurement(
-                    pdlib::wpilib::to_pose2d(est.pose),
-                    pdlib::wpilib::to_timestamp(est),
-                    wpi::array<double, 3>{xyStd, xyStd, 0.26}
-                );
-            }
-        }
-
-        if (m_algaeX.Refresh().HasUpdated() && m_algaeSeen.Refresh().IsFresh(0.15)) {
-            try {
-                if (m_algaeSeen.AsBoolOrThrow()) {
-                    double targetX = m_algaeX.AsDoubleOrThrow();
-                    double ageS = m_algaeX.AgeSeconds();
-                    AlignIntake(targetX, ageS);
-                }
-            } catch (const pdlib::SignalException &) {
-                StopIntakeAlignment();
-            }
-        }
-    }
-
-    [[nodiscard]] double RobotYawRad() {
-        return m_imuSample.Refresh().GetOrThrow().yaw_rad;
-    }
-
-private:
-    void AlignIntake(double /*targetX*/, double /*ageS*/) {}
-    void StopIntakeAlignment() {}
-
-    pdlib::Raze m_frontCam{"raze-front"};
-    pdlib::Pipeline m_reefLoc{m_frontCam.pipeline("reef-loc")};
-    pdlib::Pipeline m_algaeDetector{"raze-front", "algae-detector"};
-    pdlib::Imu m_imu{"systemcore"};
-
-    pdlib::PoseSignal m_reefPose{m_reefLoc.Pose()};
-    pdlib::PortSignal m_algaeX{m_algaeDetector.Output("algae_x")};
-    pdlib::PortSignal m_algaeSeen{m_algaeDetector.Output("algae_seen")};
-    pdlib::ImuSignal m_imuSample{m_imu.Sample()};
-};`,
-            },
-          ],
-        },
       },
     ],
   },
   {
     id: "pdlib-python",
-    domain: "pdlib",
-    title: "Python (RobotPy) API Reference & Examples",
-    lead: "Complete pdlib and pdlib_wpilib Python bindings reference plus RobotPy SwerveDrive4PoseEstimator integration.",
-    keywords: ["python", "robotpy", "pdlib", "pdlib_wpilib", "to_pose2d", "require", "as_float", "as_bool"],
+    section: "pdlib",
+    title: "Python API Reference (`pdlib` & `pdlib_wpilib`)",
+    lead: "Pythonic RobotPy bindings backed by the compiled Rust core with full type stubs and WPILib geometry conversions.",
+    keywords: ["python", "robotpy", "pdlib", "pdlib_wpilib", "Raze", "Pipeline", "PoseSignal", "PortSignal", "Imu", "LedRing", "SignalError"],
     sections: [
       {
-        id: "python-api-table",
-        heading: "Modules, Classes & Methods (pdlib & pdlib_wpilib)",
+        id: "python-classes",
+        heading: "Modules & Core API",
         html: `
 <div class="pd-table-wrap">
   <table class="pd-table">
-    <thead><tr><th>Symbol</th><th>Methods &amp; Attributes</th></tr></thead>
+    <thead><tr><th>Symbol</th><th>Usage</th></tr></thead>
     <tbody>
-      <tr><td><code>pdlib.Raze(target)</code></td><td><code>pipeline(name) → Pipeline</code>, <code>robot_pose()</code>, <code>has_tag(id)</code>, <code>switch_pipeline(name)</code>, <code>is_connected()</code></td></tr>
-      <tr><td><code>pdlib.Pipeline(target, name)</code></td><td><code>pose() → PoseSignal</code>, <code>pose_on(port)</code>, <code>output(port) → PortSignal</code>, <code>ports_json()</code>, <code>set_param_json(k, v)</code>, <code>activate()</code></td></tr>
-      <tr><td><code>pdlib.PoseSignal</code></td><td><code>refresh()</code>, <code>require(max_age_s=None) → PoseEstimate</code>, <code>get()</code>, <code>has_updated()</code>, <code>is_fresh(max_age_s)</code>, <code>age_seconds()</code>, <code>age_ms()</code>, <code>sequence()</code></td></tr>
-      <tr><td><code>pdlib.PortSignal</code></td><td><code>refresh()</code>, <code>as_float(strict=False)</code>, <code>as_bool(strict=False)</code>, <code>as_int(strict=False)</code>, <code>as_json()</code>, <code>has_updated()</code>, <code>is_fresh(max_age_s)</code>, <code>age_ms()</code></td></tr>
-      <tr><td><code>pdlib.Imu</code> / <code>LedRing</code> / <code>Sensor</code></td><td><code>Imu(target).sample()</code> (<code>ImuSignal</code>), <code>LedRing(target)</code> (<code>set_solid</code>, <code>set_breathe</code>, <code>set_rainbow</code>, <code>off</code>), <code>Sensor(target).scalar(field)</code></td></tr>
-      <tr><td><code>pdlib_wpilib</code></td><td><code>to_pose2d(p)</code>, <code>to_pose3d(p)</code>, <code>to_rotation3d(p)</code> (pure <code>wpimath.geometry</code> converters)</td></tr>
+      <tr><td><code>pdlib.Raze(name)</code></td><td>Board handle supporting context manager (<code>with Raze("raze-front") as raze:</code>), <code>.pipeline(id)</code>, <code>.imu()</code>, <code>.leds()</code>, <code>.sensor(name)</code>.</td></tr>
+      <tr><td><code>PoseSignal</code> / <code>PortSignal</code></td><td><code>sig.refresh()</code>, <code>sig.value</code> (returns <code>PoseEstimate | None</code>), <code>sig.value_or_raise()</code> (raises <code>pdlib.SignalError</code>), <code>sig.as_double(default)</code>, <code>sig.as_bool(default)</code>.</td></tr>
+      <tr><td><code>pdlib.refresh_all([...])</code></td><td>Atomically refreshes a list of heterogeneous signals in a single native FFI round-trip.</td></tr>
+      <tr><td><code>pdlib_wpilib</code></td><td><code>to_pose2d(pose)</code>, <code>to_pose3d(pose)</code>, <code>to_rotation3d(pose)</code> returning native <code>wpimath.geometry</code> objects.</td></tr>
     </tbody>
   </table>
 </div>`,
-      },
-      {
-        id: "python-frc-example",
-        heading: "Complete RobotPy Vision Example",
-        html: `<p>Drop directly into any RobotPy <code>TimedRobot</code> or drivetrain subsystem <code>periodic()</code>:</p>`,
-        code: {
-          title: "robot_vision_example.py (pdlib + pdlib_wpilib)",
-          tabs: [
-            {
-              lang: "python",
-              label: "Python",
-              code: `from __future__ import annotations
-import math
-from typing import Any
-import pdlib
-import pdlib_wpilib
-
-
-class RobotVisionExample:
-    def __init__(self) -> None:
-        self.front_cam = pdlib.Raze("raze-front")
-        self.reef_loc = self.front_cam.pipeline("reef-loc")
-        self.algae_detector = pdlib.Pipeline("raze-front", "algae-detector")
-        self.imu = pdlib.Imu("systemcore")
-
-        self.reef_pose = self.reef_loc.pose()
-        self.algae_x = self.algae_detector.output("algae_x")
-        self.algae_seen = self.algae_detector.output("algae_seen")
-        self.imu_sample = self.imu.sample()
-
-    def update_vision(self, pose_estimator: Any) -> None:
-        if self.reef_pose.refresh().has_updated() and self.reef_pose.is_fresh(0.20):
-            est = self.reef_pose.require()
-            if est.tag_count >= 1 and est.ambiguity < 0.15:
-                xy_std = 0.35 if est.tag_count >= 2 else 0.90
-                pose_estimator.addVisionMeasurement(
-                    pdlib_wpilib.to_pose2d(est.pose),
-                    est.timestamp_s,
-                    (xy_std, xy_std, math.radians(15.0)),
-                )
-
-        if self.algae_x.refresh().has_updated() and self.algae_seen.refresh().is_fresh(0.15):
-            try:
-                if self.algae_seen.as_bool(strict=True):
-                    target_x = self.algae_x.as_float(strict=True)
-                    age_ms = self.algae_x.age_ms()
-                    assert target_x is not None
-                    self._align_intake(target_x, age_ms)
-            except pdlib.SignalError:
-                self._stop_intake_alignment()
-
-    def robot_yaw_rad(self) -> float:
-        return self.imu_sample.refresh().require().yaw_rad
-
-    def _align_intake(self, target_x: float, age_ms: float) -> None:
-        _ = (target_x, age_ms)
-
-    def _stop_intake_alignment(self) -> None:
-        pass`,
-            },
-          ],
-        },
       },
     ],
   },
   {
     id: "pdlib-rust-c",
-    domain: "pdlib",
-    title: "Rust & C11 API Reference",
-    lead: "Pure Rust pdlib crate (zero-dependency core powering all language bindings) and the flat, versioned C11 ABI in pdlib.h.",
-    keywords: ["rust", "c11", "pdlib.h", "abi", "Signal", "refresh_all", "Raze", "Pipeline", "LedPattern", "use_simulated"],
+    section: "pdlib",
+    title: "Rust Crate (`pdlib`) & C11 ABI (`pdlib.h`)",
+    lead: "Native zero-overhead Rust API and flat C11 FFI for custom robot frameworks, embedded tools, or non-WPILib projects.",
+    keywords: ["rust", "c11", "pdlib.h", "ffi", "VisionCamera", "Signal", "refresh_all", "LedPattern", "use_simulated", "PdRaze"],
     sections: [
       {
-        id: "rust-and-c-overview",
-        heading: "Rust Crate Exports & C11 ABI",
-        html: `
-<div class="pd-table-wrap">
-  <table class="pd-table">
-    <thead><tr><th>Layer</th><th>Primary Exports</th></tr></thead>
-    <tbody>
-      <tr><td><strong>Rust <code>pdlib</code> Crate</strong></td><td><code>Raze</code>, <code>Pipeline</code>, <code>Imu</code>, <code>LedRing</code>, <code>Sensor</code>, <code>VisionCamera</code>, <code>Signal</code>, <code>Signal::refresh_all(&amp;[...])</code>, <code>Pose3d</code>, <code>PoseEstimate</code>, <code>ImuSample</code>, <code>LedPattern</code>, <code>Color</code>, <code>SignalError</code>, <code>use_simulated()</code></td></tr>
-      <tr><td><strong>C11 <code>&lt;pdlib.h&gt;</code> ABI</strong></td><td>Flat versioned opaque handles (<code>PdRaze*</code>, <code>PdPipeline*</code>, <code>PdImu*</code>, <code>PdLedRing*</code>, <code>PdSensor*</code>) in <code>libpdlib.so</code> with zero-allocation struct fills (<code>pdlib_pipeline_pose</code>, <code>pdlib_pipeline_output_json</code>, <code>pdlib_imu_sample</code>, <code>pdlib_led_set</code>).</td></tr>
-    </tbody>
-  </table>
-</div>`,
+        id: "rust-and-c-api",
+        heading: "Native Rust & Flat C11 Usage",
+        html: `<p>Both the Java, C++20, and Python libraries wrap the same audited Rust core and flat C11 ABI (<code>pdlib.h</code>). Use Rust directly for custom SystemCore binaries or <code>pdlib.h</code> from any language supporting C FFI:</p>`,
         code: {
-          title: "Rust quickstart & batched refresh_all() for 200+ Hz loops",
+          title: "Rust & C11 Quick Reference",
           tabs: [
             {
               lang: "rust",
-              label: "Rust",
-              code: `use pdlib::{Color, Imu, LedPattern, LedRing, Pipeline, Raze, Sensor, Signal};
-use std::time::Duration;
+              label: "Rust (pdlib crate)",
+              code: `use pdlib::{Color, LedPattern, Raze, Signal};
 
-fn run_vision_tick() {
-    let front = Raze::new("raze-front");
-    let reef = front.pipeline("reef-loc");
-    let algae = Pipeline::new("10.12.34.11", "algae-detector");
-    let imu = Imu::new("systemcore");
-    let led = LedRing::new("raze-front");
-    let power = Sensor::new("lemnos.power");
+fn main() -> Result<(), pdlib::Error> {
+    let raze = Raze::new("raze-front");
+    let mut pose = raze.pipeline("apriltag").pose();
+    let mut imu  = raze.imu().signal();
 
-    let reef_pose = reef.pose();
-    let algae_x = algae.output("centroid_x");
-    let imu_sig = imu.sample();
-    let bus_v = power.scalar("bus_voltage");
+    Signal::refresh_all(&mut [&mut pose, &mut imu]);
 
-    // Batch-refresh multiple signals in one call for 200+ Hz loops:
-    Signal::refresh_all(&[&reef_pose, &algae_x, &imu_sig, &bus_v]);
-
-    if let Ok(est) = reef_pose.require() {
-        if reef_pose.has_updated() && reef_pose.is_fresh_within(Duration::from_millis(200)) {
-            println!("reef=({:.2}, {:.2}) tags={}", est.pose.x(), est.pose.y(), est.tag_count);
-            let _ = led.set(LedPattern::Solid(Color::GREEN));
-        }
+    if let Some(est) = pose.value() {
+        println!(
+            "x={:.3}m y={:.3}m yaw={:.1}deg tags={}",
+            est.pose.x, est.pose.y, est.pose.yaw.to_degrees(), est.tag_count
+        );
+        raze.leds().set_pattern(LedPattern::Solid, Color::rgb(0, 255, 80), 1.0)?;
     }
-    if let Ok(cx) = algae_x.require_f64() {
-        println!("algae_x={cx:.1} age={:.3}s", algae_x.age_seconds());
-    }
+    Ok(())
 }`,
             },
             {
               lang: "c",
               label: "C11 (pdlib.h)",
-              code: `#include <pdlib.h>
+              code: `#include <pdlib/pdlib.h>
 #include <stdio.h>
 
-void poll_raze(void) {
-    PdRaze *front = pdlib_raze_new("raze-front");
-    PdPipeline *reef = pdlib_raze_pipeline(front, "reef-loc");
+int main(void) {
+    PdRaze *raze = pdlib_raze_new("raze-front");
+    PdPipeline *pipe = pdlib_raze_pipeline(raze, "apriltag");
+    PdPoseSignal *sig = pdlib_pipeline_pose(pipe);
 
+    pdlib_pose_signal_refresh(sig);
     PdPoseEstimate est;
-    if (pdlib_pipeline_pose(reef, &est) == 0 && est.status == PDLIB_STATUS_OK) {
-        printf("pose=(%.2f, %.2f) tags=%d\n", est.x, est.y, est.tag_count);
+    if (pdlib_pose_signal_read(sig, &est) == PDLIB_OK) {
+        printf("x=%.3f y=%.3f tags=%u\\n", est.pose.x, est.pose.y, est.tag_count);
     }
 
-    pdlib_pipeline_free(reef);
-    pdlib_raze_free(front);
+    pdlib_pose_signal_free(sig);
+    pdlib_pipeline_free(pipe);
+    pdlib_raze_free(raze);
+    return 0;
 }`,
             },
           ],
@@ -574,66 +247,65 @@ void poll_raze(void) {
     ],
   },
   {
-    id: "pdlib-multi-camera",
-    domain: "pdlib",
-    title: "Multi-Camera & Mixed-Fleet Localization Cookbook",
-    lead: "Fuse 2–4 Raze cameras, SystemCore IMU, PhotonVision, and Limelight with dynamic distance-scaled standard deviations, ambiguity gating, and off-field filtering.",
-    keywords: ["multi-camera", "cookbook", "swervedriveposeestimator", "std devs", "ambiguity", "off-field", "photonvision", "limelight"],
+    id: "pdlib-cookbook-pose",
+    section: "pdlib",
+    title: "Cookbook: Swerve & Differential Pose Estimator",
+    lead: "Complete, drop-in VisionSubsystem feeding Raze multi-tag 6-DOF poses into WPILib SwerveDrivePoseEstimator in Java, C++20, Python, and Rust.",
+    keywords: ["cookbook", "swerve", "pose estimator", "addVisionMeasurement", "std devs", "java", "cpp", "python", "rust"],
     sections: [
       {
-        id: "rejection-gates",
-        heading: "4-Gate Competition Pose Filter",
-        html: `
-<ol class="pd-steps">
-  <li><strong>Fresh &amp; Deduplicated:</strong> Require <code>sig.refresh().hasUpdated() &amp;&amp; sig.isFresh(0.20)</code> so duplicate frames never over-weight the Kalman filter.</li>
-  <li><strong>Spin-Rate Guard:</strong> Skip vision updates while robot yaw rate exceeds <code>360 deg/s</code> to prevent timestamp-skew artifacts.</li>
-  <li><strong>Ambiguity &amp; Bounds Gate:</strong> Reject single-tag poses with <code>ambiguity &gt; 0.20</code> or <code>avgTagDistM &gt; 4.0</code>, and drop any pose outside field bounds or floating (<code>|z| &gt; 0.6 m</code>).</li>
-  <li><strong>Distance-Scaled Standard Deviations:</strong> Scale XY std dev quadratically with distance divided by <code>tagCount</code>; trust multi-tag heading (<code>~10–15°</code>) while letting your gyro own heading on single-tag frames (<code>9999.0</code>).</li>
-</ol>`,
+        id: "pose-estimator-code",
+        heading: "Production Swerve Vision Integration",
+        html: `<p>Always gate single-tag estimates by ambiguity (&lt;0.20) and reject poses outside field bounds or when spinning above 720°/s. Multi-tag estimates carry tighter standard deviations for crisp autonomous alignment:</p>`,
         code: {
-          title: "Multi-camera loop fusing 2–4 Raze cameras into SwerveDrivePoseEstimator",
+          title: "SwerveDrivePoseEstimator Integration",
           tabs: [
             {
               lang: "java",
               label: "Java",
-              code: `import ca.pd.lib.*;
+              code: `package frc.robot.subsystems;
+
+import ca.pd.lib.PoseEstimate;
+import ca.pd.lib.PoseSignal;
+import ca.pd.lib.Raze;
 import ca.pd.lib.wpilib.PDGeometry;
+import edu.wpi.first.math.Matrix;
 import edu.wpi.first.math.VecBuilder;
 import edu.wpi.first.math.estimator.SwerveDrivePoseEstimator;
-import java.util.List;
+import edu.wpi.first.math.numbers.N1;
+import edu.wpi.first.math.numbers.N3;
+import edu.wpi.first.wpilibj2.command.SubsystemBase;
 
-public final class MultiCamLocalization {
-    private final List<PoseSignal> cameras;
+public class VisionSubsystem extends SubsystemBase {
+  private final Raze frontRaze = new Raze("raze-front");
+  private final PoseSignal frontPose = frontRaze.pipeline("apriltag").pose();
+  private final SwerveDrivePoseEstimator estimator;
 
-    public MultiCamLocalization(String... boardNames) {
-        this.cameras = java.util.Arrays.stream(boardNames)
-            .map(name -> new Raze(name).pipeline("reef-loc").pose())
-            .toList();
-    }
+  public VisionSubsystem(SwerveDrivePoseEstimator estimator) {
+    this.estimator = estimator;
+  }
 
-    public void update(SwerveDrivePoseEstimator estimator, double gyroRateDps) {
-        if (Math.abs(gyroRateDps) > 360.0) return;
+  @Override
+  public void periodic() {
+    if (!frontPose.refresh().isFresh(0.15)) return;
+    frontPose.getValue().ifPresent(this::fuseEstimate);
+  }
 
-        for (PoseSignal sig : cameras) {
-            if (!sig.refresh().hasUpdated() || !sig.isFresh(0.20)) continue;
-            PoseEstimate est = sig.getOrThrow();
-            if (est.tagCount == 0) continue;
-            if (est.tagCount == 1 && (est.ambiguity > 0.20 || est.avgTagDistM > 4.0)) continue;
+  private void fuseEstimate(PoseEstimate est) {
+    if (est.tagCount() == 0) return;
+    if (est.tagCount() == 1 && (est.ambiguity() > 0.20 || est.avgTagDistMeters() > 3.5)) return;
 
-            Pose3d p = est.pose;
-            if (p.x < -0.5 || p.x > 18.0 || p.y < -0.5 || p.y > 8.8 || Math.abs(p.z) > 0.6) continue;
+    double xyStd = est.tagCount() >= 2
+        ? 0.08 * Math.pow(est.avgTagDistMeters(), 1.5)
+        : 0.45 * Math.pow(est.avgTagDistMeters(), 2.0);
+    double thetaStd = est.tagCount() >= 2 ? 0.15 : 999.0; // Trust gyro on single tag
 
-            double d = est.avgTagDistM;
-            double xyStd = (est.tagCount >= 2 ? 0.05 : 0.12) * (d * d) / est.tagCount;
-            double thetaStd = est.tagCount >= 2 ? Math.toRadians(12.0) : 9999.0;
-
-            estimator.addVisionMeasurement(
-                PDGeometry.toPose2d(p),
-                est.timestampSeconds(),
-                VecBuilder.fill(xyStd, xyStd, thetaStd)
-            );
-        }
-    }
+    Matrix<N3, N1> stdDevs = VecBuilder.fill(xyStd, xyStd, thetaStd);
+    estimator.addVisionMeasurement(
+        PDGeometry.toPose2d(est.pose()),
+        PDGeometry.toFpgaTimestamp(est),
+        stdDevs);
+  }
 }`,
             },
             {
@@ -642,83 +314,348 @@ public final class MultiCamLocalization {
               code: `#include <pdlib/pdlib.hpp>
 #include <pdlib/wpilib_geom.hpp>
 #include <frc/estimator/SwerveDrivePoseEstimator.h>
-#include <cmath>
-#include <vector>
 
-void UpdateMultiCam(std::vector<pdlib::PoseSignal>& cams,
-                    frc::SwerveDrivePoseEstimator<4>& est,
-                    double gyroRateDps) {
-    if (std::abs(gyroRateDps) > 360.0) return;
-    for (auto& sig : cams) {
-        if (!sig.Refresh().HasUpdated() || !sig.IsFresh(0.20)) continue;
-        auto sample = sig.GetOrThrow();
-        if (sample.tag_count == 0) continue;
-        if (sample.tag_count == 1 && (sample.ambiguity > 0.20 || sample.avg_tag_dist_m > 4.0)) continue;
-        const auto& p = sample.pose;
-        if (p.x() < -0.5 || p.x() > 18.0 || std::abs(p.z()) > 0.6) continue;
+void VisionSubsystem::Periodic() {
+  if (!m_frontPose.refresh().is_fresh(150_ms)) return;
+  auto est = m_frontPose.value();
+  if (!est || est->tag_count == 0) return;
+  if (est->tag_count == 1 && (est->ambiguity > 0.20 || est->avg_tag_dist_m > 3.5)) return;
 
-        double d = sample.avg_tag_dist_m;
-        double xyStd = (sample.tag_count >= 2 ? 0.05 : 0.12) * (d * d) / sample.tag_count;
-        double thStd = sample.tag_count >= 2 ? 0.21 : 9999.0;
-        est.AddVisionMeasurement(
-            pdlib::wpilib::to_pose2d(p),
-            pdlib::wpilib::to_timestamp(sample),
-            {xyStd, xyStd, thStd}
-        );
-    }
+  double d = est->avg_tag_dist_m;
+  double xy = (est->tag_count >= 2) ? 0.08 * std::pow(d, 1.5) : 0.45 * d * d;
+  double th = (est->tag_count >= 2) ? 0.15 : 999.0;
+
+  m_estimator.AddVisionMeasurement(
+      pdlib::wpilib::to_pose2d(est->pose),
+      pdlib::wpilib::to_timestamp(*est),
+      {xy, xy, th});
 }`,
             },
             {
               lang: "python",
               label: "Python",
-              code: `import math
-import pdlib
+              code: `import pdlib
 import pdlib_wpilib
 
-def update_multi_cam(signals: list[pdlib.PoseSignal], estimator, gyro_rate_dps: float) -> None:
-    if abs(gyro_rate_dps) > 360.0:
-        return
-    for sig in signals:
-        if not sig.refresh().has_updated() or not sig.is_fresh(0.20):
-            continue
-        est = sig.require()
-        if est.tag_count == 0:
-            continue
-        if est.tag_count == 1 and (est.ambiguity > 0.20 or est.avg_tag_dist_m > 4.0):
-            continue
-        p = est.pose
-        if not (-0.5 <= p.x <= 18.0 and -0.5 <= p.y <= 8.8 and abs(p.z) <= 0.6):
-            continue
+class VisionSubsystem:
+    def __init__(self, estimator):
+        self.raze = pdlib.Raze("raze-front")
+        self.pose_sig = self.raze.pipeline("apriltag").pose()
+        self.estimator = estimator
+
+    def periodic(self):
+        if not self.pose_sig.refresh().is_fresh(0.15):
+            return
+        est = self.pose_sig.value
+        if est is None or est.tag_count == 0:
+            return
+        if est.tag_count == 1 and (est.ambiguity > 0.20 or est.avg_tag_dist_m > 3.5):
+            return
+
         d = est.avg_tag_dist_m
-        xy_std = (0.05 if est.tag_count >= 2 else 0.12) * (d * d) / est.tag_count
-        th_std = math.radians(12.0) if est.tag_count >= 2 else 9999.0
-        estimator.addVisionMeasurement(pdlib_wpilib.to_pose2d(p), est.timestamp_s, (xy_std, xy_std, th_std))`,
+        xy = 0.08 * (d ** 1.5) if est.tag_count >= 2 else 0.45 * (d ** 2)
+        th = 0.15 if est.tag_count >= 2 else 999.0
+        self.estimator.addVisionMeasurement(
+            pdlib_wpilib.to_pose2d(est.pose),
+            est.fpga_timestamp_sec,
+            (xy, xy, th),
+        )`,
+            },
+          ],
+        },
+      },
+    ],
+  },
+  {
+    id: "pdlib-cookbook-multicam",
+    section: "pdlib",
+    title: "Cookbook: Multi-Camera (2–4 Raze) Fleet Fusion",
+    lead: "Fuse 2–4 Raze cameras cleanly in one loop with distance-scaled covariance, gyro-rate gating, and zero duplicate frame ingestion.",
+    keywords: ["multi-camera", "fleet", "4 cameras", "swerve", "std devs", "covariance", "sequence", "dedup"],
+    sections: [
+      {
+        id: "multicam-pattern",
+        heading: "Deduplicated Multi-Camera Fusion Loop",
+        html: `<p>Track each camera's last consumed <code>sequence()</code> number so you never feed the same vision frame twice during a 50–250 Hz robot loop, and reject estimates when drivetrain angular velocity exceeds <code>4.0 rad/s</code>:</p>`,
+        code: {
+          title: "4-Camera Raze Fleet Subsystem (Java)",
+          tabs: [
+            {
+              lang: "java",
+              label: "Java",
+              code: `public class MultiCamVision extends SubsystemBase {
+  private record CamSlot(Raze raze, PoseSignal signal, long[] lastSeq) {}
+
+  private final List<CamSlot> cameras = List.of("raze-fl", "raze-fr", "raze-rl", "raze-rr")
+      .stream()
+      .map(name -> {
+        Raze r = new Raze(name);
+        return new CamSlot(r, r.pipeline("apriltag").pose(), new long[]{-1L});
+      })
+      .toList();
+
+  public void updateEstimator(SwerveDrivePoseEstimator est, double gyroRateRadPerSec) {
+    if (Math.abs(gyroRateRadPerSec) > 4.0) return; // Skip violent spin frames
+
+    // Single batched native refresh across all 4 cameras
+    PDLib.refreshAll(cameras.stream().map(CamSlot::signal).toArray(PoseSignal[]::new));
+
+    for (CamSlot cam : cameras) {
+      var opt = cam.signal().getValue();
+      if (opt.isEmpty()) continue;
+      PoseEstimate e = opt.get();
+      if (e.sequence() == cam.lastSeq()[0]) continue; // Already consumed
+      cam.lastSeq()[0] = e.sequence();
+
+      if (e.tagCount() == 0) continue;
+      if (e.tagCount() == 1 && e.ambiguity() > 0.18) continue;
+
+      double d = Math.max(0.5, e.avgTagDistMeters());
+      double xy = (e.tagCount() >= 2 ? 0.06 : 0.35) * d * d / e.tagCount();
+      double th = e.tagCount() >= 2 ? 0.12 * d : 999.0;
+
+      est.addVisionMeasurement(
+          PDGeometry.toPose2d(e.pose()),
+          PDGeometry.toFpgaTimestamp(e),
+          VecBuilder.fill(xy, xy, th));
+    }
+  }
+}`,
+            },
+          ],
+        },
+      },
+    ],
+  },
+  {
+    id: "pdlib-cookbook-gamepiece",
+    section: "pdlib",
+    title: "Cookbook: Game-Piece Tracking via `PortSignal`",
+    lead: "Consume custom Daedalus pipeline outputs (piece_tx_deg, piece_area, piece_locked) to drive an automated intake-assist command.",
+    keywords: ["game piece", "intake", "portsignal", "custom output", "tracking", "aim", "command"],
+    sections: [
+      {
+        id: "gamepiece-intake-cmd",
+        heading: "Auto-Chase Game Piece Command",
+        html: `<p>Pair Recipe 2 (<code>intake-gamepiece</code>) on an intake-facing Raze with a WPILib Command that rotates and drives toward the closest game piece while the driver holds a button:</p>`,
+        code: {
+          title: "Intake Chase Command (Java)",
+          tabs: [
+            {
+              lang: "java",
+              label: "Java",
+              code: `public class ChaseGamePieceCommand extends Command {
+  private final Drivetrain drive;
+  private final PortSignal txDeg;
+  private final PortSignal locked;
+  private final PIDController turnPid = new PIDController(0.06, 0.0, 0.004);
+
+  public ChaseGamePieceCommand(Drivetrain drive, Raze intakeRaze) {
+    this.drive = drive;
+    var pipe = intakeRaze.pipeline("intake-gamepiece");
+    this.txDeg = pipe.port("piece_tx_deg");
+    this.locked = pipe.port("piece_locked");
+    addRequirements(drive);
+  }
+
+  @Override
+  public void execute() {
+    PDLib.refreshAll(txDeg, locked);
+    if (!locked.asBool(false)) {
+      drive.driveRobotRelative(0.0, 0.0, 0.0);
+      return;
+    }
+    double omega = MathUtil.clamp(turnPid.calculate(txDeg.asDouble(0.0), 0.0), -3.0, 3.0);
+    drive.driveRobotRelative(1.6, 0.0, omega); // 1.6 m/s forward into intake
+  }
+
+  @Override
+  public void end(boolean interrupted) {
+    drive.driveRobotRelative(0.0, 0.0, 0.0);
+  }
+}`,
+            },
+          ],
+        },
+      },
+    ],
+  },
+  {
+    id: "pdlib-cookbook-autoalign",
+    section: "pdlib",
+    title: "Cookbook: Auto-Align & Drive-to-Pose Commands",
+    lead: "Combine fused field pose with profiled holonomic controllers to snap smoothly onto scoring stations and coral/speaker targets.",
+    keywords: ["auto-align", "drive to pose", "holonomic", "profiled pid", "scoring", "alliance"],
+    sections: [
+      {
+        id: "autoalign-code",
+        heading: "Profiled Holonomic Alignment to Scoring Pose",
+        html: `<p>Because PDLib feeds pure WPILib Blue-origin FLU poses directly into <code>SwerveDrivePoseEstimator</code>, your auto-align command works seamlessly even if the AprilTag momentarily leaves the camera FOV during the final 15 cm of approach:</p>`,
+        code: {
+          title: "Drive-to-Scoring-Pose Command (Java)",
+          tabs: [
+            {
+              lang: "java",
+              label: "Java",
+              code: `public Command alignToPose(Supplier<Pose2d> targetSupplier) {
+  var xPid = new ProfiledPIDController(3.2, 0, 0.05, new TrapezoidProfile.Constraints(2.8, 3.5));
+  var yPid = new ProfiledPIDController(3.2, 0, 0.05, new TrapezoidProfile.Constraints(2.8, 3.5));
+  var tPid = new ProfiledPIDController(4.5, 0, 0.08, new TrapezoidProfile.Constraints(4.0, 6.0));
+  tPid.enableContinuousInput(-Math.PI, Math.PI);
+
+  return run(() -> {
+    Pose2d current = drive.getPose();
+    Pose2d target = targetSupplier.get();
+    double vx = xPid.calculate(current.getX(), target.getX());
+    double vy = yPid.calculate(current.getY(), target.getY());
+    double vw = tPid.calculate(current.getRotation().getRadians(), target.getRotation().getRadians());
+    drive.driveFieldRelative(vx, vy, vw);
+  }).until(() ->
+      current.getTranslation().getDistance(targetSupplier.get().getTranslation()) < 0.025
+      && Math.abs(current.getRotation().minus(targetSupplier.get().getRotation()).getDegrees()) < 1.5
+  ).finallyDo(() -> drive.stop());
+}`,
+            },
+          ],
+        },
+      },
+    ],
+  },
+  {
+    id: "pdlib-cookbook-imu-telemetry",
+    section: "pdlib",
+    title: "Cookbook: On-Board IMU & Hardware Telemetry",
+    lead: "Read Raze's integrated 6-axis IMU quaternion, supply bus voltage, power watts, and thermal sensors directly from robot code.",
+    keywords: ["imu", "telemetry", "voltage", "thermal", "power", "lemnos.power", "lemnos.thermal", "ImuSignal", "ScalarSignal"],
+    sections: [
+      {
+        id: "imu-telemetry-code",
+        heading: "Monitoring IMU Heading, Supply Voltage & Temperature",
+        html: `<p>Every Raze streams hardware vitals through Lemnos. Reading <code>lemnos.power</code> and <code>lemnos.thermal</code> in robot code lets you raise pit alerts on Elastic before a loose power crimp causes a brownout mid-match:</p>`,
+        code: {
+          title: "Reading IMU & Board Vitals (Java & Python)",
+          tabs: [
+            {
+              lang: "java",
+              label: "Java",
+              code: `ImuSignal imu = frontRaze.imu().signal();
+ScalarSignal volts = frontRaze.sensor("lemnos.power").channel("volts");
+ScalarSignal tempC = frontRaze.sensor("lemnos.thermal").channel("temp_c");
+
+PDLib.refreshAll(imu, volts, tempC);
+
+imu.getValue().ifPresent(sample -> {
+  SmartDashboard.putNumber("Raze/PitchDeg", Math.toDegrees(sample.pitchRad()));
+  SmartDashboard.putNumber("Raze/YawRateDps", Math.toDegrees(sample.gyroZRadPerSec()));
+});
+
+double railVolts = volts.asDouble(0.0);
+SmartDashboard.putNumber("Raze/SupplyVolts", railVolts);
+SmartDashboard.putBoolean("Raze/BrownoutRisk", railVolts > 0.1 && railVolts < 5.1);
+SmartDashboard.putNumber("Raze/TempC", tempC.asDouble(0.0));`,
             },
             {
-              lang: "rust",
-              label: "Rust",
-              code: `use pdlib::{Pose2d, PoseEstimate, Signal};
-use std::time::Duration;
+              lang: "python",
+              label: "Python",
+              code: `imu = front_raze.imu().signal()
+volts = front_raze.sensor("lemnos.power").channel("volts")
 
-pub fn fuse_cameras(
-    cams: &[Signal<PoseEstimate>],
-    gyro_dps: f64,
-    mut apply: impl FnMut(Pose2d, f64, [f64; 3]),
-) {
-    if gyro_dps.abs() > 360.0 { return; }
-    for sig in cams {
-        if !sig.refresh().has_updated() || !sig.is_fresh_within(Duration::from_millis(200)) {
-            continue;
-        }
-        let Ok(est) = sig.require() else { continue };
-        if est.tag_count == 0 || (est.tag_count == 1 && (est.ambiguity > 0.20 || est.avg_tag_dist_m > 4.0)) {
-            continue;
-        }
-        let d = est.avg_tag_dist_m;
-        let xy = if est.tag_count >= 2 { 0.05 } else { 0.12 } * (d * d) / f64::from(est.tag_count);
-        let th = if est.tag_count >= 2 { 0.21 } else { 9999.0 };
-        apply(est.pose.to_pose2d(), est.timestamp_ns as f64 * 1e-9, [xy, xy, th]);
-    }
+pdlib.refresh_all([imu, volts])
+if imu.value is not None:
+    print(f"yaw={imu.value.yaw_rad:.3f} rad, supply={volts.as_double(0.0):.2f} V")`,
+            },
+          ],
+        },
+      },
+    ],
+  },
+  {
+    id: "pdlib-cookbook-leds",
+    section: "pdlib",
+    title: "Cookbook: Controlling the 16-LED Ring (`LedRing`)",
+    lead: "Drive Raze's 16-LED ring directly from robot state (alliance color, target lock, piece intaked, endgame strobe) via Lemnos priority layers.",
+    keywords: ["led", "ledring", "ring", "alliance", "status", "pattern", "solid", "rainbow", "flash"],
+    sections: [
+      {
+        id: "led-state-machine",
+        heading: "Robot-State LED Feedback Machine",
+        html: `<p>PDLib <code>LedRing</code> commands target Lemnos's application layer — so critical hardware fault/boot alerts remain protected while your robot code has full creative control during matches:</p>`,
+        code: {
+          title: "Match Feedback LEDs (Java & C++20)",
+          tabs: [
+            {
+              lang: "java",
+              label: "Java",
+              code: `LedRing ring = frontRaze.leds();
+
+if (DriverStation.isDisabled()) {
+  // Subtle alliance breathing pulse while waiting on the field
+  boolean isRed = DriverStation.getAlliance().orElse(Alliance.Blue) == Alliance.Red;
+  ring.setPattern("breathe", isRed ? 220 : 20, 40, isRed ? 30 : 230, 0.7);
+} else if (intake.hasGamePiece() && vision.hasMultiTagLock()) {
+  ring.setSolid(0, 255, 80); // Solid bright green — ready to score!
+} else if (intake.hasGamePiece()) {
+  ring.setPattern("comet", 255, 160, 0, 1.4); // Amber chase — piece onboard
+} else {
+  ring.setPattern("larson", 230, 35, 35, 1.0); // Crimson scan — searching
+}`,
+            },
+            {
+              lang: "cpp",
+              label: "C++20",
+              code: `auto ring = m_frontRaze.leds();
+if (ready_to_score) {
+  ring.set_solid(0, 255, 80);
+} else {
+  ring.set_pattern("breathe", 220, 38, 38, 0.8);
+}`,
+            },
+          ],
+        },
+      },
+    ],
+  },
+  {
+    id: "pdlib-cookbook-batched-sim",
+    section: "pdlib",
+    title: "Cookbook: 200 Hz Batched Loops & Unit Simulation",
+    lead: "Zero-jitter 200 Hz odometry-synchronized signal refresh with `refreshAll` and deterministic CI unit testing via `useSimulated()`.",
+    keywords: ["200 hz", "batched", "refreshAll", "simulation", "unit test", "junit", "useSimulated", "deterministic"],
+    sections: [
+      {
+        id: "batched-and-sim",
+        heading: "200 Hz Batched Refresh & Deterministic Unit Tests",
+        html: `<p>When running a high-rate swerve odometry thread at 200–250 Hz, batch all signals through <code>PDLib.refreshAll(...)</code> so every camera and IMU sample is snapshotted in a single lock-free call. In JUnit / pytest / cargo tests, switch PDLib into in-memory simulation mode with <code>PDLib.useSimulated()</code> to inject deterministic poses and staleness faults without physical hardware:</p>`,
+        code: {
+          title: "Deterministic JUnit 5 Vision Test (Java)",
+          tabs: [
+            {
+              lang: "java",
+              label: "Java (JUnit 5)",
+              code: `import ca.pd.lib.*;
+import org.junit.jupiter.api.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class VisionSubsystemTest {
+  @BeforeEach
+  void setupSim() {
+    PDLib.useSimulated(); // Zero network sockets — instant deterministic backend
+  }
+
+  @Test
+  void rejectsHighAmbiguitySingleTag() {
+    var simRaze = new Raze("raze-front");
+    var poseSig = simRaze.pipeline("apriltag").pose();
+
+    // Inject a noisy single-tag estimate with ambiguity = 0.42
+    PDLib.simInjectPose("raze-front", "apriltag",
+        new PoseEstimate(new Pose3d(2.0, 3.0, 0.0, 0, 0, 0), 1, 0.42, 4.1, 1.0, 1L));
+
+    poseSig.refresh();
+    PoseEstimate est = poseSig.getValueOrThrow();
+    assertEquals(1, est.tagCount());
+    assertTrue(est.ambiguity() > 0.20, "High-ambiguity single tag should be gated out");
+  }
 }`,
             },
           ],

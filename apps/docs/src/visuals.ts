@@ -64,35 +64,35 @@ export const VISUALS: Record<VisualId, string> = {
   razeHardware: `
 <svg class="pd-svg" viewBox="0 0 820 296" role="img" aria-label="Raze Hardware Block Diagram">
   <rect x="16" y="16" width="788" height="264" rx="3" fill="var(--inset)" stroke="var(--border)" />
-  <text x="32" y="38" class="svg-zone">RAZE VISION COPROCESSOR — HARDWARE ARCHITECTURE</text>
+  <text x="32" y="38" class="svg-zone">RAZE VISION CAMERA — INTEGRATED HARDWARE ARCHITECTURE</text>
 
-  <!-- Central CM5 -->
+  <!-- Central Vision Compute -->
   <rect x="296" y="64" width="228" height="122" rx="2" fill="var(--surface-1)" stroke="var(--accent)" stroke-width="1.6" />
-  <text x="314" y="90" class="svg-title" fill="var(--accent-text)">Raspberry Pi CM5 SoM</text>
-  <text x="314" y="109" class="svg-sub">Quad-core Cortex-A76 · VideoCore VII</text>
-  <text x="314" y="128" class="svg-mono">HeliOS A/B Immutable eMMC</text>
-  <text x="314" y="146" class="svg-tiny">• Hardware ISP + JPEG / H.264 encode</text>
+  <text x="314" y="90" class="svg-title" fill="var(--accent-text)">Quad-Core 64-bit ARM SoC</text>
+  <text x="314" y="109" class="svg-sub">Dedicated Vision Compute + Hardware ISP</text>
+  <text x="314" y="128" class="svg-mono">HeliOS A/B 16 GB Internal eMMC</text>
+  <text x="314" y="146" class="svg-tiny">• Hardware JPEG / video stream encode</text>
   <text x="314" y="163" class="svg-tiny">• lemnosd · styx · daedalusd · orion</text>
 
   <!-- Left: Vision & Sensors -->
   <rect x="34" y="54" width="218" height="58" rx="2" fill="var(--surface-1)" stroke="var(--info)" />
-  <text x="46" y="75" class="svg-mono" fill="var(--info)">OV9782 Global-Shutter CSI</text>
+  <text x="46" y="75" class="svg-mono" fill="var(--info)">Global-Shutter Optical Sensor</text>
   <text x="46" y="92" class="svg-tiny">1280×800 up to 120 FPS · Zero rolling</text>
   <text x="46" y="105" class="svg-tiny">shutter distortion on fast swerve spins</text>
 
   <rect x="34" y="122" width="218" height="58" rx="2" fill="var(--surface-1)" stroke="var(--ok)" />
-  <text x="46" y="143" class="svg-mono" fill="var(--ok)">BMI088 6-Axis IMU + BMM150</text>
-  <text x="46" y="160" class="svg-tiny">High-rate gyro/accel + 3-axis mag</text>
-  <text x="46" y="173" class="svg-tiny">Mahony fusion → 6-DOF heading guard</text>
+  <text x="46" y="143" class="svg-mono" fill="var(--ok)">Integrated 6-Axis IMU + 3-Axis Mag</text>
+  <text x="46" y="160" class="svg-tiny">High-rate gyro/accel + magnetometer</text>
+  <text x="46" y="173" class="svg-tiny">On-board orientation → 6-DOF heading</text>
 
   <rect x="34" y="190" width="218" height="68" rx="2" fill="var(--surface-1)" stroke="var(--warn)" />
-  <text x="46" y="211" class="svg-mono" fill="var(--warn)">INA238 Power Monitor (I²C)</text>
-  <text x="46" y="228" class="svg-tiny">Live rail voltage, current &amp; watts</text>
-  <text x="46" y="242" class="svg-tiny">Required: ≥ 5.0 V supply under load</text>
+  <text x="46" y="211" class="svg-mono" fill="var(--warn)">Wide DC Power + Telemetry</text>
+  <text x="46" y="228" class="svg-tiny">5 V – 24 V DC robot input (12 V nom.)</text>
+  <text x="46" y="242" class="svg-tiny">Built-in voltage, current &amp; watt sensing</text>
 
   <!-- Right: I/O & Ring -->
   <rect x="568" y="54" width="218" height="58" rx="2" fill="var(--surface-1)" stroke="var(--accent)" />
-  <text x="580" y="75" class="svg-mono" fill="var(--accent-text)">16-LED SK6812 RGBW Ring</text>
+  <text x="580" y="75" class="svg-mono" fill="var(--accent-text)">16-LED Addressable RGBW Ring</text>
   <text x="580" y="92" class="svg-tiny">Hardware status + illumination lamp +</text>
   <text x="580" y="105" class="svg-tiny">LED Studio / PDLib custom animations</text>
 
@@ -109,8 +109,8 @@ export const VISUALS: Record<VisualId, string> = {
   <!-- Bottom thermal strip -->
   <rect x="296" y="202" width="228" height="56" rx="2" fill="var(--surface-2)" stroke="var(--border)" />
   <text x="312" y="223" class="svg-mono">CNC Anodized Thermal Chassis</text>
-  <text x="312" y="240" class="svg-tiny">Direct CM5 heatsink coupling · M3/M4</text>
-  <text x="312" y="252" class="svg-tiny">rigid mount prevents extrinsic drift</text>
+  <text x="312" y="240" class="svg-tiny">Direct chassis heat coupling · rigid</text>
+  <text x="312" y="252" class="svg-tiny">mounting prevents extrinsic drift</text>
 
   <!-- Lines -->
   <line x1="252" y1="83" x2="296" y2="95" stroke="var(--info)" stroke-width="1.5" />
@@ -331,17 +331,17 @@ export const VISUALS: Record<VisualId, string> = {
   <text x="20" y="26" class="svg-zone">PRESET: apriltag-live  (60–120 FPS COMPETITION LOCALIZATION)</text>
   <rect x="20" y="38" width="150" height="46" rx="2" fill="var(--surface-1)" stroke="var(--info)" />
   <text x="32" y="58" class="svg-mono" fill="var(--info)">styx.source</text>
-  <text x="32" y="73" class="svg-tiny">OV9782 1280×800</text>
+  <text x="32" y="73" class="svg-tiny">Global-Shutter 1280×800</text>
   <line x1="170" y1="61" x2="206" y2="61" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#ar-pp)" />
 
   <rect x="210" y="38" width="174" height="46" rx="2" fill="var(--surface-1)" stroke="var(--accent)" />
-  <text x="222" y="58" class="svg-mono" fill="var(--accent-text)">eidos:apriltag</text>
+  <text x="222" y="58" class="svg-mono" fill="var(--accent-text)">eidos:detectors.aruco</text>
   <text x="222" y="73" class="svg-tiny">36h11 + subpixel + IPPE</text>
   <line x1="384" y1="61" x2="420" y2="61" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#ar-pp)" />
 
   <rect x="424" y="38" width="182" height="46" rx="2" fill="var(--surface-1)" stroke="var(--ok)" />
   <text x="436" y="58" class="svg-mono" fill="var(--ok)">eidos:localization.imu_fuse</text>
-  <text x="436" y="73" class="svg-tiny">BMI088 heading + field map</text>
+  <text x="436" y="73" class="svg-tiny">On-board IMU + field map</text>
   <line x1="606" y1="61" x2="642" y2="61" stroke="var(--accent)" stroke-width="1.5" marker-end="url(#ar-pp)" />
 
   <rect x="646" y="38" width="154" height="46" rx="2" fill="var(--surface-2)" stroke="var(--border-strong)" />
