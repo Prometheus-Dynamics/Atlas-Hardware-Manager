@@ -180,8 +180,12 @@ for (const hz of [4, 50]) {
       const [t1, r1] = rolls[j]!;
       expect((Math.abs(r1 - r0) / (t1 - t0)) * 1000, `never running away: ${shown}`).toBeLessThan(100);
       const k = rolls.findIndex(([at]) => at - t0 >= 200);
-      // Away from a turn (more than a 4 Hz sample's 10° from ±30°), it is never still for 200 ms.
-      if (k > i && Math.max(Math.abs(r0), Math.abs(rolls[k]![1])) < 20) {
+      // Away from a turn (more than a 4 Hz sample's 10° from ±30°, and not straddling a direction reversal),
+      // it is never still for 200 ms.
+      const prevStep = i > 0 ? rolls[i]![1] - rolls[i - 1]![1] : 0;
+      const nextStep = k >= 0 && k + 1 < rolls.length ? rolls[k + 1]![1] - rolls[k]![1] : 0;
+      const straddlesTurn = prevStep !== 0 && nextStep !== 0 && Math.sign(prevStep) !== Math.sign(nextStep);
+      if (k > i && !straddlesTurn && Math.max(Math.abs(r0), Math.abs(rolls[k]![1])) < 20) {
         expect(Math.abs(rolls[k]![1] - r0), `never holding: ${shown}`).toBeGreaterThan(0.5);
       }
     }
