@@ -7,6 +7,7 @@ const docsRoot = fileURLToPath(new URL("..", import.meta.url));
 const FORBIDDEN = new RegExp(["esp" + "32", "wave" + "share", "m" + "cu"].join("|"), "gi");
 const SKIP_DIRS = new Set(["node_modules", "dist", ".git"]);
 const SKIP_FILES = new Set(["bun.lock", "package-lock.json"]);
+const BINARY_EXT = /\.(png|webp|jpg|jpeg|gif|ico|woff2?|ttf|glb)$/i;
 
 const violations = [];
 
@@ -19,7 +20,7 @@ function walk(dir) {
       walk(full);
       continue;
     }
-    if (SKIP_FILES.has(entry)) continue;
+    if (SKIP_FILES.has(entry) || BINARY_EXT.test(entry)) continue;
     const rel = relative(docsRoot, full);
     const text = readFileSync(full, "utf8");
     const lines = text.split(/\r?\n/);

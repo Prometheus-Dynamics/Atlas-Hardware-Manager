@@ -27,5 +27,6 @@ if (root) {
     embed: params.get("embed") === "1",
     theme,
     flameSrc: "./prometheus-flame.png",
+    mediaBase: "./media",
   });
 }

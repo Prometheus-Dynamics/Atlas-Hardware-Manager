@@ -11,7 +11,7 @@ if (!existsSync(distDir)) {
   process.exit(1);
 }
 
-// 1. Sync standalone static site (`:5800/docs/index.html` & standalone hosting parity)
+// 1. Sync standalone static site (`:5800/docs/index.html` + single shared `docs/media/*.webp` copy)
 rmSync(desktopPublicDocs, { recursive: true, force: true });
 mkdirSync(desktopPublicDocs, { recursive: true });
 cpSync(distDir, desktopPublicDocs, { recursive: true });

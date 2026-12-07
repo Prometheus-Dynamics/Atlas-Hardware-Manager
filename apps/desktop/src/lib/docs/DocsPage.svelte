@@ -22,6 +22,7 @@
       theme: resolveEffectiveTheme(),
       initialPage: route.arg || undefined,
       flameSrc: "./prometheus-flame.png",
+      mediaBase: "./docs/media",
     });
 
     const mo = new MutationObserver(() => {

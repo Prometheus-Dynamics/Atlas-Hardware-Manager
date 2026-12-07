@@ -1,0 +1,435 @@
+// Reproducible media capture script for Prometheus Dynamics Documentation.
+// Generates 9 real Atlas UI screenshots (from live atlas-ui-bridge --scene demo) and
+// 4 real 3D studio product renders (from Three.js + studioScene.ts + raze-case.glb & systemcore.glb)
+// as crisp, compact WebP assets in apps/docs/public/media/.
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const docsRoot = resolve(__dirname, "..");
+const repoRoot = resolve(docsRoot, "../..");
+const desktopRoot = join(repoRoot, "apps/desktop");
+const outDir = join(docsRoot, "public/media");
+mkdirSync(outDir, { recursive: true });
+
+const targetRoot = process.env.CARGO_TARGET_DIR || "/mnt/nvme-wd/agy/target/atlas";
+if (!process.env.PLAYWRIGHT_BROWSERS_PATH) {
+  const candidates = [
+    join(targetRoot, "ms-playwright"),
+    join(targetRoot, "lane-ui/ms-playwright"),
+  ];
+  for (const c of candidates) {
+    if (existsSync(c)) {
+      process.env.PLAYWRIGHT_BROWSERS_PATH = c;
+      break;
+    }
+  }
+}
+
+const require = createRequire(join(desktopRoot, "package.json"));
+const { chromium } = require("@playwright/test");
+
+function findBridgeBin() {
+  const candidates = [
+    join(targetRoot, "ui-bridge/atlas-ui-bridge"),
+    join(targetRoot, "lane-ui/ui-bridge/atlas-ui-bridge"),
+    join(targetRoot, "debug/atlas-ui-bridge"),
+    join(targetRoot, "lane-ui/debug/atlas-ui-bridge"),
+  ];
+  for (const p of candidates) {
+    if (existsSync(p)) return p;
+  }
+  throw new Error(`atlas-ui-bridge binary not found under ${targetRoot}. Run ./scripts/ui-gate.sh first.`);
+}
+
+function pngBufferToWebp(pngBuf, webpPath, quality = 86) {
+  const tmpPng = webpPath.replace(/\.webp$/, ".tmp.png");
+  writeFileSync(tmpPng, pngBuf);
+  try {
+    execFileSync("cwebp", ["-quiet", "-q", String(quality), "-m", "6", tmpPng, "-o", webpPath]);
+  } finally {
+    rmSync(tmpPng, { force: true });
+  }
+}
+
+async function startBridge(dataDir) {
+  const bin = findBridgeBin();
+  const distDir = join(desktopRoot, "dist");
+  const child = spawn(bin, ["--dist", distDir, "--port", "0", "--data", dataDir, "--scene", "demo"], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const url = await new Promise((res, rej) => {
+    let out = "";
+    let err = "";
+    const timer = setTimeout(() => rej(new Error(`atlas-ui-bridge timed out:\n${out}\n${err}`)), 20000);
+    child.stdout.on("data", (d) => {
+      out += d.toString();
+      const m = out.match(/http:\/\/127\.0\.0\.1:\d+/);
+      if (m) {
+        clearTimeout(timer);
+        res(m[0]);
+      }
+    });
+    child.stderr.on("data", (d) => {
+      err += d.toString();
+    });
+    child.on("exit", (code) => {
+      clearTimeout(timer);
+      rej(new Error(`atlas-ui-bridge exited ${code}:\n${out}\n${err}`));
+    });
+  });
+  return {
+    url,
+    stop: () => {
+      try {
+        child.kill("SIGTERM");
+      } catch {}
+    },
+  };
+}
+
+async function startDesktopVite() {
+  const port = 15200 + Math.floor(Math.random() * 600);
+  const child = spawn("bunx", ["vite", "--port", String(port), "--strictPort", "--host", "127.0.0.1"], {
+    cwd: desktopRoot,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const url = `http://127.0.0.1:${port}`;
+  await new Promise((res, rej) => {
+    let log = "";
+    const timer = setTimeout(() => rej(new Error(`vite dev timed out:\n${log}`)), 25000);
+    const onData = (d) => {
+      log += d.toString();
+      if (log.includes(`:${port}`)) {
+        clearTimeout(timer);
+        res();
+      }
+    };
+    child.stdout.on("data", onData);
+    child.stderr.on("data", onData);
+    child.on("exit", (c) => {
+      clearTimeout(timer);
+      rej(new Error(`vite exited ${c}:\n${log}`));
+    });
+  });
+  return {
+    url,
+    stop: () => {
+      try {
+        child.kill("SIGTERM");
+      } catch {}
+    },
+  };
+}
+
+async function waitSettled(page) {
+  await page.waitForSelector('aside.side a.nav .dot', { timeout: 15000 });
+  await page.waitForFunction(() => document.querySelectorAll('aside.side a.nav .dot').length >= 6, { timeout: 15000 });
+  await page.waitForTimeout(350);
+}
+
+async function captureAtlasScreenshots(browser) {
+  const dataDir = mkdtempSync(join(tmpdir(), "atlas-docs-media-"));
+  const bridge = await startBridge(dataDir);
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    colorScheme: "dark",
+    deviceScaleFactor: 1,
+  });
+  const page = await context.newPage();
+
+  const boardId = encodeURIComponent("simulated:0123456789abcdef");
+
+  try {
+    console.log("Capturing 9 real Atlas UI screenshots...");
+    await page.goto(`${bridge.url}/#/devices`);
+    await waitSettled(page);
+    await page.waitForTimeout(350);
+    pngBufferToWebp(await page.screenshot(), join(outDir, "ui-devices.webp"));
+
+    // Cameras
+    await page.goto(`${bridge.url}/#/board/${boardId}?tab=cameras`);
+    await page.waitForSelector('[data-workspace="cameras"]', { timeout: 15000 });
+    await page.waitForTimeout(600);
+    pngBufferToWebp(await page.screenshot(), join(outDir, "ui-cameras.webp"));
+
+    // Calibration
+    await page.goto(`${bridge.url}/#/board/${boardId}?tab=calibration`);
+    await page.waitForSelector('[data-workspace="calibration"]', { timeout: 15000 });
+    await page.waitForTimeout(600);
+    pngBufferToWebp(await page.screenshot(), join(outDir, "ui-calibration.webp"));
+
+    // Pipelines (Graph mode + Nodes drawer open)
+    await page.goto(`${bridge.url}/#/board/${boardId}?tab=pipelines`);
+    await page.waitForSelector('[data-workspace="pipelines"]', { timeout: 15000 });
+    const graphBtn = page.locator('[data-pipe-mode="graph"]');
+    if ((await graphBtn.count()) > 0) await graphBtn.click();
+    const nodesTab = page.locator('[data-workspace="pipelines"]').getByRole("tab", { name: /Nodes/i });
+    if ((await nodesTab.count()) > 0) await nodesTab.click();
+    await page.waitForTimeout(550);
+    pngBufferToWebp(await page.screenshot(), join(outDir, "ui-pipelines.webp"));
+
+    // Localization — Field Space
+    await page.goto(`${bridge.url}/#/board/${boardId}?tab=field`);
+    await page.waitForSelector('[data-workspace="field"] canvas', { timeout: 15000 });
+    await page.waitForTimeout(900);
+    pngBufferToWebp(await page.screenshot(), join(outDir, "ui-localization-field.webp"));
+
+    // Localization — Robot Space
+    const robotBtn = page.locator('[data-workspace="field"] button').filter({ hasText: /^Robot/i }).first();
+    if ((await robotBtn.count()) > 0) await robotBtn.click();
+    await page.waitForTimeout(900);
+    pngBufferToWebp(await page.screenshot(), join(outDir, "ui-localization-robot.webp"));
+
+    // LED Studio
+    await page.goto(`${bridge.url}/#/leds`);
+    await page.waitForSelector(".main", { timeout: 15000 });
+    await page.waitForTimeout(600);
+    pngBufferToWebp(await page.screenshot(), join(outDir, "ui-led-studio.webp"));
+
+    // OS & Slots
+    await page.goto(`${bridge.url}/#/board/${boardId}?tab=slots`);
+    await page.waitForSelector('[data-workspace="slots"], .main', { timeout: 15000 });
+    await page.waitForTimeout(500);
+    pngBufferToWebp(await page.screenshot(), join(outDir, "ui-slots-flash.webp"));
+
+    // Diagnostics / Atlas Logs
+    await page.goto(`${bridge.url}/#/logs`);
+    await page.waitForSelector("header.top", { timeout: 15000 });
+    await page.waitForTimeout(500);
+    pngBufferToWebp(await page.screenshot(), join(outDir, "ui-diagnostics.webp"));
+  } finally {
+    await context.close();
+    bridge.stop();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+}
+
+async function captureStudio3DRenders(browser) {
+  console.log("Capturing 4 real 3D studio product renders...");
+  const vite = await startDesktopVite();
+  const context = await browser.newContext({
+    viewport: { width: 960, height: 600 },
+    colorScheme: "dark",
+    deviceScaleFactor: 2,
+  });
+  const page = await context.newPage();
+
+  try {
+    await page.goto(`${vite.url}/index.html`, { waitUntil: "domcontentloaded" });
+
+    // Mount clean full-viewport Three.js studio renderer using Atlas's real studioScene.ts & GLB models
+    const shots = ["raze-hero", "raze-rear-ports", "systemcore-hero", "robot-rig-3d"];
+    for (const shot of shots) {
+      await page.evaluate(async (shotName) => {
+        document.body.innerHTML = "";
+        document.body.style.margin = "0";
+        document.body.style.padding = "0";
+        document.body.style.overflow = "hidden";
+        document.body.style.background = "radial-gradient(ellipse at 50% 38%, #1e2431 0%, #11151d 65%, #0c0f15 100%)";
+
+        const THREE = await import("/node_modules/three/build/three.module.js");
+        const studio = await import("/src/lib/3d/studioScene.ts");
+
+        const width = 960;
+        const height = 600;
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+        renderer.setSize(width, height);
+        renderer.setPixelRatio(2);
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.28;
+        renderer.outputColorSpace = THREE.SRGBColorSpace;
+        document.body.appendChild(renderer.domElement);
+
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(34, width / height, 0.01, 100);
+
+        studio.createStudioLighting(scene, renderer, {
+          quality: "high",
+          gridRadius: 3.0,
+          gridDivisions: 30,
+          showGrid: true,
+          showGroundPlane: true,
+        });
+
+        // Subtle additional rim & front studio fill lights for crisp industrial product silhouette
+        const keyLight = new THREE.DirectionalLight(0xffffff, 1.35);
+        keyLight.position.set(2.4, 3.8, 3.0);
+        scene.add(keyLight);
+        const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.75);
+        rimLight.position.set(-2.6, 2.2, -2.5);
+        scene.add(rimLight);
+
+        const subject = new THREE.Group();
+        scene.add(subject);
+
+        if (shotName === "raze-hero" || shotName === "raze-rear-ports") {
+          const raze = await studio.loadRazeCameraMesh({
+            includeLensAssembly: true,
+            edgeLines: true,
+            scale: 1.0,
+            diffuserColor: 0xe5484d,
+            diffuserIntensity: 1.15,
+          });
+          // Center bottom onto y = 0
+          const box = new THREE.Box3().setFromObject(raze);
+          const center = box.getCenter(new THREE.Vector3());
+          raze.position.set(-center.x, -box.min.y + 0.004, -center.z);
+          subject.add(raze);
+
+          const fitBox = new THREE.Box3().setFromObject(subject);
+          const size = fitBox.getSize(new THREE.Vector3());
+          const ctr = fitBox.getCenter(new THREE.Vector3());
+          const radius = Math.max(size.x, size.y, size.z) * 0.5;
+          const dist = radius * 3.15;
+
+          if (shotName === "raze-hero") {
+            camera.position.set(ctr.x + dist * 0.78, ctr.y + dist * 0.46, ctr.z + dist * 0.72);
+          } else {
+            // Rear / side 3/4 angle showcasing back ports & mounting face
+            camera.position.set(ctr.x - dist * 0.82, ctr.y + dist * 0.42, ctr.z - dist * 0.68);
+          }
+          camera.lookAt(ctr);
+        } else if (shotName === "systemcore-hero") {
+          const sc = await studio.loadSystemcoreMesh({ edgeLines: false, scale: 1.0 });
+          // Lay SystemCore flat so the CNC top plate, OLED screen & WPILib silkscreen face upward cleanly
+          sc.rotation.x = -Math.PI / 2;
+          sc.updateMatrixWorld(true);
+          const box = new THREE.Box3().setFromObject(sc);
+          const center = box.getCenter(new THREE.Vector3());
+          sc.position.set(-center.x, -box.min.y + 0.004, -center.z);
+          subject.add(sc);
+
+          const fitBox = new THREE.Box3().setFromObject(subject);
+          const size = fitBox.getSize(new THREE.Vector3());
+          const ctr = fitBox.getCenter(new THREE.Vector3());
+          const radius = Math.max(size.x, size.y, size.z) * 0.5;
+          const dist = radius * 3.15;
+          camera.position.set(ctr.x + dist * 0.55, ctr.y + dist * 0.88, ctr.z + dist * 0.78);
+          camera.lookAt(ctr);
+        } else if (shotName === "robot-rig-3d") {
+          const robot = studio.createStudioRobotMesh({
+            showMast: false,
+            bumperColor: "red",
+            showTeamDecals: false,
+            showForwardChevron: true,
+          });
+          subject.add(robot);
+
+          // Mount SystemCore flat on the robot electronics deck
+          const sc = await studio.loadSystemcoreMesh({ edgeLines: false, scale: 1.0 });
+          sc.rotation.x = -Math.PI / 2;
+          sc.updateMatrixWorld(true);
+          const scBox = new THREE.Box3().setFromObject(sc);
+          const scCtr = scBox.getCenter(new THREE.Vector3());
+          sc.position.set(-scCtr.x, 0.145 - scBox.min.y, -scCtr.z);
+          subject.add(sc);
+
+          // Crisp brushed aluminum camera standoffs connecting Raze cameras cleanly to the deck
+          const postMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.72, roughness: 0.3 });
+          const postGeo = new THREE.BoxGeometry(0.025, 0.21, 0.025);
+          const frontPost = new THREE.Mesh(postGeo, postMat);
+          frontPost.position.set(0.24, 0.24, 0);
+          subject.add(frontPost);
+          const rearPost = new THREE.Mesh(postGeo, postMat);
+          rearPost.position.set(-0.24, 0.24, 0);
+          subject.add(rearPost);
+
+          // Mount front + rear Raze cameras on top of the standoffs
+          const frontRaze = await studio.loadRazeCameraMesh({
+            includeLensAssembly: true,
+            edgeLines: false,
+            scale: 1.25,
+            diffuserColor: 0xe5484d,
+            diffuserIntensity: 1.0,
+          });
+          frontRaze.position.set(0.25, 0.36, 0.0);
+          frontRaze.rotation.set(0, 0, 0.16);
+          subject.add(frontRaze);
+
+          const rearRaze = await studio.loadRazeCameraMesh({
+            includeLensAssembly: true,
+            edgeLines: false,
+            scale: 1.25,
+            diffuserColor: 0x3b82f6,
+            diffuserIntensity: 0.9,
+          });
+          rearRaze.position.set(-0.25, 0.36, 0.0);
+          rearRaze.rotation.set(0, Math.PI, 0.16);
+          subject.add(rearRaze);
+
+          // Crisp RGB WPILib FLU coordinate axes (+X forward = Red, +Y left = Green [-Z in Three], +Z up = Blue [+Y in Three])
+          const origin = new THREE.Vector3(0, 0.21, 0);
+          subject.add(new THREE.ArrowHelper(new THREE.Vector3(1, 0, 0), origin, 0.62, 0xef4444, 0.09, 0.045));
+          subject.add(new THREE.ArrowHelper(new THREE.Vector3(0, 0, -1), origin, 0.60, 0x10b981, 0.09, 0.045));
+          subject.add(new THREE.ArrowHelper(new THREE.Vector3(0, 1, 0), origin, 0.56, 0x3b82f6, 0.09, 0.045));
+
+          camera.position.set(1.16, 0.92, 1.08);
+          camera.lookAt(0.02, 0.22, 0.0);
+        }
+
+        // Render multiple frames so PBR PMREM / textures settle completely
+        for (let i = 0; i < 4; i++) {
+          renderer.render(scene, camera);
+          await new Promise((r) => requestAnimationFrame(r));
+        }
+      }, shot);
+
+      await page.waitForTimeout(150);
+      pngBufferToWebp(await page.screenshot(), join(outDir, `${shot}.webp`), 88);
+    }
+  } finally {
+    await context.close();
+    vite.stop();
+  }
+}
+
+async function main() {
+  const browser = await chromium.launch({
+    headless: true,
+    args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-webgl", "--ignore-gpu-blocklist"],
+  });
+  const only3d = process.argv.includes("--only-3d");
+  try {
+    if (!only3d) await captureAtlasScreenshots(browser);
+    await captureStudio3DRenders(browser);
+  } finally {
+    await browser.close();
+  }
+
+  console.log("\n=== Captured Media Inventory ===");
+  const expected = [
+    "raze-hero.webp",
+    "raze-rear-ports.webp",
+    "systemcore-hero.webp",
+    "robot-rig-3d.webp",
+    "ui-devices.webp",
+    "ui-cameras.webp",
+    "ui-calibration.webp",
+    "ui-pipelines.webp",
+    "ui-localization-field.webp",
+    "ui-localization-robot.webp",
+    "ui-led-studio.webp",
+    "ui-slots-flash.webp",
+    "ui-diagnostics.webp",
+  ];
+  let totalBytes = 0;
+  for (const name of expected) {
+    const p = join(outDir, name);
+    if (!existsSync(p)) throw new Error(`Missing captured image: ${name}`);
+    const sz = statSync(p).size;
+    if (sz < 2500) throw new Error(`Captured image suspiciously small (${sz} B): ${name}`);
+    totalBytes += sz;
+    console.log(`  ${name.padEnd(28)} ${(sz / 1024).toFixed(1)} KB`);
+  }
+  console.log(`Total media size: ${(totalBytes / 1024).toFixed(1)} KB (${expected.length} WebP files)`);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

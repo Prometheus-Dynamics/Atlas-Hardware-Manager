@@ -1,5 +1,6 @@
 import "./style.css";
-import { DOC_GROUPS, DOC_PAGES } from "./content";
+import { DOC_DOMAINS, DOC_PAGES } from "./content";
+import type { DocDomainId, DocMediaFigure } from "./types";
 import { VISUALS } from "./visuals";
 import { mountWidgets, renderWidgetPlaceholder } from "./interactive";
 
@@ -8,6 +9,7 @@ export type DocsMountOptions = {
   theme?: "dark" | "light";
   initialPage?: string;
   flameSrc?: string;
+  mediaBase?: string;
 };
 
 export type DocsController = {
@@ -46,7 +48,7 @@ function runSearch(raw: string): SearchHit[] {
   for (const page of DOC_PAGES) {
     const titleLow = page.title.toLowerCase();
     const kwLow = page.keywords.join(" ").toLowerCase();
-    const pageMeta = `${titleLow} ${page.lead.toLowerCase()} ${kwLow}`;
+    const pageMeta = `${titleLow} ${page.lead.toLowerCase()} ${kwLow} ${page.subgroup ?? ""}`.toLowerCase();
     for (const sec of page.sections) {
       const headLow = sec.heading.toLowerCase();
       const plain = stripTags(sec.html);
@@ -95,19 +97,26 @@ function searchBoxHtml(inputId: string, resultsId: string, placeholder: string):
 export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = {}): DocsController {
   const isEmbed = Boolean(opts.embed);
   const flameSrc = opts.flameSrc ?? "./prometheus-flame.png";
+  const mediaBase = (opts.mediaBase ?? "./media").replace(/\/$/, "");
 
   let theme: "dark" | "light" = opts.theme ?? "dark";
   let activePageId = resolveInitialPage();
+  let activeDomain: DocDomainId = DOC_PAGES.find((p) => p.id === activePageId)?.domain ?? "start";
   let activeLang = loadSavedLang();
   let searchQuery = "";
   let searchOpen = false;
   let searchHighlight = 0;
   let cleanupWidgets: () => void = () => {};
+  const collapsedSubgroups = new Set<string>();
 
   root.classList.add("pd-docs-app");
   root.setAttribute("data-docs-theme", theme);
   if (isEmbed) root.setAttribute("data-embed", "1");
   else root.removeAttribute("data-embed");
+
+  function mediaUrl(file: string): string {
+    return `${mediaBase}/${file}`;
+  }
 
   function resolveInitialPage(): string {
     if (opts.initialPage && DOC_PAGES.some((p) => p.id === opts.initialPage)) {
@@ -149,6 +158,26 @@ export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = 
     if (btn) btn.textContent = theme === "dark" ? "Light" : "Dark";
   }
 
+  function renderMediaCards(figures: DocMediaFigure[]): string {
+    const single = figures.length === 1 ? " single" : "";
+    return `<div class="pd-media-grid${single}">
+      ${figures
+        .map((fig) => {
+          const src = escapeHtml(mediaUrl(fig.file));
+          const badge = fig.badge ? `<span class="pd-media-badge">${escapeHtml(fig.badge)}</span>` : "";
+          return `<figure class="pd-media-card">
+            <button type="button" class="pd-media-btn" data-zoom-src="${src}" data-zoom-cap="${escapeHtml(fig.caption)}" aria-label="Zoom image: ${escapeHtml(fig.alt)}">
+              ${badge}
+              <img class="pd-media-img" src="${src}" alt="${escapeHtml(fig.alt)}" loading="eager" />
+              <span class="pd-media-zoom">Click to zoom</span>
+            </button>
+            <figcaption class="pd-media-cap">${escapeHtml(fig.caption)}</figcaption>
+          </figure>`;
+        })
+        .join("")}
+    </div>`;
+  }
+
   root.innerHTML = `
     <header class="pd-header">
       <a class="pd-brand" href="#overview" data-nav-page="overview">
@@ -157,40 +186,104 @@ export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = 
         <span class="pd-badge">Docs</span>
       </a>
       <div class="pd-search-wrap">
-        ${searchBoxHtml("pd-search", "pd-search-results", "Search Raze, LED codes, PDLib, Limelight, Stereo…")}
+        ${searchBoxHtml("pd-search", "pd-search-results", "Search Raze, SystemCore, LED codes, PDLib, Limelight…")}
       </div>
       <button class="pd-theme-btn" data-theme-toggle type="button" title="Switch color theme">${theme === "dark" ? "Light" : "Dark"}</button>
     </header>
+    <nav class="pd-domains" data-pd-domains aria-label="Documentation domains"></nav>
     <div class="pd-shell">
       <div class="pd-rail-col">
         <div class="pd-rail-search">
-          ${searchBoxHtml("pd-rail-search-input", "pd-rail-search-results", "Search docs…")}
+          ${searchBoxHtml("pd-rail-search-input", "pd-rail-search-results", "Search all docs…")}
         </div>
-        <nav class="pd-sidebar" data-pd-sidebar aria-label="Documentation chapters"></nav>
+        <nav class="pd-sidebar" data-pd-sidebar aria-label="Documentation pages"></nav>
       </div>
       <main class="pd-main" data-pd-main tabindex="-1"></main>
       <aside class="pd-toc" data-pd-toc aria-label="On this page"></aside>
+    </div>
+    <div class="pd-lightbox" data-pd-lightbox role="dialog" aria-modal="true" aria-label="Zoomed documentation image" hidden>
+      <div class="pd-lightbox-box">
+        <div class="pd-lightbox-bar">
+          <span data-lb-caption></span>
+          <button type="button" class="pd-lightbox-close" data-lb-close>Esc · Close</button>
+        </div>
+        <img class="pd-lightbox-img" data-lb-img alt="" />
+      </div>
     </div>
   `;
 
   applyTheme(theme, false);
 
+  function renderDomains() {
+    const bar = root.querySelector<HTMLElement>("[data-pd-domains]");
+    if (!bar) return;
+    bar.innerHTML = DOC_DOMAINS.map((d) => {
+      const count = DOC_PAGES.filter((p) => p.domain === d.id).length;
+      const active = d.id === activeDomain ? " active" : "";
+      return `<button type="button" class="pd-domain-tab${active}" data-domain-tab="${d.id}" title="${escapeHtml(d.tagline)}">
+        <span>${escapeHtml(d.label)}</span>
+        <span class="pd-domain-cnt">${count}</span>
+      </button>`;
+    }).join("");
+  }
+
   function renderSidebar() {
     const nav = root.querySelector<HTMLElement>("[data-pd-sidebar]");
     if (!nav) return;
 
-    let html = "";
-    for (const group of DOC_GROUPS) {
-      html += `<div class="pd-nav-group">${escapeHtml(group)}</div>`;
-      for (const page of DOC_PAGES.filter((p) => p.group === group)) {
-        const active = page.id === activePageId ? " active" : "";
-        html += `
-          <a class="pd-nav-item${active}" href="#${page.id}" data-nav-page="${page.id}">
-            <span>${escapeHtml(page.title)}</span>
-          </a>`;
+    const domainMeta = DOC_DOMAINS.find((d) => d.id === activeDomain)!;
+    const pages = DOC_PAGES.filter((p) => p.domain === activeDomain);
+    let html = `<div class="pd-nav-group">${escapeHtml(domainMeta.label)}</div>`;
+
+    // Render top-level pages (no subgroup) first, then collapsible nested subgroups
+    const topPages = pages.filter((p) => !p.subgroup);
+    for (const page of topPages) {
+      const active = page.id === activePageId ? " active" : "";
+      html += `<a class="pd-nav-item${active}" href="#${page.id}" data-nav-page="${page.id}"><span>${escapeHtml(page.title)}</span></a>`;
+    }
+
+    const subgroupOrder: string[] = [];
+    for (const page of pages) {
+      if (page.subgroup && !subgroupOrder.includes(page.subgroup)) {
+        subgroupOrder.push(page.subgroup);
       }
     }
+
+    for (const sg of subgroupOrder) {
+      const key = `${activeDomain}:${sg}`;
+      const isOpen = !collapsedSubgroups.has(key);
+      const subPages = pages.filter((p) => p.subgroup === sg);
+      html += `<button type="button" class="pd-sub-hdr" data-sub-hdr="${escapeHtml(key)}" aria-expanded="${isOpen}">
+        <span>${escapeHtml(sg)}</span>
+        <span class="pd-sub-chev">▸</span>
+      </button>`;
+      if (isOpen) {
+        html += `<div class="pd-sub-list">`;
+        for (const page of subPages) {
+          const active = page.id === activePageId ? " active" : "";
+          html += `<a class="pd-nav-item${active}" href="#${page.id}" data-nav-page="${page.id}"><span>${escapeHtml(page.title)}</span></a>`;
+        }
+        html += `</div>`;
+      }
+    }
+
     nav.innerHTML = html;
+  }
+
+  function openLightbox(src: string, caption: string) {
+    const lb = root.querySelector<HTMLElement>("[data-pd-lightbox]");
+    const img = root.querySelector<HTMLImageElement>("[data-lb-img]");
+    const cap = root.querySelector<HTMLElement>("[data-lb-caption]");
+    if (!lb || !img || !cap) return;
+    img.src = src;
+    img.alt = caption;
+    cap.textContent = caption;
+    lb.hidden = false;
+  }
+
+  function closeLightbox() {
+    const lb = root.querySelector<HTMLElement>("[data-pd-lightbox]");
+    if (lb) lb.hidden = true;
   }
 
   function renderArticle(scrollToSectionId?: string) {
@@ -205,9 +298,14 @@ export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = 
     const page = DOC_PAGES[idx >= 0 ? idx : 0]!;
     const prev = idx > 0 ? DOC_PAGES[idx - 1] : null;
     const next = idx >= 0 && idx < DOC_PAGES.length - 1 ? DOC_PAGES[idx + 1] : null;
+    const domainLabel = DOC_DOMAINS.find((d) => d.id === page.domain)?.label ?? page.domain;
+    const eyebrow = page.subgroup ? `${domainLabel} · ${page.subgroup}` : domainLabel;
+
+    const heroHtml = page.heroMedia ? renderMediaCards([page.heroMedia]) : "";
 
     let sectionsHtml = "";
     for (const sec of page.sections) {
+      const mediaHtml = sec.media && sec.media.length > 0 ? renderMediaCards(sec.media) : "";
       const visualHtml = sec.visual
         ? `<figure class="pd-figure">${VISUALS[sec.visual.id]}<figcaption>${escapeHtml(sec.visual.caption)}</figcaption></figure>`
         : "";
@@ -251,6 +349,7 @@ export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = 
         <section data-sec-id="${sec.id}">
           <h2>${escapeHtml(sec.heading)}</h2>
           ${sec.html}
+          ${mediaHtml}
           ${visualHtml}
           ${widgetHtml}
           ${codeHtml}
@@ -279,12 +378,18 @@ export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = 
 
     main.innerHTML = `
       <article class="pd-article" data-doc-page="${page.id}">
-        <div class="pd-eyebrow">${escapeHtml(page.group)}</div>
+        <div class="pd-eyebrow">${escapeHtml(eyebrow)}</div>
         <h1>${escapeHtml(page.title)}</h1>
         <p class="pd-lead">${escapeHtml(page.lead)}</p>
+        ${heroHtml}
         ${sectionsHtml}
         ${pagerHtml}
       </article>`;
+
+    // Hydrate any inline showcase <img data-media="..."> elements with resolved mediaBase
+    main.querySelectorAll<HTMLImageElement>("img[data-media]").forEach((img) => {
+      img.src = mediaUrl(img.dataset.media!);
+    });
 
     toc.innerHTML = `
       <div class="pd-toc-title">On This Page</div>
@@ -311,16 +416,22 @@ export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = 
   }
 
   function navigateTo(pageId: string, sectionId?: string) {
-    if (!DOC_PAGES.some((p) => p.id === pageId)) return;
+    const page = DOC_PAGES.find((p) => p.id === pageId);
+    if (!page) return;
     const changed = activePageId !== pageId;
+    const domainChanged = activeDomain !== page.domain;
     activePageId = pageId;
+    activeDomain = page.domain;
+    if (page.subgroup) collapsedSubgroups.delete(`${page.domain}:${page.subgroup}`);
+
     if (!isEmbed) {
       const targetHash = sectionId ? `#${pageId}/${sectionId}` : `#${pageId}`;
       if (location.hash !== targetHash) {
         history.replaceState(null, "", targetHash);
       }
     }
-    if (changed) {
+    if (domainChanged) renderDomains();
+    if (changed || domainChanged) {
       renderSidebar();
       renderArticle(sectionId);
     } else if (sectionId) {
@@ -367,6 +478,34 @@ export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = 
   const onRootClick = async (ev: MouseEvent) => {
     const target = ev.target as HTMLElement | null;
     if (!target) return;
+
+    const domainBtn = target.closest<HTMLElement>("[data-domain-tab]");
+    if (domainBtn) {
+      const domId = domainBtn.dataset.domainTab as DocDomainId;
+      const firstPage = DOC_PAGES.find((p) => p.domain === domId);
+      if (firstPage) navigateTo(firstPage.id);
+      return;
+    }
+
+    const subBtn = target.closest<HTMLElement>("[data-sub-hdr]");
+    if (subBtn) {
+      const key = subBtn.dataset.subHdr!;
+      if (collapsedSubgroups.has(key)) collapsedSubgroups.delete(key);
+      else collapsedSubgroups.add(key);
+      renderSidebar();
+      return;
+    }
+
+    const zoomBtn = target.closest<HTMLElement>("[data-zoom-src]");
+    if (zoomBtn) {
+      openLightbox(zoomBtn.dataset.zoomSrc!, zoomBtn.dataset.zoomCap ?? "");
+      return;
+    }
+
+    if (target.closest("[data-lb-close]") || target.matches("[data-pd-lightbox]")) {
+      closeLightbox();
+      return;
+    }
 
     const navEl = target.closest<HTMLElement>("[data-nav-page]");
     if (navEl) {
@@ -491,6 +630,10 @@ export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = 
   };
 
   const onWinKeyDown = (e: KeyboardEvent) => {
+    if (e.key === "Escape") {
+      closeLightbox();
+      return;
+    }
     if (e.key === "/" && document.activeElement?.tagName !== "INPUT" && document.activeElement?.tagName !== "TEXTAREA") {
       const input = activeSearchBoxes().input;
       if (input) {
@@ -524,6 +667,7 @@ export function mountPrometheusDocs(root: HTMLElement, opts: DocsMountOptions = 
     window.addEventListener("message", onMessage);
   }
 
+  renderDomains();
   renderSidebar();
   renderArticle();
 

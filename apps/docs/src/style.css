@@ -297,6 +297,312 @@
   border-color: var(--accent);
 }
 
+/* Top 5-Domain Switcher Strip (works in BOTH standalone & embedded Atlas mode!) */
+.pd-docs-app .pd-domains {
+  flex: none;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 10px;
+  background: var(--rail);
+  border-bottom: 1px solid var(--hairline);
+  overflow-x: auto;
+  scrollbar-width: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.pd-docs-app .pd-domain-tab {
+  position: relative;
+  height: 100%;
+  padding: 0 11px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition: color 100ms ease, border-color 100ms ease, background 100ms ease;
+}
+
+.pd-docs-app .pd-domain-tab:hover {
+  color: var(--fg);
+  background: var(--surface-2);
+}
+
+.pd-docs-app .pd-domain-tab.active {
+  color: var(--fg);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+
+.pd-docs-app .pd-domain-cnt {
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 9.5px;
+  padding: 0 4px;
+  border-radius: var(--r);
+  background: var(--inset);
+  border: 1px solid var(--hairline);
+  color: var(--fg-faint);
+}
+
+.pd-docs-app .pd-domain-tab.active .pd-domain-cnt {
+  background: var(--accent-soft);
+  border-color: rgba(229, 72, 77, 0.35);
+  color: var(--accent-text);
+}
+
+/* Collapsible Nested Hardware Subgroup Headers */
+.pd-docs-app .pd-sub-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  margin-top: 8px;
+  padding: 6px 10px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--fg-faint);
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  text-align: left;
+}
+
+.pd-docs-app .pd-sub-hdr:hover {
+  color: var(--fg);
+}
+
+.pd-docs-app .pd-sub-chev {
+  font-size: 10px;
+  transition: transform 120ms ease;
+}
+
+.pd-docs-app .pd-sub-hdr[aria-expanded="true"] .pd-sub-chev {
+  transform: rotate(90deg);
+}
+
+.pd-docs-app .pd-sub-list {
+  padding-left: 6px;
+  border-left: 1px solid var(--hairline);
+  margin-left: 10px;
+}
+
+/* Real UI Screenshot & 3D Studio Render Figure Cards + Lightbox */
+.pd-docs-app .pd-media-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+  gap: 10px;
+  margin: 14px 0 20px;
+}
+
+.pd-docs-app .pd-media-grid.single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.pd-docs-app .pd-media-card {
+  margin: 0;
+  border-radius: var(--r);
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.pd-docs-app .pd-media-btn {
+  position: relative;
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: #0b0e13;
+  cursor: zoom-in;
+  overflow: hidden;
+}
+
+.pd-docs-app .pd-media-img {
+  width: 100%;
+  height: auto;
+  display: block;
+  object-fit: cover;
+  transition: transform 180ms ease;
+}
+
+.pd-docs-app .pd-media-btn:hover .pd-media-img {
+  transform: scale(1.012);
+}
+
+.pd-docs-app .pd-media-zoom {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 2px 7px;
+  border-radius: var(--r);
+  background: rgba(15, 18, 23, 0.82);
+  border: 1px solid rgba(226, 232, 240, 0.18);
+  color: #e2e8f0;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 10px;
+  pointer-events: none;
+}
+
+.pd-docs-app .pd-media-badge {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  padding: 2px 6px;
+  border-radius: var(--r);
+  background: rgba(15, 18, 23, 0.86);
+  border: 1px solid var(--accent);
+  color: #ff7b80;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 9.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  pointer-events: none;
+}
+
+.pd-docs-app .pd-media-cap {
+  padding: 7px 11px;
+  border-top: 1px solid var(--hairline);
+  font-size: 11.5px;
+  color: var(--fg-muted);
+  background: var(--surface-1);
+}
+
+/* Hero Showcase Grid (Overview & Hardware Lineup) */
+.pd-docs-app .pd-showcase-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 10px;
+  margin: 14px 0 22px;
+}
+
+.pd-docs-app .pd-showcase-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--r);
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  overflow: hidden;
+  text-decoration: none;
+  color: var(--fg);
+  transition: border-color 110ms ease, background 110ms ease;
+}
+
+.pd-docs-app .pd-showcase-card:hover {
+  border-color: var(--accent);
+  background: var(--surface-2);
+}
+
+.pd-docs-app .pd-showcase-card img {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  object-fit: cover;
+  display: block;
+  background: #0b0e13;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.pd-docs-app .pd-showcase-body {
+  padding: 10px 12px;
+}
+
+.pd-docs-app .pd-showcase-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+  margin-bottom: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pd-docs-app .pd-showcase-sub {
+  font-size: 11.8px;
+  color: var(--fg-muted);
+  line-height: 1.4;
+}
+
+/* Click-to-Zoom Lightbox */
+.pd-docs-app .pd-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 9800;
+  background: rgba(8, 10, 14, 0.88);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.pd-docs-app .pd-lightbox[hidden] {
+  display: none;
+}
+
+.pd-docs-app .pd-lightbox-box {
+  position: relative;
+  max-width: min(1240px, 94vw);
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--r);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-1);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+
+.pd-docs-app .pd-lightbox-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  background: var(--rail);
+  border-bottom: 1px solid var(--hairline);
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+.pd-docs-app .pd-lightbox-close {
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  color: var(--fg);
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: var(--r);
+  cursor: pointer;
+}
+
+.pd-docs-app .pd-lightbox-close:hover {
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.pd-docs-app .pd-lightbox-img {
+  max-width: 100%;
+  max-height: calc(92vh - 44px);
+  object-fit: contain;
+  display: block;
+  background: #090c11;
+}
+
 /* 3-Column Documentation Shell */
 .pd-docs-app .pd-shell {
   flex: 1;
