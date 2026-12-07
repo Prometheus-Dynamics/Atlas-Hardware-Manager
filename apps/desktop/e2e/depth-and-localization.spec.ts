@@ -1,0 +1,183 @@
+// End-to-end & coordinate math tests for:
+// 1. Dedicated `Depth & 3D Map` workspace (`Depth3DWorkspace.svelte`) + optical/FLU math & PLY export
+// 2. Overhauled `Localization` workspace (`Field3DWorkspace.svelte`): optional Environment selector
+//    (`FRC Field (2026)` | `Open World Grid` | `Custom Tag Map`) and Per-Camera Perspective View (`Camera POV`).
+import { DEMO, demoSettled, expect, expectNoOverflow, test } from "./bridge";
+import {
+  detectPayloadFrame,
+  fluToDepthThree,
+  opticalQuatToThree,
+  opticalToThree,
+  serializePointCloudPly,
+  verticalFovDegFromIntrinsics,
+} from "../src/lib/vision/depthMath";
+
+test("depthMath converts Eidos optical and FLU points/poses accurately and exports valid ASCII PLY", () => {
+  // Optical (+X right, +Y down, +Z forward 2.5m) -> Three.js Y-up (+X right, +Y up, -Z forward)
+  expect(opticalToThree(0.4, -0.2, 2.5)).toEqual([0.4, 0.2, -2.5]);
+  // FLU (+X forward 2.5m, +Y left 0.4m, +Z up 0.2m) -> Three.js Y-up (+X right=-0.4, +Y up=0.2, -Z forward=-2.5)
+  expect(fluToDepthThree(2.5, 0.4, 0.2)).toEqual([-0.4, 0.2, -2.5]);
+
+  // Eidos numeric frame counter MUST NOT break optical detection!
+  expect(detectPayloadFrame({ frame: 42, min_m: 0.2, max_m: 6.0, points: [] })).toBe("optical");
+  expect(detectPayloadFrame({ frame: 42, pose: { valid: true, frame: "camera" } })).toBe("optical");
+  expect(detectPayloadFrame({ frame: 42, pose: { valid: true, frame: "rig" } })).toBe("flu");
+
+  // Optical identity quaternion maps cleanly to Three.js identity (x,y,z,w = 0,0,0,1)
+  expect(opticalQuatToThree(1, 0, 0, 0)).toEqual([0, -0, -0, 1]);
+
+  // Vertical FOV from intrinsics (h=800, fy=600 -> ~67.4 deg)
+  const fov = verticalFovDegFromIntrinsics(800, 600, 68);
+  expect(fov).toBeGreaterThan(66);
+  expect(fov).toBeLessThan(69);
+  expect(verticalFovDegFromIntrinsics(undefined, undefined, 68)).toBe(68);
+
+  // Valid ASCII PLY serialization
+  const pos = new Float32Array([0.1, 0.2, -1.5, -0.3, 0.4, -2.2]);
+  const col = new Float32Array([1.0, 0.5, 0.0, 0.0, 0.5, 1.0]);
+  const ply = serializePointCloudPly(pos, col, 2);
+  expect(ply).toContain("ply\nformat ascii 1.0");
+  expect(ply).toContain("element vertex 2");
+  expect(ply).toContain("0.1000 0.2000 -1.5000 255 128 0");
+  expect(ply).toContain("-0.3000 0.4000 -2.2000 0 128 255");
+});
+
+test("Dedicated Depth & 3D Map workspace opens cleanly with presets, controls, PLY export, and zero overflow", async ({ app }) => {
+  const errors: string[] = [];
+  app.on("pageerror", (e) => errors.push(e.message));
+
+  await demoSettled(app);
+  await app.locator("aside.side").getByText(DEMO.running.name).click();
+
+  const tab = app.locator('[data-ws="depth3d"]');
+  await expect(tab).toBeVisible();
+  await expect(tab).toContainText("Depth & 3D Map");
+  await tab.click();
+
+  const ws = app.locator('[data-workspace="depth3d"]');
+  await expect(ws).toBeVisible();
+  await expect(ws.locator("[data-depth-status]")).toBeVisible();
+  await expect(ws.locator("[data-depth-stage]")).toBeVisible();
+  await expect(ws.locator("[data-depth-inspector]")).toBeVisible();
+
+  // All 4 depth/mapping quick presets present
+  for (const preset of ["stereo-depth-live", "stereo-mapping-3d-live", "mono-depth-live", "mapping-3d-live"]) {
+    await expect(ws.locator(`[data-depth-preset="${preset}"]`)).toBeVisible();
+  }
+
+  // Toggle Pause/Resume, accumulation buffer, color modes, frame modes, and scene layers
+  await ws.locator("[data-depth-pause]").click();
+  await expect(ws.locator("[data-depth-pause]")).toContainText("Resume");
+  await ws.locator("[data-depth-pause]").click();
+  await expect(ws.locator("[data-depth-pause]")).toContainText("Pause");
+
+  await ws.locator('[data-depth-history] button').filter({ hasText: "25f" }).click();
+  await ws.locator('[data-depth-color-mode] button').filter({ hasText: "Height" }).click();
+  await ws.locator('[data-depth-color-mode] button').filter({ hasText: "RGB" }).click();
+  await ws.locator('[data-depth-color-mode] button').filter({ hasText: "Turbo" }).click();
+
+  for (const layer of ["cloud", "landmarks", "frustum", "trajectory", "pip"]) {
+    const btn = ws.locator(`[data-depth-layer="${layer}"]`);
+    await expect(btn).toHaveClass(/\bon\b/);
+    await btn.click();
+    await expect(btn).not.toHaveClass(/\bon\b/);
+    await btn.click();
+    await expect(btn).toHaveClass(/\bon\b/);
+  }
+
+  await ws.locator("[data-depth-clear]").click();
+  await ws.locator("[data-depth-reset]").click();
+  // Export .ply when empty produces clean info notice without throwing
+  await ws.locator("[data-depth-export-ply]").click();
+  await expect(ws).toContainText(/No reconstructed 3D points/i);
+
+  // Zero horizontal overflow at all 3 standard window sizes
+  for (const vp of [
+    { width: 1024, height: 680 },
+    { width: 1320, height: 860 },
+    { width: 1830, height: 1030 },
+  ]) {
+    await app.setViewportSize(vp);
+    await expectNoOverflow(app);
+  }
+  await app.setViewportSize({ width: 1320, height: 860 });
+  expect(errors).toEqual([]);
+});
+
+test("Localization supports optional Environment layers (FRC Field, Open World Grid, Custom Tag Map) and per-camera Camera POV mode", async ({ app }) => {
+  const errors: string[] = [];
+  app.on("pageerror", (e) => errors.push(e.message));
+
+  await demoSettled(app);
+  await app.locator("aside.side").getByText(DEMO.running.name).click();
+  await app.locator('[data-ws="field"]').click();
+
+  const ws = app.locator('[data-workspace="field"]');
+  await expect(ws).toBeVisible();
+
+  // Default environment is FRC Field (2026)
+  const envSelect = ws.locator("[data-env-select]");
+  await expect(envSelect).toHaveValue("frc2026");
+  await expect(ws).toHaveAttribute("data-env-kind", "frc2026");
+  await expect(ws).toHaveAttribute("data-field-visible", "1");
+  await expect(ws.locator('[data-space="field"]')).toHaveText("Field");
+
+  // Switch to Open World Grid -> FRC field hides cleanly and space button updates to "World"
+  await envSelect.selectOption("open-grid");
+  await expect(ws).toHaveAttribute("data-env-kind", "open-grid");
+  await expect(ws).toHaveAttribute("data-field-visible", "0");
+  await expect(ws.locator('[data-space="field"]')).toHaveText("World");
+
+  // Switch to Custom Tag Map -> FRC field remains hidden, custom tags active
+  await envSelect.selectOption("custom-tags");
+  await expect(ws).toHaveAttribute("data-env-kind", "custom-tags");
+  await expect(ws).toHaveAttribute("data-field-visible", "0");
+  await expect(ws.locator('[data-space="field"]')).toHaveText("World");
+
+  // Switch back to FRC Field (2026)
+  await envSelect.selectOption("frc2026");
+  await expect(ws).toHaveAttribute("data-field-visible", "1");
+  await expect(ws.locator('[data-space="field"]')).toHaveText("Field");
+
+  // Switch into Per-Camera Perspective View (Camera POV)
+  await ws.locator('[data-space="pov"]').click();
+  const povPanel = ws.locator("[data-pov-panel]");
+  await expect(povPanel).toBeVisible();
+  await expect(povPanel.locator("[data-pov-fov]")).toContainText("VFOV");
+
+  // Wait for camera POV options (default or live board cameras) and cycle cleanly
+  const camSel = povPanel.locator("[data-pov-cam]");
+  await expect.poll(async () => await camSel.locator("option").count()).toBeGreaterThan(0);
+  const camValues = await camSel.locator("option").evaluateAll((opts) =>
+    opts.map((o) => (o as HTMLOptionElement).value),
+  );
+  for (const val of camValues) {
+    await camSel.selectOption(val);
+    await expect(camSel).toHaveValue(val);
+  }
+
+  // Toggle Camera POV live video modes (Split View, 3D Only, 3D Overlay)
+  await povPanel.locator('[data-pov-mode="split"]').click();
+  await expect(ws.locator("[data-pov-split-video]")).toBeVisible();
+  await povPanel.locator('[data-pov-mode="off"]').click();
+  await expect(ws.locator("[data-pov-split-video]")).toHaveCount(0);
+  await povPanel.locator('[data-pov-mode="overlay"]').click();
+
+  // Verify zero overflow across all 3 standard window sizes in Camera POV
+  for (const vp of [
+    { width: 1024, height: 680 },
+    { width: 1320, height: 860 },
+    { width: 1830, height: 1030 },
+  ]) {
+    await app.setViewportSize(vp);
+    await expectNoOverflow(app);
+  }
+  await app.setViewportSize({ width: 1320, height: 860 });
+
+  // Return cleanly to Field / Robot / Tag spaces
+  await ws.locator('[data-space="robot"]').click();
+  await ws.locator('[data-space="tag"]').click();
+  await ws.locator('[data-space="field"]').click();
+
+  expect(errors).toEqual([]);
+});

@@ -59,6 +59,7 @@
     out.push({ id: "cameras", label: "Cameras", icon: "camera" });
     if (soloHasVision) {
       out.push({ id: "field", label: "Localization", icon: "locate" });
+      out.push({ id: "depth3d", label: "Depth & 3D Map", icon: "cube" });
       out.push({ id: "calibration", label: "Calibration", icon: "gear" });
     }
     out.push({ id: "hardware", label: "Hardware", icon: "activity" });

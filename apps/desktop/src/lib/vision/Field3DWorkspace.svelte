@@ -36,6 +36,8 @@
   } from "../stores/rig.svelte";
   import { makeTag36h11Canvas } from "./tag36h11";
   import { mountTransform, transformMount, type Transform } from "./calibrationMath";
+  import { directMjpegUrl, startCameraStream } from "./cameraStream";
+  import { detectPayloadFrame, verticalFovDegFromIntrinsics } from "./depthMath";
   import {
     OPTICAL_TO_ROBOT_Q,
     extractQuat,
@@ -63,7 +65,7 @@
     boardId?: string;
     boardName: string;
     cameras?: BoardCamera[];
-    onNavigate?: (ws: "pipelines" | "calibration") => void;
+    onNavigate?: (ws: "pipelines" | "calibration" | "depth3d") => void;
   } = $props();
 
   const FIELD_L = 16.54;
@@ -118,7 +120,9 @@
   type WorkspaceMode = "live" | "editor";
   type GizmoMode = "translate" | "rotate";
   type CamView = string;
-  type CoordSpace = "field" | "robot" | "tag";
+  type CoordSpace = "field" | "robot" | "tag" | "pov";
+  type EnvironmentKind = "frc2026" | "open-grid" | "custom-tags";
+  type PovVideoMode = "off" | "overlay" | "split";
   type DetectionRow = SolvedDetectionRow;
   type RigCam = SolverRigCam;
 
@@ -126,6 +130,13 @@
   let gizmoMode = $state<GizmoMode>("translate");
   let camView = $state<CamView>("orbit");
   let coordSpace = $state<CoordSpace>("field");
+  let envKind = $state<EnvironmentKind>("frc2026");
+  let povCamId = $state<string>("");
+  let povVideoMode = $state<PovVideoMode>("overlay");
+  let povOverlayOpacity = $state<number>(0.86);
+  let povLiveSrc = $state<string | null>(null);
+  let povLiveFps = $state<number>(0);
+  let camFovs = $state<Record<string, number>>({});
   let isolatedCamId = $state<string | null>(null);
   let selectedTagKey = $state<TagKey | null>("36h11:14");
   let focusedTagKey = $state<TagKey>("36h11:14");
@@ -863,12 +874,13 @@
     mapStateLabel = typeof m.state === "string" && m.state ? m.state : "tracking";
 
     // Sparse 3D map points: [[x, y, z], ...] or [[x, y, z, r, g, b], ...]
-    const mapFrame = typeof m.frame === "string" ? m.frame.toLowerCase() : "";
+    const detectedFrame = detectPayloadFrame(m, "optical");
     const mapCamName = typeof m.camera === "string" && m.camera ? m.camera : rigCams[0]?.id ?? "cam0";
     const mapCam = matchRigCamera(mapCamName, rigCams);
     const mapMountQ = mapCam.mountQuat ?? OPTICAL_TO_ROBOT_Q;
-    const isMapOptical = mapFrame === "optical" || mapFrame === "camera";
-    const isMapRobotLocal = mapFrame === "robot" || isMapOptical || !liveState.hasPose;
+    const isMapOptical = detectedFrame === "optical";
+    const mapFrameStr = typeof m.frame === "string" ? m.frame.toLowerCase() : "";
+    const isMapRobotLocal = mapFrameStr === "robot" || isMapOptical || !liveState.hasPose;
     const hRad = (liveState.headingDeg * Math.PI) / 180;
     const cosH = Math.cos(hRad);
     const sinH = Math.sin(hRad);
@@ -1002,12 +1014,13 @@
       for (let i = 3; i < imgData.data.length; i += 4) imgData.data[i] = 255;
     }
 
-    const depthFrame = typeof d.frame === "string" ? d.frame.toLowerCase() : "";
+    const detectedDepthFrame = detectPayloadFrame(d, "optical");
+    const depthFrameStr = typeof d.frame === "string" ? d.frame.toLowerCase() : "";
     const depthCamName = typeof d.camera === "string" && d.camera ? d.camera : rigCams[0]?.id ?? "cam0";
     const depthCam = matchRigCamera(depthCamName, rigCams);
     const depthMountQ = depthCam.mountQuat ?? OPTICAL_TO_ROBOT_Q;
-    const isDepthOptical = depthFrame === "optical" || depthFrame === "camera";
-    const isDepthField = depthFrame === "field" || (depthFrame === "" && liveState.hasPose);
+    const isDepthOptical = detectedDepthFrame === "optical";
+    const isDepthField = depthFrameStr === "field" || (detectedDepthFrame === "flu" && liveState.hasPose);
     const hRad = (liveState.headingDeg * Math.PI) / 180;
     const cosH = Math.cos(hRad);
     const sinH = Math.sin(hRad);
@@ -1284,15 +1297,140 @@
     markDirtyFn?.(true);
   }
 
+  function setEnvironment(next: EnvironmentKind) {
+    envKind = next;
+    showFieldLayer = next === "frc2026";
+    markDirtyFn?.(true);
+  }
+
   function setCoordSpace(next: CoordSpace) {
     coordSpace = next;
     if (next === "tag") {
       if (!tags.some((t) => tagKeyOf(t) === focusedTagKey)) {
         focusedTagKey = pose.visibleTags[0] ?? selectedTagKey ?? (tags[0] ? tagKeyOf(tags[0]) : "36h11:1");
       }
+    } else if (next === "pov") {
+      if (!rigCams.some((c) => c.id === povCamId) && rigCams.length > 0) {
+        povCamId = rigCams[0]!.id;
+      }
     }
     markDirtyFn?.(true);
   }
+
+  const povCamOptions = $derived.by(() => {
+    if (rigCams.length > 0) return rigCams;
+    return [
+      {
+        id: "__default__",
+        styxId: "cam0",
+        label: `${boardName || "Camera"} · Default Mount`,
+        colorHex: "#e5484d",
+        colorInt: 0xe5484d,
+        x: 0.34,
+        y: 0,
+        z: 0.36,
+        yawDeg: 0,
+        pitchDeg: 0,
+        rollDeg: 0,
+        mountQuat: null,
+      },
+    ];
+  });
+
+  const activePovCam = $derived.by(() => {
+    return povCamOptions.find((c) => c.id === povCamId) ?? povCamOptions[0]!;
+  });
+
+  const activePovBoardCam = $derived.by(() => {
+    if (cameras.length === 0) return null;
+    const pov = activePovCam;
+    if (!pov) return cameras[0]!;
+    return (
+      cameras.find(
+        (c) =>
+          c.id === pov.id ||
+          styxIdOf(c) === pov.id ||
+          (c.name && c.name === pov.label),
+      ) ?? cameras[0]!
+    );
+  });
+
+  const activePovFovDeg = $derived.by(() => {
+    const id = activePovCam?.id ?? "";
+    return camFovs[id] ?? 68;
+  });
+
+  $effect(() => {
+    if (rigCams.length > 0 && !rigCams.some((c) => c.id === povCamId)) {
+      povCamId = rigCams[0]!.id;
+    }
+  });
+
+  // Load real vertical FOV from saved camera calibration (`2 * atan(h / (2 * fy))`).
+  $effect(() => {
+    const bid = boardId;
+    const list = cameras;
+    if (!bid || list.length === 0) return;
+    let alive = true;
+    void (async () => {
+      const nextFovs: Record<string, number> = {};
+      for (const cam of list) {
+        const sid = styxIdOf(cam);
+        try {
+          const cal = await call<{
+            height?: number;
+            image_height?: number;
+            fy?: number;
+            intrinsics?: { fy?: number; height?: number };
+            matrix?: number[];
+          } | null>("board.camera.calibration.get", { id: bid, camera: sid });
+          const fy = cal?.fy ?? cal?.intrinsics?.fy ?? (Array.isArray(cal?.matrix) ? cal.matrix[4] : undefined);
+          const h = cal?.height ?? cal?.image_height ?? cal?.intrinsics?.height ?? 800;
+          const fov = verticalFovDegFromIntrinsics(h, fy, 68);
+          nextFovs[cam.id] = fov;
+          nextFovs[sid] = fov;
+        } catch {
+          nextFovs[cam.id] = 68;
+          nextFovs[sid] = 68;
+        }
+      }
+      if (alive) camFovs = nextFovs;
+    })();
+    return () => {
+      alive = false;
+    };
+  });
+
+  // Stream live 2D camera video when Camera POV is active with Overlay or Split mode.
+  $effect(() => {
+    const wantVideo =
+      workspaceMode === "live" && coordSpace === "pov" && povVideoMode !== "off";
+    const cam = activePovBoardCam;
+    const bid = boardId;
+    if (!wantVideo || !cam || !bid) {
+      povLiveSrc = null;
+      povLiveFps = 0;
+      return;
+    }
+    const direct = directMjpegUrl(cam);
+    if (direct) {
+      povLiveSrc = direct;
+      povLiveFps = 0;
+      return;
+    }
+    const stop = startCameraStream(
+      bid,
+      cam,
+      (u) => {
+        if (u.src) povLiveSrc = u.src;
+        povLiveFps = u.fps;
+      },
+      { intervalMs: 33 },
+    );
+    return () => {
+      stop();
+    };
+  });
 
   function selectTag(key: TagKey, focusCamera = false) {
     selectedTagKey = key;
@@ -2857,6 +2995,7 @@
         // Pre-allocated scratch buffers (ZERO per-frame Three.js allocations inside RAF!)
         const tmpCamPos = new THREE.Vector3();
         const tmpCamDir = new THREE.Vector3();
+        const tmpCamUp = new THREE.Vector3();
         const tmpTagPos = new THREE.Vector3();
         const tmpRobotWorld = new THREE.Vector3();
         const tmpLookAt = new THREE.Vector3();
@@ -2909,6 +3048,9 @@
         let lastIsolatedCamId: string | null = isolatedCamId;
         let lastShowFrustums = prefs.showFrustums;
         let lastShowFieldLayer = showFieldLayer;
+        let lastEnvKind: EnvironmentKind = envKind;
+        let lastPovCamId = povCamId;
+        let lastPovVideoMode: PovVideoMode = povVideoMode;
         let lastShowMapLayer = showMapLayer;
         let lastShowDepthLayer = showDepthLayer;
         let lastShowTrajLayer = showTrajLayer;
@@ -2932,12 +3074,18 @@
           }
 
           const effectiveSpace: CoordSpace = workspaceMode === "editor" ? "field" : coordSpace;
-          const showField = effectiveSpace === "field" && (workspaceMode === "editor" || showFieldLayer);
+          const inPovLive = workspaceMode === "live" && effectiveSpace === "pov";
+          const showField =
+            (effectiveSpace === "field" || inPovLive) &&
+            (workspaceMode === "editor" || (envKind === "frc2026" && showFieldLayer));
           const spaceChanged = lastSpace !== effectiveSpace || lastWorkspaceMode !== workspaceMode;
           const tagFocusChanged = effectiveSpace === "tag" && (lastFocusedTagKey !== focusedTagKey || pendingTagReframe);
           const selectionChanged = lastSelectedTagKey !== selectedTagKey;
           const layersChanged =
             lastShowFieldLayer !== showFieldLayer ||
+            lastEnvKind !== envKind ||
+            lastPovCamId !== povCamId ||
+            lastPovVideoMode !== povVideoMode ||
             lastShowMapLayer !== showMapLayer ||
             lastShowDepthLayer !== showDepthLayer ||
             lastShowTrajLayer !== showTrajLayer;
@@ -2975,6 +3123,9 @@
           lastIsolatedCamId = isolatedCamId;
           lastShowFrustums = prefs.showFrustums;
           lastShowFieldLayer = showFieldLayer;
+          lastEnvKind = envKind;
+          lastPovCamId = povCamId;
+          lastPovVideoMode = povVideoMode;
           lastShowMapLayer = showMapLayer;
           lastShowDepthLayer = showDepthLayer;
           lastShowTrajLayer = showTrajLayer;
@@ -3001,11 +3152,12 @@
           const directTagSpace = liveFocusDet !== null;
 
           // Position robot strictly from real live localization poses (zero fake animation!).
+          const povLocalMode = inPovLive && !liveState.hasPose;
           const showRobot =
-            workspaceMode === "live" && (effectiveSpace === "robot" || directTagSpace || liveState.hasPose);
+            workspaceMode === "live" && (effectiveSpace === "robot" || inPovLive || directTagSpace || liveState.hasPose);
           robot.visible = showRobot;
-          if (effectiveSpace === "robot") {
-            // Robot Space: robot sits directly at (0, 0, 0) facing +X; no Field-Space matrix inversion.
+          if (effectiveSpace === "robot" || povLocalMode) {
+            // Robot Space (or Camera POV without global field pose): robot sits cleanly at (0, 0, 0) facing +X.
             robot.position.set(0, 0, 0);
             robot.quaternion.set(0, 0, 0, 1);
           } else if (directTagSpace && liveFocusDet?.tagToRobotPos && liveFocusDet.tagToRobotQuat) {
@@ -3025,18 +3177,26 @@
           const inFieldLive = workspaceMode === "live" && effectiveSpace === "field";
           const inRobotLive = workspaceMode === "live" && effectiveSpace === "robot";
           const inTagLive = workspaceMode === "live" && effectiveSpace === "tag";
-          fieldGroup.visible = showField;
-          studio.setGroundVisible(!showField);
+          const transparentOverlay = inPovLive && povVideoMode === "overlay" && povLiveSrc !== null;
+          if (transparentOverlay) {
+            scene.background = null;
+            renderer.setClearAlpha(0);
+          } else {
+            if (scene.background === null) applyLook(showField);
+            renderer.setClearAlpha(1);
+          }
+          fieldGroup.visible = showField && !transparentOverlay;
+          studio.setGroundVisible(!showField && !transparentOverlay);
           // Keep the studio ground strictly fixed at Y = 0 in Tag Space (never chase robot.position.y,
           // which made the stationary tag at (0,0,0) appear to bob up and down!).
           studio.groundGroup.position.y = inTagLive ? tagSpaceGroundY(robot.position.y) : 0;
-          originAxes.visible = !showField;
+          originAxes.visible = !showField && !transparentOverlay;
           // Field-Space map, depth cloud, and field trackline render in Field Space; Robot-Space map/depth
           // clouds render directly in front of the robot in Robot Space even with zero AprilTags visible!
-          mapPointsObj.visible = inFieldLive && showMapLayer && gpuMapCount > 0;
-          depthPointsObj.visible = inFieldLive && showDepthLayer && gpuDepthCount > 0;
-          robotMapPointsObj.visible = inRobotLive && showMapLayer && gpuMapCount > 0;
-          robotDepthPointsObj.visible = inRobotLive && showDepthLayer && gpuDepthCount > 0;
+          mapPointsObj.visible = (inFieldLive || (inPovLive && liveState.hasPose)) && showMapLayer && gpuMapCount > 0;
+          depthPointsObj.visible = (inFieldLive || (inPovLive && liveState.hasPose)) && showDepthLayer && gpuDepthCount > 0;
+          robotMapPointsObj.visible = (inRobotLive || povLocalMode) && showMapLayer && gpuMapCount > 0;
+          robotDepthPointsObj.visible = (inRobotLive || povLocalMode) && showDepthLayer && gpuDepthCount > 0;
           trajLineObj.visible = inFieldLive && showTrajLayer && gpuTrajCount >= 2;
           kfPointsObj.visible = inFieldLive && showTrajLayer && gpuTrajCount > 0;
           // Tag-Space dedicated robot trail renders ONLY in Tag Space (Robot Space has NO robot trackline!).
@@ -3053,7 +3213,7 @@
 
           // Apply Coordinate Space worldRoot transform
           let activeFocusTagKey: TagKey | null = null;
-          if (effectiveSpace === "field" || effectiveSpace === "robot") {
+          if (effectiveSpace === "field" || effectiveSpace === "robot" || effectiveSpace === "pov") {
             worldRoot.position.set(0, 0, 0);
             worldRoot.rotation.set(0, 0, 0);
             worldRoot.scale.set(1, 1, 1);
@@ -3113,10 +3273,16 @@
             lastAttachedTagKey = null;
           }
 
-          // Camera frustums visibility
+          // Camera frustums visibility (hide active POV camera's own frustum & chassis clutter!)
+          const activePovKey = inPovLive ? (povCamId || rigCams[0]?.id || "") : "";
           for (const [cid, grp] of frustums) {
             const isolatedOut = isolatedCamId !== null && isolatedCamId !== cid;
-            grp.visible = workspaceMode === "live" && prefs.showFrustums && camView !== cid && !isolatedOut;
+            grp.visible =
+              workspaceMode === "live" &&
+              prefs.showFrustums &&
+              camView !== cid &&
+              activePovKey !== cid &&
+              !isolatedOut;
             const outl = camOutlines.get(cid);
             if (outl) {
               (outl.material as InstanceType<typeof THREE.LineBasicMaterial>).opacity = isolatedOut ? 0.18 : 0.95;
@@ -3127,8 +3293,8 @@
           seenBy.clear();
           let rayCount = 0;
 
-          // Update dynamic live AprilTag meshes in Robot Space (positioned at T_robot_tag = T_robot_cam * T_cam_tag).
-          const showLiveRobotTags = workspaceMode === "live" && effectiveSpace === "robot";
+          // Update dynamic live AprilTag meshes in Robot Space or bench Camera POV (positioned at T_robot_tag).
+          const showLiveRobotTags = workspaceMode === "live" && (effectiveSpace === "robot" || povLocalMode);
           liveRobotTagsGroup.visible = showLiveRobotTags;
           for (const entry of liveRobotTagNodes.values()) entry.node.visible = false;
 
@@ -3226,8 +3392,8 @@
               meta.localAxes.visible = isSel;
               meta.badge.visible = true;
               if (isSel) ringMeta = meta;
-            } else if (effectiveSpace === "robot") {
-              // Static field-map tags are hidden in Robot Space; dynamic liveRobotTagNodes render live tags!
+            } else if (effectiveSpace === "robot" || povLocalMode) {
+              // Static field-map tags are hidden in Robot Space & unlocalized Camera POV; dynamic liveRobotTagNodes render live tags!
               meta.node.visible = false;
               meta.frame.visible = false;
               meta.selFrame.visible = false;
@@ -3242,12 +3408,14 @@
               meta.badge.visible = isFocused;
               if (isFocused) ringMeta = meta;
             } else {
-              meta.node.visible = true;
+              // In Open World Grid environment, show only actively detected tags (zero hardcoded FRC wall tag clutter!)
+              const openGridOnly = envKind === "open-grid";
+              meta.node.visible = openGridOnly ? det : true;
               meta.frame.visible = det;
-              meta.selFrame.visible = isSel;
-              meta.localAxes.visible = false;
-              meta.badge.visible = det || isSel;
-              if (isSel) ringMeta = meta;
+              meta.selFrame.visible = isSel && (!openGridOnly || det);
+              meta.localAxes.visible = inPovLive && det;
+              meta.badge.visible = det || (isSel && !openGridOnly);
+              if (isSel && (!openGridOnly || det)) ringMeta = meta;
             }
             if (colInt !== undefined) {
               (meta.frame.material as InstanceType<typeof THREE.LineBasicMaterial>).color.setHex(colInt);
@@ -3284,8 +3452,9 @@
             rayGeo.setDrawRange(0, rayCount * 2);
           }
 
-          // Handle Space / Mode / Focused-Tag camera framing transitions
-          if (spaceChanged || tagFocusChanged) {
+          // Handle Space / Mode / Environment / Focused-Tag camera framing transitions
+          const envSwitched = layersChanged && !transparentOverlay;
+          if (spaceChanged || tagFocusChanged || envSwitched) {
             lastSpace = effectiveSpace;
             lastWorkspaceMode = workspaceMode;
             lastFocusedTagKey = focusedTagKey;
@@ -3293,21 +3462,28 @@
             focusAnimActive = false;
             positionLightForSpace(showField);
 
-            if (effectiveSpace === "robot") {
-              camera.position.set(-2.5, 2.3, 2.7);
-              controls.target.set(0.9, 0.45, 0);
-            } else if (effectiveSpace === "tag") {
-              robot.getWorldPosition(tmpRobotWorld);
-              const midX = tmpRobotWorld.x * 0.42;
-              const midY = tmpRobotWorld.y * 0.35;
-              const midZ = tmpRobotWorld.z * 0.42;
-              const span = Math.max(2.6, Math.min(7.2, tmpRobotWorld.length() * 0.85));
-              const sideSign = tmpRobotWorld.z >= 0 ? 1 : -1;
-              camera.position.set(midX + span * 0.65, Math.max(1.3, midY + span * 0.55), midZ + sideSign * span * 0.85);
-              controls.target.set(midX, midY, midZ);
-            } else {
-              camera.position.set(FIELD_L * 0.44, 10.2, FIELD_W + 6.4);
-              controls.target.set(FIELD_L * 0.48, 0.3, FIELD_W * 0.5);
+            if (spaceChanged || tagFocusChanged) {
+              if (effectiveSpace === "robot") {
+                camera.position.set(-2.5, 2.3, 2.7);
+                controls.target.set(0.9, 0.45, 0);
+              } else if (effectiveSpace === "tag") {
+                robot.getWorldPosition(tmpRobotWorld);
+                const midX = tmpRobotWorld.x * 0.42;
+                const midY = tmpRobotWorld.y * 0.35;
+                const midZ = tmpRobotWorld.z * 0.42;
+                const span = Math.max(2.6, Math.min(7.2, tmpRobotWorld.length() * 0.85));
+                const sideSign = tmpRobotWorld.z >= 0 ? 1 : -1;
+                camera.position.set(midX + span * 0.65, Math.max(1.3, midY + span * 0.55), midZ + sideSign * span * 0.85);
+                controls.target.set(midX, midY, midZ);
+              } else if (effectiveSpace === "field") {
+                if (showField) {
+                  camera.position.set(FIELD_L * 0.44, 10.2, FIELD_W + 6.4);
+                  controls.target.set(FIELD_L * 0.48, 0.3, FIELD_W * 0.5);
+                } else {
+                  camera.position.set(3.2, 3.6, 4.4);
+                  controls.target.set(0, 0.4, 0);
+                }
+              }
             }
           }
 
@@ -3327,51 +3503,86 @@
             }
           }
 
-          if (workspaceMode === "live" && camView !== "orbit" && camView !== "top") {
-            const anchor = camAnchors.get(camView);
+          const lockedCamId = inPovLive
+            ? activePovKey || rigCams[0]?.id || "__default__"
+            : workspaceMode === "live" && camView !== "orbit" && camView !== "top"
+              ? camView
+              : "";
+
+          if (lockedCamId) {
+            const anchor = camAnchors.get(lockedCamId) ?? camAnchors.values().next().value;
+            const targetFov = inPovLive ? (camFovs[lockedCamId] ?? 68) : 56;
+            if (Math.abs(camera.fov - targetFov) > 0.1) {
+              camera.fov = targetFov;
+              camera.updateProjectionMatrix();
+            }
             if (anchor && robot.visible) {
+              robot.updateMatrixWorld(true);
               anchor.getWorldPosition(tmpCamPos);
               anchor.getWorldQuaternion(tmpQuat);
-              tmpCamDir.set(0, 0, 1).applyQuaternion(tmpQuat);
+              tmpCamDir.set(0, 0, 1).applyQuaternion(tmpQuat).normalize();
+              tmpCamUp.set(0, 1, 0).applyQuaternion(tmpQuat).normalize();
               tmpLookAt.copy(tmpCamPos).addScaledVector(tmpCamDir, 4.0);
-              camera.position.copy(tmpCamPos).addScaledVector(tmpCamDir, 0.06);
+              camera.up.copy(tmpCamUp);
+              camera.position.copy(tmpCamPos).addScaledVector(tmpCamDir, 0.04);
+              camera.lookAt(tmpLookAt);
+            } else if (inPovLive) {
+              // Fallback default front-mount perspective when no camera mesh anchor exists yet
+              robot.updateMatrixWorld(true);
+              tmpCamPos.set(0.36, 0.36, 0).applyMatrix4(robot.matrixWorld);
+              robot.getWorldQuaternion(tmpQuat);
+              tmpCamDir.set(1, 0, 0).applyQuaternion(tmpQuat).normalize();
+              tmpCamUp.set(0, 1, 0).applyQuaternion(tmpQuat).normalize();
+              tmpLookAt.copy(tmpCamPos).addScaledVector(tmpCamDir, 4.0);
+              camera.up.copy(tmpCamUp);
+              camera.position.copy(tmpCamPos);
               camera.lookAt(tmpLookAt);
             }
-          } else if (camView === "top") {
-            if (lastCamView !== "top") {
-              focusAnimActive = false;
-              const cx = showField ? FIELD_L / 2 : 0;
-              const cz = showField ? FIELD_W / 2 : 0;
-              camera.position.set(cx, showField ? 17.5 : 7.5, cz + 0.01);
-              controls.target.set(cx, 0, cz);
-            }
-            prevCamPos.copy(camera.position);
-            prevTarget.copy(controls.target);
-            controls.update();
-            if (!isOrbiting && !focusAnimActive) {
-              const movedSq = prevCamPos.distanceToSquared(camera.position) + prevTarget.distanceToSquared(controls.target);
-              if (movedSq < 1e-8) dampingActive = false;
-            }
           } else {
-            if (lastCamView !== "orbit") {
-              focusAnimActive = false;
-              if (showField) {
-                camera.position.set(FIELD_L * 0.44, 10.2, FIELD_W + 6.4);
-                controls.target.set(FIELD_L * 0.48, 0.3, FIELD_W * 0.5);
-              } else if (effectiveSpace === "robot") {
-                camera.position.set(-2.5, 2.3, 2.7);
-                controls.target.set(0.9, 0.45, 0);
-              } else {
-                camera.position.set(2.8, 1.5, 3.0);
-                controls.target.set(0.4, -0.3, 0);
-              }
+            if (Math.abs(camera.fov - 46) > 0.1) {
+              camera.fov = 46;
+              camera.updateProjectionMatrix();
             }
-            prevCamPos.copy(camera.position);
-            prevTarget.copy(controls.target);
-            controls.update();
-            if (!isOrbiting && !focusAnimActive) {
-              const movedSq = prevCamPos.distanceToSquared(camera.position) + prevTarget.distanceToSquared(controls.target);
-              if (movedSq < 1e-8) dampingActive = false;
+            camera.up.set(0, 1, 0);
+            if (camView === "top") {
+              if (lastCamView !== "top") {
+                focusAnimActive = false;
+                const cx = showField ? FIELD_L / 2 : 0;
+                const cz = showField ? FIELD_W / 2 : 0;
+                camera.position.set(cx, showField ? 17.5 : 7.5, cz + 0.01);
+                controls.target.set(cx, 0, cz);
+              }
+              prevCamPos.copy(camera.position);
+              prevTarget.copy(controls.target);
+              controls.update();
+              if (!isOrbiting && !focusAnimActive) {
+                const movedSq = prevCamPos.distanceToSquared(camera.position) + prevTarget.distanceToSquared(controls.target);
+                if (movedSq < 1e-8) dampingActive = false;
+              }
+            } else {
+              if (lastCamView !== "orbit" || (spaceChanged && lastSpace === "pov")) {
+                focusAnimActive = false;
+                if (showField) {
+                  camera.position.set(FIELD_L * 0.44, 10.2, FIELD_W + 6.4);
+                  controls.target.set(FIELD_L * 0.48, 0.3, FIELD_W * 0.5);
+                } else if (effectiveSpace === "robot") {
+                  camera.position.set(-2.5, 2.3, 2.7);
+                  controls.target.set(0.9, 0.45, 0);
+                } else if (effectiveSpace === "field") {
+                  camera.position.set(3.2, 3.6, 4.4);
+                  controls.target.set(0, 0.4, 0);
+                } else {
+                  camera.position.set(2.8, 1.5, 3.0);
+                  controls.target.set(0.4, -0.3, 0);
+                }
+              }
+              prevCamPos.copy(camera.position);
+              prevTarget.copy(controls.target);
+              controls.update();
+              if (!isOrbiting && !focusAnimActive) {
+                const movedSq = prevCamPos.distanceToSquared(camera.position) + prevTarget.distanceToSquared(controls.target);
+                if (movedSq < 1e-8) dampingActive = false;
+              }
             }
           }
           lastCamView = camView;
@@ -3474,7 +3685,13 @@
   });
 </script>
 
-<section class="panel fill" style="min-height:0;overflow:hidden" data-workspace="field">
+<section
+  class="panel fill"
+  style="min-height:0;overflow:hidden"
+  data-workspace="field"
+  data-env-kind={envKind}
+  data-field-visible={showFieldLayer && envKind === "frc2026" ? "1" : "0"}
+>
   <div class="ph field-ph">
     {#if hasLivePose}
       <span class="chip ok mono" data-loc-status="live">
@@ -3512,10 +3729,26 @@
     <span class="sp"></span>
 
     {#if workspaceMode === "live"}
+      <select
+        class="sel env-sel"
+        aria-label="Localization environment"
+        title="Optional world environment layer (FRC field, open metric grid, or custom tags)"
+        data-env-select
+        value={envKind}
+        onchange={(e) => setEnvironment((e.currentTarget as HTMLSelectElement).value as EnvironmentKind)}
+      >
+        <option value="frc2026">FRC Field (2026)</option>
+        <option value="open-grid">Open World Grid</option>
+        <option value="custom-tags">Custom Tag Map</option>
+      </select>
+
       <div class="seg" role="radiogroup" aria-label="Coordinate space" data-coord-space>
-        <button type="button" class:on={coordSpace === "field"} onclick={() => setCoordSpace("field")}>Field</button>
-        <button type="button" class:on={coordSpace === "robot"} onclick={() => setCoordSpace("robot")}>Robot</button>
-        <button type="button" class:on={coordSpace === "tag"} onclick={() => setCoordSpace("tag")}>Tag</button>
+        <button type="button" class:on={coordSpace === "field"} data-space="field" onclick={() => setCoordSpace("field")}>
+          {envKind === "frc2026" ? "Field" : "World"}
+        </button>
+        <button type="button" class:on={coordSpace === "robot"} data-space="robot" onclick={() => setCoordSpace("robot")}>Robot</button>
+        <button type="button" class:on={coordSpace === "tag"} data-space="tag" onclick={() => setCoordSpace("tag")}>Tag</button>
+        <button type="button" class:on={coordSpace === "pov"} data-space="pov" onclick={() => setCoordSpace("pov")}>Camera POV</button>
       </div>
     {:else}
       <div class="history-btns" data-editor-history>
@@ -3630,7 +3863,7 @@
   {/if}
 
   <div class="field-split" class:editor-mode={workspaceMode === "editor"}>
-    <div class="field-stage">
+    <div class="field-stage" class:pov-split={workspaceMode === "live" && coordSpace === "pov" && povVideoMode === "split"}>
       {#if webglFailed}
         <div class="empty-box" style="margin:auto">
           <div>
@@ -3642,7 +3875,33 @@
           </div>
         </div>
       {:else}
-        <div class="three-host" bind:this={hostEl}></div>
+        {#if workspaceMode === "live" && coordSpace === "pov" && povVideoMode === "split"}
+          <div class="pov-split-video" data-pov-split-video>
+            {#if povLiveSrc}
+              <img src={povLiveSrc} alt="Live camera feed ({activePovCam?.label ?? 'camera'})" />
+            {:else}
+              <div class="empty-box"><div>Waiting for live camera stream ({activePovCam?.label ?? "camera"})…</div></div>
+            {/if}
+            <div class="pov-split-tag mono">
+              <span class="dot {povLiveSrc ? 'ok' : 'off'}"></span>
+              <span>LIVE 2D · {activePovCam?.label ?? "Camera"}</span>
+              {#if povLiveFps > 0}<span class="faint">· {povLiveFps} fps</span>{/if}
+            </div>
+          </div>
+        {/if}
+
+        <div class="pov-3d-wrap">
+          {#if workspaceMode === "live" && coordSpace === "pov" && povVideoMode === "overlay" && povLiveSrc}
+            <img
+              class="pov-video-bg"
+              src={povLiveSrc}
+              alt="Live camera backdrop"
+              style="opacity:{povOverlayOpacity}"
+              data-pov-overlay-bg
+            />
+          {/if}
+          <div class="three-host" bind:this={hostEl}></div>
+        </div>
 
         {#if workspaceMode === "live" && !hasLivePose && detections.length === 0 && mapPointCount === 0 && depthPointCount === 0}
           <div class="loc-standby" data-loc-standby>
@@ -3688,6 +3947,9 @@
             {#if coordSpace === "robot"}
               <b>ROBOT FRAME</b>
               <span class="faint">· Origin (0,0,0) facing +X · {pose.visibleTags.length} live tag{pose.visibleTags.length === 1 ? "" : "s"}</span>
+            {:else if coordSpace === "pov"}
+              <b>CAMERA POV · {activePovCam?.label ?? "Camera"}</b>
+              <span class="faint">· VFOV {activePovFovDeg.toFixed(0)}° · {povVideoMode === "overlay" ? "3D Overlay" : povVideoMode === "split" ? "Split Video" : "3D Only"}</span>
             {:else}
               <b>TAG #{focusedTag?.id ?? 1}{focusedTag && focusedTag.family !== "36h11" ? ` (${tagFamilyLabel(focusedTag.family)})` : ""} FRAME</b>
               {#if hasLivePose}
@@ -3779,7 +4041,7 @@
               class:on={showFieldLayer}
               data-layer="field"
               title="Toggle FRC arena field geometry"
-              onclick={() => { showFieldLayer = !showFieldLayer; markDirtyFn?.(true); }}
+              onclick={() => setEnvironment(showFieldLayer ? "open-grid" : "frc2026")}
             >Field</button>
             <button
               type="button"
@@ -3807,6 +4069,43 @@
             >Trail</button>
           </div>
         </div>
+
+        {#if coordSpace === "pov"}
+          <!-- Per-Camera Perspective View (Camera POV) Controls -->
+          <div class="fd-sec" data-pov-panel>
+            <div class="fd-head">
+              <b>Camera Perspective (POV)</b>
+              <span class="sp"></span>
+              <span class="chip acc mono" data-pov-fov>VFOV {activePovFovDeg.toFixed(0)}°</span>
+            </div>
+            <select
+              class="sel mono"
+              aria-label="Camera POV source"
+              data-pov-cam
+              value={activePovCam?.id ?? ""}
+              onchange={(e) => {
+                povCamId = (e.currentTarget as HTMLSelectElement).value;
+                markDirtyFn?.(false);
+              }}
+            >
+              {#each povCamOptions as c (c.id)}
+                <option value={c.id}>{c.label} ({c.x.toFixed(2)}, {c.y.toFixed(2)}, {c.z.toFixed(2)}m)</option>
+              {/each}
+            </select>
+            <div class="dock-seg-row" role="radiogroup" aria-label="Camera POV live video mode" data-pov-video-mode>
+              <button type="button" class="dock-pill" class:on={povVideoMode === "overlay"} data-pov-mode="overlay" onclick={() => { povVideoMode = "overlay"; markDirtyFn?.(false); }}>3D Overlay</button>
+              <button type="button" class="dock-pill" class:on={povVideoMode === "split"} data-pov-mode="split" onclick={() => { povVideoMode = "split"; markDirtyFn?.(false); }}>Split View</button>
+              <button type="button" class="dock-pill" class:on={povVideoMode === "off"} data-pov-mode="off" onclick={() => { povVideoMode = "off"; markDirtyFn?.(false); }}>3D Only</button>
+            </div>
+            {#if povVideoMode === "overlay"}
+              <label class="pov-opacity-row mono">
+                <span class="faint">Video Opacity</span>
+                <input type="range" min="0.2" max="1" step="0.05" bind:value={povOverlayOpacity} />
+                <span>{Math.round(povOverlayOpacity * 100)}%</span>
+              </label>
+            {/if}
+          </div>
+        {/if}
 
         {#if coordSpace === "tag"}
           <!-- Tag Space Focus Panel -->
@@ -3892,8 +4191,13 @@
               </div>
             </div>
           {:else}
-            <div class="faint" style="font-size:10.5px;padding:2px 0">
-              No live 3D map or stereo depth stream.
+            <div class="faint" style="font-size:10.5px;padding:2px 0;display:flex;align-items:center;justify-content:space-between;gap:6px">
+              <span>No live 3D map or stereo depth stream.</span>
+              {#if onNavigate}
+                <button type="button" class="btn sm quiet" style="height:20px;padding:0 6px" onclick={() => onNavigate("depth3d")}>
+                  Depth Studio →
+                </button>
+              {/if}
             </div>
           {/if}
         </div>
@@ -4961,5 +5265,79 @@
     flex-direction: column;
     gap: 2px;
     max-width: calc(100% - 318px);
+  }
+  .env-sel {
+    height: 26px;
+    padding: 0 8px;
+    font-size: 11.5px;
+    max-width: 158px;
+  }
+  .pov-3d-wrap {
+    position: relative;
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+  }
+  .field-stage.pov-split {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 1px;
+    background: var(--border);
+  }
+  .pov-split-video {
+    position: relative;
+    min-width: 0;
+    min-height: 0;
+    background: var(--bg);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+  }
+  .pov-split-video img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+  }
+  .pov-split-tag {
+    position: absolute;
+    left: 10px;
+    top: 10px;
+    padding: 3px 8px;
+    border-radius: var(--r);
+    border: 1px solid var(--glass-border);
+    background: var(--glass-strong);
+    font-size: 10.5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .pov-video-bg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    pointer-events: none;
+    z-index: 0;
+  }
+  .pov-3d-wrap .three-host {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+  }
+  .pov-opacity-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+  }
+  .pov-opacity-row input[type="range"] {
+    flex: 1 1 auto;
+    min-width: 0;
+    accent-color: var(--accent);
   }
 </style>

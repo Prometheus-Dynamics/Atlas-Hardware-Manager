@@ -4,6 +4,7 @@
   const loadPipelines = () => import("../vision/PipelinesWorkspace.svelte");
   const loadCameras = () => import("../vision/CamerasWorkspace.svelte");
   const loadField3D = () => import("../vision/Field3DWorkspace.svelte");
+  const loadDepth3D = () => import("../vision/Depth3DWorkspace.svelte");
   const loadCalibration = () => import("../vision/CalibrationWorkspace.svelte");
   const loadOrionTopics = () => import("../vision/OrionTopicsWorkspace.svelte");
 </script>
@@ -445,6 +446,7 @@
     | "pipelines"
     | "cameras"
     | "field"
+    | "depth3d"
     | "calibration"
     | "hardware"
     | "files"
@@ -452,7 +454,7 @@
     | "logs"
     | "slots"
     | "orion";
-  type WsIcon = "chip" | "bolt" | "camera" | "locate" | "gear" | "activity" | "folder" | "terminal" | "log" | "drive" | "link";
+  type WsIcon = "chip" | "bolt" | "camera" | "locate" | "cube" | "gear" | "activity" | "folder" | "terminal" | "log" | "drive" | "link";
   let workspace = $state<Workspace>("overview");
 
   // Keep `workspace` synced when navigating via Sidebar `?tab=` links or Ctrl+K Command Palette.
@@ -530,6 +532,7 @@
       }
       if (hostedModules.includes("vision")) {
         out.push({ id: "field", label: "Localization", icon: "locate" });
+        out.push({ id: "depth3d", label: "Depth & 3D Map", icon: "cube" });
       }
       if (hostedModules.includes("board") || hostedModules.includes("hardware")) {
         out.push({ id: "hardware", label: "Hardware", icon: "activity" });
@@ -544,6 +547,7 @@
     out.push({ id: "cameras", label: "Cameras", icon: "camera" });
     if (hasVisionStudio) {
       out.push({ id: "field", label: "Localization", icon: "locate" });
+      out.push({ id: "depth3d", label: "Depth & 3D Map", icon: "cube" });
       out.push({ id: "calibration", label: "Calibration", icon: "gear" });
     }
     out.push({ id: "hardware", label: "Hardware", icon: "activity" });
@@ -1553,6 +1557,14 @@
     {:else if workspace === "field"}
       <Lazy
         load={loadField3D}
+        boardId={id}
+        boardName={nameOf(device)}
+        {cameras}
+        onNavigate={(ws: Workspace) => selectWorkspace(ws)}
+      />
+    {:else if workspace === "depth3d"}
+      <Lazy
+        load={loadDepth3D}
         boardId={id}
         boardName={nameOf(device)}
         {cameras}
